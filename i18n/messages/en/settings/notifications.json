@@ -71,6 +71,7 @@
   "osPermissionGranted": "Native notifications are enabled.",
   "osPermissionHint": "Allow Cognia to show native desktop notifications.",
   "osPermissionLabel": "OS notifications",
+  "osPermissionUnsupported": "Native OS notifications are only available in the desktop or mobile app.",
   "perSourceHint": "Turn a source off to mute its toast/desktop/push — it still appears in the center history.",
   "perSourceLabel": "Sources",
   "resetDefaults": "Reset to defaults",

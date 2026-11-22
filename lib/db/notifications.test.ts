@@ -8,6 +8,7 @@ import {
   putNotification,
   getNotification,
   findByDedupeKey,
+  findByOperationKey,
   patchNotification,
   listNotifications,
   getBadgeCounts,
@@ -51,6 +52,11 @@ function rec(over: Partial<NotificationRecord> = {}): NotificationRecord {
     pluginId: over.pluginId,
     icon: over.icon,
     meta: over.meta,
+    logicalKey: over.logicalKey,
+    category: over.category,
+    presentation: over.presentation,
+    correlationId: over.correlationId,
+    scopeKey: over.scopeKey,
   }
 }
 
@@ -303,6 +309,21 @@ describe("getBadgeCounts", () => {
 
   it("returns zeros for an empty table", async () => {
     expect(await getBadgeCounts(0)).toEqual({ directedUnread: 0, ambientUnseen: 0 })
+  })
+
+  it("excludes presentation:'silent' records from badge counts and looks up correlationId (F16)", async () => {
+    await putNotification(
+      rec({
+        id: "silent-1",
+        directed: true,
+        readState: "unseen",
+        presentation: "silent",
+        correlationId: "op-silent-1",
+      })
+    )
+    expect(await getBadgeCounts(1000)).toEqual({ directedUnread: 0, ambientUnseen: 0 })
+    expect((await findByOperationKey("op-silent-1"))?.id).toBe("silent-1")
+    expect(await findByOperationKey("missing")).toBeUndefined()
   })
 })
 

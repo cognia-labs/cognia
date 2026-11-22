@@ -16,9 +16,11 @@ import { createPluginSystemLogger } from "../core/logger"
 const notifications = new Map<string, Notification>()
 const actionHandlers = new Map<string, (id: string, action: string) => void>()
 
+export const PLUGIN_NOTIFICATION_ACTION_COMMAND = "plugin.notification.action"
+
 // Toast dispatcher — injected by the host app (the Notification Center bridge)
 // to decouple from UI imports. `id`/`pluginId` let the bridge attribute the
-// center record and register the action's closure as a serializable command.
+// center record and persist serializable action descriptors that survive restarts.
 type ToastDispatcher = (options: {
   id: string
   pluginId: string
@@ -27,6 +29,7 @@ type ToastDispatcher = (options: {
   type: "info" | "success" | "warning" | "error"
   duration?: number
   action?: { label: string; onClick: () => void }
+  actions?: Array<{ label: string; action: string }>
 }) => void
 
 let toastDispatcher: ToastDispatcher | null = null
@@ -82,12 +85,11 @@ export function createNotificationCenterAPI(pluginId: string): PluginNotificatio
             ? {
                 label: options.actions[0].label,
                 onClick: () => {
-                  for (const handler of actionHandlers.values()) {
-                    handler(id, options.actions![0].action)
-                  }
+                  dispatchPluginNotificationAction(pluginId, id, options.actions![0].action)
                 },
               }
             : undefined,
+          actions: options.actions,
         })
       } else {
         logger.info(`Notification: ${options.title} - ${options.message}`)
@@ -193,6 +195,25 @@ export function createNotificationCenterAPI(pluginId: string): PluginNotificatio
       }
     },
   }
+}
+
+/**
+ * Dispatch a persisted notification action to the owning plugin's `onAction`
+ * handlers only. Returns `true` when at least one handler for `pluginId` ran.
+ */
+export function dispatchPluginNotificationAction(
+  pluginId: string,
+  notificationId: string,
+  action: string
+): boolean {
+  const prefix = `${pluginId}:`
+  let handled = false
+  for (const [handlerId, handler] of actionHandlers.entries()) {
+    if (!handlerId.startsWith(prefix)) continue
+    handled = true
+    handler(notificationId, action)
+  }
+  return handled
 }
 
 /**

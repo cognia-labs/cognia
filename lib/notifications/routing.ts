@@ -27,6 +27,10 @@ export interface RoutingInput {
   channels?: NotificationChannel[]
   /** Workspace the notification belongs to — selects its per-workspace override. */
   projectId?: string
+  /** Presentation contract (V2 / F16): `silent` and `badge` stay in `center` only. */
+  presentation?: "full" | "badge" | "silent"
+  /** Bridge fence (N01/N03): channels forbidden regardless of level or critical override. */
+  disallowChannels?: readonly NotificationChannel[]
 }
 
 export interface RoutingDecision {
@@ -59,11 +63,27 @@ export function resolveChannels(
   )
   channels.add("center")
 
-  // Critical forces toast + OS through, ignoring mute / gates / DND.
+  const stripDisallowed = (set: Set<NotificationChannel>): Set<NotificationChannel> => {
+    if (input.disallowChannels) {
+      for (const ch of input.disallowChannels) {
+        if (ch !== "center") set.delete(ch)
+      }
+    }
+    return set
+  }
+
+  // `silent` and `badge` presentations record to the center only (F16) — never
+  // interruptive toast/OS/push/IM, even when the underlying level is `critical` (N03).
+  if (input.presentation === "silent" || input.presentation === "badge") {
+    return { channels: ["center"], suppressedByDnd: false }
+  }
+
+  // Critical forces toast + OS through, ignoring mute / gates / DND, while
+  // still honoring explicit transport/bridge `disallowChannels` fences.
   if (critical) {
     channels.add("toast")
     channels.add("os")
-    return { channels: ordered(channels), suppressedByDnd: false }
+    return { channels: ordered(stripDisallowed(channels)), suppressedByDnd: false }
   }
 
   // Muted source or muted workspace → center only.
@@ -97,5 +117,5 @@ export function resolveChannels(
     channels.delete("im")
   }
 
-  return { channels: ordered(channels), suppressedByDnd }
+  return { channels: ordered(stripDisallowed(channels)), suppressedByDnd }
 }

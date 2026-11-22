@@ -31,6 +31,8 @@ jest.mock("@/lib/tauri/transport-instance", () => ({
   transport: { call: (...args: unknown[]) => mockTransportCall(...args) },
 }))
 jest.mock("@/lib/capacitor/local-notifications", () => ({
+  DEFAULT_CHANNEL_ID: "cognia-default",
+  SILENT_CHANNEL_ID: "cognia-silent",
   checkPermission: jest.fn(),
   schedule: jest.fn(),
   subscribeNotificationPermissionGranted: jest.fn((handler: () => void) => {
@@ -48,6 +50,12 @@ jest.mock("@/lib/db/notifications", () => ({
     [...mockRows.values()].find(
       (r) => r.dedupeKey === key && r.updatedAt >= since && r.readState !== "done"
     )
+  ),
+  findByOperationKey: jest.fn(async (opKey: string) =>
+    [...mockRows.values()].find((r) => r.correlationId === opKey)
+  ),
+  listByGroupKey: jest.fn(async (groupKey: string) =>
+    [...mockRows.values()].filter((r) => r.groupKey === groupKey)
   ),
   putNotification: jest.fn(async (r: NotificationRecord) => {
     mockRows.set(r.id, r)
@@ -393,4 +401,61 @@ it("broadcasts every coalesced recurring occurrence to paired companions on head
   )
   expect(publishes).toHaveLength(2)
   expect(publishes.map(([, payload]) => payload.body)).toEqual(["Monday result", "Tuesday result"])
+})
+
+it("passes silent channel/sound flags when prefs.sound is false (F17)", async () => {
+  mockStoredPrefs = { globalDefaultChannels: ["center", "os"], sound: false }
+  await notify(
+    { source: "system", level: "warning", title: "Quiet desktop", href: "/inbox" },
+    { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
+  )
+  expect(tauri.notify).toHaveBeenCalledWith({
+    title: "Quiet desktop",
+    body: undefined,
+    extra: { route: "/inbox" },
+    sound: "",
+  })
+
+  mockPlatform.mockReturnValue("mobile")
+  refreshOsPermission()
+  await notify(
+    { source: "system", level: "warning", title: "Quiet mobile" },
+    { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
+  )
+  expect(local.schedule).toHaveBeenCalledWith([
+    expect.objectContaining({
+      title: "Quiet mobile",
+      channelId: "cognia-silent",
+      sound: "",
+    }),
+  ])
+})
+
+it("truncates multi-byte CJK titles and bodies by UTF-8 byte length on headless publish (N05)", async () => {
+  mockPlatform.mockReturnValue("headless")
+  mockStoredPrefs = { globalDefaultChannels: ["center", "toast"] }
+  mockTransportCall.mockResolvedValue({ id: "n" })
+
+  const cjkTitle = "系统任务执行失败告警通知".repeat(10) // 120 chars = 360 UTF-8 bytes
+  const cjkBody = "详细日志内容记录与堆栈跟踪信息".repeat(60) // 900 chars = 2700 UTF-8 bytes
+  await notify(
+    { source: "scheduler", level: "error", title: cjkTitle, body: cjkBody },
+    { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
+  )
+
+  const payload = mockTransportCall.mock.calls.at(-1)?.[1] as { title: string; body: string }
+  const enc = new TextEncoder()
+  expect(enc.encode(payload.title).byteLength).toBeLessThanOrEqual(160)
+  expect(enc.encode(payload.body).byteLength).toBeLessThanOrEqual(2_000)
+  expect(payload.title.includes("\ufffd")).toBe(false)
+  expect(payload.body.includes("\ufffd")).toBe(false)
+})
+
+it(" omits 'os' from deliveredVia when tauri.notify rejects (N06)", async () => {
+  tauri.notify.mockRejectedValueOnce(new Error("native IPC down"))
+  const id = await notify(
+    { source: "system", level: "warning", title: "Desktop fail" },
+    { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
+  )
+  expect(rows.get(id)?.deliveredVia).toEqual(["center", "toast"])
 })

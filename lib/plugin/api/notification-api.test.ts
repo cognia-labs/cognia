@@ -2,7 +2,11 @@
  * Tests for Notification Center Plugin API
  */
 
-import { createNotificationCenterAPI, dispatchNotificationAction } from "./notification-api"
+import {
+  createNotificationCenterAPI,
+  dispatchNotificationAction,
+  dispatchPluginNotificationAction,
+} from "./notification-api"
 
 describe("Notification Center API", () => {
   const testPluginId = "test-plugin"
@@ -335,6 +339,29 @@ describe("Notification Center API", () => {
       // Cleanup
       api1.dismissAll()
       api2.dismissAll()
+    })
+
+    it("dispatchPluginNotificationAction routes only to the owning plugin (N10)", () => {
+      const apiA = createNotificationCenterAPI("plugin-owner")
+      const apiB = createNotificationCenterAPI("plugin-other")
+      const handlerA = jest.fn()
+      const handlerB = jest.fn()
+      const unsubA = apiA.onAction(handlerA)
+      const unsubB = apiB.onAction(handlerB)
+
+      expect(dispatchPluginNotificationAction("plugin-owner", "plugin-owner:n1", "retry")).toBe(
+        true
+      )
+      expect(handlerA).toHaveBeenCalledWith("plugin-owner:n1", "retry")
+      expect(handlerB).not.toHaveBeenCalled()
+
+      unsubA()
+      unsubB()
+      expect(dispatchPluginNotificationAction("plugin-owner", "plugin-owner:n1", "retry")).toBe(
+        false
+      )
+      apiA.dismissAll()
+      apiB.dismissAll()
     })
   })
 })

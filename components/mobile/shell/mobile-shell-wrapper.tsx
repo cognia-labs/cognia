@@ -101,6 +101,9 @@ export function MobileShellWrapper({ children, badges, className }: MobileShellW
   }, [nativeMobile, settingsHydrated, resolvedTabs.defaultLanding, router])
 
   const unreadCounts = useMobileUnread()
+  const badgeEnabled = useSettingsStore(
+    (s) => s.settings?.notificationPreferences?.badge !== false
+  )
 
   // A viewport-owning route never scrolls as a document; undo the scroll the
   // browser makes to reveal a focused input while the keyboard is open (see
@@ -129,10 +132,12 @@ export function MobileShellWrapper({ children, badges, className }: MobileShellW
     )
   }, [compactShell, pathname])
 
-  const mergedBadges: Partial<Record<TabId, number>> = {
-    ...(badges ?? {}),
-    chat: (badges?.chat ?? 0) + unreadCounts.chat,
-  }
+  const mergedBadges: Partial<Record<TabId, number>> = badgeEnabled
+    ? {
+        ...(badges ?? {}),
+        chat: (badges?.chat ?? 0) + unreadCounts.chat,
+      }
+    : {}
 
   // Which routes need a DEFINITE viewport height rather than the document
   // scroll, and why, is `lib/shell/full-viewport-routes.ts`. It used to be a

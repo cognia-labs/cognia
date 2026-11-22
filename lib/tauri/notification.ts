@@ -1,5 +1,6 @@
 "use client"
 
+import * as tauriNotificationPlugin from "@tauri-apps/plugin-notification"
 import {
   isPermissionGranted,
   requestPermission,
@@ -12,7 +13,11 @@ import { isTauri } from "@/lib/tauri"
 export async function checkNotificationPermission(): Promise<"granted" | "denied" | "default"> {
   if (!isTauri()) return "denied"
   try {
-    return (await isPermissionGranted()) ? "granted" : "default"
+    if (await isPermissionGranted()) return "granted"
+    if (typeof Notification !== "undefined" && Notification.permission === "denied") {
+      return "denied"
+    }
+    return "default"
   } catch (err) {
     console.warn("checkNotificationPermission failed", err)
     return "default"
@@ -38,14 +43,49 @@ export async function ensureNotificationPermission(): Promise<"granted" | "denie
 }
 
 /**
- * Send a native OS notification. Silently degrades to a no-op outside Tauri
- * (callers should also fire a `sonner` toast for in-app feedback).
+ * Send a native OS notification. Silently degrades to a no-op outside Tauri;
+ * inside Tauri, logs and rethrows failures so callers (`notify()`'s
+ * `deliveredVia` ledger) do not falsely record `"os"` as delivered (N06).
  */
 export async function notify(opts: Options | string): Promise<void> {
   if (!isTauri()) return
   try {
-    sendNative(opts)
+    await Promise.resolve(sendNative(opts))
   } catch (err) {
     console.warn("notify failed", err)
+    throw err
+  }
+}
+
+/**
+ * Subscribe to native desktop notification click/action events and invoke
+ * `handler` when the payload carries an internal app route (`extra.route`).
+ */
+export async function onNotificationAction(
+  handler: (href: string) => void
+): Promise<(() => void) | null> {
+  if (!isTauri()) return null
+  const onAction = (
+    tauriNotificationPlugin as {
+      onAction?: (
+        cb: (notification: { extra?: Record<string, unknown> }) => void
+      ) => Promise<{ unregister?: () => void | Promise<void> } | (() => void)>
+    }
+  ).onAction
+  if (typeof onAction !== "function") return null
+  try {
+    const listener = await onAction((notification) => {
+      const route = notification?.extra?.route
+      if (typeof route === "string" && route.startsWith("/") && !route.startsWith("//")) {
+        handler(route)
+      }
+    })
+    return () => {
+      if (typeof listener === "function") listener()
+      else void listener?.unregister?.()
+    }
+  } catch (err) {
+    console.warn("onNotificationAction failed", err)
+    return null
   }
 }

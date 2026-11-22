@@ -17,6 +17,9 @@ import { makeDefaultLoader, withPlugin, type SimpleOutcome, type ValueOutcome } 
  */
 export const DEFAULT_CHANNEL_ID = "cognia-default"
 
+/** Quiet Android channel (`importance: 3`, no sound) used when `prefs.sound === false`. */
+export const SILENT_CHANNEL_ID = "cognia-silent"
+
 export interface LocalNotificationSpec {
   id: number
   title: string

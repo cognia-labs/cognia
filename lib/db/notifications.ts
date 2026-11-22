@@ -52,6 +52,15 @@ export async function findByDedupeKey(
   return rows.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a))
 }
 
+/** Lookup an existing record stamped with `correlationId === operationKey` (F16 idempotency). */
+export async function findByOperationKey(
+  operationKey: string
+): Promise<NotificationRecord | undefined> {
+  return getDb()
+    .notifications.filter((r) => r.correlationId === operationKey)
+    .first()
+}
+
 /** Patch selected fields of an existing record. No-op if it's gone. */
 export async function patchNotification(
   id: string,
@@ -106,6 +115,7 @@ export async function getBadgeCounts(
     .notifications.where("readState")
     .anyOf("unseen", "seen")
     .each((r) => {
+      if (r.presentation === "silent") return
       if (r.snoozedUntil !== undefined && r.snoozedUntil > now) return
       if (r.directed) directedUnread += 1
       if (r.readState === "unseen") ambientUnseen += 1

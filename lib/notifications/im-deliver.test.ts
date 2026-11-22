@@ -86,11 +86,16 @@ describe("deliverRecordToIM", () => {
     })
   })
 
-  it("never throws when the channel rejects (fail-closed)", async () => {
+  it("never throws when the channel rejects (fail-closed) and reports pushed boolean via createImDeliver (N06)", async () => {
     const h = harness({})
+    await expect(createImDeliver(h.deps)(rec())).resolves.toBe(true)
     h.channel.deliverNotification.mockRejectedValueOnce(new Error("queue down"))
     expect(await deliverRecordToIM(rec(), h.deps)).toEqual({ status: "error" })
-    await expect(createImDeliver(h.deps)(rec())).resolves.toBeUndefined()
+    h.channel.deliverNotification.mockRejectedValueOnce(new Error("queue down"))
+    await expect(createImDeliver(h.deps)(rec())).resolves.toBe(false)
+    await expect(
+      createImDeliver(h.deps)(rec({ sourceRef: { kind: "run", id: "unlinked" } }))
+    ).resolves.toBe(false)
   })
 })
 

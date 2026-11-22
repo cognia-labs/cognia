@@ -1,6 +1,11 @@
+const mockDispatchPluginAction = jest.fn(() => false)
 jest.mock("./runtime", () => ({ notify: jest.fn().mockResolvedValue("center-id") }))
 jest.mock("./action-registry", () => ({ registerNotificationCommand: jest.fn(() => () => {}) }))
-jest.mock("@/lib/plugin/api/notification-api", () => ({ setToastDispatcher: jest.fn() }))
+jest.mock("@/lib/plugin/api/notification-api", () => ({
+  PLUGIN_NOTIFICATION_ACTION_COMMAND: "plugin.notification.action",
+  dispatchPluginNotificationAction: (...args: unknown[]) => mockDispatchPluginAction(...args),
+  setToastDispatcher: jest.fn(),
+}))
 
 import { notify } from "./runtime"
 import { registerNotificationCommand } from "./action-registry"
@@ -54,24 +59,64 @@ it("installs a dispatcher that routes plugin notifications to the center", () =>
   )
 })
 
-it("registers the action closure as a serializable command", () => {
+it("persists a static restart-safe action command and dispatches via pluginId on restart (N10)", () => {
   installPluginNotificationBridge()
-  const onClick = jest.fn()
+  expect(mockRegister).toHaveBeenCalledWith("plugin.notification.action", expect.any(Function))
+  const commandHandler = mockRegister.mock.calls[0][1] as (ctx: {
+    notificationId: string
+    command: string
+    args?: Record<string, unknown>
+  }) => void
+
   lastDispatcher()({
     id: "p:1",
     pluginId: "p",
     title: "T",
     message: "M",
     type: "info",
-    action: { label: "Open", onClick },
+    actions: [
+      { label: "Retry", action: "retry" },
+      { label: "Ignore", action: "ignore" },
+    ],
+  } as Parameters<ReturnType<typeof lastDispatcher>>[0] & {
+    actions: Array<{ label: string; action: string }>
   })
-  expect(mockRegister).toHaveBeenCalledWith("plugin:p:1:0", expect.any(Function))
-  const handler = mockRegister.mock.calls[0][1] as () => void
-  handler()
-  expect(onClick).toHaveBeenCalledTimes(1)
-  expect(mockNotify.mock.calls[0][0].actions).toEqual([
-    { id: "0", label: "Open", command: "plugin:p:1:0" },
+
+  const persistedActions = mockNotify.mock.calls[0][0].actions
+  expect(persistedActions).toEqual([
+    {
+      id: "0",
+      label: "Retry",
+      command: "plugin.notification.action",
+      args: { pluginId: "p", pluginNotificationId: "p:1", action: "retry", actionIndex: 0 },
+    },
+    {
+      id: "1",
+      label: "Ignore",
+      command: "plugin.notification.action",
+      args: { pluginId: "p", pluginNotificationId: "p:1", action: "ignore", actionIndex: 1 },
+    },
   ])
+
+  // Simulate post-restart execution from persisted args alone (no closure in memory)
+  __resetPluginBridgeForTesting()
+  mockDispatchPluginAction.mockReturnValueOnce(true)
+  commandHandler({
+    notificationId: "center-id",
+    command: "plugin.notification.action",
+    args: persistedActions[0].args,
+  })
+  expect(mockDispatchPluginAction).toHaveBeenCalledWith("p", "p:1", "retry")
+
+  // When the plugin is unloaded/disabled and has no handler, throw so UI does not mark read
+  mockDispatchPluginAction.mockReturnValueOnce(false)
+  expect(() =>
+    commandHandler({
+      notificationId: "center-id",
+      command: "plugin.notification.action",
+      args: persistedActions[0].args,
+    })
+  ).toThrow(/no active notification action handler/)
 })
 
 it("is idempotent — installs the dispatcher only once", () => {

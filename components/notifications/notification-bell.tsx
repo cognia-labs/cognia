@@ -13,11 +13,13 @@ import { cn } from "@/lib/utils"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { useNotifications } from "@/hooks/notifications/use-notifications"
 import { onNotificationCenterRequest } from "@/lib/notifications/center-request"
+import { useSettingsStore } from "@/stores/settings"
 import { NotificationCenter } from "./notification-center"
 
 export function NotificationBell({ className }: { className?: string }) {
   const t = useTranslations("notificationCenter")
   const { directedUnread, ambientUnseen } = useNotifications()
+  const badgeEnabled = useSettingsStore((s) => s.settings?.notificationPreferences?.badge !== false)
   const [open, setOpen] = useState(false)
 
   // Other surfaces (the tray panel's agenda line) route "show my
@@ -25,8 +27,8 @@ export function NotificationBell({ className }: { className?: string }) {
   // notification center on the desktop.
   useEffect(() => onNotificationCenterRequest(() => setOpen(true)), [])
 
-  const hasDirected = directedUnread > 0
-  const hasAmbient = !hasDirected && ambientUnseen > 0
+  const hasDirected = badgeEnabled && directedUnread > 0
+  const hasAmbient = badgeEnabled && !hasDirected && ambientUnseen > 0
   const ariaLabel = hasDirected ? t("bell.unreadAria", { count: directedUnread }) : t("bell.label")
 
   return (

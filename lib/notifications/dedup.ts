@@ -65,12 +65,17 @@ export interface BumpInput {
 export function buildBumpPatch(
   existing: NotificationRecord,
   input: BumpInput,
-  now: number
+  now: number,
+  opts?: { wakeSnoozed?: boolean }
 ): Partial<NotificationRecord> {
   const escalatedLevel =
     NOTIFICATION_LEVEL_RANK[input.level] > NOTIFICATION_LEVEL_RANK[existing.level]
       ? input.level
       : existing.level
+  const keepSnoozed =
+    opts?.wakeSnoozed === false &&
+    existing.snoozedUntil !== undefined &&
+    existing.snoozedUntil > now
   return {
     count: existing.count + 1,
     updatedAt: now,
@@ -80,8 +85,8 @@ export function buildBumpPatch(
     href: input.href ?? existing.href,
     icon: input.icon ?? existing.icon,
     directed: existing.directed || input.directed === true,
-    readState: "unseen",
-    snoozedUntil: undefined,
+    readState: keepSnoozed ? existing.readState : "unseen",
+    snoozedUntil: keepSnoozed ? existing.snoozedUntil : undefined,
     meta: input.meta ?? existing.meta,
   }
 }

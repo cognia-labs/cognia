@@ -122,15 +122,15 @@ export async function deliverRecordToIM(
 }
 
 /**
- * Build the `imDeliver` fn the Notification Center calls — the compatibility
- * bridge over {@link deliverRecordToIM}. The notify() channel signature stays
- * `Promise<void>`; callers that want the structured outcome call
- * `deliverRecordToIM` directly.
+ * Build the `imDeliver` fn the Notification Center calls — returns `true` only
+ * when the record was actually pushed onto the outbound queue (`status === "pushed"`),
+ * so `notify()` never stamps `"im"` into `deliveredVia` for skipped/errored routes.
  */
 export function createImDeliver(
   deps: ImDeliverDeps = {}
-): (rec: NotificationRecord) => Promise<void> {
-  return async (rec: NotificationRecord): Promise<void> => {
-    await deliverRecordToIM(rec, deps)
+): (rec: NotificationRecord) => Promise<boolean> {
+  return async (rec: NotificationRecord): Promise<boolean> => {
+    const outcome = await deliverRecordToIM(rec, deps)
+    return outcome.status === "pushed"
   }
 }

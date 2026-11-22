@@ -96,4 +96,21 @@ describe("buildBumpPatch", () => {
     expect(patch.icon).toBe("bell")
     expect(patch.meta).toEqual({ a: 1 })
   })
+
+  it("preserves active snoozedUntil and readState when wakeSnoozed is false (F15)", () => {
+    const e = rec({ count: 1, readState: "read", snoozedUntil: 10_000 })
+    const patch = buildBumpPatch(e, { title: "quiet bump", level: "warning" }, 5_000, {
+      wakeSnoozed: false,
+    })
+    expect(patch.count).toBe(2)
+    expect(patch.snoozedUntil).toBe(10_000)
+    expect(patch.readState).toBe("read")
+
+    // Once snoozedUntil has elapsed, wakeSnoozed:false still clears it normally.
+    const expired = buildBumpPatch(e, { title: "elapsed", level: "warning" }, 15_000, {
+      wakeSnoozed: false,
+    })
+    expect(expired.snoozedUntil).toBeUndefined()
+    expect(expired.readState).toBe("unseen")
+  })
 })

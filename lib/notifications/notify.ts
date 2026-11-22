@@ -13,6 +13,7 @@ import type {
 import { resolveChannels, type RoutingDecision } from "./routing"
 import { hasProjectPrefs } from "./preferences"
 import { coalesceSince, decideCoalesce, buildBumpPatch } from "./dedup"
+import { selectAutoWake } from "./snooze"
 import { cachedNotificationScopeKey } from "./scope"
 import { mergePersonalSinkContexts, type PersonalSinkContext } from "@/lib/execution/personal-sink"
 
@@ -23,6 +24,8 @@ export interface NotifyHostOptions {
 
 export interface NotifyDbPort {
   findByDedupeKey(dedupeKey: string, sinceMs: number): Promise<NotificationRecord | undefined>
+  findByOperationKey?(operationKey: string): Promise<NotificationRecord | undefined>
+  listByGroupKey?(groupKey: string): Promise<NotificationRecord[]>
   putNotification(rec: NotificationRecord): Promise<void>
   patchNotification(id: string, patch: Partial<NotificationRecord>): Promise<void>
   /** Resolves the ids it deleted. */
@@ -37,17 +40,22 @@ export interface NotifyDeps {
   db: NotifyDbPort
   /** In-app toast fan-out (sonner). */
   toast?: (rec: NotificationRecord) => void
-  /** OS notification fan-out (Tauri). */
-  osNotify?: (opts: { title: string; body?: string; href?: string }) => void | Promise<void>
+  /** OS notification fan-out (Tauri / Capacitor). */
+  osNotify?: (opts: {
+    title: string
+    body?: string
+    href?: string
+    silent?: boolean
+  }) => void | Promise<void>
   /** Mobile push fan-out. */
   push?: (rec: NotificationRecord) => void | Promise<void>
   /**
    * IM proactive-push fan-out (control-plane notifications). Routes the record
    * to a bound IM conversation (resolved from `record.sourceRef`), gated on the
    * per-conversation opt-in + PII. Wired in `runtime.ts` to
-   * `lib/notifications/im-deliver`.
+   * `lib/notifications/im-deliver`. Returning `false` means skipped/not pushed.
    */
-  imDeliver?: (rec: NotificationRecord) => void | Promise<void>
+  imDeliver?: (rec: NotificationRecord) => boolean | void | Promise<boolean | void>
   /** Gate OS delivery on permission (defaults to allowed). */
   isOsPermitted?: () => boolean | Promise<boolean>
   /** Reactive store hook — called after persist so the badge/panel update. */
@@ -81,6 +89,67 @@ async function runSafely(label: string, fn: () => void | Promise<void>): Promise
   }
 }
 
+async function runSafelyIm(fn: () => boolean | void | Promise<boolean | void>): Promise<boolean> {
+  try {
+    const res = await fn()
+    return res !== false
+  } catch (err) {
+    console.warn("notify: im channel failed", err)
+    return false
+  }
+}
+
+const dbKeyLocks = new WeakMap<NotifyDbPort, Map<string, Promise<void>>>()
+const dbOperationIds = new WeakMap<NotifyDbPort, Map<string, string>>()
+
+function getOperationMap(db: NotifyDbPort): Map<string, string> {
+  let map = dbOperationIds.get(db)
+  if (!map) {
+    map = new Map<string, string>()
+    dbOperationIds.set(db, map)
+  }
+  return map
+}
+
+async function withSingleDbKeyLock<T>(
+  db: NotifyDbPort,
+  key: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  let locks = dbKeyLocks.get(db)
+  if (!locks) {
+    locks = new Map<string, Promise<void>>()
+    dbKeyLocks.set(db, locks)
+  }
+  const prev = locks.get(key) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const tail = prev.then(() => gate)
+  locks.set(key, tail)
+  await prev
+  try {
+    return await fn()
+  } finally {
+    release()
+    if (locks.get(key) === tail) locks.delete(key)
+  }
+}
+
+async function withDbLocks<T>(
+  db: NotifyDbPort,
+  keys: readonly string[],
+  fn: () => Promise<T>
+): Promise<T> {
+  const unique = [...new Set(keys)].sort()
+  const step = (idx: number): Promise<T> => {
+    if (idx >= unique.length) return fn()
+    return withSingleDbKeyLock(db, unique[idx], () => step(idx + 1))
+  }
+  return step(0)
+}
+
 /** A session-scoped notification inherits its conversation's workspace. Never throws. */
 async function resolveSourceWorkspace(
   input: NotificationInput,
@@ -105,6 +174,11 @@ export async function notify(
   host: NotifyHostOptions
 ): Promise<string> {
   const now = deps.now()
+  // V1/V2 validity deadline (F16): an expired fact is dropped before persistence or fan-out.
+  if (input.validUntil !== undefined && input.validUntil <= now) {
+    return ""
+  }
+
   const prefs = await deps.loadPrefs()
   // Routing needs the workspace only when some workspace carries its own rule
   // (ADR-0204); everyone else keeps resolving it lazily, below, on insert.
@@ -114,132 +188,52 @@ export async function notify(
     projectId = await resolveSourceWorkspace(input, deps)
     projectResolved = true
   }
-  const decision = resolveChannels({ ...input, projectId }, prefs, now, deps.tz)
+  let decision = resolveChannels({ ...input, projectId }, prefs, now, deps.tz)
 
-  // 1. Coalesce decision.
-  let existing: NotificationRecord | undefined
-  if (input.dedupeKey) {
-    existing = await deps.db.findByDedupeKey(
-      input.dedupeKey,
-      coalesceSince(now, input.coalesceWindowMs)
-    )
-  }
-  const action = decideCoalesce(existing, {
-    now,
-    windowMs: input.coalesceWindowMs,
-    backoff: input.coalesceBackoff,
-  })
+  const lockKeys: string[] = []
+  if (input.operationKey) lockKeys.push(`op:${input.operationKey}`)
+  if (input.dedupeKey) lockKeys.push(`dedupe:${input.dedupeKey}`)
 
-  // 2. Build/merge the record (deliveredVia filled after fan-out).
-  let record: NotificationRecord
-  if (action === "bump" && existing) {
-    const personalContext = mergePersonalSinkContexts(
-      existing.personalContext,
-      host.personalContext
-    )
-    const patch = buildBumpPatch(
-      existing,
-      {
-        title: input.title,
-        body: input.body,
-        level: input.level,
-        href: input.href,
-        icon: input.icon,
-        directed: input.directed,
-        meta: input.meta,
-      },
-      now
-    )
-    record = {
-      ...existing,
-      ...patch,
-      personalContext,
-    }
-  } else {
-    // Which workspace this came from. The caller knows best; failing that, a
-    // session-scoped notification inherits its conversation's workspace. Never
-    // fatal — an unlabelled notification is far better than a lost one.
-    //
-    // Inside this branch, not above it: a bump keeps `existing.projectId`, so
-    // resolving before the split paid a Dexie round-trip per coalesced
-    // notification for a value that was then thrown away — and every await
-    // between `findByDedupeKey` and the write widens the window in which two
-    // concurrent calls both see no existing row and each insert one. The one
-    // exception is routing that depends on it (a per-workspace rule exists),
-    // which resolved it up front.
-    if (!projectResolved) projectId = await resolveSourceWorkspace(input, deps)
-    const id = (deps.newId ?? nanoid)()
-    record = {
-      personalContext: { ...host.personalContext },
-      id,
-      source: input.source,
-      level: input.level,
-      title: input.title,
-      body: input.body,
-      createdAt: now,
-      updatedAt: now,
-      readState: "unseen",
-      dedupeKey: input.dedupeKey,
-      groupKey: input.groupKey,
-      count: 1,
-      href: input.href,
-      actions: input.actions,
-      sourceRef: input.sourceRef,
-      pluginId: input.pluginId,
-      projectId,
-      icon: input.icon,
-      directed: input.directed === true,
-      deliveredVia: ["center"],
-      expiresAt: input.ttlMs ? now + input.ttlMs : undefined,
-      meta: input.meta,
-      // ── V2 fields — the fact's stable identity + classification, stamped so
-      // the record joins to delivery intents / subscriptions / diagnostics.
-      logicalKey: input.logicalKey,
-      category: input.category,
-      presentation: input.presentation,
-      correlationId: input.operationKey,
-      // The fact's authorization domain — scopeHint wins (a bound session's
-      // account/workspace), else the source workspace maps to `workspaceId`
-      // (legacy `projectId` semantics) and the primed account+namespace fill
-      // the rest. Always stamped so the record joins its scope.
-      scopeKey: cachedNotificationScopeKey(
-        input.scopeHint?.workspaceId ?? projectId,
-        input.scopeHint?.businessProjectId
-      ),
-    }
-  }
-
-  // 3. Fan out (center is the persist itself).
-  const outboundRecord = record
-  if (deps.projectLocal) record = await deps.projectLocal(record)
-  const delivered: NotificationChannel[] = ["center"]
-  for (const channel of decision.channels) {
-    if (channel === "center") continue
-    if (channel === "toast" && deps.toast) {
-      if (await runSafely("toast", () => deps.toast!(record))) delivered.push("toast")
-    } else if (channel === "os" && deps.osNotify) {
-      const permitted = deps.isOsPermitted ? await deps.isOsPermitted() : true
-      if (permitted) {
-        if (
-          await runSafely("os", () =>
-            deps.osNotify!({ title: record.title, body: record.body, href: record.href })
-          )
-        ) {
-          delivered.push("os")
-        }
+  // 1 & 2. Serialize same-key lookup + durable center persist BEFORE external
+  // fan-out so concurrent dedupeKey/operationKey calls cannot race (F14, F16)
+  // and center persistence never depends on fan-out or permission bridges (F01).
+  const persistedOutcome = await withDbLocks(deps.db, lockKeys, async () => {
+    if (input.operationKey) {
+      const opMap = getOperationMap(deps.db)
+      const memHit = opMap.get(input.operationKey)
+      if (memHit) return { alreadyHandledId: memHit } as const
+      const dbHit = await deps.db.findByOperationKey?.(input.operationKey)
+      if (dbHit) {
+        opMap.set(input.operationKey, dbHit.id)
+        return { alreadyHandledId: dbHit.id } as const
       }
-    } else if (channel === "push" && deps.push) {
-      if (await runSafely("push", () => deps.push!(record))) delivered.push("push")
-    } else if (channel === "im" && deps.imDeliver) {
-      if (await runSafely("im", () => deps.imDeliver!(outboundRecord))) delivered.push("im")
     }
-  }
-  record.deliveredVia = delivered
 
-  // 4. Persist.
-  if (action === "bump" && existing) {
-    await deps.db.patchNotification(record.id, {
-      ...buildBumpPatch(
+    let existing: NotificationRecord | undefined
+    if (input.dedupeKey) {
+      existing = await deps.db.findByDedupeKey(
+        input.dedupeKey,
+        coalesceSince(now, input.coalesceWindowMs)
+      )
+    }
+    const action = decideCoalesce(existing, {
+      now,
+      windowMs: input.coalesceWindowMs,
+      backoff: input.coalesceBackoff,
+    })
+
+    let outboundRecord: NotificationRecord
+    let localRecord: NotificationRecord
+    let bumpStillSnoozed = false
+
+    if (action === "bump" && existing) {
+      const personalContext = mergePersonalSinkContexts(
+        existing.personalContext,
+        host.personalContext
+      )
+      const wasSnoozed = existing.snoozedUntil !== undefined && existing.snoozedUntil > now
+      bumpStillSnoozed = wasSnoozed && !prefs.snoozeAutoWakeOnActivity
+      const patch = buildBumpPatch(
         existing,
         {
           title: input.title,
@@ -250,19 +244,160 @@ export async function notify(
           directed: input.directed,
           meta: input.meta,
         },
-        now
-      ),
-      deliveredVia: delivered,
-      personalContext: record.personalContext,
-      title: record.title,
-      body: record.body,
-      href: record.href,
-      actions: record.actions,
-      icon: record.icon,
-      meta: record.meta,
-    })
-  } else {
-    await deps.db.putNotification(record)
+        now,
+        { wakeSnoozed: prefs.snoozeAutoWakeOnActivity }
+      )
+      outboundRecord = {
+        ...existing,
+        ...patch,
+        personalContext,
+        ...(input.operationKey ? { correlationId: input.operationKey } : {}),
+      }
+      localRecord = deps.projectLocal ? await deps.projectLocal(outboundRecord) : outboundRecord
+      await deps.db.patchNotification(localRecord.id, {
+        ...patch,
+        personalContext: localRecord.personalContext,
+        title: localRecord.title,
+        body: localRecord.body,
+        href: localRecord.href,
+        actions: localRecord.actions,
+        icon: localRecord.icon,
+        meta: localRecord.meta,
+        ...(input.operationKey ? { correlationId: input.operationKey } : {}),
+      })
+    } else {
+      if (!projectResolved) projectId = await resolveSourceWorkspace(input, deps)
+      const id = (deps.newId ?? nanoid)()
+      const ttlExpiresAt = input.ttlMs ? now + input.ttlMs : undefined
+      const expiresAt =
+        input.validUntil !== undefined && ttlExpiresAt !== undefined
+          ? Math.min(ttlExpiresAt, input.validUntil)
+          : (ttlExpiresAt ?? input.validUntil)
+      outboundRecord = {
+        personalContext: { ...host.personalContext },
+        id,
+        source: input.source,
+        level: input.level,
+        title: input.title,
+        body: input.body,
+        createdAt: now,
+        updatedAt: now,
+        readState: "unseen",
+        dedupeKey: input.dedupeKey,
+        groupKey: input.groupKey,
+        count: 1,
+        href: input.href,
+        actions: input.actions,
+        sourceRef: input.sourceRef,
+        pluginId: input.pluginId,
+        projectId,
+        icon: input.icon,
+        directed: input.directed === true,
+        deliveredVia: ["center"],
+        expiresAt,
+        meta: input.meta,
+        logicalKey: input.logicalKey,
+        category: input.category,
+        presentation: input.presentation,
+        correlationId: input.operationKey,
+        scopeKey: cachedNotificationScopeKey(
+          input.scopeHint?.workspaceId ?? projectId,
+          input.scopeHint?.businessProjectId
+        ),
+      }
+      localRecord = deps.projectLocal ? await deps.projectLocal(outboundRecord) : outboundRecord
+      await deps.db.putNotification(localRecord)
+    }
+
+    if (input.operationKey) {
+      const opMap = getOperationMap(deps.db)
+      opMap.set(input.operationKey, localRecord.id)
+      if (opMap.size > 1024) {
+        const oldest = opMap.keys().next().value
+        if (oldest !== undefined) opMap.delete(oldest)
+      }
+    }
+
+    return {
+      alreadyHandledId: undefined,
+      outboundRecord,
+      record: localRecord,
+      bumpStillSnoozed,
+    } as const
+  })
+
+  if (persistedOutcome.alreadyHandledId !== undefined) {
+    return persistedOutcome.alreadyHandledId
+  }
+
+  let { record } = persistedOutcome
+  const { outboundRecord, bumpStillSnoozed } = persistedOutcome
+
+  // When a snoozed item receives a coalesced bump while `snoozeAutoWakeOnActivity`
+  // is false, keep it quiet in the center rather than firing interruptive channels (F15).
+  if (bumpStillSnoozed) {
+    decision = { channels: ["center"], suppressedByDnd: false }
+  }
+
+  // Wake snoozed siblings sharing the same `groupKey` when enabled (F15).
+  if (input.groupKey && prefs.snoozeAutoWakeOnActivity && deps.db.listByGroupKey) {
+    try {
+      const groupRows = await deps.db.listByGroupKey(input.groupKey)
+      const woken = selectAutoWake(groupRows, now, prefs).filter((r) => r.id !== record.id)
+      for (const sibling of woken) {
+        const wokenRecord: NotificationRecord = { ...sibling, snoozedUntil: undefined }
+        await deps.db.patchNotification(sibling.id, { snoozedUntil: undefined })
+        deps.onRecord?.(wokenRecord, { channels: ["center"], suppressedByDnd: false })
+      }
+    } catch (err) {
+      console.warn("notify: group auto-wake failed", err)
+    }
+  }
+
+  // 3. Fan out (center is already persisted above).
+  const delivered: NotificationChannel[] = ["center"]
+  for (const channel of decision.channels) {
+    if (channel === "center") continue
+    if (channel === "toast" && deps.toast) {
+      if (await runSafely("toast", () => deps.toast!(record))) delivered.push("toast")
+    } else if (channel === "os" && deps.osNotify) {
+      let permitted = true
+      if (deps.isOsPermitted) {
+        try {
+          permitted = await deps.isOsPermitted()
+        } catch (err) {
+          console.warn("notify: os permission check failed", err)
+          permitted = false
+        }
+      }
+      if (permitted) {
+        if (
+          await runSafely("os", () =>
+            deps.osNotify!({
+              title: record.title,
+              body: record.body,
+              href: record.href,
+              ...(prefs.sound === false ? { silent: true } : {}),
+            })
+          )
+        ) {
+          delivered.push("os")
+        }
+      }
+    } else if (channel === "push" && deps.push) {
+      if (await runSafely("push", () => deps.push!(record))) delivered.push("push")
+    } else if (channel === "im" && deps.imDeliver) {
+      if (await runSafelyIm(() => deps.imDeliver!(outboundRecord))) delivered.push("im")
+    }
+  }
+
+  // 4. Record honest `deliveredVia` diagnostics when additional channels succeeded (N06).
+  if (
+    delivered.length !== record.deliveredVia.length ||
+    delivered.some((ch, idx) => record.deliveredVia[idx] !== ch)
+  ) {
+    record = { ...record, deliveredVia: delivered }
+    await deps.db.patchNotification(record.id, { deliveredVia: delivered })
   }
 
   // 5. Reactive store.

@@ -9,6 +9,12 @@ jest.mock("next-intl", () => ({
 const counts = { directedUnread: 0, ambientUnseen: 0 }
 jest.mock("@/hooks/notifications/use-notifications", () => ({ useNotifications: () => counts }))
 
+let mockBadgeEnabled = true
+jest.mock("@/stores/settings", () => ({
+  useSettingsStore: (sel: (s: unknown) => unknown) =>
+    sel({ settings: { notificationPreferences: { badge: mockBadgeEnabled } } }),
+}))
+
 // Stub the heavy center so the bell test stays focused on the badge/trigger.
 jest.mock("./notification-center", () => ({
   NotificationCenter: ({ onNavigate }: { onNavigate?: () => void }) => (
@@ -25,6 +31,7 @@ import { NotificationBell } from "./notification-bell"
 beforeEach(() => {
   counts.directedUnread = 0
   counts.ambientUnseen = 0
+  mockBadgeEnabled = true
 })
 
 it("shows no badge when there is nothing unread", () => {
@@ -104,4 +111,13 @@ it("stops answering center requests once unmounted", () => {
   const { unmount } = render(<NotificationBell />)
   unmount()
   expect(requestNotificationCenter()).toBe(false)
+})
+
+it("hides both numeric and ambient dot badges when notificationPreferences.badge is false (F17)", () => {
+  mockBadgeEnabled = false
+  counts.directedUnread = 4
+  counts.ambientUnseen = 2
+  render(<NotificationBell />)
+  expect(screen.queryByTestId("notification-badge-count")).not.toBeInTheDocument()
+  expect(screen.queryByTestId("notification-badge-dot")).not.toBeInTheDocument()
 })

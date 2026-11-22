@@ -1,10 +1,17 @@
 /** @jest-environment jsdom */
-import { checkNotificationPermission, ensureNotificationPermission, notify } from "./notification"
+import {
+  checkNotificationPermission,
+  ensureNotificationPermission,
+  notify,
+  onNotificationAction,
+} from "./notification"
 
+const mockOnAction = jest.fn()
 jest.mock("@tauri-apps/plugin-notification", () => ({
   isPermissionGranted: jest.fn(),
   requestPermission: jest.fn(),
   sendNotification: jest.fn(),
+  onAction: (...args: unknown[]) => mockOnAction(...args),
 }))
 
 import {
@@ -110,6 +117,25 @@ describe("lib/tauri/notification", () => {
       await expect(checkNotificationPermission()).resolves.toBe("default")
       expect(warnSpy).toHaveBeenCalledWith("checkNotificationPermission failed", expect.any(Error))
     })
+
+    it("surfaces denied when Web Notification.permission reports denied", async () => {
+      setTauri(true)
+      mockedIsGranted.mockResolvedValue(false)
+      const prev = globalThis.Notification
+      Object.defineProperty(globalThis, "Notification", {
+        configurable: true,
+        value: { permission: "denied" },
+      })
+      try {
+        await expect(checkNotificationPermission()).resolves.toBe("denied")
+      } finally {
+        if (prev) {
+          Object.defineProperty(globalThis, "Notification", { configurable: true, value: prev })
+        } else {
+          Reflect.deleteProperty(globalThis, "Notification")
+        }
+      }
+    })
   })
 
   describe("notify", () => {
@@ -131,13 +157,33 @@ describe("lib/tauri/notification", () => {
       expect(mockedSend).toHaveBeenCalledWith(opts)
     })
 
-    it("logs and swallows errors from sendNotification", async () => {
+    it("logs and rethrows errors from sendNotification so deliveredVia stays honest (N06)", async () => {
       setTauri(true)
       mockedSend.mockImplementation(() => {
         throw new Error("notif boom")
       })
-      await expect(notify("x")).resolves.toBeUndefined()
+      await expect(notify("x")).rejects.toThrow("notif boom")
       expect(warnSpy).toHaveBeenCalledWith("notify failed", expect.any(Error))
+    })
+  })
+
+  describe("onNotificationAction", () => {
+    it("routes internal app paths and ignores protocol-relative URLs (F18)", async () => {
+      setTauri(true)
+      let cb: ((n: { extra?: Record<string, unknown> }) => void) | null = null
+      const unregister = jest.fn()
+      mockOnAction.mockImplementationOnce(async (fn: typeof cb) => {
+        cb = fn
+        return { unregister }
+      })
+      const handler = jest.fn()
+      const stop = await onNotificationAction(handler)
+      cb?.({ extra: { route: "//evil.example" } })
+      cb?.({ extra: { route: "/inbox" } })
+      expect(handler).toHaveBeenCalledTimes(1)
+      expect(handler).toHaveBeenCalledWith("/inbox")
+      stop?.()
+      expect(unregister).toHaveBeenCalledTimes(1)
     })
   })
 })

@@ -14,6 +14,8 @@ import { toast } from "sonner"
 import type { NotificationInput, NotificationRecord } from "@/types/notifications"
 import {
   findByDedupeKey,
+  findByOperationKey,
+  listByGroupKey,
   putNotification,
   patchNotification,
   pruneNotifications,
@@ -35,6 +37,7 @@ import { useSettingsStore } from "@/stores/settings"
 import { resolveUserTimeZone } from "@/lib/profile/timezone"
 import { checkNotificationPermission, notify as tauriNotify } from "@/lib/tauri/notification"
 import {
+  SILENT_CHANNEL_ID,
   checkPermission,
   schedule,
   subscribeNotificationPermissionGranted,
@@ -44,6 +47,8 @@ import { transport } from "@/lib/tauri/transport-instance"
 
 const dbPort: NotifyDbPort = {
   findByDedupeKey,
+  findByOperationKey,
+  listByGroupKey,
   putNotification,
   patchNotification,
   pruneNotifications,
@@ -88,9 +93,19 @@ function allocateLocalNotificationId(): number {
   return nextLocalNotificationId
 }
 
-async function hostNotify(opts: { title: string; body?: string; href?: string }): Promise<void> {
+async function hostNotify(opts: {
+  title: string
+  body?: string
+  href?: string
+  silent?: boolean
+}): Promise<void> {
   if (detectPlatform() !== "mobile") {
-    await tauriNotify({ title: opts.title, body: opts.body })
+    await tauriNotify({
+      title: opts.title,
+      body: opts.body,
+      ...(opts.href ? { extra: { route: opts.href } } : {}),
+      ...(opts.silent ? { sound: "" } : {}),
+    })
     return
   }
 
@@ -99,6 +114,7 @@ async function hostNotify(opts: { title: string; body?: string; href?: string })
       id: allocateLocalNotificationId(),
       title: opts.title,
       body: opts.body ?? "",
+      ...(opts.silent ? { channelId: SILENT_CHANNEL_ID || "cognia-silent", sound: "" } : {}),
       extra: opts.href ? { route: opts.href } : undefined,
     },
   ])
@@ -132,6 +148,31 @@ async function pushToCompanions(record: NotificationRecord): Promise<void> {
   }
 }
 
+const utf8Encoder = new TextEncoder()
+
+/**
+ * Truncate `input` cleanly on codepoint boundaries so its UTF-8 byte length is
+ * at most `maxBytes` (matching Rust `remote_notification_publish`'s `.len()`
+ * byte limits — N05).
+ */
+export function truncateUtf8Bytes(input: string, maxBytes: number): string {
+  if (utf8Encoder.encode(input).byteLength <= maxBytes) return input
+  let out = ""
+  let used = 0
+  for (const ch of input) {
+    const bytes = utf8Encoder.encode(ch).byteLength
+    if (used + bytes > maxBytes) break
+    out += ch
+    used += bytes
+  }
+  return out
+}
+
+function sanitizePrintableUtf8(input: string, maxBytes: number): string {
+  const cleaned = input.replace(/[\p{Cc}]/gu, " ").trim()
+  return truncateUtf8Bytes(cleaned, maxBytes)
+}
+
 const recentlyPublished = new Set<string>()
 
 /**
@@ -151,18 +192,23 @@ export async function publishRemoteNotification(record: NotificationRecord): Pro
   // still reach paired companions.
   const occurrenceKey = `${record.id}:${record.count ?? 1}`
   if (recentlyPublished.has(occurrenceKey)) return
+  const safeId = sanitizePrintableUtf8(record.id, 128)
+  const safeTitle = sanitizePrintableUtf8(record.title, 160) || "Notification"
+  const rawBody = record.body && record.body.trim().length > 0 ? record.body : safeTitle
+  const safeBody = truncateUtf8Bytes(rawBody, 2_000) || safeTitle
+  const safeHref =
+    record.href &&
+    record.href.startsWith("/") &&
+    !record.href.startsWith("//") &&
+    utf8Encoder.encode(record.href).byteLength <= 512
+      ? record.href
+      : undefined
   const payload = {
-    id: record.id,
-    title: record.title.slice(0, 160),
-    body: (record.body && record.body.trim().length > 0 ? record.body : record.title).slice(
-      0,
-      2_000
-    ),
+    id: safeId,
+    title: safeTitle,
+    body: safeBody,
     level: record.level === "critical" ? "error" : record.level,
-    href:
-      record.href && record.href.startsWith("/") && !record.href.startsWith("//")
-        ? record.href
-        : undefined,
+    href: safeHref,
     source: record.source,
   }
   await assertPersonalSink(
@@ -189,8 +235,36 @@ export async function publishRemoteNotification(record: NotificationRecord): Pro
  */
 const FUNCTIONAL_TOAST_DURATION_MS = 8_000
 
+function playNotificationChime(): void {
+  if (typeof window === "undefined") return
+  const prefs = resolvePreferences(useSettingsStore.getState().settings?.notificationPreferences)
+  if (!prefs.sound) return
+  try {
+    const AudioCtx =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!AudioCtx) return
+    const ctx = new AudioCtx()
+    const osc = ctx.createOscillator()
+    const gain = ctx.createGain()
+    osc.type = "sine"
+    osc.frequency.value = 880
+    gain.gain.value = 0.04
+    osc.connect(gain)
+    gain.connect(ctx.destination)
+    osc.start()
+    osc.stop(ctx.currentTime + 0.08)
+    setTimeout(() => {
+      void ctx.close?.()
+    }, 150)
+  } catch {
+    /* WebAudio blocked or unavailable — non-fatal */
+  }
+}
+
 /** Map a record to a sonner toast, wiring its first action button. */
 function showToast(rec: NotificationRecord): void {
+  playNotificationChime()
   // Functional toasts claim their producers through the registry; everything
   // else keeps the plain title + description treatment below.
   if (resolveFunctionalToastFactory(rec)) {

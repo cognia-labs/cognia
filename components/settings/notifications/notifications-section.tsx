@@ -141,13 +141,15 @@ export function NotificationsSection() {
               ? t("osPermissionGranted")
               : permState === "denied"
                 ? t("osPermissionDenied")
-                : t("osPermissionHint")}
+                : permState === "unsupported"
+                  ? t("osPermissionUnsupported")
+                  : t("osPermissionHint")}
           </p>
         </div>
         <Button
           variant="outline"
           size="sm"
-          disabled={requesting || permState === "granted"}
+          disabled={requesting || permState === "granted" || permState === "unsupported"}
           onClick={() => void request()}
         >
           {permState === "granted" ? t("osPermissionEnabled") : t("osPermissionEnable")}

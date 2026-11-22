@@ -182,6 +182,15 @@ it("shows enabled state when permission is granted", () => {
   expect(screen.getByText("settings.notifications.osPermissionGranted")).toBeInTheDocument()
 })
 
+it("disables the OS permission button and explains when unsupported in browser (F23)", () => {
+  permission.state = "unsupported"
+  render(<NotificationsSection />)
+  expect(screen.getByText("settings.notifications.osPermissionUnsupported")).toBeInTheDocument()
+  expect(
+    screen.getByRole("button", { name: "settings.notifications.osPermissionEnable" })
+  ).toBeDisabled()
+})
+
 it("reset restores the default preferences", async () => {
   render(<NotificationsSection />)
   await userEvent.click(screen.getByRole("button", { name: /resetDefaults/ }))

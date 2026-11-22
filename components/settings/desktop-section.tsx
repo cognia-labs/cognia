@@ -226,11 +226,17 @@ export function DesktopSection() {
       toast.warning(t("notificationDenied"))
       return
     }
-    await notify({
-      title: t("notificationTitle"),
-      body: t("notificationBody"),
-    })
-    loggers.app.info("desktop.testNotification")
+    try {
+      await notify({
+        title: t("notificationTitle"),
+        body: t("notificationBody"),
+      })
+      loggers.app.info("desktop.testNotification")
+    } catch (err) {
+      const errorText = err instanceof Error ? err.message : String(err)
+      loggers.app.error("desktop.testNotificationFailed", err)
+      toast.error(errorText)
+    }
   }
 
   const handlePing = async () => {

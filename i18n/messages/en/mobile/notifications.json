@@ -8,6 +8,8 @@
     "title": "Enable background reminders"
   },
   "preferences": {
+    "appBadge": "App icon badge",
+    "appBadgeHelp": "Show the unread count on the app icon.",
     "badge": "Unread badge",
     "badgeHelp": "Show a count badge on the app icon and tab.",
     "behaviourTitle": "Behaviour",

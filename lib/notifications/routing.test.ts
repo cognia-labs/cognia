@@ -136,6 +136,52 @@ describe("resolveChannels", () => {
     const d = resolveChannels({ source: "connector", level: "warning" }, prefs, 0, "UTC")
     expect(d.channels).not.toContain("os")
   })
+
+  it("presentation 'silent' or 'badge' stays center-only even on critical (F16 / N03)", () => {
+    expect(
+      resolveChannels(
+        { source: "workflow", level: "critical", presentation: "silent" },
+        base(),
+        0,
+        "UTC"
+      ).channels
+    ).toEqual(["center"])
+    expect(
+      resolveChannels(
+        { source: "workflow", level: "critical", presentation: "badge" },
+        base(),
+        0,
+        "UTC"
+      ).channels
+    ).toEqual(["center"])
+  })
+
+  it("disallowChannels strips forbidden surfaces even on critical (N01 / N03)", () => {
+    const inboundPush = resolveChannels(
+      {
+        source: "workflow",
+        level: "critical",
+        channels: ["center"],
+        disallowChannels: ["toast", "os", "push", "im"],
+      },
+      base(),
+      0,
+      "UTC"
+    )
+    expect(inboundPush.channels).toEqual(["center"])
+
+    const remoteFrame = resolveChannels(
+      {
+        source: "issue",
+        level: "critical",
+        disallowChannels: ["push", "im"],
+      },
+      base({ globalDefaultChannels: ["center", "toast", "os", "push", "im"] }),
+      0,
+      "UTC"
+    )
+    expect(remoteFrame.channels).toEqual(["center", "toast", "os"])
+  })
 })
 
 describe("resolveChannels — per-workspace overrides (ADR-0204)", () => {

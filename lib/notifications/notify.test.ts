@@ -122,6 +122,12 @@ function makeDb(): NotifyDbPort & {
       )
       return hits.sort((a, b) => b.updatedAt - a.updatedAt)[0]
     },
+    async findByOperationKey(opKey) {
+      return [...rows.values()].find((r) => r.correlationId === opKey)
+    },
+    async listByGroupKey(groupKey) {
+      return [...rows.values()].filter((r) => r.groupKey === groupKey)
+    },
     async putNotification(rec) {
       rows.set(rec.id, rec)
     },
@@ -537,5 +543,174 @@ describe("per-workspace routing (ADR-0204)", () => {
       personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
     })
     expect(resolveSessionWorkspace).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("notify — audit regressions (F01, F14, F15, F16, N06)", () => {
+  const host = {
+    personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
+  }
+
+  it("persists the center record BEFORE external fan-out and survives a throwing permission bridge (F01)", async () => {
+    let sawPersistedDuringToast = false
+    const deps = baseDeps({
+      isOsPermitted: () => {
+        throw new Error("permission bridge crashed")
+      },
+      osNotify: jest.fn(),
+    })
+    deps.toast = () => {
+      sawPersistedDuringToast = deps.db.rows.has("fixed-id")
+    }
+    const id = await notify(
+      { source: "system", level: "warning", title: "Durable first" },
+      deps,
+      host
+    )
+    expect(sawPersistedDuringToast).toBe(true)
+    expect(deps.db.rows.get(id)?.deliveredVia).toEqual(["center", "toast"])
+  })
+
+  it("serializes concurrent calls sharing a dedupeKey into 1 row with count=2 (F14)", async () => {
+    const deps = baseDeps()
+    let seq = 0
+    deps.newId = () => `race-${seq++}`
+    const origFind = deps.db.findByDedupeKey.bind(deps.db)
+    deps.db.findByDedupeKey = async (k, since) => {
+      await new Promise((r) => setTimeout(r, 5))
+      return origFind(k, since)
+    }
+
+    const [a, b] = await Promise.all([
+      notify(
+        { source: "connector", level: "info", title: "one", dedupeKey: "same-key" },
+        deps,
+        host
+      ),
+      notify(
+        { source: "connector", level: "info", title: "two", dedupeKey: "same-key" },
+        deps,
+        host
+      ),
+    ])
+    expect(a).toBe("race-0")
+    expect(b).toBe("race-0")
+    expect(deps.db.rows.size).toBe(1)
+    expect(deps.db.rows.get("race-0")?.count).toBe(2)
+  })
+
+  it("keeps snoozed rows quiet on bump when snoozeAutoWakeOnActivity is false, and wakes group siblings when true (F15)", async () => {
+    const toast = jest.fn()
+    const depsOff = baseDeps({
+      toast,
+      loadPrefs: () =>
+        resolvePreferences({
+          globalDefaultChannels: ["center", "toast"],
+          snoozeAutoWakeOnActivity: false,
+        }),
+    })
+    await notify(
+      { source: "connector", level: "warning", title: "m1", dedupeKey: "dk-1" },
+      depsOff,
+      host
+    )
+    await depsOff.db.patchNotification("fixed-id", { snoozedUntil: 99_000, readState: "read" })
+    toast.mockClear()
+
+    await notify(
+      { source: "connector", level: "warning", title: "m2", dedupeKey: "dk-1" },
+      depsOff,
+      host
+    )
+    expect(depsOff.db.rows.get("fixed-id")?.snoozedUntil).toBe(99_000)
+    expect(depsOff.db.rows.get("fixed-id")?.readState).toBe("read")
+    expect(toast).not.toHaveBeenCalled()
+
+    // Sibling auto-wake on same groupKey when snoozeAutoWakeOnActivity is true
+    const onRecord = jest.fn()
+    const depsOn = baseDeps({
+      onRecord,
+      loadPrefs: () =>
+        resolvePreferences({
+          globalDefaultChannels: ["center"],
+          snoozeAutoWakeOnActivity: true,
+        }),
+    })
+    let n = 0
+    depsOn.newId = () => `g-${n++}`
+    await notify(
+      { source: "session", level: "info", title: "first", groupKey: "thread-1" },
+      depsOn,
+      host
+    )
+    await depsOn.db.patchNotification("g-0", { snoozedUntil: 99_000 })
+    await notify(
+      { source: "session", level: "info", title: "second", groupKey: "thread-1" },
+      depsOn,
+      host
+    )
+    expect(depsOn.db.rows.get("g-0")?.snoozedUntil).toBeUndefined()
+  })
+
+  it("honours validUntil, silent presentation, and operationKey idempotency (F16)", async () => {
+    const toast = jest.fn()
+    const osNotify = jest.fn()
+    const deps = baseDeps({ toast, osNotify })
+    let n = 0
+    deps.newId = () => `v2-${n++}`
+
+    // Expired validUntil drops before persistence and fan-out
+    const expiredId = await notify(
+      { source: "system", level: "critical", title: "Stale", validUntil: 10_000 },
+      deps,
+      host
+    )
+    expect(expiredId).toBe("")
+    expect(deps.db.rows.size).toBe(0)
+    expect(toast).not.toHaveBeenCalled()
+
+    // Silent presentation suppresses toast + OS even on critical
+    const silentId = await notify(
+      {
+        source: "system",
+        level: "critical",
+        title: "Quiet audit",
+        presentation: "silent",
+        validUntil: 50_000,
+        operationKey: "op-unique-1",
+      },
+      deps,
+      host
+    )
+    expect(silentId).toBe("v2-0")
+    expect(deps.db.rows.get(silentId)?.expiresAt).toBe(50_000)
+    expect(toast).not.toHaveBeenCalled()
+    expect(osNotify).not.toHaveBeenCalled()
+
+    // Duplicate operationKey collapses to the existing record id
+    const retryId = await notify(
+      {
+        source: "system",
+        level: "critical",
+        title: "Quiet audit retry",
+        operationKey: "op-unique-1",
+      },
+      deps,
+      host
+    )
+    expect(retryId).toBe("v2-0")
+    expect(deps.db.rows.size).toBe(1)
+  })
+
+  it("omits failed OS and skipped IM channels from deliveredVia (N06)", async () => {
+    const deps = baseDeps({
+      loadPrefs: () => resolvePreferences({ globalDefaultChannels: ["center", "os", "im"] }),
+      osNotify: () => {
+        throw new Error("native send failed")
+      },
+      imDeliver: async () => false,
+    })
+    const id = await notify({ source: "connector", level: "warning", title: "Test" }, deps, host)
+    expect(deps.db.rows.get(id)?.deliveredVia).toEqual(["center"])
   })
 })

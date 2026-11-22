@@ -267,6 +267,13 @@ export function NotificationPreferencesSection() {
           testid="notification-badge"
         />
         <BiometricRow
+          label={t("appBadge")}
+          help={t("appBadgeHelp")}
+          checked={prefs.appBadge}
+          onChange={(v) => patch({ appBadge: v })}
+          testid="notification-app-badge"
+        />
+        <BiometricRow
           label={t("focusAware")}
           help={t("focusAwareHelp")}
           checked={prefs.connectorFocusAware}

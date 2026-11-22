@@ -30669,6 +30669,8 @@
         "title": "启用后台提醒"
       },
       "preferences": {
+        "appBadge": "应用图标角标",
+        "appBadgeHelp": "在应用图标上显示未读计数。",
         "badge": "未读角标",
         "badgeHelp": "在应用图标和标签上显示未读计数。",
         "behaviourTitle": "行为",
@@ -56125,6 +56127,7 @@
       "osPermissionGranted": "原生通知已启用。",
       "osPermissionHint": "允许 Cognia 显示原生桌面通知。",
       "osPermissionLabel": "系统通知",
+      "osPermissionUnsupported": "系统原生通知仅在桌面端或移动端应用中可用。",
       "perSourceHint": "关闭某来源会静音其 toast/桌面/推送——它仍会出现在中心历史中。",
       "perSourceLabel": "来源",
       "resetDefaults": "恢复默认",

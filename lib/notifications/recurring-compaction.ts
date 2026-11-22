@@ -28,9 +28,11 @@
 
 import type { NotificationRecord } from "@/types/notifications"
 import type { ScheduledTask } from "@/types/scheduler"
+import { activeDatabaseName } from "@/lib/db/schema"
 import { cascadeReadState } from "./read-state"
 
-const TASK_EVENT_KEY = /^task:(.+?):(start|progress|complete|error|auto-paused)(?::(.+))?$/
+const TASK_EVENT_KEY =
+  /^task:(.+?):(start|progress|complete|error|auto-paused|needs-approval)(?::(.+))?$/
 const DUE_KEY = /^pet-scheduled-due:(.+)$/
 const ROUTINE_EVENTS = new Set(["start", "progress", "complete", "due"])
 
@@ -39,7 +41,7 @@ export interface RecurringIdentity {
   /** Canonical coalescing key the producer writes today. */
   key: string
   taskId: string
-  event: "start" | "progress" | "complete" | "error" | "auto-paused" | "due"
+  event: "start" | "progress" | "complete" | "error" | "auto-paused" | "needs-approval" | "due"
 }
 
 /** Map a row to its recurring source, or `undefined` for anything else. */
@@ -208,17 +210,30 @@ async function defaultDeps(): Promise<CompactionDeps> {
   }
 }
 
-let compaction: Promise<CompactionResult> | null = null
+const compactionByScope = new Map<string, Promise<CompactionResult>>()
+
+function currentCompactionKey(hasCustomDeps: boolean): string {
+  if (hasCustomDeps) return "__custom__"
+  try {
+    // Key by the active database partition so switching accounts compacts the
+    // newly unlocked account's notification backlog too (A06).
+    return activeDatabaseName()
+  } catch {
+    return "__default__"
+  }
+}
 
 /**
- * Run the backlog compaction once per app process. Never rejects: a failure
- * leaves the rows as they were (the producers still stop adding new ones).
+ * Run the backlog compaction once per database partition. Never rejects: a
+ * failure leaves the rows as they were (the producers still stop adding new ones).
  */
 export function ensureRecurringNotificationsCompacted(
   deps?: CompactionDeps
 ): Promise<CompactionResult> {
-  if (!compaction) {
-    compaction = (async () => {
+  const key = currentCompactionKey(deps !== undefined)
+  let existing = compactionByScope.get(key)
+  if (!existing) {
+    existing = (async () => {
       try {
         return await compactRecurringNotifications(deps ?? (await defaultDeps()))
       } catch (error) {
@@ -226,11 +241,12 @@ export function ensureRecurringNotificationsCompacted(
         return { archived: 0, updated: 0 }
       }
     })()
+    compactionByScope.set(key, existing)
   }
-  return compaction
+  return existing
 }
 
 /** Test hook: forget the once-per-process result. */
 export function __resetRecurringCompactionForTesting(): void {
-  compaction = null
+  compactionByScope.clear()
 }

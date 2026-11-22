@@ -241,6 +241,13 @@ describe("NotificationPreferencesSection", () => {
     expect(lastPrefs()).toEqual(expect.objectContaining({ sound: false }))
   })
 
+  it("toggling appBadge off persists appBadge:false while keeping badge:true (F17)", async () => {
+    render(<NotificationPreferencesSection />)
+    fireEvent.click(screen.getByTestId("notification-app-badge"))
+    await Promise.resolve()
+    expect(lastPrefs()).toEqual(expect.objectContaining({ appBadge: false, badge: true }))
+  })
+
   it("muting a source writes a per-source override", async () => {
     render(<NotificationPreferencesSection />)
     fireEvent.click(screen.getByTestId("notification-source-scheduler"))

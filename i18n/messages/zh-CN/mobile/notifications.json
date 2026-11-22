@@ -8,6 +8,8 @@
     "title": "启用后台提醒"
   },
   "preferences": {
+    "appBadge": "应用图标角标",
+    "appBadgeHelp": "在应用图标上显示未读计数。",
     "badge": "未读角标",
     "badgeHelp": "在应用图标和标签上显示未读计数。",
     "behaviourTitle": "行为",
