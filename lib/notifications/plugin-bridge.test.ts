@@ -1,4 +1,4 @@
-const mockDispatchPluginAction = jest.fn(() => false)
+const mockDispatchPluginAction = jest.fn((..._args: unknown[]) => false)
 jest.mock("./runtime", () => ({ notify: jest.fn().mockResolvedValue("center-id") }))
 jest.mock("./action-registry", () => ({ registerNotificationCommand: jest.fn(() => () => {}) }))
 jest.mock("@/lib/plugin/api/notification-api", () => ({

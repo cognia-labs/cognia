@@ -38,6 +38,7 @@ import {
 import { notify } from "@/lib/notifications/runtime"
 import { cascadeReadState } from "@/lib/notifications/read-state"
 import { snoozeUntil } from "@/lib/notifications/snooze"
+import { useNotificationStore } from "@/stores/notifications/notification-store"
 import type {
   NotificationLevel,
   NotificationReadState,
@@ -197,6 +198,9 @@ registerNodeExecutor({
     if (snoozeMs !== undefined && snoozeMs > 0) {
       const until = snoozeUntil(now, snoozeMs)
       await patchNotification(notificationId, { snoozedUntil: until })
+      if (useNotificationStore.getState().hydrated) {
+        await useNotificationStore.getState().hydrate()
+      }
       return { output: { notificationId, snoozedUntil: until, readState: record.readState } }
     }
 
@@ -210,7 +214,10 @@ registerNodeExecutor({
     // done implies both, and a target below the current state is a no-op patch
     // rather than a regression.
     const patch = cascadeReadState(record, target as Exclude<NotificationReadState, "unseen">, now)
-    if (Object.keys(patch).length > 0) await patchNotification(notificationId, patch)
+    if (Object.keys(patch).length > 0) {
+      await patchNotification(notificationId, patch)
+      useNotificationStore.getState().ingest({ ...record, ...patch })
+    }
     return {
       output: {
         notificationId,

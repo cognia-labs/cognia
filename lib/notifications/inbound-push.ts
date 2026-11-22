@@ -37,16 +37,20 @@ export function pushToInput(delivery: PushDelivery) {
     ? (rawLevel as NotificationLevel)
     : "info"
   // APNs/FCM presents background delivery, while Capacitor presentationOptions
-  // presents foreground delivery. The unified pipe records both without
-  // adding a second in-app toast.
+  // presents foreground delivery. Force center-only (`disallowChannels`) so
+  // even `critical` inbound pushes never trigger duplicate toasts or OS banners (N03).
   const channels: NotificationChannel[] = ["center"]
+  const rawHref = str(delivery.data?.href)
+  const href = rawHref && rawHref.startsWith("/") && !rawHref.startsWith("//") ? rawHref : undefined
   return {
     source,
     level,
     title,
     body: delivery.title ? delivery.body : undefined,
-    href: str(delivery.data?.href),
+    href,
     channels,
+    disallowChannels: ["toast", "os", "push", "im"] as const,
+    ...(notificationId ? { operationKey: `push:${notificationId}` } : {}),
     dedupeKey: groupingKey,
     groupKey: groupingKey,
     sourceRef: conversationKey ? { kind: "conversation", id: conversationKey } : undefined,

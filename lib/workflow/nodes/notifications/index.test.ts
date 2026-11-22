@@ -12,6 +12,7 @@ jest.mock("@/lib/notifications/runtime", () => ({
 }))
 
 import { getNotification, putNotification } from "@/lib/db/notifications"
+import { useNotificationStore } from "@/stores/notifications/notification-store"
 import type { NotificationRecord } from "@/types/notifications"
 import "."
 import { getExecutor } from "../registry"
@@ -176,13 +177,22 @@ describe("action.notify.resolve", () => {
     expect(out).toMatchObject({ readState: "done", changed: false })
   })
 
-  it("snoozes instead of changing the read state when a duration is given", async () => {
-    await putNotification(record({ readState: "unseen" }))
+  it("snoozes instead of changing the read state when a duration is given, syncing the store (F24)", async () => {
+    const row = record({ readState: "unseen", directed: true })
+    await putNotification(row)
+    useNotificationStore.setState({
+      items: [row],
+      directedUnread: 1,
+      ambientUnseen: 1,
+      hydrated: true,
+    })
     const out = (await run("action.notify.resolve", { notificationId: "n1", snoozeMs: 60_000 }))
       .output as Record<string, unknown>
     expect(out).toMatchObject({ readState: "unseen" })
     expect(out.snoozedUntil).toBeGreaterThan(Date.now())
     expect((await getNotification("n1"))?.readState).toBe("unseen")
+    expect(useNotificationStore.getState().items).toHaveLength(0)
+    expect(useNotificationStore.getState().directedUnread).toBe(0)
   })
 
   it("refuses unseen as a target, and an unknown id, by name", async () => {

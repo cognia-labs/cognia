@@ -29,7 +29,12 @@ describe("dispatchNotificationCommand", () => {
     registerNotificationCommand("open", (ctx) => {
       seen.push(ctx)
     })
-    await dispatchNotificationCommand({ notificationId: "n1", command: "open", args: { x: 1 } })
+    const res = await dispatchNotificationCommand({
+      notificationId: "n1",
+      command: "open",
+      args: { x: 1 },
+    })
+    expect(res).toEqual({ ok: true })
     expect(seen).toEqual([{ notificationId: "n1", command: "open", args: { x: 1 } }])
   })
 
@@ -39,22 +44,39 @@ describe("dispatchNotificationCommand", () => {
       await Promise.resolve()
       done = true
     })
-    await dispatchNotificationCommand({ notificationId: "n", command: "async" })
+    await expect(
+      dispatchNotificationCommand({ notificationId: "n", command: "async" })
+    ).resolves.toEqual({
+      ok: true,
+    })
     expect(done).toBe(true)
   })
 
-  it("no-ops (no throw) on an unknown command", async () => {
+  it("reports failure (without throwing) on an unknown command (F20)", async () => {
     await expect(
       dispatchNotificationCommand({ notificationId: "n", command: "missing" })
-    ).resolves.toBeUndefined()
+    ).resolves.toEqual({
+      ok: false,
+      error: expect.stringContaining("missing"),
+    })
   })
 
-  it("swallows handler errors", async () => {
+  it("reports failure (without throwing) when handler throws or returns false (F20)", async () => {
     registerNotificationCommand("boom", () => {
       throw new Error("nope")
     })
     await expect(
       dispatchNotificationCommand({ notificationId: "n", command: "boom" })
-    ).resolves.toBeUndefined()
+    ).resolves.toEqual({
+      ok: false,
+      error: "nope",
+    })
+    registerNotificationCommand("decline", () => false)
+    await expect(
+      dispatchNotificationCommand({ notificationId: "n", command: "decline" })
+    ).resolves.toEqual({
+      ok: false,
+      error: expect.any(String),
+    })
   })
 })

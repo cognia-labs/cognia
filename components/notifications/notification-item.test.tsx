@@ -84,22 +84,43 @@ it("clicking the body calls onOpen", async () => {
   expect(h.onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: "n1" }))
 })
 
-it("renders and fires inline action buttons", async () => {
-  const h = setup({
-    actions: [
-      { id: "a", label: "Approve", command: "approve", variant: "primary" },
-      { id: "b", label: "Later", command: "later", variant: "secondary" },
-    ],
-  })
-  const primaryAction = screen.getByRole("button", { name: "Approve" })
-  expect(primaryAction).toHaveAttribute("data-variant", "default")
-  expect(screen.getByRole("button", { name: "Later" })).toHaveAttribute("data-variant", "outline")
-  await userEvent.click(primaryAction)
-  expect(h.onAction).toHaveBeenCalledWith(
-    expect.objectContaining({ id: "n1" }),
-    "approve",
-    undefined
+it("renders up to 3 inline action buttons and surfaces an inline error while keeping failed actions retryable (F20)", async () => {
+  const onAction = jest
+    .fn<Promise<boolean>, [NotificationRecord, string, Record<string, unknown> | undefined]>()
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true)
+
+  render(
+    <NotificationItem
+      record={rec({
+        actions: [
+          { id: "a", label: "Approve", command: "approve", variant: "primary" },
+          { id: "b", label: "Reject", command: "reject", variant: "secondary" },
+          { id: "c", label: "Defer", command: "defer", variant: "secondary" },
+        ],
+      })}
+      onOpen={jest.fn()}
+      onMarkRead={jest.fn()}
+      onMarkDone={jest.fn()}
+      onSnooze={jest.fn()}
+      onRemove={jest.fn()}
+      onAction={onAction}
+    />
   )
+
+  expect(screen.getByRole("button", { name: "Approve" })).toHaveAttribute("data-variant", "default")
+  expect(screen.getByRole("button", { name: "Reject" })).toHaveAttribute("data-variant", "outline")
+  expect(screen.getByRole("button", { name: "Defer" })).toBeInTheDocument()
+
+  await userEvent.click(screen.getByRole("button", { name: "Approve" }))
+  expect(await screen.findByTestId("notification-action-error")).toHaveTextContent(
+    "notificationCenter.center.actionFailed"
+  )
+  // Retryable after failure:
+  expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled()
+  await userEvent.click(screen.getByRole("button", { name: "Approve" }))
+  expect(onAction).toHaveBeenCalledTimes(2)
+  expect(screen.queryByTestId("notification-action-error")).toBeNull()
 })
 
 it("keeps the row menu visible when requested by a touch surface", () => {

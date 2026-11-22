@@ -58,14 +58,25 @@ export async function handleNotificationActionCallback(
     return false
   }
 
-  // `dispatchNotificationCommand` swallows an unregistered command and a
-  // throwing handler, both of which it logs. That is the right posture here
-  // too: a chat button must not surface a stack trace, and the record stays in
-  // the centre for the operator to answer in the app.
-  await dispatchNotificationCommand({
+  const outcome = await dispatchNotificationCommand({
     notificationId: payload.notificationId,
     command: action.command,
     args: action.args,
   })
+  if (outcome && outcome.ok === false) {
+    await appendAudit({
+      adapterId: input.adapterId,
+      kind: "adapter.error",
+      at: Date.now(),
+      conversationKey: input.conversationKey,
+      reason: "notification_action_failed",
+      fields: {
+        notificationId: payload.notificationId,
+        actionId: payload.actionId,
+        ...(outcome.error ? { error: outcome.error } : {}),
+      },
+    }).catch(() => undefined)
+    return false
+  }
   return true
 }

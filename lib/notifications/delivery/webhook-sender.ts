@@ -225,7 +225,7 @@ export async function sendPendingWebhookIntents(input: {
     })
     if (!claimed) continue
 
-    let preWireTerminal: "cancelled" | "superseded" | "rejected" | null = null
+    let preWireTerminal = null as "cancelled" | "superseded" | "rejected" | null
     let stoppedBeforeWire = false
 
     // A secret-resolution or transport fault inside the executor must not
@@ -440,7 +440,10 @@ export async function prepareWebhookNotificationDelivery(input: {
       target.address
     )
     if (personal.outcome !== "allow") {
-      throw new NotificationDeliveryRejection("personal-withheld", personal.reason)
+      throw new NotificationDeliveryRejection(
+        "personal-withheld",
+        personal.outcome === "withhold" ? personal.reason : "personal-narrow-unsupported"
+      )
     }
   }
 

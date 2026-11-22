@@ -14,6 +14,16 @@ jest.mock("next-intl", () => ({
 const push = jest.fn()
 jest.mock("next/navigation", () => ({ useRouter: () => ({ push }) }))
 
+const toastError = jest.fn()
+jest.mock("sonner", () => ({
+  toast: { error: (...a: unknown[]) => toastError(...a) },
+}))
+
+const listDone = jest.fn().mockResolvedValue([])
+jest.mock("@/lib/db/notifications", () => ({
+  listNotifications: (...a: unknown[]) => listDone(...a),
+}))
+
 const dispatchCmd = jest.fn()
 jest.mock("@/lib/notifications/action-registry", () => ({
   dispatchNotificationCommand: (...a: unknown[]) => dispatchCmd(...a),
@@ -21,11 +31,15 @@ jest.mock("@/lib/notifications/action-registry", () => ({
 
 const hook = {
   items: [] as NotificationRecord[],
+  markSeen: jest.fn(),
   markRead: jest.fn(),
   markDone: jest.fn(),
+  restore: jest.fn().mockResolvedValue(undefined),
   markAllRead: jest.fn(),
   snooze: jest.fn(),
-  remove: jest.fn(),
+  remove: jest.fn().mockResolvedValue(undefined),
+  sourceFilter: undefined as string | undefined,
+  setSourceFilter: jest.fn(),
   refresh: jest.fn().mockResolvedValue(undefined),
 }
 jest.mock("@/hooks/notifications/use-notifications", () => ({ useNotifications: () => hook }))
@@ -51,6 +65,8 @@ function rec(over: Partial<NotificationRecord> = {}): NotificationRecord {
 beforeEach(() => {
   jest.clearAllMocks()
   hook.items = []
+  hook.sourceFilter = undefined
+  listDone.mockResolvedValue([])
 })
 
 it("shows the empty state when there are no notifications", () => {
@@ -104,4 +120,45 @@ it("refresh button re-pulls", async () => {
     screen.getByRole("button", { name: "notificationCenter.center.refresh" })
   )
   expect(hook.refresh).toHaveBeenCalledTimes(2) // mount + click
+})
+
+it("marks visible unseen items seen, filters by source, and restores archived items on mobile (F22, F20)", async () => {
+  const user = userEvent.setup()
+  hook.items = [
+    rec({
+      id: "unseen-1",
+      source: "scheduler",
+      title: "Scheduled",
+      readState: "unseen",
+      actions: [{ id: "act", label: "Run", command: "run.now" }],
+    }),
+    rec({ id: "read-1", source: "connector", title: "Message", readState: "read" }),
+  ]
+  dispatchCmd.mockResolvedValueOnce({ ok: false, error: "nope" })
+  render(<NotificationFeedMobile />)
+
+  expect(hook.markSeen).toHaveBeenCalledWith("unseen-1")
+  expect(hook.markSeen).toHaveBeenCalledTimes(1)
+
+  // Failed action keeps row unread and toasts error (F20):
+  await user.click(screen.getByRole("button", { name: "Run" }))
+  expect(hook.markRead).not.toHaveBeenCalled()
+  expect(toastError).toHaveBeenCalledWith("notificationCenter.center.actionFailed")
+
+  // Source filter dropdown (F22):
+  await user.click(screen.getByRole("button", { name: "notificationCenter.center.filterAll" }))
+  await user.click(
+    await screen.findByRole("menuitemcheckbox", { name: "notificationCenter.sources.scheduler" })
+  )
+  expect(hook.setSourceFilter).toHaveBeenCalledWith("scheduler")
+
+  // Archived view + restore (F22):
+  listDone.mockResolvedValueOnce([
+    rec({ id: "arch-1", title: "Archived mobile", readState: "done" }),
+  ])
+  await user.click(screen.getByRole("button", { name: "notificationCenter.center.archived" }))
+  expect(await screen.findByText("Archived mobile")).toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: "notificationCenter.center.itemActions" }))
+  await user.click(await screen.findByText("notificationCenter.center.restore"))
+  expect(hook.restore).toHaveBeenCalledWith("arch-1")
 })

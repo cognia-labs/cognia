@@ -125,7 +125,23 @@ export function TauriProvider({ children }: { children: React.ReactNode }) {
     // cached image without crossing the IPC boundary.
     void rasterizeAndRegisterTrayIcons()
 
+    let unsubNotificationAction: (() => void) | null = null
+    let unmounted = false
+
     void (async () => {
+      try {
+        const notifMod = await import("@/lib/tauri/notification")
+        if (typeof notifMod.onNotificationAction === "function") {
+          const stop = await notifMod.onNotificationAction((href) => {
+            routerRef.current.push(href)
+          })
+          if (unmounted) stop?.()
+          else unsubNotificationAction = stop
+        }
+      } catch (err) {
+        console.warn("onNotificationAction setup failed", err)
+      }
+
       // Push the saved close behavior into Rust so the window's
       // close-requested handler reflects user intent from the very first
       // close event, not just after they visit Settings → Desktop.
@@ -186,6 +202,11 @@ export function TauriProvider({ children }: { children: React.ReactNode }) {
         console.warn("getLaunchDeepLink failed", err)
       }
     })()
+
+    return () => {
+      unmounted = true
+      unsubNotificationAction?.()
+    }
   }, [])
 
   return <>{children}</>

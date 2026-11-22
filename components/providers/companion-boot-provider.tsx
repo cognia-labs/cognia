@@ -29,6 +29,7 @@ import { syncWithTheme as syncStatusBar } from "@/lib/capacitor/status-bar"
 import { syncWithTheme as syncNavBar } from "@/lib/capacitor/navigation-bar"
 import {
   DEFAULT_CHANNEL_ID as NOTIF_CHANNEL_ID,
+  SILENT_CHANNEL_ID as SILENT_NOTIF_CHANNEL_ID,
   ensureChannel as ensureNotifChannel,
   onAction as onLocalNotifAction,
   subscribeNotificationPermissionGranted,
@@ -678,6 +679,12 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         description: "Pairing, sync, and offline-queue notifications",
         importance: 4,
       })
+      void ensureNotifChannel({
+        id: SILENT_NOTIF_CHANNEL_ID || "cognia-silent",
+        name: "cognia (silent)",
+        description: "Silent notifications when notification sound is disabled",
+        importance: 2,
+      })
 
       // Local-notification taps (backup-due / offline-queue reminders).
       // Schedulers stamp `extra.route` with an in-app path; a tap
@@ -685,7 +692,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       // tap lands on whatever screen was last open.
       const localNotifUnsub = await onLocalNotifAction((action) => {
         const route = action.notification.extra?.route
-        if (typeof route === "string" && route.startsWith("/")) {
+        if (typeof route === "string" && route.startsWith("/") && !route.startsWith("//")) {
           routerRef.current.push(route)
         }
       })
@@ -708,9 +715,23 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
           return
         }
         // A tapped run-approval push opens the page whose approvals card
-        // answers it (ADR-0224 A7).
-        const approvalHref = delivery.foreground ? null : runApprovalTapHref(delivery.data)
-        if (approvalHref) routerRef.current.push(approvalHref)
+        // answers it, and never falls through to an unallowlisted href (ADR-0224 A7).
+        if (
+          typeof delivery.data?.interruptId === "string" &&
+          delivery.data.interruptId.length > 0
+        ) {
+          const approvalHref = delivery.foreground ? null : runApprovalTapHref(delivery.data)
+          if (approvalHref) routerRef.current.push(approvalHref)
+          return
+        }
+        // General deep-link navigation for tapped remote pushes carrying `data.href` (F18).
+        const rawHref =
+          !delivery.foreground && typeof delivery.data?.href === "string"
+            ? delivery.data.href
+            : null
+        if (rawHref && rawHref.startsWith("/") && !rawHref.startsWith("//")) {
+          routerRef.current.push(rawHref)
+        }
       })
       addNativeCleanup(unsubPush)
       if (cancelled) return

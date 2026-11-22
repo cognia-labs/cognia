@@ -63,3 +63,11 @@ it("shows mixed when pending and failed coexist", async () => {
   const badge = await screen.findByTestId("delivery-badge")
   expect(badge).toHaveAttribute("data-status", "mixed")
 })
+
+it("renders delivery-unknown distinctly as unknown instead of lumping it into failed, and ignores expired (F19)", async () => {
+  intents = [{ status: "accepted" }, { status: "delivery-unknown" }, { status: "expired" }]
+  render(<NotificationDeliveryBadge logicalKey="lk" />)
+  const badge = await screen.findByTestId("delivery-badge")
+  expect(badge).toHaveAttribute("data-status", "unknown")
+  expect(badge).toHaveTextContent('notificationCenter.delivery.short.unknown:{"count":2}')
+})

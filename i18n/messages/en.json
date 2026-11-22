@@ -31933,6 +31933,7 @@
       "yesterday": "Yesterday"
     },
     "center": {
+      "actionFailed": "Action could not be completed. Try again.",
       "active": "Inbox",
       "archiveAll": "Archive all",
       "archived": "Archived",
@@ -31979,13 +31980,15 @@
         "accepted": "Sent · {count}",
         "failed": "Failed · {count}",
         "mixed": "Partial · {count}",
-        "pending": "Sending · {count}"
+        "pending": "Sending · {count}",
+        "unknown": "Unconfirmed · {count}"
       },
       "status": {
         "accepted": "{count} external deliver(ies) accepted",
         "failed": "{count} external deliver(ies) failed",
         "mixed": "{count} external deliveries — some pending, some failed",
-        "pending": "{count} external deliver(ies) in flight"
+        "pending": "{count} external deliver(ies) in flight",
+        "unknown": "{count} external deliver(ies) awaiting confirmation"
       }
     },
     "levels": {

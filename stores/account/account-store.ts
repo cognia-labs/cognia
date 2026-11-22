@@ -133,6 +133,7 @@ import {
   activatePluginRuntimeAccount,
   clearPluginRuntimeAccount,
 } from "@/lib/plugin/security/account-runtime-gate"
+import { resetNotificationStoreForAccountChange } from "@/stores/notifications/notification-store"
 import type { ProfileCloudIdentityCleanup } from "@/lib/identity/forget-profile-identity"
 import {
   deleteDatabaseAndProviderSecrets,
@@ -2333,6 +2334,7 @@ function clearBrowserAccountLocalState(): void {
   clearArtifactAccountStorage()
   clearAgentTeamAccountStorage()
   clearProjectEditorAccountStorage()
+  resetNotificationStoreForAccountChange()
 }
 
 function toError(error: unknown): Error {

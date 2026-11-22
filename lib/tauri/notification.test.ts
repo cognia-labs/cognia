@@ -170,12 +170,14 @@ describe("lib/tauri/notification", () => {
   describe("onNotificationAction", () => {
     it("routes internal app paths and ignores protocol-relative URLs (F18)", async () => {
       setTauri(true)
-      let cb: ((n: { extra?: Record<string, unknown> }) => void) | null = null
+      let cb = null as ((n: { extra?: Record<string, unknown> }) => void) | null
       const unregister = jest.fn()
-      mockOnAction.mockImplementationOnce(async (fn: typeof cb) => {
-        cb = fn
-        return { unregister }
-      })
+      mockOnAction.mockImplementationOnce(
+        async (fn: (n: { extra?: Record<string, unknown> }) => void) => {
+          cb = fn
+          return { unregister }
+        }
+      )
       const handler = jest.fn()
       const stop = await onNotificationAction(handler)
       cb?.({ extra: { route: "//evil.example" } })

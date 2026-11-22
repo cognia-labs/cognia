@@ -6,11 +6,13 @@
 // attempted and the most severe status among them. Nothing renders when the
 // fact never left the app (no intents), so legacy records stay clean.
 
+import Dexie from "dexie"
 import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import {
   CheckCheckIcon,
   CircleAlertIcon,
+  CircleHelpIcon,
   LoaderIcon,
   SendIcon,
   type LucideIcon,
@@ -19,25 +21,13 @@ import { cn } from "@/lib/utils"
 import { listNotificationDeliveries } from "@/lib/notifications/api"
 import type { NotificationIntentStatus } from "@/types/notifications/delivery"
 
-type Aggregate = "pending" | "accepted" | "failed" | "mixed"
-
-const STATUS_RANK: Record<NotificationIntentStatus, number> = {
-  "delivery-unknown": 5,
-  failed: 4,
-  rejected: 3,
-  sending: 2,
-  queued: 2,
-  prepared: 1,
-  accepted: 0,
-  superseded: -1,
-  cancelled: -1,
-  expired: -1,
-}
+type Aggregate = "pending" | "accepted" | "failed" | "unknown" | "mixed"
 
 const AGGREGATE_ICON: Record<Aggregate, LucideIcon> = {
   pending: SendIcon,
   accepted: CheckCheckIcon,
   failed: CircleAlertIcon,
+  unknown: CircleHelpIcon,
   mixed: LoaderIcon,
 }
 
@@ -45,25 +35,29 @@ const AGGREGATE_CLASS: Record<Aggregate, string> = {
   pending: "text-muted-foreground",
   accepted: "text-emerald-600 dark:text-emerald-400",
   failed: "text-destructive",
+  unknown: "text-amber-600 dark:text-amber-400",
   mixed: "text-amber-600 dark:text-amber-400",
 }
 
-function aggregate(intents: { status: NotificationIntentStatus }[]): Aggregate | null {
+function aggregate(
+  intents: { status: NotificationIntentStatus }[]
+): { count: number; agg: Aggregate } | null {
   const live = intents.filter(
     (i) => i.status !== "superseded" && i.status !== "cancelled" && i.status !== "expired"
   )
   if (live.length === 0) return null
-  const worst = Math.max(...live.map((i) => STATUS_RANK[i.status]))
   const anyPending = live.some(
     (i) => i.status === "prepared" || i.status === "queued" || i.status === "sending"
   )
-  const anyFailed = live.some(
-    (i) => i.status === "failed" || i.status === "rejected" || i.status === "delivery-unknown"
-  )
-  if (anyPending && anyFailed) return "mixed"
-  if (worst >= 3) return "failed"
-  if (anyPending) return "pending"
-  return "accepted"
+  const anyFailed = live.some((i) => i.status === "failed" || i.status === "rejected")
+  const anyUnknown = live.some((i) => i.status === "delivery-unknown")
+  let agg: Aggregate
+  if (anyPending && (anyFailed || anyUnknown)) agg = "mixed"
+  else if (anyFailed) agg = "failed"
+  else if (anyUnknown) agg = "unknown"
+  else if (anyPending) agg = "pending"
+  else agg = "accepted"
+  return { count: live.length, agg }
 }
 
 export function NotificationDeliveryBadge({ logicalKey }: { logicalKey: string }) {
@@ -72,17 +66,31 @@ export function NotificationDeliveryBadge({ logicalKey }: { logicalKey: string }
 
   useEffect(() => {
     let cancelled = false
-    void listNotificationDeliveries(logicalKey)
-      .then((intents) => {
+    if (!Dexie.dependencies.indexedDB) {
+      void listNotificationDeliveries(logicalKey)
+        .then((intents) => {
+          if (!cancelled) setState(aggregate(intents))
+        })
+        .catch(() => {
+          if (!cancelled) setState(null)
+        })
+      return () => {
+        cancelled = true
+      }
+    }
+    const sub = Dexie.liveQuery(() => listNotificationDeliveries(logicalKey)).subscribe({
+      next: (intents) => {
         if (cancelled) return
-        const agg = aggregate(intents)
-        if (agg !== null) setState({ count: intents.length, agg })
-      })
-      .catch(() => {
+        setState(aggregate(intents))
+      },
+      error: () => {
         /* diagnostics are best-effort — a failed read hides the badge */
-      })
+        if (!cancelled) setState(null)
+      },
+    })
     return () => {
       cancelled = true
+      sub.unsubscribe()
     }
   }, [logicalKey])
 

@@ -754,4 +754,25 @@ describe("installCollabNotificationsSync", () => {
       else Reflect.deleteProperty(globalThis, "window")
     }
   })
+
+  it("aborts an in-flight pull when disposed so late responses never deliver after account switch (F09)", async () => {
+    const h = harness("acct-dispose-race")
+    h.server.rows.push(row(1), row(2))
+    const release = h.server.hold()
+    const stop = installCollabNotificationsSync("acct-dispose-race", {
+      ...h.deps,
+      window: target() as never,
+      document: { ...target(), visibilityState: "visible" } as never,
+      installReadPropagation: () => () => undefined,
+    })
+
+    await settle()
+    expect(h.server.listCalls).toHaveLength(1)
+    stop()
+    release()
+    await settle()
+
+    expect(h.delivered).toEqual([])
+    expect(loadCollabNotificationsState(h.scope, { local: h.local }).cursor).toBeNull()
+  })
 })

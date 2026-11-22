@@ -5,6 +5,7 @@
 // and a row menu (mark read / archive / snooze / remove). Pure presentational —
 // all mutations come in as handlers from the center.
 
+import { useState } from "react"
 import { useFormatter, useNow, useTranslations } from "next-intl"
 import {
   AtSignIcon,
@@ -13,6 +14,7 @@ import {
   CalendarClockIcon,
   CheckIcon,
   ClockIcon,
+  Loader2Icon,
   MessageSquareIcon,
   MoreVerticalIcon,
   PuzzleIcon,
@@ -76,7 +78,11 @@ export interface NotificationItemProps {
   onMarkDone: (id: string) => void
   onSnooze: (id: string, durationMs: number) => void
   onRemove: (id: string) => void
-  onAction: (record: NotificationRecord, command: string, args?: Record<string, unknown>) => void
+  onAction: (
+    record: NotificationRecord,
+    command: string,
+    args?: Record<string, unknown>
+  ) => void | boolean | Promise<void | boolean>
   onRestore?: (id: string) => void
   /** Archived rows only expose actions that remain valid for done records. */
   archived?: boolean
@@ -101,6 +107,8 @@ export function NotificationItem({
   // Anchor relative timestamps to a single render-time "now" so next-intl
   // doesn't fall back to an implicit current time (ENVIRONMENT_FALLBACK).
   const now = useNow()
+  const [pendingActionId, setPendingActionId] = useState<string | null>(null)
+  const [failedActionId, setFailedActionId] = useState<string | null>(null)
   const Icon = SOURCE_ICON[record.source] ?? BellIcon
   const unread = record.readState === "unseen" || record.readState === "seen"
   // Label the source, never filter the feed: a cross-workspace reminder is the
@@ -265,18 +273,60 @@ export function NotificationItem({
         </div>
 
         {!archived && record.actions && record.actions.length > 0 && (
-          <div className="mt-2 flex min-w-0 flex-wrap gap-1.5" data-testid="notification-actions">
-            {record.actions.slice(0, 2).map((a) => (
-              <Button
-                key={a.id}
-                size="sm"
-                variant={a.variant === "primary" ? "default" : "outline"}
-                className="h-7 max-w-full min-w-0 px-2.5 text-xs"
-                onClick={() => onAction(record, a.command, a.args)}
+          <div className="mt-2 space-y-1">
+            <div className="flex min-w-0 flex-wrap gap-1.5" data-testid="notification-actions">
+              {record.actions.slice(0, 3).map((a) => {
+                const isPending = pendingActionId === a.id
+                return (
+                  <Button
+                    key={a.id}
+                    size="sm"
+                    variant={a.variant === "primary" ? "default" : "outline"}
+                    disabled={pendingActionId !== null}
+                    aria-busy={isPending || undefined}
+                    className="h-7 max-w-full min-w-0 gap-1 px-2.5 text-xs"
+                    onClick={() => {
+                      if (pendingActionId !== null) return
+                      setFailedActionId(null)
+                      try {
+                        const result = onAction(record, a.command, a.args)
+                        if (result && typeof (result as Promise<unknown>).then === "function") {
+                          setPendingActionId(a.id)
+                          void (result as Promise<void | boolean>)
+                            .then((ok) => {
+                              if (ok === false) setFailedActionId(a.id)
+                            })
+                            .catch(() => {
+                              setFailedActionId(a.id)
+                            })
+                            .finally(() => {
+                              setPendingActionId(null)
+                            })
+                        } else if (result === false) {
+                          setFailedActionId(a.id)
+                        }
+                      } catch {
+                        setFailedActionId(a.id)
+                      }
+                    }}
+                  >
+                    {isPending && (
+                      <Loader2Icon aria-hidden className="size-3 shrink-0 animate-spin" />
+                    )}
+                    <span className="truncate">{a.label}</span>
+                  </Button>
+                )
+              })}
+            </div>
+            {failedActionId !== null && (
+              <p
+                role="alert"
+                data-testid="notification-action-error"
+                className="text-[11px] text-destructive"
               >
-                <span className="truncate">{a.label}</span>
-              </Button>
-            ))}
+                {t("center.actionFailed")}
+              </p>
+            )}
           </div>
         )}
       </div>

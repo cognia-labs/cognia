@@ -285,7 +285,7 @@ export async function prepareGovernedNotificationDelivery(input: {
 export async function persistGovernedNotificationInsideTransaction(
   txDb: CogniaDB,
   prepared: PreparedNotificationDelivery
-): Promise<{ intentId: string; outboundJobId: string }> {
+): Promise<{ intentId: string; outboundJobId: string; deferredJobAdmission?: boolean }> {
   const now = Date.now()
   // Settings may lazy-load their store. Keep the caller's transaction alive
   // while reading them; the target's consent remains the sending authority.

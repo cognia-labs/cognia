@@ -249,6 +249,7 @@ const subscribeNotificationPermissionMock = jest.fn((handler: () => void) => {
 })
 jest.mock("@/lib/capacitor/local-notifications", () => ({
   DEFAULT_CHANNEL_ID: "cognia-default",
+  SILENT_CHANNEL_ID: "cognia-silent",
   ensureChannel: jest.fn(async () => ({ kind: "ok" })),
   onAction: (handler: unknown) => onLocalNotifActionMock(handler),
   subscribeNotificationPermissionGranted: (handler: () => void) =>
@@ -882,6 +883,35 @@ describe("<CompanionBootProvider /> — paired", () => {
 
     expect(pushMock).toHaveBeenCalledTimes(1)
     expect(pushMock).toHaveBeenCalledWith("/?session=s-123")
+  })
+
+  it("a tap-from-background generic push navigates to a safe internal data.href (F18)", async () => {
+    setMobile()
+    hydrateMock.mockResolvedValueOnce(pairedConfig)
+    registerPushMock.mockResolvedValueOnce({ kind: "permission_denied" })
+
+    let pushObserver: ((d: unknown) => void) | null = null
+    installPushBridgeMock.mockImplementationOnce((observer: (d: unknown) => void) => {
+      pushObserver = observer
+      return Promise.resolve(uninstallPushBridgeMock)
+    })
+
+    render(
+      <CompanionBootProvider>
+        <div>child</div>
+      </CompanionBootProvider>
+    )
+    await waitFor(() => expect(pushObserver).not.toBeNull())
+
+    pushObserver!({ data: { href: "//evil.example" }, foreground: false })
+    expect(pushMock).not.toHaveBeenCalled()
+
+    pushObserver!({ data: { href: "/scheduler" }, foreground: true })
+    expect(pushMock).not.toHaveBeenCalled()
+
+    pushObserver!({ data: { href: "/scheduler" }, foreground: false })
+    expect(pushMock).toHaveBeenCalledTimes(1)
+    expect(pushMock).toHaveBeenCalledWith("/scheduler")
   })
 
   it("keeps boot listeners installed across in-app navigations", async () => {

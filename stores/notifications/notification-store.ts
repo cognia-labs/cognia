@@ -13,11 +13,56 @@ import {
   deleteNotification,
   clearNotifications,
 } from "@/lib/db/notifications"
+import { activeDatabaseName, onActiveDatabaseChange } from "@/lib/db/schema"
 import { cascadeReadState } from "@/lib/notifications/read-state"
 import { ensureRecurringNotificationsCompacted } from "@/lib/notifications/recurring-compaction"
 import { snoozeUntil, isSnoozed } from "@/lib/notifications/snooze"
 
 const now = () => Date.now()
+
+function safeActiveDatabaseName(): string {
+  try {
+    return typeof activeDatabaseName === "function" ? activeDatabaseName() : "default"
+  } catch {
+    return "default"
+  }
+}
+
+let hydrateGeneration = 0
+let snoozeWakeTimer: ReturnType<typeof setTimeout> | null = null
+const pendingSnoozeDeadlines = new Map<string, number>()
+
+function clearSnoozeWakeTimer(): void {
+  if (snoozeWakeTimer !== null) {
+    clearTimeout(snoozeWakeTimer)
+    snoozeWakeTimer = null
+  }
+}
+
+function scheduleNextSnoozeWake(onWake: () => void): void {
+  clearSnoozeWakeTimer()
+  const currentNow = now()
+  let earliest: number | undefined
+  for (const [id, until] of pendingSnoozeDeadlines) {
+    if (until <= currentNow) {
+      pendingSnoozeDeadlines.delete(id)
+      earliest = currentNow
+    } else if (earliest === undefined || until < earliest) {
+      earliest = until
+    }
+  }
+  if (earliest === undefined) return
+  const delayMs = Math.min(Math.max(0, earliest - currentNow), 2_147_483_647)
+  snoozeWakeTimer = setTimeout(() => {
+    snoozeWakeTimer = null
+    const wakeAt = now()
+    for (const [id, until] of pendingSnoozeDeadlines) {
+      if (until <= wakeAt) pendingSnoozeDeadlines.delete(id)
+    }
+    onWake()
+  }, delayMs)
+  snoozeWakeTimer.unref?.()
+}
 
 /** Pure: badge counts from the active (non-done) feed at `at`. */
 export function recomputeCounts(
@@ -28,6 +73,7 @@ export function recomputeCounts(
   let ambientUnseen = 0
   for (const r of items) {
     if (r.readState === "done") continue
+    if (r.presentation === "silent") continue
     if (isSnoozed(r, at)) continue
     if (r.directed && (r.readState === "unseen" || r.readState === "seen")) directedUnread += 1
     if (r.readState === "unseen") ambientUnseen += 1
@@ -83,11 +129,28 @@ export const useNotificationStore = create<NotificationStoreState>()((set, get) 
   sourceFilter: undefined,
 
   hydrate: async () => {
-    // Once per process: fold the unread backlog recurring producers wrote
-    // before they coalesced, so the first badge the user sees is honest.
+    const gen = ++hydrateGeneration
+    const dbAtStart = safeActiveDatabaseName()
+    // Once per database partition: fold the unread backlog recurring producers
+    // wrote before they coalesced, so the first badge the user sees is honest.
     await ensureRecurringNotificationsCompacted()
-    const items = await listNotifications({ hideSnoozedAfter: now() })
-    set({ items, hydrated: true, ...recomputeCounts(items, now()) })
+    if (gen !== hydrateGeneration || safeActiveDatabaseName() !== dbAtStart) return
+    const allActive = await listNotifications()
+    if (gen !== hydrateGeneration || safeActiveDatabaseName() !== dbAtStart) return
+    const t = now()
+    pendingSnoozeDeadlines.clear()
+    const items: NotificationRecord[] = []
+    for (const row of allActive) {
+      if (isSnoozed(row, t) && row.snoozedUntil !== undefined) {
+        pendingSnoozeDeadlines.set(row.id, row.snoozedUntil)
+      } else {
+        items.push(row)
+      }
+    }
+    set({ items, hydrated: true, ...recomputeCounts(items, t) })
+    scheduleNextSnoozeWake(() => {
+      void get().hydrate()
+    })
   },
 
   ingest: (rec) => {
@@ -178,14 +241,22 @@ export const useNotificationStore = create<NotificationStoreState>()((set, get) 
   snooze: async (id, durationMs) => {
     const until = snoozeUntil(now(), durationMs)
     await patchNotification(id, { snoozedUntil: until })
-    // Snoozed items leave the active feed.
+    pendingSnoozeDeadlines.set(id, until)
+    // Snoozed items leave the active feed until their deadline wakes them (F24).
     recount(
       set,
       get().items.filter((r) => r.id !== id)
     )
+    scheduleNextSnoozeWake(() => {
+      void get().hydrate()
+    })
   },
 
   unsnooze: async (id) => {
+    pendingSnoozeDeadlines.delete(id)
+    scheduleNextSnoozeWake(() => {
+      void get().hydrate()
+    })
     await patchNotification(id, { snoozedUntil: undefined })
     // Snoozed rows left the active feed — re-fetch and re-insert if still active.
     const rec = await getNotification(id)
@@ -195,6 +266,7 @@ export const useNotificationStore = create<NotificationStoreState>()((set, get) 
   },
 
   remove: async (id) => {
+    pendingSnoozeDeadlines.delete(id)
     await deleteNotification(id)
     recount(
       set,
@@ -203,11 +275,36 @@ export const useNotificationStore = create<NotificationStoreState>()((set, get) 
   },
 
   clearAll: async () => {
+    pendingSnoozeDeadlines.clear()
+    clearSnoozeWakeTimer()
     await clearNotifications()
     set({ items: [], directedUnread: 0, ambientUnseen: 0 })
   },
 
   setSourceFilter: (source) => set({ sourceFilter: source }),
 }))
+
+/**
+ * Reset in-memory notification feed, counts, and snooze wake timers on account
+ * or database partition switch so a previous account's items never linger (A06).
+ */
+export function resetNotificationStoreForAccountChange(): void {
+  hydrateGeneration += 1
+  pendingSnoozeDeadlines.clear()
+  clearSnoozeWakeTimer()
+  useNotificationStore.setState({
+    items: [],
+    directedUnread: 0,
+    ambientUnseen: 0,
+    hydrated: false,
+    sourceFilter: undefined,
+  })
+}
+
+if (typeof onActiveDatabaseChange === "function") {
+  onActiveDatabaseChange(() => {
+    resetNotificationStoreForAccountChange()
+  })
+}
 
 export default useNotificationStore

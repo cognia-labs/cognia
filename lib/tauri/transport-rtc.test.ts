@@ -3173,4 +3173,38 @@ describe("atomic CLI event replay", () => {
     internal.acceptRtcEvent({ kind: "event", event: "a", seq: 20, payload: "live" })
     expect(observer.mock.calls.map(([frame]) => frame.seq)).toEqual([6, 20])
   })
+
+  it("shares channel seq cursors with sibling lanes via getChannelSeq and advanceChannelSeq", () => {
+    const handler = jest.fn()
+    const { rtc } = makeRtc({ persistEventCursor: false })
+    rtc.subscribe("notification://remote", handler)
+    const internal = rtc as unknown as {
+      deliverRtcEvent: (event: {
+        kind: string
+        event: string
+        seq: number
+        payload: unknown
+      }) => void
+    }
+    expect(rtc.getChannelSeq("notification://remote")).toBe(0)
+    rtc.advanceChannelSeq("notification://remote", 5)
+    expect(rtc.getChannelSeq("notification://remote")).toBe(5)
+    // Duplicate seq=5 from RTC is suppressed after sibling lane advanced cursor.
+    internal.deliverRtcEvent({
+      kind: "event",
+      event: "notification://remote",
+      seq: 5,
+      payload: { id: "dup" },
+    })
+    expect(handler).not.toHaveBeenCalled()
+    // Next seq=6 delivers and advances getChannelSeq.
+    internal.deliverRtcEvent({
+      kind: "event",
+      event: "notification://remote",
+      seq: 6,
+      payload: { id: "next" },
+    })
+    expect(handler).toHaveBeenCalledTimes(1)
+    expect(rtc.getChannelSeq("notification://remote")).toBe(6)
+  })
 })

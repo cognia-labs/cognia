@@ -13,6 +13,11 @@ jest.mock("next-intl", () => ({
 const push = jest.fn()
 jest.mock("next/navigation", () => ({ useRouter: () => ({ push }) }))
 
+const toastError = jest.fn()
+jest.mock("sonner", () => ({
+  toast: { error: (...a: unknown[]) => toastError(...a) },
+}))
+
 const dispatchCmd = jest.fn()
 jest.mock("@/lib/notifications/action-registry", () => ({
   dispatchNotificationCommand: (...a: unknown[]) => dispatchCmd(...a),
@@ -128,15 +133,23 @@ it("opening a notification navigates and marks it read", async () => {
   expect(onNavigate).toHaveBeenCalled()
 })
 
-it("inline action dispatches the command and marks read", async () => {
+it("inline action dispatches the command and marks read on success, but preserves unread + shows error on failure (F20)", async () => {
   hook.items = [
     rec({ id: "a", title: "Alpha", actions: [{ id: "x", label: "Approve", command: "approve" }] }),
   ]
+  dispatchCmd
+    .mockResolvedValueOnce({ ok: false, error: "failed" })
+    .mockResolvedValueOnce({ ok: true })
   render(<NotificationCenter />)
+
   await userEvent.click(screen.getByRole("button", { name: "Approve" }))
   expect(dispatchCmd).toHaveBeenCalledWith(
     expect.objectContaining({ notificationId: "a", command: "approve" })
   )
+  expect(hook.markRead).not.toHaveBeenCalled()
+  expect(toastError).toHaveBeenCalledWith("notificationCenter.center.actionFailed")
+
+  await userEvent.click(screen.getByRole("button", { name: "Approve" }))
   expect(hook.markRead).toHaveBeenCalledWith("a")
 })
 
@@ -192,21 +205,37 @@ it("restores an archived notification to the active feed", async () => {
   expect(hook.restore).toHaveBeenCalledWith("archived")
 })
 
-it("filters archived notifications by source and switches back to the inbox", async () => {
+it("filters archived notifications by source in the DB query and expands archived limit past 100 on load-more (F21)", async () => {
   const user = userEvent.setup()
   hook.sourceFilter = "scheduler"
-  listDone.mockResolvedValueOnce([
-    rec({ id: "scheduled", source: "scheduler", title: "Scheduled", readState: "done" }),
-    rec({ id: "message", source: "connector", title: "Message", readState: "done" }),
-  ])
+  const manyDone = Array.from({ length: 100 }, (_, i) =>
+    rec({ id: `sched-${i}`, source: "scheduler", title: `Scheduled ${i}`, readState: "done" })
+  )
+  listDone.mockImplementation(async () => manyDone)
   render(<NotificationCenter />)
 
   expect(
     screen.getByRole("button", { name: "notificationCenter.sources.scheduler" })
   ).toBeInTheDocument()
   await user.click(screen.getByRole("button", { name: "notificationCenter.center.archived" }))
-  expect(await screen.findByText("Scheduled")).toBeInTheDocument()
-  expect(screen.queryByText("Message")).not.toBeInTheDocument()
+  expect(await screen.findByText("Scheduled 0")).toBeInTheDocument()
+  expect(listDone).toHaveBeenLastCalledWith({
+    includeDone: true,
+    readStates: ["done"],
+    source: "scheduler",
+    limit: 100,
+  })
+
+  // Advance shownCount past 80 so archivedLimit grows past 100 (100 -> 120):
+  for (let i = 0; i < 4; i += 1) {
+    await user.click(screen.getByTestId("notification-load-more"))
+  }
+  expect(listDone).toHaveBeenLastCalledWith({
+    includeDone: true,
+    readStates: ["done"],
+    source: "scheduler",
+    limit: 120,
+  })
 
   await user.click(screen.getByRole("button", { name: "notificationCenter.center.active" }))
   expect(screen.getByRole("button", { name: "notificationCenter.center.active" })).toHaveAttribute(

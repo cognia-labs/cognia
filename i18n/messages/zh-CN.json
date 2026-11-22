@@ -31933,6 +31933,7 @@
       "yesterday": "昨天"
     },
     "center": {
+      "actionFailed": "操作未能完成，请重试。",
       "active": "收件箱",
       "archiveAll": "全部归档",
       "archived": "已归档",
@@ -31979,13 +31980,15 @@
         "accepted": "已送达 · {count}",
         "failed": "失败 · {count}",
         "mixed": "部分 · {count}",
-        "pending": "发送中 · {count}"
+        "pending": "发送中 · {count}",
+        "unknown": "待确认 · {count}"
       },
       "status": {
         "accepted": "{count} 条外发已被接受",
         "failed": "{count} 条外发失败",
         "mixed": "{count} 条外发——部分进行中、部分失败",
-        "pending": "{count} 条外发进行中"
+        "pending": "{count} 条外发进行中",
+        "unknown": "{count} 条外发结果待确认"
       }
     },
     "levels": {

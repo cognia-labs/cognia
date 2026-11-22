@@ -10,8 +10,26 @@ jest.mock("@/lib/platform/capabilities", () => ({
 }))
 
 const defaultSubscribe = jest.fn()
+const transportChangeListeners: Array<() => void> = []
+const transportRef: {
+  current: {
+    subscribe: (channel: string, handler: (p: unknown) => void) => unknown
+    getBaseUrl?: () => string | null
+  }
+} = {
+  current: { subscribe: (...a) => defaultSubscribe(...a) },
+}
 jest.mock("@/lib/tauri/transport-instance", () => ({
-  transport: { subscribe: (...a: unknown[]) => defaultSubscribe(...a) },
+  get transport() {
+    return transportRef.current
+  },
+  onTransportChange: (listener: () => void) => {
+    transportChangeListeners.push(listener)
+    return () => {
+      const idx = transportChangeListeners.indexOf(listener)
+      if (idx >= 0) transportChangeListeners.splice(idx, 1)
+    }
+  },
 }))
 
 const routingState: { active: unknown; listeners: Array<(t: unknown) => void> } = {
@@ -39,6 +57,8 @@ import {
 beforeEach(() => {
   notifyMock.mockClear()
   defaultSubscribe.mockReset().mockReturnValue(() => undefined)
+  transportRef.current = { subscribe: (...a) => defaultSubscribe(...a) }
+  transportChangeListeners.length = 0
   routingState.active = null
   routingState.listeners = []
   profileState.value = "cloud-companion"
@@ -94,12 +114,32 @@ describe("ingestRemoteNotification", () => {
         body: "3 rows",
         href: "/scheduler",
         dedupeKey: "remote:cloud:n1",
+        coalesceWindowMs: Infinity,
+        operationKey: "remote:cloud:n1::success:Nightly report:3 rows",
         groupKey: "remote:cloud",
         channels: ["center", "toast", "os"],
+        disallowChannels: ["push", "im"],
       },
       expect.objectContaining({ personalContext: expect.any(Object) })
     )
   })
+
+  it.each(["issue", "site", "collab"] as const)(
+    "preserves remote %s source instead of collapsing to system (N01)",
+    async (source) => {
+      await ingestRemoteNotification(
+        { id: `id-${source}`, title: "Update", source },
+        { hostKey: "h" }
+      )
+      expect(notifyMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source,
+          disallowChannels: ["push", "im"],
+        }),
+        expect.objectContaining({ personalContext: expect.any(Object) })
+      )
+    }
+  )
 
   it("falls back to system/info, drops unsafe hrefs and a body equal to the title", async () => {
     await ingestRemoteNotification(
@@ -178,11 +218,42 @@ describe("subscribeRemoteNotifications", () => {
 })
 
 describe("installRemoteNotificationListener", () => {
-  it("subscribes the process transport on companion profiles", () => {
+  it("subscribes the process transport on companion profiles and rebinds on transport swap (N11)", async () => {
     profileState.value = "mobile-companion"
+    const unsub1 = jest.fn()
+    defaultSubscribe.mockReturnValueOnce(unsub1)
     const dispose = installRemoteNotificationListener()
     expect(defaultSubscribe).toHaveBeenCalledWith(REMOTE_NOTIFICATION_CHANNEL, expect.any(Function))
+
+    let handler2: ((p: unknown) => void) | null = null
+    const unsub2 = jest.fn()
+    const replacement = {
+      getBaseUrl: () => "https://host-two.example",
+      subscribe: jest.fn((_ch: string, h: (p: unknown) => void) => {
+        handler2 = h
+        return unsub2
+      }),
+    }
+    transportRef.current = replacement
+    for (const listener of [...transportChangeListeners]) listener()
+
+    expect(unsub1).toHaveBeenCalledTimes(1)
+    expect(replacement.subscribe).toHaveBeenCalledWith(
+      REMOTE_NOTIFICATION_CHANNEL,
+      expect.any(Function)
+    )
+    handler2!({ id: "n9", title: "From host two" })
+    await Promise.resolve()
+    expect(notifyMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        dedupeKey: "remote:mobile-companion:https://host-two.example:n9",
+      }),
+      expect.any(Object)
+    )
+
     dispose()
+    expect(unsub2).toHaveBeenCalledTimes(1)
+    expect(transportChangeListeners).toHaveLength(0)
   })
 
   it("is a no-op on web-standalone and headless", () => {
@@ -193,22 +264,48 @@ describe("installRemoteNotificationListener", () => {
     expect(defaultSubscribe).not.toHaveBeenCalled()
   })
 
-  it("follows the active remote host on the desktop", () => {
+  it("follows the active remote host on the desktop with distinct per-host dedupe keys (N04)", async () => {
     profileState.value = "desktop"
+    let handlerA: ((p: unknown) => void) | null = null
     const unsubA = jest.fn()
-    const remoteA = { subscribe: jest.fn(() => unsubA) }
+    const remoteA = {
+      getBaseUrl: () => "https://host-a.example",
+      subscribe: jest.fn((_ch: string, h: (p: unknown) => void) => {
+        handlerA = h
+        return unsubA
+      }),
+    }
     routingState.active = remoteA
     const dispose = installRemoteNotificationListener()
     expect(remoteA.subscribe).toHaveBeenCalledWith(
       REMOTE_NOTIFICATION_CHANNEL,
       expect.any(Function)
     )
+    handlerA!({ id: "same-id", title: "Host A notice" })
+    await Promise.resolve()
 
+    let handlerB: ((p: unknown) => void) | null = null
     const unsubB = jest.fn()
-    const remoteB = { subscribe: jest.fn(() => unsubB) }
+    const remoteB = {
+      getBaseUrl: () => "https://host-b.example",
+      subscribe: jest.fn((_ch: string, h: (p: unknown) => void) => {
+        handlerB = h
+        return unsubB
+      }),
+    }
     routingState.listeners.forEach((l) => l(remoteB))
     expect(unsubA).toHaveBeenCalledTimes(1)
     expect(remoteB.subscribe).toHaveBeenCalled()
+    handlerB!({ id: "same-id", title: "Host B notice" })
+    await Promise.resolve()
+
+    const dedupeKeys = notifyMock.mock.calls.map(
+      ([input]) => (input as { dedupeKey: string }).dedupeKey
+    )
+    expect(dedupeKeys).toEqual([
+      "remote:remote-host:https://host-a.example:same-id",
+      "remote:remote-host:https://host-b.example:same-id",
+    ])
 
     routingState.listeners.forEach((l) => l(null))
     expect(unsubB).toHaveBeenCalledTimes(1)

@@ -1702,6 +1702,11 @@ export class CompanionTransport implements Transport {
       relayHandshakeTimeoutMs: options.relayHandshakeTimeoutMs,
       peerConnectionFactory: options.peerConnectionFactory,
       signalingClientFactory: options.signalingClientFactory,
+      eventObserver: (ev) => {
+        if (ev.seq > (this.highestSeq.get(ev.event) ?? 0)) {
+          this.highestSeq.set(ev.event, ev.seq)
+        }
+      },
     })
     this.rtcConnectingInstance = rtc
     this.rtcTargetKey = wanTargetKey(config)
@@ -1743,6 +1748,9 @@ export class CompanionTransport implements Transport {
           return
         }
         this.rtc = rtc
+        for (const [ch, seq] of this.highestSeq) {
+          rtc.advanceChannelSeq?.(ch, seq)
+        }
         this.mirrorAllHandlersOnRtc()
         this.notifyRtcChange()
         // Promote to rtc-* — recomputeTier will inspect candidate stats.
@@ -1955,6 +1963,11 @@ export class CompanionTransport implements Transport {
         handlers !== undefined && [...handlers].some((handler) => this.rtcMirrored.has(handler))
       )
     })
+  }
+
+  /** Current Host base URL when configured — scopes remote dedupe keys per Host (N04). */
+  public getBaseUrl(): string | null {
+    return this.config()?.baseUrl ?? null
   }
 
   private mirrorHandlerOnRtc(event: string, handler: Handler): void {
@@ -2746,10 +2759,12 @@ export class CompanionTransport implements Transport {
     const seq = typeof frame["seq"] === "number" ? (frame["seq"] as number) : 0
     const payload = frame["payload"]
 
-    // Update per-channel cursor.
-    const prev = this.highestSeq.get(type) ?? 0
+    // Update per-channel cursor and share it with any attached RTC lane so WS
+    // and RTC never deliver the same Host EventBus sequence twice (N02).
+    const prev = Math.max(this.highestSeq.get(type) ?? 0, this.rtc?.getChannelSeq?.(type) ?? 0)
     if (!Number.isSafeInteger(seq) || seq <= prev) return
     this.highestSeq.set(type, seq)
+    this.rtc?.advanceChannelSeq?.(type, seq)
 
     // Dispatch to handlers registered for this channel.
     const handlers = this.channelHandlers.get(type)

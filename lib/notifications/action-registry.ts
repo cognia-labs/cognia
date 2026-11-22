@@ -13,7 +13,9 @@ export interface NotificationActionContext {
   args?: Record<string, unknown>
 }
 
-export type NotificationCommandHandler = (ctx: NotificationActionContext) => void | Promise<void>
+export type NotificationCommandHandler = (
+  ctx: NotificationActionContext
+) => void | boolean | Promise<void | boolean>
 
 const handlers = new Map<string, NotificationCommandHandler>()
 
@@ -32,20 +34,36 @@ export function hasNotificationCommand(command: string): boolean {
   return handlers.has(command)
 }
 
-/** Dispatch a registered command. Unknown commands are logged, not thrown. */
-export async function dispatchNotificationCommand(ctx: NotificationActionContext): Promise<void> {
+export interface NotificationCommandDispatchResult {
+  ok: boolean
+  error?: string
+}
+
+/**
+ * Dispatch a registered command. Unknown or throwing commands log and return
+ * `{ ok: false, error }` so UI surfaces do not mark failed actions read (F20).
+ */
+export async function dispatchNotificationCommand(
+  ctx: NotificationActionContext
+): Promise<NotificationCommandDispatchResult> {
   const handler = handlers.get(ctx.command)
   if (!handler) {
     log.warn("notification command has no handler", { command: ctx.command })
-    return
+    return { ok: false, error: `No handler registered for "${ctx.command}"` }
   }
   try {
-    await handler(ctx)
+    const out = await handler(ctx)
+    if (out === false) {
+      return { ok: false, error: `Command "${ctx.command}" returned false` }
+    }
+    return { ok: true }
   } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
     log.error("notification command handler threw", {
       command: ctx.command,
-      error: err instanceof Error ? err.message : String(err),
+      error: message,
     })
+    return { ok: false, error: message }
   }
 }
 

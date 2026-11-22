@@ -18,9 +18,14 @@
  */
 
 import * as personalSinkHost from "@/lib/execution/personal-sink"
-import type { NotificationLevel, NotificationSource } from "@/types/notifications"
+import {
+  NOTIFICATION_SOURCES,
+  type NotificationLevel,
+  type NotificationSource,
+} from "@/types/notifications"
+import { COALESCE_UNTIL_ARCHIVED } from "./dedup"
 import { notify } from "./runtime"
-import { transport as defaultTransport } from "@/lib/tauri/transport-instance"
+import * as transportInstance from "@/lib/tauri/transport-instance"
 import type { Transport } from "@/lib/tauri/transport-types"
 import {
   getActiveRemoteTransport,
@@ -30,15 +35,7 @@ import { detectHostProfile } from "@/lib/platform/capabilities"
 
 export const REMOTE_NOTIFICATION_CHANNEL = "notification://remote"
 
-const KNOWN_SOURCES: ReadonlySet<string> = new Set<NotificationSource>([
-  "scheduler",
-  "agent-team",
-  "plugin",
-  "connector",
-  "session",
-  "workflow",
-  "system",
-])
+const KNOWN_SOURCES: ReadonlySet<string> = new Set<string>(NOTIFICATION_SOURCES)
 const KNOWN_LEVELS: ReadonlySet<string> = new Set<NotificationLevel>([
   "info",
   "success",
@@ -46,6 +43,40 @@ const KNOWN_LEVELS: ReadonlySet<string> = new Set<NotificationLevel>([
   "error",
   "critical",
 ])
+
+const transportHostKeys = new WeakMap<object, string>()
+let nextTransportHostSeq = 0
+
+/**
+ * Derive a stable, Host-specific dedupe namespace for a remote `Transport` so
+ * switching between two remote Hosts never collides on one shared key (N04).
+ */
+export function deriveRemoteHostKey(target: unknown, fallbackPrefix = "remote-host"): string {
+  if (!target || typeof target !== "object") return fallbackPrefix
+  const candidate = target as {
+    hostKey?: unknown
+    getHostId?: () => string | null | undefined
+    getBaseUrl?: () => string | null | undefined
+  }
+  if (typeof candidate.hostKey === "string" && candidate.hostKey.trim().length > 0) {
+    return candidate.hostKey.trim()
+  }
+  const hostId = typeof candidate.getHostId === "function" ? candidate.getHostId() : null
+  if (typeof hostId === "string" && hostId.trim().length > 0) {
+    return `${fallbackPrefix}:${hostId.trim()}`
+  }
+  const baseUrl = typeof candidate.getBaseUrl === "function" ? candidate.getBaseUrl() : null
+  if (typeof baseUrl === "string" && baseUrl.trim().length > 0) {
+    return `${fallbackPrefix}:${baseUrl.trim()}`
+  }
+  let assigned = transportHostKeys.get(target)
+  if (!assigned) {
+    nextTransportHostSeq += 1
+    assigned = `${fallbackPrefix}-${nextTransportHostSeq}`
+    transportHostKeys.set(target, assigned)
+  }
+  return assigned
+}
 
 export interface RemoteNotificationFrame {
   id: string
@@ -94,20 +125,25 @@ export async function ingestRemoteNotification(
     ? (frame.level as NotificationLevel)
     : "info"
   const doNotify = options.notifyFn ?? notify
+  const body = frame.body && frame.body !== frame.title ? frame.body : undefined
+  const href =
+    frame.href && frame.href.startsWith("/") && !frame.href.startsWith("//")
+      ? frame.href
+      : undefined
   return doNotify(
     {
       source,
       level,
       title: frame.title,
-      body: frame.body && frame.body !== frame.title ? frame.body : undefined,
-      href:
-        frame.href && frame.href.startsWith("/") && !frame.href.startsWith("//")
-          ? frame.href
-          : undefined,
+      body,
+      href,
       dedupeKey: `remote:${options.hostKey}:${frame.id}`,
+      coalesceWindowMs: COALESCE_UNTIL_ARCHIVED,
+      operationKey: `remote:${options.hostKey}:${frame.id}:${frame.createdAt ?? ""}:${level}:${frame.title}:${body ?? ""}`,
       groupKey: `remote:${options.hostKey}`,
-      // Local fan-out only — never re-publish a remote frame back to a host.
+      // Local fan-out only — never re-publish a remote frame back to a host or IM.
       channels: ["center", "toast", "os"],
+      disallowChannels: ["push", "im"],
     },
     {
       personalContext: personalSinkHost.unverifiedPersonalSinkContext(
@@ -132,11 +168,11 @@ export interface RemoteNotificationSubscriptionDeps {
 export function subscribeRemoteNotifications(
   deps: RemoteNotificationSubscriptionDeps = {}
 ): () => void {
-  const transport = deps.transport ?? defaultTransport
-  const hostKey = deps.hostKey ?? "paired-host"
-  if (typeof transport.subscribe !== "function") return () => undefined
+  const activeTransport = deps.transport ?? transportInstance.transport
+  const hostKey = deps.hostKey ?? deriveRemoteHostKey(activeTransport, "paired-host")
+  if (!activeTransport || typeof activeTransport.subscribe !== "function") return () => undefined
   try {
-    return transport.subscribe<unknown>(REMOTE_NOTIFICATION_CHANNEL, (payload) => {
+    return activeTransport.subscribe<unknown>(REMOTE_NOTIFICATION_CHANNEL, (payload) => {
       void ingestRemoteNotification(payload, { hostKey, notifyFn: deps.notifyFn }).catch(
         () => undefined
       )
@@ -149,10 +185,10 @@ export function subscribeRemoteNotifications(
 /**
  * Install the remote-notification listener for this client:
  *
- *   - `cloud-companion` / `mobile-companion` — the process transport already
- *     points at the paired host; subscribe once.
- *   - `desktop` — subscribe to whichever remote host is active
- *     (`transport-routing`), re-binding when the user switches or disconnects.
+ *   - `cloud-companion` / `mobile-companion` — binds to the process transport
+ *     and automatically re-binds when `setTransport(...)` swaps it (N11).
+ *   - `desktop` — subscribes to whichever remote host is active
+ *     (`transport-routing`) under a per-Host dedupe namespace (N04).
  *   - `web-standalone` / `headless` — nothing to listen to; no-op.
  *
  * Returns a disposer. Idempotent per call site (call once from an initializer).
@@ -162,7 +198,30 @@ export function installRemoteNotificationListener(
 ): () => void {
   const profile = detectHostProfile()
   if (profile === "cloud-companion" || profile === "mobile-companion") {
-    return subscribeRemoteNotifications({ hostKey: profile, notifyFn: deps.notifyFn })
+    let current: (() => void) | null = null
+    let boundTransport: unknown = null
+    const bindCompanion = () => {
+      const latest = transportInstance.transport
+      if (current && boundTransport === latest) return
+      current?.()
+      boundTransport = latest
+      current = subscribeRemoteNotifications({
+        transport: latest,
+        hostKey: deriveRemoteHostKey(latest, profile),
+        notifyFn: deps.notifyFn,
+      })
+    }
+    bindCompanion()
+    const unsubscribeChange =
+      typeof transportInstance.onTransportChange === "function"
+        ? transportInstance.onTransportChange(bindCompanion)
+        : () => undefined
+    return () => {
+      unsubscribeChange()
+      current?.()
+      current = null
+      boundTransport = null
+    }
   }
   if (profile !== "desktop") return () => undefined
 
@@ -173,7 +232,7 @@ export function installRemoteNotificationListener(
     if (!remote) return
     current = subscribeRemoteNotifications({
       transport: remote,
-      hostKey: "remote-host",
+      hostKey: deriveRemoteHostKey(remote, "remote-host"),
       notifyFn: deps.notifyFn,
     })
   }

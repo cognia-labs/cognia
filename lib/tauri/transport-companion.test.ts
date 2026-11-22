@@ -4125,6 +4125,50 @@ describe("defensive teardown and frame parsing", () => {
 
     expect(handler).not.toHaveBeenCalled()
   })
+
+  it("exposes getBaseUrl and deduplicates identical (channel, seq) across WS and RTC lanes", async () => {
+    await setConfig({ ...MOCK_CONFIG, baseUrl: TUNNEL_URL })
+    transport = new CompanionTransport()
+    expect(transport.getBaseUrl()).toBe(TUNNEL_URL)
+
+    const ws = openConnectedWs(transport)
+    let rtcSeq = 0
+    let rtcHandler = null as ((payload: unknown) => void) | null
+    const fakeRtc = {
+      ...makeFakeRtc(),
+      getChannelSeq: jest.fn(() => rtcSeq),
+      advanceChannelSeq: jest.fn((_ch: string, seq: number) => {
+        if (seq > rtcSeq) rtcSeq = seq
+      }),
+      subscribe: jest.fn((_ch: string, h: (payload: unknown) => void) => {
+        rtcHandler = h
+        return () => {
+          rtcHandler = null
+        }
+      }),
+    }
+    ;(transport as unknown as { rtc: unknown }).rtc = fakeRtc
+
+    const handler = jest.fn()
+    transport.subscribe("notification://remote", handler)
+
+    // Direction 1: WS delivers seq=10 -> advances RTC cursor so RTC cannot re-deliver seq=10.
+    ws.triggerMessage(
+      JSON.stringify({ type: "notification://remote", seq: 10, payload: { id: "n10" } })
+    )
+    expect(handler).toHaveBeenCalledTimes(1)
+    expect(fakeRtc.advanceChannelSeq).toHaveBeenCalledWith("notification://remote", 10)
+    expect(rtcSeq).toBe(10)
+
+    // Direction 2: RTC delivers seq=11 first -> WS later receiving seq=11 drops it.
+    rtcSeq = 11
+    rtcHandler?.({ id: "n11" })
+    expect(handler).toHaveBeenCalledTimes(2)
+    ws.triggerMessage(
+      JSON.stringify({ type: "notification://remote", seq: 11, payload: { id: "n11" } })
+    )
+    expect(handler).toHaveBeenCalledTimes(2)
+  })
 })
 
 // ---------------------------------------------------------------------------

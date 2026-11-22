@@ -2635,6 +2635,18 @@ export class TransportRtc {
     }
   }
 
+  /** Highest delivered EventBus `seq` for `channel` on this RTC transport. */
+  public getChannelSeq(channel: string): number {
+    return this.highestSeq.get(channel) ?? 0
+  }
+
+  /** Record an EventBus `seq` already delivered over a sibling lane (e.g. WS). */
+  public advanceChannelSeq(channel: string, seq: number): void {
+    if (!Number.isSafeInteger(seq) || seq <= 0) return
+    const prev = this.highestSeq.get(channel) ?? 0
+    if (seq > prev) this.highestSeq.set(channel, seq)
+  }
+
   private deliverRtcEvent(ev: RtcEvent): void {
     const prev = this.highestSeq.get(ev.event) ?? 0
     if (!Number.isSafeInteger(ev.seq) || ev.seq <= prev || ev.seq <= this.eventCursor) return

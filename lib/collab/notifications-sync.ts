@@ -426,6 +426,8 @@ export interface CollabNotificationsSyncDeps extends CollabNotificationsStorageD
     row: CollabNotification,
     context: { orgId: string; endpoint: string }
   ) => Promise<CollabNotificationPresentation>
+  /** Cancellation fence when an account sync listener is disposed mid-pull (F09). */
+  signal?: AbortSignal
   now?: () => number
 }
 
@@ -588,6 +590,7 @@ async function runPull(
   localAccountId: string,
   deps: CollabNotificationsSyncDeps
 ): Promise<CollabNotificationsPullResult> {
+  if (deps.signal?.aborted) return { status: "skipped" }
   const resolve = deps.resolve ?? defaultResolve
   const notify = deps.notify ?? defaultNotify
   const findLocal = deps.findLocal ?? defaultFindLocal
@@ -602,17 +605,19 @@ async function runPull(
     log.warn("collab notifications: could not resolve the plane", { error: String(error) })
     return { status: "failed", error: String(error) }
   }
-  if (!target) return { status: "skipped" }
+  if (!target || deps.signal?.aborted) return { status: "skipped" }
   const { client, orgId } = target
   const scope: CollabNotificationsScope = { localAccountId, endpoint: client.baseUrl, orgId }
   const context = { orgId, endpoint: client.baseUrl }
 
   try {
     const { userId } = await client.identity(orgId)
+    if (deps.signal?.aborted) return { status: "skipped" }
 
     // Local reads that did not reach the server last time go first, so a row
     // read here is never resurfaced as unread by its own pull.
     await flushCollabNotificationReads(scope, client, deps)
+    if (deps.signal?.aborted) return { status: "skipped" }
 
     const initial = loadCollabNotificationsState(scope, deps)
     const quiet = initial.cursor === null
@@ -621,6 +626,7 @@ async function runPull(
     let readsApplied = 0
 
     for (let page = 0; page < COLLAB_NOTIFICATION_MAX_PAGES; page += 1) {
+      if (deps.signal?.aborted) return { status: "skipped" }
       const pageStart = cursor
       const answer = await client.listNotifications(orgId, {
         afterSeq: cursor.afterSeq,
@@ -628,17 +634,22 @@ async function runPull(
         readSeq: cursor.readSeq,
         limit: COLLAB_NOTIFICATION_PAGE_LIMIT,
       })
+      if (deps.signal?.aborted) return { status: "skipped" }
 
       // Hand rows over oldest first, advancing the persisted row cursor past
       // each one as it lands, so a hand-over that fails half way never replays
       // the rows before it.
       for (const row of answer.notifications) {
+        if (deps.signal?.aborted) return { status: "skipped" }
         if (row.seq <= cursor.afterSeq) continue
         if (row.readAt !== null) {
           if (await applyServerRead(row.id, findLocal, markLocalRead, now())) readsApplied += 1
+          if (deps.signal?.aborted) return { status: "skipped" }
         } else {
           const presentation = await describe(row, context)
+          if (deps.signal?.aborted) return { status: "skipped" }
           await notify(collabNotificationInput(row, presentation, { ...context, quiet }))
+          if (deps.signal?.aborted) return { status: "skipped" }
           delivered += 1
         }
         const handed = { ...cursor, afterSeq: row.seq }
@@ -647,8 +658,10 @@ async function runPull(
       }
 
       for (const read of answer.reads) {
+        if (deps.signal?.aborted) return { status: "skipped" }
         if (await applyServerRead(read.id, findLocal, markLocalRead, now())) readsApplied += 1
       }
+      if (deps.signal?.aborted) return { status: "skipped" }
 
       const readCursor: CollabNotificationReadCursor = answer.readCursor
       const next: CollabNotificationsCursor = {
@@ -706,6 +719,7 @@ export function pullCollabNotifications(
   localAccountId: string,
   deps: CollabNotificationsSyncDeps = {}
 ): Promise<CollabNotificationsPullResult> {
+  if (deps.signal?.aborted) return Promise.resolve({ status: "skipped" })
   const slot = pulls.get(localAccountId)
   if (slot) {
     if (slot.next) return slot.next
@@ -719,6 +733,7 @@ export function pullCollabNotifications(
       .then(() => {
         slot.current = next
         slot.next = null
+        if (deps.signal?.aborted) return { status: "skipped" }
         return runPull(localAccountId, deps)
       })
     slot.next = next
@@ -890,6 +905,8 @@ export function installCollabNotificationsSync(
       : window)
   const documentRef = deps.document ?? (typeof document === "undefined" ? undefined : document)
   let stopped = false
+  const controller = new AbortController()
+  const pullDeps: InstallCollabNotificationsSyncDeps = { ...deps, signal: controller.signal }
   // The server's id for this person, learned from the first successful pull.
   // A frame addressed to someone else (a shared socket after a sign-in change)
   // asks for nothing.
@@ -897,8 +914,8 @@ export function installCollabNotificationsSync(
 
   const pull = () => {
     if (stopped) return
-    void pullCollabNotifications(localAccountId, deps).then((result) => {
-      if (result.status === "pulled") userId = result.userId
+    void pullCollabNotifications(localAccountId, pullDeps).then((result) => {
+      if (!stopped && result.status === "pulled") userId = result.userId
     })
   }
 
@@ -930,6 +947,7 @@ export function installCollabNotificationsSync(
 
   return () => {
     stopped = true
+    controller.abort()
     windowRef?.removeEventListener("focus", pull)
     windowRef?.removeEventListener("online", pull)
     documentRef?.removeEventListener("visibilitychange", onVisible)

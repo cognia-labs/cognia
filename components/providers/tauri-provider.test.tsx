@@ -23,6 +23,12 @@ const setActiveSessionMock = jest.fn()
 const requestOpenSettingsMock = jest.fn()
 const openPathAsWorkspaceMock = jest.fn()
 const ensureNotificationPermissionMock = jest.fn(async () => "granted")
+let notificationActionHandler: ((href: string) => void) | null = null
+const notificationActionUnsubMock = jest.fn()
+const onNotificationActionMock = jest.fn(async (handler: (href: string) => void) => {
+  notificationActionHandler = handler
+  return notificationActionUnsubMock
+})
 
 jest.mock("@/lib/tauri", () => ({ isTauri: () => isTauriMock() }))
 jest.mock("@/lib/platform/window-role", () => ({ isMainAppWindow: () => isMainAppWindowMock() }))
@@ -45,6 +51,7 @@ jest.mock("@/hooks/chat/use-session-notifications", () => ({
 jest.mock("@/hooks/system", () => ({ useTauriEvents: jest.fn() }))
 jest.mock("@/lib/tauri/notification", () => ({
   ensureNotificationPermission: () => ensureNotificationPermissionMock(),
+  onNotificationAction: (handler: (href: string) => void) => onNotificationActionMock(handler),
 }))
 jest.mock("@/lib/tauri/close-behavior", () => ({
   getCloseBehavior: jest.fn(async () => "quit"),
@@ -102,6 +109,7 @@ import { TauriProvider } from "./tauri-provider"
 
 beforeEach(() => {
   jest.clearAllMocks()
+  notificationActionHandler = null
   isTauriMock.mockReturnValue(true)
   isMainAppWindowMock.mockReturnValue(true)
   getLaunchCliMock.mockResolvedValue({ workspacePath: undefined, newChat: false })
@@ -288,5 +296,18 @@ describe("<TauriProvider /> launch CLI args", () => {
       </TauriProvider>
     )
     expect(getByTestId("child")).toBeInTheDocument()
+  })
+
+  it("navigates to target href when a desktop OS notification is clicked and unsubscribes on unmount (F18)", async () => {
+    const view = render(
+      <TauriProvider>
+        <div />
+      </TauriProvider>
+    )
+    await waitFor(() => expect(onNotificationActionMock).toHaveBeenCalledTimes(1))
+    notificationActionHandler?.("/issues?id=iss-42")
+    expect(routerPushMock).toHaveBeenCalledWith("/issues?id=iss-42")
+    view.unmount()
+    expect(notificationActionUnsubMock).toHaveBeenCalledTimes(1)
   })
 })

@@ -358,8 +358,9 @@ describe("reconcileNotifications — due timers", () => {
     const intents = await getDb().notificationDeliveryIntents.toArray()
     expect(intents).toHaveLength(1)
     expect(intents[0].purpose).toBe("digest")
-    expect(intents[0].payload.body).toContain("Step 1 done")
-    expect(intents[0].payload.body).toContain("Step 2 slow")
+    const rendered = intents[0].payload as { body?: string }
+    expect(rendered.body).toContain("Step 1 done")
+    expect(rendered.body).toContain("Step 2 slow")
     const members = await getDb().notificationAggregateMembers.toArray()
     expect(members.every((m) => m.flushedAt !== undefined)).toBe(true)
   })

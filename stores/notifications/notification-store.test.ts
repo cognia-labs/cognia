@@ -15,7 +15,11 @@ jest.mock("@/lib/notifications/recurring-compaction", () => ({
 
 import * as dbModule from "@/lib/db/notifications"
 import { ensureRecurringNotificationsCompacted } from "@/lib/notifications/recurring-compaction"
-import { useNotificationStore, recomputeCounts } from "./notification-store"
+import {
+  useNotificationStore,
+  recomputeCounts,
+  resetNotificationStoreForAccountChange,
+} from "./notification-store"
 
 const db = dbModule as jest.Mocked<typeof dbModule>
 
@@ -56,7 +60,7 @@ beforeEach(() => {
 })
 
 describe("recomputeCounts", () => {
-  it("counts directed-unread and ambient-unseen, skipping done/snoozed", () => {
+  it("counts directed-unread and ambient-unseen, skipping done/snoozed/silent", () => {
     const items = [
       rec({ id: "a", directed: true, readState: "unseen" }),
       rec({ id: "b", directed: true, readState: "seen" }),
@@ -64,6 +68,7 @@ describe("recomputeCounts", () => {
       rec({ id: "d", directed: true, readState: "read" }),
       rec({ id: "e", directed: true, readState: "done" }),
       rec({ id: "f", directed: true, readState: "unseen", snoozedUntil: 9_999_999_999_999 }),
+      rec({ id: "g", directed: true, readState: "unseen", presentation: "silent" }),
     ]
     const counts = recomputeCounts(items, 1000)
     expect(counts.directedUnread).toBe(2) // a + b
@@ -281,6 +286,75 @@ describe("snooze", () => {
     await useNotificationStore.getState().unsnooze("gone")
     expect(db.patchNotification).toHaveBeenCalledWith("gone", { snoozedUntil: undefined })
     expect(useNotificationStore.getState().items).toHaveLength(0)
+  })
+
+  it("automatically wakes a snoozed notification back into the feed and badge when snoozedUntil elapses (F24)", async () => {
+    jest.useFakeTimers()
+    try {
+      const start = Date.now()
+      const snoozedRow = rec({
+        id: "wake-me",
+        directed: true,
+        readState: "unseen",
+        snoozedUntil: start + 5_000,
+      })
+      useNotificationStore.setState({
+        items: [rec({ id: "wake-me", directed: true, readState: "unseen" })],
+        directedUnread: 1,
+        ambientUnseen: 1,
+      })
+      db.listNotifications.mockImplementation(async () => [snoozedRow])
+
+      await useNotificationStore.getState().snooze("wake-me", 5_000)
+      expect(useNotificationStore.getState().items).toHaveLength(0)
+      expect(useNotificationStore.getState().directedUnread).toBe(0)
+
+      await jest.advanceTimersByTimeAsync(5_000)
+      expect(useNotificationStore.getState().items.map((r) => r.id)).toEqual(["wake-me"])
+      expect(useNotificationStore.getState().directedUnread).toBe(1)
+    } finally {
+      resetNotificationStoreForAccountChange()
+      jest.useRealTimers()
+    }
+  })
+})
+
+describe("account isolation (A06)", () => {
+  it("clears items/counts and fences stale in-flight hydrate on account switch", async () => {
+    let resolveList!: (rows: NotificationRecord[]) => void
+    db.listNotifications.mockImplementationOnce(
+      () =>
+        new Promise<NotificationRecord[]>((resolve) => {
+          resolveList = resolve
+        })
+    )
+    useNotificationStore.setState({
+      items: [rec({ id: "acct-a-row", directed: true })],
+      directedUnread: 1,
+      ambientUnseen: 1,
+      hydrated: true,
+    })
+
+    const inFlight = useNotificationStore.getState().hydrate()
+    await Promise.resolve()
+    resetNotificationStoreForAccountChange()
+
+    expect(useNotificationStore.getState()).toMatchObject({
+      items: [],
+      directedUnread: 0,
+      ambientUnseen: 0,
+      hydrated: false,
+    })
+
+    resolveList([rec({ id: "stale-acct-a", directed: true })])
+    await inFlight
+
+    expect(useNotificationStore.getState()).toMatchObject({
+      items: [],
+      directedUnread: 0,
+      ambientUnseen: 0,
+      hydrated: false,
+    })
   })
 })
 

@@ -31,7 +31,7 @@ const press = (bindingPayload: unknown) =>
 
 beforeEach(() => {
   mockGetNotification.mockReset().mockResolvedValue(record)
-  mockDispatch.mockReset().mockResolvedValue(undefined)
+  mockDispatch.mockReset().mockResolvedValue({ ok: true })
   mockAudit.mockReset().mockResolvedValue(undefined)
 })
 
@@ -75,4 +75,12 @@ it.each([undefined, null, "n1", {}, { notificationId: "n1" }])(
 it("does not throw when the database read rejects", async () => {
   mockGetNotification.mockRejectedValue(new Error("dexie down"))
   await expect(press({ notificationId: "n1", actionId: "approve" })).resolves.toBe(false)
+})
+
+it("returns false and audits notification_action_failed when the command handler fails (F20)", async () => {
+  mockDispatch.mockResolvedValueOnce({ ok: false, error: "expired waitpoint" })
+  await expect(press({ notificationId: "n1", actionId: "approve" })).resolves.toBe(false)
+  expect(mockAudit).toHaveBeenCalledWith(
+    expect.objectContaining({ reason: "notification_action_failed" })
+  )
 })

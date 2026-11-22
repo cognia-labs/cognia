@@ -35,6 +35,22 @@ describe("pushToInput", () => {
     expect(input?.channels).toEqual(["center"])
   })
 
+  it("blocks duplicate toast/os/push/im fan-out even on critical inbound pushes and stamps operationKey (N03)", () => {
+    const input = pushToInput(
+      delivery({
+        foreground: true,
+        data: { level: "critical", notificationId: "ntf-crit-1", href: "//evil.example" },
+      })
+    )
+    expect(input).toMatchObject({
+      level: "critical",
+      channels: ["center"],
+      disallowChannels: ["toast", "os", "push", "im"],
+      operationKey: "push:ntf-crit-1",
+    })
+    expect(input?.href).toBeUndefined()
+  })
+
   it("maps deep-link, conversation key, and source from data", () => {
     const input = pushToInput(
       delivery({

@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
+import { toast } from "sonner"
 import {
   CheckCheckIcon,
   BellOffIcon,
@@ -121,11 +122,15 @@ export function NotificationCenter({ onNavigate }: NotificationCenterProps) {
     })
   }, [filteredActiveItems, markSeen, showDone, shownCount])
 
+  const archivedLimit = Math.max(100, shownCount + PAGE_SIZE)
   const loadDone = useCallback(() => {
-    void listNotifications({ includeDone: true, readStates: ["done"], limit: 100 }).then(
-      setDoneItems
-    )
-  }, [])
+    void listNotifications({
+      includeDone: true,
+      readStates: ["done"],
+      ...(sourceFilter ? { source: sourceFilter } : {}),
+      limit: archivedLimit,
+    }).then(setDoneItems)
+  }, [archivedLimit, sourceFilter])
 
   useEffect(() => {
     if (!showDone) return
@@ -144,11 +149,29 @@ export function NotificationCenter({ onNavigate }: NotificationCenterProps) {
   )
 
   const runAction = useCallback(
-    (record: NotificationRecord, command: string, args?: Record<string, unknown>) => {
-      void dispatchNotificationCommand({ notificationId: record.id, command, args })
-      void markRead(record.id)
+    async (
+      record: NotificationRecord,
+      command: string,
+      args?: Record<string, unknown>
+    ): Promise<boolean> => {
+      try {
+        const res = await dispatchNotificationCommand({
+          notificationId: record.id,
+          command,
+          args,
+        })
+        if (res && res.ok === false) {
+          toast.error(t("center.actionFailed"))
+          return false
+        }
+        await markRead(record.id)
+        return true
+      } catch {
+        toast.error(t("center.actionFailed"))
+        return false
+      }
     },
-    [markRead]
+    [markRead, t]
   )
 
   const handleArchiveAll = useCallback(() => {
