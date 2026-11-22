@@ -22,10 +22,39 @@ import { getDb } from "@/lib/db/schema"
 import { listDueProjectionWork, claimProjectionWork } from "@/lib/db/notification-projection-work"
 import { listStaleSendingIntents, transitionIntent } from "@/lib/db/notification-delivery"
 import { listDueTimers, fireNotificationTimer } from "@/lib/db/notification-timers"
+import { getExecutionRun } from "@/lib/db/execution-runs"
+import { getNotificationTarget } from "@/lib/db/notification-targets"
+import { listEnabledNotificationSubscriptions } from "@/lib/db/notification-subscriptions"
+import { notifyOutboundEnqueued } from "@/lib/db/outbound-jobs"
 import { coordinateProjectionWork, type EmitCenterRecord } from "./coordinator"
 import { reconcileNotificationReceipts, projectOutboundJobReceipt } from "./receipts"
-import type { NotificationPolicyContext } from "@/types/notifications/decision"
+import { flushDigestBucket, completeDigestFlush } from "../policy/aggregation"
+import { narrowProfileId, renderDisclosedPayload } from "../result/disclosure"
+import { personalContextForExecutionRun } from "./facts"
+import {
+  prepareGovernedNotificationDelivery,
+  persistGovernedNotificationInsideTransaction,
+  NotificationDeliveryRejection,
+} from "./governed"
+import {
+  prepareWebhookNotificationDelivery,
+  persistWebhookIntentInsideTransaction,
+} from "./webhook-sender"
+import {
+  checkPersonalSink,
+  explicitHostPersonalSinkContext,
+  mergePersonalSinkContexts,
+  unverifiedPersonalSinkContext,
+  type PersonalSinkContext,
+} from "@/lib/execution/personal-sink"
+import { checkConnectorPersonalSink } from "@/lib/connectors/personal-delivery"
+import type {
+  NotificationPolicyContext,
+  NotificationCategory,
+} from "@/types/notifications/decision"
 import type { NotificationTimer } from "@/types/notifications/delivery"
+import type { NotificationLevel } from "@/types/notifications"
+import type { RunResultFact } from "@/types/notifications/result"
 
 export interface ReconcileResult {
   claimedWork: number
@@ -39,6 +68,14 @@ export interface ReconcileResult {
 const STALE_SENDING_GRACE_MS = 5 * 60 * 1000
 /** Bounded batch per sweep — matches the design's 128-item reconcile cap. */
 const SWEEP_BATCH = 128
+
+const LEVEL_RANK: Record<NotificationLevel, number> = {
+  info: 0,
+  success: 0,
+  warning: 1,
+  error: 2,
+  critical: 3,
+}
 
 /**
  * Run ONE reconcile pass for a scope. Claims + coordinates due work, recovers
@@ -57,9 +94,12 @@ export async function reconcileNotifications(input: {
   leaseOwner: string
   /** In-app center emitter — forwarded to each coordinated work row. */
   emitCenter?: EmitCenterRecord
+  /** Cancellation signal from the owning worker lifecycle. */
+  signal?: AbortSignal
   now?: number
   batch?: number
 }): Promise<ReconcileResult> {
+  const initialDb = getDb()
   const now = input.now ?? Date.now()
   const batch = input.batch ?? SWEEP_BATCH
   const result: ReconcileResult = {
@@ -69,6 +109,8 @@ export async function reconcileNotifications(input: {
     timersFired: 0,
     errors: 0,
   }
+  const isStopped = () => Boolean(input.signal?.aborted) || getDb() !== initialDb
+  if (isStopped()) return result
 
   // 1. Due projection work — claim + coordinate each, bounded. Prefix match
   //    on scopeKey so the account-level sweep covers all its workspace rows.
@@ -76,9 +118,10 @@ export async function reconcileNotifications(input: {
     w.scopeKey.startsWith(input.scopeKey)
   )
   for (const work of dueWork.slice(0, batch)) {
+    if (isStopped()) return result
     try {
       const claimed = await claimProjectionWork(work.subjectKey, input.leaseOwner, now)
-      if (!claimed) continue
+      if (!claimed || isStopped()) continue
       await coordinateProjectionWork({
         work: claimed,
         policy: input.policy,
@@ -91,25 +134,31 @@ export async function reconcileNotifications(input: {
       result.errors += 1
     }
   }
+  if (isStopped()) return result
 
   // 2. Receipt drift — fold terminal job statuses onto their intents.
   try {
-    const receipts = await reconcileNotificationReceipts({ now, limit: batch })
+    const receipts = await reconcileNotificationReceipts({
+      now,
+      limit: batch,
+      scopeKey: input.scopeKey,
+      signal: input.signal,
+    })
     result.projectedReceipts = receipts.projected
   } catch {
     result.errors += 1
   }
+  if (isStopped()) return result
 
   // 3. Stale sends — intents stuck `sending` past grace. Recover from the
   //    job's evidence (project its current status), never re-send blindly.
-  const stale = await listStaleSendingIntents(now - STALE_SENDING_GRACE_MS)
+  const stale = (await listStaleSendingIntents(now - STALE_SENDING_GRACE_MS)).filter((i) =>
+    i.scopeKey.startsWith(input.scopeKey)
+  )
   for (const intent of stale.slice(0, batch)) {
+    if (isStopped()) return result
     try {
       if (!intent.outboundJobId) {
-        // A webhook intent carries no outbound job — a stale `sending` here
-        // means a crash between the send and the attempt-append. The outcome
-        // is genuinely uncertain (the platform may already have it), so per
-        // the no-blind-retry rule it lands `delivery-unknown`, never re-queued.
         if (await transitionIntent(intent.id, "sending", { status: "delivery-unknown" })) {
           result.staleSendsRecovered += 1
         }
@@ -123,14 +172,16 @@ export async function reconcileNotifications(input: {
       result.errors += 1
     }
   }
+  if (isStopped()) return result
 
   // 4. Due timers — quiet-release / digest-flush / escalation. Each timer
   //    fires its own effect; a fired timer is marked so it can't double-fire.
   //    Scoped to this account's prefix like the work sweep.
   const timers = (await listDueTimers(now)).filter((t) => t.scopeKey.startsWith(input.scopeKey))
   for (const timer of timers.slice(0, batch)) {
+    if (isStopped()) return result
     try {
-      await fireTimer(timer)
+      await fireTimer(timer, input.policy, now)
       result.timersFired += 1
     } catch {
       result.errors += 1
@@ -140,42 +191,250 @@ export async function reconcileNotifications(input: {
   return result
 }
 
+async function flushDigestTimer(
+  timer: NotificationTimer,
+  policy: NotificationPolicyContext,
+  now: number
+): Promise<void> {
+  if (!timer.aggregateKey) return
+  const members = await flushDigestBucket({ aggregateKey: timer.aggregateKey })
+  if (members.length === 0) return
+  const bucketOpenedAt = members[0].bucketOpenedAt
+
+  const db = getDb()
+  // Resolve target routes recorded on bucket members, or fall back to live
+  // aggregate-ruled subscriptions in the bucket's scope.
+  const routeSpecs = new Map<
+    string,
+    { targetId: string; subscriptionId?: string; effectiveProfileId?: string }
+  >()
+  for (const m of members) {
+    if (m.targetId && !routeSpecs.has(m.targetId)) {
+      routeSpecs.set(m.targetId, {
+        targetId: m.targetId,
+        subscriptionId: m.subscriptionId,
+        effectiveProfileId: m.effectiveProfileId,
+      })
+    }
+  }
+  if (routeSpecs.size === 0) {
+    const subs = await listEnabledNotificationSubscriptions(timer.scopeKey)
+    for (const sub of subs) {
+      if (!sub.rules.some((r) => r.kind === "aggregate")) continue
+      for (const targetId of sub.targetIds) {
+        if (!routeSpecs.has(targetId)) {
+          routeSpecs.set(targetId, {
+            targetId,
+            subscriptionId: sub.id,
+            effectiveProfileId: sub.maxDisclosureProfileId,
+          })
+        }
+      }
+    }
+  }
+
+  // Merge personal-sink provenance across every member in the digest bucket.
+  let mergedPersonal: PersonalSinkContext | undefined
+  for (const m of members) {
+    let memberCtx: PersonalSinkContext | undefined
+    if (m.runId) {
+      const run = await getExecutionRun(m.runId)
+      memberCtx = run
+        ? personalContextForExecutionRun(run).personalContext
+        : unverifiedPersonalSinkContext("digest member run unavailable")
+    } else if (m.notificationId) {
+      const rec = await db.notifications.get(m.notificationId)
+      if (rec?.personalContext) memberCtx = rec.personalContext
+    }
+    if (memberCtx) {
+      mergedPersonal = mergedPersonal
+        ? mergePersonalSinkContexts(mergedPersonal, memberCtx)
+        : memberCtx
+    }
+  }
+  const personalContext = mergedPersonal ?? explicitHostPersonalSinkContext("background-service")
+
+  let highestLevel: NotificationLevel = "info"
+  let firstCategory: NotificationCategory = "run.progress"
+  const facts: RunResultFact[] = []
+  for (const m of members) {
+    if (m.level && LEVEL_RANK[m.level] > LEVEL_RANK[highestLevel]) highestLevel = m.level
+    if (m.category) firstCategory = m.category
+    const line =
+      m.title && m.body
+        ? `${m.title}: ${m.body}`
+        : (m.title ?? m.body ?? m.logicalKey ?? m.notificationId)
+    facts.push({
+      kind: "outcome",
+      text: line,
+      classification: m.maxClassification ?? "internal",
+    })
+  }
+  const genericTitle =
+    members.length === 1 ? "1 digested notification" : `${members.length} digested notifications`
+  const title = members.length === 1 && members[0].title ? members[0].title : genericTitle
+
+  const seenFingerprints = new Set<string>()
+  const prepared: {
+    governed?: Awaited<ReturnType<typeof prepareGovernedNotificationDelivery>>
+    webhook?: Awaited<ReturnType<typeof prepareWebhookNotificationDelivery>>
+  }[] = []
+
+  for (const spec of routeSpecs.values()) {
+    const target = await getNotificationTarget(spec.targetId)
+    if (!target || target.deletedAt !== undefined || !target.enabled) continue
+    const fp = target.addressFingerprint || target.id
+    if (seenFingerprints.has(fp)) continue
+    seenFingerprints.add(fp)
+
+    const profileId = spec.effectiveProfileId
+      ? narrowProfileId(spec.effectiveProfileId, target.disclosureProfileId)
+      : target.disclosureProfileId
+    const payload = renderDisclosedPayload({
+      title,
+      genericTitle,
+      level: highestLevel,
+      facts,
+      profileId,
+    })
+    const opKey = `n:digest:${timer.aggregateKey}:${bucketOpenedAt}:${fp}`
+
+    try {
+      if (target.address.kind === "feishu-webhook") {
+        const personal = await checkPersonalSink(
+          personalContext,
+          { kind: "unknown", label: "feishu-webhook" },
+          payload,
+          target.address
+        )
+        if (personal.outcome !== "allow") continue
+        const webhook = await prepareWebhookNotificationDelivery({
+          target,
+          payload,
+          purpose: "digest",
+          category: firstCategory,
+          operationKey: opKey,
+          logicalKey: `digest:${timer.aggregateKey}:${bucketOpenedAt}`,
+          subscriptionId: spec.subscriptionId,
+          policyVersion: policy.policyVersion,
+          personalContext,
+        })
+        prepared.push({ webhook })
+      } else {
+        const convKey =
+          target.address.conversationKey ?? target.address.deliveryTarget.address.conversationKey
+        const personal = await checkConnectorPersonalSink(
+          personalContext,
+          target.address.adapterId,
+          convKey,
+          payload,
+          { canNarrow: true }
+        )
+        if (personal.outcome === "withhold") continue
+        const g = await prepareGovernedNotificationDelivery({
+          targetId: target.id,
+          payload,
+          purpose: "digest",
+          category: firstCategory,
+          operationKey: opKey,
+          logicalKey: `digest:${timer.aggregateKey}:${bucketOpenedAt}`,
+          subscriptionId: spec.subscriptionId,
+          policyVersion: policy.policyVersion,
+          personalContext,
+          executionContext: { automation: "service" },
+        })
+        prepared.push({ governed: g })
+      }
+    } catch (err) {
+      if (err instanceof NotificationDeliveryRejection) continue
+      throw err
+    }
+  }
+
+  let governedCommitted = 0
+  await db.transaction(
+    "rw",
+    [
+      db.notificationDeliveryIntents,
+      db.notificationTargets,
+      db.notificationSubscriptions,
+      db.outboundQueue,
+      db.notificationAggregateMembers,
+    ],
+    async () => {
+      for (const item of prepared) {
+        if (item.governed) {
+          const res = await persistGovernedNotificationInsideTransaction(db, item.governed)
+          if (res.intentId) governedCommitted += 1
+        } else if (item.webhook) {
+          await persistWebhookIntentInsideTransaction(db, item.webhook)
+        }
+      }
+    }
+  )
+  await completeDigestFlush(
+    members.map((m) => m.id),
+    now
+  )
+  if (governedCommitted > 0) notifyOutboundEnqueued()
+}
+
 /**
- * Fire one due timer — dispatch on kind. A timer's effect is scoped: a
- * quiet-release re-queues the deferred fact's intent; a digest-flush marks
- * the bucket closed (the projector's next pass renders it); an escalation
- * re-arms or marks the fact needing-attention.
+ * Fire one due timer — dispatch on kind. A quiet-release re-queues the
+ * deferred fact's intent; a digest-flush renders + commits the bucket's
+ * combined digest delivery intent(s) and marks its members flushed.
  */
-async function fireTimer(timer: NotificationTimer): Promise<void> {
+async function fireTimer(
+  timer: NotificationTimer,
+  policy: NotificationPolicyContext,
+  now: number
+): Promise<void> {
   const db = getDb()
   switch (timer.kind) {
     case "quiet-release": {
-      // Release the deferred intent — flip `notBefore` off so it's sendable.
       if (timer.intentId) {
-        await db.transaction("rw", db.notificationDeliveryIntents, async (txDb) => {
-          const row = await txDb.notificationDeliveryIntents.get(timer.intentId!)
-          if (row && row.status === "queued" && row.notBefore !== undefined) {
-            await txDb.notificationDeliveryIntents.put({
-              ...row,
-              notBefore: undefined,
-              updatedAt: Date.now(),
-            })
+        let releasedConnectorJob = false
+        await db.transaction(
+          "rw",
+          [db.notificationDeliveryIntents, db.outboundQueue],
+          async (txDb) => {
+            const row = await txDb.notificationDeliveryIntents.get(timer.intentId!)
+            if (
+              row &&
+              (row.status === "queued" || row.status === "prepared") &&
+              row.notBefore !== undefined
+            ) {
+              await txDb.notificationDeliveryIntents.put({
+                ...row,
+                notBefore: undefined,
+                updatedAt: now,
+              })
+              if (row.outboundJobId) {
+                const job = await txDb.outboundQueue.get(row.outboundJobId)
+                if (
+                  job &&
+                  (job.status === "pending" || job.status === "failed") &&
+                  job.nextAttemptAt > now
+                ) {
+                  await txDb.outboundQueue.update(job.id, { nextAttemptAt: now, updatedAt: now })
+                  releasedConnectorJob = true
+                }
+              }
+            }
           }
-        })
+        )
+        if (releasedConnectorJob) notifyOutboundEnqueued()
       }
       break
     }
     case "digest-flush": {
-      // The digest bucket's close boundary arrived — its members flush on the
-      // next coordination pass. Marking the timer fired is the close signal.
+      await flushDigestTimer(timer, policy, now)
       break
     }
     case "escalation":
     case "approval-expiry":
     case "retry":
     case "materiality-recheck": {
-      // These timers' effects are consumed by the planner on the next pass —
-      // firing just records that the deadline arrived.
       break
     }
   }

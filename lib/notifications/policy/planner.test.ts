@@ -33,6 +33,7 @@ function fact(over: Partial<PlannerFact> = {}): PlannerFact {
     level: over.level ?? "info",
     source: over.source ?? "run",
     ...(over.runId ? { runId: over.runId } : { runId: "r1" }),
+    ...(over.originConversationKeys ? { originConversationKeys: over.originConversationKeys } : {}),
     ...(over.principalId ? { principalId: over.principalId } : {}),
     ...(over.materialHash ? { materialHash: over.materialHash } : {}),
     ...(over.validUntil !== undefined ? { validUntil: over.validUntil } : {}),
@@ -41,20 +42,21 @@ function fact(over: Partial<PlannerFact> = {}): PlannerFact {
 }
 
 function target(over: Partial<NotificationTarget> = {}): NotificationTarget {
+  const id = over.id ?? "t1"
   return {
-    id: over.id ?? "t1",
+    id,
     version: 1,
     scope: SCOPE,
     scopeKey: "n::acct::",
     label: "t",
     address: over.address ?? { kind: "feishu-webhook", endpointSecretRef: "x", region: "feishu" },
-    addressFingerprint: "fp",
+    addressFingerprint: over.addressFingerprint ?? `fp-${id}`,
     enabled: over.enabled ?? true,
     enabledKey: over.enabled === false ? 0 : 1,
     consent: over.consent ?? { mode: "proactive", grantRef: "g", grantedBy: "me", grantedAt: 0 },
     disclosureProfileId: over.disclosureProfileId ?? "internal",
     locale: "en",
-    timezone: "UTC",
+    timezone: over.timezone ?? "UTC",
     createdAt: 0,
     updatedAt: 0,
     ...(over.deletedAt !== undefined ? { deletedAt: over.deletedAt } : {}),
@@ -179,7 +181,7 @@ describe("planNotification — C. target", () => {
     expect(d.routes[0].reasonCode).toBe("consent-mode-origin-only")
   })
 
-  it("allows an origin-reply target for an approval-request", () => {
+  it("denies an origin-reply webhook even for an approval-request (N09)", () => {
     const d = plan({
       targets: new Map([
         [
@@ -191,7 +193,42 @@ describe("planNotification — C. target", () => {
       ]),
       fact: fact({ purpose: "approval-request", category: "approval.request" }),
     })
-    expect(d.routes[0].kind).toBe("notified")
+    expect(d.routes[0].kind).toBe("denied-by-target")
+    expect(d.routes[0].reasonCode).toBe("consent-mode-origin-only")
+  })
+
+  it("allows an origin-reply connector target only when originConversationKeys match (N09)", () => {
+    const connTarget = target({
+      address: {
+        kind: "connector",
+        adapterId: "feishu",
+        conversationKey: "ck-origin",
+        deliveryTarget: {
+          conversationRef: { platform: "feishu", adapterId: "feishu" },
+          address: { conversationKey: "ck-origin" },
+        } as never,
+      },
+      consent: { mode: "origin-reply", grantRef: "g", grantedBy: "m", grantedAt: 0 },
+    })
+    const denied = plan({
+      targets: new Map([["t1", connTarget]]),
+      fact: fact({
+        purpose: "approval-request",
+        category: "approval.request",
+        originConversationKeys: ["ck-other"],
+      }),
+    })
+    expect(denied.routes[0].kind).toBe("denied-by-target")
+
+    const allowed = plan({
+      targets: new Map([["t1", connTarget]]),
+      fact: fact({
+        purpose: "approval-request",
+        category: "approval.request",
+        originConversationKeys: ["ck-origin"],
+      }),
+    })
+    expect(allowed.routes[0].kind).toBe("notified")
   })
 })
 
@@ -330,16 +367,87 @@ describe("planNotification — G. emit + outcome", () => {
     expect(d.routes[0].disclosureLevel).toBe("internal")
   })
 
-  it("fans out one route per (subscription, target)", () => {
+  it("fans out one route per distinct destination fingerprint, collapsing aliases (A07)", () => {
     const d = plan({
       subscriptions: [sub({ targetIds: ["t1", "t2"] })],
       targets: new Map([
-        ["t1", target({ id: "t1" })],
-        ["t2", target({ id: "t2" })],
+        ["t1", target({ id: "t1", addressFingerprint: "fp-1" })],
+        ["t2", target({ id: "t2", addressFingerprint: "fp-2" })],
       ]),
     })
     expect(d.routes).toHaveLength(2)
     expect(d.outcome).toBe("notified")
+
+    const aliased = plan({
+      subscriptions: [sub({ targetIds: ["t1", "t2"] })],
+      targets: new Map([
+        ["t1", target({ id: "t1", addressFingerprint: "same-fp" })],
+        ["t2", target({ id: "t2", addressFingerprint: "same-fp" })],
+      ]),
+    })
+    expect(aliased.routes.map((r) => r.kind)).toEqual(["notified", "duplicate"])
+  })
+
+  it("enforces deny-first even when aggregate or defer rules precede deny (F13)", () => {
+    const aggDeny = plan({
+      subscriptions: [sub({ rules: [{ kind: "aggregate" }, { kind: "deny" }] })],
+    })
+    expect(aggDeny.routes[0].kind).toBe("denied-by-policy")
+
+    const deferDeny = plan({
+      subscriptions: [sub({ rules: [{ kind: "defer", until: 9_000_000 }, { kind: "deny" }] })],
+    })
+    expect(deferDeny.routes[0].kind).toBe("denied-by-policy")
+  })
+
+  it("shares the same digest bucket across distinct facts in the same window (F12)", () => {
+    const a = plan({
+      fact: fact({ factKey: "run:r1:step-a" }),
+      subscriptions: [sub({ rules: [{ kind: "aggregate" }] })],
+    })
+    const b = plan({
+      fact: fact({ factKey: "run:r1:step-b" }),
+      subscriptions: [sub({ rules: [{ kind: "aggregate" }] })],
+    })
+    expect(a.routes[0].aggregateKey).toBe(b.routes[0].aggregateKey)
+  })
+
+  it("evaluates quiet hours in the target's timezone before falling back to policy timezone (F08)", () => {
+    const hostPolicy = policy({
+      timezone: "UTC",
+      quietHoursEnabled: true,
+      quietHoursStart: "22:00",
+      quietHoursEnd: "08:00",
+      quietHoursAllowCritical: false,
+    })
+    const tokyo = target({ id: "t1", timezone: "Asia/Tokyo" })
+    // 23:00 UTC = 08:00 Asia/Tokyo (outside quiet hours in Tokyo).
+    const awakeInTokyo = plan({
+      targets: new Map([["t1", tokyo]]),
+      policy: hostPolicy,
+      now: Date.parse("2026-11-17T23:00:00Z"),
+    })
+    expect(awakeInTokyo.routes[0].kind).toBe("notified")
+
+    // 15:00 UTC = 00:00 Asia/Tokyo (inside quiet hours in Tokyo).
+    const asleepInTokyo = plan({
+      targets: new Map([["t1", tokyo]]),
+      policy: hostPolicy,
+      now: Date.parse("2026-11-17T15:00:00Z"),
+    })
+    expect(asleepInTokyo.routes[0].kind).toBe("deferred")
+  })
+
+  it("enforces maxIntentsPerFact within a single initial fan-out pass (N08)", () => {
+    const d = plan({
+      subscriptions: [sub({ targetIds: ["t1", "t2"], maxIntentsPerFact: 1 })],
+      targets: new Map([
+        ["t1", target({ id: "t1", addressFingerprint: "fp-1" })],
+        ["t2", target({ id: "t2", addressFingerprint: "fp-2" })],
+      ]),
+    })
+    expect(d.routes.map((r) => r.kind)).toEqual(["notified", "denied-by-policy"])
+    expect(d.routes[1].reasonCode).toBe("quota-exceeded")
   })
 
   it("outcome is the best route kind — notified beats deferred", () => {

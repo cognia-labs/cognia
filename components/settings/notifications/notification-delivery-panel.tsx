@@ -26,12 +26,16 @@ import {
 import {
   listNotificationTargets,
   upsertNotificationTarget,
+  setNotificationTargetEnabled,
   deleteNotificationTarget,
   listNotificationSubscriptions,
   upsertNotificationSubscription,
+  setNotificationSubscriptionEnabled,
   deleteNotificationSubscription,
 } from "@/lib/notifications/api"
 import { resolveNotificationScope } from "@/lib/notifications/scope"
+import { resolveUserTimeZone } from "@/lib/profile/timezone"
+import { useSettingsStore } from "@/stores/settings"
 import {
   NOTIFICATION_LEVELS,
   NOTIFICATION_SOURCES,
@@ -117,20 +121,7 @@ export function NotificationDeliveryPanel() {
   }
 
   const toggleTarget = (target: NotificationTarget, enabled: boolean) =>
-    mutate(() =>
-      upsertNotificationTarget({
-        id: target.id,
-        scope: target.scope,
-        label: target.label,
-        address: target.address,
-        enabled,
-        consent: target.consent,
-        disclosureProfileId: target.disclosureProfileId,
-        locale: target.locale,
-        timezone: target.timezone,
-        expectedVersion: target.version,
-      })
-    )
+    mutate(() => setNotificationTargetEnabled(target.id, enabled, target.version))
 
   const addTarget = () =>
     mutate(async () => {
@@ -155,7 +146,7 @@ export function NotificationDeliveryPanel() {
         },
         disclosureProfileId: tDisclosure,
         locale: typeof navigator !== "undefined" ? navigator.language : "en",
-        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC",
+        timezone: resolveUserTimeZone(useSettingsStore.getState().settings?.profile),
       })
       setTLabel("")
       setTEndpoint("")
@@ -164,20 +155,7 @@ export function NotificationDeliveryPanel() {
     })
 
   const toggleSubscription = (sub: NotificationSubscription, enabled: boolean) =>
-    mutate(() =>
-      upsertNotificationSubscription({
-        id: sub.id,
-        scope: sub.scope,
-        principalId: sub.principalId,
-        binding: sub.binding,
-        targetIds: sub.targetIds,
-        maxDisclosureProfileId: sub.maxDisclosureProfileId,
-        minLevel: sub.minLevel,
-        enabled,
-        createdBy: sub.createdBy,
-        expectedVersion: sub.version,
-      })
-    )
+    mutate(() => setNotificationSubscriptionEnabled(sub.id, enabled, sub.version))
 
   const addSubscription = () =>
     mutate(async () => {

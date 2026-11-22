@@ -12,12 +12,13 @@
 // A fact arriving after a bucket's `bucketOpenedAt` boundary joins the NEXT
 // bucket (or an explicit supplement), never a sealed one.
 
-import type { NotificationAggregateMember } from "@/types/notifications/delivery"
+import type { CogniaDB } from "@/lib/db/schema"
 import type { PlannerFact } from "./planner"
 import {
   addAggregateMember,
   listUnflushedMembers,
   markMembersFlushed,
+  type StoredNotificationAggregateMember,
 } from "@/lib/db/notification-aggregates"
 import { armNotificationTimer } from "@/lib/db/notification-timers"
 
@@ -56,6 +57,16 @@ export function aggregateKeyFor(
     .replace("{hour}", hour)
 }
 
+export interface DigestRouteMetadata {
+  subscriptionId?: string
+  targetId?: string
+  effectiveProfileId?: string
+  title?: string
+  body?: string
+  maxClassification?: "public" | "internal" | "confidential" | "restricted"
+  sessionId?: string
+}
+
 /**
  * Fold a fact into its digest bucket — writes the member row (idempotent)
  * and arms the bucket's flush timer on first member. Returns the member row
@@ -65,32 +76,58 @@ export async function foldIntoDigest(input: {
   fact: PlannerFact & { notificationId: string }
   scopeKey: string
   aggregateKey: string
+  route?: DigestRouteMetadata
   window?: DigestWindow
   now?: number
-}): Promise<{ member: NotificationAggregateMember; flushAt: number }> {
+  txDb?: CogniaDB
+}): Promise<{ member: StoredNotificationAggregateMember; flushAt: number }> {
   const now = input.now ?? Date.now()
   const window = input.window ?? DEFAULT_DIGEST_WINDOW
   // The bucket boundary is the window START that contains `now`, floored —
   // so every member in the same window shares one bucketOpenedAt, and a fact
   // landing after close lands in the next window's bucket.
   const bucketOpenedAt = Math.floor(now / window.windowMs) * window.windowMs
-  const flushAt = bucketOpenedAt + window.windowMs
-  const member = await addAggregateMember({
-    scopeKey: input.scopeKey,
-    aggregateKey: input.aggregateKey,
-    notificationId: input.fact.notificationId,
-    ...(input.fact.factKey ? { logicalKey: input.fact.factKey } : {}),
-    joinedAt: now,
-    bucketOpenedAt,
-  })
-  // Arm the flush timer only once — the member row's idempotency means a
-  // concurrent fold doesn't mint a second timer for the same bucket.
-  await armNotificationTimer({
-    scopeKey: input.scopeKey,
-    kind: "digest-flush",
-    aggregateKey: input.aggregateKey,
-    dueAt: flushAt,
-  }).catch(() => undefined)
+  let flushAt = bucketOpenedAt + window.windowMs
+  const member = await addAggregateMember(
+    {
+      scopeKey: input.scopeKey,
+      aggregateKey: input.aggregateKey,
+      notificationId: input.fact.notificationId,
+      ...(input.fact.factKey ? { logicalKey: input.fact.factKey } : {}),
+      ...(input.route?.subscriptionId ? { subscriptionId: input.route.subscriptionId } : {}),
+      ...(input.route?.targetId ? { targetId: input.route.targetId } : {}),
+      ...(input.route?.effectiveProfileId
+        ? { effectiveProfileId: input.route.effectiveProfileId }
+        : {}),
+      ...(input.route?.title !== undefined ? { title: input.route.title } : {}),
+      ...(input.route?.body !== undefined ? { body: input.route.body } : {}),
+      level: input.fact.level,
+      category: input.fact.category,
+      ...(input.route?.maxClassification
+        ? { maxClassification: input.route.maxClassification }
+        : {}),
+      ...(input.fact.runId ? { runId: input.fact.runId } : {}),
+      ...(input.route?.sessionId ? { sessionId: input.route.sessionId } : {}),
+      joinedAt: now,
+      bucketOpenedAt,
+    },
+    input.txDb
+  )
+  if (!input.txDb && window.maxMembers !== undefined) {
+    const unflushed = await listUnflushedMembers(input.aggregateKey, bucketOpenedAt)
+    if (shouldFlushEarly(unflushed.length, window)) {
+      flushAt = now
+    }
+  }
+  await armNotificationTimer(
+    {
+      scopeKey: input.scopeKey,
+      kind: "digest-flush",
+      aggregateKey: input.aggregateKey,
+      dueAt: flushAt,
+    },
+    input.txDb
+  )
   return { member, flushAt }
 }
 
@@ -103,14 +140,18 @@ export async function foldIntoDigest(input: {
  */
 export async function flushDigestBucket(input: {
   aggregateKey: string
-  bucketOpenedAt: number
-}): Promise<NotificationAggregateMember[]> {
+  bucketOpenedAt?: number
+}): Promise<StoredNotificationAggregateMember[]> {
   return listUnflushedMembers(input.aggregateKey, input.bucketOpenedAt)
 }
 
-/** Mark members flushed — after the digest send is accepted. */
-export async function completeDigestFlush(memberIds: string[], flushedAt: number): Promise<void> {
-  return markMembersFlushed(memberIds, flushedAt)
+/** Mark members flushed — after the digest send is committed. */
+export async function completeDigestFlush(
+  memberIds: string[],
+  flushedAt: number,
+  txDb?: CogniaDB
+): Promise<void> {
+  return markMembersFlushed(memberIds, flushedAt, txDb)
 }
 
 /** Should a bucket flush early on membership count? */

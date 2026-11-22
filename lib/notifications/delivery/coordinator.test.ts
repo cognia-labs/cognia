@@ -233,4 +233,149 @@ describe("coordinateProjectionWork", () => {
     expect(res.done).toBe(true)
     expect(res.processedEvents).toBe(0)
   })
+
+  it("rolls back intents and jobs when a stale worker loses the cursor CAS (F02)", async () => {
+    await seedRun()
+    await seedRoute()
+    await runEventJournal.append("r1", {
+      type: "run.failed",
+      ts: 1,
+      visibility: "summary",
+      payload: { title: "Deploy failed", summary: "boom" },
+    })
+    const staleClaim = await claimRun()
+    // Simulate lease expiry + theft by host-2 before staleClaim commits.
+    const row = (await workRow())!
+    await getDb().notificationProjectionWork.put({
+      ...row,
+      leaseOwner: "host-2",
+      leaseExpiresAt: Date.now() + 60_000,
+    })
+    const res = await coordinateProjectionWork({
+      work: staleClaim,
+      policy: POLICY,
+      leaseOwner: "host-1",
+    })
+    expect(res.done).toBe(false)
+    expect(res.intentsCommitted).toBe(0)
+    expect(await getDb().notificationDeliveryIntents.count()).toBe(0)
+    expect(await getDb().outboundQueue.count()).toBe(0)
+  })
+
+  it("blocks without advancing processedRunSeq when emitCenter fails, then recovers (F03)", async () => {
+    await seedRun()
+    await seedRoute()
+    await runEventJournal.append("r1", {
+      type: "run.completed",
+      ts: 1,
+      visibility: "summary",
+      payload: { title: "Done" },
+    })
+    const work = await claimRun()
+    const failedPass = await coordinateProjectionWork({
+      work,
+      policy: POLICY,
+      leaseOwner: "host-1",
+      emitCenter: () => {
+        throw new Error("center down")
+      },
+      now: 1_000,
+    })
+    expect(failedPass.blocked).toBeDefined()
+    expect((await workRow())!.processedRunSeq).toBe(0)
+
+    const retryClaim = await claimProjectionWork(runSubjectKey("r1"), "host-1", 10_000)
+    const emitted: string[] = []
+    const okPass = await coordinateProjectionWork({
+      work: retryClaim!,
+      policy: POLICY,
+      leaseOwner: "host-1",
+      emitCenter: ({ derived }) => {
+        emitted.push(derived.fact.factKey)
+      },
+      now: 10_000,
+    })
+    expect(okPass.done).toBe(true)
+    expect(emitted).toHaveLength(1)
+    expect((await workRow())!.processedRunSeq).toBe(1)
+  })
+
+  it("advances across multiple events in a single coordination pass (F10)", async () => {
+    await seedRun()
+    await seedRoute()
+    await runEventJournal.append("r1", {
+      type: "run.started",
+      ts: 1,
+      visibility: "summary",
+      payload: { title: "Started" },
+    })
+    await runEventJournal.append("r1", {
+      type: "run.completed",
+      ts: 2,
+      visibility: "summary",
+      payload: { title: "Completed" },
+    })
+    const work = await claimRun()
+    const res = await coordinateProjectionWork({ work, policy: POLICY, leaseOwner: "host-1" })
+    expect(res.processedEvents).toBe(2)
+    expect(res.done).toBe(true)
+    expect((await workRow())!.processedRunSeq).toBe(2)
+    expect((await workRow())!.state).toBe("done")
+  })
+
+  it("withholds Run Journal → V2 Webhook when the run carries personal marks (A01)", async () => {
+    await createExecutionRun({
+      id: "r-personal",
+      kind: "workflow",
+      sourceId: "src",
+      title: "Private run",
+      status: "running",
+      currentRevision: 0,
+      startedAt: 0,
+      updatedAt: 0,
+      projectId: "ws",
+      personalMarks: [
+        {
+          person: { kind: "local-person" },
+          source: "chat-history",
+          markedAt: 1,
+        },
+      ],
+    })
+    const wh = await upsertNotificationTarget({
+      scope,
+      label: "wh",
+      address: { kind: "feishu-webhook", endpointSecretRef: "svc:acct", region: "feishu" },
+      enabled: true,
+      consent: { mode: "proactive", grantRef: "g", grantedBy: "acct", grantedAt: 0 },
+      disclosureProfileId: "internal",
+      locale: "en",
+      timezone: "UTC",
+    })
+    await upsertNotificationSubscription({
+      scope,
+      principalId: "acct",
+      binding: { kind: "scope" },
+      targetIds: [wh.id],
+      maxDisclosureProfileId: "internal",
+      minLevel: "info",
+      enabled: true,
+      createdBy: "test",
+    })
+    await runEventJournal.append("r-personal", {
+      type: "run.completed",
+      ts: 1,
+      visibility: "summary",
+      payload: { title: "Secret summary", summary: "Alice's private note" },
+    })
+    const claimed = await claimProjectionWork(runSubjectKey("r-personal"), "host-1")
+    const res = await coordinateProjectionWork({
+      work: claimed!,
+      policy: POLICY,
+      leaseOwner: "host-1",
+    })
+    expect(res.done).toBe(true)
+    expect(res.intentsCommitted).toBe(0)
+    expect(await getDb().notificationDeliveryIntents.count()).toBe(0)
+  })
 })

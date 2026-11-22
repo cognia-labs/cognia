@@ -22,6 +22,22 @@ export type { NotificationProjectionWork }
 
 const LEASE_MS = 30_000
 
+const NOTIFICATION_PROJECTION_WAKE_EVENT = "cognia:notification-projection-wake"
+const projectionWakeTarget = new EventTarget()
+
+/** Emit an in-process wake hint after a projection-work write commits. */
+export function emitNotificationProjectionWake(): void {
+  projectionWakeTarget.dispatchEvent(new Event(NOTIFICATION_PROJECTION_WAKE_EVENT))
+}
+
+/** Subscribe to projection-work wake hints; returns an unsubscribe fn. */
+export function subscribeNotificationProjectionWake(listener: () => void): () => void {
+  projectionWakeTarget.addEventListener(NOTIFICATION_PROJECTION_WAKE_EVENT, listener)
+  return () => {
+    projectionWakeTarget.removeEventListener(NOTIFICATION_PROJECTION_WAKE_EVENT, listener)
+  }
+}
+
 /** The subject key a run-scoped work row is addressed by. */
 export function runSubjectKey(runId: string): string {
   return `run:${runId}`
@@ -169,8 +185,8 @@ export async function commitProjectionCursor(
       ...row,
       processedRunSeq,
       processedResultRevision,
-      // `done` only when the cursor truly caught the journal; new events that
-      // arrived DURING processing leave `desired > processed` → stays pending.
+      // `done` only when the cursor truly caught the journal; if new work
+      // landed mid-flight, re-queue as `pending` so the next wake claims it.
       state: caughtUp ? "done" : "pending",
       retryCount: 0,
       retryAt: undefined,
@@ -199,6 +215,8 @@ export async function commitProjectionCursorInsideTransaction(
     leaseOwner: string
     processedRunSeq: number
     processedResultRevision: number
+    /** Retain the lease for remaining items in the same coordinator batch. */
+    keepLease?: boolean
   }
 ): Promise<boolean> {
   const now = Date.now()
@@ -213,17 +231,17 @@ export async function commitProjectionCursorInsideTransaction(
   )
   const caughtUp =
     processedRunSeq >= row.desiredRunSeq && processedResultRevision >= row.desiredResultRevision
+  const holdLease = !caughtUp && Boolean(expected.keepLease)
   await txDb.notificationProjectionWork.put({
     ...row,
     processedRunSeq,
     processedResultRevision,
-    state: caughtUp ? "done" : "pending",
+    state: caughtUp ? "done" : holdLease ? "processing" : "pending",
     retryCount: 0,
     retryAt: undefined,
-    nextAttemptAt: undefined,
     lastErrorCode: undefined,
-    leaseOwner: undefined,
-    leaseExpiresAt: undefined,
+    leaseOwner: holdLease ? expected.leaseOwner : undefined,
+    leaseExpiresAt: holdLease ? now + LEASE_MS : undefined,
     updatedAt: now,
   })
   return true
@@ -257,25 +275,80 @@ export async function blockProjectionWork(
 
 /**
  * The reconciler's sweep — every row that still has unprocessed work and is
- * either unclaimed, lease-expired, or due for retry. This is the compensatory
- * mechanism that survives a lost wake / a crashed projector.
+ * either unclaimed, lease-expired, or due for retry. Uses existing `state`,
+ * `[state+retryAt]`, and `leaseExpiresAt` indexes so historical `done` rows
+ * are never scanned into memory.
  */
 export async function listDueProjectionWork(
-  now = Date.now()
+  now = Date.now(),
+  opts: { scopeKeyPrefix?: string; limit?: number } = {}
 ): Promise<NotificationProjectionWork[]> {
   const db = getDb()
-  return db.notificationProjectionWork
-    .filter((row) => {
-      const hasWork =
-        row.desiredRunSeq > row.processedRunSeq ||
-        row.desiredResultRevision > row.processedResultRevision
-      if (!hasWork) return false
-      const leased = row.leaseExpiresAt !== undefined && row.leaseExpiresAt > now
-      if (leased) return false
-      if (row.state === "blocked" && row.retryAt !== undefined && row.retryAt > now) return false
-      return true
-    })
-    .toArray()
+  const cap = opts.limit
+  const eligible = (row: NotificationProjectionWork): boolean => {
+    if (opts.scopeKeyPrefix && !row.scopeKey.startsWith(opts.scopeKeyPrefix)) return false
+    const hasWork =
+      row.desiredRunSeq > row.processedRunSeq ||
+      row.desiredResultRevision > row.processedResultRevision
+    if (!hasWork) return false
+    const leased = row.leaseExpiresAt !== undefined && row.leaseExpiresAt > now
+    if (leased) return false
+    if (row.state === "blocked" && row.retryAt !== undefined && row.retryAt > now) return false
+    return true
+  }
+
+  const seen = new Map<string, NotificationProjectionWork>()
+  const collect = (rows: NotificationProjectionWork[]) => {
+    for (const row of rows) {
+      if (seen.has(row.id) || !eligible(row)) continue
+      seen.set(row.id, row)
+      if (cap !== undefined && seen.size >= cap) return true
+    }
+    return false
+  }
+
+  const pendingQuery = db.notificationProjectionWork
+    .where("state")
+    .equals("pending")
+    .filter(eligible)
+  if (collect(await (cap !== undefined ? pendingQuery.limit(cap) : pendingQuery).toArray())) {
+    return [...seen.values()]
+  }
+
+  const dueBlockedQuery = db.notificationProjectionWork
+    .where("[state+retryAt]")
+    .between(["blocked", -Infinity], ["blocked", now], true, true)
+    .filter(eligible)
+  if (collect(await (cap !== undefined ? dueBlockedQuery.limit(cap) : dueBlockedQuery).toArray())) {
+    return [...seen.values()]
+  }
+
+  // Un-retried blocked rows (retryAt === undefined) + expired processing leases.
+  const expiredProcessingQuery = db.notificationProjectionWork
+    .where("leaseExpiresAt")
+    .belowOrEqual(now)
+    .filter(eligible)
+  if (
+    collect(
+      await (
+        cap !== undefined ? expiredProcessingQuery.limit(cap) : expiredProcessingQuery
+      ).toArray()
+    )
+  ) {
+    return [...seen.values()]
+  }
+
+  const unleasedProcessingQuery = db.notificationProjectionWork
+    .where("state")
+    .anyOf("processing", "blocked")
+    .filter((row) => row.leaseExpiresAt === undefined && eligible(row))
+  collect(
+    await (
+      cap !== undefined ? unleasedProcessingQuery.limit(cap) : unleasedProcessingQuery
+    ).toArray()
+  )
+
+  return [...seen.values()]
 }
 
 /** Bump `generation` on every work row in a scope — forces reprojection. */

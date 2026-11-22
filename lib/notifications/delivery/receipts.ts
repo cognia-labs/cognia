@@ -28,6 +28,7 @@ import type {
 import {
   appendDeliveryAttempt,
   getIntentByOperationKey,
+  listAttemptsForIntent,
   transitionIntent,
   TERMINAL_INTENT_STATUSES,
 } from "@/lib/db/notification-delivery"
@@ -101,10 +102,33 @@ export async function projectOutboundJobReceipt(
   if (!intent) return null
 
   // Terminal job → terminal intent + one attempt. Idempotent: if the intent
-  // is already terminal this exact evidence is already recorded — skip.
+  // is already terminal this exact evidence is already recorded — EXCEPT when
+  // an operator cancelled the intent while the runner already reached `sent`
+  // or `delivery_unknown` on the wire (F04), where late platform receipt
+  // evidence must still be appended once without losing the cancel state.
   const terminal = intentStatusForTerminalJob(job)
   if (terminal) {
-    if (TERMINAL_INTENT_STATUSES.includes(intent.status)) return null
+    if (TERMINAL_INTENT_STATUSES.includes(intent.status)) {
+      if (
+        intent.status === "cancelled" &&
+        (job.status === "sent" || job.status === "delivery_unknown")
+      ) {
+        const existingAttempts = await listAttemptsForIntent(intent.id)
+        if (existingAttempts.some((a) => a.outboundJobId === job.id)) return null
+        await appendDeliveryAttempt({
+          intentId: intent.id,
+          outcome: terminal.outcome,
+          ...(terminal.outcome === "accepted" && job.platformMessageId
+            ? { receipt: { platformMessageId: job.platformMessageId } }
+            : {}),
+          ...(job.lastErrorCode ? { errorCode: job.lastErrorCode } : {}),
+          startedAt: job.claimedAt ?? job.updatedAt ?? now,
+          outboundJobId: job.id,
+        })
+        return { intentId: intent.id, status: intent.status }
+      }
+      return null
+    }
     const db = getDb()
     const applied = await db.transaction(
       "rw",
@@ -167,29 +191,48 @@ export async function projectOutboundJobReceipt(
 }
 
 /**
- * The reconciler's receipt sweep — scan notification-sourced jobs whose
- * status may not have projected, and fold each onto its intent. Bounded to
- * `limit` per pass; the runtime calls it on the reconcile tick.
+ * The reconciler's receipt sweep — scan UNSETTLED connector intents (not old
+ * terminal `outboundQueue` rows, which would starve newer `queued` intents
+ * behind the 128-row batch cap — F06), look up each intent's job, and fold
+ * its outcome onto the intent.
  */
 export async function reconcileNotificationReceipts(opts?: {
   now?: number
   limit?: number
+  scopeKey?: string
+  signal?: AbortSignal
 }): Promise<{ projected: number; scanned: number }> {
   const now = opts?.now ?? Date.now()
   const limit = opts?.limit ?? 128
   const db = getDb()
-  // Notification-sourced jobs that reached a terminal status — the ones whose
-  // receipt evidence must be on the intent. Scan bounded; the unique
-  // notificationOperationKey index makes the intent join exact.
-  const terminalJobs = await db.outboundQueue
+  if (opts?.signal?.aborted) return { projected: 0, scanned: 0 }
+
+  const unsettledIntents = await db.notificationDeliveryIntents
     .where("status")
-    .anyOf("sent", "deadlettered", "delivery_unknown")
-    .filter((j) => j.notificationOperationKey !== undefined)
+    .anyOf("prepared", "queued", "sending")
+    .filter(
+      (i) =>
+        i.targetAddress.kind === "connector" &&
+        (!opts?.scopeKey || i.scopeKey.startsWith(opts.scopeKey))
+    )
     .limit(limit)
     .toArray()
+
   let projected = 0
-  for (const job of terminalJobs) {
+  for (const intent of unsettledIntents) {
+    if (opts?.signal?.aborted || getDb() !== db) break
+    const job = intent.outboundJobId
+      ? await db.outboundQueue.get(intent.outboundJobId)
+      : await db.outboundQueue.where("notificationOperationKey").equals(intent.operationKey).first()
+    if (!job) continue
+    if (
+      job.status !== "sent" &&
+      job.status !== "deadlettered" &&
+      job.status !== "delivery_unknown"
+    ) {
+      continue
+    }
     if (await projectOutboundJobReceipt(job, now)) projected += 1
   }
-  return { projected, scanned: terminalJobs.length }
+  return { projected, scanned: unsettledIntents.length }
 }

@@ -8,8 +8,10 @@
 
 import { createDbTestFixture } from "./test-fixture"
 import { scopeKeyOf, type NotificationScope } from "@/types/notifications/scope"
+import { persistDeliveryIntent, getDeliveryIntent } from "./notification-delivery"
 import {
   upsertNotificationSubscription,
+  setNotificationSubscriptionEnabled,
   getNotificationSubscription,
   listEnabledNotificationSubscriptions,
   listNotificationSubscriptions,
@@ -169,5 +171,89 @@ describe("deleteNotificationSubscription", () => {
     await expect(deleteNotificationSubscription(row.id, 99)).rejects.toThrow(
       "subscription-version-conflict"
     )
+  })
+
+  it("preserves advanced fields when disabling via upsert or setNotificationSubscriptionEnabled (F07)", async () => {
+    const row = await upsertNotificationSubscription({
+      ...input(),
+      categories: ["run.terminal"],
+      purposes: ["terminal-state"],
+      rules: [{ kind: "aggregate", aggregateKeyTemplate: "agg:{day}" }],
+      allowedPolicyRuleIds: ["r1"],
+      maxIntentsPerFact: 2,
+      aggregateKeyTemplate: "agg:{day}",
+    })
+    const viaUpsert = await upsertNotificationSubscription({
+      id: row.id,
+      scope: row.scope,
+      principalId: row.principalId,
+      binding: row.binding,
+      targetIds: row.targetIds,
+      maxDisclosureProfileId: row.maxDisclosureProfileId,
+      minLevel: row.minLevel,
+      enabled: false,
+      createdBy: row.createdBy,
+      expectedVersion: row.version,
+    })
+    expect(viaUpsert.rules).toEqual([{ kind: "aggregate", aggregateKeyTemplate: "agg:{day}" }])
+    expect(viaUpsert.categories).toEqual(["run.terminal"])
+    expect(viaUpsert.purposes).toEqual(["terminal-state"])
+    expect(viaUpsert.allowedPolicyRuleIds).toEqual(["r1"])
+    expect(viaUpsert.maxIntentsPerFact).toBe(2)
+    expect(viaUpsert.aggregateKeyTemplate).toBe("agg:{day}")
+
+    const reenabled = await setNotificationSubscriptionEnabled(row.id, true, viaUpsert.version)
+    expect(reenabled?.enabled).toBe(true)
+    expect(reenabled?.rules).toEqual([{ kind: "aggregate", aggregateKeyTemplate: "agg:{day}" }])
+  })
+
+  it("matches an account-level subscription from a workspace-level scopeKey (A03)", async () => {
+    const accountScope: NotificationScope = {
+      namespaceId: "n",
+      accountId: "a",
+      authorityHostId: "h",
+    }
+    const accountSub = await upsertNotificationSubscription({
+      ...input(),
+      scope: accountScope,
+    })
+    const matched = await listEnabledNotificationSubscriptions(SCOPE_KEY)
+    expect(matched.map((s) => s.id)).toContain(accountSub.id)
+    // Foreign account stays isolated.
+    const foreignKey = scopeKeyOf({
+      namespaceId: "n",
+      accountId: "other-acct",
+      authorityHostId: "h",
+      workspaceId: "w",
+    })
+    expect(await listEnabledNotificationSubscriptions(foreignKey)).toHaveLength(0)
+  })
+
+  it("cancels unsettled intents when a subscription is deleted or disabled (F05)", async () => {
+    const row = await upsertNotificationSubscription(input())
+    const intent = await persistDeliveryIntent({
+      scopeKey: SCOPE_KEY,
+      scope,
+      operationKey: "op-sub-1",
+      targetId: "t1",
+      targetAddress: { kind: "feishu-webhook", endpointSecretRef: "s:a", region: "feishu" },
+      targetVersion: 1,
+      subscriptionId: row.id,
+      subscriptionVersion: row.version,
+      purpose: "terminal-state",
+      category: "run.terminal",
+      status: "prepared",
+      payload: {
+        title: "T",
+        body: "B",
+        level: "info",
+        disclosureLevel: "internal",
+        clippedFactCount: 0,
+        contentHash: "h",
+      },
+      maxAttempts: 5,
+    })
+    await deleteNotificationSubscription(row.id)
+    expect((await getDeliveryIntent(intent.id))?.status).toBe("cancelled")
   })
 })

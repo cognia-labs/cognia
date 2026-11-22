@@ -175,6 +175,11 @@ function emitOutboundEnqueued(): void {
   outboundBus.dispatchEvent(new Event(OUTBOUND_ENQUEUED_EVENT))
 }
 
+/** Wake the outbound runner after transaction-bound notification job commits. */
+export function notifyOutboundEnqueued(): void {
+  emitOutboundEnqueued()
+}
+
 export interface EnqueueInput {
   personalSourceContext?: OutboundJobRow["personalSourceContext"]
   personalNarrowing?: OutboundJobRow["personalNarrowing"]

@@ -38,6 +38,11 @@ import Dexie from "dexie"
 import { readAppSettings } from "@/lib/policy/action-review/plan-context"
 import { readOutboundAuthorizationMode } from "@/lib/policy/action-review/policy"
 import { OUTBOUND_DELIVERY_POLICY_VERSION } from "@/lib/policy/action-review/plan-delivery"
+import {
+  explicitHostPersonalSinkContext,
+  type PersonalSinkContext,
+} from "@/lib/execution/personal-sink"
+import { startJobExecutionRun, type JobExecutionContext } from "@/lib/execution/acting-authority"
 
 /** What the prepare phase freezes — everything the commit trusts. */
 export interface PreparedNotificationDelivery {
@@ -65,6 +70,10 @@ export interface PreparedNotificationDelivery {
   /** Versions the commit revalidates — moved versions ⇒ replan, don't send. */
   expectedTargetVersion: number
   expectedSubscriptionVersion?: number
+  /** Personal-sink provenance stamped onto the outbound job row. */
+  personalContext: PersonalSinkContext
+  /** Execution admission context for `execution:job:outbound:{jobId}`. */
+  executionContext: JobExecutionContext
 }
 
 export class NotificationDeliveryRejection extends Error {
@@ -78,6 +87,8 @@ export class NotificationDeliveryRejection extends Error {
       | "subscription-disabled"
       | "target-version-moved"
       | "subscription-version-moved"
+      | "quota-exceeded"
+      | "personal-withheld"
       | "pii-rejected"
       | "operation-key-conflict",
     message: string
@@ -110,6 +121,14 @@ export async function prepareGovernedNotificationDelivery(input: {
   decisionRevision?: number
   policyVersion?: number
   plannerVersion?: number
+  /** Source run id stamped onto `intent.scope.runtimeId` for send-time checks. */
+  runtimeId?: string
+  /** Verified inbound origin conversation keys for `origin-reply` consent. */
+  originConversationKeys?: readonly string[]
+  /** Personal-sink provenance for the outbound job. */
+  personalContext?: PersonalSinkContext
+  /** Execution admission context for the outbound job's `ExecutionRun`. */
+  executionContext?: JobExecutionContext
   /** Optional deferred/expiry constraints folded into the intent. */
   notBefore?: number
   expiresAt?: number
@@ -123,16 +142,41 @@ export async function prepareGovernedNotificationDelivery(input: {
   /** PII gate override for tests; defaults to the fail-closed deep scan. */
   piiGate?: (value: unknown) => boolean
 }): Promise<PreparedNotificationDelivery> {
+  // Pre-warm execution admission modules outside any caller transaction so
+  // `startJobExecutionRun` inside the commit tx never stalls on cold dynamic imports.
+  await Promise.all([
+    import("@/lib/db/schema"),
+    import("@/lib/db/execution-runs"),
+    import("@/lib/execution/run-authority"),
+    import("@/lib/execution/personal-egress"),
+    import("@/lib/execution/personal-sink"),
+  ])
+
   const target = await getNotificationTarget(input.targetId)
   if (!target) throw new NotificationDeliveryRejection("target-missing", input.targetId)
   if (target.deletedAt !== undefined) {
     throw new NotificationDeliveryRejection("target-deleted", input.targetId)
   }
   if (!target.enabled) throw new NotificationDeliveryRejection("target-disabled", input.targetId)
-  if (target.consent.mode !== "proactive" && input.purpose !== "approval-request") {
-    // `origin-reply` consent only authorizes answering a notification that
-    // originated in this conversation — which is exactly an approval-request.
-    throw new NotificationDeliveryRejection("consent-not-granted", target.consent.mode)
+
+  if (target.address.kind !== "connector") {
+    // One-way webhook targets do not ride the governed outbound queue — they
+    // execute through the dedicated webhook executor. Preparing one here is
+    // a caller bug (the planner should have routed it elsewhere).
+    throw new NotificationDeliveryRejection("target-missing", "webhook-not-governed-queue")
+  }
+  const address = target.address
+  const conversationKey = address.conversationKey ?? address.deliveryTarget.address.conversationKey
+  if (target.consent.mode !== "proactive") {
+    // `origin-reply` consent only authorizes answering an approval-request
+    // whose run demonstrably originated in THIS exact conversation.
+    if (
+      input.purpose !== "approval-request" ||
+      !input.originConversationKeys ||
+      !input.originConversationKeys.includes(conversationKey)
+    ) {
+      throw new NotificationDeliveryRejection("consent-not-granted", target.consent.mode)
+    }
   }
 
   let expectedSubscriptionVersion: number | undefined
@@ -160,13 +204,6 @@ export async function prepareGovernedNotificationDelivery(input: {
     throw new NotificationDeliveryRejection("pii-rejected", input.operationKey)
   }
 
-  if (target.address.kind !== "connector") {
-    // One-way webhook targets do not ride the governed outbound queue — they
-    // execute through the dedicated webhook executor. Preparing one here is
-    // a caller bug (the planner should have routed it elsewhere).
-    throw new NotificationDeliveryRejection("target-missing", "webhook-not-governed-queue")
-  }
-  const address = target.address
   const request: OutboundRequest = {
     conversationRef: address.deliveryTarget.conversationRef,
     deliveryTarget: address.deliveryTarget,
@@ -177,10 +214,10 @@ export async function prepareGovernedNotificationDelivery(input: {
     metadata: { idempotencyKey: input.operationKey },
   }
 
-  const conversationKey = address.conversationKey ?? address.deliveryTarget.address.conversationKey
+  const scope = input.runtimeId ? { ...target.scope, runtimeId: input.runtimeId } : target.scope
   const intent: PreparedNotificationDelivery["intent"] = {
     scopeKey: scopeKeyOf(target.scope),
-    scope: target.scope,
+    scope,
     ...(input.notificationId ? { notificationId: input.notificationId } : {}),
     ...(input.logicalKey ? { logicalKey: input.logicalKey } : {}),
     ...(input.publicationId ? { publicationId: input.publicationId } : {}),
@@ -228,6 +265,8 @@ export async function prepareGovernedNotificationDelivery(input: {
         : { authority: "policy-default" },
     expectedTargetVersion: target.version,
     ...(expectedSubscriptionVersion !== undefined ? { expectedSubscriptionVersion } : {}),
+    personalContext: input.personalContext ?? explicitHostPersonalSinkContext("background-service"),
+    executionContext: input.executionContext ?? { automation: "service" },
   }
 }
 
@@ -261,6 +300,7 @@ export async function persistGovernedNotificationInsideTransaction(
   if (target.version !== prepared.expectedTargetVersion) {
     throw new NotificationDeliveryRejection("target-version-moved", prepared.intent.targetId)
   }
+  let liveSubMaxPerFact: number | undefined
   if (prepared.expectedSubscriptionVersion !== undefined && prepared.intent.subscriptionId) {
     const sub = await txDb.notificationSubscriptions.get(prepared.intent.subscriptionId)
     if (!sub || sub.deletedAt !== undefined || !sub.enabled) {
@@ -275,6 +315,7 @@ export async function persistGovernedNotificationInsideTransaction(
         prepared.intent.subscriptionId
       )
     }
+    liveSubMaxPerFact = sub.maxIntentsPerFact
   }
 
   // 2. Operation uniqueness — if an intent already carries this operationKey
@@ -286,6 +327,26 @@ export async function persistGovernedNotificationInsideTransaction(
     .first()
   if (existing) {
     return { intentId: existing.id, outboundJobId: existing.outboundJobId ?? "" }
+  }
+
+  if (
+    liveSubMaxPerFact !== undefined &&
+    prepared.intent.subscriptionId &&
+    prepared.intent.logicalKey
+  ) {
+    const siblings = await txDb.notificationDeliveryIntents
+      .where("logicalKey")
+      .equals(prepared.intent.logicalKey)
+      .toArray()
+    const activeForSub = siblings.filter(
+      (i) =>
+        i.subscriptionId === prepared.intent.subscriptionId &&
+        i.status !== "cancelled" &&
+        i.status !== "superseded"
+    ).length
+    if (activeForSub >= liveSubMaxPerFact) {
+      throw new NotificationDeliveryRejection("quota-exceeded", prepared.intent.subscriptionId)
+    }
   }
 
   // 3. Allocate the per-conversation orderSeq inside the transaction — the
@@ -314,6 +375,7 @@ export async function persistGovernedNotificationInsideTransaction(
     idempotencyKey: prepared.operationKey,
     source: "notification",
     notificationOperationKey: prepared.operationKey,
+    personalSourceContext: structuredClone(prepared.personalContext),
     authorizedBy: prepared.authorizedBy,
     authorizationProvenance: {
       schemaVersion: 1,
@@ -347,7 +409,38 @@ export async function persistGovernedNotificationInsideTransaction(
     throw constraintToRejection(err)
   }
 
-  return { intentId, outboundJobId }
+  // 6. Admit the job's execution identity (`execution:job:outbound:{id}`) so
+  //    the outbound runner's ADR-0243 personal-sink gate can verify provenance.
+  //    When the caller's tx is disjoint from the three execution tables, run
+  //    the admission in a separate transaction via `Dexie.waitFor`; when the
+  //    caller's tx locks `notificationProjectionWork` (`coordinator.ts`),
+  //    return `deferredJobAdmission: true` so the caller admits immediately
+  //    after the tx commits (before waking the outbound runner).
+  const currentTx = Dexie.currentTransaction
+  const overlapsExecutionTables =
+    currentTx !== null &&
+    ["executionRuns", "executionRunEvents", "notificationProjectionWork"].some((s) =>
+      currentTx.storeNames.includes(s)
+    )
+  if (!overlapsExecutionTables) {
+    await Dexie.waitFor(() =>
+      Dexie.ignoreTransaction(() =>
+        admitGovernedOutboundJob(outboundJobId, prepared.executionContext)
+      )
+    )
+  }
+
+  return { intentId, outboundJobId, deferredJobAdmission: overlapsExecutionTables }
+}
+
+/** Admit `execution:job:outbound:{id}` outside an overlapping caller transaction. */
+export async function admitGovernedOutboundJob(
+  outboundJobId: string,
+  executionContext: JobExecutionContext
+): Promise<void> {
+  await startJobExecutionRun(`outbound:${outboundJobId}`, executionContext, {
+    delivery: true,
+  })
 }
 
 function constraintToRejection(err: unknown): NotificationDeliveryRejection | Error {

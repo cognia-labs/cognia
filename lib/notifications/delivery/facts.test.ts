@@ -45,7 +45,17 @@ describe("deriveFactFromRunEvent", () => {
     expect(d!.fact.purpose).toBe("terminal-state")
     expect(d!.fact.level).toBe("info")
     expect(d!.fact.runId).toBe("r1")
+    expect(d!.fact.source).toBe("workflow")
+    expect(d!.fact.materialHash).toBeTruthy()
     expect(d!.title).toBe("Deploy done")
+  })
+
+  it("maps scheduled runs to scheduler source and skips outbound delivery runs (A02/A04)", () => {
+    const sched = deriveFactFromRunEvent(run({ kind: "scheduled" }), event("run.completed"))
+    expect(sched?.fact.source).toBe("scheduler")
+    expect(
+      deriveFactFromRunEvent(run({ id: "execution:job:outbound:oqj_1" }), event("run.started"))
+    ).toBeNull()
   })
 
   it("maps run.failed to an error-level terminal fact", () => {

@@ -91,20 +91,3 @@ export async function commitPublicationRender(
 export async function getPublication(id: string): Promise<NotificationPublication | undefined> {
   return getDb().notificationPublications.get(id)
 }
-
-export async function getPublicationBySlot(
-  slotKey: string
-): Promise<NotificationPublication | undefined> {
-  return getDb().notificationPublications.where("slotKey").equals(slotKey).first()
-}
-
-/** Open publications for a fact — the "what's live for this notification" set. */
-export async function listPublicationsForNotification(
-  notificationId: string
-): Promise<NotificationPublication[]> {
-  return getDb()
-    .notificationPublications.where("notificationId")
-    .equals(notificationId)
-    .filter((p) => p.state === "open")
-    .toArray()
-}

@@ -30,6 +30,19 @@ export interface DisclosureClipResult {
   appliedLevel: NotificationDisclosureLevel
 }
 
+/** Return whichever profile id has the narrower (lower-rank) `maxLevel` ceiling. */
+export function narrowProfileId(
+  a: string,
+  b: string,
+  profiles?: readonly NotificationDisclosureProfile[]
+): string {
+  const pa = disclosureProfileById(a, profiles)
+  const pb = disclosureProfileById(b, profiles)
+  return NOTIFICATION_DISCLOSURE_RANK[pa.maxLevel] <= NOTIFICATION_DISCLOSURE_RANK[pb.maxLevel]
+    ? a
+    : b
+}
+
 /**
  * Clip a fact set to a disclosure profile. Facts are kept verbatim at/below
  * the ceiling; anything above is dropped and counted. The applied level is

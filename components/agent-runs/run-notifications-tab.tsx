@@ -12,20 +12,27 @@
  * empty state rather than an error — most runs notify only in-app.
  */
 
-import { useMemo } from "react"
+import { useMemo, useState } from "react"
 import { useFormatter, useNow, useTranslations } from "next-intl"
 import {
   BellOffIcon,
   CheckCheckIcon,
   CircleAlertIcon,
   LoaderIcon,
+  RotateCcwIcon,
   SendIcon,
   WebhookIcon,
+  XIcon,
   type LucideIcon,
 } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { useClientLiveQuery } from "@/hooks/data"
-import { listNotificationDeliveriesForRun } from "@/lib/notifications/api"
+import {
+  cancelNotificationDelivery,
+  listNotificationDeliveriesForRun,
+  retryNotificationDelivery,
+} from "@/lib/notifications/api"
 import { getNotificationTarget } from "@/lib/db/notification-targets"
 import type { UnifiedExecutionRow } from "@/lib/execution/monitor-model"
 import type {
@@ -94,6 +101,26 @@ export function RunNotificationsTab({ row }: RunNotificationsTabProps) {
     new Map<string, string>()
   )
 
+  const [busyId, setBusyId] = useState<string | null>(null)
+
+  const handleCancel = async (intentId: string) => {
+    setBusyId(intentId)
+    try {
+      await cancelNotificationDelivery(intentId)
+    } finally {
+      setBusyId((curr) => (curr === intentId ? null : curr))
+    }
+  }
+
+  const handleRetry = async (intentId: string, forceUnknown = false) => {
+    setBusyId(intentId)
+    try {
+      await retryNotificationDelivery(intentId, forceUnknown ? { forceUnknown: true } : undefined)
+    } finally {
+      setBusyId((curr) => (curr === intentId ? null : curr))
+    }
+  }
+
   const sorted = useMemo(
     () => [...(intents ?? [])].sort((a, b) => b.createdAt - a.createdAt),
     [intents]
@@ -118,6 +145,10 @@ export function RunNotificationsTab({ row }: RunNotificationsTabProps) {
     <div className="space-y-1.5" data-testid="run-notifications-tab">
       {sorted.map((intent) => {
         const StatusIcon = STATUS_ICON[intent.status]
+        const canCancel = intent.status === "prepared" || intent.status === "queued"
+        const canRetry = intent.status === "failed" || intent.status === "rejected"
+        const canForceRetry = intent.status === "delivery-unknown"
+        const isBusy = busyId === intent.id
         return (
           <div
             key={intent.id}
@@ -142,7 +173,46 @@ export function RunNotificationsTab({ row }: RunNotificationsTabProps) {
                 </div>
               </div>
             </div>
-            <div className="flex shrink-0 items-center gap-3">
+            <div className="flex shrink-0 items-center gap-2">
+              {canCancel && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-[11px]"
+                  disabled={isBusy}
+                  onClick={() => void handleCancel(intent.id)}
+                  data-testid="cancel-delivery-intent"
+                >
+                  <XIcon aria-hidden className="mr-1 size-3" />
+                  {t("actions.cancel")}
+                </Button>
+              )}
+              {canRetry && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-[11px]"
+                  disabled={isBusy}
+                  onClick={() => void handleRetry(intent.id, false)}
+                  data-testid="retry-delivery-intent"
+                >
+                  <RotateCcwIcon aria-hidden className="mr-1 size-3" />
+                  {t("actions.retry")}
+                </Button>
+              )}
+              {canForceRetry && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-[11px]"
+                  disabled={isBusy}
+                  onClick={() => void handleRetry(intent.id, true)}
+                  data-testid="force-retry-delivery-intent"
+                >
+                  <RotateCcwIcon aria-hidden className="mr-1 size-3" />
+                  {t("actions.retryAnyway")}
+                </Button>
+              )}
               <time
                 className="text-[11px] text-muted-foreground"
                 dateTime={new Date(intent.createdAt).toISOString()}

@@ -2964,6 +2964,11 @@
     "live": "Live",
     "loadMore": "Load more",
     "notifications": {
+      "actions": {
+        "cancel": "Cancel",
+        "retry": "Retry",
+        "retryAnyway": "Retry anyway"
+      },
       "empty": "No external notifications for this run — it stayed in the app.",
       "kind": {
         "connector": "Connector",

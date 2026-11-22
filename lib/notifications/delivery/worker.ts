@@ -21,6 +21,7 @@ import type { EmitCenterRecord } from "./coordinator"
 import { sendPendingWebhookIntents } from "./webhook-sender"
 import { splitSecretRef } from "./feishu-webhook"
 import { connectorsHttpRequest, connectorsKeyringGet } from "@/lib/connectors/tauri/commands"
+import { subscribeNotificationProjectionWake } from "@/lib/db/notification-projection-work"
 import type { TauriHttpRequest, TauriHttpResponse } from "@/types/connectors/adapter"
 
 /** How often the reconcile sweep runs — the design's 30s floor. */
@@ -34,6 +35,8 @@ export interface NotificationWorkerDeps {
   /** Load the resolved notification preferences (settings store). */
   loadPrefs: () =>
     ReturnType<typeof resolvePreferences> | Promise<ReturnType<typeof resolvePreferences>>
+  /** Load the operator's profile/device IANA timezone when configured. */
+  loadTimezone?: () => string | undefined
   /** POST a governed outbound HTTP request (webhook executor). */
   sendHttp?: (req: TauriHttpRequest) => Promise<TauriHttpResponse>
   /** Resolve a `{service}:{account}` secret ref. */
@@ -77,8 +80,10 @@ export function startNotificationDeliveryWorker(deps: NotificationWorkerDeps): (
   const sweepMs = deps.sweepMs ?? NOTIFICATION_WORKER_SWEEP_MS
   const sendHttp = deps.sendHttp ?? connectorsHttpRequest
   const resolveSecret = deps.resolveSecret ?? resolveKeyringSecret
+  const ac = new AbortController()
   let stopped = false
   let running = false
+  let wakeRequested = false
   let emitCenterCache: EmitCenterRecord | undefined = deps.emitCenter
   let timer: ReturnType<typeof setTimeout> | null = null
 
@@ -91,37 +96,55 @@ export function startNotificationDeliveryWorker(deps: NotificationWorkerDeps): (
   }
 
   const tick = async (): Promise<void> => {
-    if (stopped || running) return
+    if (stopped || running) {
+      if (!stopped && running) wakeRequested = true
+      return
+    }
     running = true
     try {
-      const prefs = await deps.loadPrefs()
-      const policy = notificationPolicyContext(prefs)
-      const emitCenter = await resolveEmitCenter().catch(() => undefined)
-      const [reconcile, webhook] = await Promise.all([
-        reconcileNotifications({
+      do {
+        wakeRequested = false
+        if (stopped || ac.signal.aborted) return
+        const prefs = await deps.loadPrefs()
+        if (stopped || ac.signal.aborted) return
+        const timezone = deps.loadTimezone?.()
+        const policy = notificationPolicyContext(prefs, timezone ? { timezone } : undefined)
+        const emitCenter = await resolveEmitCenter().catch(() => undefined)
+        if (stopped || ac.signal.aborted) return
+
+        // Reconcile first so newly projected webhook intents and fired
+        // quiet-release/digest timers are drained in the same pass!
+        const reconcile = await reconcileNotifications({
           scopeKey: deps.scopeKey,
           policy,
           leaseOwner: deps.leaseOwner,
+          signal: ac.signal,
           ...(emitCenter ? { emitCenter } : {}),
         }).catch((err) => {
-          log("warn", `[notification-worker] reconcile failed: ${String(err)}`)
+          if (!stopped) log("warn", `[notification-worker] reconcile failed: ${String(err)}`)
           return null
-        }),
-        sendPendingWebhookIntents({
+        })
+        if (stopped || ac.signal.aborted) return
+
+        const webhook = await sendPendingWebhookIntents({
           deps: { sendHttp, resolveSecret },
+          scopeKey: deps.scopeKey,
+          signal: ac.signal,
         }).catch((err) => {
-          log("warn", `[notification-worker] webhook send failed: ${String(err)}`)
+          if (!stopped) log("warn", `[notification-worker] webhook send failed: ${String(err)}`)
           return null
-        }),
-      ])
-      if (reconcile && reconcile.errors > 0) {
-        log("warn", `[notification-worker] reconcile completed with ${reconcile.errors} error(s)`)
-      }
-      if (webhook && webhook.failed > 0) {
-        log("warn", `[notification-worker] ${webhook.failed} webhook intent(s) failed`)
-      }
+        })
+        if (stopped || ac.signal.aborted) return
+
+        if (reconcile && reconcile.errors > 0) {
+          log("warn", `[notification-worker] reconcile completed with ${reconcile.errors} error(s)`)
+        }
+        if (webhook && webhook.failed > 0) {
+          log("warn", `[notification-worker] ${webhook.failed} webhook intent(s) failed`)
+        }
+      } while (wakeRequested && !stopped && !ac.signal.aborted)
     } catch (err) {
-      log("warn", `[notification-worker] tick failed: ${String(err)}`)
+      if (!stopped) log("warn", `[notification-worker] tick failed: ${String(err)}`)
     } finally {
       running = false
     }
@@ -129,10 +152,16 @@ export function startNotificationDeliveryWorker(deps: NotificationWorkerDeps): (
 
   const schedule = (): void => {
     if (stopped) return
+    if (timer) clearTimeout(timer)
     timer = setTimeout(() => {
       void tick().finally(schedule)
     }, sweepMs)
   }
+
+  const unsubWake = subscribeNotificationProjectionWake(() => {
+    if (stopped) return
+    void tick()
+  })
 
   // Kick an immediate pass — work that landed while the app was down is
   // recovered on the first sweep, not after a full interval.
@@ -140,6 +169,11 @@ export function startNotificationDeliveryWorker(deps: NotificationWorkerDeps): (
 
   return () => {
     stopped = true
-    if (timer) clearTimeout(timer)
+    ac.abort()
+    unsubWake()
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
   }
 }

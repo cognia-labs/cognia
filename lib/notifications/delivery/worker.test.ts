@@ -99,4 +99,27 @@ describe("startNotificationDeliveryWorker", () => {
     stop()
     expect(maxInFlight).toBe(1)
   })
+
+  it("does not enter reconcile or webhook send when stopped while loadPrefs is pending (A05)", async () => {
+    let releasePrefs!: (v: typeof prefs) => void
+    let sideEffects = 0
+    const { deps: d } = deps({
+      loadPrefs: () =>
+        new Promise((resolve) => {
+          releasePrefs = resolve
+        }),
+      emitCenter: async () => {
+        sideEffects += 1
+      },
+      sendHttp: async () => {
+        sideEffects += 1
+        return { status: 200, body: "{}" } as never
+      },
+    })
+    const stop = startNotificationDeliveryWorker(d)
+    stop()
+    releasePrefs(prefs)
+    await settle(10)
+    expect(sideEffects).toBe(0)
+  })
 })

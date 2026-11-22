@@ -212,6 +212,83 @@ describe("sendPendingWebhookIntents", () => {
     expect(stored?.platformMessageId).toBe("om_w")
     expect(stored?.acceptedContentHash).toBe("hash-1")
   })
+
+  it("cancels a queued webhook intent when its subscription was deleted or disabled (F05)", async () => {
+    const t = await webhookTarget()
+    const sub = await upsertNotificationSubscription({
+      scope,
+      principalId: "a",
+      binding: { kind: "scope" },
+      targetIds: [t.id],
+      maxDisclosureProfileId: "public",
+      minLevel: "info",
+      enabled: true,
+      createdBy: "a",
+    })
+    const id = await seedIntent(t.id, t.version, {
+      subscriptionId: sub.id,
+      expectedSubscriptionVersion: sub.version,
+    })
+    await getDb().notificationSubscriptions.update(sub.id, { enabled: false })
+    let httpCalls = 0
+    await sendPendingWebhookIntents({
+      deps: deps({
+        sendHttp: async () => {
+          httpCalls += 1
+          return http(200, { code: 0 })
+        },
+      }),
+    })
+    expect(httpCalls).toBe(0)
+    expect((await getDeliveryIntent(id))?.status).toBe("cancelled")
+  })
+
+  it("aborts HTTP send when target is disabled while awaiting secret resolution (N07)", async () => {
+    const t = await webhookTarget()
+    const id = await seedIntent(t.id, t.version)
+    let releaseSecret!: (v: string) => void
+    let secretEntered = false
+    let httpCalls = 0
+    const pendingSend = sendPendingWebhookIntents({
+      deps: deps({
+        resolveSecret: () => {
+          secretEntered = true
+          return new Promise<string>((resolve) => {
+            releaseSecret = resolve
+          })
+        },
+        sendHttp: async () => {
+          httpCalls += 1
+          return http(200, { code: 0 })
+        },
+      }),
+    })
+    for (let i = 0; !secretEntered && i < 20; i += 1) {
+      await new Promise((r) => setTimeout(r, 0))
+    }
+    expect(secretEntered).toBe(true)
+    await getDb().notificationTargets.update(t.id, { enabled: false })
+    releaseSecret("https://hook")
+    await pendingSend
+    expect(httpCalls).toBe(0)
+    expect((await getDeliveryIntent(id))?.status).toBe("cancelled")
+  })
+
+  it("lands 200 JSON null on delivery-unknown without retrying (A08)", async () => {
+    const t = await webhookTarget()
+    const id = await seedIntent(t.id, t.version)
+    let httpCalls = 0
+    await sendPendingWebhookIntents({
+      deps: deps({
+        sendHttp: async () => {
+          httpCalls += 1
+          return http(200, "null")
+        },
+      }),
+    })
+    expect(httpCalls).toBe(1)
+    expect((await getDeliveryIntent(id))?.status).toBe("delivery-unknown")
+  })
 })
 
 describe("persistWebhookIntentInsideTransaction", () => {

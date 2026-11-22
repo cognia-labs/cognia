@@ -11,15 +11,12 @@
 
 import type { NotificationPolicyContext } from "@/types/notifications/decision"
 import type { NotificationPreferences } from "@/types/notifications"
+import { deviceTimeZone } from "@/lib/profile/timezone"
 import { stableHash } from "../result/materiality"
 
 /** Default IANA timezone when none is configured — the host's local zone. */
 export function hostTimezone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
-  } catch {
-    return "UTC"
-  }
+  return deviceTimeZone()
 }
 
 /**
@@ -30,7 +27,7 @@ export function hostTimezone(): string {
  */
 export function notificationPolicyContext(
   prefs: NotificationPreferences,
-  opts: { timezone?: string } = {}
+  opts: { timezone?: string; quietHoursTimezone?: string } = {}
 ): NotificationPolicyContext {
   const timezone = opts.timezone ?? hostTimezone()
   const policyVersion = policyVersionFromInputs({
@@ -44,9 +41,7 @@ export function notificationPolicyContext(
     quietHoursEnabled: prefs.quietHours.enabled,
     quietHoursStart: prefs.quietHours.start,
     quietHoursEnd: prefs.quietHours.end,
-    // Quiet hours evaluate in the user's local zone — no separate tz setting
-    // on the V1 prefs, so the host zone is the evaluation zone.
-    quietHoursTimezone: timezone,
+    ...(opts.quietHoursTimezone ? { quietHoursTimezone: opts.quietHoursTimezone } : {}),
     // Critical bypass is OFF by default — quiet hours hold even for `critical`
     // unless the operator opts in (the design's "critical bypass" is explicit).
     quietHoursAllowCritical: false,

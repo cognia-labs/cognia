@@ -186,7 +186,7 @@ describe("projectOutboundJobReceipt", () => {
 })
 
 describe("reconcileNotificationReceipts", () => {
-  it("projects every terminal notification-sourced job", async () => {
+  it("projects every unsettled notification intent whose job settled", async () => {
     await seedIntent()
     await getDb().outboundQueue.put(job({ status: "sent", platformMessageId: "om_1" }))
     await getDb().outboundQueue.put(
@@ -197,12 +197,66 @@ describe("reconcileNotificationReceipts", () => {
         notificationOperationKey: "op-2",
       })
     )
-    // op-2 has no intent → skipped; op-1 projects.
+    // Only unsettled intents are scanned; op-1 projects.
     const result = await reconcileNotificationReceipts()
-    expect(result.scanned).toBe(2)
+    expect(result.scanned).toBe(1)
     expect(result.projected).toBe(1)
     const intent = await getIntentByOperationKey("op-1")
     expect(intent?.status).toBe("accepted")
+  })
+
+  it("does not starve queued intents behind 128 already-settled historical jobs (F06)", async () => {
+    for (let i = 0; i < 130; i += 1) {
+      await getDb().outboundQueue.put(
+        job({
+          id: `hist-${i}`,
+          status: "sent",
+          platformMessageId: `om_${i}`,
+          notificationOperationKey: `op-hist-${i}`,
+        })
+      )
+    }
+    const fresh = await persistDeliveryIntent({
+      scopeKey: SCOPE_KEY,
+      scope,
+      notificationId: "n-fresh",
+      operationKey: "op-fresh",
+      outboundJobId: "job-fresh",
+      targetId: "t1",
+      targetAddress: { kind: "connector", adapterId: "a", deliveryTarget: {} as never },
+      targetVersion: 1,
+      purpose: "terminal-state",
+      category: "run.terminal",
+      status: "queued",
+      payload,
+      attemptCount: 0,
+      maxAttempts: 5,
+    })
+    await getDb().outboundQueue.put(
+      job({
+        id: "job-fresh",
+        status: "sent",
+        platformMessageId: "om_fresh",
+        notificationOperationKey: "op-fresh",
+      })
+    )
+    const result = await reconcileNotificationReceipts({ limit: 128 })
+    expect(result.projected).toBe(1)
+    expect((await getDeliveryIntent(fresh.id))?.status).toBe("accepted")
+  })
+
+  it("records late platform delivery evidence on a cancelled intent (F04)", async () => {
+    const cancelled = await seedIntent({ status: "cancelled" })
+    const res = await projectOutboundJobReceipt(
+      job({ id: "job-late", status: "sent", platformMessageId: "om_late" })
+    )
+    expect(res).toEqual({ intentId: cancelled.id, status: "cancelled" })
+    const attempts = await getDb()
+      .notificationDeliveryAttempts.where("intentId")
+      .equals(cancelled.id)
+      .toArray()
+    expect(attempts).toHaveLength(1)
+    expect(attempts[0].receipt?.platformMessageId).toBe("om_late")
   })
 
   it("ignores non-notification jobs", async () => {

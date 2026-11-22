@@ -9,17 +9,42 @@
 // the SAME inputs at send-commit time so a target/subscription that moved
 // between plan and commit is re-validated, never trusted stale.
 
-import type { CogniaDB } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { listEnabledNotificationSubscriptions } from "@/lib/db/notification-subscriptions"
 import { getNotificationTarget } from "@/lib/db/notification-targets"
 import { listOpenIncidents } from "@/lib/db/notification-policy-state"
-import { listIntentsForNotification } from "@/lib/db/notification-delivery"
+import {
+  listIntentsForLogicalKey,
+  listIntentsForNotification,
+} from "@/lib/db/notification-delivery"
+import { listExecutionRunBindings } from "@/lib/db/execution-runs"
 import type { NotificationTarget } from "@/types/notifications/target"
 import type {
   NotificationDecision,
   NotificationPolicyContext,
 } from "@/types/notifications/decision"
 import { planNotification, type PlannerFact, type PlannerInput } from "./planner"
+
+export async function resolveOriginConversationKeys(runId: string): Promise<string[]> {
+  const keys = new Set<string>()
+  try {
+    const bindings = await listExecutionRunBindings(runId)
+    for (const b of bindings) {
+      if (b.conversationKey) keys.add(b.conversationKey)
+    }
+    const db = getDb()
+    const run = await db.executionRuns.get(runId)
+    if (run?.sessionId) {
+      const session = await db.sessions.get(run.sessionId)
+      if (session?.platformBinding?.conversationKey) {
+        keys.add(session.platformBinding.conversationKey)
+      }
+    }
+  } catch {
+    /* fail-closed: empty origin set refuses origin-reply targets */
+  }
+  return [...keys]
+}
 
 /** Gather the planner's inputs for a fact and produce its decision. */
 export async function resolveNotificationPlan(input: {
@@ -33,20 +58,26 @@ export async function resolveNotificationPlan(input: {
   now?: number
 }): Promise<NotificationDecision> {
   const now = input.now ?? Date.now()
-  const [subscriptions, incidents, priorIntents] = await Promise.all([
+  const [subscriptions, incidents, priorIntents, originConversationKeys] = await Promise.all([
     listEnabledNotificationSubscriptions(input.scopeKey),
     listOpenIncidents(input.scopeKey),
     input.priorIntents !== undefined
       ? Promise.resolve(input.priorIntents)
       : input.fact.notificationId
         ? listIntentsForNotification(input.fact.notificationId)
-        : Promise.resolve([]),
+        : listIntentsForLogicalKey(input.fact.factKey),
+    input.fact.originConversationKeys !== undefined
+      ? Promise.resolve(input.fact.originConversationKeys)
+      : input.fact.runId
+        ? resolveOriginConversationKeys(input.fact.runId)
+        : Promise.resolve(undefined),
   ])
 
   // Resolve the union of referenced targets — enabled or not, the planner
   // needs the row to return `denied-by-target` vs `route-missing`.
   const targetIds = new Set<string>()
   for (const sub of subscriptions) for (const id of sub.targetIds) targetIds.add(id)
+  for (const prior of priorIntents) targetIds.add(prior.targetId)
   const targets =
     input.targetOverrides ??
     new Map(
@@ -55,8 +86,12 @@ export async function resolveNotificationPlan(input: {
         .map((t) => [t.id, t] as const)
     )
 
+  const enrichedFact: PlannerFact =
+    originConversationKeys !== undefined ? { ...input.fact, originConversationKeys } : input.fact
+
   return planNotification({
-    fact: input.fact,
+    fact: enrichedFact,
+    scopeKey: input.scopeKey,
     subscriptions,
     targets,
     incidents,
@@ -64,37 +99,4 @@ export async function resolveNotificationPlan(input: {
     policy: input.policy,
     now,
   })
-}
-
-/**
- * Re-validate ONE route at send-commit time — the second half of the
-//   projection CAS. Reads the CURRENT target + subscription versions and the
-//   fact's current validity, so a send that was authorized at plan time but
-//   revoked before commit is refused here, not discovered post-send.
- */
-export async function revalidateRouteAtCommit(input: {
-  targetId: string
-  subscriptionId?: string
-  expectedTargetVersion: number
-  expectedSubscriptionVersion?: number
-  txDb: CogniaDB
-}): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const { txDb } = input
-  const target = await txDb.notificationTargets.get(input.targetId)
-  if (!target || target.deletedAt !== undefined || !target.enabled) {
-    return { ok: false, reason: "target-revoked" }
-  }
-  if (target.version !== input.expectedTargetVersion) {
-    return { ok: false, reason: "target-version-moved" }
-  }
-  if (input.subscriptionId && input.expectedSubscriptionVersion !== undefined) {
-    const sub = await txDb.notificationSubscriptions.get(input.subscriptionId)
-    if (!sub || sub.deletedAt !== undefined || !sub.enabled) {
-      return { ok: false, reason: "subscription-revoked" }
-    }
-    if (sub.version !== input.expectedSubscriptionVersion) {
-      return { ok: false, reason: "subscription-version-moved" }
-    }
-  }
-  return { ok: true }
 }

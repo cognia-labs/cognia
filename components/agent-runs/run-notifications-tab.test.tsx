@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 
-import { render, screen } from "@testing-library/react"
+import { render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import type { NotificationDeliveryIntent } from "@/types/notifications/delivery"
 import type { UnifiedExecutionRow } from "@/lib/execution/monitor-model"
 
@@ -34,10 +35,14 @@ jest.mock("@/hooks/data", () => {
 
 let intents: NotificationDeliveryIntent[]
 const targetLabels = new Map<string, string>()
+const cancelDelivery = jest.fn(async (_id: string) => undefined)
+const retryDelivery = jest.fn(async (_id: string, _opts?: unknown) => undefined)
 jest.mock("@/lib/notifications/api", () => ({
   listNotificationDeliveriesForRun: jest.fn(async (runId: string) =>
     intents.filter((i) => i.logicalKey?.startsWith(`run:${runId}:`))
   ),
+  cancelNotificationDelivery: (id: string) => cancelDelivery(id),
+  retryNotificationDelivery: (id: string, opts?: unknown) => retryDelivery(id, opts),
 }))
 jest.mock("@/lib/db/notification-targets", () => ({
   getNotificationTarget: jest.fn(async (id: string) =>
@@ -106,4 +111,23 @@ it("falls back to the target id when the target row is gone", async () => {
   intents = [intent({ id: "i1", targetId: "deleted-t" })]
   render(<RunNotificationsTab row={row} />)
   expect(await screen.findByText("deleted-t")).toBeInTheDocument()
+})
+
+it("wires operator cancel and retry actions for queued, failed, and unknown intents (F04/F11)", async () => {
+  intents = [
+    intent({ id: "i-queued", status: "queued", createdAt: 3 }),
+    intent({ id: "i-failed", status: "failed", createdAt: 2 }),
+    intent({ id: "i-unknown", status: "delivery-unknown", createdAt: 1 }),
+  ]
+  render(<RunNotificationsTab row={row} />)
+  await userEvent.click(await screen.findByTestId("cancel-delivery-intent"))
+  await waitFor(() => expect(cancelDelivery).toHaveBeenCalledWith("i-queued"))
+
+  await userEvent.click(screen.getByTestId("retry-delivery-intent"))
+  await waitFor(() => expect(retryDelivery).toHaveBeenCalledWith("i-failed", undefined))
+
+  await userEvent.click(screen.getByTestId("force-retry-delivery-intent"))
+  await waitFor(() =>
+    expect(retryDelivery).toHaveBeenCalledWith("i-unknown", { forceUnknown: true })
+  )
 })

@@ -12,35 +12,11 @@
 // `notify()` already resolves those for the center + ephemeral channels.
 
 import { notify } from "./runtime"
-import type { ExecutionRunKind } from "@/types/execution/run"
-import type { NotificationInput, NotificationSource } from "@/types/notifications"
+import type { NotificationInput } from "@/types/notifications"
 import type { EmitCenterRecord } from "./delivery/coordinator"
-import type { DerivedNotificationFact } from "./delivery/facts"
+import { runKindToSource, type DerivedNotificationFact } from "./delivery/facts"
 
-/**
- * Map the unified execution engine kind onto a `NotificationSource`. There is
- * no dedicated `run` source — the center labels the SUBSYSTEM that owns the
- * run, so a scheduler-fired execution still reads "scheduler".
- */
-export function runKindToSource(kind: ExecutionRunKind | undefined): NotificationSource {
-  switch (kind) {
-    case "workflow":
-      return "workflow"
-    case "scheduled":
-      return "scheduler"
-    case "agent-turn":
-    case "team":
-    case "best-of-n":
-    case "bot":
-    case "delegation":
-    case "job":
-    case "plan":
-    case "goal":
-      return "agent-team"
-    default:
-      return "system"
-  }
-}
+export { runKindToSource }
 
 /** The deep-link target for a run fact — the cockpit run detail. */
 function runHref(runId: string): string {

@@ -279,4 +279,88 @@ describe("reconcileNotifications — due timers", () => {
     expect(result.timersFired).toBe(1)
     expect((await getDb().notificationTimers.get(timer.id))?.state).toBe("fired")
   })
+
+  it("materializes a digest delivery intent and marks members flushed when digest-flush fires (F12)", async () => {
+    const { upsertNotificationTarget } = await import("@/lib/db/notification-targets")
+    const { upsertNotificationSubscription } = await import("@/lib/db/notification-subscriptions")
+    const { foldIntoDigest } = await import("../policy/aggregation")
+    const { scopeKeyOf } = await import("@/types/notifications/scope")
+    const realKey = scopeKeyOf(scope)
+    const target = await upsertNotificationTarget({
+      scope,
+      label: "wh",
+      address: { kind: "feishu-webhook", endpointSecretRef: "svc:acct", region: "feishu" },
+      enabled: true,
+      consent: { mode: "proactive", grantRef: "g", grantedBy: "a", grantedAt: 0 },
+      disclosureProfileId: "internal",
+      locale: "en",
+      timezone: "UTC",
+    })
+    const sub = await upsertNotificationSubscription({
+      scope,
+      principalId: "a",
+      binding: { kind: "scope" },
+      targetIds: [target.id],
+      maxDisclosureProfileId: "internal",
+      minLevel: "info",
+      enabled: true,
+      rules: [{ kind: "aggregate" }],
+      createdBy: "a",
+    })
+    const folded = await foldIntoDigest({
+      fact: {
+        factKey: "run:r1:step-1",
+        notificationId: "n-1",
+        category: "run.progress",
+        purpose: "live-progress",
+        level: "info",
+        source: "workflow",
+      },
+      scopeKey: realKey,
+      aggregateKey: `${realKey}:run.progress:2026-11-17`,
+      route: {
+        subscriptionId: sub.id,
+        targetId: target.id,
+        effectiveProfileId: "internal",
+        title: "Step 1 done",
+        body: "ok",
+      },
+      now: 1_000,
+    })
+    await foldIntoDigest({
+      fact: {
+        factKey: "run:r1:step-2",
+        notificationId: "n-2",
+        category: "run.progress",
+        purpose: "live-progress",
+        level: "warning",
+        source: "workflow",
+      },
+      scopeKey: realKey,
+      aggregateKey: `${realKey}:run.progress:2026-11-17`,
+      route: {
+        subscriptionId: sub.id,
+        targetId: target.id,
+        effectiveProfileId: "internal",
+        title: "Step 2 slow",
+        body: "warn",
+      },
+      now: 2_000,
+    })
+
+    const res = await reconcileNotifications({
+      scopeKey: realKey,
+      policy,
+      leaseOwner: "host-1",
+      now: folded.flushAt + 1,
+    })
+    expect(res.timersFired).toBe(1)
+    const intents = await getDb().notificationDeliveryIntents.toArray()
+    expect(intents).toHaveLength(1)
+    expect(intents[0].purpose).toBe("digest")
+    expect(intents[0].payload.body).toContain("Step 1 done")
+    expect(intents[0].payload.body).toContain("Step 2 slow")
+    const members = await getDb().notificationAggregateMembers.toArray()
+    expect(members.every((m) => m.flushedAt !== undefined)).toBe(true)
+  })
 })

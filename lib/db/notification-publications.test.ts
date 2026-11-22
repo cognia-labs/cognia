@@ -9,8 +9,6 @@ import {
   getOrCreatePublication,
   commitPublicationRender,
   getPublication,
-  getPublicationBySlot,
-  listPublicationsForNotification,
 } from "./notification-publications"
 
 const dbFixture = createDbTestFixture()
@@ -69,22 +67,5 @@ describe("commitPublicationRender", () => {
     const stored = await getPublication(pub.id)
     expect(stored?.platformMessageId).toBe("m1")
     expect(stored?.renderedRevision).toBe(1)
-  })
-})
-
-describe("getPublicationBySlot + listPublicationsForNotification", () => {
-  it("finds the publication by its slot key", async () => {
-    const pub = await getOrCreatePublication(input({ slotKey: "slot-x" }))
-    const found = await getPublicationBySlot("slot-x")
-    expect(found?.id).toBe(pub.id)
-  })
-
-  it("lists only OPEN publications for a fact", async () => {
-    const open = await getOrCreatePublication(input({ notificationId: "n9", slotKey: "a" }))
-    const closed = await getOrCreatePublication(input({ notificationId: "n9", slotKey: "b" }))
-    const { getDb } = await import("./schema")
-    await getDb().notificationPublications.put({ ...closed, state: "closed" })
-    const rows = await listPublicationsForNotification("n9")
-    expect(rows.map((p) => p.id)).toEqual([open.id])
   })
 })

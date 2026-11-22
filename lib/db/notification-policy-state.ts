@@ -9,6 +9,7 @@
 import { nanoid } from "nanoid"
 import { getDb, type CogniaDB } from "./schema"
 import type { NotificationPolicyStateRow } from "@/types/notifications/decision"
+import { ancestorNotificationScopeKeys } from "./notification-subscriptions"
 
 export type { NotificationPolicyStateRow }
 
@@ -48,13 +49,22 @@ export async function getPolicyState(
   return filtered.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a))
 }
 
-/** Open incidents in a scope — the inhibitor's suppression set. */
+/** Open incidents in a scope (including account-level ancestor incidents). */
 export async function listOpenIncidents(scopeKey: string): Promise<NotificationPolicyStateRow[]> {
-  return getDb()
-    .notificationPolicyState.where("scopeKey")
-    .equals(scopeKey)
-    .filter((r) => r.stateKind === "incident" && r.incident?.state !== "resolved")
-    .toArray()
+  const db = getDb()
+  const keys = ancestorNotificationScopeKeys(scopeKey)
+  const seen = new Map<string, NotificationPolicyStateRow>()
+  for (const key of keys) {
+    const rows = await db.notificationPolicyState
+      .where("scopeKey")
+      .equals(key)
+      .filter((r) => r.stateKind === "incident" && r.incident?.state !== "resolved")
+      .toArray()
+    for (const row of rows) {
+      if (!seen.has(row.id)) seen.set(row.id, row)
+    }
+  }
+  return [...seen.values()]
 }
 
 /** Patch an incident's lifecycle (open → acknowledged → resolved). */

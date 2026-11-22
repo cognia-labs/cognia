@@ -17,7 +17,10 @@ import type {
 } from "@/types/execution/run"
 import { getDb, withDbReopenRetry } from "./schema"
 import { redactText } from "@cognia/redact"
-import { touchNotificationProjectionInTransaction } from "./notification-projection-work"
+import {
+  emitNotificationProjectionWake,
+  touchNotificationProjectionInTransaction,
+} from "./notification-projection-work"
 import { cachedNotificationScopeKey } from "@/lib/notifications/scope"
 import { recordedRunMetadata } from "@/lib/execution/acting-authority"
 import { inheritableRunAuthority } from "@/types/execution/run"
@@ -531,6 +534,18 @@ export async function listExecutionRunEvents(runId: string): Promise<RunEvent[]>
     .toArray()
 }
 
+export async function listExecutionRunEventsRange(
+  runId: string,
+  afterSeq: number,
+  upToSeq: number
+): Promise<RunEvent[]> {
+  if (upToSeq <= afterSeq) return []
+  return getDb()
+    .executionRunEvents.where("[runId+seq]")
+    .between([runId, afterSeq], [runId, upToSeq], false, true)
+    .toArray()
+}
+
 /**
  * Observation-only records live outside the executable journal sequence.
  * Canonical events start at 1; reducers already exclude seq <= 0. Recording
@@ -712,20 +727,19 @@ function appendInsideTransaction(
               updatedAt: snapshot.updatedAt,
               ...(snapshot.endedAt !== undefined ? { endedAt: snapshot.endedAt } : {}),
             })
-            .then(() =>
-              // V2 (Dexie v227): mark notification projection work dirty in
-              // the SAME commit as the event. The projector consumes the row;
-              // a missed wake is recovered by the reconciler sweep. The
-              // scopeKey derives from the run's workspace via the primed
-              // identity cache — synchronous, so it never abandons this
-              // transaction. Callers whose outer transaction predates v227
-              // must include `notificationProjectionWork` in its scope.
-              touchNotificationProjectionInTransaction(db, {
+            .then(() => {
+              // Governed outbound notification jobs carry their own `execution:job:outbound:*`
+              // admission run; touching projection work for them would re-enter
+              // scope-wide notification subscriptions in an infinite loop.
+              if (runId.startsWith("execution:job:outbound:")) {
+                return event
+              }
+              return touchNotificationProjectionInTransaction(db, {
                 runId,
                 scopeKey: cachedNotificationScopeKey(run.projectId),
                 desiredRunSeq: event.seq,
               }).then(() => event)
-            )
+            })
         })
     })
   })
@@ -745,7 +759,7 @@ export interface RunEventJournal {
 export const runEventJournal: RunEventJournal = {
   async append(runId, input) {
     const idempotentInput = input.id ? input : { ...input, id: eventId(runId, input) }
-    return withExecutionDatabaseRetry((db) => {
+    const event = await withExecutionDatabaseRetry((db) => {
       return db.transaction(
         "rw",
         db.executionRuns,
@@ -754,13 +768,17 @@ export const runEventJournal: RunEventJournal = {
         () => appendInsideTransaction(db, runId, idempotentInput)
       )
     })
+    if (!runId.startsWith("execution:job:outbound:")) {
+      emitNotificationProjectionWake()
+    }
+    return event
   },
 
   async appendBatch(runId, inputs) {
     const idempotentInputs = inputs.map((input) =>
       input.id ? input : { ...input, id: eventId(runId, input) }
     )
-    return withExecutionDatabaseRetry((db) => {
+    const events = await withExecutionDatabaseRetry((db) => {
       return db.transaction(
         "rw",
         db.executionRuns,
@@ -769,6 +787,10 @@ export const runEventJournal: RunEventJournal = {
         () => appendRunEventsInsideTransaction(db, runId, idempotentInputs)
       )
     })
+    if (events.length > 0 && !runId.startsWith("execution:job:outbound:")) {
+      emitNotificationProjectionWake()
+    }
+    return events
   },
 
   replay: listExecutionRunEvents,

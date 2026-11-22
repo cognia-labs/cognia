@@ -10,29 +10,56 @@
 import { nanoid } from "nanoid"
 import { getDb, type CogniaDB } from "./schema"
 import type { NotificationAggregateMember } from "@/types/notifications/delivery"
+import type { NotificationLevel } from "@/types/notifications"
+import type { NotificationCategory } from "@/types/notifications/decision"
 
 export type { NotificationAggregateMember }
 
-/** Fold a fact into a bucket — one member row per (aggregateKey, notificationId). */
+/**
+ * Persisted digest member row, carrying optional route & render fields so the
+ * digest-flush sweep can render and deliver the combined summary deterministically
+ * even when individual inbox records were coalesced or pruned.
+ */
+export interface StoredNotificationAggregateMember extends NotificationAggregateMember {
+  subscriptionId?: string
+  targetId?: string
+  effectiveProfileId?: string
+  title?: string
+  body?: string
+  level?: NotificationLevel
+  category?: NotificationCategory
+  maxClassification?: "public" | "internal" | "confidential" | "restricted"
+  runId?: string
+  sessionId?: string
+}
+
+/** Fold a fact into a bucket — one member row per (aggregateKey, targetId, notificationId). */
 export async function addAggregateMember(
-  input: Omit<NotificationAggregateMember, "id" | "createdAt" | "joinedAt"> & { joinedAt?: number },
+  input: Omit<StoredNotificationAggregateMember, "id" | "createdAt" | "joinedAt"> & {
+    joinedAt?: number
+  },
   txDb?: CogniaDB
-): Promise<NotificationAggregateMember> {
+): Promise<StoredNotificationAggregateMember> {
   const db = txDb ?? getDb()
   const now = Date.now()
-  const run = async (): Promise<NotificationAggregateMember> => {
-    // Idempotent join — re-adding the same fact to the same open bucket is a
+  const run = async (): Promise<StoredNotificationAggregateMember> => {
+    // Idempotent join — re-adding the same fact to the same open bucket/route is a
     // no-op (crash recovery replays the fold without double-counting).
     const existing = await db.notificationAggregateMembers
       .where("aggregateKey")
       .equals(input.aggregateKey)
-      .filter(
-        (m) =>
-          m.notificationId === input.notificationId && m.bucketOpenedAt === input.bucketOpenedAt
-      )
+      .filter((m) => {
+        const stored = m as StoredNotificationAggregateMember
+        return (
+          stored.notificationId === input.notificationId &&
+          stored.bucketOpenedAt === input.bucketOpenedAt &&
+          (stored.targetId ?? "") === (input.targetId ?? "") &&
+          (stored.subscriptionId ?? "") === (input.subscriptionId ?? "")
+        )
+      })
       .first()
-    if (existing) return existing
-    const row: NotificationAggregateMember = {
+    if (existing) return existing as StoredNotificationAggregateMember
+    const row: StoredNotificationAggregateMember = {
       ...input,
       id: nanoid(),
       joinedAt: input.joinedAt ?? now,
@@ -49,8 +76,8 @@ export async function addAggregateMember(
 export async function listUnflushedMembers(
   aggregateKey: string,
   bucketOpenedAt?: number
-): Promise<NotificationAggregateMember[]> {
-  return getDb()
+): Promise<StoredNotificationAggregateMember[]> {
+  const rows = await getDb()
     .notificationAggregateMembers.where("aggregateKey")
     .equals(aggregateKey)
     .filter(
@@ -59,9 +86,10 @@ export async function listUnflushedMembers(
         (bucketOpenedAt === undefined || m.bucketOpenedAt === bucketOpenedAt)
     )
     .toArray()
+  return rows as StoredNotificationAggregateMember[]
 }
 
-/** Mark a set of members flushed — after the digest send is accepted. */
+/** Mark a set of members flushed — after the digest send is committed. */
 export async function markMembersFlushed(
   memberIds: string[],
   flushedAt: number,
@@ -77,14 +105,4 @@ export async function markMembersFlushed(
   }
   if (txDb) return run()
   return db.transaction("rw", db.notificationAggregateMembers, run)
-}
-
-/** Members of a fact across buckets — "where did this fact get digested". */
-export async function listMembersForNotification(
-  notificationId: string
-): Promise<NotificationAggregateMember[]> {
-  return getDb()
-    .notificationAggregateMembers.where("notificationId")
-    .equals(notificationId)
-    .toArray()
 }

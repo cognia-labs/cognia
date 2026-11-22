@@ -221,6 +221,37 @@ describe("commitProjectionCursorInsideTransaction", () => {
     expect(ok).toBe(true)
     expect((await getRow())!.state).toBe("done")
   })
+
+  it("retains the lease across intermediate batch events when keepLease is true (F10)", async () => {
+    await touch(2)
+    await claimProjectionWork(SUBJECT, "host-1")
+    const db = getDb()
+    const ok1 = await db.transaction("rw", db.notificationProjectionWork, async (tx) =>
+      commitProjectionCursorInsideTransaction(tx as never, SUBJECT, {
+        generation: 0,
+        leaseOwner: "host-1",
+        processedRunSeq: 1,
+        processedResultRevision: 0,
+        keepLease: true,
+      })
+    )
+    expect(ok1).toBe(true)
+    expect((await getRow())!.state).toBe("processing")
+    expect((await getRow())!.leaseOwner).toBe("host-1")
+
+    const ok2 = await db.transaction("rw", db.notificationProjectionWork, async (tx) =>
+      commitProjectionCursorInsideTransaction(tx as never, SUBJECT, {
+        generation: 0,
+        leaseOwner: "host-1",
+        processedRunSeq: 2,
+        processedResultRevision: 0,
+        keepLease: false,
+      })
+    )
+    expect(ok2).toBe(true)
+    expect((await getRow())!.state).toBe("done")
+    expect((await getRow())!.leaseOwner).toBeUndefined()
+  })
 })
 
 describe("blockProjectionWork", () => {

@@ -19,6 +19,7 @@ import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { nanoid } from "nanoid"
 import { getDb } from "@/lib/db/schema"
 import { resolvePreferences } from "./preferences"
+import { resolveUserTimeZone } from "@/lib/profile/timezone"
 import { useSettingsStore } from "@/stores/settings"
 import { notificationPolicyContext } from "./policy/context"
 import { resolveNotificationScope, scopeKeyFor, type NotificationScopeHint } from "./scope"
@@ -37,6 +38,12 @@ import { operationKeyFor } from "./delivery/coordinator"
 import { foldIntoDigest } from "./policy/aggregation"
 import { getNotificationTarget } from "@/lib/db/notification-targets"
 import {
+  deleteOutboundJob,
+  notifyOutboundEnqueued,
+  replayDeadlettered,
+} from "@/lib/db/outbound-jobs"
+import { armNotificationTimer, cancelTimersFor } from "@/lib/db/notification-timers"
+import {
   getDeliveryIntent,
   listAttemptsForIntent,
   listIntentsForLogicalKey,
@@ -46,6 +53,7 @@ import {
   type NotificationDeliveryIntent,
   type NotificationDeliveryAttempt,
 } from "@/lib/db/notification-delivery"
+import { isWholeIntent } from "@/types/notifications/delivery"
 import type {
   NotificationDecision,
   NotificationCategory,
@@ -110,8 +118,11 @@ export async function emitNotification(
   const factKey = input.logicalKey ?? `manual:${nanoid()}`
   const scope = await resolveNotificationScope(input.scopeHint)
   const scopeKey = scopeKeyFor(scope)
-  const prefs = resolvePreferences(useSettingsStore.getState().settings?.notificationPreferences)
-  const policy = notificationPolicyContext(prefs)
+  const settings = useSettingsStore.getState().settings
+  const prefs = resolvePreferences(settings?.notificationPreferences)
+  const policy = notificationPolicyContext(prefs, {
+    timezone: resolveUserTimeZone(settings?.profile),
+  })
 
   // The derived-fact shape the disclosure renderer + planner consume.
   const derived: DerivedNotificationFact = {
@@ -237,6 +248,10 @@ export async function commitFactRoutes(input: {
         target.address
       )
       if (personal.outcome !== "allow") continue
+      const destinationKey = target.addressFingerprint || route.targetId
+      const opKey = input.baseOperationKey
+        ? `${input.baseOperationKey}:${destinationKey}:${derived.fact.purpose}`
+        : operationKeyFor(derived.fact.factKey, destinationKey, derived.fact.purpose)
       try {
         if (target.address.kind === "feishu-webhook") {
           const webhook = await prepareWebhookNotificationDelivery({
@@ -244,15 +259,15 @@ export async function commitFactRoutes(input: {
             payload,
             purpose: derived.fact.purpose,
             category: derived.fact.category,
-            operationKey: operationKeyFor(
-              derived.fact.factKey,
-              route.targetId,
-              derived.fact.purpose
-            ),
+            operationKey: opKey,
             logicalKey: derived.fact.factKey,
+            ...(derived.fact.notificationId ? { notificationId: derived.fact.notificationId } : {}),
+            ...(route.slotKey ? { slotKey: route.slotKey } : {}),
             subscriptionId: route.subscriptionId,
             decisionRevision: decision.revision,
             policyVersion: input.policyVersion,
+            ...(derived.fact.runId ? { runtimeId: derived.fact.runId } : {}),
+            personalContext: input.personalContext,
             ...(route.deferredUntil !== undefined ? { notBefore: route.deferredUntil } : {}),
           })
           prepared.push({ route, webhook })
@@ -262,15 +277,15 @@ export async function commitFactRoutes(input: {
             payload,
             purpose: derived.fact.purpose,
             category: derived.fact.category,
-            operationKey: operationKeyFor(
-              derived.fact.factKey,
-              route.targetId,
-              derived.fact.purpose
-            ),
+            operationKey: opKey,
             logicalKey: derived.fact.factKey,
+            ...(derived.fact.notificationId ? { notificationId: derived.fact.notificationId } : {}),
+            ...(route.slotKey ? { slotKey: route.slotKey } : {}),
             subscriptionId: route.subscriptionId,
             decisionRevision: decision.revision,
             policyVersion: input.policyVersion,
+            ...(derived.fact.runId ? { runtimeId: derived.fact.runId } : {}),
+            personalContext: input.personalContext,
             ...(route.deferredUntil !== undefined ? { notBefore: route.deferredUntil } : {}),
           })
           prepared.push({ route, governed: g })
@@ -293,6 +308,14 @@ export async function commitFactRoutes(input: {
         },
         scopeKey,
         aggregateKey: route.aggregateKey,
+        route: {
+          subscriptionId: route.subscriptionId,
+          targetId: route.targetId,
+          effectiveProfileId: route.effectiveProfileId,
+          title: derived.title,
+          body: derived.body,
+          maxClassification: derived.maxClassification,
+        },
         now,
       })
     }
@@ -300,28 +323,51 @@ export async function commitFactRoutes(input: {
 
   const sendable = prepared.filter((p) => p.governed !== undefined || p.webhook !== undefined)
   if (sendable.length === 0) return []
-  return db.transaction(
+  let governedCommitted = 0
+  const ids = await db.transaction(
     "rw",
     [
       db.notificationDeliveryIntents,
       db.notificationTargets,
       db.notificationSubscriptions,
       db.outboundQueue,
+      db.notificationTimers,
     ],
     async () => {
-      const ids: string[] = []
-      for (const { governed, webhook } of sendable) {
+      const committedIds: string[] = []
+      for (const { route, governed, webhook } of sendable) {
+        let intentId: string | undefined
         if (governed) {
-          const { intentId } = await persistGovernedNotificationInsideTransaction(db, governed)
-          if (intentId) ids.push(intentId)
+          const res = await persistGovernedNotificationInsideTransaction(db, governed)
+          if (res.intentId) {
+            intentId = res.intentId
+            committedIds.push(res.intentId)
+            governedCommitted += 1
+          }
         } else if (webhook) {
           const id = await persistWebhookIntentInsideTransaction(db, webhook)
-          if (id) ids.push(id)
+          if (id) {
+            intentId = id
+            committedIds.push(id)
+          }
+        }
+        if (intentId && route.deferredUntil !== undefined) {
+          await armNotificationTimer(
+            {
+              scopeKey,
+              kind: "quiet-release",
+              intentId,
+              dueAt: route.deferredUntil,
+            },
+            db
+          )
         }
       }
-      return ids
+      return committedIds
     }
   )
+  if (governedCommitted > 0) notifyOutboundEnqueued()
+  return ids
 }
 
 // ── Preview ─────────────────────────────────────────────────────────────────
@@ -338,8 +384,11 @@ export async function previewNotification(input: EmitNotificationInput): Promise
   const now = input.now ?? Date.now()
   const scope = await resolveNotificationScope(input.scopeHint)
   const scopeKey = scopeKeyFor(scope)
-  const prefs = resolvePreferences(useSettingsStore.getState().settings?.notificationPreferences)
-  const policy = notificationPolicyContext(prefs)
+  const settings = useSettingsStore.getState().settings
+  const prefs = resolvePreferences(settings?.notificationPreferences)
+  const policy = notificationPolicyContext(prefs, {
+    timezone: resolveUserTimeZone(settings?.profile),
+  })
   const derived: DerivedNotificationFact = {
     fact: {
       factKey: input.logicalKey ?? `preview:${nanoid()}`,
@@ -413,42 +462,85 @@ export async function getNotificationDeliveryDetail(
 // ── Operator actions ────────────────────────────────────────────────────────
 
 /**
- * Operator retry — re-queue a terminal intent (`failed`, `rejected`,
- * `delivery-unknown`) for another send pass. Deliberately NOT a re-send of a
- * `sending`/`accepted` intent (uncertain delivery is never blindly retried);
- * the returned intent is the same row flipped back to `queued` so the next
- * sweep picks it up under a fresh attempt index.
+ * Operator retry — re-queue a terminal intent (`failed`, `rejected`, or with
+ * explicit `forceUnknown: true`, `delivery-unknown`) for another send pass.
+ * When the intent rides the governed connector queue (`outboundJobId`), also
+ * resets the dead-lettered/failed `outboundQueue` row and wakes the runner so
+ * the retry actually executes on the wire (F11).
  */
 export async function retryNotificationDelivery(
-  intentId: string
+  intentId: string,
+  opts?: { forceUnknown?: boolean }
 ): Promise<NotificationDeliveryIntent | undefined> {
-  return transitionIntent(intentId, ["failed", "rejected", "delivery-unknown"], {
+  const existing = await getDeliveryIntent(intentId)
+  if (!existing || !isWholeIntent(existing)) return undefined
+  const allowed: readonly NotificationDeliveryIntent["status"][] = opts?.forceUnknown
+    ? ["failed", "rejected", "delivery-unknown"]
+    : ["failed", "rejected"]
+  const now = Date.now()
+  const moved = await transitionIntent(intentId, allowed, {
     status: "queued",
     nextAttemptAt: undefined,
-    updatedAt: Date.now(),
+    notBefore: undefined,
+    maxAttempts: Math.max(existing.maxAttempts, existing.attemptCount + 5),
+    updatedAt: now,
   })
+  if (!moved) return undefined
+  if (moved.outboundJobId) {
+    const job = await getDb().outboundQueue.get(moved.outboundJobId)
+    if (job?.status === "deadlettered") {
+      await replayDeadlettered(job.id)
+    } else if (
+      job &&
+      (job.status === "failed" || job.status === "delivery_unknown") &&
+      !job.pendingReceipt
+    ) {
+      await getDb().outboundQueue.update(job.id, {
+        status: "pending",
+        attempts: 0,
+        lastError: undefined,
+        lastErrorCode: undefined,
+        nextAttemptAt: now,
+        updatedAt: now,
+      })
+      notifyOutboundEnqueued()
+    }
+  }
+  return moved
 }
 
 /**
  * Operator cancel — a `prepared`/`queued`/`sending` intent that hasn't yet
- * committed to a platform is cancelled. Late platform receipts still land as
- * append-only attempts (evidence is never lost).
+ * committed to a platform is cancelled, its armed timers are disarmed, and
+ * any unsent `pending`/`failed` connector queue job is deleted (F04). Late
+ * platform receipts still land as append-only attempts (evidence is never lost).
  */
 export async function cancelNotificationDelivery(
   intentId: string
 ): Promise<NotificationDeliveryIntent | undefined> {
-  return cancelIntent(intentId)
+  const cancelled = await cancelIntent(intentId)
+  if (!cancelled) return undefined
+  await cancelTimersFor({ intentId }, "operator-cancel").catch(() => 0)
+  if (cancelled.outboundJobId) {
+    const job = await getDb().outboundQueue.get(cancelled.outboundJobId)
+    if (job && (job.status === "pending" || job.status === "failed") && !job.pendingReceipt) {
+      await deleteOutboundJob(job.id).catch(() => undefined)
+    }
+  }
+  return cancelled
 }
 
 // ── Management re-exports (settings UI binds here) ──────────────────────────
 export {
   upsertNotificationTarget,
+  setNotificationTargetEnabled,
   getNotificationTarget,
   listNotificationTargets,
   deleteNotificationTarget,
 } from "@/lib/db/notification-targets"
 export {
   upsertNotificationSubscription,
+  setNotificationSubscriptionEnabled,
   getNotificationSubscription,
   listNotificationSubscriptions,
   deleteNotificationSubscription,

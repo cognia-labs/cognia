@@ -1034,6 +1034,45 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     })
   }
 
+  async function verifyNotificationJobLive(
+    job: OutboundJobRow
+  ): Promise<{ ok: true } | { ok: false; code: string }> {
+    const opKey = job.notificationOperationKey
+    if (!opKey) return { ok: true }
+    const db = getDb()
+    const intent = await db.notificationDeliveryIntents.where("operationKey").equals(opKey).first()
+    if (!intent) return { ok: true }
+    if (
+      intent.status === "cancelled" ||
+      intent.status === "superseded" ||
+      intent.status === "expired"
+    ) {
+      return { ok: false, code: `notification_${intent.status}` }
+    }
+    const target = await db.notificationTargets.get(intent.targetId)
+    if (
+      !target ||
+      target.deletedAt !== undefined ||
+      !target.enabled ||
+      target.version !== intent.targetVersion
+    ) {
+      return { ok: false, code: "notification_target_revoked" }
+    }
+    if (intent.subscriptionId) {
+      const sub = await db.notificationSubscriptions.get(intent.subscriptionId)
+      if (
+        !sub ||
+        sub.deletedAt !== undefined ||
+        !sub.enabled ||
+        !sub.targetIds.includes(intent.targetId) ||
+        (intent.subscriptionVersion !== undefined && sub.version !== intent.subscriptionVersion)
+      ) {
+        return { ok: false, code: "notification_subscription_revoked" }
+      }
+    }
+    return { ok: true }
+  }
+
   /**
    * Process a single outbound job. Called inside a conversation lane so
    * ordering is guaranteed within each conversation.
@@ -1041,12 +1080,6 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
   async function processJob(
     jobId: string,
     adapterId: string,
-    // Per-drain caches: jobs batched in one drain pass frequently share an
-    // adapter (a busy bot fanning to many conversations) or a conversation
-    // (a multi-segment burst). The adapter + override rows are stable across a
-    // single sub-second drain, so read each once per pass and reuse — a config
-    // change (mute / quiet-hours toggle) lands on the next drain. Omitted by
-    // any non-drain caller, which then reads fresh every time (current behaviour).
     adapterCache?: Map<string, AdapterInstanceRow | undefined>,
     overrideCache?: Map<string, ConversationOverrideRow | null>,
     onEnteredWire?: () => void
@@ -1060,6 +1093,15 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     if (opts.signal.aborted) return
     if (!job) return // already processed or deleted
     if (job.status !== "pending" && job.status !== "failed") return
+
+    if (job.notificationOperationKey) {
+      const live = await verifyNotificationJobLive(job)
+      if (opts.signal.aborted) return
+      if (!live.ok) {
+        await deleteOutboundJob(job.id)
+        return
+      }
+    }
 
     const { conversationKey } = job
     let request = job.request.deliveryTarget
@@ -1750,11 +1792,24 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     let result: Awaited<ReturnType<PlatformAdapter["send"]>>
     const editTargetId = request.editTargetMessageId
     let wireStarted = false
-    let preWireAbort: "stopped" | "adapter_removed" | "adapter_rotated" | "not_owned" | null = null
+    let preWireAbort:
+      | "stopped"
+      | "adapter_removed"
+      | "adapter_rotated"
+      | "not_owned"
+      | "notification_revoked"
+      | null = null
     const verifyReadyForWire = async (): Promise<boolean> => {
       if (opts.signal.aborted) {
         preWireAbort = "stopped"
         return false
+      }
+      if (job.notificationOperationKey) {
+        const live = await raceRunnerSignal(verifyNotificationJobLive(job))
+        if (!live.ok || opts.signal.aborted) {
+          preWireAbort = opts.signal.aborted ? "stopped" : "notification_revoked"
+          return false
+        }
       }
       const liveAdapter = opts.adapters.get(adapterId)
       if (!liveAdapter) {
@@ -1900,6 +1955,10 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     }
 
     if (preWireAbort !== null) {
+      if (preWireAbort === "notification_revoked") {
+        await deleteOutboundJob(job.id)
+        return
+      }
       if (preWireAbort === "adapter_removed" && !opts.signal.aborted) {
         if (pendingPlacement.length > 0) {
           await deferPlacement(pendingPlacement[0]!, "unknown")

@@ -34,6 +34,26 @@ export async function armNotificationTimer(
     updatedAt: now,
   }
   const run = async (): Promise<NotificationTimer> => {
+    if (input.kind === "digest-flush" && input.aggregateKey) {
+      const existing = await db.notificationTimers
+        .where("[state+dueAt]")
+        .between(["armed", 0], ["armed", Number.POSITIVE_INFINITY])
+        .filter(
+          (t) =>
+            t.kind === "digest-flush" &&
+            t.aggregateKey === input.aggregateKey &&
+            t.scopeKey === input.scopeKey
+        )
+        .first()
+      if (existing) {
+        if (input.dueAt < existing.dueAt) {
+          const updated: NotificationTimer = { ...existing, dueAt: input.dueAt, updatedAt: now }
+          await db.notificationTimers.put(updated)
+          return updated
+        }
+        return existing
+      }
+    }
     await db.notificationTimers.put(row)
     return row
   }
@@ -57,17 +77,20 @@ export async function listDueTimers(now = Date.now()): Promise<NotificationTimer
  */
 export async function fireNotificationTimer(
   timerId: string,
-  expectedCancelToken: string
+  expectedCancelToken: string,
+  txDb?: CogniaDB
 ): Promise<NotificationTimer | undefined> {
-  const db = getDb()
+  const db = txDb ?? getDb()
   const now = Date.now()
-  return db.transaction("rw", db.notificationTimers, async () => {
+  const run = async (): Promise<NotificationTimer | undefined> => {
     const row = await db.notificationTimers.get(timerId)
     if (!row || row.state !== "armed" || row.cancelToken !== expectedCancelToken) return undefined
     const next: NotificationTimer = { ...row, state: "fired", updatedAt: now }
     await db.notificationTimers.put(next)
     return next
-  })
+  }
+  if (txDb) return run()
+  return db.transaction("rw", db.notificationTimers, run)
 }
 
 /**

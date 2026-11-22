@@ -143,10 +143,20 @@ function feishuTemplateForLevel(level: string): string {
  * transport-level fault (or a missing secret, which is a local validation
  * failure) surfaces as a non-`accepted` outcome.
  */
+export type FeishuWebhookPreSendDecision =
+  | { ok: true }
+  | {
+      ok: false
+      outcome: "cancelled" | "invalid-target" | "content-rejected" | "internal-error"
+      errorCode: string
+    }
+
 export async function deliverFeishuWebhook(input: {
   target: NotificationTarget
   payload: NotificationRenderedPayload
   deps: FeishuWebhookDeps
+  /** Final pre-wire recheck after credential resolution (revocation, personal guard, stop). */
+  beforeSend?: () => Promise<FeishuWebhookPreSendDecision>
 }): Promise<FeishuWebhookResult> {
   const { target, payload, deps } = input
   if (target.address.kind !== "feishu-webhook") {
@@ -170,8 +180,7 @@ export async function deliverFeishuWebhook(input: {
   }
   if (!url) {
     // A missing endpoint credential is a local validation failure — the send
-    // never happened, so it's retryable `network-error` classified as a
-    // not-sent, NOT a platform refusal.
+    // never happened, so it's classified as invalid-target, NOT a platform send.
     return { outcome: "invalid-target", errorCode: "endpoint-secret-missing" }
   }
 
@@ -199,6 +208,17 @@ export async function deliverFeishuWebhook(input: {
     ...(sign ? { sign } : {}),
   })
 
+  if (input.beforeSend) {
+    try {
+      const gate = await input.beforeSend()
+      if (!gate.ok) {
+        return { outcome: gate.outcome, errorCode: gate.errorCode }
+      }
+    } catch {
+      return { outcome: "internal-error", errorCode: "pre-send-gate-fault" }
+    }
+  }
+
   let response: TauriHttpResponse
   try {
     response = await deps.sendHttp({
@@ -209,67 +229,82 @@ export async function deliverFeishuWebhook(input: {
       timeoutMs: 10_000,
     })
   } catch {
-    // Transport fault — the send may or may not have landed. Timeout/abort is
-    // `timeout-unknown` (outcome genuinely unknown); a clean refused
-    // connection is `network-error`. We can't tell which here, so classify
+    // Transport fault — the send may or may not have landed. Classify
     // conservatively as unknown — the reconciler reconciles, never re-sends.
     return { outcome: "timeout-unknown", errorCode: "transport-fault" }
   }
 
-  // HTTP-level classification before parsing the body.
-  if (response.status === 429) {
-    return { outcome: "rate-limited", errorCode: "http-429" }
-  }
-  if (response.status === 401 || response.status === 403) {
-    return { outcome: "auth-failed", errorCode: `http-${response.status}` }
-  }
-  if (response.status === 404 || response.status === 410) {
-    return { outcome: "invalid-target", errorCode: `http-${response.status}` }
-  }
-  if (response.status >= 500) {
-    return { outcome: "network-error", errorCode: `http-${response.status}` }
-  }
-  if (response.status < 200 || response.status >= 300) {
-    return { outcome: "rejected", errorCode: `http-${response.status}` }
-  }
-
-  // 2xx — parse Feishu's `{ code, msg }` envelope. `code === 0` (or legacy
-  // `StatusCode === 0`) is the platform's acceptance.
-  let parsed: { code?: number; StatusCode?: number; msg?: string; data?: { message_id?: string } }
+  // Once `sendHttp` has executed, no post-wire parsing or classification fault
+  // may escape as an exception (which the sender would mistake for a pre-wire
+  // retryable internal error). Ambiguous 2xx envelopes map to `timeout-unknown`.
   try {
-    parsed = JSON.parse(response.body)
-  } catch {
-    // A 2xx with an unparseable body is treated as accepted-but-unverified —
-    // the platform acknowledged the request; we just can't read its message id.
-    return { outcome: "accepted" }
-  }
-  const code = parsed.code ?? parsed.StatusCode ?? -1
-  if (code === 0) {
-    return {
-      outcome: "accepted",
-      platformCode: 0,
-      ...(parsed.data?.message_id ? { platformMessageId: parsed.data.message_id } : {}),
+    if (response.status === 429) {
+      return { outcome: "rate-limited", errorCode: "http-429" }
     }
+    if (response.status === 401 || response.status === 403) {
+      return { outcome: "auth-failed", errorCode: `http-${response.status}` }
+    }
+    if (response.status === 404 || response.status === 410) {
+      return { outcome: "invalid-target", errorCode: `http-${response.status}` }
+    }
+    if (response.status >= 500) {
+      return { outcome: "network-error", errorCode: `http-${response.status}` }
+    }
+    if (response.status < 200 || response.status >= 300) {
+      return { outcome: "rejected", errorCode: `http-${response.status}` }
+    }
+
+    let parsedRaw: unknown
+    try {
+      parsedRaw = JSON.parse(response.body)
+    } catch {
+      // A 2xx with a non-JSON body (e.g. plain-text gateway ack) is treated as
+      // accepted-but-unverified — the platform acknowledged the request.
+      return { outcome: "accepted" }
+    }
+    if (!parsedRaw || typeof parsedRaw !== "object" || Array.isArray(parsedRaw)) {
+      return { outcome: "timeout-unknown", errorCode: "malformed-2xx-envelope" }
+    }
+    const parsed = parsedRaw as {
+      code?: unknown
+      StatusCode?: unknown
+      msg?: unknown
+      data?: { message_id?: unknown } | null
+    }
+    const rawCode =
+      typeof parsed.code === "number"
+        ? parsed.code
+        : typeof parsed.StatusCode === "number"
+          ? parsed.StatusCode
+          : null
+    if (rawCode === null || !Number.isFinite(rawCode)) {
+      return { outcome: "timeout-unknown", errorCode: "malformed-2xx-envelope" }
+    }
+    const code = rawCode
+    if (code === 0) {
+      const messageId =
+        parsed.data && typeof parsed.data === "object" && typeof parsed.data.message_id === "string"
+          ? parsed.data.message_id
+          : undefined
+      return {
+        outcome: "accepted",
+        platformCode: 0,
+        ...(messageId ? { platformMessageId: messageId } : {}),
+      }
+    }
+    const msg = typeof parsed.msg === "string" ? parsed.msg : ""
+    const lower = msg.toLowerCase()
+    if (code === 11232 || lower.includes("rate") || lower.includes("frequency")) {
+      return { outcome: "rate-limited", platformCode: code, platformMessage: msg }
+    }
+    if (code === 19021 || code === 19022 || lower.includes("sign")) {
+      return { outcome: "auth-failed", platformCode: code, platformMessage: msg }
+    }
+    if (code === 23027 || lower.includes("not found") || lower.includes("invalid")) {
+      return { outcome: "invalid-target", platformCode: code, platformMessage: msg }
+    }
+    return { outcome: "rejected", platformCode: code, platformMessage: msg }
+  } catch {
+    return { outcome: "timeout-unknown", errorCode: "post-send-fault" }
   }
-  // Feishu business errors — 19021 (signature), 11232 (rate), etc. Classify
-  // by the code's known meaning; unknown codes are `rejected`.
-  const msg = parsed.msg ?? ""
-  if (
-    code === 11232 ||
-    msg.toLowerCase().includes("rate") ||
-    msg.toLowerCase().includes("frequency")
-  ) {
-    return { outcome: "rate-limited", platformCode: code, platformMessage: msg }
-  }
-  if (code === 19021 || code === 19022 || msg.toLowerCase().includes("sign")) {
-    return { outcome: "auth-failed", platformCode: code, platformMessage: msg }
-  }
-  if (
-    code === 23027 ||
-    msg.toLowerCase().includes("not found") ||
-    msg.toLowerCase().includes("invalid")
-  ) {
-    return { outcome: "invalid-target", platformCode: code, platformMessage: msg }
-  }
-  return { outcome: "rejected", platformCode: code, platformMessage: msg }
 }

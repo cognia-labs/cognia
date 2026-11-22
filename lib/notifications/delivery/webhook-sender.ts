@@ -22,6 +22,7 @@ import { scopeKeyOf } from "@/types/notifications/scope"
 import { getNotificationTarget } from "@/lib/db/notification-targets"
 import { getNotificationSubscription } from "@/lib/db/notification-subscriptions"
 import { appendDeliveryAttempt, transitionIntent } from "@/lib/db/notification-delivery"
+import { getExecutionRun } from "@/lib/db/execution-runs"
 import {
   deliverFeishuWebhook,
   type FeishuWebhookDeps,
@@ -29,12 +30,19 @@ import {
 } from "./feishu-webhook"
 import { commitPublicationRender, getPublication } from "@/lib/db/notification-publications"
 import { NotificationDeliveryRejection } from "./governed"
+import { personalContextForExecutionRun } from "./facts"
+import {
+  checkPersonalSink,
+  unverifiedPersonalSinkContext,
+  type PersonalSinkContext,
+} from "@/lib/execution/personal-sink"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 
 /** Eligible webhook intents — `queued`/`prepared` with no outbound job. */
 async function listPendingWebhookIntents(
   now: number,
-  limit: number
+  limit: number,
+  scopeKey?: string
 ): Promise<WholeNotificationDeliveryIntent[]> {
   // Unsettled rows are never compacted; the guard says so to the type system.
   const rows = await getDb()
@@ -42,6 +50,7 @@ async function listPendingWebhookIntents(
     .anyOf("prepared", "queued")
     .filter((i) => {
       if (i.outboundJobId !== undefined) return false // connector lane owns these
+      if (scopeKey && !i.scopeKey.startsWith(scopeKey)) return false
       if (i.notBefore !== undefined && i.notBefore > now) return false
       if (i.expiresAt !== undefined && i.expiresAt <= now) return false
       if (i.nextAttemptAt !== undefined && i.nextAttemptAt > now) return false
@@ -52,6 +61,93 @@ async function listPendingWebhookIntents(
   return rows.filter(isWholeIntent)
 }
 
+function inferRunIdFromIntent(intent: WholeNotificationDeliveryIntent): string | undefined {
+  if (intent.scope.runtimeId) return intent.scope.runtimeId
+  if (intent.logicalKey?.startsWith("run:")) {
+    const parts = intent.logicalKey.split(":")
+    if (parts[1]) return parts[1]
+  }
+  return undefined
+}
+
+async function resolveIntentPersonalContext(
+  intent: WholeNotificationDeliveryIntent
+): Promise<PersonalSinkContext | null> {
+  const runId = inferRunIdFromIntent(intent)
+  if (runId) {
+    const run = await getExecutionRun(runId)
+    if (!run) return unverifiedPersonalSinkContext("webhook source run unavailable")
+    return personalContextForExecutionRun(run).personalContext
+  }
+  if (intent.notificationId) {
+    const rec = await getDb().notifications.get(intent.notificationId)
+    if (rec?.personalContext) return rec.personalContext
+    if (rec) return unverifiedPersonalSinkContext("notification missing personal context")
+  }
+  return null
+}
+
+type WebhookAuthCheck =
+  | { ok: true; target: NotificationTarget }
+  | {
+      ok: false
+      terminalStatus: "cancelled" | "superseded" | "rejected"
+      errorCode: string
+    }
+
+async function checkWebhookSendAuthorization(
+  intent: WholeNotificationDeliveryIntent,
+  expectedIntentStatus: readonly WholeNotificationDeliveryIntent["status"][],
+  initialDb: CogniaDB,
+  signal?: AbortSignal
+): Promise<WebhookAuthCheck> {
+  if (signal?.aborted || getDb() !== initialDb) {
+    return { ok: false, terminalStatus: "cancelled", errorCode: "worker-stopped" }
+  }
+  const liveIntent = await getDb().notificationDeliveryIntents.get(intent.id)
+  if (!liveIntent || !expectedIntentStatus.includes(liveIntent.status)) {
+    return { ok: false, terminalStatus: "cancelled", errorCode: "intent-not-live" }
+  }
+  const target = await getNotificationTarget(intent.targetId)
+  if (
+    !target ||
+    target.deletedAt !== undefined ||
+    !target.enabled ||
+    target.address.kind !== "feishu-webhook" ||
+    target.consent.mode !== "proactive"
+  ) {
+    return { ok: false, terminalStatus: "cancelled", errorCode: "target-revoked" }
+  }
+  if (target.version !== intent.targetVersion) {
+    return { ok: false, terminalStatus: "superseded", errorCode: "target-version-moved" }
+  }
+  if (intent.subscriptionId) {
+    const sub = await getNotificationSubscription(intent.subscriptionId)
+    if (!sub || sub.deletedAt !== undefined || !sub.enabled || !sub.targetIds.includes(target.id)) {
+      return { ok: false, terminalStatus: "cancelled", errorCode: "subscription-revoked" }
+    }
+    if (intent.subscriptionVersion !== undefined && sub.version !== intent.subscriptionVersion) {
+      return { ok: false, terminalStatus: "superseded", errorCode: "subscription-version-moved" }
+    }
+  }
+  const personalContext = await resolveIntentPersonalContext(intent)
+  if (personalContext) {
+    const decision = await checkPersonalSink(
+      personalContext,
+      { kind: "unknown", label: "feishu-webhook" },
+      intent.payload,
+      target.address
+    )
+    if (decision.outcome !== "allow") {
+      return { ok: false, terminalStatus: "rejected", errorCode: "personal-withheld" }
+    }
+  }
+  if (signal?.aborted || getDb() !== initialDb) {
+    return { ok: false, terminalStatus: "cancelled", errorCode: "worker-stopped" }
+  }
+  return { ok: true, target }
+}
+
 /**
  * Send eligible webhook intents, bounded to `limit`. Each send claims the
  * intent (`sending`), executes the webhook, appends the attempt, and lands
@@ -60,27 +156,65 @@ async function listPendingWebhookIntents(
  */
 export async function sendPendingWebhookIntents(input: {
   deps: FeishuWebhookDeps
+  scopeKey?: string
+  signal?: AbortSignal
   now?: number
   limit?: number
 }): Promise<{ sent: number; failed: number; retried: number; scanned: number }> {
+  const initialDb = getDb()
+  if (input.signal?.aborted) return { sent: 0, failed: 0, retried: 0, scanned: 0 }
   const now = input.now ?? Date.now()
   const limit = input.limit ?? 64
-  const pending = await listPendingWebhookIntents(now, limit)
+  const pending = await listPendingWebhookIntents(now, limit, input.scopeKey)
   let sent = 0
   let failed = 0
   let retried = 0
 
   for (const intent of pending) {
-    const target = await getNotificationTarget(intent.targetId)
-    if (!target || target.deletedAt !== undefined || !target.enabled) {
-      await transitionIntent(intent.id, ["prepared", "queued"], { status: "cancelled" })
-      continue
-    }
-    if (target.address.kind !== "feishu-webhook") continue
-    if (target.version !== intent.targetVersion) {
-      // The destination moved between plan and send — replan, don't send to
-      // a stale address.
-      await transitionIntent(intent.id, ["prepared", "queued"], { status: "superseded" })
+    if (input.signal?.aborted || getDb() !== initialDb) break
+
+    const preAuth = await checkWebhookSendAuthorization(
+      intent,
+      ["prepared", "queued"],
+      initialDb,
+      input.signal
+    )
+    if (!preAuth.ok) {
+      if (preAuth.errorCode === "worker-stopped" || preAuth.errorCode === "intent-not-live") {
+        continue
+      }
+      if (preAuth.terminalStatus === "rejected") {
+        const db = getDb()
+        await db.transaction(
+          "rw",
+          [db.notificationDeliveryIntents, db.notificationDeliveryAttempts],
+          async () => {
+            const moved = await transitionIntent(
+              intent.id,
+              ["prepared", "queued"],
+              { status: "rejected" },
+              db
+            )
+            if (moved) {
+              await appendDeliveryAttempt(
+                {
+                  intentId: intent.id,
+                  outcome: "content-rejected",
+                  errorCode: preAuth.errorCode,
+                  startedAt: now,
+                  outboundJobId: intent.id,
+                },
+                db
+              )
+            }
+          }
+        )
+        failed += 1
+      } else {
+        await transitionIntent(intent.id, ["prepared", "queued"], {
+          status: preAuth.terminalStatus,
+        })
+      }
       continue
     }
 
@@ -91,16 +225,48 @@ export async function sendPendingWebhookIntents(input: {
     })
     if (!claimed) continue
 
+    let preWireTerminal: "cancelled" | "superseded" | "rejected" | null = null
+    let stoppedBeforeWire = false
+
     // A secret-resolution or transport fault inside the executor must not
     // escape — it would abort the whole batch AND wedge this claimed intent
     // in `sending`. A fault here means the send never reached the platform
     // (no blind re-send risk), so classify it `internal-error` and let the
     // retry/terminal logic below land the intent.
     const result = await deliverFeishuWebhook({
-      target: target as NotificationTarget,
+      target: preAuth.target,
       payload: intent.payload,
       deps: input.deps,
+      beforeSend: async () => {
+        const wireAuth = await checkWebhookSendAuthorization(
+          intent,
+          ["sending"],
+          initialDb,
+          input.signal
+        )
+        if (!wireAuth.ok) {
+          if (wireAuth.errorCode === "worker-stopped") {
+            stoppedBeforeWire = true
+          } else {
+            preWireTerminal = wireAuth.terminalStatus
+          }
+          return {
+            ok: false,
+            outcome: wireAuth.terminalStatus === "rejected" ? "content-rejected" : "cancelled",
+            errorCode: wireAuth.errorCode,
+          }
+        }
+        return { ok: true }
+      },
     }).catch((): FeishuWebhookResult => ({ outcome: "internal-error", errorCode: "sender-fault" }))
+
+    if (stoppedBeforeWire) {
+      if (getDb() === initialDb) {
+        await transitionIntent(intent.id, "sending", { status: "queued" }).catch(() => undefined)
+      }
+      break
+    }
+
     const outcome = result.outcome
     const startedAt = intent.lastAttemptAt ?? now
 
@@ -109,17 +275,20 @@ export async function sendPendingWebhookIntents(input: {
     const terminal =
       outcome === "accepted"
         ? "accepted"
-        : outcome === "timeout-unknown"
-          ? "delivery-unknown"
-          : outcome === "invalid-target" ||
-              outcome === "auth-failed" ||
-              outcome === "content-rejected"
-            ? "rejected"
-            : null
+        : outcome === "cancelled"
+          ? (preWireTerminal ?? "cancelled")
+          : outcome === "timeout-unknown"
+            ? "delivery-unknown"
+            : outcome === "invalid-target" ||
+                outcome === "auth-failed" ||
+                outcome === "content-rejected"
+              ? "rejected"
+              : null
     const retryable =
       outcome === "network-error" || outcome === "rate-limited" || outcome === "internal-error"
 
     const db = getDb()
+    if (db !== initialDb) break
     await db.transaction(
       "rw",
       [db.notificationDeliveryIntents, db.notificationDeliveryAttempts],
@@ -127,7 +296,7 @@ export async function sendPendingWebhookIntents(input: {
         await appendDeliveryAttempt(
           {
             intentId: intent.id,
-            outcome,
+            outcome: preWireTerminal === "rejected" ? "content-rejected" : outcome,
             ...(result.platformMessageId
               ? { receipt: { platformMessageId: result.platformMessageId } }
               : {}),
@@ -170,6 +339,8 @@ export async function sendPendingWebhookIntents(input: {
           }).catch(() => undefined)
         }
       }
+    } else if (terminal === "cancelled" || terminal === "superseded") {
+      // Pre-wire revocation prevented any HTTP call; neither sent nor failed.
     } else if (terminal) {
       failed += 1
     } else {
@@ -193,6 +364,7 @@ export interface PreparedWebhookDelivery {
   subscriptionId?: string
   decisionRevision?: number
   policyVersion?: number
+  runtimeId?: string
   notBefore?: number
   expiresAt?: number
   /** Target version frozen at prepare — revalidated at commit. */
@@ -222,6 +394,8 @@ export async function prepareWebhookNotificationDelivery(input: {
   subscriptionId?: string
   decisionRevision?: number
   policyVersion?: number
+  runtimeId?: string
+  personalContext?: PersonalSinkContext
   notBefore?: number
   expiresAt?: number
   /** Injectable for tests — defaults to the shared deep PII scan. */
@@ -237,9 +411,9 @@ export async function prepareWebhookNotificationDelivery(input: {
   if (!target.enabled) {
     throw new NotificationDeliveryRejection("target-disabled", target.id)
   }
-  if (target.consent.mode !== "proactive" && input.purpose !== "approval-request") {
-    // `origin-reply` consent only authorizes answering a notification that
-    // originated in this conversation — which is exactly an approval-request.
+  if (target.consent.mode !== "proactive") {
+    // One-way webhooks have no inbound conversation identity, so `origin-reply`
+    // consent can never prove origin and is unconditionally denied.
     throw new NotificationDeliveryRejection("consent-not-granted", target.consent.mode)
   }
 
@@ -256,6 +430,18 @@ export async function prepareWebhookNotificationDelivery(input: {
       throw new NotificationDeliveryRejection("consent-not-granted", "target-not-in-route")
     }
     expectedSubscriptionVersion = subscription.version
+  }
+
+  if (input.personalContext) {
+    const personal = await checkPersonalSink(
+      input.personalContext,
+      { kind: "unknown", label: "feishu-webhook" },
+      input.payload,
+      target.address
+    )
+    if (personal.outcome !== "allow") {
+      throw new NotificationDeliveryRejection("personal-withheld", personal.reason)
+    }
   }
 
   // PII gate — the rendered payload (title, body, action labels + refs) is
@@ -302,6 +488,7 @@ export async function persistWebhookIntentInsideTransaction(
   if (liveTarget.version !== input.expectedTargetVersion) {
     throw new NotificationDeliveryRejection("target-version-moved", target.id)
   }
+  let liveSubMaxPerFact: number | undefined
   if (input.expectedSubscriptionVersion !== undefined && input.subscriptionId) {
     const sub = await txDb.notificationSubscriptions.get(input.subscriptionId)
     if (!sub || sub.deletedAt !== undefined || !sub.enabled) {
@@ -310,6 +497,7 @@ export async function persistWebhookIntentInsideTransaction(
     if (sub.version !== input.expectedSubscriptionVersion) {
       throw new NotificationDeliveryRejection("subscription-version-moved", input.subscriptionId)
     }
+    liveSubMaxPerFact = sub.maxIntentsPerFact
   }
 
   const existing = await txDb.notificationDeliveryIntents
@@ -317,10 +505,28 @@ export async function persistWebhookIntentInsideTransaction(
     .equals(input.operationKey)
     .first()
   if (existing) return existing.id
+
+  if (liveSubMaxPerFact !== undefined && input.subscriptionId && input.logicalKey) {
+    const siblings = await txDb.notificationDeliveryIntents
+      .where("logicalKey")
+      .equals(input.logicalKey)
+      .toArray()
+    const activeForSub = siblings.filter(
+      (i) =>
+        i.subscriptionId === input.subscriptionId &&
+        i.status !== "cancelled" &&
+        i.status !== "superseded"
+    ).length
+    if (activeForSub >= liveSubMaxPerFact) {
+      throw new NotificationDeliveryRejection("quota-exceeded", input.subscriptionId)
+    }
+  }
+
+  const scope = input.runtimeId ? { ...target.scope, runtimeId: input.runtimeId } : target.scope
   const intent: WholeNotificationDeliveryIntent = {
     id: `ndi_${now.toString(36)}_${nanoid(6)}`,
     scopeKey: scopeKeyOf(target.scope),
-    scope: target.scope,
+    scope,
     ...(input.notificationId ? { notificationId: input.notificationId } : {}),
     ...(input.logicalKey ? { logicalKey: input.logicalKey } : {}),
     ...(input.publicationId ? { publicationId: input.publicationId } : {}),

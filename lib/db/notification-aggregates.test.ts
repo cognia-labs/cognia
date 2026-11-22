@@ -9,7 +9,6 @@ import {
   addAggregateMember,
   listUnflushedMembers,
   markMembersFlushed,
-  listMembersForNotification,
 } from "./notification-aggregates"
 
 const dbFixture = createDbTestFixture()
@@ -90,13 +89,24 @@ describe("markMembersFlushed", () => {
   })
 })
 
-describe("listMembersForNotification", () => {
-  it("returns every bucket a fact was digested into", async () => {
-    await addAggregateMember(member({ notificationId: "n1", aggregateKey: "agg-a" }))
-    await addAggregateMember(member({ notificationId: "n1", aggregateKey: "agg-b" }))
-    await addAggregateMember(member({ notificationId: "other", aggregateKey: "agg-a" }))
-    const rows = await listMembersForNotification("n1")
-    expect(rows).toHaveLength(2)
-    expect(rows.map((r) => r.aggregateKey).sort()).toEqual(["agg-a", "agg-b"])
+describe("route metadata persistence", () => {
+  it("persists route + render metadata for digest flush materialization", async () => {
+    const row = await addAggregateMember({
+      ...member({ notificationId: "n-meta", aggregateKey: "agg-meta" }),
+      subscriptionId: "sub-1",
+      targetId: "tgt-1",
+      effectiveProfileId: "internal",
+      title: "Build finished",
+      body: "All checks green",
+      level: "info",
+      category: "run.terminal",
+      maxClassification: "internal",
+      runId: "r-meta",
+    })
+    expect(row.targetId).toBe("tgt-1")
+    expect(row.subscriptionId).toBe("sub-1")
+    expect(row.title).toBe("Build finished")
+    const unflushed = await listUnflushedMembers("agg-meta")
+    expect(unflushed[0].body).toBe("All checks green")
   })
 })

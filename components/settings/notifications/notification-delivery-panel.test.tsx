@@ -28,16 +28,22 @@ jest.mock("@/types/notifications/scope", () => ({
 let targets: NotificationTarget[]
 let subscriptions: NotificationSubscription[]
 const upsertTarget = jest.fn(async (_input: unknown) => ({}))
+const setTargetEnabled = jest.fn(async (_id: string, _enabled: boolean, _ver?: number) => ({}))
 const deleteTarget = jest.fn(async (_id: string) => undefined)
 const upsertSubscription = jest.fn(async (_input: unknown) => ({}))
+const setSubEnabled = jest.fn(async (_id: string, _enabled: boolean, _ver?: number) => ({}))
 const deleteSubscription = jest.fn(async (_id: string) => undefined)
 
 jest.mock("@/lib/notifications/api", () => ({
   listNotificationTargets: jest.fn(async () => targets),
   upsertNotificationTarget: (input: unknown) => upsertTarget(input),
+  setNotificationTargetEnabled: (id: string, enabled: boolean, ver?: number) =>
+    setTargetEnabled(id, enabled, ver),
   deleteNotificationTarget: (id: string) => deleteTarget(id),
   listNotificationSubscriptions: jest.fn(async () => subscriptions),
   upsertNotificationSubscription: (input: unknown) => upsertSubscription(input),
+  setNotificationSubscriptionEnabled: (id: string, enabled: boolean, ver?: number) =>
+    setSubEnabled(id, enabled, ver),
   deleteNotificationSubscription: (id: string) => deleteSubscription(id),
 }))
 
@@ -122,14 +128,17 @@ it("creates a webhook target with the credential ref (never the URL)", async () 
   expect(input.address.endpointSecretRef).toBe("feishu:hook")
 })
 
-it("toggling a target re-upserts it with CAS version", async () => {
+it("toggling a target or subscription uses the field-preserving enable helpers (F07)", async () => {
   targets = [webhookTarget()]
+  subscriptions = [sub()]
   render(<NotificationDeliveryPanel />)
   const row = (await screen.findByText("On-call webhook")).closest("[data-testid=target-row]")!
   await userEvent.click(within(row as HTMLElement).getByRole("switch"))
-  await waitFor(() => expect(upsertTarget).toHaveBeenCalled())
-  expect((upsertTarget.mock.calls[0][0] as { enabled: boolean }).enabled).toBe(false)
-  expect((upsertTarget.mock.calls[0][0] as { expectedVersion: number }).expectedVersion).toBe(1)
+  await waitFor(() => expect(setTargetEnabled).toHaveBeenCalledWith("t1", false, 1))
+
+  const subRow = screen.getByTestId("subscription-row")
+  await userEvent.click(within(subRow).getByRole("switch"))
+  await waitFor(() => expect(setSubEnabled).toHaveBeenCalledWith("s1", false, 1))
 })
 
 it("deletes a target via the row action", async () => {

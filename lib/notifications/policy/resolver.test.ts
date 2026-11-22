@@ -6,10 +6,10 @@
  */
 
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import { getDb } from "@/lib/db/schema"
+import { createExecutionRun, createExecutionRunBinding } from "@/lib/db/execution-runs"
 import { upsertNotificationTarget } from "@/lib/db/notification-targets"
 import { upsertNotificationSubscription } from "@/lib/db/notification-subscriptions"
-import { resolveNotificationPlan, revalidateRouteAtCommit } from "./resolver"
+import { resolveNotificationPlan, resolveOriginConversationKeys } from "./resolver"
 import type { NotificationPolicyContext } from "@/types/notifications/decision"
 import type { NotificationScope } from "@/types/notifications/scope"
 import { scopeKeyOf } from "@/types/notifications/scope"
@@ -134,63 +134,42 @@ describe("resolveNotificationPlan", () => {
     })
     expect(decision.outcome).toBe("notified")
   })
+  it("matches an account-scoped subscription when resolving a workspace-scoped fact (A03)", async () => {
+    const t = await connectorTarget()
+    await scopeSubscription([t.id])
+    const wsScopeKey = scopeKeyOf({ ...scope, workspaceId: "ws-42" })
+    const decision = await resolveNotificationPlan({
+      fact: fact(),
+      scopeKey: wsScopeKey,
+      policy,
+      now: Date.now(),
+    })
+    expect(decision.outcome).toBe("notified")
+  })
 })
 
-describe("revalidateRouteAtCommit", () => {
-  it("ok when target + subscription versions match", async () => {
-    const t = await connectorTarget()
-    const s = await scopeSubscription([t.id])
-    const db = getDb()
-    const result = await db.transaction(
-      "r",
-      [db.notificationTargets, db.notificationSubscriptions],
-      async () =>
-        revalidateRouteAtCommit({
-          targetId: t.id,
-          subscriptionId: s.id,
-          expectedTargetVersion: t.version,
-          expectedSubscriptionVersion: s.version,
-          txDb: db,
-        })
-    )
-    expect(result).toEqual({ ok: true })
-  })
-
-  it("refuses a target whose version moved", async () => {
-    const t = await connectorTarget()
-    const db = getDb()
-    const result = await db.transaction("r", db.notificationTargets, async () =>
-      revalidateRouteAtCommit({ targetId: t.id, expectedTargetVersion: t.version + 99, txDb: db })
-    )
-    expect(result).toEqual({ ok: false, reason: "target-version-moved" })
-  })
-
-  it("refuses a deleted target", async () => {
-    const t = await connectorTarget()
-    const db = getDb()
-    await db.notificationTargets.update(t.id, { deletedAt: Date.now() })
-    const result = await db.transaction("r", db.notificationTargets, async () =>
-      revalidateRouteAtCommit({ targetId: t.id, expectedTargetVersion: t.version, txDb: db })
-    )
-    expect(result).toEqual({ ok: false, reason: "target-revoked" })
-  })
-
-  it("refuses a subscription whose version moved", async () => {
-    const t = await connectorTarget()
-    const s = await scopeSubscription([t.id])
-    const db = getDb()
-    const result = await db.transaction(
-      "r",
-      [db.notificationTargets, db.notificationSubscriptions],
-      async () =>
-        revalidateRouteAtCommit({
-          targetId: t.id,
-          subscriptionId: s.id,
-          expectedTargetVersion: t.version,
-          expectedSubscriptionVersion: s.version + 99,
-          txDb: db,
-        })
-    )
-    expect(result).toEqual({ ok: false, reason: "subscription-version-moved" })
+describe("resolveOriginConversationKeys", () => {
+  it("collects inbound conversation keys bound to a run (N09)", async () => {
+    await createExecutionRun({
+      id: "r-origin",
+      kind: "agent-turn",
+      sourceId: "s",
+      title: "Chat",
+      status: "waiting",
+      currentRevision: 0,
+      startedAt: 0,
+      updatedAt: 0,
+    })
+    await createExecutionRunBinding({
+      id: "b-origin",
+      runId: "r-origin",
+      platform: "feishu",
+      adapterId: "feishu",
+      conversationKey: "ck-origin-1",
+      createdAt: 0,
+      updatedAt: 0,
+    } as never)
+    const keys = await resolveOriginConversationKeys("r-origin")
+    expect(keys).toEqual(["ck-origin-1"])
   })
 })

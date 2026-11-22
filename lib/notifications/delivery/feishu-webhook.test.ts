@@ -323,4 +323,20 @@ describe("deliverFeishuWebhook", () => {
     })
     expect(result.outcome).toBe("rejected")
   })
+
+  it("classifies 200 JSON null or array as timeout-unknown rather than throwing (A08)", async () => {
+    const resNull = await deliverFeishuWebhook({
+      target: target(),
+      payload,
+      deps: deps({ sendHttp: async () => http(200, "null") }),
+    })
+    expect(resNull.outcome).toBe("timeout-unknown")
+
+    const resArr = await deliverFeishuWebhook({
+      target: target(),
+      payload,
+      deps: deps({ sendHttp: async () => http(200, "[]") }),
+    })
+    expect(resArr.outcome).toBe("timeout-unknown")
+  })
 })

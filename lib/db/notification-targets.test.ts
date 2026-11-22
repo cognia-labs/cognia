@@ -8,16 +8,17 @@
  */
 
 import { createDbTestFixture } from "./test-fixture"
+import { getDb } from "./schema"
 import {
   notificationTargetFingerprint,
   upsertNotificationTarget,
+  setNotificationTargetEnabled,
   getNotificationTarget,
-  listEnabledNotificationTargets,
   listNotificationTargets,
-  listTargetsByFingerprint,
   deleteNotificationTarget,
   type UpsertNotificationTargetInput,
 } from "./notification-targets"
+import { persistDeliveryIntent, getDeliveryIntent } from "./notification-delivery"
 import { scopeKeyOf, type NotificationScope } from "@/types/notifications/scope"
 import type { ConversationDeliveryTarget } from "@/types/connectors/event"
 
@@ -167,14 +168,7 @@ describe("upsertNotificationTarget", () => {
   })
 })
 
-describe("target list queries", () => {
-  it("listEnabledNotificationTargets returns only enabled, non-deleted rows", async () => {
-    await upsertNotificationTarget(input({ label: "on" }))
-    await upsertNotificationTarget(input({ label: "off", enabled: false }))
-    const enabled = await listEnabledNotificationTargets(REAL_SCOPE_KEY)
-    expect(enabled.map((t) => t.label)).toEqual(["on"])
-  })
-
+describe("target list queries + enable toggle", () => {
   it("listNotificationTargets returns enabled AND disabled rows", async () => {
     await upsertNotificationTarget(input({ label: "on" }))
     await upsertNotificationTarget(input({ label: "off", enabled: false }))
@@ -182,21 +176,55 @@ describe("target list queries", () => {
     expect(all).toHaveLength(2)
   })
 
-  it("listTargetsByFingerprint finds alias rows of one destination", async () => {
-    const addr = connectorAddress("chat-9")
-    await upsertNotificationTarget(input({ label: "A", address: addr }))
-    await upsertNotificationTarget(input({ label: "B", address: addr }))
-    const aliases = await listTargetsByFingerprint(
-      REAL_SCOPE_KEY,
-      notificationTargetFingerprint(addr)
-    )
-    expect(aliases).toHaveLength(2)
-  })
-
   it("scopes the queries by scopeKey — a foreign scope sees nothing", async () => {
     await upsertNotificationTarget(input())
-    expect(await listEnabledNotificationTargets("other-scope")).toHaveLength(0)
     expect(await listNotificationTargets("other-scope")).toHaveLength(0)
+  })
+
+  it("setNotificationTargetEnabled toggles enabled and revokes queued intents + jobs", async () => {
+    const row = await upsertNotificationTarget(input({ address: connectorAddress("chat-1") }))
+    await getDb().outboundQueue.put({
+      id: "job-t1",
+      adapterId: "ad-1",
+      conversationKey: "ck-chat-1",
+      request: {
+        conversationRef: { platform: "feishu", adapterId: "ad-1" },
+        segments: [],
+        metadata: { idempotencyKey: "op-t1" },
+      },
+      status: "pending",
+      attempts: 0,
+      createdAt: 0,
+      nextAttemptAt: 0,
+      idempotencyKey: "op-t1",
+      source: "notification",
+      notificationOperationKey: "op-t1",
+    })
+    const intent = await persistDeliveryIntent({
+      scopeKey: REAL_SCOPE_KEY,
+      scope,
+      operationKey: "op-t1",
+      targetId: row.id,
+      targetAddress: row.address,
+      targetVersion: row.version,
+      purpose: "terminal-state",
+      category: "run.terminal",
+      status: "queued",
+      outboundJobId: "job-t1",
+      payload: {
+        title: "T",
+        body: "B",
+        level: "info",
+        disclosureLevel: "internal",
+        clippedFactCount: 0,
+        contentHash: "h",
+      },
+      maxAttempts: 5,
+    })
+    const toggled = await setNotificationTargetEnabled(row.id, false, row.version)
+    expect(toggled?.enabled).toBe(false)
+    expect((await getDeliveryIntent(intent.id))?.status).toBe("cancelled")
+    expect(await getDb().outboundQueue.get("job-t1")).toBeUndefined()
   })
 })
 
@@ -208,7 +236,6 @@ describe("deleteNotificationTarget", () => {
     expect(gone?.deletedAt).toBeGreaterThan(0)
     expect(gone?.enabled).toBe(false)
     expect(gone?.version).toBe(2)
-    expect(await listEnabledNotificationTargets(REAL_SCOPE_KEY)).toHaveLength(0)
     expect(await listNotificationTargets(REAL_SCOPE_KEY)).toHaveLength(0)
   })
 

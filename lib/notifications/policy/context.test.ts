@@ -25,7 +25,7 @@ describe("hostTimezone", () => {
 })
 
 describe("notificationPolicyContext", () => {
-  it("maps quiet-hours fields onto the context", () => {
+  it("maps quiet-hours fields onto the context without masking per-target timezones (F08)", () => {
     const ctx = notificationPolicyContext(
       prefs({ quietHours: { enabled: true, start: "21:00", end: "07:00" } }),
       { timezone: "Asia/Shanghai" }
@@ -33,8 +33,14 @@ describe("notificationPolicyContext", () => {
     expect(ctx.quietHoursEnabled).toBe(true)
     expect(ctx.quietHoursStart).toBe("21:00")
     expect(ctx.quietHoursEnd).toBe("07:00")
-    expect(ctx.quietHoursTimezone).toBe("Asia/Shanghai")
+    expect(ctx.quietHoursTimezone).toBeUndefined()
     expect(ctx.timezone).toBe("Asia/Shanghai")
+
+    const explicit = notificationPolicyContext(
+      prefs({ quietHours: { enabled: true, start: "21:00", end: "07:00" } }),
+      { timezone: "UTC", quietHoursTimezone: "Asia/Tokyo" }
+    )
+    expect(explicit.quietHoursTimezone).toBe("Asia/Tokyo")
   })
 
   it("maps level thresholds", () => {

@@ -282,16 +282,41 @@ describe("diagnostics + operator actions", () => {
     expect(await getNotificationDeliveryDetail("nope")).toBeUndefined()
   })
 
-  it("operator-retries a terminal intent back to queued", async () => {
+  it("operator-retries a terminal intent + requeues its deadlettered connector job (F11)", async () => {
     const t = await connectorTarget()
     await scopeSub([t.id])
     const { intentIds } = await emitNotification(
       { ...emit, logicalKey: "fact:r" },
       { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
     )
-    await getDb().notificationDeliveryIntents.update(intentIds[0], { status: "failed" })
+    const intent = await getDb().notificationDeliveryIntents.get(intentIds[0])
+    await getDb().outboundQueue.update(intent!.outboundJobId!, {
+      status: "deadlettered",
+      lastErrorCode: "max_attempts",
+    })
+    await getDb().notificationDeliveryIntents.update(intentIds[0], {
+      status: "failed",
+      attemptCount: 5,
+      maxAttempts: 5,
+    })
     const retried = await retryNotificationDelivery(intentIds[0])
     expect(retried?.status).toBe("queued")
+    expect(retried?.maxAttempts).toBe(10)
+    expect((await getDb().outboundQueue.get(intent!.outboundJobId!))?.status).toBe("pending")
+  })
+
+  it("requires forceUnknown to retry delivery-unknown (F11)", async () => {
+    const t = await webhookTarget()
+    await scopeSub([t.id])
+    const { intentIds } = await emitNotification(
+      { ...emit, logicalKey: "fact:ru" },
+      { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
+    )
+    await getDb().notificationDeliveryIntents.update(intentIds[0], { status: "delivery-unknown" })
+    expect(await retryNotificationDelivery(intentIds[0])).toBeUndefined()
+    expect((await retryNotificationDelivery(intentIds[0], { forceUnknown: true }))?.status).toBe(
+      "queued"
+    )
   })
 
   it("refuses to retry a live (non-terminal) intent", async () => {
@@ -306,14 +331,17 @@ describe("diagnostics + operator actions", () => {
     expect(retried).toBeUndefined()
   })
 
-  it("operator-cancels a queued intent", async () => {
+  it("operator-cancels a queued intent and removes its pending connector job (F04)", async () => {
     const t = await connectorTarget()
     await scopeSub([t.id])
     const { intentIds } = await emitNotification(
       { ...emit, logicalKey: "fact:c" },
       { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
     )
+    const before = await getDb().notificationDeliveryIntents.get(intentIds[0])
+    expect(await getDb().outboundQueue.get(before!.outboundJobId!)).toBeDefined()
     const cancelled = await cancelNotificationDelivery(intentIds[0])
     expect(cancelled?.status).toBe("cancelled")
+    expect(await getDb().outboundQueue.get(before!.outboundJobId!)).toBeUndefined()
   })
 })

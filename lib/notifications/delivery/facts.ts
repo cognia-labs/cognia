@@ -16,12 +16,83 @@
 // The fact's `title`/`body` come from the event payload, redacted — never
 // the raw step/tool detail, which the disclosure layer may clip further.
 
-import type { RunEvent, ExecutionRun } from "@/types/execution/run"
+import type { RunEvent, ExecutionRun, ExecutionRunKind } from "@/types/execution/run"
 import type { NotificationCategory, NotificationPurpose } from "@/types/notifications/decision"
-import type { NotificationLevel } from "@/types/notifications"
+import type { NotificationLevel, NotificationSource } from "@/types/notifications"
 import type { PlannerFact } from "../policy/planner"
 import type { RunResultFact, NotificationRenderedPayload } from "@/types/notifications/result"
 import { renderDisclosedPayload } from "../result/disclosure"
+import { stableHash } from "../result/materiality"
+import {
+  explicitHostPersonalSinkContext,
+  type PersonalSinkContext,
+} from "@/lib/execution/personal-sink"
+import type { JobExecutionContext } from "@/lib/execution/acting-authority"
+
+/**
+ * Derive the personal-sink provenance and outbound job execution context for
+ * a run-journal fact. Real runs carry `actingIdentity` and link child delivery
+ * executions to `run.id`; tainted synthetic/partial runs still verify against
+ * `run.id` (failing closed), while bare untainted test fixtures resolve as a
+ * background service job.
+ */
+export function personalContextForExecutionRun(run: ExecutionRun): {
+  personalContext: PersonalSinkContext
+  jobContext: JobExecutionContext
+} {
+  const hasMarks = (run.personalMarks?.length ?? 0) > 0
+  if (run.actingIdentity) {
+    const ref = {
+      ...(run.sessionId ? { sessionId: run.sessionId } : {}),
+      executionRunId: run.id,
+    }
+    return { personalContext: ref, jobContext: ref }
+  }
+  if (hasMarks || run.parentRunId) {
+    return {
+      personalContext: {
+        ...(run.sessionId ? { sessionId: run.sessionId } : {}),
+        executionRunId: run.id,
+      },
+      jobContext: {
+        ...(run.sessionId ? { sessionId: run.sessionId } : {}),
+        automation: "service",
+      },
+    }
+  }
+  return {
+    personalContext: explicitHostPersonalSinkContext("background-service"),
+    jobContext: {
+      ...(run.sessionId ? { sessionId: run.sessionId } : {}),
+      automation: "service",
+    },
+  }
+}
+
+/**
+ * Map the unified execution engine kind onto a canonical `NotificationSource`
+ * so Settings source subscriptions (`scheduler`, `workflow`, `agent-team`, `system`)
+ * and the in-app Notification Center use the exact same subsystem vocabulary.
+ */
+export function runKindToSource(kind: ExecutionRunKind | undefined): NotificationSource {
+  switch (kind) {
+    case "workflow":
+      return "workflow"
+    case "scheduled":
+      return "scheduler"
+    case "agent-turn":
+    case "team":
+    case "best-of-n":
+    case "bot":
+    case "delegation":
+    case "job":
+    case "plan":
+    case "goal":
+      return "agent-team"
+    default:
+      return "system"
+  }
+}
 
 /** A derived fact + the renderable surface the disclosure layer clips. */
 export interface DerivedNotificationFact {
@@ -156,6 +227,7 @@ export function deriveFactFromRunEvent(
   run: ExecutionRun,
   event: RunEvent
 ): DerivedNotificationFact | null {
+  if (run.id.startsWith("execution:job:outbound:")) return null
   const spec = EVENT_SPECS[event.type]
   if (!spec) return null
 
@@ -175,9 +247,9 @@ export function deriveFactFromRunEvent(
     category: spec.category,
     purpose: spec.purpose,
     level: spec.level,
-    source: "run",
+    source: runKindToSource(run.kind),
     runId: run.id,
-    materialHash: undefined,
+    materialHash: stableHash({ title, body, level: spec.level }),
     validUntil: undefined,
     maxClassification: spec.maxClassification,
   }

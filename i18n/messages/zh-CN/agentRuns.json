@@ -281,6 +281,11 @@
     "waiting": "等待中"
   },
   "notifications": {
+    "actions": {
+      "cancel": "取消",
+      "retry": "重试",
+      "retryAnyway": "仍要重试"
+    },
     "empty": "本次运行没有外发通知——它只留在了应用内。",
     "kind": {
       "connector": "连接器",

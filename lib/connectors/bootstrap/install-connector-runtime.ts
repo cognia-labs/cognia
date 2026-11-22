@@ -99,6 +99,7 @@ import { startNotificationDeliveryWorker } from "@/lib/notifications/delivery/wo
 import { primeNotificationScope, cachedNotificationAccountPrefix } from "@/lib/notifications/scope"
 import { getDeviceId } from "@/lib/device/device-identity"
 import { resolvePreferences } from "@/lib/notifications/preferences"
+import { resolveUserTimeZone } from "@/lib/profile/timezone"
 import { useSettingsStore } from "@/stores/settings"
 import { installExecutionControlPlane } from "@/lib/execution/install-execution-control"
 import { onAgentRunResumed } from "@/lib/execution/run-resume-listeners"
@@ -925,17 +926,21 @@ export function installConnectorRuntime(
       // (the same lease the outbound runner holds), never on a thin client.
       void (async () => {
         try {
+          if (cancelled || !ownsRuntime) return
           await primeNotificationScope()
+          if (cancelled || !ownsRuntime) return
           const deviceId = (await getDeviceId()) ?? "unknown-host"
-          if (cancelled) return
+          if (cancelled || !ownsRuntime) return
           stopNotificationWorker = startNotificationDeliveryWorker({
             scopeKey: cachedNotificationAccountPrefix(),
             leaseOwner: `notification:${deviceId}`,
             loadPrefs: () =>
               resolvePreferences(useSettingsStore.getState().settings?.notificationPreferences),
+            loadTimezone: () => resolveUserTimeZone(useSettingsStore.getState().settings?.profile),
             log,
           })
         } catch (error) {
+          if (cancelled) return
           log(
             "warn",
             `[notification-worker] install failed: ${

@@ -127,9 +127,19 @@ describe("prepareGovernedNotificationDelivery", () => {
     })
   })
 
-  it("permits an approval-request to an origin-reply-consent target", async () => {
+  it("rejects an approval-request to an origin-reply target without matching origin proof (N09)", async () => {
     const t = await connectorTarget({ consent: "origin-reply" })
-    const p = await prep(t.id, { purpose: "approval-request" })
+    await expect(prep(t.id, { purpose: "approval-request" })).rejects.toMatchObject({
+      code: "consent-not-granted",
+    })
+  })
+
+  it("permits an approval-request to an origin-reply-consent target when origin matches", async () => {
+    const t = await connectorTarget({ consent: "origin-reply" })
+    const p = await prep(t.id, {
+      purpose: "approval-request",
+      originConversationKeys: ["ck"],
+    })
     expect(p.intent.purpose).toBe("approval-request")
   })
 
@@ -262,5 +272,8 @@ describe("persistGovernedNotificationInsideTransaction", () => {
     ])
     expect(ja?.orderSeq).toBe(1)
     expect(jb?.orderSeq).toBe(2)
+    // Admits the job execution row so the outbound runner can verify authority (A02).
+    const execRun = await getDb().executionRuns.get(`execution:job:outbound:${a.outboundJobId}`)
+    expect(execRun?.actingIdentity).toBeDefined()
   })
 })
