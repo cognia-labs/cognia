@@ -21,6 +21,7 @@ import type {
   PerfSourceDescriptor,
   PerfSourceKind,
 } from "./backend/types"
+import { CHAT_TURN_PHASES } from "./chat-turn-performance"
 import type { MetricInterval } from "./comparison"
 import { histogramQuantile } from "./histogram"
 import {
@@ -62,6 +63,13 @@ export type PerfMetricId =
   | "renderer.operation.error.count"
   | "renderer.operation.cancelled.count"
   | "renderer.operation.inflight.count"
+  | "renderer.chat.admission-p95-ms"
+  | "renderer.chat.dispatch-p95-ms"
+  | "renderer.chat.first-chunk-p95-ms"
+  | "renderer.chat.first-visible-text-p95-ms"
+  | "renderer.chat.response-stream-p95-ms"
+  | "renderer.chat.persistence-p95-ms"
+  | "renderer.chat.turn-p95-ms"
 
 export interface PerfMetricDefinition {
   id: PerfMetricId
@@ -410,6 +418,77 @@ export const PERF_METRICS: readonly PerfMetricDefinition[] = [
     direction: "lower",
     requires: ["renderer.app-operations"],
     extract: (frame) => observation(frame, "renderer.operation.inflight.count"),
+  },
+  // Chat-turn phases (ADR-0127, audit F01), one distribution each.
+  {
+    id: "renderer.chat.admission-p95-ms",
+    labelKey: "chatAdmissionP95",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "ms",
+    direction: "lower",
+    requires: ["renderer.chat-latency"],
+    ...percentileOf(CHAT_TURN_PHASES.admission.distribution, 0.95),
+  },
+  {
+    id: "renderer.chat.dispatch-p95-ms",
+    labelKey: "chatDispatchP95",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "ms",
+    direction: "lower",
+    requires: ["renderer.chat-latency"],
+    ...percentileOf(CHAT_TURN_PHASES.dispatch.distribution, 0.95),
+  },
+  {
+    id: "renderer.chat.first-chunk-p95-ms",
+    labelKey: "chatFirstChunkP95",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "ms",
+    direction: "lower",
+    requires: ["renderer.chat-latency"],
+    ...percentileOf(CHAT_TURN_PHASES.firstChunk.distribution, 0.95),
+  },
+  {
+    id: "renderer.chat.first-visible-text-p95-ms",
+    labelKey: "chatFirstVisibleTextP95",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "ms",
+    direction: "lower",
+    requires: ["renderer.chat-latency"],
+    ...percentileOf(CHAT_TURN_PHASES.firstVisibleText.distribution, 0.95),
+  },
+  {
+    id: "renderer.chat.response-stream-p95-ms",
+    labelKey: "chatResponseStreamP95",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "ms",
+    direction: "lower",
+    requires: ["renderer.chat-latency"],
+    ...percentileOf(CHAT_TURN_PHASES.responseStream.distribution, 0.95),
+  },
+  {
+    id: "renderer.chat.persistence-p95-ms",
+    labelKey: "chatPersistenceP95",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "ms",
+    direction: "lower",
+    requires: ["renderer.chat-latency"],
+    ...percentileOf(CHAT_TURN_PHASES.persistence.distribution, 0.95),
+  },
+  {
+    id: "renderer.chat.turn-p95-ms",
+    labelKey: "chatTurnP95",
+    definitionVersion: 1,
+    sourceKind: "renderer",
+    unit: "ms",
+    direction: "lower",
+    requires: ["renderer.chat-latency"],
+    ...percentileOf(CHAT_TURN_PHASES.turn.distribution, 0.95),
   },
 ]
 

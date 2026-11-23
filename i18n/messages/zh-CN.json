@@ -33789,6 +33789,13 @@
       "utilization": "已用 / 总内存"
     },
     "metricDescriptions": {
+      "chatAdmissionP95": "从发送消息到该轮被准入（排在另一轮之后或等待空闲名额）的时间，本区间各轮的第 95 百分位。",
+      "chatDispatchP95": "从准入到把该轮交给模型或 Agent 的时间，第 95 百分位。",
+      "chatFirstChunkP95": "从发送消息到第一段助手正文到达的时间，第 95 百分位。工具调用和推理不计入。",
+      "chatFirstVisibleTextP95": "从发送消息到第一帧能显示回复正文的时间，第 95 百分位。正文到达时窗口处于隐藏状态的轮次不计入。",
+      "chatPersistenceP95": "已结束轮次的最终持久化保存耗时，第 95 百分位。",
+      "chatResponseStreamP95": "从第一段助手正文到流结束的时间，不含最终保存，第 95 百分位。",
+      "chatTurnP95": "从发送消息到该轮结束（含保存）的时间，第 95 百分位。",
       "cpu": "主机主进程的 CPU 占用，已按全部核心归一化。",
       "diskIo": "应用进程树的磁盘读写吞吐合计。",
       "eventCount": "本区间观察到的耗时至少 16 ms 的 Event Timing 条目数，并非每次交互都会产生条目。",
@@ -33819,6 +33826,13 @@
       "tasks": "运行时中当前存活的异步任务数。"
     },
     "metrics": {
+      "chatAdmissionP95": "对话准入等待（p95）",
+      "chatDispatchP95": "对话派发（p95）",
+      "chatFirstChunkP95": "对话首段正文到达（p95）",
+      "chatFirstVisibleTextP95": "对话首段可见正文（p95）",
+      "chatPersistenceP95": "对话最终保存（p95）",
+      "chatResponseStreamP95": "对话流式输出（p95）",
+      "chatTurnP95": "对话整轮（p95）",
       "cpu": "应用 CPU",
       "diskIo": "磁盘 I/O",
       "eventCount": "事件样本数",

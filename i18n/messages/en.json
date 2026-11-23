@@ -33789,6 +33789,13 @@
       "utilization": "Used / total memory"
     },
     "metricDescriptions": {
+      "chatAdmissionP95": "Time from sending a message to the turn being admitted (queued behind another turn or waiting for a free slot), 95th percentile of the turns in this interval.",
+      "chatDispatchP95": "Time from admission to handing the turn to the model or agent, 95th percentile.",
+      "chatFirstChunkP95": "Time from sending a message to the first assistant text arriving, 95th percentile. Tool calls and reasoning do not count.",
+      "chatFirstVisibleTextP95": "Time from sending a message to the first frame that can show the reply's text, 95th percentile. Turns whose text arrived while the window was hidden are not counted.",
+      "chatPersistenceP95": "Time the final durable save of a finished turn took, 95th percentile.",
+      "chatResponseStreamP95": "Time from the first assistant text to the end of the stream, without the final save, 95th percentile.",
+      "chatTurnP95": "Time from sending a message to the turn settling, save included, 95th percentile.",
       "cpu": "CPU used by the host's main process, normalized across all cores.",
       "diskIo": "Combined disk read and write throughput across the app's process tree.",
       "eventCount": "Event Timing entries lasting at least 16 ms observed this interval. Not every interaction produces an entry.",
@@ -33819,6 +33826,13 @@
       "tasks": "Async tasks currently alive in the runtime."
     },
     "metrics": {
+      "chatAdmissionP95": "Chat admission wait (p95)",
+      "chatDispatchP95": "Chat dispatch (p95)",
+      "chatFirstChunkP95": "Chat first text received (p95)",
+      "chatFirstVisibleTextP95": "Chat time to first visible text (p95)",
+      "chatPersistenceP95": "Chat final save (p95)",
+      "chatResponseStreamP95": "Chat response stream (p95)",
+      "chatTurnP95": "Chat turn (p95)",
       "cpu": "App CPU",
       "diskIo": "Disk I/O",
       "eventCount": "Sampled event count",

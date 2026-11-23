@@ -473,6 +473,9 @@ export async function runChatSend(
     readSettings,
   } = ctx
 
+  // The turn's latency starts here, at the user's send, not once it is
+  // admitted: a wait for the lease or the queue is part of what they saw.
+  const submittedAt = chatTurnPerformance.now()
   const localAuthorization = localChatRunAuthorization(callOptions)
   const sessionId = callOptions?.sessionId ?? useChatStore.getState().activeSessionId
   let inputReachedTranscript = false
@@ -2371,7 +2374,7 @@ export async function runChatSend(
       console.warn("attached session start state failed", error)
     )
   }
-  chatTurnPerformance.begin(sessionId)
+  chatTurnPerformance.begin(sessionId, submittedAt)
   lastUserContentRef.current.set(sessionId, {
     messageId: userMsg.id,
     content: displayContent,

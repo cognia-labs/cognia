@@ -142,6 +142,7 @@ import { useSettingsStore } from "@/stores/settings"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { routeAiRevision } from "@/lib/artifacts/route-ai-revision"
 import { chatTurnPerformance } from "@/lib/perf/chat-turn-performance"
+import { partsHaveText } from "@/lib/chat/message-text"
 import {
   finishDirectChatExecutionRun,
   projectDirectChatSdkMessage,
@@ -1563,8 +1564,16 @@ export async function handleEvent(
       if (nextMessages !== current) {
         const currentAssistant = current.findLast((message) => message.role === "assistant")
         const nextAssistant = nextMessages.findLast((message) => message.role === "assistant")
-        if (nextAssistant && nextAssistant !== currentAssistant) {
-          chatTurnPerformance.markFirstResponse(sessionId)
+        // The first response is the first assistant text: a tool call,
+        // reasoning or status frame arriving first is not something the
+        // user can read (audit F01).
+        if (
+          nextAssistant &&
+          nextAssistant !== currentAssistant &&
+          chatTurnPerformance.awaitsFirstText(sessionId) &&
+          partsHaveText(nextAssistant.parts)
+        ) {
+          chatTurnPerformance.markFirstText(sessionId)
         }
         const grewWithAssistant =
           nextMessages.length > current.length &&

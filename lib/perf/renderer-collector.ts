@@ -7,6 +7,7 @@ import {
 } from "./backend/types"
 import { clearMeasuresByName, PERF_NAMESPACE } from "./perf-marker"
 import { LatencyHistogramBuilder } from "./histogram"
+import { CHAT_TURN_PHASES } from "./chat-turn-performance"
 import { PERF_METRIC_SCHEMA_VERSION } from "./metric-catalog"
 import { detectPlatform, type Platform } from "@/lib/platform/detect"
 import {
@@ -31,6 +32,17 @@ const MAX_ENTRIES_PER_NAME = 60
  * the render benchmarks that read the timeline.
  */
 const DRAINED_MEASURE_PREFIX = `${PERF_NAMESPACE}chat:`
+
+/**
+ * The distribution each chat-turn phase measure feeds (audit F01): a capture
+ * keeps every turn's phase latencies, not only how many measures there were.
+ */
+const CHAT_PHASE_DISTRIBUTIONS: ReadonlyMap<string, string> = new Map(
+  Object.values(CHAT_TURN_PHASES).map(({ measure, distribution }) => [
+    `${PERF_NAMESPACE}${measure}`,
+    distribution,
+  ])
+)
 
 /** The Renderer's runtime kind is its shell: a plain browser or a native WebView. */
 function rendererRuntimeKind(platform: Platform): PerfSourceDescriptor["runtimeKind"] {
@@ -187,6 +199,8 @@ export class RendererPerformanceCollector {
   private unsubscribeVisibility: (() => void) | null = null
   private previousFrameMs: number | null = null
   private readonly frameGaps = new LatencyHistogramBuilder()
+  /** Chat phase latencies observed live in the current interval, by distribution key. */
+  private readonly chatPhases = new Map<string, LatencyHistogramBuilder>()
   private slowFrames = 0
   private intervalHadHidden = false
   private frameHandle: number | null = null
@@ -285,6 +299,7 @@ export class RendererPerformanceCollector {
     this.sequence = 0
     this.lastMonotonicMs = this.now()
     this.resetIntervalTotals()
+    this.resetChatPhases()
     this.resetFrameGaps()
     this.diagnostics.resetInterval()
     this.operations?.resetInterval()
@@ -351,6 +366,15 @@ export class RendererPerformanceCollector {
         this.pendingLongTasks.blockingMs += Math.max(0, entry.duration - 50)
       } else {
         this.pendingUserTimingCount++
+        const distribution = CHAT_PHASE_DISTRIBUTIONS.get(entry.name)
+        if (distribution) {
+          let builder = this.chatPhases.get(distribution)
+          if (!builder) {
+            builder = new LatencyHistogramBuilder()
+            this.chatPhases.set(distribution, builder)
+          }
+          builder.record(entry.duration)
+        }
       }
       const measurement = { name, duration: entry.duration, startTime: entry.startTime }
       this.appendMeasurement(this.measurements, measurement)
@@ -387,6 +411,7 @@ export class RendererPerformanceCollector {
     }
     const frameGapsMeasured = frameTiming && this.frameGaps.count > 0
     if (frameTiming) this.frameGaps.drainInto(distributions, "renderer.frame-gap.ms")
+    for (const [key, builder] of this.chatPhases) builder.drainInto(distributions, key)
     const observations: Record<string, number | null> = {
       ...diagnostics.observations,
       ...operations?.observations,
@@ -482,6 +507,10 @@ export class RendererPerformanceCollector {
     this.pendingUserTimingCount = 0
   }
 
+  private resetChatPhases(): void {
+    for (const builder of this.chatPhases.values()) builder.reset()
+  }
+
   private appendMeasurement(
     target: Map<string, RendererMeasurementEntry[]>,
     measurement: RendererMeasurementEntry
@@ -510,6 +539,7 @@ export class RendererPerformanceCollector {
       }
       this.stopFrameLoop()
       this.resetIntervalTotals()
+      this.resetChatPhases()
       this.releaseDiagnostics?.()
       this.releaseDiagnostics = null
       this.unsubscribeDiagnostics?.()

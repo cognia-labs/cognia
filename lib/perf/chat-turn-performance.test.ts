@@ -1,14 +1,21 @@
 import {
+  CHAT_TURN_PHASES,
   ChatTurnPerformanceRecorder,
   type ChatTurnPerformanceMeasure,
 } from "./chat-turn-performance"
 
-function createHarness() {
+function createHarness(options: { frames?: boolean } = {}) {
   let now = 0
+  let hidden = false
+  let lastHiddenAt = Number.NEGATIVE_INFINITY
+  const frames: Array<() => void> = []
   const measures: ChatTurnPerformanceMeasure[] = []
   const recorder = new ChatTurnPerformanceRecorder({
     now: () => now,
     measure: (measure) => measures.push(measure),
+    requestFrame: options.frames === false ? null : (callback) => frames.push(callback),
+    isHidden: () => hidden,
+    lastHiddenAt: () => lastHiddenAt,
   })
 
   return {
@@ -17,38 +24,146 @@ function createHarness() {
     advanceTo(value: number) {
       now = value
     },
+    /** Run the animation frames queued so far, at the current time. */
+    paint() {
+      for (const frame of frames.splice(0)) frame()
+    },
+    hide() {
+      hidden = true
+      lastHiddenAt = now
+    },
+    show() {
+      hidden = false
+    },
+    named(name: string) {
+      return measures.filter((measure) => measure.name === name)
+    },
   }
 }
 
 describe("ChatTurnPerformanceRecorder", () => {
-  it("records the complete successful turn lifecycle", () => {
+  it("records every phase of a successful turn from the moment the user submitted", () => {
     const h = createHarness()
 
     h.advanceTo(10)
-    h.recorder.begin("session-a")
+    // Submitted at 2; queued for the lease until 10.
+    h.recorder.begin("session-a", 2)
     h.advanceTo(20)
     h.recorder.markDispatched("session-a")
     h.advanceTo(55)
-    h.recorder.markFirstResponse("session-a")
+    h.recorder.markFirstText("session-a")
+    h.advanceTo(61)
+    h.paint()
     h.advanceTo(80)
     h.recorder.beginFinalPersistence("session-a")
-    h.advanceTo(92)
+    h.advanceTo(110)
     h.recorder.endFinalPersistence("session-a")
-    h.advanceTo(100)
+    h.advanceTo(112)
     h.recorder.finish("session-a", "completed")
 
     expect(h.measures).toEqual([
+      { name: "chat:admission", startTime: 2, endTime: 10 },
       { name: "chat:dispatch-latency", startTime: 10, endTime: 20 },
-      { name: "chat:time-to-first-response", startTime: 10, endTime: 55 },
-      { name: "chat:final-persistence", startTime: 80, endTime: 92 },
-      { name: "chat:response-stream", startTime: 55, endTime: 100 },
-      { name: "chat:turn", startTime: 10, endTime: 100 },
-      { name: "chat:turn:completed", startTime: 10, endTime: 100 },
+      { name: "chat:first-chunk", startTime: 2, endTime: 55 },
+      { name: "chat:time-to-first-response", startTime: 2, endTime: 61 },
+      // The stream ends when the final write begins; the 30 ms write is its own phase.
+      { name: "chat:response-stream", startTime: 55, endTime: 80 },
+      { name: "chat:final-persistence", startTime: 80, endTime: 110 },
+      { name: "chat:turn", startTime: 2, endTime: 112 },
+      { name: "chat:turn:completed", startTime: 2, endTime: 112 },
     ])
   })
 
+  it("never counts a tool call as the first response (audit F01)", () => {
+    const h = createHarness()
+    h.recorder.begin("session-a", 0)
+    // A tool_use frame arrives at 30: the caller does not mark text for it.
+    h.advanceTo(30)
+    expect(h.recorder.awaitsFirstText("session-a")).toBe(true)
+    h.advanceTo(400)
+    h.recorder.markFirstText("session-a")
+    expect(h.recorder.awaitsFirstText("session-a")).toBe(false)
+    h.advanceTo(416)
+    h.paint()
+    expect(h.named("chat:time-to-first-response")).toEqual([
+      { name: "chat:time-to-first-response", startTime: 0, endTime: 416 },
+    ])
+  })
+
+  it("keeps each turn's phases in order", () => {
+    const h = createHarness()
+    h.advanceTo(5)
+    h.recorder.begin("session-a", 1)
+    h.advanceTo(9)
+    h.recorder.markDispatched("session-a")
+    h.advanceTo(30)
+    h.recorder.markFirstText("session-a")
+    h.advanceTo(46)
+    h.paint()
+    h.advanceTo(70)
+    h.recorder.finish("session-a", "completed")
+    const end = (name: string) => h.named(name)[0].endTime
+    const order = [
+      "chat:admission",
+      "chat:dispatch-latency",
+      "chat:first-chunk",
+      "chat:time-to-first-response",
+      "chat:response-stream",
+      "chat:turn",
+    ].map(end)
+    expect(order).toEqual([...order].sort((left, right) => left - right))
+  })
+
+  it("has no first-visible time when the text arrived or waited in a hidden document", () => {
+    const hiddenOnArrival = createHarness()
+    hiddenOnArrival.recorder.begin("session-a", 0)
+    hiddenOnArrival.hide()
+    hiddenOnArrival.advanceTo(50)
+    hiddenOnArrival.recorder.markFirstText("session-a")
+    hiddenOnArrival.show()
+    hiddenOnArrival.advanceTo(60_000)
+    hiddenOnArrival.paint()
+    expect(hiddenOnArrival.named("chat:first-chunk")).toHaveLength(1)
+    expect(hiddenOnArrival.named("chat:time-to-first-response")).toHaveLength(0)
+
+    // Visible when the text arrived, hidden before the frame ran.
+    const hiddenBeforeFrame = createHarness()
+    hiddenBeforeFrame.recorder.begin("session-a", 0)
+    hiddenBeforeFrame.advanceTo(50)
+    hiddenBeforeFrame.recorder.markFirstText("session-a")
+    hiddenBeforeFrame.advanceTo(52)
+    hiddenBeforeFrame.hide()
+    hiddenBeforeFrame.show()
+    hiddenBeforeFrame.advanceTo(90_000)
+    hiddenBeforeFrame.paint()
+    expect(hiddenBeforeFrame.named("chat:time-to-first-response")).toHaveLength(0)
+  })
+
+  it("records the first visible text even when the turn settled before the frame", () => {
+    const h = createHarness()
+    h.recorder.begin("session-a", 0)
+    h.advanceTo(40)
+    h.recorder.markFirstText("session-a")
+    h.recorder.finish("session-a", "completed")
+    h.advanceTo(48)
+    h.paint()
+    expect(h.named("chat:time-to-first-response")).toEqual([
+      { name: "chat:time-to-first-response", startTime: 0, endTime: 48 },
+    ])
+  })
+
+  it("records no first-visible time where nothing renders", () => {
+    const h = createHarness({ frames: false })
+    h.recorder.begin("session-a", 0)
+    h.advanceTo(40)
+    h.recorder.markFirstText("session-a")
+    h.recorder.finish("session-a", "completed")
+    expect(h.named("chat:first-chunk")).toHaveLength(1)
+    expect(h.named("chat:time-to-first-response")).toHaveLength(0)
+  })
+
   it.each(["failed", "cancelled"] as const)(
-    "records a terminal %s turn even when no response arrived",
+    "records a terminal %s turn even when no text arrived",
     (outcome) => {
       const h = createHarness()
 
@@ -60,6 +175,7 @@ describe("ChatTurnPerformanceRecorder", () => {
       h.recorder.finish("session-a", outcome)
 
       expect(h.measures).toEqual([
+        { name: "chat:admission", startTime: 5, endTime: 5 },
         { name: "chat:dispatch-latency", startTime: 5, endTime: 15 },
         { name: "chat:turn", startTime: 5, endTime: 40 },
         { name: `chat:turn:${outcome}`, startTime: 5, endTime: 40 },
@@ -74,29 +190,19 @@ describe("ChatTurnPerformanceRecorder", () => {
     h.recorder.begin("session-a")
     h.advanceTo(10)
     h.recorder.begin("session-b")
-    h.advanceTo(20)
-    h.recorder.markDispatched("session-b")
-    h.advanceTo(30)
-    h.recorder.markDispatched("session-a")
     h.advanceTo(40)
-    h.recorder.markFirstResponse("session-a")
+    h.recorder.markFirstText("session-a")
     h.advanceTo(50)
-    h.recorder.markFirstResponse("session-b")
+    h.recorder.markFirstText("session-b")
     h.advanceTo(70)
     h.recorder.finish("session-b", "completed")
     h.advanceTo(90)
     h.recorder.finish("session-a", "completed")
 
-    expect(h.measures).toContainEqual({
-      name: "chat:time-to-first-response",
-      startTime: 0,
-      endTime: 40,
-    })
-    expect(h.measures).toContainEqual({
-      name: "chat:time-to-first-response",
-      startTime: 10,
-      endTime: 50,
-    })
+    expect(h.named("chat:first-chunk")).toEqual([
+      { name: "chat:first-chunk", startTime: 0, endTime: 40 },
+      { name: "chat:first-chunk", startTime: 10, endTime: 50 },
+    ])
     expect(h.measures).toContainEqual({ name: "chat:turn", startTime: 10, endTime: 70 })
     expect(h.measures).toContainEqual({ name: "chat:turn", startTime: 0, endTime: 90 })
   })
@@ -109,62 +215,58 @@ describe("ChatTurnPerformanceRecorder", () => {
     h.advanceTo(25)
     h.recorder.markDispatched("session-a")
     h.advanceTo(50)
-    h.recorder.begin("session-a")
+    h.recorder.begin("session-a", 50)
     h.advanceTo(60)
     h.recorder.markDispatched("session-a")
     h.advanceTo(90)
-    h.recorder.markFirstResponse("session-a")
+    h.recorder.markFirstText("session-a")
     h.advanceTo(120)
     h.recorder.finish("session-a", "completed")
 
-    expect(h.measures).toContainEqual({
-      name: "chat:dispatch-latency",
-      startTime: 10,
-      endTime: 25,
-    })
-    expect(h.measures).toContainEqual({
-      name: "chat:time-to-first-response",
-      startTime: 10,
-      endTime: 90,
-    })
+    expect(h.named("chat:admission")).toHaveLength(1)
+    expect(h.named("chat:dispatch-latency")).toEqual([
+      { name: "chat:dispatch-latency", startTime: 10, endTime: 25 },
+    ])
+    expect(h.named("chat:first-chunk")).toEqual([
+      { name: "chat:first-chunk", startTime: 10, endTime: 90 },
+    ])
     expect(h.measures).toContainEqual({ name: "chat:turn", startTime: 10, endTime: 120 })
-    expect(h.measures.filter((measure) => measure.name === "chat:dispatch-latency")).toHaveLength(1)
   })
 
   it("is idempotent for duplicate lifecycle events and unknown sessions", () => {
     const h = createHarness()
 
     h.recorder.markDispatched("missing")
-    h.recorder.markFirstResponse("missing")
+    h.recorder.markFirstText("missing")
+    h.recorder.markStreamEnd("missing")
     h.recorder.beginFinalPersistence("missing")
     h.recorder.endFinalPersistence("missing")
     h.recorder.finish("missing", "completed")
+    expect(h.recorder.awaitsFirstText("missing")).toBe(false)
+    expect(h.measures).toEqual([])
 
     h.recorder.begin("session-a")
     h.advanceTo(10)
     h.recorder.markDispatched("session-a")
     h.advanceTo(20)
     h.recorder.markDispatched("session-a")
-    h.recorder.markFirstResponse("session-a")
+    h.recorder.markFirstText("session-a")
     h.advanceTo(30)
-    h.recorder.markFirstResponse("session-a")
+    h.recorder.markFirstText("session-a")
+    h.paint()
     h.recorder.beginFinalPersistence("session-a")
     h.advanceTo(40)
     h.recorder.beginFinalPersistence("session-a")
+    h.recorder.markStreamEnd("session-a")
     h.recorder.endFinalPersistence("session-a")
     h.advanceTo(50)
     h.recorder.endFinalPersistence("session-a")
     h.recorder.finish("session-a", "completed")
     h.recorder.finish("session-a", "completed")
 
-    expect(h.measures.filter((measure) => measure.name === "chat:dispatch-latency")).toHaveLength(1)
-    expect(
-      h.measures.filter((measure) => measure.name === "chat:time-to-first-response")
-    ).toHaveLength(1)
-    expect(h.measures.filter((measure) => measure.name === "chat:final-persistence")).toHaveLength(
-      1
-    )
-    expect(h.measures.filter((measure) => measure.name === "chat:turn")).toHaveLength(1)
+    for (const phase of Object.values(CHAT_TURN_PHASES)) {
+      expect(h.named(phase.measure)).toHaveLength(1)
+    }
   })
 
   it("records a duplicate-command ack as a zero-length dedupe range, with or without an active turn (ADR-0127)", () => {
@@ -182,6 +284,7 @@ describe("ChatTurnPerformanceRecorder", () => {
     recorder.finish("s1", "completed")
     expect(measures.map((m) => m.name)).toEqual([
       "chat:command-dedupe",
+      "chat:admission",
       "chat:command-dedupe",
       "chat:turn",
       "chat:turn:completed",
@@ -202,5 +305,33 @@ describe("ChatTurnPerformanceRecorder", () => {
       startTime: 10,
       endTime: 25,
     })
+  })
+
+  it("writes every measure at the moment it ends, as the collector's seed cursor expects", () => {
+    let now = 0
+    const written: Array<{ at: number; endTime: number }> = []
+    const frames: Array<() => void> = []
+    const recorder = new ChatTurnPerformanceRecorder({
+      now: () => now,
+      measure: ({ endTime }) => written.push({ at: now, endTime }),
+      requestFrame: (callback) => frames.push(callback),
+      isHidden: () => false,
+      lastHiddenAt: () => Number.NEGATIVE_INFINITY,
+    })
+    now = 3
+    recorder.begin("s", 1)
+    now = 7
+    recorder.markDispatched("s")
+    now = 20
+    recorder.markFirstText("s")
+    now = 33
+    for (const frame of frames.splice(0)) frame()
+    now = 40
+    recorder.beginFinalPersistence("s")
+    now = 52
+    recorder.endFinalPersistence("s")
+    now = 60
+    recorder.finish("s", "completed")
+    expect(written.every(({ at, endTime }) => at === endTime)).toBe(true)
   })
 })

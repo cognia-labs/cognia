@@ -544,6 +544,44 @@ describe("RendererPerformanceCollector", () => {
     }
   })
 
+  it("records each live chat phase into the frame's latency distribution (audit F01)", () => {
+    const collector = createRendererCollector({
+      documentId: "doc-c",
+      now: () => 0,
+      wallNow: () => 0,
+      clearMeasures: () => {},
+    })
+    const measure = (name: string, duration: number) => ({
+      name: `${PERF_NAMESPACE}${name}`,
+      duration,
+      startTime: 1,
+      entryType: "measure",
+    })
+    collector.ingestPerformanceEntries([
+      measure("chat:time-to-first-response", 400),
+      measure("chat:time-to-first-response", 900),
+      measure("chat:final-persistence", 30),
+      measure("chat:turn:completed", 1_000),
+      measure("react:chat:message", 3),
+    ])
+    const frame = collector.collectNow()
+    expect(frame.distributions?.["renderer.chat.first-visible-text.ms"]).toMatchObject({
+      count: 2,
+      minMs: 400,
+      maxMs: 900,
+    })
+    expect(frame.distributions?.["renderer.chat.persistence.ms"]?.count).toBe(1)
+    // Outcome splits and React commits are counted, not distributed.
+    expect(
+      Object.keys(frame.distributions ?? {}).filter((key) => key.startsWith("renderer.chat."))
+    ).toEqual(["renderer.chat.first-visible-text.ms", "renderer.chat.persistence.ms"])
+    expect(frame.observations?.["renderer.user-timing.count"]).toBe(5)
+    // Drained with the frame: the next interval starts empty.
+    expect(
+      collector.collectNow().distributions?.["renderer.chat.first-visible-text.ms"]
+    ).toBeUndefined()
+  })
+
   it("drains the chat measures it ingests live and keeps everything else on the timeline", () => {
     const clearMeasures = jest.fn()
     const collector = createRendererCollector({

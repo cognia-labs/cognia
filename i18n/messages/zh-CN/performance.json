@@ -323,7 +323,14 @@
     "operationDurationP95": "操作耗时（p95）",
     "operationErrors": "操作错误",
     "operationCancelled": "已取消操作",
-    "operationInFlight": "进行中的操作"
+    "operationInFlight": "进行中的操作",
+    "chatAdmissionP95": "对话准入等待（p95）",
+    "chatDispatchP95": "对话派发（p95）",
+    "chatFirstChunkP95": "对话首段正文到达（p95）",
+    "chatFirstVisibleTextP95": "对话首段可见正文（p95）",
+    "chatResponseStreamP95": "对话流式输出（p95）",
+    "chatPersistenceP95": "对话最终保存（p95）",
+    "chatTurnP95": "对话整轮（p95）"
   },
   "overview": {
     "selectMetric": "选择指标",
@@ -541,7 +548,14 @@
     "operationDurationP95": "此区间内已完成操作耗时的第 95 百分位。不同分组可能重叠且测量边界不同；可在诊断中查看各操作详情。",
     "operationErrors": "此区间内失败的已埋点操作数，包含非成功 HTTP 响应。",
     "operationCancelled": "此区间内以 AbortError 结束的已埋点操作数。",
-    "operationInFlight": "当前帧采样时仍在进行中的已埋点操作数。"
+    "operationInFlight": "当前帧采样时仍在进行中的已埋点操作数。",
+    "chatAdmissionP95": "从发送消息到该轮被准入（排在另一轮之后或等待空闲名额）的时间，本区间各轮的第 95 百分位。",
+    "chatDispatchP95": "从准入到把该轮交给模型或 Agent 的时间，第 95 百分位。",
+    "chatFirstChunkP95": "从发送消息到第一段助手正文到达的时间，第 95 百分位。工具调用和推理不计入。",
+    "chatFirstVisibleTextP95": "从发送消息到第一帧能显示回复正文的时间，第 95 百分位。正文到达时窗口处于隐藏状态的轮次不计入。",
+    "chatResponseStreamP95": "从第一段助手正文到流结束的时间，不含最终保存，第 95 百分位。",
+    "chatPersistenceP95": "已结束轮次的最终持久化保存耗时，第 95 百分位。",
+    "chatTurnP95": "从发送消息到该轮结束（含保存）的时间，第 95 百分位。"
   },
   "hostUnavailable": {
     "title": {

@@ -17,6 +17,7 @@ import {
   type PerfMetricDefinition,
 } from "./metric-catalog"
 import { LatencyHistogramBuilder } from "./histogram"
+import { CHAT_TURN_PHASES } from "./chat-turn-performance"
 
 function frame(overrides: Partial<PerfFrame> = {}): PerfFrame {
   return {
@@ -169,6 +170,19 @@ describe("metric catalog", () => {
       if (metric?.distribution) expect(metric.distribution).toBe(key)
       expect(metricIntervals([measured(metric!, key, 12)], metric!)).toEqual([
         { value: 12, valid: true },
+      ])
+    }
+  })
+
+  it("offers one p95 per chat-turn phase to sources measuring chat latency (audit F01)", () => {
+    const chat = source("renderer", "tauri-webview", ["renderer.chat-latency"])
+    for (const phase of Object.values(CHAT_TURN_PHASES)) {
+      const metric = PERF_METRICS.find((candidate) => candidate.distribution === phase.distribution)
+      expect(metric).toMatchObject({ unit: "ms", direction: "lower", sourceKind: "renderer" })
+      expect(metricsForSource(chat)).toContain(metric)
+      expect(metricsForSource(source("renderer", "browser", []))).not.toContain(metric)
+      expect(metricIntervals([measured(metric!, phase.distribution, 640)], metric!)).toEqual([
+        { value: 640, valid: true },
       ])
     }
   })

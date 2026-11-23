@@ -8,21 +8,87 @@ export interface ChatTurnPerformanceMeasure {
   endTime: number
 }
 
+/**
+ * The phases of one chat turn (ADR-0127, audit F01). Each is a User Timing
+ * measure; the renderer collector drains it into the latency distribution of
+ * the capture frame it landed in, so a capture keeps every turn's phases and
+ * not only how many measures there were. One table, read by both.
+ *
+ * - `admission`: the user submitted → the turn was admitted (queue, lease).
+ * - `dispatch`: admitted → handed to the provider or agent.
+ * - `firstChunk`: submitted → the first assistant text arrived.
+ * - `firstVisibleText`: submitted → the first animation frame after that
+ *   text was committed, the moment it can first be seen. Tool calls,
+ *   reasoning and status frames never count as a response.
+ * - `responseStream`: first text → the stream ended, without the final
+ *   durable write that follows it.
+ * - `persistence`: that final durable write.
+ * - `turn`: submitted → settled (outcome known), the sum of the above.
+ */
+export const CHAT_TURN_PHASES = {
+  admission: { measure: "chat:admission", distribution: "renderer.chat.admission.ms" },
+  dispatch: { measure: "chat:dispatch-latency", distribution: "renderer.chat.dispatch.ms" },
+  firstChunk: { measure: "chat:first-chunk", distribution: "renderer.chat.first-chunk.ms" },
+  firstVisibleText: {
+    measure: "chat:time-to-first-response",
+    distribution: "renderer.chat.first-visible-text.ms",
+  },
+  responseStream: {
+    measure: "chat:response-stream",
+    distribution: "renderer.chat.response-stream.ms",
+  },
+  persistence: { measure: "chat:final-persistence", distribution: "renderer.chat.persistence.ms" },
+  turn: { measure: "chat:turn", distribution: "renderer.chat.turn.ms" },
+} as const
+
+export type ChatTurnPhase = keyof typeof CHAT_TURN_PHASES
+
 interface ChatTurnPerformanceDependencies {
   now: () => number
   measure: (measure: ChatTurnPerformanceMeasure) => void
+  /** Runs a callback on the next animation frame; `null` where nothing renders. */
+  requestFrame: ((callback: () => void) => void) | null
+  isHidden: () => boolean
+  /**
+   * The last time, on `now`'s clock, the document went hidden. A frame that
+   * runs after it is the first one back, not the first paint of the text.
+   */
+  lastHiddenAt: () => number
 }
 
 interface ActiveChatTurn {
-  startedAt: number
+  submittedAt: number
+  admittedAt: number
   dispatchedAt?: number
-  firstResponseAt?: number
+  firstChunkAt?: number
+  streamEndedAt?: number
   finalPersistenceStartedAt?: number
 }
 
+function performanceNow(): number {
+  return typeof performance === "undefined" ? 0 : performance.now()
+}
+
+/** Tracks when the document last went hidden; one listener for the page. */
+let documentHiddenAt = Number.NEGATIVE_INFINITY
+if (typeof document !== "undefined") {
+  if (document.visibilityState === "hidden") documentHiddenAt = performanceNow()
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") documentHiddenAt = performanceNow()
+  })
+}
+
 const DEFAULT_DEPENDENCIES: ChatTurnPerformanceDependencies = {
-  now: () => (typeof performance === "undefined" ? 0 : performance.now()),
+  now: performanceNow,
   measure: ({ name, startTime, endTime }) => measureRange(name, startTime, endTime),
+  requestFrame:
+    typeof requestAnimationFrame === "function"
+      ? (callback) => {
+          requestAnimationFrame(() => callback())
+        }
+      : null,
+  isHidden: () => typeof document !== "undefined" && document.visibilityState === "hidden",
+  lastHiddenAt: () => documentHiddenAt,
 }
 
 /**
@@ -33,6 +99,9 @@ const DEFAULT_DEPENDENCIES: ChatTurnPerformanceDependencies = {
  * sends and SDK events happen in different async callbacks, multiple sessions
  * may stream concurrently, and a provider fallback can re-enter `send` without
  * starting a new user-visible turn.
+ *
+ * Every measure is written at the moment it ends, which the renderer
+ * collector's seed cursor relies on.
  */
 export class ChatTurnPerformanceRecorder {
   private readonly activeTurns = new Map<string, ActiveChatTurn>()
@@ -41,18 +110,29 @@ export class ChatTurnPerformanceRecorder {
     private readonly dependencies: ChatTurnPerformanceDependencies = DEFAULT_DEPENDENCIES
   ) {}
 
-  /** Begin a user-visible turn. Re-entry keeps the original start timestamp. */
-  begin(sessionId: string): void {
+  /** The recorder's clock: what a caller passes to {@link begin} as the submit time. */
+  now(): number {
+    return this.dependencies.now()
+  }
+
+  /**
+   * The turn was admitted. `submittedAt` is when the user sent it (taken at
+   * the send entry, before any queue or lease wait). Re-entry keeps the
+   * original turn.
+   */
+  begin(sessionId: string, submittedAt: number = this.dependencies.now()): void {
     if (!sessionId || this.activeTurns.has(sessionId)) return
-    this.activeTurns.set(sessionId, { startedAt: this.dependencies.now() })
+    const admittedAt = Math.max(submittedAt, this.dependencies.now())
+    this.activeTurns.set(sessionId, { submittedAt, admittedAt })
+    this.write("admission", submittedAt, admittedAt)
   }
 
   /** Record the first provider/agent dispatch for this turn. */
   markDispatched(sessionId: string): void {
     const turn = this.activeTurns.get(sessionId)
     if (!turn || turn.dispatchedAt !== undefined) return
-    turn.dispatchedAt = this.atOrAfter(turn.startedAt)
-    this.write("chat:dispatch-latency", turn.startedAt, turn.dispatchedAt)
+    turn.dispatchedAt = this.atOrAfter(turn.admittedAt)
+    this.write("dispatch", turn.admittedAt, turn.dispatchedAt)
   }
 
   /**
@@ -65,22 +145,51 @@ export class ChatTurnPerformanceRecorder {
   markCommandDeduped(sessionId: string): void {
     if (!sessionId) return
     const at = this.dependencies.now()
-    this.write("chat:command-dedupe", at, at)
+    this.dependencies.measure({ name: "chat:command-dedupe", startTime: at, endTime: at })
   }
 
-  /** Record the first assistant-visible frame, whether text or a tool call. */
-  markFirstResponse(sessionId: string): void {
+  /** Whether the turn is still waiting for its first text; gates a caller's text scan. */
+  awaitsFirstText(sessionId: string): boolean {
     const turn = this.activeTurns.get(sessionId)
-    if (!turn || turn.firstResponseAt !== undefined) return
-    turn.firstResponseAt = this.atOrAfter(turn.startedAt)
-    this.write("chat:time-to-first-response", turn.startedAt, turn.firstResponseAt)
+    return turn !== undefined && turn.firstChunkAt === undefined
+  }
+
+  /**
+   * The turn's first assistant text was committed. Records the first chunk
+   * now and the first visible text on the next animation frame. A hidden
+   * document paints nothing, so a turn whose text arrived while hidden, or
+   * that went hidden before the frame, has no first-visible time.
+   */
+  markFirstText(sessionId: string): void {
+    const turn = this.activeTurns.get(sessionId)
+    if (!turn || turn.firstChunkAt !== undefined) return
+    const firstChunkAt = this.atOrAfter(turn.submittedAt)
+    turn.firstChunkAt = firstChunkAt
+    this.write("firstChunk", turn.submittedAt, firstChunkAt)
+    const { requestFrame } = this.dependencies
+    if (!requestFrame || this.dependencies.isHidden()) return
+    requestFrame(() => {
+      if (this.dependencies.lastHiddenAt() >= firstChunkAt) return
+      this.write("firstVisibleText", turn.submittedAt, Math.max(firstChunkAt, this.now()))
+    })
+  }
+
+  /** The stream ended (the terminal event arrived); persistence and settling come after. */
+  markStreamEnd(sessionId: string): void {
+    const turn = this.activeTurns.get(sessionId)
+    if (!turn || turn.streamEndedAt !== undefined) return
+    turn.streamEndedAt = this.atOrAfter(turn.submittedAt)
+    if (turn.firstChunkAt !== undefined) {
+      this.write("responseStream", turn.firstChunkAt, turn.streamEndedAt)
+    }
   }
 
   /** Begin the terminal durable write that makes the rendered turn reload-safe. */
   beginFinalPersistence(sessionId: string): void {
     const turn = this.activeTurns.get(sessionId)
     if (!turn || turn.finalPersistenceStartedAt !== undefined) return
-    turn.finalPersistenceStartedAt = this.atOrAfter(turn.startedAt)
+    this.markStreamEnd(sessionId)
+    turn.finalPersistenceStartedAt = this.atOrAfter(turn.submittedAt)
   }
 
   /** Finish the terminal durable write without ending the turn itself. */
@@ -88,24 +197,28 @@ export class ChatTurnPerformanceRecorder {
     const turn = this.activeTurns.get(sessionId)
     if (!turn || turn.finalPersistenceStartedAt === undefined) return
     const endedAt = this.atOrAfter(turn.finalPersistenceStartedAt)
-    this.write("chat:final-persistence", turn.finalPersistenceStartedAt, endedAt)
+    this.write("persistence", turn.finalPersistenceStartedAt, endedAt)
     turn.finalPersistenceStartedAt = undefined
   }
 
-  /** Finish the turn exactly once and emit total plus outcome-specific latency. */
+  /**
+   * Settle the turn exactly once with its outcome. A stream still open ends
+   * here, and a persistence still running is closed here.
+   */
   finish(sessionId: string, outcome: ChatTurnPerformanceOutcome): void {
     const turn = this.activeTurns.get(sessionId)
     if (!turn) return
-    const endedAt = this.atOrAfter(turn.startedAt)
-
+    this.markStreamEnd(sessionId)
+    const settledAt = this.atOrAfter(turn.submittedAt)
     if (turn.finalPersistenceStartedAt !== undefined) {
-      this.write("chat:final-persistence", turn.finalPersistenceStartedAt, endedAt)
+      this.write("persistence", turn.finalPersistenceStartedAt, settledAt)
     }
-    if (turn.firstResponseAt !== undefined) {
-      this.write("chat:response-stream", turn.firstResponseAt, endedAt)
-    }
-    this.write("chat:turn", turn.startedAt, endedAt)
-    this.write(`chat:turn:${outcome}`, turn.startedAt, endedAt)
+    this.write("turn", turn.submittedAt, settledAt)
+    this.dependencies.measure({
+      name: `chat:turn:${outcome}`,
+      startTime: turn.submittedAt,
+      endTime: settledAt,
+    })
     this.activeTurns.delete(sessionId)
   }
 
@@ -113,8 +226,8 @@ export class ChatTurnPerformanceRecorder {
     return Math.max(startTime, this.dependencies.now())
   }
 
-  private write(name: string, startTime: number, endTime: number): void {
-    this.dependencies.measure({ name, startTime, endTime })
+  private write(phase: ChatTurnPhase, startTime: number, endTime: number): void {
+    this.dependencies.measure({ name: CHAT_TURN_PHASES[phase].measure, startTime, endTime })
   }
 }
 

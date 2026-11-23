@@ -1,6 +1,6 @@
 import type { UIMessage } from "ai"
 import { composeTurnText } from "@/lib/chat/prompt-preamble"
-import { extractAssistantText, extractPlainText } from "./message-text"
+import { extractAssistantText, extractPlainText, partsHaveText } from "./message-text"
 
 const message = (role: UIMessage["role"], parts: UIMessage["parts"]): UIMessage => ({
   id: "m",
@@ -42,5 +42,19 @@ describe("extractPlainText", () => {
   it("reads any role's text and nothing from a missing message", () => {
     expect(extractPlainText(message("assistant", [{ type: "text", text: "Reply" }]))).toBe("Reply")
     expect(extractPlainText(undefined)).toBe("")
+  })
+})
+
+describe("partsHaveText", () => {
+  it("finds readable text and ignores tool calls, reasoning and blank text", () => {
+    expect(partsHaveText([{ type: "text", text: "Hi" }])).toBe(true)
+    expect(
+      partsHaveText([
+        { type: "tool-Read", toolCallId: "t1", state: "input-available", input: {} },
+        { type: "reasoning", text: "thinking" },
+        { type: "text", text: "  \n" },
+      ])
+    ).toBe(false)
+    expect(partsHaveText([])).toBe(false)
   })
 })

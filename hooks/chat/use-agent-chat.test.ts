@@ -146,9 +146,11 @@ jest.mock("@/lib/skills/runtime-loader", () => ({
 
 jest.mock("@/lib/perf/chat-turn-performance", () => ({
   chatTurnPerformance: {
+    now: jest.fn(() => 0),
     begin: jest.fn(),
     markDispatched: jest.fn(),
-    markFirstResponse: jest.fn(),
+    awaitsFirstText: jest.fn(() => true),
+    markFirstText: jest.fn(),
     markCommandDeduped: jest.fn(),
     beginFinalPersistence: jest.fn(),
     endFinalPersistence: jest.fn(),
@@ -158,9 +160,11 @@ jest.mock("@/lib/perf/chat-turn-performance", () => ({
 const chatTurnPerformanceMock = (
   jest.requireMock("@/lib/perf/chat-turn-performance") as {
     chatTurnPerformance: {
+      now: jest.Mock
       begin: jest.Mock
       markDispatched: jest.Mock
-      markFirstResponse: jest.Mock
+      awaitsFirstText: jest.Mock
+      markFirstText: jest.Mock
       markCommandDeduped: jest.Mock
       beginFinalPersistence: jest.Mock
       endFinalPersistence: jest.Mock
@@ -1618,7 +1622,11 @@ describe("useAgentChat — actions", () => {
     expect(persistMessagesMock).toHaveBeenCalled()
     expect(sendPromptMock).toHaveBeenCalled()
     expect(touchSessionMock).toHaveBeenCalledWith("sess-1")
-    expect(chatTurnPerformanceMock.begin).toHaveBeenCalledWith("sess-1")
+    // The turn's clock starts at the send, before admission (audit F01).
+    expect(chatTurnPerformanceMock.begin).toHaveBeenCalledWith(
+      "sess-1",
+      chatTurnPerformanceMock.now.mock.results[0]?.value
+    )
     expect(chatTurnPerformanceMock.markDispatched).toHaveBeenCalledWith("sess-1")
     expect(resolveSendOptionsMock).toHaveBeenCalledWith(
       expect.objectContaining({ skillRenderMode: "hybrid" })
@@ -8063,6 +8071,33 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
     await flush()
   }
 
+  it("marks the first response at the first assistant text, not at a tool call (audit F01)", async () => {
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+    await act(async () => {
+      await result.current.send("hello", { provider: "anthropic", model: "sonnet" })
+    })
+    adapterMock.applySdkEvent.mockReturnValueOnce({
+      messages: [
+        {
+          id: "a1",
+          role: "assistant",
+          parts: [{ type: "tool-Read", toolCallId: "t1", state: "input-available", input: {} }],
+        },
+      ],
+      turnComplete: false,
+    })
+    await act(async () => {
+      _messageCallback?.({ type: "event", sessionId: "sess-1", event: { type: "assistant" } })
+    })
+    await flush()
+    expect(chatTurnPerformanceMock.markFirstText).not.toHaveBeenCalled()
+
+    await driveTurnComplete()
+    expect(chatTurnPerformanceMock.markFirstText).toHaveBeenCalledTimes(1)
+    expect(chatTurnPerformanceMock.markFirstText).toHaveBeenCalledWith("sess-1")
+  })
+
   it("records one successful turn outcome at the SDK result boundary", async () => {
     const { result } = renderHook(() => useAgentChat())
     await flush()
@@ -8082,7 +8117,7 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
     expect(
       mockTrackEvent.mock.calls.filter(([name]) => name === "chat.turn.completed")
     ).toHaveLength(1)
-    expect(chatTurnPerformanceMock.markFirstResponse).toHaveBeenCalledWith("sess-1")
+    expect(chatTurnPerformanceMock.markFirstText).toHaveBeenCalledWith("sess-1")
     expect(chatTurnPerformanceMock.beginFinalPersistence).toHaveBeenCalledWith("sess-1")
     expect(chatTurnPerformanceMock.endFinalPersistence).toHaveBeenCalledWith("sess-1")
     expect(chatTurnPerformanceMock.finish).toHaveBeenCalledWith("sess-1", "completed")

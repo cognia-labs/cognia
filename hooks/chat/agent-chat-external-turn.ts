@@ -78,6 +78,7 @@ import { bindPersonalMessageRun } from "@/lib/execution/personal-marks"
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
 import { chatTurnPerformance } from "@/lib/perf/chat-turn-performance"
+import { partsHaveText } from "@/lib/chat/message-text"
 import { dispatchChatError as dispatchPluginChatError } from "@/lib/plugin/messaging/agent-hook-dispatch"
 import { SystemEvents, emitSystemBusEvent } from "@/lib/plugin/messaging/message-bus"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
@@ -930,7 +931,11 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       })
       if (nextParts !== assistantParts) {
         assistantParts = nextParts as UIMessage["parts"]
-        chatTurnPerformance.markFirstResponse(sessionId)
+        // Only text is a response the user can read; a tool call or a
+        // reasoning part arriving first is not (audit F01).
+        if (chatTurnPerformance.awaitsFirstText(sessionId) && partsHaveText(assistantParts)) {
+          chatTurnPerformance.markFirstText(sessionId)
+        }
         writeAssistant()
       }
     }
@@ -1488,7 +1493,7 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
         ...(assistantParts as unknown as Array<Record<string, unknown>>),
         { type: "text", text: result.finalResponse, state: "done" },
       ] as unknown as UIMessage["parts"]
-      chatTurnPerformance.markFirstResponse(sessionId)
+      chatTurnPerformance.markFirstText(sessionId)
       writeAssistant()
       sealCoalescer()
     }

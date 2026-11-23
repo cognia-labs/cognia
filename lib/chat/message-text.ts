@@ -31,6 +31,17 @@ export function extractAssistantText(message: UIMessage | undefined): string {
 }
 
 /**
+ * Whether `parts` hold any non-blank text, without joining it: the chat
+ * latency path asks this on every streamed frame until the first text lands.
+ */
+export function partsHaveText(parts: readonly unknown[]): boolean {
+  return parts.some((part) => {
+    const p = part as { type?: string; text?: string }
+    return p.type === "text" && typeof p.text === "string" && p.text.trim() !== ""
+  })
+}
+
+/**
  * Pull plain text out of any UIMessage's `text` parts (role-agnostic).
  *
  * Without the composer's context envelope: every caller here — the generated
