@@ -19,6 +19,12 @@ jest.mock("next-intl", () => ({
 }))
 
 let mockPlugin: PluginRow | undefined
+jest.mock("../plugin-startup-hold", () => ({
+  PluginStartupHoldNotice: ({ plugin }: { plugin: { id: string } }) => (
+    <div data-testid="startup-hold-notice" data-plugin={plugin.id} />
+  ),
+}))
+
 jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: () => mockPlugin,
 }))
@@ -97,6 +103,11 @@ describe("PluginDetailOverview", () => {
     mockPlugin = makePlugin()
     mockPluginInMemory = undefined
     usePluginsStore.setState({ rollbackTarget: null, detailOverviewView: "info" })
+  })
+
+  it("shows the plugin's startup hold notice (ADR-0260)", () => {
+    render(<PluginDetailOverview pluginId="alpha" />)
+    expect(screen.getByTestId("startup-hold-notice")).toHaveAttribute("data-plugin", "alpha")
   })
 
   it("renders core meta rows from the manifest", () => {

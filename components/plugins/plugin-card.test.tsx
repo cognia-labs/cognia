@@ -15,6 +15,12 @@ jest.mock("@/hooks/plugins/use-plugin-rollback-availability", () => ({
   usePluginRollbackAvailable: () => true,
 }))
 
+jest.mock("./plugin-startup-hold", () => ({
+  PluginStartupHoldBadge: ({ plugin }: { plugin: { id: string } }) => (
+    <span data-testid="startup-hold-badge" data-plugin={plugin.id} />
+  ),
+}))
+
 jest.mock("next-intl", () => ({
   useLocale: () => "en",
   useTranslations: () => (key: string, vars?: Record<string, unknown>) => {
@@ -72,6 +78,11 @@ describe("PluginCard", () => {
     rerender(<PluginCard plugin={{ ...baseRow }} selected={false} {...cb} />)
     expect(screen.getByTestId("plugin-simulated-badge-plugin_test")).toHaveTextContent("simulated")
     mockSimulated.clear()
+  })
+
+  it("badges the plugin's startup hold next to its status (ADR-0260)", () => {
+    render(<PluginCard plugin={baseRow} selected={false} {...callbacks()} />)
+    expect(screen.getByTestId("startup-hold-badge")).toHaveAttribute("data-plugin", baseRow.id)
   })
 
   it("shows a Python plugin's environment readiness (ENV01)", () => {

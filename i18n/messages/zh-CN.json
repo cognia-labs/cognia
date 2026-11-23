@@ -38102,6 +38102,45 @@
       "marketplace": "应用市场",
       "shadowing": "这个构建覆盖了已安装的{sources}版本。卸载或重新加载即可切回。"
     },
+    "startupHold": {
+      "actions": {
+        "confirmQuarantine": "隔离",
+        "release": "解除",
+        "releaseAndTry": "解除并试用新版本"
+      },
+      "appliesNextStart": "这里的更改会在下次启动 Cognia 时生效。",
+      "badge": {
+        "launchArg": "被启动参数跳过",
+        "pendingQuarantine": "待确认隔离",
+        "quarantined": "已隔离",
+        "skipOnce": "本次启动已跳过",
+        "userPluginsHeld": "本次启动已跳过"
+      },
+      "body": {
+        "launchArg": "Cognia 启动时带了跳过此插件的参数。不带该参数启动时，它会重新加载。",
+        "pendingQuarantine": "7 天内 Cognia 两次启动失败时，此插件都还在启动中，所以在你决定之前它保持关闭。隔离它可以让它一直关闭，解除则会再试一次。",
+        "quarantined": "此插件已被隔离，解除之前不会加载。",
+        "quarantinedNewer": "被隔离的是 {held} 版本，现在已安装 {installed} 版本。解除隔离即可试用新版本。",
+        "released": "本次启动仍会跳过它，下次启动 Cognia 时会加载。",
+        "skipOnce": "上次启动失败时，此插件还在启动中，所以本次启动跳过了它。下次启动时它会重新加载，并单独启动，不会连带其他插件出问题。",
+        "userPluginsHeld": {
+          "launchArg": "Cognia 启动时带了跳过所有非内置插件的参数。",
+          "minimal": "启动策略文件不可信，所以本次启动跳过所有非内置插件。",
+          "oneShot": "本次启动被要求跳过所有非内置插件，下次启动时它们会重新加载。",
+          "safeBoot": "Cognia 处于安全启动，在关闭安全启动之前跳过所有非内置插件。"
+        }
+      },
+      "builtinUnavailable": "此内置插件被跳过期间，它提供的功能不可用。",
+      "error": "启动策略未更改：{error}",
+      "title": {
+        "launchArg": "被启动参数跳过",
+        "pendingQuarantine": "等待你的决定",
+        "quarantined": "已隔离",
+        "released": "已解除",
+        "skipOnce": "启动失败后跳过一次",
+        "userPluginsHeld": "所有非内置插件都已跳过"
+      }
+    },
     "surface": {
       "description": "{error}",
       "diagnostic": {

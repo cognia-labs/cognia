@@ -69,6 +69,7 @@ import { CodeBlock } from "@/components/chat/renderers/code-block"
 import type { PluginManifest } from "@/types/plugin"
 import { PluginDetailGroup, PluginMetaList, PluginMetaRow } from "./plugin-detail-group"
 import { PluginVscodeCompatSection } from "./plugin-vscode-compat-section"
+import { PluginStartupHoldNotice } from "../plugin-startup-hold"
 
 interface OverviewManifestMeta {
   description?: string
@@ -182,6 +183,9 @@ export function PluginDetailOverview({ pluginId, onFilterApplied }: PluginDetail
       className="grid grid-cols-1 gap-x-6 gap-y-4 @2xl/plugin-detail:grid-cols-[minmax(0,1fr)_17rem]"
       data-testid="plugin-detail-overview"
     >
+      <div className="@2xl/plugin-detail:col-span-2 empty:hidden">
+        <PluginStartupHoldNotice plugin={plugin} />
+      </div>
       {plugin.error ? (
         <div
           className="border-l-2 border-destructive pl-2.5 @2xl/plugin-detail:col-span-2"

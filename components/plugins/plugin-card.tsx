@@ -39,6 +39,7 @@ import { PluginVersionBadge } from "./_shared/plugin-version-badge"
 import { PluginAvatar } from "./plugin-avatar"
 import { PluginContributionChip } from "./_shared/plugin-contribution-chip"
 import { PluginSourceBadge } from "./plugin-source-badge"
+import { PluginStartupHoldBadge } from "./plugin-startup-hold"
 
 const DANGEROUS = new Set<string>(DANGEROUS_PERMISSIONS)
 
@@ -218,6 +219,7 @@ export const PluginCard = memo(function PluginCard({
           loading={isLoading}
           lifecycle={plugin.lifecycle}
         />
+        <PluginStartupHoldBadge plugin={plugin} />
         <PluginActivationProgress pluginId={plugin.id} pluginName={displayName} variant="card" />
       </div>
 

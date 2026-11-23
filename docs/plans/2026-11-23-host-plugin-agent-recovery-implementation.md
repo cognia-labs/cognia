@@ -163,7 +163,7 @@ StartupPolicy
 
 ### S3 插件准入统一（Desktop 与 Headless 共用）
 
-进度：S3a（准入核心）已完成。插件管理器在 `loadPluginInner` 唯一的 `loader.load` 之前调用准入，并且在加载 bundle 之前写入开始标记；`enablePluginInner` 和激活事件也会挡下被挡住的插件；有近期嫌疑的插件在本层其他插件之后单独激活（决定里新增 `isolate`，见 ledger D6）；所有启动激活完成后上报就绪点。Desktop 在 `plugin-runtime-initializer` 中认领决定。S3b（插件页状态与管理员操作、Rule 7 标注）待做。Headless Brain 的决定来源随 S6 接入（ledger X5）。
+进度：S3a（准入核心）已完成。插件管理器在 `loadPluginInner` 唯一的 `loader.load` 之前调用准入，并且在加载 bundle 之前写入开始标记；`enablePluginInner` 和激活事件也会挡下被挡住的插件；有近期嫌疑的插件在本层其他插件之后单独激活（决定里新增 `isolate`，见 ledger D6）；所有启动激活完成后上报就绪点。Desktop 在 `plugin-runtime-initializer` 中认领决定。S3b 已完成：插件列表卡片显示徽标，详情页显示说明和操作（确认隔离、解除、「有新版本，解除并试用」）。说明里区分本次启动的判定和下次启动的策略：解除只对下次启动生效，并在页面上写明。被挡住的内置插件会注明它提供的功能本次不可用。Headless Brain 的决定来源随 S6 接入（ledger X5）。
 
 - **内容**：
   - 新增 `lib/plugin/core/startup-admission.ts`，实现准入函数和激活标记的调用。上面列出的所有启动入口都改为调用它，Headless 的 `cli/src/serve/plugin-runtime-adapter.ts` 也一样。

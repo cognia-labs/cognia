@@ -1,0 +1,39 @@
+{
+  "badge": {
+    "launchArg": "Skipped by launch option",
+    "pendingQuarantine": "Quarantine pending",
+    "quarantined": "Quarantined",
+    "skipOnce": "Skipped this start",
+    "userPluginsHeld": "Skipped this start"
+  },
+  "title": {
+    "launchArg": "Skipped by a launch option",
+    "pendingQuarantine": "Waiting for your decision",
+    "quarantined": "Quarantined",
+    "released": "Released",
+    "skipOnce": "Skipped once after a failed start",
+    "userPluginsHeld": "All non-built-in plugins are skipped"
+  },
+  "body": {
+    "launchArg": "Cognia was started with an option that skips this plugin. It loads again when Cognia starts without that option.",
+    "pendingQuarantine": "This plugin was still starting when Cognia failed to start twice within 7 days, so it stays off until you decide. Quarantine it to keep it off, or release it to try it again.",
+    "quarantined": "This plugin is quarantined and does not load until it is released.",
+    "quarantinedNewer": "Version {held} was quarantined and version {installed} is now installed. Release it to try the new version.",
+    "released": "This start still skips it. It loads the next time Cognia starts.",
+    "skipOnce": "This plugin was still starting when the previous start failed, so this start skipped it. It loads again on the next start, on its own, so it cannot take other plugins down with it.",
+    "userPluginsHeld": {
+      "launchArg": "Cognia was started with an option that skips every plugin that is not built in.",
+      "minimal": "The startup policy file could not be trusted, so this start skips every plugin that is not built in.",
+      "oneShot": "This start was asked to skip every plugin that is not built in. They load again on the next start.",
+      "safeBoot": "Cognia is in safe boot, which skips every plugin that is not built in until safe boot is turned off."
+    }
+  },
+  "builtinUnavailable": "While this built-in plugin is skipped, the features it provides are unavailable.",
+  "appliesNextStart": "Changes here apply the next time Cognia starts.",
+  "actions": {
+    "confirmQuarantine": "Quarantine",
+    "release": "Release",
+    "releaseAndTry": "Release and try the new version"
+  },
+  "error": "The startup policy was not changed: {error}"
+}
