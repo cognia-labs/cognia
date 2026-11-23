@@ -23,8 +23,14 @@ import "fake-indexeddb/auto"
 import type { Transaction } from "dexie"
 
 jest.mock("@/lib/db/schema", () => {
+  // Read the actual module lazily: `schema.ts` is still initializing when this
+  // factory runs inside its import cycle (schema → capture middleware →
+  // settings → schema), so spreading it would touch `CURRENT_SCHEMA` early.
   const actual = jest.requireActual("@/lib/db/schema")
-  return { ...actual, getDb: jest.fn(actual.getDb) }
+  const getDb = jest.fn((...args: unknown[]) => actual.getDb(...args))
+  return new Proxy(actual, {
+    get: (target, key) => (key === "getDb" ? getDb : Reflect.get(target, key)),
+  })
 })
 
 const builtinAssetFetcher: typeof fetch = async (input) => {
@@ -67,7 +73,9 @@ import {
   __resetDiagnosticsStoreForTesting,
 } from "@/lib/plugin/contracts/diagnostics-store"
 import type { Plugin, PluginContext, PluginManifest } from "@/types/plugin"
+import type { ActivationMark, StartupDecision } from "@cognia/logging/startup-policy"
 import { PluginServiceRegistry } from "./service-registry"
+import { PluginStartupHeldError } from "./startup-admission"
 import { evaluatePluginBundle } from "./evaluate-plugin-bundle"
 import { getPluginSignatureVerifier } from "@/lib/plugin/security/signature"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
@@ -3532,6 +3540,212 @@ describe("PluginManager", () => {
         ).registerWasmTools(pluginId)
       ).toThrow(`WASM plugin ${pluginId} activated without a loaded runtime generation`)
       expect(store.registerPluginTool).not.toHaveBeenCalled()
+    })
+  })
+
+  describe("startup admission (ADR-0260)", () => {
+    const decision = (over: Partial<StartupDecision> = {}): StartupDecision => ({
+      bootId: "boot-1",
+      revision: 1,
+      mode: "normal",
+      skipUserPlugins: false,
+      plugins: [],
+      replaysHeld: false,
+      ...over,
+    })
+
+    const installedStore = (entries: Array<{ id: string; source: Plugin["source"] }>) => {
+      const store = {
+        plugins: Object.fromEntries(
+          entries.map(({ id, source }) => [
+            id,
+            {
+              manifest: {
+                ...createManifest(id),
+                runtimeCompatibility: { browser: { availability: "supported" } },
+              },
+              status: "installed",
+              source,
+              path: id,
+              config: {},
+            } as Plugin,
+          ])
+        ) as Record<string, Plugin>,
+        discoverPlugin: jest.fn(),
+        installPlugin: jest.fn(),
+        loadPlugin: jest.fn(),
+        enablePlugin: jest.fn(),
+        registerPluginHooks: jest.fn(),
+        registerPluginTool: jest.fn(),
+        registerPluginCommand: jest.fn(),
+        setPluginError: jest.fn(),
+        setPluginVerificationSnapshot: jest.fn(),
+      }
+      mockGetState.mockReturnValue(store)
+      mockInvoke.mockResolvedValue(undefined)
+      return store
+    }
+
+    const port = (value: StartupDecision) => ({
+      decision: value,
+      mark: jest.fn(async (_mark: ActivationMark) => {}),
+      finish: jest.fn(async (_bootId: string) => true),
+    })
+
+    it("never loads a plugin the boot holds, whether enabled or loaded directly", async () => {
+      installedStore([
+        { id: "user-plugin", source: "marketplace" },
+        { id: "held-builtin", source: "builtin" },
+      ])
+      const admission = port(
+        decision({
+          mode: "safe",
+          skipUserPlugins: true,
+          skipUserPluginsReason: "safeBoot",
+          plugins: [
+            { pluginId: "held-builtin", state: "quarantined", reasonCode: "recovery.operator" },
+          ],
+        })
+      )
+      const manager = new PluginManager({
+        pluginDirectory: "",
+        runtimeProfile: "browser",
+        builtinAssetFetcher,
+        startupAdmission: admission,
+      })
+      const loader = (manager as unknown as { loader: import("./loader").PluginLoader }).loader
+      const load = jest.spyOn(loader, "load")
+
+      for (const id of ["user-plugin", "held-builtin"]) {
+        await expect(manager.enablePlugin(id)).rejects.toBeInstanceOf(PluginStartupHeldError)
+        await expect(manager.loadPlugin(id)).rejects.toBeInstanceOf(PluginStartupHeldError)
+      }
+      await expect(manager.enablePlugin("user-plugin")).rejects.toMatchObject({
+        verdict: { state: "userPluginsHeld", skipReason: "safeBoot" },
+      })
+      expect(load).not.toHaveBeenCalled()
+      expect(admission.mark).not.toHaveBeenCalled()
+      expect(manager.startupVerdict({ manifest: { id: "other" }, source: "builtin" })).toEqual({
+        admitted: true,
+        isolate: false,
+      })
+    })
+
+    it("skips a held plugin on an activation event without counting a failure", async () => {
+      const store = installedStore([{ id: "user-plugin", source: "local" }])
+      const manager = new PluginManager({
+        pluginDirectory: "",
+        runtimeProfile: "browser",
+        builtinAssetFetcher,
+        startupAdmission: port(
+          decision({ skipUserPlugins: true, skipUserPluginsReason: "oneShot" })
+        ),
+      })
+      const enable = jest.spyOn(manager, "enablePlugin")
+      await manager.handleActivationEvent("startup")
+      expect(enable).not.toHaveBeenCalled()
+      expect(store.setPluginError).not.toHaveBeenCalled()
+    })
+
+    it("writes the started mark before the bundle loads and the finished mark after", async () => {
+      installedStore([{ id: "fixture", source: "builtin" }])
+      const admission = port(decision())
+      const manager = new PluginManager({
+        pluginDirectory: "",
+        runtimeProfile: "browser",
+        builtinAssetFetcher,
+        startupAdmission: admission,
+      })
+      const loader = (manager as unknown as { loader: import("./loader").PluginLoader }).loader
+      const order: string[] = []
+      admission.mark.mockImplementation(async (mark: ActivationMark) => {
+        order.push(mark.phase)
+      })
+      jest.spyOn(loader, "load").mockImplementation(async (current) => {
+        order.push("load")
+        return {
+          manifest: current.manifest,
+          activate: async () => {
+            order.push("activate")
+          },
+        }
+      })
+      await manager.loadPlugin("fixture").catch(() => {})
+      expect(order.slice(0, 3)).toEqual(["started", "load", "activate"])
+      expect(order).toContain("finished")
+      expect(admission.mark).toHaveBeenCalledWith(
+        expect.objectContaining({ bootId: "boot-1", pluginId: "fixture", phase: "started" })
+      )
+    })
+
+    it("restores a suspected plugin after the rest of its layer, alone", async () => {
+      // Built-ins, so the frontend trust preflight does not hold them back;
+      // isolation applies to any source.
+      const store = installedStore([
+        { id: "suspect", source: "builtin" },
+        { id: "other", source: "builtin" },
+      ])
+      const lifecycleStateAdapter = new InMemoryPluginLifecycleStateAdapter()
+      for (const id of ["suspect", "other"]) {
+        store.plugins[id].manifest.activationEvents = []
+        await lifecycleStateAdapter.write(id, 0, { intent: "enabled" })
+      }
+      const manager = new PluginManager({
+        pluginDirectory: "",
+        runtimeProfile: "browser",
+        builtinAssetFetcher,
+        lifecycleStateAdapter,
+        maxLoadConcurrency: 4,
+        startupAdmission: port(decision({ isolate: ["suspect"] })),
+      })
+      const order: string[] = []
+      jest.spyOn(manager, "enablePlugin").mockImplementation(async (id: string) => {
+        order.push(`${id}:start`)
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        order.push(`${id}:end`)
+      })
+      await (
+        manager as unknown as { restorePluginStates: () => Promise<void> }
+      ).restorePluginStates()
+      expect(order).toEqual(["other:start", "other:end", "suspect:start", "suspect:end"])
+    })
+
+    it("gates the one call that evaluates plugin code, before its started mark", async () => {
+      // Every activation path funnels into `loadPluginInner`'s single
+      // `loader.load` (frontend bundles, Python, WASM, VS Code extensions);
+      // a second call site would be an unguarded way to run plugin code.
+      const source = await readFile(join(process.cwd(), "lib/plugin/core/manager.ts"), "utf8")
+      expect(source.split("this.loader.load(").length - 1).toBe(1)
+      const inner = source.slice(source.indexOf("private async loadPluginInner("))
+      const gate = inner.indexOf("this.assertStartupAdmitted(plugin)")
+      const mark = inner.indexOf("openActivation(this.config.startupAdmission")
+      const load = inner.indexOf("this.loader.load(")
+      expect(gate).toBeGreaterThan(0)
+      expect(gate).toBeLessThan(mark)
+      expect(mark).toBeLessThan(load)
+    })
+
+    it("reports the boot ready to the host once", async () => {
+      installedStore([])
+      const admission = port(decision())
+      const manager = new PluginManager({
+        pluginDirectory: "",
+        runtimeProfile: "browser",
+        builtinAssetFetcher,
+        startupAdmission: admission,
+      })
+      await (manager as unknown as { finishStartupBoot: () => Promise<void> }).finishStartupBoot()
+      expect(admission.finish).toHaveBeenCalledWith("boot-1")
+
+      const unclaimed = port(decision({ bootId: "" }))
+      const quiet = new PluginManager({
+        pluginDirectory: "",
+        runtimeProfile: "browser",
+        builtinAssetFetcher,
+        startupAdmission: unclaimed,
+      })
+      await (quiet as unknown as { finishStartupBoot: () => Promise<void> }).finishStartupBoot()
+      expect(unclaimed.finish).not.toHaveBeenCalled()
     })
   })
 

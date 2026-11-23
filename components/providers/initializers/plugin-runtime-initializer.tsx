@@ -19,6 +19,7 @@ import {
   subscribeBootCapabilities,
 } from "@/lib/boot/capabilities"
 import { useAccountStore } from "@/stores/account/account-store"
+import type { StartupAdmissionPort } from "@/lib/plugin/core/startup-admission"
 
 const log = loggers.plugin
 
@@ -188,8 +189,12 @@ export function PluginRuntimeInitializer({
           }
         }
 
+        // ADR-0260: claim this boot's startup decision before any plugin code
+        // runs. Every renderer load is a new boot, so a plugin that hung the
+        // previous one is held now. Off-desktop there is no policy.
+        const startupAdmission = tauri ? await desktopStartupAdmission() : undefined
         const { initializePluginManager } = await import("@/lib/plugin/core/manager")
-        await initializePluginManager(resolution.config)
+        await initializePluginManager({ ...resolution.config, startupAdmission })
         // Providers have registered during manager boot; recover interrupted
         // disconnects in the background so a slow vendor revoke never delays
         // the plugin runtime becoming ready.
@@ -233,3 +238,12 @@ export function PluginRuntimeInitializer({
 }
 
 export default PluginRuntimeInitializer
+
+/** The desktop's startup admission port over `recovery_startup_*` IPC. */
+async function desktopStartupAdmission(): Promise<StartupAdmissionPort | undefined> {
+  const { beginStartupBoot, finishStartupBoot, markPluginActivation } =
+    await import("@/lib/tauri/recovery")
+  const decision = await beginStartupBoot()
+  if (!decision) return undefined
+  return { decision, mark: markPluginActivation, finish: finishStartupBoot }
+}

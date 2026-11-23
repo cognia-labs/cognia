@@ -331,6 +331,14 @@ import {
 } from "@/lib/plugin/error-bus"
 import { PluginDisposableScope } from "./disposable-scope"
 import {
+  admitPlugin,
+  openActivation,
+  PluginStartupHeldError,
+  type ActivationBracket,
+  type AdmissionVerdict,
+  type StartupAdmissionPort,
+} from "./startup-admission"
+import {
   InMemoryPluginLifecycleStateAdapter,
   PluginLifecycleRevisionError,
   createPersistentPluginLifecycleStateAdapter,
@@ -422,6 +430,12 @@ export interface PluginManagerConfig {
   maxLoadConcurrency?: number
   activationTimeoutMs?: number
   pendingRegistrationGraceMs?: number
+  /**
+   * ADR-0260 startup admission: this boot's decision and its activation-mark
+   * writers. Omitted on hosts without a startup policy: every plugin is
+   * admitted.
+   */
+  startupAdmission?: StartupAdmissionPort
   /** Host-specific durable lifecycle control-plane storage. */
   lifecycleStateAdapter?: PluginLifecycleStateAdapter
   /** Shared within one host realm; injectable for isolated tests/dev hosts. */
@@ -2432,6 +2446,9 @@ export class PluginManager {
     // Trigger startup lazy activation.
     await this.handleActivationEvent("startup")
 
+    // ADR-0260: the boot's ready point for its one-shot skips.
+    await this.finishStartupBoot()
+
     // Begin the idle sweep if any enabled plugin opted into idle-suspension.
     this.startIdleSweep()
 
@@ -2819,6 +2836,40 @@ export class PluginManager {
     }
   }
 
+  /** Whether this boot may run `plugin`'s code (ADR-0260). */
+  startupVerdict(plugin: { manifest: { id: string }; source: PluginSource }): AdmissionVerdict {
+    return admitPlugin(this.config.startupAdmission?.decision ?? null, {
+      id: plugin.manifest.id,
+      source: plugin.source,
+    })
+  }
+
+  /** Throw when this boot holds `plugin` back (ADR-0260). */
+  private assertStartupAdmitted(plugin: { manifest: { id: string }; source: PluginSource }): void {
+    const verdict = this.startupVerdict(plugin)
+    if (!verdict.admitted) throw new PluginStartupHeldError(plugin.manifest.id, verdict)
+  }
+
+  /** Whether this boot asks `plugin` to activate with nothing beside it. */
+  private activatesAlone(pluginId: string): boolean {
+    return this.config.startupAdmission?.decision?.isolate?.includes(pluginId) ?? false
+  }
+
+  /**
+   * Every admitted startup plugin has activated: tell the host, which spends
+   * the one-shot skips this boot claimed. A failure only delays that.
+   */
+  private async finishStartupBoot(): Promise<void> {
+    const port = this.config.startupAdmission
+    const bootId = port?.decision?.bootId
+    if (!port || !bootId) return
+    try {
+      await port.finish(bootId)
+    } catch (error) {
+      loggers.manager.warn("[startup] reporting the boot ready failed", String(error))
+    }
+  }
+
   private async restorePluginStates(): Promise<void> {
     const store = usePluginStore.getState()
     const plugins = Object.values(store.plugins)
@@ -2891,15 +2942,25 @@ export class PluginManager {
     // dependency edges are still respected. A per-plugin failure is logged and
     // never aborts the layer or the cold start.
     const limit = this.config.maxLoadConcurrency ?? DEFAULT_MAX_LOAD_CONCURRENCY
+    // ADR-0260 D6: a plugin with a recent suspicion enables after the rest of
+    // its layer, one at a time, so a repeat failure names only it.
+    const restore = async (id: string) => {
+      try {
+        await this.enablePlugin(id)
+      } catch (error) {
+        if (error instanceof PluginStartupHeldError) return
+        loggers.manager.error(`Failed to restore plugin ${id}:`, error)
+      }
+    }
     for (const layer of layers) {
       const candidates = layer.filter((id) => candidateIds.has(id))
-      await runWithConcurrency(candidates, limit, async (id) => {
-        try {
-          await this.enablePlugin(id)
-        } catch (error) {
-          loggers.manager.error(`Failed to restore plugin ${id}:`, error)
-        }
-      })
+      const alone = candidates.filter((id) => this.activatesAlone(id))
+      await runWithConcurrency(
+        candidates.filter((id) => !alone.includes(id)),
+        limit,
+        restore
+      )
+      for (const id of alone) await restore(id)
     }
   }
 
@@ -4327,6 +4388,11 @@ export class PluginManager {
     )
       throw new PluginDirtyRuntimeError(pluginId)
 
+    // ADR-0260: the one gate before any of the plugin's code can run. Every
+    // activation path (restore, manual enable, dependency, hot reload, update
+    // restore, activation events, VS Code triggers) reaches the loader here.
+    this.assertStartupAdmitted(plugin)
+
     if (this.runtimeServicesEnabled()) {
       const cycle = this.requiredServiceCycle(pluginId)
       if (cycle) {
@@ -4355,6 +4421,7 @@ export class PluginManager {
     }
 
     let activationGeneration: number | undefined
+    let activationBracket: ActivationBracket | undefined
     try {
       const lease = this.ensureActivationLease(pluginId)
       activationGeneration = lease.generation
@@ -4477,6 +4544,12 @@ export class PluginManager {
         failureThreshold: LOAD_RESILIENCE.breaker.failureThreshold,
         cooldownMs: LOAD_RESILIENCE.breaker.cooldownMs,
         successThreshold: LOAD_RESILIENCE.breaker.successThreshold,
+      })
+      // The bundle's top-level code runs inside `loader.load`, so the
+      // started mark is awaited before it, not before `activate()`.
+      activationBracket = await openActivation(this.config.startupAdmission, {
+        id: pluginId,
+        version: plugin.manifest.version,
       })
       recordLoadAttempt(pluginId)
       const definition = await runResilient(() => this.loader.load(plugin), {
@@ -4633,6 +4706,7 @@ export class PluginManager {
             `plugin.activate:${pluginId}`
           )) || undefined
       }
+      await activationBracket?.finish()
 
       // Register hooks + semantic interceptors (ADR-0189).
       //
@@ -4699,6 +4773,7 @@ export class PluginManager {
         lastError: undefined,
       })
     } catch (error) {
+      await activationBracket?.finish()
       if (this.runtimeServicesEnabled()) {
         this.serviceRegistry.removeProvider(pluginId, activationGeneration)
       }
@@ -4795,6 +4870,11 @@ export class PluginManager {
     if (plugin.status === "enabled") {
       return
     }
+
+    // ADR-0260: a plugin this boot holds back gets no dependency activation,
+    // schema work or progress entry; `loadPlugin` repeats the gate for its
+    // direct callers.
+    this.assertStartupAdmitted(plugin)
 
     // Phase 1/7 — preflight. Placed after the already-enabled guard so a no-op
     // enable never creates an entry (and never flashes a bar in the UI).
@@ -6390,6 +6470,11 @@ export class PluginManager {
       const isSuspended = plugin.status === "suspended"
       const lifecycle = await this.lifecycleState.read(plugin.manifest.id)
       if (lifecycle.intent === "disabled") {
+        continue
+      }
+      // ADR-0260: a plugin this boot holds back is not an activation
+      // failure; it must not reach the breaker or the error surfaces.
+      if (!this.startupVerdict(plugin).admitted) {
         continue
       }
       if (!isSuspended && !this.shouldActivateForEvent(plugin.manifest, event)) {

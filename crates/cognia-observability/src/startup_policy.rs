@@ -499,7 +499,14 @@ impl StartupPolicy {
                     claimed = true;
                 }
             }
+            // A suspicion outside the window no longer isolates the plugin.
+            let before = entry.suspect_at.len();
+            entry.suspect_at.retain(|t| at - *t < SUSPECT_WINDOW_MS);
+            claimed |= entry.suspect_at.len() != before;
         }
+        let before = self.plugins.len();
+        self.plugins.retain(|_, entry| !entry.is_empty());
+        claimed |= self.plugins.len() != before;
         if !overrides.is_empty() {
             self.record(
                 &PolicyActor::new(PolicyEntry::LaunchArg, None, at),
@@ -550,9 +557,20 @@ impl StartupPolicy {
                 });
             }
         }
+        let isolate = self
+            .plugins
+            .iter()
+            .filter(|(id, entry)| {
+                entry.hold.is_none()
+                    && !entry.suspect_at.is_empty()
+                    && !overrides.disable.iter().any(|disabled| disabled == *id)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
         StartupDecision {
             boot_id: boot_id.to_string(),
             revision: self.revision,
+            isolate,
             mode: if self.safe_boot.is_some() {
                 StartupMode::Safe
             } else {
@@ -837,6 +855,11 @@ pub struct StartupDecision {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_user_plugins_reason: Option<SkipReason>,
     pub plugins: Vec<SkippedPlugin>,
+    /// Admitted plugins with a suspicion inside the window: each activates
+    /// alone, so a repeat failure names only it and never the plugins that
+    /// happened to be activating beside it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub isolate: Vec<String>,
     pub replays_held: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub safe_boot: Option<SafeBoot>,
@@ -865,6 +888,7 @@ impl StartupDecision {
                     package_digest: None,
                 })
                 .collect(),
+            isolate: Vec::new(),
             replays_held: true,
             safe_boot: None,
             unreadable: Some(reason),
@@ -1370,6 +1394,32 @@ mod tests {
         assert_eq!(json["plugins"][0]["pluginId"], "fault");
         assert_eq!(json["plugins"][0]["state"], "skipOnce");
         assert!(json.get("unreadable").is_none());
+        assert!(json.get("isolate").is_none(), "a held plugin is skipped, not isolated");
+    }
+
+    #[test]
+    fn a_suspected_plugin_activates_alone_until_its_suspicion_expires() {
+        let mut policy = StartupPolicy::default();
+        policy.record_suspect(T0, "fault", facts("1.0.0"), "r");
+        let held = policy.claim_for_boot("boot-1", &LaunchOverrides::default(), T0);
+        assert!(held.isolate.is_empty());
+        assert!(policy.consume_boot("boot-1", T0 + 1));
+
+        // Admitted again, but alone: a repeat failure names only it.
+        let next = policy.claim_for_boot("boot-2", &LaunchOverrides::default(), T0 + 2);
+        assert!(next.plugins.is_empty());
+        assert_eq!(next.isolate, ["fault"]);
+        assert_eq!(serde_json::to_value(&next).unwrap()["isolate"][0], "fault");
+
+        // Held by a launch argument: skipped, so not isolated.
+        let skipped =
+            policy.decision("boot-3", &LaunchOverrides::from_args(["--disable-plugin", "fault"]));
+        assert!(skipped.isolate.is_empty());
+
+        // Outside the window the suspicion is gone and so is the entry.
+        let later = policy.claim_for_boot("boot-4", &LaunchOverrides::default(), T0 + 8 * DAY);
+        assert!(later.isolate.is_empty());
+        assert!(!policy.plugins.contains_key("fault"));
     }
 
     #[test]

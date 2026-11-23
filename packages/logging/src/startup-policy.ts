@@ -115,6 +115,11 @@ export interface StartupDecision {
   skipUserPlugins: boolean
   skipUserPluginsReason?: SkipReason
   plugins: SkippedPlugin[]
+  /**
+   * Admitted plugins with a recent suspicion: each activates alone, so a
+   * repeat failure names only it (ADR-0260 D6). Absent when empty.
+   */
+  isolate?: string[]
   replaysHeld: boolean
   safeBoot?: SafeBoot
   unreadable?: UnreadableReason
@@ -188,7 +193,10 @@ export function isStartupDecision(value: unknown): value is StartupDecision {
     typeof decision.skipUserPlugins === "boolean" &&
     typeof decision.replaysHeld === "boolean" &&
     Array.isArray(decision.plugins) &&
-    decision.plugins.every(isSkippedPlugin)
+    decision.plugins.every(isSkippedPlugin) &&
+    (decision.isolate === undefined ||
+      (Array.isArray(decision.isolate) &&
+        decision.isolate.every((id) => typeof id === "string" && id.length > 0)))
   )
 }
 

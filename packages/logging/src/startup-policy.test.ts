@@ -22,6 +22,7 @@ describe("startup decision guard", () => {
         unreadable: { kind: "wrongOwner", fileUid: 0, expectedUid: 501 },
       })
     ).toBe(true)
+    expect(isStartupDecision({ ...DECISION, isolate: ["fault"] })).toBe(true)
   })
 
   it("accepts a decision no boot has claimed yet", () => {
@@ -34,6 +35,8 @@ describe("startup decision guard", () => {
     ["an unknown mode", { ...DECISION, mode: "recovery" }],
     ["a missing replay flag", { ...DECISION, replaysHeld: undefined }],
     ["plugins that are not a list", { ...DECISION, plugins: {} }],
+    ["an isolate list that is not a list", { ...DECISION, isolate: "fault" }],
+    ["an isolate entry that is not an id", { ...DECISION, isolate: [""] }],
     [
       "a held plugin with no id",
       { ...DECISION, plugins: [{ state: "skipOnce", reasonCode: "r" }] },

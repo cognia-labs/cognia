@@ -28,6 +28,15 @@ jest.mock("@/lib/plugin/auth/connection-manager", () => ({
 }))
 import { sweepTombstoned } from "@/lib/plugin/auth/connection-manager"
 
+const mockBeginStartupBoot = jest.fn()
+const mockMarkPluginActivation = jest.fn()
+const mockFinishStartupBoot = jest.fn()
+jest.mock("@/lib/tauri/recovery", () => ({
+  beginStartupBoot: (...args: unknown[]) => mockBeginStartupBoot(...args),
+  markPluginActivation: (...args: unknown[]) => mockMarkPluginActivation(...args),
+  finishStartupBoot: (...args: unknown[]) => mockFinishStartupBoot(...args),
+}))
+
 const mockInitializeManager = jest.fn()
 jest.mock("@/lib/plugin/core/manager", () => ({
   initializePluginManager: (...args: unknown[]) => mockInitializeManager(...args),
@@ -345,6 +354,55 @@ describe("PluginRuntimeInitializer", () => {
       windowLabel: "main",
       pluginDirectory: "C:\\Users\\u\\AppData\\Roaming\\app\\cognia\\plugins",
     })
+  })
+
+  it("claims the startup decision on Tauri and hands it to the manager (ADR-0260)", async () => {
+    const decision = {
+      bootId: "boot-1",
+      revision: 2,
+      mode: "safe",
+      skipUserPlugins: true,
+      plugins: [],
+      replaysHeld: true,
+    }
+    mockBeginStartupBoot.mockResolvedValue(decision)
+    mockDetectPlatform.mockReturnValue("tauri")
+    mockGetCurrentWindow.mockReturnValue({ label: "main" })
+    mockAppDataDir.mockResolvedValue("/data")
+    mockJoin.mockResolvedValue("/data/cognia/plugins")
+    mockResolveBootstrap.mockReturnValue({
+      shouldInitialize: true,
+      config: { runtimeProfile: "tauri", pluginDirectory: "/data/cognia/plugins" },
+    })
+
+    render(<PluginRuntimeInitializer />)
+
+    await waitFor(() => expect(mockInitializeManager).toHaveBeenCalledTimes(1))
+    expect(mockBeginStartupBoot).toHaveBeenCalledTimes(1)
+    const config = mockInitializeManager.mock.calls[0][0] as {
+      startupAdmission: {
+        decision: unknown
+        mark: (m: unknown) => unknown
+        finish: (b: string) => unknown
+      }
+    }
+    expect(config.startupAdmission.decision).toBe(decision)
+    config.startupAdmission.mark({ bootId: "boot-1" })
+    config.startupAdmission.finish("boot-1")
+    expect(mockMarkPluginActivation).toHaveBeenCalledWith({ bootId: "boot-1" })
+    expect(mockFinishStartupBoot).toHaveBeenCalledWith("boot-1")
+  })
+
+  it("claims no startup decision off the desktop", async () => {
+    mockDetectPlatform.mockReturnValue("web")
+    mockResolveBootstrap.mockReturnValue({
+      shouldInitialize: true,
+      config: { runtimeProfile: "browser", pluginDirectory: "", enablePython: false },
+    })
+    render(<PluginRuntimeInitializer />)
+    await waitFor(() => expect(mockInitializeManager).toHaveBeenCalledTimes(1))
+    expect(mockBeginStartupBoot).not.toHaveBeenCalled()
+    expect(mockInitializeManager.mock.calls[0][0].startupAdmission).toBeUndefined()
   })
 
   it("boots the manager even when seeding the bundled plugins throws", async () => {
