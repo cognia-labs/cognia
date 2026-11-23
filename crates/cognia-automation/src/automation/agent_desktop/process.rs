@@ -380,7 +380,7 @@ fn verify_binary(path: &Path, expected: &str, mut copy: Option<&mut Vec<u8>>) ->
             copy.extend_from_slice(&buffer[..count]);
         }
     }
-    if format!("{:x}", digest.finalize()) != expected {
+    if hex::encode(digest.finalize()) != expected {
         return Err(protocol::incompatible());
     }
     Ok(())

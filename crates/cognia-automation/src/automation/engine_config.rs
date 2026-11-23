@@ -127,7 +127,7 @@ fn stream_digest(
             backup.write_all(&buffer[..count])?;
         }
     }
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(hex::encode(digest.finalize()))
 }
 
 fn path() -> Result<PathBuf, String> {
