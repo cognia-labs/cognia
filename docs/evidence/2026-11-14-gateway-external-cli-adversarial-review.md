@@ -72,7 +72,7 @@
 - **证据（状态机）**：partial OpenAI 输出后生成 `end_turn`、`message_stop`；Anthropic `overloaded_error` 被丢弃，生成 `finish_reason=stop`、`[DONE]`。
 - **影响**：客户端看到的成功终帧可能掩盖截断、阻止正确重试并污染后续历史。是否某一真实客户端在收到后续错误时仍能补救，未在本轮逐版本验证。
 - **修复方向**：必须观察合法完成标志后才能生成成功终帧；EOF、error 和 idle timeout 走 inbound 协议的失败终止。
-- **状态（2026-11-23）**：部分修复，70df4a9bf6。上游断流、idle timeout 与上游自报的流内错误（Anthropic `overloaded_error`、OpenAI `{"error":…}`）都以 inbound 协议自己的错误事件结束，不再先写成功终帧，outcome 记失败（另见性能审计账本 X9）。仍未修：上游**干净 EOF** 而从未发出完成标志（无 `[DONE]`、`finish_reason`、`message_stop`）时，OpenAI/Anthropic/Responses 方向仍默认 `Stop` 写成功终帧。
+- **状态（2026-11-23）**：已修复，70df4a9bf6 + a07d3ffe10。上游断流、idle timeout、上游自报的流内错误（Anthropic `overloaded_error`、OpenAI `{"error":…}`），以及上游干净 EOF 却从未给出结束原因（无 `finish_reason`、`stop_reason`、`finishReason`、`[DONE]`、`message_stop`），都以 inbound 协议自己的错误事件结束，不再写成功终帧，outcome 记失败；直通路由同样处理（另见性能审计账本 X9）。只有结束原因、缺终止事件的流仍算完整回答，`/v1/responses` 会正常完成它。
 
 ### F06 — 并行工具参数片段写入已经关闭的 Anthropic block
 
