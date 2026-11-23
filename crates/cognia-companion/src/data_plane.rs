@@ -1511,6 +1511,9 @@ mod tests {
                 self.0.lock().push(payload);
                 Ok(())
             }
+            fn kind(&self) -> &'static str {
+                "recording"
+            }
         }
         let inner = Arc::new(RecordingTransport(parking_lot::Mutex::new(Vec::new())));
         let bound =

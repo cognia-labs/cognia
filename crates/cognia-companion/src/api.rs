@@ -2826,6 +2826,11 @@ fn store_error(error: SecurityStoreError) -> Problem {
             "host_binding_mismatch",
             "the local account does not match this host's recorded binding",
         ),
+        SecurityStoreError::InvalidRecoveryKey => api_error(
+            StatusCode::FORBIDDEN,
+            "invalid_recovery_key",
+            "the recovery key does not match this host's recorded binding",
+        ),
         SecurityStoreError::InvalidDeviceTransition => api_error(
             StatusCode::CONFLICT,
             "invalid_device_transition",
