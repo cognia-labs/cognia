@@ -178,6 +178,7 @@ fn next_start_lines(decision: &StartupDecision) -> Vec<String> {
                 SkipReason::OneShot => "once, as requested",
                 SkipReason::LaunchArg => "launch argument",
                 SkipReason::Minimal => "the policy cannot be trusted",
+                SkipReason::KeptOff => "plugins kept off in the diagnostics shell",
             }
         ));
     }

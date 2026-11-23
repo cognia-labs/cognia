@@ -38,6 +38,10 @@ jest.mock("@/lib/tauri/recovery", () => ({
 }))
 
 const mockInitializeManager = jest.fn()
+const mockRecordClaimedStartupDecision = jest.fn()
+jest.mock("@/hooks/recovery/use-startup-policy", () => ({
+  recordClaimedStartupDecision: (...args: unknown[]) => mockRecordClaimedStartupDecision(...args),
+}))
 jest.mock("@/lib/plugin/core/manager", () => ({
   initializePluginManager: (...args: unknown[]) => mockInitializeManager(...args),
 }))
@@ -391,6 +395,8 @@ describe("PluginRuntimeInitializer", () => {
     config.startupAdmission.finish("boot-1")
     expect(mockMarkPluginActivation).toHaveBeenCalledWith({ bootId: "boot-1" })
     expect(mockFinishStartupBoot).toHaveBeenCalledWith("boot-1")
+    // The safe-boot banner reads what this start held from the same claim.
+    expect(mockRecordClaimedStartupDecision).toHaveBeenCalledWith(decision)
   })
 
   it("claims no startup decision off the desktop", async () => {

@@ -73,7 +73,7 @@ Safe boot skips every user plugin and pauses every boot replay. Conversations, a
 
 Every boot replay entry waits on one gate before it replays anything: workflow resume, connector inbound job resume, bot stale-delivery recovery and the delivery runner's first flush, scheduler catch-up and pending-start recovery, the work-submission outbox's first pass, squad recovery, and background-task auto-resume. The gate is published as a retained typed topic (`recovery.boot`) so these modules read it without importing the recovery module. While it is closed, each entry leaves its rows as they are, reports how many it holds, and shows them as paused. "Resume automatic tasks" opens the gate, and the held entries replay at once without a restart. Deciding which single task caused a crash is not part of this decision.
 
-On the desktop, the safe shell adds "Skip user plugins and start", "Quarantine this plugin", "Leave safe boot", "Resume automatic tasks" and the audit list. Skipping starts the normal app with user plugins skipped and replays paused, under a banner that says so.
+On the desktop, the safe shell adds "Skip user plugins and start", "Quarantine this plugin", "Leave safe boot", "Resume automatic tasks" and the audit list. Skipping starts the normal app with user plugins skipped and replays paused, under a banner that says so. When no cause is known, the shell waits for this choice instead of starting on its own. Keeping the plugins subsystem off in the shell holds user plugins the same way, on every start, until its check is retried.
 
 Safe boot entered because the restart budget ran out is written into the policy and persists across restarts until an admin leaves it. A headless Host can stay in safe boot for days; it keeps alerting while it does.
 

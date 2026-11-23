@@ -1,8 +1,8 @@
 "use client"
 
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react"
+import { useCallback } from "react"
 
-import type { StartupStatus } from "@cognia/logging/startup-policy"
+import { useStartupPolicy } from "@/hooks/recovery/use-startup-policy"
 import { getPluginManager } from "@/lib/plugin/core/manager"
 import type { AdmissionVerdict } from "@/lib/plugin/core/startup-admission"
 import {
@@ -11,53 +11,13 @@ import {
   type StartupHoldAction,
   type StartupHoldView,
 } from "@/lib/plugin/core/startup-hold-view"
-import { applyStartupPolicy, getStartupStatus } from "@/lib/tauri/recovery"
 import type { PluginSource } from "@/types/plugin"
 
-/**
- * The startup policy as the plugin page shows it (ADR-0260): one shared read
- * of `recovery_startup_get` for every card and detail view, refreshed after an
- * admin's change. `null` off the desktop, where there is no policy.
- */
-interface HoldsSnapshot {
-  status: StartupStatus | null
-  loaded: boolean
-}
-
-let snapshot: HoldsSnapshot = { status: null, loaded: false }
-let inFlight: Promise<void> | null = null
-const listeners = new Set<() => void>()
-
-function publish(next: HoldsSnapshot) {
-  snapshot = next
-  for (const listener of listeners) listener()
-}
-
-function load(): Promise<void> {
-  inFlight ??= getStartupStatus()
-    .then((status) => publish({ status, loaded: true }))
-    .catch(() => publish({ status: null, loaded: true }))
-    .finally(() => {
-      inFlight = null
-    })
-  return inFlight
-}
-
-function subscribe(listener: () => void) {
-  listeners.add(listener)
-  return () => listeners.delete(listener)
-}
-
-/** Test seam: forget the shared read. */
-export function __resetStartupHoldsForTesting() {
-  snapshot = { status: null, loaded: false }
-  inFlight = null
-  listeners.clear()
-}
+/** Test seam, kept under the plugin page's name. */
+export { __resetStartupPolicyForTesting as __resetStartupHoldsForTesting } from "@/hooks/recovery/use-startup-policy"
 
 const ADMITTED: AdmissionVerdict = { admitted: true, isolate: false }
 
-/** This boot's verdict, which a policy change never alters mid-start. */
 /** A plugin as the plugin page holds it: the installed row's identity. */
 export interface StartupHoldSubject {
   id: string
@@ -65,6 +25,7 @@ export interface StartupHoldSubject {
   source: string
 }
 
+/** This boot's verdict, which a policy change never alters mid-start. */
 function currentVerdict(plugin: StartupHoldSubject) {
   try {
     // A source this build does not know is not `builtin`: a user plugin.
@@ -88,49 +49,32 @@ export interface StartupHoldsState {
   error: string | null
 }
 
+/** The plugin page's view of the startup policy (ADR-0260), on the shared read. */
 export function useStartupHolds(): StartupHoldsState {
-  const current = useSyncExternalStore(
-    subscribe,
-    () => snapshot,
-    () => snapshot
-  )
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    if (!current.loaded) void load()
-  }, [current.loaded])
+  const policy = useStartupPolicy()
+  const { status, apply } = policy
 
   const viewFor = useCallback<StartupHoldsState["viewFor"]>(
     (plugin) =>
       describeStartupHold({
         verdict: currentVerdict(plugin),
-        policy: current.status?.policy?.plugins[plugin.id],
+        policy: status?.policy?.plugins[plugin.id],
         installedVersion: plugin.version,
       }),
-    [current.status]
+    [status]
   )
 
   const act = useCallback<StartupHoldsState["act"]>(
-    async (action, plugin) => {
-      setPending(true)
-      setError(null)
-      try {
-        await applyStartupPolicy(
-          startupHoldRequest(action, { id: plugin.id, version: plugin.version }),
-          current.status?.policy?.revision
-        )
-        return true
-      } catch (cause) {
-        setError(String(cause))
-        return false
-      } finally {
-        await load()
-        setPending(false)
-      }
-    },
-    [current.status]
+    (action, plugin) =>
+      apply(startupHoldRequest(action, { id: plugin.id, version: plugin.version })),
+    [apply]
   )
 
-  return { available: current.status !== null, viewFor, act, pending, error }
+  return {
+    available: policy.available,
+    viewFor,
+    act,
+    pending: policy.pending,
+    error: policy.error,
+  }
 }

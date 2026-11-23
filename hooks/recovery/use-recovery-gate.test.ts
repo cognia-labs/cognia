@@ -15,6 +15,7 @@ jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn() }))
 jest.mock("@/lib/tauri/recovery", () => ({
   getRecoveryBoot: jest.fn(),
   getRecoveryState: jest.fn(),
+  getStartupStatus: jest.fn(),
   recordRecoveryCheckpoint: jest.fn(),
   retryRecoverySubsystem: jest.fn(),
   sendRecoveryHeartbeat: jest.fn(),
@@ -76,6 +77,28 @@ function failingProbes(at: (typeof RECOVERY_ORDER)[number], reasonCode: string):
   ) as RecoveryProbeSet
 }
 
+/**
+ * A startup policy that already holds this start's suspect plugin: the shell
+ * may run its checks and leave on its own.
+ */
+const HELD_SUSPECT = {
+  decision: {
+    bootId: "",
+    revision: 2,
+    mode: "normal",
+    skipUserPlugins: false,
+    plugins: [{ pluginId: "fault", state: "skipOnce", reasonCode: "recovery.suspect" }],
+    replaysHeld: false,
+  },
+  path: "/p/startup-policy.json",
+}
+
+/** Nothing is held: a safe start with no suspect has an unknown cause. */
+const NOTHING_HELD = {
+  ...HELD_SUSPECT,
+  decision: { ...HELD_SUSPECT.decision, plugins: [] },
+}
+
 /** Checkpoints as this process leaves them after `at` failed its probe. */
 function failedAt(at: (typeof RECOVERY_ORDER)[number]): RecoveryStateV1["checkpoints"] {
   const failedOrder = RECOVERY_ORDER.indexOf(at)
@@ -97,6 +120,7 @@ describe("useRecoveryGate", () => {
       previousSessionUnhealthy: false,
     })
     recovery.getRecoveryState.mockResolvedValue(state())
+    recovery.getStartupStatus.mockResolvedValue(HELD_SUSPECT)
     recovery.recordRecoveryCheckpoint.mockResolvedValue(state())
     recovery.retryRecoverySubsystem.mockResolvedValue(state())
     recovery.sendRecoveryHeartbeat.mockImplementation(async () => ({
@@ -167,6 +191,82 @@ describe("useRecoveryGate", () => {
       useRecoveryGate({ createProbes: async () => healthyProbes() })
     )
     await waitFor(() => expect(result.current.status).toBe("safe"))
+  })
+
+  describe("a safe start with an unknown cause (ADR-0260 §3)", () => {
+    beforeEach(() => {
+      recovery.getRecoveryBoot.mockResolvedValue({ requiresSafeShell: true, mode: "safe" })
+      recovery.getRecoveryState.mockResolvedValue(state({ mode: "safe" }))
+      recovery.getStartupStatus.mockResolvedValue(NOTHING_HELD)
+    })
+
+    it("waits for the person instead of running the checks on its own", async () => {
+      const { result } = renderHook(() =>
+        useRecoveryGate({ createProbes: async () => healthyProbes() })
+      )
+      await waitFor(() => expect(result.current.choiceRequired).toBe(true))
+      expect(result.current.status).toBe("safe")
+      expect(recovery.recordRecoveryCheckpoint).not.toHaveBeenCalled()
+      expect(ensureSidecarReady).not.toHaveBeenCalled()
+    })
+
+    it("waits too when the startup policy cannot be read", async () => {
+      recovery.getStartupStatus.mockRejectedValue(new Error("ipc"))
+      const { result } = renderHook(() =>
+        useRecoveryGate({ createProbes: async () => healthyProbes() })
+      )
+      await waitFor(() => expect(result.current.choiceRequired).toBe(true))
+      expect(recovery.recordRecoveryCheckpoint).not.toHaveBeenCalled()
+    })
+
+    it("runs the checks from the latest state and starts once they pass", async () => {
+      const { result } = renderHook(() =>
+        useRecoveryGate({ createProbes: async () => healthyProbes() })
+      )
+      await waitFor(() => expect(result.current.choiceRequired).toBe(true))
+      // Kept a subsystem off meanwhile: the start honours it.
+      recovery.getRecoveryState.mockResolvedValue(
+        state({ mode: "safe", disabledSubsystems: ["connectors"] })
+      )
+      recovery.recordRecoveryCheckpoint.mockResolvedValue(state({ mode: "recovering" }))
+
+      await act(async () => {
+        await result.current.start()
+      })
+
+      expect(result.current.choiceRequired).toBe(false)
+      expect(result.current.status).toBe("normal")
+      const recorded = recovery.recordRecoveryCheckpoint.mock.calls.map(
+        (call: unknown[]) => call[0]
+      )
+      expect(recorded).not.toContain("connectors")
+      expect(recorded).toContain("plugins")
+    })
+
+    it("stays in the shell when a check fails after the person chose to start", async () => {
+      const { result } = renderHook(() =>
+        useRecoveryGate({ createProbes: async () => failingProbes("workflow", "workflow.read") })
+      )
+      await waitFor(() => expect(result.current.choiceRequired).toBe(true))
+      recovery.recordRecoveryCheckpoint.mockResolvedValue(state({ mode: "safe" }))
+      await act(async () => {
+        await result.current.start()
+      })
+      expect(result.current.status).toBe("safe")
+      expect(result.current.choiceRequired).toBe(false)
+    })
+
+    it("leaves on its own when a suspect subsystem explains the start", async () => {
+      recovery.getRecoveryState.mockResolvedValue(
+        state({ mode: "safe", suspectSubsystem: "workflow" })
+      )
+      recovery.recordRecoveryCheckpoint.mockResolvedValue(state({ mode: "recovering" }))
+      const { result } = renderHook(() =>
+        useRecoveryGate({ createProbes: async () => healthyProbes() })
+      )
+      await waitFor(() => expect(result.current.status).toBe("normal"))
+      expect(result.current.choiceRequired).toBe(false)
+    })
   })
 
   it("boots normally when the controller is unreachable rather than refusing to boot", async () => {

@@ -17,15 +17,34 @@ jest.mock("@/components/recovery/safe-mode-shell", () => ({
   SafeModeShell: ({
     probing,
     secretStoreNotice,
+    startupCard,
+    awaitingChoice,
   }: {
     probing: boolean
     secretStoreNotice?: React.ReactNode
+    startupCard?: React.ReactNode
+    awaitingChoice?: boolean
   }) => (
-    <div data-testid="safe-shell">
+    <div data-testid="safe-shell" data-awaiting-choice={String(awaitingChoice)}>
       {probing ? "probing" : "idle"}
       {secretStoreNotice}
+      {startupCard}
     </div>
   ),
+}))
+const startupCardProps = jest.fn()
+jest.mock("@/components/recovery/safe-mode-startup-card", () => ({
+  SafeModeStartupCard: (props: Record<string, unknown>) => {
+    startupCardProps(props)
+    return <div data-testid="startup-card" />
+  },
+}))
+const bannerProps = jest.fn()
+jest.mock("@/components/recovery/safe-boot-banner", () => ({
+  SafeBootBanner: (props: Record<string, unknown>) => {
+    bannerProps(props)
+    return <div data-testid="safe-boot-banner" />
+  },
 }))
 
 const { useRecoveryGate } = jest.requireMock("@/hooks/recovery/use-recovery-gate") as {
@@ -39,6 +58,8 @@ function gate(overrides: Record<string, unknown> = {}) {
     state: null,
     probing: false,
     retry: jest.fn(),
+    choiceRequired: false,
+    start: jest.fn(),
     refresh: jest.fn(),
     secretStore: "ready",
     unlockingSecretStore: false,
@@ -141,5 +162,54 @@ describe("RecoveryBootGate", () => {
       </NextIntlClientProvider>
     )
     expect(screen.queryByRole("button", { name: "Unlock" })).not.toBeInTheDocument()
+  })
+
+  describe("startup policy surfaces (ADR-0260 §4)", () => {
+    it("puts the startup card in the shell and hands it the person's choice", () => {
+      const start = jest.fn()
+      useRecoveryGate.mockReturnValue(
+        gate({ status: "safe", choiceRequired: true, probing: true, start })
+      )
+      render(
+        <RecoveryBootGate>
+          <div data-testid="app">app</div>
+        </RecoveryBootGate>
+      )
+      expect(screen.getByTestId("startup-card")).toBeInTheDocument()
+      expect(screen.getByTestId("safe-shell")).toHaveAttribute("data-awaiting-choice", "true")
+      expect(startupCardProps).toHaveBeenCalledWith(
+        expect.objectContaining({ choiceRequired: true, probing: true, onStart: start })
+      )
+      expect(screen.queryByTestId("safe-boot-banner")).not.toBeInTheDocument()
+    })
+
+    it("puts the banner over a normally booted app, with kept-off plugins and their way back", async () => {
+      const retry = jest.fn()
+      useRecoveryGate.mockReturnValue(gate({ retry, state: { disabledSubsystems: ["plugins"] } }))
+      render(
+        <RecoveryBootGate>
+          <div data-testid="app">app</div>
+        </RecoveryBootGate>
+      )
+      expect(screen.getByTestId("app")).toBeInTheDocument()
+      expect(screen.getByTestId("safe-boot-banner")).toBeInTheDocument()
+      const props = bannerProps.mock.calls.at(-1)?.[0] as {
+        pluginsKeptOff: boolean
+        onTurnPluginsBackOn: () => void
+      }
+      expect(props.pluginsKeptOff).toBe(true)
+      props.onTurnPluginsBackOn()
+      expect(retry).toHaveBeenCalledWith("plugins")
+    })
+
+    it("tells the banner nothing is kept off before the state arrives", () => {
+      useRecoveryGate.mockReturnValue(gate())
+      render(
+        <RecoveryBootGate>
+          <div />
+        </RecoveryBootGate>
+      )
+      expect(bannerProps).toHaveBeenCalledWith(expect.objectContaining({ pluginsKeptOff: false }))
+    })
   })
 })

@@ -1,8 +1,7 @@
 "use client"
 
-import Link from "next/link"
 import { useTranslations } from "next-intl"
-import type { ReactNode } from "react"
+import { useState, type ReactNode } from "react"
 import { AlertTriangle, CheckCircle2, CircleDashed, MinusCircle, XCircle } from "lucide-react"
 
 import {
@@ -16,18 +15,21 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Spinner } from "@/components/ui/spinner"
 import { cn } from "@/lib/utils"
-import { settingsHref } from "@/lib/settings/deep-link"
 import { GuideWindowBar } from "@/components/guide/guide-window-bar"
+import { openCrashReportDir } from "@/lib/native/crash-reports"
+import { openNativeLogDirectory } from "@/lib/native/native-logging"
+import { KEEP_OFF_EFFECT } from "@/lib/recovery/keep-off"
 import type { RecoveryRetryAction } from "@/lib/tauri/recovery"
 
 /**
  * The diagnostics shell (ADR-0102 §4).
  *
- * Deliberately austere: it renders from `RecoveryStateV1` and nothing else, and
- * it links out rather than embedding. Everything it can reach is either
- * read-only local data or a diagnostic action — no plugin surface, no
- * connector, no workflow, because those are exactly the subsystems that have
- * not been cleared yet.
+ * Deliberately austere: it renders from `RecoveryStateV1` and the startup
+ * policy, and it embeds no other page. The gate renders it for every route
+ * while the app is held, so a link would change the address and leave the
+ * person here; what it offers is a diagnostic action (open the log or crash
+ * folder) or a way to start. No plugin surface, no connector, no workflow,
+ * because those are exactly the subsystems that have not been cleared yet.
  */
 
 const STATUS_ICON = {
@@ -54,28 +56,48 @@ export interface SafeModeShellProps {
    * mode, whichever subsystem put the app here.
    */
   secretStoreNotice?: ReactNode
+  /** How the next start loads (ADR-0260 §4), owned by the recovery gate. */
+  startupCard?: ReactNode
+  /**
+   * The gate waits for the person to choose how to start. The startup card
+   * offers that choice, so no checkpoint offers a pending continuation.
+   */
+  awaitingChoice?: boolean
 }
 
-export function SafeModeShell({ state, probing, onRetry, secretStoreNotice }: SafeModeShellProps) {
+export function SafeModeShell({
+  state,
+  probing,
+  onRetry,
+  secretStoreNotice,
+  startupCard,
+  awaitingChoice = false,
+}: SafeModeShellProps) {
   const t = useTranslations("safeMode")
+  const [openFailed, setOpenFailed] = useState(false)
+  const openFolder = async (open: () => Promise<boolean>) => {
+    setOpenFailed(!(await open()))
+  }
   const suspect = state ? recoverySuspect(state) : undefined
   const checkpoints = state?.checkpoints?.length ? state.checkpoints : null
   // Cold boot resets checkpoints to pending while preserving the suspect.
   // Retry still re-runs the ordered sequence; pending never offers keep-off.
-  const pendingRetry =
-    checkpoints?.find(
-      (checkpoint) => checkpoint.status === "pending" && checkpoint.subsystem === suspect?.subsystem
-    )?.subsystem ??
-    (checkpoints?.some(
-      (checkpoint) =>
-        checkpoint.status === "failed" || state?.disabledSubsystems.includes(checkpoint.subsystem)
-    )
-      ? undefined
-      : RECOVERY_ORDER.find((subsystem) =>
-          checkpoints?.some(
-            (checkpoint) => checkpoint.subsystem === subsystem && checkpoint.status === "pending"
-          )
-        ))
+  const pendingRetry = awaitingChoice
+    ? undefined
+    : (checkpoints?.find(
+        (checkpoint) =>
+          checkpoint.status === "pending" && checkpoint.subsystem === suspect?.subsystem
+      )?.subsystem ??
+      (checkpoints?.some(
+        (checkpoint) =>
+          checkpoint.status === "failed" || state?.disabledSubsystems.includes(checkpoint.subsystem)
+      )
+        ? undefined
+        : RECOVERY_ORDER.find((subsystem) =>
+            checkpoints?.some(
+              (checkpoint) => checkpoint.subsystem === subsystem && checkpoint.status === "pending"
+            )
+          )))
 
   return (
     <main className="mx-auto flex min-h-svh w-full max-w-3xl flex-col gap-6 px-4 pt-20 pb-10">
@@ -91,6 +113,8 @@ export function SafeModeShell({ state, probing, onRetry, secretStoreNotice }: Sa
       </header>
 
       {secretStoreNotice}
+
+      {startupCard}
 
       {suspect ? (
         <Card>
@@ -127,6 +151,9 @@ export function SafeModeShell({ state, probing, onRetry, secretStoreNotice }: Sa
             checkpoints.map((checkpoint) => {
               const Icon = STATUS_ICON[checkpoint.status]
               const disabled = state?.disabledSubsystems.includes(checkpoint.subsystem) ?? false
+              // Only some subsystems stay off when kept off; the rest only
+              // skip their check (lib/recovery/keep-off.ts).
+              const keepOff = KEEP_OFF_EFFECT[checkpoint.subsystem]
               return (
                 <div
                   key={checkpoint.subsystem}
@@ -147,7 +174,7 @@ export function SafeModeShell({ state, probing, onRetry, secretStoreNotice }: Sa
                   ) : null}
                   {disabled ? (
                     <Badge variant="secondary" className="text-[10px]">
-                      {t("status.disabled")}
+                      {keepOff === "held" ? t("status.disabled") : t("status.checkSkipped")}
                     </Badge>
                   ) : null}
                   {checkpoint.status === "failed" ||
@@ -162,14 +189,16 @@ export function SafeModeShell({ state, probing, onRetry, secretStoreNotice }: Sa
                       >
                         {t("actions.retry")}
                       </Button>
-                      {disabled || checkpoint.status !== "failed" ? null : (
+                      {disabled ||
+                      checkpoint.status !== "failed" ||
+                      keepOff === "unavailable" ? null : (
                         <Button
                           size="sm"
                           variant="ghost"
                           disabled={probing}
                           onClick={() => onRetry(checkpoint.subsystem, "keep-disabled")}
                         >
-                          {t("actions.keepDisabled")}
+                          {keepOff === "held" ? t("actions.keepDisabled") : t("actions.skipCheck")}
                         </Button>
                       )}
                     </div>
@@ -188,16 +217,25 @@ export function SafeModeShell({ state, probing, onRetry, secretStoreNotice }: Sa
           <CardTitle className="text-base">{t("available.title")}</CardTitle>
           <CardDescription>{t("available.description")}</CardDescription>
         </CardHeader>
-        <CardContent className="flex flex-wrap gap-2">
-          <Button asChild variant="outline" size="sm">
-            <Link href="/logs">{t("available.logs")}</Link>
-          </Button>
-          <Button asChild variant="outline" size="sm">
-            <Link href={settingsHref("data")}>{t("available.backup")}</Link>
-          </Button>
-          <Button asChild variant="outline" size="sm">
-            <Link href={settingsHref("about")}>{t("available.about")}</Link>
-          </Button>
+        <CardContent className="space-y-2">
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void openFolder(openNativeLogDirectory)}
+            >
+              {t("available.logsFolder")}
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => void openFolder(openCrashReportDir)}>
+              {t("available.crashFolder")}
+            </Button>
+          </div>
+          {openFailed ? (
+            <p role="alert" className="text-destructive text-xs">
+              {t("available.openFailed")}
+            </p>
+          ) : null}
+          <p className="text-muted-foreground text-xs">{t("available.afterStart")}</p>
         </CardContent>
       </Card>
 

@@ -22,6 +22,7 @@
     "released": "This start still skips it. It loads the next time Cognia starts.",
     "skipOnce": "This plugin was still starting when the previous start failed, so this start skipped it. It loads again on the next start, on its own, so it cannot take other plugins down with it.",
     "userPluginsHeld": {
+      "keptOff": "Plugins were kept off on the diagnostics screen, so every plugin that is not built in stays off until they are turned back on.",
       "launchArg": "Cognia was started with an option that skips every plugin that is not built in.",
       "minimal": "The startup policy file could not be trusted, so this start skips every plugin that is not built in.",
       "oneShot": "This start was asked to skip every plugin that is not built in. They load again on the next start.",

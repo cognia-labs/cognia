@@ -11,6 +11,7 @@ import { ensureSpeechProviderKeys } from "@/lib/speech/provider-keys"
 import {
   getRecoveryBoot,
   getRecoveryState,
+  getStartupStatus,
   recordRecoveryCheckpoint,
   retryRecoverySubsystem,
   sendRecoveryHeartbeat,
@@ -46,6 +47,13 @@ export interface RecoveryGate {
   /** True while the probe sequence is running. */
   probing: boolean
   retry: (subsystem: RecoverySubsystem, action?: RecoveryRetryAction) => Promise<void>
+  /**
+   * The diagnostics shell is waiting for the person to choose how to start:
+   * the cause is unknown, so no check runs on its own (ADR-0260 §3).
+   */
+  choiceRequired: boolean
+  /** Run the checks now and start the app once they all pass. */
+  start: () => Promise<void>
   refresh: () => Promise<void>
   /** The encrypted secret store's state, settled natively at cold boot. */
   secretStore: SecretStoreReadiness
@@ -150,6 +158,20 @@ async function reloadSpeechKeysAfterUnlock(): Promise<void> {
  * stored row discovery has since refreshed — can ever be noticed. Holding it
  * instead made a single failed check a safe mode no restart could leave.
  */
+/**
+ * Whether a start that opened the diagnostics shell has an unknown cause:
+ * no suspect subsystem, and nothing the startup policy holds for it (a
+ * suspected plugin, safe boot, a one-shot skip). The read-only checks of such
+ * a start pass, and mounting the app would repeat whatever took it down, so
+ * the person chooses: start normally, or skip user plugins and start
+ * (ADR-0260 §3). A policy that cannot be read counts as holding nothing.
+ */
+async function causeIsUnknown(state: RecoveryStateV1): Promise<boolean> {
+  if (state.suspectSubsystem) return false
+  const decision = (await getStartupStatus().catch(() => null))?.decision
+  return !decision || (!decision.skipUserPlugins && decision.plugins.length === 0)
+}
+
 function holdsSuspectForOperator(state: RecoveryStateV1): boolean {
   const suspect = state.suspectSubsystem
   if (!suspect || state.disabledSubsystems.includes(suspect)) return false
@@ -181,6 +203,7 @@ export function useRecoveryGate(options: UseRecoveryGateOptions = {}): RecoveryG
   const [boot, setBoot] = useState<RecoveryBoot | null>(null)
   const [state, setState] = useState<RecoveryStateV1 | null>(null)
   const [probing, setProbing] = useState(false)
+  const [choiceRequired, setChoiceRequired] = useState(false)
   const sequenceRunning = useRef(false)
   const secretStore = useSyncExternalStore(
     subscribeSecretStoreReadiness,
@@ -289,6 +312,10 @@ export function useRecoveryGate(options: UseRecoveryGateOptions = {}): RecoveryG
       if (cancelled) return
       if (current) setState(current)
       if (decision.requiresSafeShell && current && holdsSuspectForOperator(current)) return
+      if (decision.requiresSafeShell && current && (await causeIsUnknown(current))) {
+        if (!cancelled) setChoiceRequired(true)
+        return
+      }
       if (cancelled) return
       void runSequence(current)
     })()
@@ -320,10 +347,20 @@ export function useRecoveryGate(options: UseRecoveryGateOptions = {}): RecoveryG
 
   const retry = useCallback(
     async (subsystem: RecoverySubsystem, action: RecoveryRetryAction = "retry") => {
+      setChoiceRequired(false)
       await runSequence(null, { subsystem, action })
     },
     [runSequence]
   )
+
+  const start = useCallback(async () => {
+    setChoiceRequired(false)
+    // Read again: the person may have kept a subsystem off or changed the
+    // startup policy since the shell opened.
+    const latest = await getRecoveryState()
+    if (latest) setState(latest)
+    await runSequence(latest)
+  }, [runSequence])
 
   // Consumers of stored credentials that live above/beside the app tree and
   // are not re-mounted by an unlock: re-apply them when the store recovers.
@@ -365,6 +402,8 @@ export function useRecoveryGate(options: UseRecoveryGateOptions = {}): RecoveryG
     state,
     probing,
     retry,
+    choiceRequired,
+    start,
     refresh,
     secretStore,
     unlockingSecretStore,

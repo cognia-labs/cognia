@@ -14,8 +14,8 @@ use crate::recovery::{
 use crate::recovery_store::RecoveryStore;
 use crate::spool::{FileSpool, SpoolLimits};
 use crate::startup_policy::{
-    ActivationMark, LaunchOverrides, PluginHoldState, PolicyActor, StartupDecision, StartupPolicy,
-    StartupPolicyRequest,
+    ActivationMark, LaunchOverrides, PluginHoldState, PolicyActor, SkipReason, StartupDecision,
+    StartupPolicy, StartupPolicyRequest,
 };
 use crate::startup_policy_store::{StartupPolicyError, StartupPolicyRuntime, StartupStatus};
 use crate::writer::{EventRequest, ObservabilityWriter, WriterIdentity};
@@ -455,10 +455,10 @@ impl RecoveryController {
     pub fn begin_plugin_boot(&self) -> StartupDecision {
         let boot_id = uuid::Uuid::new_v4().to_string();
         let overrides = self.launch_overrides();
-        let decision = match &self.startup {
+        let decision = self.with_kept_off_plugins(match &self.startup {
             Some(startup) => startup.begin_boot(&boot_id, &overrides, now_ms()),
             None => StartupPolicy::default().decision(&boot_id, &overrides),
-        };
+        });
         *self
             .plugin_boot
             .lock()
@@ -482,8 +482,31 @@ impl RecoveryController {
         decision
     }
 
+    /// A plugins subsystem the person kept off in the diagnostics shell holds
+    /// every user plugin, on every start, until they retry its check. Without
+    /// this the shell's "Kept off" was a label: the plugin manager reads only
+    /// the decision (ADR-0260 ledger D9).
+    fn with_kept_off_plugins(&self, mut decision: StartupDecision) -> StartupDecision {
+        if !decision.skip_user_plugins
+            && self
+                .snapshot()
+                .disabled_subsystems
+                .contains(&RecoverySubsystem::Plugins)
+        {
+            decision.skip_user_plugins = true;
+            decision.skip_user_plugins_reason = Some(SkipReason::KeptOff);
+        }
+        decision
+    }
+
     /// The current boot's decision and the policy, without claiming anything.
     pub fn startup_status(&self) -> StartupStatus {
+        let mut status = self.startup_status_from_policy();
+        status.decision = self.with_kept_off_plugins(status.decision);
+        status
+    }
+
+    fn startup_status_from_policy(&self) -> StartupStatus {
         let boot = self.current_plugin_boot();
         let overrides = self.launch_overrides();
         match &self.startup {
@@ -974,6 +997,47 @@ mod tests {
             .apply_startup_request(&actor, StartupPolicyRequest::EnterSafeBoot, None)
             .unwrap();
         assert_eq!(first.revision, again.revision);
+    }
+
+    #[test]
+    fn kept_off_plugins_hold_every_user_plugin_until_retried() {
+        let dir = TempDir::new().expect("tempdir");
+        let recovery = controller(&dir, "build-1");
+        recovery.record_start(true);
+        recovery.keep_disabled(RecoverySubsystem::Plugins);
+        let decision = recovery.begin_plugin_boot();
+        assert!(decision.skip_user_plugins);
+        assert_eq!(decision.skip_user_plugins_reason, Some(SkipReason::KeptOff));
+        assert_eq!(
+            recovery.startup_status().decision.skip_user_plugins_reason,
+            Some(SkipReason::KeptOff)
+        );
+        drop(recovery);
+
+        // It outlives the process, like the choice it records.
+        let next = controller(&dir, "build-1");
+        next.record_start(true);
+        assert!(next.begin_plugin_boot().skip_user_plugins);
+        next.retry(RecoverySubsystem::Plugins);
+        let released = next.begin_plugin_boot();
+        assert!(!released.skip_user_plugins);
+        assert_eq!(released.skip_user_plugins_reason, None);
+    }
+
+    #[test]
+    fn a_stronger_skip_keeps_its_own_reason_over_kept_off_plugins() {
+        let dir = TempDir::new().expect("tempdir");
+        let recovery = controller(&dir, "build-1");
+        recovery.record_start(true);
+        recovery.keep_disabled(RecoverySubsystem::Plugins);
+        let actor = PolicyActor::new(crate::startup_policy::PolicyEntry::Shell, None, now_ms());
+        recovery
+            .apply_startup_request(&actor, StartupPolicyRequest::EnterSafeBoot, None)
+            .unwrap();
+        assert_eq!(
+            recovery.begin_plugin_boot().skip_user_plugins_reason,
+            Some(SkipReason::SafeBoot)
+        );
     }
 
     #[test]

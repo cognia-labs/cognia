@@ -3,7 +3,9 @@
 import type { ReactNode } from "react"
 
 import { useRecoveryGate } from "@/hooks/recovery/use-recovery-gate"
+import { SafeBootBanner } from "@/components/recovery/safe-boot-banner"
 import { SafeModeShell } from "@/components/recovery/safe-mode-shell"
+import { SafeModeStartupCard } from "@/components/recovery/safe-mode-startup-card"
 import { SecretStoreLockedNotice } from "@/components/recovery/secret-store-locked-notice"
 import { PageLoading } from "@/components/ui/loading-states"
 
@@ -25,6 +27,8 @@ export function RecoveryBootGate({ children }: { children: ReactNode }) {
     state,
     probing,
     retry,
+    choiceRequired,
+    start,
     secretStore,
     unlockingSecretStore,
     secretStoreUnlockFailed,
@@ -60,6 +64,10 @@ export function RecoveryBootGate({ children }: { children: ReactNode }) {
         probing={probing}
         onRetry={retry}
         secretStoreNotice={secretStoreNotice()}
+        awaitingChoice={choiceRequired}
+        startupCard={
+          <SafeModeStartupCard choiceRequired={choiceRequired} probing={probing} onStart={start} />
+        }
       />
     )
   }
@@ -67,6 +75,13 @@ export function RecoveryBootGate({ children }: { children: ReactNode }) {
   return (
     <>
       {children}
+      {/* ADR-0260 §4: this start held every plugin that is not built in.
+       * Bottom-left, so it never covers the secure-storage notice. */}
+      <SafeBootBanner
+        pluginsKeptOff={state?.disabledSubsystems.includes("plugins") ?? false}
+        onTurnPluginsBackOn={() => retry("plugins")}
+        className="fixed inset-x-4 bottom-4 z-50 mx-auto max-w-xl shadow-(--elevation-3) sm:inset-x-auto sm:left-4"
+      />
       {secretStoreNotice(
         "fixed inset-x-4 bottom-4 z-50 mx-auto max-w-xl shadow-(--elevation-3) sm:inset-x-auto sm:right-4"
       )}

@@ -38130,6 +38130,7 @@
         "released": "This start still skips it. It loads the next time Cognia starts.",
         "skipOnce": "This plugin was still starting when the previous start failed, so this start skipped it. It loads again on the next start, on its own, so it cannot take other plugins down with it.",
         "userPluginsHeld": {
+          "keptOff": "Plugins were kept off on the diagnostics screen, so every plugin that is not built in stays off until they are turned back on.",
           "launchArg": "Cognia was started with an option that skips every plugin that is not built in.",
           "minimal": "The startup policy file could not be trusted, so this start skips every plugin that is not built in.",
           "oneShot": "This start was asked to skip every plugin that is not built in. They load again on the next start.",
@@ -43626,14 +43627,44 @@
   "safeMode": {
     "actions": {
       "keepDisabled": "Keep off",
-      "retry": "Retry"
+      "retry": "Retry",
+      "skipCheck": "Skip this check"
     },
     "available": {
-      "about": "About and reset",
-      "backup": "Backup and export",
-      "description": "Your local data stays readable, and you can export a report or a backup before trying again.",
-      "logs": "Open logs and crash reports",
+      "afterStart": "To reach backup and settings safely, skip user plugins and start.",
+      "crashFolder": "Open the crash reports folder",
+      "description": "Your local data stays on this device. Logs and crash reports open from here; backup, export and settings open once the app has started.",
+      "logsFolder": "Open the log folder",
+      "openFailed": "The folder could not be opened.",
       "title": "Available while in diagnostics mode"
+    },
+    "banner": {
+      "actions": {
+        "leaveSafeBoot": "Leave safe boot",
+        "resetPolicy": "Move the policy file aside",
+        "resumeTasks": "Resume automatic tasks",
+        "turnPluginsBackOn": "Turn plugins back on"
+      },
+      "appliesNextStart": "Changes apply the next time Cognia starts.",
+      "body": {
+        "keptOff": "You kept plugins off on the diagnostics screen. Plugins that are not built in stay off until you turn them back on.",
+        "launchArg": "Cognia was started with an option that turns off plugins that are not built in. They load when it starts without it.",
+        "minimal": "The startup policy file could not be trusted, so plugins that are not built in stay off until it is moved aside.",
+        "oneShot": "This start skipped plugins that are not built in. They load again on the next start.",
+        "safeBoot": "Plugins that are not built in stay off on every start until you leave safe boot."
+      },
+      "dismiss": "Hide until the next start",
+      "error": "The change was not applied: {error}",
+      "openPlugins": "Open plugins",
+      "replaysHeld": "Interrupted automatic tasks are paused until you resume them.",
+      "returnNextStart": "This start still runs without plugins that are not built in. They load again the next time Cognia starts.",
+      "title": {
+        "keptOff": "Plugins are kept off",
+        "launchArg": "Plugins are turned off for this start",
+        "minimal": "Plugins are off: the startup policy cannot be trusted",
+        "oneShot": "Started without user plugins",
+        "safeBoot": "Safe boot is on"
+      }
     },
     "buildFooter": "Build {buildId}",
     "checkpoints": {
@@ -43651,7 +43682,62 @@
       "unlock": "Unlock",
       "unlocking": "Unlocking…"
     },
+    "startup": {
+      "actions": {
+        "leaveSafeBoot": "Leave safe boot",
+        "quarantine": "Quarantine",
+        "resetPolicy": "Move the policy file aside",
+        "resumeTasks": "Resume automatic tasks",
+        "skipUserPlugins": "Skip user plugins and start",
+        "startNormally": "Start normally"
+      },
+      "audit": {
+        "change": {
+          "launchOverride": "Started with an option that turns plugins off",
+          "oneShotsConsumed": "A start used its one-time skips",
+          "quarantined": "Quarantined {plugin}",
+          "released": "Released {plugin}",
+          "replaysResumed": "Resumed automatic tasks",
+          "safeBootEntered": "Turned safe boot on",
+          "safeBootLeft": "Left safe boot",
+          "skipPluginOnce": "Skip {plugin} on the next start",
+          "skipUserPluginsOnce": "Skip user plugins on the next start",
+          "suspectRecorded": "{plugin} was starting when Cognia failed"
+        },
+        "empty": "No changes yet.",
+        "entry": {
+          "automatic": "Automatic",
+          "boot": "Start",
+          "cli": "Command line",
+          "launchArg": "Launch option",
+          "shell": "Diagnostics screen",
+          "socket": "Host service",
+          "tray": "Tray menu"
+        },
+        "entryBy": "{entry} · {actor}",
+        "title": "Recent changes"
+      },
+      "description": "Choose what the next start loads. Every change is recorded below.",
+      "error": "The change was not applied: {error}",
+      "hold": {
+        "pendingQuarantine": "Waiting for your decision",
+        "quarantined": "Quarantined",
+        "skipOnce": "Skipped on this start"
+      },
+      "replaysHeld": "Interrupted automatic tasks are paused until you resume them.",
+      "safeBoot": "Safe boot is on: plugins that are not built in stay off on every start until you leave it.",
+      "suspects": {
+        "history": "Named by {count, plural, one {# failed start} other {# failed starts}}",
+        "note": "A quarantined plugin stays off until you release it on the plugins page.",
+        "title": "Plugins that were starting when Cognia failed"
+      },
+      "title": "How to start",
+      "unavailable": "The startup policy could not be read, so plugins cannot be skipped from here. Run cognia recovery skip --all, or start Cognia with --disable-plugins.",
+      "unknownCause": "No subsystem or plugin was found to be the cause, so Cognia waits for you. Starting the same way may fail again; skipping user plugins is the safer choice.",
+      "untrusted": "The startup policy file cannot be trusted, so every start skips plugins that are not built in. Move it aside to start from a fresh policy; the old file is kept beside it."
+    },
     "status": {
+      "checkSkipped": "Check skipped",
       "disabled": "Kept off",
       "failed": "Failed",
       "passed": "Passed",

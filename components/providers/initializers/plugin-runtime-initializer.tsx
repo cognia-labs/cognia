@@ -245,5 +245,8 @@ async function desktopStartupAdmission(): Promise<StartupAdmissionPort | undefin
     await import("@/lib/tauri/recovery")
   const decision = await beginStartupBoot()
   if (!decision) return undefined
+  // The safe-boot banner says what this start held from the claimed decision.
+  const { recordClaimedStartupDecision } = await import("@/hooks/recovery/use-startup-policy")
+  recordClaimedStartupDecision(decision)
   return { decision, mark: markPluginActivation, finish: finishStartupBoot }
 }

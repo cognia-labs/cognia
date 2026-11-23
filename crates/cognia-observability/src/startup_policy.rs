@@ -797,6 +797,10 @@ pub enum SkipReason {
     OneShot,
     LaunchArg,
     Minimal,
+    /// A person kept the plugins subsystem off in the diagnostics shell. The
+    /// recovery controller adds it from `recovery-state.json`; the policy file
+    /// never produces it. Lasts until the plugins check is retried.
+    KeptOff,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

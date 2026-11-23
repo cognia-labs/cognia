@@ -9,6 +9,14 @@ import messages from "@/i18n/messages/en.json"
 import { SAFE_MODE_SUBSYSTEMS, SafeModeShell } from "./safe-mode-shell"
 
 jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn(() => false) }))
+const mockOpenLogs = jest.fn(async () => true)
+const mockOpenCrashes = jest.fn(async () => true)
+jest.mock("@/lib/native/native-logging", () => ({
+  openNativeLogDirectory: () => mockOpenLogs(),
+}))
+jest.mock("@/lib/native/crash-reports", () => ({
+  openCrashReportDir: () => mockOpenCrashes(),
+}))
 const isTauriMock = (jest.requireMock("@/lib/tauri") as { isTauri: jest.Mock }).isTauri
 const minimize = jest.fn().mockResolvedValue(undefined)
 const toggleMaximize = jest.fn().mockResolvedValue(undefined)
@@ -53,6 +61,8 @@ function renderShell(props: Partial<React.ComponentProps<typeof SafeModeShell>> 
         probing={props.probing ?? false}
         onRetry={onRetry}
         secretStoreNotice={props.secretStoreNotice}
+        startupCard={props.startupCard}
+        awaitingChoice={props.awaitingChoice}
       />
     </NextIntlClientProvider>
   )
@@ -198,20 +208,107 @@ describe("SafeModeShell", () => {
     expect(screen.getByLabelText(messages.safeMode.checkpoints.running)).toBeInTheDocument()
   })
 
-  it("links only to surfaces that are safe without the held-back subsystems", () => {
+  // The gate renders this shell for every route, so a link would change the
+  // address and leave the person here. It opens folders instead.
+  it("opens the log and crash folders instead of linking to pages it cannot leave for", async () => {
+    const user = userEvent.setup()
     renderShell()
-    expect(screen.getByRole("link", { name: messages.safeMode.available.logs })).toHaveAttribute(
-      "href",
-      "/logs"
+    expect(screen.queryByRole("link")).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: messages.safeMode.available.logsFolder }))
+    await user.click(screen.getByRole("button", { name: messages.safeMode.available.crashFolder }))
+    expect(mockOpenLogs).toHaveBeenCalledTimes(1)
+    expect(mockOpenCrashes).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    expect(screen.getByText(messages.safeMode.available.afterStart)).toBeInTheDocument()
+  })
+
+  it("says so when a folder could not be opened", async () => {
+    const user = userEvent.setup()
+    mockOpenLogs.mockResolvedValueOnce(false)
+    renderShell()
+    await user.click(screen.getByRole("button", { name: messages.safeMode.available.logsFolder }))
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      messages.safeMode.available.openFailed
     )
-    expect(screen.getByRole("link", { name: messages.safeMode.available.backup })).toHaveAttribute(
-      "href",
-      "/settings?section=data"
+  })
+
+  describe("keep-off says what it does (ADR-0260 D9)", () => {
+    const failed = (subsystem: (typeof RECOVERY_ORDER)[number]) =>
+      state({ checkpoints: [{ subsystem, status: "failed" }] })
+
+    it.each(["plugins", "sidecar"] as const)("keeps %s off", async (subsystem) => {
+      const user = userEvent.setup()
+      const { onRetry } = renderShell({ state: failed(subsystem) })
+      await user.click(screen.getByRole("button", { name: messages.safeMode.actions.keepDisabled }))
+      expect(onRetry).toHaveBeenCalledWith(subsystem, "keep-disabled")
+    })
+
+    it.each(["connectors", "workflow", "external-agent"] as const)(
+      "only skips the %s check, and says so",
+      async (subsystem) => {
+        const user = userEvent.setup()
+        const { onRetry } = renderShell({ state: failed(subsystem) })
+        expect(
+          screen.queryByRole("button", { name: messages.safeMode.actions.keepDisabled })
+        ).not.toBeInTheDocument()
+        await user.click(screen.getByRole("button", { name: messages.safeMode.actions.skipCheck }))
+        expect(onRetry).toHaveBeenCalledWith(subsystem, "keep-disabled")
+      }
     )
-    expect(screen.getByRole("link", { name: messages.safeMode.available.about })).toHaveAttribute(
-      "href",
-      "/settings?section=about"
-    )
+
+    it("labels a skipped check apart from a subsystem kept off", () => {
+      renderShell({
+        state: state({
+          disabledSubsystems: ["plugins", "workflow"],
+          checkpoints: [
+            { subsystem: "plugins", status: "skipped" },
+            { subsystem: "workflow", status: "skipped" },
+          ],
+        }),
+      })
+      expect(screen.getByText(messages.safeMode.status.disabled)).toBeInTheDocument()
+      expect(screen.getByText(messages.safeMode.status.checkSkipped)).toBeInTheDocument()
+    })
+
+    it("never offers to run without the database", () => {
+      renderShell({ state: failed("database") })
+      expect(
+        screen.getByRole("button", { name: messages.safeMode.actions.retry })
+      ).toBeInTheDocument()
+      expect(
+        screen.queryByRole("button", { name: messages.safeMode.actions.keepDisabled })
+      ).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole("button", { name: messages.safeMode.actions.skipCheck })
+      ).not.toBeInTheDocument()
+    })
+  })
+
+  it("renders the gate's startup card above the suspect", () => {
+    renderShell({
+      state: state({ suspectSubsystem: "plugins" }),
+      startupCard: <p data-testid="startup-card">start</p>,
+    })
+    const card = screen.getByTestId("startup-card")
+    const suspect = screen.getByText(messages.safeMode.suspect.title)
+    expect(card.compareDocumentPosition(suspect) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it("leaves starting to the startup card while the gate waits for a choice", () => {
+    renderShell({ state: state(), awaitingChoice: true })
+    expect(
+      screen.queryByRole("button", { name: messages.safeMode.actions.retry })
+    ).not.toBeInTheDocument()
+  })
+
+  it("still offers a failed check's retry while the gate waits for a choice", () => {
+    renderShell({
+      state: state({ checkpoints: [{ subsystem: "workflow", status: "failed" }] }),
+      awaitingChoice: true,
+    })
+    expect(
+      screen.getByRole("button", { name: messages.safeMode.actions.retry })
+    ).toBeInTheDocument()
   })
 
   it("shows the build the failure belongs to", () => {

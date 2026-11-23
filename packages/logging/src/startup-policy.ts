@@ -86,7 +86,12 @@ export interface StartupPolicy {
 /** `minimal`: the policy file could not be trusted, so everything is held. */
 export type StartupMode = "normal" | "safe" | "minimal"
 
-export type SkipReason = "safeBoot" | "oneShot" | "launchArg" | "minimal"
+/**
+ * Why a boot holds every user plugin. `keptOff`: a person kept the plugins
+ * subsystem off in the diagnostics shell; the recovery controller adds it
+ * from `recovery-state.json` and it lasts until the plugins check is retried.
+ */
+export type SkipReason = "safeBoot" | "oneShot" | "launchArg" | "minimal" | "keptOff"
 
 export type SkippedState = PluginHoldState | "launchArg"
 

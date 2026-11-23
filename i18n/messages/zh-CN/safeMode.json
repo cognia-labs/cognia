@@ -1,14 +1,44 @@
 {
   "actions": {
     "keepDisabled": "保持关闭",
-    "retry": "重试"
+    "retry": "重试",
+    "skipCheck": "跳过此项检查"
   },
   "available": {
-    "about": "关于与重置",
-    "backup": "备份与导出",
-    "description": "本地数据仍可读取，你可以在重试前导出诊断报告或备份。",
-    "logs": "打开日志与崩溃报告",
+    "afterStart": "如需安全地进入备份和设置，请先跳过用户插件并启动。",
+    "crashFolder": "打开崩溃报告文件夹",
+    "description": "本地数据仍保留在本机。可以在这里打开日志和崩溃报告；备份、导出和设置需要在应用启动后打开。",
+    "logsFolder": "打开日志文件夹",
+    "openFailed": "无法打开该文件夹。",
     "title": "诊断模式下仍可使用"
+  },
+  "banner": {
+    "actions": {
+      "leaveSafeBoot": "退出安全启动",
+      "resetPolicy": "移开策略文件",
+      "resumeTasks": "恢复自动任务",
+      "turnPluginsBackOn": "重新开启插件"
+    },
+    "appliesNextStart": "更改在 Cognia 下次启动时生效。",
+    "body": {
+      "keptOff": "你在诊断界面保持关闭了插件。非内置插件会一直保持关闭，直到你重新开启。",
+      "launchArg": "Cognia 以关闭非内置插件的选项启动。不带该选项启动时，它们会重新加载。",
+      "minimal": "启动策略文件不可信，因此非内置插件保持关闭，直到将该文件移开。",
+      "oneShot": "本次启动跳过了非内置插件，下次启动时会重新加载。",
+      "safeBoot": "在退出安全启动之前，每次启动都不加载非内置插件。"
+    },
+    "dismiss": "隐藏至下次启动",
+    "error": "更改未生效：{error}",
+    "openPlugins": "打开插件页",
+    "replaysHeld": "被中断的自动任务已暂停，恢复后才会继续。",
+    "returnNextStart": "本次启动仍不加载非内置插件，下次启动 Cognia 时会重新加载。",
+    "title": {
+      "keptOff": "插件保持关闭",
+      "launchArg": "本次启动已关闭插件",
+      "minimal": "插件已关闭：启动策略不可信",
+      "oneShot": "已跳过用户插件启动",
+      "safeBoot": "安全启动已开启"
+    }
   },
   "buildFooter": "构建 {buildId}",
   "checkpoints": {
@@ -26,7 +56,62 @@
     "failed": "解锁未成功。请在系统钥匙串对话框中允许访问后重试。",
     "region": "安全存储状态"
   },
+  "startup": {
+    "actions": {
+      "leaveSafeBoot": "退出安全启动",
+      "quarantine": "隔离",
+      "resetPolicy": "移开策略文件",
+      "resumeTasks": "恢复自动任务",
+      "skipUserPlugins": "跳过用户插件并启动",
+      "startNormally": "正常启动"
+    },
+    "audit": {
+      "change": {
+        "launchOverride": "以关闭插件的选项启动",
+        "oneShotsConsumed": "一次启动用掉了一次性跳过",
+        "quarantined": "已隔离 {plugin}",
+        "released": "已解除 {plugin}",
+        "replaysResumed": "已恢复自动任务",
+        "safeBootEntered": "已开启安全启动",
+        "safeBootLeft": "已退出安全启动",
+        "skipPluginOnce": "下次启动跳过 {plugin}",
+        "skipUserPluginsOnce": "下次启动跳过用户插件",
+        "suspectRecorded": "Cognia 启动失败时 {plugin} 正在启动"
+      },
+      "empty": "暂无更改。",
+      "entry": {
+        "automatic": "自动",
+        "boot": "启动",
+        "cli": "命令行",
+        "launchArg": "启动参数",
+        "shell": "诊断界面",
+        "socket": "Host 服务",
+        "tray": "托盘菜单"
+      },
+      "entryBy": "{entry} · {actor}",
+      "title": "最近的更改"
+    },
+    "description": "选择下次启动加载哪些内容。每项更改都会记录在下方。",
+    "error": "更改未生效：{error}",
+    "hold": {
+      "pendingQuarantine": "等待你的决定",
+      "quarantined": "已隔离",
+      "skipOnce": "本次启动已跳过"
+    },
+    "replaysHeld": "被中断的自动任务已暂停，恢复后才会继续。",
+    "safeBoot": "安全启动已开启：在退出之前，每次启动都不加载非内置插件。",
+    "suspects": {
+      "history": "在 {count} 次失败启动中被记录",
+      "note": "被隔离的插件会保持关闭，直到你在插件页解除。",
+      "title": "Cognia 启动失败时正在启动的插件"
+    },
+    "title": "如何启动",
+    "unavailable": "无法读取启动策略，因此无法在这里跳过插件。请运行 cognia recovery skip --all，或以 --disable-plugins 启动 Cognia。",
+    "unknownCause": "未能定位到原因所在的子系统或插件，因此 Cognia 在等待你的选择。按原方式启动可能再次失败，跳过用户插件更稳妥。",
+    "untrusted": "启动策略文件不可信，因此每次启动都会跳过非内置插件。将它移开即可从新的策略开始，旧文件会保留在旁边。"
+  },
   "status": {
+    "checkSkipped": "已跳过检查",
     "disabled": "保持关闭",
     "failed": "未通过",
     "passed": "已通过",
