@@ -287,10 +287,22 @@ export function stripDispatches(text: string): string {
 export const MAX_SUPERVISOR_ROUNDS = 2
 
 /**
- * The supervisor's second-round prompt: what each dispatched member replied,
- * and the instruction to answer the user without dispatching again.
+ * The supervisor's second-round system addendum: the instruction to answer
+ * the user without dispatching again. What the members replied reaches it in
+ * the room record ({@link buildDispatchResultsSection}).
  */
 export function buildSynthesisAddendum(results: { name: string; reply: string }[]): string {
+  if (results.length === 0) return ""
+  return "Synthesize a final answer for the user from the dispatch results in the room record. Do NOT emit any further <dispatch> tags."
+}
+
+/**
+ * The dispatched members' replies, for the synthesis round's room record
+ * (`buildTeamTranscript`'s `appendix`). What they wrote is participants' text,
+ * so it reaches the supervisor as data in its turn, never in the system prompt
+ * beside {@link buildSynthesisAddendum}'s instruction (F18).
+ */
+export function buildDispatchResultsSection(results: { name: string; reply: string }[]): string {
   if (results.length === 0) return ""
   const lines = ["## Dispatch results"]
   for (const r of results) {
@@ -298,8 +310,6 @@ export function buildSynthesisAddendum(results: { name: string; reply: string }[
     const snippet = trimmed.length > 600 ? trimmed.slice(0, 600) + "…" : trimmed
     lines.push(`- ${r.name} replied: ${snippet}`)
   }
-  lines.push("")
-  lines.push("Synthesize a final answer for the user. Do NOT emit any further <dispatch> tags.")
   return lines.join("\n")
 }
 

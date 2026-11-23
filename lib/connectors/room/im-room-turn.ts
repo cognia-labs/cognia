@@ -32,6 +32,7 @@ import type { Character, Team, TeamMember } from "@cognia/agent-config-types"
 import {
   MAX_SUPERVISOR_ROUNDS,
   buildSupervisorRoster,
+  buildDispatchResultsSection,
   buildSynthesisAddendum,
   hasHandoffStopToken,
   holdReasonFor,
@@ -64,8 +65,14 @@ export interface ImRoomStep {
    * a dispatch and a synthesis carry their own instruction.
    */
   instruction: string | null
-  /** Extra system-prompt text for this step (the supervisor's roster, the synthesis). */
+  /** Extra system-prompt text for this step (the supervisor's roster, the synthesis instruction). */
   promptAddendum: string
+  /**
+   * Participants' text this step reads beyond the conversation: the dispatch
+   * results a synthesis answers from. It rides the room record in the step's
+   * prompt, never the system prompt (F18).
+   */
+  recordAppendix?: string
   /**
    * The step's place in the turn (`reply-1`, `dispatch-3`): with the
    * inbound message's id it names the member's run, and a replay of the turn
@@ -368,6 +375,7 @@ export class ImRoomTurn {
             character: supervisor,
             instruction: "Synthesize the final reply.",
             promptAddendum: buildSynthesisAddendum(this.dispatchedReplies),
+            recordAppendix: buildDispatchResultsSection(this.dispatchedReplies),
             stepKey: this.stepKeyFor("synthesis"),
           }
     )

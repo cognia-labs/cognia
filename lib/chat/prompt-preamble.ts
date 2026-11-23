@@ -70,7 +70,8 @@ const SECTION_ORDER: readonly PromptPreambleSectionKind[] = [
   "webSearch",
 ]
 
-function randomNonce(): string {
+/** A fresh tag nonce: text written before it was drawn cannot close an envelope early. */
+export function envelopeNonce(): string {
   const cryptoApi = globalThis.crypto as Crypto | undefined
   if (cryptoApi?.getRandomValues) {
     const bytes = new Uint8Array(6)
@@ -99,7 +100,7 @@ export interface ComposedTurnText {
 export function composeTurnText(
   typed: string,
   sections: readonly PromptPreambleSection[],
-  { nonce = randomNonce() }: { nonce?: string } = {}
+  { nonce = envelopeNonce() }: { nonce?: string } = {}
 ): ComposedTurnText {
   const present = SECTION_ORDER.flatMap((kind) =>
     sections.filter((s) => s.kind === kind && s.text.trim().length > 0)

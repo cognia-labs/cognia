@@ -66,6 +66,7 @@ import type { ApplyMemoryContextDeps } from "@/lib/memory/runtime/apply-memory-c
 import type { TwinDepsForBuild } from "@/lib/twin/runtime/build-deps"
 import { attachInteractiveGrounding } from "@/lib/rag/chat-grounding"
 import {
+  buildDispatchResultsSection,
   buildSupervisorRoster,
   buildSynthesisAddendum,
   MAX_SUPERVISOR_ROUNDS,
@@ -90,6 +91,7 @@ import {
 import {
   buildTeamTranscript,
   textFromParts,
+  withRoomRecord,
   type TeamTranscriptMessage,
 } from "@/lib/chat/team-transcript"
 import type { ContextRef } from "@/lib/chat/mentions/types"
@@ -281,6 +283,8 @@ interface RunMemberArgs {
   sub: string
   sendContent: SendContent
   promptAddendum?: string
+  /** Participants' text this turn reads beyond the conversation (the dispatch results). */
+  recordAppendix?: string
   messageMetadata?: Record<string, unknown>
   postProcessText?: (text: string) => string
   turnTwinDeps?: TwinDepsForBuild
@@ -1530,6 +1534,7 @@ export class RoomRunner {
       try {
         const roster = round === 1 ? buildSupervisorRoster(members, memberByCharId) : ""
         const synthesisHeader = round === 2 ? buildSynthesisAddendum(dispatchedReplies) : ""
+        const dispatchResults = round === 2 ? buildDispatchResultsSection(dispatchedReplies) : ""
         const promptAddendum = [roster, synthesisHeader]
           .filter((s) => s.trim().length > 0)
           .join("\n\n")
@@ -1545,6 +1550,7 @@ export class RoomRunner {
           sub,
           sendContent: trigger,
           promptAddendum,
+          recordAppendix: dispatchResults,
           messageMetadata: { supervisorRound: round },
           // Strip dispatch tags from EVERY supervisor round's visible reply.
           postProcessText: (text) => stripDispatches(text),
@@ -1635,6 +1641,7 @@ export class RoomRunner {
       sub,
       sendContent,
       promptAddendum,
+      recordAppendix,
       messageMetadata,
       postProcessText,
       turnTwinDeps,
@@ -1699,6 +1706,7 @@ export class RoomRunner {
       const roomSettings = resolveRoomSettings(session)
       const handoffTargets = memberByCharId.get(character.id)?.handoffTargets
       const transcript = buildTeamTranscript({
+        appendix: recordAppendix,
         messages: history.messages as unknown as TeamTranscriptMessage[],
         respondingCharacterId: character.id,
         members: members.map((member) => ({
@@ -1715,14 +1723,17 @@ export class RoomRunner {
             })
           : undefined,
       })
+      // The system prompt keeps what the host wrote; what people and
+      // participants wrote opens the member's turn as the room record (F18).
       const finalSystemPrompt = [
         baseOpts.systemPrompt,
         promptAddendum,
         buildRoomInstructionsSection(roomSettings.instructions),
-        transcript,
+        transcript.guide,
       ]
         .filter((p) => p && p.trim())
         .join("\n\n---\n\n")
+      const memberContent = withRoomRecord(sendContent, transcript.record)
       let opts: SendOptions = {
         ...baseOpts,
         ...(finalSystemPrompt ? { systemPrompt: finalSystemPrompt } : {}),
@@ -1772,7 +1783,7 @@ export class RoomRunner {
               exempt: true,
             },
             async () => {
-              await deps.ipc.sendPrompt(sub, sendContent, opts)
+              await deps.ipc.sendPrompt(sub, memberContent, opts)
               await done
             }
           )

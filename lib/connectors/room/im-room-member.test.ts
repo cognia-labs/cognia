@@ -94,8 +94,10 @@ describe("sanitizeRoomMessages", () => {
 })
 
 describe("buildImRoomMemberSection", () => {
-  it("puts the step's addendum, the room's instructions and the transcript in order", () => {
-    const section = buildImRoomMemberSection({
+  // F18: what group members and participants wrote is the step's record, in
+  // its prompt; the system section holds only what the host wrote.
+  it("puts the step's addendum, the room's instructions and the guide in order, the room in the record", () => {
+    const { section, record } = buildImRoomMemberSection({
       step: { character: ben, promptAddendum: "## Roster for the supervisor" },
       team: {
         members: [
@@ -120,16 +122,37 @@ describe("buildImRoomMemberSection", () => {
     const parts = section.split("\n\n---\n\n")
     expect(parts[0]).toBe("## Roster for the supervisor")
     expect(parts[1]).toBe("## Room instructions\n\nAnswer in one paragraph.")
-    expect(parts[2]).toContain("## Shared scratchpad")
-    expect(parts[2]).toContain("What should we ship?")
-    expect(parts[2]).toContain("Ana: The beta.")
+    expect(parts[2]).toContain("## Room conversation")
     // Ben may hand the floor to Ana only, and is told so.
-    expect(parts[2]).toContain("Ana")
-    expect(parts[2]).toContain("Lead")
+    expect(parts[2]).toContain("only to: Ana.")
+    for (const written of ["Ship date: Friday", "What should we ship?", "The beta."]) {
+      expect(section).not.toContain(written)
+    }
+    expect(record).toContain("## Shared scratchpad")
+    expect(record).toContain("What should we ship?")
+    expect(record).toContain("Ana: The beta.")
+    expect(record).toContain("Lead")
+  })
+
+  it("puts a synthesis step's dispatch results in the record", () => {
+    const { section, record } = buildImRoomMemberSection({
+      step: {
+        character: ana,
+        promptAddendum: "Synthesize a final answer for the user.",
+        recordAppendix: "## Dispatch results\n- Ben replied: Price it at $5",
+      },
+      team: { members: [{ characterId: ana.id }, { characterId: ben.id }] },
+      characters: [ana, ben],
+      messages: [from("Lee", "u-1", "Price this")],
+      instructions: "",
+      protection: false,
+    })
+    expect(section).not.toContain("Price it at $5")
+    expect(record).toContain("- Ben replied: Price it at $5")
   })
 
   it("leaves out what is empty", () => {
-    const section = buildImRoomMemberSection({
+    const { section } = buildImRoomMemberSection({
       step: { character: ana, promptAddendum: "" },
       team: { members: [{ characterId: ana.id }] },
       characters: [ana],

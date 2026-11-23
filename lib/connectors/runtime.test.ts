@@ -3973,6 +3973,17 @@ describe("installRuntime — ai-run (IM room bound to a character team, ADR-0177
   }
 
   type Call = { sessionId: string; prompt: unknown; options: Record<string, unknown> }
+  const ROOM_RECORD = /^<(room_record_[0-9a-z]+)>\n([\s\S]*?)\n<\/\1>(?:\n\n)?/
+  const promptText = (prompt: unknown): string =>
+    typeof prompt === "string"
+      ? prompt
+      : Array.isArray(prompt)
+        ? String((prompt.find((b) => b?.type === "text") as { text?: string })?.text ?? "")
+        : ""
+  /** The room record a member's prompt opens with (F18). */
+  const roomRecordOf = (prompt: unknown): string => ROOM_RECORD.exec(promptText(prompt))?.[2] ?? ""
+  /** A member's prompt without the room record in front of it. */
+  const roomTurnOf = (prompt: unknown): string => promptText(prompt).replace(ROOM_RECORD, "")
   function capture(
     answer: (
       call: Call,
@@ -4020,9 +4031,12 @@ describe("installRuntime — ai-run (IM room bound to a character team, ADR-0177
       expect(call.options.resumeSessionId).toBeUndefined()
       const tail = String(call.options.appendSystemPrompt)
       expect(tail).toContain("## Room instructions\n\nKeep it short.")
-      expect(tail).toContain("What should we ship?")
+      // What the group wrote is the member's record, in its prompt (F18).
+      expect(tail).not.toContain("What should we ship?")
+      expect(roomRecordOf(call.prompt)).toContain("What should we ship?")
     }
-    expect(String(calls[1]!.options.appendSystemPrompt)).toContain("Ana: Ship the beta.")
+    expect(String(calls[1]!.options.appendSystemPrompt)).not.toContain("Ship the beta.")
+    expect(roomRecordOf(calls[1]!.prompt)).toContain("Ana: Ship the beta.")
     expect(closeSession.mock.calls.map((args) => args[0])).toEqual(calls.map((c) => c.sessionId))
 
     expect(await outboundTexts()).toEqual([
@@ -4329,9 +4343,10 @@ describe("installRuntime — ai-run (IM room bound to a character team, ADR-0177
           : "It costs about 40."
     )
     await callHandler(roomEvent(), "ai-run")
-    expect(calls[1]!.prompt).toBe("Dispatch from supervisor:\nPrice the beta")
-    expect(calls[2]!.prompt).toBe("Synthesize the final reply.")
-    expect(String(calls[2]!.options.appendSystemPrompt)).toContain("Ben replied: About 40.")
+    expect(roomTurnOf(calls[1]!.prompt)).toBe("Dispatch from supervisor:\nPrice the beta")
+    expect(roomTurnOf(calls[2]!.prompt)).toBe("Synthesize the final reply.")
+    expect(String(calls[2]!.options.appendSystemPrompt)).not.toContain("About 40.")
+    expect(roomRecordOf(calls[2]!.prompt)).toContain("Ben replied: About 40.")
     expect(await outboundTexts()).toEqual([
       "**Ana**\n\nLet me check.",
       "**Ben**\n\nAbout 40.",

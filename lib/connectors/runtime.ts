@@ -120,6 +120,7 @@ import { assistantReplyToSegments } from "@/lib/connectors/a2ui-bridge/a2ui-to-s
 import { connectorVendor } from "@/lib/connectors/vendor-contribution"
 import { connectorTurnLane } from "./credential-lane"
 import { buildSteerPayload, steerBlocksOf } from "@/lib/chat/steer"
+import { withRoomRecord } from "@/lib/chat/team-transcript"
 import { deliveryTargetFromEvent } from "@/types/connectors/event"
 import { automatedTurnMetadata } from "@cognia/agent-config-types/automated-turn"
 import { automatedRoomTurnOf } from "./room/automated-room-turn"
@@ -651,6 +652,8 @@ interface ImRoomMemberRun {
   sessionId: string
   /** The step's system-prompt section (`buildImRoomMemberSection`). */
   section: string
+  /** The room record that opens the step's prompt (`buildImRoomMemberSection`, F18). */
+  record: string
   permissionCeiling: AgentPermissionCeiling
   /** The step's hand-off calls (`room_handoff_to_squad`), open while it runs. */
   handoff: ImRoomHandoffStep
@@ -3071,13 +3074,16 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             onContextRowsRead: rememberContextRows,
             consumer: { sessionId: runSessionId, executionRunId: executionIdentity.runId },
           })
-          const prompt = member?.step.instruction
+          const turnPrompt = member?.step.instruction
             ? member.step.instruction
             : event.channelData?.dispatchIntent === "steer-replay"
               ? buildSteerPayload([
                   { text: event.plainText, blocks: steerBlocksOf(contextualPrompt) },
                 ])
               : contextualPrompt
+          // A member reads the room from its record, in its prompt where the
+          // PII gate walks it with the rest, not from the system prompt (F18).
+          const prompt = member ? withRoomRecord(turnPrompt, member.record) : turnPrompt
           let captured: Awaited<ReturnType<RunAndCaptureFn>>
           try {
             const started = await startForCurrentSource(() => {
@@ -3740,7 +3746,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               roomSessionId: session.id,
               sourceMessageId: storedMsg.id,
               sessionId: memberSessionId,
-              section: buildImRoomMemberSection({
+              ...buildImRoomMemberSection({
                 step,
                 team: roomTeam.team,
                 characters: roomTeam.characters,

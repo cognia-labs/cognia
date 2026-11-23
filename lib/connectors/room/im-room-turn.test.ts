@@ -185,7 +185,11 @@ describe("ImRoomTurn: a supervisor team", () => {
     expect(steps[0]!.instruction).toBeNull()
     expect(steps[1]!.instruction).toBe("Dispatch from supervisor:\nPrice it")
     expect(steps[2]!.instruction).toBe("Synthesize the final reply.")
-    expect(steps[2]!.promptAddendum).toContain("Ben replied: About 40.")
+    // The replies are participants' text: the step's record carries them,
+    // its system addendum only the instruction (F18).
+    expect(steps[2]!.recordAppendix).toContain("Ben replied: About 40.")
+    expect(steps[2]!.promptAddendum).not.toContain("About 40.")
+    expect(steps[2]!.promptAddendum).toContain("Do NOT emit any further <dispatch> tags.")
     expect(room.end).toEqual({ kind: "done", autoStop: null })
     expect(
       visibleRoomReplyText(steps[0]!, 'Let me ask. <dispatch to="Ben">Price it</dispatch>')

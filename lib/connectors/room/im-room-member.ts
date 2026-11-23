@@ -45,7 +45,7 @@ export interface ImRoomReplyMetadata {
 }
 
 export interface ImRoomMemberSectionInput {
-  step: Pick<ImRoomStep, "character" | "promptAddendum">
+  step: Pick<ImRoomStep, "character" | "promptAddendum" | "recordAppendix">
   team: Pick<Team, "members" | "maxAutoRounds">
   characters: readonly Character[]
   /** The room session's rows, oldest first. */
@@ -57,12 +57,22 @@ export interface ImRoomMemberSectionInput {
   protection: boolean
 }
 
-/**
- * The system-prompt section one member step adds: the step's own addendum
- * (the supervisor's roster, a synthesis), the room's instructions, then the
- * transcript. Joined the way `RoomRunner` joins them.
- */
-export function buildImRoomMemberSection(input: ImRoomMemberSectionInput): string {
+/** What one member step adds to its run: system-prompt text and the room record for its prompt. */
+export interface ImRoomMemberSection {
+  /**
+   * The step's own addendum (the supervisor's roster, a synthesis
+   * instruction), the room's instructions, then how to read the record.
+   * Joined the way `RoomRunner` joins them.
+   */
+  section: string
+  /**
+   * The scratchpad, roster and conversation, opening the step's prompt
+   * (`withRoomRecord`): group members wrote it, so it is never system text (F18).
+   */
+  record: string
+}
+
+export function buildImRoomMemberSection(input: ImRoomMemberSectionInput): ImRoomMemberSection {
   const { step, team, characters } = input
   const slots = new Map<string, TeamMember>(team.members.map((slot) => [slot.characterId, slot]))
   const members = team.members.flatMap((slot) => {
@@ -72,6 +82,7 @@ export function buildImRoomMemberSection(input: ImRoomMemberSectionInput): strin
   const handoffTargets = slots.get(step.character.id)?.handoffTargets
   const transcript = buildTeamTranscript({
     messages: sanitizeRoomMessages(input.messages, input.protection),
+    appendix: step.recordAppendix,
     respondingCharacterId: step.character.id,
     members,
     scratchpad: input.scratchpad,
@@ -83,9 +94,16 @@ export function buildImRoomMemberSection(input: ImRoomMemberSectionInput): strin
         })
       : undefined,
   })
-  return [step.promptAddendum, buildRoomInstructionsSection(input.instructions), transcript]
-    .filter((part) => part && part.trim())
-    .join("\n\n---\n\n")
+  return {
+    section: [
+      step.promptAddendum,
+      buildRoomInstructionsSection(input.instructions),
+      transcript.guide,
+    ]
+      .filter((part) => part && part.trim())
+      .join("\n\n---\n\n"),
+    record: transcript.record,
+  }
 }
 
 /**
