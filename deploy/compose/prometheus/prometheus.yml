@@ -1,5 +1,6 @@
 # Prometheus scrape config for the self-host compose suite (ADR-0059 D9).
 # Mounted by the `observability` profile:
+#   ./metrics-operator-token.sh   # once: the cognia-server scrape bearer
 #   docker compose --profile server --profile observability up -d
 global:
   scrape_interval: 30s

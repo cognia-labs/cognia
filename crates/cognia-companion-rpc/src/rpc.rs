@@ -3412,7 +3412,7 @@ pub async fn rpc_handler(
     })?;
 
     // Dispatch.
-    let dispatched = dispatch(
+    let result = dispatch(
         &name,
         args,
         &state,
@@ -3424,9 +3424,7 @@ pub async fn rpc_handler(
         // so it gets the plane that discloses nothing.
         cognia_companion::remote_execution::ExecutionPlane::Network,
     )
-    .await;
-    cognia_companion::metrics::record_rpc_call(dispatched.is_ok());
-    let result = dispatched?;
+    .await?;
 
     // Commit the result (non-read-only + idempotency key present).
     if !is_read_only {
@@ -3463,7 +3461,7 @@ pub async fn dispatch_canonical(
     let host = host.ok_or_else(|| {
         RpcError::service_unavailable("app_handle not available (test mode)".to_string())
     })?;
-    let result = dispatch(
+    dispatch(
         name,
         args,
         state,
@@ -3473,9 +3471,7 @@ pub async fn dispatch_canonical(
         Some(&ctx.scope),
         plane,
     )
-    .await;
-    cognia_companion::metrics::record_rpc_call(result.is_ok());
-    result
+    .await
 }
 
 // ---------------------------------------------------------------------------

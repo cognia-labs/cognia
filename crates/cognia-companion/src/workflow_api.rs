@@ -142,7 +142,6 @@ async fn dispatch_bridge(
                 "The workflow brain did not answer the request",
             )
         })?;
-    super::metrics::record_rpc_call(true);
     let envelope: BridgeEnvelope = serde_json::from_value(result).map_err(|_| {
         api_error(
             StatusCode::BAD_GATEWAY,

@@ -15,8 +15,6 @@ use once_cell::sync::Lazy;
 
 static STARTED_AT: Lazy<Instant> = Lazy::new(Instant::now);
 
-static RPC_CALLS_TOTAL: AtomicU64 = AtomicU64::new(0);
-static RPC_ERRORS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static AUTH_FAILURES_TOTAL: AtomicU64 = AtomicU64::new(0);
 static DPOP_REJECTIONS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static DPOP_REPLAYS_TOTAL: AtomicU64 = AtomicU64::new(0);
@@ -32,30 +30,49 @@ static WORKFLOW_APP_CHALLENGES_SOLVED_TOTAL: AtomicU64 = AtomicU64::new(0);
 
 const RPC_DURATION_BUCKETS_SECONDS: [f64; 8] = [0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 10.0];
 
-struct RpcPlaneMetrics {
-    completed: AtomicU64,
-    accepted: AtomicU64,
-    errors: AtomicU64,
-    saturated: AtomicU64,
-    in_flight: AtomicI64,
-    duration_buckets: [AtomicU64; RPC_DURATION_BUCKETS_SECONDS.len() + 1],
-    duration_count: AtomicU64,
-    duration_sum_micros: AtomicU64,
+/// One latency distribution. Its count is the request count for its outcome.
+struct LatencyHistogram {
+    buckets: [AtomicU64; RPC_DURATION_BUCKETS_SECONDS.len() + 1],
+    count: AtomicU64,
+    sum_micros: AtomicU64,
 }
 
-impl Default for RpcPlaneMetrics {
+impl Default for LatencyHistogram {
     fn default() -> Self {
         Self {
-            completed: AtomicU64::new(0),
-            accepted: AtomicU64::new(0),
-            errors: AtomicU64::new(0),
-            saturated: AtomicU64::new(0),
-            in_flight: AtomicI64::new(0),
-            duration_buckets: std::array::from_fn(|_| AtomicU64::new(0)),
-            duration_count: AtomicU64::new(0),
-            duration_sum_micros: AtomicU64::new(0),
+            buckets: std::array::from_fn(|_| AtomicU64::new(0)),
+            count: AtomicU64::new(0),
+            sum_micros: AtomicU64::new(0),
         }
     }
+}
+
+impl LatencyHistogram {
+    fn record(&self, elapsed: std::time::Duration) {
+        let elapsed_seconds = elapsed.as_secs_f64();
+        for (index, boundary) in RPC_DURATION_BUCKETS_SECONDS.iter().enumerate() {
+            if elapsed_seconds <= *boundary {
+                self.buckets[index].fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        self.buckets[RPC_DURATION_BUCKETS_SECONDS.len()].fetch_add(1, Ordering::Relaxed);
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.sum_micros.fetch_add(
+            elapsed.as_micros().min(u64::MAX as u128) as u64,
+            Ordering::Relaxed,
+        );
+    }
+}
+
+/// Per plane: one latency distribution per outcome, so a fast 202 or a fast
+/// refusal never pulls the completed requests' tail down (audit A10).
+#[derive(Default)]
+struct RpcPlaneMetrics {
+    in_flight: AtomicI64,
+    /// Indexed by [`RpcOutcome::index`].
+    durations: [LatencyHistogram; RPC_OUTCOME_LABELS.len()],
+    /// Indexed by [`RpcRejection::index`].
+    rejections: [AtomicU64; RPC_REJECTION_LABELS.len()],
 }
 
 static PUBLIC_RPC_METRICS: Lazy<RpcPlaneMetrics> = Lazy::new(RpcPlaneMetrics::default);
@@ -86,11 +103,65 @@ impl RpcPlane {
     }
 }
 
+const RPC_OUTCOME_LABELS: [&str; 3] = ["completed", "accepted", "error"];
+const RPC_REJECTION_LABELS: [&str; 3] = ["capacity", "rate_limited", "unavailable"];
+
+/// How a request ended. `Accepted` is the 202 a caller gets while the same
+/// idempotent request is still running elsewhere: an acknowledgement, not the
+/// work, so it keeps its own latency distribution.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RpcOutcome {
     Completed,
     Accepted,
-    Error { saturated: bool },
+    Error { rejection: Option<RpcRejection> },
+}
+
+impl RpcOutcome {
+    fn index(self) -> usize {
+        match self {
+            Self::Completed => 0,
+            Self::Accepted => 1,
+            Self::Error { .. } => 2,
+        }
+    }
+}
+
+/// Why a request was refused before it could run (audit A10). Only
+/// `Capacity` means this Host is saturated; a device over its quota or a
+/// dependency that is down is not load this Host failed to carry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RpcRejection {
+    /// The brain bridge's in-flight, queue or byte budget was full.
+    Capacity,
+    /// The device outran its own rate-limit bucket (429).
+    RateLimited,
+    /// Anything else answered 503: the contract catalog, the security store
+    /// or the brain is unavailable, or the command is not served here.
+    Unavailable,
+}
+
+impl RpcRejection {
+    fn index(self) -> usize {
+        match self {
+            Self::Capacity => 0,
+            Self::RateLimited => 1,
+            Self::Unavailable => 2,
+        }
+    }
+
+    /// The rejection an error answer stands for, if it is one.
+    pub fn classify(status: axum::http::StatusCode, detail: &str) -> Option<Self> {
+        match status {
+            axum::http::StatusCode::TOO_MANY_REQUESTS => Some(Self::RateLimited),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+                if detail.starts_with(super::rpc_error::BRAIN_BRIDGE_OVERLOADED) =>
+            {
+                Some(Self::Capacity)
+            }
+            axum::http::StatusCode::SERVICE_UNAVAILABLE => Some(Self::Unavailable),
+            _ => None,
+        }
+    }
 }
 
 pub struct RpcObservation {
@@ -117,41 +188,66 @@ impl RpcObservation {
     fn record(&self, outcome: RpcOutcome) {
         let metrics = self.plane.metrics();
         metrics.in_flight.fetch_sub(1, Ordering::Relaxed);
-        match outcome {
-            RpcOutcome::Completed => {
-                metrics.completed.fetch_add(1, Ordering::Relaxed);
-            }
-            RpcOutcome::Accepted => {
-                metrics.accepted.fetch_add(1, Ordering::Relaxed);
-            }
-            RpcOutcome::Error { saturated } => {
-                metrics.errors.fetch_add(1, Ordering::Relaxed);
-                if saturated {
-                    metrics.saturated.fetch_add(1, Ordering::Relaxed);
-                }
-            }
+        metrics.record(outcome, self.started_at.elapsed());
+    }
+}
+
+impl RpcPlaneMetrics {
+    fn record(&self, outcome: RpcOutcome, elapsed: std::time::Duration) {
+        if let RpcOutcome::Error {
+            rejection: Some(rejection),
+        } = outcome
+        {
+            self.rejections[rejection.index()].fetch_add(1, Ordering::Relaxed);
         }
-        let elapsed = self.started_at.elapsed();
-        let elapsed_seconds = elapsed.as_secs_f64();
-        for (index, boundary) in RPC_DURATION_BUCKETS_SECONDS.iter().enumerate() {
-            if elapsed_seconds <= *boundary {
-                metrics.duration_buckets[index].fetch_add(1, Ordering::Relaxed);
-            }
+        self.durations[outcome.index()].record(elapsed);
+    }
+
+    fn render(&self, label: &str, out: &mut String) {
+        for (outcome, histogram) in RPC_OUTCOME_LABELS.iter().zip(&self.durations) {
+            out.push_str(&format!(
+                "cognia_rpc_requests_total{{plane=\"{label}\",outcome=\"{outcome}\"}} {}\n",
+                histogram.count.load(Ordering::Relaxed)
+            ));
         }
-        metrics.duration_buckets[RPC_DURATION_BUCKETS_SECONDS.len()]
-            .fetch_add(1, Ordering::Relaxed);
-        metrics.duration_count.fetch_add(1, Ordering::Relaxed);
-        metrics.duration_sum_micros.fetch_add(
-            elapsed.as_micros().min(u64::MAX as u128) as u64,
-            Ordering::Relaxed,
-        );
+        for (reason, counter) in RPC_REJECTION_LABELS.iter().zip(&self.rejections) {
+            out.push_str(&format!(
+                "cognia_rpc_rejections_total{{plane=\"{label}\",reason=\"{reason}\"}} {}\n",
+                counter.load(Ordering::Relaxed)
+            ));
+        }
+        out.push_str(&format!(
+            "cognia_rpc_in_flight{{plane=\"{label}\"}} {}\n",
+            self.in_flight.load(Ordering::Relaxed).max(0)
+        ));
+        for (outcome, histogram) in RPC_OUTCOME_LABELS.iter().zip(&self.durations) {
+            let series = format!("plane=\"{label}\",outcome=\"{outcome}\"");
+            for (index, boundary) in RPC_DURATION_BUCKETS_SECONDS.iter().enumerate() {
+                out.push_str(&format!(
+                    "cognia_rpc_duration_seconds_bucket{{{series},le=\"{boundary}\"}} {}\n",
+                    histogram.buckets[index].load(Ordering::Relaxed)
+                ));
+            }
+            out.push_str(&format!(
+                "cognia_rpc_duration_seconds_bucket{{{series},le=\"+Inf\"}} {}\n",
+                histogram.buckets[RPC_DURATION_BUCKETS_SECONDS.len()].load(Ordering::Relaxed)
+            ));
+            out.push_str(&format!(
+                "cognia_rpc_duration_seconds_sum{{{series}}} {:.6}\n",
+                histogram.sum_micros.load(Ordering::Relaxed) as f64 / 1_000_000.0
+            ));
+            out.push_str(&format!(
+                "cognia_rpc_duration_seconds_count{{{series}}} {}\n",
+                histogram.count.load(Ordering::Relaxed)
+            ));
+        }
     }
 }
 
 impl Drop for RpcObservation {
     fn drop(&mut self) {
         if !self.finished {
-            self.record(RpcOutcome::Error { saturated: false });
+            self.record(RpcOutcome::Error { rejection: None });
             self.finished = true;
         }
     }
@@ -289,13 +385,6 @@ pub fn init() {
     Lazy::force(&STARTED_AT);
 }
 
-pub fn record_rpc_call(success: bool) {
-    RPC_CALLS_TOTAL.fetch_add(1, Ordering::Relaxed);
-    if !success {
-        RPC_ERRORS_TOTAL.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
 pub fn record_auth_failure() {
     AUTH_FAILURES_TOTAL.fetch_add(1, Ordering::Relaxed);
 }
@@ -379,20 +468,6 @@ pub fn render_prometheus() -> String {
         "gauge",
         "Seconds since the front door booted.",
         STARTED_AT.elapsed().as_secs(),
-    );
-    push_metric(
-        &mut out,
-        "cognia_rpc_calls_total",
-        "counter",
-        "Companion RPC calls dispatched (HTTP path).",
-        RPC_CALLS_TOTAL.load(Ordering::Relaxed),
-    );
-    push_metric(
-        &mut out,
-        "cognia_rpc_errors_total",
-        "counter",
-        "Companion RPC calls that returned an error envelope.",
-        RPC_ERRORS_TOTAL.load(Ordering::Relaxed),
     );
     push_metric(
         &mut out,
@@ -482,52 +557,21 @@ pub fn render_prometheus() -> String {
     out.push_str("# HELP cognia_rpc_requests_total Canonical RPC requests by plane and outcome.\n");
     out.push_str("# TYPE cognia_rpc_requests_total counter\n");
     out.push_str(
-        "# HELP cognia_rpc_saturated_total RPC requests rejected by rate or capacity limits.\n",
+        "# HELP cognia_rpc_rejections_total RPC requests refused before running, by reason: \
+         capacity (the brain bridge's in-flight or queue limit; the saturation signal), \
+         rate_limited (a device over its quota), unavailable (a dependency is down or the \
+         command is not served here).\n",
     );
-    out.push_str("# TYPE cognia_rpc_saturated_total counter\n");
+    out.push_str("# TYPE cognia_rpc_rejections_total counter\n");
     out.push_str("# HELP cognia_rpc_in_flight RPC requests currently executing.\n");
     out.push_str("# TYPE cognia_rpc_in_flight gauge\n");
-    out.push_str("# HELP cognia_rpc_duration_seconds Canonical RPC request latency.\n");
+    out.push_str(
+        "# HELP cognia_rpc_duration_seconds Canonical RPC request latency by outcome: \
+         completed work, the 202 acknowledging a request already running, and errors.\n",
+    );
     out.push_str("# TYPE cognia_rpc_duration_seconds histogram\n");
     for plane in [RpcPlane::Public, RpcPlane::Internal] {
-        let label = plane.label();
-        let metrics = plane.metrics();
-        for (outcome, counter) in [
-            ("completed", &metrics.completed),
-            ("accepted", &metrics.accepted),
-            ("error", &metrics.errors),
-        ] {
-            out.push_str(&format!(
-                "cognia_rpc_requests_total{{plane=\"{label}\",outcome=\"{outcome}\"}} {}\n",
-                counter.load(Ordering::Relaxed)
-            ));
-        }
-        out.push_str(&format!(
-            "cognia_rpc_saturated_total{{plane=\"{label}\"}} {}\n",
-            metrics.saturated.load(Ordering::Relaxed)
-        ));
-        out.push_str(&format!(
-            "cognia_rpc_in_flight{{plane=\"{label}\"}} {}\n",
-            metrics.in_flight.load(Ordering::Relaxed).max(0)
-        ));
-        for (index, boundary) in RPC_DURATION_BUCKETS_SECONDS.iter().enumerate() {
-            out.push_str(&format!(
-                "cognia_rpc_duration_seconds_bucket{{plane=\"{label}\",le=\"{boundary}\"}} {}\n",
-                metrics.duration_buckets[index].load(Ordering::Relaxed)
-            ));
-        }
-        out.push_str(&format!(
-            "cognia_rpc_duration_seconds_bucket{{plane=\"{label}\",le=\"+Inf\"}} {}\n",
-            metrics.duration_buckets[RPC_DURATION_BUCKETS_SECONDS.len()].load(Ordering::Relaxed)
-        ));
-        out.push_str(&format!(
-            "cognia_rpc_duration_seconds_sum{{plane=\"{label}\"}} {:.6}\n",
-            metrics.duration_sum_micros.load(Ordering::Relaxed) as f64 / 1_000_000.0
-        ));
-        out.push_str(&format!(
-            "cognia_rpc_duration_seconds_count{{plane=\"{label}\"}} {}\n",
-            metrics.duration_count.load(Ordering::Relaxed)
-        ));
+        plane.metrics().render(plane.label(), &mut out);
     }
     out.push_str("# HELP cognia_rpc_operations_total Durable operation lifecycle outcomes.\n");
     out.push_str("# TYPE cognia_rpc_operations_total counter\n");
@@ -688,12 +732,29 @@ pub fn render_prometheus() -> String {
     }
     if let Some(fleet) = super::person_partition::fleet() {
         let statuses = fleet.statuses();
-        out.push_str(&format!("cognia_person_brains_running {}\n", statuses.iter().filter(|person| person.running).count()));
+        out.push_str(&format!(
+            "cognia_person_brains_running {}\n",
+            statuses.iter().filter(|person| person.running).count()
+        ));
         for person in statuses {
-            out.push_str(&format!("cognia_person_brain_running{{account=\"{}\"}} {}\n", person.account_id, u8::from(person.running)));
-            out.push_str(&format!("cognia_person_brain_ready{{account=\"{}\"}} {}\n", person.account_id, u8::from(person.ready)));
-            out.push_str(&format!("cognia_person_brain_in_flight{{account=\"{}\"}} {}\n", person.account_id, person.in_flight));
-            out.push_str(&format!("cognia_person_brain_rss_bytes{{account=\"{}\"}} {}\n", person.account_id, person.rss_bytes));
+            out.push_str(&format!(
+                "cognia_person_brain_running{{account=\"{}\"}} {}\n",
+                person.account_id,
+                u8::from(person.running)
+            ));
+            out.push_str(&format!(
+                "cognia_person_brain_ready{{account=\"{}\"}} {}\n",
+                person.account_id,
+                u8::from(person.ready)
+            ));
+            out.push_str(&format!(
+                "cognia_person_brain_in_flight{{account=\"{}\"}} {}\n",
+                person.account_id, person.in_flight
+            ));
+            out.push_str(&format!(
+                "cognia_person_brain_rss_bytes{{account=\"{}\"}} {}\n",
+                person.account_id, person.rss_bytes
+            ));
         }
     }
     push_sandbox_metrics(&mut out);
@@ -753,7 +814,12 @@ mod tests {
         init();
         let before = render_prometheus();
         assert!(before.contains("cognia_uptime_seconds"));
-        assert!(before.contains("# TYPE cognia_rpc_calls_total counter"));
+        // The legacy dispatch counters are gone (audit A16): the canonical
+        // series below count every request once, by how it ended.
+        assert!(!before.contains("cognia_rpc_calls_total"));
+        assert!(!before.contains("cognia_rpc_errors_total"));
+        assert!(!before.contains("cognia_rpc_saturated_total"));
+        assert!(before.contains("# TYPE cognia_rpc_rejections_total counter"));
         assert!(before.contains("cognia_auth_failures_total"));
         assert!(before.contains("cognia_dpop_replays_total"));
         assert!(before.contains("cognia_dpop_cache_full_total"));
@@ -766,8 +832,6 @@ mod tests {
         assert!(before.contains("cognia_workflow_app_challenges_issued_total"));
         assert!(before.contains("cognia_workflow_app_challenges_solved_total"));
 
-        record_rpc_call(true);
-        record_rpc_call(false);
         record_auth_failure();
         record_dpop_replay();
         record_dpop_cache_full();
@@ -783,10 +847,6 @@ mod tests {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0)
         };
-        assert!(
-            value(&after, "cognia_rpc_calls_total") >= value(&before, "cognia_rpc_calls_total") + 2
-        );
-        assert!(value(&after, "cognia_rpc_errors_total") >= 1);
         assert!(value(&after, "cognia_auth_failures_total") >= 1);
         assert!(value(&after, "cognia_dpop_replays_total") >= 1);
         assert!(value(&after, "cognia_dpop_cache_full_total") >= 1);
@@ -835,20 +895,91 @@ mod tests {
     fn rpc_observations_publish_bounded_plane_outcome_and_latency_metrics() {
         let before = render_prometheus();
         RpcObservation::start(RpcPlane::Internal).finish(RpcOutcome::Completed);
-        RpcObservation::start(RpcPlane::Public).finish(RpcOutcome::Error { saturated: true });
+        RpcObservation::start(RpcPlane::Public).finish(RpcOutcome::Error {
+            rejection: Some(RpcRejection::Capacity),
+        });
         let after = render_prometheus();
 
         assert!(
             after.contains("cognia_rpc_requests_total{plane=\"internal\",outcome=\"completed\"}")
         );
         assert!(after.contains("cognia_rpc_requests_total{plane=\"public\",outcome=\"error\"}"));
-        assert!(after.contains("cognia_rpc_saturated_total{plane=\"public\"}"));
-        assert!(
-            after.contains("cognia_rpc_duration_seconds_bucket{plane=\"internal\",le=\"+Inf\"}")
-        );
+        assert!(after.contains("cognia_rpc_rejections_total{plane=\"public\",reason=\"capacity\"}"));
+        assert!(after.contains(
+            "cognia_rpc_duration_seconds_bucket{plane=\"internal\",outcome=\"completed\",le=\"+Inf\"}"
+        ));
         assert!(after.contains("cognia_rpc_in_flight{plane=\"internal\"} 0"));
         assert!(!after.contains("command="));
         assert_ne!(before, after);
+    }
+
+    #[test]
+    fn only_a_full_brain_bridge_counts_as_capacity() {
+        use axum::http::StatusCode;
+        assert_eq!(
+            RpcRejection::classify(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "brain bridge overloaded: in-flight request limit reached"
+            ),
+            Some(RpcRejection::Capacity)
+        );
+        for detail in [
+            "the security database could not complete the request",
+            "the Headless contract catalog is unavailable",
+            "brain bridge disconnected",
+        ] {
+            assert_eq!(
+                RpcRejection::classify(StatusCode::SERVICE_UNAVAILABLE, detail),
+                Some(RpcRejection::Unavailable),
+                "{detail}"
+            );
+        }
+        assert_eq!(
+            RpcRejection::classify(StatusCode::TOO_MANY_REQUESTS, "retry_after_seconds=3"),
+            Some(RpcRejection::RateLimited)
+        );
+        assert_eq!(
+            RpcRejection::classify(StatusCode::INTERNAL_SERVER_ERROR, "boom"),
+            None
+        );
+    }
+
+    /// A 202 and a fast refusal used to share the completed requests'
+    /// histogram, so the more requests failed fast the better the p95 looked
+    /// (audit A10). Each outcome now keeps its own distribution.
+    #[test]
+    fn each_outcome_keeps_its_own_latency_and_dependency_outages_are_not_saturation() {
+        use std::time::Duration;
+        let metrics = RpcPlaneMetrics::default();
+        metrics.record(RpcOutcome::Completed, Duration::from_secs(2));
+        metrics.record(RpcOutcome::Accepted, Duration::from_millis(1));
+        metrics.record(
+            RpcOutcome::Error {
+                rejection: Some(RpcRejection::Unavailable),
+            },
+            Duration::from_millis(1),
+        );
+        metrics.record(
+            RpcOutcome::Error { rejection: None },
+            Duration::from_millis(1),
+        );
+        let mut out = String::new();
+        metrics.render("public", &mut out);
+        for expected in [
+            "cognia_rpc_requests_total{plane=\"public\",outcome=\"completed\"} 1",
+            "cognia_rpc_requests_total{plane=\"public\",outcome=\"accepted\"} 1",
+            "cognia_rpc_requests_total{plane=\"public\",outcome=\"error\"} 2",
+            "cognia_rpc_rejections_total{plane=\"public\",reason=\"capacity\"} 0",
+            "cognia_rpc_rejections_total{plane=\"public\",reason=\"rate_limited\"} 0",
+            "cognia_rpc_rejections_total{plane=\"public\",reason=\"unavailable\"} 1",
+            "cognia_rpc_duration_seconds_bucket{plane=\"public\",outcome=\"completed\",le=\"1\"} 0",
+            "cognia_rpc_duration_seconds_bucket{plane=\"public\",outcome=\"completed\",le=\"2.5\"} 1",
+            "cognia_rpc_duration_seconds_bucket{plane=\"public\",outcome=\"accepted\",le=\"0.01\"} 1",
+            "cognia_rpc_duration_seconds_count{plane=\"public\",outcome=\"completed\"} 1",
+            "cognia_rpc_duration_seconds_count{plane=\"public\",outcome=\"error\"} 2",
+        ] {
+            assert!(out.lines().any(|line| line == expected), "{expected}\n{out}");
+        }
     }
 
     #[test]

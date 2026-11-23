@@ -7,6 +7,10 @@
 
 use axum::{http::StatusCode, Json};
 
+/// How the brain bridge says its in-flight, queue or byte budget is full. The
+/// one refusal that means this Host is saturated (`metrics::RpcRejection`).
+pub const BRAIN_BRIDGE_OVERLOADED: &str = "brain bridge overloaded";
+
 /// JSON error body returned on any non-200 response.
 #[derive(Debug, serde::Serialize)]
 pub struct RpcError {
@@ -145,7 +149,7 @@ impl RpcError {
 
     pub fn internal(detail: String) -> (StatusCode, Json<Self>) {
         if detail.starts_with("brain bridge disconnected")
-            || detail.starts_with("brain bridge overloaded")
+            || detail.starts_with(BRAIN_BRIDGE_OVERLOADED)
         {
             return Self::service_unavailable(detail);
         }

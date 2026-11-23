@@ -1172,7 +1172,7 @@ pub async fn rpc_handler(
     let args = match parse_public_json(body) {
         Ok(args) => args,
         Err(error) => {
-            observation.finish(super::metrics::RpcOutcome::Error { saturated: false });
+            observation.finish(super::metrics::RpcOutcome::Error { rejection: None });
             return error.into_response();
         }
     };
@@ -1230,11 +1230,12 @@ pub async fn rpc_handler(
                 .into_response()
         }
         Err(error) => {
-            let saturated = matches!(
-                error.status_code(),
-                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
-            );
-            observation.finish(super::metrics::RpcOutcome::Error { saturated });
+            observation.finish(super::metrics::RpcOutcome::Error {
+                rejection: super::metrics::RpcRejection::classify(
+                    error.status_code(),
+                    &error.detail,
+                ),
+            });
             error.into_response()
         }
     };
@@ -1255,7 +1256,7 @@ pub async fn internal_rpc_handler(
     let Json(args) = match body {
         Ok(body) => body,
         Err(rejection) => {
-            observation.finish(super::metrics::RpcOutcome::Error { saturated: false });
+            observation.finish(super::metrics::RpcOutcome::Error { rejection: None });
             return json_rejection_problem(rejection).into_response();
         }
     };
@@ -1308,11 +1309,12 @@ pub async fn internal_rpc_handler(
                 .into_response()
         }
         Err(error) => {
-            let saturated = matches!(
-                error.status_code(),
-                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
-            );
-            observation.finish(super::metrics::RpcOutcome::Error { saturated });
+            observation.finish(super::metrics::RpcOutcome::Error {
+                rejection: super::metrics::RpcRejection::classify(
+                    error.status_code(),
+                    &error.detail,
+                ),
+            });
             error.into_response()
         }
     };

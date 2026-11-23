@@ -269,8 +269,15 @@ services:
       # origin for invitation links. The internal COLLAB_URL is the fallback.
       COGNIA_PUBLIC_COLLAB_URL: ${COGNIA_PUBLIC_COLLAB_URL:-}
       COGNIA_WEB_ORIGIN: ${COGNIA_WEB_ORIGIN:-}
+      # The `/metrics` operator bearer Prometheus scrapes with (observability
+      # profile). `./metrics-operator-token.sh` writes it; until then only
+      # loopback may read /metrics, as before.
+      COGNIA_METRICS_OPERATOR_TOKEN_FILE: /run/cognia-operator/metrics-operator-token
     volumes:
       - cognia_data:/data
+      # A directory, not the file: a bind of a missing file would make Docker
+      # create a directory in its place. `secrets/` is in the checkout.
+      - ${COGNIA_OPERATOR_SECRETS_DIR:-./secrets}:/run/cognia-operator:ro
       # The Host's distribution and machine name, for the system details its
       # paired apps show (`lib/perf/node-system-details.ts`): a container only
       # sees its own. Point these at /etc/os-release and /etc/hostname on a
@@ -341,6 +348,10 @@ services:
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prom_data:/prometheus
+    # The same token cognia-server checks; run ./metrics-operator-token.sh
+    # once first. A `:?` marker cannot make it required here: compose
+    # interpolates the whole file before filtering profiles (see above).
+    secrets: [metrics_operator_token]
     ports:
       - "${COGNIA_BIND_ADDRESS:-0.0.0.0}:${PROMETHEUS_PORT:-9090}:9090"
     restart: unless-stopped
@@ -409,6 +420,11 @@ services:
       retries: 5
       start_period: 30s
     restart: unless-stopped
+
+secrets:
+  # Overridden by compose.production.observability.yaml.
+  metrics_operator_token:
+    file: ${COGNIA_OPERATOR_SECRETS_DIR:-./secrets}/metrics-operator-token
 
 volumes:
   share_data:

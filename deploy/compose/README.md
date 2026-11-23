@@ -50,6 +50,33 @@ network. Phones and desktops pair over the relay with
 `docker compose exec cognia-server cognia-server pair`, which prints a
 `cgnp4|…` invitation that works without a public domain.
 
+### Scraping Host metrics (`observability` profile)
+
+Prometheus scrapes cognia-server's operator-gated `/metrics` with a bearer
+token. Create it once before the first `--profile server --profile observability
+up`:
+
+```bash
+./metrics-operator-token.sh
+```
+
+It writes `secrets/metrics-operator-token` (git-ignored; set
+`COGNIA_OPERATOR_SECRETS_DIR` to keep it elsewhere). cognia-server reads it
+from a read-only mount and Prometheus receives it as the
+`metrics_operator_token` secret, so both always hold the same value. Without
+the file only loopback can read `/metrics`, and the profiles that do not run
+Prometheus never need it. `./metrics-operator-token.sh --rotate` replaces the
+token; recreate Prometheus afterwards, since its secret stays bound to the old
+file.
+
+The RPC series count each request once by how it ended:
+`cognia_rpc_duration_seconds{plane,outcome}` keeps completed work, the 202 that
+acknowledges a request already running and errors in separate distributions,
+and `cognia_rpc_rejections_total{plane,reason}` separates `capacity` (the brain
+bridge's in-flight or queue limit, the saturation signal) from `rate_limited`
+(a device over its quota) and `unavailable` (a dependency down or a command not
+served here).
+
 ### Production overlay
 
 `compose.production.yaml` hardens the `server` profile for an operator-run
