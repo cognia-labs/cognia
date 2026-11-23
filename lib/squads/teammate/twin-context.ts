@@ -24,6 +24,7 @@
  */
 
 import type { Character } from "@cognia/agent-config-types"
+import { hasNoLeakingPii } from "@cognia/redact"
 import type { ApplyTwinContextDeps } from "@/lib/twin/runtime/apply-twin-context"
 import type { TwinRuntimeDepsForBuild } from "@/lib/claude/build-options"
 import type { TwinSettings } from "@/types/twin"
@@ -110,7 +111,10 @@ async function tryBuildDepsSafe(): Promise<TwinRuntimeDepsForBuild | undefined> 
 
 /**
  * List non-archived twins with a short, content-free expertise blurb (voice
- * summary + a few key entity names). Used by the adaptive-replan recruit prompt.
+ * summary + a few key entity names). Used by the adaptive-replan recruit
+ * prompt and the auto-orchestration roster, so every summary is PII-gated
+ * here: a twin whose name leaks is left out, and a blurb that leaks (an
+ * entity name typed in the desktop editor, a description) is dropped.
  * Never throws — returns `[]` on any failure.
  */
 export async function gatherTeamTwins(): Promise<TeamTwinSummary[]> {
@@ -132,7 +136,11 @@ export async function gatherTeamTwins(): Promise<TeamTwinSummary[]> {
         return { id: t.id, name: t.name, expertise }
       })
     )
-    return summaries
+    return summaries.flatMap((summary) =>
+      hasNoLeakingPii(summary.name)
+        ? [{ ...summary, expertise: hasNoLeakingPii(summary.expertise) ? summary.expertise : "" }]
+        : []
+    )
   } catch {
     return []
   }

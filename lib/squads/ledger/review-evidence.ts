@@ -18,7 +18,7 @@
  */
 
 import { gitDiffFile, gitDiffRefsFile, gitDiffRefsFiles, gitStatus } from "@/lib/git/commands"
-import { gateTextForModel } from "@/lib/scm/review/pii-gate"
+import { gateTextForModel } from "@cognia/redact"
 import { isSensitiveResourcePath } from "@/lib/task-workspace/run-changes"
 import type { GitDiff, GitFileChange, GitStatus } from "@/types/git"
 import type { PromotionWorkspaceHandle } from "../workspace/promotion"

@@ -734,6 +734,22 @@ export function hasNoLeakingPii(text: string): boolean {
   return normalized === text || scanIsClean(normalized)
 }
 
+/** What {@link gateTextForModel} lets reach a model. */
+export type GatedText = { ok: true; text: string; redacted: boolean } | { ok: false }
+
+/**
+ * The gate for locally-derived text a model call sends: clean text passes
+ * untouched; text that leaks is redacted on its NORMALIZED view (a secret split
+ * by an escape or control character is only visible there, and survives a
+ * redaction of the raw text) and checked again; anything still leaking is
+ * withheld. Redacting without the second check is a hint, not a gate.
+ */
+export function gateTextForModel(text: string): GatedText {
+  if (hasNoLeakingPii(text)) return { ok: true, text, redacted: false }
+  const redacted = redactText(normalizeForRedaction(text)).redacted
+  return hasNoLeakingPii(redacted) ? { ok: true, text: redacted, redacted: true } : { ok: false }
+}
+
 function scanIsClean(text: string): boolean {
   // Presence checks run on NON-global detector clones: `.test()` on a
   // non-global regex is stateless (no `lastIndex` to track or reset), so the

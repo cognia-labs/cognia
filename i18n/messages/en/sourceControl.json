@@ -85,7 +85,8 @@
       "generateWith": "Generate a message with {agent}",
       "hostAgent": "Host agent",
       "stop": "Stop generating",
-      "writingWith": "{agent} is writing…"
+      "writingWith": "{agent} is writing…",
+      "withheld": "Sensitive data could not be removed safely, so nothing was sent to the model"
     },
     "amend": "Commit (Amend)",
     "autoGenerateAI": "Generate message with AI",
@@ -201,7 +202,8 @@
     "generating": "Explaining change…",
     "redacted": "Sensitive data was redacted before sending to the model",
     "retry": "Regenerate",
-    "title": "AI explanation"
+    "title": "AI explanation",
+    "withheld": "Sensitive data could not be removed safely, so nothing was sent to the model"
   },
   "forcePush": {
     "confirmAction": "Force push",
@@ -305,7 +307,8 @@
         "critical": "Critical",
         "info": "Info",
         "warning": "Warning"
-      }
+      },
+      "withheld": "Sensitive data could not be removed safely, so nothing was sent to the model"
     },
     "applyAccepted": "Stage {count} accepted",
     "collapse": "Collapse review",

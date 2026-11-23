@@ -2442,6 +2442,7 @@
       "dependencyChange": "Changes dependency manifests or lockfiles.",
       "humanApprovalAlways": "Repository policy always requires human approval.",
       "incomplete": "The agent could not review the entire change.",
+      "instructionsWithheld": "Your additional review instructions still contained sensitive content after redaction, so the agent did not review this change.",
       "largeChange": "Contains a large number of changed lines.",
       "massDeletion": "Deletes a large number of files or lines.",
       "noModel": "No review model is configured.",
@@ -62933,6 +62934,7 @@
         "noStaged": "Stage changes first to generate a message",
         "redacted": "Sensitive data was redacted before sending to the model",
         "stop": "Stop generating",
+        "withheld": "Sensitive data could not be removed safely, so nothing was sent to the model",
         "writingWith": "{agent} is writing…"
       },
       "amend": "Commit (Amend)",
@@ -63050,7 +63052,8 @@
       "generating": "Explaining change…",
       "redacted": "Sensitive data was redacted before sending to the model",
       "retry": "Regenerate",
-      "title": "AI explanation"
+      "title": "AI explanation",
+      "withheld": "Sensitive data could not be removed safely, so nothing was sent to the model"
     },
     "forcePush": {
       "confirmAction": "Force push",
@@ -63154,7 +63157,8 @@
           "critical": "Critical",
           "info": "Info",
           "warning": "Warning"
-        }
+        },
+        "withheld": "Sensitive data could not be removed safely, so nothing was sent to the model"
       },
       "applyAccepted": "Stage {count} accepted",
       "collapse": "Collapse review",

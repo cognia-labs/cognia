@@ -7,16 +7,17 @@
  *
  * Mirrors `useAiCommitMessage`: owns its own loading/error state, resolves the
  * model through `buildUtilityLlmClient` (honors the provider/model override,
- * works across providers), and gates the diff through `hasNoLeakingPii` —
- * redacting each hunk patch (redact-and-send) with a non-blocking toast on a
- * hit. Gated behind `gitSettings.reviewAI.enabled`.
+ * works across providers), and gates every outbound field through
+ * `gateTextForModel` — redacting with a non-blocking toast on a hit, and
+ * withholding the request when a field still leaks after redaction. Gated
+ * behind `gitSettings.reviewAI.enabled`.
  */
 
 import { useCallback, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
-import { hasNoLeakingPii, redactText } from "@cognia/redact"
+import { gateTextForModel, type GatedText } from "@cognia/redact"
 import { generateDiffReview } from "@/lib/git/ai-review"
 import { hunkContentHash, normalizeReviewKey } from "@/lib/git/hunk-review"
 import { useDiffReviewStore } from "@/stores/git/diff-review-store"
@@ -55,23 +56,26 @@ export function useAiDiffReview(
     }
     setReviewing(true)
     try {
-      // PII gate across patch hunks, file path, and custom instructions; redact
-      // outbound fields on a hit while preserving local `change` for reviewKey.
-      const combined = [
-        change.path,
-        ...diff.hunks.map((h) => h.patch),
-        config.customInstructions ?? "",
-      ].join("\n")
-      const leaking = !hasNoLeakingPii(combined)
-      if (leaking) toast.warning(t("review.ai.redacted"))
-      const hunks = diff.hunks.map((h) => ({
-        patch: leaking ? redactText(h.patch).redacted : h.patch,
-      }))
-      const gatedPath = leaking ? redactText(change.path).redacted : change.path
-      const gatedCustomInstructions =
-        leaking && config.customInstructions !== undefined
-          ? redactText(config.customInstructions).redacted
-          : config.customInstructions
+      // PII gate on every outbound field (file path, each hunk, the custom
+      // instructions): what can be made safe is redacted, and a field that
+      // still leaks after redaction withholds the whole request. The local
+      // `change` keeps the real path for reviewKey.
+      const pathGate = gateTextForModel(change.path)
+      const hunkGates = diff.hunks.map((h) => gateTextForModel(h.patch))
+      const instructionsGate =
+        config.customInstructions !== undefined
+          ? gateTextForModel(config.customInstructions)
+          : undefined
+      const gates = [pathGate, ...hunkGates, ...(instructionsGate ? [instructionsGate] : [])]
+      if (gates.some((gate) => !gate.ok)) {
+        toast.error(t("review.ai.withheld"))
+        return null
+      }
+      if (gates.some((gate) => gate.ok && gate.redacted)) toast.warning(t("review.ai.redacted"))
+      const textOf = (gate: GatedText) => (gate.ok ? gate.text : "")
+      const hunks = hunkGates.map((gate) => ({ patch: textOf(gate) }))
+      const gatedPath = textOf(pathGate)
+      const gatedCustomInstructions = instructionsGate ? textOf(instructionsGate) : undefined
 
       const client = buildUtilityLlmClient({
         session: null,

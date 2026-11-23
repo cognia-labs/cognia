@@ -6,6 +6,8 @@ import {
   INTEGRATION_REASON_KEYS,
 } from "./presentation"
 import type { ChangesetState } from "@/lib/scm/types"
+import en from "@/i18n/messages/en/agentChanges.json"
+import zh from "@/i18n/messages/zh-CN/agentChanges.json"
 
 it("maps known review reasons and policy codes, with a safe fallback", () => {
   for (const [code, key] of Object.entries(REVIEW_REASON_KEYS))
@@ -14,6 +16,22 @@ it("maps known review reasons and policy codes, with a safe fallback", () => {
   expect(reviewReasonKey("reviewPolicyInvalid:badProfile")).toBe("reasons.reviewPolicyInvalid")
   expect(reviewReasonKey("futureReason")).toBe("reasons.unknown")
   expect(reviewReasonKey("toString")).toBe("reasons.unknown")
+})
+
+// The reason keys are built at runtime, so lint:i18n never sees them: a code
+// without a string in either locale would render as a raw identifier.
+it("has a string in both locales for every review reason", () => {
+  const lookup = (messages: unknown, key: string) =>
+    key
+      .split(".")
+      .reduce<unknown>((node, part) => (node as Record<string, unknown>)?.[part], messages)
+  for (const key of [...Object.values(REVIEW_REASON_KEYS), "reasons.unknown"]) {
+    expect([key, typeof lookup(en, key)]).toEqual([key, "string"])
+    expect([key, typeof lookup(zh, key)]).toEqual([key, "string"])
+  }
+  expect(reviewReasonKey("reviewAgentUnavailable:instructionsWithheld")).toBe(
+    "reasons.instructionsWithheld"
+  )
 })
 
 it("translates every integration refusal and unknown codes", () => {

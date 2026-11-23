@@ -17,9 +17,16 @@ const mockGenerate = jest.fn((_input?: unknown) => Promise.resolve(mockFindings)
 jest.mock("@/lib/ai/generation/utility-client", () => ({
   buildUtilityLlmClient: (arg: unknown) => mockBuildClient(arg),
 }))
+let mockWithheld = false
 jest.mock("@cognia/redact", () => ({
   hasNoLeakingPii: () => mockPii,
   redactText: (t: string) => mockRedactText(t),
+  gateTextForModel: (t: string) =>
+    mockPii
+      ? { ok: true, text: t, redacted: false }
+      : mockWithheld
+        ? { ok: false }
+        : { ok: true, text: mockRedactText(t).redacted, redacted: true },
 }))
 jest.mock("@/lib/git/ai-review", () => ({
   generateDiffReview: (input: unknown) => mockGenerate(input),
@@ -66,6 +73,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockSettings = { gitSettings: { reviewAI: { enabled: true } } }
   mockPii = true
+  mockWithheld = false
   mockClient = { complete: jest.fn() }
   mockFindings = [{ hunk: 1, severity: "warning", note: "issue" }]
 })
@@ -152,6 +160,21 @@ describe("useAiDiffReview", () => {
     expect(mockToast.warning).toHaveBeenCalled()
     const input = mockGenerate.mock.calls[0][0] as { hunks: { patch: string }[] }
     expect(input.hunks[0].patch).toBe("RED(secret)")
+  })
+
+  // Redaction without a second check let a secret split by an escape
+  // character through; what still leaks after redaction is not sent.
+  it("sends nothing when a field still leaks after redaction", async () => {
+    mockPii = false
+    mockWithheld = true
+    const { result } = renderHook(() => useAiDiffReview("/r", change, diff([hunk(1, "secret")])))
+    let out: number | null = 0
+    await act(async () => {
+      out = await result.current.review()
+    })
+    expect(out).toBeNull()
+    expect(mockGenerate).not.toHaveBeenCalled()
+    expect(mockToast.error).toHaveBeenCalledWith("review.ai.withheld")
   })
 
   it("does not redact a clean diff", async () => {

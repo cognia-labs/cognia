@@ -17,6 +17,10 @@ jest.mock("@/lib/ai/generation/utility-client", () => ({
 jest.mock("@cognia/redact", () => ({
   hasNoLeakingPii: () => mockPii,
   redactText: (t: string) => mockRedactText(t),
+  gateTextForModel: (t: string) =>
+    mockPii
+      ? { ok: true, text: t, redacted: false }
+      : { ok: true, text: mockRedactText(t).redacted, redacted: true },
 }))
 jest.mock("@/lib/git/ai-explain", () => ({
   generateDiffExplanation: (input: unknown) => mockGenerate(input),

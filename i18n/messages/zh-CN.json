@@ -2442,6 +2442,7 @@
       "dependencyChange": "修改了依赖清单或锁文件。",
       "humanApprovalAlways": "仓库策略要求每次更改都经人工批准。",
       "incomplete": "智能体未能审查全部更改。",
+      "instructionsWithheld": "附加审查说明在脱敏后仍含敏感内容，审查智能体未审查此更改。",
       "largeChange": "更改行数较多。",
       "massDeletion": "删除了大量文件或代码行。",
       "noModel": "尚未配置审查模型。",
@@ -62933,6 +62934,7 @@
         "noStaged": "请先暂存更改再生成信息",
         "redacted": "已脱敏敏感数据后再发送给模型",
         "stop": "停止生成",
+        "withheld": "敏感数据无法安全脱敏，未发送给模型",
         "writingWith": "{agent} 正在撰写…"
       },
       "amend": "提交（修订）",
@@ -63050,7 +63052,8 @@
       "generating": "正在解释更改…",
       "redacted": "发送给模型前已对敏感数据脱敏",
       "retry": "重新生成",
-      "title": "AI 解释"
+      "title": "AI 解释",
+      "withheld": "敏感数据无法安全脱敏，未发送给模型"
     },
     "forcePush": {
       "confirmAction": "强制推送",
@@ -63154,7 +63157,8 @@
           "critical": "严重",
           "info": "提示",
           "warning": "警告"
-        }
+        },
+        "withheld": "敏感数据无法安全脱敏，未发送给模型"
       },
       "applyAccepted": "暂存 {count} 个已接受",
       "collapse": "折叠审阅",

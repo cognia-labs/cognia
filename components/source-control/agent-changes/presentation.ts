@@ -19,6 +19,7 @@ export const REVIEW_REASON_KEYS: Readonly<Record<string, string>> = {
   "reviewAgentUnavailable:unparseable": "reasons.unparseable",
   "reviewAgentUnavailable:failed": "reasons.agentFailed",
   "reviewAgentUnavailable:incomplete": "reasons.incomplete",
+  "reviewAgentUnavailable:instructionsWithheld": "reasons.instructionsWithheld",
   reviewAgentRedacted: "reasons.reviewAgentRedacted",
 }
 

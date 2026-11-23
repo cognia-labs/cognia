@@ -159,6 +159,31 @@ describe("resolveTeamTwinRuntime", () => {
 })
 
 describe("gatherTeamTwins", () => {
+  // The summaries reach the auto roster and replan recruit prompts, which do
+  // not gate them again: a desktop-edited entity name is not checked on save.
+  it("drops a leaking expertise blurb and leaves out a twin whose name leaks", async () => {
+    listTwinsMock.mockResolvedValue([
+      { id: "t1", name: "Twin One", createdAt: 0, updatedAt: 0 },
+      { id: "t2", name: "Ops +86 138 1234 5678", createdAt: 0, updatedAt: 0 },
+    ])
+    getTwinProfileMock.mockResolvedValue({
+      id: "t1",
+      twinId: "t1",
+      voiceSummary: "Backend reviewer.",
+      entities: [
+        { name: "alice@example.com", aliases: [], role: "project", firstSeenChunkId: "c1" },
+      ],
+      playbooks: [],
+      decisions: [],
+      styleSamples: [],
+      updatedAt: 0,
+    })
+
+    const result = await gatherTeamTwins()
+
+    expect(result).toEqual([{ id: "t1", name: "Twin One", expertise: "" }])
+  })
+
   it("lists non-archived twins and summarizes expertise from the profile", async () => {
     listTwinsMock.mockResolvedValue([{ id: "t1", name: "Twin One", createdAt: 0, updatedAt: 0 }])
     getTwinProfileMock.mockResolvedValue({

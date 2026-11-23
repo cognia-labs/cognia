@@ -28,7 +28,7 @@ import type { LlmClient } from "@/lib/twin/distill/llm"
 import type { GitDiff, HunkFindingSeverity } from "@/types/git"
 
 import type { ChangeRiskFile } from "./assess-change-risk"
-import { gateTextForModel } from "./pii-gate"
+import { gateTextForModel } from "@cognia/redact"
 
 export const REVIEW_AGENT_LIMITS = {
   /** Files reviewed at most; the rest make the review incomplete. */
@@ -62,7 +62,13 @@ export type ReviewAgentSkipReason =
   | "budget"
   /** The patch (or its path) still leaked PII after redaction, so it was not sent. */
   | "pii"
-export type ReviewAgentUnavailableReason = "noModel" | "unparseable" | "failed" | "incomplete"
+export type ReviewAgentUnavailableReason =
+  | "noModel"
+  | "unparseable"
+  | "failed"
+  | "incomplete"
+  /** The person's additional review instructions still leaked PII after redaction. */
+  | "instructionsWithheld"
 
 export interface ReviewAgentFinding {
   path: string
@@ -128,6 +134,18 @@ export async function reviewChangesetWithAgent(
   if (candidates.length === 0) return outcome
   if (!deps.client) return unavailable("noModel")
 
+  // The person's additional instructions ride the system prompt, so they pass
+  // the gate the patches pass. Reviewing without them would quietly change
+  // the review the person configured, so instructions that cannot be made
+  // safe make it unavailable instead.
+  let customInstructions: string | undefined
+  if (deps.customInstructions?.trim()) {
+    const gated = gateTextForModel(deps.customInstructions)
+    if (!gated.ok) return unavailable("instructionsWithheld")
+    if (gated.redacted) outcome.redacted = true
+    customInstructions = gated.text
+  }
+
   const client = deps.client
   let incomplete = false
   let spent = 0
@@ -189,7 +207,7 @@ export async function reviewChangesetWithAgent(
         {
           file: { path: file.path, status: file.status },
           hunks,
-          config: deps.customInstructions ? { customInstructions: deps.customInstructions } : {},
+          config: customInstructions ? { customInstructions } : {},
         },
         observed,
         // The verdict feeds an approval decision: pin the shipped prompt.

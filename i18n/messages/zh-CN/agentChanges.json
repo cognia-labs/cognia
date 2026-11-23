@@ -121,6 +121,7 @@
     "unparseable": "审查智能体返回的结果无法解析。",
     "agentFailed": "审查智能体执行失败。",
     "incomplete": "智能体未能审查全部更改。",
+    "instructionsWithheld": "附加审查说明在脱敏后仍含敏感内容，审查智能体未审查此更改。",
     "reviewAgentRedacted": "发送给审查智能体的敏感内容已脱敏。",
     "reviewPolicyInvalid": "无法验证审查策略（{code}）。",
     "unknown": "未知审查原因：{code}"

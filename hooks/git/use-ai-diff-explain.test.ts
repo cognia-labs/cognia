@@ -8,9 +8,16 @@ jest.mock("@/lib/ai/generation/utility-client", () => ({
   buildUtilityLlmClient: jest.fn(() => ({ complete: jest.fn() })),
 }))
 let mockPiiSafe = true
+let mockWithheld = false
 jest.mock("@cognia/redact", () => ({
   hasNoLeakingPii: () => mockPiiSafe,
   redactText: (t: string) => ({ redacted: `RED(${t})` }),
+  gateTextForModel: (t: string) =>
+    mockPiiSafe
+      ? { ok: true, text: t, redacted: false }
+      : mockWithheld
+        ? { ok: false }
+        : { ok: true, text: `RED(${t})`, redacted: true },
 }))
 jest.mock("@/lib/git/ai-explain", () => ({
   generateDiffExplanation: jest.fn(async () => "the explanation"),
@@ -70,6 +77,27 @@ describe("useAiDiffExplain", () => {
     })
     rerender({ subject: "a.ts", diffText: "diff A" })
     expect(result.current.text).toBe("the explanation")
+  })
+
+  it("sends nothing when a field still leaks after redaction", async () => {
+    const { generateDiffExplanation } = await import("@/lib/git/ai-explain")
+    const { toast } = await import("sonner")
+    jest.mocked(generateDiffExplanation).mockClear()
+    mockPiiSafe = false
+    mockWithheld = true
+    try {
+      const { result } = renderHook(() => useAiDiffExplain("a.ts", "diff A"))
+      let out: string | null = ""
+      await act(async () => {
+        out = await result.current.explain()
+      })
+      expect(out).toBeNull()
+      expect(generateDiffExplanation).not.toHaveBeenCalled()
+      expect(toast.error).toHaveBeenCalledWith("explain.withheld")
+    } finally {
+      mockPiiSafe = true
+      mockWithheld = false
+    }
   })
 
   it("redacts subject and custom instructions when PII is detected (T15 sibling)", async () => {

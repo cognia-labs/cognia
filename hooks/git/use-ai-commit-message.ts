@@ -21,17 +21,18 @@
  * a hint, so "fix login race" becomes a full message rather than being thrown
  * away.
  *
- * Privacy: the staged diff and the draft are gated through `hasNoLeakingPii`;
- * on a hit they are redacted with placeholders before being sent (redact-and-
- * send), with a non-blocking toast so the user knows. The feature is gated
- * behind `gitSettings.commitMessageAI.enabled`.
+ * Privacy: the staged diff, the draft, the staged paths and the custom
+ * instructions pass `gateTextForModel`: on a hit they are redacted with
+ * placeholders before being sent, with a non-blocking toast so the user knows,
+ * and anything that still leaks after redaction withholds the request. The
+ * feature is gated behind `gitSettings.commitMessageAI.enabled`.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
-import { hasNoLeakingPii, redactText } from "@cognia/redact"
+import { gateTextForModel, type GatedText } from "@cognia/redact"
 import { gitDiffStagedAll } from "@/lib/git/commands"
 import {
   buildCommitAgentPrompt,
@@ -89,10 +90,9 @@ async function loadAgentDeps(): Promise<CommitAgentDeps> {
   }
 }
 
-/** PII-gate one piece of outbound text; reports whether anything was redacted. */
-function gate(text: string): { text: string; redacted: boolean } {
-  if (!text || hasNoLeakingPii(text)) return { text, redacted: false }
-  return { text: redactText(text).redacted, redacted: true }
+/** PII-gate one piece of outbound text; an empty field has nothing to gate. */
+function gate(text: string): GatedText {
+  return text ? gateTextForModel(text) : { ok: true, text, redacted: false }
 }
 
 export function useAiCommitMessage(rootDir: string): UseAiCommitMessageResult {
@@ -152,23 +152,28 @@ export function useAiCommitMessage(rootDir: string): UseAiCommitMessageResult {
       const draft = gate(useGitStore.getState().commitDraft[rootDir] ?? "")
       const customInstructions =
         config.customInstructions !== undefined ? gate(config.customInstructions) : undefined
-      let pathRedacted = false
-      const files = useGitStore.getState().status?.staged.map((f) => {
-        const gatedPath = gate(f.path)
-        if (gatedPath.redacted) pathRedacted = true
-        return { path: gatedPath.text, status: f.status }
-      })
-      if (diff.redacted || draft.redacted || customInstructions?.redacted || pathRedacted) {
-        toast.warning(t("commit.ai.redacted"))
+      const staged = (useGitStore.getState().status?.staged ?? []).map((f) => ({
+        gate: gate(f.path),
+        status: f.status,
+      }))
+      const gates = [diff, draft, ...(customInstructions ? [customInstructions] : [])].concat(
+        staged.map((f) => f.gate)
+      )
+      if (!diff.ok || !draft.ok || gates.some((g) => !g.ok)) {
+        toast.error(t("commit.ai.withheld"))
+        return null
       }
+      if (gates.some((g) => g.ok && g.redacted)) toast.warning(t("commit.ai.redacted"))
+      const textOf = (g: GatedText) => (g.ok ? g.text : "")
+      const files = staged.map((f) => ({ path: textOf(f.gate), status: f.status }))
 
       const gatedConfig =
         customInstructions !== undefined
-          ? { ...config, customInstructions: customInstructions.text }
+          ? { ...config, customInstructions: textOf(customInstructions) }
           : config
       const input = {
         diffText: diff.text,
-        files: files ?? [],
+        files,
         config: gatedConfig,
         draftHint: draft.text,
       }

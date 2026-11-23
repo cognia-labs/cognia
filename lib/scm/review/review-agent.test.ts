@@ -1,4 +1,5 @@
 import type { GitDiff } from "@/types/git"
+import { gateTextForModel } from "@cognia/redact"
 
 import type { ChangeRiskFile } from "./assess-change-risk"
 import { REVIEW_AGENT_LIMITS, reviewChangesetWithAgent, type ReviewAgentDeps } from "./review-agent"
@@ -7,6 +8,11 @@ import {
   __setPromptOverrideSnapshotForTests,
   buildPromptOverrideSnapshot,
 } from "@/lib/prompts/snapshot"
+
+jest.mock("@cognia/redact", () => {
+  const actual = jest.requireActual("@cognia/redact")
+  return { ...actual, gateTextForModel: jest.fn(actual.gateTextForModel) }
+})
 
 function file(path: string, overrides: Partial<ChangeRiskFile> = {}): ChangeRiskFile {
   return {
@@ -95,6 +101,27 @@ describe("reviewChangesetWithAgent", () => {
       deps('[{"hunk": 1, "severity": "critical", "note": "drops auth check"}]')
     )
     expect(outcome.verdict).toBe("requestChanges")
+  })
+
+  // The interactive diff review gated the "Additional instructions" setting;
+  // this unattended path appended it to the system prompt as typed.
+  it("sends the additional instructions only through the PII gate", async () => {
+    const d = deps("[]", { customInstructions: "Escalate to alice.smith@example.com." })
+    const outcome = await reviewChangesetWithAgent(target([file("src/a.ts")]), d)
+    expect(outcome).toEqual(expect.objectContaining({ verdict: "approve", redacted: true }))
+    const [, options] = jest.mocked(d.client!.complete).mock.calls[0]!
+    expect(options?.system).toContain("Additional instructions:")
+    expect(options?.system).not.toContain("alice.smith@example.com")
+  })
+
+  it("is unavailable when the additional instructions cannot be made safe", async () => {
+    const d = deps("[]", { customInstructions: "Escalate to alice.smith@example.com." })
+    jest.mocked(gateTextForModel).mockReturnValueOnce({ ok: false })
+    const outcome = await reviewChangesetWithAgent(target([file("src/a.ts")]), d)
+    expect(outcome).toEqual(
+      expect.objectContaining({ verdict: "unavailable", unavailableReason: "instructionsWithheld" })
+    )
+    expect(d.client!.complete).not.toHaveBeenCalled()
   })
 
   it("is unavailable without a model and never calls one", async () => {

@@ -121,6 +121,7 @@
     "unparseable": "The review agent returned an unreadable result.",
     "agentFailed": "The review agent failed.",
     "incomplete": "The agent could not review the entire change.",
+    "instructionsWithheld": "Your additional review instructions still contained sensitive content after redaction, so the agent did not review this change.",
     "reviewAgentRedacted": "Sensitive content was redacted before agent review.",
     "reviewPolicyInvalid": "The review policy could not be validated ({code}).",
     "unknown": "Unrecognized review reason: {code}"

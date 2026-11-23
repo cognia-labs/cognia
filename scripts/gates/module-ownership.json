@@ -835,7 +835,6 @@
       "api": [
         "lib/scm/host.ts",
         "lib/scm/integration/orchestrator.ts",
-        "lib/scm/review/pii-gate.ts",
         "lib/scm/review/review-changeset.ts",
         "lib/scm/runtime.ts",
         "lib/scm/types.ts"

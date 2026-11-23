@@ -16,7 +16,7 @@ import { useCallback, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
-import { hasNoLeakingPii, redactText } from "@cognia/redact"
+import { gateTextForModel } from "@cognia/redact"
 import { generateDiffExplanation } from "@/lib/git/ai-explain"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { DEFAULT_GIT_SETTINGS } from "@/types/git"
@@ -60,18 +60,28 @@ export function useAiDiffExplain(subject: string, diffText: string): UseAiDiffEx
     }
     setExplaining(true)
     try {
-      let gated = diffText
-      let gatedSubject = subject
-      let gatedCustomInstructions = config.customInstructions
-      const combined = [subject, diffText, config.customInstructions ?? ""].join("\n")
-      if (!hasNoLeakingPii(combined)) {
-        gated = redactText(diffText).redacted
-        gatedSubject = redactText(subject).redacted
-        if (gatedCustomInstructions !== undefined) {
-          gatedCustomInstructions = redactText(gatedCustomInstructions).redacted
-        }
+      // PII gate on every outbound field: redact what can be made safe, and
+      // withhold the request when a field still leaks after redaction.
+      const diffGate = gateTextForModel(diffText)
+      const subjectGate = gateTextForModel(subject)
+      const instructionsGate =
+        config.customInstructions !== undefined
+          ? gateTextForModel(config.customInstructions)
+          : undefined
+      if (!diffGate.ok || !subjectGate.ok || (instructionsGate && !instructionsGate.ok)) {
+        toast.error(t("explain.withheld"))
+        return null
+      }
+      if (
+        diffGate.redacted ||
+        subjectGate.redacted ||
+        (instructionsGate?.ok && instructionsGate.redacted)
+      ) {
         toast.warning(t("explain.redacted"))
       }
+      const gated = diffGate.text
+      const gatedSubject = subjectGate.text
+      const gatedCustomInstructions = instructionsGate?.ok ? instructionsGate.text : undefined
 
       const client = buildUtilityLlmClient({
         session: null,

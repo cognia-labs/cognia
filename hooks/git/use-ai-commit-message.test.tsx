@@ -36,9 +36,16 @@ jest.mock("@/lib/git/commands", () => ({
 jest.mock("@/lib/ai/generation/utility-client", () => ({
   buildUtilityLlmClient: (arg: unknown) => mockBuildClient(arg),
 }))
+let mockWithheld = false
 jest.mock("@cognia/redact", () => ({
   hasNoLeakingPii: () => mockPii,
   redactText: (t: string) => mockRedactText(t),
+  gateTextForModel: (t: string) =>
+    mockPii
+      ? { ok: true, text: t, redacted: false }
+      : mockWithheld
+        ? { ok: false }
+        : { ok: true, text: mockRedactText(t).redacted, redacted: true },
 }))
 // Define the toast mock INSIDE the factory to avoid the hoisting TDZ (the
 // factory is evaluated at module-load, before const initializers run).
@@ -124,6 +131,7 @@ beforeEach(() => {
     gitSettings: { commitMessageAI: { enabled: true, conventionalCommits: true } },
   }
   mockStaged = [{ path: "a.ts", status: "modified" }]
+  mockWithheld = false
   mockRuntimeRef = { kind: "builtin" }
   mockAgents = {}
   mockDraft = ""
@@ -473,6 +481,20 @@ describe("useAiCommitMessage", () => {
       expect(mockToast.error).toHaveBeenCalledWith("commit.ai.failed", { description: "offline" })
       expect(mockSetCommitDraft).not.toHaveBeenCalled()
     })
+  })
+
+  it("sends nothing when a field still leaks after redaction", async () => {
+    mockPii = false
+    mockWithheld = true
+    mockGitDiffStagedAll.mockResolvedValue("diff --git a/a.ts b/a.ts")
+    const { result } = renderHook(() => useAiCommitMessage("/repo"))
+    let out: string | null = ""
+    await act(async () => {
+      out = await result.current.generate()
+    })
+    expect(out).toBeNull()
+    expect(mockComplete).not.toHaveBeenCalled()
+    expect(mockToast.error).toHaveBeenCalledWith("commit.ai.withheld")
   })
 
   it("redacts staged file paths and custom instructions when PII is detected (T15 sibling)", async () => {

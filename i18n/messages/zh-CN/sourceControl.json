@@ -85,7 +85,8 @@
       "generateWith": "用 {agent} 生成提交信息",
       "hostAgent": "主机智能体",
       "stop": "停止生成",
-      "writingWith": "{agent} 正在撰写…"
+      "writingWith": "{agent} 正在撰写…",
+      "withheld": "敏感数据无法安全脱敏，未发送给模型"
     },
     "amend": "提交（修订）",
     "autoGenerateAI": "用 AI 生成信息",
@@ -201,7 +202,8 @@
     "generating": "正在解释更改…",
     "redacted": "发送给模型前已对敏感数据脱敏",
     "retry": "重新生成",
-    "title": "AI 解释"
+    "title": "AI 解释",
+    "withheld": "敏感数据无法安全脱敏，未发送给模型"
   },
   "forcePush": {
     "confirmAction": "强制推送",
@@ -305,7 +307,8 @@
         "critical": "严重",
         "info": "提示",
         "warning": "警告"
-      }
+      },
+      "withheld": "敏感数据无法安全脱敏，未发送给模型"
     },
     "applyAccepted": "暂存 {count} 个已接受",
     "collapse": "折叠审阅",
