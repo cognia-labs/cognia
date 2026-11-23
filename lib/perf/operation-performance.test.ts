@@ -9,6 +9,7 @@ import {
   type OperationPerformanceDependencies,
   type OperationName,
 } from "./operation-performance"
+import { histogramQuantile } from "./histogram"
 
 function fixture(dependencies: OperationPerformanceDependencies = {}) {
   let now = 100
@@ -87,13 +88,19 @@ it("records zero durations, errors, cancellations and idempotent completion", ()
     maxMs: 20,
     lastMs: 20,
   })
-  expect(store.collectInterval()).toMatchObject({
+  const collected = store.collectInterval()
+  expect(collected.observations).toMatchObject({
     "renderer.operation.count": 2,
     "renderer.operation.error.count": 1,
     "renderer.operation.cancelled.count": 1,
-    "renderer.operation.duration.p95.ms": 19,
   })
-  expect(store.collectInterval()["renderer.operation.count"]).toBe(0)
+  // A zero-length and a 20 ms call: the interval keeps both, not a p95.
+  expect(collected.distributions["renderer.operation.duration.ms"]).toMatchObject({
+    count: 2,
+    minMs: 0,
+    maxMs: 20,
+  })
+  expect(store.collectInterval().observations["renderer.operation.count"]).toBe(0)
   expect(row(store).count).toBe(2)
   release()
 })
@@ -120,7 +127,7 @@ it("invalidates callbacks on clear, master toggle and per-group toggle", () => {
   release()
 })
 
-it("keeps exact interval counts but nulls p95 on overflow and bounds rows", () => {
+it("keeps every interval duration with no sample cap and bounds rows", () => {
   const { store, release, setNow } = fixture()
   for (let i = 0; i < 510; i++) {
     setNow(i * 1000)
@@ -136,11 +143,13 @@ it("keeps exact interval counts but nulls p95 on overflow and bounds rows", () =
     lastMs: 509,
     p50Ms: 449.5,
   })
-  expect(store.collectInterval()).toMatchObject({
-    "renderer.operation.count": 510,
-    "renderer.operation.duration.p95.ms": null,
-  })
-  expect(store.collectInterval()["renderer.operation.duration.p95.ms"]).toBeNull()
+  const collected = store.collectInterval()
+  expect(collected.observations["renderer.operation.count"]).toBe(510)
+  const durations = collected.distributions["renderer.operation.duration.ms"]
+  expect(durations).toMatchObject({ count: 510, minMs: 0, maxMs: 509 })
+  // True nearest-rank p95 of 0…509 ms is 484 ms; the buckets keep it within ~5%.
+  expect(Math.abs(histogramQuantile(durations, 0.95)!.valueMs - 484) / 484).toBeLessThan(0.05)
+  expect(store.collectInterval().distributions).toEqual({})
   release()
 })
 
@@ -162,14 +171,16 @@ it("resetInterval preserves rows and in-flight callbacks and disabled all groups
   store.begin("storage.messages.load")()
   const pending = store.begin("storage.messages.load")
   store.resetInterval()
-  expect(store.collectInterval()).toMatchObject({
+  expect(store.collectInterval().observations).toMatchObject({
     "renderer.operation.count": 0,
     "renderer.operation.inflight.count": 1,
   })
   pending()
   expect(row(store).count).toBe(2)
   for (const group of OPERATION_GROUPS) store.setGroupEnabled(group, false)
-  expect(Object.values(store.collectInterval()).every((value) => value === null)).toBe(true)
+  const disabled = store.collectInterval()
+  expect(Object.values(disabled.observations).every((value) => value === null)).toBe(true)
+  expect(disabled.distributions).toEqual({})
   release()
 })
 

@@ -15,8 +15,14 @@
  * overview tile with that id shows.
  */
 
-import type { PerfFrame, PerfSourceDescriptor, PerfSourceKind } from "./backend/types"
+import type {
+  PerfFrame,
+  PerfHistogram,
+  PerfSourceDescriptor,
+  PerfSourceKind,
+} from "./backend/types"
 import type { MetricInterval } from "./comparison"
+import { histogramQuantile } from "./histogram"
 import {
   formatBytes,
   formatBytesPerSec,
@@ -77,6 +83,13 @@ export interface PerfMetricDefinition {
   runtimeKinds?: readonly PerfSourceDescriptor["runtimeKind"][]
   /** `null` = not measured in this frame (a gap in the series, not a zero). */
   extract: (frame: PerfFrame) => number | null
+  /**
+   * For a latency percentile: the `PerfFrame.distributions` key it reads.
+   * `extract` charts the frame's own percentile; comparisons and budgets
+   * merge the histograms of every valid frame and read the median / p95 of
+   * all events, never a percentile of per-frame percentiles.
+   */
+  distribution?: string
 }
 
 function mainProcess(frame: PerfFrame) {
@@ -86,6 +99,20 @@ function mainProcess(frame: PerfFrame) {
 function observation(frame: PerfFrame, key: string): number | null {
   const value = frame.observations?.[key]
   return typeof value === "number" && Number.isFinite(value) ? value : null
+}
+
+/** The frame's histogram for `key`, or `null` when it measured nothing. */
+export function frameDistribution(frame: PerfFrame, key: string): PerfHistogram | null {
+  return frame.distributions?.[key] ?? null
+}
+
+/** A per-frame latency percentile read from the frame's own histogram. */
+function percentileOf(key: string, quantile: number) {
+  return {
+    distribution: key,
+    extract: (frame: PerfFrame) =>
+      histogramQuantile(frameDistribution(frame, key), quantile)?.valueMs ?? null,
+  }
 }
 
 export const PERF_METRICS: readonly PerfMetricDefinition[] = [
@@ -257,12 +284,12 @@ export const PERF_METRICS: readonly PerfMetricDefinition[] = [
   {
     id: "renderer.frame-gap-p95-ms",
     labelKey: "frameGapP95",
-    definitionVersion: 1,
+    definitionVersion: 2,
     sourceKind: "renderer",
     unit: "ms",
     direction: "lower",
     requires: ["renderer.frame-timing"],
-    extract: (frame) => observation(frame, "renderer.frame-gap.p95.ms"),
+    ...percentileOf("renderer.frame-gap.ms", 0.95),
   },
   {
     id: "renderer.slow-frame.count",
@@ -287,12 +314,12 @@ export const PERF_METRICS: readonly PerfMetricDefinition[] = [
   {
     id: "renderer.resource.duration-p95-ms",
     labelKey: "resourceDurationP95",
-    definitionVersion: 1,
+    definitionVersion: 2,
     sourceKind: "renderer",
     unit: "ms",
     direction: "lower",
     requires: ["renderer.resource"],
-    extract: (frame) => observation(frame, "renderer.resource.duration.p95.ms"),
+    ...percentileOf("renderer.resource.duration.ms", 0.95),
   },
   {
     id: "renderer.resource.transfer-bytes",
@@ -317,22 +344,22 @@ export const PERF_METRICS: readonly PerfMetricDefinition[] = [
   {
     id: "renderer.event.input-delay-p95-ms",
     labelKey: "inputDelayP95",
-    definitionVersion: 1,
+    definitionVersion: 2,
     sourceKind: "renderer",
     unit: "ms",
     direction: "lower",
     requires: ["renderer.event-timing"],
-    extract: (frame) => observation(frame, "renderer.event.input-delay.p95.ms"),
+    ...percentileOf("renderer.event.input-delay.ms", 0.95),
   },
   {
     id: "renderer.event.processing-p95-ms",
     labelKey: "eventProcessingP95",
-    definitionVersion: 1,
+    definitionVersion: 2,
     sourceKind: "renderer",
     unit: "ms",
     direction: "lower",
     requires: ["renderer.event-timing"],
-    extract: (frame) => observation(frame, "renderer.event.processing.p95.ms"),
+    ...percentileOf("renderer.event.processing.ms", 0.95),
   },
   {
     id: "renderer.operation.count",
@@ -347,12 +374,12 @@ export const PERF_METRICS: readonly PerfMetricDefinition[] = [
   {
     id: "renderer.operation.duration-p95-ms",
     labelKey: "operationDurationP95",
-    definitionVersion: 1,
+    definitionVersion: 2,
     sourceKind: "renderer",
     unit: "ms",
     direction: "lower",
     requires: ["renderer.app-operations"],
-    extract: (frame) => observation(frame, "renderer.operation.duration.p95.ms"),
+    ...percentileOf("renderer.operation.duration.ms", 0.95),
   },
   {
     id: "renderer.operation.error.count",

@@ -1,5 +1,7 @@
 /** @jest-environment jsdom */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { LatencyHistogramBuilder } from "@/lib/perf/histogram"
 import { PERF_WIRE_VERSION, type PerfFrame } from "@/lib/perf/backend/types"
 import type { DecodedCapture } from "@/lib/perf/capture-analysis"
 import type { PerformanceCaptureRow } from "@/lib/perf/capture-types"
@@ -112,6 +114,42 @@ describe("PerfCaptureCompare", () => {
     // FPS: higher is better, so a drop is worse.
     expect(screen.getByTestId("perf-compare-delta")).toHaveAttribute("data-tone", "worse")
     expect(screen.getByTestId("perf-compare-delta")).toHaveTextContent("−15 fps")
+  })
+
+  it("compares a latency metric over every event, without per-interval MAD", async () => {
+    const delays = (samples: number[]) => {
+      const builder = new LatencyHistogramBuilder()
+      for (const ms of samples) builder.record(ms)
+      return frames(60).map((frame) => ({
+        ...frame,
+        distributions: { "renderer.event.input-delay.ms": builder.build()! },
+      }))
+    }
+    const user = userEvent.setup()
+    render(
+      <PerfCaptureCompare
+        captures={[older, newer]}
+        loadCapture={loader({
+          older: { row: older, frames: delays([4, 4, 4]), metadata: null },
+          newer: { row: newer, frames: delays([8, 8, 8]), metadata: null },
+        })}
+        describeError={String}
+      />
+    )
+    await user.click(screen.getByRole("combobox", { name: "Metric" }))
+    await user.click(screen.getByRole("option", { name: "Sampled input delay p95" }))
+    fireEvent.click(screen.getByTestId("perf-compare-run"))
+    const result = await screen.findByTestId("perf-compare-result")
+    const rows = within(result)
+      .getAllByRole("row")
+      .map((row) => row.textContent)
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("Events6060"),
+        expect.stringContaining("Median of all events4.00 ms8.00 ms"),
+      ])
+    )
+    expect(rows.some((text) => text?.startsWith("MAD"))).toBe(false)
   })
 
   it("lists why a pair is not comparable", async () => {

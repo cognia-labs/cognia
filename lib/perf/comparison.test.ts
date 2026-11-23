@@ -1,10 +1,12 @@
 import {
   assessCaptureComparisonEligibility,
   compareMetricSeries,
+  distributionStatistics,
   evaluateBudget,
   type CaptureComparisonDescriptor,
   type PerfBudgetSnapshot,
 } from "./comparison"
+import { LatencyHistogramBuilder } from "./histogram"
 
 describe("performance comparison", () => {
   it("uses median, type-7 p95, MAD, absolute delta, and N/A percent for a zero baseline", () => {
@@ -14,6 +16,32 @@ describe("performance comparison", () => {
     expect(result.candidate.p95).toBeCloseTo(3.85)
     expect(result.absoluteDelta).toBe(2.5)
     expect(result.percentDelta).toBeNull()
+  })
+
+  it("reads distribution statistics from all events and flags overflow quantiles", () => {
+    const histogram = (samples: number[]) => {
+      const builder = new LatencyHistogramBuilder()
+      for (const ms of samples) builder.record(ms)
+      return builder.build()
+    }
+    expect(distributionStatistics([histogram([5, 5, 5]), null, histogram([5])])).toEqual({
+      count: 4,
+      median: 5,
+      p95: 5,
+      mad: null,
+      atLeast: false,
+    })
+    expect(distributionStatistics([histogram([5 * 3600 * 1000])])).toMatchObject({
+      count: 1,
+      atLeast: true,
+    })
+    expect(distributionStatistics([])).toEqual({
+      count: 0,
+      median: null,
+      p95: null,
+      mad: null,
+      atLeast: false,
+    })
   })
 
   it("excludes invalid, reset, missed, and missing intervals", () => {

@@ -14,7 +14,9 @@ import {
   sourceSupportsMetric,
   summarizeSeries,
   thresholdInputScale,
+  type PerfMetricDefinition,
 } from "./metric-catalog"
+import { LatencyHistogramBuilder } from "./histogram"
 
 function frame(overrides: Partial<PerfFrame> = {}): PerfFrame {
   return {
@@ -53,6 +55,23 @@ function frame(overrides: Partial<PerfFrame> = {}): PerfFrame {
     managed: [],
     ...overrides,
   }
+}
+
+/**
+ * A frame that measured `value` for `metric` under `key`: an observation for
+ * a scalar metric, a one-sample histogram for a distribution metric.
+ */
+function measured(
+  metric: PerfMetricDefinition,
+  key: string,
+  value: number,
+  overrides: Partial<PerfFrame> = {}
+): PerfFrame {
+  if (!metric.distribution) return frame({ observations: { [key]: value }, ...overrides })
+  const builder = new LatencyHistogramBuilder()
+  builder.record(value)
+  const histogram = builder.build()
+  return frame({ distributions: histogram ? { [key]: histogram } : {}, ...overrides })
 }
 
 function source(
@@ -130,12 +149,12 @@ describe("metric catalog", () => {
     ])
     const mappings = [
       ["renderer.resource.count", "renderer.resource.count", "count"],
-      ["renderer.resource.duration-p95-ms", "renderer.resource.duration.p95.ms", "ms"],
+      ["renderer.resource.duration-p95-ms", "renderer.resource.duration.ms", "ms"],
       ["renderer.resource.transfer-bytes", "renderer.resource.transfer.bytes", "bytes"],
       ["renderer.event.count", "renderer.event.count", "count"],
-      ["renderer.event.input-delay-p95-ms", "renderer.event.input-delay.p95.ms", "ms"],
-      ["renderer.event.processing-p95-ms", "renderer.event.processing.p95.ms", "ms"],
-      ["renderer.frame-gap-p95-ms", "renderer.frame-gap.p95.ms", "ms"],
+      ["renderer.event.input-delay-p95-ms", "renderer.event.input-delay.ms", "ms"],
+      ["renderer.event.processing-p95-ms", "renderer.event.processing.ms", "ms"],
+      ["renderer.frame-gap-p95-ms", "renderer.frame-gap.ms", "ms"],
       ["renderer.slow-frame.count", "renderer.slow-frame.count", "count"],
       ["renderer.long-task.max-ms", "renderer.long-task.max.ms", "ms"],
       ["renderer.long-task.blocking-ms", "renderer.long-task.blocking.ms", "ms"],
@@ -147,7 +166,8 @@ describe("metric catalog", () => {
       expect(metricsForSource(optional)).toContain(metric)
       expect(metric?.unit).toBe(unit)
       expect(metric?.extract(frame())).toBeNull()
-      expect(metricIntervals([frame({ observations: { [key]: 12 } })], metric!)).toEqual([
+      if (metric?.distribution) expect(metric.distribution).toBe(key)
+      expect(metricIntervals([measured(metric!, key, 12)], metric!)).toEqual([
         { value: 12, valid: true },
       ])
     }
@@ -158,7 +178,7 @@ describe("metric catalog", () => {
       ["renderer.operation.count", "renderer.operation.count", "count", "operationCount"],
       [
         "renderer.operation.duration-p95-ms",
-        "renderer.operation.duration.p95.ms",
+        "renderer.operation.duration.ms",
         "ms",
         "operationDurationP95",
       ],
@@ -190,7 +210,8 @@ describe("metric catalog", () => {
       expect(metric).not.toBeNull()
       expect(metric.unit).toBe(unit)
       expect(metric.labelKey).toBe(labelKey)
-      expect(metric.definitionVersion).toBe(1)
+      // Latency percentiles moved to merged histograms in definition 2.
+      expect(metric.definitionVersion).toBe(metric.distribution ? 2 : 1)
       expect(metric.direction).toBe("lower")
       expect(sourceSupportsMetric(disabled, metric)).toBe(false)
       expect(sourceSupportsMetric(host, metric)).toBe(false)
@@ -198,21 +219,17 @@ describe("metric catalog", () => {
         metricSeries(
           [
             frame(),
-            frame({ observations: { [key]: 0 } }),
-            frame({ observations: { [key]: 42 } }),
-            frame({ observations: { [key]: Number.NaN } }),
-            frame({ observations: { [key]: Number.POSITIVE_INFINITY } }),
+            measured(metric, key, 0),
+            measured(metric, key, 42),
+            measured(metric, key, Number.NaN),
+            measured(metric, key, Number.POSITIVE_INFINITY),
           ],
           metric
         )
       ).toEqual([null, 0, 42, null, null])
       expect(
         metricIntervals(
-          [
-            frame({ observations: { [key]: 0 } }),
-            frame({ observations: { [key]: 42 }, missedTicks: 1 }),
-            frame(),
-          ],
+          [measured(metric, key, 0), measured(metric, key, 42, { missedTicks: 1 }), frame()],
           metric
         )
       ).toEqual([

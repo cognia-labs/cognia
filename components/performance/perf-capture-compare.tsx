@@ -261,15 +261,36 @@ export function PerfCaptureCompare({
                   {result.candidate.validIntervals} / {result.candidate.expectedIntervals}
                 </TableCell>
               </TableRow>
-              {(["median", "p95", "mad"] as const).map((statistic) => (
+              {result.metric.distribution ? (
+                <TableRow>
+                  <TableCell>{t("events")}</TableCell>
+                  <TableCell className="text-right font-mono tabular-nums">
+                    {result.comparison.baseline.count}
+                  </TableCell>
+                  <TableCell className="text-right font-mono tabular-nums">
+                    {result.comparison.candidate.count}
+                  </TableCell>
+                </TableRow>
+              ) : null}
+              {(result.metric.distribution
+                ? (["median", "p95"] as const)
+                : (["median", "p95", "mad"] as const)
+              ).map((statistic) => (
                 <TableRow key={statistic}>
-                  <TableCell>{t(statistic)}</TableCell>
-                  <TableCell className="text-right font-mono tabular-nums">
-                    {format(result.comparison.baseline[statistic])}
+                  <TableCell>
+                    {result.metric.distribution
+                      ? t(statistic === "median" ? "eventMedian" : "eventP95")
+                      : t(statistic)}
                   </TableCell>
-                  <TableCell className="text-right font-mono tabular-nums">
-                    {format(result.comparison.candidate[statistic])}
-                  </TableCell>
+                  {([result.comparison.baseline, result.comparison.candidate] as const).map(
+                    (side, index) => (
+                      <TableCell key={index} className="text-right font-mono tabular-nums">
+                        {side.atLeast && statistic !== "mad"
+                          ? t("atLeast", { value: format(side[statistic]) })
+                          : format(side[statistic])}
+                      </TableCell>
+                    )
+                  )}
                 </TableRow>
               ))}
             </TableBody>

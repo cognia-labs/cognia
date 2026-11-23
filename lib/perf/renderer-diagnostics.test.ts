@@ -5,6 +5,27 @@ import {
   type RendererDiagnosticEntry,
   type RendererDiagnosticsDependencies,
 } from "./renderer-diagnostics"
+import { histogramQuantile } from "./histogram"
+
+const P95_OF = {
+  "renderer.resource.duration.p95.ms": "renderer.resource.duration.ms",
+  "renderer.event.input-delay.p95.ms": "renderer.event.input-delay.ms",
+  "renderer.event.processing.p95.ms": "renderer.event.processing.ms",
+} as const
+
+/** One interval flattened: scalar observations plus the p95 of each distribution. */
+function interval(store: { collectInterval: () => import("./histogram").IntervalCollection }) {
+  const { observations, distributions } = store.collectInterval()
+  return {
+    ...observations,
+    ...Object.fromEntries(
+      Object.entries(P95_OF).map(([flat, key]) => [
+        flat,
+        histogramQuantile(distributions[key], 0.95)?.valueMs ?? null,
+      ])
+    ),
+  } as Record<string, number | null>
+}
 
 function fixture(dependencies: RendererDiagnosticsDependencies = {}) {
   let now = 100
@@ -73,7 +94,7 @@ describe("renderer diagnostics", () => {
     const { store, observers, release } = fixture()
     const resource = observers[0]
     expect(resource.observe).toHaveBeenCalledWith({ type: "resource", buffered: false })
-    expect(store.collectInterval()).toMatchObject({
+    expect(interval(store)).toMatchObject({
       "renderer.resource.count": 0,
       "renderer.resource.duration.p95.ms": null,
       "renderer.resource.transfer.bytes": null,
@@ -82,19 +103,19 @@ describe("renderer diagnostics", () => {
       { startTime: 99, duration: 900, transferSize: 500 },
       { startTime: 100, duration: 10, transferSize: 0, encodedBodySize: 0, responseStart: 0 },
     ])
-    expect(store.collectInterval()).toMatchObject({
+    expect(interval(store)).toMatchObject({
       "renderer.resource.count": 1,
       "renderer.resource.duration.p95.ms": 10,
       "renderer.resource.transfer.bytes": null,
     })
     resource.callback([{ startTime: 101, duration: 0, transferSize: 0, encodedBodySize: 50 }])
-    expect(store.collectInterval()["renderer.resource.transfer.bytes"]).toBe(0)
+    expect(interval(store)["renderer.resource.transfer.bytes"]).toBe(0)
     resource.callback([
       { startTime: 102, duration: 20, transferSize: 200 },
       { startTime: 103, duration: 30, transferSize: 300 },
     ])
-    expect(store.collectInterval()["renderer.resource.transfer.bytes"]).toBe(500)
-    expect(store.collectInterval()["renderer.resource.count"]).toBe(0)
+    expect(interval(store)["renderer.resource.transfer.bytes"]).toBe(500)
+    expect(interval(store)["renderer.resource.count"]).toBe(0)
     release()
   })
 
@@ -111,12 +132,13 @@ describe("renderer diagnostics", () => {
       { startTime: 111, duration: 32, processingStart: 110, processingEnd: 120 },
       { startTime: 112, duration: Number.NaN, processingStart: 120, processingEnd: 140 },
     ])
-    expect(store.collectInterval()).toMatchObject({
-      "renderer.event.count": 2,
-      "renderer.event.input-delay.p95.ms": 9.7,
-      "renderer.event.processing.p95.ms": 19.4,
-    })
-    expect(store.collectInterval()["renderer.event.input-delay.p95.ms"]).toBeNull()
+    const summary = interval(store)
+    expect(summary["renderer.event.count"]).toBe(2)
+    // Nearest-rank over the shared buckets: the slowest event's bucket
+    // midpoint, clamped to that event, so within the buckets' ~5%.
+    expect(summary["renderer.event.input-delay.p95.ms"]).toBe(10)
+    expect(Math.abs(summary["renderer.event.processing.p95.ms"]! - 20) / 20).toBeLessThan(0.05)
+    expect(interval(store)["renderer.event.input-delay.p95.ms"]).toBeNull()
     release()
   })
 
@@ -129,19 +151,19 @@ describe("renderer diagnostics", () => {
     ])
     store.updateSettings({ resources: false })
     oldResource.callback([{ startTime: 120, duration: 50 }])
-    expect(store.collectInterval()).toMatchObject({
+    expect(interval(store)).toMatchObject({
       "renderer.resource.count": null,
       "renderer.event.count": 1,
     })
     store.updateSettings({ resources: true })
     oldResource.callback([{ startTime: 120, duration: 50 }])
-    expect(store.collectInterval()["renderer.resource.count"]).toBe(0)
+    expect(interval(store)["renderer.resource.count"]).toBe(0)
     store.updateSettings({ enabled: false })
-    expect(Object.values(store.collectInterval()).every((value) => value === null)).toBe(true)
+    expect(Object.values(interval(store)).every((value) => value === null)).toBe(true)
     release()
   })
 
-  it("withholds percentiles when the bounded interval buffer overflows while counting every observation", () => {
+  it("keeps every observation in the interval distribution, with no sample cap", () => {
     const { store, observers, release } = fixture()
     observers[0].callback(
       Array.from({ length: 1000 }, (_, index) => ({
@@ -149,9 +171,12 @@ describe("renderer diagnostics", () => {
         duration: index < 500 ? 999 : 10,
       }))
     )
-    expect(store.collectInterval()).toMatchObject({
-      "renderer.resource.count": 1000,
-      "renderer.resource.duration.p95.ms": null,
+    const { observations, distributions } = store.collectInterval()
+    expect(observations["renderer.resource.count"]).toBe(1000)
+    expect(distributions["renderer.resource.duration.ms"]).toMatchObject({
+      count: 1000,
+      minMs: 10,
+      maxMs: 999,
     })
     release()
   })
@@ -160,7 +185,7 @@ describe("renderer diagnostics", () => {
     const { store, observers, release } = fixture()
     observers[0].callback([{ startTime: 110, duration: 10 }])
     store.clear()
-    expect(store.collectInterval()).toMatchObject({
+    expect(interval(store)).toMatchObject({
       "renderer.resource.count": 1,
       "renderer.resource.duration.p95.ms": 10,
     })
@@ -193,7 +218,7 @@ describe("renderer diagnostics", () => {
       { startTime: 199, duration: 999, processingStart: 250, processingEnd: 600 },
       { startTime: 202, duration: 32, processingStart: 206, processingEnd: 212 },
     ])
-    expect(store.collectInterval()).toMatchObject({
+    expect(interval(store)).toMatchObject({
       "renderer.resource.count": 1,
       "renderer.resource.duration.p95.ms": 20,
       "renderer.resource.transfer.bytes": null,
@@ -234,14 +259,14 @@ describe("renderer diagnostics", () => {
       loadMs: null,
     })
     const snapshot = store.getSnapshot()
-    store.collectInterval()
+    interval(store)
     expect(store.getSnapshot()).toBe(snapshot)
     navigation.domContentLoadedEventEnd = 100
     navigation.loadEventEnd = 120
-    store.collectInterval()
+    interval(store)
     expect(store.getSnapshot().navigation).toMatchObject({ domContentLoadedMs: 100, loadMs: 120 })
     store.clear()
-    store.collectInterval()
+    interval(store)
     expect(store.getSnapshot().navigation).toBeNull()
     store.updateSettings({ navigation: false })
     expect(store.getSnapshot().navigation).toBeNull()
@@ -266,7 +291,7 @@ describe("renderer diagnostics", () => {
     expect(store.getSnapshot().errors.resources).toBe(true)
     expect(store.getSnapshot().supported.interactions).toBe(false)
     expect(store.isEnabled("resources")).toBe(false)
-    expect(Object.values(store.collectInterval()).every((value) => value === null)).toBe(true)
+    expect(Object.values(interval(store)).every((value) => value === null)).toBe(true)
     store.updateSettings({ navigation: false })
     expect(createObserver).toHaveBeenCalledTimes(1)
     store.updateSettings({ resources: false })
@@ -306,7 +331,7 @@ describe("renderer diagnostics", () => {
       observers[0].callback([entry])
       observers[1].callback([entry])
     }).not.toThrow()
-    expect(store.collectInterval()).toMatchObject({
+    expect(interval(store)).toMatchObject({
       "renderer.resource.count": 1,
       "renderer.event.count": 1,
     })
@@ -318,7 +343,7 @@ describe("renderer diagnostics", () => {
     const oldObserver = observers[0]
     oldObserver.callback([{ startTime: 110, duration: 20 }])
     release()
-    expect(store.collectInterval()["renderer.resource.count"]).toBeNull()
+    expect(interval(store)["renderer.resource.count"]).toBeNull()
     setNow(200)
     const releaseNew = store.acquire()
     oldObserver.callback([{ startTime: 201, duration: 50 }])
@@ -326,7 +351,7 @@ describe("renderer diagnostics", () => {
       { startTime: 199, duration: 40 },
       { startTime: 201, duration: 10 },
     ])
-    expect(store.collectInterval()).toMatchObject({
+    expect(interval(store)).toMatchObject({
       "renderer.resource.count": 1,
       "renderer.resource.duration.p95.ms": 10,
     })
@@ -343,7 +368,7 @@ describe("renderer diagnostics", () => {
     expect(store.getSnapshot().errors.resources).toBe(false)
     expect(store.getSnapshot().navigation).toBeNull()
     observers[0].callback([{ startTime: 110, duration: 10 }])
-    expect(store.collectInterval()["renderer.resource.count"]).toBe(1)
+    expect(interval(store)["renderer.resource.count"]).toBe(1)
     release()
   })
 
@@ -356,7 +381,7 @@ describe("renderer diagnostics", () => {
       navigation: false,
       frames: false,
     })
-    expect(Object.values(store.collectInterval()).every((value) => value === null)).toBe(true)
+    expect(Object.values(interval(store)).every((value) => value === null)).toBe(true)
     release()
   })
 

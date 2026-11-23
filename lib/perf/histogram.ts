@@ -49,6 +49,16 @@ function indexOfBucket(bucket: PerfHistogramBucket): number {
   return index
 }
 
+/**
+ * What one sub-collector contributes to a frame: scalar observations plus the
+ * latency distributions measured in the interval (absent key = nothing
+ * measured, never an empty histogram).
+ */
+export interface IntervalCollection {
+  observations: Record<string, number | null>
+  distributions: Record<string, PerfHistogram>
+}
+
 /** Accumulates millisecond samples into the shared buckets. */
 export class LatencyHistogramBuilder {
   private readonly counts = new Map<number, number>()
@@ -80,6 +90,13 @@ export class LatencyHistogramBuilder {
         .sort(([a], [b]) => a - b)
         .map(([index, count]) => bucketAt(index, count)),
     }
+  }
+
+  /** Build the distribution into `target[key]` (when non-empty) and reset. */
+  drainInto(target: Record<string, PerfHistogram>, key: string): void {
+    const histogram = this.build()
+    if (histogram) target[key] = histogram
+    this.reset()
   }
 
   reset(): void {

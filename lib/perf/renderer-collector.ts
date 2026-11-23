@@ -1,11 +1,12 @@
 import {
   PERF_WIRE_VERSION,
   type PerfFrame,
+  type PerfHistogram,
   type PerfLeasePurpose,
   type PerfSourceDescriptor,
 } from "./backend/types"
 import { PERF_NAMESPACE } from "./perf-marker"
-import { type7Percentile } from "./comparison"
+import { LatencyHistogramBuilder } from "./histogram"
 import {
   createRendererDiagnostics,
   getRendererDiagnostics,
@@ -18,7 +19,6 @@ import {
 } from "./operation-performance"
 
 const MAX_ENTRIES_PER_NAME = 60
-const MAX_FRAME_GAPS = 500
 
 /**
  * The fields {@link RendererPerformanceCollector.ingestPerformanceEntries}
@@ -162,8 +162,7 @@ export class RendererPerformanceCollector {
   private unsubscribeDiagnostics: (() => void) | null = null
   private unsubscribeVisibility: (() => void) | null = null
   private previousFrameMs: number | null = null
-  private frameGaps: number[] = []
-  private frameGapCount = 0
+  private readonly frameGaps = new LatencyHistogramBuilder()
   private slowFrames = 0
   private intervalHadHidden = false
   private frameHandle: number | null = null
@@ -344,9 +343,17 @@ export class RendererPerformanceCollector {
       this.demands.size > 0 &&
       !this.isHidden() &&
       !this.intervalHadHidden
+    const diagnostics = this.diagnostics.collectInterval()
+    const operations = this.operations?.collectInterval()
+    const distributions: Record<string, PerfHistogram> = {
+      ...diagnostics.distributions,
+      ...operations?.distributions,
+    }
+    const frameGapsMeasured = frameTiming && this.frameGaps.count > 0
+    if (frameTiming) this.frameGaps.drainInto(distributions, "renderer.frame-gap.ms")
     const observations: Record<string, number | null> = {
-      ...this.diagnostics.collectInterval(),
-      ...this.operations?.collectInterval(),
+      ...diagnostics.observations,
+      ...operations?.observations,
       "renderer.long-task.count": measuresLongTasks ? longTasks.count : null,
       "renderer.long-task.total-ms": measuresLongTasks ? longTaskTotalMs : null,
       "renderer.long-task.max.ms":
@@ -375,14 +382,9 @@ export class RendererPerformanceCollector {
         heap.jsHeapSizeLimit > 0
           ? Math.min(100, (heap.usedJSHeapSize / heap.jsHeapSizeLimit) * 100)
           : null,
-      "renderer.frame-gap.p95.ms":
-        frameTiming && this.frameGapCount <= MAX_FRAME_GAPS
-          ? type7Percentile(this.frameGaps, 0.95)
-          : null,
-      "renderer.slow-frame.count": frameTiming && this.frameGapCount > 0 ? this.slowFrames : null,
+      "renderer.slow-frame.count": frameGapsMeasured ? this.slowFrames : null,
     }
-    this.frameGaps = []
-    this.frameGapCount = 0
+    this.frameGaps.reset()
     this.slowFrames = 0
     this.intervalHadHidden = this.isHidden()
     const collectionDurationMs = Math.max(0, this.now() - started)
@@ -431,6 +433,7 @@ export class RendererPerformanceCollector {
       systemMemory: null,
       managed: [],
       observations,
+      distributions,
     }
   }
 
@@ -513,8 +516,7 @@ export class RendererPerformanceCollector {
         if (this.previousFrameMs !== null) {
           const gap = now - this.previousFrameMs
           if (Number.isFinite(gap) && gap >= 0) {
-            this.frameGapCount++
-            if (this.frameGaps.length < MAX_FRAME_GAPS) this.frameGaps.push(gap)
+            this.frameGaps.record(gap)
             if (gap > 50) this.slowFrames++
           }
         }
@@ -537,8 +539,7 @@ export class RendererPerformanceCollector {
 
   private resetFrameGaps(): void {
     this.previousFrameMs = null
-    this.frameGaps = []
-    this.frameGapCount = 0
+    this.frameGaps.reset()
     this.slowFrames = 0
   }
 

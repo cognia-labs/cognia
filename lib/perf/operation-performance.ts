@@ -1,5 +1,7 @@
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
+import type { PerfHistogram } from "./backend/types"
 import { type7Percentile } from "./comparison"
+import { LatencyHistogramBuilder, mergeHistograms, type IntervalCollection } from "./histogram"
 
 export const OPERATION_GROUPS = ["startup", "storage", "transport", "network"] as const
 export type OperationGroup = (typeof OPERATION_GROUPS)[number]
@@ -89,8 +91,9 @@ export class OperationPerformanceRecorder {
   private readonly listeners = new Set<() => void>()
   private readonly active = new Map<object, OperationName>()
   private readonly samples = new Map<OperationName, number[]>()
-  private interval = OPERATION_GROUPS.map(() => ({ count: 0, errors: 0, cancelled: 0, valid: 0 }))
-  private intervalSamples: { group: OperationGroup; duration: number }[] = []
+  private interval = OPERATION_GROUPS.map(() => ({ count: 0, errors: 0, cancelled: 0 }))
+  /** Per-group interval durations, so turning one group off drops only its samples. */
+  private readonly intervalDurations = OPERATION_GROUPS.map(() => new LatencyHistogramBuilder())
   private unsavedSettings: OperationPerformanceSettings | null = null
   private initialized = false
   private listening = false
@@ -219,8 +222,8 @@ export class OperationPerformanceRecorder {
       ...this.snapshot,
       rows: this.snapshot.rows.map((row) => (row.group === group ? emptyRow(row.name) : row)),
     }
-    this.interval[OPERATION_GROUPS.indexOf(group)] = { count: 0, errors: 0, cancelled: 0, valid: 0 }
-    this.intervalSamples = this.intervalSamples.filter((sample) => sample.group !== group)
+    this.interval[OPERATION_GROUPS.indexOf(group)] = { count: 0, errors: 0, cancelled: 0 }
+    this.intervalDurations[OPERATION_GROUPS.indexOf(group)].reset()
   }
   clear = (): void => {
     this.active.clear()
@@ -284,8 +287,8 @@ export class OperationPerformanceRecorder {
       if (!this.active.delete(token)) return
       const end = this.now()
       const duration = start !== null && end !== null && end >= start ? end - start : null
-      const group = groupOf(name)
-      const interval = this.interval[OPERATION_GROUPS.indexOf(group)]
+      const groupIndex = OPERATION_GROUPS.indexOf(groupOf(name))
+      const interval = this.interval[groupIndex]
       interval.count++
       if (outcome === "error") interval.errors++
       if (outcome === "cancelled") interval.cancelled++
@@ -294,8 +297,7 @@ export class OperationPerformanceRecorder {
         samples.push(duration)
         if (samples.length > 120) samples.shift()
         this.samples.set(name, samples)
-        interval.valid++
-        if (this.intervalSamples.length < 500) this.intervalSamples.push({ group, duration })
+        this.intervalDurations[groupIndex].record(duration)
       }
       const samples = this.samples.get(name) ?? []
       this.updateRow(name, (row) => ({
@@ -332,10 +334,10 @@ export class OperationPerformanceRecorder {
     }
   }
   resetInterval = (): void => {
-    this.interval = OPERATION_GROUPS.map(() => ({ count: 0, errors: 0, cancelled: 0, valid: 0 }))
-    this.intervalSamples = []
+    this.interval = OPERATION_GROUPS.map(() => ({ count: 0, errors: 0, cancelled: 0 }))
+    for (const builder of this.intervalDurations) builder.reset()
   }
-  collectInterval = (): Record<string, number | null> => {
+  collectInterval = (): IntervalCollection => {
     this.initialize()
     const enabled =
       this.browser() &&
@@ -343,21 +345,19 @@ export class OperationPerformanceRecorder {
       OPERATION_GROUPS.some((group) => this.snapshot.settings.groups[group])
     const sum = (key: keyof (typeof this.interval)[number]) =>
       this.interval.reduce((total, item) => total + item[key], 0)
-    const result = {
+    const distributions: Record<string, PerfHistogram> = {}
+    const durations = enabled
+      ? mergeHistograms(this.intervalDurations.map((builder) => builder.build()))
+      : null
+    if (durations) distributions["renderer.operation.duration.ms"] = durations
+    const observations = {
       "renderer.operation.count": enabled ? sum("count") : null,
-      "renderer.operation.duration.p95.ms":
-        enabled && sum("valid") === this.intervalSamples.length
-          ? type7Percentile(
-              this.intervalSamples.map((sample) => sample.duration),
-              0.95
-            )
-          : null,
       "renderer.operation.error.count": enabled ? sum("errors") : null,
       "renderer.operation.cancelled.count": enabled ? sum("cancelled") : null,
       "renderer.operation.inflight.count": enabled ? this.active.size : null,
     }
     this.resetInterval()
-    return result
+    return { observations, distributions }
   }
 }
 export function createOperationPerformanceRecorder(

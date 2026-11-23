@@ -4,6 +4,13 @@ import { PERF_NAMESPACE } from "./perf-marker"
 import { createRendererCollector } from "./renderer-collector"
 import { createRendererDiagnostics } from "./renderer-diagnostics"
 import { createOperationPerformanceRecorder } from "./operation-performance"
+import { histogramQuantile } from "./histogram"
+import type { PerfFrame } from "./backend/types"
+
+/** The frame's own p95 for a distribution key; `null` when it measured nothing. */
+function p95(frame: PerfFrame, key: string): number | null {
+  return histogramQuantile(frame.distributions?.[key], 0.95)?.valueMs ?? null
+}
 
 describe("RendererPerformanceCollector", () => {
   it("uses a stable per-document source and samples only while demand exists", () => {
@@ -281,7 +288,7 @@ describe("RendererPerformanceCollector", () => {
     })
     const lease = collector.openDemand({ purpose: "live", cadenceMs: 1000 })
     tick()
-    expect(collector.collectNow().observations?.["renderer.frame-gap.p95.ms"]).toBeNull()
+    expect(p95(collector.collectNow(), "renderer.frame-gap.ms")).toBeNull()
     diagnostics.updateSettings({ enabled: true })
     now = 10
     tick()
@@ -289,24 +296,29 @@ describe("RendererPerformanceCollector", () => {
     tick()
     now = 100
     tick()
-    expect(collector.collectNow().observations).toMatchObject({
-      "renderer.frame-gap.p95.ms": 67.5,
-      "renderer.slow-frame.count": 1,
+    const measuredFrame = collector.collectNow()
+    expect(measuredFrame.observations?.["renderer.slow-frame.count"]).toBe(1)
+    // Gaps of 20 and 70 ms: nearest-rank p95 is the 70 ms gap's bucket.
+    expect(measuredFrame.distributions?.["renderer.frame-gap.ms"]).toMatchObject({
+      count: 2,
+      minMs: 20,
+      maxMs: 70,
     })
+    expect(Math.abs(p95(measuredFrame, "renderer.frame-gap.ms")! - 70) / 70).toBeLessThan(0.05)
     hidden = true
     visibilityChanged()
     now = 10000
     hidden = false
     visibilityChanged()
     tick()
-    expect(collector.collectNow().observations?.["renderer.frame-gap.p95.ms"]).toBeNull()
+    expect(p95(collector.collectNow(), "renderer.frame-gap.ms")).toBeNull()
     now = 10020
     tick()
     diagnostics.updateSettings({ frames: false })
     diagnostics.updateSettings({ frames: true })
     now = 11000
     tick()
-    expect(collector.collectNow().observations?.["renderer.frame-gap.p95.ms"]).toBeNull()
+    expect(p95(collector.collectNow(), "renderer.frame-gap.ms")).toBeNull()
     collector.closeDemand(lease)
   })
 
@@ -358,11 +370,12 @@ describe("RendererPerformanceCollector", () => {
     expect(collector.source.capabilities).toContain("renderer.resource")
     now = 100
     deliver([{ startTime: 10, duration: 80, transferSize: 500 }])
-    expect(collector.collectNow().observations).toMatchObject({
+    const first = collector.collectNow()
+    expect(first.observations).toMatchObject({
       "renderer.resource.count": 1,
-      "renderer.resource.duration.p95.ms": 80,
       "renderer.resource.transfer.bytes": 500,
     })
+    expect(p95(first, "renderer.resource.duration.ms")).toBe(80)
     deliver([{ startTime: 20, duration: 50, transferSize: 500 }])
     const staleDeliver = deliver
     collector.setScope({ targetId: "new-host", routingGeneration: 2 })
@@ -370,7 +383,8 @@ describe("RendererPerformanceCollector", () => {
     expect(collector.collectNow()).toMatchObject({
       targetId: "new-host",
       routingGeneration: 2,
-      observations: { "renderer.resource.count": 0, "renderer.resource.duration.p95.ms": null },
+      observations: { "renderer.resource.count": 0 },
+      distributions: {},
     })
     collector.closeDemand(lease)
     expect(disconnect).toHaveBeenCalledTimes(2)
@@ -396,7 +410,7 @@ describe("RendererPerformanceCollector", () => {
     expect(request).toHaveBeenCalledTimes(1)
   })
 
-  it("keeps slow-frame counts exact but hides p95 when the interval exceeds its sample bound", () => {
+  it("keeps slow-frame counts and every frame gap, with no sample cap", () => {
     let now = 0
     let tick = () => {}
     const diagnostics = createRendererDiagnostics({
@@ -421,10 +435,10 @@ describe("RendererPerformanceCollector", () => {
       now += 60
       tick()
     }
-    expect(collector.collectNow().observations).toMatchObject({
-      "renderer.frame-gap.p95.ms": null,
-      "renderer.slow-frame.count": 501,
-    })
+    const busy = collector.collectNow()
+    expect(busy.observations?.["renderer.slow-frame.count"]).toBe(501)
+    expect(busy.distributions?.["renderer.frame-gap.ms"]?.count).toBe(501)
+    expect(p95(busy, "renderer.frame-gap.ms")).toBe(60)
     collector.closeDemand(lease)
   })
 
@@ -526,12 +540,13 @@ describe("operation performance sampling", () => {
     expect(createRendererCollector().source.capabilities).not.toContain("renderer.app-operations")
     const { collector } = fixture()
     expect(collector.source.capabilities).toContain("renderer.app-operations")
-    expect(collector.collectNow().observations).toMatchObject({
+    const disabled = collector.collectNow()
+    expect(disabled.observations).toMatchObject({
       "renderer.operation.count": null,
-      "renderer.operation.duration.p95.ms": null,
       "renderer.operation.error.count": null,
       "renderer.operation.inflight.count": null,
     })
+    expect(disabled.distributions).toEqual({})
   })
 
   it("drains completion intervals while retaining inflight work and cumulative rows", () => {
@@ -545,18 +560,24 @@ describe("operation performance sampling", () => {
     success()
     advance(10)
     failure("error")
-    expect(collector.collectNow().observations).toMatchObject({
+    const drained = collector.collectNow()
+    expect(drained.observations).toMatchObject({
       "renderer.operation.count": 2,
-      "renderer.operation.duration.p95.ms": 19.5,
       "renderer.operation.error.count": 1,
       "renderer.operation.inflight.count": 1,
     })
-    expect(collector.collectNow().observations).toMatchObject({
+    expect(drained.distributions?.["renderer.operation.duration.ms"]).toMatchObject({
+      count: 2,
+      minMs: 10,
+      maxMs: 20,
+    })
+    const next = collector.collectNow()
+    expect(next.observations).toMatchObject({
       "renderer.operation.count": 0,
-      "renderer.operation.duration.p95.ms": null,
       "renderer.operation.error.count": 0,
       "renderer.operation.inflight.count": 1,
     })
+    expect(next.distributions).toEqual({})
     expect(
       operations.getSnapshot().rows.find((row) => row.name === "storage.messages.load")
     ).toMatchObject({ count: 2, errors: 1, inFlight: 1 })

@@ -10,6 +10,10 @@
     "comparison": {
       "compare": "比较",
       "mad": "MAD",
+      "events": "事件数",
+      "eventMedian": "全部事件的中位数",
+      "eventP95": "全部事件的 p95",
+      "atLeast": "≥ {value}",
       "median": "中位数",
       "na": "不适用",
       "p95": "Type-7 p95",

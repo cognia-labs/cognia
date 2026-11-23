@@ -1,4 +1,5 @@
-import type { PerfSourceKind } from "./backend/types"
+import type { PerfHistogram, PerfSourceKind } from "./backend/types"
+import { histogramQuantile, mergeHistograms } from "./histogram"
 
 export interface MetricInterval {
   value: number | null
@@ -6,10 +7,14 @@ export interface MetricInterval {
 }
 
 export interface MetricStatistics {
+  /** Valid intervals, or events for a distribution metric. */
   count: number
   median: number | null
   p95: number | null
+  /** Median absolute deviation across intervals; `null` for a distribution. */
   mad: number | null
+  /** A quantile fell in the histogram's overflow bucket and is a lower bound. */
+  atLeast: boolean
 }
 
 export interface MetricComparison {
@@ -87,7 +92,8 @@ export function type7Percentile(values: readonly number[], probability: number):
   return sorted[lower] + fraction * (sorted[Math.min(lower + 1, sorted.length - 1)] - sorted[lower])
 }
 
-function statistics(values: readonly (number | MetricInterval)[]): MetricStatistics {
+/** Statistics over one value per valid interval. */
+export function intervalStatistics(values: readonly (number | MetricInterval)[]): MetricStatistics {
   const valid = validValues(values)
   const median = type7Percentile(valid, 0.5)
   const deviations = median === null ? [] : valid.map((value) => Math.abs(value - median))
@@ -96,6 +102,27 @@ function statistics(values: readonly (number | MetricInterval)[]): MetricStatist
     median,
     p95: type7Percentile(valid, 0.95),
     mad: type7Percentile(deviations, 0.5),
+    atLeast: false,
+  }
+}
+
+/**
+ * Statistics of every event in a set of interval histograms: they are merged
+ * first and the median / p95 read once (ADR-0035, audit F06). Per-interval
+ * dispersion has no meaning here, so `mad` is `null`.
+ */
+export function distributionStatistics(
+  histograms: readonly (PerfHistogram | null | undefined)[]
+): MetricStatistics {
+  const merged = mergeHistograms(histograms)
+  const median = histogramQuantile(merged, 0.5)
+  const p95 = histogramQuantile(merged, 0.95)
+  return {
+    count: merged?.count ?? 0,
+    median: median?.valueMs ?? null,
+    p95: p95?.valueMs ?? null,
+    mad: null,
+    atLeast: Boolean(median?.atLeast || p95?.atLeast),
   }
 }
 
@@ -103,8 +130,16 @@ export function compareMetricSeries(
   baselineValues: readonly (number | MetricInterval)[],
   candidateValues: readonly (number | MetricInterval)[]
 ): MetricComparison {
-  const baseline = statistics(baselineValues)
-  const candidate = statistics(candidateValues)
+  return compareMetricStatistics(
+    intervalStatistics(baselineValues),
+    intervalStatistics(candidateValues)
+  )
+}
+
+export function compareMetricStatistics(
+  baseline: MetricStatistics,
+  candidate: MetricStatistics
+): MetricComparison {
   const absoluteDelta =
     baseline.median === null || candidate.median === null
       ? null

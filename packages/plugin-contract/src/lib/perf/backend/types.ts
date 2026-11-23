@@ -251,6 +251,19 @@ export interface PerfFrame extends PerfSample {
   missedTicks: number
   flags: PerfFrameFlags
   observations?: Record<string, number | null>
+  /**
+   * Latency distributions measured in this frame (e.g.
+   * `renderer.event.input-delay.ms`). An absent key means nothing was
+   * measured. Readers merge them across frames before taking a percentile,
+   * never a percentile of per-frame percentiles.
+   */
+  distributions?: Record<string, PerfHistogram>
+  /**
+   * Source frames merged into this one when a capture records at a slower
+   * cadence than the source samples (counts summed, peaks kept, histograms
+   * merged). Absent on frames straight from a source, which count as one.
+   */
+  sourceFrameCount?: number
 }
 
 /** Initial pull payload from `perf_snapshot`. */

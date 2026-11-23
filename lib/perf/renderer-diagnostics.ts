@@ -1,4 +1,5 @@
-import { type7Percentile } from "./comparison"
+import type { PerfHistogram } from "./backend/types"
+import { LatencyHistogramBuilder, type IntervalCollection } from "./histogram"
 
 export type RendererDiagnosticsGroup = "resources" | "interactions" | "navigation" | "frames"
 
@@ -75,7 +76,6 @@ const SERVER_SNAPSHOT: RendererDiagnosticsSnapshot = {
   persistenceError: false,
   navigation: null,
 }
-const MAX_SAMPLES = 500
 
 function settingsFrom(input: unknown): RendererDiagnosticsSettings {
   const value =
@@ -108,12 +108,12 @@ export class RendererDiagnostics {
   private readonly generations = { resources: 0, interactions: 0 }
   private navigationCleared = false
   private resourceCount = 0
-  private resourceDurations: number[] = []
+  private readonly resourceDurations = new LatencyHistogramBuilder()
   private transferBytes = 0
   private observableBytes = false
   private eventCount = 0
-  private inputDelays: number[] = []
-  private processingDurations: number[] = []
+  private readonly inputDelays = new LatencyHistogramBuilder()
+  private readonly processingDurations = new LatencyHistogramBuilder()
   readonly capabilities: readonly string[]
 
   constructor(private readonly dependencies: RendererDiagnosticsDependencies = {}) {
@@ -211,32 +211,25 @@ export class RendererDiagnostics {
     }
   }
 
-  collectInterval = (): Record<string, number | null> => {
+  collectInterval = (): IntervalCollection => {
     this.refreshNavigation()
     const resources = this.demand > 0 && this.isEnabled("resources")
     const interactions = this.demand > 0 && this.isEnabled("interactions")
-    const result = {
+    const distributions: Record<string, PerfHistogram> = {}
+    if (resources) this.resourceDurations.drainInto(distributions, "renderer.resource.duration.ms")
+    if (interactions) {
+      this.inputDelays.drainInto(distributions, "renderer.event.input-delay.ms")
+      this.processingDurations.drainInto(distributions, "renderer.event.processing.ms")
+    }
+    const observations = {
       "renderer.resource.count": resources ? this.resourceCount : null,
-      // An overflow is unavailable, never a percentile of an unlabeled subset.
-      "renderer.resource.duration.p95.ms":
-        resources && this.resourceCount <= MAX_SAMPLES
-          ? type7Percentile(this.resourceDurations, 0.95)
-          : null,
       "renderer.resource.transfer.bytes":
         resources && this.observableBytes ? this.transferBytes : null,
       "renderer.event.count": interactions ? this.eventCount : null,
-      "renderer.event.input-delay.p95.ms":
-        interactions && this.eventCount <= MAX_SAMPLES
-          ? type7Percentile(this.inputDelays, 0.95)
-          : null,
-      "renderer.event.processing.p95.ms":
-        interactions && this.eventCount <= MAX_SAMPLES
-          ? type7Percentile(this.processingDurations, 0.95)
-          : null,
     }
     this.reset("resources")
     this.reset("interactions")
-    return result
+    return { observations, distributions }
   }
 
   private storage(): Pick<Storage, "getItem" | "setItem"> | undefined {
@@ -305,8 +298,7 @@ export class RendererDiagnostics {
             continue
           if (group === "resources") {
             this.resourceCount = Math.min(Number.MAX_SAFE_INTEGER, this.resourceCount + 1)
-            if (this.resourceDurations.length < MAX_SAMPLES)
-              this.resourceDurations.push(entry.duration)
+            this.resourceDurations.record(entry.duration)
             if (
               finite(entry.transferSize) &&
               (entry.transferSize > 0 ||
@@ -328,10 +320,8 @@ export class RendererDiagnostics {
             )
               continue
             this.eventCount = Math.min(Number.MAX_SAFE_INTEGER, this.eventCount + 1)
-            if (this.inputDelays.length < MAX_SAMPLES) {
-              this.inputDelays.push(entry.processingStart - entry.startTime)
-              this.processingDurations.push(entry.processingEnd - entry.processingStart)
-            }
+            this.inputDelays.record(entry.processingStart - entry.startTime)
+            this.processingDurations.record(entry.processingEnd - entry.processingStart)
           }
         }
       })
@@ -359,13 +349,13 @@ export class RendererDiagnostics {
   private reset(group: "resources" | "interactions"): void {
     if (group === "resources") {
       this.resourceCount = 0
-      this.resourceDurations = []
+      this.resourceDurations.reset()
       this.transferBytes = 0
       this.observableBytes = false
     } else {
       this.eventCount = 0
-      this.inputDelays = []
-      this.processingDurations = []
+      this.inputDelays.reset()
+      this.processingDurations.reset()
     }
   }
 

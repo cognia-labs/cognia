@@ -10,6 +10,10 @@
     "comparison": {
       "compare": "Compare",
       "mad": "MAD",
+      "events": "Events",
+      "eventMedian": "Median of all events",
+      "eventP95": "p95 of all events",
+      "atLeast": "≥ {value}",
       "median": "Median",
       "na": "N/A",
       "p95": "Type-7 p95",

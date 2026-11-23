@@ -21,15 +21,23 @@ import {
 import type { PerformanceCaptureRow } from "./capture-types"
 import {
   assessCaptureComparisonEligibility,
-  compareMetricSeries,
+  compareMetricStatistics,
+  distributionStatistics,
   evaluateBudget,
+  intervalStatistics,
   type BudgetVerdict,
   type CaptureComparisonDescriptor,
   type CaptureComparisonEligibility,
   type MetricComparison,
   type MetricInterval,
+  type MetricStatistics,
 } from "./comparison"
-import { getPerfMetric, metricIntervals, type PerfMetricDefinition } from "./metric-catalog"
+import {
+  frameDistribution,
+  getPerfMetric,
+  metricIntervals,
+  type PerfMetricDefinition,
+} from "./metric-catalog"
 
 export interface DecodedCapture {
   row: PerformanceCaptureRow
@@ -93,13 +101,37 @@ function incarnationIds(capture: DecodedCapture): string[] {
   )
 }
 
+/**
+ * The capture-level statistics for a metric. A latency percentile merges the
+ * histograms of its valid intervals and reads the median / p95 of all events;
+ * any other metric takes one value per valid interval.
+ */
+function captureStatistics(
+  capture: DecodedCapture,
+  metric: PerfMetricDefinition,
+  intervals: readonly MetricInterval[]
+): MetricStatistics {
+  const key = metric.distribution
+  if (!key) return intervalStatistics(intervals)
+  return distributionStatistics(
+    capture.frames.flatMap((frame, index) =>
+      intervals[index].valid ? [frameDistribution(frame, key)] : []
+    )
+  )
+}
+
 export function describeCaptureForComparison(
   capture: DecodedCapture,
   metric: PerfMetricDefinition
-): { descriptor: CaptureComparisonDescriptor; intervals: MetricInterval[] } {
+): {
+  descriptor: CaptureComparisonDescriptor
+  intervals: MetricInterval[]
+  statistics: MetricStatistics
+} {
   const intervals = metricIntervals(capture.frames, metric)
   return {
     intervals,
+    statistics: captureStatistics(capture, metric, intervals),
     descriptor: {
       metricId: metric.id,
       metricDefinitionVersion: metric.definitionVersion,
@@ -142,7 +174,7 @@ export function compareCaptures(
   // intervals rather than as a silent empty comparison.
   return {
     metric,
-    comparison: compareMetricSeries(left.intervals, right.intervals),
+    comparison: compareMetricStatistics(left.statistics, right.statistics),
     eligibility: assessCaptureComparisonEligibility(left.descriptor, right.descriptor, options),
     baseline: left.descriptor,
     candidate: right.descriptor,
@@ -198,8 +230,7 @@ export function evaluateCaptureAgainstBudget(
       environmentMatches: envMatches,
     }
   }
-  const { descriptor, intervals } = describeCaptureForComparison(capture, metric)
-  const stats = compareMetricSeries(intervals, []).baseline
+  const { descriptor, statistics: stats } = describeCaptureForComparison(capture, metric)
   const value = budget.aggregation === "p95" ? stats.p95 : stats.median
   const continuous =
     descriptor.samplingSessionIds.length === 1 && descriptor.incarnationIds.length <= 1

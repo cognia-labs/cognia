@@ -15,6 +15,7 @@ import {
   type DecodedCapture,
 } from "./capture-analysis"
 import { getPerfMetric } from "./metric-catalog"
+import { LatencyHistogramBuilder } from "./histogram"
 
 const readFramesMock = jest.fn()
 const readMetadataMock = jest.fn()
@@ -182,6 +183,51 @@ describe("capture analysis", () => {
     expect(result.candidate.validIntervals).toBe(15)
     expect(result.comparison.candidate.median).toBe(45)
     expect(result.eligibility.reasons).toContain("minimum-coverage")
+  })
+
+  it("merges interval histograms before reading a latency percentile (audit F06)", () => {
+    const inputDelay = getPerfMetric("renderer.event.input-delay-p95-ms")!
+    const histogram = (samples: number[]) => {
+      const builder = new LatencyHistogramBuilder()
+      for (const ms of samples) builder.record(ms)
+      return builder.build()!
+    }
+    // 19 quiet intervals of 1 ms events and one interval with a single 1 s event.
+    const latency = (id: string) => {
+      const decoded = capture(id, steady(60))
+      decoded.frames = decoded.frames.map((item, index) => ({
+        ...item,
+        distributions: {
+          "renderer.event.input-delay.ms": histogram(index === 19 ? [1000] : steady(1, 100)),
+        },
+      }))
+      return decoded
+    }
+    const result = compareCaptures(latency("a"), latency("b"), inputDelay)
+    // A p95 of the 20 per-interval p95s would read ~51 ms; all 1901 events read 1 ms.
+    expect(result.comparison.baseline).toMatchObject({
+      count: 1901,
+      mad: null,
+      atLeast: false,
+    })
+    // Bucket midpoints: within the shared buckets' resolution of 1 ms.
+    expect(result.comparison.baseline.p95).toBeCloseTo(1, 1)
+    expect(result.comparison.baseline.median).toBeCloseTo(1, 1)
+    expect(result.baseline.validIntervals).toBe(20)
+    const verdict = evaluateCaptureAgainstBudget(
+      latency("a"),
+      budget({
+        metricId: inputDelay.id,
+        metricDefinitionVersion: inputDelay.definitionVersion,
+        unit: "ms",
+        aggregation: "p95",
+        direction: "lower",
+        warningThreshold: 50,
+        failureThreshold: 100,
+      })
+    )
+    expect(verdict.verdict).toBe("pass")
+    expect(verdict.value).toBeCloseTo(1, 1)
   })
 
   it("returns pass / warn / fail against an applicable budget", () => {
