@@ -133,3 +133,27 @@ The parity test checks a feature matrix, not shared semantics alone: `tests/inte
 Measured on a 50 KB reply (Node bench, step 4.4): streaming DOM 4.38 MB to 1.15 MB, per-delta p95 7.8–14.1 ms to 6.0–8.8 ms; a 20 KB fence's p95 5.8–9.5 ms to 1.9–2.0 ms.
 
 The Consequences line "the tests enforce Streamdown/react-markdown parity" now means the feature matrix above. A new Markdown feature is added to `resolveChatMarkdownConfig` and to the matrix, not to one engine.
+
+## Amendment — 2026-11-23: chat turn phases and the workload a bar holds
+
+Recorded by the performance evidence correction (`docs/plans/2026-11-23-performance-evidence-correction.md`, decisions P13, P14; audit F01, F16, A13).
+
+### Phase boundaries (P13, P14)
+
+A chat turn's clock starts when the user submits, so time waiting for admission counts. The first response is the first frame that can show the reply's text: a tool call, reasoning or an empty part arriving first does not end it. `lib/perf/chat-turn-performance.ts` holds one table, `CHAT_TURN_PHASES`, read by the recorder, the Renderer collector and the metric catalog:
+
+| Phase | From → to |
+| --- | --- |
+| admission | submit → admitted |
+| dispatch | admitted → handed to the provider or agent |
+| first chunk | submit → first body text received |
+| first visible text | submit → the animation frame after the first text, skipped when the document was hidden in between |
+| response stream | first text → stream end; the final save is no longer part of it |
+| persistence | final save start → end |
+| turn | submit → settled, also written as `chat:turn:<outcome>`, one terminal state per turn |
+
+Each phase is a `workflow-ai:chat:*` User Timing measure. The Renderer collector drains them into per-frame distributions (`renderer.chat.<phase>.ms`), so captures compare and budget each phase's p95 (ADR-0035, 2026-11-23).
+
+### The workload a bar holds (§5)
+
+The `@perf` suite's results name their dataset (fixture version, tier, sizes), the trigger (local, CI event, gated) and the workload the seeded conversation actually carries: text, code and image bytes, code blocks, charts, table rows and tool calls (`measurePerfWorkload`, `lib/dev/chat-perf-fixtures.ts`). A named tier fails a run whose workload fell below the tier's own, so an override can no longer shrink the 200 KB code block and keep the bar; `CHAT_PERF_TIER=custom` runs any size without a bar. Long tasks and layout shift are recorded as unsupported where the engine lacks them, and a gated bar on them fails instead of passing on 0.

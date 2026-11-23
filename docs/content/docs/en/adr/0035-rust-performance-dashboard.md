@@ -190,3 +190,18 @@ Interaction flow:
   action on the hotspot table.
 - Capture deletion is confirmed. Status, stop reason, trust state and error
   codes are translated.
+
+## 2026-11-23 recording semantics and comparable evidence
+
+A performance and observability audit (`docs/evidence/2026-11-23-performance-observability-load-audit.md`, plan `docs/plans/2026-11-23-performance-evidence-correction.md`) found that captures lost the evidence they were taken for. The rules below replace the earlier ones.
+
+- **One bucket table for every latency.** `protocol/perf-histogram-buckets.json` holds fixed exponential bounds (about 5% relative error, 1 µs to 4 h, then an overflow bucket). Hotspots (`crates/cognia-instrument`) and the Renderer (`lib/perf/histogram.ts`) both read it. Frames carry bucket counts (`distributions`) instead of a per-second p95. A quantile is read from the merged histogram of every interval, never as a p95 of p95s, and a quantile in the overflow bucket is shown as "at least" its lower bound. The old power-of-two table stopped at 33.55 s, so 20, 60 and 120 s samples all read 33.55 s.
+- **Recording merges source frames; it does not sample them.** A capture at a 2 s interval merges the 1 s source frames of each interval: counts are summed, peaks kept, histograms merged, and the frame records `sourceFrameCount`. Keeping every n-th frame used to drop the frames that held the peaks. Sources deliver every frame to every lease. A sequence gap writes the partial window first.
+- **Stop keeps what was accepted.** Stop stops accepting frames, flushes the partial window, drains the write queue, and only then closes the session. A quota failure in that last write leaves the capture `failed` with stop reason `quota-exceeded`, never `ready` with 0 frames.
+- **Portable captures keep their denominator.** Exports carry the capture window and its expected intervals, and imports keep them. Rebuilding the window from the first and last frame turned 10 of 100 intervals into 10 of 10.
+- **Environment identity excludes the build.** Two captures are comparable when shell, OS and version, architecture, CPU model, core count and total memory match. The app build is a label, not part of the identity. Used memory, navigation timings and errors no longer change it. Renderer runtime kinds name the shell (`browser`, `tauri-webview`, `capacitor-webview`).
+- **One CPU convention.** The Node host follows the Rust sampler: raw CPU is a share of one core (two busy cores on eight read 200), and normalized CPU is a share of the machine (25). A process incarnation is its PID and start time, so clock drift no longer starts a new one. The Node host no longer declares system-memory utilization, which it never measured.
+- **Chat turns are phases.** The Renderer collector drains the `workflow-ai:chat:*` measures it ingests and records each chat-turn phase as a per-frame distribution (ADR-0127, 2026-11-23 amendment). Re-subscribing reads only measures that ended after its cursor.
+- **Schema 2.** `metricSchemaVersion` is 2. Older captures show coverage as unknown and are not compared with new ones; nothing is migrated.
+
+The desktop Rust sampler's half of "every frame to every lease" lands separately: `src-tauri` could not be verified while this amendment was written.

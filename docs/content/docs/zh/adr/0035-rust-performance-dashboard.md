@@ -73,3 +73,18 @@ Capture 是 target database 中的证据，并由账户级配额协调。目标 
 - 诊断页优先展示当前运行时能测量的内容：span 热点，以及 Renderer 耗时（聊天轮次与 React 提交的 User Timing）。
 - 工具栏原来的"重置热点"实际只清空图表历史，现更名为"清空图表"；累计 span 统计的重置改为热点表上需要确认的操作。
 - 删除 Capture 需要确认。状态、停止原因、信任状态与错误码均已翻译。
+
+## 2026-11-23 录制语义与可比较的证据
+
+一次性能与可观测性审计（`docs/evidence/2026-11-23-performance-observability-load-audit.md`，计划见 `docs/plans/2026-11-23-performance-evidence-correction.md`）发现，Capture 会丢失它本该记录的证据。以下规则取代此前的做法。
+
+- **所有延迟共用一份分桶表。** `protocol/perf-histogram-buckets.json` 定义固定的指数边界（相对误差约 5%，范围 1 µs 到 4 小时，最后是一个溢出桶）。热点（`crates/cognia-instrument`）与 Renderer（`lib/perf/histogram.ts`）都读取这份契约。帧中存放桶计数（`distributions`），不再存每秒一个的 p95。分位数从所有区间合并后的直方图读取，不再对 p95 再求 p95；落在溢出桶的分位数显示为"至少"其下界。原来的 2 的幂次分桶在 33.55 秒处截断，20、60、120 秒的样本都显示为 33.55 秒。
+- **录制合并源帧，而不是抽样。** 间隔为 2 秒的 Capture 会把每个间隔内的 1 秒源帧合并：计数求和、峰值保留、直方图合并，帧上记录 `sourceFrameCount`。原来每 n 帧保留一帧，恰好丢掉了包含峰值的帧。数据源把每一帧送达每个租约。序号出现缺口时，先写出已有的部分窗口。
+- **停止时保留已接收的内容。** 停止时先不再接收新帧，写出部分窗口，排空写队列，最后才关闭会话。最后一次写入遇到配额错误时，Capture 记为 `failed`，停止原因为 `quota-exceeded`，不再记为 0 帧的 `ready`。
+- **导出的 Capture 保留分母。** 导出包写入录制窗口和期望的区间数，导入时直接沿用。原来按首尾帧重建窗口，100 个区间收到 10 个会变成 10 个收到 10 个。
+- **环境身份不含构建。** 当运行壳、操作系统及其版本、架构、CPU 型号、核心数和总内存都相同时，两个 Capture 才可比较。应用构建只是标签，不属于身份。已用内存、导航耗时和错误不再改变身份。Renderer 的运行时类型写明所在的壳（`browser`、`tauri-webview`、`capacitor-webview`）。
+- **统一的 CPU 口径。** Node 主机沿用 Rust 采样器的口径：raw CPU 是占单核的比例（8 核机器上两核满载为 200），normalized CPU 是占整机的比例（25）。进程实例由 PID 和启动时间确定，时钟漂移不再产生新的实例。Node 主机不再声明它从未测量过的 system-memory utilization。
+- **聊天轮次按阶段记录。** Renderer collector 会清理已读取的 `workflow-ai:chat:*` measure，并把聊天轮次的每个阶段记成每帧的分布（见 ADR-0127 的 2026-11-23 修订）。重新订阅时只读取游标之后结束的 measure。
+- **Schema 2。** `metricSchemaVersion` 为 2。旧 Capture 的覆盖率显示为未知，不与新 Capture 比较；不做数据迁移。
+
+桌面端 Rust 采样器中"每一帧送达每个租约"的那一半另行提交：撰写本修订时 `src-tauri` 无法完成验证。

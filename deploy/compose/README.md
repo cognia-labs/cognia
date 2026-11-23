@@ -77,6 +77,14 @@ bridge's in-flight or queue limit, the saturation signal) from `rate_limited`
 (a device over its quota) and `unavailable` (a dependency down or a command not
 served here).
 
+Renamed or removed on 2026-11-23; update dashboards and alerts that read them:
+
+| Before                                              | After                                                                                |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `cognia_rpc_saturated_total{plane}`                 | `cognia_rpc_rejections_total{plane,reason="capacity"}`                               |
+| `cognia_rpc_duration_seconds{plane}`                | `cognia_rpc_duration_seconds{plane,outcome}` (sum over `outcome` for the old series) |
+| `cognia_rpc_calls_total`, `cognia_rpc_errors_total` | removed; use `cognia_rpc_requests_total{plane,outcome}`                              |
+
 ### Production overlay
 
 `compose.production.yaml` hardens the `server` profile for an operator-run

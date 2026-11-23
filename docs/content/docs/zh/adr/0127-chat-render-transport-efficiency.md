@@ -128,3 +128,27 @@ bodyFont?: "sans" | "serif";
 在 50 KB 回复上的测量（Node 基准，步骤 4.4）：流式 DOM 从 4.38 MB 降到 1.15 MB，单次增量 p95 从 7.8–14.1 ms 降到 6.0–8.8 ms；20 KB 围栏的 p95 从 5.8–9.5 ms 降到 1.9–2.0 ms。
 
 "后果"中"测试强制 Streamdown/react-markdown 一致"一条，现在指上面的功能矩阵。新的 Markdown 功能应加到 `resolveChatMarkdownConfig` 和矩阵里，而不是只加到某一个引擎。
+
+## 修订 — 2026-11-23：聊天轮次的阶段边界，以及验收标准对应的工作量
+
+由性能证据修正计划记录（`docs/plans/2026-11-23-performance-evidence-correction.md`，决策 P13、P14；审计项 F01、F16、A13）。
+
+### 阶段边界（P13、P14）
+
+聊天轮次从用户提交时开始计时，等待准入的时间计入其中。首次响应是第一个能显示回复正文的帧：先到达的工具调用、推理或空内容都不算。`lib/perf/chat-turn-performance.ts` 中的 `CHAT_TURN_PHASES` 是唯一的阶段表，记录器、Renderer collector 和指标目录都读取它：
+
+| 阶段 | 起点 → 终点 |
+| --- | --- |
+| admission | 提交 → 准入 |
+| dispatch | 准入 → 交给模型服务或智能体 |
+| first chunk | 提交 → 收到首段正文 |
+| first visible text | 提交 → 首段正文之后的下一个动画帧；期间文档被隐藏则不记录 |
+| response stream | 首段正文 → 流结束；不再包含最终落盘 |
+| persistence | 最终落盘开始 → 结束 |
+| turn | 提交 → 终态，同时记为 `chat:turn:<outcome>`，每个轮次只有一个终态 |
+
+每个阶段都是一条 `workflow-ai:chat:*` User Timing measure。Renderer collector 把它们读入每帧的分布（`renderer.chat.<phase>.ms`），Capture 因此可以按阶段比较 p95 并设置预算（见 ADR-0035 的 2026-11-23 修订）。
+
+### 验收标准对应的工作量（§5）
+
+`@perf` 套件的结果会写明数据集（fixture 版本、tier、各项规模）、触发方式（本地、CI 事件、是否开启门禁），以及种子会话实际承载的工作量：正文、代码和图片字节数，代码块、图表、表格行和工具调用的数量（`measurePerfWorkload`，`lib/dev/chat-perf-fixtures.ts`）。具名 tier 的运行一旦工作量低于该 tier 自身，用例即失败，因此无法再通过覆盖参数缩小 200 KB 的代码块却沿用原标准；`CHAT_PERF_TIER=custom` 可运行任意规模，但不对应任何标准。引擎不支持 Long Tasks 和布局偏移时记为不支持；开启门禁时，依赖它们的标准会失败，而不是按 0 放行。
