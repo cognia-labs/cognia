@@ -7680,6 +7680,7 @@ describe("AcpClientAdapter — oh-my-pi plan mode, approval ceilings, and per-tu
   })
 
   function ompAdapter() {
+    mockIsTauri.mockReturnValue(true)
     const adapter = new AcpClientAdapter(acpDeps())
     ;(adapter as unknown as { _config: ExternalAgentConfig })._config = {
       ...stdioConfig(),
@@ -7984,5 +7985,132 @@ describe("AcpClientAdapter — oh-my-pi plan mode, approval ceilings, and per-tu
     })
     expect(proseOnlyTurn.success).toBe(true)
     expect(proseOnlyTurn.finalResponse).toBe("HTTP 400 Bad Request")
+  })
+
+  it("refuses oh-my-pi plan mode fail-closed when form elicitation is disabled (A01)", async () => {
+    mockIsTauri.mockReturnValue(true)
+    const adapter = new AcpClientAdapter(acpDeps())
+    ;(adapter as unknown as { _config: ExternalAgentConfig })._config = {
+      ...stdioConfig(),
+      metadata: { preset: "oh-my-pi", acpElicitationEnabled: false },
+      process: { command: "omp", args: ["acp"], cwd: "/work" },
+    }
+    ;(adapter as unknown as { _agentCapabilities: unknown })._agentCapabilities = {
+      loadSession: true,
+      sessionCapabilities: { list: {}, resume: {}, fork: {}, close: {} },
+    }
+    setStatus(adapter, "connected")
+    const internal = adapter as unknown as {
+      sendRequest: jest.Mock
+    }
+    internal.sendRequest = jest.fn()
+
+    await expect(adapter.createSession({ cwd: "/work", permissionMode: "plan" })).rejects.toThrow(
+      /plan mode requires interactive form elicitation/i
+    )
+    expect(internal.sendRequest).not.toHaveBeenCalled()
+
+    internal.sendRequest
+      .mockResolvedValueOnce({ sessionId: "s-no-form", configOptions: ompModeOptions("default") })
+      .mockResolvedValueOnce({ configOptions: ompModeOptions("default") })
+    await adapter.createSession({ cwd: "/work", permissionMode: "default" })
+
+    await expect(adapter.setSessionMode("s-no-form", "plan")).rejects.toThrow(
+      /plan mode requires interactive form elicitation/i
+    )
+    await expect(adapter.setConfigOption("s-no-form", "mode", "plan")).rejects.toThrow(
+      /plan mode requires interactive form elicitation/i
+    )
+
+    // Unsolicited native plan notification without form elicitation retires the transport.
+    const updateOut = handleUpdate(adapter, "s-no-form", {
+      sessionUpdate: "current_mode_update",
+      currentModeId: "plan",
+    })
+    expect(updateOut).toMatchObject({ type: "error", recoverable: false })
+    expect(adapter.isConnected()).toBe(false)
+  })
+
+  it("releases the host plan ceiling when oh-my-pi exits native plan to default (A14)", async () => {
+    mockIsTauri.mockReturnValue(true)
+    const deps = acpDeps()
+    deps.approvalPolicy = () => "approve"
+    const adapter = new AcpClientAdapter(deps)
+    ;(adapter as unknown as { _config: ExternalAgentConfig })._config = {
+      ...stdioConfig(),
+      metadata: { preset: "oh-my-pi" },
+      process: { command: "omp", args: ["acp"], cwd: "/work" },
+    }
+    ;(adapter as unknown as { _agentCapabilities: unknown })._agentCapabilities = {
+      loadSession: true,
+      sessionCapabilities: { list: {}, resume: {}, fork: {}, close: {} },
+    }
+    setStatus(adapter, "connected")
+    const internal = adapter as unknown as {
+      sendRequest: jest.Mock
+      handlePermissionRequest: (params: Record<string, unknown>) => Promise<unknown>
+    }
+    internal.sendRequest = jest
+      .fn()
+      .mockResolvedValueOnce({ sessionId: "s-plan-exit", configOptions: ompModeOptions("default") })
+      .mockResolvedValueOnce({ configOptions: ompModeOptions("plan") })
+
+    const created = await adapter.createSession({ cwd: "/work", permissionMode: "plan" })
+    expect(created.permissionMode).toBe("plan")
+    expect(await internal.handlePermissionRequest(permissionParams("s-plan-exit"))).toEqual({
+      outcome: { outcome: "selected", optionId: "reject" },
+    })
+
+    // Simulate OMP exiting plan mode via native current_mode_update + config_option_update.
+    handleUpdate(adapter, "s-plan-exit", {
+      sessionUpdate: "current_mode_update",
+      currentModeId: "default",
+    })
+    handleUpdate(adapter, "s-plan-exit", {
+      sessionUpdate: "config_option_update",
+      configOptions: ompModeOptions("default"),
+    })
+    expect(adapter.getSession("s-plan-exit")?.permissionMode).toBe("default")
+    expect(await internal.handlePermissionRequest(permissionParams("s-plan-exit"))).toEqual({
+      outcome: { outcome: "selected", optionId: "allow" },
+    })
+  })
+
+  it("distinguishes advertised authMethods from -32000 auth_required and validates OMP version range (A15, A16)", async () => {
+    const { adapter, internal } = ompAdapter()
+    const init = (adapter as unknown as { initialize: () => Promise<unknown> }).initialize.bind(
+      adapter
+    )
+
+    internal.sendRequest.mockResolvedValueOnce({
+      protocolVersion: 1,
+      agentInfo: { name: "oh-my-pi", version: "18.22.1" },
+      agentCapabilities: {},
+      authMethods: [{ id: "agent", name: "Local credentials" }],
+    })
+    await expect(init()).rejects.toThrow(/Unsupported oh-my-pi version 18\.22\.1/)
+
+    internal.sendRequest.mockResolvedValueOnce({
+      protocolVersion: 1,
+      agentInfo: { name: "oh-my-pi", version: "19.1.0" },
+      agentCapabilities: {},
+      authMethods: [{ id: "agent", name: "Local credentials" }],
+    })
+    await expect(init()).resolves.toBeDefined()
+    expect(adapter.getAuthMethods()).toHaveLength(1)
+    expect(adapter.isAuthenticationRequired()).toBe(false)
+
+    // Only a JSON-RPC -32000 auth_required error flips isAuthenticationRequired() to true.
+    ;(
+      adapter as unknown as { markAuthRequiredOnError: (e: unknown) => void }
+    ).markAuthRequiredOnError({
+      code: -32000,
+      message: "Authentication required",
+    })
+    expect(adapter.isAuthenticationRequired()).toBe(true)
+
+    internal.sendRequest.mockResolvedValueOnce({})
+    await adapter.authenticate("agent")
+    expect(adapter.isAuthenticationRequired()).toBe(false)
   })
 })

@@ -89,6 +89,17 @@ export interface AcpVendorProfile {
   validateConfigOption?(id: string, value: string | boolean): void
   /** Native tools rely on these guarded client ports, rather than a local fallback. */
   requiresGuardedClientPorts?: boolean
+  /**
+   * Native `"plan"` mode auto-approves proposals and exits without user
+   * confirmation when `clientCapabilities.elicitation.form` is absent.
+   * Refuse `"plan"` fail-closed whenever form elicitation is not negotiated.
+   */
+  planRequiresFormElicitation?: boolean
+  /**
+   * Semver range (`satisfiesRange` syntax, e.g. `">=18.22.2 <20.0.0"`)
+   * enforced fail-closed against `InitializeResponse.agentInfo.version`.
+   */
+  supportedVersionRange?: string
   /** The execution owner is outside the viewer; host must prove it owns and confines it. */
   requiresControlledDaemon?: boolean
   /** Vendor uses this negotiated transport capability as its all-session-MCP grant. */

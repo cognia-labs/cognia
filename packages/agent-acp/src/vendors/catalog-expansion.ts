@@ -392,6 +392,8 @@ export const ohMyPiAcpProfile: AcpVendorProfile = Object.freeze<AcpVendorProfile
   permissionModes: brokerModes("default", "plan", ["default", "plan", "bypassPermissions"]),
   reapplySessionMode: true,
   requiresGuardedClientPorts: true,
+  planRequiresFormElicitation: true,
+  supportedVersionRange: ">=18.22.2 <20.0.0",
   promptUsage: ohMyPiPromptUsage,
   promptFailure: ohMyPiPromptFailure,
   notification: ohMyPiNotification,

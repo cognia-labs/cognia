@@ -438,6 +438,8 @@
         "parser": "semver-anywhere",
         "timeoutMs": 10000
       },
+      "supportedRange": ">=0.85.1",
+      "certifiedVersions": ["1.0.2"],
       "distributions": [],
       "sandbox": {
         "required": true,
@@ -780,7 +782,7 @@
         "timeoutMs": 15000
       },
       "distributions": [],
-      "supportedRange": ">=18.22.2 <19.0.0",
+      "supportedRange": ">=18.22.2 <20.0.0",
       "certifiedVersions": ["18.22.2"],
       "sandbox": {
         "required": true,
@@ -788,7 +790,7 @@
       },
       "docsUrl": "https://github.com/can1357/oh-my-pi",
       "notes": {
-        "certification": "Official 18.22.2 macOS ARM64 binary verified against Cognia ACP initialize, session new/list/load/resume/fork/close, native plan mode, per-turn PromptResponse.usage, _omp/compaction/* notifications, and _session/steering promptRequired handling. Independent of the unregistered packages/agent-omp RPC package pinned to 18.6.1."
+        "certification": "Official 18.22.2 macOS ARM64 binary certified against Cognia ACP initialize, session new/list/load/resume/fork/close, native plan mode (with form elicitation), per-turn PromptResponse.usage, _omp/compaction/* notifications, and _session/steering promptRequired handling; 19.1.0 probed as supported-uncertified within >=18.22.2 <20.0.0. Independent of the unregistered packages/agent-omp RPC package pinned to 18.6.1."
       }
     },
     {

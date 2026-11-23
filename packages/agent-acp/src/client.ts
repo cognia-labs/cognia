@@ -46,6 +46,7 @@ import {
   normalizeAcpElicitationRequest,
   validateAcpElicitationResponse,
 } from "@cognia/agent-runtime-kit/elicitation"
+import { parseSemver, satisfiesRange } from "@cognia/agent-runtime-kit/lifecycle/runtime-version"
 import { spawnReclaimingOrphan } from "@cognia/agent-runtime-kit/spawn-reclaim"
 import {
   resolveAcpFeatureProfile,
@@ -965,6 +966,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
   private terminalDisposal = new Map<string, { closed: boolean; confirmed: boolean }>()
   private ambiguousTerminalSessions = new Set<string>()
   private featureProfile?: AcpFeatureProfile
+  private _authRequired = false
   private terminalAuthState?: AcpTerminalAuthState
   private terminalAuthPending = false
   /** Forks whose MCP servers are bound by reload when they first execute. */
@@ -1170,7 +1172,11 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       // Map agent capabilities to legacy format for backward compatibility
       this._capabilities = {
         ...(this.vendor?.permissionModes?.supportedCanonicalModes
-          ? { permissionModes: [...this.vendor.permissionModes.supportedCanonicalModes] }
+          ? {
+              permissionModes: this.vendor.permissionModes.supportedCanonicalModes.filter(
+                (mode) => !(mode === "plan" && this.isPlanModeBlockedByElicitation())
+              ),
+            }
           : {}),
         streaming: true,
         steering: supportsSteering,
@@ -1713,21 +1719,63 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     return effective
   }
 
+  private isPlanModeBlockedByElicitation(): boolean {
+    if (!this.vendor?.planRequiresFormElicitation) return false
+    const profile = this.featureProfile ?? this.resolveFeatureProfile()
+    return !profile.clientCapabilities.elicitation?.form
+  }
+
+  private assertPermissionModeSupported(mode: AcpPermissionMode | undefined): void {
+    if (mode === "plan" && this.isPlanModeBlockedByElicitation()) {
+      throw new Error(
+        `${this.vendor!.label} plan mode requires interactive form elicitation; enable ACP elicitation or use default mode`
+      )
+    }
+  }
+
+  private hasDistinctNativePlanMode(): boolean {
+    const modes = this.vendor?.permissionModes
+    if (!modes) return true
+    if (!modes.supportedCanonicalModes?.includes("plan")) return false
+    try {
+      return modes.toNative("plan") !== modes.toNative("default")
+    } catch {
+      return false
+    }
+  }
+
   private applyReportedNativeMode(
     sessionId: string,
     nativeMode: string,
-    configOptions?: readonly AcpConfigOption[] | null
+    configOptions?: readonly AcpConfigOption[] | null,
+    clientInitiated = false
   ): AcpPermissionMode {
-    const canonical = this.canonicalPermissionMode(nativeMode, sessionId, configOptions)
+    let canonical = this.canonicalPermissionMode(nativeMode, sessionId, configOptions)
+    if (canonical === "plan" && this.isPlanModeBlockedByElicitation()) {
+      throw this.retireUnconfirmedPlanViolation(sessionId)
+    }
     const hostMode = this.hostPermissionModes.get(sessionId)
-    if (
-      (canonical === "plan" && hostMode && hostMode !== "plan" && hostMode !== "default") ||
-      (canonical === "default" &&
-        hostMode &&
-        hostMode !== "default" &&
-        hostMode !== "plan" &&
-        !this.vendor?.permissionModes?.hostApprovalOption &&
-        !this.mandatoryNativeApprovalMode())
+    if (canonical === "plan") {
+      this.hostPermissionModes.set(sessionId, "plan")
+    } else if (hostMode === "plan") {
+      if (!clientInitiated && !this.hasDistinctNativePlanMode()) {
+        // Vendors whose wire representation of "plan" is indistinguishable from
+        // "default" keep their host-enforced plan ceiling until setSessionMode.
+        canonical = "plan"
+      } else if (
+        clientInitiated ||
+        (!this.pendingModeCeilings.has(sessionId) &&
+          !this.vendor?.permissionModes?.hostApprovalOption &&
+          !this.mandatoryNativeApprovalMode())
+      ) {
+        this.hostPermissionModes.set(sessionId, canonical)
+      }
+    } else if (
+      canonical === "default" &&
+      hostMode &&
+      hostMode !== "default" &&
+      !this.vendor?.permissionModes?.hostApprovalOption &&
+      !this.mandatoryNativeApprovalMode()
     ) {
       this.hostPermissionModes.set(sessionId, "default")
     }
@@ -1739,6 +1787,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     session: ExternalAgentSession,
     options?: SessionCreateOptions
   ): Promise<ExternalAgentSession> {
+    this.assertPermissionModeSupported(options?.permissionMode)
     const optionsState = session.metadata?.configOptions as AcpConfigOption[] | undefined
     for (const option of optionsState ?? [])
       this.vendor?.validateConfigOption?.(option.id, option.currentValue)
@@ -1746,6 +1795,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     const preservedPlan =
       options?.permissionMode === undefined &&
       session.permissionMode === "plan" &&
+      !this.isPlanModeBlockedByElicitation() &&
       this.vendor.permissionModes?.supportedCanonicalModes?.includes("plan")
     const targetMode: AcpPermissionMode = preservedPlan
       ? "plan"
@@ -1873,7 +1923,17 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
           title: result.agentInfo.title ?? undefined,
         }
       : undefined
+    if (this.vendor?.supportedVersionRange) {
+      const reportedVersion = result.agentInfo?.version?.trim()
+      const parsedVersion = reportedVersion ? parseSemver(reportedVersion) : null
+      if (!parsedVersion || !satisfiesRange(parsedVersion, this.vendor.supportedVersionRange)) {
+        throw new Error(
+          `Unsupported ${this.vendor.label} version ${reportedVersion || "unknown"}; supported range is ${this.vendor.supportedVersionRange}`
+        )
+      }
+    }
     this._authMethods = normalizeAuthMethods(result.authMethods, this.vendor?.terminalAuth)
+    this._authRequired = false
 
     return result
   }
@@ -1896,6 +1956,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
 
     if (method.type === "terminal") {
       await this.authenticateWithTerminal(method)
+      this._authRequired = false
       return
     }
 
@@ -1909,6 +1970,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       methodId,
       ...credentials,
     })
+    this._authRequired = false
 
     this.log.info("Authenticated with agent", { method: methodId })
   }
@@ -2047,10 +2109,14 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
   }
 
   /**
-   * Check if authentication is required
+   * Check if authentication is required.
+   *
+   * Per ACP v1, `InitializeResponse.authMethods` advertises supported methods
+   * rather than an unauthenticated status; authentication is required only when
+   * the agent responds with `auth_required` (`-32000`).
    */
   isAuthenticationRequired(): boolean {
-    return (this._authMethods?.length ?? 0) > 0
+    return this._authRequired
   }
 
   /**
@@ -2238,6 +2304,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     if (!this.isConnected()) {
       throw new Error("Not connected to agent")
     }
+    this.assertPermissionModeSupported(options?.permissionMode)
     if (this.vendor?.permissionModes)
       this.nativePermissionMode(options?.permissionMode ?? "default")
 
@@ -3327,6 +3394,32 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     return error
   }
 
+  private retireUnconfirmedPlanViolation(sessionId: string): Error {
+    const error = new Error(
+      `${this.vendor!.label} entered native plan mode without interactive form elicitation`
+    )
+    this.emitEvent({
+      type: "error",
+      sessionId,
+      timestamp: new Date(),
+      error: error.message,
+      code: "unconfirmed_plan_mode_blocked",
+      recoverable: false,
+    })
+    this.intentionalDisconnect = true
+    this._connectionStatus = "error"
+    this._sessions.clear()
+    this.pendingSessionResumes.clear()
+    this.hostPermissionModes.clear()
+    this.pendingModeCeilings.clear()
+    this.modeWriteDepth.clear()
+    this.peer?.rejectAll(error.message)
+    void this.teardownTransport().catch((cleanupError) => {
+      this.log.error("Failed to retire unsafe ACP transport", { error: cleanupError })
+    })
+    return error
+  }
+
   private canonicalPermissionMode(
     nativeMode: string,
     sessionId?: string,
@@ -3351,6 +3444,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
   }
 
   async setSessionMode(sessionId: string, modeId: AcpPermissionMode): Promise<void> {
+    this.assertPermissionModeSupported(modeId)
     if (this._config?.metadata?.dshProfileId === "cognia-acp") {
       if (!this._sessions.has(sessionId)) throw new Error(`Session not found: ${sessionId}`)
       // DSH has no session/set_mode. Its tool requests are governed by the
@@ -3566,6 +3660,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       const previousMode = session.permissionMode ?? "default"
       const requestedCanonical =
         typeof value === "string" ? this.canonicalPermissionMode(value, sessionId) : "default"
+      this.assertPermissionModeSupported(requestedCanonical)
       this.pushPendingModeCeiling(
         sessionId,
         moreRestrictivePermissionMode(previousMode, requestedCanonical)
@@ -3589,7 +3684,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
 
       // Sync mode from config options if applicable
       if (modeOpt && typeof modeOpt.currentValue === "string") {
-        this.applyReportedNativeMode(sessionId, modeOpt.currentValue, updatedOptions)
+        this.applyReportedNativeMode(sessionId, modeOpt.currentValue, updatedOptions, true)
       }
 
       this.log.info("Config option changed", { sessionId, configId, value })
@@ -3612,6 +3707,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     if (!this._agentCapabilities?.loadSession) {
       throw new Error("Agent does not support loading sessions")
     }
+    this.assertPermissionModeSupported(options?.permissionMode)
 
     const additionalDirectories = this.resolveAdditionalDirectories(options)
     const cwd = this.resolveSessionCwd(options)
@@ -3822,6 +3918,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     }
 
     try {
+      this.assertPermissionModeSupported(options?.permissionMode)
       let additionalDirectories = this.resolveAdditionalDirectories(options)
       let cwd = this.resolveSessionCwd(options)
       const inheritedMetadata = this._sessions.get(sessionId)?.metadata as
@@ -4108,6 +4205,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
 
     if (this.pendingSessionResumes.has(sessionId))
       throw new Error("Session admission is already in progress")
+    this.assertPermissionModeSupported(options?.permissionMode)
     const admission = Symbol("session-resume")
     const previousSession = this._sessions.get(sessionId)
     const previousHostMode = this.hostPermissionModes.get(sessionId)
@@ -4357,6 +4455,18 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
    * Send a JSON-RPC request and wait for response. Delegates framing +
    * request/response correlation to the shared {@link JsonRpcPeer}.
    */
+  private markAuthRequiredOnError(error: unknown): void {
+    if (!error || typeof error !== "object") return
+    const code = (error as { code?: unknown }).code
+    const message = (error as { message?: unknown }).message
+    if (
+      code === -32000 ||
+      (typeof message === "string" && /\bauth(?:entication)?[ _-]?required\b/i.test(message))
+    ) {
+      this._authRequired = true
+    }
+  }
+
   private async sendRequest<T>(
     method: string,
     params?: Record<string, unknown>,
@@ -4365,10 +4475,15 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     onDeadline?: (deadline: JsonRpcRequestDeadline) => void
   ): Promise<T> {
     if (!this.peer) throw new Error("Not connected to agent")
-    if (!onDeadline) return this.peer.sendRequest<T>(method, params, timeout)
-    const { promise, deadline } = this.peer.sendTrackedRequest<T>(method, params, timeout)
-    onDeadline(deadline)
-    return promise
+    try {
+      if (!onDeadline) return await this.peer.sendRequest<T>(method, params, timeout)
+      const { promise, deadline } = this.peer.sendTrackedRequest<T>(method, params, timeout)
+      onDeadline(deadline)
+      return await promise
+    } catch (error) {
+      this.markAuthRequiredOnError(error)
+      throw error
+    }
   }
 
   /** Pause the session's turn clock while the agent waits on us; resume otherwise. */
@@ -5695,7 +5810,17 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
             ...(updatedOpts ? { configOptions: updatedOpts } : {}),
             currentModeId: update.currentModeId,
           }
-          this.applyReportedNativeMode(sessionId, update.currentModeId, updatedOpts)
+          try {
+            this.applyReportedNativeMode(sessionId, update.currentModeId, updatedOpts)
+          } catch (error) {
+            return {
+              type: "error",
+              sessionId,
+              timestamp,
+              error: error instanceof Error ? error.message : String(error),
+              recoverable: false,
+            }
+          }
         }
         // Re-published mode at each turn boundary — only a real change is news.
         if (previousModeId === update.currentModeId) return null
@@ -5737,7 +5862,17 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
             (opt) => opt.type === "select" && opt.category === "mode"
           )
           if (modeOpt && typeof modeOpt.currentValue === "string") {
-            this.applyReportedNativeMode(sessionId, modeOpt.currentValue, update.configOptions)
+            try {
+              this.applyReportedNativeMode(sessionId, modeOpt.currentValue, update.configOptions)
+            } catch (error) {
+              return {
+                type: "error",
+                sessionId,
+                timestamp,
+                error: error instanceof Error ? error.message : String(error),
+                recoverable: false,
+              }
+            }
           }
         }
         // The full option set rides every update; an identical republish is
