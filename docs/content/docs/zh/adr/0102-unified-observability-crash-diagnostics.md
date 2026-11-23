@@ -43,6 +43,8 @@ Cognia 已经具备成熟的 renderer 日志包、IndexedDB 与原生 transport�
 
 ## 实施记录
 
+启动策略、插件跳过与隔离、无头安全启动、Brain 重启预算和开机重放门由 [ADR-0260](./0260-a-crash-looping-host-boots-safe-and-skips-the-suspect-before-it-loads)（提议中，2026-11-23）决定，它建立在本 ADR 定义的恢复控制器和安全壳之上。
+
 2026-08-19 的 PostHog 接入遵循本 ADR 的本地优先与按目的地授权规则，不改变崩溃上传授权或诊断服务。产品事件和 AI span 仅双发到用户明确启用的托管/BYO 目的地。PostHog 导出边界与通用远程 OTLP 使用同一套无内容白名单，包括删除异常 message 和 stack 文本。
 
 完整契约、状态机、发布闸门、容量限制与验证矩阵见 [`docs/plans/2026-08-01-unified-observability-crash-diagnostics.md`](../../../../plans/2026-08-01-unified-observability-crash-diagnostics.md)。

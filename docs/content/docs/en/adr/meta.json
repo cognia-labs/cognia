@@ -254,6 +254,7 @@
     "0256-provider-credentials-leave-the-settings-row",
     "0257-a-remote-reader-folds-the-hosts-transcript-without-its-detail",
     "0258-every-environment-replaces-a-plugin-package-under-one-contract",
-    "0259-a-journey-is-judged-by-its-field-slo-and-capacity-by-an-open-arrival-rate"
+    "0259-a-journey-is-judged-by-its-field-slo-and-capacity-by-an-open-arrival-rate",
+    "0260-a-crash-looping-host-boots-safe-and-skips-the-suspect-before-it-loads"
   ]
 }
