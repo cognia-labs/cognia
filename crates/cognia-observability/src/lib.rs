@@ -34,6 +34,10 @@ pub mod recovery;
 pub mod recovery_runtime;
 pub mod recovery_store;
 pub mod spool;
+// ADR-0260 — the native startup policy (what the next boot holds back) and
+// its files. Tauri-free, so `cognia-cli` and `cognia-server` write it offline.
+pub mod startup_policy;
+pub mod startup_policy_store;
 pub mod writer;
 
 pub use diagnostic_package::{
