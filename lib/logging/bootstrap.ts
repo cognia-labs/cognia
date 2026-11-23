@@ -921,6 +921,15 @@ function applyTransportSettings(
     genericOtlpMode === "host"
       ? createTauriOtlpFetch({ credential: genericOtlpCredential })
       : globalThis.fetch.bind(globalThis)
+  // Names the credential the generic OTLP queues are collected for. With the
+  // endpoint it is each queue's destination: change either and the queued
+  // telemetry is discarded (`destination-changed`) rather than delivered to
+  // the new receiver.
+  const genericOtlpFingerprint = `${genericOtlpMode}|${
+    genericOtlpCredential.kind === "grafanaCloud"
+      ? `grafanaCloud:${genericOtlpCredential.instanceId}`
+      : "none"
+  }`
   const configuredTraceEndpoint = transports.agentTraceOtlpConfig.endpoint
   const genericTraceEndpoint =
     genericOtlpMode === "blocked" || !isCredentiallessOtlpEndpoint(configuredTraceEndpoint)
@@ -935,6 +944,7 @@ function applyTransportSettings(
     const otlpExisting = getTransport<OtlpHttpTransport>("agent-trace-otlp")
     const otlpOptions = {
       endpoint: genericTraceEndpoint,
+      destinationFingerprint: genericOtlpFingerprint,
       headers: {},
       resource: {
         serviceName: transports.agentTraceOtlpConfig.serviceName,
@@ -956,6 +966,9 @@ function applyTransportSettings(
     // — otherwise spans never reach any transport.
     setAgentTraceWriter(dispatchSpanToTransports)
   } else {
+    // Withdrawn consent: drop the queue and abort the request on the wire.
+    // `removeTransport` alone would `close()`, which flushes what was queued.
+    getTransport<OtlpHttpTransport>("agent-trace-otlp")?.discardPending()
     removeTransport("agent-trace-otlp")
   }
 
@@ -966,6 +979,7 @@ function applyTransportSettings(
     const endpoint = otlpLogsEndpoint(genericTraceEndpoint)
     const options = {
       endpoint,
+      destinationFingerprint: genericOtlpFingerprint,
       resource: {
         serviceName: transports.agentTraceOtlpConfig.serviceName || "cognia-renderer",
         serviceVersion: process.env.NEXT_PUBLIC_APP_VERSION,

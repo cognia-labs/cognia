@@ -9,6 +9,11 @@ use std::sync::RwLock;
 use cognia_secrets::telemetry::{LANGFUSE_SECRET_KEY, TELEMETRY_SECRET_NAMESPACE};
 const GRAFANA_API_TOKEN_KEY: &str = "grafana-cloud-api-token";
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(15);
+/// The receiver's answer is only read for `partialSuccess` and diagnostics,
+/// so a misbehaving endpoint cannot make the Host buffer an arbitrary body.
+const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024;
+/// A sane `Retry-After` is a few digits or an HTTP date.
+const MAX_RETRY_AFTER_CHARS: usize = 64;
 static TELEMETRY_EXPORT_CANCELLATIONS: Lazy<
     cognia_net::request_cancellation::RequestCancellationRegistry,
 > = Lazy::new(Default::default);
@@ -129,11 +134,48 @@ impl TelemetrySecretKind {
     }
 }
 
+/// What the receiver answered, as the renderer's OTLP exporters need it: the
+/// status, the body (where OTLP puts `partialSuccess`) and `Retry-After`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TelemetryExportResult {
     pub status: u16,
     pub accepted: bool,
+    /// UTF-8 (lossy) response body, cut at [`MAX_RESPONSE_BODY_BYTES`].
+    pub body: String,
+    pub body_truncated: bool,
+    /// The `Retry-After` header when it is present and printable.
+    pub retry_after: Option<String>,
+}
+
+/// Read at most `limit` bytes of the body; the rest is left unread.
+async fn read_truncated_body(
+    response: &mut reqwest::Response,
+    limit: usize,
+) -> Result<(Vec<u8>, bool), reqwest::Error> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        let room = limit.saturating_sub(body.len());
+        if chunk.len() > room {
+            body.extend_from_slice(&chunk[..room]);
+            return Ok((body, true));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok((body, false))
+}
+
+fn retry_after_header(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= MAX_RETRY_AFTER_CHARS
+                && value.bytes().all(|byte| (0x20..0x7f).contains(&byte))
+        })
+        .map(str::to_owned)
 }
 
 fn validate_endpoint(endpoint: &str) -> Result<url::Url, String> {
@@ -198,24 +240,20 @@ fn sanitize_renderer_headers(
     Ok(HashMap::new())
 }
 
-fn is_valid_otlp_id(value: &str, hex_length: usize, byte_length: usize) -> bool {
-    if value.len() == hex_length
+/// OTLP/JSON encodes trace and span ids as hex (not proto3's Base64), and a
+/// standard receiver rejects the whole request for any other spelling.
+fn is_valid_otlp_id(value: &str, hex_length: usize) -> bool {
+    value.len() == hex_length
         && value.bytes().all(|byte| byte.is_ascii_hexdigit())
         && value.bytes().any(|byte| byte != b'0')
-    {
-        return true;
-    }
-    BASE64
-        .decode(value)
-        .is_ok_and(|decoded| decoded.len() == byte_length && decoded.iter().any(|byte| *byte != 0))
 }
 
 fn telemetry_payload_has_no_leaking_pii(value: &serde_json::Value, field: &str) -> bool {
     match value {
         serde_json::Value::String(text) => {
             match field {
-                "traceId" => return is_valid_otlp_id(text, 32, 16),
-                "spanId" | "parentSpanId" => return is_valid_otlp_id(text, 16, 8),
+                "traceId" => return is_valid_otlp_id(text, 32),
+                "spanId" | "parentSpanId" => return is_valid_otlp_id(text, 16),
                 "timeUnixNano"
                 | "observedTimeUnixNano"
                 | "startTimeUnixNano"
@@ -386,7 +424,16 @@ pub async fn telemetry_otlp_export(
         request = request.header("traceparent", value);
     }
     let (generation, cancelled) = TELEMETRY_EXPORT_CANCELLATIONS.register(&request_id);
-    let request_task = cognia_core::rt::spawn(async move { request.send().await });
+    // Sending and reading the (capped) answer run in one task, so a cancel
+    // also stops a receiver that is slow to finish its body.
+    let request_task = cognia_core::rt::spawn(async move {
+        let mut response = request.send().await?;
+        let status = response.status();
+        let retry_after = retry_after_header(response.headers());
+        let (body, body_truncated) =
+            read_truncated_body(&mut response, MAX_RESPONSE_BODY_BYTES).await?;
+        Ok::<_, reqwest::Error>((status, retry_after, body, body_truncated))
+    });
     let abort_handle = request_task.abort_handle();
     let cancellation_task = cognia_core::rt::spawn(async move {
         if cancelled.await.is_ok() {
@@ -396,13 +443,15 @@ pub async fn telemetry_otlp_export(
     let response = request_task.await;
     TELEMETRY_EXPORT_CANCELLATIONS.finish(&request_id, generation);
     cancellation_task.abort();
-    let response = response
+    let (status, retry_after, body, body_truncated) = response
         .map_err(|_| "telemetry export cancelled".to_string())?
         .map_err(|e| format!("telemetry export failed: {e}"))?;
-    let status = response.status().as_u16();
     Ok(TelemetryExportResult {
-        status,
-        accepted: response.status().is_success(),
+        status: status.as_u16(),
+        accepted: status.is_success(),
+        body: String::from_utf8_lossy(&body).into_owned(),
+        body_truncated,
+        retry_after,
     })
 }
 
@@ -754,13 +803,85 @@ mod tests {
             &serde_json::json!({ "api_key": "phc_alice@example.com" }),
             "payload",
         ));
-        assert!(telemetry_payload_has_no_leaking_pii(
+        // Base64 ids are what a standard OTLP/JSON receiver refuses; nothing in
+        // the app produces them any more, so the gate does not accept them.
+        assert!(!telemetry_payload_has_no_leaking_pii(
             &serde_json::json!({
                 "traceId": "qrvM3e7/ABEiM0RVZneImQ==",
                 "spanId": "qrvM3e7/ABE=",
             }),
             "payload",
         ));
+        assert!(!telemetry_payload_has_no_leaking_pii(
+            &serde_json::json!({ "traceId": "0".repeat(32) }),
+            "payload",
+        ));
+    }
+
+    /// The exact request the renderer's OTLP trace transport sends
+    /// (`lib/logging/transports/otlp-http-transport.test.ts` pins it), decoded
+    /// by the official OpenTelemetry proto types the way a Collector does.
+    const OTLP_TRACE_FIXTURE: &str =
+        include_str!("../../../protocol/fixtures/otlp-trace-request.json");
+
+    #[test]
+    fn renderer_trace_fixture_decodes_with_the_standard_otlp_decoder() {
+        use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
+        use opentelemetry_proto::tonic::common::v1::any_value::Value as AnyValue;
+
+        let request: ExportTraceServiceRequest =
+            serde_json::from_str(OTLP_TRACE_FIXTURE).expect("standard OTLP/JSON decoder");
+        let spans = &request.resource_spans[0].scope_spans[0].spans;
+        assert_eq!(spans.len(), 4);
+
+        let trace_id = hex::decode("4bf92f3577b34da6a3ce929d0e0e4736").unwrap();
+        let by_name = |id: &str| {
+            let id = hex::decode(id).unwrap();
+            spans
+                .iter()
+                .find(|span| span.span_id == id)
+                .expect("span in fixture")
+        };
+        for span in spans {
+            assert_eq!(span.trace_id, trace_id);
+            assert_eq!(span.trace_id.len(), 16);
+            assert_eq!(span.span_id.len(), 8);
+            assert!(span.parent_span_id.is_empty() || span.parent_span_id.len() == 8);
+        }
+
+        // The tree: root → model call → tool call, and root → failed model call.
+        let root = by_name("00f067aa0ba902b7");
+        let model = by_name("53995c3f42cd8ad8");
+        let tool = by_name("a1b2c3d4e5f60718");
+        let failed = by_name("0badc0ffee000001");
+        assert!(root.parent_span_id.is_empty());
+        assert_eq!(model.parent_span_id, root.span_id);
+        assert_eq!(tool.parent_span_id, model.span_id);
+        assert_eq!(failed.parent_span_id, root.span_id);
+
+        // A02: the timing-less failure carries its marker and its error status.
+        assert_eq!(failed.status.as_ref().map(|status| status.code), Some(2));
+        let latency_known = failed
+            .attributes
+            .iter()
+            .find(|attribute| attribute.key == "cognia.latency.known")
+            .and_then(|attribute| attribute.value.as_ref())
+            .and_then(|value| value.value.as_ref());
+        assert_eq!(latency_known, Some(&AnyValue::BoolValue(false)));
+
+        // The same bytes pass the Host's own outbound gate on the way out.
+        let payload: serde_json::Value = serde_json::from_str(OTLP_TRACE_FIXTURE).unwrap();
+        assert!(telemetry_payload_has_no_leaking_pii(&payload, "payload"));
+    }
+
+    #[test]
+    fn the_standard_decoder_refuses_base64_ids() {
+        use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
+        let base64 = OTLP_TRACE_FIXTURE.replace(
+            "\"4bf92f3577b34da6a3ce929d0e0e4736\"",
+            "\"S/kvNXezTaajzpKdDg5HNg==\"",
+        );
+        assert!(serde_json::from_str::<ExportTraceServiceRequest>(&base64).is_err());
     }
 
     #[test]
@@ -862,6 +983,96 @@ mod tests {
             .to_ascii_lowercase()
             .contains(&format!("traceparent: {traceparent}")));
         assert!(request.contains("{\"resourceSpans\":[]}"));
+    }
+
+    /// One-shot loopback receiver that answers with `response` verbatim.
+    async fn answer_once(response: Vec<u8>) -> std::net::SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let address = listener.local_addr().expect("address");
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("connection");
+            let mut request = vec![0; 8192];
+            let _ = stream.read(&mut request).await.expect("request");
+            stream.write_all(&response).await.expect("response");
+        });
+        address
+    }
+
+    async fn export_to(address: std::net::SocketAddr, request_id: &str) -> TelemetryExportResult {
+        cognia_net::proxy_config::apply_current(cognia_net::proxy_config::ProxyConfig::default())
+            .expect("initialize proxy policy");
+        telemetry_otlp_export(
+            request_id.to_string(),
+            format!("http://{address}/v1/traces"),
+            "{\"resourceSpans\":[]}".to_string(),
+            HashMap::new(),
+            TelemetryCredential::None,
+            None,
+        )
+        .await
+        .expect("export")
+    }
+
+    #[tokio::test]
+    async fn native_export_returns_the_partial_success_body() {
+        let body = r#"{"partialSuccess":{"rejectedSpans":"1","errorMessage":"bad span"}}"#;
+        let address = answer_once(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_bytes(),
+        )
+        .await;
+        let result = export_to(address, "request-partial").await;
+        assert_eq!(result.status, 200);
+        assert!(result.accepted);
+        assert_eq!(result.body, body);
+        assert!(!result.body_truncated);
+        assert_eq!(result.retry_after, None);
+    }
+
+    #[tokio::test]
+    async fn native_export_returns_retry_after_for_throttling() {
+        let address = answer_once(
+            b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7\r\nContent-Length: 0\r\n\r\n"
+                .to_vec(),
+        )
+        .await;
+        let result = export_to(address, "request-throttled").await;
+        assert_eq!(result.status, 429);
+        assert!(!result.accepted);
+        assert_eq!(result.retry_after.as_deref(), Some("7"));
+    }
+
+    #[tokio::test]
+    async fn native_export_caps_a_large_receiver_body() {
+        let body = "x".repeat(MAX_RESPONSE_BODY_BYTES + 4096);
+        let address = answer_once(
+            format!(
+                "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_bytes(),
+        )
+        .await;
+        let result = export_to(address, "request-large").await;
+        assert_eq!(result.status, 400);
+        assert_eq!(result.body.len(), MAX_RESPONSE_BODY_BYTES);
+        assert!(result.body_truncated);
+    }
+
+    #[test]
+    fn retry_after_ignores_unprintable_or_oversized_values() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::RETRY_AFTER, "  120 ".parse().unwrap());
+        assert_eq!(retry_after_header(&headers).as_deref(), Some("120"));
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            "9".repeat(MAX_RETRY_AFTER_CHARS + 1).parse().unwrap(),
+        );
+        assert_eq!(retry_after_header(&headers), None);
+        assert_eq!(retry_after_header(&reqwest::header::HeaderMap::new()), None);
     }
 
     #[tokio::test]

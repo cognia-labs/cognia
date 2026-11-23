@@ -27,9 +27,31 @@ export interface TauriSidecarTelemetryOptions {
   installationId?: string
 }
 
+/** `crates/cognia-observability/src/telemetry.rs::TelemetryExportResult`. */
 interface TelemetryExportResult {
   status: number
   accepted: boolean
+  /** Receiver body (UTF-8, capped natively); carries OTLP `partialSuccess`. */
+  body: string
+  bodyTruncated: boolean
+  retryAfter: string | null
+}
+
+/** Statuses whose Response must have a null body (Fetch spec). */
+const NULL_BODY_STATUSES = new Set([101, 204, 205, 304])
+
+/**
+ * Rebuild what the receiver said as a real `Response`, so the OTLP exporters
+ * read `partialSuccess` and `Retry-After` the same way on desktop as in a
+ * browser instead of seeing a bare status code.
+ */
+function toResponse(result: TelemetryExportResult): Response {
+  const headers = new Headers({ "content-type": "application/json" })
+  if (result.retryAfter) headers.set("Retry-After", result.retryAfter)
+  return new Response(NULL_BODY_STATUSES.has(result.status) ? null : (result.body ?? ""), {
+    status: result.status,
+    headers,
+  })
 }
 
 let requestSequence = 0
@@ -105,7 +127,7 @@ export function createTauriOtlpFetch(options: TauriOtlpFetchOptions): typeof fet
             .finally(() => init.signal?.removeEventListener("abort", onAbort))
         })
       : await pending
-    return new Response("", { status: result.status })
+    return toResponse(result)
   }
 }
 

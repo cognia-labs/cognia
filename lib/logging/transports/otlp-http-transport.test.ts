@@ -5,7 +5,11 @@
 import type { StructuredLogEntry } from "@/types/logging"
 import type { AgentTraceSpan } from "@/types/agent-trace/span"
 import { AGENT_TRACE_SPAN_KIND } from "@/types/agent-trace/span"
+import { readFileSync } from "node:fs"
+import path from "node:path"
+import { dropCountsSumTo } from "@cognia/logging/types/transport"
 import { hasNoLeakingPiiInOtlp, OtlpHttpTransport } from "./otlp-http-transport"
+import { SingleDrain } from "./otlp-export-core"
 
 it("distinguishes protobuf timestamps from sensitive OTLP string values", () => {
   const timestamp = "1790577059608000000"
@@ -220,7 +224,7 @@ describe("OtlpHttpTransport buffering & flush", () => {
         resourceSpans: Array<{ scopeSpans: Array<{ spans: Array<{ spanId: string }> }> }>
       }
     ).resourceSpans[0].scopeSpans[0].spans
-    expect(spans.map((span) => span.spanId)).toEqual(["IiIiIiIiIiI=", "MzMzMzMzMzM="])
+    expect(spans.map((span) => span.spanId)).toEqual(["2222222222222222", "3333333333333333"])
   })
 
   it("can discard a pending batch without sending after consent withdrawal", async () => {
@@ -770,5 +774,356 @@ describe("drop attribution", () => {
     const health = t.getHealth()
     expect(health.droppedEntries).toBe(0)
     expect(dropCountsSumTo(health)).toBe(true)
+  })
+})
+
+describe("OtlpHttpTransport receiver acknowledgement (OTLP partialSuccess)", () => {
+  function partialResponse(rejectedSpans: number | string, errorMessage = "bad attribute") {
+    return new Response(JSON.stringify({ partialSuccess: { rejectedSpans, errorMessage } }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    })
+  }
+
+  it("counts rejected spans as drops, does not retry, and reports degraded", async () => {
+    const fetchMock = jest.fn(async () => partialResponse("1"))
+    const t = new OtlpHttpTransport({
+      endpoint: "http://collector.local/v1/traces",
+      bufferSize: 3,
+      flushInterval: 0,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      sleepImpl: async () => {},
+    })
+    t.log(makeEntry(makeSpan({ id: "a", spanId: "aaaaaaaaaaaaaaaa" })))
+    t.log(makeEntry(makeSpan({ id: "b", spanId: "bbbbbbbbbbbbbbbb" })))
+    t.log(makeEntry(makeSpan({ id: "c", spanId: "cccccccccccccccc" })))
+    await t.flush()
+
+    const health = t.getHealth()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(health.status).toBe("degraded")
+    expect(health.droppedEntries).toBe(1)
+    expect(health.droppedByReason).toEqual({ "partially-rejected": 1 })
+    expect(health.permanentFailures).toBe(1)
+    expect(health.retryCount).toBe(0)
+    // Two of three spans landed, so the receiver did accept something.
+    expect(health.lastSuccessAt).toBeDefined()
+    expect(health.lastError).toBe("OTLP receiver rejected 1 of 3 spans: bad attribute")
+    expect(dropCountsSumTo(health)).toBe(true)
+    await t.close()
+  })
+
+  it("treats a partialSuccess with zero rejected spans as a full acceptance", async () => {
+    const t = new OtlpHttpTransport({
+      endpoint: "http://collector.local/v1/traces",
+      bufferSize: 1,
+      flushInterval: 0,
+      fetchImpl: (async () => partialResponse(0, "warning only")) as unknown as typeof fetch,
+    })
+    t.log(makeEntry(makeSpan()))
+    await t.flush()
+    expect(t.getHealth()).toMatchObject({ status: "healthy", droppedEntries: 0 })
+    await t.close()
+  })
+
+  it("recovers to healthy once a later batch is fully accepted", async () => {
+    const fetchMock = jest
+      .fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>()
+      .mockImplementationOnce(async () => partialResponse(1))
+      .mockImplementation(async () => makeOkResponse())
+    const t = new OtlpHttpTransport({
+      endpoint: "http://collector.local/v1/traces",
+      bufferSize: 1,
+      flushInterval: 0,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    })
+    t.log(makeEntry(makeSpan({ id: "a" })))
+    await t.flush()
+    expect(t.getHealth().status).toBe("degraded")
+    t.log(makeEntry(makeSpan({ id: "b", spanId: "bbbbbbbbbbbbbbbb" })))
+    await t.flush()
+    expect(t.getHealth()).toMatchObject({ status: "healthy", droppedEntries: 1 })
+    await t.close()
+  })
+
+  it("separates permanent rejections from transient failures", async () => {
+    const fetchMock = jest
+      .fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>()
+      .mockImplementationOnce(async () => makeErrorResponse(503))
+      .mockImplementationOnce(async () => {
+        throw new TypeError("network down")
+      })
+      .mockImplementationOnce(async () => makeOkResponse())
+      .mockImplementationOnce(async () => new Response("schema mismatch", { status: 400 }))
+    const t = new OtlpHttpTransport({
+      endpoint: "http://collector.local/v1/traces",
+      bufferSize: 1,
+      flushInterval: 0,
+      maxRetries: 3,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      sleepImpl: async () => {},
+    })
+    t.log(makeEntry(makeSpan({ id: "a" })))
+    await t.flush()
+    const afterRecovery = t.getHealth()
+    expect(afterRecovery).toMatchObject({
+      status: "healthy",
+      transientFailures: 2,
+      permanentFailures: 0,
+    })
+    const recoveredAt = afterRecovery.lastSuccessAt
+    expect(recoveredAt).toBeDefined()
+
+    t.log(makeEntry(makeSpan({ id: "b", spanId: "bbbbbbbbbbbbbbbb" })))
+    await t.flush()
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(t.getHealth()).toMatchObject({
+      status: "degraded",
+      transientFailures: 2,
+      permanentFailures: 1,
+      lastSuccessAt: recoveredAt,
+      lastError: "OTLP rejected with 400: schema mismatch",
+      droppedByReason: { "ship-failed": 1 },
+    })
+    await t.close()
+  })
+})
+
+describe("OtlpHttpTransport queue isolation (F09)", () => {
+  it("never delivers spans queued for one endpoint to the next one", async () => {
+    const fetchMock = jest.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
+      makeOkResponse()
+    )
+    const t = new OtlpHttpTransport({
+      endpoint: "http://a.local/v1/traces",
+      bufferSize: 100,
+      flushInterval: 0,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    })
+    t.log(makeEntry(makeSpan({ id: "for-a-1", spanId: "aaaaaaaaaaaaaaa1" })))
+    t.log(makeEntry(makeSpan({ id: "for-a-2", spanId: "aaaaaaaaaaaaaaa2" })))
+
+    // No fingerprint involved: the endpoint alone names the queue.
+    t.updateOptions({ endpoint: "http://b.local/v1/traces" })
+    t.log(makeEntry(makeSpan({ id: "for-b", spanId: "bbbbbbbbbbbbbbb1" })))
+    await t.close()
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe("http://b.local/v1/traces")
+    const sent = JSON.parse(init!.body as string).resourceSpans[0].scopeSpans[0].spans
+    expect(sent.map((span: { spanId: string }) => span.spanId)).toEqual(["bbbbbbbbbbbbbbb1"])
+    const health = t.getHealth()
+    expect(health.droppedByReason).toEqual({ "destination-changed": 2 })
+    expect(dropCountsSumTo(health)).toBe(true)
+  })
+
+  it("treats a credential change on the same endpoint as a new destination", async () => {
+    const fetchMock = jest.fn(async () => makeOkResponse())
+    const t = new OtlpHttpTransport({
+      endpoint: "https://collector.example/v1/traces",
+      destinationFingerprint: "grafanaCloud|111",
+      bufferSize: 100,
+      flushInterval: 0,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    })
+    t.log(makeEntry(makeSpan({ id: "tenant-111" })))
+    t.updateOptions({ destinationFingerprint: "grafanaCloud|222" })
+    await t.close()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(t.getHealth().droppedByReason).toEqual({ "destination-changed": 1 })
+  })
+
+  it("keeps the queue when options change but the destination does not", async () => {
+    const fetchMock = jest.fn(async () => makeOkResponse())
+    const t = new OtlpHttpTransport({
+      endpoint: "http://a.local/v1/traces",
+      destinationFingerprint: "none",
+      bufferSize: 100,
+      flushInterval: 0,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    })
+    t.log(makeEntry(makeSpan({ id: "kept" })))
+    t.updateOptions({ endpoint: "http://a.local/v1/traces", destinationFingerprint: "none" })
+    await t.close()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(t.getHealth().droppedEntries).toBe(0)
+  })
+})
+
+describe("OtlpHttpTransport drain scheduling (A03)", () => {
+  it("runs one drain for a 10,000-span burst and conserves every span", async () => {
+    let releaseNetwork!: () => void
+    const networkStalled = new Promise<void>((resolve) => {
+      releaseNetwork = resolve
+    })
+    let sentSpans = 0
+    const fetchMock = jest.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      await networkStalled
+      sentSpans += JSON.parse(init!.body as string).resourceSpans[0].scopeSpans[0].spans.length
+      return makeOkResponse()
+    })
+    const t = new OtlpHttpTransport({
+      endpoint: "http://collector.local/v1/traces",
+      bufferSize: 32,
+      maxQueueEntries: 128,
+      flushInterval: 0,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    })
+    // A drain is one loop of `SingleDrain`; its passes must never overlap.
+    const loops = jest.spyOn(
+      SingleDrain.prototype as unknown as { loop: () => Promise<void> },
+      "loop"
+    )
+    const target = t as unknown as { flushQueuedBatches: () => Promise<void> }
+    const original = target.flushQueuedBatches.bind(t)
+    let concurrent = 0
+    let maxConcurrent = 0
+    target.flushQueuedBatches = async () => {
+      concurrent += 1
+      maxConcurrent = Math.max(maxConcurrent, concurrent)
+      try {
+        await original()
+      } finally {
+        concurrent -= 1
+      }
+    }
+
+    const total = 10_000
+    for (let index = 0; index < total; index += 1) {
+      t.log(makeEntry(makeSpan({ id: `s${index}`, spanId: index.toString(16).padStart(16, "0") })))
+    }
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(loops).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    releaseNetwork()
+    // Joins the running drain instead of queueing a second one.
+    await t.flush()
+    const health = t.getHealth()
+    expect(loops).toHaveBeenCalledTimes(1)
+    expect(maxConcurrent).toBe(1)
+    expect(health.queueDepth).toBe(0)
+    expect(sentSpans + health.droppedEntries).toBe(total)
+    expect(health.droppedByReason).toEqual({ "overflow-evicted": health.droppedEntries })
+    await t.close()
+    loops.mockRestore()
+  })
+})
+
+describe("OtlpHttpTransport wire format (A01, A02)", () => {
+  const FIXTURE_PATH = path.resolve(__dirname, "../../../protocol/fixtures/otlp-trace-request.json")
+  const TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736"
+
+  /** A turn with a model call, a timing-less provider failure and a nested tool call. */
+  function fixtureSpans(): AgentTraceSpan[] {
+    const base = {
+      traceId: TRACE_ID,
+      providerName: "anthropic",
+      sessionId: "session-fixture",
+      surface: "chat" as const,
+      runId: "run-fixture",
+      turnId: "turn-fixture",
+    }
+    return [
+      {
+        ...base,
+        id: "00f067aa0ba902b7",
+        spanId: "00f067aa0ba902b7",
+        operationName: "invoke_agent",
+        agentId: "agent-fixture",
+        spanKind: "internal",
+        status: "ok",
+        startTime: 1_700_000_000_000,
+        endTime: 1_700_000_000_900,
+        durationMs: 900,
+      },
+      {
+        ...base,
+        id: "53995c3f42cd8ad8",
+        spanId: "53995c3f42cd8ad8",
+        parentSpanId: "00f067aa0ba902b7",
+        operationName: "chat",
+        requestModel: "claude-opus-4-7",
+        responseModel: "claude-opus-4-7",
+        spanKind: "client",
+        status: "ok",
+        startTime: 1_700_000_000_010,
+        endTime: 1_700_000_000_610,
+        durationMs: 600,
+        usage: { inputTokens: 120, outputTokens: 40, cacheReadTokens: 0, cacheCreationTokens: 0 },
+        finishReasons: ["tool_use"],
+      },
+      {
+        ...base,
+        id: "a1b2c3d4e5f60718",
+        spanId: "a1b2c3d4e5f60718",
+        parentSpanId: "53995c3f42cd8ad8",
+        operationName: "execute_tool",
+        toolName: "list_files",
+        spanKind: "internal",
+        status: "ok",
+        startTime: 1_700_000_000_620,
+        endTime: 1_700_000_000_700,
+        durationMs: 80,
+        metadata: { toolUseId: "toolu_fixture", branch: "local-only" },
+      },
+      {
+        ...base,
+        id: "0badc0ffee000001",
+        spanId: "0badc0ffee000001",
+        parentSpanId: "00f067aa0ba902b7",
+        operationName: "chat",
+        requestModel: "claude-opus-4-7",
+        spanKind: "client",
+        status: "error",
+        errorType: "provider_error",
+        errorMessage: "upstream reset",
+        startTime: 1_700_000_000_800,
+        endTime: 1_700_000_000_800,
+        durationMs: 0,
+        metadata: { latencyKnown: false, accountingParentSpanId: "00f067aa0ba902b7" },
+      },
+    ]
+  }
+
+  it("sends exactly the committed OTLP/JSON request that the standard decoder accepts", async () => {
+    let body: unknown
+    const t = new OtlpHttpTransport({
+      endpoint: "http://collector.local/v1/traces",
+      resource: { serviceName: "cognia-ai", environment: "fixture" },
+      bufferSize: 100,
+      flushInterval: 0,
+      fetchImpl: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+        body = JSON.parse(init!.body as string)
+        return makeOkResponse()
+      }) as unknown as typeof fetch,
+    })
+    for (const span of fixtureSpans()) t.log(makeEntry(span))
+    await t.close()
+
+    // `crates/cognia-observability` decodes this same file with the official
+    // opentelemetry-proto 0.33.1 serde decoder; a drift on either side fails one of them.
+    expect(body).toEqual(JSON.parse(readFileSync(FIXTURE_PATH, "utf8")))
+  })
+
+  it("exports latencyKnown and nothing else from span metadata", async () => {
+    let attributes: Array<{ key: string; value: unknown }> = []
+    const t = new OtlpHttpTransport({
+      endpoint: "http://collector.local/v1/traces",
+      bufferSize: 100,
+      flushInterval: 0,
+      fetchImpl: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+        attributes = JSON.parse(init!.body as string).resourceSpans[0].scopeSpans[0].spans[0]
+          .attributes
+        return makeOkResponse()
+      }) as unknown as typeof fetch,
+    })
+    t.log(makeEntry(fixtureSpans()[3]))
+    await t.close()
+
+    expect(attributes).toContainEqual({ key: "cognia.latency.known", value: { boolValue: false } })
+    expect(attributes.some((attribute) => attribute.key.startsWith("cognia.metadata."))).toBe(false)
   })
 })

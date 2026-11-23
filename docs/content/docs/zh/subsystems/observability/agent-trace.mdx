@@ -136,7 +136,7 @@ export function spanToLogEntry(span: AgentTraceSpan): StructuredLogEntry {
 
 `AGENT_TRACE_MODULE = "agent.trace"` 是日志面板"仅 agent trace"过滤的模块。`extractSpanFromLogEntry` 是它的逆操作。
 
-**span → OTLP**（`span-to-otlp.ts:95`）—— 遵循 OTel GenAI 语义约定外加 `cognia.*` 厂商属性，序列化为无依赖的 OTLP/HTTP JSON `ResourceSpans`：`gen_ai.operation.name`、`gen_ai.provider.name`、`gen_ai.conversation.id`（= sessionId）、`gen_ai.request.model`、`gen_ai.usage.input_tokens` / `output_tokens` / `cache_read.input_tokens`、`cognia.cost.usd_estimate`、`error.type`、`cognia.surface`、`cognia.handoff.*`。Trace/span id 经 `hexToBase64` 编码（16/8 字节）；时间为 `msToNanoString`。Scope 为 `{ name: "cognia.agent-trace", version: "1.0.0" }`。
+**span → OTLP**（`span-to-otlp.ts:95`）—— 遵循 OTel GenAI 语义约定外加 `cognia.*` 厂商属性，序列化为无依赖的 OTLP/HTTP JSON `ResourceSpans`：`gen_ai.operation.name`、`gen_ai.provider.name`、`gen_ai.conversation.id`（= sessionId）、`gen_ai.request.model`、`gen_ai.usage.input_tokens` / `output_tokens` / `cache_read.input_tokens`、`cognia.cost.usd_estimate`、`error.type`、`cognia.surface`、`cognia.handoff.*`、`cognia.latency.known`（Provider 没有给出耗时时为 false）。Trace/span id 为 16/8 字节的小写十六进制（`toOtlpHexId`；OTLP/JSON 不使用 proto3 的 Base64），由 `protocol/fixtures/otlp-trace-request.json` 固定，Rust 测试用官方 `opentelemetry-proto` 解码器解码同一份文件；时间为 `msToNanoString`。Scope 为 `{ name: "cognia.agent-trace", version: "1.0.0" }`。
 
 ## 成本 —— 一个桩，而非定价表
 

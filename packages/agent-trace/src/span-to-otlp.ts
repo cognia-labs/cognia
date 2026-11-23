@@ -190,8 +190,8 @@ function buildOtlpSpan(span: AgentTraceSpan, extraAttributes?: Record<string, st
   const attrs = buildSpanAttributes(span, extraAttributes)
   const isError = Boolean(span.errorType || span.errorMessage)
   const out: OtlpSpan = {
-    traceId: hexToBase64(span.traceId, 16),
-    spanId: hexToBase64(span.spanId, 8),
+    traceId: toOtlpHexId(span.traceId, 16),
+    spanId: toOtlpHexId(span.spanId, 8),
     name: buildSpanName(span),
     kind: OTLP_SPAN_KIND[span.spanKind ?? "internal"] ?? OTLP_SPAN_KIND.internal,
     startTimeUnixNano: startNs,
@@ -202,7 +202,7 @@ function buildOtlpSpan(span: AgentTraceSpan, extraAttributes?: Record<string, st
       ...(isError && span.errorMessage ? { message: span.errorMessage } : {}),
     },
   }
-  if (span.parentSpanId) out.parentSpanId = hexToBase64(span.parentSpanId, 8)
+  if (span.parentSpanId) out.parentSpanId = toOtlpHexId(span.parentSpanId, 8)
   if (span.events && span.events.length > 0) out.events = span.events.map(buildOtlpEvent)
   return out
 }
@@ -364,6 +364,10 @@ const PROMOTED_METADATA_ATTRIBUTES: Readonly<Record<string, string>> = {
   attempt: "cognia.attempt.number",
   toolInputSizeBytes: "cognia.tool.input_size_bytes",
   toolResultSizeBytes: "cognia.tool.result_size_bytes",
+  // `false` when start/end are a placeholder for a provider that reported no
+  // timing: a backend must keep the span out of latency distributions while
+  // still counting its outcome.
+  latencyKnown: "cognia.latency.known",
 }
 
 function buildOtlpEvent(event: SpanEvent): OtlpEvent {
@@ -429,26 +433,20 @@ export function msToNanoString(ms: number): string {
   return `${Math.trunc(ms)}000000`
 }
 
-/** Convert a hex string (lower-case, even length) to a base64 string.
- * OTLP/HTTP JSON encodes `bytes` fields with the canonical proto3 JSON
- * mapping — base64 — so this is the right form for traceId / spanId. */
-export function hexToBase64(hex: string, expectedBytes: number): string {
-  const cleaned = hex.toLowerCase()
+/**
+ * Normalise a hex id to exactly `expectedBytes` bytes of lower-case hex.
+ *
+ * OTLP/JSON departs from the canonical proto3 JSON mapping here: `traceId`,
+ * `spanId` and `parentSpanId` are hex strings, not Base64, and the standard
+ * receivers reject anything else (https://opentelemetry.io/docs/specs/otlp/#json-protobuf-encoding).
+ * A malformed id is padded / truncated / scrubbed rather than passed through,
+ * because one undecodable id makes the receiver refuse the whole batch.
+ */
+export function toOtlpHexId(hex: string, expectedBytes: number): string {
   const expectedHexLen = expectedBytes * 2
-  // Pad / truncate to the expected byte length so a malformed id can't
-  // poison the entire batch.
-  const normalized =
-    cleaned.length === expectedHexLen
-      ? cleaned
-      : cleaned.length < expectedHexLen
-        ? cleaned.padStart(expectedHexLen, "0")
-        : cleaned.slice(0, expectedHexLen)
-  const bytes = new Uint8Array(expectedBytes)
-  for (let i = 0; i < expectedBytes; i++) {
-    const byte = parseInt(normalized.substr(i * 2, 2), 16)
-    bytes[i] = Number.isFinite(byte) ? byte : 0
-  }
-  let binary = ""
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i])
-  return globalThis.btoa(binary)
+  const cleaned = hex.toLowerCase().replace(/[^0-9a-f]/g, "0")
+  if (cleaned.length === expectedHexLen) return cleaned
+  return cleaned.length < expectedHexLen
+    ? cleaned.padStart(expectedHexLen, "0")
+    : cleaned.slice(0, expectedHexLen)
 }

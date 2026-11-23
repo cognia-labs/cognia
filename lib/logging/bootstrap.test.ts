@@ -206,6 +206,108 @@ describe("bootstrapLogger persistence + transport attach/detach", () => {
     )
   })
 
+  describe("generic OTLP consent and destination (F09)", () => {
+    const otlpSettings = (endpoint: string) => ({
+      console: false,
+      indexedDB: false,
+      native: false,
+      remote: false,
+      langfuse: false,
+      agentTrace: false,
+      agentTraceOtlp: true,
+      agentTraceOtlpConfig: {
+        preset: "custom",
+        endpoint,
+        headers: {},
+        serviceName: "test",
+      },
+    })
+
+    async function queueSpans(count: number) {
+      const { emitFinishedSpan } = await import("@cognia/agent-trace/emitter")
+      for (let index = 0; index < count; index += 1) {
+        emitFinishedSpan({
+          operationName: "execute_tool",
+          surface: "plugin",
+          providerName: "cognia.plugin",
+          sessionId: `queued-${index}`,
+        })
+      }
+    }
+
+    it("sends nothing after the trace toggle is switched off", async () => {
+      const fetchSpy = jest
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(new Response("", { status: 200 }))
+      try {
+        localStorage.setItem(
+          "cognia-logging-transports",
+          JSON.stringify(otlpSettings("http://127.0.0.1:4318/v1/traces"))
+        )
+        const mod = await import("./bootstrap")
+        const state = mod.bootstrapLogger()
+        const { getTransport } = await import("@cognia/logging")
+        await queueSpans(3)
+        const transport = getTransport("agent-trace-otlp") as {
+          getHealth(): { queueDepth: number; droppedByReason?: Record<string, number> }
+        }
+        expect(transport.getHealth().queueDepth).toBe(3)
+
+        mod.applyLoggingSettings({
+          transports: { ...state.transports, agentTraceOtlp: false },
+          persist: false,
+        })
+        await new Promise((resolve) => setTimeout(resolve, 0))
+
+        expect(getTransport("agent-trace-otlp")).toBeUndefined()
+        expect(transport.getHealth()).toMatchObject({
+          queueDepth: 0,
+          droppedByReason: { "shutdown-discarded": 3 },
+        })
+        expect(fetchSpy).not.toHaveBeenCalled()
+      } finally {
+        fetchSpy.mockRestore()
+      }
+    })
+
+    it("delivers none of the old queue to a newly configured endpoint", async () => {
+      const fetchSpy = jest
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(new Response("", { status: 200 }))
+      try {
+        localStorage.setItem(
+          "cognia-logging-transports",
+          JSON.stringify(otlpSettings("http://127.0.0.1:4318/v1/traces"))
+        )
+        const mod = await import("./bootstrap")
+        const state = mod.bootstrapLogger()
+        const { getTransport } = await import("@cognia/logging")
+        await queueSpans(2)
+
+        mod.applyLoggingSettings({
+          transports: {
+            ...state.transports,
+            agentTraceOtlpConfig: {
+              ...state.transports.agentTraceOtlpConfig,
+              endpoint: "http://127.0.0.1:5318/v1/traces",
+            },
+          },
+          persist: false,
+        })
+        const transport = getTransport("agent-trace-otlp") as {
+          flush(): Promise<void>
+          getHealth(): { droppedByReason?: Record<string, number> }
+        }
+        await transport.flush()
+
+        expect(fetchSpy).not.toHaveBeenCalled()
+        expect(transport.getHealth().droppedByReason).toEqual({ "destination-changed": 2 })
+      } finally {
+        fetchSpy.mockRestore()
+      }
+    })
+  })
+
   it("blocks credentialed OTLP export from a non-Tauri WebView", async () => {
     const fetchSpy = jest
       .spyOn(globalThis, "fetch")

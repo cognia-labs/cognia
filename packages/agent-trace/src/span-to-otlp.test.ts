@@ -1,5 +1,5 @@
 import type { AgentTraceSpan } from "./types"
-import { hexToBase64, msToNanoString, spanToOtlp, spansToOtlp } from "./span-to-otlp"
+import { msToNanoString, spanToOtlp, spansToOtlp, toOtlpHexId } from "./span-to-otlp"
 
 function makeSpan(over: Partial<AgentTraceSpan> = {}): AgentTraceSpan {
   return {
@@ -27,37 +27,25 @@ function makeSpan(over: Partial<AgentTraceSpan> = {}): AgentTraceSpan {
   }
 }
 
-describe("hexToBase64", () => {
-  it("encodes 16-byte traceId to a base64 string", () => {
-    const out = hexToBase64("deadbeefdeadbeefdeadbeefdeadbeef", 16)
-    // 16 raw bytes → 24-char base64 string (with two '=' padding).
-    expect(out).toMatch(/^[A-Za-z0-9+/=]+$/)
-    expect(out.length).toBe(24)
-    // Sanity: decode back and compare.
-    const decoded = globalThis.atob(out)
-    let hexBack = ""
-    for (let i = 0; i < decoded.length; i++) {
-      hexBack += decoded.charCodeAt(i).toString(16).padStart(2, "0")
-    }
-    expect(hexBack).toBe("deadbeefdeadbeefdeadbeefdeadbeef")
+describe("toOtlpHexId", () => {
+  it("keeps a well-formed id as lower-case hex of the exact byte length", () => {
+    expect(toOtlpHexId("DEADBEEFdeadbeefDEADBEEFdeadbeef", 16)).toBe(
+      "deadbeefdeadbeefdeadbeefdeadbeef"
+    )
+    expect(toOtlpHexId("1111222233334444", 8)).toBe("1111222233334444")
   })
 
-  it("encodes 8-byte spanId to 12-char base64", () => {
-    const out = hexToBase64("1111222233334444", 8)
-    expect(out.length).toBe(12)
+  it("pads short ids with leading zeros", () => {
+    expect(toOtlpHexId("ab", 8)).toBe("00000000000000ab")
   })
 
-  it("pads short hex inputs with leading zeros", () => {
-    const out = hexToBase64("ab", 8)
-    expect(out.length).toBe(12)
-    const decoded = globalThis.atob(out)
-    expect(decoded.charCodeAt(7)).toBe(0xab)
-    expect(decoded.charCodeAt(0)).toBe(0x00)
+  it("truncates oversize ids to the expected length", () => {
+    expect(toOtlpHexId("0123456789abcdef0123", 8)).toBe("0123456789abcdef")
   })
 
-  it("truncates oversize hex inputs to the expected length", () => {
-    const out = hexToBase64("0".repeat(100), 8)
-    expect(out.length).toBe(12)
+  it("scrubs non-hex characters so one bad id cannot make the receiver refuse the batch", () => {
+    expect(toOtlpHexId("zz11222233334444", 8)).toBe("0011222233334444")
+    expect(toOtlpHexId("zz11222233334444", 8)).toMatch(/^[0-9a-f]{16}$/)
   })
 })
 
@@ -86,11 +74,11 @@ describe("spanToOtlp", () => {
     )
   })
 
-  it("converts trace/span ids to base64 and uses ns timestamps", () => {
+  it("emits trace/span ids as OTLP/JSON hex and uses ns timestamps", () => {
     const out = spanToOtlp(makeSpan())
     const span = out.resourceSpans[0].scopeSpans[0].spans[0]
-    expect(span.traceId).toMatch(/^[A-Za-z0-9+/=]+$/)
-    expect(span.spanId.length).toBe(12)
+    expect(span.traceId).toBe("deadbeefdeadbeefdeadbeefdeadbeef")
+    expect(span.spanId).toBe("1111222233334444")
     expect(span.startTimeUnixNano).toBe("1700000000000000000")
     expect(span.endTimeUnixNano).toBe("1700000000250000000")
   })
@@ -154,9 +142,7 @@ describe("spanToOtlp", () => {
     const noParent = spanToOtlp(makeSpan({ parentSpanId: undefined }))
     expect(noParent.resourceSpans[0].scopeSpans[0].spans[0].parentSpanId).toBeUndefined()
     const withParent = spanToOtlp(makeSpan({ parentSpanId: "aabbccddeeff0011" }))
-    expect(withParent.resourceSpans[0].scopeSpans[0].spans[0].parentSpanId).toBe(
-      hexToBase64("aabbccddeeff0011", 8)
-    )
+    expect(withParent.resourceSpans[0].scopeSpans[0].spans[0].parentSpanId).toBe("aabbccddeeff0011")
   })
 
   it("emits cognia.handoff.* and cognia.plugin.id when set", () => {
@@ -361,6 +347,24 @@ describe("spanToOtlp", () => {
     expect(attrs.some((a) => a.key === "cognia.metadata.toolUseId")).toBe(false)
     // Unrecognised keys still land there.
     expect(value("cognia.metadata.branch")).toEqual({ stringValue: "main" })
+  })
+
+  it("marks a placeholder duration so a backend can keep it out of latency aggregates", () => {
+    const out = spanToOtlp(
+      makeSpan({
+        status: "error",
+        errorType: "provider_error",
+        endTime: 1_700_000_000_000,
+        durationMs: 0,
+        metadata: { latencyKnown: false },
+      })
+    )
+    const span = out.resourceSpans[0].scopeSpans[0].spans[0]
+    expect(span.attributes).toContainEqual({
+      key: "cognia.latency.known",
+      value: { boolValue: false },
+    })
+    expect(span.status?.code).toBe(2)
   })
 })
 

@@ -9,7 +9,15 @@
  * Failure model — best-effort: retry OTLP transient failures and network errors
  * with exponential backoff up to `maxRetries` then drop the batch. Trace
  * data is observability telemetry, not user-authored content, so dropping
- * on persistent failure is preferable to back-pressuring the renderer.
+ * on persistent failure is preferable to back-pressuring the renderer. A
+ * receiver's `partialSuccess` is honoured: the rejected spans count as
+ * `partially-rejected` drops, the batch is not retried, and health reads
+ * `degraded` until a later batch is fully accepted.
+ *
+ * Queue isolation: the queue belongs to one destination (endpoint plus the
+ * caller's credential fingerprint). Changing either discards it as
+ * `destination-changed` and aborts the in-flight request, so spans collected
+ * for one receiver are never delivered to another.
  *
  * Privacy: respects the same `captureContent` switch as the Dexie
  * transport. When off, strips `inputPreview` / `outputPreview` from each
@@ -23,6 +31,24 @@ import type { AgentTraceSpan } from "@/types/agent-trace/span"
 import { AGENT_TRACE_SPAN_KIND } from "@/types/agent-trace/span"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { type OtlpResourceMetadata, spansToOtlp } from "@cognia/agent-trace/span-to-otlp"
+import {
+  SingleDrain,
+  defaultSleep,
+  destinationKey,
+  jitteredBackoffMs,
+  readOtlpExportOutcome,
+  retryDelayMs,
+  utf8ByteLength,
+} from "./otlp-export-core"
+
+/**
+ * Span metadata keys that survive sanitising. Metadata is otherwise free-form
+ * and stays local; these carry meaning a backend needs to read a span right.
+ * `latencyKnown: false` marks a span whose start/end are a placeholder (the
+ * provider never reported real timing), so it must leave latency aggregates
+ * while still counting as a failure.
+ */
+const EXPORTED_METADATA_KEYS = ["latencyKnown"] as const
 
 const OTLP_STRUCTURAL_STRING_FIELDS = new Set([
   "id",
@@ -53,7 +79,10 @@ export function hasNoLeakingPiiInOtlp(value: unknown, field = ""): boolean {
 export interface OtlpHttpTransportOptions {
   /** Registry name when multiple independent OTLP destinations are active. */
   transportName?: string
-  /** Opaque key for detecting a host or credential change on a reused transport. */
+  /**
+   * Opaque credential identity of the destination. Together with `endpoint` it
+   * names the queue; a change to either discards the queue (`destination-changed`).
+   */
   destinationFingerprint?: string
   /** Full OTLP traces endpoint. e.g. `https://otlp-gateway-prod-us-central-0.grafana.net/otlp/v1/traces`
    * or `http://localhost:4318/v1/traces`. Empty string disables the
@@ -157,7 +186,9 @@ export class OtlpHttpTransport implements Transport {
     recordDrop(this.droppedByReason, reason, count)
   }
   private retryCount = 0
-  private flushChain: Promise<void> = Promise.resolve()
+  private permanentFailures = 0
+  private transientFailures = 0
+  private readonly drain = new SingleDrain(() => this.flushQueuedBatches())
   private readonly activeControllers = new Set<AbortController>()
   private discardEpoch = 0
   private inFlightCount = 0
@@ -194,14 +225,19 @@ export class OtlpHttpTransport implements Transport {
   }
 
   updateOptions(patch: Partial<OtlpHttpTransportOptions>): void {
+    const nextEndpoint = typeof patch.endpoint === "string" ? patch.endpoint : this.options.endpoint
+    const nextFingerprint =
+      typeof patch.destinationFingerprint === "string"
+        ? patch.destinationFingerprint
+        : this.options.destinationFingerprint
     if (
-      typeof patch.destinationFingerprint === "string" &&
-      patch.destinationFingerprint !== this.options.destinationFingerprint
+      destinationKey(nextEndpoint, nextFingerprint) !==
+      destinationKey(this.options.endpoint, this.options.destinationFingerprint)
     ) {
-      this.discardPending()
-      this.options.destinationFingerprint = patch.destinationFingerprint
+      this.discardPending("destination-changed")
     }
-    if (typeof patch.endpoint === "string") this.options.endpoint = patch.endpoint
+    this.options.endpoint = nextEndpoint
+    this.options.destinationFingerprint = nextFingerprint
     if (patch.headers) this.options.headers = { ...patch.headers }
     if (patch.resource) this.options.resource = patch.resource
     if (typeof patch.bufferSize === "number") this.options.bufferSize = patch.bufferSize
@@ -271,10 +307,9 @@ export class OtlpHttpTransport implements Transport {
     }
   }
 
-  async flush(): Promise<void> {
-    const next = this.flushChain.then(() => this.flushQueuedBatches())
-    this.flushChain = next.catch(() => {})
-    return next
+  /** Settles once everything queued before the call has been attempted. */
+  flush(): Promise<void> {
+    return this.drain.request()
   }
 
   private async flushQueuedBatches(): Promise<void> {
@@ -290,6 +325,13 @@ export class OtlpHttpTransport implements Transport {
       this.inFlightCount = batch.length
       try {
         await this.exportBatch(batch, batchEpoch)
+      } catch (error) {
+        // A serializer bug must not wedge the drain; the batch is lost and said so.
+        if (batchEpoch === this.discardEpoch) {
+          this.recordDropped("entry-rejected", batch.length)
+          this.lastFailureAt = new Date().toISOString()
+          this.lastError = error instanceof Error ? error.message : String(error)
+        }
       } finally {
         if (batchEpoch === this.discardEpoch) this.inFlightCount = 0
       }
@@ -300,10 +342,19 @@ export class OtlpHttpTransport implements Transport {
     return this.buffer.length + this.inFlightCount
   }
 
-  /** Consent withdrawal path: drop buffered spans without invoking the exporter. */
-  discardPending(): void {
+  /**
+   * Drop buffered and in-flight spans without invoking the exporter, and abort
+   * the request on the wire. Consent withdrawal uses the default reason; a
+   * destination switch uses `destination-changed`.
+   */
+  discardPending(
+    reason: Extract<
+      LogDropReason,
+      "shutdown-discarded" | "destination-changed"
+    > = "shutdown-discarded"
+  ): void {
     this.discardEpoch += 1
-    this.recordDropped("shutdown-discarded", this.buffer.length + this.inFlightCount)
+    this.recordDropped(reason, this.buffer.length + this.inFlightCount)
     this.buffer = []
     this.inFlightCount = 0
     for (const controller of this.activeControllers) controller.abort()
@@ -323,6 +374,8 @@ export class OtlpHttpTransport implements Transport {
       retryCount: this.retryCount,
       droppedEntries: this.droppedEntries,
       droppedByReason: { ...this.droppedByReason },
+      permanentFailures: this.permanentFailures,
+      transientFailures: this.transientFailures,
       lastSuccessAt: this.lastSuccessAt,
       lastFailureAt: this.lastFailureAt,
       lastError: this.lastError,
@@ -394,29 +447,37 @@ export class OtlpHttpTransport implements Transport {
           ...(controller ? { signal: controller.signal } : {}),
         })
         if (batchEpoch !== this.discardEpoch) return
-        if (response.ok) {
+        const outcome = await readOtlpExportOutcome(response, "traces")
+        if (batchEpoch !== this.discardEpoch) return
+        if (outcome.kind === "accepted") {
           this.lastSuccessAt = new Date().toISOString()
           this.lastError = undefined
           return
         }
-        if (!isRetryableOtlpStatus(response.status)) {
-          lastError = new Error(`OTLP rejected with ${response.status}`)
+        if (outcome.kind === "partial") {
+          this.recordPartialRejection(batch.length, outcome.rejected, outcome.message)
+          return
+        }
+        if (outcome.kind === "permanent") {
+          this.permanentFailures += 1
+          lastError = new Error(
+            outcome.message
+              ? `OTLP rejected with ${outcome.status}: ${outcome.message}`
+              : `OTLP rejected with ${outcome.status}`
+          )
           break
         }
-        lastError = new Error(`OTLP transient ${response.status}`)
+        this.transientFailures += 1
+        lastError = new Error(`OTLP transient ${outcome.status}`)
         if (attempt < this.options.maxRetries) {
           this.retryCount += 1
           await this.sleepImpl(
-            retryDelayMs(
-              response.headers.get("Retry-After"),
-              attempt,
-              this.options,
-              this.randomImpl
-            )
+            retryDelayMs(outcome.retryAfter, attempt, this.options.retryBaseMs, this.randomImpl)
           )
         }
       } catch (err) {
         if (batchEpoch !== this.discardEpoch) return
+        this.transientFailures += 1
         lastError = err instanceof Error ? err : new Error(String(err))
         if (attempt < this.options.maxRetries) {
           this.retryCount += 1
@@ -446,10 +507,36 @@ export class OtlpHttpTransport implements Transport {
     })
   }
 
+  /**
+   * The receiver took the request but refused `rejected` of its spans. They
+   * are dropped, never retried (OTLP spec), and keep health `degraded` until a
+   * later batch is fully accepted.
+   */
+  private recordPartialRejection(batchSize: number, rejected: number, message: string): void {
+    const now = new Date().toISOString()
+    const dropped = Math.min(batchSize, rejected)
+    this.recordDropped("partially-rejected", dropped)
+    this.permanentFailures += 1
+    if (dropped < batchSize) this.lastSuccessAt = now
+    this.lastFailureAt = now
+    this.lastError = message
+      ? `OTLP receiver rejected ${dropped} of ${batchSize} spans: ${message}`
+      : `OTLP receiver rejected ${dropped} of ${batchSize} spans`
+    emitLoggerDiagnostic({
+      code: "otlp.trace.export.partial",
+      message: "Agent Trace OTLP receiver rejected part of a batch.",
+      level: "warn",
+      sourceTransport: this.name,
+      data: { rejectedSpans: dropped, batchSpans: batchSize },
+    })
+  }
+
   private sanitizeSpan(span: AgentTraceSpan): AgentTraceSpan {
     const out: AgentTraceSpan = { ...span }
     delete out.errorMessage
-    delete out.metadata
+    const metadata = exportedMetadata(span.metadata)
+    if (metadata) out.metadata = metadata
+    else delete out.metadata
     delete out.events
     delete out.agentName
     if (out.handoff) {
@@ -503,35 +590,15 @@ function extractSpanFromEntry(entry: StructuredLogEntry): AgentTraceSpan | null 
   return span as AgentTraceSpan
 }
 
-function defaultSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-function utf8ByteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength
-}
-
-function isRetryableOtlpStatus(status: number): boolean {
-  return status === 429 || status === 502 || status === 503 || status === 504
-}
-
-function jitteredBackoffMs(attempt: number, baseMs: number, random: () => number): number {
-  const ceiling = Math.min(30_000, baseMs * 2 ** attempt)
-  return Math.max(1, Math.ceil(ceiling * (0.5 + Math.min(1, Math.max(0, random())) * 0.5)))
-}
-
-function retryDelayMs(
-  retryAfter: string | null,
-  attempt: number,
-  options: { retryBaseMs: number },
-  random: () => number
-): number {
-  if (retryAfter) {
-    const seconds = Number(retryAfter)
-    const parsed = Number.isFinite(seconds) ? seconds * 1_000 : Date.parse(retryAfter) - Date.now()
-    if (Number.isFinite(parsed) && parsed > 0) return Math.min(30_000, Math.ceil(parsed))
+function exportedMetadata(
+  metadata: AgentTraceSpan["metadata"]
+): AgentTraceSpan["metadata"] | undefined {
+  if (!metadata) return undefined
+  const kept: Record<string, unknown> = {}
+  for (const key of EXPORTED_METADATA_KEYS) {
+    if (typeof metadata[key] === "boolean") kept[key] = metadata[key]
   }
-  return jitteredBackoffMs(attempt, options.retryBaseMs, random)
+  return Object.keys(kept).length > 0 ? kept : undefined
 }
 
 export function createOtlpHttpTransport(options: OtlpHttpTransportOptions): OtlpHttpTransport {

@@ -5,11 +5,27 @@ import {
 } from "@cognia/logging/otlp-log-record"
 import { recordDrop, type LogDropCounts, type LogDropReason } from "@cognia/logging/types/transport"
 import { hasNoLeakingPiiInOtlp } from "./otlp-http-transport"
+import {
+  SingleDrain,
+  defaultSleep,
+  destinationKey,
+  readOtlpExportOutcome,
+  retryDelayMs,
+  utf8ByteLength,
+} from "./otlp-export-core"
 import type { StructuredLogEntry, Transport, TransportHealthSnapshot } from "@/types/logging"
 import { AGENT_TRACE_SPAN_KIND } from "@/types/agent-trace/span"
 
+/**
+ * OTLP Logs exporter. Shares its receiver contract with the trace exporter
+ * through `otlp-export-core`: `partialSuccess` rejections are dropped as
+ * `partially-rejected` (never retried), one drain runs at a time, and the
+ * queue is bound to one destination (endpoint + `destinationFingerprint`).
+ */
 export interface OtlpLogTransportOptions {
   endpoint: string
+  /** Credential identity of the destination; see `OtlpHttpTransportOptions`. */
+  destinationFingerprint?: string
   resource?: OtlpLogResourceMetadata
   bufferSize?: number
   maxQueueEntries?: number
@@ -46,7 +62,8 @@ export class OtlpLogTransport implements Transport {
   private randomImpl: () => number
   private buffer: StructuredLogEntry[] = []
   private flushTimer: ReturnType<typeof setInterval> | null = null
-  private flushChain: Promise<void> = Promise.resolve()
+  private readonly drain = new SingleDrain(() => this.flushQueuedBatches())
+  private readonly activeControllers = new Set<AbortController>()
   private inFlightCount = 0
   private closed = false
   /**
@@ -56,6 +73,8 @@ export class OtlpLogTransport implements Transport {
    */
   private discardEpoch = 0
   private retryCount = 0
+  private permanentFailures = 0
+  private transientFailures = 0
   private droppedEntries = 0
   private droppedByReason: LogDropCounts = {}
   private lastSuccessAt: string | undefined
@@ -65,6 +84,7 @@ export class OtlpLogTransport implements Transport {
   constructor(options: OtlpLogTransportOptions) {
     this.options = {
       endpoint: options.endpoint ?? "",
+      destinationFingerprint: options.destinationFingerprint ?? "",
       resource: options.resource ?? { serviceName: "cognia-renderer" },
       bufferSize: positiveInteger(options.bufferSize, DEFAULT_OPTIONS.bufferSize),
       maxQueueEntries: positiveInteger(options.maxQueueEntries, DEFAULT_OPTIONS.maxQueueEntries),
@@ -84,7 +104,19 @@ export class OtlpLogTransport implements Transport {
   }
 
   updateOptions(patch: Partial<OtlpLogTransportOptions>): void {
-    if (typeof patch.endpoint === "string") this.options.endpoint = patch.endpoint
+    const nextEndpoint = typeof patch.endpoint === "string" ? patch.endpoint : this.options.endpoint
+    const nextFingerprint =
+      typeof patch.destinationFingerprint === "string"
+        ? patch.destinationFingerprint
+        : this.options.destinationFingerprint
+    if (
+      destinationKey(nextEndpoint, nextFingerprint) !==
+      destinationKey(this.options.endpoint, this.options.destinationFingerprint)
+    ) {
+      this.discardPending("destination-changed")
+    }
+    this.options.endpoint = nextEndpoint
+    this.options.destinationFingerprint = nextFingerprint
     if (patch.resource) this.options.resource = patch.resource
     if (patch.bufferSize !== undefined)
       this.options.bufferSize = positiveInteger(patch.bufferSize, this.options.bufferSize)
@@ -131,17 +163,27 @@ export class OtlpLogTransport implements Transport {
     if (this.buffer.length >= this.options.bufferSize) void this.flush()
   }
 
-  async flush(): Promise<void> {
-    const next = this.flushChain.then(() => this.flushQueuedBatches())
-    this.flushChain = next.catch(() => {})
-    return next
+  /** Settles once everything queued before the call has been attempted. */
+  flush(): Promise<void> {
+    return this.drain.request()
   }
 
-  discardPending(): void {
-    this.recordDropped("shutdown-discarded", this.buffer.length + this.inFlightCount)
+  /**
+   * Drop buffered and in-flight entries without sending them and abort the
+   * request on the wire (consent withdrawal, or `destination-changed`).
+   */
+  discardPending(
+    reason: Extract<
+      LogDropReason,
+      "shutdown-discarded" | "destination-changed"
+    > = "shutdown-discarded"
+  ): void {
+    this.recordDropped(reason, this.buffer.length + this.inFlightCount)
     this.buffer = []
     this.inFlightCount = 0
     this.discardEpoch += 1
+    for (const controller of this.activeControllers) controller.abort()
+    this.activeControllers.clear()
   }
 
   getPendingCount(): number {
@@ -156,6 +198,8 @@ export class OtlpLogTransport implements Transport {
       retryCount: this.retryCount,
       droppedEntries: this.droppedEntries,
       droppedByReason: { ...this.droppedByReason },
+      permanentFailures: this.permanentFailures,
+      transientFailures: this.transientFailures,
       lastSuccessAt: this.lastSuccessAt,
       lastFailureAt: this.lastFailureAt,
       lastError: this.lastError,
@@ -177,6 +221,13 @@ export class OtlpLogTransport implements Transport {
       this.inFlightCount = batch.length
       try {
         await this.exportBatch(batch, batchEpoch)
+      } catch (error) {
+        // A serializer bug must not wedge the drain; the batch is lost and said so.
+        if (batchEpoch === this.discardEpoch) {
+          this.recordDropped("entry-rejected", batch.length)
+          this.lastFailureAt = new Date().toISOString()
+          this.lastError = error instanceof Error ? error.message : String(error)
+        }
       } finally {
         if (batchEpoch === this.discardEpoch) this.inFlightCount = 0
       }
@@ -230,19 +281,22 @@ export class OtlpLogTransport implements Transport {
     body: string,
     batchEpoch: number
   ): Promise<void> {
-    const entryCount = batch.length
     let lastError: Error | undefined
     for (let attempt = 0; attempt <= this.options.maxRetries; attempt += 1) {
       // Re-checked per attempt: the whole point is that a discard during a
       // multi-second backoff stops the next POST.
       if (batchEpoch !== this.discardEpoch) return
       const controller = typeof AbortController !== "undefined" ? new AbortController() : undefined
+      if (controller) this.activeControllers.add(controller)
       const timeout =
         controller && this.options.requestTimeoutMs > 0
           ? setTimeout(() => controller.abort(), this.options.requestTimeoutMs)
           : undefined
+      let retryAfter: string | null = null
       try {
+        let admittedCount = batch.length
         const response = await runLogEgress(batch, async (admitted) => {
+          admittedCount = admitted.length
           const nextBody =
             admitted.length === batch.length
               ? body
@@ -255,28 +309,64 @@ export class OtlpLogTransport implements Transport {
             signal: controller?.signal,
           })
         })
+        if (batchEpoch !== this.discardEpoch) return
         if (!response) return
-        if (response.ok) {
+        const outcome = await readOtlpExportOutcome(response, "logs")
+        if (batchEpoch !== this.discardEpoch) return
+        if (outcome.kind === "accepted") {
           this.lastSuccessAt = new Date().toISOString()
           this.lastError = undefined
           return
         }
-        lastError = new Error(`OTLP Logs rejected with ${response.status}`)
-        if (!isRetryableStatus(response.status)) break
+        if (outcome.kind === "partial") {
+          this.recordPartialRejection(admittedCount, outcome.rejected, outcome.message)
+          return
+        }
+        if (outcome.kind === "permanent") {
+          this.permanentFailures += 1
+          lastError = new Error(
+            outcome.message
+              ? `OTLP Logs rejected with ${outcome.status}: ${outcome.message}`
+              : `OTLP Logs rejected with ${outcome.status}`
+          )
+          break
+        }
+        this.transientFailures += 1
+        retryAfter = outcome.retryAfter
+        lastError = new Error(`OTLP Logs rejected with ${outcome.status}`)
       } catch (error) {
+        if (batchEpoch !== this.discardEpoch) return
+        this.transientFailures += 1
         lastError = error instanceof Error ? error : new Error(String(error))
       } finally {
         if (timeout) clearTimeout(timeout)
+        if (controller) this.activeControllers.delete(controller)
       }
       if (attempt < this.options.maxRetries) {
         this.retryCount += 1
-        await this.sleepImpl(jitteredBackoffMs(attempt, this.options.retryBaseMs, this.randomImpl))
+        await this.sleepImpl(
+          retryDelayMs(retryAfter, attempt, this.options.retryBaseMs, this.randomImpl)
+        )
       }
     }
 
-    this.recordDropped("ship-failed", entryCount)
+    if (batchEpoch !== this.discardEpoch) return
+    this.recordDropped("ship-failed", batch.length)
     this.lastFailureAt = new Date().toISOString()
     this.lastError = lastError?.message ?? "OTLP Logs export failed"
+  }
+
+  /** See `OtlpHttpTransport.recordPartialRejection`; never retried. */
+  private recordPartialRejection(sent: number, rejected: number, message: string): void {
+    const now = new Date().toISOString()
+    const dropped = Math.min(sent, rejected)
+    this.recordDropped("partially-rejected", dropped)
+    this.permanentFailures += 1
+    if (dropped < sent) this.lastSuccessAt = now
+    this.lastFailureAt = now
+    this.lastError = message
+      ? `OTLP Logs receiver rejected ${dropped} of ${sent} records: ${message}`
+      : `OTLP Logs receiver rejected ${dropped} of ${sent} records`
   }
 
   private recordDropped(reason: LogDropReason, count: number): void {
@@ -308,23 +398,6 @@ function nonNegative(value: number | undefined, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
     ? Math.floor(value)
     : fallback
-}
-
-function utf8ByteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength
-}
-
-function isRetryableStatus(status: number): boolean {
-  return status === 408 || status === 429 || status === 502 || status === 503 || status === 504
-}
-
-function jitteredBackoffMs(attempt: number, baseMs: number, random: () => number): number {
-  const ceiling = Math.min(30_000, baseMs * 2 ** attempt)
-  return Math.max(1, Math.ceil(ceiling * (0.5 + Math.min(1, Math.max(0, random())) * 0.5)))
-}
-
-function defaultSleep(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds))
 }
 
 export function createOtlpLogTransport(options: OtlpLogTransportOptions): OtlpLogTransport {

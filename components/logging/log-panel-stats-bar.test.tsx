@@ -412,6 +412,37 @@ describe("TransportHealthDetail", () => {
     expect(onViewDiagnostics).toHaveBeenCalledTimes(1)
   })
 
+  it("shows permanent and transient failures apart when the exporter reports them", () => {
+    render(
+      <TransportHealthDetail
+        health={makeHealth({
+          transport: "agent-trace-otlp",
+          status: "degraded",
+          permanentFailures: 4,
+          transientFailures: 9,
+        })}
+        history={[]}
+        onClose={jest.fn()}
+        onViewDiagnostics={jest.fn()}
+      />
+    )
+    expect(screen.getByText("Permanent Failures").nextSibling).toHaveTextContent("4")
+    expect(screen.getByText("Transient Failures").nextSibling).toHaveTextContent("9")
+  })
+
+  it("omits the failure classes for transports that do not track them", () => {
+    render(
+      <TransportHealthDetail
+        health={makeHealth({ transport: "indexeddb" })}
+        history={[]}
+        onClose={jest.fn()}
+        onViewDiagnostics={jest.fn()}
+      />
+    )
+    expect(screen.queryByText("Permanent Failures")).not.toBeInTheDocument()
+    expect(screen.queryByText("Transient Failures")).not.toBeInTheDocument()
+  })
+
   it("falls back to dash placeholder for sparkline when history < 2 points", () => {
     render(
       <TransportHealthDetail

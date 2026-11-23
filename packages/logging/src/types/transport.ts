@@ -20,6 +20,12 @@ export type TransportHealthStatus = "healthy" | "degraded" | "offline"
  * - `entry-rejected`     one entry could not be encoded or passed validation.
  * - `shutdown-discarded` the buffer was abandoned at shutdown or reset.
  * - `retention-pruned`   a retention sweep removed already-stored records.
+ * - `destination-changed` the queue belonged to an endpoint or credential the
+ *                        user replaced, so it was abandoned instead of being
+ *                        delivered to the new one.
+ * - `partially-rejected` the receiver accepted the request but refused some of
+ *                        its items (OTLP `partialSuccess`); they are never
+ *                        retried, per the OTLP spec.
  */
 export const LOG_DROP_REASONS = [
   "ship-failed",
@@ -27,6 +33,8 @@ export const LOG_DROP_REASONS = [
   "entry-rejected",
   "shutdown-discarded",
   "retention-pruned",
+  "destination-changed",
+  "partially-rejected",
 ] as const
 
 export type LogDropReason = (typeof LOG_DROP_REASONS)[number]
@@ -47,6 +55,18 @@ export interface TransportHealthSnapshot {
    * and `dropCountsSumTo` is the invariant that keeps the two agreeing.
    */
   droppedByReason?: LogDropCounts
+  /**
+   * Requests the receiver refused for good (a non-retryable status, or an
+   * OTLP partial rejection). Retrying cannot help; the configuration or the
+   * payload has to change. Only exporters that talk to a remote receiver set it.
+   */
+  permanentFailures?: number
+  /**
+   * Request attempts that failed in a way worth retrying (network error,
+   * timeout, 408/429/502/503/504). A non-zero count with a recent
+   * `lastSuccessAt` means the destination is flaky, not broken.
+   */
+  transientFailures?: number
   lastSuccessAt?: string
   lastFailureAt?: string
   lastError?: string

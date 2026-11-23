@@ -144,6 +144,10 @@ cognia-secrets = { path = "../cognia-secrets", features = ["test-inmemory"] }
 # test-only here: the production paths use `tauri::async_runtime`.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util", "net"] }
 tempfile.workspace = true
+# The official OTLP/JSON decoder (pinned to the SDK line in use) checks that the
+# renderer's hand-written trace payload is what a standard receiver accepts
+# (`protocol/fixtures/otlp-trace-request.json`).
+opentelemetry-proto = { version = "=0.33.1", default-features = false, features = ["trace", "gen-tonic-messages", "with-serde"] }
 
 [lints]
 workspace = true

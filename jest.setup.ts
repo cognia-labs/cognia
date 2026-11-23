@@ -178,7 +178,7 @@ if (typeof (globalThis as { Response?: unknown }).Response === "undefined") {
     private _body: string
 
     constructor(
-      body: string | Uint8Array | undefined,
+      body: string | Uint8Array | null | undefined,
       init: { status?: number; statusText?: string; headers?: Record<string, string> } = {}
     ) {
       this.status = init.status ?? 200
@@ -186,7 +186,7 @@ if (typeof (globalThis as { Response?: unknown }).Response === "undefined") {
       this.ok = this.status >= 200 && this.status < 300
       this.headers = new Headers(init.headers)
       this._body =
-        body === undefined ? "" : typeof body === "string" ? body : new TextDecoder().decode(body)
+        body == null ? "" : typeof body === "string" ? body : new TextDecoder().decode(body)
     }
 
     async text(): Promise<string> {

@@ -23,10 +23,12 @@ describe("drop reasons", () => {
     expect(new Set(LOG_DROP_REASONS).size).toBe(LOG_DROP_REASONS.length)
   })
 
-  it("names the four ways a transport actually loses data, plus retention", () => {
+  it("names every way a transport actually loses data, plus retention", () => {
     expect([...LOG_DROP_REASONS].sort()).toEqual([
+      "destination-changed",
       "entry-rejected",
       "overflow-evicted",
+      "partially-rejected",
       "retention-pruned",
       "ship-failed",
       "shutdown-discarded",

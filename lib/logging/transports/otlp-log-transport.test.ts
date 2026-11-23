@@ -379,3 +379,93 @@ it("rechecks original Host sources on OTLP retry and retains the background log"
     restore()
   }
 })
+
+describe("receiver acknowledgement and destination isolation", () => {
+  it("drops records the receiver rejected in partialSuccess without retrying the batch", async () => {
+    const fetchImpl = jest.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            partialSuccess: { rejectedLogRecords: "2", errorMessage: "body too long" },
+          }),
+          { status: 200 }
+        )
+    )
+    const transport = new OtlpLogTransport({
+      endpoint: "https://collector.example/v1/logs",
+      bufferSize: 3,
+      flushInterval: 0,
+      fetchImpl,
+      sleepImpl: async () => {},
+    })
+    transport.log(entry({ id: "a" }))
+    transport.log(entry({ id: "b" }))
+    transport.log(entry({ id: "c" }))
+    await transport.flush()
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(transport.getHealth()).toMatchObject({
+      status: "degraded",
+      droppedEntries: 2,
+      droppedByReason: { "partially-rejected": 2 },
+      permanentFailures: 1,
+      retryCount: 0,
+      lastError: "OTLP Logs receiver rejected 2 of 3 records: body too long",
+    })
+    await transport.close()
+  })
+
+  it("discards the old destination's queue as destination-changed", async () => {
+    const fetchImpl = jest.fn(
+      async (..._args: Parameters<typeof fetch>) => new Response("", { status: 200 })
+    )
+    const transport = new OtlpLogTransport({
+      endpoint: "https://a.example/v1/logs",
+      bufferSize: 10,
+      flushInterval: 0,
+      fetchImpl,
+    })
+    transport.log(entry({ id: "for-a" }))
+    transport.updateOptions({ endpoint: "https://b.example/v1/logs" })
+    transport.log(entry({ id: "for-b", message: "after switch" }))
+    await transport.close()
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchImpl.mock.calls[0]
+    expect(url).toBe("https://b.example/v1/logs")
+    expect(String(init?.body)).toContain("after switch")
+    expect(String(init?.body)).not.toContain("Connection retry scheduled")
+    expect(transport.getHealth().droppedByReason).toEqual({ "destination-changed": 1 })
+  })
+
+  it("aborts the request on the wire when consent is withdrawn", async () => {
+    let signal: AbortSignal | undefined
+    const fetchImpl = jest.fn(
+      (_url: Parameters<typeof fetch>[0], init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          signal = init?.signal ?? undefined
+          signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))
+        })
+    )
+    const transport = new OtlpLogTransport({
+      endpoint: "https://collector.example/v1/logs",
+      bufferSize: 1,
+      flushInterval: 0,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    })
+    transport.log(entry())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(signal?.aborted).toBe(false)
+
+    transport.discardPending()
+    await transport.close()
+
+    expect(signal?.aborted).toBe(true)
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(transport.getHealth()).toMatchObject({
+      droppedEntries: 1,
+      droppedByReason: { "shutdown-discarded": 1 },
+      transientFailures: 0,
+    })
+  })
+})

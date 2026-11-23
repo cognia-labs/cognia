@@ -540,6 +540,20 @@ export function TransportHealthDetail({
           value={formatRelativeTime(health.lastFailureAt, now, t)}
           tone={health.lastFailureAt ? "warning" : "muted"}
         />
+        {typeof health.permanentFailures === "number" && (
+          <MetricCell
+            label={t("panel.transportPermanentFailures")}
+            value={health.permanentFailures.toLocaleString()}
+            tone={health.permanentFailures > 0 ? "danger" : "muted"}
+          />
+        )}
+        {typeof health.transientFailures === "number" && (
+          <MetricCell
+            label={t("panel.transportTransientFailures")}
+            value={health.transientFailures.toLocaleString()}
+            tone={health.transientFailures > 0 ? "warning" : "muted"}
+          />
+        )}
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-col gap-0.5">
