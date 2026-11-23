@@ -25,6 +25,16 @@ describe("eval module manifest", () => {
     expect(evalModule.settings).toEqual({ keys: ["evalSettings"] })
   })
 
+  it("provides the twin benchmark and the Prompt Center slot comparison ports", async () => {
+    expect(evalModule.provides?.map((entry) => entry.port)).toEqual([
+      "eval-benchmarks",
+      "prompt-evaluation",
+    ])
+    const comparison = evalModule.provides?.find((entry) => entry.port === "prompt-evaluation")
+    const loaded = (await comparison?.load()) as unknown as { port?: Record<string, unknown> }
+    expect(Object.keys(loaded.port ?? {}).sort()).toEqual(["Evidence", "Launcher"])
+  })
+
   it("contributes no search provider or slash command", () => {
     expect("searchProviders" in evalModule).toBe(false)
     expect("slashCommands" in evalModule).toBe(false)

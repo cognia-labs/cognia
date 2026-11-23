@@ -39,6 +39,19 @@ jest.mock("./artifact-crypto", () => ({
   ...jest.requireActual("./artifact-crypto"),
   decryptEvalArtifact: (...args: unknown[]) => mockDecryptArtifact(...args),
 }))
+// Off: the real Host provenance projection. On: messages pass through unchanged,
+// for a test that reads the text a variant's system prompt renders to.
+const mockPassThroughVisibility = { current: false }
+jest.mock("@/lib/execution/personal-visibility", () => {
+  const actual = jest.requireActual("@/lib/execution/personal-visibility")
+  return {
+    ...actual,
+    preparePersonalDerivedHistory: (...args: unknown[]) =>
+      mockPassThroughVisibility.current
+        ? Promise.resolve({ messages: [...(args[1] as unknown[])], withheldMessageIds: [] })
+        : actual.preparePersonalDerivedHistory(...args),
+  }
+})
 jest.mock("@cognia/eval-core", () => {
   const actual = jest.requireActual("@cognia/eval-core")
   return { ...actual, llmScorers: jest.fn(actual.llmScorers) }
@@ -364,6 +377,72 @@ describe("browser evaluation task execution", () => {
       )
     }
   )
+
+  it("renders a frozen Prompt Center slot version per case and refuses a case without its variables", async () => {
+    mockPassThroughVisibility.current = true
+    try {
+      const slotManifest = {
+        ...manifest,
+        variants: [
+          {
+            ...variant,
+            parameters: {
+              systemPrompt: "stale text the slot replaces",
+              promptSlot: {
+                promptId: "agent.plan-mode",
+                versions: ["draft"],
+                template: "Plan for {{goal}}.",
+                templateDigest: "sha256:draft",
+                variables: [{ name: "goal", required: true, maxChars: 100 }],
+              },
+            },
+          },
+        ],
+      }
+      const executor = (row: EvalCase) =>
+        createBrowserEvalTaskExecutor(
+          { appSettings: {} as AppSettings, artifactKey: new Uint8Array(32) },
+          {
+            loadExperiment: async () => ({
+              id: manifest.id,
+              projectId: manifest.projectId,
+              manifest: slotManifest,
+              state: "running",
+              spentCost: 0,
+              reservedCost: 0,
+              createdAt: 1,
+              updatedAt: 1,
+            }),
+            loadCase: async () => row,
+            encryptArtifact: async () => ({
+              version: "cognia-eval-encrypted/v1",
+              algorithm: "AES-GCM",
+              iv: "iv",
+              ciphertext: "ciphertext",
+            }),
+            now: () => 1_000,
+            newId: () => crypto.randomUUID(),
+          }
+        )
+
+      await executor({ ...evalCase, inputVars: { goal: "launch" } })(
+        task,
+        new AbortController().signal
+      )
+      expect(mockCreatePureModelTarget).toHaveBeenLastCalledWith(
+        expect.objectContaining({ systemPrompt: "Plan for launch." }),
+        expect.anything()
+      )
+
+      mockCreatePureModelTarget.mockClear()
+      await expect(
+        executor({ ...evalCase, inputVars: {} })(task, new AbortController().signal)
+      ).rejects.toThrow(/required prompt variable/)
+      expect(mockCreatePureModelTarget).not.toHaveBeenCalled()
+    } finally {
+      mockPassThroughVisibility.current = false
+    }
+  })
 
   it("redacts every cloud Agent text surface before dispatch and records the policy", async () => {
     const agentVariant = {

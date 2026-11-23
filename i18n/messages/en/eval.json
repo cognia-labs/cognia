@@ -616,6 +616,51 @@
       "workflowVersionPlaceholder": "Optional immutable published version"
     }
   },
+  "promptEvaluation": {
+    "title": "Compare “{title}” on a dataset",
+    "description": "Scores the shipped, published and editor text of this slot on the same cases with the same model. Each case fills the template with its input variables, so only the slot text differs between versions.",
+    "versions": "Versions",
+    "freezing": "Freezing the versions…",
+    "version": {
+      "shipped": "Shipped",
+      "published": "Published",
+      "draft": "Editor text"
+    },
+    "unavailable": "{version}: {reason}",
+    "singleText": "Every version has the same text, so one text is scored.",
+    "dataset": "Dataset",
+    "datasetPlaceholder": "Choose a dataset",
+    "datasetOption": "{name} ({count, plural, one {# case} other {# cases}})",
+    "noDatasets": "No datasets yet. Create one in Eval first.",
+    "coverage": {
+      "loading": "Checking the cases…",
+      "all": "{total, plural, one {The case has} other {All # cases have}} the variables this slot needs.",
+      "partial": "{covered} of {total} cases have every required variable ({names}). The others are left out.",
+      "none": "No case has the required variables ({names}). Add them to the cases' input variables first."
+    },
+    "model": "Model",
+    "modelOption": "{provider} · {model}",
+    "noModels": "No model is configured.",
+    "labHint": "Eval Lab opens the new project, where you choose the judge and confirm the budget before it runs.",
+    "otherRunActive": "Another evaluation run is in progress. Wait for it to finish or cancel it in Eval.",
+    "running": "Scored {done} of {total}…",
+    "error": "The comparison could not run: {message}",
+    "results": "Results",
+    "resultRow": "{label}: pass@1 {rate} ({status})",
+    "resultRowUngraded": "{label}: no case was graded ({status})",
+    "openInEval": "Open in Eval",
+    "cancel": "Cancel",
+    "run": "Run comparison",
+    "createProject": "Create Eval Lab project",
+    "evidence": {
+      "title": "Evaluations of this text",
+      "run": "{label} · pass@1 {rate} · {cases, plural, one {# case} other {# cases}} · {status} · {date}",
+      "runUngraded": "{label} · not graded · {cases, plural, one {# case} other {# cases}} · {status} · {date}",
+      "experiment": "Eval Lab · {label} · {state} · {date}",
+      "compact": "Evaluated {count, plural, one {once} other {# times}}. Latest: {latest}",
+      "open": "Open"
+    }
+  },
   "runBar": {
     "label": "Running {label}"
   },

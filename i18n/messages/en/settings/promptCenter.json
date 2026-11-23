@@ -2,6 +2,7 @@
   "actions": {
     "cancel": "Cancel",
     "discardDraft": "Discard draft",
+    "evaluate": "Compare on a dataset",
     "followBase": "Follow the base prompt again",
     "loadLatest": "Discard my edits and load the latest",
     "makeDefault": "Use by default",
@@ -52,6 +53,9 @@
     "variableOptional": "Optional; clipped to {max} characters",
     "variableRequired": "Required; clipped to {max} characters",
     "variables": "Variables"
+  },
+  "evaluate": {
+    "draftInvalid": "It does not pass validation yet."
   },
   "facts": {
     "activation": "When a change applies",

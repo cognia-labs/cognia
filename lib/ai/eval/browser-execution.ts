@@ -40,6 +40,11 @@ import type { EvalTarget } from "@cognia/eval-core"
 import { createTargetFromSpec } from "./targets/create-from-spec"
 import { defaultChatTargetDeps } from "./targets/chat"
 import { createPureModelEvalTarget } from "./targets/model"
+import {
+  promptSlotTargetDeps,
+  readPromptSlotParameter,
+  renderPromptSlotCase,
+} from "./targets/prompt-slot"
 import { defaultTeamTargetDeps } from "./targets/team-default-deps"
 import { defaultWorkflowTargetDeps } from "./targets/workflow-default-deps"
 import { isConfirmedLocalProvider } from "./provider-locality"
@@ -348,6 +353,7 @@ function defaultBuildTarget({
       },
       team: defaultTeamTargetDeps(scope),
       workflow: defaultWorkflowTargetDeps(scope),
+      promptSlot: promptSlotTargetDeps(appSettings),
     })
   }
   return createPureModelEvalTarget(
@@ -802,12 +808,22 @@ export function createBrowserEvalTaskExecutor(
     // inputs use its Host provenance, never the stored experiment's identity.
     const { personalEvalCaseForRun } = await import("./service")
     const visibleVariant = { ...boundedVariant }
-    if (typeof boundedVariant.parameters?.systemPrompt === "string") {
-      const projected = await preparePersonalDerivedHistory(undefined, [
-        { id: variant.id, text: boundedVariant.parameters.systemPrompt },
-      ])
+    // A Prompt Center slot version frozen into the variant renders per case:
+    // its template with this case's variables becomes the system prompt.
+    const promptSlot =
+      variant.kind === "model" ? readPromptSlotParameter(boundedVariant.parameters) : undefined
+    if (promptSlot) {
       visibleVariant.parameters = {
         ...boundedVariant.parameters,
+        systemPrompt: renderPromptSlotCase(promptSlot, evalCase),
+      }
+    }
+    if (typeof visibleVariant.parameters?.systemPrompt === "string") {
+      const projected = await preparePersonalDerivedHistory(undefined, [
+        { id: variant.id, text: visibleVariant.parameters.systemPrompt },
+      ])
+      visibleVariant.parameters = {
+        ...visibleVariant.parameters,
         systemPrompt: projected.messages[0].text,
       }
     }

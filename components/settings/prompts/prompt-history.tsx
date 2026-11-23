@@ -7,7 +7,7 @@
  * the restore itself can be undone the same way.
  */
 
-import { useMemo, useState } from "react"
+import { useMemo, useState, type ReactNode } from "react"
 import { useFormatter } from "next-intl"
 import { HistoryIcon, RotateCcwIcon } from "lucide-react"
 import { LineDiffView } from "@/components/diff/line-diff-view"
@@ -29,6 +29,12 @@ export interface PromptHistoryProps {
   busy?: boolean
   onRestore(revision: PromptOverrideRevisionRow): void
   onLoadDraft(revision: PromptOverrideRevisionRow): void
+  /**
+   * The evaluations that scored a published revision's text, drawn under its
+   * row (the eval module's evidence, through the editor's port). Absent when
+   * nothing provides it.
+   */
+  renderEvidence?(revision: PromptOverrideRevisionRow): ReactNode
 }
 
 export function PromptHistory({
@@ -40,6 +46,7 @@ export function PromptHistory({
   busy = false,
   onRestore,
   onLoadDraft,
+  renderEvidence,
 }: PromptHistoryProps) {
   const { t } = usePromptLabels()
   const format = useFormatter()
@@ -89,6 +96,9 @@ export function PromptHistory({
                 {t(`history.origin.${revision.origin}`)}
               </span>
             </Button>
+            {revision.kind === "published" && renderEvidence ? (
+              <div className="px-2 pb-1">{renderEvidence(revision)}</div>
+            ) : null}
           </li>
         ))}
       </ol>

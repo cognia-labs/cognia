@@ -43,8 +43,12 @@ export default defineHostModule({
   // Eval's preferences; only `lib/eval/settings.ts` writes them, and the
   // Eval section resets and reviews them.
   settings: { keys: ["evalSettings"] },
-  // A benchmark dataset from a twin's profile, for the twin's persona tab.
-  provides: [{ port: "eval-benchmarks", load: () => import("./benchmarks-port") }],
+  // A benchmark dataset from a twin's profile, for the twin's persona tab;
+  // the Prompt Center slot comparison and its evidence, for the slot editor.
+  provides: [
+    { port: "eval-benchmarks", load: () => import("./benchmarks-port") },
+    { port: "prompt-evaluation", load: () => import("./prompt-evaluation-port") },
+  ],
   // Every `eval*` table. Another module that reads one directly is a
   // `tableAccess` entry in the module baseline (ADR-0250 §14, G4).
   tables: [

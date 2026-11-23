@@ -1,6 +1,6 @@
 /**
- * Build an {@link EvalTarget} from a {@link TargetSpec} + the three target dep
- * sets. The run-config matrix calls this once per target variant.
+ * Build an {@link EvalTarget} from a {@link TargetSpec} + the target dep sets.
+ * The run-config matrix calls this once per target variant.
  */
 
 import type { TargetSpec } from "@/types/eval/run-config"
@@ -9,11 +9,13 @@ import { createChatTarget, type ChatTargetDeps } from "./chat"
 import { createTeamTarget, type TeamTargetDeps } from "./team"
 import { createWorkflowTarget, type WorkflowTargetDeps } from "./workflow"
 import { createTwinTarget } from "./twin"
+import { createPromptSlotTarget, type PromptSlotTargetDeps } from "./prompt-slot"
 
 export interface TargetDepsBundle {
   chat: ChatTargetDeps
   team: TeamTargetDeps
   workflow: WorkflowTargetDeps
+  promptSlot: PromptSlotTargetDeps
 }
 
 export function createTargetFromSpec(spec: TargetSpec, deps: TargetDepsBundle): EvalTarget {
@@ -62,6 +64,8 @@ export function createTargetFromSpec(spec: TargetSpec, deps: TargetDepsBundle): 
         },
         deps.chat
       )
+    case "prompt-slot":
+      return createPromptSlotTarget(spec, deps.promptSlot)
     default: {
       const exhaustive: never = spec
       throw new Error(`createTargetFromSpec: unknown target kind ${JSON.stringify(exhaustive)}`)

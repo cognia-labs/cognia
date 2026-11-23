@@ -79,6 +79,11 @@ export async function runConfiguredEval(
       targetKind: spec.kind,
       ...(spec.kind === "workflow" ? { targetId: spec.workflowId } : {}),
       ...(spec.kind === "workflow" && spec.versionId ? { targetVersionId: spec.versionId } : {}),
+      // A slot version's run names the slot and its text's digest, so a publish
+      // of that text finds it as evidence.
+      ...(spec.kind === "prompt-slot"
+        ? { targetId: spec.promptId, targetVersionId: spec.templateDigest }
+        : {}),
       scorerIds: config.scorerIds,
       k,
       ...(config.subset ? { subset: config.subset } : {}),

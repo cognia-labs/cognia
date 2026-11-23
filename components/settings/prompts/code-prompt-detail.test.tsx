@@ -25,6 +25,12 @@ jest.mock("@/components/ui/select", () => ({
     <option value={value}>{children}</option>
   ),
 }))
+// The eval module's `prompt-evaluation` port, null (no provider) unless a test sets it.
+const mockEvaluationPort: { current: unknown } = { current: null }
+jest.mock("@/hooks/modules/use-port", () => ({
+  usePort: (id: string) => (id === "prompt-evaluation" ? mockEvaluationPort.current : null),
+}))
+
 jest.mock("sonner", () => ({
   toast: { success: jest.fn(), error: jest.fn(), info: jest.fn(), warning: jest.fn() },
 }))
@@ -55,6 +61,7 @@ beforeEach(async () => {
   invalidatePromptOverrideSnapshot()
   __resetPromptResolutionsForTests()
   jest.clearAllMocks()
+  mockEvaluationPort.current = null
   useProjectStore.setState({ projects: [{ id: "ws-1", name: "Repo", roots: [] }] } as never)
 })
 afterAll(dbFixture.dispose)
@@ -367,5 +374,69 @@ it("loads Workspace B's text instead of overwriting it with Workspace A's when b
     const slot = await readPromptSlot(BRIEF_MODE_PROMPT.id, workspaceB)
     expect(slot.binding?.rev).toBe(2)
     expect(slot.active?.body).toBe("Workspace B wording.")
+  })
+})
+
+describe("the slot comparison and its evidence, through the eval port", () => {
+  function providePort() {
+    const versions: unknown[] = []
+    mockEvaluationPort.current = {
+      Launcher: (props: { title: string; versions: unknown; trigger: ReactNode }) => {
+        versions.push(props.versions)
+        return (
+          <div data-testid="evaluation-launcher" data-title={props.title}>
+            {props.trigger}
+          </div>
+        )
+      },
+      Evidence: ({ body, compact }: { body: string; compact?: boolean }) => (
+        <p data-testid={compact ? "evaluation-evidence-row" : "evaluation-evidence"}>{body}</p>
+      ),
+    }
+    return versions
+  }
+
+  it("offers nothing when no module provides the comparison", async () => {
+    await renderDetail(BRIEF_MODE_PROMPT)
+    await screen.findByTestId("prompt-body-editor")
+    expect(screen.queryByRole("button", { name: "Compare on a dataset" })).toBeNull()
+    expect(screen.queryByTestId("evaluation-evidence")).toBeNull()
+  })
+
+  it("hands it the shipped, published and editor text, and links each publish to its evaluations", async () => {
+    const versions = providePort()
+    await publishPromptBody({
+      def: BRIEF_MODE_PROMPT,
+      target: account,
+      expectedRev: 0,
+      body: "Published words.",
+    })
+    await renderDetail(BRIEF_MODE_PROMPT)
+    await waitFor(() => expect(editor().value).toBe("Published words."))
+    await typeBody("Edited words.")
+
+    expect(screen.getByRole("button", { name: "Compare on a dataset" })).toBeInTheDocument()
+    expect(versions.at(-1)).toEqual([
+      { key: "shipped", body: BRIEF_MODE_PROMPT.defaultBody },
+      { key: "published", body: "Published words." },
+      { key: "draft", body: "Edited words." },
+    ])
+    expect(screen.getByTestId("evaluation-evidence")).toHaveTextContent("Edited words.")
+
+    await userEvent.click(screen.getByRole("tab", { name: /History/ }))
+    expect(await screen.findByTestId("evaluation-evidence-row")).toHaveTextContent(
+      "Published words."
+    )
+  })
+
+  it("compares against what the scope inherits, and marks editor text that does not validate", async () => {
+    const versions = providePort()
+    await renderDetail(DIFFICULTY_JUDGE_PROMPT)
+    await typeBody("Rate it.")
+    expect(versions.at(-1)).toEqual([
+      { key: "shipped", body: DIFFICULTY_JUDGE_PROMPT.defaultBody },
+      { key: "published", body: DIFFICULTY_JUDGE_PROMPT.defaultBody },
+      { key: "draft", body: "Rate it.", unavailableReason: "It does not pass validation yet." },
+    ])
   })
 })

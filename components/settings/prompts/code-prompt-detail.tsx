@@ -40,6 +40,7 @@ import {
 } from "@/components/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useLastPromptResolution } from "@/hooks/prompts/use-last-prompt-resolution"
+import { usePort } from "@/hooks/modules/use-port"
 import { usePromptSlot, usePromptSlots } from "@/hooks/prompts/use-prompt-slots"
 import { computeDiff } from "@/lib/artifacts/diff"
 import {
@@ -61,6 +62,7 @@ import { resolvePrompt } from "@/lib/prompts/resolve"
 import { buildPromptOverrideSnapshot } from "@/lib/prompts/snapshot"
 import { validatePromptBody } from "@/lib/prompts/template"
 import type { PromptDefinitionV1, PromptTargetRef } from "@/lib/prompts/types"
+import type { PromptEvaluationVersion } from "@/types/modules/ports/prompt-evaluation"
 import { issueMessage, PromptBodyEditor } from "./prompt-body-editor"
 import { PromptHistory } from "./prompt-history"
 import { PromptTargetPicker } from "./prompt-target-picker"
@@ -222,6 +224,21 @@ export function CodePromptDetail({ def }: { def: PromptDefinitionV1 }) {
       () => restorePromptRevision({ def, target, revisionId: revision.id, expectedRev, database }),
       t("toast.restored")
     )
+
+  // The eval module's slot comparison and its evidence, through the
+  // `prompt-evaluation` port; with no provider the editor offers neither.
+  // "Published" is what this scope's consumers resolve now: its own active
+  // override, else what it inherits.
+  const evaluation = usePort("prompt-evaluation")
+  const evaluationVersions: PromptEvaluationVersion[] = [
+    { key: "shipped", body: def.defaultBody },
+    { key: "published", body: active?.body ?? inheritedText },
+    {
+      key: "draft",
+      body: text,
+      ...(issues.length > 0 ? { unavailableReason: t("evaluate.draftInvalid") } : {}),
+    },
+  ]
 
   const compareFrom = compareBase === "published" && active ? active.body : def.defaultBody
   const diff = useMemo(() => computeDiff(compareFrom, text), [compareFrom, text])
@@ -463,7 +480,20 @@ export function CodePromptDetail({ def }: { def: PromptDefinitionV1 }) {
                         {t("actions.reset")}
                       </Button>
                     ) : null}
+                    {evaluation ? (
+                      <evaluation.Launcher
+                        def={def}
+                        title={labels.entryTitle(def.id)}
+                        versions={evaluationVersions}
+                        trigger={
+                          <Button size="sm" variant="outline" disabled={busy}>
+                            {t("actions.evaluate")}
+                          </Button>
+                        }
+                      />
+                    ) : null}
                   </div>
+                  {evaluation ? <evaluation.Evidence promptId={def.id} body={text} /> : null}
                 </TabsContent>
                 <TabsContent value="compare" className="space-y-2">
                   <div className="flex items-center gap-2 text-xs">
@@ -514,6 +544,13 @@ export function CodePromptDetail({ def }: { def: PromptDefinitionV1 }) {
                       setText(revision.body)
                       setView("edit")
                     }}
+                    {...(evaluation
+                      ? {
+                          renderEvidence: (revision: PromptOverrideRevisionRow) => (
+                            <evaluation.Evidence promptId={def.id} body={revision.body} compact />
+                          ),
+                        }
+                      : {})}
                   />
                 </TabsContent>
               </Tabs>

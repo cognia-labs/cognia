@@ -848,4 +848,42 @@ describe("EvalLabWorkspace", () => {
     )
     expect(screen.queryByLabelText("lab.project.experiments")).not.toBeInTheDocument()
   })
+
+  it("opens the saved project a link names, as a Prompt Center slot comparison creates", async () => {
+    const generated = {
+      id: "slot-comparison",
+      name: "Plan mode",
+      mode: "model" as const,
+      dataset: {
+        datasetId: "dataset",
+        version: 2,
+        digest: "sha256:saved",
+        caseIds: ["case"],
+        holdoutCaseIds: [],
+        requiredModalities: ["text" as const],
+      },
+      variants: [],
+      decisionPolicy: {
+        formal: false,
+        dimensions: [{ metric: "quality", direction: "maximize" as const, weight: 1 }],
+        constraints: [],
+        confidenceLevel: 0.95,
+        minimumEffectiveCases: 30,
+      },
+      budget: { currency: "USD", hardCap: 10, confirmed: true },
+      judgePolicy: { enabled: false, calibrated: false, anchorCount: 0, kappa: 0, accuracy: 0 },
+      privacyPolicy: { cloudPiiMode: "redact" as const, mediaClearance: "local-only" as const },
+      retentionDays: 90,
+      createdAt: 1,
+      updatedAt: 2,
+    }
+    mockListDatasetSummaries.mockResolvedValue([])
+    mockListCalibrationRuns.mockResolvedValue([])
+    mockListProjects.mockResolvedValue([generated])
+    mockListExperiments.mockResolvedValue([])
+
+    render(<EvalLabWorkspace initialProjectId="slot-comparison" />)
+    await waitFor(() => expect(screen.getByLabelText("lab.project.name")).toHaveValue("Plan mode"))
+    expect(mockListExperiments).toHaveBeenCalledWith("slot-comparison")
+  })
 })

@@ -4,7 +4,7 @@
  * one pinned {@link import("./eval").EvalReport} per target variant.
  */
 
-export type TargetKind = "chat" | "team" | "workflow" | "twin"
+export type TargetKind = "chat" | "team" | "workflow" | "twin" | "prompt-slot"
 
 export interface ChatTargetSpec {
   kind: "chat"
@@ -44,7 +44,41 @@ export interface TwinTargetSpec {
   timeoutMs?: number
 }
 
-export type TargetSpec = ChatTargetSpec | TeamTargetSpec | WorkflowTargetSpec | TwinTargetSpec
+/** Which of a Prompt Center slot's versions a frozen template is. */
+export type PromptSlotVersion = "shipped" | "published" | "draft"
+
+/** A declared template variable, frozen with the template it belongs to. */
+export interface PromptSlotVariable {
+  name: string
+  required: boolean
+  maxChars: number
+}
+
+/**
+ * One version of a Prompt Center slot, frozen for a side-by-side comparison
+ * over a dataset version (ADR-0236). Each case renders `template` with its
+ * `inputVars` into the system prompt of one direct model call, so the
+ * versions differ in the slot text alone. A case missing a required variable
+ * fails before any model call.
+ */
+export interface PromptSlotTargetSpec {
+  kind: "prompt-slot"
+  label: string
+  /** The slot's prompt definition id. */
+  promptId: string
+  /** The versions whose text is `template`; one entry unless several match. */
+  versions: PromptSlotVersion[]
+  template: string
+  /** Digest of `template`: what links a publish of that text to this run. */
+  templateDigest: string
+  variables: PromptSlotVariable[]
+  providerId: string
+  model: string
+  timeoutMs?: number
+}
+
+export type TargetSpec =
+  ChatTargetSpec | TeamTargetSpec | WorkflowTargetSpec | TwinTargetSpec | PromptSlotTargetSpec
 
 /** Case-subset selector applied before a run. All fields are AND-combined. */
 export interface CaseSubset {

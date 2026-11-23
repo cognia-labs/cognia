@@ -382,4 +382,46 @@ describe("pure model evaluation target", () => {
       })
     ).rejects.toThrow(/privacy clearance/i)
   })
+
+  it("derives the system prompt from each case and sends nothing when deriving it fails", async () => {
+    const generateText = jest.fn(async (_request: unknown) => ({
+      text: "answer",
+      finishReason: "stop",
+      usage: { inputTokens: 3, outputTokens: 2 },
+    }))
+    const target = createPureModelEvalTarget(
+      {
+        label: "Per-case system prompt",
+        providerId: "openai",
+        modelId: "fixture",
+        isLocal: false,
+        settings: { defaultProvider: "openai", providerSettings: {}, customProviders: [] },
+        systemPrompt: (row) => {
+          const topic = row.inputVars?.topic
+          if (typeof topic !== "string") throw new Error("missing topic")
+          return `Write about ${topic}.`
+        },
+      },
+      {
+        createSnapshot: (() => ({})) as never,
+        resolveProvider: (() => ({
+          kind: "resolved",
+          providerId: "openai",
+          protocol: "openai",
+          model: "fixture",
+        })) as never,
+        createModel: (() => ({})) as never,
+        generateText: generateText as never,
+        now: () => 1,
+      }
+    )
+    const textCase = { ...evalCase, input: "Go", contentParts: undefined }
+    await target.run({ ...textCase, inputVars: { topic: "tides" } })
+    await target.run({ ...textCase, inputVars: { topic: "dunes" } })
+    expect(
+      generateText.mock.calls.map(([request]) => (request as { system?: string }).system)
+    ).toEqual(["Write about tides.", "Write about dunes."])
+    await expect(target.run(textCase)).rejects.toThrow("missing topic")
+    expect(generateText).toHaveBeenCalledTimes(2)
+  })
 })

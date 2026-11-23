@@ -18690,6 +18690,51 @@
     "nav": {
       "label": "Evaluation"
     },
+    "promptEvaluation": {
+      "cancel": "Cancel",
+      "coverage": {
+        "all": "{total, plural, one {The case has} other {All # cases have}} the variables this slot needs.",
+        "loading": "Checking the cases…",
+        "none": "No case has the required variables ({names}). Add them to the cases' input variables first.",
+        "partial": "{covered} of {total} cases have every required variable ({names}). The others are left out."
+      },
+      "createProject": "Create Eval Lab project",
+      "dataset": "Dataset",
+      "datasetOption": "{name} ({count, plural, one {# case} other {# cases}})",
+      "datasetPlaceholder": "Choose a dataset",
+      "description": "Scores the shipped, published and editor text of this slot on the same cases with the same model. Each case fills the template with its input variables, so only the slot text differs between versions.",
+      "error": "The comparison could not run: {message}",
+      "evidence": {
+        "compact": "Evaluated {count, plural, one {once} other {# times}}. Latest: {latest}",
+        "experiment": "Eval Lab · {label} · {state} · {date}",
+        "open": "Open",
+        "run": "{label} · pass@1 {rate} · {cases, plural, one {# case} other {# cases}} · {status} · {date}",
+        "runUngraded": "{label} · not graded · {cases, plural, one {# case} other {# cases}} · {status} · {date}",
+        "title": "Evaluations of this text"
+      },
+      "freezing": "Freezing the versions…",
+      "labHint": "Eval Lab opens the new project, where you choose the judge and confirm the budget before it runs.",
+      "model": "Model",
+      "modelOption": "{provider} · {model}",
+      "noDatasets": "No datasets yet. Create one in Eval first.",
+      "noModels": "No model is configured.",
+      "openInEval": "Open in Eval",
+      "otherRunActive": "Another evaluation run is in progress. Wait for it to finish or cancel it in Eval.",
+      "resultRow": "{label}: pass@1 {rate} ({status})",
+      "resultRowUngraded": "{label}: no case was graded ({status})",
+      "results": "Results",
+      "run": "Run comparison",
+      "running": "Scored {done} of {total}…",
+      "singleText": "Every version has the same text, so one text is scored.",
+      "title": "Compare “{title}” on a dataset",
+      "unavailable": "{version}: {reason}",
+      "version": {
+        "draft": "Editor text",
+        "published": "Published",
+        "shipped": "Shipped"
+      },
+      "versions": "Versions"
+    },
     "runBar": {
       "label": "Running {label}"
     },
@@ -56679,6 +56724,7 @@
       "actions": {
         "cancel": "Cancel",
         "discardDraft": "Discard draft",
+        "evaluate": "Compare on a dataset",
         "followBase": "Follow the base prompt again",
         "loadLatest": "Discard my edits and load the latest",
         "makeDefault": "Use by default",
@@ -56729,6 +56775,9 @@
         "variableOptional": "Optional; clipped to {max} characters",
         "variableRequired": "Required; clipped to {max} characters",
         "variables": "Variables"
+      },
+      "evaluate": {
+        "draftInvalid": "It does not pass validation yet."
       },
       "facts": {
         "activation": "When a change applies",

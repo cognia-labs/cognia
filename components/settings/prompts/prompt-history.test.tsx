@@ -74,3 +74,14 @@ it("restores inheritance from a reset revision and loads a draft into the editor
   await userEvent.click(screen.getByRole("button", { name: "Restore inheritance" }))
   expect(onRestore).toHaveBeenCalledWith(reset)
 })
+
+it("draws the evidence under published revisions only", () => {
+  const published = revision("r2", "published", "Two.", 2)
+  const draft = revision("r1", "draft", "Draft.", 1)
+  const renderEvidence = jest.fn((row: PromptOverrideRevisionRow) => (
+    <span data-testid="evidence">{row.body}</span>
+  ))
+  renderHistory({ revisions: [published, draft], activeRevisionId: "r2", renderEvidence })
+  expect(screen.getAllByTestId("evidence").map((node) => node.textContent)).toEqual(["Two."])
+  expect(renderEvidence).not.toHaveBeenCalledWith(draft)
+})

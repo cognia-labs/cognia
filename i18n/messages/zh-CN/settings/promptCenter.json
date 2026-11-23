@@ -2,6 +2,7 @@
   "actions": {
     "cancel": "取消",
     "discardDraft": "丢弃草稿",
+    "evaluate": "在数据集上对比",
     "followBase": "重新跟随基础提示词",
     "loadLatest": "放弃我的修改并载入最新版本",
     "makeDefault": "设为默认",
@@ -52,6 +53,9 @@
     "variableOptional": "可选；截断至 {max} 个字符",
     "variableRequired": "必填；截断至 {max} 个字符",
     "variables": "变量"
+  },
+  "evaluate": {
+    "draftInvalid": "尚未通过校验。"
   },
   "facts": {
     "activation": "修改何时生效",

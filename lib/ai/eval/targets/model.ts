@@ -21,7 +21,12 @@ export interface PureModelEvalTargetConfig {
   isLocal: boolean
   price?: { inputPerMillion: number; outputPerMillion: number; currency: string }
   settings: ProviderSettingsSnapshotInput
-  systemPrompt?: string
+  /**
+   * The system prompt, fixed or derived from each case (a Prompt Center slot's
+   * template rendered with the case's variables). A function that throws
+   * fails that case before anything is sent.
+   */
+  systemPrompt?: string | ((evalCase: EvalCase) => string)
   /** Local evidence observer, after the final PII gate and before dispatch. */
   onPreparedTextParts?(parts: readonly string[]): void
   /** Explicit reasoning control for OpenAI-compatible benchmark endpoints. */
@@ -139,12 +144,16 @@ export function createPureModelEvalTarget(
         throw new Error("Cloud evaluation media requires privacy clearance")
       }
 
+      const systemPrompt =
+        typeof config.systemPrompt === "function"
+          ? config.systemPrompt(evalCase)
+          : config.systemPrompt
       const historyText = (evalCase.history ?? []).map((turn) => turn.content)
       const partText = parts.flatMap((part) => (part.type === "text" ? [part.text] : []))
-      const systemText = config.systemPrompt ? [config.systemPrompt] : []
+      const systemText = systemPrompt ? [systemPrompt] : []
       const gated = gatedTextParts([...systemText, ...historyText, ...partText], isLocal)
       let cursor = 0
-      const system = config.systemPrompt ? gated.values[cursor++] : undefined
+      const system = systemPrompt ? gated.values[cursor++] : undefined
       const history = (evalCase.history ?? []).map((turn) => ({
         role: turn.role,
         content: gated.values[cursor++],

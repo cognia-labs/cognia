@@ -13,7 +13,10 @@ import { isEvalLabEnabled } from "@/lib/ai/eval/feature-flags"
  * works in the browser and on desktop; runs need the sidecar to drive tools.
  *
  * `?dataset=<id>` opens that dataset (the twin persona tab links here after
- * generating a benchmark). `useSearchParams` needs the Suspense boundary.
+ * generating a benchmark). `?project=<id>` opens a saved Eval Lab project (a
+ * Prompt Center slot comparison creates one and links here); the default
+ * workspace has no projects and ignores it. `useSearchParams` needs the
+ * Suspense boundary.
  */
 export default function EvalPage() {
   return (
@@ -26,10 +29,17 @@ export default function EvalPage() {
 }
 
 function EvalPageBody() {
-  const datasetId = useSearchParams().get("dataset") ?? undefined
-  // Keyed so a second `?dataset=` link while the page is open still selects.
+  const params = useSearchParams()
+  const datasetId = params.get("dataset") ?? undefined
+  const projectId = params.get("project") ?? undefined
+  // Keyed so a second `?dataset=` or `?project=` link while the page is open
+  // still selects.
   return isEvalLabEnabled() ? (
-    <EvalLabWorkspace key={datasetId} initialDatasetId={datasetId} />
+    <EvalLabWorkspace
+      key={`${datasetId ?? ""}:${projectId ?? ""}`}
+      initialDatasetId={datasetId}
+      initialProjectId={projectId}
+    />
   ) : (
     <EvalWorkspace key={datasetId} initialDatasetId={datasetId} />
   )

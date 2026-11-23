@@ -20,6 +20,7 @@ import { defaultChatTargetDeps } from "./targets/chat"
 import { defaultTeamTargetDeps } from "./targets/team-default-deps"
 import { defaultWorkflowTargetDeps } from "./targets/workflow-default-deps"
 import { createTargetFromSpec } from "./targets/create-from-spec"
+import { promptSlotTargetDeps } from "./targets/prompt-slot"
 import type { RunConfiguredDeps } from "./run-config"
 
 export interface BrowserRunDepsArgs {
@@ -68,6 +69,7 @@ export function buildConfiguredRunDeps(args: BrowserRunDepsArgs): ConfiguredRunD
     chat: defaultChatTargetDeps(),
     team: defaultTeamTargetDeps(),
     workflow: defaultWorkflowTargetDeps(),
+    promptSlot: promptSlotTargetDeps(args.appSettings),
   }
 
   return {

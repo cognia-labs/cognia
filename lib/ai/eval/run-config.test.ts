@@ -155,6 +155,37 @@ describe("runConfiguredEval", () => {
     })
   })
 
+  it("names the slot and its text's digest on a Prompt Center slot version's report", async () => {
+    const { deps } = makeDeps()
+    const reports = await runConfiguredEval(
+      "d",
+      {
+        targets: [
+          {
+            kind: "prompt-slot",
+            label: "Plan mode · Editor text",
+            promptId: "agent.plan-mode",
+            versions: ["draft"],
+            template: "Plan {{goal}}",
+            templateDigest: "sha256:draft",
+            variables: [{ name: "goal", required: true, maxChars: 100 }],
+            providerId: "openai",
+            model: "m",
+          },
+        ],
+        scorerIds: [],
+        k: 1,
+      },
+      deps
+    )
+
+    expect(reports[0].config).toMatchObject({
+      targetKind: "prompt-slot",
+      targetId: "agent.plan-mode",
+      targetVersionId: "sha256:draft",
+    })
+  })
+
   it("persists a per-case verdict row for every case×target", async () => {
     const { deps, savedCases } = makeDeps()
     await runConfiguredEval(

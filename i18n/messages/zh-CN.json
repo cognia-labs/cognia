@@ -18690,6 +18690,51 @@
     "nav": {
       "label": "评估"
     },
+    "promptEvaluation": {
+      "cancel": "取消",
+      "coverage": {
+        "all": "全部 {total} 个用例都带有此槽位所需的变量。",
+        "loading": "正在检查用例…",
+        "none": "没有用例带有必填变量（{names}）。请先把它们加到用例的输入变量中。",
+        "partial": "{total} 个用例中有 {covered} 个带齐必填变量（{names}），其余用例不参与。"
+      },
+      "createProject": "创建 Eval Lab 项目",
+      "dataset": "数据集",
+      "datasetOption": "{name}（{count} 个用例）",
+      "datasetPlaceholder": "选择数据集",
+      "description": "用同一模型在相同用例上为此槽位的出厂、已发布和编辑器文本打分。每个用例用自身的输入变量填充模板，各版本之间只有槽位文本不同。",
+      "error": "对比无法运行：{message}",
+      "evidence": {
+        "compact": "已评测 {count} 次。最近：{latest}",
+        "experiment": "Eval Lab · {label} · {state} · {date}",
+        "open": "打开",
+        "run": "{label} · pass@1 {rate} · {cases} 个用例 · {status} · {date}",
+        "runUngraded": "{label} · 未评分 · {cases} 个用例 · {status} · {date}",
+        "title": "此文本的评测"
+      },
+      "freezing": "正在冻结版本…",
+      "labHint": "Eval Lab 会打开新项目，你在其中选择评委并确认预算后再运行。",
+      "model": "模型",
+      "modelOption": "{provider} · {model}",
+      "noDatasets": "还没有数据集，请先在评测中创建。",
+      "noModels": "尚未配置任何模型。",
+      "openInEval": "在评测中打开",
+      "otherRunActive": "另一项评测正在运行。请等待其完成，或在评测中取消。",
+      "resultRow": "{label}：pass@1 {rate}（{status}）",
+      "resultRowUngraded": "{label}：没有用例被评分（{status}）",
+      "results": "结果",
+      "run": "运行对比",
+      "running": "已评分 {done} / {total}…",
+      "singleText": "所有版本文本相同，只会为一份文本打分。",
+      "title": "在数据集上对比「{title}」",
+      "unavailable": "{version}：{reason}",
+      "version": {
+        "draft": "编辑器文本",
+        "published": "已发布",
+        "shipped": "出厂"
+      },
+      "versions": "版本"
+    },
     "runBar": {
       "label": "正在运行 {label}"
     },
@@ -56679,6 +56724,7 @@
       "actions": {
         "cancel": "取消",
         "discardDraft": "丢弃草稿",
+        "evaluate": "在数据集上对比",
         "followBase": "重新跟随基础提示词",
         "loadLatest": "放弃我的修改并载入最新版本",
         "makeDefault": "设为默认",
@@ -56729,6 +56775,9 @@
         "variableOptional": "可选；截断至 {max} 个字符",
         "variableRequired": "必填；截断至 {max} 个字符",
         "variables": "变量"
+      },
+      "evaluate": {
+        "draftInvalid": "尚未通过校验。"
       },
       "facts": {
         "activation": "修改何时生效",

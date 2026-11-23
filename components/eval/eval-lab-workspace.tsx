@@ -43,6 +43,13 @@ import {
   type EvalVariant,
 } from "@cognia/eval-core"
 import {
+  DEFAULT_EVAL_BUDGET_USD,
+  DEFAULT_EVAL_DECISION_POLICY,
+  DEFAULT_EVAL_PRIVACY_POLICY,
+  DEFAULT_EVAL_RETENTION_DAYS,
+  initialEvalVariant,
+} from "@/lib/ai/eval/project-defaults"
+import {
   FeaturePageHeader,
   type FeatureHeaderStatusTone,
 } from "@/components/feature-shell/feature-page-header"
@@ -163,24 +170,6 @@ const CONSTRAINT_VALUE_BOUND = 1_000_000
 const CASE_COUNT_MAX = 1_000_000
 const RETENTION_DAYS_MAX = 3_650
 
-const DEFAULT_DECISION_POLICY: EvalProject["decisionPolicy"] = {
-  formal: true,
-  dimensions: [
-    { metric: "quality", direction: "maximize", weight: 0.55 },
-    { metric: "reliability", direction: "maximize", weight: 0.2 },
-    { metric: "cost", direction: "minimize", weight: 0.15 },
-    { metric: "latency", direction: "minimize", weight: 0.1 },
-  ],
-  constraints: [{ metric: "quality", operator: "gte", value: 0.8 }],
-  confidenceLevel: 0.95,
-  minimumEffectiveCases: 30,
-}
-
-const DEFAULT_PRIVACY_POLICY: EvalProject["privacyPolicy"] = {
-  cloudPiiMode: "redact",
-  mediaClearance: "local-only",
-}
-
 const STEP_ICONS = {
   goal: SparklesIcon,
   data: DatabaseIcon,
@@ -190,21 +179,6 @@ const STEP_ICONS = {
   run: PlayIcon,
   review: BarChart3Icon,
 } satisfies Record<EvalLabStep, typeof SparklesIcon>
-
-function initialVariant(id: string, name: string): EvalVariant {
-  return {
-    id,
-    name,
-    kind: "model",
-    providerId: "",
-    modelId: "",
-    runtimeTarget: "web",
-    isLocal: false,
-    capabilities: ["text"],
-    available: false,
-    credentialReady: false,
-  }
-}
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error)
@@ -273,12 +247,20 @@ function EvidenceContent({
   )
 }
 
-export function EvalLabWorkspace({ initialDatasetId }: { initialDatasetId?: string } = {}) {
+export function EvalLabWorkspace({
+  initialDatasetId,
+  initialProjectId,
+}: {
+  initialDatasetId?: string
+  /** A saved project to open, e.g. one a Prompt Center slot comparison created. */
+  initialProjectId?: string
+} = {}) {
   const execution = useEvalExecution()
   return (
     <EvalLabWorkspaceContent
       key={execution.scopeKey ?? "locked"}
       initialDatasetId={initialDatasetId}
+      initialProjectId={initialProjectId}
       execution={execution}
     />
   )
@@ -286,9 +268,11 @@ export function EvalLabWorkspace({ initialDatasetId }: { initialDatasetId?: stri
 
 function EvalLabWorkspaceContent({
   initialDatasetId,
+  initialProjectId,
   execution,
 }: {
   initialDatasetId?: string
+  initialProjectId?: string
   execution: ReturnType<typeof useEvalExecution>
 }) {
   const t = useTranslations("eval")
@@ -302,21 +286,21 @@ function EvalLabWorkspaceContent({
   const [description, setDescription] = useState("")
   const [formal, setFormal] = useState(true)
   const [decisionPolicy, setDecisionPolicy] = useState<EvalProject["decisionPolicy"]>(() =>
-    structuredClone(DEFAULT_DECISION_POLICY)
+    structuredClone(DEFAULT_EVAL_DECISION_POLICY)
   )
   const [privacyPolicy, setPrivacyPolicy] = useState<EvalProject["privacyPolicy"]>(() =>
-    structuredClone(DEFAULT_PRIVACY_POLICY)
+    structuredClone(DEFAULT_EVAL_PRIVACY_POLICY)
   )
-  const [retentionDays, setRetentionDays] = useState(90)
-  const [budget, setBudget] = useState(10)
+  const [retentionDays, setRetentionDays] = useState(DEFAULT_EVAL_RETENTION_DAYS)
+  const [budget, setBudget] = useState(DEFAULT_EVAL_BUDGET_USD)
   const [dataset, setDataset] = useState<EvalProjectDataset | null>(null)
   const [datasets, setDatasets] = useState<EvalDatasetSummary[]>([])
   const [savedProjects, setSavedProjects] = useState<EvalProject[]>([])
   const [projectExperiments, setProjectExperiments] = useState<EvalExperimentRow[]>([])
   const [datasetLoading, setDatasetLoading] = useState(false)
   const [variants, setVariants] = useState<EvalVariant[]>([
-    initialVariant("variant-a", "A"),
-    initialVariant("variant-b", "B"),
+    initialEvalVariant("variant-a", "A"),
+    initialEvalVariant("variant-b", "B"),
   ])
   // A `?dataset=` link lands on the datasets tool, open on that dataset.
   const [legacyTool, setLegacyTool] = useState<LegacyTool>(initialDatasetId ? "datasets" : null)
@@ -354,6 +338,8 @@ function EvalLabWorkspaceContent({
   const [projectUpdatedAt, setProjectUpdatedAt] = useState(() => Date.now())
   const stepRefs = useRef<Array<HTMLButtonElement | null>>([])
   const selectionGenerationRef = useRef(0)
+  // The latest project loader, for the first load to open `initialProjectId`.
+  const applySavedProjectRef = useRef<(saved: EvalProject) => void>(() => undefined)
   useEffect(
     () => () => {
       selectionGenerationRef.current += 1
@@ -374,6 +360,10 @@ function EvalLabWorkspaceContent({
         setDatasets(datasetRows)
         setCalibrationRuns(calibrationRows)
         setSavedProjects(projectRows)
+        const initial = initialProjectId
+          ? projectRows.find((row) => row.id === initialProjectId)
+          : undefined
+        if (initial) applySavedProjectRef.current(initial)
       })
       .catch((error) => {
         if (active) setActionError(errorMessage(error))
@@ -381,7 +371,7 @@ function EvalLabWorkspaceContent({
     return () => {
       active = false
     }
-  }, [])
+  }, [initialProjectId])
 
   const providerIds = useMemo(() => listEvalProviderIds(appSettings), [appSettings])
   const modelOptions = useMemo(
@@ -560,12 +550,12 @@ function EvalLabWorkspaceContent({
     setDescription("")
     setMode("model")
     setFormal(true)
-    setDecisionPolicy(structuredClone(DEFAULT_DECISION_POLICY))
-    setPrivacyPolicy(structuredClone(DEFAULT_PRIVACY_POLICY))
-    setRetentionDays(90)
-    setBudget(10)
+    setDecisionPolicy(structuredClone(DEFAULT_EVAL_DECISION_POLICY))
+    setPrivacyPolicy(structuredClone(DEFAULT_EVAL_PRIVACY_POLICY))
+    setRetentionDays(DEFAULT_EVAL_RETENTION_DAYS)
+    setBudget(DEFAULT_EVAL_BUDGET_USD)
     setDataset(null)
-    setVariants([initialVariant("variant-a", "A"), initialVariant("variant-b", "B")])
+    setVariants([initialEvalVariant("variant-a", "A"), initialEvalVariant("variant-b", "B")])
     setProjectExperiments([])
     void execution.select(null)
     setRunError(null)
@@ -596,7 +586,10 @@ function EvalLabWorkspaceContent({
       return
     }
     const saved = savedProjects.find((item) => item.id === id)
-    if (!saved) return
+    if (saved) applySavedProject(saved)
+  }
+
+  const applySavedProject = (saved: EvalProject) => {
     const generation = ++selectionGenerationRef.current
     setProjectId(saved.id)
     setProjectCreatedAt(saved.createdAt)
@@ -640,6 +633,9 @@ function EvalLabWorkspaceContent({
         if (selectionGenerationRef.current === generation) setActionError(errorMessage(error))
       })
   }
+  useEffect(() => {
+    applySavedProjectRef.current = applySavedProject
+  })
 
   const onStepKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     const direction =
@@ -667,7 +663,7 @@ function EvalLabWorkspaceContent({
   const addVariant = () => {
     setVariants((current) => [
       ...current,
-      initialVariant(`variant-${crypto.randomUUID()}`, nextVariantName(current)),
+      initialEvalVariant(`variant-${crypto.randomUUID()}`, nextVariantName(current)),
     ])
   }
 
@@ -723,7 +719,7 @@ function EvalLabWorkspaceContent({
   const selectDataset = async (datasetId: string) => {
     if (!datasetId) {
       setDataset(null)
-      setPrivacyPolicy(structuredClone(DEFAULT_PRIVACY_POLICY))
+      setPrivacyPolicy(structuredClone(DEFAULT_EVAL_PRIVACY_POLICY))
       return
     }
     setDatasetLoading(true)

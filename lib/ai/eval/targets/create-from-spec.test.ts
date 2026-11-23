@@ -63,6 +63,26 @@ const deps: TargetDepsBundle = {
     })),
     fetchSpansByTrace: jest.fn(async () => [span]),
   },
+  promptSlot: {
+    settings: { defaultProvider: "openai", providerSettings: {}, customProviders: [] },
+    isLocal: () => false,
+    model: {
+      createSnapshot: (() => ({})) as never,
+      resolveProvider: (() => ({
+        kind: "resolved",
+        providerId: "openai",
+        protocol: "openai",
+        model: "m",
+      })) as never,
+      createModel: (() => ({})) as never,
+      generateText: jest.fn(async () => ({
+        text: "slot-out",
+        finishReason: "stop",
+        usage: { inputTokens: 1, outputTokens: 1 },
+      })) as never,
+      now: () => 0,
+    },
+  },
 }
 
 const evalCase = {
@@ -106,6 +126,27 @@ describe("createTargetFromSpec", () => {
       providerId: "anthropic",
       character: expect.objectContaining({ twinId: "alice" }),
     })
+  })
+
+  it("builds a Prompt Center slot target that renders the frozen template per case", async () => {
+    const target = createTargetFromSpec(
+      {
+        kind: "prompt-slot",
+        label: "Plan mode · Shipped",
+        promptId: "agent.plan-mode",
+        versions: ["shipped"],
+        template: "Goal: {{goal}}",
+        templateDigest: "sha256:x",
+        variables: [{ name: "goal", required: true, maxChars: 50 }],
+        providerId: "openai",
+        model: "m",
+      },
+      deps
+    )
+    expect(target.label).toBe("Plan mode · Shipped")
+    expect((await target.run({ ...evalCase, inputVars: { goal: "ship" } })).output).toBe("slot-out")
+    const generateText = deps.promptSlot.model?.generateText as unknown as jest.Mock
+    expect(generateText.mock.calls.at(-1)?.[0]).toMatchObject({ system: "Goal: ship" })
   })
 
   it("threads the chat optional fields (characterId / cwd / timeoutMs)", async () => {
