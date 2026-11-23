@@ -81,6 +81,7 @@
 - **证据（状态机）**：有效输入得到 `content_block_stop(index=0)` 后的 `content_block_delta(index=0)`；`parallel_deltas_after_stop=1`。
 - **影响**：Claude Code 使用的 Anthropic SSE 生命周期无效，工具参数可能提前结算或导致解析失败。真实 Claude CLI 的具体报错未运行。
 - **修复方向**：保留每个并行工具的独立生命周期，或缓冲并串行输出完整 block。
+- **状态（2026-11-23）**：已修复，e04ff44594。第一个工具调用实时输出；在它的 block 打开期间开始的调用先缓冲，等当前 block 关闭后按 OpenAI index 顺序整块输出。某调用的 block 已因中间插入正文而关闭、之后又来参数片段时，流以错误结束，不写无效 delta。单元测试用 Anthropic block 生命周期检查器覆盖交错、顺序与迟到片段。
 
 ### F07 — Gemini 上游的 streaming Responses 被二次编码
 
@@ -142,6 +143,7 @@
 - **触发/原因**：任一候选需要转换，便在尝试首选原生 upstream 前解析整个请求为 IR；IR 不支持的原生字段导致直接 400。
 - **证据（HTTP）**：同一个 Anthropic document 请求，native-only 返回 **200**；只增加 OpenAI fallback 后返回 **400**，原生 upstream 命中 **0**，错误为 `unsupported content block type: document`。
 - **影响/修复**：备用线路缩小主线路原生能力；转换资格应按候选检查，不能提前否决原生候选。
+- **状态（2026-11-23）**：已修复，e04ff44594。IR 解析失败时只去掉需要转换的候选，并在所有被尝试的候选都失败时于错误里列出它们；没有原生候选时才 400。`/v1/responses` 只在没有原生 Responses 候选时预先拒绝，`background` 的拒绝移入 `responses::request_to_ir`；非流式原生 Responses 响应与流式一样带内部标记。路由测试覆盖 Anthropic document 与 Responses background 越过 Chat 备用线路到达原生主线路，按旧规则这两个测试失败。
 
 ### F15 — Responses 并行工具历史被拆成错误的 Chat message 顺序
 
@@ -149,6 +151,7 @@
 - **触发/原因**：每个 `function_call/custom_tool_call` 单独创建 assistant message，没有将同一 turn 的调用合并。
 - **证据（实际序列化数据）**：合法 Responses 输入 `c1,c2,output(c1),output(c2)` 变成 `assistant(c1),assistant(c2),tool(c1),tool(c2)`。OpenAI 官方 converter 对同一 turn 的工具调用采用合并方式；本轮未调用真实 Chat provider 验证其 400。
 - **影响/修复**：Chat 工具结果不再紧跟声明它们的完整 assistant turn，续轮可能被拒；应在 IR/输出端保留同一 assistant turn 的多个调用。
+- **状态（2026-11-23）**：已修复，e04ff44594。同一 turn 的调用并入其 assistant message（跟在该 turn 的正文之后），对应输出并入一个 tool result message，与 Chat 读取端合并连续 `tool` message 的做法一致。单元测试经 `to_chat` 校验，路由测试校验 Chat 上游收到 `user, assistant(2 tool_calls), tool, tool`。仍未经真实 Chat provider 验证。
 
 ### F16 — 取消等待泄漏排队计数
 
