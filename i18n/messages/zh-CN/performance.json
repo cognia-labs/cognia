@@ -211,7 +211,8 @@
       "confirmDescription": "这会为所有使用方（包括其他窗口）清空主机累计的 span 统计。捕获会保留各自的副本。",
       "cancel": "取消",
       "confirm": "重置"
-    }
+    },
+    "atLeast": "≥ {value}"
   },
   "hud": {
     "clear": "清空",

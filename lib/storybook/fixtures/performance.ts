@@ -1,7 +1,8 @@
 // Storybook-only fixtures for the Rust performance dashboard
 // (`components/performance/**`). These mirror the serde structs the live
 // `usePerfStream` sampler emits; the components take them as plain props, so a
-// realistic in-memory history is all a story needs. Dependency-free (types).
+// realistic in-memory history is all a story needs.
+import { LatencyHistogramBuilder } from "@/lib/perf/histogram"
 import {
   PERF_WIRE_VERSION,
   type PerfFrame,
@@ -61,6 +62,15 @@ export function makeMemory(over: Partial<SystemMemory> = {}): SystemMemory {
   return { totalBytes: 16 * 1024 * MB, usedBytes: 9 * 1024 * MB, ...over }
 }
 
+/** A long-tailed latency distribution (ms) drawn through the shared buckets. */
+const SPAN_SAMPLES_MS = [0.4, 1, 2, 4, 6, 8, 9, 9, 10, 11, 12, 14, 18, 25, 48, 95]
+
+function sampleBuckets(): SpanSnapshot["buckets"] {
+  const builder = new LatencyHistogramBuilder()
+  for (const ms of SPAN_SAMPLES_MS) builder.record(ms)
+  return builder.build()?.buckets ?? []
+}
+
 export function makeSpan(name: string, over: Partial<SpanSnapshot> = {}): SpanSnapshot {
   return {
     name,
@@ -72,8 +82,10 @@ export function makeSpan(name: string, over: Partial<SpanSnapshot> = {}): SpanSn
     maxMs: 95,
     p50Ms: 9,
     p95Ms: 48,
+    p50AtLeast: false,
+    p95AtLeast: false,
     lastTsMs: 0,
-    buckets: [2, 8, 22, 36, 19, 9, 4, 1, 0, 0],
+    buckets: sampleBuckets(),
     ...over,
   }
 }

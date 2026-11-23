@@ -211,7 +211,8 @@
       "confirmDescription": "This clears the host's cumulative span statistics for every consumer, including other windows. Captures keep their own copies.",
       "cancel": "Cancel",
       "confirm": "Reset"
-    }
+    },
+    "atLeast": "≥ {value}"
   },
   "hud": {
     "clear": "clear",

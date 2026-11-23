@@ -37,19 +37,27 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { PIN_START, PIN_START_MAX_WIDTH } from "./perf-table-pin"
-import type { SpanSnapshot } from "@/lib/perf/backend/types"
+import type { PerfHistogramBucket, SpanSnapshot } from "@/lib/perf/backend/types"
 import { formatCount, formatMs } from "@/lib/perf/backend/format"
+import { distributionBins } from "@/lib/perf/histogram"
 
 type SortKey = "name" | "count" | "avgMs" | "p50Ms" | "p95Ms" | "maxMs" | "totalMs" | "errorCount"
 type SortDir = "asc" | "desc"
 
 /**
- * Tiny log-bucket latency histogram drawn as a sparkbar strip. Each bar's
- * height is its bucket count relative to the busiest bucket; empty buckets are
- * dimmed so the shape of the distribution (tight vs. long-tailed) reads at a
- * glance without a full chart.
+ * Tiny latency histogram drawn as a sparkbar strip, one bar per power of two
+ * of µs so every row shares the same axis. Each bar's height is its count
+ * relative to the busiest bar; empty bars are dimmed so the shape of the
+ * distribution (tight vs. long-tailed) reads at a glance without a full chart.
  */
-function SpanDistribution({ buckets, name }: { buckets: number[]; name: string }) {
+function SpanDistribution({
+  buckets: source,
+  name,
+}: {
+  buckets: PerfHistogramBucket[]
+  name: string
+}) {
+  const buckets = useMemo(() => distributionBins(source), [source])
   const max = useMemo(() => Math.max(1, ...buckets), [buckets])
   return (
     <div
@@ -214,10 +222,14 @@ export function PerfHotspotsTable({ spans, onReset }: PerfHotspotsTableProps) {
                       {formatMs(s.avgMs)}
                     </TableCell>
                     <TableCell className="text-right font-mono tabular-nums">
-                      {formatMs(s.p50Ms)}
+                      {s.p50AtLeast
+                        ? t("atLeast", { value: formatMs(s.p50Ms) })
+                        : formatMs(s.p50Ms)}
                     </TableCell>
                     <TableCell className="text-right font-mono tabular-nums">
-                      {formatMs(s.p95Ms)}
+                      {s.p95AtLeast
+                        ? t("atLeast", { value: formatMs(s.p95Ms) })
+                        : formatMs(s.p95Ms)}
                     </TableCell>
                     <TableCell>
                       <div className="flex justify-end">

@@ -43,8 +43,10 @@ function makeSpan(overrides: Partial<SpanSnapshot> = {}): SpanSnapshot {
     maxMs: 20,
     p50Ms: 8,
     p95Ms: 18,
+    p50AtLeast: false,
+    p95AtLeast: false,
     lastTsMs: 123,
-    buckets: new Array(25).fill(0),
+    buckets: [],
     ...overrides,
   }
 }

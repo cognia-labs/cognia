@@ -33677,6 +33677,7 @@
       }
     },
     "hotspots": {
+      "atLeast": "≥ {value}",
       "columns": {
         "avg": "平均",
         "calls": "调用次数",

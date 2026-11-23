@@ -14,9 +14,15 @@ jest.mock("sonner", () => ({
   },
 }))
 import { PerfHotspotsTable } from "./perf-hotspots-table"
-import type { SpanSnapshot } from "@/lib/perf/backend/types"
+import type { PerfHistogramBucket, SpanSnapshot } from "@/lib/perf/backend/types"
+import { DISTRIBUTION_BIN_COUNT } from "@/lib/perf/histogram"
 
-function span(name: string, totalMs: number, errors = 0, buckets?: number[]): SpanSnapshot {
+function span(
+  name: string,
+  totalMs: number,
+  errors = 0,
+  buckets: PerfHistogramBucket[] = []
+): SpanSnapshot {
   return {
     name,
     count: 10,
@@ -27,8 +33,10 @@ function span(name: string, totalMs: number, errors = 0, buckets?: number[]): Sp
     maxMs: totalMs,
     p50Ms: totalMs / 20,
     p95Ms: totalMs / 12,
+    p50AtLeast: false,
+    p95AtLeast: false,
     lastTsMs: 0,
-    buckets: buckets ?? new Array(25).fill(0),
+    buckets,
   }
 }
 
@@ -68,14 +76,25 @@ describe("PerfHotspotsTable", () => {
     expect(rows[0]).toHaveAttribute("data-testid", "perf-hot-row-b")
   })
 
-  it("renders a latency-distribution sparkbar per span", () => {
-    const buckets = new Array(25).fill(0)
-    buckets[9] = 8
-    buckets[19] = 2
+  it("renders a latency-distribution sparkbar per span on the shared axis", () => {
+    const buckets = [
+      { lowerUs: 963, upperUs: 1060, count: 8 },
+      { lowerUs: 15416587515, upperUs: null, count: 2 },
+    ]
     render(<PerfHotspotsTable spans={[span("a", 100, 0, buckets)]} />)
-    const dist = screen.getByTestId("perf-hot-dist-a")
-    // 25 bucket bars are rendered inside the strip.
-    expect(dist.children).toHaveLength(25)
+    const bars = Array.from(screen.getByTestId("perf-hot-dist-a").children) as HTMLElement[]
+    expect(bars).toHaveLength(DISTRIBUTION_BIN_COUNT)
+    expect(bars.filter((bar) => bar.style.opacity === "1")).toHaveLength(2)
+    expect(bars.at(-1)).toHaveStyle({ height: "25%" })
+  })
+
+  it("marks a percentile that fell in the overflow bucket as a lower bound", () => {
+    render(
+      <PerfHotspotsTable
+        spans={[{ ...span("wait", 100), p95Ms: 15416587.515, p95AtLeast: true }]}
+      />
+    )
+    expect(screen.getByTestId("perf-hot-row-wait")).toHaveTextContent("≥ 15416.59 s")
   })
 
   it("sorts by name when requested", () => {

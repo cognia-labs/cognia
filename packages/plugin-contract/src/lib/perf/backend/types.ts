@@ -127,6 +127,27 @@ export interface RuntimeSample {
   perWorkerBusyPct: number[]
 }
 
+/**
+ * One non-empty bucket of the shared latency histogram
+ * (`protocol/perf-histogram-buckets.json`). It carries its own range, so a
+ * reader never needs the bound table: `[lowerUs, upperUs)` in microseconds,
+ * with `upperUs: null` marking the overflow bucket.
+ */
+export interface PerfHistogramBucket {
+  lowerUs: number
+  upperUs: number | null
+  count: number
+}
+
+/** A latency distribution over the shared buckets, mergeable across windows. */
+export interface PerfHistogram {
+  count: number
+  minMs: number
+  maxMs: number
+  /** Non-empty buckets, lowest first. */
+  buckets: PerfHistogramBucket[]
+}
+
 /** Aggregated stats for one instrumented span (Hotspots table row). */
 export interface SpanSnapshot {
   name: string
@@ -138,9 +159,13 @@ export interface SpanSnapshot {
   maxMs: number
   p50Ms: number
   p95Ms: number
+  /** `true` when p50 fell in the overflow bucket: the value is a lower bound. */
+  p50AtLeast: boolean
+  /** `true` when p95 fell in the overflow bucket: the value is a lower bound. */
+  p95AtLeast: boolean
   lastTsMs: number
-  /** Log-bucket histogram counts (bucket `i` covers `[2^i, 2^(i+1))` µs). */
-  buckets: number[]
+  /** Non-empty latency buckets, lowest first. */
+  buckets: PerfHistogramBucket[]
 }
 
 /** System-level memory snapshot for the pressure gauge. */
