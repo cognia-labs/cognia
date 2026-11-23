@@ -32151,7 +32151,12 @@
       "searchLabel": "Search {dimension} values"
     },
     "kpiStrip": {
-      "label": "Key metrics"
+      "label": "Key metrics",
+      "turnOutcome": {
+        "cancelled": "{count} cancelled",
+        "incomplete": "{count} unfinished",
+        "pending": "{count} running"
+      }
     },
     "loadError": {
       "hint": "The local database didn’t answer. This is usually temporary — retry in a moment.",
@@ -32175,12 +32180,12 @@
       "byTool": "By tool",
       "cacheHitRate": "Cache hit rate",
       "costOverTime": "Cost over time",
-      "errorRate": "Span error rate",
-      "errorRateOverTime": "Span error rate",
-      "latencyPercentiles": "Span latency percentiles",
-      "p95Latency": "Span latency (p95)",
-      "reqPerMin": "Spans / min",
-      "requestRate": "Span rate",
+      "errorRate": "Turn error rate",
+      "errorRateOverTime": "Turn error rate",
+      "latencyPercentiles": "Turn latency percentiles",
+      "p95Latency": "Turn latency (p95)",
+      "reqPerMin": "Turns / min",
+      "requestRate": "Turn rate",
       "tokenThroughput": "Token throughput",
       "toolCalls": "Tool calls",
       "toolFailures": "Tool failures",
@@ -32225,7 +32230,7 @@
       "p50": "p50",
       "p95": "p95",
       "p99": "p99",
-      "perSec": "Spans/s",
+      "perSec": "Turns/s",
       "perSecValue": "{value}/s"
     },
     "settings": {
@@ -32247,7 +32252,7 @@
         "cacheHitRate": "Cache hit rate",
         "cost": "Window cost",
         "errorRate": "Error rate",
-        "latencyP95": "Span latency p95"
+        "latencyP95": "Turn latency p95"
       },
       "panels": {
         "description": "Hide panels you don't need — layout stays intact.",

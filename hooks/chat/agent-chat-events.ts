@@ -838,7 +838,19 @@ export async function handleEvent(
           )
           const cached = useChatStore.getState().lastSendBySession[evt.sessionId]
           if (cached?.options.spanId) {
-            endSpan(cached.options.spanId, { finishReasons: [unfinished.reason] })
+            // A turn settled as failed ends its trace root as an error, so
+            // trace views count it as one; a Stop keeps its finish reason
+            // and stays a cancellation, not a failure.
+            endSpan(
+              cached.options.spanId,
+              unfinished.outcome === "cancelled"
+                ? { finishReasons: [unfinished.reason] }
+                : {
+                    finishReasons: [unfinished.reason],
+                    errorType: "turn_error",
+                    errorMessage: unfinished.reason,
+                  }
+            )
           }
           finishBehaviorTurn(evt.sessionId)
           useChatStore.getState().clearLastSend(evt.sessionId)

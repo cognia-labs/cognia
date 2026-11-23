@@ -6,11 +6,18 @@
  * buckets still render (Grafana behavior) instead of snapping to the data
  * extent. All functions are pure; spans are assumed already windowed to the
  * range (out-of-range spans are skipped defensively).
+ *
+ * Cost and tokens add up over spans: they are accounting. Request rate, error
+ * rate and latency are journey measures, counted over logical turns — one
+ * trace, one root span, one outcome (audit F07). A turn's model and tool spans
+ * used to enter every denominator beside it, so a turn with three tool calls
+ * weighed four times a turn without; they remain for drill-down.
  */
 
 import type { AgentTraceSpan } from "@/types/agent-trace/span"
 import { accountingSpans } from "@cognia/agent-trace/accounting"
-import { bucketBoundaries, type TimeRange } from "./time-range"
+import { TURN_INTERRUPTED_REASON } from "@cognia/agent-config-types/turn-outcome"
+import { bucketBoundaries, bucketIndex, bucketWidthMs, type TimeRange } from "./time-range"
 import { percentilesOf } from "./percentiles"
 
 /** A single x-axis sample. `t` is the bucket-start epoch ms. */
@@ -23,7 +30,112 @@ export type TimeSeries<K extends string> = {
 }
 
 function isError(span: AgentTraceSpan): boolean {
-  return Boolean(span.errorType || span.errorMessage)
+  return Boolean(span.errorType || span.errorMessage) || span.status === "error"
+}
+
+/** Still running, or reaped unfinished: neither is a settled measurement. */
+function isUnsettled(span: AgentTraceSpan): boolean {
+  return span.status === "pending" || span.status === "incomplete"
+}
+
+/**
+ * How one logical turn ended, read off its root span (audit A08):
+ * `pending` (still running), `incomplete` (reaped without ending),
+ * `cancelled` (the user stopped it), `failed` or `succeeded`.
+ */
+export type TurnOutcome = "succeeded" | "failed" | "cancelled" | "pending" | "incomplete"
+
+export const TURN_OUTCOMES: readonly TurnOutcome[] = [
+  "succeeded",
+  "failed",
+  "cancelled",
+  "pending",
+  "incomplete",
+]
+
+export type TurnOutcomeCounts = Record<TurnOutcome, number>
+
+export interface LogicalTurn {
+  traceId: string
+  root: AgentTraceSpan
+  startTime: number
+  outcome: TurnOutcome
+  /**
+   * End-to-end latency of a settled turn (succeeded or failed). `null` while
+   * unsettled, for a cancelled turn (its length is the user's choice) and
+   * when the root's latency is unknown — that turn still counts in the error
+   * denominator (audit A02).
+   */
+  latencyMs: number | null
+}
+
+export function turnOutcome(root: AgentTraceSpan): TurnOutcome {
+  if (root.status === "pending") return "pending"
+  if (root.status === "incomplete") return "incomplete"
+  if (root.finishReasons?.includes(TURN_INTERRUPTED_REASON)) return "cancelled"
+  if (isError(root)) return "failed"
+  return "succeeded"
+}
+
+/**
+ * The logical turns among `spans`: one per trace whose root (a span with no
+ * parent) is in the window. A trace whose root started before the window
+ * belongs to that earlier window. Mirrored measurements are folded first
+ * (`accountingSpans`), so a mirror is never a second root.
+ */
+export function logicalTurns(spans: AgentTraceSpan[]): LogicalTurn[] {
+  const roots = new Map<string, AgentTraceSpan>()
+  for (const span of accountingSpans(spans)) {
+    if (span.parentSpanId) continue
+    const current = roots.get(span.traceId)
+    if (!current || span.startTime < current.startTime) roots.set(span.traceId, span)
+  }
+  return [...roots.values()].map((root) => {
+    const outcome = turnOutcome(root)
+    const settled = outcome === "succeeded" || outcome === "failed"
+    const latencyKnown =
+      root.metadata?.latencyKnown !== false &&
+      typeof root.durationMs === "number" &&
+      Number.isFinite(root.durationMs)
+    return {
+      traceId: root.traceId,
+      root,
+      startTime: root.startTime,
+      outcome,
+      latencyMs: settled && latencyKnown ? (root.durationMs as number) : null,
+    }
+  })
+}
+
+export function countTurnOutcomes(turns: readonly LogicalTurn[]): TurnOutcomeCounts {
+  const counts: TurnOutcomeCounts = {
+    succeeded: 0,
+    failed: 0,
+    cancelled: 0,
+    pending: 0,
+    incomplete: 0,
+  }
+  for (const turn of turns) counts[turn.outcome] += 1
+  return counts
+}
+
+/** Failed share of the settled turns; `null` when none settled. */
+function failedShare(counts: TurnOutcomeCounts): number | null {
+  const settled = counts.succeeded + counts.failed
+  return settled > 0 ? counts.failed / settled : null
+}
+
+function bucketByStart<T extends { startTime: number }>(
+  items: readonly T[],
+  range: TimeRange,
+  bucketMs: number
+): T[][] {
+  const buckets: T[][] = bucketBoundaries(range, bucketMs).map(() => [])
+  for (const item of items) {
+    const index = bucketIndex(range, bucketMs, item.startTime)
+    if (index >= 0) buckets[index].push(item)
+  }
+  return buckets
 }
 
 /**
@@ -35,27 +147,19 @@ export function bucketSpans(
   range: TimeRange,
   bucketMs: number
 ): AgentTraceSpan[][] {
-  const boundaries = bucketBoundaries(range, bucketMs)
-  const safeBucket = Math.max(1, Math.floor(bucketMs))
-  const buckets: AgentTraceSpan[][] = boundaries.map(() => [])
-  for (const s of spans) {
-    const idx = Math.floor((s.startTime - range.since) / safeBucket)
-    if (idx < 0 || idx >= buckets.length) continue
-    buckets[idx].push(s)
-  }
-  return buckets
+  return bucketByStart(spans, range, bucketMs)
 }
 
-function build<K extends string>(
-  spans: AgentTraceSpan[],
+function build<T extends { startTime: number }, K extends string>(
+  items: readonly T[],
   range: TimeRange,
   bucketMs: number,
-  project: (bucket: AgentTraceSpan[]) => Record<K, number | null>
+  project: (bucket: T[], t: number) => Record<K, number | null>
 ): TimeSeries<K> {
   const boundaries = bucketBoundaries(range, bucketMs)
-  const buckets = bucketSpans(spans, range, bucketMs)
+  const buckets = bucketByStart(items, range, bucketMs)
   return {
-    points: boundaries.map((t, i) => ({ t, ...project(buckets[i]) })),
+    points: boundaries.map((t, i) => ({ t, ...project(buckets[i], t) })),
   }
 }
 
@@ -92,46 +196,52 @@ export function tokenSeries(
   })
 }
 
-/** Span (request) count and rate (per second) per bucket. */
+/**
+ * Turns started per bucket and their rate per second over the time the
+ * bucket actually covers (the last one is usually partial).
+ */
 export function requestRateSeries(
   spans: AgentTraceSpan[],
   range: TimeRange,
   bucketMs: number
 ): TimeSeries<"count" | "perSec"> {
-  const perBucketSec = Math.max(1, bucketMs) / 1000
-  return build(spans, range, bucketMs, (bucket) => ({
+  return build(logicalTurns(spans), range, bucketMs, (bucket, t) => ({
     count: bucket.length,
-    perSec: bucket.length / perBucketSec,
+    perSec: bucket.length / (bucketWidthMs(t, bucketMs, range) / 1000),
   }))
 }
 
-/** Error count, total, and rate (fraction 0..1) per bucket. Rate is null for
- * empty buckets so the line shows a gap rather than a misleading 0%. */
+/**
+ * Failed turns, settled turns and the failed share per bucket. The rate is
+ * `null` where no turn settled — empty, or only pending, incomplete or
+ * cancelled turns — so the line shows a gap rather than a misleading 0%.
+ */
 export function errorRateSeries(
   spans: AgentTraceSpan[],
   range: TimeRange,
   bucketMs: number
 ): TimeSeries<"errors" | "total" | "errorRate"> {
-  return build(spans, range, bucketMs, (bucket) => {
-    const total = bucket.length
-    const errors = bucket.reduce((n, s) => n + (isError(s) ? 1 : 0), 0)
-    return { errors, total, errorRate: total > 0 ? errors / total : null }
+  return build(logicalTurns(spans), range, bucketMs, (bucket) => {
+    const counts = countTurnOutcomes(bucket)
+    return {
+      errors: counts.failed,
+      total: counts.succeeded + counts.failed,
+      errorRate: failedShare(counts),
+    }
   })
 }
 
-/** p50/p95/p99 latency (ms) per bucket. Null for empty buckets (line gap). */
+/** p50/p95/p99 settled-turn latency (ms) per bucket. Null where none is known. */
 export function latencyPercentileSeries(
   spans: AgentTraceSpan[],
   range: TimeRange,
   bucketMs: number
 ): TimeSeries<"p50" | "p95" | "p99"> {
-  return build(spans, range, bucketMs, (bucket) => {
-    const durations = bucket
-      .filter((s) => s.metadata?.latencyKnown !== false)
-      .map((s) => s.durationMs)
-      .filter((d): d is number => typeof d === "number" && Number.isFinite(d))
-    if (durations.length === 0) return { p50: null, p95: null, p99: null }
-    const [p50, p95, p99] = percentilesOf(durations, [0.5, 0.95, 0.99])
+  return build(logicalTurns(spans), range, bucketMs, (bucket) => {
+    const durations = bucket.flatMap((turn) => (turn.latencyMs === null ? [] : [turn.latencyMs]))
+    const quantiles = percentilesOf(durations, [0.5, 0.95, 0.99])
+    if (!quantiles) return { p50: null, p95: null, p99: null }
+    const [p50, p95, p99] = quantiles
     return { p50, p95, p99 }
   })
 }
@@ -140,13 +250,17 @@ export function latencyPercentileSeries(
 export interface WindowKpis {
   totalCost: number
   totalSpans: number
-  /** fraction 0..1 over the window */
-  errorRate: number
+  /** Logical turns in the window by outcome. */
+  turns: TurnOutcomeCounts
+  /** Failed share (0..1) of the settled turns; `null` when none settled. */
+  errorRate: number | null
   /** fraction 0..1; cacheRead / (input + cacheRead) */
   cacheHitRate: number
-  p95LatencyMs: number
+  /** p95 of the settled turns' latency; `null` when none is known. */
+  p95LatencyMs: number | null
+  /** Turns started per minute over the window. */
   reqPerMin: number
-  /** Spans whose operation is `execute_tool`. */
+  /** Settled `execute_tool` spans; a tool still running or reaped is not a call yet. */
   toolCalls: number
   /** Of those, how many carried an error. */
   toolFailures: number
@@ -154,39 +268,36 @@ export interface WindowKpis {
 
 export function windowKpis(spans: AgentTraceSpan[], range: TimeRange): WindowKpis {
   let totalCost = 0
-  let errors = 0
   let input = 0
   let cacheRead = 0
   let toolCalls = 0
   let toolFailures = 0
-  const durations: number[] = []
   for (const s of accountingSpans(spans)) {
     totalCost += s.costUsdEstimate ?? 0
-    const failed = isError(s)
-    if (failed) errors += 1
     // Same rule as `lib/db/agent-traces.ts:aggregate` — a tool call is an
     // `execute_tool` span, so the two surfaces can never disagree on the count.
-    if (s.operationName === "execute_tool") {
+    if (s.operationName === "execute_tool" && !isUnsettled(s)) {
       toolCalls += 1
-      if (failed) toolFailures += 1
+      if (isError(s)) toolFailures += 1
     }
     if (s.usage) {
       input += s.usage.inputTokens
       cacheRead += s.usage.cacheReadTokens
     }
-    if (typeof s.durationMs === "number" && s.metadata?.latencyKnown !== false)
-      durations.push(s.durationMs)
   }
-  const total = spans.length
+  const turns = logicalTurns(spans)
+  const counts = countTurnOutcomes(turns)
+  const durations = turns.flatMap((turn) => (turn.latencyMs === null ? [] : [turn.latencyMs]))
   const cacheable = input + cacheRead
   const spanMinutes = Math.max(1 / 60, (range.until - range.since) / 60_000)
   return {
     totalCost,
-    totalSpans: total,
-    errorRate: total > 0 ? errors / total : 0,
+    totalSpans: spans.length,
+    turns: counts,
+    errorRate: failedShare(counts),
     cacheHitRate: cacheable > 0 ? cacheRead / cacheable : 0,
-    p95LatencyMs: percentilesOf(durations, [0.95])[0],
-    reqPerMin: total / spanMinutes,
+    p95LatencyMs: percentilesOf(durations, [0.95])?.[0] ?? null,
+    reqPerMin: turns.length / spanMinutes,
     toolCalls,
     toolFailures,
   }

@@ -92,33 +92,57 @@ const BUCKET_STEPS_MS: readonly number[] = [
   86_400_000, // 1d
 ]
 
+const DAY_MS = 86_400_000
+
+/** The most buckets one chart draws; {@link pickBucketMs} never asks for more. */
+export const MAX_BUCKETS = 1000
+
 /**
  * Pick a bucket size that yields roughly `targetBuckets` buckets across the
- * range, snapped to a human-friendly step. Always returns a positive ms.
+ * range, snapped to a human-friendly step. Past the largest step it widens in
+ * whole days, so a long custom range still covers its whole span — capping
+ * the bucket count instead silently dropped the newest data (audit A09).
+ * Always returns a positive ms.
  */
 export function pickBucketMs(range: TimeRange, targetBuckets = 60): number {
   const span = Math.max(1, range.until - range.since)
-  const ideal = span / Math.max(1, targetBuckets)
+  const target = Math.min(MAX_BUCKETS - 1, Math.max(1, targetBuckets))
+  const ideal = span / target
   for (const step of BUCKET_STEPS_MS) {
     if (step >= ideal) return step
   }
-  return BUCKET_STEPS_MS[BUCKET_STEPS_MS.length - 1]
+  return Math.ceil(ideal / DAY_MS) * DAY_MS
 }
 
 /**
- * Bucket start boundaries spanning the range, aligned to `since`. The last
- * boundary is <= `until`; callers assign a span to bucket
- * `floor((t - since) / bucketMs)`.
+ * Bucket start boundaries spanning the whole range, aligned to `since`; the
+ * last bucket may be partial and ends at `until`. Assign a time with
+ * {@link bucketIndex}. A bucket size that would need more than
+ * {@link MAX_BUCKETS} is a caller bug (use {@link pickBucketMs}), refused
+ * rather than drawn without its newest buckets.
  */
 export function bucketBoundaries(range: TimeRange, bucketMs: number): number[] {
   const safeBucket = Math.max(1, Math.floor(bucketMs))
   const span = Math.max(0, range.until - range.since)
-  const count = Math.max(1, Math.floor(span / safeBucket) + 1)
-  // Guard against pathological ranges producing millions of buckets.
-  const capped = Math.min(count, 1000)
+  const count = Math.max(1, Math.ceil(span / safeBucket))
+  if (count > MAX_BUCKETS) {
+    throw new RangeError(`bucket size ${safeBucket} ms needs ${count} buckets`)
+  }
   const out: number[] = []
-  for (let i = 0; i < capped; i++) out.push(range.since + i * safeBucket)
+  for (let i = 0; i < count; i++) out.push(range.since + i * safeBucket)
   return out
+}
+
+/**
+ * The bucket `time` falls in, or `-1` outside `[since, until]`. The range is
+ * inclusive of `until`, which belongs to the last bucket, not to a 1 ms
+ * bucket of its own.
+ */
+export function bucketIndex(range: TimeRange, bucketMs: number, time: number): number {
+  if (time < range.since || time > range.until) return -1
+  const safeBucket = Math.max(1, Math.floor(bucketMs))
+  const count = Math.max(1, Math.ceil(Math.max(0, range.until - range.since) / safeBucket))
+  return Math.min(count - 1, Math.floor((time - range.since) / safeBucket))
 }
 
 /**
@@ -152,6 +176,20 @@ export function bucketWindow(
   const end = bucketStart + size
   const until = range ? Math.min(end, Math.max(bucketStart + 1, range.until)) : end
   return { since: bucketStart, until }
+}
+
+/**
+ * The time one bucket actually covers, in ms: the full size except for the
+ * partial last bucket. A rate divides by this — dividing a 60 s tail by its
+ * nominal 300 s drew 1/s as 0.2/s (audit A09).
+ */
+export function bucketWidthMs(
+  bucketStart: number,
+  bucketMs: number,
+  range: Pick<TimeRange, "until">
+): number {
+  const { since, until } = bucketWindow(bucketStart, bucketMs, range)
+  return until - since
 }
 
 /** Above this, a chart's time axis must say WHICH day each tick is on. */

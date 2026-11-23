@@ -20,6 +20,7 @@
 
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react"
 import { PERF_NAMESPACE } from "./perf-marker"
+import { percentilesOf } from "@/lib/observability/percentiles"
 import { getRendererPerformanceCollector } from "./renderer-collector"
 import { detectNativePlatform } from "@/lib/capacitor/_shared"
 import { cn } from "@/lib/utils"
@@ -131,23 +132,16 @@ interface AggregateStat {
   p95: number
 }
 
-function percentile(sortedAsc: number[], p: number): number {
-  if (sortedAsc.length === 0) return 0
-  const idx = Math.min(sortedAsc.length - 1, Math.floor(sortedAsc.length * p))
-  return sortedAsc[idx]
-}
-
 function aggregate(byName: ReadonlyMap<string, Entry[]>): AggregateStat[] {
   const stats: AggregateStat[] = []
   for (const [name, entries] of byName) {
-    if (entries.length === 0) continue
-    const sorted = entries.map((e) => e.duration).sort((a, b) => a - b)
-    stats.push({
-      displayName: name.slice(PERF_NAMESPACE.length),
-      count: entries.length,
-      p50: percentile(sorted, 0.5),
-      p95: percentile(sorted, 0.95),
-    })
+    const quantiles = percentilesOf(
+      entries.map((e) => e.duration),
+      [0.5, 0.95]
+    )
+    if (!quantiles) continue
+    const [p50, p95] = quantiles
+    stats.push({ displayName: name.slice(PERF_NAMESPACE.length), count: entries.length, p50, p95 })
   }
   return stats.sort((a, b) => a.displayName.localeCompare(b.displayName))
 }
@@ -303,7 +297,6 @@ function PerfHudInner() {
 export const __test__ = {
   isHudEnabledForRuntime,
   aggregate,
-  percentile,
   drainEntries,
   HUD_LOCALSTORAGE_KEY,
   MAX_ENTRIES_PER_NAME,

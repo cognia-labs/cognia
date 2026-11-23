@@ -8,12 +8,13 @@
  */
 
 /**
- * Percentile of an ascending-sorted array. `p` ∈ [0, 1]. Empty → 0. Uses the
+ * Percentile of an ascending-sorted array. `p` ∈ [0, 1]. Empty → `null`: no
+ * samples is no data, never a 0 ms latency (audit A08). Uses the
  * linear-interpolation ("type 7") method, matching NumPy / Excel PERCENTILE.
  */
-export function percentile(sortedAsc: number[], p: number): number {
+export function percentile(sortedAsc: readonly number[], p: number): number | null {
   const n = sortedAsc.length
-  if (n === 0) return 0
+  if (n === 0) return null
   if (n === 1) return sortedAsc[0]
   const clamped = Math.min(1, Math.max(0, p))
   const rank = clamped * (n - 1)
@@ -26,10 +27,11 @@ export function percentile(sortedAsc: number[], p: number): number {
 
 /**
  * Compute several percentiles from an unsorted array with a single sort.
- * Returns one value per entry in `ps` (same order). Empty input → all zeros.
+ * Returns one value per entry in `ps` (same order), or `null` when there are
+ * no values at all.
  */
-export function percentilesOf(values: number[], ps: number[]): number[] {
-  if (values.length === 0) return ps.map(() => 0)
+export function percentilesOf(values: readonly number[], ps: readonly number[]): number[] | null {
+  if (values.length === 0) return null
   const sorted = [...values].sort((a, b) => a - b)
-  return ps.map((p) => percentile(sorted, p))
+  return ps.map((p) => percentile(sorted, p) as number)
 }

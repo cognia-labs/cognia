@@ -1,4 +1,7 @@
-import { classifyTurnResult } from "@cognia/agent-config-types/turn-outcome"
+import {
+  classifyTurnResult,
+  TURN_INTERRUPTED_REASON,
+} from "@cognia/agent-config-types/turn-outcome"
 
 /**
  * The settlement of a clean `session_ended` (no error) whose turn did not
@@ -18,7 +21,7 @@ export function unfinishedSessionEnd(evt: {
   result?: unknown
 }): { outcome: "failed" | "cancelled"; reason: string } | null {
   if (evt.error) return null
-  if (evt.interrupted === true) return { outcome: "cancelled", reason: "interrupted" }
+  if (evt.interrupted === true) return { outcome: "cancelled", reason: TURN_INTERRUPTED_REASON }
   if (evt.result === undefined || evt.result === null) return null
   const outcome = classifyTurnResult(evt.result)
   return outcome.kind === "completed" ? null : { outcome: "failed", reason: outcome.reason }

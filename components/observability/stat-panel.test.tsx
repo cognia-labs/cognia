@@ -27,6 +27,7 @@ function kpis(over: Partial<WindowKpis> = {}): WindowKpis {
   return {
     totalCost: 0,
     totalSpans: 0,
+    turns: { succeeded: 0, failed: 0, cancelled: 0, pending: 0, incomplete: 0 },
     errorRate: 0,
     cacheHitRate: 0,
     p95LatencyMs: 0,
@@ -76,6 +77,10 @@ describe("statLevel", () => {
   it("treats a low cache hit rate as critical (below direction)", () => {
     expect(statLevel(panelById("kpi-cache")!, 0.1)).toBe("crit")
   })
+  it("gives a missing value no level, so it never reads as ok (audit A08)", () => {
+    expect(statLevel(panelById("kpi-errors")!, null)).toBeUndefined()
+    expect(statLevel(panelById("kpi-latency")!, null)).toBeUndefined()
+  })
 })
 
 describe("StatPanel", () => {
@@ -88,6 +93,41 @@ describe("StatPanel", () => {
   it("shows a threshold dot when over the limit", () => {
     render(<StatPanel panel={panelById("kpi-errors")!} kpis={kpis({ errorRate: 0.5 })} />)
     expect(screen.getByTestId("panel-threshold-dot")).toHaveAttribute("data-level", "crit")
+  })
+
+  it("shows a window of only running and unfinished turns as no data, not 0% ok (audit A08)", () => {
+    render(
+      <StatPanel
+        panel={panelById("kpi-errors")!}
+        kpis={kpis({
+          errorRate: null,
+          turns: { succeeded: 0, failed: 0, cancelled: 1, pending: 2, incomplete: 3 },
+        })}
+      />
+    )
+    expect(screen.getByTestId("stat-value-kpi-errors")).toHaveTextContent("—")
+    expect(screen.queryByTestId("panel-threshold-dot")).toBeNull()
+    expect(screen.getByTestId("stat-no-data-kpi-errors")).toHaveTextContent("noData")
+    const outcomes = screen.getByTestId("stat-outcomes-kpi-errors")
+    expect(
+      [...outcomes.querySelectorAll("[data-outcome]")].map((node) =>
+        node.getAttribute("data-outcome")
+      )
+    ).toEqual(["pending", "incomplete", "cancelled"])
+  })
+
+  it("lists no outcomes beside a stat other than the error rate", () => {
+    render(
+      <StatPanel
+        panel={panelById("kpi-latency")!}
+        kpis={kpis({
+          p95LatencyMs: null,
+          turns: { succeeded: 0, failed: 0, cancelled: 0, pending: 4, incomplete: 0 },
+        })}
+      />
+    )
+    expect(screen.queryByTestId("stat-outcomes-kpi-latency")).toBeNull()
+    expect(screen.queryByTestId("panel-threshold-dot")).toBeNull()
   })
 
   it("makes a failing-count stat a drill into errors-only", () => {

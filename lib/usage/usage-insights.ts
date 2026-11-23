@@ -432,8 +432,9 @@ export interface Percentiles {
 }
 
 function percentilesOrNull(values: number[]): Percentiles | null {
-  if (values.length === 0) return null
-  const [p50, p90, p99, max] = percentilesOf(values, [0.5, 0.9, 0.99, 1])
+  const quantiles = percentilesOf(values, [0.5, 0.9, 0.99, 1])
+  if (!quantiles) return null
+  const [p50, p90, p99, max] = quantiles
   return { p50, p90, p99, max, count: values.length }
 }
 
@@ -513,10 +514,12 @@ export function detectSpendSpikes(
   const limit = opts.limit ?? 3
   const active = daily.filter((d) => d.cost > 0)
   if (active.length < minActiveDays) return []
-  const [medianUsd] = percentilesOf(
+  const quantiles = percentilesOf(
     active.map((d) => d.cost),
     [0.5]
   )
+  if (!quantiles) return []
+  const [medianUsd] = quantiles
   if (!(medianUsd > 0)) return []
   return active
     .filter((d) => d.cost >= medianUsd * factor && d.cost - medianUsd >= minExcessUsd)

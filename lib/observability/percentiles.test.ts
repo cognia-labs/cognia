@@ -2,8 +2,8 @@ import { percentile, percentilesOf } from "./percentiles"
 
 describe("percentiles", () => {
   describe("percentile", () => {
-    it("returns 0 for an empty array", () => {
-      expect(percentile([], 0.5)).toBe(0)
+    it("has no value for an empty array, not 0 (audit A08)", () => {
+      expect(percentile([], 0.5)).toBeNull()
     })
 
     it("returns the single value for a one-element array", () => {
@@ -38,8 +38,8 @@ describe("percentiles", () => {
   })
 
   describe("percentilesOf", () => {
-    it("returns zeros for empty input", () => {
-      expect(percentilesOf([], [0.5, 0.95, 0.99])).toEqual([0, 0, 0])
+    it("has no values for empty input", () => {
+      expect(percentilesOf([], [0.5, 0.95, 0.99])).toBeNull()
     })
 
     it("sorts once and returns one value per requested percentile", () => {

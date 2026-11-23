@@ -13361,6 +13361,48 @@ describe("terminal trace lifecycle", () => {
     expect(captured.filter((s) => s.spanId === spanId)).toHaveLength(1)
     emitter.__resetAgentTraceEmitterForTesting()
   })
+
+  it.each([
+    {
+      label: "a Stop stays a cancellation",
+      end: { interrupted: true },
+      expected: { status: "ok", finishReasons: ["interrupted"] },
+    },
+    {
+      label: "a step ceiling ends the root as an error",
+      end: { result: { type: "result", subtype: "error_max_turns" } },
+      expected: {
+        status: "error",
+        finishReasons: ["error_max_turns"],
+        errorType: "turn_error",
+        errorMessage: "error_max_turns",
+      },
+    },
+  ])(
+    "settles an unfinished turn's root so trace views read its outcome: $label",
+    async ({ end, expected }) => {
+      const emitter = await import("@cognia/agent-trace/emitter")
+      emitter.__resetAgentTraceEmitterForTesting()
+      const captured: Array<Record<string, unknown>> = []
+      emitter.setAgentTraceWriter((span) =>
+        captured.push(span as unknown as Record<string, unknown>)
+      )
+      const { result } = renderHook(() => useAgentChat())
+      await flush()
+      await act(async () => {
+        await result.current.send("fixture", { provider: "anthropic", model: "sonnet" })
+      })
+      const spanId = chatState.lastSendBySession["sess-1"].options.spanId as string
+      await act(async () => {
+        _messageCallback?.({ type: "session_ended", sessionId: "sess-1", ...end })
+      })
+      await flush()
+      const settled = captured.filter((s) => s.spanId === spanId)
+      expect(settled).toHaveLength(1)
+      expect(settled[0]).toMatchObject(expected)
+      emitter.__resetAgentTraceEmitterForTesting()
+    }
+  )
 })
 
 it("durably accepts a real window background turn and acknowledges replay without redispatch", async () => {

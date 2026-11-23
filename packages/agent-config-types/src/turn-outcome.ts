@@ -20,6 +20,13 @@
 // `failed` is a failure. This module is the one place that decides which is
 // which, shared by the sidecar (compiled `dist/` under Node) and the app.
 
+/**
+ * The reason a turn the user stopped ends with: a clean `session_ended` with
+ * `interrupted: true`. The chat rail ends the turn's trace root with it as its
+ * finish reason, which is how trace views tell a cancelled turn apart.
+ */
+export const TURN_INTERRUPTED_REASON = "interrupted"
+
 /** The subset of an SDK `result` frame this classification reads. */
 export interface TurnResultFrame {
   type?: unknown

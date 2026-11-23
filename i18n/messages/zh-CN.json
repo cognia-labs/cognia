@@ -32151,7 +32151,12 @@
       "searchLabel": "搜索{dimension}取值"
     },
     "kpiStrip": {
-      "label": "关键指标"
+      "label": "关键指标",
+      "turnOutcome": {
+        "cancelled": "{count} 轮已取消",
+        "incomplete": "{count} 轮未完成",
+        "pending": "{count} 轮进行中"
+      }
     },
     "loadError": {
       "hint": "本地数据库没有响应，通常是暂时的，请稍后重试。",
@@ -32175,12 +32180,12 @@
       "byTool": "按工具",
       "cacheHitRate": "缓存命中率",
       "costOverTime": "成本走势",
-      "errorRate": "Span 错误率",
-      "errorRateOverTime": "Span 错误率",
-      "latencyPercentiles": "Span 耗时分位数",
-      "p95Latency": "Span 耗时（p95）",
-      "reqPerMin": "Span / 分钟",
-      "requestRate": "Span 速率",
+      "errorRate": "轮次错误率",
+      "errorRateOverTime": "轮次错误率",
+      "latencyPercentiles": "轮次耗时分位数",
+      "p95Latency": "轮次耗时（p95）",
+      "reqPerMin": "轮次 / 分钟",
+      "requestRate": "轮次速率",
       "tokenThroughput": "Token 吞吐",
       "toolCalls": "工具调用",
       "toolFailures": "工具失败",
@@ -32225,7 +32230,7 @@
       "p50": "p50",
       "p95": "p95",
       "p99": "p99",
-      "perSec": "Span/秒",
+      "perSec": "轮次/秒",
       "perSecValue": "{value}/秒"
     },
     "settings": {
@@ -32247,7 +32252,7 @@
         "cacheHitRate": "缓存命中率",
         "cost": "窗口成本",
         "errorRate": "错误率",
-        "latencyP95": "Span 耗时 p95"
+        "latencyP95": "轮次耗时 p95"
       },
       "panels": {
         "description": "隐藏不需要的面板 —— 布局保持不变。",

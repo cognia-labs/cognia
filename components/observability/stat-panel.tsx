@@ -75,12 +75,16 @@ export const NEUTRAL_STAT_FORMATTERS: StatFormatters = {
     typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "—",
 }
 
-/** Resolve a stat panel's display string + raw value for thresholding. */
+/**
+ * Resolve a stat panel's display string + raw value for thresholding. `raw`
+ * is `null` when the window has nothing to measure — no settled turn for an
+ * error rate, no known latency for a p95 — which is "no data", not 0.
+ */
 export function resolveStat(
   panel: PanelDef,
   kpis: WindowKpis,
   fmt: StatFormatters = NEUTRAL_STAT_FORMATTERS
-): { display: string; raw: number } {
+): { display: string; raw: number | null } {
   switch (panel.statMetric) {
     case "totalCost":
       return { display: fmt.usd(kpis.totalCost), raw: kpis.totalCost }
@@ -99,18 +103,26 @@ export function resolveStat(
     case "toolFailures":
       return { display: fmt.compact(kpis.toolFailures), raw: kpis.toolFailures }
     default:
-      return { display: "—", raw: 0 }
+      return { display: "—", raw: null }
   }
 }
 
+/**
+ * The threshold level of a stat, or `undefined` without a threshold or a
+ * value: a window with only running or unfinished turns has no error rate,
+ * so it is not "ok" either (audit A08).
+ */
 export function statLevel(
   panel: PanelDef,
-  raw: number,
+  raw: number | null,
   thresholds: Record<ThresholdMetric, ThresholdConfig> = DEFAULT_THRESHOLDS
 ): ThresholdLevel | undefined {
-  if (!panel.threshold) return undefined
+  if (!panel.threshold || raw === null) return undefined
   return evalThreshold(raw, thresholds[panel.threshold])
 }
+
+/** Outcomes that are neither success nor failure, shown beside the error rate. */
+const UNSETTLED_OUTCOMES = ["pending", "incomplete", "cancelled"] as const
 
 export interface StatPanelProps {
   panel: PanelDef
@@ -130,6 +142,10 @@ export function StatPanel({ panel, kpis, thresholds, onDrill, className }: StatP
   const level = statLevel(panel, raw, thresholds)
   const title = t(`panels.${panel.titleKey}`)
   const drill = panel.drillErrors && onDrill ? onDrill : undefined
+  const outcomes =
+    panel.statMetric === "errorRate"
+      ? UNSETTLED_OUTCOMES.filter((outcome) => kpis.turns[outcome] > 0)
+      : []
   const valueClass = cn(
     "truncate text-xl font-semibold tabular-nums leading-tight @lg/kpi:text-2xl",
     level && LEVEL_TEXT[level]
@@ -175,6 +191,28 @@ export function StatPanel({ panel, kpis, thresholds, onDrill, className }: StatP
           <span className={cn("block", valueClass)} data-testid={`stat-value-${panel.id}`}>
             {display}
           </span>
+        )}
+        {raw === null && (
+          <span className="sr-only" data-testid={`stat-no-data-${panel.id}`}>
+            {t("noData")}
+          </span>
+        )}
+        {outcomes.length > 0 && (
+          <p
+            className="truncate text-xs text-muted-foreground"
+            data-testid={`stat-outcomes-${panel.id}`}
+          >
+            {outcomes.map((outcome, index) => (
+              <span
+                key={outcome}
+                className={cn(outcome === "incomplete" && "text-warning")}
+                data-outcome={outcome}
+              >
+                {index > 0 ? " · " : ""}
+                {t(`kpiStrip.turnOutcome.${outcome}`, { count: kpis.turns[outcome] })}
+              </span>
+            ))}
+          </p>
         )}
       </dd>
     </div>

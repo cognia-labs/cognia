@@ -154,10 +154,12 @@ export function rankSessionCost(
   )
   if (peers.length < minPeers) return null
   const cheaper = peers.filter((s) => s.costUsd < target.costUsd).length
-  const [medianUsd] = percentilesOf(
+  const quantiles = percentilesOf(
     peers.map((s) => s.costUsd),
     [0.5]
   )
+  if (!quantiles) return null
+  const [medianUsd] = quantiles
   return {
     percentile: Math.round((cheaper / peers.length) * 100),
     peers: peers.length,

@@ -2,7 +2,10 @@ import {
   MULTI_DAY_RANGE_MS,
   RANGE_PRESETS,
   axisTimeFormat,
+  MAX_BUCKETS,
   bucketBoundaries,
+  bucketIndex,
+  bucketWidthMs,
   bucketWindow,
   isValidCustomRange,
   customRange,
@@ -54,9 +57,20 @@ describe("time-range", () => {
       expect(pickBucketMs(r)).toBe(5_000)
     })
 
-    it("falls back to the largest step for huge windows", () => {
-      const r = customRange(0, 365 * 24 * 60 * 60_000)
-      expect(pickBucketMs(r)).toBe(86_400_000)
+    it("widens in whole days past the largest step", () => {
+      const day = 86_400_000
+      expect(pickBucketMs(customRange(0, 30 * day))).toBe(day)
+      expect(pickBucketMs(customRange(0, 365 * day))).toBe(7 * day)
+    })
+
+    it("covers a 1,100-day window with buckets instead of dropping its newest days (audit A09)", () => {
+      const range = customRange(0, 1_100 * 86_400_000)
+      const bucket = pickBucketMs(range)
+      const boundaries = bucketBoundaries(range, bucket)
+      expect(boundaries.length).toBeLessThanOrEqual(MAX_BUCKETS)
+      // The last second of the window lands in the last bucket.
+      expect(bucketIndex(range, bucket, range.until - 1_000)).toBe(boundaries.length - 1)
+      expect(boundaries.at(-1)! + bucket).toBeGreaterThanOrEqual(range.until)
     })
 
     it("guards against zero-length ranges", () => {
@@ -72,10 +86,10 @@ describe("time-range", () => {
   })
 
   describe("bucketBoundaries", () => {
-    it("produces aligned, ascending boundaries", () => {
-      const r = customRange(1000, 4000)
-      const b = bucketBoundaries(r, 1000)
-      expect(b).toEqual([1000, 2000, 3000, 4000])
+    it("produces aligned, ascending boundaries covering the range", () => {
+      expect(bucketBoundaries(customRange(1000, 4000), 1000)).toEqual([1000, 2000, 3000])
+      // A partial last bucket.
+      expect(bucketBoundaries(customRange(1000, 4500), 1000)).toEqual([1000, 2000, 3000, 4000])
     })
 
     it("returns at least one boundary for a zero-length range", () => {
@@ -83,14 +97,34 @@ describe("time-range", () => {
       expect(bucketBoundaries(r, 1000)).toEqual([500])
     })
 
-    it("caps pathological bucket counts at 1000", () => {
-      const r = customRange(0, 10_000_000)
-      expect(bucketBoundaries(r, 1).length).toBe(1000)
+    it("refuses a bucket size that needs more buckets than a chart draws", () => {
+      expect(() => bucketBoundaries(customRange(0, 10_000_000), 1)).toThrow(RangeError)
     })
 
     it("guards a non-positive bucket size", () => {
       const r = customRange(0, 3)
-      expect(bucketBoundaries(r, 0)).toEqual([0, 1, 2, 3])
+      expect(bucketBoundaries(r, 0)).toEqual([0, 1, 2])
+    })
+  })
+
+  describe("bucketIndex", () => {
+    const range = customRange(1000, 4000)
+    it("assigns a time to its bucket and `until` to the last one", () => {
+      expect(bucketIndex(range, 1000, 1000)).toBe(0)
+      expect(bucketIndex(range, 1000, 2999)).toBe(1)
+      expect(bucketIndex(range, 1000, 4000)).toBe(2)
+    })
+    it("puts times outside the range in no bucket", () => {
+      expect(bucketIndex(range, 1000, 999)).toBe(-1)
+      expect(bucketIndex(range, 1000, 4001)).toBe(-1)
+    })
+  })
+
+  describe("bucketWidthMs", () => {
+    it("is the full size except for the partial last bucket", () => {
+      const range = customRange(0, 3_660_000)
+      expect(bucketWidthMs(0, 300_000, range)).toBe(300_000)
+      expect(bucketWidthMs(3_600_000, 300_000, range)).toBe(60_000)
     })
   })
 

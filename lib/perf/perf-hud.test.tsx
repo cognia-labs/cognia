@@ -22,7 +22,6 @@ beforeEach(() => {
 const {
   isHudEnabledForRuntime,
   aggregate,
-  percentile,
   drainEntries,
   peek,
   MAX_ENTRIES_PER_NAME,
@@ -51,18 +50,6 @@ function withNodeEnv(value: string, fn: () => void): void {
 }
 
 describe("PerfHud helpers", () => {
-  describe("percentile", () => {
-    it("returns 0 for empty input", () => {
-      expect(percentile([], 0.5)).toBe(0)
-    })
-    it("returns p50 for an ordered list", () => {
-      expect(percentile([1, 2, 3, 4, 5], 0.5)).toBe(3)
-    })
-    it("returns p95 for an ordered list", () => {
-      expect(percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 0.95)).toBe(10)
-    })
-  })
-
   describe("aggregate", () => {
     it("strips the workflow-ai: namespace from display names", () => {
       const map = new Map<string, Array<{ duration: number; startTime: number }>>()

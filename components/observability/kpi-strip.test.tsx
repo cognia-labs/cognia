@@ -22,6 +22,7 @@ jest.mock("next-intl", () => {
 const KPIS: WindowKpis = {
   totalCost: 2.5,
   totalSpans: 164,
+  turns: { succeeded: 46, failed: 3, cancelled: 1, pending: 0, incomplete: 0 },
   errorRate: 0.061,
   cacheHitRate: 0.45,
   p95LatencyMs: 30_560,
