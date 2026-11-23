@@ -313,7 +313,7 @@ describe("outbound-jobs", () => {
         personalContext: explicitHostPersonalSinkContext("background-service"),
       },
       {
-        settings: () => ({}),
+        settings: () => ({ agentPermissions: { outboundAuthorization: "shadow" } }),
         configuredGrants: async () => [],
         listAuthKeys: async () => [],
       }
@@ -1958,4 +1958,98 @@ it("atomically enqueues a delivery child under the real parent's explicit author
   expect(
     await getDb().outboundQueue.where("conversationKey").equals("missing-parent").count()
   ).toBe(0)
+})
+
+it("atomically couples draftApproval to outboundQueue insert so rejected or expired drafts never expose a claimable job (F02, F12)", async () => {
+  const { createDraft, rejectDraft, DraftApprovalConflictError, DraftExpiredError } =
+    await import("./connector-drafts")
+  await getDb().executionRuns.add({
+    id: "draft-parent",
+    ...recordedRunMetadata("local", { runId: "draft-parent" }),
+    kind: "agent-turn",
+    sourceId: "draft-parent",
+    sessionId: "draft-session",
+    title: "Parent",
+    status: "running",
+    currentRevision: 0,
+    startedAt: 1,
+    updatedAt: 1,
+  })
+
+  // 1. Rejected draft: zero outbound jobs ever reach IndexedDB, so markSending cannot claim it.
+  const rejectedDraft = await createDraft({
+    personalExecutionRunId: "draft-parent",
+    conversationKey: "lark:a:rejected",
+    sessionId: "draft-session",
+    segments: [{ type: "text", text: "do not send" }],
+  })
+  await rejectDraft(rejectedDraft.id)
+  await expect(
+    enqueueOutbound(
+      {
+        adapterId: "a",
+        conversationKey: "lark:a:rejected",
+        source: "draft-approved",
+        request: makeRequest(),
+      },
+      {
+        executionContext: { executionRunId: "draft-parent" },
+        draftApproval: { draftId: rejectedDraft.id },
+      }
+    )
+  ).rejects.toBeInstanceOf(DraftApprovalConflictError)
+  expect(
+    await getDb().outboundQueue.where("conversationKey").equals("lark:a:rejected").count()
+  ).toBe(0)
+
+  // 2. Expired draft: flips draft to `expired` and writes zero outbound jobs.
+  const expiredDraft = await createDraft({
+    personalExecutionRunId: "draft-parent",
+    conversationKey: "lark:a:expired",
+    sessionId: "draft-session",
+    segments: [{ type: "text", text: "too late" }],
+    expiresAt: Date.now() - 1_000,
+  })
+  await expect(
+    enqueueOutbound(
+      {
+        adapterId: "a",
+        conversationKey: "lark:a:expired",
+        source: "draft-approved",
+        request: makeRequest(),
+      },
+      {
+        executionContext: { executionRunId: "draft-parent" },
+        draftApproval: { draftId: expiredDraft.id },
+      }
+    )
+  ).rejects.toBeInstanceOf(DraftExpiredError)
+  expect((await getDb().connectorDrafts.get(expiredDraft.id))?.status).toBe("expired")
+  expect(
+    await getDb().outboundQueue.where("conversationKey").equals("lark:a:expired").count()
+  ).toBe(0)
+
+  // 3. Pending valid draft: transitions to `approved` with `approvedJobId` in the same tx.
+  const validDraft = await createDraft({
+    personalExecutionRunId: "draft-parent",
+    conversationKey: "lark:a:ok",
+    sessionId: "draft-session",
+    segments: [{ type: "text", text: "send me" }],
+  })
+  const job = await enqueueOutbound(
+    {
+      adapterId: "a",
+      conversationKey: "lark:a:ok",
+      source: "draft-approved",
+      request: makeRequest(),
+    },
+    {
+      executionContext: { executionRunId: "draft-parent" },
+      draftApproval: { draftId: validDraft.id },
+    }
+  )
+  expect(await getDb().connectorDrafts.get(validDraft.id)).toMatchObject({
+    status: "approved",
+    approvedJobId: job.id,
+  })
 })

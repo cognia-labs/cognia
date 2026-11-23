@@ -127,16 +127,52 @@ describe("approveDraftRemotely", () => {
     })
   }
 
-  it("relays the approval under a draft-derived key and flips the local mirror", async () => {
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+  it("relays the approval under a deterministic draft-derived UUID and flips the local mirror (F08)", async () => {
     const draft = await seedDraft()
     const row = await approveDraftRemotely(draft.id, undefined)
+    const repeat = await approveDraftRemotely(draft.id, undefined)
 
     expect(row.command).toBe("connector_approve_draft")
-    // Derived from the draft id, so a retried approval can never produce a
-    // second outbound job on the host.
-    expect(row.idempotencyKey).toBe(`cdr-approve:${draft.id}`)
+    expect(row.idempotencyKey).toMatch(UUID_RE)
+    expect(repeat.idempotencyKey).toBe(row.idempotencyKey)
     expect(row.payload).toEqual({ draftId: draft.id })
-    expect((await getDb().connectorDrafts.get(draft.id))?.status).toBe("approved")
+    expect(await getDb().connectorDrafts.get(draft.id)).toMatchObject({
+      status: "approved",
+      relayDecision: { queueId: row.id, action: "approve", state: "awaiting_host" },
+    })
+  })
+
+  it("restores pending work on terminal relay failure or confirmed unsent withdrawal (F04)", async () => {
+    const { recordFailure, withdrawQueuedAction } = await import("@/lib/db/mobile-outbound-queue")
+    const d1 = await seedDraft()
+    const q1 = await approveDraftRemotely(d1.id, undefined)
+    const status = await recordFailure({
+      id: q1.id,
+      error: Object.assign(new Error("forbidden"), { retryable: false }),
+    })
+    expect(status).toBe("deadlettered")
+    expect((await getDb().connectorDrafts.get(d1.id))?.status).toBe("pending")
+
+    const d2 = await seedDraft()
+    const q2 = await approveDraftRemotely(d2.id, undefined)
+    expect(await withdrawQueuedAction(q2.id)).toBe("withdrawn")
+    expect((await getDb().connectorDrafts.get(d2.id))?.status).toBe("pending")
+  })
+
+  it("rejects an expired draft instead of queueing a remote approval (F02)", async () => {
+    const draft = await createDraft({
+      sessionId: SESSION,
+      conversationKey: KEY,
+      segments: [{ type: "text", text: "expired" }],
+      expiresAt: Date.now() - 1_000,
+    })
+    await expect(approveDraftRemotely(draft.id, undefined)).rejects.toMatchObject({
+      code: "draft_expired",
+    })
+    expect((await getDb().connectorDrafts.get(draft.id))?.status).toBe("expired")
+    expect(await getDb().mobileOutboundQueue.count()).toBe(0)
   })
 
   it("ships the edited segments the operator actually approved", async () => {
@@ -155,16 +191,23 @@ describe("approveDraftRemotely", () => {
 })
 
 describe("rejectDraftRemotely", () => {
-  it("relays the rejection and flips the local mirror", async () => {
+  it("relays the rejection under a deterministic UUID and flips the local mirror (F08)", async () => {
     const draft = await createDraft({
       sessionId: SESSION,
       conversationKey: KEY,
       segments: [{ type: "text", text: "draft" }],
     })
     const row = await rejectDraftRemotely(draft.id)
+    const repeat = await rejectDraftRemotely(draft.id)
     expect(row.command).toBe("connector_reject_draft")
-    expect(row.idempotencyKey).toBe(`cdr-reject:${draft.id}`)
-    expect((await getDb().connectorDrafts.get(draft.id))?.status).toBe("rejected")
+    expect(row.idempotencyKey).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+    )
+    expect(repeat.idempotencyKey).toBe(row.idempotencyKey)
+    expect(await getDb().connectorDrafts.get(draft.id)).toMatchObject({
+      status: "rejected",
+      relayDecision: { queueId: row.id, action: "reject", state: "awaiting_host" },
+    })
   })
 })
 

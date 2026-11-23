@@ -13,6 +13,54 @@ import { getDb } from "./schema"
 import { resolveSessionProjectId } from "./project-scope"
 import { publishSyncInvalidate } from "@/lib/sync/host-invalidate"
 
+export class DraftNotFoundError extends Error {
+  readonly code = "draft_not_found"
+  readonly retryable = false
+  constructor(readonly draftId: string) {
+    super(`connector draft not found: ${draftId}`)
+    this.name = "DraftNotFoundError"
+  }
+}
+
+export class DraftExpiredError extends Error {
+  readonly code = "draft_expired"
+  readonly retryable = false
+  constructor(readonly draftId: string) {
+    super(`connector draft has expired: ${draftId}`)
+    this.name = "DraftExpiredError"
+  }
+}
+
+export class DraftApprovalConflictError extends Error {
+  readonly code = "draft_not_pending"
+  readonly retryable = false
+  constructor(
+    readonly draftId: string,
+    readonly currentStatus: ConnectorDraftRow["status"],
+    readonly approvedJobId?: string
+  ) {
+    super(`connector draft ${draftId} is already ${currentStatus}`)
+    this.name = "DraftApprovalConflictError"
+  }
+}
+
+export class DraftDeliveryTargetMissingError extends Error {
+  readonly code = "draft_delivery_target_missing"
+  readonly retryable = false
+  constructor(readonly draftId: string) {
+    super(`connector draft ${draftId} has no resolvable delivery target`)
+    this.name = "DraftDeliveryTargetMissingError"
+  }
+}
+
+/** Whether a draft's TTL has elapsed at `now`. */
+export function isDraftExpired(
+  draft: Pick<ConnectorDraftRow, "expiresAt">,
+  now: number = Date.now()
+): boolean {
+  return draft.expiresAt !== undefined && draft.expiresAt <= now
+}
+
 /**
  * Companion fan-out (ADR-0131): drafts are mirrored in full to thin clients,
  * so every status write here bumps the indexed `updatedAt` (v173 sync
@@ -132,7 +180,25 @@ export async function rejectDraft(id: string): Promise<boolean> {
 }
 
 /**
- * Sweep pending drafts whose `expiresAt < now`, set their status to "expired".
+ * Atomically transition one pending draft to "expired" if its TTL has elapsed.
+ * No-op when the row is absent, already non-pending, or not yet expired.
+ */
+export async function expireDraftIfDue(id: string, now: number = Date.now()): Promise<boolean> {
+  const db = getDb()
+  let conversationKey: string | undefined
+  const expired = await db.transaction("rw", db.connectorDrafts, async () => {
+    const row = await db.connectorDrafts.get(id)
+    if (!row || row.status !== "pending" || !isDraftExpired(row, now)) return false
+    conversationKey = row.conversationKey
+    await db.connectorDrafts.update(id, { status: "expired", updatedAt: now })
+    return true
+  })
+  if (expired) invalidate(conversationKey)
+  return expired
+}
+
+/**
+ * Sweep pending drafts whose `expiresAt <= now`, set their status to "expired".
  * Runs inside one transaction and re-verifies each row is still `pending` so a
  * concurrent approval or rejection is never overwritten by a stale snapshot.
  */
@@ -142,13 +208,13 @@ export async function sweepExpired(now = Date.now()): Promise<number> {
     const expired = await db.connectorDrafts
       .where("status")
       .equals("pending")
-      .filter((r) => r.expiresAt !== undefined && r.expiresAt < now)
+      .filter((r) => isDraftExpired(r, now))
       .toArray()
     let count = 0
     for (const row of expired) {
       const fresh = await db.connectorDrafts.get(row.id)
       if (!fresh || fresh.status !== "pending") continue
-      if (fresh.expiresAt === undefined || fresh.expiresAt >= now) continue
+      if (!isDraftExpired(fresh, now)) continue
       await db.connectorDrafts.update(row.id, { status: "expired", updatedAt: now })
       count += 1
     }

@@ -160,6 +160,7 @@ describe("action.connector.forward and the outbound policy (ADR-0239)", () => {
 it("retains the Host workflow execution on a draft instead of accepting a parameter-supplied run", async () => {
   await getExecutor("action.connector.draft" as never, 1)!.execute({
     runId: "host-workflow",
+    stepId: "draft-step",
     params: {
       conversationKey: "lark:bot:oc_group",
       sessionId: "session",
@@ -168,7 +169,18 @@ it("retains the Host workflow execution on a draft instead of accepting a parame
     },
   } as never)
   expect(mockCreateDraft).toHaveBeenCalledWith(
-    expect.objectContaining({ personalExecutionRunId: "execution:workflow:host-workflow" })
+    expect.objectContaining({
+      personalExecutionRunId: "execution:workflow:host-workflow",
+      outboundPreview: expect.objectContaining({
+        conversationRef: {
+          platform: "lark",
+          adapterId: "bot",
+          channelId: "oc_group",
+        },
+        segments: [{ type: "text", text: "private draft" }],
+        metadata: { idempotencyKey: "wf-draft:host-workflow:draft-step" },
+      }),
+    })
   )
   expect(mockAssertPersonalSink).toHaveBeenCalledWith(
     { executionRunId: "execution:workflow:host-workflow" },
@@ -176,4 +188,20 @@ it("retains the Host workflow execution on a draft instead of accepting a parame
     "private draft",
     { kind: "connector-draft", conversationKey: "lark:bot:oc_group" }
   )
+})
+
+it("rejects malformed conversationKey in action.connector.draft as non-retryable (F01)", async () => {
+  await expect(
+    getExecutor("action.connector.draft" as never, 1)!.execute({
+      runId: "host-workflow",
+      params: {
+        conversationKey: "not-a-valid-key",
+        sessionId: "session",
+        content: "draft",
+      },
+    } as never)
+  ).rejects.toMatchObject({
+    retryable: false,
+    message: expect.stringContaining("malformed conversationKey"),
+  })
 })

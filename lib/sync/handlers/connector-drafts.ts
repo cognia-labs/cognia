@@ -25,17 +25,41 @@ export async function applyConnectorDraftRows(
   if (rows.length === 0) return
   const db = getDb()
   const table = db.connectorDrafts
-  await db.transaction("rw", table, async () => {
+  const queue = db.mobileOutboundQueue
+  await db.transaction("rw", table, queue, async () => {
     assertCurrent()
     const existing = await table.bulkGet(rows.map((row) => row.id))
+    const relayIds = existing
+      .map((local) => local?.relayDecision?.queueId)
+      .filter((id): id is string => typeof id === "string" && id.length > 0)
+    const relayRows = relayIds.length > 0 ? await queue.bulkGet(relayIds) : []
+    const relayById = new Map(relayIds.map((id, index) => [id, relayRows[index]]))
+    assertCurrent()
     const toWrite: ConnectorDraftRow[] = []
     rows.forEach((row, index) => {
       const local = existing[index]
       if (local && local.status !== "pending" && row.status === "pending") {
         const localAt = local.updatedAt ?? local.createdAt
         const remoteAt = row.updatedAt ?? row.createdAt
-        // Optimistic local decision newer than what the host has told us so far.
-        if (localAt >= remoteAt) return
+        const relay = local.relayDecision
+        if (relay) {
+          // F04: only an in-flight or Host-accepted relay suppresses a stale
+          // pending pull. A deadlettered, refused, withdrawn, or unconfirmed
+          // relay lets the Host's authoritative `pending` row restore work.
+          const queueRow = relayById.get(relay.queueId)
+          const relayStillHolds =
+            relay.state === "accepted" ||
+            (relay.state === "awaiting_host" &&
+              queueRow !== undefined &&
+              (queueRow.status === "pending" ||
+                queueRow.status === "sending" ||
+                queueRow.status === "failed" ||
+                queueRow.status === "sent"))
+          if (relayStillHolds && localAt >= remoteAt) return
+        } else if (localAt >= remoteAt) {
+          // Local-host decision newer than what the host has told us so far.
+          return
+        }
       }
       toWrite.push(row)
     })

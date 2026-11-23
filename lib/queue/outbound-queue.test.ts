@@ -954,6 +954,7 @@ describe("createOutboundRunner", () => {
   it("kick() returns immediately on non-mobile platforms when enforceMobile=true", async () => {
     jest.resetModules()
     jest.doMock("@/lib/capacitor/_shared", () => ({
+      ...jest.requireActual("@/lib/capacitor/_shared"),
       detectNativePlatform: () => "web",
     }))
     jest.doMock("@/lib/capacitor/network", () => ({
@@ -1265,5 +1266,31 @@ describe("outbound runner liveness", () => {
     await runner.stop()
     await sleep(120)
     expect(call).not.toHaveBeenCalled()
+  })
+
+  it("derives stable UUID wire keys for non-UUID operation keys including legacy cdr-* rows (F08)", async () => {
+    const call = jest.fn().mockResolvedValue({ ok: true })
+    const runner = createOutboundRunner({ dispatcher: { call }, enforceMobile: false, scope })
+    await enqueue({
+      command: "connector_approve_draft",
+      idempotencyKey: "cdr-approve:cdr_legacy_1",
+      payload: { draftId: "cdr_legacy_1" },
+    })
+    await enqueue({
+      command: "connector_reject_draft",
+      idempotencyKey: "cdr-reject:cdr_legacy_2",
+      payload: { draftId: "cdr_legacy_2" },
+    })
+    try {
+      await runner.kick()
+      const wireKeys = call.mock.calls.map((args) => args[2].idempotencyKey)
+      expect(wireKeys).toHaveLength(2)
+      for (const key of wireKeys) {
+        expect(key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
+      }
+      expect(new Set(wireKeys).size).toBe(2)
+    } finally {
+      await runner.stop()
+    }
   })
 })

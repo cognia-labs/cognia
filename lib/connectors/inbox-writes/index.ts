@@ -25,7 +25,7 @@ import type { OperationAvailability } from "@/lib/runtime/operation-availability
 import type { ConversationReference } from "@/types/connectors/event"
 import type { OutboundRequest } from "@/types/connectors/outbound"
 import type { MessageSegment } from "@/types/connectors/segment"
-import type { ConnectorDraftRow } from "@/lib/db/connector-types"
+import type { ConnectorDraftRow, OutboundJobRow } from "@/lib/db/connector-types"
 import {
   approveDraftLocally,
   rejectDraftLocally,
@@ -147,6 +147,8 @@ export interface ApproveInboxDraftOutcome {
   draftId: string
   /** Local route only — the enqueued outbound job. */
   jobId?: string
+  /** Local route only — current delivery status of the outbound job. */
+  deliveryStatus?: OutboundJobRow["status"]
 }
 
 /** Approve a pending draft (optionally with edited segments). */
@@ -165,7 +167,12 @@ export async function approveInboxDraft(
       },
       LOCAL_PERSON_RUN
     )
-    return { route, draftId, jobId: result.jobId }
+    return {
+      route,
+      draftId,
+      jobId: result.jobId,
+      ...(result.deliveryStatus ? { deliveryStatus: result.deliveryStatus } : {}),
+    }
   }
   await approveDraftRemotely(draftId, options.segments, { label: options.label })
   return { route, draftId }
@@ -230,6 +237,7 @@ export {
   type InboxWriteReadiness,
 } from "./use-inbox-write-route"
 export {
+  ConversationStateConflictError,
   applyConversationOverrideMutation,
   applyOptimisticOverrideMutation,
   isConversationOverrideMutation,
@@ -248,6 +256,9 @@ export {
   sendManualReplyLocally,
   approveDraftLocally,
   rejectDraftLocally,
+  DraftApprovalConflictError,
+  DraftDeliveryTargetMissingError,
+  DraftExpiredError,
   DraftNotFoundError,
   draftApprovalIdempotencyKey,
   type ManualReplyInput,

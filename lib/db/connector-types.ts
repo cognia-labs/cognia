@@ -788,6 +788,17 @@ export interface ConnectorDraftRow {
   outboundPreview?: OutboundRequest
   /** Outbound queue job id produced when this draft was approved. */
   approvedJobId?: string
+  /**
+   * Client-only optimistic relay tracking (ADR-0131). Present only on thin-client
+   * mirrors mutated via `approveDraftRemotely` / `rejectDraftRemotely`; replaced
+   * once an authoritative Host row syncs down.
+   */
+  relayDecision?: {
+    queueId: string
+    action: "approve" | "reject"
+    state: "awaiting_host" | "accepted" | "uncertain"
+    previousUpdatedAt: number
+  }
 }
 
 /**

@@ -215,14 +215,71 @@ registerNodeExecutor({
       sourceMessageId?: string
       ttlMs?: number
     }
-    const conversationKey = params.conversationKey?.trim()
+    const rawConversationKey = params.conversationKey?.trim()
     const sessionId = params.sessionId?.trim()
     const content = params.content ?? ""
-    if (!conversationKey) throw nonRetryable("action.connector.draft requires 'conversationKey'")
+    if (!rawConversationKey) throw nonRetryable("action.connector.draft requires 'conversationKey'")
     if (!sessionId) throw nonRetryable("action.connector.draft requires 'sessionId'")
     if (!content) throw nonRetryable("action.connector.draft requires non-empty 'content'")
+    const { parseConversationKey } = await import("@/types/connectors/event")
+    let parsedKey: ReturnType<typeof parseConversationKey>
+    try {
+      parsedKey = parseConversationKey(rawConversationKey)
+    } catch (err) {
+      throw nonRetryable(
+        `action.connector.draft: malformed conversationKey '${rawConversationKey}' — ` +
+          (err instanceof Error ? err.message : String(err))
+      )
+    }
+    if (!parsedKey.adapterId || !parsedKey.remoteChatId) {
+      throw nonRetryable(
+        `action.connector.draft: conversationKey '${rawConversationKey}' must name an adapter and target chat`
+      )
+    }
+    const conversationKey = rawConversationKey
+    // Resolve the delivery target independently of whether `sessionId` is an
+    // ordinary unbound workflow chat or the IM session itself (F01): reuse the
+    // bound IM session's richer `conversationRef` when one exists, validate
+    // against a mismatched session binding, and otherwise build a deliverable
+    // `conversationRef` from `parsedKey` so approval never closes with no job.
+    let conversationRef = {
+      platform: parsedKey.platform,
+      adapterId: parsedKey.adapterId,
+      channelId: parsedKey.remoteChatId,
+      ...(parsedKey.threadId ? { threadTs: parsedKey.threadId } : {}),
+    } as Parameters<typeof enqueueOutbound>[0]["request"]["conversationRef"]
+    try {
+      const [{ getDb }, { findSessionByConversationKey }] = await Promise.all([
+        import("@/lib/db/schema"),
+        import("@/lib/connectors/session-bindings"),
+      ])
+      const db = getDb()
+      if (db?.sessions) {
+        const supplied = await db.sessions.get(sessionId)
+        if (supplied?.platformBinding) {
+          if (supplied.platformBinding.conversationKey !== conversationKey) {
+            throw nonRetryable(
+              `action.connector.draft: session '${sessionId}' is bound to '${supplied.platformBinding.conversationKey}', not '${conversationKey}'`
+            )
+          }
+          conversationRef = supplied.platformBinding.conversationRef
+        } else {
+          const bound = await findSessionByConversationKey(conversationKey)
+          if (bound?.platformBinding) {
+            conversationRef = bound.platformBinding.conversationRef
+          }
+        }
+      }
+    } catch (err) {
+      if (err && typeof err === "object" && "retryable" in err && err.retryable === false) {
+        throw err
+      }
+      // Synthetic unit tests without a seeded DB still carry the parsed ref.
+    }
     const expiresAt =
       typeof params.ttlMs === "number" && params.ttlMs > 0 ? Date.now() + params.ttlMs : undefined
+    const segments = [{ type: "text" as const, text: content }]
+    const idempotencyKey = `wf-draft:${ctx.runId}:${ctx.stepId ?? "draft"}`
     await assertPersonalSink(
       { executionRunId: `execution:workflow:${ctx.runId}` },
       { kind: "host-local" },
@@ -233,9 +290,17 @@ registerNodeExecutor({
       personalExecutionRunId: `execution:workflow:${ctx.runId}`,
       conversationKey,
       sessionId,
-      segments: [{ type: "text", text: content }],
+      segments,
       sourceMessageId: params.sourceMessageId,
       expiresAt,
+      outboundPreview: {
+        conversationRef,
+        segments,
+        metadata: {
+          idempotencyKey,
+          ...(params.sourceMessageId ? { sourceMessageId: params.sourceMessageId } : {}),
+        },
+      },
     })
     return { output: { draftId: draft.id, conversationKey, sessionId } }
   },

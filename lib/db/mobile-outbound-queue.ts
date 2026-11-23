@@ -997,13 +997,55 @@ export async function offerHostStateRow(id: string): Promise<HostStateOffer | nu
   })
 }
 
+function isDraftRelayCommand(command: string): boolean {
+  return command === "connector_approve_draft" || command === "connector_reject_draft"
+}
+
+async function settleDraftRelayDecision(
+  db: CogniaDB,
+  row: MobileOutboundJobRow,
+  outcome: "accepted" | "restore_pending" | "uncertain"
+): Promise<void> {
+  if (!isDraftRelayCommand(row.command)) return
+  const draftId = row.payload.draftId
+  if (typeof draftId !== "string" || !draftId) return
+  const draft = await db.connectorDrafts.get(draftId)
+  if (!draft || draft.relayDecision?.queueId !== row.id) return
+  if (outcome === "accepted") {
+    await db.connectorDrafts.update(draftId, {
+      relayDecision: { ...draft.relayDecision, state: "accepted" },
+      updatedAt: Date.now(),
+    })
+    return
+  }
+  if (outcome === "uncertain") {
+    if (draft.relayDecision.state !== "accepted") {
+      await db.connectorDrafts.update(draftId, {
+        relayDecision: { ...draft.relayDecision, state: "uncertain" },
+      })
+    }
+    return
+  }
+  if (draft.relayDecision.state === "accepted") return
+  await db.connectorDrafts.update(draftId, {
+    status: "pending",
+    updatedAt: draft.relayDecision.previousUpdatedAt,
+    relayDecision: undefined,
+  })
+}
+
 export async function markSent(
   id: string,
   delivered: { createdEntityId?: string } = {}
 ): Promise<void> {
-  await getDb().mobileOutboundQueue.update(id, {
-    status: "sent",
-    ...(delivered.createdEntityId ? { createdEntityId: delivered.createdEntityId } : {}),
+  const db = getDb()
+  await db.transaction("rw", db.mobileOutboundQueue, db.connectorDrafts, async () => {
+    const row = await db.mobileOutboundQueue.get(id)
+    await db.mobileOutboundQueue.update(id, {
+      status: "sent",
+      ...(delivered.createdEntityId ? { createdEntityId: delivered.createdEntityId } : {}),
+    })
+    if (row) await settleDraftRelayDecision(db, row, "accepted")
   })
 }
 
@@ -1264,7 +1306,7 @@ export async function recordFailure(opts: {
   forceRetryable?: boolean
 }): Promise<MobileOutboundStatus> {
   const db = getDb()
-  return db.transaction("rw", db.mobileOutboundQueue, async () => {
+  return db.transaction("rw", db.mobileOutboundQueue, db.connectorDrafts, async () => {
     const row = await db.mobileOutboundQueue.get(opts.id)
     if (!row) return "deadlettered"
     const decision = decideNextAttempt({
@@ -1283,6 +1325,9 @@ export async function recordFailure(opts: {
     }
     if (opts.forgetOffer) delete next.offeredHostGeneration
     await db.mobileOutboundQueue.put(next)
+    if (decision.status === "deadlettered") {
+      await settleDraftRelayDecision(db, row, "restore_pending")
+    }
     return decision.status
   })
 }
@@ -1346,19 +1391,30 @@ export async function withdrawQueuedAction(
   nowMs: number = Date.now()
 ): Promise<WithdrawOutcome> {
   const db = getDb()
-  return db.transaction("rw", db.mobileOutboundQueue, async (): Promise<WithdrawOutcome> => {
-    const row = await db.mobileOutboundQueue.get(id)
-    if (!row) return "gone"
-    if (row.channel) return "not-withdrawable"
-    if (row.status === "sending") {
-      if (!isAbandonedClaim(row, nowMs)) return "in-flight"
+  return db.transaction(
+    "rw",
+    db.mobileOutboundQueue,
+    db.connectorDrafts,
+    async (): Promise<WithdrawOutcome> => {
+      const row = await db.mobileOutboundQueue.get(id)
+      if (!row) return "gone"
+      if (row.channel) return "not-withdrawable"
+      if (row.status === "sending") {
+        if (!isAbandonedClaim(row, nowMs)) return "in-flight"
+        await db.mobileOutboundQueue.delete(id)
+        await settleDraftRelayDecision(db, row, "uncertain")
+        return "withdrawn-unconfirmed"
+      }
+      if (row.status !== "pending") return "not-withdrawable"
       await db.mobileOutboundQueue.delete(id)
-      return "withdrawn-unconfirmed"
+      if (row.attempts > 0) {
+        await settleDraftRelayDecision(db, row, "uncertain")
+        return "withdrawn-unconfirmed"
+      }
+      await settleDraftRelayDecision(db, row, "restore_pending")
+      return "withdrawn"
     }
-    if (row.status !== "pending") return "not-withdrawable"
-    await db.mobileOutboundQueue.delete(id)
-    return row.attempts > 0 ? "withdrawn-unconfirmed" : "withdrawn"
-  })
+  )
 }
 
 /** A conversation send {@link withdrawUnsentHostStateMessages} took back. */

@@ -26,6 +26,9 @@ import type { ConnectorDraftRow, OutboundJobRow } from "@/lib/db/connector-types
 import type { ConversationReference } from "@/types/connectors/event"
 
 import {
+  DraftApprovalConflictError,
+  DraftDeliveryTargetMissingError,
+  DraftExpiredError,
   DraftNotFoundError,
   parseManualReplyMessageMetadata,
   adapterIdOfConversationKey,
@@ -314,9 +317,12 @@ describe("approveDraftLocally", () => {
       LOCAL_PERSON_RUN
     )
     expect(enqueueMock.mock.calls[0][0].personalContext).toEqual({ executionRunId: "private-run" })
-    expect(enqueueMock.mock.calls[0][1].executionContext).toEqual({
-      executionRunId: "private-run",
-      localAuthorization: LOCAL_PERSON_RUN,
+    expect(enqueueMock.mock.calls[0][1]).toEqual({
+      executionContext: {
+        executionRunId: "private-run",
+        localAuthorization: LOCAL_PERSON_RUN,
+      },
+      draftApproval: { draftId: draft.id },
     })
   })
 
@@ -380,12 +386,43 @@ describe("approveDraftLocally", () => {
     )
   })
 
-  it("approves without a job when no delivery target can be resolved", async () => {
+  it("refuses approval and keeps the draft pending when no delivery target can be resolved (F01)", async () => {
     const draft = await seedDraft()
-    const result = await approveDraftLocally(draft.id)
+    await expect(approveDraftLocally(draft.id)).rejects.toBeInstanceOf(
+      DraftDeliveryTargetMissingError
+    )
     expect(enqueueMock).not.toHaveBeenCalled()
-    expect(result.jobId).toBeUndefined()
+    expect((await getDb().connectorDrafts.get(draft.id))?.status).toBe("pending")
+  })
+
+  it("resolves the bound IM session by conversationKey when draft.sessionId is an unbound chat (F01)", async () => {
+    await getDb().sessions.bulkAdd([
+      { id: SESSION, title: "workflow chat", createdAt: 1, updatedAt: 1 } as never,
+      {
+        id: "im-session",
+        title: "IM chat",
+        createdAt: 2,
+        updatedAt: 2,
+        platformConversationKey: KEY,
+        platformBinding: { adapterId: ADAPTER, conversationKey: KEY, conversationRef: REF },
+      } as never,
+    ])
+    const draft = await seedDraft({ sessionId: SESSION, conversationKey: KEY })
+    const result = await approveDraftLocally(draft.id)
+    expect(result.jobId).toBeDefined()
     expect((await getDb().connectorDrafts.get(draft.id))?.status).toBe("approved")
+  })
+
+  it("expires a past-TTL pending draft instead of enqueuing it (F02)", async () => {
+    const draft = await seedDraft({ expiresAt: Date.now() - 60_000 })
+    await expect(
+      approveDraftLocally(draft.id, {
+        binding: { adapterId: ADAPTER, conversationKey: KEY, conversationRef: REF },
+      })
+    ).rejects.toBeInstanceOf(DraftExpiredError)
+    expect(enqueueMock).not.toHaveBeenCalled()
+    expect((await getDb().connectorDrafts.get(draft.id))?.status).toBe("expired")
+    expect(await getDb().outboundQueue.count()).toBe(0)
   })
 
   it("is idempotent — a replayed approval never produces a second job", async () => {
@@ -458,12 +495,13 @@ describe("approveDraftLocally", () => {
     expect(replay).toEqual({
       draftId: preparedDraft.id,
       jobId: approved.jobId,
+      deliveryStatus: "pending",
       alreadyApproved: true,
     })
     expect(enqueueMock).toHaveBeenCalledTimes(1)
   })
 
-  it("never overwrites a rejection committed while approveDraftLocally was awaiting enqueue, rolling back the queued job (F14)", async () => {
+  it("never overwrites a rejection committed while approveDraftLocally was awaiting enqueue, rolling back the queued job (F12)", async () => {
     const draft = await seedDraft()
     let releaseEnqueue!: () => void
     let enteredEnqueue!: () => void
@@ -488,8 +526,7 @@ describe("approveDraftLocally", () => {
     expect((await getDb().connectorDrafts.get(draft.id))?.status).toBe("rejected")
 
     releaseEnqueue()
-    const result = await approving
-    expect(result).toEqual({ draftId: draft.id, jobId: undefined, alreadyApproved: false })
+    await expect(approving).rejects.toBeInstanceOf(DraftApprovalConflictError)
     expect((await getDb().connectorDrafts.get(draft.id))?.status).toBe("rejected")
     expect(await getDb().outboundQueue.count()).toBe(0)
   })
@@ -556,5 +593,6 @@ it("forwards Host draft approval proof separately from persisted draft data", as
   )
   expect(enqueueMock.mock.calls.at(-1)?.[1]).toEqual({
     executionContext: { executionRunId: "", localAuthorization: LOCAL_PERSON_RUN },
+    draftApproval: { draftId: draft.id },
   })
 })

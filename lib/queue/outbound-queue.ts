@@ -401,10 +401,14 @@ export function createOutboundRunner(opts: RunnerOptions): OutboundRunner {
         firstHostStateOffer = offer.firstOffer
       }
       let idempotencyKey = row.idempotencyKey
-      // Older queue rows minted nanoids, but the host requires a UUID before
-      // dispatch. Derive a stable wire key so retries and restarts retain the
-      // same operation without changing the row's audit or HostState identity.
-      if (/^[A-Za-z0-9_-]{21}$/.test(idempotencyKey)) {
+      // Older queue rows minted nanoids and pre-F08 draft relays used
+      // `cdr-approve:<id>` / `cdr-reject:<id>`, while those host commands
+      // require a UUID before dispatch. Derive a stable wire UUID without
+      // rewriting unrelated non-UUID command keys (`workflow_step_result`, …).
+      if (
+        /^[A-Za-z0-9_-]{21}$/.test(idempotencyKey) ||
+        /^cdr-(?:approve|reject):.+/.test(idempotencyKey)
+      ) {
         idempotencyKey = await sha256Uuid(`cognia:outbound-queue:${idempotencyKey}`)
       }
       const result = await withDeadline(

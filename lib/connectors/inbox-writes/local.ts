@@ -23,7 +23,18 @@ import type { LocalPersonRun } from "@/lib/execution/acting-authority"
 import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 import type { StoredMessage, MessageReplyTo } from "@cognia/agent-config-types"
 import { enqueueGoverned } from "@/lib/connectors/delivery-gateway"
-import { approveDraft, getDraft, rejectDraft } from "@/lib/db/connector-drafts"
+import { findSessionByConversationKey } from "@/lib/connectors/session-bindings"
+import {
+  DraftApprovalConflictError,
+  DraftDeliveryTargetMissingError,
+  DraftExpiredError,
+  DraftNotFoundError,
+  approveDraft,
+  expireDraftIfDue,
+  getDraft,
+  isDraftExpired,
+  rejectDraft,
+} from "@/lib/db/connector-drafts"
 import type { ConnectorDraftRow, OutboundJobRow } from "@/lib/db/connector-types"
 import { deleteOutboundJob } from "@/lib/db/outbound-jobs"
 import { getDb } from "@/lib/db/schema"
@@ -276,18 +287,19 @@ export interface ApproveDraftLocallyOptions {
 
 export interface ApproveDraftResult {
   draftId: string
-  /** The outbound job that carries the delivery; `undefined` when no delivery target could be resolved. */
-  jobId?: string
+  /** The outbound job that carries the delivery. */
+  jobId: string
+  /** Current status of the outbound job (`pending` on fresh enqueue; may be `sent` on replay). */
+  deliveryStatus?: OutboundJobRow["status"]
   /** `true` when the draft was already approved (idempotent replay). */
   alreadyApproved: boolean
 }
 
-export class DraftNotFoundError extends Error {
-  readonly code = "draft_not_found"
-  constructor(readonly draftId: string) {
-    super(`connector draft not found: ${draftId}`)
-    this.name = "DraftNotFoundError"
-  }
+export {
+  DraftApprovalConflictError,
+  DraftDeliveryTargetMissingError,
+  DraftExpiredError,
+  DraftNotFoundError,
 }
 
 /** Stable idempotency key for the outbound job an approval produces. */
@@ -301,22 +313,35 @@ async function resolveApprovalRequest(
 ): Promise<{ adapterId: string; request: OutboundRequest } | undefined> {
   const segments = options.segments ?? draft.segments
   if (draft.outboundPreview) {
+    const adapterId = draft.outboundPreview.conversationRef?.adapterId
+    if (!adapterId) return undefined
     const request = { ...draft.outboundPreview, segments }
     request.segments = enforceTwinDisclosureFromProvenance(
       request.segments,
       request.metadata.provenance
     )
     return {
-      adapterId: draft.outboundPreview.conversationRef.adapterId,
+      adapterId,
       request,
     }
   }
+  const sessionBinding = await getDb()
+    .sessions.get(draft.sessionId)
+    .then((session) =>
+      session?.platformBinding &&
+      (!draft.conversationKey || session.platformBinding.conversationKey === draft.conversationKey)
+        ? session.platformBinding
+        : undefined
+    )
   const binding =
     options.binding ??
-    (await getDb()
-      .sessions.get(draft.sessionId)
-      .then((session) => session?.platformBinding))
-  if (!binding) return undefined
+    sessionBinding ??
+    (draft.conversationKey
+      ? await findSessionByConversationKey(draft.conversationKey).then(
+          (session) => session?.platformBinding
+        )
+      : undefined)
+  if (!binding || !binding.adapterId) return undefined
   return {
     adapterId: binding.adapterId,
     request: {
@@ -386,38 +411,79 @@ async function persistDraftApprovalLocally(
   options: ApproveDraftLocallyOptions,
   localAuthorization?: LocalPersonRun
 ): Promise<ApproveDraftResult> {
+  const now = Date.now()
   const draft = await getDraft(draftId)
   if (!draft) throw new DraftNotFoundError(draftId)
   const resolved = await resolveApprovalRequest(draft, options)
   const previewKey = resolved?.request.metadata.idempotencyKey
   const existingApprovedJob = await findApprovedDraftJob(draft, previewKey)
 
-  if (draft.status !== "pending") {
+  if (draft.status === "approved") {
+    if (!existingApprovedJob) throw new DraftDeliveryTargetMissingError(draftId)
     return {
       draftId,
-      jobId: existingApprovedJob?.id,
-      alreadyApproved: draft.status === "approved",
+      jobId: existingApprovedJob.id,
+      deliveryStatus: existingApprovedJob.status,
+      alreadyApproved: true,
     }
   }
 
-  let jobId = existingApprovedJob?.id
-  let createdNewJob = false
-  if (resolved && !existingApprovedJob) {
-    // Authorization holds (`holdOutboundForAuthorization`, reauth holds) leave a
-    // `deadlettered` row occupying the original `outboundPreview` idempotency key.
-    // Mint the approval-specific key when the preview key is already occupied so
-    // the approved delivery queues a fresh sendable job while unoccupied previews
-    // preserve their caller-supplied key.
-    const approvalKey = draftApprovalIdempotencyKey(draft)
-    const request =
-      previewKey && previewKey !== approvalKey && (await hasOccupyingOutboundRow(previewKey))
-        ? {
-            ...resolved.request,
-            metadata: { ...resolved.request.metadata, idempotencyKey: approvalKey },
-          }
-        : resolved.request
+  if (draft.status === "expired" || isDraftExpired(draft, now)) {
+    if (draft.status === "pending") await expireDraftIfDue(draftId, now)
+    throw new DraftExpiredError(draftId)
+  }
 
-    const job = await enqueueGoverned(
+  if (draft.status !== "pending") {
+    throw new DraftApprovalConflictError(draftId, draft.status)
+  }
+
+  if (existingApprovedJob) {
+    const transitioned = await approveDraft(draftId, { approvedJobId: existingApprovedJob.id })
+    if (!transitioned) {
+      const latest = await getDraft(draftId)
+      if (latest?.status === "approved") {
+        const winnerJob = (await findApprovedDraftJob(latest, previewKey)) ?? existingApprovedJob
+        return {
+          draftId,
+          jobId: winnerJob.id,
+          deliveryStatus: winnerJob.status,
+          alreadyApproved: true,
+        }
+      }
+      if (latest?.status === "expired") throw new DraftExpiredError(draftId)
+      throw new DraftApprovalConflictError(draftId, latest?.status ?? "rejected")
+    }
+    return {
+      draftId,
+      jobId: existingApprovedJob.id,
+      deliveryStatus: existingApprovedJob.status,
+      alreadyApproved: false,
+    }
+  }
+
+  // F01: never transition a draft to `approved` without a resolvable delivery
+  // target; keep it `pending` so it stays visible and recoverable.
+  if (!resolved) {
+    throw new DraftDeliveryTargetMissingError(draftId)
+  }
+
+  // Authorization holds (`holdOutboundForAuthorization`, reauth holds) leave a
+  // `deadlettered` row occupying the original `outboundPreview` idempotency key.
+  // Mint the approval-specific key when the preview key is already occupied so
+  // the approved delivery queues a fresh sendable job while unoccupied previews
+  // preserve their caller-supplied key.
+  const approvalKey = draftApprovalIdempotencyKey(draft)
+  const request =
+    previewKey && previewKey !== approvalKey && (await hasOccupyingOutboundRow(previewKey))
+      ? {
+          ...resolved.request,
+          metadata: { ...resolved.request.metadata, idempotencyKey: approvalKey },
+        }
+      : resolved.request
+
+  let job: OutboundJobRow
+  try {
+    job = await enqueueGoverned(
       {
         adapterId: resolved.adapterId,
         conversationKey: draft.conversationKey,
@@ -436,29 +502,62 @@ async function persistDraftApprovalLocally(
           executionRunId: draft.personalExecutionRunId ?? "",
           localAuthorization,
         },
+        draftApproval: { draftId },
       }
     )
-    jobId = job.id
-    createdNewJob = true
-  }
-
-  const transitioned = await approveDraft(draftId, jobId ? { approvedJobId: jobId } : undefined)
-  if (!transitioned) {
-    const latest = await getDraft(draftId)
-    if (latest?.status === "approved") {
+  } catch (error) {
+    if (error instanceof DraftApprovalConflictError && error.currentStatus === "approved") {
+      const latest = (await getDraft(draftId)) ?? draft
       const winnerJob = await findApprovedDraftJob(latest, previewKey)
-      if (createdNewJob && jobId && winnerJob && winnerJob.id !== jobId) {
-        await deleteOutboundJob(jobId)
+      if (!winnerJob) throw new DraftDeliveryTargetMissingError(draftId)
+      return {
+        draftId,
+        jobId: winnerJob.id,
+        deliveryStatus: winnerJob.status,
+        alreadyApproved: true,
       }
-      return { draftId, jobId: winnerJob?.id ?? jobId, alreadyApproved: true }
     }
-    if (createdNewJob && jobId) {
-      await deleteOutboundJob(jobId)
-    }
-    return { draftId, jobId: undefined, alreadyApproved: false }
+    throw error
   }
 
-  return { draftId, jobId, alreadyApproved: false }
+  // Production `enqueueOutboundMany` transitions `connectorDrafts` in the same
+  // IndexedDB transaction as `outboundQueue.bulkAdd` (F12). Unit tests that
+  // mock `enqueueGoverned` skip `enqueueOutboundMany`, so finalize here if the
+  // row is still `pending`.
+  const afterEnqueue = await getDraft(draftId)
+  if (afterEnqueue?.status === "pending") {
+    if (isDraftExpired(afterEnqueue)) {
+      await deleteOutboundJob(job.id)
+      await expireDraftIfDue(draftId)
+      throw new DraftExpiredError(draftId)
+    }
+    const transitioned = await approveDraft(draftId, { approvedJobId: job.id })
+    if (!transitioned) {
+      const latest = await getDraft(draftId)
+      if (latest?.status === "approved") {
+        const winnerJob = await findApprovedDraftJob(latest, previewKey)
+        if (winnerJob && winnerJob.id !== job.id) {
+          await deleteOutboundJob(job.id)
+        }
+        const resolvedWinner = winnerJob ?? job
+        return {
+          draftId,
+          jobId: resolvedWinner.id,
+          deliveryStatus: resolvedWinner.status,
+          alreadyApproved: true,
+        }
+      }
+      await deleteOutboundJob(job.id)
+      if (latest?.status === "expired") throw new DraftExpiredError(draftId)
+      throw new DraftApprovalConflictError(draftId, latest?.status ?? "rejected")
+    }
+  } else if (afterEnqueue && afterEnqueue.status !== "approved") {
+    await deleteOutboundJob(job.id)
+    if (afterEnqueue.status === "expired") throw new DraftExpiredError(draftId)
+    throw new DraftApprovalConflictError(draftId, afterEnqueue.status)
+  }
+
+  return { draftId, jobId: job.id, deliveryStatus: job.status, alreadyApproved: false }
 }
 
 /** Reject a pending draft. Idempotent — a non-pending draft is left as is. */

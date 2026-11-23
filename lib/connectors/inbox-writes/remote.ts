@@ -15,10 +15,12 @@
  * Rust ledger can replay a cached response.
  */
 
+import { stableJson } from "@/lib/account-sync/data/stable-json"
 import { enqueue } from "@/lib/db/mobile-outbound-queue"
 import type { MobileOutboundJobRow } from "@/lib/db/mobile-outbound-types"
-import { approveDraft, getDraft, rejectDraft } from "@/lib/db/connector-drafts"
+import { DraftExpiredError, isDraftExpired } from "@/lib/db/connector-drafts"
 import { getDb } from "@/lib/db/schema"
+import { sha256Uuid } from "@/lib/share/hash"
 import type { StoredMessage } from "@cognia/agent-config-types"
 import type { MessageSegment } from "@/types/connectors/segment"
 import { draftApprovalIdempotencyKey, segmentsToMessageParts, type ManualReplyInput } from "./local"
@@ -107,40 +109,111 @@ export async function sendManualReplyRemotely(
 }
 
 /**
+ * Deterministic UUID wire key for a relayed draft approval (F08). Host RPC
+ * admission requires UUID `Idempotency-Key` headers; deriving from the draft
+ * identity (and edited segments when supplied) keeps retries and restarts
+ * idempotent while avoiding request-hash collisions if an unsent approval is
+ * withdrawn and re-submitted with different text.
+ */
+export function draftApprovalRelayIdempotencyKey(
+  draftId: string,
+  segments?: readonly MessageSegment[]
+): Promise<string> {
+  const base = draftApprovalIdempotencyKey({ id: draftId })
+  const seed = segments
+    ? `cognia:inbox-relay:${base}:${stableJson(segments)}`
+    : `cognia:inbox-relay:${base}`
+  return sha256Uuid(seed)
+}
+
+/** Deterministic UUID wire key for a relayed draft rejection (F08). */
+export function draftRejectionRelayIdempotencyKey(draftId: string): Promise<string> {
+  return sha256Uuid(`cognia:inbox-relay:cdr-reject:${draftId}`)
+}
+
+/**
  * Relay a draft approval (with optional edited segments), then flip the
- * local mirror to `approved`. Idempotency key derives from the draft id so a
- * retried approval can never produce a second outbound job on the host.
+ * local mirror to `approved` with `relayDecision` tracking so a terminal
+ * refusal or confirmed unsent withdrawal restores pending work (F04).
  */
 export async function approveDraftRemotely(
   draftId: string,
   segments: MessageSegment[] | undefined,
   options: RemoteWriteOptions = {}
 ): Promise<MobileOutboundJobRow> {
-  const queueRow = await enqueue({
-    command: INBOX_WRITE_COMMANDS.approve,
-    idempotencyKey: draftApprovalIdempotencyKey({ id: draftId }),
-    label: options.label,
-    payload: { draftId, ...(segments ? { segments } : {}) },
-  })
-  const draft = await getDraft(draftId)
-  if (draft?.status === "pending") await approveDraft(draftId)
-  return queueRow
+  const idempotencyKey = await draftApprovalRelayIdempotencyKey(draftId, segments)
+  const db = getDb()
+  const now = Date.now()
+  const outcome = await db.transaction(
+    "rw",
+    db.mobileOutboundQueue,
+    db.connectorDrafts,
+    async (): Promise<{ expired: true } | { expired: false; queueRow: MobileOutboundJobRow }> => {
+      const draft = await db.connectorDrafts.get(draftId)
+      if (
+        draft?.status === "expired" ||
+        (draft?.status === "pending" && isDraftExpired(draft, now))
+      ) {
+        if (draft.status === "pending") {
+          await db.connectorDrafts.update(draftId, { status: "expired", updatedAt: now })
+        }
+        return { expired: true }
+      }
+      const queued = await enqueue({
+        command: INBOX_WRITE_COMMANDS.approve,
+        idempotencyKey,
+        label: options.label,
+        payload: { draftId, ...(segments ? { segments } : {}) },
+      })
+      if (draft?.status === "pending") {
+        await db.connectorDrafts.update(draftId, {
+          status: "approved",
+          updatedAt: now,
+          relayDecision: {
+            queueId: queued.id,
+            action: "approve",
+            state: "awaiting_host",
+            previousUpdatedAt: draft.updatedAt ?? draft.createdAt,
+          },
+        })
+      }
+      return { expired: false, queueRow: queued }
+    }
+  )
+  if (outcome.expired) throw new DraftExpiredError(draftId)
+  return outcome.queueRow
 }
 
-/** Relay a draft rejection, then flip the local mirror to `rejected`. */
+/** Relay a draft rejection, then flip the local mirror to `rejected` (F04, F08). */
 export async function rejectDraftRemotely(
   draftId: string,
   options: RemoteWriteOptions = {}
 ): Promise<MobileOutboundJobRow> {
-  const queueRow = await enqueue({
-    command: INBOX_WRITE_COMMANDS.reject,
-    idempotencyKey: `cdr-reject:${draftId}`,
-    label: options.label,
-    payload: { draftId },
+  const idempotencyKey = await draftRejectionRelayIdempotencyKey(draftId)
+  const db = getDb()
+  const now = Date.now()
+  return db.transaction("rw", db.mobileOutboundQueue, db.connectorDrafts, async () => {
+    const draft = await db.connectorDrafts.get(draftId)
+    const queued = await enqueue({
+      command: INBOX_WRITE_COMMANDS.reject,
+      idempotencyKey,
+      label: options.label,
+      payload: { draftId },
+    })
+    if (draft?.status === "pending") {
+      await db.connectorDrafts.update(draftId, {
+        status: "rejected",
+        updatedAt: now,
+        relayDecision: {
+          queueId: queued.id,
+          action: "reject",
+          state: "awaiting_host",
+          previousUpdatedAt: draft.updatedAt ?? draft.createdAt,
+        },
+      })
+    }
+    return queued
   })
-  const draft = await getDraft(draftId)
-  if (draft?.status === "pending") await rejectDraft(draftId)
-  return queueRow
 }
 
 /**
@@ -157,11 +230,24 @@ export async function mutateOverrideRemotely(
   const key = conversationKeyOfMutation(mutation)
   const release = key ? markPendingOverrideMutation(key) : () => undefined
   try {
-    // The queue row is dispatched as JSON, which deletes `undefined`-valued
-    // keys — and `undefined` is how every override editor spells "clear this
-    // field". Encoded to `null` so the clear survives the wire; the host
-    // decodes it back inside `applyConversationOverrideMutation`.
+    // Apply the optimistic mirror (and any precondition check such as F10 Undo
+    // `expectedStatus`) BEFORE persisting the durable relay row so a stale undo
+    // conflict rejects cleanly without queueing a doomed mutation. If `enqueue`
+    // itself fails (e.g. no active runtime target), enqueue first when there is
+    // no precondition so no unbacked optimistic mirror is written.
     const wireMutation = encodeOverrideMutationClears(mutation)
+    const hasPrecondition =
+      mutation.kind === "setStatus" &&
+      (mutation.expectedStatus !== undefined || mutation.expectedUpdatedAt !== undefined)
+    if (hasPrecondition) {
+      await applyOptimisticOverrideMutation(mutation)
+      return await enqueue({
+        command: INBOX_WRITE_COMMANDS.override,
+        idempotencyKey: crypto.randomUUID(),
+        label: options.label,
+        payload: { mutation: wireMutation },
+      })
+    }
     const queueRow = await enqueue({
       command: INBOX_WRITE_COMMANDS.override,
       idempotencyKey: crypto.randomUUID(),

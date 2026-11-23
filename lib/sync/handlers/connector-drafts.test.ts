@@ -61,6 +61,46 @@ describe("syncConnectorDrafts", () => {
     expect((await getDb().connectorDrafts.get("d2"))?.status).toBe("approved")
   })
 
+  it("restores the Host's pending draft when the optimistic relay deadlettered or was withdrawn, while keeping accepted relays (F04)", async () => {
+    const { setActiveRuntimeTargetContext, clearActiveRuntimeTargetContext } =
+      await import("@/lib/runtime/runtime-target-context")
+    const { approveDraftRemotely } = await import("@/lib/connectors/inbox-writes/remote")
+    const { markSent, withdrawQueuedAction } = await import("@/lib/db/mobile-outbound-queue")
+    setActiveRuntimeTargetContext("acct-f04", "host-f04")
+    try {
+      // 1. Deadlettered queue row: Host pending row restores pending work.
+      const hostDead = draft("d-dead", { status: "pending", createdAt: 1, updatedAt: 1 })
+      await getDb().connectorDrafts.put(hostDead)
+      const qDead = await approveDraftRemotely(hostDead.id, undefined)
+      await getDb().mobileOutboundQueue.update(qDead.id, {
+        status: "deadlettered",
+        attempts: 5,
+        lastError: "permission denied",
+      })
+      await applyConnectorDraftRows([hostDead])
+      expect((await getDb().connectorDrafts.get(hostDead.id))?.status).toBe("pending")
+
+      // 2. Confirmed unsent withdraw: restores pending and survives Host sync.
+      const hostWithdrawn = draft("d-withdrawn", { status: "pending", createdAt: 1, updatedAt: 1 })
+      await getDb().connectorDrafts.put(hostWithdrawn)
+      const qWithdrawn = await approveDraftRemotely(hostWithdrawn.id, undefined)
+      expect(await withdrawQueuedAction(qWithdrawn.id)).toBe("withdrawn")
+      await applyConnectorDraftRows([hostWithdrawn])
+      expect((await getDb().connectorDrafts.get(hostWithdrawn.id))?.status).toBe("pending")
+
+      // 3. Accepted (`markSent`) relay: stale pre-RPC pending pull must NOT regress it.
+      const hostAccepted = draft("d-accepted", { status: "pending", createdAt: 1, updatedAt: 1 })
+      await getDb().connectorDrafts.put(hostAccepted)
+      const qAccepted = await approveDraftRemotely(hostAccepted.id, undefined)
+      await markSent(qAccepted.id)
+      await getDb().mobileOutboundQueue.delete(qAccepted.id) // even after 24h vacuum
+      await applyConnectorDraftRows([hostAccepted])
+      expect((await getDb().connectorDrafts.get(hostAccepted.id))?.status).toBe("approved")
+    } finally {
+      clearActiveRuntimeTargetContext()
+    }
+  })
+
   it("lets a newer host row replace the optimistic status", async () => {
     await getDb().connectorDrafts.put(draft("d3", { status: "approved", updatedAt: 10 }))
     await applyConnectorDraftRows([draft("d3", { status: "expired", updatedAt: 11 })])

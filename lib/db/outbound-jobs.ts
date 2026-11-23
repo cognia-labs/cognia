@@ -34,6 +34,12 @@ import {
 import type { OutboundRequest } from "@/types/connectors/outbound"
 import type { ConnectorDeliveryStatus } from "@/types/connectors/event"
 import { recordInbound } from "./inbound-ledger"
+import {
+  DraftApprovalConflictError,
+  DraftExpiredError,
+  DraftNotFoundError,
+  isDraftExpired,
+} from "./connector-drafts"
 import { markResponded } from "./conversation-overrides"
 import { getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
@@ -222,6 +228,16 @@ export interface OutboundEnqueueOptions {
   personalDisclosureContext?: import("@/lib/execution/personal-sink").PersonalSinkContext
   signal?: AbortSignal
   executionContext?: import("@/lib/execution/acting-authority").JobExecutionContext
+  /**
+   * Atomic draft-approval guard (F02, F12): include `connectorDrafts` in the
+   * enqueue transaction, verify the draft is still `pending` and un-expired,
+   * and transition it to `approved` (`approvedJobId`) in the SAME IndexedDB
+   * transaction as `outboundQueue.bulkAdd` so no runner can ever claim a job
+   * whose draft was concurrently rejected or expired.
+   */
+  draftApproval?: {
+    draftId: string
+  }
 }
 
 export async function enqueueOutbound(
@@ -263,6 +279,7 @@ export async function enqueueOutboundMany(
     options.signal?.throwIfAborted()
 
     const tables: Table[] = [db.outboundQueue]
+    if (options.draftApproval) tables.push(db.connectorDrafts)
     if (
       options.personalDisclosureContext &&
       hasPersonalDisclosureCapability(options.personalDisclosureContext)
@@ -273,14 +290,32 @@ export async function enqueueOutboundMany(
     // Bind before the queue row becomes visible to any runner or wake.
     tables.push(db.executionRuns, db.executionRunEvents, db.notificationProjectionWork)
     let abortTransaction: (() => void) | undefined
+    type EnqueueTxOutcome =
+      | { kind: "queued"; rows: OutboundJobRow[]; draftConversationKey?: string }
+      | { kind: "draft_missing" }
+      | { kind: "draft_expired"; conversationKey: string }
+      | { kind: "draft_conflict"; draft: ConnectorDraftRow }
     // One native async scope lets Dexie track the authority admission's awaits;
     // nested async callbacks in a promise chain can outlive the queue transaction.
-    const rows = await db
-      .transaction("rw", tables, async () => {
+    const outcome = await db
+      .transaction("rw", tables, async (): Promise<EnqueueTxOutcome> => {
         const transaction = Dexie.currentTransaction!
         abortTransaction = () => transaction.abort()
         options.signal?.addEventListener("abort", abortTransaction, { once: true })
         options.signal?.throwIfAborted()
+        let draftConversationKey: string | undefined
+        if (options.draftApproval) {
+          const draft = await db.connectorDrafts.get(options.draftApproval.draftId)
+          if (!draft) return { kind: "draft_missing" }
+          if (draft.status !== "pending") {
+            return { kind: "draft_conflict", draft }
+          }
+          if (isDraftExpired(draft, now)) {
+            await db.connectorDrafts.update(draft.id, { status: "expired", updatedAt: now })
+            return { kind: "draft_expired", conversationKey: draft.conversationKey }
+          }
+          draftConversationKey = draft.conversationKey
+        }
         const newestRows = await Dexie.Promise.all(
           conversationKeys.map((conversationKey) =>
             db.outboundQueue
@@ -332,6 +367,13 @@ export async function enqueueOutboundMany(
           } satisfies OutboundJobRow
         })
         await db.outboundQueue.bulkAdd(created)
+        if (options.draftApproval && created[0]) {
+          await db.connectorDrafts.update(options.draftApproval.draftId, {
+            status: "approved",
+            approvedJobId: created[0].id,
+            updatedAt: now,
+          })
+        }
         options.signal?.throwIfAborted()
         const messages = inputs.flatMap((input, index) =>
           input.localMessage
@@ -366,7 +408,7 @@ export async function enqueueOutboundMany(
           })
         }
         await consumePersonalDisclosureForEnqueue(db, options.personalDisclosureContext, created)
-        return created
+        return { kind: "queued", rows: created, draftConversationKey }
       })
       .catch((error) => {
         // An abort during IndexedDB request construction may surface as
@@ -378,6 +420,24 @@ export async function enqueueOutboundMany(
         if (abortTransaction) options.signal?.removeEventListener("abort", abortTransaction)
       })
 
+    if (outcome.kind === "draft_missing") {
+      throw new DraftNotFoundError(options.draftApproval!.draftId)
+    }
+    if (outcome.kind === "draft_expired") {
+      publishSyncInvalidate("connectorDrafts", outcome.conversationKey)
+      throw new DraftExpiredError(options.draftApproval!.draftId)
+    }
+    if (outcome.kind === "draft_conflict") {
+      throw new DraftApprovalConflictError(
+        outcome.draft.id,
+        outcome.draft.status,
+        outcome.draft.approvedJobId
+      )
+    }
+    const { rows } = outcome
+    if (outcome.draftConversationKey) {
+      publishSyncInvalidate("connectorDrafts", outcome.draftConversationKey)
+    }
     for (const input of inputs) {
       if (input.receipt) await recordActionReviewReceiptGovernance(input.receipt)
     }
