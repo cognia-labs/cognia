@@ -14,16 +14,24 @@
  * mocks. Keep shell and viewport identical for before/after comparisons.
  *
  * What it records, and why each one:
- *   - `imageBytes`      the payload the seeder actually embedded, so heap
- *                       numbers can be read against the input rather than
- *                       against a nominal image count.
+ *   - `dataset`         the fixture version, tier and sizes, and `trigger`
+ *                       how the run was started (local, CI event, gated), so a
+ *                       result names what it measured.
+ *   - `workload`        what the seeded conversation actually carries (text,
+ *                       code and image bytes, code blocks, charts, table rows,
+ *                       tool calls; `measurePerfWorkload`). A named tier fails
+ *                       a run whose workload fell below its own: an override
+ *                       that shrinks the work must not pass the same bar.
+ *                       `CHAT_PERF_TIER=custom` takes every size from the
+ *                       environment and has no minimum and no bar.
  *   - `jsHeapUsedBytes` the headline number. Chat images are base64 `data:`
  *                       URLs inlined into `messages.parts`, so the same bytes
  *                       live in the Dexie row, the Zustand store and the DOM
  *                       attribute at once — virtualization unmounts the DOM
  *                       but cannot reclaim the strings.
  *   - `longTasks`       main-thread blocks >50ms during load and scroll: the
- *                       thing a user feels as jank.
+ *                       thing a user feels as jank. `{ supported: false }`
+ *                       where the engine has no long-task entries, never 0.
  *   - `reactCommitMs`   `workflow-ai:react:chat:list` measures emitted by
  *                       `<PerfBoundary>`. Present against `pnpm dev`; absent
  *                       against a production static export, where PerfBoundary
@@ -44,134 +52,90 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
+import {
+  CHAT_PERF_FIXTURE_VERSION,
+  resolveChatPerfTier,
+  workloadShortfall,
+  type ChatPerfTier,
+  type PerfWorkload,
+  type ResolvedChatPerfTier,
+} from "@/lib/dev/chat-perf-fixtures"
 import { bootstrapCogniaMobile, waitForPluginRuntimeReady } from "../helpers/db-reset"
 import { injectCapacitor } from "../helpers/inject-capacitor"
 
 /** The message list's scroll container. */
 const LOG = '[role="log"]'
 
-interface Tier {
-  turns: number
-  images: number
-  imageLongEdge: number
-  charts: number
-  chartNodes: number
-  tableRows: number
-  codeLines: number
+const TIER = resolveChatPerfTier(process.env)
+
+/** How this run was started, recorded with its result. */
+const TRIGGER = {
+  ci: Boolean(process.env.CI),
+  event: process.env.GITHUB_EVENT_NAME ?? null,
+  gated: process.env.CHAT_PERF_GATE === "1",
 }
 
-/**
- * Two tiers, matching the two acceptance bars: `perf` must feel smooth,
- * `robust` only has to survive. `robust` seeds Retina-sized frames — the
- * default `screenshotScaling` is off, so that IS what a computer-use run
- * puts into a session today.
- */
-const TIERS: Record<string, Tier> = {
-  perf: {
-    turns: 60,
-    images: 40,
-    imageLongEdge: 1568,
-    charts: 12,
-    chartNodes: 12,
-    tableRows: 0,
-    codeLines: 0,
-  },
-  // ADR-0127 §5 — the two seedable acceptance scenarios. The streaming
-  // (100 tok/s) and Companion-frames bars are pinned deterministically by
-  // `hooks/chat/stream-coalescing.test.ts` and
-  // `crates/cognia-companion-bus/src/event_batcher.rs`, not here.
-  "adr0127-long": {
-    // 1000 turns ⇒ 2000 messages, 40 images, 12 mermaid charts.
-    turns: 1000,
-    images: 40,
-    imageLongEdge: 1568,
-    charts: 12,
-    chartNodes: 12,
-    tableRows: 0,
-    codeLines: 0,
-  },
-  "adr0127-codeblock": {
-    // One turn carrying a ~200 KB code fence (≈ 80 chars/line × 2600 lines).
-    turns: 1,
-    images: 0,
-    imageLongEdge: 0,
-    charts: 0,
-    chartNodes: 0,
-    tableRows: 0,
-    codeLines: 2600,
-  },
-  robust: {
-    turns: 200,
-    images: 150,
-    imageLongEdge: 2560,
-    charts: 40,
-    chartNodes: 40,
-    tableRows: 5000,
-    codeLines: 10000,
-  },
+/** Which dataset a result measured: change any of these and it no longer compares. */
+function datasetOf(tier: ResolvedChatPerfTier) {
+  return { fixtureVersion: CHAT_PERF_FIXTURE_VERSION, tier: tier.name, config: tier.config }
 }
 
-const TIER_NAME = process.env.CHAT_PERF_TIER ?? "perf"
+/** Long tasks as recorded, or why there are none to read. */
+type LongTaskSummary =
+  | { supported: true; count: number; totalMs: number; worstMs: number }
+  | { supported: false }
 
-function resolveTier(): Tier {
-  const base = TIERS[TIER_NAME] ?? TIERS.perf
-  const num = (env: string | undefined, fallback: number) =>
-    env === undefined ? fallback : Number(env)
+function summarizeLongTasks(durations: number[] | null): LongTaskSummary {
+  if (durations === null) return { supported: false }
   return {
-    turns: num(process.env.CHAT_PERF_TURNS, base.turns),
-    images: num(process.env.CHAT_PERF_IMAGES, base.images),
-    imageLongEdge: num(process.env.CHAT_PERF_IMAGE_EDGE, base.imageLongEdge),
-    charts: num(process.env.CHAT_PERF_CHARTS, base.charts),
-    chartNodes: num(process.env.CHAT_PERF_CHART_NODES, base.chartNodes),
-    tableRows: num(process.env.CHAT_PERF_TABLE_ROWS, base.tableRows),
-    codeLines: num(process.env.CHAT_PERF_CODE_LINES, base.codeLines),
+    supported: true,
+    count: durations.length,
+    totalMs: Math.round(durations.reduce((sum, d) => sum + d, 0)),
+    worstMs: Math.round(Math.max(0, ...durations)),
   }
 }
 
 declare global {
   interface Window {
-    /** Long-task durations collected since the document loaded. */
-    __chatPerfLongTasks?: number[]
-    /** Cumulative layout-shift score since the observer started. */
-    __chatPerfLayoutShift?: number
+    /** Long-task durations since the document loaded; `null` where unsupported. */
+    __chatPerfLongTasks?: number[] | null
+    /** Cumulative layout-shift score since the observer started; `null` where unsupported. */
+    __chatPerfLayoutShift?: number | null
   }
 }
 
 /**
  * Install the long-task observer before any app code runs. `longtask` is
- * Chromium-only; the try/catch keeps the script harmless on WebKit, where the
- * spec simply reports an empty list.
+ * Chromium-only: elsewhere the list stays `null`, which the snapshot reports
+ * as unsupported. An empty list would read as a jank-free run (audit F16).
  */
 async function observeLongTasks(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    window.__chatPerfLongTasks = []
-    try {
-      new PerformanceObserver((list) => {
-        for (const entry of list.getEntries()) window.__chatPerfLongTasks!.push(entry.duration)
-      }).observe({ entryTypes: ["longtask"] })
-    } catch {
-      // Unsupported engine — the snapshot records zero long tasks.
-    }
+    window.__chatPerfLongTasks = null
+    if (!PerformanceObserver.supportedEntryTypes?.includes("longtask")) return
+    const durations: number[] = []
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) durations.push(entry.duration)
+    }).observe({ type: "longtask" })
+    window.__chatPerfLongTasks = durations
   })
 }
 
-async function readLongTasks(page: Page): Promise<number[]> {
-  return page.evaluate(() => window.__chatPerfLongTasks ?? [])
+async function readLongTasks(page: Page): Promise<number[] | null> {
+  return page.evaluate(() => window.__chatPerfLongTasks ?? null)
 }
 
-/** Cumulative layout shift, collected like long tasks. Chromium-only. */
+/** Cumulative layout shift, collected like long tasks. Chromium-only; `null` elsewhere. */
 async function observeLayoutShift(page: Page): Promise<void> {
   await page.addInitScript(() => {
+    window.__chatPerfLayoutShift = null
+    if (!PerformanceObserver.supportedEntryTypes?.includes("layout-shift")) return
     window.__chatPerfLayoutShift = 0
-    try {
-      new PerformanceObserver((list) => {
-        for (const entry of list.getEntries() as Array<PerformanceEntry & { value: number }>) {
-          window.__chatPerfLayoutShift! += entry.value
-        }
-      }).observe({ type: "layout-shift", buffered: false })
-    } catch {
-      // Unsupported engine — the snapshot records zero shift.
-    }
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries() as Array<PerformanceEntry & { value: number }>) {
+        window.__chatPerfLayoutShift! += entry.value
+      }
+    }).observe({ type: "layout-shift", buffered: false })
   })
 }
 
@@ -330,9 +294,9 @@ async function measureScroll(
  */
 async function openSeededConversation(
   page: Page,
-  tier: Tier
+  tier: ChatPerfTier
 ): Promise<{
-  seeded: { sessionId: string; messageIds: string[]; imageBytes: number }
+  seeded: { sessionId: string; messageIds: string[]; workload: PerfWorkload }
   seedMs: number
   openMs: number
 }> {
@@ -380,6 +344,18 @@ async function openSeededConversation(
   return { seeded, seedMs, openMs }
 }
 
+/**
+ * Fail a named tier's run whose seeded workload is smaller than the tier's own.
+ * Called after the result is written, so a refused run still shows its numbers.
+ */
+function expectTierWorkload(workload: PerfWorkload): void {
+  if (!TIER.minimum) return
+  expect(
+    workloadShortfall(workload, TIER.minimum),
+    `${TIER.name} tier seeded less than its own workload; use CHAT_PERF_TIER=custom for smaller runs`
+  ).toEqual([])
+}
+
 test.describe("chat render performance", () => {
   test.skip(
     process.env.CHAT_PERF_BENCH !== "1",
@@ -387,43 +363,37 @@ test.describe("chat render performance", () => {
   )
   test.describe.configure({ mode: "serial" })
 
-  test(`@perf image- and chart-heavy conversation (${TIER_NAME} tier)`, async ({
+  test(`@perf image- and chart-heavy conversation (${TIER.name} tier)`, async ({
     page,
   }, testInfo) => {
-    const tier = resolveTier()
     // Seeding alone encodes `images` full-noise frames in page context.
     test.setTimeout(600_000)
 
     await observeLongTasks(page)
-    const { seeded, seedMs, openMs } = await openSeededConversation(page, tier)
+    const { seeded, seedMs, openMs } = await openSeededConversation(page, TIER.config)
 
     // 40 screens: enough to traverse the perf tier end to end and to get well
     // into the robustness tier, at a fixed cost per step.
     const scroll = await measureScroll(page, 40, seeded.messageIds)
-    const longTasks = await readLongTasks(page)
     const snapshot = {
-      tier: TIER_NAME,
+      dataset: datasetOf(TIER),
+      trigger: TRIGGER,
       project: testInfo.project.name,
       shell: process.env.CHAT_PERF_SHELL === "web" ? "web" : "capacitor-mock",
       repeat: testInfo.repeatEachIndex,
-      config: tier,
-      messages: seeded.messageIds.length,
-      imageBytes: seeded.imageBytes,
+      workload: seeded.workload,
+      minimumWorkload: TIER.minimum,
       seedMs,
       openMs,
       jsHeapUsedBytes: await readJsHeap(page),
       reactCommits: await readReactCommits(page),
-      longTasks: {
-        count: longTasks.length,
-        totalMs: Math.round(longTasks.reduce((sum, d) => sum + d, 0)),
-        worstMs: Math.round(Math.max(0, ...longTasks)),
-      },
+      longTasks: summarizeLongTasks(await readLongTasks(page)),
       scroll,
     }
 
     const out = resolve(
       process.cwd(),
-      `test-results/chat-render-perf-${TIER_NAME}-${testInfo.project.name}-${testInfo.repeatEachIndex}.json`
+      `test-results/chat-render-perf-${TIER.name}-${testInfo.project.name}-${testInfo.repeatEachIndex}.json`
     )
     mkdirSync(dirname(out), { recursive: true })
     writeFileSync(out, JSON.stringify(snapshot, null, 2))
@@ -435,9 +405,11 @@ test.describe("chat render performance", () => {
     // without opening the JSON file.
     console.log("[chat-render-perf]", JSON.stringify(snapshot))
 
-    // The only unconditional assertions are robustness invariants — timings
-    // are reported, never gated by default, because they move with the machine.
-    expect(snapshot.messages).toBeGreaterThan(0)
+    // The only unconditional assertions are the workload and robustness
+    // invariants — timings are reported, never gated by default, because they
+    // move with the machine.
+    expectTierWorkload(seeded.workload)
+    expect(seeded.workload.messages).toBeGreaterThan(0)
     expect(scroll.samples).toBeGreaterThan(0)
     // Survived the sweep: the list is still mounted and still has rows.
     await expect(page.locator(`${LOG} [data-msg-id]`).first()).toBeVisible()
@@ -458,28 +430,32 @@ test.describe("chat render performance", () => {
 
     // ADR-0127 §5 bars — opt-in (`CHAT_PERF_GATE=1`) so a laptop can gate a
     // local run without turning CI-machine variance into red builds.
-    if (process.env.CHAT_PERF_GATE === "1") {
-      const bar = ADR0127_BARS[TIER_NAME]
+    if (TRIGGER.gated) {
+      const bar = ADR0127_BARS[TIER.name]
       if (bar) {
         if (bar.openMs !== undefined) expect(openMs).toBeLessThan(bar.openMs)
-        if (bar.longTaskTotalMs !== undefined) {
-          expect(snapshot.longTasks.totalMs).toBeLessThan(bar.longTaskTotalMs)
-        }
-        if (bar.longTaskWorstMs !== undefined) {
-          expect(snapshot.longTasks.worstMs).toBeLessThan(bar.longTaskWorstMs)
+        if (bar.longTaskTotalMs !== undefined || bar.longTaskWorstMs !== undefined) {
+          // A bar this engine cannot measure fails rather than passing on 0.
+          const longTasks = snapshot.longTasks
+          expect(longTasks.supported, "this engine reports no long tasks").toBe(true)
+          if (longTasks.supported && bar.longTaskTotalMs !== undefined) {
+            expect(longTasks.totalMs).toBeLessThan(bar.longTaskTotalMs)
+          }
+          if (longTasks.supported && bar.longTaskWorstMs !== undefined) {
+            expect(longTasks.worstMs).toBeLessThan(bar.longTaskWorstMs)
+          }
         }
       }
     }
   })
 
-  test(`@perf streaming and typing (${TIER_NAME} tier)`, async ({ page }, testInfo) => {
-    const tier = resolveTier()
+  test(`@perf streaming and typing (${TIER.name} tier)`, async ({ page }, testInfo) => {
     const streamChars = Number(process.env.CHAT_PERF_STREAM_CHARS ?? 20_000)
     test.setTimeout(900_000)
 
     await observeLongTasks(page)
     await observeLayoutShift(page)
-    const { seeded, openMs } = await openSeededConversation(page, tier)
+    const { seeded, openMs } = await openSeededConversation(page, TIER.config)
     // Open at the tail, where a reply streams in.
     await page.goto(`/?session=${seeded.sessionId}`, { waitUntil: "domcontentloaded" })
     await expect(
@@ -488,10 +464,10 @@ test.describe("chat render performance", () => {
     await page.waitForFunction(() => typeof window.__cogniaStreamReply === "function")
 
     const boundaries = ["chat:list", "chat:message", "chat:composer"]
-    const longTasksBefore = (await readLongTasks(page)).length
+    const longTasksBefore = (await readLongTasks(page))?.length ?? 0
     await page.evaluate(() => {
       performance.clearMeasures()
-      window.__chatPerfLayoutShift = 0
+      if (window.__chatPerfLayoutShift !== null) window.__chatPerfLayoutShift = 0
     })
     const stream = await page.evaluate(
       async ({ sessionId, chars, selector }) => {
@@ -514,13 +490,16 @@ test.describe("chat render performance", () => {
           p95FrameMs: Math.round(sorted[Math.floor(sorted.length * 0.95)] ?? 0),
           worstFrameMs: Math.round(sorted.at(-1) ?? 0),
           transcriptDomBytes: document.querySelector(selector)?.innerHTML.length ?? 0,
-          layoutShift: Math.round((window.__chatPerfLayoutShift ?? 0) * 1000) / 1000,
+          layoutShift:
+            window.__chatPerfLayoutShift == null
+              ? null
+              : Math.round(window.__chatPerfLayoutShift * 1000) / 1000,
         }
       },
       { sessionId: seeded.sessionId, chars: streamChars, selector: LOG }
     )
     const streamCommits = await readBoundaryCommits(page, boundaries)
-    const streamLongTasks = (await readLongTasks(page)).slice(longTasksBefore)
+    const streamLongTasks = (await readLongTasks(page))?.slice(longTasksBefore) ?? null
 
     // 50 keystrokes into the docked Composer.
     const composer = page.getByRole("textbox", { name: /message/i }).first()
@@ -534,19 +513,17 @@ test.describe("chat render performance", () => {
     const perFrame = (commits: { count: number } | null) =>
       commits ? Math.round((commits.count / Math.max(1, stream.frames)) * 100) / 100 : null
     const snapshot = {
-      tier: TIER_NAME,
+      dataset: datasetOf(TIER),
+      trigger: TRIGGER,
       project: testInfo.project.name,
       shell: process.env.CHAT_PERF_SHELL === "web" ? "web" : "capacitor-mock",
-      messages: seeded.messageIds.length,
+      workload: seeded.workload,
+      minimumWorkload: TIER.minimum,
       openMs,
       streamChars,
       stream: {
         ...stream,
-        longTasks: {
-          count: streamLongTasks.length,
-          totalMs: Math.round(streamLongTasks.reduce((sum, d) => sum + d, 0)),
-          worstMs: Math.round(Math.max(0, ...streamLongTasks)),
-        },
+        longTasks: summarizeLongTasks(streamLongTasks),
         commits: streamCommits,
         commitsPerFrame: Object.fromEntries(
           boundaries.map((id) => [id, perFrame(streamCommits[id] ?? null)])
@@ -565,7 +542,7 @@ test.describe("chat render performance", () => {
 
     const out = resolve(
       process.cwd(),
-      `test-results/chat-render-perf-stream-${TIER_NAME}-${testInfo.project.name}.json`
+      `test-results/chat-render-perf-stream-${TIER.name}-${testInfo.project.name}.json`
     )
     mkdirSync(dirname(out), { recursive: true })
     writeFileSync(out, JSON.stringify(snapshot, null, 2))
@@ -575,7 +552,8 @@ test.describe("chat render performance", () => {
     })
     console.log("[chat-render-perf-stream]", JSON.stringify(snapshot))
 
-    // Robustness only: the reply landed and the transcript kept its history.
+    // Workload and robustness only: the reply landed and the transcript kept its history.
+    expectTierWorkload(seeded.workload)
     expect(stream.frames).toBeGreaterThan(0)
     await expect(page.locator(`${LOG} [data-msg-id^="stream-reply-"]`)).toBeVisible()
     await expect(composer).toHaveValue(/x{50}/)

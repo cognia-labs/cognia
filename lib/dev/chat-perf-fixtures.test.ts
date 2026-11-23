@@ -8,7 +8,10 @@ import {
   createNoiseImageDataUrl,
   dataUrlMediaType,
   imageDimensions,
+  measurePerfWorkload,
+  resolveChatPerfTier,
   streamReplyFrames,
+  workloadShortfall,
   type SeededPerfMessage,
 } from "./chat-perf-fixtures"
 
@@ -59,13 +62,16 @@ describe("buildPerfConversation", () => {
   })
 
   it("spreads images across assistant turns and reports their byte total", () => {
-    const { messages, imageBytes } = build({ turns: 2, media: { images: 4 } })
+    const { messages } = build({ turns: 2, media: { images: 4 } })
 
     const first = partsOf(messages, "seed-a-0").filter((p) => p.type === "file")
     const second = partsOf(messages, "seed-a-1").filter((p) => p.type === "file")
     expect(first).toHaveLength(2)
     expect(second).toHaveLength(2)
-    expect(imageBytes).toBe([0, 1, 2, 3].reduce((sum, index) => sum + makeImage(index).length, 0))
+    expect(measurePerfWorkload(messages)).toMatchObject({
+      images: 4,
+      imageBytes: [0, 1, 2, 3].reduce((sum, index) => sum + makeImage(index).length, 0),
+    })
   })
 
   it("gives each image the file-part shape the renderer collects into the gallery", () => {
@@ -90,10 +96,10 @@ describe("buildPerfConversation", () => {
   })
 
   it("drops media when there are no turns to carry it", () => {
-    const { messages, imageBytes } = build({ turns: 0, media: { images: 3, charts: 2 } })
+    const { messages } = build({ turns: 0, media: { images: 3, charts: 2 } })
 
     expect(messages).toEqual([])
-    expect(imageBytes).toBe(0)
+    expect(measurePerfWorkload(messages)).toMatchObject({ images: 0, imageBytes: 0 })
   })
 
   it("scatters mermaid fences across assistant turns", () => {
@@ -158,6 +164,93 @@ describe("buildPerfConversation", () => {
     const times = messages.map((m) => m.metadata.createdAt)
     expect(times).toEqual([...times].sort((a, b) => a - b))
     expect(new Set(times).size).toBe(times.length)
+  })
+})
+
+describe("measurePerfWorkload", () => {
+  it("counts what the conversation carries, by kind", () => {
+    const { messages } = build({
+      turns: 2,
+      media: { images: 3, charts: 2, chartNodes: 3, tableRows: 4, codeLines: 5, toolCalls: 6 },
+    })
+    const workload = measurePerfWorkload(messages)
+    expect(workload).toMatchObject({
+      messages: 10,
+      images: 3,
+      charts: 2,
+      codeBlocks: 1,
+      codeBytes: new TextEncoder().encode(buildCodeBlock(5)).length,
+      tableRows: 4,
+      toolCalls: 6,
+    })
+    expect(workload.textBytes).toBeGreaterThan(workload.codeBytes)
+  })
+
+  it("names every field that fell below a minimum, never image bytes", () => {
+    const minimum = measurePerfWorkload(build({ media: { images: 2, codeLines: 10 } }).messages)
+    const smaller = measurePerfWorkload(build({ media: { images: 2 } }).messages)
+    expect(workloadShortfall(smaller, minimum)).toEqual([
+      `messages ${smaller.messages} < ${minimum.messages}`,
+      `textBytes ${smaller.textBytes} < ${minimum.textBytes}`,
+      "codeBlocks 0 < 1",
+      `codeBytes 0 < ${minimum.codeBytes}`,
+    ])
+    expect(workloadShortfall({ ...minimum, imageBytes: 0 }, minimum)).toEqual([])
+  })
+})
+
+describe("resolveChatPerfTier", () => {
+  it("measures a named tier's own workload as its minimum", () => {
+    const tier = resolveChatPerfTier({ CHAT_PERF_TIER: "adr0127-codeblock" })
+    expect(tier.name).toBe("adr0127-codeblock")
+    expect(tier.config.codeLines).toBe(2600)
+    // The ~200 KB fence the ADR-0127 code-block bar is written against.
+    expect(tier.minimum).toMatchObject({ codeBlocks: 1 })
+    expect(tier.minimum!.codeBytes).toBeGreaterThan(180_000)
+  })
+
+  it("refuses a run whose override removed the tier's code block (audit A13)", () => {
+    const tier = resolveChatPerfTier({
+      CHAT_PERF_TIER: "adr0127-codeblock",
+      CHAT_PERF_CODE_LINES: "0",
+    })
+    const seeded = measurePerfWorkload(
+      buildPerfConversation({
+        sessionId: "s",
+        turns: tier.config.turns,
+        media: tier.config,
+        makeImage,
+        baseTime: 0,
+      }).messages
+    )
+    expect(workloadShortfall(seeded, tier.minimum!)).toEqual(
+      expect.arrayContaining(["codeBlocks 0 < 1", `codeBytes 0 < ${tier.minimum!.codeBytes}`])
+    )
+  })
+
+  it("lets an override grow a tier without a shortfall", () => {
+    const tier = resolveChatPerfTier({ CHAT_PERF_TIER: "perf", CHAT_PERF_TURNS: "80" })
+    const seeded = measurePerfWorkload(
+      buildPerfConversation({
+        sessionId: "s",
+        turns: tier.config.turns,
+        media: tier.config,
+        makeImage,
+        baseTime: 0,
+      }).messages
+    )
+    expect(workloadShortfall(seeded, tier.minimum!)).toEqual([])
+  })
+
+  it("has no minimum for a custom tier, and rejects an unknown tier or a bad size", () => {
+    expect(resolveChatPerfTier({ CHAT_PERF_TIER: "custom", CHAT_PERF_TURNS: "3" })).toMatchObject({
+      name: "custom",
+      config: { turns: 3, images: 0 },
+      minimum: null,
+    })
+    expect(() => resolveChatPerfTier({ CHAT_PERF_TIER: "fast" })).toThrow(/Unknown CHAT_PERF_TIER/)
+    expect(() => resolveChatPerfTier({ CHAT_PERF_TURNS: "-1" })).toThrow(/non-negative integer/)
+    expect(resolveChatPerfTier({}).name).toBe("perf")
   })
 })
 

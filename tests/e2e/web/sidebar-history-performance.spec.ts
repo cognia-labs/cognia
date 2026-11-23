@@ -10,6 +10,8 @@ import { resetCogniaDb, setCogniaSettings, waitForTestGlobals } from "../helpers
 
 // The sidebar has no existing large-history browser workload. Seed only this
 // disposable browser context; exercise the real model, Dexie and row renderer.
+// The evidence each test writes names its dataset and sample count; it is
+// recorded for comparison and gated by no budget.
 test("@critical sidebar preserves natural title order across a large history", async ({ page }) => {
   test.setTimeout(180_000)
   await page.goto("/")
@@ -92,7 +94,18 @@ test("@critical sidebar preserves natural title order across a large history", a
   expect(titles.slice(0, 10).map((title) => title.trim())).toEqual(
     Array.from({ length: 10 }, (_, index) => `History ${index}`)
   )
-  const evidence = { samples, mountedRows: await list.locator("li").count(), conversations: 1000 }
+  const evidence = {
+    dataset: {
+      id: "sidebar-history/local-titles/v1",
+      conversations: 1000,
+      titles: "History 0..999",
+      sort: "unread → title",
+    },
+    // The first switch warms the list and is discarded.
+    sampleCount: samples.length,
+    samples,
+    mountedRows: await list.locator("li").count(),
+  }
   if (process.env.SIDEBAR_PERF_OUTPUT) {
     writeFileSync(process.env.SIDEBAR_PERF_OUTPUT, JSON.stringify(evidence, null, 2))
   }
@@ -277,15 +290,24 @@ test("@critical paired web sidebar receives complete recent-first history over H
     await page.keyboard.press("End")
     await expect(list.getByRole("button", { name: "Remote history 0", exact: true })).toBeFocused()
     expect((await remoteTitles()).at(-1)).toBe("Remote history 0")
+    const evidence = {
+      dataset: {
+        id: "sidebar-history/paired-http/v1",
+        conversations: rows.length,
+        titles: "Remote history 0..999",
+      },
+      sampleCount: responses.length,
+      responses,
+    }
     if (process.env.SIDEBAR_PERF_OUTPUT) {
       writeFileSync(
         `${process.env.SIDEBAR_PERF_OUTPUT}.http.json`,
-        JSON.stringify(responses, null, 2)
+        JSON.stringify(evidence, null, 2)
       )
     }
     await page.screenshot({ path: test.info().outputPath("sidebar-paired-http.png") })
     await test.info().attach("paired-sidebar-http", {
-      body: JSON.stringify(responses, null, 2),
+      body: JSON.stringify(evidence, null, 2),
       contentType: "application/json",
     })
   } finally {

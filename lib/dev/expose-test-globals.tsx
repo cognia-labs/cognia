@@ -22,7 +22,7 @@ import type { AgentTeamExecutionConstraints } from "@/types/agent/agent-team-run
 import type { OutboundJobRow, ConnectorAuditRow } from "@/lib/db/connector-types"
 import type { MobileOutboundCommand, MobileOutboundJobRow } from "@/lib/db/mobile-outbound-types"
 import type { SeededWorkflowKind } from "./workflow-fixtures"
-import type { ChatPerfMediaOptions } from "./chat-perf-fixtures"
+import type { ChatPerfMediaOptions, PerfWorkload } from "./chat-perf-fixtures"
 import type { StagedConversation, StagedConversationScript } from "./demo-stage-seed"
 import type { ExecutionRun, RunEvent } from "@/types/execution/run"
 import type { E2EIssueFixtures } from "./issue-fixtures"
@@ -117,7 +117,12 @@ declare global {
       turns: number
       title?: string
       media?: ChatPerfMediaOptions
-    }) => Promise<{ sessionId: string; messageIds: string[]; imageBytes: number }>
+    }) => Promise<{
+      sessionId: string
+      messageIds: string[]
+      /** What the conversation actually carries (`measurePerfWorkload`). */
+      workload: PerfWorkload
+    }>
     /**
      * Play one assistant reply into the live chat store of an open session, one
      * commit per animation frame (the stream coalescer's cadence), as a
@@ -682,14 +687,14 @@ export function ExposeTestGlobals(): null {
         window.__cogniaSeedConversation = async (draft) => {
           const { createSession } = await import("@/lib/db/sessions")
           const { persistMessages } = await import("@/lib/db/messages")
-          const { buildPerfConversation, createNoiseImageDataUrl } =
+          const { buildPerfConversation, createNoiseImageDataUrl, measurePerfWorkload } =
             await import("./chat-perf-fixtures")
           const session = await createSession({
             title: draft.title ?? "Anchors spec",
             programmaticCreator: "dev-fixture",
           })
           const longEdge = draft.media?.imageLongEdge ?? 1568
-          const { messages, imageBytes } = buildPerfConversation({
+          const { messages } = buildPerfConversation({
             sessionId: session.id,
             turns: draft.turns,
             media: draft.media,
@@ -697,7 +702,11 @@ export function ExposeTestGlobals(): null {
             baseTime: Date.now(),
           })
           await persistMessages(session.id, messages as never)
-          return { sessionId: session.id, messageIds: messages.map((m) => m.id), imageBytes }
+          return {
+            sessionId: session.id,
+            messageIds: messages.map((m) => m.id),
+            workload: measurePerfWorkload(messages),
+          }
         }
 
         window.__cogniaStreamReply = async ({ sessionId, chars, deltaChars = 20 }) => {

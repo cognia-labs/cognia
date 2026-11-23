@@ -53,8 +53,6 @@ export interface BuildPerfConversationInput {
 
 export interface BuildPerfConversationResult {
   messages: SeededPerfMessage[]
-  /** Total bytes of image payload embedded in the conversation. */
-  imageBytes: number
 }
 
 /**
@@ -94,7 +92,6 @@ export function buildPerfConversation({
   } = media
 
   const messages: SeededPerfMessage[] = []
-  let imageBytes = 0
   let clock = baseTime
 
   // Spread N artifacts over `turns` assistant turns as evenly as possible:
@@ -132,7 +129,6 @@ export function buildPerfConversation({
     const [imgFrom, imgTo] = spread(images, turn)
     for (let i = imgFrom; i < imgTo; i++) {
       const url = makeImage(i)
-      imageBytes += url.length
       parts.push({
         type: "file",
         url,
@@ -203,7 +199,220 @@ export function buildPerfConversation({
     })
   }
 
-  return { messages, imageBytes }
+  return { messages }
+}
+
+/**
+ * The work one benchmark conversation actually carries, counted off its
+ * messages. A result reports this beside its timings, and a named tier refuses
+ * a run whose workload fell below the tier's own (audit A13): shrinking a code
+ * block from 185 KB to nothing used to pass the same bar.
+ */
+export interface PerfWorkload {
+  messages: number
+  /** UTF-8 bytes of every text part, fences included. */
+  textBytes: number
+  /** Fenced code blocks other than mermaid, and their body bytes. */
+  codeBlocks: number
+  codeBytes: number
+  /** Mermaid fences. */
+  charts: number
+  /** Data rows of every Markdown table. */
+  tableRows: number
+  images: number
+  /** Bytes of image payload embedded; depends on the encoder, so never a minimum. */
+  imageBytes: number
+  toolCalls: number
+}
+
+const FENCE = /```([\w-]*)\n([\s\S]*?)\n```/g
+const utf8 = new TextEncoder()
+
+/** Data rows of the Markdown tables in `text`: each table minus header and separator. */
+function tableRowsOf(text: string): number {
+  let rows = 0
+  let run = 0
+  for (const line of [...text.split("\n"), ""]) {
+    if (line.startsWith("|")) {
+      run += 1
+      continue
+    }
+    if (run >= 2) rows += run - 2
+    run = 0
+  }
+  return rows
+}
+
+export function measurePerfWorkload(messages: readonly SeededPerfMessage[]): PerfWorkload {
+  const workload: PerfWorkload = {
+    messages: messages.length,
+    textBytes: 0,
+    codeBlocks: 0,
+    codeBytes: 0,
+    charts: 0,
+    tableRows: 0,
+    images: 0,
+    imageBytes: 0,
+    toolCalls: 0,
+  }
+  for (const message of messages) {
+    for (const part of message.parts) {
+      if (part.type === "text" && typeof part.text === "string") {
+        workload.textBytes += utf8.encode(part.text).length
+        workload.tableRows += tableRowsOf(part.text)
+        for (const [, language, body] of part.text.matchAll(FENCE)) {
+          if (language === "mermaid") {
+            workload.charts += 1
+          } else {
+            workload.codeBlocks += 1
+            workload.codeBytes += utf8.encode(body).length
+          }
+        }
+      } else if (part.type === "file" && typeof part.url === "string") {
+        workload.images += 1
+        workload.imageBytes += part.url.length
+      } else if (typeof part.type === "string" && part.type.startsWith("tool-")) {
+        workload.toolCalls += 1
+      }
+    }
+  }
+  return workload
+}
+
+/** The workload fields where `actual` falls below `minimum`, as `field actual < minimum`. */
+export function workloadShortfall(actual: PerfWorkload, minimum: PerfWorkload): string[] {
+  return (Object.keys(minimum) as Array<keyof PerfWorkload>)
+    .filter((field) => field !== "imageBytes" && actual[field] < minimum[field])
+    .map((field) => `${field} ${actual[field]} < ${minimum[field]}`)
+}
+
+/** Bumped whenever a builder here changes what a tier seeds. */
+export const CHAT_PERF_FIXTURE_VERSION = 1
+
+export interface ChatPerfTier {
+  turns: number
+  images: number
+  imageLongEdge: number
+  charts: number
+  chartNodes: number
+  tableRows: number
+  codeLines: number
+}
+
+/**
+ * The benchmark's named tiers, matching the acceptance bars: `perf` must feel
+ * smooth, `robust` only has to survive. `robust` seeds Retina-sized frames —
+ * the default `screenshotScaling` is off, so that IS what a computer-use run
+ * puts into a session today. `custom` has no tier of its own: every size comes
+ * from the environment, and nothing is held to a bar or a minimum.
+ */
+export const CHAT_PERF_TIERS: Record<string, ChatPerfTier> = {
+  perf: {
+    turns: 60,
+    images: 40,
+    imageLongEdge: 1568,
+    charts: 12,
+    chartNodes: 12,
+    tableRows: 0,
+    codeLines: 0,
+  },
+  // ADR-0127 §5 — the two seedable acceptance scenarios. The streaming
+  // (100 tok/s) and Companion-frames bars are pinned deterministically by
+  // `hooks/chat/stream-coalescing.test.ts` and
+  // `crates/cognia-companion-bus/src/event_batcher.rs`, not here.
+  "adr0127-long": {
+    // 1000 turns ⇒ 2000 messages, 40 images, 12 mermaid charts.
+    turns: 1000,
+    images: 40,
+    imageLongEdge: 1568,
+    charts: 12,
+    chartNodes: 12,
+    tableRows: 0,
+    codeLines: 0,
+  },
+  "adr0127-codeblock": {
+    // One turn carrying a ~200 KB code fence (≈ 80 chars/line × 2600 lines).
+    turns: 1,
+    images: 0,
+    imageLongEdge: 0,
+    charts: 0,
+    chartNodes: 0,
+    tableRows: 0,
+    codeLines: 2600,
+  },
+  robust: {
+    turns: 200,
+    images: 150,
+    imageLongEdge: 2560,
+    charts: 40,
+    chartNodes: 40,
+    tableRows: 5000,
+    codeLines: 10000,
+  },
+}
+
+export const CUSTOM_CHAT_PERF_TIER = "custom"
+
+const ZERO_TIER: ChatPerfTier = {
+  turns: 0,
+  images: 0,
+  imageLongEdge: 0,
+  charts: 0,
+  chartNodes: 0,
+  tableRows: 0,
+  codeLines: 0,
+}
+
+export interface ResolvedChatPerfTier {
+  name: string
+  config: ChatPerfTier
+  /** The named tier's own workload; `null` for `custom`. */
+  minimum: PerfWorkload | null
+}
+
+/**
+ * The tier a run asks for, with any `CHAT_PERF_*` size overrides applied. An
+ * unknown name is an error rather than a silent `perf`: a result must name
+ * the dataset it measured.
+ */
+export function resolveChatPerfTier(env: Record<string, string | undefined>): ResolvedChatPerfTier {
+  const name = env.CHAT_PERF_TIER ?? "perf"
+  const named = CHAT_PERF_TIERS[name]
+  if (!named && name !== CUSTOM_CHAT_PERF_TIER) {
+    throw new Error(
+      `Unknown CHAT_PERF_TIER "${name}"; use one of ${[...Object.keys(CHAT_PERF_TIERS), CUSTOM_CHAT_PERF_TIER].join(", ")}`
+    )
+  }
+  const base = named ?? ZERO_TIER
+  const num = (value: string | undefined, fallback: number) => {
+    if (value === undefined) return fallback
+    const parsed = Number(value)
+    if (!Number.isInteger(parsed) || parsed < 0) {
+      throw new Error(`A CHAT_PERF_* size must be a non-negative integer, got "${value}"`)
+    }
+    return parsed
+  }
+  const config: ChatPerfTier = {
+    turns: num(env.CHAT_PERF_TURNS, base.turns),
+    images: num(env.CHAT_PERF_IMAGES, base.images),
+    imageLongEdge: num(env.CHAT_PERF_IMAGE_EDGE, base.imageLongEdge),
+    charts: num(env.CHAT_PERF_CHARTS, base.charts),
+    chartNodes: num(env.CHAT_PERF_CHART_NODES, base.chartNodes),
+    tableRows: num(env.CHAT_PERF_TABLE_ROWS, base.tableRows),
+    codeLines: num(env.CHAT_PERF_CODE_LINES, base.codeLines),
+  }
+  const minimum = named
+    ? measurePerfWorkload(
+        buildPerfConversation({
+          sessionId: "tier",
+          turns: named.turns,
+          media: named,
+          makeImage: () => TRANSPARENT_PIXEL,
+          baseTime: 0,
+        }).messages
+      )
+    : null
+  return { name, config, minimum }
 }
 
 /** `data:image/jpeg;base64,…` → `image/jpeg`; falls back to `image/png`. */
