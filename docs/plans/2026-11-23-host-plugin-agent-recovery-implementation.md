@@ -122,12 +122,12 @@ StartupPolicy
 ### S0 故障夹具与基线
 
 - **内容**：
-  - 建一个 manifest 合法的故障插件 `recovery-fault`，用环境变量或配置选择三种模式：激活时死循环、激活时退出进程、激活时抛错。每次激活都写一个标记文件，用来证明在跳过它的那次启动里它一次都没执行。
-  - 找出一种稳定让 Brain 退出的工作流写法，优先用现有的 shell 或代码节点，不在产品代码里加测试钩子。
-  - 准备一组种子数据：一个账号，一条带附件的已确认对话。
-  - 测量基线：Desktop 冷启动 P95；Brain 从启动到 hello、再到全部 runtime 就绪的耗时；单次原生写的耗时，供激活标记使用。
-- **落点**：`tests/e2e/fixtures/plugins/recovery-fault/`，复现脚本放在 `tests/e2e/fixtures/recovery/`，基线记录写入 `docs/evidence/2026-11-23-host-recovery-m1.md`。
-- **完成**：在三个环境中都能用这些夹具复现「插件导致崩溃循环」；Headless 上能复现「工作流导致崩溃循环」；基线数字写入 evidence ledger。
+  - 故障插件生成器 `make-fault-plugin.mjs`：生成 manifest 合法的 `recovery-fault` 插件，模式在生成时写入，分为激活时死循环、退出进程、抛错和正常四种。每次激活先输出一行控制台标记，再尽量向插件数据目录的 `activations.log` 追加一行，用来证明被跳过的那次启动一次都没执行。
+  - 测量不依赖构建的基线：单次激活标记的追加耗时。
+  - 让 Brain 退出的工作流写法（候选是 `data.code@1` 节点里调用 `process.exit`），移到 S5，与重放门一起做。
+  - 各环境的崩溃循环复现，移到第一个构建该环境的切片里做，并且要在写门控之前完成：Desktop 在 S2，Headless 在 S6。种子数据随复现一起准备。见 ledger D2。
+- **落点**：`tests/e2e/fixtures/recovery/`；基线记录写入 `docs/evidence/2026-11-23-host-recovery-m1.md`。
+- **完成**：生成器测试通过，生成的 manifest 通过 `validatePluginManifest`，没有错误和警告；标记追加耗时已写入 ledger（O7：p50 40 µs，p95 56 µs）。
 
 ### S1 原生启动策略（`cognia-observability`）
 
