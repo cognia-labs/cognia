@@ -259,14 +259,32 @@ export async function executeAiEnsemble(
     throw nonRetryable("ai.ensemble: synthesize-by-final-agent requires a 'synthesizerAlias'")
   }
 
-  // PII gate FIRST — the prompt egresses to every sample.
+  // PII gate FIRST — the prompt egresses to every sample. So do each sample's
+  // lens and the synthesizer's guidance, under the same mode (X13).
+  const synthesisInstructions =
+    aggregation.kind === "synthesize-by-final-agent" ? (aggregation.instructions ?? "") : ""
   const guarded = guardWorkflowEgress({
     securityContext: ctx.securityContext,
     sink: "model",
     requestedMode: params.piiGate,
-    value: { system: target.systemPrompt, user: params.prompt ?? "" },
+    value: {
+      system: target.systemPrompt,
+      user: params.prompt ?? "",
+      lens: params.lens ?? [],
+      instructions: synthesisInstructions,
+    },
   })
   const gated = { ...guarded.value, redacted: guarded.redacted }
+  let piiRedacted = gated.redacted
+  const gatedAggregation =
+    aggregation.kind === "synthesize-by-final-agent"
+      ? {
+          ...aggregation,
+          ...(gated.instructions
+            ? { instructions: gated.instructions }
+            : { instructions: undefined }),
+        }
+      : aggregation
   if (targetKind === "agent.turn" && !gated.user.trim()) {
     throw nonRetryable("ai.ensemble: a non-empty 'prompt' is required for an agent.turn target")
   }
@@ -320,10 +338,19 @@ export async function executeAiEnsemble(
       ? async (samples, instructions, signal) => {
           const context = ctx.projectId ? { workspaceId: ctx.projectId } : {}
           const base = (await resolvePromptAsync(ENSEMBLE_SYNTHESIZER_PROMPT, { context })).text
+          // A sample may have read local data through its tools: its answer
+          // passes the node's gate before the synthesizer reads it.
+          const attempts = guardWorkflowEgress({
+            securityContext: ctx.securityContext,
+            sink: "model",
+            requestedMode: params.piiGate,
+            value: formatSamplesForSynthesis(samples),
+          })
+          if (attempts.redacted) piiRedacted = true
           const userPrompt = (
             await resolvePromptAsync(ENSEMBLE_SYNTHESIZER_REQUEST_PROMPT, {
               context,
-              values: { attempts: formatSamplesForSynthesis(samples) },
+              values: { attempts: attempts.value },
             })
           ).text
           const system = instructions ? `${base}\n\nAdditional guidance:\n${instructions}` : base
@@ -341,8 +368,8 @@ export async function executeAiEnsemble(
   const result = await runEnsemble(
     {
       n,
-      ...(params.lens && params.lens.length > 0 ? { lens: params.lens } : {}),
-      aggregation,
+      ...(gated.lens.length > 0 ? { lens: gated.lens } : {}),
+      aggregation: gatedAggregation,
       ...(params.iterationConcurrency ? { iterationConcurrency: params.iterationConcurrency } : {}),
       ...(params.timeoutMs ? { timeoutMs: params.timeoutMs } : {}),
       ...(ctx.signal ? { signal: ctx.signal } : {}),
@@ -357,7 +384,7 @@ export async function executeAiEnsemble(
   return {
     output: {
       ...result,
-      ...(gated.redacted ? { piiRedacted: true } : {}),
+      ...(piiRedacted ? { piiRedacted: true } : {}),
     },
   }
 }

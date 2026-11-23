@@ -3,7 +3,12 @@
  * mock LLM) and the markdown-parsing internals exposed via `__TESTING__`.
  */
 
-import { __TESTING__, assembleArticle, runModuleArticleAgent } from "./module-article-agent"
+import {
+  __TESTING__,
+  assembleArticle,
+  runModuleArticleAgent,
+  WikiPiiBlockedError,
+} from "./module-article-agent"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import type { CodeChunk, ModuleStat } from "../types"
 import { WIKI_SYSTEM_VOICE_PROMPT } from "../prompts"
@@ -81,6 +86,35 @@ describe("runModuleArticleAgent", () => {
     expect(draft.title).toContain("lib/foo")
     expect(draft.summary).toMatch(/foo\(\).{0,3}helper/)
     expect(draft.sections.length).toBeGreaterThanOrEqual(2)
+  })
+})
+
+// X13: the request names the module and its files beside the chunks, and a
+// file named after a customer leaks as surely as its contents.
+describe("runModuleArticleAgent PII gate", () => {
+  it("sends nothing when a file path in the request carries PII", async () => {
+    const complete = jest.fn(async () => SAMPLE_BODY)
+    await expect(
+      runModuleArticleAgent(
+        { llm: { complete } },
+        {
+          stat: stat({ filePaths: ["lib/foo/index.ts", "lib/foo/jane.doe@acme.com.ts"] }),
+          chunks: [chunk()],
+          fileHashes: {},
+        }
+      )
+    ).rejects.toBeInstanceOf(WikiPiiBlockedError)
+    expect(complete).not.toHaveBeenCalled()
+  })
+
+  it("checks the whole rendered request with the injected gate", async () => {
+    const isPiiSafe = jest.fn((_text: string) => true)
+    const complete = jest.fn(async (_prompt: string) => SAMPLE_BODY)
+    await runModuleArticleAgent(
+      { llm: { complete }, isPiiSafe },
+      { stat: stat(), chunks: [chunk()], fileHashes: {} }
+    )
+    expect(isPiiSafe).toHaveBeenCalledWith(complete.mock.calls[0]![0])
   })
 })
 

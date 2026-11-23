@@ -317,17 +317,18 @@ export function createLlmRerankScorer(
   opts?: { signal?: AbortSignal }
 ) => Promise<number[]> {
   return async (query, candidates, opts) => {
-    if (
-      !hasNoLeakingPii(query) ||
-      candidates.some((candidate) => !hasNoLeakingPii(candidate.content))
-    ) {
+    // The gate reads the request as it is sent (X13): the snippets are cut
+    // and their whitespace collapsed, which can join a phone number or key
+    // the raw candidate split across lines.
+    const prompt = buildLlmRerankPrompt(query, candidates)
+    if (!hasNoLeakingPii(prompt)) {
       throw new Error("llm rerank: PII gate rejected query or candidate content")
     }
     const system = (await resolvePromptAsync(LLM_RERANK_SYSTEM_PROMPT)).text
     // The snapshot load can outlive the retrieval budget; never dispatch a
     // call the caller already abandoned.
     opts?.signal?.throwIfAborted()
-    const raw = await client.complete(buildLlmRerankPrompt(query, candidates), {
+    const raw = await client.complete(prompt, {
       system,
       temperature: 0,
       ...(opts?.signal ? { abortSignal: opts.signal } : {}),

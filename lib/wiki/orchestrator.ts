@@ -27,7 +27,7 @@ import { hasNoLeakingPii } from "@cognia/redact"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import { prepareChunks } from "@/lib/twin/ingest/chunk"
 import { runIndexPageAgent, type ArticleSummary } from "./agents/index-page-agent"
-import { runModuleArticleAgent } from "./agents/module-article-agent"
+import { runModuleArticleAgent, WikiPiiBlockedError } from "./agents/module-article-agent"
 import { applyCrossRefs, buildSlugIndex } from "./agents/cross-ref-agent"
 import { buildModuleStats, chunksWithinBudget } from "./agents/repo-map-agent"
 import { buildImportGraph } from "./agents/import-graph"
@@ -68,11 +68,13 @@ export interface WikiOrchestratorDeps {
   llm: LlmClient
   embed?: EmbedFn
   /**
-   * PII gate applied to every module's source chunks BEFORE they are sent to
-   * the LLM (cross-cutting rule: `hasNoLeakingPii` guards every model call).
-   * A module that fails the gate is skipped and reported in `errors` with
-   * `PII_BLOCKED_MESSAGE`; nothing of it reaches the model. Injectable for
-   * tests; defaults to `hasNoLeakingPii`.
+   * PII gate applied to every request BEFORE it is sent to the LLM
+   * (cross-cutting rule: `hasNoLeakingPii` guards every model call): a
+   * module's chunks first, then the whole module request with its path and
+   * file list, and the index request with every module path (X13). A module
+   * that fails is skipped and reported in `errors` with `PII_BLOCKED_MESSAGE`,
+   * an index that fails is not written; nothing of either reaches the model.
+   * Injectable for tests; defaults to `hasNoLeakingPii`.
    */
   isPiiSafe?: (text: string) => boolean
 }
@@ -226,12 +228,17 @@ export async function rebuildWiki(
     try {
       const fileHashes = pickFileHashes(stat.filePaths, currentHashes)
       const draft = await runModuleArticleAgent(
-        { llm: deps.llm },
+        { llm: deps.llm, isPiiSafe },
         { stat, chunks: inBudget, fileHashes }
       )
       drafts.push(draft)
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
+      const message =
+        err instanceof WikiPiiBlockedError
+          ? PII_BLOCKED_MESSAGE
+          : err instanceof Error
+            ? err.message
+            : String(err)
       errors.push({ module: modulePath, message })
     }
   }
@@ -279,9 +286,14 @@ export async function rebuildWiki(
       })),
     ]
     try {
-      indexPage = await runIndexPageAgent({ llm: deps.llm }, summaries)
+      indexPage = await runIndexPageAgent({ llm: deps.llm, isPiiSafe }, summaries)
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
+      const message =
+        err instanceof WikiPiiBlockedError
+          ? PII_BLOCKED_MESSAGE
+          : err instanceof Error
+            ? err.message
+            : String(err)
       errors.push({ module: "<index>", message })
     }
   }

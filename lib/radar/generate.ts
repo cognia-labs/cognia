@@ -4,11 +4,20 @@
  * parsing/normalization, the client is injected so it unit-tests with a mock.
  */
 
+import { hasNoLeakingPii } from "@cognia/redact"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import { extractJson } from "@/lib/twin/distill/llm"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { RADAR_SYSTEM_PROMPT, buildRadarUserMessage } from "./prompts"
 import type { RadarDataItem, RadarLlmOutput } from "@/types/radar"
+
+/** Thrown when the radar request still carries PII; nothing was sent. */
+export class RadarPiiBlockedError extends Error {
+  constructor() {
+    super("Radar request withheld: it contained sensitive data, so nothing was sent to the model")
+    this.name = "RadarPiiBlockedError"
+  }
+}
 
 export interface GenerateRadarArgs {
   items: readonly RadarDataItem[]
@@ -119,6 +128,9 @@ export async function generateRadarReport(
 ): Promise<RadarLlmOutput> {
   if (signal?.aborted) throw abortReasonError(signal)
   const prompt = buildRadarUserMessage(items, locale)
+  // `collectRadarItems` drops leaking items; this is the gate on the exact
+  // request, for any caller that built its items elsewhere (X13).
+  if (!hasNoLeakingPii(prompt)) throw new RadarPiiBlockedError()
   const system = (await raceWithAbort(resolvePromptAsync(RADAR_SYSTEM_PROMPT), signal)).text
   if (signal?.aborted) throw abortReasonError(signal)
   const raw = await raceWithAbort(

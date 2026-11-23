@@ -193,6 +193,28 @@ describe("rebuildWiki — PII gate", () => {
     expect(prompts.some((p) => p.includes("leak"))).toBe(false)
   })
 
+  // X13: the module request lists the module's files; clean contents do not
+  // make a file named after a customer safe to send.
+  it("skips a module whose file names carry PII though its contents are clean", async () => {
+    const fs = new InMemoryFs()
+      .set("lib/foo/index.ts", "export const ok = 1")
+      .set("lib/crm/jane.doe@acme.com.ts", "export const y = 2")
+    const prompts: string[] = []
+    const llm: LlmClient = {
+      async complete(prompt) {
+        prompts.push(prompt)
+        if (prompt.includes("Output a Markdown page")) return FAKE_INDEX_BODY
+        return FAKE_ARTICLE_BODY
+      },
+    }
+    const result = await rebuildWiki(
+      { fs, llm },
+      { scope: "cognia-self", rootDir: ".", generatorVersion: "v1" }
+    )
+    expect(result.errors).toEqual([{ module: "lib/crm", message: PII_BLOCKED_MESSAGE }])
+    expect(prompts.some((p) => p.includes("jane.doe@acme.com"))).toBe(false)
+  })
+
   it("defaults to the shared hasNoLeakingPii gate", async () => {
     const fs = new InMemoryFs().set(
       "lib/pii/index.ts",

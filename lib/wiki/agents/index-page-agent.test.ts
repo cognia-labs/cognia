@@ -10,6 +10,7 @@ import {
   type ArticleSummary,
 } from "./index-page-agent"
 import type { LlmClient } from "@/lib/twin/distill/llm"
+import { WikiPiiBlockedError } from "./module-article-agent"
 import { WIKI_SYSTEM_VOICE_PROMPT } from "../prompts"
 import {
   __overridePromptsForTests,
@@ -53,6 +54,20 @@ describe("runIndexPageAgent", () => {
     expect(idxA).toBeLessThan(idxB)
     expect(draft.contentMd).toContain("# Cognia code wiki")
     expect(draft.referencedSlugs.sort()).toEqual(["lib-twin", "lib-wiki"])
+  })
+})
+
+// X13: every module path is part of the index request.
+describe("runIndexPageAgent PII gate", () => {
+  it("sends nothing when a module path carries PII", async () => {
+    const complete = jest.fn(async () => SAMPLE_INDEX)
+    await expect(
+      runIndexPageAgent({ llm: { complete } }, [
+        ...ARTICLES,
+        { slug: "c", module: "customers/jane.doe@acme.com", summary: "notes", pageRank: 0.1 },
+      ])
+    ).rejects.toBeInstanceOf(WikiPiiBlockedError)
+    expect(complete).not.toHaveBeenCalled()
   })
 })
 

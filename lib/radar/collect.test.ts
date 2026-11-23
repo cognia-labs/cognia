@@ -50,6 +50,17 @@ describe("collectRadarItems", () => {
     expect(out.map((i) => i.id)).toEqual(["clean"])
   })
 
+  // X13: the request carries each text with its whitespace collapsed, which
+  // joins a phone number the stored text splits across lines.
+  it("drops an item whose collapsed text would leak PII", async () => {
+    mockList.mockResolvedValue([
+      mem("clean", "notes about rust ownership", NOW),
+      mem("split", "call +86 138\n1234\n5678 tomorrow", NOW),
+    ])
+    const out = await collectRadarItems({ windowDays: 14, now: NOW })
+    expect(out.map((i) => i.id)).toEqual(["clean"])
+  })
+
   it("folds in extra items (captures)", async () => {
     mockList.mockResolvedValue([])
     const extra: RadarDataItem[] = [

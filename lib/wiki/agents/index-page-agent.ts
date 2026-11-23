@@ -8,8 +8,10 @@
  * link to a slug that doesn't exist.
  */
 
+import { hasNoLeakingPii } from "@cognia/redact"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import { findDeadLinks } from "./cross-ref-agent"
+import { WikiPiiBlockedError } from "./module-article-agent"
 import { indexPagePrompt, WIKI_SYSTEM_VOICE_PROMPT } from "../prompts"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import type { IndexPageDraft } from "../types"
@@ -18,6 +20,8 @@ const MAX_OUTPUT_TOKENS = 1500
 
 export interface IndexPageAgentDeps {
   llm: LlmClient
+  /** PII gate over the request text, module paths included (X13); defaults to `hasNoLeakingPii`. */
+  isPiiSafe?: (text: string) => boolean
 }
 
 export interface ArticleSummary {
@@ -35,6 +39,7 @@ export async function runIndexPageAgent(
   const ordered = [...articles].sort((a, b) => b.pageRank - a.pageRank)
 
   const prompt = indexPagePrompt({ articles: ordered })
+  if (!(deps.isPiiSafe ?? hasNoLeakingPii)(prompt)) throw new WikiPiiBlockedError()
   const responseMd = await deps.llm.complete(prompt, {
     system: (await resolvePromptAsync(WIKI_SYSTEM_VOICE_PROMPT)).text,
     maxTokens: MAX_OUTPUT_TOKENS,

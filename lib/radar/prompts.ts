@@ -44,11 +44,19 @@ export const RADAR_SYSTEM_PROMPT = definePrompt({
     "}",
 })
 
+/**
+ * An item's text as the request carries it: whitespace collapsed and cut to
+ * 400 characters. The PII gate reads this form (X13), since collapsing can
+ * join a number or key the stored text splits across lines.
+ */
+export function radarItemPromptText(item: RadarDataItem): string {
+  return item.text.replace(/\s+/g, " ").trim().slice(0, 400)
+}
+
 /** Format one item line: `[i] (source, ISO-date) text…`. */
 function formatItem(item: RadarDataItem, index: number): string {
   const date = new Date(item.at).toISOString().slice(0, 10)
-  const text = item.text.replace(/\s+/g, " ").trim().slice(0, 400)
-  return `[${index}] (${item.source}, ${date}) ${text}`
+  return `[${index}] (${item.source}, ${date}) ${radarItemPromptText(item)}`
 }
 
 export function buildRadarUserMessage(items: readonly RadarDataItem[], locale?: string): string {

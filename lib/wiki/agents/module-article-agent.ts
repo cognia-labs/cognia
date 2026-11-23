@@ -7,6 +7,7 @@
  * persisted into `wikiArticles` / `wikiSections`.
  */
 
+import { hasNoLeakingPii } from "@cognia/redact"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import { moduleToSlug } from "../file-walker"
 import { moduleArticlePrompt, WIKI_SYSTEM_VOICE_PROMPT } from "../prompts"
@@ -18,6 +19,20 @@ const MAX_OUTPUT_TOKENS = 2048
 
 export interface ModuleArticleAgentDeps {
   llm: LlmClient
+  /**
+   * PII gate over the exact request text: the module path, its file list and
+   * line counts as well as the source chunks (X13). Defaults to
+   * `hasNoLeakingPii`.
+   */
+  isPiiSafe?: (text: string) => boolean
+}
+
+/** Thrown when a wiki request carries PII; nothing of it reached the model. */
+export class WikiPiiBlockedError extends Error {
+  constructor() {
+    super("PII detected in the wiki request — skipped (nothing was sent to the model)")
+    this.name = "WikiPiiBlockedError"
+  }
 }
 
 export interface RunModuleArticleInput {
@@ -40,6 +55,9 @@ export async function runModuleArticleAgent(
     stat: input.stat,
     chunks: input.chunks,
   })
+  // Source trees name files after customers and tickets as often as they
+  // hold fixtures: the whole request passes the gate, never just the chunks.
+  if (!(deps.isPiiSafe ?? hasNoLeakingPii)(prompt)) throw new WikiPiiBlockedError()
 
   const responseMd = await deps.llm.complete(prompt, {
     system: (await resolvePromptAsync(WIKI_SYSTEM_VOICE_PROMPT)).text,

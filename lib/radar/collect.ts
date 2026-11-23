@@ -22,6 +22,7 @@ import {
 } from "@cognia/memory/retrieve/retriever"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { smartPreFilter } from "./prefilter"
+import { radarItemPromptText } from "./prompts"
 import type { RadarDataItem } from "@/types/radar"
 
 const DAY_MS = 86_400_000
@@ -261,9 +262,11 @@ export async function collectRadarItems(opts: CollectRadarOptions = {}): Promise
 
   const extra = (opts.extra ?? []).filter((i) => i.at >= cutoff)
 
-  // Belt-and-suspenders PII gate before anything reaches the model.
+  // Belt-and-suspenders PII gate before anything reaches the model, on the
+  // stored text and on the collapsed form the request carries (X13).
   const safe = [...memItems, ...capItems, ...obligationItems, ...extra].filter(
-    (i) => i.text.trim().length > 0 && hasNoLeakingPii(i.text)
+    (i) =>
+      i.text.trim().length > 0 && hasNoLeakingPii(i.text) && hasNoLeakingPii(radarItemPromptText(i))
   )
 
   return smartPreFilter(safe, maxItems)

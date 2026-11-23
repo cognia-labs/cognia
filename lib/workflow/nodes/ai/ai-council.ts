@@ -5,9 +5,11 @@
  *
  * Logic lives in `lib/ai/council/run-council` (shared with the `/council`
  * slash command) so it is independently testable; this node only adapts the
- * workflow `StepExecutionContext` to it: PII gate first (every prompt egresses
- * to multiple providers), emit the synthesized report to the run stream, and
- * surface the structured result as the node output.
+ * workflow `StepExecutionContext` to it: the node's PII gate mode becomes the
+ * council's egress gate (the prompt, every councillor's role prompt and the
+ * synthesis guidance pass it), emit
+ * the synthesized report to the run stream, and surface the structured result
+ * as the node output.
  */
 
 import type { StepExecutionContext, StepExecutionResult } from "@/types/workflow/visual"
@@ -16,6 +18,7 @@ import { guardWorkflowEgress } from "@/lib/workflow/runtime/egress-guard"
 import {
   runCouncil,
   defaultCouncilRunPrompt,
+  type CouncilEgressGate,
   type CouncillorSpec,
   type RunCouncilDeps,
 } from "@/lib/ai/council/run-council"
@@ -63,30 +66,46 @@ export async function executeAiCouncil(
     throw nonRetryable("ai.council: a synthesizerAlias is required")
   }
 
-  // PII gate FIRST — the prompt egresses to every councillor + the synthesizer.
-  const guarded = guardWorkflowEgress({
-    securityContext: ctx.securityContext,
-    sink: "model",
-    requestedMode: params.piiGate,
-    value: { system: undefined as string | undefined, user: params.prompt ?? "" },
-  })
-  const gated = { ...guarded.value, redacted: guarded.redacted }
-  if (!gated.user.trim()) {
+  if (!(params.prompt ?? "").trim()) {
     throw nonRetryable("ai.council: a non-empty prompt is required")
   }
+  // The node's gate mode governs every text the council is given (X13): the
+  // prompt, the councillors' role prompts and the synthesis guidance.
+  // "block" fails the step on any of them, before any dependency is built.
+  const gate: CouncilEgressGate = (value) => {
+    const guarded = guardWorkflowEgress({
+      securityContext: ctx.securityContext,
+      sink: "model",
+      requestedMode: params.piiGate,
+      value,
+    })
+    return { value: guarded.value, redacted: guarded.redacted }
+  }
+  const outbound = gate({
+    prompt: params.prompt ?? "",
+    roles: councillors.map((spec) => spec.systemPrompt ?? ""),
+    synthesisInstructions: params.synthesisInstructions ?? "",
+  })
 
   const deps = await depsFactory(ctx)
   const depsWithLog: RunCouncilDeps = {
     ...deps,
+    // runCouncil gates again under the same mode; redaction is idempotent.
+    gate,
     log: (level, message) => ctx.log(level, message),
   }
 
-  const result = await runCouncil(
+  const { piiRedacted, ...result } = await runCouncil(
     {
-      prompt: gated.user,
-      councillors,
+      prompt: outbound.value.prompt,
+      councillors: councillors.map((spec, index) => ({
+        ...spec,
+        systemPrompt: outbound.value.roles[index] || undefined,
+      })),
       synthesizerAlias: params.synthesizerAlias,
-      synthesisInstructions: params.synthesisInstructions,
+      ...(outbound.value.synthesisInstructions
+        ? { synthesisInstructions: outbound.value.synthesisInstructions }
+        : {}),
       timeoutMs: params.timeoutMs,
       executionMode: params.executionMode,
       maxConcurrency: params.maxConcurrency,
@@ -103,7 +122,7 @@ export async function executeAiCouncil(
   return {
     output: {
       ...result,
-      ...(gated.redacted ? { piiRedacted: true } : {}),
+      ...(outbound.redacted || piiRedacted ? { piiRedacted: true } : {}),
     },
   }
 }

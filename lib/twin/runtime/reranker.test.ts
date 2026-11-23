@@ -245,6 +245,25 @@ describe("createLlmRerankScorer", () => {
     expect(client.complete).not.toHaveBeenCalled()
   })
 
+  // X13: the snippets are sent with their whitespace collapsed, which joins a
+  // number the stored text splits across lines; the gate reads that form.
+  it("refuses a candidate whose sent snippet joins a split phone number", async () => {
+    const client = { complete: jest.fn(async () => "[0.5, 0.5]") }
+    const scorer = createLlmRerankScorer(client)
+    await expect(
+      scorer("safe query", [c("a", 0.9, "call +86 138\n1234\n5678"), cands[1]])
+    ).rejects.toThrow("PII gate")
+    expect(client.complete).not.toHaveBeenCalled()
+  })
+
+  it("does not refuse a candidate for text past the snippet it never sends", async () => {
+    const client = { complete: jest.fn(async (_prompt: string, _opts?: unknown) => "[0.5, 0.5]") }
+    const scorer = createLlmRerankScorer(client)
+    const long = `${"x".repeat(600)} contact alice@example.com`
+    await expect(scorer("safe query", [c("a", 0.9, long), cands[1]])).resolves.toEqual([0.5, 0.5])
+    expect(String(client.complete.mock.calls[0]![0])).not.toContain("alice@example.com")
+  })
+
   it("drives rerank end-to-end (LLM output reorders the pool)", async () => {
     const client = { complete: jest.fn(async () => "[0.1, 0.95]") }
     const result = await rerank("q", cands, {

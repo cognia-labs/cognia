@@ -139,6 +139,67 @@ describe("executeAiCouncil", () => {
     })
   })
 
+  // X13: the node's mode governs the role prompts and the synthesis guidance
+  // too, not just the prompt.
+  it("blocks the step on PII in a councillor's role prompt before building dependencies", async () => {
+    const { ctx } = makeCtx({
+      ...baseParams,
+      councillors: [
+        { name: "a", modelAlias: "fast", systemPrompt: "Mail alice.smith@example.com" },
+      ],
+      piiGate: "block",
+    })
+    const depsFactory = jest.fn(fakeDepsFactory())
+    await expect(executeAiCouncil(ctx, depsFactory)).rejects.toMatchObject({ retryable: false })
+    expect(depsFactory).not.toHaveBeenCalled()
+  })
+
+  it("redacts the role prompts and the synthesis guidance under redact mode", async () => {
+    const sent: string[] = []
+    const { ctx } = makeCtx({
+      ...baseParams,
+      councillors: [
+        { name: "a", modelAlias: "fast", systemPrompt: "Mail alice.smith@example.com" },
+      ],
+      synthesisInstructions: "Cc bob.jones@example.com",
+      piiGate: "redact",
+    })
+    const res = await executeAiCouncil(ctx, async () => {
+      const deps = await fakeDepsFactory()(ctx)
+      return {
+        ...deps,
+        runPrompt: async (input) => {
+          sent.push(JSON.stringify(input))
+          return deps.runPrompt(input)
+        },
+      }
+    })
+    expect(sent.join("\n")).not.toMatch(/alice\.smith@example\.com|bob\.jones@example\.com/)
+    expect((res.output as { piiRedacted?: boolean }).piiRedacted).toBe(true)
+  })
+
+  it("leaves the role prompts alone when the node's gate is off", async () => {
+    const sent: string[] = []
+    const { ctx } = makeCtx({
+      ...baseParams,
+      councillors: [
+        { name: "a", modelAlias: "fast", systemPrompt: "Mail alice.smith@example.com" },
+      ],
+      piiGate: "off",
+    })
+    await executeAiCouncil(ctx, async () => {
+      const deps = await fakeDepsFactory()(ctx)
+      return {
+        ...deps,
+        runPrompt: async (input) => {
+          sent.push(input.userPrompt)
+          return deps.runPrompt(input)
+        },
+      }
+    })
+    expect(sent.join("\n")).toContain("alice.smith@example.com")
+  })
+
   it("enforces the inherited PII policy before creating council dependencies", async () => {
     const { ctx } = makeCtx(
       { ...baseParams, prompt: "email a@b.com", piiGate: "off" },

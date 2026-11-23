@@ -331,6 +331,76 @@ describe("executeAiEnsemble", () => {
   })
 })
 
+// X13: a lens and the synthesis guidance reach the models too, and a sample
+// that read local data through its tools hands that to the synthesizer.
+describe("executeAiEnsemble PII gate beyond the prompt", () => {
+  it("redacts each lens and the synthesis guidance under redact mode", async () => {
+    const runAgent = jest.fn(async (_input: Parameters<AiEnsembleDeps["runAgent"]>[0]) => ({
+      text: "draft",
+    }))
+    const runPrompt = jest.fn(async (_input: Parameters<AiEnsembleDeps["runPrompt"]>[0]) => ({
+      completion: "merged",
+    }))
+    const result = await executeAiEnsemble(
+      makeCtx({
+        prompt: "claim",
+        n: 2,
+        lens: ["Argue as alice.smith@example.com", "AGAINST"],
+        piiGate: "redact",
+        synthesizerAlias: "quality",
+        aggregation: {
+          kind: "synthesize-by-final-agent",
+          instructions: "Cc bob.jones@example.com",
+        },
+      }),
+      async () => makeDeps({ runAgent, runPrompt })
+    )
+    const sent = JSON.stringify([...runAgent.mock.calls, ...runPrompt.mock.calls])
+    expect(sent).not.toMatch(/alice\.smith@example\.com|bob\.jones@example\.com/)
+    expect(runAgent.mock.calls[1]![0].prompt).toMatch(/^AGAINST/)
+    expect((result.output as { piiRedacted?: boolean }).piiRedacted).toBe(true)
+  })
+
+  it("blocks the step on a lens that carries PII under block mode", async () => {
+    const runAgent = jest.fn(async () => ({ text: "draft" }))
+    await expect(
+      executeAiEnsemble(
+        makeCtx({
+          prompt: "claim",
+          n: 1,
+          lens: ["Argue as alice.smith@example.com"],
+          piiGate: "block",
+          aggregation: { kind: "majority-vote-on-field", field: "v" },
+        }),
+        async () => makeDeps({ runAgent })
+      )
+    ).rejects.toMatchObject({ retryable: false })
+    expect(runAgent).not.toHaveBeenCalled()
+  })
+
+  it("redacts what a sample returned before the synthesizer reads it", async () => {
+    const runPrompt = jest.fn(async (_input: Parameters<AiEnsembleDeps["runPrompt"]>[0]) => ({
+      completion: "merged",
+    }))
+    const result = await executeAiEnsemble(
+      makeCtx({
+        prompt: "summarize the customer file",
+        n: 1,
+        piiGate: "redact",
+        synthesizerAlias: "quality",
+        aggregation: { kind: "synthesize-by-final-agent" },
+      }),
+      async () =>
+        makeDeps({
+          runAgent: jest.fn(async () => ({ text: "Owner: carol.white@example.com" })),
+          runPrompt,
+        })
+    )
+    expect(runPrompt.mock.calls[0]![0].userPrompt).not.toContain("carol.white@example.com")
+    expect((result.output as { piiRedacted?: boolean }).piiRedacted).toBe(true)
+  })
+})
+
 describe("defaultAiEnsembleDeps", () => {
   beforeEach(() => {
     mockExecuteAgent.mockReset()

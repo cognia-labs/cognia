@@ -750,6 +750,68 @@ export function gateTextForModel(text: string): GatedText {
   return hasNoLeakingPii(redacted) ? { ok: true, text: redacted, redacted: true } : { ok: false }
 }
 
+/** What {@link gateValueForModel} lets reach a model. */
+export type GatedValue<T> = { ok: true; value: T; redacted: boolean } | { ok: false }
+
+/**
+ * {@link gateTextForModel} over every string leaf of a JSON-like value
+ * (arrays and plain objects), for a call that sends several fields at once: a
+ * role prompt beside the question, a list of lenses, the answers a synthesizer
+ * reads. One leaf that still leaks after redaction withholds the whole value,
+ * and so does a cycle or a value that is not JSON-like, which cannot be
+ * walked. `gateLeaf` is the per-string gate, {@link gateTextForModel} unless a
+ * caller (or a test) supplies its own.
+ */
+export function gateValueForModel<T>(
+  value: T,
+  gateLeaf: (text: string) => GatedText = gateTextForModel
+): GatedValue<T> {
+  let redacted = false
+  const active = new WeakSet<object>()
+  const walk = (node: unknown): { ok: true; value: unknown } | { ok: false } => {
+    if (typeof node === "string") {
+      const gated = gateLeaf(node)
+      if (!gated.ok) return gated
+      if (gated.redacted) redacted = true
+      return { ok: true, value: gated.text }
+    }
+    if (node === null || node === undefined) return { ok: true, value: node }
+    if (typeof node === "number" || typeof node === "boolean") return { ok: true, value: node }
+    if (typeof node !== "object") return { ok: false }
+    const isArray = Array.isArray(node)
+    if (
+      !isArray &&
+      Object.getPrototypeOf(node) !== Object.prototype &&
+      Object.getPrototypeOf(node) !== null
+    )
+      return { ok: false }
+    if (active.has(node)) return { ok: false }
+    active.add(node)
+    try {
+      if (isArray) {
+        const items: unknown[] = []
+        for (const item of node as unknown[]) {
+          const gated = walk(item)
+          if (!gated.ok) return gated
+          items.push(gated.value)
+        }
+        return { ok: true, value: items }
+      }
+      const output: Record<string, unknown> = {}
+      for (const [key, inner] of Object.entries(node as Record<string, unknown>)) {
+        const gated = walk(inner)
+        if (!gated.ok) return gated
+        output[key] = gated.value
+      }
+      return { ok: true, value: output }
+    } finally {
+      active.delete(node)
+    }
+  }
+  const gated = walk(value)
+  return gated.ok ? { ok: true, value: gated.value as T, redacted } : { ok: false }
+}
+
 function scanIsClean(text: string): boolean {
   // Presence checks run on NON-global detector clones: `.test()` on a
   // non-global regex is stateless (no `lastIndex` to track or reset), so the

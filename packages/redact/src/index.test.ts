@@ -10,6 +10,7 @@ import {
   PII_KINDS,
   PII_PLACEHOLDER_SOURCE,
   gateTextForModel,
+  gateValueForModel,
   hasNoLeakingPii,
   hasNoLeakingPiiDeep,
   normalizeForRedaction,
@@ -1002,5 +1003,52 @@ describe("gateTextForModel", () => {
     } else {
       expect(gated).toEqual({ ok: false })
     }
+  })
+})
+
+describe("gateValueForModel", () => {
+  it("passes a clean value through, leaf for leaf", () => {
+    const value = { prompt: "Rank these", lenses: ["cost", "risk"], n: 3, keep: true, none: null }
+    expect(gateValueForModel(value)).toEqual({ ok: true, value, redacted: false })
+  })
+
+  it("redacts every leaking string leaf and reports it once", () => {
+    const gated = gateValueForModel({
+      system: "Escalate to alice.smith@example.com",
+      lenses: ["call +86 138 1234 5678", "plain"],
+    })
+    expect(gated.ok).toBe(true)
+    if (!gated.ok) return
+    expect(gated.redacted).toBe(true)
+    expect(JSON.stringify(gated.value)).not.toContain("alice.smith@example.com")
+    expect(JSON.stringify(gated.value)).not.toContain("138 1234 5678")
+    expect(gated.value.lenses[1]).toBe("plain")
+  })
+
+  it("withholds the whole value when one leaf cannot be made safe", () => {
+    const leaf = jest.fn((text: string) =>
+      text === "bad" ? ({ ok: false } as const) : { ok: true as const, text, redacted: false }
+    )
+    expect(gateValueForModel({ a: "fine", b: ["bad"], c: "never read" }, leaf)).toEqual({
+      ok: false,
+    })
+    expect(leaf.mock.calls.map(([text]) => text)).toEqual(["fine", "bad"])
+  })
+
+  it("withholds a cycle and a value that is not JSON-like", () => {
+    const cyclic: Record<string, unknown> = { a: "x" }
+    cyclic.self = cyclic
+    expect(gateValueForModel(cyclic)).toEqual({ ok: false })
+    expect(gateValueForModel({ when: new Map() })).toEqual({ ok: false })
+    expect(gateValueForModel({ fn: () => 1 })).toEqual({ ok: false })
+  })
+
+  it("lets the same object appear twice when it is not its own ancestor", () => {
+    const shared = { text: "same" }
+    expect(gateValueForModel({ a: shared, b: shared })).toEqual({
+      ok: true,
+      value: { a: { text: "same" }, b: { text: "same" } },
+      redacted: false,
+    })
   })
 })

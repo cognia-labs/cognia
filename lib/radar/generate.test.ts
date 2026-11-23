@@ -1,4 +1,4 @@
-import { normalizeRadarOutput, generateRadarReport } from "./generate"
+import { normalizeRadarOutput, generateRadarReport, RadarPiiBlockedError } from "./generate"
 import { RADAR_SYSTEM_PROMPT } from "./prompts"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import type { RadarDataItem } from "@/types/radar"
@@ -60,6 +60,17 @@ describe("generateRadarReport", () => {
     expect(client.complete).toHaveBeenCalled()
     expect(out.verdict).toBe("ok")
     expect(out.actions).toEqual(["do x"])
+  })
+
+  // X13: the gate on the exact request, for items that skipped collection.
+  it("sends nothing when the request would carry PII", async () => {
+    const client: LlmClient = { complete: jest.fn(async () => "{}") }
+    await expect(
+      generateRadarReport(client, {
+        items: [{ id: "b", text: "card 4111\n1111\n1111\n1111", source: "capture", at: 0 }],
+      })
+    ).rejects.toBeInstanceOf(RadarPiiBlockedError)
+    expect(client.complete).not.toHaveBeenCalled()
   })
 
   it("forwards abortSignal to client.complete and rejects immediately on abort (F22)", async () => {

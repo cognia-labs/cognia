@@ -39,6 +39,7 @@ function harness(over: Partial<CouncilDeps> = {}) {
 
 const RESULT: CouncilResult = {
   markdown: "## Council Response\nfinal",
+  piiRedacted: false,
   confidence: "majority",
   councillors: [{ name: "fast", model: "m", status: "completed", text: "a" }],
   respondedCount: 1,

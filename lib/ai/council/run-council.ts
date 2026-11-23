@@ -25,6 +25,7 @@
 
 import { boundedFanOut, type FanOutOutcome } from "@cognia/primitives/bounded-fan-out"
 import { answerText } from "@cognia/agent-orchestration/aggregate"
+import { gateValueForModel } from "@cognia/redact"
 import type { RoutedPromptLedger } from "@/lib/workflow/nodes/ai/ai-prompt-routed"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { definePrompt } from "@/lib/prompts/types"
@@ -75,6 +76,8 @@ export interface CouncillorResult {
 export interface CouncilResult {
   /** The synthesizer's full markdown report (Response / Details / Summary). */
   markdown: string
+  /** The gate replaced sensitive data in something the council sent. */
+  piiRedacted: boolean
   /** Best-effort consensus rating parsed from the synthesis (never thrown on). */
   confidence: CouncilConfidence
   councillors: CouncillorResult[]
@@ -99,10 +102,46 @@ export interface RunPromptOutput {
   model?: string
 }
 
+/** What a {@link CouncilEgressGate} let through: the value to send, and whether it was redacted. */
+export interface CouncilGated<T> {
+  value: T
+  redacted: boolean
+}
+
+/**
+ * The PII gate a council's outbound text passes before any councillor runs
+ * (X13): the question, every councillor's role prompt and the synthesis
+ * guidance. It returns what may be sent, or throws to stop the council. The
+ * answers are model output from tool-less calls over that gated text, so they
+ * reach the synthesizer as they are. A workflow node supplies its node's gate
+ * mode; every other caller gets {@link defaultCouncilEgressGate}.
+ */
+export type CouncilEgressGate = <T>(value: T) => CouncilGated<T>
+
+/** Thrown when council text still carries PII after redaction. */
+export class CouncilWithheldError extends Error {
+  readonly retryable = false
+  constructor() {
+    super(
+      "Council withheld: some text still contained sensitive data after redaction, so nothing was sent to the models."
+    )
+    this.name = "CouncilWithheldError"
+  }
+}
+
+/** Redact every string leaf; withhold the council when one still leaks. */
+export const defaultCouncilEgressGate: CouncilEgressGate = (value) => {
+  const gated = gateValueForModel(value)
+  if (!gated.ok) throw new CouncilWithheldError()
+  return { value: gated.value, redacted: gated.redacted }
+}
+
 export interface RunCouncilDeps {
   /** Execute one routed prompt. Injected in tests; defaults to the routing engine. */
   runPrompt: (input: RunPromptInput) => Promise<RunPromptOutput>
   log?: (level: "info" | "warn", message: string) => void
+  /** The PII gate for everything the council sends; defaults to {@link defaultCouncilEgressGate}. */
+  gate?: CouncilEgressGate
 }
 
 const DEFAULT_TIMEOUT_MS = 180_000
@@ -241,12 +280,28 @@ export async function runCouncil(
   opts: CouncilOptions,
   deps: RunCouncilDeps
 ): Promise<CouncilResult> {
-  const prompt = (opts.prompt ?? "").trim()
-  if (!prompt) throw new Error("runCouncil: prompt is required")
+  const rawPrompt = (opts.prompt ?? "").trim()
+  if (!rawPrompt) throw new Error("runCouncil: prompt is required")
   if (!Array.isArray(opts.councillors) || opts.councillors.length === 0) {
     throw new Error("runCouncil: at least one councillor is required")
   }
   if (!opts.synthesizerAlias) throw new Error("runCouncil: synthesizerAlias is required")
+
+  // Everything the caller wrote reaches a model: the question, each
+  // councillor's role prompt and the synthesis guidance (X13).
+  const gate = deps.gate ?? defaultCouncilEgressGate
+  const outbound = gate({
+    prompt: rawPrompt,
+    roles: opts.councillors.map((spec) => spec.systemPrompt ?? ""),
+    synthesisInstructions: opts.synthesisInstructions ?? "",
+  })
+  const piiRedacted = outbound.redacted
+  const prompt = outbound.value.prompt
+  const synthesisInstructions = outbound.value.synthesisInstructions
+  const councillorSpecs = opts.councillors.map((spec, index) => {
+    const role = outbound.value.roles[index]
+    return role ? { ...spec, systemPrompt: role } : { ...spec, systemPrompt: undefined }
+  })
 
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const concurrency =
@@ -258,7 +313,7 @@ export async function runCouncil(
   )
 
   const outcomes = await boundedFanOut(
-    opts.councillors,
+    councillorSpecs,
     (spec, _index, signal) =>
       deps.runPrompt({
         modelAlias: spec.modelAlias,
@@ -275,17 +330,16 @@ export async function runCouncil(
   )
   // A stopped council starts nothing more: no synthesis over a cut-short panel.
   opts.signal?.throwIfAborted()
-  const councillors = opts.councillors.map((spec, index) =>
+  const councillors = councillorSpecs.map((spec, index) =>
     councillorOf(spec, outcomes[index], deps)
   )
 
   const respondedCount = councillors.filter((c) => c.status === "completed").length
 
   const synthesis = (await resolvePromptAsync(COUNCIL_SYNTHESIS_PROMPT)).text
-  const synthSystem = opts.synthesisInstructions
-    ? `${synthesis}\n\nAdditional guidance:\n${opts.synthesisInstructions}`
+  const synthSystem = synthesisInstructions
+    ? `${synthesis}\n\nAdditional guidance:\n${synthesisInstructions}`
     : synthesis
-
   const synth = await deps.runPrompt({
     modelAlias: opts.synthesizerAlias,
     systemPrompt: synthSystem,
@@ -297,6 +351,7 @@ export async function runCouncil(
   const markdown = (synth.completion ?? "").trim()
   return {
     markdown,
+    piiRedacted,
     confidence: councilConfidence(markdown, respondedCount),
     councillors,
     respondedCount,
@@ -351,6 +406,7 @@ export function renderCouncilReport(result: CouncilResult): string {
   const footer =
     `\n\n---\n*Council: ${result.respondedCount}/${result.totalCount} councillors responded` +
     `${result.synthesizerModel ? ` · synthesized by ${result.synthesizerModel}` : ""}` +
-    `${result.confidence !== "unknown" ? ` · ${result.confidence}` : ""}*`
+    `${result.confidence !== "unknown" ? ` · ${result.confidence}` : ""}` +
+    `${result.piiRedacted ? " · sensitive data redacted before sending" : ""}*`
   return `${result.markdown}${footer}`
 }

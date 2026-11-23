@@ -13,6 +13,7 @@ import {
   parseConfidence,
   renderCouncilReport,
   COUNCIL_SYNTHESIS_PROMPT,
+  CouncilWithheldError,
   type CouncilOptions,
   type RunCouncilDeps,
   type RunPromptInput,
@@ -320,6 +321,7 @@ describe("formatting helpers", () => {
   it("renderCouncilReport appends a footer with counts and confidence", () => {
     const report = renderCouncilReport({
       markdown: "## Council Response\nX",
+      piiRedacted: false,
       confidence: "majority",
       councillors: [],
       respondedCount: 2,
@@ -329,6 +331,60 @@ describe("formatting helpers", () => {
     expect(report).toMatch(/2\/3 councillors responded/)
     expect(report).toMatch(/synthesized by gpt/)
     expect(report).toMatch(/majority/)
+  })
+})
+
+// X13: the council sends the caller's question, each councillor's role
+// prompt and the synthesis guidance; all of it passes the gate first.
+describe("runCouncil PII gate", () => {
+  it("redacts the role prompts and the synthesis guidance, not just the question", async () => {
+    const { deps, calls } = makeDeps()
+    const res = await runCouncil(
+      {
+        ...baseOpts,
+        councillors: [
+          { name: "a", modelAlias: "fast", systemPrompt: "Escalate to alice.smith@example.com" },
+        ],
+        synthesisInstructions: "Cc bob.jones@example.com on the verdict",
+      },
+      deps
+    )
+    const sent = JSON.stringify(calls)
+    expect(sent).not.toContain("alice.smith@example.com")
+    expect(sent).not.toContain("bob.jones@example.com")
+    expect(sent).toContain("Escalate to")
+    expect(res.piiRedacted).toBe(true)
+    expect(renderCouncilReport(res)).toMatch(/sensitive data redacted before sending/)
+  })
+
+  it("reports no redaction for clean input", async () => {
+    const { deps } = makeDeps()
+    expect((await runCouncil(baseOpts, deps)).piiRedacted).toBe(false)
+  })
+
+  it("starts no councillor when the gate withholds the council", async () => {
+    const { deps, calls } = makeDeps()
+    await expect(
+      runCouncil(baseOpts, {
+        ...deps,
+        gate: () => {
+          throw new CouncilWithheldError()
+        },
+      })
+    ).rejects.toBeInstanceOf(CouncilWithheldError)
+    expect(calls).toHaveLength(0)
+  })
+
+  it("sends what the caller's gate returns", async () => {
+    const { deps, calls } = makeDeps()
+    await runCouncil(baseOpts, {
+      ...deps,
+      gate: <T>(value: T) => ({
+        value: { ...(value as object), prompt: "gated question" } as T,
+        redacted: false,
+      }),
+    })
+    expect(calls.every((call) => call.userPrompt.includes("gated question"))).toBe(true)
   })
 })
 
