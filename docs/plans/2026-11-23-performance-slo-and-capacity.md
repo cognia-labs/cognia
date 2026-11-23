@@ -217,7 +217,7 @@ S2 的追问选项写的是“Rust 从它转发的 HostState 帧派生 turn 指�
 - `gateway_e2e` 改为共用 `support/{client,gateway_fixture}.rs`。报告里 `path` 值从 `buffered-open-ai` 变为 `buffered-openai`（仓库内无读取旧值的代码），`rustProfile` 按实际构建报 `dev`/`release`，不再固定写 `release-bench`。
 - 实跑（dev 构建，本机同机，只比较构建与限流配置，不是容量结论）：`--quick` 120/120 完成，有效，发送滞后 p99 2.6 ms。`gateway-overload` 12900 次计划、0 漏发、发送滞后 p99 2.6 ms，报告有效：过载阶段 10682 次 `rejected-capacity`、300 次 `rejected-rate-limit`，完成 1553 次，15 次断流记 `stream-error`（修下面第 2 条之前这 15 次被记为完成）。
 - 实跑查出的问题，记入审计账本 X4：
-  1. **翻译路由把中途断开的上游收尾成正常结束。** `/v1/messages`（OpenAI 上游翻译为 Anthropic）在上游中途断流时先由 `finish_upstream_sse_stream` 发出 `content_block_stop`、`stop_reason: end_turn` 的 `message_delta` 与 `message_stop`，之后才发 `event: error`，且错误文案写的是 "upstream stream stalled"（`src/server.rs`）。只读到 `message_stop` 的客户端会把截断的回答当作完整回答。本批不改 gateway，另起任务修。
+  1. **翻译路由把中途断开的上游收尾成正常结束。** `/v1/messages`（OpenAI 上游翻译为 Anthropic）在上游中途断流时先由 `finish_upstream_sse_stream` 发出 `content_block_stop`、`stop_reason: end_turn` 的 `message_delta` 与 `message_stop`，之后才发 `event: error`，且错误文案写的是 "upstream stream stalled"（`src/server.rs`）。只读到 `message_stop` 的客户端会把截断的回答当作完整回答。已在 70df4a9bf6 修复：断流时以客户端格式自己的错误事件结束，不再写完成答案的结尾；同一提交还修了上游自报的流内错误被丢弃、直通路由断流被记为成功（账本 X9）。
   2. 基准自身的两个漏洞已在本批修掉：响应检查原先忽略终止事件之后的一切，把上面这种流记为完成（现在终止后的错误事件仍判 `stream-error`，`tests/benchmark_contract.rs` 有回归测试）；上游桩原先对非流式请求忽略断流与停滞（现在断流在一半时间处关连接，停滞直到运行结束）。
   3. 过载后的恢复阶段（10/s）仍有一半请求被限流：每分钟窗口把过载阶段被并发上限拒掉的请求也计入了，恢复要等窗口翻过去。这是限流的现有语义，不是缺陷；LD6 解读拐点与恢复时间时要考虑它。
 
