@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 
 import { readFileSync } from "node:fs"
-import { basename, dirname, resolve } from "node:path"
+import { dirname, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { gzipSync } from "node:zlib"
+
+import ts from "typescript"
 
 export const DEFAULT_LATENCY_REGRESSION_RATIO = 0.05
 export const DEFAULT_CHUNK_REGRESSION_RATIO = 0.02
@@ -26,17 +28,28 @@ export function summarizeLifecycleSamples(samples) {
   )
 }
 
+const isMeasurement = (value) => typeof value === "number" && Number.isFinite(value) && value > 0
+
+/**
+ * Every budget the baseline sets, checked against the candidate. A value the
+ * candidate does not carry is an error, never a pass: `undefined > limit` is
+ * false, so an empty candidate used to clear every budget (audit F18).
+ */
 export function checkPerformanceBudget(baseline, candidate) {
   const errors = []
   const latencyRatio = baseline.budgets?.latencyRegressionRatio ?? DEFAULT_LATENCY_REGRESSION_RATIO
   const chunkRatio = baseline.budgets?.chunkRegressionRatio ?? DEFAULT_CHUNK_REGRESSION_RATIO
   for (const [phase, expected] of Object.entries(baseline.lifecycle)) {
-    const actual = candidate.lifecycle?.[phase]
+    const actual = candidate?.lifecycle?.[phase]
     if (!actual) {
       errors.push(`missing lifecycle phase ${phase}`)
       continue
     }
     for (const metric of ["p50Ms", "p95Ms"]) {
+      if (!isMeasurement(actual[metric])) {
+        errors.push(`missing ${phase}.${metric}`)
+        continue
+      }
       const limit = expected[metric] * (1 + latencyRatio)
       if (actual[metric] > limit) {
         errors.push(`${phase}.${metric} ${actual[metric]}ms exceeds ${limit.toFixed(3)}ms`)
@@ -44,9 +57,14 @@ export function checkPerformanceBudget(baseline, candidate) {
     }
   }
   for (const metric of ["rawBytes", "gzipBytes"]) {
+    const value = candidate?.chunk?.[metric]
+    if (!isMeasurement(value)) {
+      errors.push(`missing chunk.${metric}`)
+      continue
+    }
     const limit = baseline.chunk[metric] * (1 + chunkRatio)
-    if (candidate.chunk?.[metric] > limit) {
-      errors.push(`chunk.${metric} ${candidate.chunk[metric]} exceeds ${Math.floor(limit)}`)
+    if (value > limit) {
+      errors.push(`chunk.${metric} ${value} exceeds ${Math.floor(limit)}`)
     }
   }
   return errors
@@ -68,28 +86,46 @@ export function resolvePerformanceFiles(args, cwd, defaultBaselinePath) {
   throw new Error("usage: check-performance-budget.mjs [baseline.json] <candidate.json>")
 }
 
+/**
+ * The relative modules one chunk loads: static imports (side-effect-only
+ * `import "./x.js"` included), re-exports and dynamic imports, read by the
+ * TypeScript scanner so comments and strings never count. The regex this
+ * replaced missed bare side-effect imports, so a closure of 730 KB measured as
+ * 97 bytes (audit A15).
+ */
+export function relativeImportsOf(source) {
+  return ts
+    .preProcessFile(source, true, true)
+    .importedFiles.map((file) => file.fileName)
+    .filter((specifier) => specifier.startsWith("./") || specifier.startsWith("../"))
+}
+
 /** Measure the unique ESM closure shared by the public SDK's hot entrypoints. */
 export function measureEsmChunkClosure(
   distDir,
   entries = ["index.js", "context.js", "browser.js"]
 ) {
-  const pending = [...entries]
+  const root = resolve(distDir)
+  const pending = entries.map((entry) => resolve(root, entry))
   const seen = new Set()
   const chunks = []
   while (pending.length > 0) {
-    const file = basename(pending.pop())
+    const file = pending.pop()
     if (seen.has(file)) continue
     seen.add(file)
-    const source = readFileSync(resolve(distDir, file))
+    const source = readFileSync(file)
     chunks.push(source)
-    const text = source.toString("utf8")
-    for (const match of text.matchAll(/(?:from\s*|import\s*\()\s*["']\.\/([^"']+\.js)["']/g)) {
-      if (!seen.has(match[1])) pending.push(match[1])
+    for (const specifier of relativeImportsOf(source.toString("utf8"))) {
+      const target = resolve(dirname(file), specifier)
+      if (!target.startsWith(root + sep)) {
+        throw new Error(`${relative(root, file)} imports ${specifier}, outside ${root}`)
+      }
+      if (!seen.has(target)) pending.push(target)
     }
   }
   const combined = Buffer.concat(chunks.flatMap((chunk) => [chunk, Buffer.from("\n")]))
   return {
-    files: [...seen].sort(),
+    files: [...seen].map((file) => relative(root, file)).sort(),
     rawBytes: chunks.reduce((total, chunk) => total + chunk.byteLength, 0),
     gzipBytes: gzipSync(combined).byteLength,
   }

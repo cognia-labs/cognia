@@ -1,16 +1,38 @@
 import assert from "node:assert/strict"
 import { describe, test } from "node:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 
 import {
   checkPerformanceBudget,
   measureEsmChunkClosure,
   percentile,
+  relativeImportsOf,
   resolvePerformanceFiles,
   summarizeLifecycleSamples,
 } from "./check-performance-budget.mjs"
+
+const COMMITTED_BASELINE = JSON.parse(
+  readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), "../contract/performance-baseline.json"),
+    "utf8"
+  )
+)
+
+function withDist(files, run) {
+  const dir = mkdtempSync(join(tmpdir(), "plugin-sdk-performance-"))
+  try {
+    for (const [name, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, name)), { recursive: true })
+      writeFileSync(join(dir, name), content)
+    }
+    return run(dir)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
 
 const baseline = {
   budgets: { latencyRegressionRatio: 0.05, chunkRegressionRatio: 0.02 },
@@ -76,19 +98,106 @@ describe("plugin performance budget", () => {
     )
   })
 
+  test("rejects an empty candidate and any measurement it does not carry (audit F18)", () => {
+    assert.deepEqual(checkPerformanceBudget(baseline, {}), [
+      "missing lifecycle phase boot",
+      "missing lifecycle phase activate",
+      "missing chunk.rawBytes",
+      "missing chunk.gzipBytes",
+    ])
+    assert.deepEqual(checkPerformanceBudget(COMMITTED_BASELINE, { lifecycle: {}, chunk: {} }), [
+      "missing chunk.rawBytes",
+      "missing chunk.gzipBytes",
+    ])
+    assert.deepEqual(
+      checkPerformanceBudget(baseline, {
+        lifecycle: { boot: { p50Ms: 10 }, activate: { p50Ms: 30, p95Ms: Number.NaN } },
+        chunk: { rawBytes: 0, gzipBytes: 500 },
+      }),
+      ["missing boot.p95Ms", "missing activate.p95Ms", "missing chunk.rawBytes"]
+    )
+  })
+
   test("measures each imported ESM chunk once", () => {
-    const dir = mkdtempSync(join(tmpdir(), "plugin-sdk-performance-"))
-    try {
-      writeFileSync(join(dir, "index.js"), 'import "./shared.js"; export const x = 1\n')
-      writeFileSync(join(dir, "context.js"), 'export { x } from "./shared.js"\n')
-      writeFileSync(join(dir, "browser.js"), "export const browser = true\n")
-      writeFileSync(join(dir, "shared.js"), "export const x = 1\n")
-      const measured = measureEsmChunkClosure(dir)
-      assert.deepEqual(measured.files, ["browser.js", "context.js", "index.js", "shared.js"])
-      assert.equal(measured.rawBytes, 120)
-      assert.ok(measured.gzipBytes > 0)
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
+    withDist(
+      {
+        "index.js": 'import "./shared.js"; export const x = 1\n',
+        "context.js": 'export { x } from "./shared.js"\n',
+        "browser.js": "export const browser = true\n",
+        "shared.js": "export const x = 1\n",
+      },
+      (dir) => {
+        const measured = measureEsmChunkClosure(dir)
+        assert.deepEqual(measured.files, ["browser.js", "context.js", "index.js", "shared.js"])
+        assert.equal(measured.rawBytes, 120)
+        assert.ok(measured.gzipBytes > 0)
+      }
+    )
+  })
+
+  test("follows side-effect imports, re-exports, dynamic imports and subdirectories", () => {
+    assert.deepEqual(
+      relativeImportsOf(
+        [
+          'import "./side.js"',
+          'import x from "./a.js"',
+          'export * from "./chunks/b.js"',
+          'const lazy = () => import("../c.js")',
+          '// import "./comment.js"',
+          "const text = 'import \"./string.js\"'",
+          'import { object } from "valibot"',
+        ].join("\n")
+      ),
+      ["./side.js", "./a.js", "./chunks/b.js", "../c.js"]
+    )
+    withDist(
+      {
+        "index.js": 'import "./chunks/side.js"\n',
+        "context.js": "export {}\n",
+        "browser.js": 'export const load = () => import("./chunks/lazy.js")\n',
+        "chunks/side.js": 'import "./deep.js"\n',
+        "chunks/deep.js": "globalThis.registered = true\n",
+        "chunks/lazy.js": "export {}\n",
+      },
+      (dir) => {
+        assert.deepEqual(measureEsmChunkClosure(dir).files, [
+          "browser.js",
+          "chunks/deep.js",
+          "chunks/lazy.js",
+          "chunks/side.js",
+          "context.js",
+          "index.js",
+        ])
+      }
+    )
+  })
+
+  test("counts a 730,135-byte side-effect closure in full and fails the budget (audit A15)", () => {
+    const entry = 'import "./heavy.js"\n'
+    withDist(
+      {
+        "index.js": entry,
+        "context.js": "",
+        "browser.js": "",
+        "heavy.js": "x".repeat(730_135 - entry.length),
+      },
+      (dir) => {
+        const chunk = measureEsmChunkClosure(dir)
+        assert.equal(chunk.rawBytes, 730_135)
+        assert.ok(
+          checkPerformanceBudget(COMMITTED_BASELINE, { lifecycle: {}, chunk }).includes(
+            "chunk.rawBytes 730135 exceeds 711290"
+          )
+        )
+      }
+    )
+  })
+
+  test("refuses an import that leaves the build output", () => {
+    withDist(
+      { "index.js": 'import "../outside.js"\n', "context.js": "", "browser.js": "" },
+      (dir) =>
+        assert.throws(() => measureEsmChunkClosure(dir), /imports \.\.\/outside\.js, outside/)
+    )
   })
 })
