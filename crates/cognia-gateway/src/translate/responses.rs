@@ -669,8 +669,14 @@ impl ResponsesStream {
                 return out;
             }
         };
-        if value.get("error").is_some() {
-            out.extend(self.fail("upstream stream failed"));
+        if let Some(error) = value.get("error") {
+            // The chat stream's own reason (a cut, a stall, the provider's
+            // message) is what the Responses client is owed.
+            let message = error["message"]
+                .as_str()
+                .filter(|message| !message.is_empty())
+                .unwrap_or("upstream stream failed");
+            out.extend(self.fail(message));
             return out;
         }
         if let Some(usage) = value.get("usage") {

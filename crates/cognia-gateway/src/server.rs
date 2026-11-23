@@ -73,7 +73,9 @@ use super::session_key::derive_session_id;
 use super::snapshot::{AliasSnapshot, RoutingSnapshot};
 use super::translate::errors::{error_body, InboundFormat};
 use super::translate::responses as responses_translate;
-use super::translate::stream::{Direction, SseOut, StreamTranscoder};
+use super::translate::stream::{
+    payload_ending, stream_error_event, Direction, PayloadEnding, SseOut, StreamTranscoder,
+};
 use super::translate::{request_from_ir, request_to_ir, response_from_ir, response_to_ir};
 use super::types::{BindInterface, BindTimeConfig, GatewayConfig, GatewayError};
 use super::DecisionRegistry;
@@ -111,39 +113,51 @@ const BODY_LIMIT_BYTES: usize = 16 * 1024 * 1024;
 #[cfg(test)]
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Why a stream was abandoned, in terms of the timeout that actually fired.
-///
-/// Formatting `STREAM_IDLE_TIMEOUT` here reported 300s regardless of what
-/// `streamIdleTimeoutSecs` was configured to — the gating already honoured the
-/// config, so only the message lied.
-fn stall_reason(idle_timeout: Option<Duration>) -> String {
-    match idle_timeout {
-        Some(limit) => format!("upstream stream stalled: no data for {}s", limit.as_secs()),
-        // Not reachable through the idle path (`None` parks forever), but the
-        // same flag is set by a transport-level break on the pump.
-        None => "upstream stream stalled".to_string(),
+/// What the client and the books are told when an upstream stream is cut off.
+const UPSTREAM_CUT_REASON: &str = "upstream stream was cut off before it finished";
+
+/// Why an upstream stream ended before its protocol's own ending.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpstreamBreak {
+    /// No bytes for the configured idle timeout, which is quoted: formatting
+    /// `STREAM_IDLE_TIMEOUT` reported 300s whatever `streamIdleTimeoutSecs`
+    /// said.
+    Stalled(Duration),
+    /// The connection or the body failed mid-stream. It used to be reported
+    /// as a stall that had waited the whole idle timeout.
+    Cut,
+}
+
+impl UpstreamBreak {
+    fn reason(self) -> String {
+        match self {
+            Self::Stalled(limit) => {
+                format!("upstream stream stalled: no data for {}s", limit.as_secs())
+            }
+            Self::Cut => UPSTREAM_CUT_REASON.to_string(),
+        }
     }
 }
 
 /// Pull the next chunk from an upstream byte stream, bounded by the configured
 /// idle timeout.
 ///
-/// `Ok(Some(chunk))` = data, `Ok(None)` = clean end of stream, `Err(())` = the
-/// upstream went silent for longer than `idle`. `idle == None` (config `0`)
+/// `Ok(Some(chunk))` = data, `Ok(None)` = clean end of stream, `Err(limit)` =
+/// the upstream went silent for longer than `idle`, which was `limit`. `idle == None` (config `0`)
 /// waits forever, restoring the pre-timeout park-forever behaviour — kept
 /// reachable because a deliberately slow self-hosted upstream is a legitimate,
 /// if unwise, configuration.
 async fn next_chunk_before_idle<S>(
     stream: &mut S,
     idle: Option<Duration>,
-) -> Result<Option<S::Item>, ()>
+) -> Result<Option<S::Item>, Duration>
 where
     S: futures_util::Stream + Unpin,
 {
     match idle {
         Some(limit) => tokio::time::timeout(limit, stream.next())
             .await
-            .map_err(|_| ()),
+            .map_err(|_| limit),
         None => Ok(stream.next().await),
     }
 }
@@ -3254,6 +3268,9 @@ async fn openai_responses(
     }
     let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(16);
     spawn_request_task(&state.clone(), &ctx.clone(), async move {
+        // What `response.failed` says when the chat stream ends without
+        // completing the response (`fail` is a no-op after it completed).
+        let mut failed_with = "upstream stream ended before completion";
         let mut upstream = response.into_body().into_data_stream();
         let mut deframer = SseDeframer::default();
         let mut encoder = responses_translate::ResponsesStream::new(&model, custom_tools)
@@ -3297,7 +3314,10 @@ async fn openai_responses(
                         }
                     }
                 }
-                Some(Err(_)) => break,
+                Some(Err(_)) => {
+                    failed_with = UPSTREAM_CUT_REASON;
+                    break;
+                }
                 None => {
                     if native {
                         return;
@@ -3316,7 +3336,7 @@ async fn openai_responses(
         if native {
             return;
         }
-        for frame in encoder.fail("upstream stream ended before completion") {
+        for frame in encoder.fail(failed_with) {
             if tx.send(Bytes::from(frame)).await.is_err() {
                 return;
             }
@@ -4897,48 +4917,79 @@ async fn stream_response(
             // handler's return.
             let _slots = (gw_slot, up_slot, in_flight);
             let mut deframer = SseDeframer::default();
-            let mut input: Option<u64> = None;
-            let mut output: Option<u64> = None;
+            let mut watch = PassthroughWatch::default();
             let mut upstream = resp.bytes_stream();
-            let mut stalled = false;
+            let mut failure: Option<UpstreamBreak> = None;
+            // The last byte the client was sent: an error event can only
+            // follow a whole line.
+            let mut last_sent: Option<u8> = None;
             'pump: loop {
                 let next = tokio::select! { biased; _ = tx.closed() => return, next = next_chunk_before_idle(&mut upstream, idle_timeout) => next };
                 let chunk = match next {
                     Ok(Some(chunk)) => chunk,
                     Ok(None) => break 'pump, // clean end of stream
-                    Err(_) => {
-                        stalled = true;
+                    Err(limit) => {
+                        failure = Some(UpstreamBreak::Stalled(limit));
                         break 'pump;
                     }
                 };
-                let Ok(bytes) = chunk else { break };
+                // A body error used to end the pump as a clean, successful
+                // stream: the client got a silent close it could not tell
+                // from a finished answer, and the breaker a success.
+                let Ok(bytes) = chunk else {
+                    failure = Some(UpstreamBreak::Cut);
+                    break 'pump;
+                };
                 for data in deframer.push(&bytes) {
-                    if data == "[DONE]" {
-                        continue;
-                    }
-                    if let Ok(value) = serde_json::from_str::<Value>(&data) {
-                        sniff_passthrough_usage(format, &value, &mut input, &mut output);
-                    }
+                    watch.observe(format, &data);
                 }
+                let last = bytes.last().copied();
                 if tx.send(Ok(bytes)).await.is_err() {
                     break 'pump;
                 }
+                last_sent = last.or(last_sent);
             }
             if let Some(data) = deframer.finish() {
-                if let Ok(value) = serde_json::from_str::<Value>(&data) {
-                    sniff_passthrough_usage(format, &value, &mut input, &mut output);
-                }
+                watch.observe(format, &data);
             }
-            // A stall is a provider failure, not a completed turn — reporting it
-            // as success would both mis-train the breaker and leave a stuck
+            // A break after the answer's own ending, or after the upstream's
+            // own error event, changes nothing for the client.
+            let failure = failure.filter(|_| !watch.ended);
+            if let Some(failure) = failure {
+                // ADR-0090 R2 for a route that forwards bytes: between lines,
+                // `\n` ends any event the client holds (a blank line with no
+                // data dispatches nothing) and the format's error follows.
+                // Half a line can only be ended the way the upstream ended
+                // it: by breaking the connection.
+                let ending = match last_sent {
+                    None => Ok(Bytes::from(
+                        stream_error_event(format, &failure.reason()).to_frame(),
+                    )),
+                    Some(b'\n') => Ok(Bytes::from(format!(
+                        "\n{}",
+                        stream_error_event(format, &failure.reason()).to_frame()
+                    ))),
+                    Some(_) => Err(std::io::Error::other(failure.reason())),
+                };
+                let _ = tx.send(ending).await;
+            }
+            // A stall, a cut or the upstream's own mid-stream error is a
+            // provider failure, not a completed turn — reporting it as
+            // success would both mis-train the breaker and leave a stuck
             // upstream looking healthy.
-            let stall_error = stalled.then(|| stall_reason(idle_timeout));
-            // A stalled stream was SENT and has a bill nobody can read yet, so
-            // it settles as UNKNOWN and the money stays held (D27).
+            let PassthroughWatch {
+                input,
+                output,
+                upstream_error,
+                ..
+            } = watch;
+            let stall_error = failure.map(UpstreamBreak::reason).or(upstream_error);
+            // A stream that failed was SENT and has a bill nobody can read
+            // yet, so it settles as UNKNOWN and the money stays held (D27).
             settle_attempt(
                 &ledger_bridge,
                 ledgered,
-                if stalled {
+                if stall_error.is_some() {
                     crate::passthrough_ledger::AttemptOutcome::Unknown
                 } else {
                     crate::passthrough_ledger::AttemptOutcome::Succeeded
@@ -4954,7 +5005,7 @@ async fn stream_response(
             emit_outcome(
                 task_state.host.as_ref(),
                 &candidate,
-                !stalled,
+                stall_error.is_none(),
                 started,
                 Some((input, output)),
                 stall_error.as_deref(),
@@ -5011,20 +5062,20 @@ async fn stream_response(
         let _slots = (gw_slot, up_slot, in_flight);
         let mut deframer = SseDeframer::default();
         let mut upstream = resp.bytes_stream();
-        let mut stalled = false;
+        let mut failure: Option<UpstreamBreak> = None;
         'pump: loop {
             let next = tokio::select! { biased; _ = tx.closed() => return, next = next_chunk_before_idle(&mut upstream, idle_timeout) => next };
             let chunk = match next {
                 Ok(Some(chunk)) => chunk,
                 Ok(None) => break 'pump, // clean end of stream
-                Err(_) => {
-                    stalled = true;
+                Err(limit) => {
+                    failure = Some(UpstreamBreak::Stalled(limit));
                     break 'pump;
                 }
             };
             let Ok(bytes) = chunk else {
-                stalled = true;
-                break;
+                failure = Some(UpstreamBreak::Cut);
+                break 'pump;
             };
             for frame in transcode_upstream_sse_bytes(&mut deframer, &mut transcoder, &bytes) {
                 if tx.send(Ok(Bytes::from(frame.to_frame()))).await.is_err() {
@@ -5032,33 +5083,32 @@ async fn stream_response(
                 }
             }
         }
-        for frame in finish_upstream_sse_stream(&mut deframer, &mut transcoder) {
+        // R2/ADR-0090: a mid-stream upstream failure on a TRANSLATED route
+        // must surface as the inbound protocol's own error framing instead of
+        // a silent close, and without the trailers of a finished answer: the
+        // Anthropic client used to get `end_turn` + `message_stop` before the
+        // `event: error`, and stop reading at `message_stop` (ledger X9). The
+        // upstream's unterminated last line is dropped with the connection,
+        // as SSE drops an event cut off at end of file. A break after the
+        // answer's own ending changes nothing for the client.
+        let failure = failure.filter(|_| !transcoder.finished() && !transcoder.upstream_answered());
+        let ending = match failure {
+            Some(failure) => transcoder.fail(&failure.reason()),
+            None => finish_upstream_sse_stream(&mut deframer, &mut transcoder),
+        };
+        for frame in ending {
             if tx.send(Ok(Bytes::from(frame.to_frame()))).await.is_err() {
                 break;
             }
         }
-        // R2/ADR-0090: a mid-stream upstream failure on a TRANSLATED route
-        // must surface as the inbound protocol's own error framing instead of
-        // a silent close — Anthropic clients get `event: error`.
-        if stalled {
-            let error_frame = match format {
-                InboundFormat::AnthropicMessages => Some(
-                    "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"upstream stream stalled\"}}\n\n"
-                        .to_string(),
-                ),
-                InboundFormat::Gemini => Some("data: {\"error\":{\"code\":502,\"status\":\"UNAVAILABLE\",\"message\":\"upstream stream stalled\"}}\n\n".to_string()),
-                InboundFormat::OpenAiChat | InboundFormat::OpenAiResponses => Some("data: {\"error\":{\"type\":\"api_error\",\"message\":\"upstream stream stalled\"}}\n\n".to_string()),
-            };
-            if let Some(frame) = error_frame {
-                let _ = tx.send(Ok(Bytes::from(frame))).await;
-            }
-        }
         let usage = transcoder.usage();
-        let stall_error = stalled.then(|| stall_reason(idle_timeout));
+        // The break, the upstream's own error, or a stream the transcoder
+        // could not finish: each ended the client's stream in an error.
+        let stall_error = transcoder.failure().map(str::to_owned);
         settle_attempt(
             &ledger_bridge,
             ledgered,
-            if stalled {
+            if stall_error.is_some() {
                 crate::passthrough_ledger::AttemptOutcome::Unknown
             } else {
                 crate::passthrough_ledger::AttemptOutcome::Succeeded
@@ -5075,7 +5125,7 @@ async fn stream_response(
         emit_outcome(
             task_state.host.as_ref(),
             &candidate,
-            !stalled,
+            stall_error.is_none(),
             started,
             Some((Some(usage.input_tokens), Some(usage.output_tokens))),
             stall_error.as_deref(),
@@ -5128,6 +5178,7 @@ fn finish_upstream_sse_stream(
 
 fn push_upstream_sse_payload(transcoder: &mut StreamTranscoder, data: &str, out: &mut Vec<SseOut>) {
     if data == "[DONE]" {
+        transcoder.mark_upstream_answered();
         return;
     }
     let Ok(value) = serde_json::from_str::<Value>(data) else {
@@ -5434,6 +5485,39 @@ fn log_success_status(
 /// requests still draw down quota. Anthropic reports input on `message_start`
 /// and cumulative output on `message_delta`; OpenAI reports both on a trailing
 /// `usage` object (present only when the client asked for it).
+/// What a forwarded stream has shown so far: its usage, whether the answer
+/// has ended for the client, and the upstream's own error if it sent one.
+#[derive(Debug, Default)]
+struct PassthroughWatch {
+    input: Option<u64>,
+    output: Option<u64>,
+    /// The client has the format's own ending, or the upstream's error event:
+    /// a break after it is no failure of the answer and gets no error event.
+    ended: bool,
+    upstream_error: Option<String>,
+}
+
+impl PassthroughWatch {
+    fn observe(&mut self, format: InboundFormat, data: &str) {
+        if data == "[DONE]" {
+            self.ended = true;
+            return;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(data) else {
+            return;
+        };
+        sniff_passthrough_usage(format, &value, &mut self.input, &mut self.output);
+        match payload_ending(format, &value) {
+            PayloadEnding::Continues => {}
+            PayloadEnding::Answered => self.ended = true,
+            PayloadEnding::Failed(message) => {
+                self.ended = true;
+                self.upstream_error.get_or_insert(message);
+            }
+        }
+    }
+}
+
 fn sniff_passthrough_usage(
     format: InboundFormat,
     value: &Value,
@@ -6347,15 +6431,15 @@ mod tests {
         // The gating already read `streamIdleTimeoutSecs`; the message did not,
         // so a 60s configuration still told the operator "no data for 300s".
         assert_eq!(
-            stall_reason(Some(Duration::from_secs(60))),
+            UpstreamBreak::Stalled(Duration::from_secs(60)).reason(),
             "upstream stream stalled: no data for 60s"
         );
         assert_eq!(
-            stall_reason(Some(STREAM_IDLE_TIMEOUT)),
+            UpstreamBreak::Stalled(STREAM_IDLE_TIMEOUT).reason(),
             "upstream stream stalled: no data for 300s"
         );
-        // Wait-forever has no duration to quote — naming one would be a lie.
-        assert_eq!(stall_reason(None), "upstream stream stalled");
+        // A cut quotes no timeout: it did not wait for one.
+        assert_eq!(UpstreamBreak::Cut.reason(), UPSTREAM_CUT_REASON);
     }
 
     #[tokio::test(start_paused = true)]
@@ -8381,5 +8465,338 @@ mod router_fusion_server_tests {
         assert_contract(&json_of(response).await, "BRAIN_UNAVAILABLE");
         assert_eq!(bridge.payloads_for(command::CHAT_CREATE).len(), 1);
         assert_eq!(seen.lock().len(), 1, "the upstream was not asked again");
+    }
+
+    // ---- upstream streams that break off (ledger X9) -----------------------
+
+    #[derive(Clone, Copy)]
+    enum StubEnd {
+        /// The body fails: hyper drops the connection mid-stream.
+        Cut,
+        /// The body never ends.
+        Stall,
+        /// The body ends cleanly.
+        Close,
+    }
+
+    /// An upstream answering any POST with `frames` as an SSE body, ended as
+    /// `end` says.
+    async fn spawn_breaking_upstream(frames: &'static [&'static str], end: StubEnd) -> SocketAddr {
+        let app = Router::new().fallback(move || async move {
+            let head = futures_util::stream::iter(
+                frames
+                    .iter()
+                    .map(|frame| Ok::<_, std::io::Error>(Bytes::from_static(frame.as_bytes()))),
+            );
+            let tail: futures_util::stream::BoxStream<'static, Result<Bytes, std::io::Error>> =
+                match end {
+                    // After a pause, so hyper has flushed the head and the
+                    // frames: a body that fails at once never sends them.
+                    StubEnd::Cut => futures_util::stream::once(async {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        Err(std::io::Error::other("stub cut the stream"))
+                    })
+                    .boxed(),
+                    StubEnd::Stall => futures_util::stream::pending().boxed(),
+                    StubEnd::Close => futures_util::stream::empty().boxed(),
+                };
+            Response::builder()
+                .header(CONTENT_TYPE, "text/event-stream")
+                .body(Body::from_stream(head.chain(tail)))
+                .unwrap()
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        address
+    }
+
+    struct StreamGateway {
+        app: Router,
+        host: Arc<crate::host::RecordingGatewayHost>,
+    }
+
+    fn stream_gateway(upstream: SocketAddr, protocol: &str, idle_secs: u32) -> StreamGateway {
+        let snapshot = snapshot_with(json!({
+            "providers": [{ "id": "up", "protocol": protocol, "baseUrl": format!("http://{upstream}/v1"),
+                "apiKey": "sk-up", "enabled": true, "models": ["up-model"] }],
+            "generatedAtMs": 1
+        }));
+        let gateway = gateway_with(
+            Arc::new(RecordingBrainBridge::new()),
+            false,
+            false,
+            Some(snapshot),
+        );
+        let host = Arc::new(crate::host::RecordingGatewayHost::new(false));
+        let mut state = gateway.state.clone();
+        state.host = host.clone();
+        state.config.write().stream_idle_timeout_secs = idle_secs;
+        StreamGateway {
+            app: app_router(state),
+            host,
+        }
+    }
+
+    const GEMINI_STREAM: &str = "/v1beta/models/up-model:streamGenerateContent?alt=sse";
+
+    fn stream_body(path: &str) -> Value {
+        match path {
+            "/v1/messages" => json!({"model":"up-model","max_tokens":32,"stream":true,
+                "messages":[{"role":"user","content":"hi"}]}),
+            "/v1/chat/completions" => json!({"model":"up-model","stream":true,
+                "messages":[{"role":"user","content":"hi"}]}),
+            "/v1/responses" => json!({"model":"up-model","stream":true,"input":"hi"}),
+            GEMINI_STREAM => json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}]}),
+            other => panic!("no stream body for {other}"),
+        }
+    }
+
+    /// Streams `path` through a gateway over an upstream speaking `protocol`
+    /// that sends `frames` and ends as `end` says. Returns the client's wire
+    /// (`Err` when its connection broke) and the request's outcome event.
+    async fn stream_through(
+        protocol: &str,
+        path: &str,
+        frames: &'static [&'static str],
+        end: StubEnd,
+        idle_secs: u32,
+    ) -> (Result<String, String>, Value) {
+        let upstream = spawn_breaking_upstream(frames, end).await;
+        let gateway = stream_gateway(upstream, protocol, idle_secs);
+        let response = send(
+            &gateway.app,
+            request("POST", path, Some(SECRET), Some(stream_body(path))),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK, "{protocol} {path}");
+        let wire = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .map(|bytes| String::from_utf8(bytes.to_vec()).unwrap())
+            .map_err(|error| error.to_string());
+        for _ in 0..300 {
+            let outcome = gateway
+                .host
+                .events
+                .lock()
+                .iter()
+                .find(|(event, _)| event == REQUEST_OUTCOME_EVENT)
+                .map(|(_, payload)| payload.clone());
+            if let Some(outcome) = outcome {
+                return (wire, outcome);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{protocol} {path}: no request outcome was emitted");
+    }
+
+    const OPENAI_HALF: &[&str] = &[
+        "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"up-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"half an \"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"up-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":null}]}\n\n",
+    ];
+    const OPENAI_WHOLE: &[&str] = &[
+        "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"up-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"a whole answer\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"up-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":3}}\n\n",
+        "data: [DONE]\n\n",
+    ];
+    /// Half a line: the client holds an unterminated `data:` line.
+    const OPENAI_MID_LINE: &[&str] = &[
+        "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"up-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"half an \"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"choi",
+    ];
+    const ANTHROPIC_HALF: &[&str] = &[
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_up\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"up-model\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"half an answer\"}}\n\n",
+    ];
+    const ANTHROPIC_WHOLE: &[&str] = &[
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_up\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"up-model\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a whole answer\"}}\n\n",
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":3}}\n\n",
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+    ];
+    const ANTHROPIC_OVERLOADED: &[&str] = &[
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_up\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"up-model\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"half an answer\"}}\n\n",
+        "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n",
+    ];
+
+    /// What a finished answer ends with, in any client format.
+    const FINISHED_TRAILERS: &[&str] = &[
+        "message_stop",
+        "end_turn",
+        "[DONE]",
+        "\"finish_reason\":\"stop\"",
+        "finishReason",
+        "response.completed",
+    ];
+
+    fn assert_no_finished_trailers(case: &str, wire: &str) {
+        for trailer in FINISHED_TRAILERS {
+            assert!(!wire.contains(trailer), "{case} sent {trailer}: {wire}");
+        }
+    }
+
+    fn assert_failed_outcome(case: &str, outcome: &Value, reason: &str) {
+        assert_eq!(outcome["ok"], false, "{case}: {outcome}");
+        assert_eq!(outcome["errorMessage"], reason, "{case}: {outcome}");
+    }
+
+    /// Ledger X9: `/v1/messages` over an OpenAI upstream closed a cut stream
+    /// with `end_turn` + `message_stop` and only then sent `event: error`
+    /// ("upstream stream stalled"); a client reading to `message_stop` took
+    /// half an answer for a whole one. Every translated client format now
+    /// ends in its own error and nothing a finished answer ends with.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cut_translated_stream_ends_in_the_clients_error_and_no_finished_trailers() {
+        let cases = [
+            ("openai", "/v1/messages", OPENAI_HALF, "event: error\ndata: {\"error\":{\"message\":\"upstream stream was cut off before it finished\",\"type\":\"api_error\"},\"type\":\"error\"}\n\n"),
+            ("anthropic", "/v1/chat/completions", ANTHROPIC_HALF, "data: {\"error\":{\"message\":\"upstream stream was cut off before it finished\",\"type\":\"api_error\"}}\n\n"),
+            ("openai", GEMINI_STREAM, OPENAI_HALF, "data: {\"error\":{\"code\":502,\"message\":\"upstream stream was cut off before it finished\",\"status\":\"UNAVAILABLE\"}}\n\n"),
+            ("anthropic", "/v1/responses", ANTHROPIC_HALF, "\"status\":\"failed\""),
+        ];
+        for (protocol, path, frames, ending) in cases {
+            let case = format!("{protocol} upstream, {path}");
+            let (wire, outcome) = stream_through(protocol, path, frames, StubEnd::Cut, 300).await;
+            let wire = wire.unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert!(wire.contains("half an "), "{case}: {wire}");
+            assert!(wire.contains(UPSTREAM_CUT_REASON), "{case}: {wire}");
+            assert_no_finished_trailers(&case, &wire);
+            if path == "/v1/responses" {
+                assert!(wire.contains("event: response.failed"), "{case}: {wire}");
+                assert!(wire.contains(ending), "{case}: {wire}");
+            } else {
+                assert!(wire.ends_with(ending), "{case}: {wire}");
+            }
+            assert_failed_outcome(&case, &outcome, UPSTREAM_CUT_REASON);
+        }
+    }
+
+    /// A forwarded stream used to end a cut as a clean, successful close: the
+    /// client could not tell it from a finished answer and the breaker
+    /// counted a success.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cut_passthrough_stream_ends_in_the_formats_error_and_fails_its_outcome() {
+        let cases = [
+            ("openai", "/v1/chat/completions", OPENAI_HALF),
+            ("anthropic", "/v1/messages", ANTHROPIC_HALF),
+            // The Responses route wraps the forwarded Chat stream.
+            ("openai", "/v1/responses", OPENAI_HALF),
+        ];
+        for (protocol, path, frames) in cases {
+            let case = format!("{protocol} upstream, {path}");
+            let (wire, outcome) = stream_through(protocol, path, frames, StubEnd::Cut, 300).await;
+            let wire = wire.unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert!(wire.contains("half an "), "{case}: {wire}");
+            assert!(wire.contains(UPSTREAM_CUT_REASON), "{case}: {wire}");
+            assert_no_finished_trailers(&case, &wire);
+            match path {
+                "/v1/chat/completions" => assert!(wire.ends_with(
+                    "\n\ndata: {\"error\":{\"message\":\"upstream stream was cut off before it finished\",\"type\":\"api_error\"}}\n\n"
+                ), "{case}: {wire}"),
+                "/v1/messages" => assert!(wire.ends_with(
+                    "\n\nevent: error\ndata: {\"error\":{\"message\":\"upstream stream was cut off before it finished\",\"type\":\"api_error\"},\"type\":\"error\"}\n\n"
+                ), "{case}: {wire}"),
+                _ => assert!(wire.contains("event: response.failed"), "{case}: {wire}"),
+            }
+            assert_failed_outcome(&case, &outcome, UPSTREAM_CUT_REASON);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_passthrough_stream_cut_mid_line_breaks_the_clients_connection() {
+        let (wire, outcome) = stream_through(
+            "openai",
+            "/v1/chat/completions",
+            OPENAI_MID_LINE,
+            StubEnd::Cut,
+            300,
+        )
+        .await;
+        // No event can follow half a line; the client sees what the
+        // upstream did, a broken connection.
+        assert!(wire.is_err(), "{wire:?}");
+        assert_failed_outcome("mid-line cut", &outcome, UPSTREAM_CUT_REASON);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stalled_stream_ends_in_an_error_that_quotes_its_idle_timeout() {
+        let stalled = "upstream stream stalled: no data for 1s";
+        for (protocol, path) in [
+            ("openai", "/v1/messages"),
+            ("openai", "/v1/chat/completions"),
+        ] {
+            let case = format!("{protocol} upstream, {path}");
+            let (wire, outcome) =
+                stream_through(protocol, path, OPENAI_HALF, StubEnd::Stall, 1).await;
+            let wire = wire.unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert!(wire.contains("half an "), "{case}: {wire}");
+            assert!(wire.contains(stalled), "{case}: {wire}");
+            assert_no_finished_trailers(&case, &wire);
+            assert_failed_outcome(&case, &outcome, stalled);
+        }
+    }
+
+    /// A connection that breaks after the answer's own ending lost nothing:
+    /// the client gets the finished answer and no error.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_break_after_the_answers_own_ending_is_no_failure() {
+        let cases = [
+            (
+                "openai",
+                "/v1/chat/completions",
+                OPENAI_WHOLE,
+                "data: [DONE]\n\n",
+            ),
+            (
+                "anthropic",
+                "/v1/chat/completions",
+                ANTHROPIC_WHOLE,
+                "data: [DONE]\n\n",
+            ),
+            (
+                "openai",
+                "/v1/messages",
+                OPENAI_WHOLE,
+                "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+            ),
+            (
+                "anthropic",
+                "/v1/messages",
+                ANTHROPIC_WHOLE,
+                "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+            ),
+        ];
+        for (protocol, path, frames, ending) in cases {
+            let case = format!("{protocol} upstream, {path}");
+            let (wire, outcome) = stream_through(protocol, path, frames, StubEnd::Cut, 300).await;
+            let wire = wire.unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert!(wire.contains("a whole answer"), "{case}: {wire}");
+            assert!(wire.ends_with(ending), "{case}: {wire}");
+            assert!(!wire.contains("\"error\""), "{case}: {wire}");
+            assert_eq!(outcome["ok"], true, "{case}: {outcome}");
+        }
+    }
+
+    /// The upstream's own mid-stream error: a translated client used to get
+    /// it dropped and a finished answer instead, and both routes counted the
+    /// turn a success.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_upstreams_own_error_event_reaches_the_client_and_fails_the_outcome() {
+        for path in ["/v1/chat/completions", "/v1/messages"] {
+            let case = format!("anthropic upstream, {path}");
+            let (wire, outcome) =
+                stream_through("anthropic", path, ANTHROPIC_OVERLOADED, StubEnd::Close, 300).await;
+            let wire = wire.unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert!(wire.contains("half an answer"), "{case}: {wire}");
+            assert!(wire.contains("Overloaded"), "{case}: {wire}");
+            assert_no_finished_trailers(&case, &wire);
+            assert_failed_outcome(&case, &outcome, "Overloaded");
+        }
     }
 }

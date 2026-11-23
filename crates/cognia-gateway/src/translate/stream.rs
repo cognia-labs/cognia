@@ -16,6 +16,7 @@
 
 use serde_json::{json, Value};
 
+use super::errors::InboundFormat;
 use super::ir::{IrStopReason, IrUsage};
 
 /// One outbound SSE frame. Anthropic frames carry an `event:` name; OpenAI
@@ -46,6 +47,90 @@ impl SseOut {
         match &self.event {
             Some(event) => format!("event: {event}\ndata: {}\n\n", self.data),
             None => format!("data: {}\n\n", self.data),
+        }
+    }
+}
+
+/// The error event that ends a stream in `format` when its upstream broke off
+/// (ADR-0090 R2): what each protocol's own SDKs raise on mid-stream.
+/// Anthropic names the event `error`; OpenAI Chat and Responses clients raise
+/// on a data payload carrying `error`; Gemini sends its error body as data.
+pub fn stream_error_event(format: InboundFormat, message: &str) -> SseOut {
+    match format {
+        InboundFormat::AnthropicMessages => SseOut::json(
+            Some("error"),
+            json!({ "type": "error", "error": { "type": "api_error", "message": message } }),
+        ),
+        InboundFormat::Gemini => SseOut::json(
+            None,
+            json!({ "error": { "code": 502, "status": "UNAVAILABLE", "message": message } }),
+        ),
+        InboundFormat::OpenAiChat | InboundFormat::OpenAiResponses => SseOut::json(
+            None,
+            json!({ "error": { "type": "api_error", "message": message } }),
+        ),
+    }
+}
+
+/// What one upstream payload means for the answer, read in the format it is
+/// in. `[DONE]` is not JSON: it is [`PayloadEnding::Answered`] in every
+/// format, and the caller sees it before parsing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PayloadEnding {
+    /// More of the answer may follow.
+    Continues,
+    /// The format's own end of a finished answer: Anthropic `message_stop`,
+    /// Responses `response.completed` / `response.incomplete`, a Gemini
+    /// candidate's finish reason.
+    Answered,
+    /// The upstream reported its own failure mid-stream, with its message.
+    Failed(String),
+}
+
+fn upstream_error_message(error: &Value) -> String {
+    error["message"]
+        .as_str()
+        .or_else(|| error.as_str())
+        .filter(|message| !message.is_empty())
+        .unwrap_or("upstream stream failed")
+        .to_owned()
+}
+
+pub fn payload_ending(format: InboundFormat, value: &Value) -> PayloadEnding {
+    if let Some(error) = value.get("error").filter(|error| !error.is_null()) {
+        return PayloadEnding::Failed(upstream_error_message(error));
+    }
+    match format {
+        InboundFormat::OpenAiChat => PayloadEnding::Continues,
+        InboundFormat::AnthropicMessages => {
+            if value["type"] == "message_stop" {
+                PayloadEnding::Answered
+            } else {
+                PayloadEnding::Continues
+            }
+        }
+        InboundFormat::OpenAiResponses => match value["type"].as_str() {
+            Some("response.completed" | "response.incomplete") => PayloadEnding::Answered,
+            Some("response.failed") => {
+                PayloadEnding::Failed(upstream_error_message(&value["response"]["error"]))
+            }
+            // `{"type":"error","code":…,"message":…}`
+            Some("error") => PayloadEnding::Failed(upstream_error_message(value)),
+            _ => PayloadEnding::Continues,
+        },
+        // Gemini has no terminal event: the candidate's finish reason is the
+        // last of the answer, a usage trailer may follow it.
+        InboundFormat::Gemini => {
+            let finished = value["candidates"].as_array().is_some_and(|candidates| {
+                candidates
+                    .iter()
+                    .any(|candidate| !candidate["finishReason"].is_null())
+            });
+            if finished {
+                PayloadEnding::Answered
+            } else {
+                PayloadEnding::Continues
+            }
         }
     }
 }
@@ -91,6 +176,10 @@ pub struct StreamTranscoder {
     gemini_tool_index: u64,
     gemini_tool_parts: std::collections::BTreeMap<u64, Value>,
     responses: Option<super::responses::ResponsesStream>,
+    /// The upstream sent its own end of a finished answer.
+    upstream_answered: bool,
+    /// Why the client's stream ended in an error, when it did.
+    failure: Option<String>,
 }
 
 impl StreamTranscoder {
@@ -118,6 +207,8 @@ impl StreamTranscoder {
             gemini_tool_index: 0,
             gemini_tool_parts: Default::default(),
             responses,
+            upstream_answered: false,
+            failure: None,
         }
     }
 
@@ -126,10 +217,97 @@ impl StreamTranscoder {
         self.usage
     }
 
+    /// Whether the inbound stream already has its ending: the trailers of a
+    /// finished answer, or an error event.
+    pub fn finished(&self) -> bool {
+        self.finished
+    }
+
+    /// Whether the upstream sent its own end of a finished answer. A
+    /// connection that breaks after it lost nothing.
+    pub fn upstream_answered(&self) -> bool {
+        self.upstream_answered
+    }
+
+    /// The upstream's `[DONE]`, which the de-framer hands over unparsed.
+    pub fn mark_upstream_answered(&mut self) {
+        self.upstream_answered = true;
+    }
+
+    /// Why the client's stream ended in an error: the upstream broke off or
+    /// reported a failure, or its stream could not be translated. `None` for
+    /// a finished answer.
+    pub fn failure(&self) -> Option<&str> {
+        self.failure.as_deref()
+    }
+
+    fn note_failure(&mut self, message: &str) {
+        if self.failure.is_none() {
+            self.failure = Some(message.to_owned());
+        }
+    }
+
+    /// The format the upstream speaks.
+    fn upstream_format(&self) -> InboundFormat {
+        match self.direction {
+            Direction::OpenAiToAnthropic | Direction::OpenAiToGemini => InboundFormat::OpenAiChat,
+            Direction::AnthropicToOpenAi | Direction::AnthropicToGemini => {
+                InboundFormat::AnthropicMessages
+            }
+            Direction::ResponsesToOpenAi
+            | Direction::ResponsesToAnthropic
+            | Direction::ResponsesToGemini => InboundFormat::OpenAiResponses,
+            Direction::GeminiToOpenAi
+            | Direction::GeminiToAnthropic
+            | Direction::GeminiToResponses => InboundFormat::Gemini,
+        }
+    }
+
+    /// The format the client reads.
+    fn client_format(&self) -> InboundFormat {
+        match self.direction {
+            Direction::OpenAiToAnthropic
+            | Direction::ResponsesToAnthropic
+            | Direction::GeminiToAnthropic => InboundFormat::AnthropicMessages,
+            Direction::AnthropicToOpenAi
+            | Direction::ResponsesToOpenAi
+            | Direction::GeminiToOpenAi => InboundFormat::OpenAiChat,
+            Direction::GeminiToResponses => InboundFormat::OpenAiResponses,
+            Direction::OpenAiToGemini
+            | Direction::AnthropicToGemini
+            | Direction::ResponsesToGemini => InboundFormat::Gemini,
+        }
+    }
+
+    /// The upstream broke off before its own ending: end the inbound stream
+    /// with the client format's error instead of the trailers [`Self::finish`]
+    /// writes, which would tell the client the answer was complete (a stop
+    /// reason, `message_stop`, `[DONE]`, `response.completed`).
+    pub fn fail(&mut self, message: &str) -> Vec<SseOut> {
+        if self.finished {
+            return Vec::new();
+        }
+        self.finished = true;
+        self.note_failure(message);
+        if let Some(responses) = &mut self.responses {
+            return Self::from_wire_frames(responses.fail(message));
+        }
+        vec![stream_error_event(self.client_format(), message)]
+    }
+
     /// Feed one upstream data payload (already de-framed, JSON-parsed).
     pub fn push(&mut self, data: &Value) -> Vec<SseOut> {
         if self.finished {
             return Vec::new();
+        }
+        // An upstream's own mid-stream error (Anthropic `event: error`, an
+        // OpenAI `{"error":…}` chunk, Responses `response.failed`) used to be
+        // dropped by the Anthropic and OpenAI readers, and the stream then
+        // closed as a finished answer.
+        match payload_ending(self.upstream_format(), data) {
+            PayloadEnding::Failed(message) => return self.fail(&message),
+            PayloadEnding::Answered => self.upstream_answered = true,
+            PayloadEnding::Continues => {}
         }
         match self.direction {
             Direction::OpenAiToAnthropic => self.push_openai_chunk(data),
@@ -170,6 +348,7 @@ impl StreamTranscoder {
                 frames.extend(responses.push("[DONE]"));
                 frames
             } else {
+                self.note_failure("Gemini stream ended without a finish reason");
                 self.responses
                     .as_mut()
                     .expect("Responses destination initialized")
@@ -184,6 +363,7 @@ impl StreamTranscoder {
         ) {
             if self.stop_reason.is_none() {
                 self.finished = true;
+                self.note_failure("upstream stream ended without a finish reason");
                 return vec![Self::gemini_error(
                     "upstream stream ended without a finish reason",
                 )];
@@ -204,6 +384,7 @@ impl StreamTranscoder {
         ) && self.stop_reason.is_none()
         {
             self.finished = true;
+            self.note_failure("Gemini stream ended without a finish reason");
             return vec![SseOut::json(
                 Some("error"),
                 json!({"error":{"type":"api_error","message":"Gemini stream ended without a finish reason"}}),
@@ -302,6 +483,7 @@ impl StreamTranscoder {
             Ok(chunks) => chunks,
             Err(error) => {
                 self.finished = true;
+                self.note_failure(&error.reason);
                 return if let Some(responses) = &mut self.responses {
                     Self::from_wire_frames(responses.fail(&error.reason))
                 } else {
@@ -409,12 +591,14 @@ impl StreamTranscoder {
                 .unwrap_or("{}");
             let Ok(args) = serde_json::from_str::<Value>(args) else {
                 self.finished = true;
+                self.note_failure("upstream function arguments are not valid JSON");
                 return vec![Self::gemini_error(
                     "upstream function arguments are not valid JSON",
                 )];
             };
             if !args.is_object() || state["name"].as_str().is_none_or(|name| name.is_empty()) {
                 self.finished = true;
+                self.note_failure("upstream function call requires a name and object arguments");
                 return vec![Self::gemini_error(
                     "upstream function call requires a name and object arguments",
                 )];
@@ -467,16 +651,6 @@ impl StreamTranscoder {
                     "stop"
                 });
                 self.stop_reason = stop.map(IrStopReason::from_openai);
-            }
-            "response.failed" | "error" => {
-                self.finished = true;
-                if self.direction == Direction::ResponsesToGemini {
-                    return vec![Self::gemini_error("upstream Responses stream failed")];
-                }
-                return vec![SseOut::json(
-                    Some("error"),
-                    json!({"error":{"type":"api_error","message":"upstream Responses stream failed"}}),
-                )];
             }
             _ => return Vec::new(),
         }
@@ -1120,5 +1294,280 @@ mod tests {
             vec!["message_start", "message_delta", "message_stop"]
         );
         assert!(t.finish().is_empty());
+    }
+
+    /// A broken-off upstream ends every client format with its own error and
+    /// none of the trailers a finished answer carries (ledger X9: the
+    /// Anthropic client used to get `end_turn` + `message_stop` first).
+    #[test]
+    fn fail_ends_each_client_format_with_its_error_and_no_trailers() {
+        let cases = [
+            (
+                Direction::OpenAiToAnthropic,
+                json!({"choices":[{"index":0,"delta":{"content":"half"}}]}),
+            ),
+            (
+                Direction::ResponsesToAnthropic,
+                json!({"type":"response.output_text.delta","delta":"half"}),
+            ),
+            (
+                Direction::GeminiToAnthropic,
+                json!({"candidates":[{"content":{"parts":[{"text":"half"}]}}]}),
+            ),
+            (
+                Direction::AnthropicToOpenAi,
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"half"}}),
+            ),
+            (
+                Direction::ResponsesToOpenAi,
+                json!({"type":"response.output_text.delta","delta":"half"}),
+            ),
+            (
+                Direction::GeminiToOpenAi,
+                json!({"candidates":[{"content":{"parts":[{"text":"half"}]}}]}),
+            ),
+            (
+                Direction::GeminiToResponses,
+                json!({"candidates":[{"content":{"parts":[{"text":"half"}]}}]}),
+            ),
+            (
+                Direction::OpenAiToGemini,
+                json!({"choices":[{"index":0,"delta":{"content":"half"}}]}),
+            ),
+            (
+                Direction::AnthropicToGemini,
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"half"}}),
+            ),
+            (
+                Direction::ResponsesToGemini,
+                json!({"type":"response.output_text.delta","delta":"half"}),
+            ),
+        ];
+        for (direction, chunk) in cases {
+            let mut transcoder = StreamTranscoder::new(direction, "alias", "message");
+            let mut frames = transcoder.push(&chunk);
+            assert!(!transcoder.finished(), "{direction:?}");
+            let ending = transcoder.fail("upstream stream was cut off");
+            assert!(transcoder.finished(), "{direction:?}");
+            assert!(
+                transcoder.finish().is_empty(),
+                "{direction:?}: no trailers after a failure"
+            );
+            assert!(
+                transcoder.fail("again").is_empty(),
+                "{direction:?}: one ending"
+            );
+            let wire = ending.iter().map(SseOut::to_frame).collect::<String>();
+            assert!(
+                wire.contains("upstream stream was cut off"),
+                "{direction:?}: {wire}"
+            );
+            frames.extend(ending);
+            let wire = frames.iter().map(SseOut::to_frame).collect::<String>();
+            for trailer in [
+                "message_stop",
+                "end_turn",
+                "[DONE]",
+                "finish_reason\":\"stop",
+                "finishReason",
+                "response.completed",
+            ] {
+                assert!(
+                    !wire.contains(trailer),
+                    "{direction:?} sent {trailer}: {wire}"
+                );
+            }
+            let last = frames.last().expect("an ending");
+            match direction {
+                Direction::OpenAiToAnthropic
+                | Direction::ResponsesToAnthropic
+                | Direction::GeminiToAnthropic => {
+                    assert_eq!(last.event.as_deref(), Some("error"));
+                    let data: Value = serde_json::from_str(&last.data).unwrap();
+                    assert_eq!(data["type"], "error");
+                    assert_eq!(data["error"]["type"], "api_error");
+                }
+                Direction::GeminiToResponses => {
+                    assert_eq!(last.event.as_deref(), Some("response.failed"));
+                }
+                Direction::OpenAiToGemini
+                | Direction::AnthropicToGemini
+                | Direction::ResponsesToGemini => {
+                    let data: Value = serde_json::from_str(&last.data).unwrap();
+                    assert_eq!(data["error"]["status"], "UNAVAILABLE");
+                }
+                Direction::AnthropicToOpenAi
+                | Direction::ResponsesToOpenAi
+                | Direction::GeminiToOpenAi => {
+                    assert_eq!(last.event, None);
+                    let data: Value = serde_json::from_str(&last.data).unwrap();
+                    assert_eq!(data["error"]["type"], "api_error");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn payload_ending_reads_each_formats_end_and_its_errors() {
+        use PayloadEnding::{Answered, Continues, Failed};
+        let cases = [
+            (
+                InboundFormat::OpenAiChat,
+                json!({"choices":[{"delta":{"content":"x"}}],"error":null}),
+                Continues,
+            ),
+            (
+                InboundFormat::OpenAiChat,
+                json!({"error":{"message":"Overloaded"}}),
+                Failed("Overloaded".into()),
+            ),
+            (
+                InboundFormat::OpenAiChat,
+                json!({"error":"plain"}),
+                Failed("plain".into()),
+            ),
+            (
+                InboundFormat::OpenAiChat,
+                json!({"error":{}}),
+                Failed("upstream stream failed".into()),
+            ),
+            (
+                InboundFormat::AnthropicMessages,
+                json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}),
+                Continues,
+            ),
+            (
+                InboundFormat::AnthropicMessages,
+                json!({"type":"message_stop"}),
+                Answered,
+            ),
+            (
+                InboundFormat::AnthropicMessages,
+                json!({"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}),
+                Failed("Overloaded".into()),
+            ),
+            (
+                InboundFormat::OpenAiResponses,
+                json!({"type":"response.created","response":{"error":null}}),
+                Continues,
+            ),
+            (
+                InboundFormat::OpenAiResponses,
+                json!({"type":"response.completed","response":{}}),
+                Answered,
+            ),
+            (
+                InboundFormat::OpenAiResponses,
+                json!({"type":"response.incomplete","response":{}}),
+                Answered,
+            ),
+            (
+                InboundFormat::OpenAiResponses,
+                json!({"type":"response.failed","response":{"error":{"message":"Overloaded"}}}),
+                Failed("Overloaded".into()),
+            ),
+            (
+                InboundFormat::OpenAiResponses,
+                json!({"type":"error","code":"server_error","message":"Overloaded"}),
+                Failed("Overloaded".into()),
+            ),
+            (
+                InboundFormat::Gemini,
+                json!({"candidates":[{"content":{"parts":[{"text":"x"}]}}]}),
+                Continues,
+            ),
+            (
+                InboundFormat::Gemini,
+                json!({"candidates":[{"content":{"parts":[]},"finishReason":"STOP"}]}),
+                Answered,
+            ),
+            (
+                InboundFormat::Gemini,
+                json!({"error":{"code":503,"message":"Overloaded","status":"UNAVAILABLE"}}),
+                Failed("Overloaded".into()),
+            ),
+        ];
+        for (format, value, ending) in cases {
+            assert_eq!(payload_ending(format, &value), ending, "{format:?} {value}");
+        }
+    }
+
+    /// The Anthropic and OpenAI readers used to drop an upstream's own
+    /// mid-stream error and close the stream as a finished answer.
+    #[test]
+    fn an_upstream_error_event_ends_the_client_stream_in_its_error() {
+        let anthropic_error =
+            json!({"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}});
+        let cases = [
+            (Direction::AnthropicToOpenAi, anthropic_error.clone()),
+            (Direction::AnthropicToGemini, anthropic_error),
+            (
+                Direction::OpenAiToAnthropic,
+                json!({"error":{"type":"server_error","message":"Overloaded"}}),
+            ),
+            (
+                Direction::OpenAiToGemini,
+                json!({"error":{"type":"server_error","message":"Overloaded"}}),
+            ),
+            (
+                Direction::ResponsesToAnthropic,
+                json!({"type":"response.failed","response":{"error":{"message":"Overloaded"}}}),
+            ),
+            (
+                Direction::ResponsesToOpenAi,
+                json!({"type":"error","code":"server_error","message":"Overloaded"}),
+            ),
+            (
+                Direction::GeminiToOpenAi,
+                json!({"error":{"code":503,"message":"Overloaded"}}),
+            ),
+            (
+                Direction::GeminiToResponses,
+                json!({"error":{"code":503,"message":"Overloaded"}}),
+            ),
+        ];
+        for (direction, error) in cases {
+            let mut transcoder = StreamTranscoder::new(direction, "alias", "message");
+            let mut frames = transcoder.push(&error);
+            assert_eq!(transcoder.failure(), Some("Overloaded"), "{direction:?}");
+            frames.extend(transcoder.finish());
+            let wire = frames.iter().map(SseOut::to_frame).collect::<String>();
+            assert!(wire.contains("Overloaded"), "{direction:?}: {wire}");
+            for trailer in [
+                "message_stop",
+                "[DONE]",
+                "finishReason",
+                "response.completed",
+            ] {
+                assert!(
+                    !wire.contains(trailer),
+                    "{direction:?} sent {trailer}: {wire}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_upstreams_own_end_is_noted_and_a_finished_answer_has_no_failure() {
+        let mut anthropic = StreamTranscoder::new(Direction::AnthropicToOpenAi, "m", "id");
+        anthropic.push(&json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"done"}}));
+        assert!(!anthropic.upstream_answered());
+        anthropic.push(&json!({"type":"message_stop"}));
+        assert!(anthropic.upstream_answered());
+        assert!(!anthropic.finished(), "the trailers are still to write");
+        assert_eq!(anthropic.finish().last().unwrap().data, "[DONE]");
+        assert_eq!(anthropic.failure(), None);
+
+        let mut openai = StreamTranscoder::new(Direction::OpenAiToAnthropic, "m", "id");
+        assert!(!openai.upstream_answered());
+        openai.mark_upstream_answered();
+        assert!(openai.upstream_answered());
+    }
+
+    #[test]
+    fn fail_after_a_finished_answer_adds_nothing() {
+        let mut transcoder = StreamTranscoder::new(Direction::OpenAiToAnthropic, "m", "msg_1");
+        assert!(!transcoder.finish().is_empty());
+        assert!(transcoder.fail("late cut").is_empty());
     }
 }
