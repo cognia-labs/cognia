@@ -76,10 +76,20 @@ export function computeAgentReadiness(input: {
 
   const disabled = agent.enabled === false
   const assessment = disabled ? null : getExternalAgentExecutionBlock(agent, input.reach)
-  const runtimeBlock = validity?.executable === false ? (validity.blockingReason ?? null) : null
+  const isTransientExecutionFailure =
+    validity?.source === "execution" &&
+    (validity.blockingReasonCode === "execution_failed" ||
+      validity.blockingReasonCode === "external_unavailable")
+  const runtimeBlock =
+    validity?.executable === false && !isTransientExecutionFailure
+      ? (validity.blockingReason ?? null)
+      : null
   const blockReason = disabled ? null : (runtimeBlock ?? assessment?.reason ?? null)
   const blocked = blockReason !== null
-  const blockTransient = blocked && validity?.executable !== false && assessment?.transient === true
+  const blockTransient =
+    blocked &&
+    (validity?.executable !== false || isTransientExecutionFailure) &&
+    assessment?.transient === true
 
   const state: AgentReadinessState = disabled
     ? "disabled"

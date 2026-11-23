@@ -1045,6 +1045,17 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
         (agentConfig
           ? buildDeclaredCapabilityProfile({ protocol: agentConfig.protocol })
           : undefined)
+      if (
+        nativeRoute &&
+        !resetExternalSession &&
+        !externalVisibilityChanged &&
+        !nativeConversationSessionId &&
+        retainedExternalLink?.sessionId &&
+        !isGatewaySessionLink(retainedExternalLink.sessionId) &&
+        isCapabilityUsable(profile?.effective["session.resume"]?.level ?? "unknown")
+      ) {
+        nativeConversationSessionId = retainedExternalLink.sessionId
+      }
       if (agentConfig?.protocol === "dsh-sdk" && managedGatewayTask && modelSelection.gatewayLink) {
         const { renderTranscript } = await import("@/lib/chat/branch-session")
         externalContinuationContext = renderTranscript(externalHistoryMessages)
@@ -1418,8 +1429,9 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
               // own history on the new model (manager checks account,
               // device and runtime are unchanged).
               ...(!resetExternalSession && modelSelection.rebind ? { rebind: true } : {}),
-              ...(!resetExternalSession && matchingHostedNativeSessionId
-                ? { sessionId: matchingHostedNativeSessionId }
+              ...(!resetExternalSession &&
+              (matchingHostedNativeSessionId ?? nativeConversationSessionId)
+                ? { sessionId: matchingHostedNativeSessionId ?? nativeConversationSessionId }
                 : {}),
               // Tells the manager not to fall back on the conversation's
               // previous session either: this turn starts a new task.

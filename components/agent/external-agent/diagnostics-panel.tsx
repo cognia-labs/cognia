@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils"
 import { diagnosticCodeForReason } from "@/lib/diagnostics/external-agent-reason"
 import type { ExternalAgentCapabilityProfileV1 } from "@cognia/agent-config-types/external-agent-capability"
 import type {
+  AcpCompactionUpdate,
   ExternalAgentConfig,
   ExternalAgentEcosystemReadinessSnapshot,
   ExternalAgentLastRunSnapshot,
@@ -36,6 +37,7 @@ export interface ExternalAgentDiagnosticsPanelProps {
   blockedReason: string | null
   ecosystem?: ExternalAgentEcosystemReadinessSnapshot
   activity: { richContentBlocks: number; compactionUpdates: number; nesSuggestions: number }
+  compactions?: readonly AcpCompactionUpdate[]
   lastRun?: ExternalAgentLastRunSnapshot | null
   lastRunHealth?: SessionObservationSummary | null
   className?: string
@@ -118,6 +120,7 @@ export function ExternalAgentDiagnosticsPanel({
   blockedReason,
   ecosystem,
   activity,
+  compactions,
   lastRun,
   lastRunHealth,
   className,
@@ -166,6 +169,28 @@ export function ExternalAgentDiagnosticsPanel({
   const correlationSession = validity?.correlation?.sessionId
   const correlationTurn = validity?.correlation?.turnId
   const authMethods = validity?.negotiation?.authMethods ?? []
+  const compactionSummary = (() => {
+    if (!compactions || compactions.length === 0) return null
+    const latestById = new Map<string, AcpCompactionUpdate>()
+    let fallbackIdx = 0
+    for (const entry of compactions) {
+      const key = entry.compactionId || `compaction-${++fallbackIdx}`
+      latestById.set(key, entry)
+    }
+    let active = 0
+    let completed = 0
+    let failed = 0
+    let lastError: string | null = null
+    for (const entry of latestById.values()) {
+      if (entry.status === "in_progress" || entry.status === "pending") active++
+      else if (entry.status === "completed") completed++
+      else if (entry.status === "failed" || entry.status === "cancelled") {
+        failed++
+        if (entry.error) lastError = entry.error
+      }
+    }
+    return { total: latestById.size, active, completed, failed, lastError }
+  })()
   const hasNextSteps =
     Boolean(blockedReason) || recoveryHints.length > 0 || recommendedActions.length > 0
 
@@ -280,11 +305,31 @@ export function ExternalAgentDiagnosticsPanel({
             <Row label={t("field.prerequisites")}>{ecosystem.prerequisiteStatus}</Row>
           )}
           <Row label={t("field.acpActivity")}>
-            {t("acpActivityValue", {
-              rich: activity.richContentBlocks,
-              compaction: activity.compactionUpdates,
-              nes: activity.nesSuggestions,
-            })}
+            <div className="space-y-0.5">
+              <p>
+                {t("acpActivityValue", {
+                  rich: activity.richContentBlocks,
+                  compaction: compactionSummary
+                    ? compactionSummary.total
+                    : activity.compactionUpdates,
+                  nes: activity.nesSuggestions,
+                })}
+              </p>
+              {compactionSummary && (
+                <p className="text-[11px] text-muted-foreground" data-testid="compaction-breakdown">
+                  {t("compactionBreakdown", {
+                    active: compactionSummary.active,
+                    completed: compactionSummary.completed,
+                    failed: compactionSummary.failed,
+                  })}
+                </p>
+              )}
+              {compactionSummary?.lastError && (
+                <p className="text-[11px] text-destructive" data-testid="compaction-last-error">
+                  {t("compactionLastError", { error: compactionSummary.lastError })}
+                </p>
+              )}
+            </div>
           </Row>
         </dl>
       </Section>

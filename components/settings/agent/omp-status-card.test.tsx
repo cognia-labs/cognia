@@ -92,6 +92,7 @@ describe("OhMyPiStatusCard", () => {
           branchReasonCode: "ok",
           branchOutcome: "external",
           timestamp: new Date(),
+          billedTokensObserved: true,
         },
       },
     })
@@ -104,6 +105,43 @@ describe("OhMyPiStatusCard", () => {
     expect(screen.getByText("OMP Provider Sign-In")).toBeInTheDocument()
     expect(screen.getByTestId("omp-first-turn-badge")).toHaveTextContent(/Verified/i)
     expect(screen.getByText(/cognia\/claude-sonnet-4/)).toBeInTheDocument()
+  })
+
+  it("does not report first-turn Verified when an end_turn settled with zero billed tokens (A07) and distinguishes uncertified/unsupported versions (A16)", () => {
+    useExternalAgentStore.setState({
+      agentValidity: {
+        "omp-1": {
+          executable: true,
+          checkedAt: new Date(),
+          source: "connect",
+          sessionExtensions: {
+            "session/list": { state: "supported" },
+            "session/fork": { state: "supported" },
+            "session/resume": { state: "supported" },
+          },
+          negotiation: {
+            protocol: "acp",
+            agentInfo: { name: "omp", version: "19.1.0" },
+            authRequired: false,
+          },
+        },
+      },
+      lastRunSnapshots: {
+        "omp-1": {
+          terminalOutcome: "ok",
+          branchReasonCode: "ok",
+          branchOutcome: "external",
+          timestamp: new Date(),
+          billedTokensObserved: false,
+        },
+      },
+    })
+
+    renderCard({ connected: true })
+    expect(screen.getByText("Uncertified v19.1.0")).toBeInTheDocument()
+    expect(screen.getByTestId("omp-first-turn-badge")).toHaveTextContent(
+      /Turn ended \(model unverified\)/i
+    )
   })
 
   it("surfaces paired/remote terminal block (#16) and requireApprovalFor fail-closed warning (#17)", () => {

@@ -193,4 +193,20 @@ describe("computeAgentReadiness", () => {
     expect(r.state).toBe("off")
     expect(stepStates(r).connected).toBe("todo")
   })
+
+  it("does not mark a still-connected agent as blocked after a single turn execution failure or cancellation (A23)", () => {
+    const r = readiness({
+      connectionStatus: "connected",
+      validity: {
+        ...VALIDITY_OK,
+        executable: false,
+        source: "execution",
+        blockingReasonCode: "execution_failed",
+        blockingReason: "Turn cancelled",
+      },
+    })
+    expect(r.state).toBe("connected")
+    expect(r.ready).toBe(true)
+    expect(r.blockReason).toBeNull()
+  })
 })

@@ -4,6 +4,7 @@ import { useMemo } from "react"
 import { useTranslations } from "next-intl"
 import { ShieldAlert, ShieldCheck, Terminal } from "lucide-react"
 
+import { parseSemver, satisfiesRange } from "@cognia/agent-runtime-kit/lifecycle/runtime-version"
 import { SettingsBlock } from "@/components/settings/common/settings-block"
 import { Badge } from "@/components/ui/badge"
 import { supportsAgentTerminal } from "@/lib/ai/agent/external/agent-transport"
@@ -66,6 +67,23 @@ export function OhMyPiStatusCard({ agentId, connected }: OhMyPiStatusCardProps) 
   const versionCertified = Boolean(
     detectedVersion && runtimeEntry?.certifiedVersions?.includes(detectedVersion)
   )
+  const supportedRange = runtimeEntry?.supportedRange
+  const versionSupported = useMemo(() => {
+    if (!detectedVersion) return false
+    if (!supportedRange) return true
+    const parsed = parseSemver(detectedVersion)
+    return Boolean(parsed && satisfiesRange(parsed, supportedRange))
+  }, [detectedVersion, supportedRange])
+
+  const firstTurnState = !lastRun
+    ? "pending"
+    : lastRun.terminalOutcome === "ok"
+      ? lastRun.billedTokensObserved
+        ? "verified"
+        : "unverified"
+      : lastRun.cancelled
+        ? "cancelled"
+        : "failed"
 
   return (
     <SettingsBlock title={t("title")} icon={<Terminal />} headingLevel={4} testid="omp-status-card">
@@ -80,8 +98,16 @@ export function OhMyPiStatusCard({ agentId, connected }: OhMyPiStatusCardProps) 
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {detectedVersion ? (
-              <Badge variant={versionCertified ? "default" : "secondary"}>
-                {t("detectedVersion", { version: detectedVersion })}
+              <Badge
+                variant={
+                  versionCertified ? "default" : versionSupported ? "secondary" : "destructive"
+                }
+              >
+                {versionCertified
+                  ? t("detectedVersion", { version: detectedVersion })
+                  : versionSupported
+                    ? t("uncertifiedVersion", { version: detectedVersion })
+                    : t("unsupportedVersion", { version: detectedVersion })}
               </Badge>
             ) : (
               <Badge variant="outline">{t("versionUnknown")}</Badge>
@@ -139,25 +165,31 @@ export function OhMyPiStatusCard({ agentId, connected }: OhMyPiStatusCardProps) 
           )}
         </div>
 
-        {/* 4. Models & first-turn readiness (#15) */}
+        {/* 4. Models & first-turn readiness (#15, A07, A23) */}
         <div className="space-y-1 py-2">
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium text-foreground">{t("readinessLabel")}</span>
             <Badge
               variant={
-                lastRun?.terminalOutcome === "ok"
+                firstTurnState === "verified"
                   ? "default"
-                  : lastRun?.terminalOutcome === "error"
-                    ? "destructive"
-                    : "outline"
+                  : firstTurnState === "unverified"
+                    ? "secondary"
+                    : firstTurnState === "failed"
+                      ? "destructive"
+                      : "outline"
               }
               data-testid="omp-first-turn-badge"
             >
-              {lastRun?.terminalOutcome === "ok"
+              {firstTurnState === "verified"
                 ? t("firstTurnVerified")
-                : lastRun?.terminalOutcome === "error"
-                  ? t("firstTurnFailed")
-                  : t("firstTurnPending")}
+                : firstTurnState === "unverified"
+                  ? t("firstTurnUnverified")
+                  : firstTurnState === "cancelled"
+                    ? t("firstTurnCancelled")
+                    : firstTurnState === "failed"
+                      ? t("firstTurnFailed")
+                      : t("firstTurnPending")}
             </Badge>
           </div>
           <p className="leading-relaxed text-muted-foreground">

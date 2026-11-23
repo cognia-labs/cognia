@@ -5337,6 +5337,25 @@ describe("Cognia gateway task lifecycle", () => {
     }
   })
 
+  it("A15: propagates Gateway task lastRunSnapshot back onto the saved parent configuration", async () => {
+    const { manager, children, restorePlane } = prepare()
+    try {
+      await manager.addAgent(managedConfig())
+      expect(manager.getAgent("managed")?.lastRunSnapshot).toBeUndefined()
+      const first = await manager.execute("managed", "verify gateway", {
+        context: { custom: { chatSessionId: "chat-omp-gw" } },
+      })
+      expect(first.success).toBe(true)
+      expect(children).toHaveLength(2)
+      expect(manager.getAgent("managed")?.lastRunSnapshot).toMatchObject({
+        terminalOutcome: "ok",
+        billedTokensObserved: true,
+      })
+    } finally {
+      restorePlane()
+    }
+  })
+
   it("allows an explicit native-model opt-out for a new task", async () => {
     const { manager, children, restorePlane } = prepare()
     try {
@@ -6878,5 +6897,154 @@ describe("isolated launches for runs that are not the owner's (ADR-0243 3C)", ()
     )
     await manager.execute("bot-1", "hi", await turn("chat-1"))
     expect(mockEngineLaunchProfile).not.toHaveBeenCalled()
+  })
+})
+
+describe("Pi and OMP adversarial audit regressions (A02, A05, A07, A10, A15, A23)", () => {
+  it("A02: does not resend an already-ACKed prompt when executionTimeoutMs fires before visible deltas", async () => {
+    const manager = freshManager()
+    protocolAdapterRegistry.register("pi-rpc", () => currentMock as never)
+    await manager.addAgent(
+      buildBaseConfig({
+        protocol: "pi-rpc",
+        retryConfig: {
+          maxRetries: 3,
+          retryDelay: 0,
+          exponentialBackoff: false,
+          maxRetryDelay: 0,
+          retryOnErrors: ["timed out", "timeout"],
+        },
+      })
+    )
+    let calls = 0
+    jest.spyOn(currentMock, "execute").mockImplementation(async (sessionId, _message, options) => {
+      calls += 1
+      // Pi emits `progress` ("Turn started") immediately after prompt ACK, before any text delta.
+      options?.onEvent?.({
+        type: "progress",
+        progress: 0,
+        sessionId,
+        message: "Turn started",
+        timestamp: new Date(),
+      })
+      await new Promise((resolve) => setTimeout(resolve, 120))
+      return {
+        success: true,
+        sessionId,
+        finalResponse: "late",
+        messages: [],
+        steps: [],
+        toolCalls: [],
+        duration: 120,
+      }
+    })
+
+    await expect(manager.execute("agent-1", "write once", { timeout: 25 })).rejects.toThrow(
+      /timed out/i
+    )
+    expect(calls).toBe(1)
+    expect(currentMock.cancelImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(["execute", "streaming"] as const)(
+    "A05: %s propagates a missing-session resume error instead of silently opening a fresh session",
+    async (mode) => {
+      const manager = freshManager()
+      protocolAdapterRegistry.register("pi-rpc", () => currentMock as never)
+      await manager.addAgent(buildBaseConfig({ protocol: "pi-rpc" }))
+      currentMock.resumeSessionImpl = jest.fn(async (id: string) => {
+        throw Object.assign(new Error(`Pi session history not found for ${id}`), {
+          code: "session_not_found",
+          errorCode: "session_resolution_failed",
+        })
+      })
+      ;(
+        currentMock as unknown as { resumeSession: (id: string) => Promise<ExternalAgentSession> }
+      ).resumeSession = (id: string) => currentMock.resumeSessionImpl!(id)
+      const createSpy = jest.spyOn(currentMock, "createSession")
+
+      const run = async () => {
+        if (mode === "streaming") {
+          for await (const _ev of manager.executeStreaming("agent-1", "hello", {
+            sessionId: "missing-pi-session",
+          })) {
+            // drain
+          }
+        } else {
+          await manager.execute("agent-1", "hello", { sessionId: "missing-pi-session" })
+        }
+      }
+      await expect(run()).rejects.toThrow("Pi session history not found for missing-pi-session")
+      expect(createSpy).not.toHaveBeenCalled()
+    }
+  )
+
+  it("A10: re-resolves an authoritative Pi session via resumeSession after adapter LRU eviction", async () => {
+    const manager = freshManager()
+    protocolAdapterRegistry.register("pi-rpc", () => currentMock as never)
+    await manager.addAgent(buildBaseConfig({ protocol: "pi-rpc" }))
+    const created = await manager.createSession("agent-1")
+    // Simulate adapter LRU eviction dropping the live session from adapter.getSession()
+    // while manager.sessions still holds the stale record.
+    currentMock.sessions.delete(created.id)
+    const resumedSession: ExternalAgentSession = {
+      ...created,
+      lastActivityAt: new Date(),
+    }
+    ;(currentMock as unknown as { resumeSession: jest.Mock }).resumeSession = jest.fn(
+      async (id: string) => {
+        currentMock.sessions.set(id, resumedSession)
+        return resumedSession
+      }
+    )
+
+    const result = await manager.execute("agent-1", "after eviction", { sessionId: created.id })
+    expect(result.success).toBe(true)
+    expect(
+      (currentMock as unknown as { resumeSession: jest.Mock }).resumeSession
+    ).toHaveBeenCalledWith(created.id, expect.anything())
+  })
+
+  it("A07 & A23: tracks billedTokensObserved/cancelled and keeps connected agents executable after turn cancellation", async () => {
+    const manager = freshManager()
+    await manager.addAgent(buildBaseConfig({ protocol: "acp" }))
+
+    // Unbilled end_turn (e.g. local command or unbilled upstream error prose): not model-verified.
+    currentMock.executeImpl = jest.fn(async () => ({
+      success: true,
+      sessionId: "s_1",
+      finalResponse: "HTTP 400 Bad Request",
+      stopReason: "end_turn" as const,
+      messages: [],
+      steps: [],
+      toolCalls: [],
+      duration: 5,
+    }))
+    await manager.execute("agent-1", "test unbilled")
+    expect(manager.getAgent("agent-1")?.lastRunSnapshot).toMatchObject({
+      terminalOutcome: "ok",
+      billedTokensObserved: false,
+    })
+
+    // Cancelled/refused turn while adapter stays connected: must NOT mark config executable=false.
+    currentMock.executeImpl = jest.fn(async () => ({
+      success: false,
+      sessionId: "s_1",
+      finalResponse: "",
+      stopReason: "cancelled" as const,
+      error: "Turn cancelled by user",
+      messages: [],
+      steps: [],
+      toolCalls: [],
+      duration: 5,
+    }))
+    await manager.execute("agent-1", "cancel me")
+    const afterCancel = manager.getAgent("agent-1")!
+    expect(afterCancel.status).toBe("ready")
+    expect(afterCancel.validity?.executable).toBe(true)
+    expect(afterCancel.lastRunSnapshot).toMatchObject({
+      terminalOutcome: "error",
+      cancelled: true,
+    })
   })
 })

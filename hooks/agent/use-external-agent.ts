@@ -774,8 +774,10 @@ export function useExternalAgent(scope?: {
         // Same idempotence rule as `refresh()`: a lifecycle event that carries
         // an unchanged validity must not rewrite the store, or it needlessly
         // re-triggers the store subscriber (and a persist write) per event.
-        const statusChanged = currentStatus !== event.connectionStatus
+        const isEphemeralGatewayChild = event.agentId.startsWith("gateway-task-")
+        const statusChanged = !isEphemeralGatewayChild && currentStatus !== event.connectionStatus
         const validityChanged =
+          !isEphemeralGatewayChild &&
           normalizedValidity !== undefined &&
           storeState.getAgentValidity(event.agentId) !== normalizedValidity
         if (statusChanged || validityChanged) {
@@ -788,13 +790,13 @@ export function useExternalAgent(scope?: {
               : state.agentValidity,
           }))
         }
-        if (normalizedValidity) {
+        if (normalizedValidity && !isEphemeralGatewayChild) {
           if (!activeAgentIdRef.current || activeAgentIdRef.current === event.agentId) {
             setActiveAgentValidity(normalizedValidity)
           }
         }
 
-        if (event.lastRunSnapshot) {
+        if (event.lastRunSnapshot && !isEphemeralGatewayChild) {
           storeState.setLastRunSnapshot(event.agentId, event.lastRunSnapshot)
           if (!activeAgentIdRef.current || activeAgentIdRef.current === event.agentId) {
             setActiveLastRunSnapshot(event.lastRunSnapshot)
@@ -1083,6 +1085,11 @@ export function useExternalAgent(scope?: {
         }
         if (sessionConfigOptions) {
           setConfigOptions(sessionConfigOptions)
+        }
+        const sessionCompactions = session?.metadata?.compactions as
+          Record<string, AcpCompactionUpdate> | undefined
+        if (sessionCompactions) {
+          setCompactionUpdates(Object.values(sessionCompactions))
         }
         if (sessionPlans) {
           const document = Object.values(sessionPlans)

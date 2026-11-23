@@ -9,6 +9,42 @@ const ensureExternalAgentReady = jest.fn()
 jest.mock("@/lib/agent/ensure-external-agent-ready", () => ({
   ensureExternalAgentReady: (...args: unknown[]) => ensureExternalAgentReady(...args),
 }))
+const executeOnExternalAgentMock = jest.fn()
+const getExternalAgentManagerMock = jest.fn()
+jest.mock("@/lib/ai/agent/external/manager", () => ({
+  executeOnExternalAgent: (...args: unknown[]) => executeOnExternalAgentMock(...args),
+  getExternalAgentManager: () => getExternalAgentManagerMock(),
+}))
+jest.mock("@/lib/db/messages", () => ({
+  listMessages: jest.fn(async () => []),
+  persistMessages: jest.fn(async () => undefined),
+}))
+jest.mock("@/lib/db/sessions", () => ({
+  clearBranchSeed: jest.fn(async () => undefined),
+  freezeImportedSession: jest.fn(async () => undefined),
+  getSession: jest.fn(async () => undefined),
+  touchSession: jest.fn(async () => undefined),
+  updateSession: jest.fn(async () => undefined),
+}))
+jest.mock("@/lib/execution/personal-visibility", () => ({
+  preparePersonalHistory: jest.fn(async (_sid: string, msgs: unknown[]) => ({
+    messages: msgs,
+    visibilityDigest: "vis-1",
+    withheldMessageIds: [],
+  })),
+}))
+jest.mock("@/lib/execution/direct-chat-run", () => ({
+  finishDirectChatExecutionRun: jest.fn(async () => undefined),
+  projectDirectChatCaptureEvent: jest.fn(),
+}))
+jest.mock("@/hooks/chat/plan-turn-settle", () => ({
+  driveInSessionPlanAfterTurn: jest.fn(async () => false),
+  haltInSessionPlanOnTurnFailure: jest.fn(async () => undefined),
+}))
+jest.mock("@/hooks/chat/agent-chat-turn-tasks", () => ({
+  applyInstantTitle: jest.fn(async () => undefined),
+  extractAssistantText: jest.fn(() => "ok"),
+}))
 
 const userRow: UIMessage = { id: "user-1", role: "user", parts: [{ type: "text", text: "hello" }] }
 const earlier: UIMessage = {
@@ -135,4 +171,68 @@ it("refuses before dispatch when the local agent cannot be readied, naming the g
   // The lane is recorded before readiness, so a follow-up typed meanwhile
   // steers this agent; the refusal's own settle clears it.
   expect(sessionExternalLane("chat")).toBe("codex")
+})
+
+it("A09: resumes the persisted native externalAgentSession on reload when in-memory runtime links are cold", async () => {
+  ensureExternalAgentReady.mockResolvedValue({ ok: true })
+  getExternalAgentManagerMock.mockReturnValue({
+    getAgent: () => ({
+      config: { id: "pi-local", protocol: "pi-rpc" },
+    }),
+    resolveConversationSessionId: () => undefined,
+    getAgentCapabilityProfile: () => ({
+      effective: {
+        "session.resume": { level: "native" },
+        mcp: { level: "unsupported" },
+      },
+    }),
+  })
+  executeOnExternalAgentMock.mockResolvedValue({
+    success: true,
+    sessionId: "pi-native-persisted-42",
+    finalResponse: "resumed reply",
+    messages: [],
+    steps: [],
+    toolCalls: [],
+    duration: 5,
+  })
+  const coalescer = {
+    commit: { call: jest.fn(), flush: jest.fn(), cancel: jest.fn() },
+    persist: { call: jest.fn(), cancel: jest.fn() },
+  }
+  const { ctx } = lane({
+    routedExternalAgentId: "pi-local",
+    turnRuntimeRef: { kind: "external", agentId: "pi-local" },
+    registry: {
+      get: () => coalescer,
+      release: jest.fn(),
+    } as unknown as SessionCoalescingRegistry,
+    store: {
+      getState: () => ({
+        replaceSessionMessages: jest.fn(),
+        setSessionStatus: jest.fn(),
+        clearApproval: jest.fn(),
+        sessions: { chat: { messages: [earlier, userRow] } },
+      }),
+    } as unknown as typeof useChatStore,
+    session: {
+      id: "chat",
+      externalAgentSession: {
+        agentId: "pi-local",
+        sessionId: "pi-native-persisted-42",
+        personalVisibilityDigest: "vis-1",
+      },
+    } as unknown as ExternalAgentTurnContext["session"],
+  })
+
+  await expect(runExternalAgentTurn(ctx)).resolves.toBe(true)
+
+  expect(executeOnExternalAgentMock).toHaveBeenCalledTimes(1)
+  const [, dispatchedOptions] = executeOnExternalAgentMock.mock.calls[0]!
+  expect(dispatchedOptions).toMatchObject({
+    agentId: "pi-local",
+    sessionId: "pi-native-persisted-42",
+  })
+  // Native resume was used directly rather than falling back to a transcript handoff summary.
+  expect(dispatchedOptions.context?.custom?.conversationHistory).toBeUndefined()
 })

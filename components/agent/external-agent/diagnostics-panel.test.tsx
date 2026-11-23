@@ -154,4 +154,42 @@ describe("ExternalAgentDiagnosticsPanel", () => {
     expect(valueOf(diag.field.reason)).toHaveTextContent(diag.noBlockingReason)
     expect(valueOf(diag.field.reason)).not.toHaveTextContent("ok —")
   })
+
+  it("deduplicates compaction updates by compactionId and surfaces active, completed, and failed states (A25)", () => {
+    render(
+      <ExternalAgentDiagnosticsPanel
+        config={config}
+        executable
+        blockedReason={null}
+        activity={{ richContentBlocks: 0, compactionUpdates: 3, nesSuggestions: 0 }}
+        compactions={[
+          {
+            sessionUpdate: "compaction_update",
+            compactionId: "omp-auto-compaction",
+            status: "in_progress",
+            error: null,
+          },
+          {
+            sessionUpdate: "compaction_update",
+            compactionId: "omp-auto-compaction",
+            status: "completed",
+            error: null,
+          },
+          {
+            sessionUpdate: "compaction_update",
+            compactionId: "omp-manual-compaction",
+            status: "failed",
+            error: "Context summary failed",
+          },
+        ]}
+      />
+    )
+    expect(valueOf(diag.field.acpActivity)).toHaveTextContent("0 content blocks · 2 compactions")
+    expect(screen.getByTestId("compaction-breakdown")).toHaveTextContent(
+      "0 active · 1 completed · 1 failed"
+    )
+    expect(screen.getByTestId("compaction-last-error")).toHaveTextContent(
+      "Last compaction error: Context summary failed"
+    )
+  })
 })

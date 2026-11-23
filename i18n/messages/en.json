@@ -19605,6 +19605,8 @@
       "devinSetupHint": "Install Devin CLI and run `devin auth login` once. Cognia launches `devin acp` and discovers models from the session; use `acp --model swe2` to select SWE-2 at launch. Choose Accept Edits (Code) when you want Devin to modify files. Cognia tools are available in each conversation alongside Devin’s native tools.",
       "diagnostics": {
         "acpActivityValue": "{rich} content blocks · {compaction} compactions · {nes} edit suggestions",
+        "compactionBreakdown": "{active} active · {completed} completed · {failed} failed",
+        "compactionLastError": "Last compaction error: {error}",
         "compatibilityDesc": "How closely this integration follows the protocol's reference behaviour. Validated items are covered by tests; deviations are deliberate trade-offs, each recorded with its reason.",
         "compatibilityField": {
           "cognia": "Cognia behaviour",
@@ -20531,8 +20533,10 @@
         "certifiedBadge": "Certified {version}",
         "connectToInspect": "Connect the agent to inspect negotiated ACP auth methods and version.",
         "detectedVersion": "v{version}",
+        "firstTurnCancelled": "Last turn cancelled",
         "firstTurnFailed": "Last turn failed",
         "firstTurnPending": "Not yet run",
+        "firstTurnUnverified": "Turn ended (model unverified)",
         "firstTurnVerified": "Verified",
         "hostDesktopHint": "Local desktop host supplies the ACP terminal required by omp acp.",
         "hostDesktopReady": "Desktop terminal ready",
@@ -20543,6 +20547,8 @@
         "modelReadinessHint": "Start a session or bind a Cognia Gateway model to verify model availability and first-turn execution.",
         "readinessLabel": "Models & first-turn status",
         "title": "oh-my-pi readiness & boundaries",
+        "uncertifiedVersion": "Uncertified v{version}",
+        "unsupportedVersion": "Unsupported v{version}",
         "versionUnknown": "Version unprobed"
       },
       "opencode": {

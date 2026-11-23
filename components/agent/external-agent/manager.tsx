@@ -1510,6 +1510,7 @@ export function ExternalAgentManager({
                       compactionUpdates: compactionUpdates.length,
                       nesSuggestions: nesSuggestions.length,
                     }}
+                    compactions={compactionUpdates}
                     lastRun={activeLastRunSnapshot}
                     lastRunHealth={lastRunHealthSummary}
                   />

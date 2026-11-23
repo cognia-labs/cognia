@@ -464,9 +464,11 @@ export function ExternalAgentSettings() {
           throw new Error(t("agentNotFound"))
         }
         const runtimeValidity = getAgentValidity(agentId)
-        const blockedReason =
-          (runtimeValidity?.executable === false ? runtimeValidity.blockingReason : null) ??
-          getExternalAgentExecutionBlockReason(agent)
+        const runtimeBlocked =
+          runtimeValidity?.executable === false && runtimeValidity.source !== "execution"
+            ? runtimeValidity.blockingReason
+            : null
+        const blockedReason = runtimeBlocked ?? getExternalAgentExecutionBlockReason(agent)
         if (blockedReason) {
           throw new Error(blockedReason)
         }

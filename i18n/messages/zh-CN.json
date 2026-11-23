@@ -19605,6 +19605,8 @@
       "devinSetupHint": "安装 Devin CLI 并运行一次 `devin auth login`。Cognia 通过 `devin acp` 启动并读取会话模型列表；使用 `acp --model swe2` 可在启动时选择 SWE-2。 如需修改文件，请选择“接受编辑（Code）”模式。 每个会话均可使用 Cognia 工具和 Devin 原生工具。",
       "diagnostics": {
         "acpActivityValue": "{rich} 个内容块 · {compaction} 次压缩 · {nes} 条编辑建议",
+        "compactionBreakdown": "{active} 进行中 · {completed} 已完成 · {failed} 失败",
+        "compactionLastError": "最近压缩错误：{error}",
         "compatibilityDesc": "该集成与协议参考行为的贴合程度。「已验证」的条目有测试覆盖；「有意偏离」是经过评审的取舍，并记录了原因。",
         "compatibilityField": {
           "cognia": "Cognia 行为",
@@ -20531,8 +20533,10 @@
         "certifiedBadge": "已认证 {version}",
         "connectToInspect": "连接后可查看协商的 ACP 认证方式与二进制版本。",
         "detectedVersion": "v{version}",
+        "firstTurnCancelled": "最近一轮已取消",
         "firstTurnFailed": "最近一轮失败",
         "firstTurnPending": "尚未运行",
+        "firstTurnUnverified": "回合结束（未验证模型）",
         "firstTurnVerified": "首轮已验证",
         "hostDesktopHint": "本地桌面主机提供 omp acp 所需的 ACP 终端能力。",
         "hostDesktopReady": "桌面端终端就绪",
@@ -20543,6 +20547,8 @@
         "modelReadinessHint": "创建会话或绑定 Cognia Gateway 模型后，即可验证模型可用性与首轮执行状态。",
         "readinessLabel": "模型可用性与首轮状态",
         "title": "oh-my-pi 就绪状态与安全边界",
+        "uncertifiedVersion": "未认证 v{version}",
+        "unsupportedVersion": "不支持 v{version}",
         "versionUnknown": "未探测版本"
       },
       "opencode": {

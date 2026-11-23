@@ -1058,6 +1058,25 @@ export class ExternalAgentManager {
               : undefined
           )
         }
+        if (child && this.instances.get(agentId) === source) {
+          if (child.lastRunSnapshot) {
+            source.lastRunSnapshot = { ...child.lastRunSnapshot }
+          }
+          if (child.validity?.negotiation) {
+            source.validity = {
+              ...(source.validity ?? {
+                executable: true,
+                source: "execution" as const,
+                checkedAt: new Date(),
+                sessionExtensions: child.validity.sessionExtensions,
+              }),
+              negotiation: child.validity.negotiation,
+            }
+          }
+          if (child.lastRunSnapshot || child.validity?.negotiation) {
+            this.emitLifecycleEvent(agentId, source)
+          }
+        }
         await this.removeAgent(childId)
         if (childPlacement && spawnPlacementFor(childId) === childPlacement)
           clearSpawnPlacement(childId)
@@ -2903,10 +2922,14 @@ export class ExternalAgentManager {
 
     return new Promise<T>((resolve, reject) => {
       const timeoutId = setTimeout(() => {
+        const settleTimeout = () => reject(new Error(timeoutMessage))
         if (onTimeout) {
-          void Promise.resolve(onTimeout()).catch(() => undefined)
+          void Promise.resolve(onTimeout())
+            .catch(() => undefined)
+            .finally(settleTimeout)
+        } else {
+          settleTimeout()
         }
-        reject(new Error(timeoutMessage))
       }, timeoutMs)
 
       operation
@@ -3015,6 +3038,8 @@ export class ExternalAgentManager {
       sessionId?: string
       traceId?: string
       diagnosticText?: string
+      billedTokensObserved?: boolean
+      cancelled?: boolean
     }
   ): void {
     const next: ExternalAgentLastRunSnapshot = {
@@ -3025,6 +3050,10 @@ export class ExternalAgentManager {
       linkedSessionId: snapshot.sessionId,
       linkedTraceId: snapshot.traceId,
       diagnosticText: snapshot.diagnosticText,
+      ...(snapshot.billedTokensObserved !== undefined
+        ? { billedTokensObserved: snapshot.billedTokensObserved }
+        : {}),
+      ...(snapshot.cancelled ? { cancelled: true } : {}),
     }
     instance.lastRunSnapshot = next
   }
@@ -4025,6 +4054,7 @@ export class ExternalAgentManager {
                 source: "manager",
               }),
             })
+            throw error
           }
           session = undefined
         }
@@ -5044,12 +5074,16 @@ export class ExternalAgentManager {
       })
 
       if (streamSuccess) {
+        const billedTokensObserved =
+          (adapter.getSession?.(session.id)?.tokenUsage?.totalTokens ?? 0) > 0
         instance.stats.successfulExecutions++
         this.recordLastRun(instance, {
           terminalOutcome: "ok",
           branchReasonCode: "ok",
           branchOutcome: "external",
           sessionId: session.id,
+          billedTokensObserved,
+          cancelled: false,
         })
         this.updateInstanceState(agentId, instance, {
           status: "ready",
@@ -5065,24 +5099,43 @@ export class ExternalAgentManager {
           branchReason: "External agent streaming execution completed",
         })
       } else {
-        instance.stats.failedExecutions++
+        const stillConnected = adapter.isConnected()
+        const cancelledOrRefused =
+          options?.signal?.aborted === true ||
+          /cancelled|canceled|aborted|refusal/i.test(streamError ?? "")
+        if (!cancelledOrRefused) {
+          instance.stats.failedExecutions++
+        }
         this.recordLastRun(instance, {
           terminalOutcome: "error",
           branchReasonCode: "execution_failed",
           branchOutcome: "fallback",
           sessionId: session.id,
           diagnosticText: streamError ?? "External agent execution failed",
+          ...(cancelledOrRefused ? { cancelled: true } : {}),
         })
         this.updateInstanceState(agentId, instance, {
-          status: "failed",
-          lastError: streamError ?? "External agent execution failed",
-          validity: {
-            executable: false,
-            source: "execution",
-            checkedAt: new Date(),
-            blockingReasonCode: "execution_failed",
-            blockingReason: streamError ?? "External agent execution failed",
-          },
+          status: stillConnected ? "ready" : "failed",
+          lastError: cancelledOrRefused
+            ? undefined
+            : (streamError ?? "External agent execution failed"),
+          validity: stillConnected
+            ? {
+                executable: true,
+                source: "execution",
+                checkedAt: new Date(),
+                healthStatus: "healthy",
+                lastHealthCheckAt: new Date(),
+                blockingReasonCode: undefined,
+                blockingReason: undefined,
+              }
+            : {
+                executable: false,
+                source: "execution",
+                checkedAt: new Date(),
+                blockingReasonCode: "execution_failed",
+                blockingReason: streamError ?? "External agent execution failed",
+              },
           branchReasonCode: "execution_failed",
           branchReason: streamError ?? "External agent execution failed",
         })
@@ -5193,25 +5246,43 @@ export class ExternalAgentManager {
     agentId: string,
     error: unknown
   ): { errorMessage: string; timeout: boolean } {
-    instance.stats.failedExecutions++
+    const aborted = this.isAbortError(error)
+    if (!aborted) {
+      instance.stats.failedExecutions++
+    }
     const errorMessage = this.normalizeErrorMessage(error)
     const timeout = this.isTimeoutErrorMessage(errorMessage)
+    const adapter = this.adapters.get(agentId)
+    const stillConnected = Boolean(
+      adapter?.isConnected() && !(error instanceof RunEnvironmentRefusedError)
+    )
     this.recordLastRun(instance, {
       terminalOutcome: "error",
       branchReasonCode: timeout ? "external_unavailable" : "execution_failed",
       branchOutcome: "fallback",
       diagnosticText: errorMessage,
+      ...(aborted ? { cancelled: true } : {}),
     })
     this.updateInstanceState(agentId, instance, {
-      status: timeout ? "timeout" : "failed",
-      lastError: errorMessage,
-      validity: {
-        executable: false,
-        source: "execution",
-        checkedAt: new Date(),
-        blockingReasonCode: timeout ? "external_unavailable" : "execution_failed",
-        blockingReason: errorMessage,
-      },
+      status: aborted ? (stillConnected ? "ready" : "failed") : timeout ? "timeout" : "failed",
+      lastError: aborted ? undefined : errorMessage,
+      validity: stillConnected
+        ? {
+            executable: true,
+            source: "execution",
+            checkedAt: new Date(),
+            healthStatus: "healthy",
+            lastHealthCheckAt: new Date(),
+            blockingReasonCode: undefined,
+            blockingReason: undefined,
+          }
+        : {
+            executable: false,
+            source: "execution",
+            checkedAt: new Date(),
+            blockingReasonCode: timeout ? "external_unavailable" : "execution_failed",
+            blockingReason: errorMessage,
+          },
       branchReasonCode: timeout ? "external_unavailable" : "execution_failed",
       branchReason: errorMessage,
     })
@@ -5525,18 +5596,21 @@ export class ExternalAgentManager {
                 void reportStop()
               }
               if (
+                event.type === "progress" ||
+                event.type === "permission_request" ||
+                event.type === "elicitation_request" ||
                 event.type === "tool_use_start" ||
                 event.type === "tool_use_end" ||
                 event.type === "tool_result" ||
-                (event.type === "message_start" && event.role !== "user") ||
+                event.type === "message_start" ||
                 (event.type === "message_delta" && event.delta.text.length > 0) ||
                 (event.type === "thinking" && event.thinking.length > 0) ||
                 (event.type === "commentary_delta" && event.text.length > 0) ||
                 ((event.type === "done" || event.type === "message_end") &&
                   (event.tokenUsage?.totalTokens ?? 0) > 0)
               ) {
-                // Generation or tool activity proves the turn was accepted;
-                // replay would duplicate work even if its transport now fails.
+                // Lifecycle, dialog, generation or tool activity proves the turn
+                // was accepted; replay would duplicate work even if transport fails.
                 sawExecutionActivity = true
               }
               // Headless path: hooks fire-and-forget. A blocking PreToolUse hook
@@ -5580,14 +5654,23 @@ export class ExternalAgentManager {
           abortSignal?.addEventListener("abort", stopAgent, { once: true })
           this.gateExecutionContent(adapter, session.id, message, wrappedOptions)
           activeAttempts++
+          let timedOutAfterDispatch = false
           const attemptResult = await this.withTimeout(
             adapter.execute(session.id, message, wrappedOptions),
             executionTimeoutMs,
             `External agent execution timed out after ${executionTimeoutMs}ms`,
             async () => {
+              timedOutAfterDispatch = true
               await this.cancelSessionQuietly(agentId, session.id, "execution timeout")
             }
-          ).finally(() => abortSignal?.removeEventListener("abort", stopAgent))
+          )
+            .catch((timeoutError: unknown) => {
+              if (timedOutAfterDispatch && timeoutError instanceof Error) {
+                throw Object.assign(timeoutError, { deliveryUncertain: true })
+              }
+              throw timeoutError
+            })
+            .finally(() => abortSignal?.removeEventListener("abort", stopAgent))
 
           if (
             !attemptResult.success &&
@@ -5683,6 +5766,8 @@ export class ExternalAgentManager {
           branchReasonCode: "ok",
           branchOutcome: "external",
           sessionId: result.sessionId || session.id,
+          billedTokensObserved: (result.tokenUsage?.totalTokens ?? 0) > 0,
+          cancelled: false,
         })
         this.updateInstanceState(agentId, instance, {
           status: "ready",
@@ -5698,24 +5783,45 @@ export class ExternalAgentManager {
           branchReason: "External agent execution completed",
         })
       } else {
-        instance.stats.failedExecutions++
+        const stillConnected = adapter.isConnected()
+        const cancelledOrRefused =
+          options?.signal?.aborted === true ||
+          result.stopReason === "cancelled" ||
+          result.stopReason === "refusal" ||
+          /cancelled|canceled|aborted|refusal/i.test(result.error ?? "")
+        if (!cancelledOrRefused) {
+          instance.stats.failedExecutions++
+        }
         this.recordLastRun(instance, {
           terminalOutcome: "error",
           branchReasonCode: "execution_failed",
           branchOutcome: "fallback",
           sessionId: result.sessionId || session.id,
           diagnosticText: result.error ?? "External agent execution failed",
+          ...(cancelledOrRefused ? { cancelled: true } : {}),
         })
         this.updateInstanceState(agentId, instance, {
-          status: "failed",
-          lastError: result.error ?? "External agent execution failed",
-          validity: {
-            executable: false,
-            source: "execution",
-            checkedAt: new Date(),
-            blockingReasonCode: "execution_failed",
-            blockingReason: result.error ?? "External agent execution failed",
-          },
+          status: stillConnected ? "ready" : "failed",
+          lastError: cancelledOrRefused
+            ? undefined
+            : (result.error ?? "External agent execution failed"),
+          validity: stillConnected
+            ? {
+                executable: true,
+                source: "execution",
+                checkedAt: new Date(),
+                healthStatus: "healthy",
+                lastHealthCheckAt: new Date(),
+                blockingReasonCode: undefined,
+                blockingReason: undefined,
+              }
+            : {
+                executable: false,
+                source: "execution",
+                checkedAt: new Date(),
+                blockingReasonCode: "execution_failed",
+                blockingReason: result.error ?? "External agent execution failed",
+              },
           branchReasonCode: "execution_failed",
           branchReason: result.error ?? "External agent execution failed",
         })
@@ -5732,28 +5838,7 @@ export class ExternalAgentManager {
       }
       return result
     } catch (error) {
-      instance.stats.failedExecutions++
-      const errorMessage = this.normalizeErrorMessage(error)
-      const timeout = this.isTimeoutErrorMessage(errorMessage)
-      this.recordLastRun(instance, {
-        terminalOutcome: "error",
-        branchReasonCode: timeout ? "external_unavailable" : "execution_failed",
-        branchOutcome: "fallback",
-        diagnosticText: errorMessage,
-      })
-      this.updateInstanceState(agentId, instance, {
-        status: timeout ? "timeout" : "failed",
-        lastError: errorMessage,
-        validity: {
-          executable: false,
-          source: "execution",
-          checkedAt: new Date(),
-          blockingReasonCode: timeout ? "external_unavailable" : "execution_failed",
-          blockingReason: errorMessage,
-        },
-        branchReasonCode: timeout ? "external_unavailable" : "execution_failed",
-        branchReason: errorMessage,
-      })
+      const { timeout } = this.recordExecutionFailure(instance, agentId, error)
       await traceBridge.onError(
         Object.assign(error instanceof Error ? error : new Error(String(error)), {
           branchReasonCode: timeout ? "external_unavailable" : "execution_failed",

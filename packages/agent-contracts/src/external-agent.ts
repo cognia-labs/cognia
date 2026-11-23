@@ -252,6 +252,10 @@ export interface ExternalAgentLastRunSnapshot {
   linkedSessionId?: string
   linkedTraceId?: string
   diagnosticText?: string
+  /** True only when positive billed token usage (`totalTokens > 0`) was observed. */
+  billedTokensObserved?: boolean
+  /** True when the turn ended due to user cancellation or content refusal rather than a runtime fault. */
+  cancelled?: boolean
 }
 
 /**
@@ -2888,6 +2892,8 @@ export interface ExternalAgentResult {
   error?: string
   /** Error code */
   errorCode?: string
+  /** Terminal stop reason when reported by the protocol */
+  stopReason?: AcpStopReason
 }
 
 /**
