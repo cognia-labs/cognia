@@ -33377,6 +33377,7 @@
         "acceptEnvironment": "接受不同的环境",
         "budget": "预算",
         "capture": "捕获",
+        "coverageUnknown": "未知数量",
         "detail": "在 {expected} 个区间中的 {valid} 个有效区间上取值 {value}。",
         "environmentAccepted": "本次检查已接受环境不匹配。",
         "noCaptures": "没有匹配的捕获",
@@ -33435,6 +33436,7 @@
       "locked": "请解锁当前账户以使用预算。",
       "new": "新建预算",
       "reason": {
+        "coverage-unknown": "该录制早于可靠的覆盖率记录，覆盖率未知。",
         "discontinuous-incarnation": "捕获跨越了重启或重新加载。",
         "environment-mismatch": "捕获录制时的运行环境或构建不在预算适用范围内。",
         "metadata-mismatch": "捕获的指标、数据源、schema 或采样间隔与预算不符。",
@@ -33445,8 +33447,10 @@
       },
       "runtimeKind": {
         "browser": "浏览器",
+        "capacitor-webview": "移动应用（WebView）",
         "node-headless": "Node 主机",
-        "tauri-rust": "桌面（Rust）"
+        "tauri-rust": "桌面（Rust）",
+        "tauri-webview": "桌面应用（WebView）"
       },
       "sourceKind": {
         "host": "所选主机",
@@ -33490,6 +33494,7 @@
         "baseline": "基线",
         "candidate": "对照",
         "compare": "比较",
+        "coverageUnknown": "未知",
         "deltaLine": "中位数变化：{absolute}（{percent}）",
         "eligible": "可比较——两次捕获条件一致。",
         "eventMedian": "全部事件的中位数",
@@ -33502,6 +33507,7 @@
         "na": "不适用",
         "p95": "Type-7 p95",
         "reasons": {
+          "coverage-unknown": "该录制早于可靠的覆盖率记录，覆盖率未知。",
           "discontinuous-incarnation": "某个捕获跨越了重启或重新加载。",
           "environment-mismatch": "两个捕获录制于不同环境。",
           "environment-missing": "某个捕获缺少环境指纹。",

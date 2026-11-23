@@ -11,6 +11,7 @@ import {
   assertPerformanceSecurityGeneration,
   getPerformanceSecurityGeneration,
 } from "./security-generation"
+import { sha256Hex } from "./digest"
 
 export interface PerformanceBudgetProfile {
   id: string
@@ -47,11 +48,6 @@ function aad(accountId: string, profileId: string, version: number): Uint8Array 
   return new TextEncoder().encode(
     ["cognia-performance-budget", "1", accountId, profileId, String(version)].join("\u001f")
   )
-}
-
-async function sha256(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
 }
 
 function assertProfile(profile: PerformanceBudgetProfile): void {
@@ -117,7 +113,7 @@ export class PerformanceBudgetService {
       id: profile.id,
       accountId,
       version: profile.version,
-      metricIdHash: await sha256(profile.metricId),
+      metricIdHash: await sha256Hex(profile.metricId),
       byteCount: envelope.iv.byteLength + envelope.ciphertext.byteLength,
       iv: envelope.iv,
       ciphertext: envelope.ciphertext,

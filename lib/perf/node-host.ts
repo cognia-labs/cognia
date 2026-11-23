@@ -9,6 +9,7 @@ import {
   type RuntimeSample,
 } from "./backend/types"
 import type { PerformanceHostAdapter } from "./host-adapter"
+import { PERF_METRIC_SCHEMA_VERSION } from "./metric-catalog"
 
 const MIN_CADENCE_MS = 500
 const MAX_CADENCE_MS = 10_000
@@ -32,6 +33,14 @@ interface NodeCounters {
 export interface NodePerformanceProvider {
   nowWallMs(): number
   nowMonotonicMs(): number
+  /** Logical CPUs of the machine; normalized CPU divides by it, as the Rust sampler does. */
+  readonly logicalCpuCount: number
+  /**
+   * When the measured process started (wall ms), read once. The incarnation
+   * is built from it, so it changes only when the process does, never with
+   * clock adjustments between two samples (audit F05).
+   */
+  readonly processStartedAtWallMs: number
   collect(): Promise<NodeCounters>
   /** Expensive observers run only while at least one sampling lease is held. */
   setActive?(active: boolean): void
@@ -45,7 +54,6 @@ export interface NodePerformanceEventSink {
 interface LeaseState {
   lease: PerfLease
   deliveredSequences: number[]
-  lastDeliveredAtMs: number
 }
 
 const EMPTY_RUNTIME: RuntimeSample = {
@@ -101,10 +109,11 @@ export class NodePerformanceHost implements PerformanceHostAdapter {
       hostInstanceId,
       runtimeKind: "node-headless",
       build,
-      metricSchemaVersion: 1,
+      metricSchemaVersion: PERF_METRIC_SCHEMA_VERSION,
+      // No `host.system-memory-utilization`: this host reports its own
+      // process, and its frames carry no system memory (audit F05).
       capabilities: [
         "host.processes",
-        "host.system-memory-utilization",
         "runtime.node",
         "runtime.node-heap",
         "runtime.node-event-loop",
@@ -197,7 +206,6 @@ export class NodePerformanceHost implements PerformanceHostAdapter {
     this.leases.set(lease.leaseId, {
       lease,
       deliveredSequences: [],
-      lastDeliveredAtMs: 0,
     })
     this.ensureLoop()
     return { accepted: true, lease, source: this.source }
@@ -326,7 +334,11 @@ export class NodePerformanceHost implements PerformanceHostAdapter {
               previous.cpuSystemMicros
           )
         : 0
-      const cpuPct = previous ? Math.min(100, (cpuMicros / (elapsedMs * 1000)) * 100) : 0
+      // The Rust sampler's convention: raw is the share of one core and passes
+      // 100 when the process keeps several busy; normalized divides by the
+      // machine's logical CPUs.
+      const cpuPctRaw = previous ? (cpuMicros / (elapsedMs * 1000)) * 100 : 0
+      const cpuPct = Math.min(100, cpuPctRaw / Math.max(1, this.provider.logicalCpuCount))
       const sequence = ++this.sequence
       const frame: PerfFrame = {
         wireVersion: PERF_WIRE_VERSION,
@@ -356,12 +368,12 @@ export class NodePerformanceHost implements PerformanceHostAdapter {
             name: "cognia-agent",
             role: "main",
             cpuPct,
-            cpuPctRaw: cpuPct,
+            cpuPctRaw,
             memBytes: counters.rssBytes,
             diskReadBps: 0,
             diskWriteBps: 0,
             runSecs: process.uptime(),
-            incarnation: `${process.pid}:${Math.floor(wallEndMs - process.uptime() * 1000)}`,
+            incarnation: `${process.pid}:${this.provider.processStartedAtWallMs}`,
           },
         ],
         runtime: EMPTY_RUNTIME,
@@ -383,21 +395,14 @@ export class NodePerformanceHost implements PerformanceHostAdapter {
       this.frames.push(frame)
       if (this.frames.length > RING_CAPACITY) this.frames.shift()
       const oldest = this.frames.at(0)?.sequence ?? sequence
+      // Every lease gets every frame, at the cadence the host sampled it
+      // (its fastest lease). A slower lease merges frames into its own
+      // interval on the recording side; skipping the ones in between lost
+      // their peaks (audit F02).
       for (const state of this.leases.values()) {
-        if (
-          state.lastDeliveredAtMs !== 0 &&
-          wallEndMs - state.lastDeliveredAtMs < state.lease.requestedCadenceMs
-        ) {
-          continue
-        }
-        state.lastDeliveredAtMs = wallEndMs
         state.deliveredSequences.push(sequence)
         state.deliveredSequences = state.deliveredSequences.filter((value) => value >= oldest)
-        await this.sink.emit(state.lease.deviceId, {
-          ...frame,
-          leaseId: state.lease.leaseId,
-          requestedIntervalMs: state.lease.requestedCadenceMs,
-        })
+        await this.sink.emit(state.lease.deviceId, { ...frame, leaseId: state.lease.leaseId })
       }
     } finally {
       this.collecting = false
@@ -415,12 +420,15 @@ export async function createNativeNodePerformanceProvider(): Promise<NodePerform
   // no renderer bundle ever evaluates it.
   // static-export-exempt: Node-host only, lazy import
   const { monitorEventLoopDelay, performance: nodePerformance } = await import("node:perf_hooks")
+  const os = await import("node:os")
   const histogram = monitorEventLoopDelay({ resolution: 20 })
   let active = false
   let priorEventLoop = nodePerformance.eventLoopUtilization()
   return {
     nowWallMs: Date.now,
     nowMonotonicMs: () => nodePerformance.now(),
+    logicalCpuCount: os.availableParallelism(),
+    processStartedAtWallMs: Math.round(Date.now() - process.uptime() * 1000),
     setActive: (next) => {
       if (next === active) return
       active = next

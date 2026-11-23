@@ -20,6 +20,36 @@ const capture = {
 }
 
 describe(".cognia-perf v1", () => {
+  it("validates the capture window a package carries", async () => {
+    const build = (window: unknown) =>
+      buildCogniaPerfPackage({
+        capture: { ...capture, window } as never,
+        redactionMode: "redacted",
+        producerFingerprint: "producer-a",
+        issuedAt: "2026-11-23T00:00:00.000Z",
+        entries: [
+          {
+            path: "summary.json",
+            contentType: "application/json",
+            bytes: new TextEncoder().encode("{}"),
+          },
+        ],
+      })
+    const window = { startedAt: 0, stoppedAt: 100_000, gapCount: 2, stopReason: "manual" }
+    const validated = await validateCogniaPerfPackage(await build(window))
+    expect(validated.manifest.capture.window).toEqual(window)
+    for (const invalid of [
+      { ...window, stoppedAt: -1 },
+      { ...window, gapCount: 1.5 },
+      { ...window, startedAt: "0" },
+      { ...window, stopReason: "made-up" },
+    ]) {
+      await expect(validateCogniaPerfPackage(await build(invalid))).rejects.toThrow(
+        "cognia-perf-capture-window-invalid"
+      )
+    }
+  })
+
   it("builds and validates one strictly hashed capture package", async () => {
     const bytes = await buildCogniaPerfPackage({
       capture,

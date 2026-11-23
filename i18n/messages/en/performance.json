@@ -30,6 +30,7 @@
       "reasons": {
         "minimum-valid-intervals": "At least 10 valid intervals are needed in each capture.",
         "minimum-coverage": "At least 90% of intervals must be valid (baseline {baseline}%, candidate {candidate}%).",
+        "coverage-unknown": "The capture was recorded before coverage was tracked reliably; its coverage is unknown.",
         "metric-definition-mismatch": "The metric definitions differ.",
         "unit-mismatch": "The units differ.",
         "source-kind-mismatch": "The captures come from different source kinds.",
@@ -41,6 +42,7 @@
       },
       "statistic": "Statistic",
       "validIntervals": "Valid / expected intervals",
+      "coverageUnknown": "unknown",
       "deltaLine": "Median change: {absolute} ({percent})"
     },
     "controls": {
@@ -606,6 +608,8 @@
     },
     "runtimeKind": {
       "browser": "Browser",
+      "tauri-webview": "Desktop app (WebView)",
+      "capacitor-webview": "Mobile app (WebView)",
       "tauri-rust": "Desktop (Rust)",
       "node-headless": "Node host"
     },
@@ -627,6 +631,7 @@
       "run": "Check",
       "running": "Checking…",
       "detail": "Value {value} over {valid} of {expected} intervals.",
+      "coverageUnknown": "an unknown number of",
       "environmentAccepted": "Environment mismatch accepted for this check."
     },
     "verdict": {
@@ -641,6 +646,7 @@
       "mutable-budget": "The budget is not immutable.",
       "minimum-valid-intervals": "At least 10 valid intervals are needed.",
       "minimum-coverage": "At least 90% of intervals must be valid.",
+      "coverage-unknown": "This capture predates reliable coverage tracking, so its coverage is unknown.",
       "discontinuous-incarnation": "The capture spans a restart or reload.",
       "metadata-mismatch": "The capture's metric, source, schema or cadence does not match the budget.",
       "environment-mismatch": "The capture was recorded on a runtime or build the budget does not apply to."

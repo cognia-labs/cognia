@@ -5,8 +5,10 @@ import {
   type PerfLeasePurpose,
   type PerfSourceDescriptor,
 } from "./backend/types"
-import { PERF_NAMESPACE } from "./perf-marker"
+import { clearMeasuresByName, PERF_NAMESPACE } from "./perf-marker"
 import { LatencyHistogramBuilder } from "./histogram"
+import { PERF_METRIC_SCHEMA_VERSION } from "./metric-catalog"
+import { detectPlatform, type Platform } from "@/lib/platform/detect"
 import {
   createRendererDiagnostics,
   getRendererDiagnostics,
@@ -19,6 +21,23 @@ import {
 } from "./operation-performance"
 
 const MAX_ENTRIES_PER_NAME = 60
+
+/**
+ * Chat-turn measures (`lib/perf/chat-turn-performance.ts`) are written for
+ * this collector alone, so it clears each name from the User Timing buffer
+ * once ingested (audit F06). Left there, a long session kept every one —
+ * 10,000 after 2,000 turns — and each new subscription scanned them all.
+ * Other `workflow-ai:` measures (React commits in dev) stay for DevTools and
+ * the render benchmarks that read the timeline.
+ */
+const DRAINED_MEASURE_PREFIX = `${PERF_NAMESPACE}chat:`
+
+/** The Renderer's runtime kind is its shell: a plain browser or a native WebView. */
+function rendererRuntimeKind(platform: Platform): PerfSourceDescriptor["runtimeKind"] {
+  if (platform === "tauri") return "tauri-webview"
+  if (platform === "mobile") return "capacitor-webview"
+  return "browser"
+}
 
 /**
  * The fields {@link RendererPerformanceCollector.ingestPerformanceEntries}
@@ -78,12 +97,16 @@ interface RendererCollectorDependencies {
   supportedEntryTypes?: readonly string[]
   /** Measures already on the global timeline when sampling starts. */
   bufferedMeasures?: () => ArrayLike<PerformanceEntryLike>
+  /** Clears one measure name off the global timeline; defaults to `performance.clearMeasures`. */
+  clearMeasures?: (name: string) => void
   /** A hidden document gets no frame callbacks, so its FPS is unmeasured, not 0. */
   isHidden?: () => boolean
   subscribeVisibility?: (listener: () => void) => () => void
   diagnostics?: RendererDiagnostics
   /** Explicit injection keeps isolated collectors from draining the shared recorder. */
   operations?: Pick<OperationPerformanceRecorder, "collectInterval" | "resetInterval">
+  /** The shell this document runs in; defaults to `detectPlatform()`. */
+  platform?: () => Platform
 }
 
 function defaultRequestAnimationFrame(): ((callback: () => void) => number) | null {
@@ -154,6 +177,7 @@ export class RendererPerformanceCollector {
   private readonly cancelFrame: (handle: number) => void
   private readonly readHeap: (() => RendererHeapReading | null) | null
   private readonly bufferedMeasures: () => ArrayLike<PerformanceEntryLike>
+  private readonly clearMeasures: (name: string) => void
   private readonly isHidden: () => boolean
   private readonly subscribeVisibility: (listener: () => void) => () => void
   private readonly diagnostics: RendererDiagnostics
@@ -168,8 +192,14 @@ export class RendererPerformanceCollector {
   private frameHandle: number | null = null
   private frameGeneration = 0
   private framesInInterval = 0
-  /** Entries older than the last explicit clear stay cleared, even when re-seeded. */
-  private clearedBeforeMs = Number.NEGATIVE_INFINITY
+  /**
+   * Measures that ended at or before this time are already accounted for:
+   * the observer delivered them, the last seed read them, or the HUD cleared
+   * them. A seed reads only the ones that ended later. This relies on a
+   * measure being written when it ends, as the chat-turn writer and
+   * `<PerfBoundary>` both do.
+   */
+  private accountedThroughMs = Number.NEGATIVE_INFINITY
 
   constructor(dependencies: RendererCollectorDependencies = {}) {
     const documentId = dependencies.documentId ?? defaultDocumentId()
@@ -192,6 +222,7 @@ export class RendererPerformanceCollector {
       })
     this.readHeap = dependencies.readHeap === undefined ? defaultReadHeap() : dependencies.readHeap
     this.bufferedMeasures = dependencies.bufferedMeasures ?? defaultBufferedMeasures
+    this.clearMeasures = dependencies.clearMeasures ?? clearMeasuresByName
     this.isHidden =
       dependencies.isHidden ??
       (() => typeof document !== "undefined" && document.visibilityState === "hidden")
@@ -227,7 +258,7 @@ export class RendererPerformanceCollector {
       sourceId: `renderer:${documentId}`,
       kind: "renderer",
       hostInstanceId: documentId,
-      runtimeKind: "browser",
+      runtimeKind: rendererRuntimeKind((dependencies.platform ?? detectPlatform)()),
       build: {
         version: process.env.NEXT_PUBLIC_APP_VERSION ?? "unknown",
         commit: process.env.NEXT_PUBLIC_GIT_COMMIT || null,
@@ -238,7 +269,7 @@ export class RendererPerformanceCollector {
               ? "production"
               : "development",
       },
-      metricSchemaVersion: 1,
+      metricSchemaVersion: PERF_METRIC_SCHEMA_VERSION,
       capabilities,
       clock: { kind: "performance-time-origin", originWallMs: timeOrigin },
       connection: { state: "live", changedAtMs: this.wallNow(), detail: null },
@@ -293,14 +324,18 @@ export class RendererPerformanceCollector {
    */
   clearMeasurements(): void {
     this.measurements.clear()
-    this.clearedBeforeMs = this.now()
+    this.accountedThroughMs = Math.max(this.accountedThroughMs, this.now())
   }
 
   ingestPerformanceEntries(entries: ArrayLike<PerformanceEntryLike>): boolean {
     let changed = false
+    const drained = new Set<string>()
     for (let index = 0; index < entries.length; index += 1) {
       const entry = entries[index]
       if (!entry.name.startsWith(PERF_NAMESPACE) && entry.entryType !== "longtask") continue
+      if (entry.entryType === "measure" && entry.name.startsWith(DRAINED_MEASURE_PREFIX)) {
+        drained.add(entry.name)
+      }
       if (
         !Number.isFinite(entry.duration) ||
         entry.duration < 0 ||
@@ -321,6 +356,7 @@ export class RendererPerformanceCollector {
       this.appendMeasurement(this.measurements, measurement)
       changed = true
     }
+    for (const name of drained) this.clearMeasures(name)
     return changed
   }
 
@@ -464,8 +500,14 @@ export class RendererPerformanceCollector {
       if (this.timer !== null) this.cancel(this.timer)
       this.timer = null
       this.timerCadenceMs = 0
-      this.observer?.disconnect()
-      this.observer = null
+      if (this.observer) {
+        // Entries the observer queued but has not delivered yet would be lost
+        // with it, and the cursor below keeps the next seed from reading them.
+        this.ingestPerformanceEntries(this.observer.takeRecords())
+        this.observer.disconnect()
+        this.observer = null
+        this.accountedThroughMs = Math.max(this.accountedThroughMs, this.now())
+      }
       this.stopFrameLoop()
       this.resetIntervalTotals()
       this.releaseDiagnostics?.()
@@ -552,19 +594,14 @@ export class RendererPerformanceCollector {
   private seedBufferedMeasures(): void {
     const entries = this.bufferedMeasures()
     const touched = new Set<string>()
+    const drained = new Set<string>()
     for (let index = 0; index < entries.length; index += 1) {
       const entry = entries[index]
       if (entry.entryType !== "measure" || !entry.name.startsWith(PERF_NAMESPACE)) continue
-      if (entry.startTime < this.clearedBeforeMs) continue
+      if (entry.name.startsWith(DRAINED_MEASURE_PREFIX)) drained.add(entry.name)
+      // Delivered live, read by an earlier seed, or cleared.
+      if (entry.startTime + entry.duration <= this.accountedThroughMs) continue
       const retained = this.measurements.get(entry.name) ?? []
-      // Already ingested live (the same entry seen by an earlier observer).
-      if (
-        retained.some(
-          (item) => item.startTime === entry.startTime && item.duration === entry.duration
-        )
-      ) {
-        continue
-      }
       // Older than everything a full history keeps: it would be evicted at once.
       if (retained.length >= MAX_ENTRIES_PER_NAME && entry.startTime < retained[0].startTime) {
         continue
@@ -586,6 +623,8 @@ export class RendererPerformanceCollector {
         values.splice(0, values.length - MAX_ENTRIES_PER_NAME)
       }
     }
+    for (const name of drained) this.clearMeasures(name)
+    this.accountedThroughMs = Math.max(this.accountedThroughMs, this.now())
   }
 
   private ensureObserver(): void {

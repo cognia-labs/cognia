@@ -32,7 +32,11 @@ export interface CaptureComparisonDescriptor {
   metricSchemaVersion: number
   requestedCadenceMs: number
   validIntervals: number
-  expectedIntervals: number
+  /**
+   * Intervals the capture should have produced; `null` when the capture
+   * predates a trustworthy denominator (schema < 2), so coverage is unknown.
+   */
+  expectedIntervals: number | null
   samplingSessionIds: readonly string[]
   incarnationIds: readonly string[]
   environmentFingerprint: string | null
@@ -41,6 +45,7 @@ export interface CaptureComparisonDescriptor {
 export type CaptureComparisonIneligibilityReason =
   | "minimum-valid-intervals"
   | "minimum-coverage"
+  | "coverage-unknown"
   | "metric-definition-mismatch"
   | "unit-mismatch"
   | "source-kind-mismatch"
@@ -161,14 +166,18 @@ export function assessCaptureComparisonEligibility(
   options: { environmentMismatchAccepted?: boolean } = {}
 ): CaptureComparisonEligibility {
   const reasons = new Set<CaptureComparisonIneligibilityReason>()
-  const baselineCoverage =
-    baseline.expectedIntervals > 0 ? baseline.validIntervals / baseline.expectedIntervals : 0
-  const candidateCoverage =
-    candidate.expectedIntervals > 0 ? candidate.validIntervals / candidate.expectedIntervals : 0
+  const coverage = (descriptor: CaptureComparisonDescriptor) =>
+    descriptor.expectedIntervals !== null && descriptor.expectedIntervals > 0
+      ? descriptor.validIntervals / descriptor.expectedIntervals
+      : 0
+  const baselineCoverage = coverage(baseline)
+  const candidateCoverage = coverage(candidate)
   if (baseline.validIntervals < 10 || candidate.validIntervals < 10) {
     reasons.add("minimum-valid-intervals")
   }
-  if (baselineCoverage < 0.9 || candidateCoverage < 0.9) reasons.add("minimum-coverage")
+  if (baseline.expectedIntervals === null || candidate.expectedIntervals === null) {
+    reasons.add("coverage-unknown")
+  } else if (baselineCoverage < 0.9 || candidateCoverage < 0.9) reasons.add("minimum-coverage")
   if (
     baseline.metricId !== candidate.metricId ||
     baseline.metricDefinitionVersion !== candidate.metricDefinitionVersion
@@ -210,7 +219,8 @@ export function assessCaptureComparisonEligibility(
 export interface BudgetEvaluationInput {
   value: number
   validIntervals: number
-  expectedIntervals: number
+  /** `null` when the capture's coverage is unknown (see `CaptureComparisonDescriptor`). */
+  expectedIntervals: number | null
   continuousIncarnation: boolean
   metadataMatches: boolean
   environmentMatches: boolean
@@ -227,6 +237,8 @@ export function evaluateBudget(input: BudgetEvaluationInput): {
   if (!input.budget.immutable) return { verdict: "incomparable", reason: "mutable-budget" }
   if (input.validIntervals < 10)
     return { verdict: "insufficient-data", reason: "minimum-valid-intervals" }
+  if (input.expectedIntervals === null)
+    return { verdict: "insufficient-data", reason: "coverage-unknown" }
   if (input.expectedIntervals <= 0 || input.validIntervals / input.expectedIntervals < 0.9)
     return { verdict: "insufficient-data", reason: "minimum-coverage" }
   if (!input.continuousIncarnation)

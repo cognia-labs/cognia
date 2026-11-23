@@ -1,16 +1,24 @@
 import type { PerfGapReason, PerfLeasePurpose, PerfSourceKind } from "./backend/types"
 
 export type PerfCaptureStatus = "recording" | "finalizing" | "importing" | "ready" | "failed"
-export type PerfCaptureStopReason =
-  | "manual"
-  | "duration-limit"
-  | "target-switched"
-  | "remote-timeout"
-  | "terminal-host-state"
-  | "account-locked"
-  | "quota-exceeded"
-  | "client-terminated"
-  | "write-failed"
+/** Why a capture stopped; also the set an imported package may claim. */
+export const PERF_CAPTURE_STOP_REASONS = [
+  "manual",
+  "duration-limit",
+  "target-switched",
+  "remote-timeout",
+  "terminal-host-state",
+  "account-locked",
+  "quota-exceeded",
+  "client-terminated",
+  "write-failed",
+] as const
+
+export type PerfCaptureStopReason = (typeof PERF_CAPTURE_STOP_REASONS)[number]
+
+export function isPerfCaptureStopReason(value: unknown): value is PerfCaptureStopReason {
+  return (PERF_CAPTURE_STOP_REASONS as readonly unknown[]).includes(value)
+}
 
 export type PerfSignatureTrustState =
   "verified" | "valid-untrusted" | "origin-unverified" | "rejected-invalid"

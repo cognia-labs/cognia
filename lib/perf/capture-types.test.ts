@@ -1,4 +1,4 @@
-import type { PerformanceCaptureRow } from "./capture-types"
+import { isPerfCaptureStopReason, type PerformanceCaptureRow } from "./capture-types"
 
 describe("performance capture plaintext metadata", () => {
   it("contains structural lifecycle and accounting fields", () => {
@@ -25,5 +25,11 @@ describe("performance capture plaintext metadata", () => {
     expect(Object.keys(row)).not.toEqual(
       expect.arrayContaining(["name", "notes", "tags", "summary"])
     )
+  })
+
+  it("recognises only the stop reasons a capture can end with", () => {
+    expect(isPerfCaptureStopReason("quota-exceeded")).toBe(true)
+    expect(isPerfCaptureStopReason("deleted-by-peer")).toBe(false)
+    expect(isPerfCaptureStopReason(null)).toBe(false)
   })
 })

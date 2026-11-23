@@ -14,6 +14,8 @@ import {
 } from "./security-generation"
 import { registerRuntimeTargetTransitionParticipant } from "@/lib/runtime/runtime-target-lifecycle"
 import type { PerformanceExecutionAssociation } from "./execution-correlation"
+import { sha256Hex } from "./digest"
+import { performanceEnvironmentDigest } from "./environment-identity"
 
 export const PERFORMANCE_CAPTURE_DEFAULT_DURATION_MS = 10 * 60 * 1000
 export const PERFORMANCE_CAPTURE_MAX_DURATION_MS = 60 * 60 * 1000
@@ -54,17 +56,6 @@ export interface PerformanceCaptureSessionOptions {
  * stays assignable to it; a plain test stub finally is too.
  */
 type TimeoutScheduler = (handler: () => void, timeoutMs: number) => ReturnType<typeof setTimeout>
-
-function digestHex(bytes: Uint8Array): Promise<string> {
-  return (
-    crypto.subtle
-      // See the note in `capture-portability.ts:sha256`.
-      .digest("SHA-256", bytes as Uint8Array<ArrayBuffer>)
-      .then((digest) =>
-        Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
-      )
-  )
-}
 
 function randomId(prefix: string): string {
   return `${prefix}-${crypto.randomUUID()}`
@@ -136,8 +127,9 @@ export class PerformanceCaptureSession {
     )
     const metadataByteCount =
       metadataEnvelope.iv.byteLength + metadataEnvelope.ciphertext.byteLength
-    const environmentDigest = await digestHex(
-      new TextEncoder().encode(JSON.stringify(options.environmentSnapshot ?? options.source.build))
+    const environmentDigest = await performanceEnvironmentDigest(
+      options.source,
+      options.environmentSnapshot
     )
     const row: PerformanceCaptureRow = {
       id: session.id,
@@ -161,7 +153,7 @@ export class PerformanceCaptureSession {
       environmentDigest,
       metadataContentType,
       metadataByteCount,
-      metadataDigest: await digestHex(metadataPlain),
+      metadataDigest: await sha256Hex(metadataPlain),
       metadataIv: ownedBuffer(metadataEnvelope.iv),
       metadataCiphertext: ownedBuffer(metadataEnvelope.ciphertext),
     }
@@ -298,7 +290,7 @@ export class PerformanceCaptureSession {
       contentType,
       iv: ownedBuffer(envelope.iv),
       ciphertext: ownedBuffer(envelope.ciphertext),
-      digest: await digestHex(bytes),
+      digest: await sha256Hex(bytes),
     }
     try {
       await this.options.db.transaction(
@@ -367,6 +359,10 @@ export class PerformanceCaptureSession {
     this.options.onDemandEnd?.()
     try {
       if (reason !== "account-locked") await this.flush()
+      // The last flush may itself have ended the capture (quota, capacity):
+      // that wrote the terminal row, so this stop reports it instead of
+      // overwriting it with `ready` (audit A04).
+      if (this.failure) throw this.failure
       const now = this.now()
       await this.options.db.performanceCaptures.update(this.id, {
         status: "ready",
@@ -378,7 +374,7 @@ export class PerformanceCaptureSession {
         frameCount: this.frameCount,
       })
     } catch (error) {
-      await this.finalizeAfterWriteFailure("write-failed")
+      if (error !== this.failure) await this.finalizeAfterWriteFailure("write-failed")
       throw error
     } finally {
       this.notifyStopped()
@@ -407,7 +403,7 @@ export class PerformanceCaptureSession {
       this.securityGeneration
     )
     const actualBytes = envelope.iv.byteLength + envelope.ciphertext.byteLength
-    const digest = await digestHex(plainText)
+    const digest = await sha256Hex(plainText)
     try {
       await this.assertCaptureCapacity(actualBytes)
       const reservation = await this.options.quota.reserve({
@@ -472,6 +468,8 @@ export class PerformanceCaptureSession {
   }
 
   private async finalizeAfterWriteFailure(reason: PerfCaptureStopReason): Promise<void> {
+    // One terminal row per capture: a second failure keeps the first reason.
+    if (this.failure) return
     this.stopped = true
     this.unsubscribeSecurity?.()
     this.unsubscribeSecurity = null

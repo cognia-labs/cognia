@@ -30,6 +30,7 @@
       "reasons": {
         "minimum-valid-intervals": "每个捕获至少需要 10 个有效区间。",
         "minimum-coverage": "有效区间至少需占 90%（基线 {baseline}%，对照 {candidate}%）。",
+        "coverage-unknown": "该录制早于可靠的覆盖率记录，覆盖率未知。",
         "metric-definition-mismatch": "指标定义不同。",
         "unit-mismatch": "单位不同。",
         "source-kind-mismatch": "两个捕获来自不同类型的数据源。",
@@ -41,6 +42,7 @@
       },
       "statistic": "统计量",
       "validIntervals": "有效 / 预期区间",
+      "coverageUnknown": "未知",
       "deltaLine": "中位数变化：{absolute}（{percent}）"
     },
     "controls": {
@@ -606,6 +608,8 @@
     },
     "runtimeKind": {
       "browser": "浏览器",
+      "tauri-webview": "桌面应用（WebView）",
+      "capacitor-webview": "移动应用（WebView）",
       "tauri-rust": "桌面（Rust）",
       "node-headless": "Node 主机"
     },
@@ -627,6 +631,7 @@
       "run": "检查",
       "running": "正在检查…",
       "detail": "在 {expected} 个区间中的 {valid} 个有效区间上取值 {value}。",
+      "coverageUnknown": "未知数量",
       "environmentAccepted": "本次检查已接受环境不匹配。"
     },
     "verdict": {
@@ -641,6 +646,7 @@
       "mutable-budget": "该预算不是不可变的。",
       "minimum-valid-intervals": "至少需要 10 个有效区间。",
       "minimum-coverage": "有效区间至少需占 90%。",
+      "coverage-unknown": "该录制早于可靠的覆盖率记录，覆盖率未知。",
       "discontinuous-incarnation": "捕获跨越了重启或重新加载。",
       "metadata-mismatch": "捕获的指标、数据源、schema 或采样间隔与预算不符。",
       "environment-mismatch": "捕获录制时的运行环境或构建不在预算适用范围内。"

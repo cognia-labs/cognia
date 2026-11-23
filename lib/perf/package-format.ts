@@ -5,7 +5,12 @@ import {
   CRASH_LOG_TEXT_REDACTION_PATTERNS,
 } from "@cognia/logging/redaction-patterns"
 import { canonicalJsonBytes } from "@/lib/plugin/character-pack/canonical-json"
-import type { PerfSignatureTrustState } from "./capture-types"
+import {
+  isPerfCaptureStopReason,
+  type PerfCaptureStopReason,
+  type PerfSignatureTrustState,
+} from "./capture-types"
+import { sha256Hex } from "./digest"
 
 export const COGNIA_PERF_FORMAT = "cognia-perf/v1" as const
 export const COGNIA_PERF_MAX_COMPRESSED_BYTES = 512 * 1024 * 1024
@@ -32,6 +37,13 @@ export interface PerfPackageSignature {
   value: string
 }
 
+export interface PerfPackageCaptureWindow {
+  startedAt: number
+  stoppedAt: number
+  gapCount: number
+  stopReason: PerfCaptureStopReason | null
+}
+
 export interface PerfPackageManifest {
   format: typeof COGNIA_PERF_FORMAT
   capture: {
@@ -40,6 +52,12 @@ export interface PerfPackageManifest {
     wireVersion: number
     metricSchemaVersion: number
     sourceKind: "renderer" | "host"
+    /**
+     * The recording window and its recorded gaps (audit A05), so an import
+     * keeps the coverage denominator instead of rebuilding the window from
+     * the frames it kept. Absent from packages written before schema 2.
+     */
+    window?: PerfPackageCaptureWindow
   }
   redactionMode: PerfPackageRedactionMode
   producerFingerprint: string
@@ -70,12 +88,6 @@ function fromBase64(value: string): Uint8Array {
     return Uint8Array.from(decoded, (character) => character.charCodeAt(0))
   }
   return new Uint8Array(Buffer.from(value, "base64"))
-}
-
-async function sha256(bytes: Uint8Array): Promise<string> {
-  // See the note in `capture-portability.ts:sha256`.
-  const digest = await crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>)
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
 }
 
 function assertSafePath(path: string): void {
@@ -120,7 +132,7 @@ export async function derivePerfProducerFingerprint(publicKeyJwk: JsonWebKey): P
   ) {
     throw new Error("cognia-perf-signing-key-invalid")
   }
-  return `sha256:${await sha256(
+  return `sha256:${await sha256Hex(
     canonicalJsonBytes({
       crv: publicKeyJwk.crv,
       kty: publicKeyJwk.kty,
@@ -147,7 +159,7 @@ export async function createPerfRawExportConfirmation(input: {
   manifestDigest: string
   attachmentPaths: readonly string[]
 }): Promise<string> {
-  return sha256(
+  return sha256Hex(
     canonicalJsonBytes({
       captureIds: [...input.captureIds].sort(),
       manifestDigest: input.manifestDigest,
@@ -195,7 +207,7 @@ export async function buildCogniaPerfPackage(input: {
       path: entry.path,
       contentType: entry.contentType,
       size: entry.bytes.byteLength,
-      sha256: await sha256(entry.bytes),
+      sha256: await sha256Hex(entry.bytes),
       attachment: entry.attachment === true,
     })
   }
@@ -246,6 +258,19 @@ function assertManifest(value: unknown): asserts value is PerfPackageManifest {
   if (manifest.format !== COGNIA_PERF_FORMAT) throw new Error("cognia-perf-format-unsupported")
   if (!manifest.capture || !Array.isArray(manifest.entries))
     throw new Error("cognia-perf-manifest-invalid")
+  const captureWindow = manifest.capture.window
+  if (
+    captureWindow !== undefined &&
+    !(
+      Number.isFinite(captureWindow.startedAt) &&
+      Number.isFinite(captureWindow.stoppedAt) &&
+      captureWindow.stoppedAt >= captureWindow.startedAt &&
+      Number.isSafeInteger(captureWindow.gapCount) &&
+      captureWindow.gapCount >= 0 &&
+      (captureWindow.stopReason === null || isPerfCaptureStopReason(captureWindow.stopReason))
+    )
+  )
+    throw new Error("cognia-perf-capture-window-invalid")
   if (!manifest.entries.length || manifest.entries.length > COGNIA_PERF_MAX_ENTRIES) {
     throw new Error("cognia-perf-entry-count-invalid")
   }
@@ -341,7 +366,10 @@ export async function validateCogniaPerfPackage(
     ) {
       throw new Error("cognia-perf-decompression-limit-exceeded")
     }
-    if (content.byteLength !== descriptor.size || (await sha256(content)) !== descriptor.sha256) {
+    if (
+      content.byteLength !== descriptor.size ||
+      (await sha256Hex(content)) !== descriptor.sha256
+    ) {
       throw new Error(`cognia-perf-entry-integrity-failed:${descriptor.path}`)
     }
     entries.set(descriptor.path, content)
@@ -404,7 +432,7 @@ const PERFORMANCE_STRUCTURED_REDACTION_PATTERNS = [
 ]
 
 async function pseudonym(value: string, salt: string): Promise<string> {
-  return `perf_${(await sha256(new TextEncoder().encode(`${salt}\u001f${value}`))).slice(0, 16)}`
+  return `perf_${(await sha256Hex(new TextEncoder().encode(`${salt}\u001f${value}`))).slice(0, 16)}`
 }
 
 export async function redactPerformanceValue(

@@ -36,6 +36,7 @@ import {
   frameDistribution,
   getPerfMetric,
   metricIntervals,
+  PERF_METRIC_SCHEMA_VERSION,
   type PerfMetricDefinition,
 } from "./metric-catalog"
 
@@ -74,9 +75,13 @@ export function captureCadenceMs(capture: DecodedCapture): number | null {
 
 /**
  * Intervals the capture should have produced: its wall duration at the
- * requested cadence, never fewer than the frames it actually holds.
+ * requested cadence, never fewer than the frames it actually holds. `null`
+ * for a capture recorded before schema 2, whose window and frames cannot be
+ * trusted to give a denominator (frames were dropped and counted missing,
+ * imports rebuilt the window from the frames they kept).
  */
-export function expectedIntervals(capture: DecodedCapture): number {
+export function expectedIntervals(capture: DecodedCapture): number | null {
+  if (capture.row.metricSchemaVersion < PERF_METRIC_SCHEMA_VERSION) return null
   const cadence = captureCadenceMs(capture)
   const end = capture.row.stoppedAt ?? capture.row.updatedAt
   const byDuration =
@@ -186,6 +191,7 @@ export type BudgetEvaluationReason =
   | "mutable-budget"
   | "minimum-valid-intervals"
   | "minimum-coverage"
+  | "coverage-unknown"
   | "discontinuous-incarnation"
   | "metadata-mismatch"
   | "environment-mismatch"
@@ -196,7 +202,7 @@ export interface CaptureBudgetEvaluation {
   /** The aggregated value the thresholds were applied to. */
   value: number | null
   validIntervals: number
-  expectedIntervals: number
+  expectedIntervals: number | null
   environmentMatches: boolean
 }
 

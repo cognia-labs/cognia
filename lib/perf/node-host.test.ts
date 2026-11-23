@@ -8,6 +8,8 @@ let cpu = 0
 const provider: NodePerformanceProvider = {
   nowWallMs: () => wall,
   nowMonotonicMs: () => monotonic,
+  logicalCpuCount: 1,
+  processStartedAtWallMs: 400,
   collect: async () => ({
     cpuUserMicros: cpu,
     cpuSystemMicros: 0,
@@ -78,6 +80,47 @@ describe("NodePerformanceHost", () => {
     jest.useRealTimers()
   })
 
+  it("reports CPU the way the Rust sampler does: raw per core, normalized per machine (audit F05)", async () => {
+    const host = new NodePerformanceHost({ ...provider, logicalCpuCount: 8 }, { emit: jest.fn() })
+    const opened = await host.open(request())
+    if (!opened.accepted) throw new Error("expected lease")
+    for (let index = 0; index < 2; index += 1) {
+      wall += 500
+      monotonic += 500
+      // Two cores busy for the whole interval.
+      cpu += 2 * 500_000
+      await jest.advanceTimersByTimeAsync(500)
+    }
+    const main = (await host.snapshot(opened.lease.leaseId)).frames[1].processes[0]
+    expect(main).toMatchObject({ cpuPctRaw: 200, cpuPct: 25 })
+    expect(
+      (await host.snapshot(opened.lease.leaseId)).frames[1].observations?.[
+        "node.cpu.utilization.pct"
+      ]
+    ).toBe(25)
+    await host.stop()
+  })
+
+  it("keeps one incarnation across clock adjustments and declares only what it measures", async () => {
+    const host = new NodePerformanceHost(provider, { emit: jest.fn() })
+    const opened = await host.open(request())
+    if (!opened.accepted) throw new Error("expected lease")
+    expect(opened.source.capabilities).not.toContain("host.system-memory-utilization")
+    for (const skew of [500, 37, -1_250, 500]) {
+      // The wall clock steps; the process did not restart.
+      wall += skew
+      monotonic += 500
+      await jest.advanceTimersByTimeAsync(500)
+    }
+    const frames = (await host.snapshot(opened.lease.leaseId)).frames
+    expect(frames).toHaveLength(4)
+    expect(new Set(frames.map((frame) => frame.processes[0].incarnation))).toEqual(
+      new Set([`${process.pid}:400`])
+    )
+    expect(frames.every((frame) => frame.systemMemory === null)).toBe(true)
+    await host.stop()
+  })
+
   it("enforces remote admission, ownership, and immediate close", async () => {
     const host = new NodePerformanceHost(provider, { emit: jest.fn() })
     await expect(host.open({ ...request(), requestedCadenceMs: 250 })).resolves.toMatchObject({
@@ -94,7 +137,7 @@ describe("NodePerformanceHost", () => {
     await expect(host.snapshot(opened.lease.leaseId)).rejects.toThrow(/lease-expired/)
   })
 
-  it("samples only with demand and dispatches separately per lease cadence", async () => {
+  it("samples only with demand and delivers every frame to every lease (audit F02)", async () => {
     const emit = jest.fn()
     const host = new NodePerformanceHost(provider, { emit })
     const fast = await host.open(request("fast"))
@@ -109,17 +152,22 @@ describe("NodePerformanceHost", () => {
       await jest.advanceTimersByTimeAsync(500)
     }
 
+    // The host samples at its fastest lease's cadence and the slower lease
+    // gets every frame too: its recorder merges them into 1 s intervals, so
+    // a peak in a frame in between is not lost.
     const fastSnapshot = await host.snapshot(fast.lease.leaseId)
     const slowSnapshot = await host.snapshot(slow.lease.leaseId)
     expect(fastSnapshot.frames).toHaveLength(3)
-    expect(slowSnapshot.frames).toHaveLength(2)
+    expect(slowSnapshot.frames.map((frame) => frame.sequence)).toEqual(
+      fastSnapshot.frames.map((frame) => frame.sequence)
+    )
     expect(fastSnapshot.frames[0].observations?.["node.cpu.utilization.pct"]).toBeNull()
     expect(fastSnapshot.frames[1].observations?.["node.cpu.utilization.pct"]).toBe(10)
-    expect(emit).toHaveBeenCalledWith("fast", expect.objectContaining({ requestedIntervalMs: 500 }))
-    expect(emit).toHaveBeenCalledWith(
-      "slow",
-      expect.objectContaining({ requestedIntervalMs: 1_000 })
-    )
+    for (const device of ["fast", "slow"]) {
+      const delivered = emit.mock.calls.filter(([target]) => target === device)
+      expect(delivered).toHaveLength(3)
+      for (const [, frame] of delivered) expect(frame).toMatchObject({ requestedIntervalMs: 500 })
+    }
     await host.stop()
     expect(jest.getTimerCount()).toBe(0)
   })

@@ -5,6 +5,7 @@ import { LatencyHistogramBuilder } from "@/lib/perf/histogram"
 import { PERF_WIRE_VERSION, type PerfFrame } from "@/lib/perf/backend/types"
 import type { DecodedCapture } from "@/lib/perf/capture-analysis"
 import type { PerformanceCaptureRow } from "@/lib/perf/capture-types"
+import { PERF_METRIC_SCHEMA_VERSION } from "@/lib/perf/metric-catalog"
 import { PerfCaptureCompare } from "./perf-capture-compare"
 
 function row(id: string, startedAt: number, frames = 20): PerformanceCaptureRow {
@@ -18,7 +19,7 @@ function row(id: string, startedAt: number, frames = 20): PerformanceCaptureRow 
     targetId: "t",
     routingGeneration: 0,
     wireVersion: 1,
-    metricSchemaVersion: 1,
+    metricSchemaVersion: PERF_METRIC_SCHEMA_VERSION,
     capabilityBits: "",
     startedAt,
     updatedAt: startedAt + frames * 1000,
@@ -169,6 +170,31 @@ describe("PerfCaptureCompare", () => {
     await screen.findByTestId("perf-compare-result")
     expect(screen.getByTestId("perf-compare-eligibility")).toHaveAttribute("data-eligible", "false")
     expect(screen.getByTestId("perf-compare-reason-minimum-valid-intervals")).toBeInTheDocument()
+  })
+
+  it("shows an older-schema capture's coverage as unknown and refuses the comparison", async () => {
+    const legacy = { ...older, metricSchemaVersion: PERF_METRIC_SCHEMA_VERSION - 1 }
+    const loadCapture = loader({
+      older: { row: legacy, frames: frames(60), metadata: null },
+      newer: { row: newer, frames: frames(45), metadata: null },
+    })
+    render(
+      <PerfCaptureCompare
+        captures={[legacy, newer]}
+        loadCapture={loadCapture}
+        describeError={String}
+      />
+    )
+    fireEvent.click(screen.getByTestId("perf-compare-run"))
+    const result = await screen.findByTestId("perf-compare-result")
+    expect(screen.getByTestId("perf-compare-eligibility")).toHaveAttribute("data-eligible", "false")
+    expect(screen.getByTestId("perf-compare-reason-coverage-unknown")).toHaveTextContent(
+      "coverage is unknown"
+    )
+    const rows = within(result)
+      .getAllByRole("row")
+      .map((row) => row.textContent)
+    expect(rows).toContain("Valid / expected intervals20 / unknown20 / 20")
   })
 
   it("warns about mixed sources and shows load errors", async () => {

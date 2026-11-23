@@ -6,7 +6,7 @@ import { CogniaDB } from "@/lib/db/schema"
 import { CogniaAccountRegistryDB } from "@/lib/accounts/account-db"
 import { PERF_WIRE_VERSION, type PerfFrame, type PerfSourceDescriptor } from "./backend/types"
 import { PerformanceCaptureSession } from "./capture-service"
-import { PerformanceQuotaManager } from "./quota"
+import { PerformanceQuotaExceededError, PerformanceQuotaManager } from "./quota"
 import {
   __resetPerformanceSecurityGenerationForTests,
   bumpPerformanceSecurityGeneration,
@@ -140,6 +140,27 @@ describe("PerformanceCaptureSession", () => {
       onStopped,
     })
   }
+
+  it("records a quota failure during the final flush as failed, not ready (audit A04)", async () => {
+    const stopped = jest.fn()
+    const session = await start(jest.fn(), stopped)
+    await session.append(frame(1))
+    const reserve = jest
+      .spyOn(quota, "reserve")
+      .mockRejectedValueOnce(new PerformanceQuotaExceededError())
+    await expect(session.stop()).rejects.toThrow("performance-account-quota-exceeded")
+    reserve.mockRestore()
+    // The row a reopened list reads keeps the failure and its reason.
+    expect(await db.performanceCaptures.get(session.id)).toMatchObject({
+      status: "failed",
+      stopReason: "quota-exceeded",
+      frameCount: 0,
+    })
+    expect(stopped).toHaveBeenCalledTimes(1)
+    expect(stopped).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "performance-account-quota-exceeded" })
+    )
+  })
 
   it("flushes 64 frames into one encrypted chunk under a quota reservation", async () => {
     const session = await start()

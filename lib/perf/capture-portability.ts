@@ -19,6 +19,9 @@ import {
   parseExecutionAssociation,
   type PerformanceExecutionAssociation,
 } from "./execution-correlation"
+import { sha256Hex } from "./digest"
+import { performanceEnvironmentDigest } from "./environment-identity"
+import { PERF_METRIC_SCHEMA_VERSION } from "./metric-catalog"
 
 const FRAME_CONTENT_TYPE = "application/vnd.cognia.perf-frames+json" as const
 const METADATA_CONTENT_TYPE = "application/vnd.cognia.perf-metadata+json" as const
@@ -138,15 +141,6 @@ export async function readPerformanceCaptureMetadata(input: {
       ? { executionAssociation: parseExecutionAssociation(parsed.executionAssociation)! }
       : {}),
   }
-}
-
-async function sha256(value: Uint8Array): Promise<string> {
-  // `BufferSource` excludes `SharedArrayBuffer`-backed views, so a bare
-  // `Uint8Array` (i.e. `Uint8Array<ArrayBufferLike>`) stopped satisfying it when
-  // TS made the buffer a type parameter. Every caller here passes an
-  // ArrayBuffer-backed array.
-  const digest = await crypto.subtle.digest("SHA-256", value as Uint8Array<ArrayBuffer>)
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
 }
 
 export async function exportPerformanceCapture(input: {
@@ -282,7 +276,7 @@ export async function exportPerformanceCapture(input: {
   }
   const captureDigest =
     capture.digest ??
-    (await sha256(
+    (await sha256Hex(
       new TextEncoder().encode(
         [capture.metadataDigest ?? "", ...chunks.map((row) => row.digest)].join("")
       )
@@ -299,6 +293,12 @@ export async function exportPerformanceCapture(input: {
       wireVersion: capture.wireVersion,
       metricSchemaVersion: capture.metricSchemaVersion,
       sourceKind: capture.sourceKind,
+      window: {
+        startedAt: capture.startedAt,
+        stoppedAt: capture.stoppedAt ?? capture.updatedAt,
+        gapCount: capture.gapCount,
+        stopReason: capture.stopReason ?? null,
+      },
     },
     redactionMode: mode,
     producerFingerprint: input.producerFingerprint,
@@ -340,7 +340,7 @@ export async function preparePerformanceRawExport(input: {
   )
   const manifestDigest =
     capture.digest ??
-    (await sha256(
+    (await sha256Hex(
       new TextEncoder().encode(
         [capture.metadataDigest ?? "", ...chunks.map((row) => row.digest)].join("")
       )
@@ -415,7 +415,10 @@ export async function importPerformanceCapture(input: {
       if (!parsed || typeof parsed !== "object" || !("source" in parsed)) {
         throw new Error("cognia-perf-metadata-schema-invalid")
       }
-      const metadata = parsed as { environment?: unknown }
+      const metadata = parsed as {
+        source?: Partial<Pick<PerfSourceDescriptor, "kind" | "runtimeKind">>
+        environment?: unknown
+      }
       metadataEnvelope = await encryptPerformanceArtifact(
         input.key,
         metadataPlain,
@@ -428,10 +431,14 @@ export async function importPerformanceCapture(input: {
         },
         generation
       )
-      metadataDigest = await sha256(metadataPlain)
-      environmentDigest = await sha256(
-        new TextEncoder().encode(JSON.stringify(metadata.environment ?? null))
-      )
+      metadataDigest = await sha256Hex(metadataPlain)
+      // The same identity the capture was recorded with (audit F04), so an
+      // imported capture compares with local captures from that machine.
+      const { kind, runtimeKind } = metadata.source ?? {}
+      environmentDigest =
+        kind && runtimeKind
+          ? await performanceEnvironmentDigest({ kind, runtimeKind }, metadata.environment)
+          : undefined
       actualBytes += metadataEnvelope.iv.byteLength + metadataEnvelope.ciphertext.byteLength
     }
     for (const [index, [, plain]] of sampleEntries.entries()) {
@@ -466,7 +473,7 @@ export async function importPerformanceCapture(input: {
         contentType: FRAME_CONTENT_TYPE,
         iv: ownedBuffer(envelope.iv),
         ciphertext: ownedBuffer(envelope.ciphertext),
-        digest: await sha256(plain),
+        digest: await sha256Hex(plain),
       })
     }
     for (const [offset, [path, plain]] of attachmentEntries.entries()) {
@@ -494,8 +501,15 @@ export async function importPerformanceCapture(input: {
         contentType: descriptor.contentType,
         iv: ownedBuffer(envelope.iv),
         ciphertext: ownedBuffer(envelope.ciphertext),
-        digest: await sha256(plain),
+        digest: await sha256Hex(plain),
       })
+    }
+    const captureWindow = validated.manifest.capture.window
+    if (
+      !captureWindow &&
+      validated.manifest.capture.metricSchemaVersion >= PERF_METRIC_SCHEMA_VERSION
+    ) {
+      throw new Error("cognia-perf-capture-window-missing")
     }
     const firstFrame = JSON.parse(new TextDecoder().decode(sampleEntries[0][1]))[0] as PerfFrame
     const row: PerformanceCaptureRow = {
@@ -510,12 +524,18 @@ export async function importPerformanceCapture(input: {
       wireVersion: validated.manifest.capture.wireVersion,
       metricSchemaVersion: validated.manifest.capture.metricSchemaVersion,
       capabilityBits: "imported",
-      startedAt: firstFrame?.wallStartMs ?? now,
-      stoppedAt: (JSON.parse(new TextDecoder().decode(sampleEntries.at(-1)![1])) as PerfFrame[]).at(
-        -1
-      )?.wallEndMs,
+      // The recorded window, not the span of the frames that survived: a
+      // capture that lost its tail keeps its denominator (audit A05). A
+      // package from before schema 2 has no window; its coverage is unknown
+      // (`expectedIntervals` reads the schema version), so the frames' span
+      // only places it on the timeline.
+      startedAt: captureWindow?.startedAt ?? firstFrame?.wallStartMs ?? now,
+      stoppedAt:
+        captureWindow?.stoppedAt ??
+        (JSON.parse(new TextDecoder().decode(sampleEntries.at(-1)![1])) as PerfFrame[]).at(-1)
+          ?.wallEndMs,
       updatedAt: now,
-      stopReason: "manual",
+      stopReason: captureWindow?.stopReason ?? "manual",
       pinned: 0,
       payloadBytes:
         chunks.reduce((sum, chunk) => sum + chunk.byteCount, 0) +
@@ -524,7 +544,7 @@ export async function importPerformanceCapture(input: {
           : 0),
       attachmentBytes: attachments.reduce((sum, attachment) => sum + attachment.byteCount, 0),
       frameCount,
-      gapCount: 0,
+      gapCount: captureWindow?.gapCount ?? 0,
       environmentDigest,
       metadataContentType: metadataEnvelope ? METADATA_CONTENT_TYPE : undefined,
       metadataByteCount: metadataEnvelope

@@ -14,7 +14,7 @@ import {
   readDecodedCapture,
   type DecodedCapture,
 } from "./capture-analysis"
-import { getPerfMetric } from "./metric-catalog"
+import { getPerfMetric, PERF_METRIC_SCHEMA_VERSION } from "./metric-catalog"
 import { LatencyHistogramBuilder } from "./histogram"
 
 const readFramesMock = jest.fn()
@@ -75,7 +75,7 @@ function row(id: string, frames: number, overrides: Partial<PerformanceCaptureRo
     targetId: "t",
     routingGeneration: 0,
     wireVersion: 1,
-    metricSchemaVersion: 1,
+    metricSchemaVersion: PERF_METRIC_SCHEMA_VERSION,
     capabilityBits: "",
     startedAt: 0,
     updatedAt: frames * 1000,
@@ -124,7 +124,7 @@ function budget(overrides: Partial<PerformanceBudgetProfile> = {}): PerformanceB
     metricDefinitionVersion: 1,
     unit: "fps",
     sourceKind: "renderer",
-    metricSchemaVersion: 1,
+    metricSchemaVersion: PERF_METRIC_SCHEMA_VERSION,
     requestedCadenceMs: 1000,
     aggregation: "median",
     direction: "higher",
@@ -146,6 +146,23 @@ describe("capture analysis", () => {
     expect(captureCadenceMs({ ...decoded, metadata: null })).toBe(1000)
     // 10 s at 1 s cadence, though only 5 frames arrived.
     expect(expectedIntervals({ ...decoded, row: { ...decoded.row, stoppedAt: 10_000 } })).toBe(10)
+  })
+
+  it("shows an older-schema capture's coverage as unknown and never gives it a verdict", () => {
+    const old = capture("old", steady(60), { metricSchemaVersion: PERF_METRIC_SCHEMA_VERSION - 1 })
+    expect(expectedIntervals(old)).toBeNull()
+    const result = compareCaptures(old, capture("new", steady(60)), fps)
+    expect(result.eligibility.eligible).toBe(false)
+    expect(result.eligibility.reasons).toEqual(
+      expect.arrayContaining(["coverage-unknown", "metric-schema-mismatch"])
+    )
+    // Even against a budget pinned to the old schema, the old capture has no denominator.
+    expect(
+      evaluateCaptureAgainstBudget(
+        old,
+        budget({ metricSchemaVersion: PERF_METRIC_SCHEMA_VERSION - 1 })
+      )
+    ).toMatchObject({ verdict: "insufficient-data", reason: "coverage-unknown" })
   })
 
   it("compares like-for-like captures and reports the statistics", () => {

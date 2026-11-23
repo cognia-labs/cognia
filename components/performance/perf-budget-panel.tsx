@@ -65,7 +65,7 @@ import { cn } from "@/lib/utils"
 type BuildProfile = "production" | "profiling" | "development"
 const BUILD_PROFILES: BuildProfile[] = ["production", "profiling", "development"]
 const RUNTIME_KINDS: Record<PerfSourceKind, PerfRuntimeKind[]> = {
-  renderer: ["browser"],
+  renderer: ["browser", "tauri-webview", "capacitor-webview"],
   host: ["tauri-rust", "node-headless"],
 }
 
@@ -331,7 +331,7 @@ export function PerfBudgetPanel({
                   {t("check.detail", {
                     value: formatBudgetValue(evaluation.value),
                     valid: evaluation.validIntervals,
-                    expected: evaluation.expectedIntervals,
+                    expected: evaluation.expectedIntervals ?? t("check.coverageUnknown"),
                   })}
                 </p>
                 {evaluation.reason ? (

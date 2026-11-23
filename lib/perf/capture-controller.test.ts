@@ -30,7 +30,7 @@ jest.mock("./renderer-collector", () => ({
   }),
 }))
 
-const frame = (sequence: number): PerfFrame => ({
+const frame = (sequence: number, overrides: Partial<PerfFrame> = {}): PerfFrame => ({
   wireVersion: PERF_WIRE_VERSION,
   sourceId: mockSource.sourceId,
   targetId: "target-a",
@@ -69,7 +69,32 @@ const frame = (sequence: number): PerfFrame => ({
   topSpans: [],
   systemMemory: null,
   managed: [],
+  ...overrides,
 })
+
+const longTasks = (sequence: number, count: number) =>
+  frame(sequence, {
+    observations: { "renderer.long-task.count": count, "renderer.long-task.max.ms": count * 10 },
+  })
+
+function recordingController(session: { id: string; append: jest.Mock; appendGap: jest.Mock }) {
+  const coordinator = {
+    start: jest.fn().mockResolvedValue(session),
+    stop: jest.fn().mockResolvedValue(undefined),
+  }
+  const controller = new PerformanceCaptureController({
+    getDb: () => ({ name: "target-db" }) as never,
+    getScope: () => ({ accountId: "account-a", targetId: "target-a", routingGeneration: 4 }),
+    getAccountId: () => "account-a",
+    loadKey: async () => new Uint8Array(32),
+    createQuota: () => ({ close: jest.fn() }) as never,
+    coordinator: () => coordinator as never,
+    now: () => 123,
+  })
+  return { controller, coordinator }
+}
+
+const emitRenderer = (item: PerfFrame) => rendererListeners.forEach((listener) => listener(item))
 
 describe("PerformanceCaptureController", () => {
   it("stops a newly created session when scope changes during the final coordinator await", async () => {
@@ -199,6 +224,79 @@ describe("PerformanceCaptureController", () => {
       expect.objectContaining({ sequenceStart: 2, sequenceEnd: 2, recoverable: false })
     )
     expect(session.append).toHaveBeenCalledTimes(2)
+    controller.dispose()
+  })
+
+  it("merges 1 s source frames into 2 s intervals without losing a spike (audit F02)", async () => {
+    const session = {
+      id: "capture-merge",
+      append: jest.fn().mockResolvedValue(undefined),
+      appendGap: jest.fn().mockResolvedValue(undefined),
+    }
+    const { controller } = recordingController(session)
+    await controller.start({ sourceKind: "renderer", cadenceMs: 2000 })
+    ;[1, 10, 1, 10, 1].forEach((count, index) => emitRenderer(longTasks(index + 1, count)))
+    await controller.stop()
+
+    const written = session.append.mock.calls.map(([item]) => item as PerfFrame)
+    expect(written.map((item) => item.observations?.["renderer.long-task.max.ms"])).toEqual([
+      100, 100, 10,
+    ])
+    expect(written.map((item) => [item.sourceFrameCount, item.missedTicks])).toEqual([
+      [2, 0],
+      [2, 0],
+      [1, 1],
+    ])
+    expect(session.appendGap).not.toHaveBeenCalled()
+    controller.dispose()
+  })
+
+  it("writes the window before a sequence gap, then the gap, then the next frame", async () => {
+    const order: string[] = []
+    const session = {
+      id: "capture-gap-order",
+      append: jest.fn(async (item: PerfFrame) => {
+        order.push(`frame:${item.sequence}`)
+      }),
+      appendGap: jest.fn(async (gap: { sequenceStart: number }) => {
+        order.push(`gap:${gap.sequenceStart}`)
+      }),
+    }
+    const { controller } = recordingController(session)
+    await controller.start({ sourceKind: "renderer", cadenceMs: 2000 })
+    emitRenderer(longTasks(1, 1))
+    emitRenderer(longTasks(4, 1))
+    emitRenderer(longTasks(5, 1))
+    await controller.stop()
+    expect(order).toEqual(["frame:1", "gap:2", "frame:5"])
+    controller.dispose()
+  })
+
+  it("keeps a frame accepted in the same turn as stop and closes only after it is written (audit F03)", async () => {
+    let releaseWrite: () => void = () => undefined
+    const session = {
+      id: "capture-stop",
+      append: jest.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseWrite = resolve
+          })
+      ),
+      appendGap: jest.fn().mockResolvedValue(undefined),
+    }
+    const { controller, coordinator } = recordingController(session)
+    await controller.start({ sourceKind: "renderer", cadenceMs: 1000 })
+    emitRenderer(frame(1))
+    const stopping = controller.stop()
+    // A frame arriving after stop began is not recorded.
+    emitRenderer(frame(2))
+    await Promise.resolve()
+    expect(session.append).toHaveBeenCalledTimes(1)
+    expect(coordinator.stop).not.toHaveBeenCalled()
+    releaseWrite()
+    await stopping
+    expect(coordinator.stop).toHaveBeenCalledWith("manual")
+    expect(session.append).toHaveBeenCalledTimes(1)
     controller.dispose()
   })
 

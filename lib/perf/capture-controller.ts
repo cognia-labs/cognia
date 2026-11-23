@@ -16,6 +16,7 @@ import {
   getActivePerformanceCaptureCoordinator,
   type PerformanceCaptureSession,
 } from "./capture-service"
+import { PerfFrameAggregator } from "./frame-aggregation"
 import { PerformanceQuotaManager } from "./quota"
 import { getRendererPerformanceCollector } from "./renderer-collector"
 import {
@@ -27,7 +28,7 @@ import {
   resolveExecutionAssociation,
   type PerformanceExecutionContext,
 } from "./execution-correlation"
-import { getRendererDiagnostics } from "./renderer-diagnostics"
+import { readRendererEnvironment } from "./environment-identity"
 
 const HEARTBEAT_MS = 5_000
 
@@ -83,8 +84,10 @@ export class PerformanceCaptureController {
   private accountId: string | null = null
   private expectedSourceId: string | null = null
   private expectedHostInstanceId: string | null = null
-  private expectedCadenceMs: number | null = null
-  private lastAcceptedWallMs = 0
+  /** Merges source frames into capture-cadence frames (audit F02). */
+  private aggregator: PerfFrameAggregator | null = null
+  /** Set while `stop` drains: frames arriving after it are outside the capture. */
+  private stopping = false
   private readonly unsubscribeSecurity: () => void
 
   constructor(
@@ -187,14 +190,7 @@ export class PerformanceCaptureController {
         if (!this.session) bufferedFrames.push(frame)
         else this.queueFrame(frame)
       })
-      environmentSnapshot = {
-        runtimeKind: source.runtimeKind,
-        build: source.build,
-        hardwareConcurrency:
-          typeof navigator === "undefined" ? null : navigator.hardwareConcurrency || null,
-        platform: typeof navigator === "undefined" ? null : navigator.platform || null,
-        diagnostics: getRendererDiagnostics().getSnapshot(),
-      }
+      environmentSnapshot = readRendererEnvironment()
     } else {
       this.unsubscribeFrames = subscribePerfFrame((frame) => {
         if (this.leaseId && frame.leaseId && frame.leaseId !== this.leaseId) return
@@ -261,8 +257,8 @@ export class PerformanceCaptureController {
     }
     this.expectedSourceId = source.sourceId
     this.expectedHostInstanceId = source.hostInstanceId
-    this.expectedCadenceMs = input.cadenceMs
-    this.lastAcceptedWallMs = 0
+    this.aggregator = new PerfFrameAggregator(input.cadenceMs)
+    this.stopping = false
     this.lastSequence = null
     this.publish({
       captureId: this.session.id,
@@ -277,9 +273,20 @@ export class PerformanceCaptureController {
     return this.session.id
   }
 
+  /**
+   * Stop in an order that keeps every accepted frame (audit F03): stop taking
+   * frames, write the open partial interval, drain the write queue, and only
+   * then close the session.
+   */
   async stop(reason: PerfCaptureStopReason = "manual") {
-    await this.dependencies.coordinator().stop(reason)
+    this.stopping = true
+    this.unsubscribeFrames?.()
+    this.unsubscribeFrames = null
+    const session = this.session
+    const partial = this.aggregator?.flush() ?? null
+    if (session && partial) this.enqueueWrite(session, null, partial)
     await this.writeQueue
+    await this.dependencies.coordinator().stop(reason)
     this.completeSession()
   }
 
@@ -291,23 +298,13 @@ export class PerformanceCaptureController {
 
   private queueFrame(frame: PerfFrame): void {
     const session = this.session
-    if (!session || !this.state.active) return
+    const aggregator = this.aggregator
+    if (!session || !aggregator || !this.state.active || this.stopping) return
     if (
       frame.sourceId !== this.expectedSourceId ||
       frame.hostInstanceId !== this.expectedHostInstanceId
     ) {
       return
-    }
-    if (
-      this.lastAcceptedWallMs !== 0 &&
-      frame.wallEndMs - this.lastAcceptedWallMs < (this.expectedCadenceMs ?? 0)
-    ) {
-      return
-    }
-    this.lastAcceptedWallMs = frame.wallEndMs
-    const normalizedFrame = {
-      ...frame,
-      requestedIntervalMs: this.expectedCadenceMs ?? frame.requestedIntervalMs,
     }
     const currentScope = this.dependencies.getScope()
     if (
@@ -317,14 +314,26 @@ export class PerformanceCaptureController {
       void this.stop("target-switched")
       return
     }
-    const gap = this.sequenceGap(normalizedFrame)
+    // A gap is judged on source sequences; the interval it interrupts is
+    // written as it stands (its shortfall becomes missed ticks) before it.
+    const gap = this.sequenceGap(frame)
+    if (gap) this.enqueueWrite(session, gap, aggregator.flush())
+    const merged = aggregator.push(frame)
+    if (merged) this.enqueueWrite(session, null, merged)
+  }
+
+  private enqueueWrite(
+    session: PerformanceCaptureSession,
+    gap: PerfGap | null,
+    frame: PerfFrame | null
+  ): void {
     this.writeQueue = this.writeQueue
       .then(async () => {
+        if (frame) await session.append(frame)
         if (gap) {
           await session.appendGap(gap)
           this.publish({ ...this.state, gapCount: this.state.gapCount + 1 })
         }
-        await session.append(normalizedFrame)
       })
       .catch((error: unknown) => {
         this.publish({
@@ -371,7 +380,7 @@ export class PerformanceCaptureController {
     this.accountId = null
     this.expectedSourceId = null
     this.expectedHostInstanceId = null
-    this.expectedCadenceMs = null
+    this.aggregator = null
   }
 
   private endDemand(error: string | null = this.state.error): void {

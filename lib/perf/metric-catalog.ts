@@ -522,11 +522,20 @@ export function formatPerfMetricValue(unit: PerfMetricUnit, value: number | null
 
 /**
  * Metric schema version every current source publishes
- * (`PerfSourceDescriptor.metricSchemaVersion`: Renderer, Node host and the
- * Rust sampler all emit 1). Budgets pin it so a future schema change makes
- * old budgets incomparable instead of silently reinterpreted.
+ * (`PerfSourceDescriptor.metricSchemaVersion`: the Renderer, the Node host
+ * and the Rust sampler, which mirrors this constant). Budgets and capture
+ * comparison pin it so a schema change makes old captures and budgets
+ * incomparable instead of silently reinterpreted.
+ *
+ * 2 (2026-11-23): captures merge source frames into the requested interval
+ * (`sourceFrameCount`), latency percentiles are histograms, the environment
+ * identity excludes volatile state and the build, Renderer runtime kinds
+ * name the shell, and the Node host reports CPU the Rust way (raw per core,
+ * normalized per machine) under a stable incarnation. Captures recorded at 1
+ * have no trustworthy coverage denominator and compare with nothing recorded
+ * at 2.
  */
-export const PERF_METRIC_SCHEMA_VERSION = 1
+export const PERF_METRIC_SCHEMA_VERSION = 2
 
 /**
  * Input scale for entering a threshold in a form: bytes are typed in MB

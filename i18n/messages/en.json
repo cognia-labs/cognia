@@ -33377,6 +33377,7 @@
         "acceptEnvironment": "Accept a different environment",
         "budget": "Budget",
         "capture": "Capture",
+        "coverageUnknown": "an unknown number of",
         "detail": "Value {value} over {valid} of {expected} intervals.",
         "environmentAccepted": "Environment mismatch accepted for this check.",
         "noCaptures": "No matching captures",
@@ -33435,6 +33436,7 @@
       "locked": "Unlock the active account to use budgets.",
       "new": "New budget",
       "reason": {
+        "coverage-unknown": "This capture predates reliable coverage tracking, so its coverage is unknown.",
         "discontinuous-incarnation": "The capture spans a restart or reload.",
         "environment-mismatch": "The capture was recorded on a runtime or build the budget does not apply to.",
         "metadata-mismatch": "The capture's metric, source, schema or cadence does not match the budget.",
@@ -33445,8 +33447,10 @@
       },
       "runtimeKind": {
         "browser": "Browser",
+        "capacitor-webview": "Mobile app (WebView)",
         "node-headless": "Node host",
-        "tauri-rust": "Desktop (Rust)"
+        "tauri-rust": "Desktop (Rust)",
+        "tauri-webview": "Desktop app (WebView)"
       },
       "sourceKind": {
         "host": "Selected host",
@@ -33490,6 +33494,7 @@
         "baseline": "Baseline",
         "candidate": "Candidate",
         "compare": "Compare",
+        "coverageUnknown": "unknown",
         "deltaLine": "Median change: {absolute} ({percent})",
         "eligible": "Comparable — like-for-like captures.",
         "eventMedian": "Median of all events",
@@ -33502,6 +33507,7 @@
         "na": "N/A",
         "p95": "Type-7 p95",
         "reasons": {
+          "coverage-unknown": "The capture was recorded before coverage was tracked reliably; its coverage is unknown.",
           "discontinuous-incarnation": "A capture spans a restart or reload.",
           "environment-mismatch": "The captures were recorded in different environments.",
           "environment-missing": "A capture has no environment fingerprint.",

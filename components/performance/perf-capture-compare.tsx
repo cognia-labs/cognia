@@ -255,10 +255,12 @@ export function PerfCaptureCompare({
               <TableRow>
                 <TableCell>{t("validIntervals")}</TableCell>
                 <TableCell className="text-right font-mono tabular-nums">
-                  {result.baseline.validIntervals} / {result.baseline.expectedIntervals}
+                  {result.baseline.validIntervals} /{" "}
+                  {result.baseline.expectedIntervals ?? t("coverageUnknown")}
                 </TableCell>
                 <TableCell className="text-right font-mono tabular-nums">
-                  {result.candidate.validIntervals} / {result.candidate.expectedIntervals}
+                  {result.candidate.validIntervals} /{" "}
+                  {result.candidate.expectedIntervals ?? t("coverageUnknown")}
                 </TableCell>
               </TableRow>
               {result.metric.distribution ? (

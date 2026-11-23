@@ -13,6 +13,7 @@ jest.mock("sonner", () => ({
   },
 }))
 
+import { PERF_METRIC_SCHEMA_VERSION } from "@/lib/perf/metric-catalog"
 import { budgetDraftToInput, PerfBudgetPanel, type PerfBudgetStore } from "./perf-budget-panel"
 
 const BUDGET: PerformanceBudgetProfile = {
@@ -24,7 +25,7 @@ const BUDGET: PerformanceBudgetProfile = {
   metricDefinitionVersion: 1,
   unit: "fps",
   sourceKind: "renderer",
-  metricSchemaVersion: 1,
+  metricSchemaVersion: PERF_METRIC_SCHEMA_VERSION,
   requestedCadenceMs: 1000,
   aggregation: "median",
   direction: "higher",
@@ -45,7 +46,7 @@ const CAPTURE: PerformanceCaptureRow = {
   targetId: "t",
   routingGeneration: 0,
   wireVersion: 1,
-  metricSchemaVersion: 1,
+  metricSchemaVersion: PERF_METRIC_SCHEMA_VERSION,
   capabilityBits: "",
   startedAt: 0,
   updatedAt: 20_000,
@@ -167,6 +168,27 @@ describe("PerfBudgetPanel", () => {
     expect(screen.getByTestId("perf-budget-verdict")).toHaveTextContent("40 fps over 20 of 20")
   })
 
+  it("gives an older-schema capture no verdict and says its coverage is unknown", async () => {
+    const legacy = { ...CAPTURE, metricSchemaVersion: PERF_METRIC_SCHEMA_VERSION - 1 }
+    const store = makeStore([{ ...BUDGET, metricSchemaVersion: PERF_METRIC_SCHEMA_VERSION - 1 }])
+    const loadCapture = jest.fn(async () => ({ row: legacy, frames: frames(58), metadata: null }))
+    render(
+      <PerfBudgetPanel
+        store={store}
+        captures={[legacy]}
+        loadCapture={loadCapture}
+        describeError={String}
+      />
+    )
+    await screen.findByTestId("perf-budget-b1")
+    fireEvent.click(screen.getByRole("checkbox", { name: /Accept a different environment/ }))
+    fireEvent.click(screen.getByTestId("perf-budget-check-run"))
+    const verdict = await screen.findByTestId("perf-budget-verdict")
+    expect(verdict).toHaveAttribute("data-verdict", "insufficient-data")
+    expect(verdict).toHaveTextContent("over 20 of an unknown number of")
+    expect(verdict).toHaveTextContent("coverage is unknown")
+  })
+
   it("creates a budget from the dialog and refreshes the list", async () => {
     const store = makeStore([])
     render(
@@ -220,7 +242,7 @@ describe("budgetDraftToInput", () => {
       failureThreshold: 1024 * 1024 * 1024,
       requestedCadenceMs: 2000,
       metricDefinitionVersion: 1,
-      metricSchemaVersion: 1,
+      metricSchemaVersion: PERF_METRIC_SCHEMA_VERSION,
       comparisonWindow: "interval",
     })
   })

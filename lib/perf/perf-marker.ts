@@ -89,9 +89,10 @@ export function clearPerfEntries(): void {
  * `<PerfBoundary>` writes one `performance.measure` per React commit, and a
  * `PerformanceObserver` does NOT remove the entries it delivers. Left alone,
  * `performance.getEntriesByType("measure")` therefore grows without bound over
- * a long session (steady heap growth → worsening GC pauses). The HUD observer
- * calls this right after copying the durations it needs into its own bounded
- * store, so the timeline stays drained. No-op when the perf API is missing.
+ * a long session (steady heap growth → worsening GC pauses). The renderer
+ * collector calls this for the `chat:` measures it owns, right after copying
+ * them into its own bounded history, so the timeline stays drained. No-op when
+ * the perf API is missing.
  */
 export function clearMeasuresByName(name: string): void {
   if (!hasPerfApi()) return

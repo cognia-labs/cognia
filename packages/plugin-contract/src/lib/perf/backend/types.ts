@@ -11,7 +11,12 @@ export type ProcessRole = "main" | "sidecar" | "child"
 
 export type PerfSourceKind = "renderer" | "host"
 
-export type PerfRuntimeKind = "browser" | "tauri-rust" | "node-headless"
+/**
+ * What produced a source's measurements: the Renderer in a plain browser or
+ * in the Tauri / Capacitor WebView, or a Host's Rust or Node runtime.
+ */
+export type PerfRuntimeKind =
+  "browser" | "tauri-webview" | "capacitor-webview" | "tauri-rust" | "node-headless"
 
 export type PerfConnectionState = "connecting" | "live" | "stale" | "error" | "unsupported"
 

@@ -443,11 +443,20 @@ describe("RendererPerformanceCollector", () => {
   })
 
   it("seeds measures written before sampling began, once, and honours a clear", () => {
-    let now = 0
-    const buffered = [
+    let now = 200
+    let buffered = [
       { name: `${PERF_NAMESPACE}chat:turn`, duration: 120, startTime: 5, entryType: "measure" },
+      {
+        name: `${PERF_NAMESPACE}react:chat:message`,
+        duration: 2,
+        startTime: 6,
+        entryType: "measure",
+      },
       { name: "unrelated", duration: 1, startTime: 6, entryType: "measure" },
     ]
+    const clearMeasures = jest.fn((name: string) => {
+      buffered = buffered.filter((entry) => entry.name !== name)
+    })
     const collector = createRendererCollector({
       documentId: "doc-s",
       now: () => now,
@@ -458,24 +467,113 @@ describe("RendererPerformanceCollector", () => {
       readHeap: null,
       supportedEntryTypes: ["measure"],
       bufferedMeasures: () => buffered,
+      clearMeasures,
     })
     const first = collector.openDemand({ purpose: "live", cadenceMs: 1000 })
     expect(collector.getMeasurements().get(`${PERF_NAMESPACE}chat:turn`)).toHaveLength(1)
+    expect(collector.getMeasurements().get(`${PERF_NAMESPACE}react:chat:message`)).toHaveLength(1)
     expect(collector.getMeasurements().has("unrelated")).toBe(false)
     // Seeded entries belong to no live interval.
     expect(collector.collectNow().observations?.["renderer.user-timing.count"]).toBe(0)
+    // The chat measure is drained off the timeline; the React commit stays for DevTools.
+    expect(clearMeasures).toHaveBeenCalledTimes(1)
+    expect(buffered.map((entry) => entry.name)).toEqual([
+      `${PERF_NAMESPACE}react:chat:message`,
+      "unrelated",
+    ])
 
-    // Re-opening after the last demand closed re-seeds without duplicating.
+    // Re-opening reads only what ended since: nothing is duplicated, and a
+    // turn that finished while nobody sampled is picked up.
     collector.closeDemand(first)
+    now = 900
+    buffered.push({
+      name: `${PERF_NAMESPACE}chat:turn`,
+      duration: 300,
+      startTime: 600,
+      entryType: "measure",
+    })
     const second = collector.openDemand({ purpose: "live", cadenceMs: 1000 })
-    expect(collector.getMeasurements().get(`${PERF_NAMESPACE}chat:turn`)).toHaveLength(1)
+    expect(collector.getMeasurements().get(`${PERF_NAMESPACE}chat:turn`)).toHaveLength(2)
+    expect(collector.getMeasurements().get(`${PERF_NAMESPACE}react:chat:message`)).toHaveLength(1)
 
     // A clear is not undone by the next seed.
-    now = 10
+    now = 1_000
     collector.clearMeasurements()
     collector.closeDemand(second)
     collector.openDemand({ purpose: "live", cadenceMs: 1000 })
     expect(collector.getMeasurements().size).toBe(0)
+  })
+
+  it("keeps entries the observer had queued when the last demand closes", () => {
+    const queued = [
+      { name: `${PERF_NAMESPACE}chat:turn`, duration: 40, startTime: 10, entryType: "measure" },
+    ]
+    class FakeObserver {
+      observe() {}
+      disconnect() {}
+      takeRecords() {
+        return queued.splice(0)
+      }
+    }
+    const original = globalThis.PerformanceObserver
+    Object.defineProperty(globalThis, "PerformanceObserver", {
+      configurable: true,
+      value: FakeObserver,
+    })
+    try {
+      const collector = createRendererCollector({
+        documentId: "doc-q",
+        now: () => 100,
+        wallNow: () => 100,
+        setInterval: () => 1 as unknown as ReturnType<typeof setInterval>,
+        clearInterval: () => {},
+        requestAnimationFrame: null,
+        readHeap: null,
+        supportedEntryTypes: ["measure"],
+        bufferedMeasures: () => [],
+        clearMeasures: () => {},
+      })
+      const lease = collector.openDemand({ purpose: "live", cadenceMs: 1000 })
+      collector.closeDemand(lease)
+      expect(collector.getMeasurements().get(`${PERF_NAMESPACE}chat:turn`)).toHaveLength(1)
+    } finally {
+      Object.defineProperty(globalThis, "PerformanceObserver", {
+        configurable: true,
+        value: original,
+      })
+    }
+  })
+
+  it("drains the chat measures it ingests live and keeps everything else on the timeline", () => {
+    const clearMeasures = jest.fn()
+    const collector = createRendererCollector({
+      documentId: "doc-d",
+      now: () => 0,
+      wallNow: () => 0,
+      clearMeasures,
+    })
+    collector.ingestPerformanceEntries([
+      { name: `${PERF_NAMESPACE}chat:turn`, duration: 5, startTime: 1, entryType: "measure" },
+      { name: `${PERF_NAMESPACE}chat:turn`, duration: 6, startTime: 2, entryType: "measure" },
+      {
+        name: `${PERF_NAMESPACE}chat:dispatch-latency`,
+        duration: 1,
+        startTime: 1,
+        entryType: "measure",
+      },
+      {
+        name: `${PERF_NAMESPACE}react:chat:message`,
+        duration: 1,
+        startTime: 3,
+        entryType: "measure",
+      },
+      { name: "longtask", duration: 80, startTime: 4, entryType: "longtask" },
+    ])
+    expect(collector.getMeasurements().get(`${PERF_NAMESPACE}chat:turn`)).toHaveLength(2)
+    expect(clearMeasures.mock.calls.map(([name]) => name).sort()).toEqual([
+      `${PERF_NAMESPACE}chat:dispatch-latency`,
+      `${PERF_NAMESPACE}chat:turn`,
+    ])
   })
 })
 
