@@ -67,6 +67,22 @@ export interface AgentTraceOtlpSettings {
   /** Full URL of the OTLP traces endpoint. Empty disables. */
   endpoint: string
   /**
+   * Full URL of the OTLP metrics endpoint of the desktop Host's NATIVE
+   * exporter (the Rust process's own `cognia.operation.*` metrics; its Rust
+   * traces go to `endpoint`). Empty sends no metrics, and it is never derived
+   * from `endpoint`.
+   *
+   * INERT in desktop release builds: they are built without the
+   * `otel-export` feature (ADR-0074), so `telemetry_native_export_status`
+   * reports `built: false`, the settings card shows the field disabled as
+   * "not built", and the Host stores the value without anything sending
+   * metrics. Pinned by `the_native_export_status_matches_the_build`
+   * (`crates/cognia-observability/src/telemetry.rs`) and
+   * `components/settings/logs/panels/transports-panel.test.tsx`. Builds with
+   * `otel-export` (`cognia-server`, custom desktop builds) use it.
+   */
+  metricsEndpoint: string
+  /**
    * INERT. Always `{}` — nothing here ever reaches the wire.
    *
    * Renderer-held headers cannot be proven credential-free, so authentication

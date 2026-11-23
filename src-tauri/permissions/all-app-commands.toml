@@ -1209,6 +1209,7 @@ commands.allow = [
   "task_workspace_undo",
   "task_workspace_watch",
   "telemetry_configure_sidecar",
+  "telemetry_native_export_status",
   "telemetry_otlp_cancel",
   "telemetry_otlp_export",
   "telemetry_secret_clear",

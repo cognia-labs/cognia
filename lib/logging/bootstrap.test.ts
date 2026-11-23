@@ -206,6 +206,80 @@ describe("bootstrapLogger persistence + transport attach/detach", () => {
     )
   })
 
+  it("hands the Host a separate native metrics endpoint, never one derived from the trace URL", async () => {
+    mockIsTauri.mockReturnValue(true)
+    const settings = (metricsEndpoint: string, agentTraceOtlp = true) => ({
+      console: false,
+      indexedDB: false,
+      native: false,
+      remote: false,
+      langfuse: false,
+      agentTrace: false,
+      agentTraceOtlp,
+      agentTraceOtlpConfig: {
+        preset: "custom",
+        endpoint: "http://127.0.0.1:4318/v1/traces",
+        metricsEndpoint,
+        headers: {},
+        serviceName: "test",
+      },
+    })
+    const mod = await import("./bootstrap")
+    const lastCall = () =>
+      mockConfigureTauriSidecarTelemetry.mock.calls.at(-1)?.[0] as {
+        enabled: boolean
+        endpoint: string
+        metricsEndpoint: string
+      }
+
+    localStorage.setItem("cognia-logging-transports", JSON.stringify(settings("")))
+    const state = mod.bootstrapLogger()
+    expect(lastCall()).toMatchObject({
+      enabled: true,
+      endpoint: "http://127.0.0.1:4318/v1/traces",
+      metricsEndpoint: "",
+    })
+
+    mod.applyLoggingSettings({
+      transports: {
+        ...state.transports,
+        agentTraceOtlpConfig: {
+          ...state.transports.agentTraceOtlpConfig,
+          metricsEndpoint: " http://127.0.0.1:4318/v1/metrics ",
+        },
+      },
+      persist: false,
+    })
+    expect(lastCall().metricsEndpoint).toBe("http://127.0.0.1:4318/v1/metrics")
+
+    // A credential-bearing URL fails the same egress policy as the trace URL.
+    mod.applyLoggingSettings({
+      transports: {
+        ...state.transports,
+        agentTraceOtlpConfig: {
+          ...state.transports.agentTraceOtlpConfig,
+          metricsEndpoint: "http://user:secret@127.0.0.1:4318/v1/metrics",
+        },
+      },
+      persist: false,
+    })
+    expect(lastCall().metricsEndpoint).toBe("")
+
+    // Trace export off: no metrics endpoint either.
+    mod.applyLoggingSettings({
+      transports: {
+        ...state.transports,
+        agentTraceOtlp: false,
+        agentTraceOtlpConfig: {
+          ...state.transports.agentTraceOtlpConfig,
+          metricsEndpoint: "http://127.0.0.1:4318/v1/metrics",
+        },
+      },
+      persist: false,
+    })
+    expect(lastCall()).toMatchObject({ enabled: false, metricsEndpoint: "" })
+  })
+
   describe("generic OTLP consent and destination (F09)", () => {
     const otlpSettings = (endpoint: string) => ({
       console: false,

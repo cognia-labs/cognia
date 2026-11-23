@@ -41,6 +41,7 @@ fn main() {
         "telemetry_secret_has",
         "telemetry_secret_clear",
         "telemetry_configure_sidecar",
+        "telemetry_native_export_status",
         "langfuse_credentials_set",
         "langfuse_credentials_status",
         "langfuse_credentials_clear",

@@ -25,6 +25,20 @@ export interface TauriSidecarTelemetryOptions {
   credential: TauriTelemetryCredential
   posthogDestinations?: TauriPostHogDestination[]
   installationId?: string
+  /**
+   * The native exporter's OTLP metrics endpoint; empty for none. Inert where
+   * the Host is built without `otel-export` (see `metricsEndpoint` on
+   * `AgentTraceOtlpSettings`).
+   */
+  metricsEndpoint?: string
+}
+
+/**
+ * `crates/cognia-observability/src/telemetry.rs::NativeOtlpExportStatus`.
+ * `built: false` in desktop release builds (no `otel-export`).
+ */
+export interface TauriNativeOtlpExportStatus {
+  built: boolean
 }
 
 /** `crates/cognia-observability/src/telemetry.rs::TelemetryExportResult`. */
@@ -157,4 +171,10 @@ export async function configureTauriSidecarTelemetry(
   options: TauriSidecarTelemetryOptions
 ): Promise<void> {
   await invoke<boolean>("telemetry_configure_sidecar", { ...options })
+}
+
+/** Whether this desktop binary includes the native OTLP exporter. */
+export async function readTauriNativeOtlpExportStatus(): Promise<TauriNativeOtlpExportStatus> {
+  const status = await invoke<TauriNativeOtlpExportStatus>("telemetry_native_export_status")
+  return { built: status?.built === true }
 }

@@ -3,7 +3,11 @@
 jest.mock("@tauri-apps/api/core", () => ({ invoke: jest.fn() }))
 
 import { invoke } from "@tauri-apps/api/core"
-import { configureTauriSidecarTelemetry, createTauriOtlpFetch } from "./tauri-fetch-shim"
+import {
+  configureTauriSidecarTelemetry,
+  createTauriOtlpFetch,
+  readTauriNativeOtlpExportStatus,
+} from "./tauri-fetch-shim"
 
 const invokeMock = invoke as jest.MockedFunction<typeof invoke>
 
@@ -167,4 +171,18 @@ it("configures sidecar telemetry without ever restarting the sidecar", async () 
     expect(invokeMock).toHaveBeenCalledWith("telemetry_configure_sidecar", expect.any(Object))
     expect(invokeMock).not.toHaveBeenCalledWith("claude_restart_sidecar")
   }
+})
+
+it("reads whether the Host includes the native exporter, defaulting to not built", async () => {
+  invokeMock.mockReset()
+  invokeMock.mockResolvedValueOnce({ built: false })
+  await expect(readTauriNativeOtlpExportStatus()).resolves.toEqual({ built: false })
+  expect(invokeMock).toHaveBeenCalledWith("telemetry_native_export_status")
+
+  invokeMock.mockResolvedValueOnce({ built: true })
+  await expect(readTauriNativeOtlpExportStatus()).resolves.toEqual({ built: true })
+
+  // A malformed answer never reads as "built".
+  invokeMock.mockResolvedValueOnce({ built: "yes" })
+  await expect(readTauriNativeOtlpExportStatus()).resolves.toEqual({ built: false })
 })

@@ -232,6 +232,7 @@
         "proxy_http_stream_open",
         "server_ops_events_close",
         "server_ops_events_open",
+        "telemetry_native_export_status",
         "telemetry_otlp_cancel"
       ],
       "commandReasons": {
@@ -250,6 +251,7 @@
         "proxy_http_stream_open": "Opens a Channel<T> the desktop proxy streams response chunks over. The channel is an IPC handle that cannot be serialized onto a socket, which is why the RPC plane has no path to it at all.",
         "server_ops_events_close": "Closes a stream opened by server_ops_events_open.",
         "server_ops_events_open": "Opens the native SSE reader for a controller operation stream and returns a Channel<T>. A remote caller reads the controller's SSE endpoint directly instead.",
+        "telemetry_native_export_status": "Reports whether the desktop binary itself was built with the native OTLP exporter, for its own settings card. A Headless install knows its build from its feature flags and configures native export through OTEL_EXPORTER_OTLP_* instead.",
         "telemetry_otlp_cancel": "Cancels an in-flight OTLP export this process started. There is no export on a remote caller's side to cancel."
       }
     },

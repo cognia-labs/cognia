@@ -1262,6 +1262,7 @@
     },
     "telemetry": {
       "children": {
+        "native_export": {},
         "otlp": {},
         "secret": {},
         "sidecar": {}

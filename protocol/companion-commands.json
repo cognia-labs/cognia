@@ -27169,6 +27169,23 @@
       "outputSchema": "#/components/schemas/RpcResult"
     },
     {
+      "name": "telemetry_native_export_status",
+      "resource": "telemetry.native_export",
+      "verb": "status",
+      "arm": "telemetry_native_export_status",
+      "target": "client",
+      "operation": "read",
+      "capability": "client.local",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "transports": ["internal"],
+      "pagination": "none",
+      "longRunning": false,
+      "inputSchema": "#/components/schemas/RpcArgs",
+      "outputSchema": "#/components/schemas/RpcResult"
+    },
+    {
       "name": "telemetry_otlp_cancel",
       "resource": "telemetry.otlp",
       "verb": "cancel",

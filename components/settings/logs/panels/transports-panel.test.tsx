@@ -27,6 +27,11 @@ jest.mock("@/lib/platform/detect", () => ({
   ...jest.requireActual("@/lib/platform/detect"),
   isTauri: jest.fn(() => true),
 }))
+let nativeOtlpExport: import("@/hooks/logging/use-native-otlp-export-status").NativeOtlpExportState =
+  "not-built"
+jest.mock("@/hooks/logging/use-native-otlp-export-status", () => ({
+  useNativeOtlpExportStatus: () => nativeOtlpExport,
+}))
 
 import { useEffect } from "react"
 import { act, render, screen, waitFor, within } from "@testing-library/react"
@@ -93,6 +98,7 @@ beforeEach(() => {
   getLangfuseCredentialsStatus.mockClear()
   testLangfuseConnection.mockClear()
   mockIsTauri.mockReturnValue(true)
+  nativeOtlpExport = "not-built"
 })
 
 describe("LogsTransportsPanel", () => {
@@ -310,6 +316,38 @@ describe("LogsTransportsPanel", () => {
     within(retention).getByRole("slider").focus()
     await userEvent.keyboard("{ArrowRight}")
     expect(draft.transports.agentTraceConfig.retentionDays).toBe(8)
+  })
+
+  it("labels the native metrics endpoint inert where the Host is built without otel-export", () => {
+    nativeOtlpExport = "not-built"
+    render(<Harness />)
+
+    const row = screen.getByTestId("agent-trace-otlp-native-export")
+    expect(row).toHaveAttribute("data-state", "not-built")
+    expect(screen.getByTestId("agent-trace-otlp-metrics-endpoint")).toBeDisabled()
+    expect(
+      within(row).getByText(/Not built: this app was built without the native OTLP exporter/i)
+    ).toBeVisible()
+  })
+
+  it("edits the native metrics endpoint separately from the traces endpoint when the exporter is built", async () => {
+    nativeOtlpExport = "built"
+    const user = userEvent.setup()
+    render(<Harness />)
+
+    const field = screen.getByTestId("agent-trace-otlp-metrics-endpoint")
+    expect(field).toBeEnabled()
+    await user.type(field, "http://127.0.0.1:4318/v1/metrics")
+    expect(draft.transports.agentTraceOtlpConfig.metricsEndpoint).toBe(
+      "http://127.0.0.1:4318/v1/metrics"
+    )
+    expect(draft.transports.agentTraceOtlpConfig.endpoint).toBe("")
+  })
+
+  it("has no native metrics endpoint outside the desktop app", () => {
+    nativeOtlpExport = "unavailable"
+    render(<Harness />)
+    expect(screen.queryByTestId("agent-trace-otlp-native-export")).not.toBeInTheDocument()
   })
 
   it("hides every configuration body while the rows are collapsed", () => {

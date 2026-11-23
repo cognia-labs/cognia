@@ -269,6 +269,14 @@
       "grafanaHostRequired": "Grafana Cloud credentials require the secure desktop Host and are unavailable in a standalone WebView.",
       "grafanaInstanceId": "Grafana instance ID",
       "grafanaInstanceIdPlaceholder": "1234567",
+      "metricsEndpoint": "Native metrics endpoint",
+      "metricsEndpointPlaceholder": "http://localhost:4318/v1/metrics",
+      "nativeExport": {
+        "built": "The desktop Host's own Rust traces go to the traces endpoint above and its metrics go here. Leave empty to send no metrics.",
+        "checking": "Checking whether this app includes the native exporter…",
+        "notBuilt": "Not built: this app was built without the native OTLP exporter, so nothing sends metrics. The endpoint is kept for builds that include it.",
+        "unknown": "Could not check whether this app includes the native exporter. Metrics are sent only if it does."
+      },
       "preset": "Preset",
       "presetOptions": {
         "custom": "Custom OTLP/HTTP",

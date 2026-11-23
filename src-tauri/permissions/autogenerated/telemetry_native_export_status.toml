@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-telemetry-native-export-status"
+description = "Enables the telemetry_native_export_status command without any pre-configured scope."
+commands.allow = ["telemetry_native_export_status"]
+
+[[permission]]
+identifier = "deny-telemetry-native-export-status"
+description = "Denies the telemetry_native_export_status command without any pre-configured scope."
+commands.deny = ["telemetry_native_export_status"]

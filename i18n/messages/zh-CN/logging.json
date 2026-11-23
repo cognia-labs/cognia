@@ -269,6 +269,14 @@
       "grafanaHostRequired": "Grafana Cloud 凭据需要安全的桌面 Host，独立 WebView 中不可用。",
       "grafanaInstanceId": "Grafana instance ID",
       "grafanaInstanceIdPlaceholder": "1234567",
+      "metricsEndpoint": "原生指标端点",
+      "metricsEndpointPlaceholder": "http://localhost:4318/v1/metrics",
+      "nativeExport": {
+        "built": "桌面 Host 自身的 Rust 链路发送到上方的 traces 端点，指标发送到这里。留空则不发送指标。",
+        "checking": "正在检查此应用是否包含原生导出器…",
+        "notBuilt": "未构建：此应用构建时未包含原生 OTLP 导出器，不会发送任何指标。此端点会保留，供包含该导出器的构建使用。",
+        "unknown": "无法确认此应用是否包含原生导出器。只有包含时才会发送指标。"
+      },
       "preset": "预设",
       "presetOptions": {
         "custom": "自定义 OTLP/HTTP",

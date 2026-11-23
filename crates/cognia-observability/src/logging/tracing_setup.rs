@@ -219,12 +219,11 @@ pub fn init() -> bool {
             if let Ok(mut handle) = OTEL_RELOAD_HANDLE.lock() {
                 *handle = Some(otel_handle);
             }
-            match crate::telemetry::init_tracer() {
-                Ok(tracer) => {
-                    if let Err(error) = configure_otel_tracer(Some(tracer)) {
-                        log::warn!("native OTLP exporter disabled: {error}");
-                    }
-                }
+            match crate::telemetry::configure_exporter_from_env() {
+                Ok(true) => {}
+                Ok(false) => log::info!(
+                    "native OTLP exporter idle: no OTEL_EXPORTER_OTLP_* endpoint is configured"
+                ),
                 Err(error) => log::warn!("native OTLP exporter disabled: {error}"),
             }
         }

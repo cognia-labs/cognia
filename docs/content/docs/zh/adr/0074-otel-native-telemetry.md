@@ -51,6 +51,8 @@ Sidecar 仍只有一个 `NodeSDK`，但通用 OTLP、PostHog 与官方 Langfuse 
 - 只引入 Tauri HTTP 充当代理：无法同时建立本决策需要的 Rust tracing 与密钥边界。
 - 用 span event 表达产品行为：会污染耗时瀑布；OTel Logs 更符合瞬时事件的语义。
 
-## 修订 — 2026-11-23：改为消息配置
+## 修订 — 2026-11-23：改为消息配置，指标端点独立
 
 - **Sidecar 由消息配置，不再读取环境变量。** Host 启动 sidecar 时以及配置变更时，都通过 stdin 发送一条进程级 `{ type: "telemetry", revision, config }` 消息（包含通用 OTLP、PostHog、当前账号的 Langfuse 目的地及其凭据），sidecar 回复 `telemetry_applied`。`NodeSDK` 只启动一次，在同一个 span processor 后面替换目的地，旧目的地尚未发出的数据直接丢弃，因此修改设置不会重启 sidecar，也不会打断进行中的对话。子进程不继承任何 `OTEL_*`、Langfuse 或 PostHog 环境变量（`crates/cognia-sidecar/src/supervisor.rs`、`sidecar/src/platform/telemetry/`）。
+- **原生导出在 Host 运行时上执行。** OpenTelemetry SDK 的批处理与周期导出器在各自线程上导出，原先的异步 reqwest client 在这些线程上没有 Tokio reactor，每次导出都会失败。现在原生导出器把每个请求交给 Host 运行时，并用按当前代理策略构建的 client 发出；切换或关闭时丢弃尚未发出的数据。
+- **指标使用独立端点。** `metricsEndpoint` 与 traces 端点并列配置（或使用 `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`，缺省时为基础端点加 `/v1/metrics`），不再由 trace URL 改写得到。桌面发行包仍默认关闭 `otel-export`：`telemetry_native_export_status` 返回 `built: false`，设置卡片把该字段标为未构建。

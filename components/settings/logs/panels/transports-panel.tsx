@@ -39,6 +39,10 @@ import {
   type TransportKey,
   type UseLogSettingsDraftResult,
 } from "@/hooks/logging/use-log-settings-draft"
+import {
+  useNativeOtlpExportStatus,
+  type NativeOtlpExportState,
+} from "@/hooks/logging/use-native-otlp-export-status"
 
 export interface LogsTransportsPanelProps {
   draft: UseLogSettingsDraftResult
@@ -116,6 +120,7 @@ function TextField({
   hint,
   action,
   deferred = false,
+  disabled = false,
 }: {
   id: string
   label: string
@@ -131,6 +136,7 @@ function TextField({
    * should not trigger an expensive settings update on every character.
    */
   deferred?: boolean
+  disabled?: boolean
 }) {
   return (
     <div className="space-y-1.5">
@@ -153,6 +159,7 @@ function TextField({
           autoComplete={type === "password" ? "off" : undefined}
           value={value}
           placeholder={placeholder}
+          disabled={disabled}
           onChange={(event) => onChange(event.target.value)}
         />
       )}
@@ -160,6 +167,53 @@ function TextField({
       {action}
     </div>
   )
+}
+
+/**
+ * The native exporter's metrics endpoint. Only the desktop Host's own Rust
+ * exporter sends metrics, and desktop release builds leave it out
+ * (`otel-export` off): there the field stays visible but disabled and is
+ * labelled "not built", because the value is saved and nothing uses it.
+ */
+function NativeMetricsEndpointField({
+  state,
+  value,
+  onChange,
+}: {
+  state: NativeOtlpExportState
+  value: string
+  onChange: (value: string) => void
+}) {
+  const t = useTranslations("logging")
+  if (state === "unavailable") return null
+  return (
+    <div
+      className="@md/settings-stack:col-span-2"
+      data-testid="agent-trace-otlp-native-export"
+      data-state={state}
+    >
+      <TextField
+        id="agent-trace-otlp-metrics-endpoint"
+        testid="agent-trace-otlp-metrics-endpoint"
+        label={t("panel.agentTraceOtlp.metricsEndpoint")}
+        value={value}
+        placeholder={t("panel.agentTraceOtlp.metricsEndpointPlaceholder")}
+        hint={t(`panel.agentTraceOtlp.nativeExport.${NATIVE_EXPORT_HINT[state]}`)}
+        disabled={state === "not-built"}
+        onChange={onChange}
+      />
+    </div>
+  )
+}
+
+const NATIVE_EXPORT_HINT: Record<
+  Exclude<NativeOtlpExportState, "unavailable">,
+  "built" | "notBuilt" | "checking" | "unknown"
+> = {
+  built: "built",
+  "not-built": "notBuilt",
+  checking: "checking",
+  unknown: "unknown",
 }
 
 export function LogsTransportsPanel({
@@ -172,6 +226,7 @@ export function LogsTransportsPanel({
   const { transports } = draft
   const otlp = transports.agentTraceOtlpConfig
   const secureTelemetryHost = isTauri()
+  const nativeOtlpExport = useNativeOtlpExportStatus()
 
   const renderDetail = (key: TransportKey) => {
     switch (key) {
@@ -624,6 +679,13 @@ export function LogsTransportsPanel({
                 {t("panel.agentTraceOtlp.collectorAuthHint")}
               </div>
             ) : null}
+            <NativeMetricsEndpointField
+              state={nativeOtlpExport}
+              value={otlp.metricsEndpoint}
+              onChange={(value) =>
+                draft.setTransportDetail("agentTraceOtlpConfig", "metricsEndpoint", value)
+              }
+            />
             <div className="@md/settings-stack:col-span-2">
               <TextField
                 id="agent-trace-otlp-environment"

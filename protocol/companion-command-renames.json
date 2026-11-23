@@ -3770,6 +3770,9 @@
     "telemetry_configure_sidecar": {
       "to": "telemetry.sidecar.configure"
     },
+    "telemetry_native_export_status": {
+      "to": "telemetry.native_export.status"
+    },
     "telemetry_otlp_cancel": {
       "to": "telemetry.otlp.cancel"
     },

@@ -143,6 +143,7 @@ export const DEFAULT_TRANSPORT_SETTINGS: LoggingTransportSettings = {
   agentTraceOtlpConfig: {
     preset: "off",
     endpoint: "",
+    metricsEndpoint: "",
     headers: {},
     serviceName: "cognia-ai",
     environment: "",
@@ -388,6 +389,10 @@ function readTransportSettings(): LoggingTransportSettings {
         typeof agentTraceOtlpConfig.endpoint === "string"
           ? agentTraceOtlpConfig.endpoint
           : DEFAULT_TRANSPORT_SETTINGS.agentTraceOtlpConfig.endpoint,
+      metricsEndpoint:
+        typeof agentTraceOtlpConfig.metricsEndpoint === "string"
+          ? agentTraceOtlpConfig.metricsEndpoint
+          : DEFAULT_TRANSPORT_SETTINGS.agentTraceOtlpConfig.metricsEndpoint,
       headers: sanitizeOtlpHeaders(agentTraceOtlpConfig.headers),
       serviceName:
         typeof agentTraceOtlpConfig.serviceName === "string" &&
@@ -935,6 +940,13 @@ function applyTransportSettings(
     genericOtlpMode === "blocked" || !isCredentiallessOtlpEndpoint(configuredTraceEndpoint)
       ? ""
       : configuredTraceEndpoint
+  // The native exporter's metrics endpoint passes the same egress policy as
+  // the trace endpoint; it is never derived from it.
+  const configuredMetricsEndpoint = transports.agentTraceOtlpConfig.metricsEndpoint.trim()
+  const genericMetricsEndpoint =
+    genericOtlpMode === "blocked" || !isCredentiallessOtlpEndpoint(configuredMetricsEndpoint)
+      ? ""
+      : configuredMetricsEndpoint
 
   // OTLP exporter — independent toggle from the Dexie sink so users can run
   // either alone or both together (Dexie powers the in-app UI, OTLP feeds
@@ -1067,6 +1079,8 @@ function applyTransportSettings(
         .filter((item) => item.aiObservability)
         .map(({ id, host, projectToken }) => ({ id, host, projectToken })),
       installationId,
+      metricsEndpoint:
+        transports.agentTraceOtlp && genericTraceEndpoint ? genericMetricsEndpoint : "",
     }).catch(() => {})
   }
 

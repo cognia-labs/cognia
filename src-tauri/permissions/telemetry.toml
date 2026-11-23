@@ -8,6 +8,7 @@ permissions = [
   "allow-telemetry-secret-has",
   "allow-telemetry-secret-clear",
   "allow-telemetry-configure-sidecar",
+  "allow-telemetry-native-export-status",
 ]
 
 [[permission]]
@@ -37,5 +38,10 @@ commands.allow = ["telemetry_secret_clear"]
 
 [[permission]]
 identifier = "allow-telemetry-configure-sidecar"
-description = "Allows configuring the sidecar telemetry environment without exposing credentials."
+description = "Allows configuring the sidecar's and the native exporter's telemetry destinations without exposing credentials."
 commands.allow = ["telemetry_configure_sidecar"]
+
+[[permission]]
+identifier = "allow-telemetry-native-export-status"
+description = "Allows reading whether this build includes the native OTLP exporter."
+commands.allow = ["telemetry_native_export_status"]

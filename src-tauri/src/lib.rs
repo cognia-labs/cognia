@@ -1241,6 +1241,7 @@ pub fn run() {
             telemetry::telemetry_otlp_export,
             telemetry::telemetry_otlp_cancel,
             telemetry::telemetry_configure_sidecar,
+            telemetry::telemetry_native_export_status,
             companion_api::langfuse::langfuse_credentials_set,
             companion_api::langfuse::langfuse_credentials_status,
             companion_api::langfuse::langfuse_credentials_clear,

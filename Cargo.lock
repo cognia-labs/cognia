@@ -3029,6 +3029,7 @@ dependencies = [
 name = "cognia-observability"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "base64 0.23.1",
  "chrono",
  "cognia-core",
@@ -3047,6 +3048,7 @@ dependencies = [
  "minidumper",
  "once_cell",
  "opentelemetry",
+ "opentelemetry-http",
  "opentelemetry-otlp",
  "opentelemetry-proto",
  "opentelemetry_sdk",
@@ -10480,7 +10482,6 @@ dependencies = [
  "bytes",
  "http",
  "opentelemetry",
- "reqwest 0.13.5",
 ]
 
 [[package]]
@@ -10496,9 +10497,7 @@ dependencies = [
  "opentelemetry-proto",
  "opentelemetry_sdk",
  "prost",
- "reqwest 0.13.5",
  "thiserror 2.0.21",
- "tokio",
 ]
 
 [[package]]

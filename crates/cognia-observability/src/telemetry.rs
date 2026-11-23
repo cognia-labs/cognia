@@ -475,106 +475,346 @@ pub fn telemetry_otlp_cancel(request_id: String) -> bool {
     TELEMETRY_EXPORT_CANCELLATIONS.cancel(&request_id)
 }
 
+/// Whether this binary exports its own (native Rust) traces and metrics over
+/// OTLP: the IPC behind the settings card's native-export row.
+///
+/// INERT in desktop release builds. They are built without `otel-export`
+/// (ADR-0074: the OpenTelemetry graph is opt-in), so `built` is `false`, the
+/// card shows the native exporter as "not built", and the `metricsEndpoint`
+/// handed to [`telemetry_configure_sidecar`] is stored but never used (only
+/// the native exporter sends metrics). `cognia-server --features otel-export`
+/// and a desktop build with `--features otel-export` report `built: true`.
+/// Pinned by `the_native_export_status_matches_the_build`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeOtlpExportStatus {
+    pub built: bool,
+}
+
+#[cfg_attr(feature = "desktop-host", tauri::command)]
+pub fn telemetry_native_export_status() -> NativeOtlpExportStatus {
+    NativeOtlpExportStatus {
+        built: cfg!(feature = "otel-export"),
+    }
+}
+
+/// The metrics endpoint a process environment names, per the OTel spec: the
+/// signal-specific variable as given, else the base endpoint plus `/v1/metrics`.
+fn resolve_otlp_metrics_endpoint(specific: Option<&str>, base: Option<&str>) -> Option<String> {
+    specific
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            base.map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(|value| format!("{}/v1/metrics", value.trim_end_matches('/')))
+        })
+}
+
 #[cfg(feature = "otel-export")]
 mod native_otel {
     use std::collections::HashMap;
-    use std::sync::{OnceLock, RwLock};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock, RwLock};
     use std::time::Duration;
 
     use once_cell::sync::Lazy;
-    use opentelemetry::global;
-    use opentelemetry::metrics::{Counter, Histogram};
+    use opentelemetry::metrics::{Counter, Histogram, MeterProvider as _};
     use opentelemetry::trace::TracerProvider as _;
-    use opentelemetry::{KeyValue, Value};
+    use opentelemetry::{global, KeyValue, Value};
+    use opentelemetry_http::{Bytes, HttpClient, HttpError, Request, Response};
     use opentelemetry_otlp::{WithExportConfig, WithHttpConfig};
     use opentelemetry_sdk::metrics::SdkMeterProvider;
     use opentelemetry_sdk::propagation::TraceContextPropagator;
     use opentelemetry_sdk::trace::{SdkTracer, SdkTracerProvider};
+
+    /// The SDK's batch-span and periodic-metric workers run on threads of
+    /// their own and drive each export with a plain executor, so an async
+    /// HTTP client created there has no Tokio reactor: with the stock
+    /// `reqwest-client` every export failed ("there is no reactor running")
+    /// and the receiver saw nothing (F10). This client runs each request on
+    /// the Host's runtime (`cognia_core::rt`, which also covers a worker
+    /// thread outside any runtime) and builds it from the live proxy policy
+    /// for its target, like every other outbound Rust call.
+    ///
+    /// One gate is shared by both exporters of a configuration. Closing it
+    /// (a switch or a disable) makes every later export a no-op, so what the
+    /// old exporters still held is dropped rather than sent after consent
+    /// was withdrawn or the destination changed.
+    #[derive(Debug, Clone)]
+    pub(super) struct RuntimeHttpClient {
+        open: Arc<AtomicBool>,
+    }
+
+    impl RuntimeHttpClient {
+        pub(super) fn new() -> Self {
+            Self {
+                open: Arc::new(AtomicBool::new(true)),
+            }
+        }
+
+        pub(super) fn close(&self) {
+            self.open.store(false, Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl HttpClient for RuntimeHttpClient {
+        async fn send_bytes(&self, request: Request<Bytes>) -> Result<Response<Bytes>, HttpError> {
+            if !self.open.load(Ordering::SeqCst) {
+                // Acknowledge without sending: the SDK has nothing to retry.
+                return Ok(Response::builder().status(204).body(Bytes::new())?);
+            }
+            cognia_core::rt::spawn(send_on_runtime(request))
+                .await
+                .map_err(|error| -> HttpError { Box::new(error) })?
+        }
+    }
+
+    async fn send_on_runtime(request: Request<Bytes>) -> Result<Response<Bytes>, HttpError> {
+        let url = request.uri().to_string();
+        let builder = reqwest::Client::builder().timeout(super::EXPORT_TIMEOUT);
+        let client = cognia_net::proxy_config::managed_client(builder, &url)?;
+        let (parts, body) = request.into_parts();
+        let mut response = client
+            .request(parts.method, url)
+            .headers(parts.headers)
+            .body(body)
+            .send()
+            .await?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let (body, truncated) =
+            super::read_truncated_body(&mut response, super::MAX_RESPONSE_BODY_BYTES).await?;
+        if truncated {
+            return Err(Box::new(opentelemetry_http::ResponseBodyTooLarge::new()));
+        }
+        let mut answer = Response::builder().status(status).body(Bytes::from(body))?;
+        *answer.headers_mut() = headers;
+        Ok(answer)
+    }
 
     struct NativeMetrics {
         histogram: Histogram<f64>,
         errors: Counter<u64>,
     }
 
-    static METRICS: Lazy<RwLock<Option<NativeMetrics>>> = Lazy::new(|| RwLock::new(None));
-    static OBSERVER_INSTALLED: OnceLock<()> = OnceLock::new();
-
-    pub fn init_tracer() -> Result<SdkTracer, String> {
-        let traces_endpoint = std::env::var("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT").ok();
-        let base_endpoint = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok();
-        let endpoint = super::resolve_otlp_trace_endpoint(
-            traces_endpoint.as_deref(),
-            base_endpoint.as_deref(),
-        )
-        .ok_or_else(|| {
-            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT or OTEL_EXPORTER_OTLP_ENDPOINT is not configured"
-                .to_string()
-        })?;
-        let raw_headers = std::env::var("OTEL_EXPORTER_OTLP_TRACES_HEADERS")
-            .ok()
-            .or_else(|| std::env::var("OTEL_EXPORTER_OTLP_HEADERS").ok())
-            .unwrap_or_default();
-        let headers = super::parse_otlp_headers(&raw_headers)?;
-        init_tracer_with(&endpoint, headers)
+    /// The live exporters of one configuration and the gate in front of them.
+    pub(super) struct NativeProviders {
+        /// The destinations these exporters were built for.
+        pub(super) destinations: (Option<OtlpSignalDestination>, Option<OtlpSignalDestination>),
+        pub(super) tracer: Option<SdkTracerProvider>,
+        pub(super) meter: Option<SdkMeterProvider>,
+        pub(super) gate: RuntimeHttpClient,
     }
 
-    fn init_tracer_with(
-        endpoint: &str,
-        headers: HashMap<String, String>,
-    ) -> Result<SdkTracer, String> {
-        global::set_text_map_propagator(TraceContextPropagator::new());
-        let exporter = opentelemetry_otlp::SpanExporter::builder()
-            .with_http()
-            .with_endpoint(endpoint)
-            .with_headers(headers.clone())
-            .build()
-            .map_err(|error| format!("OTLP span exporter build failed: {error}"))?;
-        let provider = SdkTracerProvider::builder()
-            .with_batch_exporter(exporter)
-            .build();
-        let tracer = provider.tracer("cognia-native");
-        let metrics_endpoint = endpoint.replace("/v1/traces", "/v1/metrics");
-        let metric_exporter = opentelemetry_otlp::MetricExporter::builder()
-            .with_http()
-            .with_endpoint(metrics_endpoint)
-            .with_headers(headers)
-            .build()
-            .map_err(|error| format!("OTLP metric exporter build failed: {error}"))?;
-        let meter_provider = SdkMeterProvider::builder()
-            .with_periodic_exporter(metric_exporter)
-            .build();
-        global::set_meter_provider(meter_provider.clone());
-        let meter = global::meter("cognia.native.metrics");
-        let metrics = NativeMetrics {
-            histogram: meter
-                .f64_histogram("cognia.operation.duration")
-                .with_unit("ms")
-                .build(),
-            errors: meter.u64_counter("cognia.operation.errors").build(),
+    impl NativeProviders {
+        /// Close the gate, then shut the workers down off the caller's thread:
+        /// shutdown waits for their last export, which must never block an
+        /// async worker (the server's runtime is single-threaded).
+        pub(super) fn retire(self) {
+            self.gate.close();
+            let _ = std::thread::Builder::new()
+                .name("cognia-otlp-retire".into())
+                .spawn(move || {
+                    if let Some(tracer) = self.tracer {
+                        let _ = tracer.shutdown();
+                    }
+                    if let Some(meter) = self.meter {
+                        let _ = meter.shutdown();
+                    }
+                });
+        }
+    }
+
+    /// Where one signal goes and with which headers.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct OtlpSignalDestination {
+        pub endpoint: String,
+        pub headers: HashMap<String, String>,
+    }
+
+    static METRICS: Lazy<RwLock<Option<NativeMetrics>>> = Lazy::new(|| RwLock::new(None));
+    static PROVIDERS: Lazy<Mutex<Option<NativeProviders>>> = Lazy::new(|| Mutex::new(None));
+    static OBSERVER_INSTALLED: OnceLock<()> = OnceLock::new();
+
+    /// Build the exporters for `traces` and `metrics` (either may be absent).
+    pub(super) fn build_providers(
+        traces: Option<&OtlpSignalDestination>,
+        metrics: Option<&OtlpSignalDestination>,
+    ) -> Result<NativeProviders, String> {
+        let gate = RuntimeHttpClient::new();
+        let tracer = match traces {
+            Some(destination) => {
+                let exporter = opentelemetry_otlp::SpanExporter::builder()
+                    .with_http()
+                    .with_http_client(gate.clone())
+                    .with_endpoint(destination.endpoint.as_str())
+                    .with_headers(destination.headers.clone())
+                    .with_timeout(super::EXPORT_TIMEOUT)
+                    .build()
+                    .map_err(|error| format!("OTLP span exporter build failed: {error}"))?;
+                Some(
+                    SdkTracerProvider::builder()
+                        .with_batch_exporter(exporter)
+                        .build(),
+                )
+            }
+            None => None,
         };
+        let meter = match metrics {
+            Some(destination) => {
+                let exporter = opentelemetry_otlp::MetricExporter::builder()
+                    .with_http()
+                    .with_http_client(gate.clone())
+                    .with_endpoint(destination.endpoint.as_str())
+                    .with_headers(destination.headers.clone())
+                    .with_timeout(super::EXPORT_TIMEOUT)
+                    .build()
+                    .map_err(|error| format!("OTLP metric exporter build failed: {error}"))?;
+                Some(
+                    SdkMeterProvider::builder()
+                        .with_periodic_exporter(exporter)
+                        .build(),
+                )
+            }
+            None => None,
+        };
+        Ok(NativeProviders {
+            destinations: (traces.cloned(), metrics.cloned()),
+            tracer,
+            meter,
+            gate,
+        })
+    }
+
+    /// Replace the native exporters. Both absent turns native export off.
+    /// Unchanged destinations keep the running exporters and their queue:
+    /// the renderer re-sends its configuration on every settings apply.
+    pub fn configure_native(
+        traces: Option<OtlpSignalDestination>,
+        metrics: Option<OtlpSignalDestination>,
+    ) -> Result<(), String> {
+        let unchanged = {
+            let active = PROVIDERS
+                .lock()
+                .map_err(|_| "native exporter lock poisoned".to_string())?;
+            match active.as_ref() {
+                Some(active) => active.destinations == (traces.clone(), metrics.clone()),
+                None => traces.is_none() && metrics.is_none(),
+            }
+        };
+        if unchanged {
+            return Ok(());
+        }
+        let next = if traces.is_none() && metrics.is_none() {
+            None
+        } else {
+            Some(build_providers(traces.as_ref(), metrics.as_ref())?)
+        };
+        let tracer: Option<SdkTracer> = next
+            .as_ref()
+            .and_then(|providers| providers.tracer.as_ref())
+            .map(|provider| provider.tracer("cognia-native"));
+        let instruments = next
+            .as_ref()
+            .and_then(|providers| providers.meter.as_ref())
+            .map(|provider| {
+                let meter = provider.meter("cognia.native.metrics");
+                NativeMetrics {
+                    histogram: meter
+                        .f64_histogram("cognia.operation.duration")
+                        .with_unit("ms")
+                        .build(),
+                    errors: meter.u64_counter("cognia.operation.errors").build(),
+                }
+            });
+        if tracer.is_some() {
+            global::set_text_map_propagator(TraceContextPropagator::new());
+        }
+        if let Err(error) = crate::logging::tracing_setup::configure_otel_tracer(tracer) {
+            if let Some(next) = next {
+                next.retire();
+            }
+            return Err(error);
+        }
         *METRICS
             .write()
-            .map_err(|_| "native metrics lock poisoned".to_string())? = Some(metrics);
+            .map_err(|_| "native metrics lock poisoned".to_string())? = instruments;
         if OBSERVER_INSTALLED.set(()).is_ok() {
             let _ = cognia_instrument::registry::set_metrics_observer(observe_metric);
         }
-        global::set_tracer_provider(provider);
-        Ok(tracer)
+        let previous = std::mem::replace(
+            &mut *PROVIDERS
+                .lock()
+                .map_err(|_| "native exporter lock poisoned".to_string())?,
+            next,
+        );
+        if let Some(previous) = previous {
+            previous.retire();
+        }
+        Ok(())
     }
 
+    /// The renderer's configuration: traces at `traces_endpoint`, metrics at
+    /// `metrics_endpoint` when one is given (it is never derived from the
+    /// trace URL), both with the Host-resolved `headers`.
     pub fn configure_exporter(
-        endpoint: &str,
+        traces_endpoint: &str,
+        metrics_endpoint: Option<&str>,
         headers: HashMap<String, String>,
     ) -> Result<(), String> {
-        let tracer = init_tracer_with(endpoint, headers)?;
-        crate::logging::tracing_setup::configure_otel_tracer(Some(tracer))
+        configure_native(
+            Some(OtlpSignalDestination {
+                endpoint: traces_endpoint.to_string(),
+                headers: headers.clone(),
+            }),
+            metrics_endpoint.map(|endpoint| OtlpSignalDestination {
+                endpoint: endpoint.to_string(),
+                headers,
+            }),
+        )
+    }
+
+    /// Configure from this process's standard `OTEL_EXPORTER_OTLP_*`
+    /// variables (a headless Host). Returns whether anything was configured.
+    pub fn configure_exporter_from_env() -> Result<bool, String> {
+        let env = |name: &str| std::env::var(name).ok();
+        let base = env("OTEL_EXPORTER_OTLP_ENDPOINT");
+        let generic_headers = env("OTEL_EXPORTER_OTLP_HEADERS");
+        let signal = |endpoint: Option<String>, specific_headers: &str| {
+            endpoint
+                .map(|endpoint| {
+                    let raw = env(specific_headers)
+                        .or_else(|| generic_headers.clone())
+                        .unwrap_or_default();
+                    super::parse_otlp_headers(&raw)
+                        .map(|headers| OtlpSignalDestination { endpoint, headers })
+                })
+                .transpose()
+        };
+        let traces = signal(
+            super::resolve_otlp_trace_endpoint(
+                env("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT").as_deref(),
+                base.as_deref(),
+            ),
+            "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+        )?;
+        let metrics = signal(
+            super::resolve_otlp_metrics_endpoint(
+                env("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT").as_deref(),
+                base.as_deref(),
+            ),
+            "OTEL_EXPORTER_OTLP_METRICS_HEADERS",
+        )?;
+        let configured = traces.is_some() || metrics.is_some();
+        configure_native(traces, metrics)?;
+        Ok(configured)
     }
 
     pub fn disable_exporter() -> Result<(), String> {
-        if let Ok(mut metrics) = METRICS.write() {
-            *metrics = None;
-        }
-        crate::logging::tracing_setup::configure_otel_tracer(None)
+        configure_native(None, None)
     }
 
     fn observe_metric(name: &'static str, elapsed: Duration, ok: bool) {
@@ -595,7 +835,10 @@ mod native_otel {
 }
 
 #[cfg(feature = "otel-export")]
-pub use native_otel::{configure_exporter, disable_exporter, init_tracer};
+pub use native_otel::{
+    configure_exporter, configure_exporter_from_env, configure_native, disable_exporter,
+    OtlpSignalDestination,
+};
 
 // The argument list is the IPC contract: the renderer invokes this command
 // with these exact named keys, so collapsing them into a struct would change
@@ -611,7 +854,12 @@ pub async fn telemetry_configure_sidecar(
     credential: TelemetryCredential,
     posthog_destinations: Option<Vec<PostHogDestinationConfig>>,
     installation_id: Option<String>,
+    metrics_endpoint: Option<String>,
 ) -> Result<bool, String> {
+    // Only the native exporter sends metrics; an empty field means none.
+    let metrics_endpoint = metrics_endpoint
+        .map(|endpoint| endpoint.trim().to_string())
+        .filter(|endpoint| enabled && !endpoint.is_empty());
     let headers = if enabled {
         sanitize_renderer_headers(headers)?
     } else {
@@ -636,13 +884,16 @@ pub async fn telemetry_configure_sidecar(
         if enabled {
             let parsed_endpoint = validate_endpoint(&endpoint)?;
             validate_credential_destination(&parsed_endpoint, &credential)?;
+            if let Some(metrics_endpoint) = metrics_endpoint.as_deref() {
+                validate_credential_destination(&validate_endpoint(metrics_endpoint)?, &credential)?;
+            }
             // Validate both non-sensitive headers and the referenced keyring
             // credential before replacing the active sidecar configuration.
             let resolved_headers = build_headers(headers.clone(), credential.clone())?;
             #[cfg(feature = "otel-export")]
-            configure_exporter(&endpoint, resolved_headers)?;
+            configure_exporter(&endpoint, metrics_endpoint.as_deref(), resolved_headers)?;
             #[cfg(not(feature = "otel-export"))]
-            let _ = resolved_headers;
+            let _ = (resolved_headers, &metrics_endpoint);
         } else {
             #[cfg(feature = "otel-export")]
             disable_exporter()?;
@@ -1293,6 +1544,7 @@ mod tests {
             },
             None,
             None,
+            None,
         )
         .await
         .expect_err("attacker destination");
@@ -1311,6 +1563,7 @@ mod tests {
             "cognia-sidecar".to_string(),
             "".to_string(),
             TelemetryCredential::None,
+            None,
             None,
             None,
         )
@@ -1359,5 +1612,184 @@ mod tests {
             .expect("export task")
             .expect_err("cancelled export");
         assert!(error.contains("cancelled"));
+    }
+
+    #[test]
+    fn the_native_export_status_matches_the_build() {
+        let status = telemetry_native_export_status();
+        assert_eq!(status.built, cfg!(feature = "otel-export"));
+        // Desktop release builds leave `otel-export` off: the renderer reads
+        // exactly this shape to show the native exporter as "not built".
+        #[cfg(not(feature = "otel-export"))]
+        assert_eq!(
+            serde_json::to_value(status).expect("status"),
+            serde_json::json!({ "built": false })
+        );
+    }
+
+    #[test]
+    fn the_metrics_endpoint_follows_the_otel_spec_and_never_the_trace_url() {
+        assert_eq!(
+            resolve_otlp_metrics_endpoint(Some(" https://m.example/metrics "), Some("https://b")),
+            Some("https://m.example/metrics".to_string())
+        );
+        assert_eq!(
+            resolve_otlp_metrics_endpoint(None, Some("http://127.0.0.1:4318/")),
+            Some("http://127.0.0.1:4318/v1/metrics".to_string())
+        );
+        assert_eq!(resolve_otlp_metrics_endpoint(Some(" "), None), None);
+    }
+
+    #[tokio::test]
+    async fn a_grafana_credential_cannot_be_repointed_through_the_metrics_endpoint() {
+        let error = telemetry_configure_sidecar(
+            true,
+            "https://otlp-gateway-prod-us-east-0.grafana.net/otlp/v1/traces".to_string(),
+            HashMap::new(),
+            "cognia-sidecar".to_string(),
+            "test".to_string(),
+            TelemetryCredential::GrafanaCloud {
+                instance_id: "1234567".to_string(),
+            },
+            None,
+            None,
+            Some("https://attacker.example/otlp/v1/metrics".to_string()),
+        )
+        .await
+        .expect_err("attacker metrics destination");
+        assert!(error.contains("approved grafana.net"), "{error}");
+    }
+
+    /// A loopback OTLP receiver on a plain thread: answers 200 and records
+    /// each request's path.
+    #[cfg(feature = "otel-export")]
+    fn loopback_collector() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let paths = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = std::sync::Arc::clone(&paths);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).is_err() {
+                    continue;
+                }
+                let mut length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).is_err() || line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut body = vec![0u8; length];
+                let _ = reader.read_exact(&mut body);
+                let path = request_line.split_whitespace().nth(1).unwrap_or("").to_string();
+                recorded.lock().expect("paths").push(path);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+            }
+        });
+        (format!("http://{address}"), paths)
+    }
+
+    #[cfg(feature = "otel-export")]
+    fn loopback_destinations(
+        base: &str,
+    ) -> (native_otel::OtlpSignalDestination, native_otel::OtlpSignalDestination) {
+        (
+            native_otel::OtlpSignalDestination {
+                endpoint: format!("{base}/v1/traces"),
+                headers: HashMap::new(),
+            },
+            native_otel::OtlpSignalDestination {
+                endpoint: format!("{base}/v1/metrics"),
+                headers: HashMap::new(),
+            },
+        )
+    }
+
+    /// F10: the SDK's batch and periodic workers export from threads outside
+    /// any Tokio runtime. With the stock async client both flushes failed
+    /// and the receiver saw nothing; both signals must now arrive.
+    #[cfg(feature = "otel-export")]
+    #[test]
+    fn native_traces_and_metrics_reach_the_collector_from_the_sdk_worker_threads() {
+        use opentelemetry::metrics::MeterProvider as _;
+        use opentelemetry::trace::{Tracer as _, TracerProvider as _};
+        cognia_net::proxy_config::apply_current(cognia_net::proxy_config::ProxyConfig::default())
+            .expect("initialize proxy policy");
+        let (base, paths) = loopback_collector();
+        let (traces, metrics) = loopback_destinations(&base);
+        let providers =
+            native_otel::build_providers(Some(&traces), Some(&metrics)).expect("providers");
+        let tracer_provider = providers.tracer.as_ref().expect("tracer provider");
+        let meter_provider = providers.meter.as_ref().expect("meter provider");
+        drop(tracer_provider.tracer("f10").start("native-span"));
+        meter_provider
+            .meter("f10")
+            .u64_counter("cognia.test.count")
+            .build()
+            .add(1, &[]);
+        tracer_provider.force_flush().expect("trace flush");
+        meter_provider.force_flush().expect("metric flush");
+        let mut seen = paths.lock().expect("paths").clone();
+        seen.sort();
+        assert_eq!(seen, vec!["/v1/metrics".to_string(), "/v1/traces".to_string()]);
+        providers.retire();
+    }
+
+    /// Against a real OpenTelemetry Collector: set
+    /// `COGNIA_TEST_OTLP_COLLECTOR=http://127.0.0.1:4318` (its OTLP/HTTP base).
+    /// Both flushes succeed only when the receiver answered 2xx; the span and
+    /// counter names let its `debug` exporter output be matched to this run.
+    #[cfg(feature = "otel-export")]
+    #[test]
+    fn native_traces_and_metrics_are_accepted_by_a_real_collector() {
+        use opentelemetry::metrics::MeterProvider as _;
+        use opentelemetry::trace::{Tracer as _, TracerProvider as _};
+        let Ok(base) = std::env::var("COGNIA_TEST_OTLP_COLLECTOR") else {
+            return;
+        };
+        cognia_net::proxy_config::apply_current(cognia_net::proxy_config::ProxyConfig::default())
+            .expect("initialize proxy policy");
+        let (traces, metrics) = loopback_destinations(base.trim_end_matches('/'));
+        let providers =
+            native_otel::build_providers(Some(&traces), Some(&metrics)).expect("providers");
+        let tracer_provider = providers.tracer.as_ref().expect("tracer provider");
+        let meter_provider = providers.meter.as_ref().expect("meter provider");
+        drop(tracer_provider.tracer("lane-t").start("lane-t-native-span"));
+        meter_provider
+            .meter("lane-t")
+            .u64_counter("lane_t_native_counter")
+            .build()
+            .add(7, &[]);
+        tracer_provider.force_flush().expect("collector accepted the traces");
+        meter_provider.force_flush().expect("collector accepted the metrics");
+        providers.retire();
+    }
+
+    #[cfg(feature = "otel-export")]
+    #[test]
+    fn a_retired_configuration_sends_nothing_it_still_held() {
+        use opentelemetry::trace::{Tracer as _, TracerProvider as _};
+        cognia_net::proxy_config::apply_current(cognia_net::proxy_config::ProxyConfig::default())
+            .expect("initialize proxy policy");
+        let (base, paths) = loopback_collector();
+        let (traces, _) = loopback_destinations(&base);
+        let providers = native_otel::build_providers(Some(&traces), None).expect("providers");
+        assert!(providers.meter.is_none(), "no metrics endpoint, no metrics exporter");
+        let tracer_provider = providers.tracer.clone().expect("tracer provider");
+        drop(tracer_provider.tracer("f10").start("queued-before-disable"));
+        providers.retire();
+        let _ = tracer_provider.force_flush();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(paths.lock().expect("paths").is_empty());
     }
 }
