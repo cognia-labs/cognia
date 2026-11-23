@@ -1,0 +1,17 @@
+{
+  "$schema": "../provider-profile.schema.json",
+  "name": "synthetic-fast",
+  "source": {
+    "kind": "synthetic",
+    "note": "Millisecond-scale timing so a quick run checks the runner, not a provider. Not a measured provider."
+  },
+  "firstTokenUs": {
+    "buckets": [{ "lower": 1000, "upper": 5000, "count": 1 }]
+  },
+  "interTokenUs": {
+    "buckets": [{ "lower": 100, "upper": 1000, "count": 1 }]
+  },
+  "outputTokens": {
+    "buckets": [{ "lower": 4, "upper": 16, "count": 1 }]
+  }
+}

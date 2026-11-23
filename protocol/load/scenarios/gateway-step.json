@@ -1,0 +1,41 @@
+{
+  "$schema": "../scenario.schema.json",
+  "name": "gateway-step",
+  "description": "Poisson arrivals rising step by step against chat-shaped streaming answers, to find the rate where the gateway stops keeping up.",
+  "seed": 7,
+  "arrival": { "process": "poisson" },
+  "maxInFlight": 10000,
+  "requestTimeoutMs": 60000,
+  "validity": { "maxDroppedShare": 0.01, "maxSendLagP99Ms": 50 },
+  "goodput": { "maxFirstTextMs": 3500, "maxCompletionMs": 30000 },
+  "provider": {
+    "profile": "synthetic-chat",
+    "faults": {
+      "rateLimitShare": 0,
+      "serverErrorShare": 0,
+      "cutShare": 0,
+      "stallShare": 0,
+      "retryAfterSeconds": 1
+    }
+  },
+  "workload": {
+    "kind": "gateway-request",
+    "path": "streaming-openai",
+    "requestBytes": 8192,
+    "maxTokens": 512,
+    "gateway": {
+      "rateLimitPerMin": 1000000,
+      "maxConcurrentPerKey": 0,
+      "maxConcurrentPerUpstreamKey": 0,
+      "concurrencyWaitMs": 0
+    }
+  },
+  "stages": [
+    { "name": "warmup", "durationMs": 60000, "ratePerSecond": 5, "judged": false },
+    { "name": "step-10", "durationMs": 60000, "ratePerSecond": 10, "judged": true },
+    { "name": "step-20", "durationMs": 60000, "ratePerSecond": 20, "judged": true },
+    { "name": "step-40", "durationMs": 60000, "ratePerSecond": 40, "judged": true },
+    { "name": "step-80", "durationMs": 60000, "ratePerSecond": 80, "judged": true },
+    { "name": "step-160", "durationMs": 60000, "ratePerSecond": 160, "judged": true }
+  ]
+}

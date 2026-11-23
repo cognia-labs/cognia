@@ -1,0 +1,234 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cognia.dev/protocol/load/report.schema.json",
+  "title": "Open-arrival load report",
+  "description": "What one load run measured (ADR-0259 §9). Written by the gateway bench and the Node Host runner. Every latency is a histogram on protocol/perf-histogram-buckets.json; quantiles are read from it and flagged atLeast when they fall in the overflow bucket.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "scenario",
+    "scenarioDigest",
+    "providerProfile",
+    "runner",
+    "environment",
+    "startedAt",
+    "finishedAt",
+    "valid",
+    "invalidReasons",
+    "stages",
+    "total"
+  ],
+  "properties": {
+    "scenario": {
+      "description": "The scenario as run, so the report stands on its own.",
+      "type": "object"
+    },
+    "scenarioDigest": {
+      "description": "SHA-256 of the scenario file's bytes, hex.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "providerProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "source"],
+      "properties": {
+        "name": { "type": "string" },
+        "source": { "enum": ["synthetic", "calibrated"] }
+      }
+    },
+    "runner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "commit", "colocated", "buildProfile"],
+      "properties": {
+        "kind": { "enum": ["gateway-bench", "host-capacity"] },
+        "commit": {
+          "description": "The commit the runner was built from; null when unknown.",
+          "type": ["string", "null"]
+        },
+        "colocated": {
+          "description": "The generator shared a machine with the system under test. Such numbers are not claimed (ADR-0259 §12).",
+          "type": "boolean"
+        },
+        "buildProfile": { "enum": ["dev", "release"] }
+      }
+    },
+    "environment": {
+      "description": "The machine's identity, the fields ADR-0035 compares on.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["os", "osVersion", "arch", "cpuModel", "logicalCpus", "totalMemoryBytes"],
+      "properties": {
+        "os": { "type": "string" },
+        "osVersion": { "type": ["string", "null"] },
+        "arch": { "type": "string" },
+        "cpuModel": { "type": ["string", "null"] },
+        "logicalCpus": { "type": "integer", "minimum": 1 },
+        "totalMemoryBytes": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "startedAt": { "type": "string", "format": "date-time" },
+    "finishedAt": { "type": "string", "format": "date-time" },
+    "valid": { "type": "boolean" },
+    "invalidReasons": {
+      "description": "Why the run measured the generator, when valid is false.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "stages": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/stage" }
+    },
+    "total": {
+      "description": "Every stage together.",
+      "type": "object",
+      "$ref": "#/$defs/window",
+      "unevaluatedProperties": false
+    }
+  },
+  "$defs": {
+    "stage": {
+      "type": "object",
+      "unevaluatedProperties": false,
+      "allOf": [
+        { "$ref": "#/$defs/window" },
+        {
+          "type": "object",
+          "required": ["name", "judged", "durationMs", "meanPlannedRatePerSecond"],
+          "properties": {
+            "name": { "type": "string" },
+            "judged": { "type": "boolean" },
+            "durationMs": { "type": "integer", "minimum": 1 },
+            "meanPlannedRatePerSecond": { "type": "number", "minimum": 0 }
+          }
+        }
+      ]
+    },
+    "window": {
+      "type": "object",
+      "required": [
+        "counts",
+        "outcomes",
+        "statuses",
+        "sendLagUs",
+        "firstByteUs",
+        "firstTextUs",
+        "interTextUs",
+        "completionUs",
+        "completedPerSecond",
+        "goodputPerSecond",
+        "peakInFlight"
+      ],
+      "properties": {
+        "counts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["planned", "sent", "dropped", "admitted", "completed"],
+          "properties": {
+            "planned": { "$ref": "#/$defs/count" },
+            "sent": { "$ref": "#/$defs/count" },
+            "dropped": {
+              "description": "Planned arrivals the generator had no slot for.",
+              "$ref": "#/$defs/count"
+            },
+            "admitted": {
+              "description": "Requests the system under test accepted for work: HTTP 200 from the gateway, an accepted HostState enqueue from a Host.",
+              "$ref": "#/$defs/count"
+            },
+            "completed": { "$ref": "#/$defs/count" }
+          }
+        },
+        "outcomes": {
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "completed",
+              "non-success-status",
+              "empty-body",
+              "missing-terminal-event",
+              "stream-error",
+              "invalid-body",
+              "transport-error",
+              "rejected-capacity",
+              "rejected-rate-limit",
+              "timeout"
+            ]
+          },
+          "additionalProperties": { "$ref": "#/$defs/count" }
+        },
+        "statuses": {
+          "description": "Counts of every HTTP status other than 200.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[1-5][0-9]{2}$" },
+          "additionalProperties": { "$ref": "#/$defs/count" }
+        },
+        "sendLagUs": {
+          "description": "Actual minus planned send time, over sent arrivals.",
+          "$ref": "#/$defs/latency"
+        },
+        "firstByteUs": { "$ref": "#/$defs/latencyOrNull" },
+        "firstTextUs": { "$ref": "#/$defs/latencyOrNull" },
+        "interTextUs": {
+          "description": "Gap between consecutive response chunks that carried text.",
+          "$ref": "#/$defs/latencyOrNull"
+        },
+        "completionUs": { "$ref": "#/$defs/latencyOrNull" },
+        "completedPerSecond": { "type": "number", "minimum": 0 },
+        "goodputPerSecond": {
+          "description": "Completed requests per second within the scenario's goodput thresholds.",
+          "type": "number",
+          "minimum": 0
+        },
+        "peakInFlight": { "$ref": "#/$defs/count" }
+      }
+    },
+    "count": { "type": "integer", "minimum": 0 },
+    "quantile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["us", "atLeast"],
+      "properties": {
+        "us": { "type": "number", "minimum": 0 },
+        "atLeast": {
+          "description": "The quantile fell in the overflow bucket; the value is at least us.",
+          "type": "boolean"
+        }
+      }
+    },
+    "latency": {
+      "description": "Distributions of completed requests only, except sendLagUs. Quantiles are null without samples.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["count", "minUs", "maxUs", "p50", "p95", "p99", "buckets"],
+      "properties": {
+        "count": { "$ref": "#/$defs/count" },
+        "minUs": { "type": ["number", "null"], "minimum": 0 },
+        "maxUs": { "type": ["number", "null"], "minimum": 0 },
+        "p50": { "oneOf": [{ "$ref": "#/$defs/quantile" }, { "type": "null" }] },
+        "p95": { "oneOf": [{ "$ref": "#/$defs/quantile" }, { "type": "null" }] },
+        "p99": { "oneOf": [{ "$ref": "#/$defs/quantile" }, { "type": "null" }] },
+        "buckets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["lowerUs", "upperUs", "count"],
+            "properties": {
+              "lowerUs": { "type": "integer", "minimum": 0 },
+              "upperUs": {
+                "description": "null marks the overflow bucket.",
+                "type": ["integer", "null"]
+              },
+              "count": { "type": "integer", "minimum": 1 }
+            }
+          }
+        }
+      }
+    },
+    "latencyOrNull": {
+      "oneOf": [{ "$ref": "#/$defs/latency" }, { "type": "null" }]
+    }
+  }
+}

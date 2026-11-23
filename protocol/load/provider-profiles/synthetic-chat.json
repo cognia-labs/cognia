@@ -1,0 +1,30 @@
+{
+  "$schema": "../provider-profile.schema.json",
+  "name": "synthetic-chat",
+  "source": {
+    "kind": "synthetic",
+    "note": "Hand-shaped chat timing (first token mostly 0.2-1.5 s, 15-30 ms between tokens, 20-400 tokens) until a calibrated profile exists. Not a measured provider."
+  },
+  "firstTokenUs": {
+    "buckets": [
+      { "lower": 200000, "upper": 400000, "count": 30 },
+      { "lower": 400000, "upper": 800000, "count": 50 },
+      { "lower": 800000, "upper": 1500000, "count": 15 },
+      { "lower": 1500000, "upper": 3000000, "count": 5 }
+    ]
+  },
+  "interTokenUs": {
+    "buckets": [
+      { "lower": 5000, "upper": 15000, "count": 40 },
+      { "lower": 15000, "upper": 30000, "count": 45 },
+      { "lower": 30000, "upper": 80000, "count": 15 }
+    ]
+  },
+  "outputTokens": {
+    "buckets": [
+      { "lower": 20, "upper": 60, "count": 30 },
+      { "lower": 60, "upper": 200, "count": 50 },
+      { "lower": 200, "upper": 400, "count": 20 }
+    ]
+  }
+}

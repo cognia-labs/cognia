@@ -147,6 +147,10 @@ const baseTestPathIgnorePatterns = [
   // collides with Jest's Babel/CJS transform. They are exercised by
   // `pnpm sidecar:test` and dedicated `node --test` invocations.
   "/scripts/.*\\.test\\.mjs$",
+  // The load-test contract and runner suites (ADR-0259 §9) are `node:test`
+  // TypeScript run by Node's type stripping: `pnpm scripts:test:load`.
+  "/scripts/load/.*\\.test\\.ts$",
+  "/protocol/load/.*\\.test\\.mjs$",
   // The Pi LaTeX Workbench vendor/ snapshot excludes upstream tests by
   // construction (scripts/sync-vendor.mjs); this keeps a future upstream file
   // named *.test.ts from being collected against Cognia's toolchain.

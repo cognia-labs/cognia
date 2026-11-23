@@ -1,4 +1,7 @@
+// The refusal, timeout and per-text-gap parts are the arrival bench's;
+// `tests/arrival_contract.rs` tests them.
 #[path = "../benches/support/responses.rs"]
+#[allow(dead_code)]
 mod responses;
 #[path = "../benches/support/stats.rs"]
 mod stats;
@@ -94,6 +97,35 @@ fn anthropic_streams_end_at_message_stop_and_fail_on_error_events() {
     );
 }
 
+/// A translated route used to close a cut upstream as `end_turn` +
+/// `message_stop` and send its `event: error` after them: a client reading
+/// to the end raises it, so the answer failed. Text after the end is not text.
+#[test]
+fn an_error_after_the_terminal_event_still_fails_the_answer() {
+    let text = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}\n\n";
+    let stop = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+    let error = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\"}}\n\n";
+    assert_eq!(
+        read(Protocol::AnthropicStream, &[text, stop, error]).0,
+        Outcome::StreamError
+    );
+    let openai_error = "data: {\"error\":{\"type\":\"api_error\"}}\n\n";
+    assert_eq!(
+        read(
+            Protocol::OpenAiStream,
+            &[OPENAI_TEXT, OPENAI_DONE, openai_error]
+        )
+        .0,
+        Outcome::StreamError
+    );
+
+    let mut check = ResponseCheck::new(Protocol::AnthropicStream);
+    check.push(stop.as_bytes());
+    check.push(text.as_bytes());
+    assert_eq!(check.text_events(), 0);
+    assert_eq!(check.finish(), Outcome::InvalidBody);
+}
+
 #[test]
 fn the_check_counts_every_body_byte() {
     let mut check = ResponseCheck::new(Protocol::OpenAiStream);
@@ -126,6 +158,7 @@ fn observation(outcome: Outcome, status: u16, ms: f64) -> Observation {
         status: Some(status),
         ttfb_ms: Some(ms / 2.0),
         ttft_ms: (outcome == Outcome::Completed).then_some(ms / 2.0),
+        inter_text_ms: Vec::new(),
         completion_ms: ms,
         response_bytes: 100,
     }

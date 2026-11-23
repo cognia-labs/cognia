@@ -192,6 +192,15 @@ S2 的追问选项写的是“Rust 从它转发的 HostState 帧派生 turn 指�
 - TS：`scripts/load/lib/contract.ts`（zod）与 `scripts/load/lib/arrival.ts`，语义与 Rust 一致。
 - 测试：两端解析全部样例场景；假时钟下 100/s 持续 2 秒计划 200 次；槽位为 1、服务时间 50 ms 时漏发被计数且没有晚发；泊松过程均值；同一输入两端报告字段一致。
 
+**状态（2026-11-23）：完成。** 与上文的出入：
+
+- TS 读取器是 `scripts/load/lib/scenario.ts`，用 ajv（`ajv/dist/2020.js`，仓库已有依赖）直接按 JSON Schema 校验，不另写一份 zod 模型：schema 是唯一来源，两端都读它。Rust 端 serde 用 `deny_unknown_fields`，测试里再用 `jsonschema` 按同一 schema 校验样例与产出的报告。
+- provider 配置的 schema（`protocol/load/provider-profile.schema.json`）与两个合成配置（`synthetic-chat`、`synthetic-fast`）提前到本批，因为 LD2 的上游桩要用；LD3 仍负责校准脚本、`fixture-model.ts` 与校准得到的配置。
+- 样例场景三个：`gateway-quick`（`--quick` 用）、`gateway-step`（泊松阶梯 10→160/s）、`gateway-overload`（低于上限 → 200/s 过载 → 恢复，带上游故障与真实限流）。`protocol/load/load-contract.test.mjs` 检查每个场景的 `maxInFlight ≥ 峰值速率 × 超时`，这一条当场查出两个样例槽位不够。
+- 随机数：TS 用 `packages/eval-core` 的 `createSeededRandom`，Rust 用 `StdRng`。恒定过程两端计划完全相同（两边测试钉同一组字面值：20→100/s 斜坡的到达时刻、`gateway-overload` 每阶段 300/12000/600 次）；泊松过程只在分布上一致。
+- "两端报告字段一致"在本批的形式：Rust 产出的报告同时通过 Rust（`jsonschema`）与 TS（`validateReportShape`）校验。TS 端产出报告要等 LD4。
+- 测试：`node scripts/test/node.mjs scripts/load/lib/*.test.ts protocol/load/*.test.mjs`（37 项）。
+
 ### LD2 · Gateway 开放到达基准（F17）
 
 - 新增 `crates/cognia-gateway/benches/gateway_arrival.rs`，与 `gateway_e2e` 共用 `benches/support/`。
@@ -200,6 +209,17 @@ S2 的追问选项写的是“Rust 从它转发的 HostState 帧派生 turn 指�
 - 报告按 LD1 契约输出：结果计数、ttfb、ttft、ITL、完成时间、goodput。
 - 测试：`cargo test -p cognia-gateway --bench gateway_arrival` 覆盖注入故障被正确分类、限流拒绝不中断阶段、goodput 只计满足阈值的完成；`--quick` 实跑一次。
 - 内部改动，不带 changeset。
+
+**状态（2026-11-23）：完成。** 与上文的出入与实现说明：
+
+- `harness = false` 的 bench 不执行 `#[test]`，测试放在 `crates/cognia-gateway/tests/arrival_contract.rs`（16 项），用 `#[path]` 引入 `benches/support/`，与现有 `tests/benchmark_contract.rs` 同一做法。覆盖：样例与产出报告按 schema 校验；计划数学；槽位满即漏发、不晚发（暂停的 tokio 时钟）；故障份额与种子可重复；桩的每种故障；经 gateway 的每种故障在三条路径上都不计为完成；gateway 自己的两种拒绝按原因分类（每 key 并发上限 1、等待 0 → `rejected-capacity`；每分钟 1 次 → `rejected-rate-limit`）；goodput 阈值；生成器测到自己时报告无效并写明原因。
+- 结果分类新增 `rejected-capacity`、`rejected-rate-limit`、`timeout`。上游自己的 429 经 gateway 是 502，记 `non-success-status`，不算 gateway 的拒绝。
+- `gateway_e2e` 改为共用 `support/{client,gateway_fixture}.rs`。报告里 `path` 值从 `buffered-open-ai` 变为 `buffered-openai`（仓库内无读取旧值的代码），`rustProfile` 按实际构建报 `dev`/`release`，不再固定写 `release-bench`。
+- 实跑（dev 构建，本机同机，只比较构建与限流配置，不是容量结论）：`--quick` 120/120 完成，有效，发送滞后 p99 2.6 ms。`gateway-overload` 12900 次计划、0 漏发、发送滞后 p99 2.6 ms，报告有效：过载阶段 10682 次 `rejected-capacity`、300 次 `rejected-rate-limit`，完成 1553 次，15 次断流记 `stream-error`（修下面第 2 条之前这 15 次被记为完成）。
+- 实跑查出的问题，记入审计账本 X4：
+  1. **翻译路由把中途断开的上游收尾成正常结束。** `/v1/messages`（OpenAI 上游翻译为 Anthropic）在上游中途断流时先由 `finish_upstream_sse_stream` 发出 `content_block_stop`、`stop_reason: end_turn` 的 `message_delta` 与 `message_stop`，之后才发 `event: error`，且错误文案写的是 "upstream stream stalled"（`src/server.rs`）。只读到 `message_stop` 的客户端会把截断的回答当作完整回答。本批不改 gateway，另起任务修。
+  2. 基准自身的两个漏洞已在本批修掉：响应检查原先忽略终止事件之后的一切，把上面这种流记为完成（现在终止后的错误事件仍判 `stream-error`，`tests/benchmark_contract.rs` 有回归测试）；上游桩原先对非流式请求忽略断流与停滞（现在断流在一半时间处关连接，停滞直到运行结束）。
+  3. 过载后的恢复阶段（10/s）仍有一半请求被限流：每分钟窗口把过载阶段被并发上限拒掉的请求也计入了，恢复要等窗口翻过去。这是限流的现有语义，不是缺陷；LD6 解读拐点与恢复时间时要考虑它。
 
 ### LD3 · provider 配置与校准
 
@@ -243,16 +263,16 @@ S2 的追问选项写的是“Rust 从它转发的 HostState 帧派生 turn 指�
 
 ## 验证
 
-| 层级      | 内容                                                                                           | 批次        |
-| --------- | ---------------------------------------------------------------------------------------------- | ----------- |
-| 单元      | 各批次的 co-located 测试，只跑相关套件；服务仓按单元运行 `pnpm test`、`pnpm typecheck`         | 全部        |
-| 契约一致  | 两端解析同一批样例场景与报告；app 的 pin 检查                                                  | SV1 FD1 LD1 |
-| Rust 基准 | `cargo test -p cognia-gateway --bench gateway_arrival`，`--quick` 实跑                         | LD2         |
-| 配置      | `docker compose config`（observability、load），`promtool check rules`                         | HM2 LD5     |
-| 真实 AE   | 部署后写入已知分布的合成数据，核对加权分位数与 SLO 计数                                        | SV4 之后    |
-| 实机 1    | 浏览器与 `pnpm tauri dev` 下开启目的地，Worker（本地 wrangler dev）收到白名单事件；关闭后 0 条 | FD3–FD5     |
-| 实机 2    | 本地 colima 跑完整矩阵                                                                         | LD6         |
-| staging   | 专用 VM 上跑矩阵                                                                               | LD7         |
+| 层级      | 内容                                                                                             | 批次        |
+| --------- | ------------------------------------------------------------------------------------------------ | ----------- |
+| 单元      | 各批次的 co-located 测试，只跑相关套件；服务仓按单元运行 `pnpm test`、`pnpm typecheck`           | 全部        |
+| 契约一致  | 两端解析同一批样例场景与报告；app 的 pin 检查                                                    | SV1 FD1 LD1 |
+| Rust 基准 | `cargo test -p cognia-gateway --test arrival_contract --test benchmark_contract`，`--quick` 实跑 | LD2         |
+| 配置      | `docker compose config`（observability、load），`promtool check rules`                           | HM2 LD5     |
+| 真实 AE   | 部署后写入已知分布的合成数据，核对加权分位数与 SLO 计数                                          | SV4 之后    |
+| 实机 1    | 浏览器与 `pnpm tauri dev` 下开启目的地，Worker（本地 wrangler dev）收到白名单事件；关闭后 0 条   | FD3–FD5     |
+| 实机 2    | 本地 colima 跑完整矩阵                                                                           | LD6         |
+| staging   | 专用 VM 上跑矩阵                                                                                 | LD7         |
 
 提交前的门禁：`pnpm typecheck`、`pnpm lint`、`pnpm audit:colocated-tests`、`pnpm audit:modules`、`pnpm audit:rust-architecture`、`pnpm lint:i18n`、`pnpm i18n:build:check`、`pnpm cognia-services:check`、涉及 crate 的 `cargo clippy` 与 `cargo test`、命令目录生成物的 `--check`，提交前跑一次 `preflight`。
 

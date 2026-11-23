@@ -1,4 +1,12 @@
+#[path = "support/client.rs"]
+mod client;
+#[path = "support/gateway_fixture.rs"]
+mod gateway_fixture;
+#[path = "support/load_contract.rs"]
+#[allow(dead_code)]
+mod load_contract;
 #[path = "support/responses.rs"]
+#[allow(dead_code)]
 mod responses;
 #[path = "support/stats.rs"]
 mod stats;
@@ -15,119 +23,27 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
 use bytes::Bytes;
-use cognia_gateway::api_keys::GatewayApiKey;
-use cognia_gateway::concurrency::ConcurrencyLimiter;
-use cognia_gateway::cooldown::KeyCooldownMap;
-use cognia_gateway::execute::KeyRotationMap;
-use cognia_gateway::host::NoopGatewayHost;
-use cognia_gateway::lease::CredentialLeaseMap;
-use cognia_gateway::route_planner::RoutePlannerState;
-use cognia_gateway::route_ticket::{InMemoryTicketMetaStore, RouteTicketRegistry};
-use cognia_gateway::server::{spawn_server, RequestObserver, ServerHandle};
-use cognia_gateway::snapshot::RoutingSnapshot;
-use cognia_gateway::types::GatewayConfig;
 use futures_util::stream;
-use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::task::JoinSet;
 
-use responses::{
-    summarize_endpoint, EndpointReport, Observation, Outcome, Protocol, ResponseCheck,
-};
+use client::{load_client, observe, RequestSpec};
+use gateway_fixture::{request_body, start_gateway, unlimited, SnapshotScale};
+use load_contract::GatewayPath;
+use responses::{summarize_endpoint, EndpointReport, Observation};
 
 const DEFAULT_WARMUPS: usize = 5;
 const DEFAULT_SAMPLES: usize = 30;
 const DEFAULT_STREAM_FRAMES: usize = 512;
 const SMALL_REQUEST_BYTES: usize = 2 * 1024;
 const LARGE_REQUEST_BYTES: usize = 256 * 1024;
-const GATEWAY_SECRET: &str = "sk-cognia-benchmark-benchmark-benchmark-benchmark-benchmark";
-
-#[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "kebab-case")]
-enum PathKind {
-    BufferedOpenAi,
-    StreamingOpenAi,
-    StreamingTranslatedAnthropic,
-}
-
-impl PathKind {
-    fn name(self) -> &'static str {
-        match self {
-            Self::BufferedOpenAi => "buffered-openai",
-            Self::StreamingOpenAi => "streaming-openai",
-            Self::StreamingTranslatedAnthropic => "streaming-translated-anthropic",
-        }
-    }
-
-    fn gateway_path(self) -> &'static str {
-        match self {
-            Self::StreamingTranslatedAnthropic => "/v1/messages",
-            Self::BufferedOpenAi | Self::StreamingOpenAi => "/v1/chat/completions",
-        }
-    }
-
-    fn direct_path(self) -> &'static str {
-        "/v1/chat/completions"
-    }
-
-    fn streams(self) -> bool {
-        !matches!(self, Self::BufferedOpenAi)
-    }
-
-    /// What the deterministic upstream answers this path's request with.
-    fn direct_protocol(self) -> Protocol {
-        match self {
-            Self::BufferedOpenAi => Protocol::OpenAiBuffered,
-            Self::StreamingOpenAi | Self::StreamingTranslatedAnthropic => Protocol::OpenAiStream,
-        }
-    }
-
-    /// What the gateway answers it with: `/v1/messages` translates to Anthropic.
-    fn gateway_protocol(self) -> Protocol {
-        match self {
-            Self::StreamingTranslatedAnthropic => Protocol::AnthropicStream,
-            Self::BufferedOpenAi | Self::StreamingOpenAi => self.direct_protocol(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum SnapshotScale {
-    Small,
-    Large,
-}
-
-impl SnapshotScale {
-    fn dimensions(self) -> (usize, usize, usize) {
-        match self {
-            Self::Small => (1, 1, 1),
-            Self::Large => (32, 128, 4),
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Small => "small",
-            Self::Large => "large",
-        }
-    }
-}
-
-#[derive(Clone)]
-struct RequestSpec {
-    url: String,
-    body: Value,
-    gateway_auth: bool,
-    protocol: Protocol,
-}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScenarioReport {
     name: String,
-    path: PathKind,
+    path: GatewayPath,
     request_bytes: usize,
     snapshot: SnapshotScale,
     providers: usize,
@@ -336,204 +252,6 @@ fn openai_sse_frames(count: usize) -> Vec<Bytes> {
         .collect()
 }
 
-struct NoopObserver;
-
-impl RequestObserver for NoopObserver {
-    fn on_call(&self, _route: &str, _status: StatusCode, _remote_ip: std::net::IpAddr) {}
-}
-
-struct GatewayFixture {
-    port: u16,
-    _handle: ServerHandle,
-}
-
-async fn start_gateway(upstream: std::net::SocketAddr, scale: SnapshotScale) -> GatewayFixture {
-    let config = Arc::new(RwLock::new(GatewayConfig {
-        port: 0,
-        rate_limit_per_min: 1_000_000,
-        ..GatewayConfig::default()
-    }));
-    let keys = Arc::new(RwLock::new(vec![GatewayApiKey {
-        owner_account_id: None,
-        id: "benchmark-key".into(),
-        name: "Benchmark".into(),
-        secret: GATEWAY_SECRET.into(),
-        model_allowlist: Vec::new(),
-        scopes: Vec::new(),
-        expires_at_ms: None,
-        enabled: true,
-        rate_limit_per_min: None,
-        quota_tokens: None,
-        quota_used_tokens: 0,
-        created_at_ms: 0,
-        last_used_at_ms: None,
-    }]));
-    let snapshot = Arc::new(RwLock::new(Some(snapshot(upstream, scale))));
-    let handle = spawn_server(
-        Arc::new(NoopGatewayHost),
-        config,
-        keys,
-        snapshot,
-        Arc::new(Mutex::new(std::collections::HashMap::new())),
-        Arc::new(KeyRotationMap::default()),
-        Arc::new(RoutePlannerState::default()),
-        Arc::new(KeyCooldownMap::default()),
-        Arc::new(ConcurrencyLimiter::default()),
-        Arc::new(NoopObserver),
-        Arc::new(RouteTicketRegistry::new(Arc::new(
-            InMemoryTicketMetaStore::default(),
-        ))),
-        Arc::new(CredentialLeaseMap::default()),
-    )
-    .await
-    .expect("start benchmark gateway");
-    GatewayFixture {
-        port: handle.bound_port,
-        _handle: handle,
-    }
-}
-
-fn snapshot(upstream: std::net::SocketAddr, scale: SnapshotScale) -> RoutingSnapshot {
-    let (provider_count, alias_count, candidates_per_alias) = scale.dimensions();
-    let providers: Vec<Value> = (0..provider_count)
-        .map(|index| {
-            json!({
-                "id": format!("provider-{index}"),
-                "protocol": "openai",
-                "baseUrl": format!("http://{upstream}/v1"),
-                "apiKey": format!("upstream-key-{index}"),
-                "enabled": true,
-                "models": [format!("model-{index}")],
-                "deploymentId": format!("provider-{index}")
-            })
-        })
-        .collect();
-    let aliases: Vec<Value> = (0..alias_count)
-        .map(|alias| {
-            let entries: Vec<Value> = (0..candidates_per_alias)
-                .map(|offset| {
-                    let provider = (alias + offset) % provider_count;
-                    json!({
-                        "providerId": format!("provider-{provider}"),
-                        "modelId": format!("model-{provider}"),
-                        "weight": candidates_per_alias - offset
-                    })
-                })
-                .collect();
-            json!({
-                "alias": format!("route-{alias}"),
-                "distribution": "weighted",
-                "entries": entries
-            })
-        })
-        .collect();
-    let candidate_aliases: Vec<String> = (0..alias_count)
-        .map(|index| format!("route-{index}"))
-        .collect();
-    let snapshot: RoutingSnapshot = serde_json::from_value(json!({
-        "aliases": aliases,
-        "providers": providers,
-        "generatedAtMs": 1,
-        "profileVersion": 1,
-        "authority": "renderer",
-        "routingPolicy": {
-            "schemaVersion": 2,
-            "policyRevision": format!("benchmark-{}", scale.name()),
-            "auto": {
-                "modelId": "auto",
-                "strategy": "balanced",
-                "candidateAliases": candidate_aliases
-            },
-            "maxFallbackAttempts": candidates_per_alias
-        }
-    }))
-    .expect("valid benchmark snapshot shape");
-    snapshot.validate().expect("valid benchmark routing policy");
-    snapshot
-}
-
-fn request_body(kind: PathKind, bytes: usize) -> Value {
-    let content = "x".repeat(bytes.saturating_sub(256));
-    match kind {
-        PathKind::StreamingTranslatedAnthropic => json!({
-            "model": "route-0",
-            "max_tokens": 64,
-            "stream": true,
-            "messages": [{ "role": "user", "content": content }]
-        }),
-        PathKind::BufferedOpenAi | PathKind::StreamingOpenAi => json!({
-            "model": "route-0",
-            "max_tokens": 64,
-            "stream": kind.streams(),
-            "messages": [{ "role": "user", "content": content }]
-        }),
-    }
-}
-
-/// One request, classified. Never panics: a refused or broken response is an
-/// outcome of the batch, and the batch's other results are kept.
-async fn observe(client: &reqwest::Client, spec: &RequestSpec) -> Observation {
-    let started = Instant::now();
-    let elapsed_ms = || started.elapsed().as_secs_f64() * 1_000.0;
-    let mut request = client.post(&spec.url).json(&spec.body);
-    if spec.gateway_auth {
-        request = request.header("x-api-key", GATEWAY_SECRET);
-    }
-    let failed = |outcome, status, ttfb_ms, response_bytes| Observation {
-        outcome,
-        status,
-        ttfb_ms,
-        ttft_ms: None,
-        completion_ms: elapsed_ms(),
-        response_bytes,
-    };
-    let mut response = match request.send().await {
-        Ok(response) => response,
-        Err(_) => return failed(Outcome::TransportError, None, None, 0),
-    };
-    let status = response.status().as_u16();
-    if response.status() != reqwest::StatusCode::OK {
-        return failed(Outcome::NonSuccessStatus, Some(status), None, 0);
-    }
-    let mut check = ResponseCheck::new(spec.protocol);
-    let mut ttfb_ms = None;
-    let mut ttft_ms = None;
-    loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) => {
-                ttfb_ms.get_or_insert_with(elapsed_ms);
-                if check.push(&chunk) {
-                    ttft_ms = Some(elapsed_ms());
-                }
-            }
-            Ok(None) => break,
-            Err(_) => {
-                return failed(
-                    Outcome::TransportError,
-                    Some(status),
-                    ttfb_ms,
-                    check.bytes(),
-                );
-            }
-        }
-    }
-    let completion_ms = elapsed_ms();
-    let response_bytes = check.bytes();
-    let outcome = check.finish();
-    Observation {
-        outcome,
-        status: Some(status),
-        ttfb_ms,
-        // A buffered body's text arrives with the whole body.
-        ttft_ms: match (outcome, spec.protocol) {
-            (Outcome::Completed, Protocol::OpenAiBuffered) => Some(completion_ms),
-            _ => ttft_ms,
-        },
-        completion_ms,
-        response_bytes,
-    }
-}
-
 async fn run_batch(
     client: &reqwest::Client,
     spec: &RequestSpec,
@@ -544,7 +262,7 @@ async fn run_batch(
     for _ in 0..concurrency {
         let client = client.clone();
         let spec = spec.clone();
-        tasks.spawn(async move { observe(&client, &spec).await });
+        tasks.spawn(async move { observe(&client, &spec, None).await });
     }
     let mut observations = Vec::with_capacity(concurrency);
     while let Some(result) = tasks.join_next().await {
@@ -578,13 +296,13 @@ async fn measure_scenario(
     client: &reqwest::Client,
     upstream: std::net::SocketAddr,
     gateway_port: u16,
-    kind: PathKind,
+    kind: GatewayPath,
     request_bytes: usize,
     snapshot_scale: SnapshotScale,
     concurrency: usize,
     args: &Args,
 ) -> ScenarioReport {
-    let body = request_body(kind, request_bytes);
+    let body = request_body(kind, request_bytes, 64);
     let direct = RequestSpec {
         url: format!("http://{upstream}{}", kind.direct_path()),
         body: body.clone(),
@@ -626,16 +344,13 @@ async fn measure_scenario(
 async fn main() {
     let args = Args::parse();
     let (upstream, upstream_shutdown) = start_upstream(args.stream_frames).await;
-    let small_gateway = start_gateway(upstream, SnapshotScale::Small).await;
-    let large_gateway = start_gateway(upstream, SnapshotScale::Large).await;
-    let client = reqwest::Client::builder()
-        .pool_max_idle_per_host(64)
-        .build()
-        .expect("build benchmark client");
+    let small_gateway = start_gateway(upstream, SnapshotScale::Small, &unlimited()).await;
+    let large_gateway = start_gateway(upstream, SnapshotScale::Large, &unlimited()).await;
+    let client = load_client(64);
     let kinds = [
-        PathKind::BufferedOpenAi,
-        PathKind::StreamingOpenAi,
-        PathKind::StreamingTranslatedAnthropic,
+        GatewayPath::BufferedOpenai,
+        GatewayPath::StreamingOpenai,
+        GatewayPath::StreamingTranslatedAnthropic,
     ];
     let request_sizes = [SMALL_REQUEST_BYTES, LARGE_REQUEST_BYTES];
     let scales = [SnapshotScale::Small, SnapshotScale::Large];
@@ -699,7 +414,13 @@ async fn main() {
             logical_cpus: std::thread::available_parallelism()
                 .map(usize::from)
                 .unwrap_or(1),
-            rust_profile: "release-bench",
+            // The profile this binary was built with, not the one it was
+            // meant for: `--profile dev` runs used to report release-bench.
+            rust_profile: if cfg!(debug_assertions) {
+                "dev"
+            } else {
+                "release"
+            },
         },
         warmups: args.warmups,
         measured_samples: args.samples,

@@ -37,6 +37,33 @@ pub enum Outcome {
     InvalidBody,
     /// The request or the body read failed.
     TransportError,
+    /// The gateway refused it: its per-key concurrency cap was full.
+    RejectedCapacity,
+    /// The gateway refused it: a request-rate limit (global, per key or per
+    /// ticket). An upstream's own 429 relayed by the gateway is a
+    /// [`Outcome::NonSuccessStatus`].
+    RejectedRateLimit,
+    /// Still open when the runner's request timeout ran out.
+    Timeout,
+}
+
+/// Classifies a non-200 answer by the gateway's own refusal messages
+/// (`concurrency_rejected`, the rate-limit `reject`s in `src/server.rs`;
+/// `tests/arrival_contract.rs` pins both against a running gateway).
+pub fn classify_refusal(status: u16, body: &[u8]) -> Outcome {
+    if status == 429 {
+        let message = serde_json::from_slice::<Value>(body)
+            .ok()
+            .and_then(|value| value["error"]["message"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        if message.starts_with("concurrency limit reached") {
+            return Outcome::RejectedCapacity;
+        }
+        if message.ends_with("rate limit exceeded") {
+            return Outcome::RejectedRateLimit;
+        }
+    }
+    Outcome::NonSuccessStatus
 }
 
 /// The response shape an endpoint answers with.
@@ -56,6 +83,7 @@ pub struct ResponseCheck {
     pending: Vec<u8>,
     bytes: usize,
     text: bool,
+    text_events: usize,
     terminal: bool,
     error: bool,
 }
@@ -67,6 +95,7 @@ impl ResponseCheck {
             pending: Vec::new(),
             bytes: 0,
             text: false,
+            text_events: 0,
             terminal: false,
             error: false,
         }
@@ -92,6 +121,11 @@ impl ResponseCheck {
     /// Bytes received so far.
     pub fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    /// Stream events so far that carried body text.
+    pub fn text_events(&self) -> usize {
+        self.text_events
     }
 
     pub fn finish(mut self) -> Outcome {
@@ -121,10 +155,11 @@ impl ResponseCheck {
         }
     }
 
+    /// Reads one SSE event. Past the terminal event only an error still
+    /// counts: a client that reads the stream to its end, as the SDKs do,
+    /// raises it, so the answer failed. (A cut upstream on a translated
+    /// route arrived as `message_stop` followed by `event: error`.)
     fn read_event(&mut self, raw: &[u8]) {
-        if self.terminal {
-            return;
-        }
         let text = String::from_utf8_lossy(raw);
         let mut name = None;
         let mut data = Vec::new();
@@ -149,8 +184,9 @@ impl ResponseCheck {
                 };
                 if value.get("error").is_some() {
                     self.error = true;
-                } else if has_text(&value["choices"], "delta", "content") {
+                } else if !self.terminal && has_text(&value["choices"], "delta", "content") {
                     self.text = true;
+                    self.text_events += 1;
                 }
             }
             Protocol::AnthropicStream => {
@@ -162,13 +198,14 @@ impl ResponseCheck {
                 match kind {
                     "message_stop" => self.terminal = true,
                     "error" => self.error = true,
-                    "content_block_delta" => {
-                        if value["delta"]["text"]
-                            .as_str()
-                            .is_some_and(|text| !text.is_empty())
-                        {
-                            self.text = true;
-                        }
+                    "content_block_delta"
+                        if !self.terminal
+                            && value["delta"]["text"]
+                                .as_str()
+                                .is_some_and(|text| !text.is_empty()) =>
+                    {
+                        self.text = true;
+                        self.text_events += 1;
                     }
                     _ => {}
                 }
@@ -210,6 +247,8 @@ pub struct Observation {
     pub ttfb_ms: Option<f64>,
     /// Time to the first parsed body text.
     pub ttft_ms: Option<f64>,
+    /// Gaps between consecutive response chunks that carried text.
+    pub inter_text_ms: Vec<f64>,
     pub completion_ms: f64,
     pub response_bytes: usize,
 }

@@ -1,0 +1,5 @@
+{
+  "$comment": "Not a package: makes the load runner's TypeScript files ES modules, which Node runs with type stripping (ADR-0259 §9).",
+  "private": true,
+  "type": "module"
+}

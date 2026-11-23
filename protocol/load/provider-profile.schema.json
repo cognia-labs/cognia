@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cognia.dev/protocol/load/provider-profile.schema.json",
+  "title": "Provider latency profile",
+  "description": "How a stub provider times its answers (ADR-0259 §10, §11). A draw picks a bucket by its count and a value uniformly inside it. Calibrated profiles are written by scripts/load/calibrate-provider.ts from real turns, on the shared bounds of protocol/perf-histogram-buckets.json; synthetic ones say so in source and never stand in for a measured provider.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "source", "firstTokenUs", "interTokenUs", "outputTokens"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" },
+    "source": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "note"],
+          "properties": {
+            "kind": { "const": "synthetic" },
+            "note": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "endpoint", "model", "turns", "measuredAt"],
+          "properties": {
+            "kind": { "const": "calibrated" },
+            "endpoint": {
+              "description": "Where the turns went, without credentials or query.",
+              "type": "string",
+              "minLength": 1
+            },
+            "model": { "type": "string", "minLength": 1 },
+            "turns": { "type": "integer", "minimum": 1 },
+            "measuredAt": { "type": "string", "format": "date-time" }
+          }
+        }
+      ]
+    },
+    "firstTokenUs": {
+      "description": "Request received → first text delta sent, in microseconds.",
+      "$ref": "#/$defs/distribution"
+    },
+    "interTokenUs": {
+      "description": "Gap between consecutive text deltas, in microseconds.",
+      "$ref": "#/$defs/distribution"
+    },
+    "outputTokens": {
+      "description": "Text deltas per answer.",
+      "$ref": "#/$defs/distribution"
+    }
+  },
+  "$defs": {
+    "distribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["buckets"],
+      "properties": {
+        "buckets": {
+          "description": "Ascending, non-overlapping [lower, upper) ranges.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["lower", "upper", "count"],
+            "properties": {
+              "lower": { "type": "number", "minimum": 0 },
+              "upper": { "type": "number", "exclusiveMinimum": 0 },
+              "count": { "type": "integer", "minimum": 1 }
+            }
+          }
+        }
+      }
+    }
+  }
+}
