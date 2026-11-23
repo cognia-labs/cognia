@@ -13,6 +13,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cognia_observability::recovery::{RecoveryStateV1, RecoverySubsystem, RECOVERY_ORDER};
+use cognia_observability::startup_policy::{
+    ActivationMark, PolicyActor, PolicyEntry, StartupDecision, StartupPolicy, StartupPolicyRequest,
+};
+use cognia_observability::startup_policy_store::{StartupPolicyError, StartupStatus};
 use cognia_secrets::secret_store::{self, Readiness};
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -230,11 +234,244 @@ pub async fn recovery_heartbeat(controller: Controller<'_>) -> Result<RecoverySt
     on_blocking_pool(&controller, RecoveryController::record_renderer_heartbeat).await
 }
 
+/// The one window whose plugin runtime loads plugins
+/// (`resolvePluginRuntimeBootstrap` refuses every other window).
+const PLUGIN_RUNTIME_WINDOW: &str = "main";
+
+/// ADR-0260: the main window's plugin runtime is about to load plugins. Answers
+/// what this boot holds back and claims its one-shots. Any other window reads
+/// the decision without claiming and without a boot id, so it can neither
+/// spend a one-shot meant for the main window's boot nor file marks under it.
+#[tauri::command]
+pub async fn recovery_startup_begin(
+    window: tauri::WebviewWindow,
+    controller: Controller<'_>,
+) -> Result<StartupDecision, String> {
+    if window.label() != PLUGIN_RUNTIME_WINDOW {
+        return on_blocking_pool(&controller, |controller| {
+            let mut decision = controller.startup_status().decision;
+            decision.boot_id.clear();
+            decision
+        })
+        .await;
+    }
+    on_blocking_pool(&controller, RecoveryController::begin_plugin_boot).await
+}
+
+/// Marks and the ready point belong to the boot the main window claimed.
+fn require_plugin_runtime_window(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() == PLUGIN_RUNTIME_WINDOW {
+        Ok(())
+    } else {
+        Err(format!(
+            "only the {PLUGIN_RUNTIME_WINDOW} window's plugin runtime has a plugin boot"
+        ))
+    }
+}
+
+/// The startup policy and the current boot's decision, for the diagnostics
+/// shell, the safe-boot banner and the plugin page. Claims nothing.
+#[tauri::command]
+pub async fn recovery_startup_get(controller: Controller<'_>) -> Result<StartupStatus, String> {
+    on_blocking_pool(&controller, RecoveryController::startup_status).await
+}
+
+/// One plugin activation started or finished. The renderer awaits the
+/// `started` mark before any of the plugin's code runs.
+#[tauri::command]
+pub async fn recovery_startup_mark(
+    window: tauri::WebviewWindow,
+    controller: Controller<'_>,
+    mark: ActivationMark,
+) -> Result<(), String> {
+    require_plugin_runtime_window(&window)?;
+    on_blocking_pool(&controller, move |controller| {
+        controller.mark_plugin_activation(&mark)
+    })
+    .await?
+}
+
+/// Boot `boot_id` reached its ready point: every admitted plugin activated.
+#[tauri::command]
+pub async fn recovery_startup_finish(
+    window: tauri::WebviewWindow,
+    controller: Controller<'_>,
+    boot_id: String,
+) -> Result<bool, String> {
+    require_plugin_runtime_window(&window)?;
+    on_blocking_pool(&controller, move |controller| {
+        controller.finish_plugin_boot(&boot_id)
+    })
+    .await?
+}
+
+/// A person's change from the diagnostics shell, the safe-boot banner or the
+/// plugin page. `expected_revision` is the policy revision they were shown.
+#[tauri::command]
+pub async fn recovery_startup_apply(
+    controller: Controller<'_>,
+    request: StartupPolicyRequest,
+    expected_revision: Option<u64>,
+) -> Result<StartupPolicy, String> {
+    on_blocking_pool(&controller, move |controller| {
+        let actor = PolicyActor::new(PolicyEntry::Shell, local_account_name(), now_ms());
+        controller
+            .apply_startup_request(&actor, request, expected_revision)
+            .map_err(|error| error.to_string())
+    })
+    .await?
+}
+
+/// Move a startup policy that cannot be trusted aside, so the next boot starts
+/// from an empty policy. Answers where the file went.
+#[tauri::command]
+pub async fn recovery_startup_reset(controller: Controller<'_>) -> Result<Option<String>, String> {
+    on_blocking_pool(&controller, |controller| {
+        controller
+            .set_aside_startup_policy()
+            .map_err(|error| error.to_string())
+    })
+    .await?
+}
+
+/// Record that the next boot skips every user plugin. `Ok` means restarting
+/// now starts without them: either the skip is recorded, or the policy cannot
+/// be trusted, in which case the next boot is minimal and holds every user
+/// plugin anyway.
+pub(crate) fn prepare_safe_restart(controller: &RecoveryController) -> Result<(), String> {
+    let actor = PolicyActor::new(PolicyEntry::Tray, local_account_name(), now_ms());
+    match controller.apply_startup_request(&actor, StartupPolicyRequest::SkipUserPluginsOnce, None)
+    {
+        Ok(_) | Err(StartupPolicyError::Unreadable(_)) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The tray's "Restart in Safe Mode": skip every user plugin on the next boot,
+/// then relaunch. Runs in Rust end to end, so it works while the main WebView
+/// is hung.
+///
+/// The policy write can wait on the lock and fsync, so it runs on its own
+/// thread, never the main thread the tray click arrives on. The relaunch is
+/// `request_restart`: unlike `restart` called on the main thread, it goes
+/// through `ExitRequested` and `Exit`, so the graceful cleanup runs (child
+/// processes torn down, the controller closed, the crash sentinel marked
+/// clean) and the next start is not counted as a crash.
+///
+/// When the skip cannot be recorded the app stays up and says why in a native
+/// dialog: restarting anyway would bring the same plugins back.
+#[cfg(desktop)]
+pub fn restart_in_safe_mode<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    text: crate::tray::dto::TrayRecoveryText,
+) {
+    let app = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("recovery-safe-restart".into())
+        .spawn(move || {
+            use tauri::Manager;
+            let prepared = match app.try_state::<Arc<RecoveryController>>() {
+                Some(controller) => prepare_safe_restart(&controller),
+                None => Err("the recovery controller is not running".to_string()),
+            };
+            match prepared {
+                Ok(()) => app.request_restart(),
+                Err(error) => {
+                    log::error!("recovery: could not prepare the safe-mode restart: {error}");
+                    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+                    app.dialog()
+                        .message(format!("{}\n\n{error}", text.failed_body))
+                        .title(text.failed_title)
+                        .kind(MessageDialogKind::Error)
+                        .show(|_| {});
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        log::error!("recovery: could not start the safe-mode restart: {error}");
+    }
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// The local account name for the audit trail.
+fn local_account_name() -> Option<String> {
+    std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use cognia_observability::recovery::RecoveryMode;
     use tempfile::TempDir;
+
+    #[test]
+    fn a_safe_restart_records_the_skip_before_relaunching() {
+        let dir = TempDir::new().unwrap();
+        let controller = RecoveryController::open(dir.path(), "build-1", "0.1.0");
+        prepare_safe_restart(&controller).unwrap();
+        let status = controller.startup_status();
+        let skip = status
+            .policy
+            .and_then(|policy| policy.skip_user_plugins_once)
+            .expect("skip recorded");
+        assert_eq!(skip.entry, PolicyEntry::Tray);
+        assert!(controller.begin_plugin_boot().skip_user_plugins);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_safe_restart_proceeds_over_an_untrusted_policy() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new().unwrap();
+        let controller = RecoveryController::open(dir.path(), "build-1", "0.1.0");
+        let path = std::path::PathBuf::from(controller.startup_status().path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{ not json").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        // The next boot is minimal: it holds every user plugin without the skip.
+        prepare_safe_restart(&controller).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
+        assert!(controller.begin_plugin_boot().skip_user_plugins);
+    }
+
+    #[test]
+    fn a_safe_restart_that_cannot_record_the_skip_says_why() {
+        let controller = RecoveryController::detached("build-1");
+        assert!(prepare_safe_restart(&controller).is_err());
+    }
+
+    #[test]
+    fn the_cli_plugin_accepts_the_launch_arguments_the_policy_reads() {
+        // `tauri-plugin-cli` refuses an undeclared flag and then forwards no
+        // matches at all, so `--disable-plugins` would also drop the launch's
+        // workspace path. Every flag `LaunchOverrides::from_args` reads must be
+        // declared in the CLI schema.
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        let args = conf["plugins"]["cli"]["args"].as_array().unwrap();
+        let declared = |name: &str| args.iter().find(|arg| arg["name"] == name).cloned();
+        let all = declared("disable-plugins").expect("--disable-plugins is declared");
+        assert_ne!(all["takesValue"], true, "--disable-plugins is a flag");
+        let one = declared("disable-plugin").expect("--disable-plugin is declared");
+        assert_eq!(one["takesValue"], true);
+        assert_eq!(one["multiple"], true, "--disable-plugin may repeat");
+
+        let overrides = cognia_observability::startup_policy::LaunchOverrides::from_args([
+            "cognia",
+            "--disable-plugins",
+            "--disable-plugin",
+            "fault",
+            "--disable-plugin=other",
+        ]);
+        assert!(overrides.disable_all);
+        assert_eq!(overrides.disable, ["fault", "other"]);
+    }
 
     #[test]
     fn every_documented_subsystem_parses() {

@@ -171,7 +171,7 @@ impl PluginEntry {
 
 /// What one audit entry records.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum PolicyChange {
     SkipUserPluginsOnce,
     LaunchOverride {
@@ -606,6 +606,85 @@ impl StartupPolicy {
     }
 }
 
+/// A person's change to the policy, as every entry sends it: the desktop
+/// shell and tray over IPC, `cognia recovery` and `cognia-server recovery`
+/// directly or over the server socket. One shape, one [`StartupPolicy::apply`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "action")]
+pub enum StartupPolicyRequest {
+    SkipUserPluginsOnce,
+    #[serde(rename_all = "camelCase")]
+    SkipPluginOnce {
+        plugin_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        package_digest: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Quarantine {
+        plugin_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        package_digest: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Release { plugin_id: String },
+    EnterSafeBoot,
+    LeaveSafeBoot,
+    ResumeReplays,
+}
+
+impl StartupPolicy {
+    /// Apply a person's request. Returns whether the policy changed; a request
+    /// that is already satisfied changes nothing and is not an error, except a
+    /// release of a plugin that holds nothing.
+    pub fn apply(
+        &mut self,
+        actor: &PolicyActor,
+        request: StartupPolicyRequest,
+    ) -> Result<bool, PolicyRequestError> {
+        match request {
+            StartupPolicyRequest::SkipUserPluginsOnce => Ok(self.skip_user_plugins_once(actor)),
+            StartupPolicyRequest::SkipPluginOnce {
+                plugin_id,
+                version,
+                package_digest,
+            } => self.skip_plugin_once(
+                actor,
+                &plugin_id,
+                PluginFacts {
+                    version,
+                    package_digest,
+                },
+                "recovery.operator",
+            ),
+            StartupPolicyRequest::Quarantine {
+                plugin_id,
+                version,
+                package_digest,
+            } => self.quarantine(
+                actor,
+                &plugin_id,
+                PluginFacts {
+                    version,
+                    package_digest,
+                },
+                "recovery.operator",
+            ),
+            StartupPolicyRequest::Release { plugin_id } => {
+                self.release(actor, &plugin_id).map(|()| true)
+            }
+            StartupPolicyRequest::EnterSafeBoot => {
+                Ok(self.enter_safe_boot(actor, SafeBootReason::Operator))
+            }
+            StartupPolicyRequest::LeaveSafeBoot => Ok(self.leave_safe_boot(actor)),
+            StartupPolicyRequest::ResumeReplays => Ok(self.resume_replays(actor)),
+        }
+    }
+}
+
 fn require_id(plugin_id: &str) -> Result<(), PolicyRequestError> {
     if plugin_id.trim().is_empty() {
         Err(PolicyRequestError::EmptyPluginId)
@@ -655,6 +734,11 @@ impl LaunchOverrides {
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             let arg = arg.as_ref();
+            // Everything after `--` is positional (the workspace path), as
+            // the desktop's argument parser reads it.
+            if arg == "--" {
+                break;
+            }
             if arg == "--disable-plugins" {
                 overrides.disable_all = true;
             } else if arg == "--disable-plugin" {
@@ -730,7 +814,7 @@ pub struct SkippedPlugin {
 
 /// Why the policy file could not be trusted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum UnreadableReason {
     Io { message: String },
     Parse { message: String },
@@ -1118,6 +1202,10 @@ mod tests {
         let all = LaunchOverrides::from_args(["--disable-plugins"]);
         let decision = policy.claim_for_boot("boot-3", &all, T0);
         assert_eq!(decision.skip_user_plugins_reason, Some(SkipReason::LaunchArg));
+
+        // After `--` every argument is positional, as the desktop parser reads it.
+        let positional = LaunchOverrides::from_args(["cognia", "--", "--disable-plugins"]);
+        assert!(positional.is_empty());
     }
 
     #[test]
@@ -1231,6 +1319,45 @@ mod tests {
     }
 
     #[test]
+    fn requests_arrive_in_one_wire_shape_and_apply_through_one_function() {
+        let request: StartupPolicyRequest = serde_json::from_value(serde_json::json!({
+            "action": "quarantine",
+            "pluginId": "fault",
+            "version": "1.0.0"
+        }))
+        .unwrap();
+        let mut policy = StartupPolicy::default();
+        assert!(policy.apply(&person(T0), request).unwrap());
+        let hold = policy.hold("fault").unwrap();
+        assert_eq!(hold.state, PluginHoldState::Quarantined);
+        assert_eq!(hold.reason_code, "recovery.operator");
+
+        for (wire, changed) in [
+            (serde_json::json!({ "action": "skipUserPluginsOnce" }), true),
+            (serde_json::json!({ "action": "enterSafeBoot" }), true),
+            (serde_json::json!({ "action": "resumeReplays" }), true),
+            (serde_json::json!({ "action": "resumeReplays" }), false),
+            (serde_json::json!({ "action": "leaveSafeBoot" }), true),
+            (serde_json::json!({ "action": "release", "pluginId": "fault" }), true),
+        ] {
+            let request: StartupPolicyRequest = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(policy.apply(&person(T0), request).unwrap(), changed, "{wire}");
+        }
+        assert!(policy
+            .apply(
+                &person(T0),
+                StartupPolicyRequest::Release {
+                    plugin_id: "fault".into()
+                }
+            )
+            .is_err());
+        assert!(serde_json::from_value::<StartupPolicyRequest>(
+            serde_json::json!({ "action": "deleteEverything" })
+        )
+        .is_err());
+    }
+
+    #[test]
     fn the_decision_serializes_for_the_renderer() {
         let mut policy = StartupPolicy::default();
         policy.record_suspect(T0, "fault", facts("1.0.0"), "r");
@@ -1243,5 +1370,36 @@ mod tests {
         assert_eq!(json["plugins"][0]["pluginId"], "fault");
         assert_eq!(json["plugins"][0]["state"], "skipOnce");
         assert!(json.get("unreadable").is_none());
+    }
+
+    #[test]
+    fn tagged_variants_spell_their_fields_in_camel_case() {
+        // `rename_all` on an enum renames variants only; the fields inside a
+        // struct variant need `rename_all_fields`, or they reach the renderer
+        // and the audit file in snake_case.
+        let reason = serde_json::to_value(UnreadableReason::WrongOwner {
+            file_uid: 0,
+            expected_uid: 501,
+        })
+        .unwrap();
+        assert_eq!(
+            reason,
+            serde_json::json!({ "kind": "wrongOwner", "fileUid": 0, "expectedUid": 501 })
+        );
+        let change = serde_json::to_value(PolicyChange::LaunchOverride {
+            disable_all: true,
+            plugin_ids: vec!["fault".into()],
+        })
+        .unwrap();
+        assert_eq!(
+            change,
+            serde_json::json!({ "kind": "launchOverride", "disableAll": true, "pluginIds": ["fault"] })
+        );
+        let consumed = serde_json::to_value(PolicyChange::OneShotsConsumed {
+            user_plugins: true,
+            plugin_ids: vec![],
+        })
+        .unwrap();
+        assert_eq!(consumed["userPlugins"], true);
     }
 }

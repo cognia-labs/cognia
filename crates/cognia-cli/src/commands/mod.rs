@@ -24,6 +24,7 @@ pub(crate) mod new;
 pub(crate) mod open;
 pub(crate) mod pack_sign;
 pub(crate) mod pack_verify;
+pub(crate) mod recovery;
 pub(crate) mod release_key;
 pub(crate) mod release_verify;
 pub(crate) mod reload;

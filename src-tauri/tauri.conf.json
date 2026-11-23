@@ -141,6 +141,16 @@
         {
           "name": "autostart",
           "description": "Set by the launch-at-login entry; in always-on host mode the app starts hidden"
+        },
+        {
+          "name": "disable-plugins",
+          "description": "Skip every plugin that is not built in, for this launch only"
+        },
+        {
+          "name": "disable-plugin",
+          "takesValue": true,
+          "multiple": true,
+          "description": "Skip one plugin by id, for this launch only; repeat for more"
         }
       ]
     },

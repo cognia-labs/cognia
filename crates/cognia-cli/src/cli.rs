@@ -163,6 +163,59 @@ pub(crate) enum TopCommand {
         #[arg(value_enum)]
         shell: clap_complete::Shell,
     },
+    /// Hold plugins or turn on safe boot for the desktop app's next start
+    /// (ADR-0260). Writes the startup policy directly, so it works while the
+    /// app is closed or stuck in a crash loop.
+    Recovery {
+        /// Directory that holds `startup-policy.json` (default: the desktop
+        /// app's `diagnostics/recovery` directory).
+        #[arg(long, env = "COGNIA_RECOVERY_DIR", global = true)]
+        dir: Option<PathBuf>,
+        /// Only apply when the policy is still at this revision (as `status`
+        /// showed it).
+        #[arg(long, global = true)]
+        expected_revision: Option<u64>,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Human, global = true)]
+        format: OutputFormat,
+        #[command(subcommand)]
+        command: RecoveryCommand,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum RecoveryCommand {
+    /// Show what the next start holds back, the plugin holds and recent changes.
+    Status,
+    /// Skip every user plugin (`--all`) or one plugin on the next start only.
+    Skip {
+        /// Plugin to skip once.
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        plugin_id: Option<String>,
+        /// Skip every plugin that is not built in.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Quarantine a plugin until it is released (also confirms a pending one).
+    Quarantine { plugin_id: String },
+    /// Release a plugin from any hold.
+    Release { plugin_id: String },
+    /// Turn safe boot on or off. Safe boot skips every user plugin and holds
+    /// interrupted work until it is turned off.
+    SafeBoot {
+        #[arg(value_enum)]
+        state: SwitchState,
+    },
+    /// Let interrupted work that safe boot is holding run again.
+    ResumeTasks,
+    /// Move a startup policy that cannot be trusted aside. Refuses a readable
+    /// policy: change that one with `release` or `safe-boot off`.
+    Reset,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum SwitchState {
+    On,
+    Off,
 }
 
 /// Surface selectors for `cognia open` — at most one may be given.
@@ -1394,6 +1447,41 @@ pub(crate) fn dispatch_plugin(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_command_tree_is_well_formed() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn recovery_options_parse_before_or_after_the_subcommand() {
+        let cli = Cli::try_parse_from([
+            "cognia",
+            "recovery",
+            "--dir",
+            "/tmp/policy",
+            "quarantine",
+            "fault",
+            "--expected-revision",
+            "4",
+        ])
+        .expect("parses");
+        let TopCommand::Recovery {
+            dir,
+            expected_revision,
+            command: RecoveryCommand::Quarantine { plugin_id },
+            ..
+        } = cli.command
+        else {
+            panic!("not a recovery quarantine");
+        };
+        assert_eq!(dir.as_deref(), Some(std::path::Path::new("/tmp/policy")));
+        assert_eq!(expected_revision, Some(4));
+        assert_eq!(plugin_id, "fault");
+        assert!(Cli::try_parse_from(["cognia", "recovery", "skip"]).is_err());
+        assert!(Cli::try_parse_from(["cognia", "recovery", "skip", "a", "--all"]).is_err());
+    }
 
     #[test]
     fn remote_delete_takes_a_deletion_credential_with_its_tenant_and_project() {

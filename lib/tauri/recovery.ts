@@ -3,10 +3,17 @@
 import { invoke } from "@tauri-apps/api/core"
 
 import {
+  holdEverything,
   isRecoverySubsystem,
+  isStartupDecision,
+  type ActivationMark,
   type RecoveryBoot,
   type RecoveryStateV1,
   type RecoverySubsystem,
+  type StartupDecision,
+  type StartupPolicy,
+  type StartupPolicyRequest,
+  type StartupStatus,
 } from "@cognia/logging"
 import { isTauri } from "@/lib/tauri"
 import {
@@ -32,6 +39,12 @@ export const RECOVERY_STATE_COMMAND = "recovery_state_get"
 export const RECOVERY_CHECKPOINT_COMMAND = "recovery_checkpoint_record"
 export const RECOVERY_RETRY_COMMAND = "recovery_retry"
 export const RECOVERY_HEARTBEAT_COMMAND = "recovery_heartbeat"
+export const RECOVERY_STARTUP_BEGIN_COMMAND = "recovery_startup_begin"
+export const RECOVERY_STARTUP_GET_COMMAND = "recovery_startup_get"
+export const RECOVERY_STARTUP_MARK_COMMAND = "recovery_startup_mark"
+export const RECOVERY_STARTUP_FINISH_COMMAND = "recovery_startup_finish"
+export const RECOVERY_STARTUP_APPLY_COMMAND = "recovery_startup_apply"
+export const RECOVERY_STARTUP_RESET_COMMAND = "recovery_startup_reset"
 
 export type RecoveryRetryAction = "retry" | "keep-disabled"
 
@@ -149,4 +162,81 @@ export async function isSafeModeRuntimeAvailable(): Promise<boolean> {
   if (!isTauri()) return false
   const boot = await getRecoveryBoot()
   return boot !== null
+}
+
+/**
+ * Claim this plugin boot's startup decision (ADR-0260): which plugins it must
+ * skip and whether boot replays are held. The plugin runtime calls it once per
+ * boot, before any plugin code runs; a renderer reload is a new boot.
+ *
+ * `null` means this host has no startup policy (web and mobile shells): admit
+ * everything. On the desktop a failed call or an answer of a shape this build
+ * does not know is never read as "hold nothing": it becomes the minimal
+ * decision, which holds every user plugin and every replay.
+ */
+export async function beginStartupBoot(): Promise<StartupDecision | null> {
+  if (!isTauri()) return null
+  let answer: unknown
+  try {
+    answer = await invoke<unknown>(RECOVERY_STARTUP_BEGIN_COMMAND)
+  } catch (error) {
+    console.warn(`[recovery] ${RECOVERY_STARTUP_BEGIN_COMMAND} failed`, error)
+    return holdEverything()
+  }
+  if (isStartupDecision(answer)) return answer
+  console.warn(`[recovery] ${RECOVERY_STARTUP_BEGIN_COMMAND} answered an unknown shape`)
+  return holdEverything()
+}
+
+/** The startup policy and the current boot's decision. Claims nothing. */
+export function getStartupStatus(): Promise<StartupStatus | null> {
+  return call<StartupStatus>(RECOVERY_STARTUP_GET_COMMAND)
+}
+
+/**
+ * File one activation mark. The plugin runtime awaits the `started` mark
+ * before the plugin's code runs, so a crash inside it is attributed to the
+ * plugin. Rejects when the mark could not be written: the caller decides
+ * whether to run a plugin it could not mark. A decision no boot claimed (empty
+ * `bootId`) files nothing.
+ */
+export async function markPluginActivation(mark: ActivationMark): Promise<void> {
+  if (!isTauri() || mark.bootId === "") return
+  await invoke<void>(RECOVERY_STARTUP_MARK_COMMAND, { mark })
+}
+
+/**
+ * Report that boot `bootId` reached its ready point: every admitted plugin
+ * activated. Consumes the one-shot skips that boot claimed. Answers whether
+ * anything was consumed.
+ */
+export async function finishStartupBoot(bootId: string): Promise<boolean | null> {
+  if (bootId === "") return null
+  return call<boolean>(RECOVERY_STARTUP_FINISH_COMMAND, { bootId })
+}
+
+/**
+ * A person's change to the startup policy. `expectedRevision` is the revision
+ * they were shown; a newer one on disk rejects with a conflict. Rejects on any
+ * failure so the surface can say it did not apply.
+ */
+export async function applyStartupPolicy(
+  request: StartupPolicyRequest,
+  expectedRevision?: number
+): Promise<StartupPolicy | null> {
+  if (!isTauri()) return null
+  return invoke<StartupPolicy>(RECOVERY_STARTUP_APPLY_COMMAND, {
+    request,
+    expectedRevision: expectedRevision ?? null,
+  })
+}
+
+/**
+ * Move a startup policy that cannot be trusted aside so the next boot starts
+ * from an empty one. Answers where the old file went (`null` when there was
+ * none). Rejects on failure.
+ */
+export async function resetStartupPolicy(): Promise<string | null> {
+  if (!isTauri()) return null
+  return invoke<string | null>(RECOVERY_STARTUP_RESET_COMMAND)
 }

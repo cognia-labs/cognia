@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 
 use crate::startup_policy::{
     attribute_failed_boot, latest_boot_id, ActivationMark, LaunchOverrides, PluginHoldState,
-    PolicyRequestError, StartupDecision, StartupPolicy, UnreadableReason,
+    PolicyActor, PolicyRequestError, StartupDecision, StartupPolicy, StartupPolicyRequest,
+    UnreadableReason,
 };
 
 pub const POLICY_FILE: &str = "startup-policy.json";
@@ -48,6 +49,11 @@ pub enum StartupPolicyError {
     RevisionConflict { expected: u64, current: u64 },
     #[error(transparent)]
     Request(#[from] PolicyRequestError),
+    /// Set-aside is a repair for a file that cannot be trusted. A readable
+    /// policy holds what people decided; it changes through requests, each
+    /// audited, never by being moved away.
+    #[error("startup policy is readable; release holds or leave safe boot instead of resetting it")]
+    Trusted,
 }
 
 fn io_error(path: &Path, source: std::io::Error) -> StartupPolicyError {
@@ -155,12 +161,15 @@ impl StartupPolicyStore {
 
     /// Move an untrusted policy file aside so the next boot starts from an
     /// empty policy. A person's repair action, never automatic. Returns where
-    /// the file went, or `None` when there was nothing to move.
+    /// the file went, or `None` when there was nothing to move. A readable
+    /// policy is refused ([`StartupPolicyError::Trusted`]).
     pub fn set_aside(&self, at: i64) -> Result<Option<PathBuf>, StartupPolicyError> {
         let _lock = self.lock()?;
         let path = self.path();
-        if !path.exists() {
-            return Ok(None);
+        match self.load() {
+            PolicyLoad::Missing => return Ok(None),
+            PolicyLoad::Loaded(_) => return Err(StartupPolicyError::Trusted),
+            PolicyLoad::Unreadable(_) => {}
         }
         let target = self.dir.join(format!("{POLICY_FILE}.set-aside-{at}"));
         fs::rename(&path, &target).map_err(|error| io_error(&path, error))?;
@@ -206,8 +215,8 @@ impl StartupPolicyStore {
                 self.own(&file, &path)?;
                 file
             }
-            // A lock file another account created: a shared lock on a
-            // read-only descriptor still excludes it.
+            // A lock file another account created: an exclusive `try_lock`
+            // works on a read-only descriptor too.
             Err(error) if error.kind() == ErrorKind::PermissionDenied => {
                 File::open(&path).map_err(|error| io_error(&path, error))?
             }
@@ -404,7 +413,9 @@ impl StartupPolicyRuntime {
     }
 
     /// Record the unfinished activations of `boot_id` (or of the last boot in
-    /// the log) as suspects.
+    /// the log) as suspects, then start the log over. A failed boot is blamed
+    /// once: a second failure before the next boot begins, or an unclean exit
+    /// right after, finds no marks to blame again.
     pub fn attribute_failed_boot(
         &self,
         boot_id: Option<&str>,
@@ -415,11 +426,18 @@ impl StartupPolicyRuntime {
             return Ok(Vec::new());
         };
         let boot_id = boot_id.to_string();
-        self.store
+        let held = self
+            .store
             .update(None, |policy| {
                 Ok(attribute_failed_boot(policy, &marks, &boot_id, at))
             })
-            .map(|(held, _)| held)
+            .map(|(held, _)| held)?;
+        if let Err(error) = self.log.reset() {
+            // The suspects are recorded; only the protection against blaming
+            // the same boot twice is lost.
+            log::warn!("startup policy: clearing the attributed activation log failed: {error}");
+        }
+        Ok(held)
     }
 
     /// The decision for `boot_id`. An untrusted policy yields the minimal
@@ -459,6 +477,74 @@ impl StartupPolicyRuntime {
             .update(None, |policy| Ok(policy.consume_boot(boot_id, at)))
             .map(|(consumed, _)| consumed)
     }
+
+    /// Apply a person's request. `expected_revision` makes it conditional on
+    /// the policy they were shown. Answers the policy and whether the request
+    /// changed it.
+    pub fn apply(
+        &self,
+        actor: &PolicyActor,
+        request: StartupPolicyRequest,
+        expected_revision: Option<u64>,
+    ) -> Result<AppliedRequest, StartupPolicyError> {
+        self.store
+            .update(expected_revision, |policy| policy.apply(actor, request))
+            .map(|(changed, policy)| AppliedRequest { policy, changed })
+    }
+
+    /// Move an untrusted policy aside (a person's repair action).
+    pub fn set_aside(&self, at: i64) -> Result<Option<PathBuf>, StartupPolicyError> {
+        self.store.set_aside(at)
+    }
+
+    /// What a status reader shows: the policy (or why it cannot be trusted)
+    /// and the decision `boot_id` holds, without claiming anything.
+    pub fn status(&self, boot_id: Option<&str>, overrides: &LaunchOverrides) -> StartupStatus {
+        let boot = boot_id.unwrap_or("");
+        match self.store.load() {
+            PolicyLoad::Unreadable(reason) => StartupStatus {
+                boot_id: boot_id.map(str::to_string),
+                decision: StartupDecision::minimal(boot, reason.clone(), overrides),
+                policy: None,
+                unreadable: Some(reason),
+                path: self.store.path().display().to_string(),
+            },
+            load => {
+                let policy = load.into_policy().unwrap_or_default();
+                StartupStatus {
+                    boot_id: boot_id.map(str::to_string),
+                    decision: policy.decision(boot, overrides),
+                    policy: Some(policy),
+                    unreadable: None,
+                    path: self.store.path().display().to_string(),
+                }
+            }
+        }
+    }
+}
+
+/// The outcome of a person's request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppliedRequest {
+    pub policy: StartupPolicy,
+    /// `false` when the request asked for what already held (no write).
+    pub changed: bool,
+}
+
+/// A read of the startup policy for a status surface.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupStatus {
+    /// The boot the decision describes, when one has begun.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub boot_id: Option<String>,
+    pub decision: StartupDecision,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy: Option<StartupPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<UnreadableReason>,
+    /// Where the policy lives, for the repair command a status surface shows.
+    pub path: String,
 }
 
 #[cfg(test)]
@@ -694,15 +780,110 @@ mod tests {
         runtime.mark(&mark("boot-1", "a", ActivationPhase::Started)).unwrap();
         runtime.mark(&mark("boot-1", "a", ActivationPhase::Finished)).unwrap();
         runtime.mark(&mark("boot-2", "hang", ActivationPhase::Started)).unwrap();
-        assert!(runtime
-            .attribute_failed_boot(Some("boot-1"), T0)
-            .unwrap()
-            .is_empty());
+        runtime.mark(&mark("boot-2", "b", ActivationPhase::Started)).unwrap();
+        runtime.mark(&mark("boot-2", "b", ActivationPhase::Finished)).unwrap();
         assert_eq!(
             runtime.attribute_failed_boot(Some("boot-2"), T0).unwrap(),
-            vec![("hang".to_string(), PluginHoldState::SkipOnce)]
+            vec![("hang".to_string(), PluginHoldState::SkipOnce)],
+            "only boot-2's unfinished activation is blamed"
         );
         assert!(runtime.attribute_failed_boot(None, T0).is_ok());
+    }
+
+    #[test]
+    fn one_failed_boot_is_blamed_once() {
+        let dir = TempDir::new().unwrap();
+        let runtime = StartupPolicyRuntime::new(dir.path());
+        runtime.mark(&mark("boot-1", "hang", ActivationPhase::Started)).unwrap();
+        assert_eq!(
+            runtime.attribute_failed_boot(Some("boot-1"), T0).unwrap(),
+            vec![("hang".to_string(), PluginHoldState::SkipOnce)]
+        );
+        // A second failure before another boot began (a reload that never
+        // reached the plugin runtime) finds nothing more to blame.
+        assert!(runtime
+            .attribute_failed_boot(Some("boot-1"), T0 + 1)
+            .unwrap()
+            .is_empty());
+        // Neither does the next process after an unclean exit.
+        assert!(runtime.begin_process(true, T0 + 2).unwrap().is_empty());
+        let PolicyLoad::Loaded(policy) = runtime.store().load() else {
+            panic!("policy written");
+        };
+        assert_eq!(policy.hold("hang").unwrap().state, PluginHoldState::SkipOnce);
+        assert_eq!(policy.plugins["hang"].suspect_at, vec![T0]);
+    }
+
+    #[test]
+    fn only_an_untrusted_policy_is_set_aside() {
+        let dir = TempDir::new().unwrap();
+        let runtime = StartupPolicyRuntime::new(dir.path());
+        assert_eq!(runtime.set_aside(T0).unwrap(), None, "nothing to move");
+        runtime
+            .apply(&person(T0), StartupPolicyRequest::EnterSafeBoot, None)
+            .unwrap();
+        assert!(matches!(
+            runtime.set_aside(T0),
+            Err(StartupPolicyError::Trusted)
+        ));
+        assert!(matches!(runtime.store().load(), PolicyLoad::Loaded(_)));
+    }
+
+    #[test]
+    fn a_request_says_whether_it_changed_the_policy() {
+        let dir = TempDir::new().unwrap();
+        let runtime = StartupPolicyRuntime::new(dir.path());
+        let first = runtime
+            .apply(&person(T0), StartupPolicyRequest::EnterSafeBoot, None)
+            .unwrap();
+        assert!(first.changed);
+        let again = runtime
+            .apply(&person(T0 + 1), StartupPolicyRequest::EnterSafeBoot, None)
+            .unwrap();
+        assert!(!again.changed);
+        assert_eq!(again.policy.revision, first.policy.revision);
+    }
+
+    #[test]
+    fn status_reads_without_claiming_and_names_an_untrusted_file() {
+        let dir = TempDir::new().unwrap();
+        let runtime = StartupPolicyRuntime::new(dir.path());
+        runtime
+            .apply(
+                &person(T0),
+                StartupPolicyRequest::SkipUserPluginsOnce,
+                Some(0),
+            )
+            .unwrap();
+        let status = runtime.status(None, &LaunchOverrides::default());
+        assert!(status.decision.skip_user_plugins);
+        assert_eq!(
+            status
+                .policy
+                .as_ref()
+                .and_then(|policy| policy.skip_user_plugins_once.as_ref())
+                .and_then(|skip| skip.claimed_by.clone()),
+            None,
+            "a status read claims nothing"
+        );
+        assert!(status.path.ends_with(POLICY_FILE));
+        let json = serde_json::to_value(&status).unwrap();
+        assert!(json.get("bootId").is_none());
+        assert_eq!(json["decision"]["skipUserPlugins"], true);
+
+        write_private(&runtime.store().path(), r#"{"revision":"one"}"#);
+        let status = runtime.status(Some("boot-1"), &LaunchOverrides::default());
+        assert!(status.policy.is_none());
+        assert!(matches!(status.unreadable, Some(UnreadableReason::Parse { .. })));
+        assert_eq!(
+            status.decision.mode,
+            crate::startup_policy::StartupMode::Minimal
+        );
+        assert!(runtime.set_aside(T0).unwrap().is_some());
+        assert!(runtime
+            .status(None, &LaunchOverrides::default())
+            .unreadable
+            .is_none());
     }
 
     fn write_private(path: &Path, contents: &str) {

@@ -156,6 +156,12 @@ describe("useSyncTrayToRust", () => {
     const dto = (menuCall![1] as { items: Array<{ id: string; label: string }> }).items
     const showItem = dto.find((d) => d.id === "tray.show")
     expect(showItem?.label).toBe("Show / hide window")
+    // ADR-0260: Rust owns the safe-mode restart item and takes only its text.
+    expect((menuCall![1] as { recovery?: unknown }).recovery).toEqual({
+      label: "Restart in Safe Mode",
+      failedTitle: "Could not restart in Safe Mode",
+      failedBody: expect.stringContaining("cognia recovery skip --all"),
+    })
     // Must not have leaked the raw key through. Separators have no label.
     for (const item of dto) {
       if (typeof item.label !== "string") continue

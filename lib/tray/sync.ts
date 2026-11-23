@@ -25,7 +25,7 @@ import { useTrayStateSnapshot } from "./state-snapshot"
 import { useTrayTitle } from "./title"
 import { deriveTrayTooltip } from "./tooltip"
 import { usageShortText, usageTooltipFragment } from "./usage-format"
-import type { TrayStateSnapshot, TrayUsageMeterSummary } from "./types"
+import type { TrayRecoveryText, TrayStateSnapshot, TrayUsageMeterSummary } from "./types"
 
 const PUSH_DEBOUNCE_MS = 150
 
@@ -174,7 +174,15 @@ export function useSyncTrayToRust(): void {
         snapshot,
         display,
       })
-      void invoke<TraySetMenuReport | null>("tray_set_menu", { items: dto }).then(
+      // ADR-0260: Rust owns the "Restart in Safe Mode" item and its click (it
+      // must work while this WebView is hung) and only takes the translated
+      // text of the item and of its failure dialog from here.
+      const recovery: TrayRecoveryText = {
+        label: resilientT("tray.restartSafeMode"),
+        failedTitle: resilientT("tray.restartSafeModeFailedTitle"),
+        failedBody: resilientT("tray.restartSafeModeFailedBody"),
+      }
+      void invoke<TraySetMenuReport | null>("tray_set_menu", { items: dto, recovery }).then(
         (report) => {
           const skipped = report && Array.isArray(report.skipped) ? report.skipped : []
           const issue = skipped.length > 0 ? `skipped:${JSON.stringify(skipped)}` : null

@@ -13,6 +13,11 @@ use crate::recovery::{
 };
 use crate::recovery_store::RecoveryStore;
 use crate::spool::{FileSpool, SpoolLimits};
+use crate::startup_policy::{
+    ActivationMark, LaunchOverrides, PluginHoldState, PolicyActor, StartupDecision, StartupPolicy,
+    StartupPolicyRequest,
+};
+use crate::startup_policy_store::{StartupPolicyError, StartupPolicyRuntime, StartupStatus};
 use crate::writer::{EventRequest, ObservabilityWriter, WriterIdentity};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -62,6 +67,14 @@ pub struct RecoveryController {
     store: Option<RecoveryStore>,
     writer: Option<ObservabilityWriter>,
     build_id: String,
+    /// ADR-0260: what each plugin boot holds back. `None` when there is no
+    /// diagnostics directory; boots then hold nothing, truthfully.
+    startup: Option<StartupPolicyRuntime>,
+    /// `--disable-plugins` / `--disable-plugin <id>` of this process.
+    launch: Mutex<LaunchOverrides>,
+    /// The main window's current plugin boot. A renderer reload begins a new
+    /// one; a renderer failure blames the unfinished activations of this one.
+    plugin_boot: Mutex<Option<String>>,
 }
 
 impl std::fmt::Debug for RecoveryController {
@@ -89,6 +102,9 @@ impl RecoveryController {
             store: None,
             writer: None,
             build_id,
+            startup: None,
+            launch: Mutex::new(LaunchOverrides::default()),
+            plugin_boot: Mutex::new(None),
         }
     }
 
@@ -97,7 +113,7 @@ impl RecoveryController {
     pub fn open(dir: &std::path::Path, build_id: impl Into<String>, app_version: &str) -> Self {
         let build_id = build_id.into();
         let at = now_ms();
-        let store = RecoveryStore::new(dir.join("recovery"));
+        let store = RecoveryStore::new(super::recovery_state_dir(dir));
         let state = store.load(&build_id, at);
 
         let writer = FileSpool::open(dir.join("spool").join("tauri"), SpoolLimits::default())
@@ -123,6 +139,9 @@ impl RecoveryController {
             store: Some(store),
             writer,
             build_id,
+            startup: Some(StartupPolicyRuntime::new(super::recovery_state_dir(dir))),
+            launch: Mutex::new(LaunchOverrides::default()),
+            plugin_boot: Mutex::new(None),
         };
         controller.persist();
         controller
@@ -232,6 +251,13 @@ impl RecoveryController {
             details,
         );
 
+        if let Some(startup) = &self.startup {
+            match startup.begin_process(previous_session_unhealthy, now_ms()) {
+                Ok(held) => self.audit_suspects(&held),
+                Err(error) => log::warn!("recovery: attributing the previous run failed: {error}"),
+            }
+        }
+
         RecoveryBoot {
             requires_safe_shell: mode == RecoveryMode::Safe,
             mode,
@@ -252,6 +278,10 @@ impl RecoveryController {
     }
 
     pub fn record_renderer_failure(&self) -> RendererAction {
+        // Persist the blame before acting on the failure: the reload that
+        // follows begins a new plugin boot, and that boot must already see the
+        // suspect held.
+        self.attribute_current_plugin_boot();
         let action = self.with_state(|state| state.record_renderer_failure(now_ms()));
         self.persist();
 
@@ -362,6 +392,177 @@ impl RecoveryController {
         self.snapshot()
     }
 
+    fn audit_suspects(&self, held: &[(String, PluginHoldState)]) {
+        for (plugin_id, state) in held {
+            let mut details = Map::new();
+            details.insert("pluginId".into(), Value::from(plugin_id.clone()));
+            details.insert(
+                "hold".into(),
+                serde_json::to_value(state).unwrap_or(Value::Null),
+            );
+            self.audit(
+                "recovery.startup.suspect",
+                ObservabilitySeverity::Warn,
+                "Plugin held after a failed boot",
+                details,
+            );
+        }
+    }
+
+    fn current_plugin_boot(&self) -> Option<String> {
+        self.plugin_boot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Blame the current plugin boot's unfinished activations, then forget
+    /// the boot: a second failure before the next boot begins (a reload that
+    /// never reached the plugin runtime, or the diagnostics shell, which loads
+    /// no plugins) has nothing of its own to blame.
+    fn attribute_current_plugin_boot(&self) {
+        let boot = self
+            .plugin_boot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        let (Some(startup), Some(boot)) = (&self.startup, boot) else {
+            return;
+        };
+        match startup.attribute_failed_boot(Some(&boot), now_ms()) {
+            Ok(held) => self.audit_suspects(&held),
+            Err(error) => log::warn!("recovery: attributing plugin boot {boot} failed: {error}"),
+        }
+    }
+
+    /// This process's launch overrides. Called once during setup.
+    pub fn set_launch_overrides(&self, overrides: LaunchOverrides) {
+        *self
+            .launch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = overrides;
+    }
+
+    fn launch_overrides(&self) -> LaunchOverrides {
+        self.launch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// The main window's plugin runtime is about to load plugins: decide what
+    /// this boot holds back and claim its one-shots.
+    pub fn begin_plugin_boot(&self) -> StartupDecision {
+        let boot_id = uuid::Uuid::new_v4().to_string();
+        let overrides = self.launch_overrides();
+        let decision = match &self.startup {
+            Some(startup) => startup.begin_boot(&boot_id, &overrides, now_ms()),
+            None => StartupPolicy::default().decision(&boot_id, &overrides),
+        };
+        *self
+            .plugin_boot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(boot_id);
+        if decision.skip_user_plugins || !decision.plugins.is_empty() || decision.replays_held {
+            let mut details = Map::new();
+            details.insert(
+                "mode".into(),
+                serde_json::to_value(decision.mode).unwrap_or(Value::Null),
+            );
+            details.insert("skipUserPlugins".into(), Value::from(decision.skip_user_plugins));
+            details.insert("heldPlugins".into(), Value::from(decision.plugins.len()));
+            details.insert("replaysHeld".into(), Value::from(decision.replays_held));
+            self.audit(
+                "recovery.startup.held",
+                ObservabilitySeverity::Warn,
+                "Plugin boot began with holds",
+                details,
+            );
+        }
+        decision
+    }
+
+    /// The current boot's decision and the policy, without claiming anything.
+    pub fn startup_status(&self) -> StartupStatus {
+        let boot = self.current_plugin_boot();
+        let overrides = self.launch_overrides();
+        match &self.startup {
+            Some(startup) => startup.status(boot.as_deref(), &overrides),
+            None => StartupStatus {
+                decision: StartupPolicy::default().decision(boot.as_deref().unwrap_or(""), &overrides),
+                boot_id: boot,
+                policy: None,
+                unreadable: None,
+                path: String::new(),
+            },
+        }
+    }
+
+    /// One plugin activation started or finished.
+    pub fn mark_plugin_activation(&self, mark: &ActivationMark) -> Result<(), String> {
+        match &self.startup {
+            Some(startup) => startup
+                .mark(mark)
+                .map_err(|error| format!("activation mark failed: {error}")),
+            None => Ok(()),
+        }
+    }
+
+    /// Boot `boot_id` reached its ready point: consume the one-shots it
+    /// claimed.
+    pub fn finish_plugin_boot(&self, boot_id: &str) -> Result<bool, String> {
+        match &self.startup {
+            Some(startup) => startup
+                .reached_ready(boot_id, now_ms())
+                .map_err(|error| error.to_string()),
+            None => Ok(false),
+        }
+    }
+
+    /// A person's change to the startup policy.
+    pub fn apply_startup_request(
+        &self,
+        actor: &PolicyActor,
+        request: StartupPolicyRequest,
+        expected_revision: Option<u64>,
+    ) -> Result<StartupPolicy, StartupPolicyError> {
+        let Some(startup) = &self.startup else {
+            return Err(StartupPolicyError::Io {
+                path: String::new(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "no diagnostics directory on this machine",
+                ),
+            });
+        };
+        let applied = startup.apply(actor, request.clone(), expected_revision)?;
+        if applied.changed {
+            let mut details = Map::new();
+            details.insert(
+                "request".into(),
+                serde_json::to_value(&request).unwrap_or(Value::Null),
+            );
+            details.insert("revision".into(), Value::from(applied.policy.revision));
+            self.audit(
+                "recovery.startup.changed",
+                ObservabilitySeverity::Warn,
+                "Startup policy changed by a person",
+                details,
+            );
+        }
+        Ok(applied.policy)
+    }
+
+    /// Move an untrusted startup policy aside (a person's repair action).
+    pub fn set_aside_startup_policy(&self) -> Result<Option<String>, StartupPolicyError> {
+        match &self.startup {
+            Some(startup) => startup
+                .set_aside(now_ms())
+                .map(|path| path.map(|path| path.display().to_string())),
+            None => Ok(None),
+        }
+    }
+
     /// Flush the audit spool. Called on graceful shutdown.
     pub fn close(&self) {
         if let Some(writer) = &self.writer {
@@ -409,6 +610,9 @@ mod tests {
             store: Some(RecoveryStore::new(dir.path())),
             writer: None,
             build_id: "build-1".into(),
+            startup: None,
+            launch: Mutex::new(LaunchOverrides::default()),
+            plugin_boot: Mutex::new(None),
         });
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
         let workers: Vec<_> = (0..8)
@@ -696,6 +900,134 @@ mod tests {
         assert!(dir.path().join("installation-id").exists());
         assert!(first.is_operational());
         assert!(second.is_operational());
+    }
+
+    fn started(boot: &str, plugin: &str) -> ActivationMark {
+        ActivationMark {
+            boot_id: boot.into(),
+            plugin_id: plugin.into(),
+            phase: crate::startup_policy::ActivationPhase::Started,
+            at: now_ms(),
+            version: Some("1.0.0".into()),
+            package_digest: None,
+        }
+    }
+
+    #[test]
+    fn a_hung_renderer_holds_the_plugin_it_was_activating_on_the_reload() {
+        let dir = TempDir::new().expect("tempdir");
+        let controller = controller(&dir, "build-1");
+        controller.record_start(false);
+        let first = controller.begin_plugin_boot();
+        assert!(first.plugins.is_empty());
+        controller
+            .mark_plugin_activation(&started(&first.boot_id, "fault"))
+            .unwrap();
+        // The watchdog reports the hang; the reload begins a new boot.
+        assert_eq!(controller.record_renderer_failure(), RendererAction::Reload);
+        let second = controller.begin_plugin_boot();
+        assert_ne!(second.boot_id, first.boot_id);
+        assert_eq!(second.plugins.len(), 1);
+        assert_eq!(second.plugins[0].plugin_id, "fault");
+        assert!(controller.finish_plugin_boot(&second.boot_id).unwrap());
+        assert!(controller.begin_plugin_boot().plugins.is_empty());
+    }
+
+    #[test]
+    fn two_failures_of_one_boot_count_as_one_suspicion() {
+        let dir = TempDir::new().expect("tempdir");
+        let first = controller(&dir, "build-1");
+        first.record_start(false);
+        let boot = first.begin_plugin_boot();
+        first
+            .mark_plugin_activation(&started(&boot.boot_id, "fault"))
+            .unwrap();
+        // The reload never reaches the plugin runtime, so the second failure
+        // (the one that opens the safe shell) has no boot of its own.
+        first.record_renderer_failure();
+        first.record_renderer_failure();
+        assert_eq!(first.startup_status().boot_id, None);
+        first.close();
+        drop(first);
+
+        // Nor does the next process blame it again after an unclean exit.
+        let next = controller(&dir, "build-1");
+        next.record_start(true);
+        let policy = next.startup_status().policy.expect("policy");
+        assert_eq!(policy.plugins["fault"].suspect_at.len(), 1);
+        assert_eq!(
+            policy.hold("fault").map(|hold| hold.state),
+            Some(crate::startup_policy::PluginHoldState::SkipOnce),
+            "one incident never reaches pendingQuarantine"
+        );
+    }
+
+    #[test]
+    fn a_request_that_changes_nothing_is_not_audited() {
+        let dir = TempDir::new().expect("tempdir");
+        let recovery = controller(&dir, "build-1");
+        let actor = PolicyActor::new(crate::startup_policy::PolicyEntry::Cli, None, now_ms());
+        let first = recovery
+            .apply_startup_request(&actor, StartupPolicyRequest::EnterSafeBoot, None)
+            .unwrap();
+        let again = recovery
+            .apply_startup_request(&actor, StartupPolicyRequest::EnterSafeBoot, None)
+            .unwrap();
+        assert_eq!(first.revision, again.revision);
+    }
+
+    #[test]
+    fn a_crashed_process_holds_its_suspect_in_the_next_process() {
+        let dir = TempDir::new().expect("tempdir");
+        let first = controller(&dir, "build-1");
+        first.record_start(false);
+        let boot = first.begin_plugin_boot();
+        first.mark_plugin_activation(&started(&boot.boot_id, "fault")).unwrap();
+        drop(first);
+
+        let next = controller(&dir, "build-1");
+        next.record_start(true);
+        let decision = next.begin_plugin_boot();
+        assert_eq!(decision.plugins.len(), 1);
+        let status = next.startup_status();
+        assert_eq!(status.boot_id.as_deref(), Some(decision.boot_id.as_str()));
+        assert!(status.policy.is_some());
+    }
+
+    #[test]
+    fn launch_overrides_and_person_requests_reach_the_plugin_boot() {
+        let dir = TempDir::new().expect("tempdir");
+        let controller = controller(&dir, "build-1");
+        controller.set_launch_overrides(LaunchOverrides::from_args(["--disable-plugin", "a"]));
+        let decision = controller.begin_plugin_boot();
+        assert_eq!(decision.plugins.len(), 1);
+
+        let actor = PolicyActor::new(crate::startup_policy::PolicyEntry::Tray, None, now_ms());
+        let policy = controller
+            .apply_startup_request(&actor, StartupPolicyRequest::SkipUserPluginsOnce, None)
+            .unwrap();
+        assert!(policy.skip_user_plugins_once.is_some());
+        assert!(controller.begin_plugin_boot().skip_user_plugins);
+        assert!(matches!(
+            controller.apply_startup_request(&actor, StartupPolicyRequest::ResumeReplays, Some(0)),
+            Err(StartupPolicyError::RevisionConflict { .. })
+        ));
+    }
+
+    #[test]
+    fn a_detached_controller_holds_nothing_and_refuses_changes() {
+        let controller = RecoveryController::detached("build-1");
+        let decision = controller.begin_plugin_boot();
+        assert!(!decision.skip_user_plugins && decision.plugins.is_empty());
+        assert!(controller
+            .apply_startup_request(
+                &PolicyActor::automatic(now_ms()),
+                StartupPolicyRequest::EnterSafeBoot,
+                None
+            )
+            .is_err());
+        assert_eq!(controller.finish_plugin_boot("x"), Ok(false));
+        assert_eq!(controller.set_aside_startup_policy().unwrap(), None);
     }
 
     #[test]

@@ -30,9 +30,94 @@ use tauri::menu::{
 };
 use tauri::{Manager, Runtime};
 
-use super::dto::{TrayActionPayload, TrayMenuItem, NATIVE_ACTIONS};
+use super::dto::{TrayActionPayload, TrayMenuItem, TrayRecoveryText, NATIVE_ACTIONS};
 
 pub const MAX_SUBMENU_DEPTH: usize = 2;
+
+/// ADR-0260: the tray's "Restart in Safe Mode". Rust owns it rather than the
+/// renderer's layout, so neither a customised layout nor a plugin's tray
+/// contribution can remove the one entry that still works while the main
+/// WebView is hung, and it is there before the renderer's first push.
+pub const RECOVERY_ITEM_ID: &str = "cognia.recovery.restart-safe-mode";
+/// Label until the renderer pushes its translated one.
+pub const RECOVERY_ITEM_FALLBACK_LABEL: &str = "Restart in Safe Mode";
+pub const RECOVERY_FAILED_TITLE_FALLBACK: &str = "Could not restart in Safe Mode";
+pub const RECOVERY_FAILED_BODY_FALLBACK: &str = "Cognia did not restart, because it could not record that the next start should skip your plugins. Quit Cognia, then run `cognia recovery skip --all` in a terminal, or start Cognia with --disable-plugins.";
+/// A pushed label longer than this is not a translation of "Restart in Safe
+/// Mode"; the fallback is shown instead.
+pub const MAX_RECOVERY_LABEL_CHARS: usize = 64;
+const MAX_RECOVERY_TITLE_CHARS: usize = 120;
+const MAX_RECOVERY_BODY_CHARS: usize = 600;
+
+fn plausible(pushed: Option<&str>, max_chars: usize, fallback: &str) -> String {
+    match pushed.map(str::trim) {
+        Some(text) if !text.is_empty() && text.chars().count() <= max_chars => text.to_string(),
+        _ => fallback.to_string(),
+    }
+}
+
+/// The label to show: the renderer's translation when it is a plausible one,
+/// otherwise the fallback.
+pub fn recovery_label(pushed: Option<&str>) -> String {
+    plausible(pushed, MAX_RECOVERY_LABEL_CHARS, RECOVERY_ITEM_FALLBACK_LABEL)
+}
+
+/// The recovery text to keep: each pushed string when plausible, otherwise
+/// its English fallback (also before the renderer's first push).
+pub fn recovery_text(pushed: Option<&TrayRecoveryText>) -> TrayRecoveryText {
+    TrayRecoveryText {
+        label: recovery_label(pushed.map(|text| text.label.as_str())),
+        failed_title: plausible(
+            pushed.map(|text| text.failed_title.as_str()),
+            MAX_RECOVERY_TITLE_CHARS,
+            RECOVERY_FAILED_TITLE_FALLBACK,
+        ),
+        failed_body: plausible(
+            pushed.map(|text| text.failed_body.as_str()),
+            MAX_RECOVERY_BODY_CHARS,
+            RECOVERY_FAILED_BODY_FALLBACK,
+        ),
+    }
+}
+
+/// Where the recovery item goes among a level's `items`: just above the last
+/// Quit, so it sits with the other process-level actions; at the end when the
+/// layout has no Quit at that level.
+pub fn recovery_item_position(items: &[TrayMenuItem]) -> usize {
+    items
+        .iter()
+        .rposition(|item| matches!(item, TrayMenuItem::Action { payload, .. } if is_quit_native(payload)))
+        .unwrap_or(items.len())
+}
+
+/// Add the recovery item to the top level of a menu built from `items`.
+pub fn insert_recovery_item<R, M>(
+    handle: &M,
+    menu: &Menu<R>,
+    items: &[TrayMenuItem],
+    label: &str,
+) -> Result<(), BuildError>
+where
+    R: Runtime,
+    M: Manager<R>,
+{
+    let item = MenuItemBuilder::with_id(RECOVERY_ITEM_ID, label).build(handle)?;
+    menu.insert(&item, recovery_item_position(items))?;
+    Ok(())
+}
+
+/// Whether a pushed label reads as the recovery item's, so a layout or a
+/// plugin's tray contribution cannot put a look-alike under another id whose
+/// click goes to the (possibly hung) renderer.
+fn is_reserved_label(label: &str, reserved: &[String]) -> bool {
+    let label = label.trim().to_lowercase();
+    reserved.iter().any(|reserved| reserved.trim().to_lowercase() == label)
+}
+
+/// Whether a renderer-pushed item would collide with the recovery item.
+pub fn is_recovery_item_id(id: &str) -> bool {
+    id == RECOVERY_ITEM_ID
+}
 
 #[derive(thiserror::Error, Debug)]
 pub enum BuildError {
@@ -42,6 +127,8 @@ pub enum BuildError {
     UnknownNativeAction(String),
     #[error("tray menu duplicate id '{0}'")]
     DuplicateId(String),
+    #[error("tray menu item '{0}' uses the label reserved for Restart in Safe Mode")]
+    ReservedLabel(String),
     #[error("tauri menu builder failed: {0}")]
     Tauri(#[from] tauri::Error),
 }
@@ -96,12 +183,14 @@ where
 pub fn build_menu_skipping_invalid<R, M>(
     handle: &M,
     items: &[TrayMenuItem],
+    recovery_label: &str,
 ) -> Result<SanitizedBuild<R>, BuildError>
 where
     R: Runtime,
     M: Manager<R>,
 {
-    let SanitizedItems { items, skipped } = sanitize_items(items);
+    let SanitizedItems { items, skipped } =
+        sanitize_items_reserving(items, &[recovery_label.to_string()]);
     let built = build_valid(handle, &items)?;
     Ok(SanitizedBuild {
         built,
@@ -118,9 +207,17 @@ where
 /// submenu left with no children is removed rather than shown as a dead
 /// arrow; its children's entries in `skipped` already explain why.
 pub fn sanitize_items(items: &[TrayMenuItem]) -> SanitizedItems {
+    sanitize_items_reserving(items, &[])
+}
+
+/// [`sanitize_items`], also dropping actions labelled like the recovery item
+/// (`labels` plus the fallback label).
+pub fn sanitize_items_reserving(items: &[TrayMenuItem], labels: &[String]) -> SanitizedItems {
+    let mut reserved = vec![RECOVERY_ITEM_FALLBACK_LABEL.to_string()];
+    reserved.extend(labels.iter().cloned());
     let mut skipped = Vec::new();
     let mut action_ids = HashSet::new();
-    let items = sanitize_level(items, 0, &mut action_ids, &mut skipped);
+    let items = sanitize_level(items, 0, &reserved, &mut action_ids, &mut skipped);
     SanitizedItems { items, skipped }
 }
 
@@ -128,6 +225,7 @@ pub fn sanitize_items(items: &[TrayMenuItem]) -> SanitizedItems {
 fn sanitize_level(
     items: &[TrayMenuItem],
     depth: usize,
+    reserved: &[String],
     action_ids: &mut HashSet<String>,
     skipped: &mut Vec<SkippedItem>,
 ) -> Vec<TrayMenuItem> {
@@ -140,9 +238,19 @@ fn sanitize_level(
             TrayMenuItem::Separator { id } => ensure_unique(id, &mut seen).map(|()| item.clone()),
             // Validate before claiming the id, so a dropped action does not
             // push a later, valid one with the same id out as a duplicate.
-            TrayMenuItem::Action { id, payload, .. } => validate_payload(payload).and_then(|()| {
-                if seen.contains(id.as_str()) || action_ids.contains(id.as_str()) {
+            TrayMenuItem::Action {
+                id, label, payload, ..
+            } => validate_payload(payload).and_then(|()| {
+                // The recovery item's id is reserved: a pushed item wearing
+                // it would route its click to a safe-mode restart.
+                if is_recovery_item_id(id)
+                    || seen.contains(id.as_str())
+                    || action_ids.contains(id.as_str())
+                {
                     return Err(BuildError::DuplicateId(id.clone()));
+                }
+                if is_reserved_label(label, reserved) {
+                    return Err(BuildError::ReservedLabel(id.clone()));
                 }
                 seen.insert(id.clone());
                 action_ids.insert(id.clone());
@@ -159,7 +267,8 @@ fn sanitize_level(
                     Err(BuildError::DuplicateId(id.clone()))
                 } else {
                     let skipped_before = skipped.len();
-                    let kept_children = sanitize_level(children, depth + 1, action_ids, skipped);
+                    let kept_children =
+                        sanitize_level(children, depth + 1, reserved, action_ids, skipped);
                     if kept_children.is_empty() && skipped.len() > skipped_before {
                         dropped_here = true;
                         continue;
@@ -398,6 +507,85 @@ mod tests {
             label: id.into(),
             items,
         }
+    }
+
+    #[test]
+    fn a_pushed_item_cannot_wear_the_recovery_item_id() {
+        let sanitized = sanitize_items(&[
+            slash(RECOVERY_ITEM_ID),
+            submenu("more", vec![slash("ok"), native(RECOVERY_ITEM_ID, "show")]),
+        ]);
+        assert_eq!(shape(&sanitized.items), vec!["more[ok]".to_string()]);
+        assert_eq!(sanitized.skipped.len(), 2);
+        assert!(sanitized.skipped.iter().all(|s| s.id == RECOVERY_ITEM_ID));
+        assert!(is_recovery_item_id(RECOVERY_ITEM_ID));
+        assert!(!RECOVERY_ITEM_FALLBACK_LABEL.trim().is_empty());
+    }
+
+    fn labelled(id: &str, label: &str) -> TrayMenuItem {
+        TrayMenuItem::Action {
+            id: id.into(),
+            label: label.into(),
+            accelerator: None,
+            payload: TrayActionPayload::Slash { command: id.into() },
+            disabled: None,
+            checked: None,
+        }
+    }
+
+    #[test]
+    fn a_pushed_item_cannot_wear_the_recovery_item_label() {
+        let sanitized = sanitize_items_reserving(
+            &[
+                labelled("fake-en", "  restart in safe MODE "),
+                submenu("more", vec![labelled("fake-zh", "以安全模式重启"), slash("ok")]),
+                labelled("fine", "Restart"),
+            ],
+            &["以安全模式重启".to_string()],
+        );
+        assert_eq!(shape(&sanitized.items), vec!["more[ok]".to_string(), "fine".to_string()]);
+        let mut skipped: Vec<&str> = sanitized.skipped.iter().map(|s| s.id.as_str()).collect();
+        skipped.sort_unstable();
+        assert_eq!(skipped, ["fake-en", "fake-zh"]);
+        assert!(sanitized
+            .skipped
+            .iter()
+            .all(|s| matches!(s.error, BuildError::ReservedLabel(_))));
+    }
+
+    #[test]
+    fn the_recovery_label_falls_back_unless_the_push_is_plausible() {
+        assert_eq!(recovery_label(Some(" 以安全模式重启 ")), "以安全模式重启");
+        assert_eq!(recovery_label(None), RECOVERY_ITEM_FALLBACK_LABEL);
+        assert_eq!(recovery_label(Some("   ")), RECOVERY_ITEM_FALLBACK_LABEL);
+        let long = "x".repeat(MAX_RECOVERY_LABEL_CHARS + 1);
+        assert_eq!(recovery_label(Some(&long)), RECOVERY_ITEM_FALLBACK_LABEL);
+
+        let fallback = recovery_text(None);
+        assert_eq!(fallback.label, RECOVERY_ITEM_FALLBACK_LABEL);
+        assert_eq!(fallback.failed_title, RECOVERY_FAILED_TITLE_FALLBACK);
+        let pushed = recovery_text(Some(&TrayRecoveryText {
+            label: "以安全模式重启".into(),
+            failed_title: "无法以安全模式重启".into(),
+            failed_body: "".into(),
+        }));
+        assert_eq!(pushed.failed_title, "无法以安全模式重启");
+        assert_eq!(pushed.failed_body, RECOVERY_FAILED_BODY_FALLBACK);
+    }
+
+    #[test]
+    fn the_recovery_item_goes_above_quit_and_never_above_a_trailing_separator() {
+        assert_eq!(
+            recovery_item_position(&[slash("a"), sep("s"), native("q", "quit")]),
+            2
+        );
+        assert_eq!(recovery_item_position(&[slash("a"), sep("s")]), 2);
+        assert_eq!(
+            recovery_item_position(&[native("q", "quit"), slash("a"), sep("s")]),
+            0,
+            "above the last Quit wherever the layout put it"
+        );
+        assert_eq!(recovery_item_position(&[]), 0);
     }
 
     /// Ids of a level, with a submenu rendered as `id[child, …]`.

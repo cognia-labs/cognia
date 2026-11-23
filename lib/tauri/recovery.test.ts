@@ -1,5 +1,17 @@
 import {
   RECOVERY_BOOT_COMMAND,
+  RECOVERY_STARTUP_APPLY_COMMAND,
+  RECOVERY_STARTUP_BEGIN_COMMAND,
+  RECOVERY_STARTUP_FINISH_COMMAND,
+  RECOVERY_STARTUP_GET_COMMAND,
+  RECOVERY_STARTUP_MARK_COMMAND,
+  RECOVERY_STARTUP_RESET_COMMAND,
+  applyStartupPolicy,
+  beginStartupBoot,
+  finishStartupBoot,
+  getStartupStatus,
+  markPluginActivation,
+  resetStartupPolicy,
   RECOVERY_CHECKPOINT_COMMAND,
   RECOVERY_HEARTBEAT_COMMAND,
   RECOVERY_RETRY_COMMAND,
@@ -169,6 +181,105 @@ describe("recovery IPC client", () => {
         previousSessionUnhealthy: false,
       })
       await expect(isSafeModeRuntimeAvailable()).resolves.toBe(true)
+    })
+  })
+
+  describe("startup policy", () => {
+    const DECISION = {
+      bootId: "boot-1",
+      revision: 2,
+      mode: "safe",
+      skipUserPlugins: true,
+      skipUserPluginsReason: "safeBoot",
+      plugins: [],
+      replaysHeld: true,
+    }
+    const MARK = {
+      bootId: "boot-1",
+      pluginId: "fault",
+      phase: "started" as const,
+      at: 1,
+      version: "1.0.0",
+    }
+
+    it("claims the boot decision over the registered command", async () => {
+      invoke.mockResolvedValue(DECISION)
+      await expect(beginStartupBoot()).resolves.toEqual(DECISION)
+      expect(invoke).toHaveBeenCalledWith(RECOVERY_STARTUP_BEGIN_COMMAND)
+    })
+
+    it("holds everything when the claim fails or answers an unknown shape", async () => {
+      invoke.mockRejectedValueOnce(new Error("no controller"))
+      await expect(beginStartupBoot()).resolves.toMatchObject({
+        bootId: "",
+        mode: "minimal",
+        skipUserPlugins: true,
+        replaysHeld: true,
+      })
+      invoke.mockResolvedValueOnce({ ...DECISION, mode: "recovery" })
+      await expect(beginStartupBoot()).resolves.toMatchObject({ mode: "minimal" })
+      expect(console.warn).toHaveBeenCalledTimes(2)
+    })
+
+    it("has no decision off-desktop, so nothing is held there", async () => {
+      isTauri.mockReturnValue(false)
+      await expect(beginStartupBoot()).resolves.toBeNull()
+      await expect(getStartupStatus()).resolves.toBeNull()
+      await expect(markPluginActivation(MARK)).resolves.toBeUndefined()
+      await expect(applyStartupPolicy({ action: "enterSafeBoot" })).resolves.toBeNull()
+      await expect(resetStartupPolicy()).resolves.toBeNull()
+      expect(invoke).not.toHaveBeenCalled()
+    })
+
+    it("reads the status without claiming", async () => {
+      invoke.mockResolvedValue({ decision: DECISION, path: "/p/startup-policy.json" })
+      await expect(getStartupStatus()).resolves.toMatchObject({ path: "/p/startup-policy.json" })
+      expect(invoke).toHaveBeenCalledWith(RECOVERY_STARTUP_GET_COMMAND, undefined)
+    })
+
+    it("files a mark and lets a failed write reach the caller", async () => {
+      invoke.mockResolvedValueOnce(undefined)
+      await markPluginActivation(MARK)
+      expect(invoke).toHaveBeenCalledWith(RECOVERY_STARTUP_MARK_COMMAND, { mark: MARK })
+      invoke.mockRejectedValueOnce("activation mark failed: disk full")
+      await expect(markPluginActivation(MARK)).rejects.toBe("activation mark failed: disk full")
+    })
+
+    it("files nothing for a decision no boot claimed", async () => {
+      await markPluginActivation({ ...MARK, bootId: "" })
+      await expect(finishStartupBoot("")).resolves.toBeNull()
+      expect(invoke).not.toHaveBeenCalled()
+    })
+
+    it("finishes a claimed boot", async () => {
+      invoke.mockResolvedValue(true)
+      await expect(finishStartupBoot("boot-1")).resolves.toBe(true)
+      expect(invoke).toHaveBeenCalledWith(RECOVERY_STARTUP_FINISH_COMMAND, { bootId: "boot-1" })
+    })
+
+    it("applies a request with the revision the person saw and rejects a conflict", async () => {
+      invoke.mockResolvedValueOnce({ revision: 3, plugins: {}, audit: [] })
+      await expect(
+        applyStartupPolicy({ action: "quarantine", pluginId: "fault", version: "1.0.0" }, 2)
+      ).resolves.toMatchObject({ revision: 3 })
+      expect(invoke).toHaveBeenCalledWith(RECOVERY_STARTUP_APPLY_COMMAND, {
+        request: { action: "quarantine", pluginId: "fault", version: "1.0.0" },
+        expectedRevision: 2,
+      })
+      invoke.mockRejectedValueOnce("revision conflict: expected 2, found 4")
+      await expect(applyStartupPolicy({ action: "leaveSafeBoot" })).rejects.toBe(
+        "revision conflict: expected 2, found 4"
+      )
+      expect(invoke).toHaveBeenLastCalledWith(RECOVERY_STARTUP_APPLY_COMMAND, {
+        request: { action: "leaveSafeBoot" },
+        expectedRevision: null,
+      })
+    })
+
+    it("sets an untrusted policy aside", async () => {
+      invoke.mockResolvedValue("/p/startup-policy.json.unreadable-1")
+      await expect(resetStartupPolicy()).resolves.toBe("/p/startup-policy.json.unreadable-1")
+      expect(invoke).toHaveBeenCalledWith(RECOVERY_STARTUP_RESET_COMMAND)
     })
   })
 })

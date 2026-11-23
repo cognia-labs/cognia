@@ -43,6 +43,15 @@ pub(crate) fn crash_and_recovery(app: &App) {
             crate::recovery::RecoveryController::detached(crate::recovery::build_id())
         }
     };
+    // ADR-0260 — `--disable-plugins` / `--disable-plugin <id>` hold plugins
+    // for this process's boots only; they are audited, never persisted.
+    controller.set_launch_overrides(
+        cognia_observability::startup_policy::LaunchOverrides::from_args(
+            // `args()` panics on an argument that is not valid Unicode; one
+            // such argument must not crash every launch.
+            std::env::args_os().filter_map(|arg| arg.into_string().ok()),
+        ),
+    );
     let controller = std::sync::Arc::new(controller);
     let boot = controller.record_start(pending.is_some());
     if boot.requires_safe_shell {

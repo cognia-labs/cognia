@@ -37,6 +37,17 @@ export type TrayIconState = "idle" | "busy" | "error" | "muted"
  */
 export type TrayMenuItem = TrayMenuActionItem | TrayMenuSeparator | TrayMenuSubmenu
 
+/**
+ * ADR-0260: the translated text of the Rust-owned "Restart in Safe Mode" tray
+ * item and of the dialog shown when the restart cannot be prepared. Mirrors
+ * `TrayRecoveryText` in `src-tauri/src/tray/dto.rs`.
+ */
+export interface TrayRecoveryText {
+  label: string
+  failedTitle: string
+  failedBody: string
+}
+
 export interface TrayMenuActionItem {
   kind: "action"
   /** Stable id — also the message-id passed back through `tray://item-clicked`. */

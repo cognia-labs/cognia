@@ -185,6 +185,12 @@ fn main() -> eyre::Result<()> {
         }
         TopCommand::Logs { command } => commands::logs::run(command, &mut ui),
         TopCommand::Crash { command } => commands::crash::run(command, &mut ui),
+        TopCommand::Recovery {
+            dir,
+            expected_revision,
+            format,
+            command,
+        } => commands::recovery::run(dir, expected_revision, format, command),
         TopCommand::ReleaseKey { json } => {
             ui.flags.json = json;
             ui.verbose(format!("running release-key json={json}"));

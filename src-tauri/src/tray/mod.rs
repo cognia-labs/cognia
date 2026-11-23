@@ -68,6 +68,8 @@ struct TrayMenuStateInner {
     /// Text next to the icon (macOS menu bar / Linux appindicator; Windows
     /// ignores it). Used by the renderer's taskbar usage readout.
     title: Option<String>,
+    /// ADR-0260: the recovery item's text as last pushed (resolved).
+    recovery: Option<dto::TrayRecoveryText>,
 }
 
 #[cfg(desktop)]
@@ -100,6 +102,15 @@ impl TrayMenuStateStore {
 
     pub fn title(&self) -> Option<String> {
         self.inner.lock().title.clone()
+    }
+
+    pub fn set_recovery_text(&self, text: dto::TrayRecoveryText) {
+        self.inner.lock().recovery = Some(text);
+    }
+
+    /// The recovery item's text: the last push, or the English fallback.
+    pub fn recovery_text(&self) -> dto::TrayRecoveryText {
+        menu_builder::recovery_text(self.inner.lock().recovery.as_ref())
     }
 }
 
@@ -156,6 +167,13 @@ pub fn install(app: &App) -> tauri::Result<()> {
         log::error!("bootstrap tray menu failed: {e}");
         tauri::Error::AssetNotFound(format!("tray bootstrap menu: {e}"))
     })?;
+    menu_builder::insert_recovery_item(
+        handle,
+        &menu,
+        &bootstrap,
+        menu_builder::RECOVERY_ITEM_FALLBACK_LABEL,
+    )
+    .map_err(|e| tauri::Error::AssetNotFound(format!("tray recovery item: {e}")))?;
     menu_state.set_layout(bootstrap, index);
 
     let menu_state_for_menu = menu_state.clone();
@@ -252,6 +270,12 @@ fn dispatch_click<R: tauri::Runtime>(
     id: &str,
     state: &TrayMenuStateStore,
 ) {
+    // Handled in Rust end to end, before any renderer event: it must work
+    // while the main WebView is hung.
+    if menu_builder::is_recovery_item_id(id) {
+        crate::recovery::commands::restart_in_safe_mode(app, state.recovery_text());
+        return;
+    }
     let Some(payload) = state.lookup_payload(id) else {
         // Quit's predefined item never enters the index — Tauri handles it.
         // Anything else that ends up here is a malformed layout.

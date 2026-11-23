@@ -96,15 +96,33 @@ fn subsystem_disabled_with(
 /// is excluded from WebDAV, settings sync and ordinary backup as a unit.
 const APP_DIR_NAME: &str = "Cognia";
 
+/// Folder under the diagnostics root that holds `recovery-state.json`, the
+/// startup policy and the activation log.
+const RECOVERY_DIR_NAME: &str = "recovery";
+
+/// The diagnostics root, without creating it.
+pub fn diagnostics_path() -> Option<PathBuf> {
+    Some(
+        dirs::data_local_dir()?
+            .join(APP_DIR_NAME)
+            .join("diagnostics"),
+    )
+}
+
 /// Resolve (and create) the diagnostics root. `None` when the platform data dir
 /// cannot be resolved — callers then run without persisted recovery state,
 /// which degrades safe mode to "off" rather than crashing the boot.
 pub fn diagnostics_dir() -> Option<PathBuf> {
-    let dir = dirs::data_local_dir()?
-        .join(APP_DIR_NAME)
-        .join("diagnostics");
+    let dir = diagnostics_path()?;
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir)
+}
+
+/// Where the recovery controller rooted at `diagnostics` keeps its state and
+/// the startup policy. The offline `cognia recovery` CLI resolves the same
+/// path from [`diagnostics_path`], so both always edit one file.
+pub fn recovery_state_dir(diagnostics: &std::path::Path) -> PathBuf {
+    diagnostics.join(RECOVERY_DIR_NAME)
 }
 
 /// The build identity shared between recovery state and `scope.buildId` on

@@ -142,8 +142,20 @@ pub(crate) fn main_window(app: &App) {
                             }
                             continue;
                         }
+                        // Recording the failure also blames the plugin boot it
+                        // interrupted (ADR-0260), which reads the activation
+                        // log and writes the startup policy: blocking file
+                        // work that must not run on this async worker.
+                        let action = match controller {
+                            Some(controller) => tauri::async_runtime::spawn_blocking(move || {
+                                controller.record_renderer_failure()
+                            })
+                            .await
+                            .ok(),
+                            None => None,
+                        };
                         if matches!(
-                            controller.map(|controller| controller.record_renderer_failure()),
+                            action,
                             Some(cognia_observability::recovery::RendererAction::OpenSafeShell)
                         ) {
                             log::error!(

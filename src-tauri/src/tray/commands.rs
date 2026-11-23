@@ -12,7 +12,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use tauri::{AppHandle, Runtime, State};
 
-use super::dto::{TrayIconState, TrayMenuItem};
+use super::dto::{TrayIconState, TrayMenuItem, TrayRecoveryText};
 use super::TrayMenuStateStore;
 
 #[cfg(desktop)]
@@ -66,6 +66,9 @@ pub async fn tray_set_menu<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, Arc<TrayMenuStateStore>>,
     items: Vec<TrayMenuItem>,
+    // ADR-0260: the translated text of the Rust-owned "Restart in Safe Mode"
+    // item and its failure dialog. Absent: the English fallback.
+    recovery: Option<TrayRecoveryText>,
 ) -> Result<TraySetMenuReport, String> {
     #[cfg(desktop)]
     {
@@ -80,7 +83,7 @@ pub async fn tray_set_menu<R: Runtime>(
         app.run_on_main_thread(move || {
             // A closed receiver means the IPC call was abandoned; there is
             // no one left to tell.
-            let _ = tx.send(apply_menu(&handle, &store, &items));
+            let _ = tx.send(apply_menu(&handle, &store, &items, recovery.as_ref()));
         })
         .map_err(|e| e.to_string())?;
         rx.await
@@ -88,7 +91,7 @@ pub async fn tray_set_menu<R: Runtime>(
     }
     #[cfg(not(desktop))]
     {
-        let _ = (app, state, items);
+        let _ = (app, state, items, recovery);
         Err("tray not available on this platform".into())
     }
 }
@@ -102,6 +105,7 @@ fn apply_menu<R: Runtime>(
     handle: &AppHandle<R>,
     store: &TrayMenuStateStore,
     items: &[TrayMenuItem],
+    recovery: Option<&TrayRecoveryText>,
 ) -> Result<TraySetMenuReport, String> {
     // Looked up first: with no tray (e.g. `install` failed on a Linux host
     // without an appindicator) every debounced push would otherwise build a
@@ -109,15 +113,19 @@ fn apply_menu<R: Runtime>(
     let tray = handle
         .tray_by_id(TRAY_ICON_ID)
         .ok_or_else(|| format!("tray: {TRAY_ICON_ID} not registered"))?;
+    let recovery_text = super::menu_builder::recovery_text(recovery);
     let SanitizedBuild {
         built: BuiltMenu { menu, index },
         applied,
         skipped,
-    } = build_menu_skipping_invalid(handle, items)
+    } = build_menu_skipping_invalid(handle, items, &recovery_text.label)
         .map_err(|e| format!("tray: build_menu failed: {e}"))?;
+    super::menu_builder::insert_recovery_item(handle, &menu, &applied, &recovery_text.label)
+        .map_err(|e| format!("tray: recovery item failed: {e}"))?;
     tray.set_menu(Some(menu))
         .map_err(|e| format!("tray: set_menu failed: {e}"))?;
     store.set_layout(applied, index);
+    store.set_recovery_text(recovery_text);
     // Debug, not warn: the renderer gets the list in the report and logs it
     // once per distinct set, where a warning here would repeat on every
     // debounced push for as long as the stale item stays persisted.

@@ -158,6 +158,30 @@ export {
 } from "./recovery-state"
 
 export {
+  holdEverything,
+  isStartupDecision,
+  type ActivationMark,
+  type ActivationPhase,
+  type PluginHold,
+  type PluginHoldState,
+  type PluginPolicyEntry,
+  type PolicyAuditEntry,
+  type PolicyChange,
+  type PolicyEntry,
+  type SafeBoot,
+  type SafeBootReason,
+  type SkippedPlugin,
+  type SkippedState,
+  type SkipReason,
+  type StartupDecision,
+  type StartupMode,
+  type StartupPolicy,
+  type StartupPolicyRequest,
+  type StartupStatus,
+  type UnreadableReason,
+} from "./startup-policy"
+
+export {
   assembleDiagnosticIncident,
   transitionIncident,
   type AssembleDiagnosticIncidentInput,

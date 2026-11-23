@@ -43,6 +43,9 @@
   "petToggle": "Toggle desktop pet",
   "quickGoal": "/goal …",
   "quit": "Quit",
+  "restartSafeMode": "Restart in Safe Mode",
+  "restartSafeModeFailedBody": "Cognia did not restart, because it could not record that the next start should skip your plugins. Quit Cognia, then run `cognia recovery skip --all` in a terminal, or start Cognia with --disable-plugins.",
+  "restartSafeModeFailedTitle": "Could not restart in Safe Mode",
   "settings": "Settings",
   "show": "Show Cognia",
   "status": {

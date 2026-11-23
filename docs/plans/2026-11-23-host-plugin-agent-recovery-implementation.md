@@ -92,7 +92,7 @@ StartupPolicy
 
 ### 4.3 开机重放门
 
-在 `types/recovery/` 中声明 typed topic `recovery.boot`，内容为 `{ mode, replaysHeld, revision }`。各宿主要在任何重放入口运行之前发布它：Desktop 在拿到 `recovery_boot_get` 之后发布，Headless 在 `bootstrapHeadlessRuntimes` 之前发布。每个重放入口在重放前调用 `whenBootReplayAllowed()`。门关闭时，入口保持记录原样，并上报挡住的条数；门打开时，Promise resolve，入口立即重放，不需要重启。「恢复自动任务」写入策略，然后重新发布 topic。
+在 `types/recovery/` 中声明 typed topic `recovery.boot`，内容为 `{ mode, replaysHeld, revision }`。各宿主要在任何重放入口运行之前发布它：Desktop 在拿到 `recovery_startup_begin` 的决定之后发布，Headless 在 `bootstrapHeadlessRuntimes` 之前发布。每个重放入口在重放前调用 `whenBootReplayAllowed()`。门关闭时，入口保持记录原样，并上报挡住的条数；门打开时，Promise resolve，入口立即重放，不需要重启。「恢复自动任务」写入策略，然后重新发布 topic。
 
 ### 4.4 阈值
 
@@ -147,12 +147,16 @@ StartupPolicy
 
 - **内容**：
   - Tauri 命令放在 `src-tauri/src/recovery/`，只做适配，逻辑留在 S1。
-    - `recovery_boot_get` 返回 S1 的启动决定。
-    - 新增 `recovery_policy_get`、`recovery_policy_apply`，后者支持跳过、隔离、解除、安全启动开关和恢复任务。
-    - 新增 `recovery_plugin_activation_mark`。
+    - 启动决定按插件启动认领，不并入 `recovery_boot_get`：渲染进程每次重载都是一次新的插件启动，需要新的 boot id。命令统一放在 `recovery.startup` 资源下。
+      - `recovery_startup_begin`：只有插件运行时所在的 `main` 窗口认领本次启动，返回 S1 的启动决定；其他窗口只读到当前决定。
+      - `recovery_startup_get`：读策略、当前决定和策略文件路径，不认领。
+      - `recovery_startup_mark`：写一条激活标记；`recovery_startup_finish`：本次启动到达就绪点，消耗它认领的一次性跳过。
+      - `recovery_startup_apply`：一个请求类型（`action` 标签）覆盖跳过、隔离、解除、安全启动开关和恢复任务，带上用户看到的 revision。
+      - `recovery_startup_reset`：把不可信的策略文件移到一边。
+    - 渲染端封装在 `lib/tauri/recovery.ts`，类型在 `@cognia/logging` 的 `startup-policy.ts`。桌面上调用失败或返回未知形状时按最小决定处理（挡住全部用户插件和重放），不当作「什么都不挡」。
     - 所有新命令都要登记 ACL 和 capability。
   - 启动参数：`main.rs` 和 `startup/` 解析 `--disable-plugins`、`--disable-plugin <id>`，作用只限本次启动，并写入审计。
-  - 托盘：在原生动作允许列表、`tray/mod.rs`、`tray/defaults.rs` 和 `lib/tray/defaults.ts` 中加入 `restart-safe-mode`。处理逻辑全部在 Rust 里完成，不转发给 WebView：先写入「本次跳过用户插件」，再调用 `app.restart()`。
+  - 托盘：「以安全模式重启」是 Rust 自己拥有的菜单项，不进原生动作允许列表。原因有两个：渲染进程推送菜单（`tray_set_menu`）会整体替换 Rust 的启动菜单，WebView 卡死时推送的菜单里就没有它；把动作加进 `TrayNativeAction` 联合类型会改动插件契约源码，作废 authoring kit 的 pin。做法：`tray/menu_builder.rs` 在每次构建菜单后把它插到「退出」之前，推送的菜单项不能占用它的 id；渲染端只随推送附上本地化标签。点击后的处理全部在 Rust 里完成，不转发给 WebView：在单独线程上写入「本次跳过用户插件」，再调用 `request_restart()`。不能用 `restart()`：在主线程上调用时它跳过 `ExitRequested` 和 `Exit`，子进程不会被清理，崩溃哨兵也不会标记为正常退出。策略文件不可信时照样重启，因为下一次启动是最小决定；其他写入失败时不重启，弹出本地化的原生对话框，提示用 CLI 或 `--disable-plugins`。渲染端随菜单推送附上菜单项和对话框的译文。
   - CLI：在 `crates/cognia-cli` 中新增 `cognia recovery status|skip|quarantine|release|safe-boot|resume-tasks`。它直接读写 Desktop 的策略文件，路径解析和 S1 共用；应用正在运行时，提示「下次启动生效」。
 - **测试**：Rust 单测覆盖参数解析、托盘动作和 CLI 写入。用 tauri-rust-reviewer 检查锁跨越 await 和命令注册。
 - **完成**：`cargo test` 覆盖到所有改动的 crate；托盘、参数和 CLI 三个入口都能在打包应用里改变下一次启动的决定（S8 验收）。

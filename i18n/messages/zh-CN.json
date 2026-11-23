@@ -66315,6 +66315,9 @@
     "petToggle": "切换桌面宠物",
     "quickGoal": "/goal …",
     "quit": "退出",
+    "restartSafeMode": "以安全模式重启",
+    "restartSafeModeFailedBody": "Cognia 没有重启，因为未能记下「下次启动跳过插件」。请退出 Cognia，然后在终端运行 `cognia recovery skip --all`，或带 --disable-plugins 参数启动 Cognia。",
+    "restartSafeModeFailedTitle": "无法以安全模式重启",
     "settings": "设置",
     "show": "显示 Cognia",
     "status": {

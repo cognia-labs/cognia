@@ -2969,11 +2969,32 @@
     "recovery_retry": {
       "to": "recovery.retry"
     },
+    "recovery_startup_apply": {
+      "to": "recovery.startup.apply"
+    },
+    "recovery_startup_begin": {
+      "to": "recovery.startup.begin"
+    },
+    "recovery_startup_finish": {
+      "to": "recovery.startup.finish"
+    },
+    "recovery_startup_get": {
+      "to": "recovery.startup.get"
+    },
+    "recovery_startup_mark": {
+      "to": "recovery.startup.mark"
+    },
+    "recovery_startup_reset": {
+      "to": "recovery.startup.reset"
+    },
     "recovery_state_get": {
       "to": "recovery.state.get"
     },
     "register_push_token": {
       "to": "notification.push_token.register"
+    },
+    "remote_notification_list": {
+      "to": "notification.remote.list"
     },
     "remote_notification_publish": {
       "to": "notification.remote.publish"

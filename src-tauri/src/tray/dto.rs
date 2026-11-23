@@ -7,6 +7,18 @@
 
 use serde::{Deserialize, Serialize};
 
+/// ADR-0260: the translated text of the Rust-owned "Restart in Safe Mode"
+/// item and of the dialog shown when the restart cannot be prepared. The
+/// renderer only supplies text; the item, its click and the restart stay in
+/// Rust, so they work while the main WebView is hung.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayRecoveryText {
+    pub label: String,
+    pub failed_title: String,
+    pub failed_body: String,
+}
+
 /// One node in the persisted tray-menu tree. Recursive via `Submenu`.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "kind", rename_all = "kebab-case")]

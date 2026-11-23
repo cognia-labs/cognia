@@ -1049,6 +1049,7 @@
       "children": {
         "boot": {},
         "checkpoint": {},
+        "startup": {},
         "state": {}
       }
     },
