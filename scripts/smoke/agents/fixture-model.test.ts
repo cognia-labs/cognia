@@ -1,5 +1,60 @@
 /** @jest-environment node */
-import { completionBody, completionChunks, startFixtureModel } from "./fixture-model"
+import { readFileSync } from "node:fs"
+import path from "node:path"
+
+import { NO_FAULTS, cutAfter, planRequest, planTokens } from "../../load/lib/profile.ts"
+import type { ProviderFaults, ProviderProfile } from "../../load/lib/scenario.ts"
+import { completionBody, completionChunks, splitText, startFixtureModel } from "./fixture-model"
+
+const profileNamed = (name: string): ProviderProfile =>
+  JSON.parse(
+    readFileSync(
+      path.resolve(__dirname, `../../../protocol/load/provider-profiles/${name}.json`),
+      "utf8"
+    )
+  )
+
+const faultsWith = (share: Partial<ProviderFaults>): ProviderFaults => ({
+  ...NO_FAULTS,
+  retryAfterSeconds: 3,
+  ...share,
+})
+
+/** The `data:` payloads of an SSE body read so far. */
+function payloadsOf(text: string): string[] {
+  return text
+    .split("\n")
+    .filter((line) => line.startsWith("data: "))
+    .map((line) => line.slice(6))
+}
+
+const contentOf = (payloads: string[]) =>
+  payloads
+    .filter((payload) => payload !== "[DONE]")
+    .map((payload) => JSON.parse(payload).choices[0]?.delta?.content)
+    .filter((content): content is string => typeof content === "string")
+
+/** Reads a stream until it ends or breaks; `broke` says which. */
+async function readUntilBroken(response: Response): Promise<{ text: string; broke: boolean }> {
+  const reader = response.body!.getReader()
+  const decoder = new TextDecoder()
+  let text = ""
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) return { text, broke: false }
+      text += decoder.decode(value, { stream: true })
+    }
+  } catch {
+    return { text, broke: true }
+  }
+}
+
+const post = (baseUrl: string, body: Record<string, unknown>) =>
+  fetch(`${baseUrl}/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({ model: "fixture", messages: [], ...body }),
+  })
 
 describe("fixture model", () => {
   it("renders text and tool-call turns in both wire shapes", () => {
@@ -82,5 +137,171 @@ describe("fixture model", () => {
     } finally {
       await model.close()
     }
+  })
+
+  it("splits text into pieces that concatenate back to it", () => {
+    expect(splitText("hello", 2)).toEqual(["he", "llo"])
+    expect(splitText("hi", 5)).toEqual(["h", "i"])
+    expect(splitText("", 4)).toEqual([""])
+    expect(splitText("日本語です", 3).join("")).toBe("日本語です")
+  })
+
+  it("answers at once without a profile", async () => {
+    const sleeps: number[] = []
+    const model = await startFixtureModel({
+      reply: () => ({ text: "instant" }),
+      sleep: async (ms) => {
+        sleeps.push(ms)
+      },
+    })
+    try {
+      const payloads = payloadsOf(await (await post(model.baseUrl, { stream: true })).text())
+      expect(contentOf(payloads)).toEqual(["instant"])
+      expect(payloads[payloads.length - 1]).toBe("[DONE]")
+      expect(sleeps).toEqual([])
+    } finally {
+      await model.close()
+    }
+  })
+
+  it("streams and buffers at the profile's pace", async () => {
+    const profile = profileNamed("synthetic-chat")
+    const sleeps: number[] = []
+    const text = "x".repeat(500)
+    const model = await startFixtureModel({
+      latencyProfile: profile,
+      seed: 5,
+      reply: () => ({ text }),
+      sleep: async (ms) => {
+        sleeps.push(ms)
+      },
+    })
+    try {
+      for (let request = 0; request < 3; request += 1) {
+        sleeps.length = 0
+        const plan = planRequest(profile, NO_FAULTS, 5, request)
+        const payloads = payloadsOf(await (await post(model.baseUrl, { stream: true })).text())
+        const content = contentOf(payloads)
+        expect(content).toHaveLength(planTokens(plan))
+        expect(content.join("")).toBe(text)
+        expect(payloads[payloads.length - 1]).toBe("[DONE]")
+        expect(sleeps).toEqual([plan.firstTokenUs, ...plan.gapsUs].map((us) => us / 1000))
+      }
+      sleeps.length = 0
+      const plan = planRequest(profile, NO_FAULTS, 5, 3)
+      const buffered = await (await post(model.baseUrl, {})).json()
+      expect(buffered.choices[0].message.content).toBe(text)
+      const totalUs = plan.firstTokenUs + plan.gapsUs.reduce((sum, gap) => sum + gap, 0)
+      expect(sleeps).toHaveLength(1)
+      expect(sleeps[0]).toBeCloseTo(totalUs / 1000, 6)
+    } finally {
+      await model.close()
+    }
+  })
+
+  it("draws first-token waits that follow the profile (fake clock)", async () => {
+    const profile = profileNamed("synthetic-chat")
+    const firstWaits: number[] = []
+    let waitsInRequest = 0
+    const model = await startFixtureModel({
+      latencyProfile: profile,
+      seed: 11,
+      reply: () => {
+        waitsInRequest = 0
+        return { text: "a short answer" }
+      },
+      sleep: async (ms) => {
+        if (waitsInRequest === 0) firstWaits.push(ms * 1000)
+        waitsInRequest += 1
+      },
+    })
+    try {
+      for (let request = 0; request < 300; request += 1) {
+        await (await post(model.baseUrl, { stream: true })).text()
+      }
+    } finally {
+      await model.close()
+    }
+    expect(firstWaits).toHaveLength(300)
+    const total = profile.firstTokenUs.buckets.reduce((sum, bucket) => sum + bucket.count, 0)
+    for (const bucket of profile.firstTokenUs.buckets) {
+      const share =
+        firstWaits.filter((us) => us >= bucket.lower && us < bucket.upper).length /
+        firstWaits.length
+      expect(Math.abs(share - bucket.count / total)).toBeLessThan(0.08)
+    }
+  })
+
+  it("answers rate limits and server errors without consuming the script", async () => {
+    for (const [faults, status] of [
+      [faultsWith({ rateLimitShare: 1 }), 429],
+      [faultsWith({ serverErrorShare: 1 }), 500],
+    ] as const) {
+      let replies = 0
+      const model = await startFixtureModel({
+        faults,
+        reply: () => {
+          replies += 1
+          return { text: "unused" }
+        },
+      })
+      try {
+        const response = await post(model.baseUrl, { stream: true })
+        expect(response.status).toBe(status)
+        if (status === 429) expect(response.headers.get("retry-after")).toBe("3")
+        expect((await response.json()).error.type).toBe(
+          status === 429 ? "rate_limit_error" : "server_error"
+        )
+        expect(replies).toBe(0)
+        expect(model.requests).toHaveLength(1)
+      } finally {
+        await model.close()
+      }
+    }
+  })
+
+  it("cuts an answer half way, streamed or buffered", async () => {
+    const profile = profileNamed("synthetic-fast")
+    const text = "a reply long enough to split into sixteen pieces or so"
+    const model = await startFixtureModel({
+      latencyProfile: profile,
+      faults: faultsWith({ cutShare: 1 }),
+      seed: 2,
+      reply: () => ({ text }),
+    })
+    try {
+      const plan = planRequest(profile, faultsWith({ cutShare: 1 }), 2, 0)
+      const streamed = await readUntilBroken(await post(model.baseUrl, { stream: true }))
+      expect(streamed.broke).toBe(true)
+      const payloads = payloadsOf(streamed.text)
+      expect(contentOf(payloads)).toHaveLength(cutAfter(plan))
+      expect(payloads).not.toContain("[DONE]")
+      await expect(post(model.baseUrl, {})).rejects.toThrow()
+    } finally {
+      await model.close()
+    }
+  })
+
+  it("stalls after the first delta until the fixture closes", async () => {
+    const model = await startFixtureModel({
+      latencyProfile: profileNamed("synthetic-fast"),
+      faults: faultsWith({ stallShare: 1 }),
+      reply: () => ({ text: "stalled answer" }),
+    })
+    const response = await post(model.baseUrl, { stream: true })
+    const reader = response.body!.getReader()
+    const first = new TextDecoder().decode((await reader.read()).value)
+    expect(contentOf(payloadsOf(first))).toHaveLength(1)
+    const buffered = post(model.baseUrl, {})
+    const outcome = Promise.race([
+      reader.read().then(
+        () => "ended",
+        () => "broke"
+      ),
+      new Promise((resolve) => setTimeout(() => resolve("still waiting"), 100)),
+    ])
+    expect(await outcome).toBe("still waiting")
+    await model.close()
+    await expect(buffered).rejects.toThrow()
   })
 })

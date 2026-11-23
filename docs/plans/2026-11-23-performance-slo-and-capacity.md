@@ -228,6 +228,15 @@ S2 的追问选项写的是“Rust 从它转发的 HostState 帧派生 turn 指�
 - `scripts/smoke/agents/fixture-model.ts` 增加 `latencyProfile` 与故障注入选项，现有冒烟用法不变；Rust 上游读取同一配置。
 - 测试：配置往返；fixture 在给定配置下的首 token 分布与配置一致（假时钟）；未传配置时行为与现在相同。
 
+**状态（2026-11-23）：代码完成；校准得到的配置尚未生成。** aiden 代理当时拿不到上游凭据（`doctor`：`model_catalog` 阶段 503，提示检查 bytedcli 登录），需要先 `node dist/cli.js login` 再跑校准。与上文的出入与实现说明：
+
+- 共用逻辑在 `scripts/load/lib/profile.ts`（纯函数，Jest 跑的 fixture 与 Node 跑的负载脚本都导入它）：按 Rust 桩 `plan_request` 的顺序抽样（故障、首 token、长度、逐个间隔），故障语义一致（429 带 `Retry-After`、500、半途断开、首段后停滞）；按共享分桶表 `protocol/perf-histogram-buckets.json` 分桶；写出与已提交配置同样排版的文件（每桶一行）。随机数用 `packages/eval-core` 的 mulberry32，每个请求一个生成器，所以与 Rust 只在分布上一致。
+- 测量在 `scripts/load/lib/calibrate.ts`，命令行入口 `scripts/load/calibrate-provider.ts`（`--turns` 至少 50，默认并发 1，密钥从环境变量读，`source.endpoint` 去掉凭据与查询串）。一个 turn 从发出请求计时：首个正文 delta、相邻正文 delta 的间隔、正文 delta 个数，这正是桩回放的量（一个"token"即一个正文 delta）。推理 delta 计数但不算正文，所以推理时间计入首正文等待。失败的 turn（非 2xx、流内错误、无结束原因、无正文）记原因、不进样本；跑到成功数够为止，失败超过上限（默认 max(5, turns/5)）即放弃。
+- `fixture-model.ts` 新增 `latencyProfile`、`faults`、`seed` 与可注入的 `sleep`：脚本文本按抽到的 delta 数切分，拼起来仍是原文；429/500 不消耗脚本里的 `reply`；断开前先等已写的 delta 刷出（否则 `destroy()` 会丢掉最后一段）。不传这些选项时行为不变。
+- Rust 上游在 LD2 已经按名字读 `protocol/load/provider-profiles/<name>.json`，`tests/arrival_contract.rs` 按 schema 校验该目录下每个文件，所以新配置提交后由它校验。
+- 测试：`scripts/load/lib/profile.test.ts`（抽样与 Rust 语义的字面值对照、2 万次抽样的分桶占比与故障占比、分桶、文件往返）、`calibrate.test.ts`（假时钟下的计时、各类失败、并发不多发、对 fixture 校准还原其每个 turn 的计划）、`scripts/smoke/agents/fixture-model.test.ts`（无配置不等待；按计划等待与切分；假时钟下 300 次首 token 分布与配置一致；四种故障）。`pnpm scripts:test:load` 51 项，smoke kit 的 Jest 29 项。
+- 内部改动，不带 changeset。
+
 ### LD4 · Host 容量运行器（F19）
 
 - `scripts/load/host-capacity/`：读取场景，以配对设备身份经 HostState `message.enqueue` 发送 turn，用自己的时钟记录准入、首段正文、结束；多人场景复用 persons tier 的数据准备。
