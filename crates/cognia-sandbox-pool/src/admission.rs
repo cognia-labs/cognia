@@ -13,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use cognia_environment::approval::ApprovalRecord;
 use cognia_environment::catalog::{EffectiveCatalog, EnvironmentBaseline};
+use cognia_environment::image::ImageReference;
 use cognia_environment::policy::{self, Admission, AdmissionContext, AdmissionRefusal};
 use cognia_environment::registry::{
     RegistryCredential, RegistryCredentials, RegistryError, REGISTRY_AUTH_FILE_ENV,
