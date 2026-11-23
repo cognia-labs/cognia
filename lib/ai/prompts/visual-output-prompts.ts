@@ -81,16 +81,22 @@ const VISUAL_OUTPUT_SHARED = {
 } as const satisfies Partial<PromptDefinitionInput>
 
 /**
- * The section itself: the heading, the structural (Mermaid) route that every
- * channel renders, the channel's own routes, and the precise-values rule.
+ * The section itself: the heading, the structural rule (Mermaid in place, or
+ * what to use while Mermaid rendering is off), the channel's own routes, and
+ * the precise-values rule.
+ *
+ * Contract 2: the structural rule became the `{{structuralRule}}` variable.
+ * A contract-1 override carries the old inline promise that Mermaid renders in
+ * place, so it falls back as contract-incompatible until it is reviewed.
  */
 export const VISUAL_OUTPUT_FRAME_PROMPT = definePrompt({
   ...VISUAL_OUTPUT_SHARED,
+  contractVersion: 2,
   id: "chat.visual-output.frame",
   risk: "ordinary",
   maxChars: 8_000,
   variables: [
-    { name: "structuralRule", required: false, maxChars: 4_000 },
+    { name: "structuralRule", required: true, maxChars: 4_000 },
     { name: "channelRules", required: true, maxChars: 50_000 },
   ],
   outputContract:

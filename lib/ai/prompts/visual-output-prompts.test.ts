@@ -275,13 +275,41 @@ describe("visual-output prompts in the Prompt Center", () => {
         scope: "workspace",
         targetId: "ws-1",
         revisionId: "por-visual-frame-ws",
-        body: "## Show it\n{{channelRules}}",
+        body: "## Show it\n{{structuralRule}}\n{{channelRules}}",
         contractVersion: VISUAL_OUTPUT_FRAME_PROMPT.contractVersion,
       },
     ])
     const scoped = buildVisualOutputSection(inApp, { context: { workspaceId: "ws-1" }, snapshot })!
-    expect(scoped.startsWith("## Show it\n- **Quantitative**")).toBe(true)
+    expect(scoped.startsWith("## Show it\n- **Structural**")).toBe(true)
+    expect(scoped).toContain("- **Quantitative**")
     const unscoped = buildVisualOutputSection(inApp, { snapshot })!
     expect(unscoped.startsWith("## Choosing how to show something")).toBe(true)
+  })
+
+  // T10 follow-up: a frame override written before the structural rule became
+  // a variable still promises in-place Mermaid, so it must not reach a channel
+  // where Mermaid rendering is off.
+  it("falls back from a contract-1 frame override that inlines the Mermaid promise", () => {
+    const snapshot = buildPromptOverrideSnapshot("test-db", [
+      {
+        bindingId: "pob-old-frame",
+        promptId: VISUAL_OUTPUT_FRAME_PROMPT.id,
+        scope: "account",
+        targetId: "",
+        revisionId: "por-visual-frame-v1",
+        body: "## Old frame\n- **Structural**: a `mermaid` block renders in place.\n{{channelRules}}",
+        contractVersion: 1,
+      },
+    ])
+    const section = buildVisualOutputSection({ ...inApp, mermaid: false }, { snapshot })!
+    expect(section).not.toContain("## Old frame")
+    expect(section.startsWith("## Choosing how to show something")).toBe(true)
+    expect(section).toContain("Mermaid rendering is disabled in display settings")
+  })
+
+  it("refuses a frame override that drops the structural rule", () => {
+    expect(validatePromptBody(VISUAL_OUTPUT_FRAME_PROMPT, "## Show it\n{{channelRules}}")).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: "missing-variable" })])
+    )
   })
 })

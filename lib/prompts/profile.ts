@@ -12,30 +12,15 @@
  */
 
 import { z } from "zod"
-import * as dbSchema from "@/lib/db/schema"
+import { activeDatabaseName } from "@/lib/db/schema"
 import {
-  isPromptOverrideConflict,
   PromptOverrideAccountChangedError,
   readActivePromptOverrides,
 } from "@/lib/db/prompt-overrides"
 import { getPromptDefinition, loadPromptCatalog } from "./catalog"
-import {
-  publishPromptBody,
-  publishPromptBodyBatch,
-  readPromptSlot,
-  shippedBodyDigest,
-} from "./service"
+import { publishPromptBodyBatch, readPromptSlot, shippedBodyDigest } from "./service"
 import { validatePromptBody, type PromptValidationIssue } from "./template"
 import type { PromptScope, PromptTargetRef } from "./types"
-
-function currentDatabaseName(): string | undefined {
-  try {
-    if (typeof dbSchema.activeDatabaseName === "function") return dbSchema.activeDatabaseName()
-    return dbSchema.getDb?.()?.name
-  } catch {
-    return undefined
-  }
-}
 
 export const PROMPT_PROFILE_KIND = "cognia.prompt-profile" as const
 export const PROMPT_PROFILE_SCHEMA_VERSION = 1 as const
@@ -183,16 +168,17 @@ export async function previewPromptProfileImport(
   profile: PromptProfileV1,
   targetMap: PromptImportTargetMap = {}
 ): Promise<PromptImportPreviewEntry[]> {
-  const expectedDatabase = currentDatabaseName()
+  // Every row of one preview comes from the account active when it began.
+  const expectedDatabase = activeDatabaseName()
+  const assertSameDatabase = (actual = activeDatabaseName()) => {
+    if (actual !== expectedDatabase) {
+      throw new PromptOverrideAccountChangedError(expectedDatabase, actual)
+    }
+  }
   await loadPromptCatalog()
   const preview: PromptImportPreviewEntry[] = []
   for (const [index, entry] of profile.entries.entries()) {
-    if (expectedDatabase !== undefined && currentDatabaseName() !== expectedDatabase) {
-      throw new PromptOverrideAccountChangedError(
-        expectedDatabase,
-        currentDatabaseName() ?? "unknown"
-      )
-    }
+    assertSameDatabase()
     const def = getPromptDefinition(entry.promptId)
     const base = { index, entry, upstreamChanged: false, issues: [] as PromptValidationIssue[] }
     if (!def) {
@@ -219,9 +205,7 @@ export async function previewPromptProfileImport(
       continue
     }
     const slot = await readPromptSlot(def.id, target)
-    if (expectedDatabase !== undefined && slot.database !== expectedDatabase) {
-      throw new PromptOverrideAccountChangedError(expectedDatabase, slot.database)
-    }
+    assertSameDatabase(slot.database)
     const status: PromptImportStatus = !slot.active
       ? "new"
       : slot.active.kind === "published" &&
@@ -238,12 +222,7 @@ export async function previewPromptProfileImport(
       database: slot.database,
     })
   }
-  if (expectedDatabase !== undefined && currentDatabaseName() !== expectedDatabase) {
-    throw new PromptOverrideAccountChangedError(
-      expectedDatabase,
-      currentDatabaseName() ?? "unknown"
-    )
-  }
+  assertSameDatabase()
   return preview
 }
 
@@ -263,11 +242,13 @@ export interface PromptImportResult {
 }
 
 /**
- * Publish the previewed entries the user selected. Each entry publishes on its
- * own (origin `import`) against the binding revision and account database its
- * preview read, so a slot written since the preview (by anyone, to anything)
- * is reported as a conflict for the user to review again instead of being
- * overwritten, and an account switch since the preview refuses the import.
+ * Publish the previewed entries the user selected, in one transaction of the
+ * account database the preview read (origin `import`). Each entry is checked
+ * against the binding revision its preview read, so a slot written since then
+ * (by anyone, to anything) is reported as a conflict for the user to review
+ * again instead of being overwritten, while the other entries still commit.
+ * An account switch since the preview refuses the whole import with nothing
+ * written.
  */
 export async function applyPromptProfileImport(
   preview: readonly PromptImportPreviewEntry[],
@@ -303,45 +284,22 @@ export async function applyPromptProfileImport(
 
   if (candidates.length === 0) return { applied: 0, conflicted }
 
-  if (typeof publishPromptBodyBatch === "function") {
-    const batch = await publishPromptBodyBatch(
-      candidates.map(({ item, def }) => ({
-        def,
-        target: item.target!,
-        body: item.entry.body,
-        expectedRev: item.baseRev!,
-        origin: "import" as const,
-        database: item.database,
-      })),
-      { database: expectedDatabase }
-    )
-    for (const conflictedIndex of batch.conflictedIndices) {
-      const match = candidates[conflictedIndex]
-      if (match) conflicted.push(match.item)
-    }
-    return { applied: batch.applied, conflicted }
+  const batch = await publishPromptBodyBatch(
+    candidates.map(({ item, def }) => ({
+      def,
+      target: item.target!,
+      body: item.entry.body,
+      expectedRev: item.baseRev!,
+      origin: "import" as const,
+      database: item.database,
+    })),
+    { database: expectedDatabase }
+  )
+  for (const conflictedIndex of batch.conflictedIndices) {
+    const match = candidates[conflictedIndex]
+    if (match) conflicted.push(match.item)
   }
-
-  // Fallback only when a custom test stub wraps `publishPromptBody` without batching.
-  let applied = 0
-  for (const { item, def } of candidates) {
-    try {
-      await publishPromptBody({
-        def,
-        target: item.target!,
-        body: item.entry.body,
-        expectedRev: item.baseRev!,
-        origin: "import",
-        database: item.database,
-      })
-    } catch (error) {
-      if (!isPromptOverrideConflict(error)) throw error
-      conflicted.push(item)
-      continue
-    }
-    applied += 1
-  }
-  return { applied, conflicted }
+  return { applied: batch.applied, conflicted }
 }
 
 /** Serialize a profile for a download, with a stable layout for diffing. */

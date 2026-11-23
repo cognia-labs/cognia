@@ -23,7 +23,6 @@ a thousand round trips for no extra safety.
 
 from __future__ import annotations
 
-import inspect
 import json
 import logging
 from collections.abc import AsyncGenerator
@@ -265,23 +264,6 @@ def forget_registered_prompts() -> None:
     _REGISTERED_PROMPTS.clear()
 
 
-def _accepts_record_kwarg(fn: Any) -> bool:
-    try:
-        params = inspect.signature(fn).parameters
-    except (TypeError, ValueError):
-        return False
-    return "record" in params or any(
-        param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
-    )
-
-
-async def _call_prompts_resolve(prompt_id: str, *, record: bool) -> Any:
-    fn = get_host().prompts_resolve
-    if record and _accepts_record_kwarg(fn):
-        return await fn(prompt_id, record=True)
-    return await fn(prompt_id)
-
-
 def _extract_resolved_prompt_text(prompt_id: str, answer: Any) -> str:
     if not isinstance(answer, dict):
         raise LLMError(f"prompts.resolve({prompt_id!r}) returned no text: {answer!r}")
@@ -300,33 +282,31 @@ async def resolve_system_prompts(messages: list[dict], *, record: bool = True) -
 
     The resolved text replaces only the wording: the protocol sentences and
     the language instruction the builder put after it stay as built. A
-    prompt id named twice in one message list is resolved once.
+    prompt id named twice in one message list is resolved once. ``record``
+    marks the slot as used; the analyzer resolves with ``record=False`` to key
+    its cache, and only the send that follows records the use.
     """
     if not _REGISTERED_PROMPTS:
         return messages
     resolved: dict[str, str] = {}
     out: list[dict] = []
-    host_accepts_record = _accepts_record_kwarg(get_host().prompts_resolve)
     for message in messages:
         prompt_id = message.get("prompt_id") if isinstance(message, dict) else None
         if not isinstance(prompt_id, str) or prompt_id not in _REGISTERED_PROMPTS:
             out.append(message)
             continue
-        if record and message.get("prompt_pre_resolved") and not host_accepts_record:
-            cleaned = {k: v for k, v in message.items() if k != "prompt_pre_resolved"}
-            out.append(cleaned)
-            continue
         if prompt_id not in resolved:
-            answer = await _call_prompts_resolve(prompt_id, record=record)
+            answer = await get_host().prompts_resolve(prompt_id, record=record)
             resolved[prompt_id] = _extract_resolved_prompt_text(prompt_id, answer)
         tail = message.get("prompt_tail")
-        updated = {k: v for k, v in message.items() if k != "prompt_pre_resolved"}
-        updated["content"] = compose_system(
-            resolved[prompt_id], prompt_id, tail if isinstance(tail, str) else ""
+        out.append(
+            {
+                **message,
+                "content": compose_system(
+                    resolved[prompt_id], prompt_id, tail if isinstance(tail, str) else ""
+                ),
+            }
         )
-        if not record:
-            updated["prompt_pre_resolved"] = True
-        out.append(updated)
     return out
 
 

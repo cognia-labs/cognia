@@ -72,7 +72,7 @@ class PromptHost(HostBridge):
             "promptIds": [f"plugin:cognia-repowiki/{entry['id']}" for entry in declarations]
         }
 
-    async def prompts_resolve(self, prompt_id):
+    async def prompts_resolve(self, prompt_id, *, record: bool = False):
         self.resolved.append(prompt_id)
         if self.resolve_raises:
             raise self.resolve_raises
@@ -266,7 +266,7 @@ async def test_a_failed_read_fails_the_call_instead_of_sending_the_shipped_text(
 
 async def test_a_malformed_answer_fails_the_call():
     class Malformed(PromptHost):
-        async def prompts_resolve(self, prompt_id):
+        async def prompts_resolve(self, prompt_id, *, record: bool = False):
             return {"source": "default"}
 
     fake = Malformed()
