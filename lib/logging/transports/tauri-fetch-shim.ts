@@ -147,11 +147,14 @@ export async function postTauriTelemetryJson(
   if (!response.ok) throw new Error(`Native telemetry export failed with ${response.status}`)
 }
 
+/**
+ * Hand the sidecar's trace destinations to the Rust Host. When they changed,
+ * the Host pushes them to the running sidecar as a `telemetry` message and the
+ * sidecar swaps its exporters in place, so a turn in progress is never
+ * interrupted by a settings change (the Host never restarts the sidecar for it).
+ */
 export async function configureTauriSidecarTelemetry(
   options: TauriSidecarTelemetryOptions
 ): Promise<void> {
-  const changed = await invoke<boolean>("telemetry_configure_sidecar", { ...options })
-  if (changed) {
-    await invoke("claude_restart_sidecar")
-  }
+  await invoke<boolean>("telemetry_configure_sidecar", { ...options })
 }

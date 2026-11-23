@@ -37,6 +37,14 @@ pub trait SidecarHost: Send + Sync + 'static {
     /// orthogonal and forwarded whenever set.
     async fn inject_env(&self, cmd: &mut Command);
 
+    /// The trace destinations (and their credentials) the sidecar should run
+    /// with, as the `config` of the process-level `{"type":"telemetry"}`
+    /// message (`sidecar/src/platform/telemetry/config.ts`). The supervisor
+    /// sends it right after every spawn and [`crate::supervisor::push_telemetry`]
+    /// sends it again on every change, so telemetry never needs argv, the
+    /// child environment, or a restart.
+    async fn telemetry_config(&self) -> Result<Value, String>;
+
     /// Host-owned recovery policy; no desktop or domain dependency in the supervisor.
     fn is_disabled(&self) -> bool;
     fn report_failure(&self);
@@ -68,6 +76,9 @@ pub(crate) mod tests {
             self.events.lock().push(payload.clone());
         }
         async fn inject_env(&self, _cmd: &mut Command) {}
+        async fn telemetry_config(&self) -> Result<Value, String> {
+            Ok(serde_json::json!({}))
+        }
         fn is_disabled(&self) -> bool {
             self.disabled
         }

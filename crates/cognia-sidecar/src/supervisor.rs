@@ -103,6 +103,44 @@ fn sidecar_command(
     Ok(command)
 }
 
+/// Environment names that used to carry trace destinations and credentials into
+/// the sidecar. Telemetry now arrives only through the `telemetry` stdin
+/// message ([`push_telemetry`]); these are removed from the child so an
+/// operator's shell, a launcher or an older host cannot hand the process (and
+/// everything it spawns) a collector credential through its environment.
+/// Telemetry variables a sidecar child must never inherit. The sidecar is
+/// configured only by the host's `telemetry` message (credentials included),
+/// so an inherited value could only disagree with it: every `OTEL_*` variable
+/// (NodeSDK reads `OTEL_SDK_DISABLED`, `OTEL_*_EXPORTER`, … on its own) plus
+/// these names, which older builds passed by environment.
+const TELEMETRY_ENV_NAMES: &[&str] = &[
+    "COGNIA_OTEL_EXPORTER_HEADERS_JSON",
+    "COGNIA_POSTHOG_DESTINATIONS_JSON",
+    "COGNIA_OBSERVABILITY_INSTALLATION_ID",
+    "LANGFUSE_PUBLIC_KEY",
+    "LANGFUSE_SECRET_KEY",
+    "LANGFUSE_BASE_URL",
+    "LANGFUSE_BASEURL",
+    "LANGFUSE_ENVIRONMENT",
+    "LANGFUSE_RELEASE",
+    "COGNIA_LANGFUSE_CAPTURE_MODEL_CONTENT",
+    "COGNIA_LANGFUSE_CAPTURE_TOOL_CONTENT",
+];
+
+/// The inherited names to remove from a sidecar child's environment.
+fn inherited_telemetry_env(names: impl Iterator<Item = std::ffi::OsString>) -> Vec<String> {
+    let mut removed: Vec<String> = names
+        .filter_map(|name| name.into_string().ok())
+        .filter(|name| name.starts_with("OTEL_"))
+        .collect();
+    removed.extend(TELEMETRY_ENV_NAMES.iter().map(|name| (*name).to_string()));
+    removed
+}
+
+fn telemetry_message(revision: u64, config: Value) -> Value {
+    serde_json::json!({ "type": "telemetry", "revision": revision, "config": config })
+}
+
 /// Cancellation before admission must kill the entire uncommitted Bun tree.
 struct StartupProcessGuard(Option<u32>);
 
@@ -351,6 +389,15 @@ pub struct SidecarState {
     bun_disabled: Arc<std::sync::atomic::AtomicBool>,
     /// Invalidates a private pre-ready attempt when teardown starts.
     stop_epoch: Arc<std::sync::atomic::AtomicU64>,
+    /// Monotonic revision of the telemetry messages written to the sidecar.
+    telemetry_revision: Arc<std::sync::atomic::AtomicU64>,
+    /// The last revision the sidecar answered `telemetry_applied { ok: true }`
+    /// for; 0 until the first one lands.
+    telemetry_applied_revision: Arc<std::sync::atomic::AtomicU64>,
+    /// Held while one telemetry config is resolved and written (spawn and
+    /// push alike), so a push racing a spawn can never be overtaken by a
+    /// config resolved before it.
+    telemetry_lock: Arc<Mutex<()>>,
 }
 
 #[derive(Debug)]
@@ -485,6 +532,39 @@ impl SidecarState {
     }
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn next_telemetry_revision(&self) -> u64 {
+        self.telemetry_revision
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            .wrapping_add(1)
+    }
+
+    /// The last telemetry revision the sidecar confirmed it applied (0: none).
+    pub fn telemetry_applied_revision(&self) -> u64 {
+        self.telemetry_applied_revision
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Record a `telemetry_applied` frame. Only a successful answer moves the
+    /// applied revision, and never backwards.
+    fn note_telemetry_applied(&self, frame: &Value) {
+        let revision = frame.get("revision").and_then(Value::as_u64);
+        if frame.get("ok").and_then(Value::as_bool) == Some(true) {
+            if let Some(revision) = revision {
+                self.telemetry_applied_revision
+                    .fetch_max(revision, std::sync::atomic::Ordering::SeqCst);
+            }
+            log::debug!(
+                "sidecar telemetry revision {revision:?} applied: {:?}",
+                frame.get("destinations")
+            );
+        } else {
+            log::warn!(
+                "sidecar refused telemetry revision {revision:?}: {}",
+                frame.get("error").and_then(Value::as_str).unwrap_or("unknown")
+            );
+        }
     }
 
     /// Number of times the sidecar has been spawned (re-spawned counts).
@@ -1074,6 +1154,9 @@ async fn spawn_with_runtime(
         // base URL orthogonal). See `host::inject_provider_env` for the precedence
         // rationale.
         host.inject_env(&mut cmd).await;
+        for name in inherited_telemetry_env(std::env::vars_os().map(|(name, _)| name)) {
+            cmd.env_remove(name);
+        }
 
         // Inject the user's network proxy config so the Node sidecar's outbound
         // HTTP (Anthropic SDK + any provider relays) routes through the same
@@ -1208,6 +1291,13 @@ async fn spawn_with_runtime(
         guard.code_sandbox = Some(code_sandbox.with_generation(my_epoch));
         guard.ready = false;
     }
+    // Telemetry goes down stdin before anything else can: `spawn_lock` is still
+    // held, so no send reaches this child ahead of its trace configuration. A
+    // config that cannot be resolved leaves the sidecar silent, never blocked.
+    if let Err(error) = send_telemetry(host.as_ref(), &state).await {
+        log::warn!("sidecar telemetry config could not be sent: {error}");
+    }
+
     // ADR-0028 Phase 14 — surface the spawn so Diagnostics can show
     // "Sidecar restarted N times this session".
     state.bump_restart_count();
@@ -1261,6 +1351,14 @@ async fn spawn_with_runtime(
                                 // Spawned so the reader keeps draining — a
                                 // long-polling `jobs.wait` would otherwise block
                                 // every other event behind it.
+                                // The answer to a `telemetry` message is the
+                                // supervisor's, not the renderer's.
+                                if value.get("type").and_then(|t| t.as_str())
+                                    == Some("telemetry_applied")
+                                {
+                                    state.note_telemetry_applied(&value);
+                                    continue;
+                                }
                                 if value.get("type").and_then(|t| t.as_str()) == Some("host_rpc") {
                                     let host = Arc::clone(&host);
                                     let state = state.clone();
@@ -1519,11 +1617,61 @@ pub async fn kill_sidecar(state: SidecarState) {
     }
 }
 
-/// Serialize a configuration-driven restart against spawn and propagate any
-/// shutdown/reap failure to the settings command. The next request respawns the
-/// child with a fresh, already-committed environment.
-pub async fn restart_sidecar_for_config(state: SidecarState) -> Result<(), String> {
-    shutdown_sidecar(state).await
+/// What [`push_telemetry`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TelemetryPush {
+    /// Written to the running sidecar under this revision.
+    Sent(u64),
+    /// No sidecar is running; the next spawn sends the then-current config.
+    NotRunning,
+}
+
+/// Send the host's current telemetry config to the running sidecar (F12).
+///
+/// Replaces restarting the sidecar on a telemetry change, which failed every
+/// turn in flight: the sidecar swaps its exporters in place, discards what the
+/// old destinations still had queued, and answers `telemetry_applied`. A
+/// sidecar that is not running needs nothing: [`spawn`] sends the config before
+/// the first command.
+pub async fn push_telemetry(
+    host: Arc<dyn SidecarHost>,
+    state: SidecarState,
+) -> Result<TelemetryPush, String> {
+    send_telemetry(host.as_ref(), &state).await
+}
+
+/// [`push_telemetry`] after a setting that is already saved changed. A failed
+/// write is logged, not returned: the setting stands, and the respawn that a
+/// broken stdin leads to sends the saved config before its first command.
+pub async fn push_saved_telemetry(host: Arc<dyn SidecarHost>, state: SidecarState) {
+    match push_telemetry(host, state).await {
+        Ok(TelemetryPush::Sent(revision)) => {
+            log::debug!("sidecar telemetry revision {revision} sent")
+        }
+        Ok(TelemetryPush::NotRunning) => {}
+        Err(error) => log::warn!(
+            "sidecar telemetry could not reach the running sidecar; its next start carries it: {error}"
+        ),
+    }
+}
+
+/// Resolve the host's config and write it under the next revision, holding
+/// `telemetry_lock` across both so writes reach stdin in resolution order.
+async fn send_telemetry(
+    host: &dyn SidecarHost,
+    state: &SidecarState,
+) -> Result<TelemetryPush, String> {
+    let _serial = state.telemetry_lock.lock().await;
+    let config = host.telemetry_config().await?;
+    let revision = state.next_telemetry_revision();
+    match state
+        .write_command(&telemetry_message(revision, config))
+        .await
+    {
+        Ok(()) => Ok(TelemetryPush::Sent(revision)),
+        Err(error) if error == "sidecar not running" => Ok(TelemetryPush::NotRunning),
+        Err(error) => Err(error),
+    }
 }
 
 /// What [`retire_idle_sidecar_for_proxy`] did with the live sidecar.
@@ -1724,6 +1872,7 @@ mod tests {
     struct RuntimeTestHost {
         script: PathBuf,
         events: ParkingMutex<Vec<Value>>,
+        telemetry: ParkingMutex<Value>,
     }
 
     #[cfg(unix)]
@@ -1736,6 +1885,9 @@ mod tests {
             self.events.lock().push(payload.clone());
         }
         async fn inject_env(&self, _: &mut Command) {}
+        async fn telemetry_config(&self) -> Result<Value, String> {
+            Ok(self.telemetry.lock().clone())
+        }
         fn is_disabled(&self) -> bool {
             false
         }
@@ -1780,6 +1932,7 @@ mod tests {
             let host = Arc::new(RuntimeTestHost {
                 script,
                 events: ParkingMutex::new(Vec::new()),
+                telemetry: ParkingMutex::new(serde_json::json!({})),
             });
             let state = SidecarState::new();
             let config = RuntimeConfig::parse(Some("bun"), Some(bun)).unwrap();
@@ -1853,6 +2006,7 @@ mod tests {
                 .canonicalize()
                 .unwrap(),
             events: ParkingMutex::new(Vec::new()),
+            telemetry: ParkingMutex::new(serde_json::json!({})),
         });
         let state = SidecarState::new();
         let config = RuntimeConfig::parse(Some("bun"), Some(bun.into())).unwrap();
@@ -1870,6 +2024,76 @@ mod tests {
             .write_command(&serde_json::json!({"command":"close","sessionId":"runtime-smoke"}))
             .await
             .unwrap();
+        shutdown_sidecar(state).await.unwrap();
+    }
+
+    /// The real sidecar applies the telemetry config the supervisor sends at
+    /// spawn, before any command, and then follows every pushed change without
+    /// restarting. Needs the sidecar's dependencies installed, so it runs only
+    /// with `COGNIA_TEST_REAL_SIDECAR=1`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_real_sidecar_applies_telemetry_at_spawn_and_on_every_push() {
+        if std::env::var_os("COGNIA_TEST_REAL_SIDECAR").is_none() {
+            return;
+        }
+        cognia_net::proxy_config::apply_current(Default::default()).unwrap();
+        let host = Arc::new(RuntimeTestHost {
+            script: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../sidecar/agent-host.mjs")
+                .canonicalize()
+                .unwrap(),
+            events: ParkingMutex::new(Vec::new()),
+            telemetry: ParkingMutex::new(serde_json::json!({
+                "otlp": { "endpoint": "http://127.0.0.1:9/v1/traces", "headers": {} },
+            })),
+        });
+        let state = SidecarState::new();
+        let config = RuntimeConfig::parse(Some("node"), None).unwrap();
+        spawn_with_runtime(host.clone(), state.clone(), config, Duration::from_secs(30))
+            .await
+            .unwrap();
+        state.wait_until_ready().await.unwrap();
+        let pid = state.managed_snapshot().await.and_then(|(pid, _)| pid);
+
+        let applied = |revision: u64| {
+            let state = state.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(20), async {
+                    while state.telemetry_applied_revision() < revision {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("telemetry revision {revision} was never applied"));
+            }
+        };
+        applied(1).await;
+
+        *host.telemetry.lock() = serde_json::json!({
+            "otlp": { "endpoint": "http://127.0.0.1:10/v1/traces", "headers": {} },
+        });
+        assert_eq!(
+            push_telemetry(host.clone(), state.clone()).await.unwrap(),
+            TelemetryPush::Sent(2)
+        );
+        applied(2).await;
+        *host.telemetry.lock() = serde_json::json!({});
+        assert_eq!(
+            push_telemetry(host.clone(), state.clone()).await.unwrap(),
+            TelemetryPush::Sent(3)
+        );
+        applied(3).await;
+
+        // Same process throughout: a telemetry change is not a restart.
+        assert_eq!(state.managed_snapshot().await.and_then(|(pid, _)| pid), pid);
+        assert_eq!(state.restart_count(), 1);
+        // The answers stayed with the supervisor.
+        assert!(!host
+            .events
+            .lock()
+            .iter()
+            .any(|event| event["type"] == "telemetry_applied"));
         shutdown_sidecar(state).await.unwrap();
     }
 
@@ -1892,6 +2116,7 @@ mod tests {
         let host = Arc::new(RuntimeTestHost {
             script,
             events: ParkingMutex::new(Vec::new()),
+            telemetry: ParkingMutex::new(serde_json::json!({})),
         });
         let state = SidecarState::new();
         let config = RuntimeConfig::parse(Some("bun"), Some(bun)).unwrap();
@@ -1943,6 +2168,7 @@ mod tests {
         let host = Arc::new(RuntimeTestHost {
             script,
             events: ParkingMutex::new(Vec::new()),
+            telemetry: ParkingMutex::new(serde_json::json!({})),
         });
         let state = SidecarState::new();
         let config = RuntimeConfig::parse(Some("bun"), Some(bun)).unwrap();
@@ -2523,10 +2749,102 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn configuration_restart_is_safe_without_a_running_child() {
-        restart_sidecar_for_config(SidecarState::new())
+    async fn a_telemetry_change_without_a_running_child_waits_for_the_next_spawn() {
+        let host: Arc<dyn SidecarHost> = Arc::new(super::super::host::tests::TestHost::default());
+        let state = SidecarState::new();
+        assert_eq!(
+            push_telemetry(host, state.clone()).await.expect("push"),
+            TelemetryPush::NotRunning
+        );
+        assert_eq!(state.telemetry_applied_revision(), 0);
+    }
+
+    /// Records whether the telemetry lock was held while the config was resolved.
+    struct LockProbeHost {
+        state: SidecarState,
+        held_while_resolving: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl SidecarHost for LockProbeHost {
+        fn resolve_script(&self) -> Result<PathBuf, String> {
+            Err("probe host has no script".into())
+        }
+        fn emit(&self, _channel: &str, _payload: &Value) {}
+        async fn inject_env(&self, _cmd: &mut Command) {}
+        async fn telemetry_config(&self) -> Result<Value, String> {
+            self.held_while_resolving.store(
+                self.state.telemetry_lock.try_lock().is_err(),
+                std::sync::atomic::Ordering::SeqCst,
+            );
+            Ok(serde_json::json!({}))
+        }
+        fn is_disabled(&self) -> bool {
+            false
+        }
+        fn report_failure(&self) {}
+        async fn dispatch_host_rpc(&self, _method: &str, _params: &Value) -> Result<Value, String> {
+            Err("unexpected host RPC".into())
+        }
+        fn kind(&self) -> &'static str {
+            "probe"
+        }
+    }
+
+    #[tokio::test]
+    async fn a_push_resolves_and_writes_under_one_lock_so_a_racing_spawn_cannot_overtake_it() {
+        let state = SidecarState::new();
+        let host = Arc::new(LockProbeHost {
+            state: state.clone(),
+            held_while_resolving: std::sync::atomic::AtomicBool::new(false),
+        });
+        push_telemetry(host.clone(), state.clone())
             .await
-            .expect("restart");
+            .expect("push");
+        assert!(host
+            .held_while_resolving
+            .load(std::sync::atomic::Ordering::SeqCst));
+        assert!(state.telemetry_lock.try_lock().is_ok(), "released afterwards");
+    }
+
+    #[test]
+    fn only_a_successful_telemetry_answer_moves_the_applied_revision_forward() {
+        let state = SidecarState::new();
+        state.note_telemetry_applied(&serde_json::json!({
+            "type": "telemetry_applied", "revision": 3, "ok": true, "destinations": ["otlp"],
+        }));
+        assert_eq!(state.telemetry_applied_revision(), 3);
+        state.note_telemetry_applied(&serde_json::json!({
+            "type": "telemetry_applied", "revision": 4, "ok": false, "error": "invalid OTLP destination",
+        }));
+        assert_eq!(state.telemetry_applied_revision(), 3);
+        // A late answer for an older revision never rolls it back.
+        state.note_telemetry_applied(&serde_json::json!({
+            "type": "telemetry_applied", "revision": 2, "ok": true,
+        }));
+        assert_eq!(state.telemetry_applied_revision(), 3);
+    }
+
+    #[test]
+    fn telemetry_is_a_process_message_not_a_session_control() {
+        let message = telemetry_message(5, serde_json::json!({ "otlp": null }));
+        assert_eq!(message["type"], "telemetry");
+        assert_eq!(message["revision"], 5);
+        assert!(message.get("sessionId").is_none());
+        assert!(message.get("method").is_none());
+    }
+
+    #[test]
+    fn the_child_inherits_no_telemetry_variable_that_could_override_the_message() {
+        let inherited = ["OTEL_SDK_DISABLED", "OTEL_TRACES_EXPORTER", "PATH", "HOME", "OTELX"]
+            .into_iter()
+            .map(std::ffi::OsString::from);
+        let removed = inherited_telemetry_env(inherited);
+        assert!(removed.contains(&"OTEL_SDK_DISABLED".to_string()));
+        assert!(removed.contains(&"OTEL_TRACES_EXPORTER".to_string()));
+        assert!(removed.contains(&"LANGFUSE_SECRET_KEY".to_string()));
+        assert!(removed.contains(&"COGNIA_POSTHOG_DESTINATIONS_JSON".to_string()));
+        assert!(!removed.iter().any(|name| name == "PATH" || name == "HOME" || name == "OTELX"));
     }
 
     #[tokio::test]

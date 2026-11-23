@@ -45,3 +45,12 @@ export type OutboundFrame =
       result?: unknown
       error?: string
     }
+  /** Answer to the process-level `telemetry` message; consumed by the host supervisor. */
+  | {
+      type: "telemetry_applied"
+      revision: number | null
+      ok: boolean
+      active?: boolean
+      destinations?: string[]
+      error?: string
+    }

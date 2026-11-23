@@ -18,7 +18,6 @@ static TELEMETRY_EXPORT_CANCELLATIONS: Lazy<
     cognia_net::request_cancellation::RequestCancellationRegistry,
 > = Lazy::new(Default::default);
 
-#[cfg(any(test, feature = "otel-export"))]
 fn resolve_otlp_trace_endpoint(specific: Option<&str>, base: Option<&str>) -> Option<String> {
     specific
         .map(str::trim)
@@ -31,7 +30,6 @@ fn resolve_otlp_trace_endpoint(specific: Option<&str>, base: Option<&str>) -> Op
         })
 }
 
-#[cfg(any(test, feature = "otel-export"))]
 fn parse_otlp_headers(value: &str) -> Result<HashMap<String, String>, String> {
     let mut headers = HashMap::new();
     for entry in value
@@ -117,6 +115,23 @@ struct SidecarTelemetryConfig {
 
 static SIDECAR_CONFIG: Lazy<RwLock<Option<SidecarTelemetryConfig>>> =
     Lazy::new(|| RwLock::new(None));
+
+/// Called after [`telemetry_configure_sidecar`] stored a changed config. The
+/// desktop shell registers one that pushes the new config to the running
+/// sidecar (`cognia_sidecar::supervisor::push_telemetry`); this crate cannot
+/// name the shell's sidecar host, so it is handed in rather than looked up.
+type SidecarTelemetryListener = Box<dyn Fn() + Send + Sync>;
+static SIDECAR_TELEMETRY_LISTENER: std::sync::OnceLock<SidecarTelemetryListener> =
+    std::sync::OnceLock::new();
+
+/// Register the one change listener. A second registration is refused.
+pub fn set_sidecar_telemetry_listener(
+    listener: impl Fn() + Send + Sync + 'static,
+) -> Result<(), String> {
+    SIDECAR_TELEMETRY_LISTENER
+        .set(Box::new(listener))
+        .map_err(|_| "sidecar telemetry listener is already registered".to_string())
+}
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -647,55 +662,116 @@ pub async fn telemetry_configure_sidecar(
         disable_exporter()?;
         None
     };
-    let mut current = SIDECAR_CONFIG
-        .write()
-        .map_err(|_| "telemetry sidecar config lock poisoned".to_string())?;
-    let changed = *current != next;
-    *current = next;
+    let changed = {
+        let mut current = SIDECAR_CONFIG
+            .write()
+            .map_err(|_| "telemetry sidecar config lock poisoned".to_string())?;
+        let changed = *current != next;
+        *current = next;
+        changed
+    };
+    if changed {
+        if let Some(listener) = SIDECAR_TELEMETRY_LISTENER.get() {
+            listener();
+        }
+    }
     Ok(changed)
 }
 
-pub fn sidecar_env() -> Result<HashMap<String, String>, String> {
-    let config = SIDECAR_CONFIG
+/// The `config` of the sidecar's process-level `telemetry` message
+/// (`sidecar/src/platform/telemetry/config.ts`): generic OTLP and PostHog from
+/// what the renderer configured, Langfuse from the current account.
+///
+/// Before the renderer has configured anything (a headless Host never does)
+/// the generic destination comes from the standard `OTEL_EXPORTER_OTLP_*`
+/// variables of THIS process, read here once and sent by message; the sidecar
+/// itself no longer reads telemetry from its environment.
+pub async fn sidecar_telemetry_config() -> Result<serde_json::Value, String> {
+    let configured = SIDECAR_CONFIG
         .read()
         .map_err(|_| "telemetry sidecar config lock poisoned".to_string())?
         .clone();
-    let Some(config) = config else {
-        return Ok(HashMap::new());
+    let mut config = match configured {
+        Some(config) => configured_sidecar_telemetry(config)?,
+        None => environment_sidecar_telemetry(&|name| std::env::var(name).ok()),
     };
-    let mut env = HashMap::from([("OTEL_SERVICE_NAME".to_string(), config.service_name)]);
-    let headers = if config.otlp_enabled {
-        env.insert(
-            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT".to_string(),
-            config.endpoint,
-        );
-        build_headers(config.headers, config.credential)?
+    if let Some(langfuse) =
+        cognia_sidecar::langfuse::sidecar_destination_for_current_account_async().await?
+    {
+        config["langfuse"] = langfuse;
+    }
+    Ok(config)
+}
+
+fn configured_sidecar_telemetry(
+    config: SidecarTelemetryConfig,
+) -> Result<serde_json::Value, String> {
+    let otlp = if config.otlp_enabled {
+        // Grafana Basic auth is resolved from the keyring here, at send time.
+        let headers = build_headers(config.headers, config.credential)?;
+        serde_json::json!({ "endpoint": config.endpoint, "headers": headers })
     } else {
-        HashMap::new()
+        serde_json::Value::Null
     };
-    if !config.environment.trim().is_empty() {
-        env.insert(
-            "OTEL_RESOURCE_ATTRIBUTES".to_string(),
-            format!("deployment.environment.name={}", config.environment.trim()),
-        );
-    }
-    if !headers.is_empty() {
-        let encoded = serde_json::to_string(&headers)
-            .map_err(|error| format!("telemetry headers serialization failed: {error}"))?;
-        env.insert("COGNIA_OTEL_EXPORTER_HEADERS_JSON".to_string(), encoded);
-    }
-    if !config.posthog_destinations.is_empty() {
-        let encoded = serde_json::to_string(&config.posthog_destinations)
-            .map_err(|error| format!("PostHog configuration serialization failed: {error}"))?;
-        env.insert("COGNIA_POSTHOG_DESTINATIONS_JSON".to_string(), encoded);
-    }
-    if !config.installation_id.trim().is_empty() {
-        env.insert(
-            "COGNIA_OBSERVABILITY_INSTALLATION_ID".to_string(),
-            config.installation_id,
-        );
-    }
-    Ok(env)
+    Ok(serde_json::json!({
+        "serviceName": config.service_name,
+        "environment": config.environment.trim(),
+        "installationId": config.installation_id.trim(),
+        "otlp": otlp,
+        "posthog": config.posthog_destinations,
+    }))
+}
+
+/// The generic destination a process environment names, per the OTel spec's
+/// variable names. `OTEL_SDK_DISABLED=true` means none.
+fn environment_sidecar_telemetry(env: &dyn Fn(&str) -> Option<String>) -> serde_json::Value {
+    let disabled = env("OTEL_SDK_DISABLED").is_some_and(|value| value.trim() == "true");
+    let endpoint = resolve_otlp_trace_endpoint(
+        env("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT").as_deref(),
+        env("OTEL_EXPORTER_OTLP_ENDPOINT").as_deref(),
+    )
+    .filter(|_| !disabled)
+    .filter(|endpoint| match validate_endpoint(endpoint) {
+        Ok(_) => true,
+        Err(error) => {
+            log::warn!("ignoring OTEL_EXPORTER_OTLP endpoint for the sidecar: {error}");
+            false
+        }
+    });
+    let otlp = match endpoint {
+        Some(endpoint) => {
+            let raw_headers = env("OTEL_EXPORTER_OTLP_TRACES_HEADERS")
+                .or_else(|| env("OTEL_EXPORTER_OTLP_HEADERS"))
+                .unwrap_or_default();
+            match parse_otlp_headers(&raw_headers) {
+                Ok(headers) => serde_json::json!({ "endpoint": endpoint, "headers": headers }),
+                Err(error) => {
+                    log::warn!("ignoring OTEL_EXPORTER_OTLP endpoint for the sidecar: {error}");
+                    serde_json::Value::Null
+                }
+            }
+        }
+        None => serde_json::Value::Null,
+    };
+    let environment = env("OTEL_RESOURCE_ATTRIBUTES")
+        .and_then(|attributes| {
+            attributes.split(',').find_map(|pair| {
+                let (key, value) = pair.split_once('=')?;
+                matches!(key.trim(), "deployment.environment.name" | "deployment.environment")
+                    .then(|| value.trim().to_string())
+            })
+        })
+        .unwrap_or_default();
+    serde_json::json!({
+        "serviceName": env("OTEL_SERVICE_NAME")
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "cognia-sidecar".to_string()),
+        "environment": environment,
+        "installationId": env("COGNIA_OBSERVABILITY_INSTALLATION_ID").unwrap_or_default().trim(),
+        "otlp": otlp,
+        "posthog": [],
+    })
 }
 
 #[cfg(test)]
@@ -927,20 +1003,87 @@ mod tests {
     }
 
     #[test]
-    fn disabled_sidecar_config_has_no_environment() {
-        *SIDECAR_CONFIG.write().expect("config") = None;
-        assert!(sidecar_env().expect("environment").is_empty());
+    fn an_unconfigured_host_sends_the_standard_otel_destination_by_message() {
+        let vars = HashMap::from([
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4318/"),
+            ("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer%20token"),
+            ("OTEL_SERVICE_NAME", "brain-sidecar"),
+            ("OTEL_RESOURCE_ATTRIBUTES", "team=a,deployment.environment.name=staging"),
+        ]);
+        let config = environment_sidecar_telemetry(&|name| vars.get(name).map(|v| v.to_string()));
+        assert_eq!(config["serviceName"], "brain-sidecar");
+        assert_eq!(config["environment"], "staging");
+        assert_eq!(
+            config["otlp"],
+            serde_json::json!({
+                "endpoint": "http://collector:4318/v1/traces",
+                "headers": { "authorization": "Bearer token" },
+            })
+        );
+        assert_eq!(config["posthog"], serde_json::json!([]));
     }
 
     #[test]
-    fn sidecar_header_json_preserves_auth_padding() {
-        let headers = HashMap::from([("authorization".to_string(), "Basic dGVzdA==".to_string())]);
-        let encoded = serde_json::to_string(&headers).expect("headers");
-        let decoded: HashMap<String, String> = serde_json::from_str(&encoded).expect("headers");
+    fn otel_sdk_disabled_or_an_invalid_endpoint_leaves_the_sidecar_silent() {
+        let disabled = HashMap::from([
+            ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://collector:4318/v1/traces"),
+            ("OTEL_SDK_DISABLED", "true"),
+        ]);
+        let config =
+            environment_sidecar_telemetry(&|name| disabled.get(name).map(|v| v.to_string()));
+        assert!(config["otlp"].is_null());
+        let invalid = HashMap::from([(
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+            "https://user:pass@collector/v1/traces",
+        )]);
+        let config =
+            environment_sidecar_telemetry(&|name| invalid.get(name).map(|v| v.to_string()));
+        assert!(config["otlp"].is_null());
         assert_eq!(
-            decoded.get("authorization"),
-            Some(&"Basic dGVzdA==".to_string())
+            environment_sidecar_telemetry(&|_| None)["serviceName"],
+            "cognia-sidecar"
         );
+    }
+
+    #[test]
+    fn the_configured_destination_resolves_credentials_only_into_the_message() {
+        let config = configured_sidecar_telemetry(SidecarTelemetryConfig {
+            otlp_enabled: true,
+            endpoint: "https://collector.example/v1/traces".to_string(),
+            headers: HashMap::new(),
+            service_name: "cognia-sidecar".to_string(),
+            environment: " production ".to_string(),
+            credential: TelemetryCredential::None,
+            posthog_destinations: vec![PostHogDestinationConfig {
+                id: "managed".to_string(),
+                host: "https://us.i.posthog.com".to_string(),
+                project_token: "phc_project".to_string(),
+            }],
+            installation_id: "installation-1".to_string(),
+        })
+        .expect("config");
+        assert_eq!(
+            config,
+            serde_json::json!({
+                "serviceName": "cognia-sidecar",
+                "environment": "production",
+                "installationId": "installation-1",
+                "otlp": { "endpoint": "https://collector.example/v1/traces", "headers": {} },
+                "posthog": [{ "id": "managed", "host": "https://us.i.posthog.com", "projectToken": "phc_project" }],
+            })
+        );
+        let off = configured_sidecar_telemetry(SidecarTelemetryConfig {
+            otlp_enabled: false,
+            endpoint: "http://localhost".to_string(),
+            headers: HashMap::new(),
+            service_name: "cognia-sidecar".to_string(),
+            environment: String::new(),
+            credential: TelemetryCredential::None,
+            posthog_destinations: Vec::new(),
+            installation_id: String::new(),
+        })
+        .expect("config");
+        assert!(off["otlp"].is_null());
     }
 
     #[tokio::test]
@@ -1173,7 +1316,22 @@ mod tests {
         )
         .await
         .expect("disable telemetry");
-        assert!(sidecar_env().expect("environment").is_empty());
+        let config = configured_sidecar_telemetry(
+            SIDECAR_CONFIG.read().expect("config").clone().unwrap_or_else(|| {
+                SidecarTelemetryConfig {
+                    otlp_enabled: false,
+                    endpoint: String::new(),
+                    headers: HashMap::new(),
+                    service_name: String::new(),
+                    environment: String::new(),
+                    credential: TelemetryCredential::None,
+                    posthog_destinations: Vec::new(),
+                    installation_id: String::new(),
+                }
+            }),
+        )
+        .expect("config");
+        assert!(config["otlp"].is_null());
     }
 
     #[tokio::test]

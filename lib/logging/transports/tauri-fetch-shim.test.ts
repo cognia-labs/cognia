@@ -151,28 +151,20 @@ describe("createTauriOtlpFetch", () => {
   })
 })
 
-it("restarts the sidecar only when its telemetry environment changed", async () => {
-  invokeMock.mockResolvedValueOnce(true).mockResolvedValueOnce(undefined)
-  await configureTauriSidecarTelemetry({
-    enabled: true,
-    endpoint: "http://localhost:4318/v1/traces",
-    headers: {},
-    serviceName: "cognia-sidecar",
-    environment: "development",
-    credential: { kind: "none" },
-  })
-  expect(invokeMock).toHaveBeenNthCalledWith(1, "telemetry_configure_sidecar", expect.any(Object))
-  expect(invokeMock).toHaveBeenNthCalledWith(2, "claude_restart_sidecar")
-
-  invokeMock.mockReset()
-  invokeMock.mockResolvedValue(false)
-  await configureTauriSidecarTelemetry({
-    enabled: false,
-    endpoint: "http://localhost",
-    headers: {},
-    serviceName: "cognia-sidecar",
-    environment: "",
-    credential: { kind: "none" },
-  })
-  expect(invokeMock).toHaveBeenCalledTimes(1)
+it("configures sidecar telemetry without ever restarting the sidecar", async () => {
+  for (const changed of [true, false]) {
+    invokeMock.mockReset()
+    invokeMock.mockResolvedValue(changed)
+    await configureTauriSidecarTelemetry({
+      enabled: changed,
+      endpoint: "http://localhost:4318/v1/traces",
+      headers: {},
+      serviceName: "cognia-sidecar",
+      environment: "development",
+      credential: { kind: "none" },
+    })
+    expect(invokeMock).toHaveBeenCalledTimes(1)
+    expect(invokeMock).toHaveBeenCalledWith("telemetry_configure_sidecar", expect.any(Object))
+    expect(invokeMock).not.toHaveBeenCalledWith("claude_restart_sidecar")
+  }
 })

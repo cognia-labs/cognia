@@ -219,43 +219,46 @@ test("validateRouteEnv rejects a gateway route whose overlay smuggles a foreign 
 // ---- child-process telemetry ---------------------------------------------------
 
 const TRACED = {
-  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "http://collector:4318/v1/traces",
-  OTEL_EXPORTER_OTLP_HEADERS: "authorization=Bearer abc",
-  OTEL_RESOURCE_ATTRIBUTES: "deployment.environment=dev",
+  otlp: { endpoint: "http://collector:4318/v1/traces", headers: { authorization: "Basic abc" } },
+  environment: "dev",
 }
+const SILENT = { otlp: null, environment: "" }
 
-test("child telemetry stays off unless THIS process has a traces endpoint", () => {
-  // One decision in one place. Two independent switches would eventually
-  // disagree and produce a child that exports into the void.
-  assert.deepEqual(childTelemetryEnv({}, {}), {})
-  assert.deepEqual(childTelemetryEnv({}, { OTEL_EXPORTER_OTLP_HEADERS: "a=b" }), {})
+test("child telemetry stays off unless the live session has an OTLP destination", () => {
+  assert.deepEqual(childTelemetryEnv({}, SILENT), {})
 })
 
-test("child telemetry forwards the collector config and turns the CLI on", () => {
+test("child telemetry follows the session, not the parent environment", () => {
+  // An ambient shell export must never turn child telemetry on.
+  const ambient = {
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "http://shell-collector:4318/v1/traces",
+    OTEL_EXPORTER_OTLP_HEADERS: "authorization=Bearer shell",
+    PATH: "/usr/bin",
+  }
+  assert.deepEqual(buildSubprocessEnv({ execution, env: {} }, ambient, SILENT), {
+    PATH: "/usr/bin",
+  })
+  const traced = buildSubprocessEnv({ execution, env: {} }, ambient, TRACED)
+  assert.equal(traced.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, "http://collector:4318/v1/traces")
+  assert.equal(traced.OTEL_EXPORTER_OTLP_HEADERS, undefined)
+})
+
+test("child telemetry forwards the collector and resource, never its credentials", () => {
   const env = childTelemetryEnv({}, TRACED)
   assert.equal(env.CLAUDE_CODE_ENABLE_TELEMETRY, "1")
-  assert.equal(env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, TRACED.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT)
-  // The headers authenticate the collector; without them the child exports and
-  // is rejected, which is indistinguishable from telemetry being off.
-  assert.equal(env.OTEL_EXPORTER_OTLP_HEADERS, "authorization=Bearer abc")
-  assert.equal(env.OTEL_RESOURCE_ATTRIBUTES, "deployment.environment=dev")
+  assert.equal(env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, TRACED.otlp.endpoint)
+  assert.equal(env.OTEL_RESOURCE_ATTRIBUTES, "deployment.environment.name=dev")
+  // The child env reaches every tool process the CLI spawns.
+  assert.equal(env.OTEL_EXPORTER_OTLP_HEADERS, undefined)
+  assert.ok(!JSON.stringify(env).includes("Basic abc"))
 })
 
-test("prompt logging is forced off in the child, never inherited", () => {
-  // The sidecar's own spans are built with recordInputs/recordOutputs false.
-  // A child that logged prompt bodies would break that contract from the other
-  // end while looking like the same configuration.
-  const env = childTelemetryEnv({}, { ...TRACED, OTEL_LOG_USER_PROMPTS: "1" })
-  assert.equal(env.OTEL_LOG_USER_PROMPTS, "0")
+test("prompt logging is forced off in the child", () => {
+  assert.equal(childTelemetryEnv({}, TRACED).OTEL_LOG_USER_PROMPTS, "0")
 })
 
-test("the enhanced beta is opt-in per send, not inherited", () => {
-  assert.equal(
-    childTelemetryEnv({}, { ...TRACED, CLAUDE_CODE_ENHANCED_TELEMETRY_BETA: "1" })
-      .CLAUDE_CODE_ENHANCED_TELEMETRY_BETA,
-    undefined,
-    "it widens what the child records, so the parent env must not decide it"
-  )
+test("the enhanced beta is opt-in per send", () => {
+  assert.equal(childTelemetryEnv({}, TRACED).CLAUDE_CODE_ENHANCED_TELEMETRY_BETA, undefined)
   assert.equal(
     childTelemetryEnv({ telemetry: { enhanced: true } }, TRACED)
       .CLAUDE_CODE_ENHANCED_TELEMETRY_BETA,
@@ -268,11 +271,13 @@ test("a send can opt out of child telemetry entirely", () => {
 })
 
 test("a spec-carrying send gets child telemetry", () => {
-  const traced = { ...TRACED, PATH: "/usr/bin", ANTHROPIC_API_KEY: "sk-parent" }
-
-  const framed = buildSubprocessEnv({ execution, env: {} }, traced)
+  const framed = buildSubprocessEnv(
+    { execution, env: {} },
+    { PATH: "/usr/bin", ANTHROPIC_API_KEY: "sk-parent" },
+    TRACED
+  )
   assert.equal(framed.CLAUDE_CODE_ENABLE_TELEMETRY, "1")
-  assert.equal(framed.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, TRACED.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT)
+  assert.equal(framed.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, TRACED.otlp.endpoint)
   // Still allowlisted: the credential in the parent env does not come back.
   assert.equal(framed.ANTHROPIC_API_KEY, undefined)
   assert.equal(framed.PATH, "/usr/bin")
@@ -281,6 +286,7 @@ test("a spec-carrying send gets child telemetry", () => {
 test("the spec overlay still outranks the host telemetry block", () => {
   const framed = buildSubprocessEnv(
     { execution, env: { OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "http://spec:4318/v1/traces" } },
+    {},
     TRACED
   )
   assert.equal(framed.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, "http://spec:4318/v1/traces")
@@ -291,7 +297,8 @@ test("OTEL_* and CLAUDE_* still never arrive by inheritance", () => {
   // remaining path is the allowlist — which excludes both prefixes.
   const framed = buildSubprocessEnv(
     { execution, env: {} },
-    { OTEL_SERVICE_NAME: "leaked", CLAUDE_CODE_ENABLE_TELEMETRY: "1", PATH: "/usr/bin" }
+    { OTEL_SERVICE_NAME: "leaked", CLAUDE_CODE_ENABLE_TELEMETRY: "1", PATH: "/usr/bin" },
+    SILENT
   )
   assert.deepEqual(framed, { PATH: "/usr/bin" })
 })

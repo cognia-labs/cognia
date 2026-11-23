@@ -12,72 +12,59 @@ import type { SendOptions } from "../../shared/wire/inbound.ts"
 // src/platform/process/env.ts, shared with the sandboxed tool processes.
 
 import { ENV_ALLOWLIST } from "../../platform/process/env.ts"
+import { telemetrySession, type TelemetrySession } from "../../platform/telemetry/state.ts"
 import { unattendedRetryPolicy } from "./runtime-policy.ts"
 
 const PROXY_ENV_RE = /^(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY)$/i
 const MANAGED_PROXY_MARKER = "COGNIA_MANAGED_NETWORK_PROXY"
 
 /**
- * OTel variables propagated to the Claude Code subprocess so its spans land in
- * the same collector as the sidecar's, under one trace.
+ * The OTel env for the Claude Code subprocess, so its spans land in the same
+ * collector as the sidecar's, under one trace.
  *
- * These are NOT in the ENV_ALLOWLIST, and that is the point. `OTEL_*` and
- * `CLAUDE_*` are both stripped from the ambient parent env, so a developer's
- * shell exporting `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` cannot silently start
- * shipping a user's agent traces somewhere. Propagation happens only through
- * {@link childTelemetryEnv}, and only when THIS process was itself configured
- * with an endpoint — the same "no endpoint means completely silent" rule
- * `initializeTelemetry` follows.
+ * It is built from the LIVE telemetry session (`configureTelemetry`, fed by the
+ * host's `telemetry` message), never from the parent env: `OTEL_*` and
+ * `CLAUDE_*` are stripped from the ambient env, so a developer's shell
+ * exporting `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` cannot silently start
+ * shipping a user's agent traces somewhere. Each send reads the session again,
+ * so a child started after the user turns telemetry off or switches collector
+ * follows the new setting; a child already running keeps the env it started with
+ * until its turn ends.
  *
- * `OTEL_EXPORTER_OTLP_HEADERS` is included because it is how a collector is
- * authenticated; without it the child exports and is rejected, which looks
- * exactly like telemetry being off. It travels no further than the subprocess
- * env — never into the resolved spec, the event log, or a span
- * (ADR-0090 constraint 4).
- */
-export const CHILD_TELEMETRY_ENV = [
-  "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
-  "OTEL_EXPORTER_OTLP_ENDPOINT",
-  "OTEL_EXPORTER_OTLP_HEADERS",
-  "OTEL_EXPORTER_OTLP_PROTOCOL",
-  "OTEL_RESOURCE_ATTRIBUTES",
-  "OTEL_LOG_USER_PROMPTS",
-]
-
-/**
- * Build the OTel env for the Claude Code subprocess.
- *
- * Returns `{}` unless the sidecar itself has a traces endpoint configured, so
- * enabling child telemetry is a single decision made in one place rather than
- * two switches that can disagree.
+ * Only the endpoint and resource travel. Collector credentials (the headers the
+ * host resolved, e.g. Grafana Basic auth) are NOT put in the child env, which
+ * every tool process the CLI spawns would inherit; a collector that requires
+ * auth therefore receives only the sidecar's own spans.
  *
  * `CLAUDE_CODE_ENABLE_TELEMETRY` and `CLAUDE_CODE_ENHANCED_TELEMETRY_BETA` are
  * what the CLI reads to turn its own emission on. The enhanced flag is opt-in
- * per send (`sendOptions.telemetry.enhanced`) and NOT derived from the parent,
- * because it widens what the child records.
+ * per send (`sendOptions.telemetry.enhanced`) because it widens what the child
+ * records.
  *
- * `OTEL_LOG_USER_PROMPTS` is force-set to `0`, never inherited: the sidecar's
- * own spans are built with `recordInputs: false` / `recordOutputs: false`, and
- * a child that logged prompt bodies would break that contract from the other
- * end while looking like the same configuration.
- *
+ * `OTEL_LOG_USER_PROMPTS` is force-set to `0`: the sidecar's own spans are built
+ * with `recordInputs: false` / `recordOutputs: false`, and a child that logged
+ * prompt bodies would break that contract from the other end while looking
+ * like the same configuration.
  */
 export function childTelemetryEnv(
   sendOptions: SendOptions | undefined,
-  parentEnv = process.env
+  telemetry: Pick<TelemetrySession, "otlp" | "environment"> = telemetrySession
 ): Record<string, string> {
   if (sendOptions?.telemetry?.child === false) return {}
-  if (!parentEnv.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT) return {}
+  if (!telemetry.otlp) return {}
 
-  const out: Record<string, string> = { CLAUDE_CODE_ENABLE_TELEMETRY: "1" }
-  for (const name of CHILD_TELEMETRY_ENV) {
-    const value = parentEnv[name]
-    if (typeof value === "string" && value !== "") out[name] = value
+  const out: Record<string, string> = {
+    CLAUDE_CODE_ENABLE_TELEMETRY: "1",
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: telemetry.otlp.endpoint,
+  }
+  if (telemetry.environment) {
+    out.OTEL_RESOURCE_ATTRIBUTES = `deployment.environment.name=${encodeURIComponent(
+      telemetry.environment
+    )}`
   }
   if (sendOptions?.telemetry?.enhanced === true) {
     out.CLAUDE_CODE_ENHANCED_TELEMETRY_BETA = "1"
   }
-  // Force-set last so an inherited value cannot re-enable prompt logging.
   out.OTEL_LOG_USER_PROMPTS = "0"
   return out
 }
@@ -101,7 +88,8 @@ export function childTelemetryEnv(
  */
 export function buildSubprocessEnv(
   sendOptions: SendOptions | undefined,
-  parentEnv = process.env
+  parentEnv = process.env,
+  telemetry: Pick<TelemetrySession, "otlp" | "environment"> = telemetrySession
 ): NodeJS.ProcessEnv {
   const retry = unattendedRetryPolicy(sendOptions)
   const retryEnv: NodeJS.ProcessEnv = retry
@@ -150,7 +138,7 @@ export function buildSubprocessEnv(
   }
   return {
     ...base,
-    ...childTelemetryEnv(sendOptions, parentEnv),
+    ...childTelemetryEnv(sendOptions, telemetry),
     ...claudeTempEnv,
     ...overlay,
     ...managedProxy,

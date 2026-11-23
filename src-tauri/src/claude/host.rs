@@ -34,7 +34,7 @@ use crate::api_key::ApiKeyState;
 pub use cognia_companion_rpc::sidecar_runtime::HeadlessSidecarHost;
 pub use cognia_companion_rpc::sidecar_runtime::SidecarHost;
 use cognia_companion_rpc::sidecar_runtime::{
-    dispatch_runtime_rpc, inject_provider_env, inject_runtime_env, report_sidecar_failure,
+    dispatch_runtime_rpc, inject_provider_env, report_sidecar_failure,
 };
 
 // ---------------------------------------------------------------------------
@@ -86,7 +86,10 @@ impl SidecarHost for TauriSidecarHost {
         if let Some(api_key_state) = self.0.try_state::<ApiKeyState>() {
             inject_provider_env(&api_key_state, cmd).await;
         }
-        inject_runtime_env(cmd).await;
+    }
+
+    async fn telemetry_config(&self) -> Result<Value, String> {
+        cognia_observability::telemetry::sidecar_telemetry_config().await
     }
 
     fn is_disabled(&self) -> bool {
@@ -178,6 +181,10 @@ pub(crate) mod test_support {
         }
 
         async fn inject_env(&self, _cmd: &mut Command) {}
+
+        async fn telemetry_config(&self) -> Result<Value, String> {
+            Ok(serde_json::json!({}))
+        }
 
         fn is_disabled(&self) -> bool {
             false

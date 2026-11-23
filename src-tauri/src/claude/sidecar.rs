@@ -29,6 +29,19 @@ pub(crate) fn resolve_sidecar_script(app: &AppHandle) -> Result<PathBuf, String>
     ))
 }
 
+/// Send the current telemetry config (generic OTLP, PostHog, Langfuse) to the
+/// running sidecar, which swaps its exporters in place (F12). Restarting it
+/// instead would fail every turn in flight.
+pub(crate) async fn push_desktop_telemetry(app: &AppHandle) {
+    use tauri::Manager as _;
+    let Some(state) = app.try_state::<SidecarState>() else {
+        return;
+    };
+    let host: std::sync::Arc<dyn cognia_sidecar::host::SidecarHost> =
+        std::sync::Arc::new(super::host::TauriSidecarHost(app.clone()));
+    push_saved_telemetry(host, state.inner().clone()).await;
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

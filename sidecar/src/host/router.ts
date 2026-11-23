@@ -4,6 +4,50 @@ import { errorMessage } from "../shared/errors.ts"
 import { fencePersonalEgress, personalEgressState } from "../policy/personal-egress.ts"
 import { routeClose } from "./sessions/lifecycle.ts"
 import { commandSupported, capabilityError } from "../runtimes/registry.ts"
+import {
+  configureTelemetry,
+  parseTelemetryConfig,
+  type TelemetryApplied,
+  type TelemetryConfig,
+} from "../platform/telemetry/index.ts"
+
+/**
+ * The process-level `{ type: "telemetry", revision, config }` message (F12).
+ *
+ * It is deliberately NOT a per-session `control`: telemetry belongs to the
+ * process, it must work before any session exists (the host sends it right
+ * after spawn, possibly before the ready frame), and changing it must never
+ * touch a running turn. The answer is one `telemetry_applied` frame carrying the
+ * same `revision`, so the host can tell which of several quick changes landed.
+ */
+export function routeTelemetry(
+  msg: HostCommand,
+  {
+    emit: emitFn,
+    log: logFn,
+    configure = configureTelemetry,
+  }: {
+    emit: Emit
+    log: Log
+    configure?: (config: TelemetryConfig) => Promise<TelemetryApplied>
+  }
+) {
+  const revision = typeof msg.revision === "number" ? msg.revision : null
+  const parsed = parseTelemetryConfig(msg.config)
+  if (!parsed.ok) {
+    logFn("warn", `telemetry config refused: ${parsed.error}`)
+    emitFn({ type: "telemetry_applied", revision, ok: false, error: parsed.error })
+    return
+  }
+  configure(parsed.config).then(
+    (applied) => emitFn({ type: "telemetry_applied", revision, ok: true, ...applied }),
+    (error: unknown) => {
+      const reason = errorMessage(error)
+      logFn("error", `telemetry config failed: ${reason}`)
+      emitFn({ type: "telemetry_applied", revision, ok: false, error: reason })
+    }
+  )
+}
 
 /**
  * ADR-0090 Phase 3 — capability gating. A command the session's frozen
@@ -46,18 +90,19 @@ export function blockUnsupportedCommand(
  */
 export function routeCommand(
   msg: HostCommand,
-  {
-    emit: emitFn,
-    log: logFn,
-    sessions: sessionsMap,
-    handlers,
-  }: {
+  deps: {
     emit: Emit
     log: Log
     sessions: Map<string, HostSession>
     handlers: Record<string, ((message: HostCommand) => unknown) | undefined>
+    configureTelemetry?: (config: TelemetryConfig) => Promise<TelemetryApplied>
   }
 ) {
+  const { emit: emitFn, log: logFn, sessions: sessionsMap, handlers } = deps
+  if (msg.type === "telemetry") {
+    routeTelemetry(msg, { emit: emitFn, log: logFn, configure: deps.configureTelemetry })
+    return
+  }
   // A reserved Host control carried by the existing allowlisted transport.
   // Apply synchronously before acknowledgement; never forwarded to the SDK.
   if (

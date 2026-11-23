@@ -3,13 +3,16 @@
 // value PII-scanned and bounded, and the span dropped if anything still leaks.
 
 import type { Context } from "@opentelemetry/api"
-import type { ReadableSpan, Span, SpanProcessor } from "@opentelemetry/sdk-trace-base"
+import type { ReadableSpan, Span, SpanExporter, SpanProcessor } from "@opentelemetry/sdk-trace-base"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 
 import { overlay } from "../../shared/overlay.ts"
-import type { TelemetryEnv } from "./config.ts"
+import type { LangfuseDestination } from "./config.ts"
 import { isPrivacySafeReadableSpan, sanitizeResource } from "./privacy.ts"
 import { telemetrySession } from "./state.ts"
+
+/** The default exporter timeout `@langfuse/otel` uses. */
+const LANGFUSE_EXPORT_TIMEOUT_MS = 5_000
 
 type ContentKind = "model" | "tool"
 
@@ -162,25 +165,57 @@ export function sanitizeLangfuseReadableSpan(span: ReadableSpan): ReadableSpan |
 }
 
 /**
+ * The exporter `@langfuse/otel` would build for itself: Langfuse's public OTLP
+ * ingestion endpoint, Basic auth, and the SDK name/version headers its server
+ * uses to choose an ingestion path. It is built here only so the hot switch
+ * can put a discard gate in front of it (`LangfuseSpanProcessorParams.exporter`
+ * is the processor's seam for that).
+ */
+export async function createLangfuseExporter(
+  destination: Pick<LangfuseDestination, "publicKey" | "secretKey" | "baseUrl">
+): Promise<SpanExporter> {
+  const [{ OTLPTraceExporter }, { LANGFUSE_SDK_NAME, LANGFUSE_SDK_VERSION }] = await Promise.all([
+    import("@opentelemetry/exporter-trace-otlp-http"),
+    import("@langfuse/core"),
+  ])
+  const credentials = Buffer.from(
+    `${destination.publicKey}:${destination.secretKey}`,
+    "utf8"
+  ).toString("base64")
+  return new OTLPTraceExporter({
+    url: `${destination.baseUrl}/api/public/otel/v1/traces`,
+    headers: {
+      Authorization: `Basic ${credentials}`,
+      "x-langfuse-sdk-name": LANGFUSE_SDK_NAME,
+      "x-langfuse-sdk-version": LANGFUSE_SDK_VERSION,
+      "x-langfuse-public-key": destination.publicKey,
+    },
+    timeoutMillis: LANGFUSE_EXPORT_TIMEOUT_MS,
+  })
+}
+
+/**
  * The Langfuse span processor, loaded on first use: `@langfuse/otel` is a
  * sidecar-only dependency, and every ended span is sanitized before it is
- * handed over.
+ * handed over. `gate` wraps the exporter so a telemetry swap can discard what
+ * the processor still has queued.
  */
 export class LazyLangfuseSpanProcessor implements SpanProcessor {
   private readonly processor: Promise<SpanProcessor>
 
-  constructor(env: TelemetryEnv) {
-    const config = {
-      publicKey: env.LANGFUSE_PUBLIC_KEY,
-      secretKey: env.LANGFUSE_SECRET_KEY,
-      baseUrl: env.LANGFUSE_BASE_URL,
-      environment: env.LANGFUSE_ENVIRONMENT,
-      release: env.LANGFUSE_RELEASE,
-    }
-    this.processor = import("@langfuse/otel").then(
-      ({ LangfuseSpanProcessor }) =>
+  constructor(destination: LangfuseDestination, gate: (exporter: SpanExporter) => SpanExporter) {
+    this.processor = Promise.all([
+      import("@langfuse/otel"),
+      createLangfuseExporter(destination),
+    ]).then(
+      ([{ LangfuseSpanProcessor }, exporter]) =>
         new LangfuseSpanProcessor({
-          ...config,
+          publicKey: destination.publicKey,
+          secretKey: destination.secretKey,
+          baseUrl: destination.baseUrl,
+          environment: destination.environment,
+          release: destination.release,
+          exporter: gate(exporter),
           exportMode: "batched",
           mediaUploadEnabled: false,
           mask: ({ data }) => sanitizeLangfuseValue(data, 4096),
@@ -204,10 +239,4 @@ export class LazyLangfuseSpanProcessor implements SpanProcessor {
   shutdown(): Promise<void> {
     return this.processor.then((processor) => processor.shutdown())
   }
-}
-
-/** Drop the Langfuse secret from the process env once the processor holds it, so no child inherits it. */
-export function scrubLangfuseSecretEnvironment(env: TelemetryEnv | undefined): void {
-  if (!env || typeof env !== "object") return
-  delete env.LANGFUSE_SECRET_KEY
 }

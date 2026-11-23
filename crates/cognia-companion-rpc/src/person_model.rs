@@ -392,6 +392,7 @@ mod tests {
         fn resolve_script(&self) -> Result<std::path::PathBuf, String> { Ok(self.script.clone()) }
         fn emit(&self, _: &str, payload: &Value) { if let Some(frame) = payload.get("frame") { let _ = self.frames.send(frame.clone()); } }
         async fn inject_env(&self, _: &mut tokio::process::Command) {}
+        async fn telemetry_config(&self) -> Result<Value, String> { Ok(serde_json::json!({})) }
         fn is_disabled(&self) -> bool { false }
         fn report_failure(&self) {}
         async fn dispatch_host_rpc(&self, _: &str, _: &Value) -> Result<Value, String> { Err("unexpected host RPC".into()) }

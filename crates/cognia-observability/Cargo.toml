@@ -64,6 +64,7 @@ runtime-host = [
   "dep:cognia-instrument",
   "dep:cognia-net",
   "dep:cognia-secrets",
+  "dep:cognia-sidecar",
 ]
 # ADR-0073 — native OTLP trace/metric export stays opt-in so the OpenTelemetry
 # graph does not slow normal desktop development. Both binaries forward their
@@ -115,6 +116,9 @@ cognia-instrument = { path = "../cognia-instrument", optional = true }
 # `proxy_config` for outbound uploads, `secret_store` for the telemetry token.
 cognia-net = { path = "../cognia-net", optional = true }
 cognia-secrets = { path = "../cognia-secrets", optional = true }
+# The sidecar's telemetry message carries the account's Langfuse destination
+# (`cognia_sidecar::langfuse`) next to the generic OTLP and PostHog ones.
+cognia-sidecar = { path = "../cognia-sidecar", optional = true }
 # --- ADR-0073 OTLP export (optional, see [features]) ---
 opentelemetry = { version = "0.33", optional = true, features = ["trace", "metrics"] }
 opentelemetry_sdk = { version = "0.33", optional = true, features = ["trace", "metrics", "rt-tokio"] }

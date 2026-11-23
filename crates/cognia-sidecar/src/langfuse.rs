@@ -361,45 +361,41 @@ pub async fn credentials_clear_for_account_async(account: String) -> Result<(), 
     run_secret_store(move || credentials_clear_for_account(&account)).await
 }
 
-pub fn sidecar_env_for_current_account() -> Result<HashMap<String, String>, String> {
+/// The Langfuse destination for the sidecar's `telemetry` message
+/// (`sidecar/src/platform/telemetry/config.ts`), or `None` when the current
+/// account has none, it is disabled, or a kill switch is set. The secret
+/// travels only in that stdin message, never in the child's environment.
+pub fn sidecar_destination_for_current_account() -> Result<Option<serde_json::Value>, String> {
     let Ok(account) = current_account() else {
-        return Ok(HashMap::new());
+        return Ok(None);
     };
     let Some(credentials) = load_credentials_for_account(&account)? else {
-        return Ok(HashMap::new());
+        return Ok(None);
     };
     if !credentials.enabled
         || std::env::var("COGNIA_LANGFUSE_TRACING_DISABLED").as_deref() == Ok("1")
         || std::env::var("NEXT_PUBLIC_LANGFUSE_TRACING_DISABLED").as_deref() == Ok("1")
     {
-        return Ok(HashMap::new());
+        return Ok(None);
     }
-    Ok(sidecar_env(credentials))
+    Ok(Some(sidecar_destination(credentials)))
 }
 
-pub async fn sidecar_env_for_current_account_async() -> Result<HashMap<String, String>, String> {
-    run_secret_store(sidecar_env_for_current_account).await
+pub async fn sidecar_destination_for_current_account_async(
+) -> Result<Option<serde_json::Value>, String> {
+    run_secret_store(sidecar_destination_for_current_account).await
 }
 
-fn sidecar_env(credentials: StoredLangfuseCredentials) -> HashMap<String, String> {
-    HashMap::from([
-        ("LANGFUSE_PUBLIC_KEY".to_string(), credentials.public_key),
-        ("LANGFUSE_SECRET_KEY".to_string(), credentials.secret_key),
-        ("LANGFUSE_BASE_URL".to_string(), credentials.base_url),
-        ("LANGFUSE_ENVIRONMENT".to_string(), credentials.environment),
-        (
-            "LANGFUSE_RELEASE".to_string(),
-            env!("CARGO_PKG_VERSION").to_string(),
-        ),
-        (
-            "COGNIA_LANGFUSE_CAPTURE_MODEL_CONTENT".to_string(),
-            credentials.capture_model_content.to_string(),
-        ),
-        (
-            "COGNIA_LANGFUSE_CAPTURE_TOOL_CONTENT".to_string(),
-            credentials.capture_tool_content.to_string(),
-        ),
-    ])
+fn sidecar_destination(credentials: StoredLangfuseCredentials) -> serde_json::Value {
+    serde_json::json!({
+        "publicKey": credentials.public_key,
+        "secretKey": credentials.secret_key,
+        "baseUrl": credentials.base_url,
+        "environment": credentials.environment,
+        "release": env!("CARGO_PKG_VERSION"),
+        "captureModelContent": credentials.capture_model_content,
+        "captureToolContent": credentials.capture_tool_content,
+    })
 }
 
 fn is_forbidden_dest_ip(ip: IpAddr) -> bool {
@@ -1072,15 +1068,17 @@ mod tests {
     }
 
     #[test]
-    fn status_never_serializes_the_secret_and_sidecar_env_is_destination_specific() {
+    fn status_never_serializes_the_secret_and_the_sidecar_destination_is_langfuse_only() {
         let value = credentials("https://langfuse.example".to_string());
-        let env = sidecar_env(value.clone());
+        let destination = sidecar_destination(value.clone());
+        assert_eq!(destination["secretKey"], "sk-project");
+        assert_eq!(destination["baseUrl"], "https://langfuse.example");
         assert_eq!(
-            env.get("LANGFUSE_SECRET_KEY"),
-            Some(&"sk-project".to_string())
+            destination["captureModelContent"],
+            value.capture_model_content
         );
-        assert!(!env.contains_key("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"));
-        assert!(!env.contains_key("COGNIA_POSTHOG_DESTINATIONS_JSON"));
+        assert!(destination.get("otlp").is_none());
+        assert!(destination.get("posthog").is_none());
 
         let status = LangfuseCredentialsStatus {
             configured: true,

@@ -90,7 +90,10 @@ impl SidecarHost for HeadlessSidecarHost {
 
     async fn inject_env(&self, cmd: &mut Command) {
         inject_provider_env(&self.api_keys, cmd).await;
-        inject_runtime_env(cmd).await;
+    }
+
+    async fn telemetry_config(&self) -> Result<Value, String> {
+        cognia_observability::telemetry::sidecar_telemetry_config().await
     }
 
     fn is_disabled(&self) -> bool {
@@ -128,25 +131,6 @@ pub fn report_sidecar_failure() {
         // Recovery is not running (headless tests, no data dir). `CrashBackoff`
         // still paces respawns, so supervision degrades rather than stops.
         None => {}
-    }
-}
-
-pub async fn inject_runtime_env(cmd: &mut Command) {
-    match cognia_observability::telemetry::sidecar_env() {
-        Ok(env) => {
-            for (key, value) in env {
-                cmd.env(key, value);
-            }
-        }
-        Err(error) => log::warn!("sidecar telemetry configuration unavailable: {error}"),
-    }
-    match cognia_sidecar::langfuse::sidecar_env_for_current_account_async().await {
-        Ok(env) => {
-            for (key, value) in env {
-                cmd.env(key, value);
-            }
-        }
-        Err(error) => log::warn!("sidecar Langfuse configuration unavailable: {error}"),
     }
 }
 

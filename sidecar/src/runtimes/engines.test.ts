@@ -226,11 +226,6 @@ for (const [runtime, executable] of [
       const host = hostProcess(
         {
           [ENGINES_ENV]: ENGINE_IDS.join(","),
-          OTEL_SDK_DISABLED: "true",
-          OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "",
-          COGNIA_POSTHOG_DESTINATIONS_JSON: "[]",
-          LANGFUSE_PUBLIC_KEY: "",
-          LANGFUSE_SECRET_KEY: "",
           HTTPS_PROXY: "",
           HTTP_PROXY: "",
           https_proxy: "",

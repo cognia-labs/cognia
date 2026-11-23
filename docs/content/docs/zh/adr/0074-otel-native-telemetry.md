@@ -50,3 +50,7 @@ Sidecar 仍只有一个 `NodeSDK`，但通用 OTLP、PostHog 与官方 Langfuse 
 - 给 CSP 添加 `https:` 或运行时 host：范围过宽，也无法安全表达用户自定义 endpoint。
 - 只引入 Tauri HTTP 充当代理：无法同时建立本决策需要的 Rust tracing 与密钥边界。
 - 用 span event 表达产品行为：会污染耗时瀑布；OTel Logs 更符合瞬时事件的语义。
+
+## 修订 — 2026-11-23：改为消息配置
+
+- **Sidecar 由消息配置，不再读取环境变量。** Host 启动 sidecar 时以及配置变更时，都通过 stdin 发送一条进程级 `{ type: "telemetry", revision, config }` 消息（包含通用 OTLP、PostHog、当前账号的 Langfuse 目的地及其凭据），sidecar 回复 `telemetry_applied`。`NodeSDK` 只启动一次，在同一个 span processor 后面替换目的地，旧目的地尚未发出的数据直接丢弃，因此修改设置不会重启 sidecar，也不会打断进行中的对话。子进程不继承任何 `OTEL_*`、Langfuse 或 PostHog 环境变量（`crates/cognia-sidecar/src/supervisor.rs`、`sidecar/src/platform/telemetry/`）。

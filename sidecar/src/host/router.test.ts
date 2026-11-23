@@ -170,3 +170,78 @@ test("G3: Host fence ACK follows quiescence and failed proof returns refusal", a
   await Promise.resolve()
   assert.equal((emitted[1] as { ok?: boolean })?.ok, false)
 })
+
+// ---- Process-level telemetry (F12) ------------------------------------------
+
+test("telemetry is routed outside sessions and answered with its revision", async () => {
+  const configured: unknown[] = []
+  const emitted: unknown[] = []
+  routeCommand(
+    {
+      type: "telemetry",
+      revision: 7,
+      config: { otlp: { endpoint: "http://127.0.0.1:4318/v1/traces", headers: {} } },
+    },
+    {
+      emit: (payload) => emitted.push(payload),
+      log: () => {},
+      sessions: new Map(),
+      // No `control` or `send` handler is involved.
+      handlers: {},
+      configureTelemetry: async (config) => {
+        configured.push(config)
+        return { active: true, destinations: ["otlp"] }
+      },
+    }
+  )
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(configured.length, 1)
+  assert.deepEqual(emitted, [
+    { type: "telemetry_applied", revision: 7, ok: true, active: true, destinations: ["otlp"] },
+  ])
+})
+
+test("a malformed telemetry config is refused without touching the live destinations", async () => {
+  let configured = false
+  const emitted: unknown[] = []
+  const logged: string[] = []
+  routeCommand(
+    { type: "telemetry", revision: 8, config: { otlp: { endpoint: "file:///tmp/x" } } },
+    {
+      emit: (payload) => emitted.push(payload),
+      log: (_level, line) => logged.push(line),
+      sessions: new Map(),
+      handlers: {},
+      configureTelemetry: async () => {
+        configured = true
+        return { active: true, destinations: [] }
+      },
+    }
+  )
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(configured, false)
+  assert.deepEqual(emitted, [
+    { type: "telemetry_applied", revision: 8, ok: false, error: "invalid OTLP destination" },
+  ])
+  assert.match(logged[0] ?? "", /telemetry config refused/)
+})
+
+test("a telemetry config that fails to apply reports the failure instead of escaping", async () => {
+  const emitted: unknown[] = []
+  routeCommand(
+    { type: "telemetry", revision: 9, config: {} },
+    {
+      emit: (payload) => emitted.push(payload),
+      log: () => {},
+      sessions: new Map(),
+      handlers: {},
+      configureTelemetry: async () => {
+        throw new Error("exporter import failed")
+      },
+    }
+  )
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(emitted, [
+    { type: "telemetry_applied", revision: 9, ok: false, error: "exporter import failed" },
+  ])
+})

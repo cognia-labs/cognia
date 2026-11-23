@@ -3,20 +3,17 @@ import test from "node:test"
 import type { Span } from "@opentelemetry/sdk-trace-base"
 
 import { CogniaCorrelationSpanProcessor } from "./correlation.ts"
-import { initializeTelemetry, shutdownTelemetry } from "./index.ts"
+import { SILENT_TELEMETRY, parseTelemetryConfig, type TelemetryConfig } from "./config.ts"
+import { configureTelemetry } from "./index.ts"
 
 test("preserves Cognia and PostHog correlation across the Langfuse AI SDK integration", async () => {
+  const parsed = parseTelemetryConfig({
+    installationId: "installation-1",
+    posthog: [{ id: "managed", host: "https://us.i.posthog.com", projectToken: "phc_test" }],
+  })
+  assert.equal(parsed.ok, true)
   assert.equal(
-    await initializeTelemetry({
-      COGNIA_POSTHOG_DESTINATIONS_JSON: JSON.stringify([
-        {
-          id: "managed",
-          host: "https://us.i.posthog.com",
-          projectToken: "phc_test",
-        },
-      ]),
-      COGNIA_OBSERVABILITY_INSTALLATION_ID: "installation-1",
-    }),
+    (await configureTelemetry((parsed as { config: TelemetryConfig }).config)).active,
     true
   )
   const attributes: Record<string, unknown> = {
@@ -47,5 +44,5 @@ test("preserves Cognia and PostHog correlation across the Langfuse AI SDK integr
 
   await processor.forceFlush()
   await processor.shutdown()
-  await shutdownTelemetry()
+  await configureTelemetry(SILENT_TELEMETRY)
 })

@@ -95,11 +95,22 @@ function sanitizeAttributes(attributes: Attributes = {}): Record<string, Bounded
   )
 }
 
+/**
+ * Resource attributes the current destination stamps over the SDK's own. The
+ * SDK's resource is fixed when it starts, but the user can change the service
+ * name or environment later without restarting the sidecar.
+ */
+export type ResourceOverrides = Readonly<Record<string, string>>
+
 /** The span resource with only the allowlisted service/SDK attributes. */
-export function sanitizeResource(resource: SpanResource): SpanResource {
+export function sanitizeResource(
+  resource: SpanResource,
+  overrides: ResourceOverrides = {}
+): SpanResource {
   if (!resource || typeof resource !== "object") return resource
+  const merged = { ...(resource.attributes ?? {}), ...overrides }
   const attributes = Object.fromEntries(
-    Object.entries(resource.attributes ?? {}).flatMap(([key, value]): [string, BoundedValue][] => {
+    Object.entries(merged).flatMap(([key, value]): [string, BoundedValue][] => {
       if (!ALLOWED_RESOURCE_ATTRIBUTE_KEYS.has(key)) return []
       const bounded = boundedAttributeValue(value)
       return bounded === undefined ? [] : [[key, bounded]]
@@ -108,10 +119,13 @@ export function sanitizeResource(resource: SpanResource): SpanResource {
   return overlay(resource, { attributes })
 }
 
-export function sanitizeReadableSpan(span: ReadableSpan): ReadableSpan {
+export function sanitizeReadableSpan(
+  span: ReadableSpan,
+  resourceOverrides: ResourceOverrides = {}
+): ReadableSpan {
   return overlay(span, {
     attributes: sanitizeAttributes(span.attributes),
-    resource: sanitizeResource(span.resource),
+    resource: sanitizeResource(span.resource, resourceOverrides),
     status: span.status ? { code: span.status.code } : span.status,
     links: [],
     events: (span.events ?? [])
@@ -137,13 +151,17 @@ export function isPrivacySafeReadableSpan(span: ReadableSpan): boolean {
 /** Wraps a remote exporter so only sanitized, PII-free spans reach it. */
 export class PrivacyFilteringSpanExporter implements SpanExporter {
   readonly delegate: SpanExporter
+  private readonly resourceOverrides: ResourceOverrides
 
-  constructor(delegate: SpanExporter) {
+  constructor(delegate: SpanExporter, resourceOverrides: ResourceOverrides = {}) {
     this.delegate = delegate
+    this.resourceOverrides = resourceOverrides
   }
 
   export(spans: ReadableSpan[], resultCallback: ExportCallback): void {
-    const safeSpans = spans.map(sanitizeReadableSpan).filter(isPrivacySafeReadableSpan)
+    const safeSpans = spans
+      .map((span) => sanitizeReadableSpan(span, this.resourceOverrides))
+      .filter(isPrivacySafeReadableSpan)
     if (safeSpans.length === 0) {
       resultCallback({ code: 0 })
       return

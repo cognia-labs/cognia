@@ -1,24 +1,25 @@
 // The one telemetry session a sidecar process runs: set by
-// `initializeTelemetry`, cleared by `shutdownTelemetry`, and read by the span
-// processors and the per-call AI SDK options.
+// `configureTelemetry`, cleared by `shutdownTelemetry`, and read by the span
+// processors, the per-call AI SDK options and the Claude Code child env.
 
-import type { NodeSDK } from "@opentelemetry/sdk-node"
+import type { ContentConsent, OtlpDestination } from "./config.ts"
 
-/** Which content classes the user allowed Langfuse to record. Generic OTLP and PostHog never record content. */
-export interface ContentConsent {
-  model: boolean
-  tool: boolean
-}
+export type { ContentConsent } from "./config.ts"
 
 export interface TelemetrySession {
-  /** The running SDK; null means no destination is configured and telemetry is silent. */
-  sdk: NodeSDK | null
+  /** At least one destination is live. False means telemetry is silent. */
+  active: boolean
   installationId: string
   consent: ContentConsent
+  /** The generic OTLP destination, which the Claude Code child exports to as well. */
+  otlp: OtlpDestination | null
+  environment: string
 }
 
 export const telemetrySession: TelemetrySession = {
-  sdk: null,
+  active: false,
   installationId: "",
   consent: { model: false, tool: false },
+  otlp: null,
+  environment: "",
 }

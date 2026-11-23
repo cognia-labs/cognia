@@ -25,13 +25,7 @@ pub async fn langfuse_credentials_set(
         capture_tool_content,
     )
     .await?;
-    use tauri::Manager as _;
-    crate::claude::sidecar::restart_sidecar_for_config(
-        app.state::<crate::claude::sidecar::SidecarState>()
-            .inner()
-            .clone(),
-    )
-    .await?;
+    crate::claude::sidecar::push_desktop_telemetry(&app).await;
     Ok(())
 }
 
@@ -43,13 +37,7 @@ pub fn langfuse_credentials_status() -> Result<LangfuseCredentialsStatus, String
 #[tauri::command]
 pub async fn langfuse_credentials_clear(app: tauri::AppHandle) -> Result<(), String> {
     credentials_clear_for_account_async(current_account()?).await?;
-    use tauri::Manager as _;
-    crate::claude::sidecar::restart_sidecar_for_config(
-        app.state::<crate::claude::sidecar::SidecarState>()
-            .inner()
-            .clone(),
-    )
-    .await?;
+    crate::claude::sidecar::push_desktop_telemetry(&app).await;
     Ok(())
 }
 

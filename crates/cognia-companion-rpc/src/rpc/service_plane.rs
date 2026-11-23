@@ -2752,9 +2752,11 @@ pub(super) async fn dispatch(
             )
             .await
             .map_err(RpcError::validation_failed)?;
-            cognia_sidecar::supervisor::restart_sidecar_for_config(host.sidecar_state())
-                .await
-                .map_err(RpcError::internal)?;
+            cognia_sidecar::supervisor::push_saved_telemetry(
+                host.sidecar_host(),
+                host.sidecar_state(),
+            )
+            .await;
             Ok(Value::Null)
         }
 
@@ -2772,9 +2774,11 @@ pub(super) async fn dispatch(
             cognia_sidecar::langfuse::credentials_clear_for_account_async(account.to_string())
                 .await
                 .map_err(RpcError::internal)?;
-            cognia_sidecar::supervisor::restart_sidecar_for_config(host.sidecar_state())
-                .await
-                .map_err(RpcError::internal)?;
+            cognia_sidecar::supervisor::push_saved_telemetry(
+                host.sidecar_host(),
+                host.sidecar_state(),
+            )
+            .await;
             Ok(Value::Null)
         }
 

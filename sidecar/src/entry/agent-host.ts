@@ -1,6 +1,6 @@
 import "../platform/net/install-fetch-interceptor.ts"
 import { isMainModule } from "../shared/main-module.ts"
-import { initializeTelemetry, shutdownTelemetry } from "../platform/telemetry/index.ts"
+import { shutdownTelemetry } from "../platform/telemetry/index.ts"
 import { createAgentHost, loadConfiguredEngines } from "../host/index.ts"
 export * from "../host/index.ts"
 
@@ -32,8 +32,10 @@ function forwardObservers(payload: unknown) {
 export function emitForTests(payload: unknown) {
   observeHost().emitForTests(payload)
 }
+// Telemetry is not started here: the host configures it with a process-level
+// `telemetry` message once the read loop runs (see host/router.ts).
 export function startAgentHost() {
-  void Promise.all([loadConfiguredEngines(), initializeTelemetry()]).then(
+  void loadConfiguredEngines().then(
     () => observeHost().startAgentHost(),
     (error: unknown) => {
       console.error(error)
@@ -43,7 +45,6 @@ export function startAgentHost() {
 }
 export async function smoke() {
   await loadConfiguredEngines()
-  await initializeTelemetry()
   return observeHost().smoke()
 }
 export function runAgentHostEntry(url: string) {

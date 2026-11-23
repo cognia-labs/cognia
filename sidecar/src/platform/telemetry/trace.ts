@@ -58,7 +58,7 @@ export function aiSdkTelemetry({
   provider,
   traceparent,
 }: AiSdkTelemetryInput): AiSdkTelemetryOptions | undefined {
-  if (!telemetrySession.sdk) return undefined
+  if (!telemetrySession.active) return undefined
   const { model, tool } = telemetrySession.consent
   const runtimeContext = Object.fromEntries(
     Object.entries({
@@ -77,8 +77,8 @@ export function aiSdkTelemetry({
   )
   return {
     // `isEnabled: true` is gone: in v7 telemetry is on by default once an
-    // integration is registered, and `initializeTelemetry` only registers when
-    // at least one trace destination exists. `tracer` is gone too — v7 removed
+    // integration is registered, and `configureTelemetry` only registers once
+    // a trace destination has been configured. `tracer` is gone too — v7 removed
     // it from the per-call options; the custom tracer now lives on the
     // integration built at process startup.
     functionId: `cognia.sidecar.${provider || "unknown"}`,

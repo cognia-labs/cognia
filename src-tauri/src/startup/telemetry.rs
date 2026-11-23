@@ -64,6 +64,22 @@ pub(crate) fn crash_and_recovery(app: &App) {
     crate::crash::context::publish_to_monitor();
 }
 
+/// A telemetry settings change reaches the RUNNING sidecar as its
+/// process-level `telemetry` message (F12): `telemetry_configure_sidecar`
+/// calls this listener whenever the stored config changed.
+pub(crate) fn sidecar_telemetry_push(app: &App) {
+    let handle = app.handle().clone();
+    let registered = cognia_observability::telemetry::set_sidecar_telemetry_listener(move || {
+        let handle = handle.clone();
+        tauri::async_runtime::spawn(async move {
+            crate::claude::sidecar::push_desktop_telemetry(&handle).await;
+        });
+    });
+    if let Err(error) = registered {
+        log::warn!("sidecar telemetry listener not registered: {error}");
+    }
+}
+
 /// Retention sweep — crash reports (30d / 50) + rotated logs (keep 5). Off the
 /// hot path: spawn a thread so a slow disk never delays window paint.
 /// Failures are best-effort; the outcome is recorded for the diagnostics

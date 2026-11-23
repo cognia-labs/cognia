@@ -66,6 +66,10 @@ pub(crate) const STEPS: &[Step] = &[
         run: telemetry::retention_sweep,
     },
     Step {
+        name: "sidecar_telemetry_push",
+        run: telemetry::sidecar_telemetry_push,
+    },
+    Step {
         name: "plugin_facts",
         run: automation::plugin_facts,
     },
@@ -247,6 +251,7 @@ mod tests {
                 "host_services",
                 "crash_and_recovery",
                 "retention_sweep",
+                "sidecar_telemetry_push",
                 "plugin_facts",
                 "ocr_and_recorder",
                 "workflow",

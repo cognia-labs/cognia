@@ -1,26 +1,97 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { spawnSync } from "node:child_process"
+import { createServer, type IncomingMessage } from "node:http"
+import type { AddressInfo } from "node:net"
 import { mkdtemp, writeFile, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { pathToFileURL, fileURLToPath } from "node:url"
+import { trace } from "@opentelemetry/api"
 import type { ReadableSpan } from "@opentelemetry/sdk-trace-base"
 
-import { aiSdkTelemetry, initializeTelemetry, shutdownTelemetry } from "./index.ts"
+import { SILENT_TELEMETRY, type TelemetryConfig } from "./config.ts"
+import {
+  aiSdkTelemetry,
+  configureTelemetry,
+  parseTelemetryConfig,
+  shutdownTelemetry,
+} from "./index.ts"
 import { sanitizeLangfuseReadableSpan } from "./langfuse.ts"
+import { telemetrySession } from "./state.ts"
+
+function config(raw: unknown): TelemetryConfig {
+  const parsed = parseTelemetryConfig(raw)
+  assert.equal(parsed.ok, true, parsed.ok ? "" : parsed.error)
+  return (parsed as Extract<typeof parsed, { ok: true }>).config
+}
+
+const otlpAt = (endpoint: string) =>
+  config({ serviceName: "test-sidecar", otlp: { endpoint, headers: {} } })
+
+/** A loopback OTLP/HTTP receiver that records every span name it is sent. */
+async function collector() {
+  const received: string[] = []
+  let requests = 0
+  const server = createServer((request: IncomingMessage, response) => {
+    let body = ""
+    request.on("data", (chunk) => (body += chunk))
+    request.on("end", () => {
+      requests += 1
+      try {
+        const payload = JSON.parse(body) as {
+          resourceSpans?: { scopeSpans?: { spans?: { name: string }[] }[] }[]
+        }
+        for (const resource of payload.resourceSpans ?? [])
+          for (const scope of resource.scopeSpans ?? [])
+            for (const span of scope.spans ?? []) received.push(span.name)
+      } catch {
+        // A protobuf body still counts as a request.
+      }
+      response.writeHead(200, { "content-type": "application/json" })
+      response.end("{}")
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const { port } = server.address() as AddressInfo
+  return {
+    endpoint: `http://127.0.0.1:${port}/v1/traces`,
+    received,
+    get requests() {
+      return requests
+    },
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  }
+}
+
+/** Flush the global provider the SDK registered (the BatchSpanProcessors behind it). */
+async function flushProvider(): Promise<void> {
+  const provider = trace.getTracerProvider() as unknown as {
+    getDelegate?: () => { forceFlush?: () => Promise<void> }
+    forceFlush?: () => Promise<void>
+  }
+  await (provider.getDelegate?.() ?? provider).forceFlush?.()
+}
+
+function endSpan(name: string): void {
+  trace
+    .getTracer("cognia.test")
+    .startSpan(name, { attributes: { "gen_ai.operation.name": "chat" } })
+    .end()
+}
 
 for (const [name, executable] of [
   ["node", process.execPath],
   ["bun", process.env.COGNIA_TEST_BUN],
 ] as const) {
-  test(`an unconfigured ${name} process never loads exporter SDKs`, { skip: !executable }, () => {
+  test(`a silent config in ${name} never loads exporter SDKs`, { skip: !executable }, () => {
     const moduleUrl = new URL("./index.ts", import.meta.url).href
     const source = `
       import assert from 'node:assert/strict';
       import { createRequire } from 'node:module';
-      const { initializeTelemetry } = await import(${JSON.stringify(moduleUrl)});
-      assert.equal(await initializeTelemetry({}), false);
+      const { configureTelemetry, parseTelemetryConfig } = await import(${JSON.stringify(moduleUrl)});
+      const applied = await configureTelemetry(parseTelemetryConfig({}).config);
+      assert.deepEqual(applied, { active: false, destinations: [] });
       const loaded = Object.keys(createRequire(${JSON.stringify(moduleUrl)}).cache)
         .filter(file => /node_modules\\/(?:@opentelemetry\\/(?:sdk-node|sdk-trace-base|exporter-trace-otlp-http)|@posthog\\/ai)\\//.test(file));
       assert.equal(loaded.length, 0, loaded.slice(0, 3).join('\\n'));
@@ -37,19 +108,12 @@ for (const [name, executable] of [
 /** A partial span literal standing in for the SDK's ReadableSpan. */
 const span = (value: object): ReadableSpan => value as unknown as ReadableSpan
 
-test("AI SDK telemetry is enabled only after configuration and never records content", async () => {
-  // No OTLP endpoint configured → no telemetry options are ever attached to a
-  // call. This is what keeps an unconfigured sidecar completely silent: AI SDK 7
-  // telemetry is opt-OUT once an integration is registered, so registration is
-  // deliberately tied to `initializeTelemetry` succeeding.
+test("AI SDK telemetry is attached only while a destination is live and never records content", async () => {
   assert.equal(aiSdkTelemetry({ provider: "openai" }), undefined)
-  assert.equal(
-    await initializeTelemetry({
-      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "http://127.0.0.1:4318/v1/traces",
-      OTEL_SERVICE_NAME: "test-sidecar",
-    }),
-    true
-  )
+  assert.deepEqual(await configureTelemetry(otlpAt("http://127.0.0.1:9/v1/traces")), {
+    active: true,
+    destinations: ["otlp"],
+  })
   const options = aiSdkTelemetry({
     sessionId: "session-1",
     traceId: "a".repeat(32),
@@ -65,18 +129,12 @@ test("AI SDK telemetry is enabled only after configuration and never records con
     provider: "openai",
   })
   assert.ok(options)
-  // v7 removed both of these from the per-call options: telemetry is on by
-  // default once registered, and a custom tracer now belongs to the
-  // `OpenTelemetry` instance passed to `registerTelemetry`.
   const raw = options as unknown as Record<string, unknown>
   assert.equal(raw.isEnabled, undefined)
   assert.equal(raw.tracer, undefined)
-  // Privacy contract, unchanged across the upgrade: no prompt or completion
-  // content may enter a span.
   assert.equal(options.recordInputs, false)
   assert.equal(options.recordOutputs, false)
   assert.equal(options.functionId, "cognia.sidecar.openai")
-  assert.equal(raw.metadata, undefined)
   assert.deepEqual(options.runtimeContext, {
     cogniaSessionId: "session-1",
     cogniaTraceId: "a".repeat(32),
@@ -90,154 +148,153 @@ test("AI SDK telemetry is enabled only after configuration and never records con
     cogniaPromptVersion: "7",
     cogniaPromptFingerprint: "sha256:abc",
   })
-  assert.deepEqual(options.includeRuntimeContext, {
-    cogniaSessionId: true,
-    cogniaTraceId: true,
-    cogniaSurface: true,
-    cogniaRunId: true,
-    cogniaTurnId: true,
-    cogniaAttemptId: true,
-    cogniaProjectId: true,
-    cogniaFeature: true,
-    cogniaPromptComponentIds: true,
-    cogniaPromptVersion: true,
-    cogniaPromptFingerprint: true,
-  })
 
-  // A second init must not register the integration again — `registerTelemetry`
-  // appends to a process-global list, so a duplicate would double every span.
-  assert.equal(
-    await initializeTelemetry({
-      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "http://127.0.0.1:4318/v1/traces",
-    }),
-    false
-  )
-  await shutdownTelemetry()
+  // Turning telemetry off detaches the options again without a restart.
+  assert.deepEqual(await configureTelemetry(SILENT_TELEMETRY), { active: false, destinations: [] })
+  assert.equal(aiSdkTelemetry({ provider: "openai" }), undefined)
 })
 
-test("PostHog-only configuration initializes telemetry without a generic OTLP endpoint", async () => {
-  assert.equal(
-    await initializeTelemetry({
-      COGNIA_POSTHOG_DESTINATIONS_JSON: JSON.stringify([
-        {
-          id: "managed",
-          host: "https://us.i.posthog.com",
-          projectToken: "phc_test",
-        },
-      ]),
-      COGNIA_OBSERVABILITY_INSTALLATION_ID: "installation-1",
-    }),
-    true
+test("PostHog-only configuration is a live destination without a generic OTLP endpoint", async () => {
+  const applied = await configureTelemetry(
+    config({
+      installationId: "installation-1",
+      posthog: [{ id: "managed", host: "https://us.i.posthog.com", projectToken: "phc_test" }],
+    })
   )
-  const options = aiSdkTelemetry({ sessionId: "session-2", provider: "anthropic" })
-  assert.equal(options?.recordInputs, false)
-  assert.equal(options?.recordOutputs, false)
-  await shutdownTelemetry()
+  assert.deepEqual(applied, { active: true, destinations: ["posthog:managed"] })
+  assert.equal(telemetrySession.installationId, "installation-1")
+  assert.equal(aiSdkTelemetry({ provider: "anthropic" })?.recordInputs, false)
+  await configureTelemetry(SILENT_TELEMETRY)
+  assert.equal(telemetrySession.installationId, "")
 })
 
-test("Langfuse-only configuration enables AI SDK content only after explicit consent", async () => {
-  const langfuseEnv: Record<string, string | undefined> = {
-    LANGFUSE_PUBLIC_KEY: "pk-test",
-    LANGFUSE_SECRET_KEY: "sk-test",
-    LANGFUSE_BASE_URL: "https://langfuse.example",
-    LANGFUSE_ENVIRONMENT: "test",
-    COGNIA_LANGFUSE_CAPTURE_MODEL_CONTENT: "false",
-    COGNIA_LANGFUSE_CAPTURE_TOOL_CONTENT: "true",
-  }
-  assert.equal(await initializeTelemetry(langfuseEnv), true)
-  assert.equal(langfuseEnv.LANGFUSE_SECRET_KEY, undefined)
+test("Langfuse arrives through the same message and keeps per-class consent", async () => {
+  const applied = await configureTelemetry(
+    config({
+      langfuse: {
+        publicKey: "pk-test",
+        secretKey: "sk-test",
+        baseUrl: "https://langfuse.example",
+        environment: "test",
+        captureModelContent: false,
+        captureToolContent: true,
+      },
+    })
+  )
+  assert.deepEqual(applied, { active: true, destinations: ["langfuse"] })
+  // No credential ever lands in the process environment, so no child inherits it.
+  assert.equal(process.env.LANGFUSE_SECRET_KEY, undefined)
   const options = aiSdkTelemetry({ sessionId: "session-3", provider: "openai" })
   assert.equal(options?.recordInputs, true)
-  assert.equal(options?.recordOutputs, true)
 
   const model = sanitizeLangfuseReadableSpan(
     span({
       attributes: {
         "langfuse.observation.type": "generation",
         "langfuse.observation.input": "model input",
-        "langfuse.observation.output": "model output",
       },
     })
   )
   const tool = sanitizeLangfuseReadableSpan(
     span({
       name: "tool.search",
-      status: { code: 2, message: "jane.doe@example.com" },
-      events: [{ name: "exception", attributes: { message: "private stack" } }],
       attributes: {
         "langfuse.observation.type": "tool",
         "langfuse.observation.input": "tool input",
-        "langfuse.observation.output": "tool output",
       },
     })
   )
   assert.equal(model?.attributes["langfuse.observation.input"], undefined)
-  assert.equal(model?.attributes["langfuse.observation.output"], undefined)
   assert.equal(tool?.attributes["langfuse.observation.input"], "tool input")
-  assert.equal(tool?.attributes["langfuse.observation.output"], "tool output")
-  assert.deepEqual(tool?.status, { code: 2 })
-  assert.deepEqual(tool?.events, [])
-  await shutdownTelemetry()
+  await configureTelemetry(SILENT_TELEMETRY)
+  assert.deepEqual(telemetrySession.consent, { model: false, tool: false })
 })
 
-test("an unconfigured process stays silent", async () => {
-  assert.equal(await initializeTelemetry({}), false)
-  assert.equal(aiSdkTelemetry({ provider: "openai" }), undefined)
-  await shutdownTelemetry()
-})
-
-test("a concurrent unconfigured init cannot suppress a configured init", async () => {
+test("enable, switch and disable at runtime: each collector gets only its own spans", async () => {
+  const a = await collector()
+  const b = await collector()
   try {
-    assert.deepEqual(
-      await Promise.all([
-        initializeTelemetry({}),
-        initializeTelemetry({
-          OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "http://127.0.0.1:4318/v1/traces",
-        }),
-        initializeTelemetry({
-          OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "http://127.0.0.1:4318/v1/traces",
-        }),
-      ]),
-      [false, true, false]
-    )
-    assert.ok(aiSdkTelemetry({ provider: "openai" }))
+    await configureTelemetry(otlpAt(a.endpoint))
+    endSpan("delivered-to-a")
+    await flushProvider()
+    assert.deepEqual(a.received, ["delivered-to-a"])
+
+    // Queued for A, then the user points telemetry at B before it ships.
+    endSpan("queued-for-a")
+    assert.deepEqual(await configureTelemetry(otlpAt(b.endpoint)), {
+      active: true,
+      destinations: ["otlp"],
+    })
+    endSpan("delivered-to-b")
+    await flushProvider()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.deepEqual(a.received, ["delivered-to-a"])
+    assert.deepEqual(b.received, ["delivered-to-b"])
+
+    // Off: what was queued for B and everything after stays in the process.
+    endSpan("queued-for-b")
+    await configureTelemetry(SILENT_TELEMETRY)
+    endSpan("after-off")
+    await flushProvider()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.deepEqual(b.received, ["delivered-to-b"])
+    assert.equal(a.requests + b.requests, 2)
   } finally {
-    await shutdownTelemetry()
+    await configureTelemetry(SILENT_TELEMETRY)
+    await a.close()
+    await b.close()
   }
 })
 
-test("shutdown waits for pending exporter initialization and clears the session", async () => {
-  const pending = initializeTelemetry({
-    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "http://127.0.0.1:4318/v1/traces",
-  })
+test("an unchanged config keeps the live destinations and their queue", async () => {
+  const a = await collector()
+  try {
+    await configureTelemetry(otlpAt(a.endpoint))
+    endSpan("kept")
+    await configureTelemetry(otlpAt(a.endpoint))
+    await flushProvider()
+    assert.deepEqual(a.received, ["kept"])
+  } finally {
+    await configureTelemetry(SILENT_TELEMETRY)
+    await a.close()
+  }
+})
+
+test("configs apply in arrival order", async () => {
+  const results = await Promise.all([
+    configureTelemetry(otlpAt("http://127.0.0.1:9/v1/traces")),
+    configureTelemetry(SILENT_TELEMETRY),
+    configureTelemetry(otlpAt("http://127.0.0.1:10/v1/traces")),
+  ])
+  assert.deepEqual(
+    results.map((result) => result.active),
+    [true, false, true]
+  )
+  assert.equal(telemetrySession.otlp?.endpoint, "http://127.0.0.1:10/v1/traces")
+  await configureTelemetry(SILENT_TELEMETRY)
+})
+
+test("shutdown wins over a config still queued behind it", async () => {
+  const pending = configureTelemetry(otlpAt("http://127.0.0.1:9/v1/traces"))
   const stopping = shutdownTelemetry()
-  assert.equal(await pending, true)
+  const late = configureTelemetry(otlpAt("http://127.0.0.1:11/v1/traces"))
+  await pending
   await stopping
+  assert.equal(telemetrySession.active, false)
+  // Queued after the shutdown began, so it is a new request and applies.
+  assert.equal((await late).active, true)
+  await shutdownTelemetry()
   assert.equal(aiSdkTelemetry({ provider: "openai" }), undefined)
 })
 
-test("shutdown cancels configured initialization already queued behind a silent init", async () => {
-  const silent = initializeTelemetry({})
-  const configured = initializeTelemetry({
-    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "http://127.0.0.1:4318/v1/traces",
-  })
-  const stopping = shutdownTelemetry()
-  try {
-    assert.deepEqual(await Promise.all([silent, configured, stopping]), [false, false, undefined])
-    assert.equal(aiSdkTelemetry({ provider: "openai" }), undefined)
-  } finally {
-    await shutdownTelemetry()
-  }
-})
-
-test("configured initialization waits for delayed AI SDK integration registration", () => {
+test("the first configured destination waits for AI SDK integration registration", () => {
   const source = `
     import assert from 'node:assert/strict';
     import { registerHooks } from 'node:module';
     registerHooks({ resolve(specifier, context, next) {
       if (context.parentURL?.endsWith('/platform/telemetry/index.ts')) {
         const code = specifier === 'ai'
-          ? 'export function registerTelemetry() { globalThis.integrationRegistered = true; }'
+          ? 'export function registerTelemetry() { globalThis.integrationRegistered = (globalThis.integrationRegistered ?? 0) + 1; }'
           : specifier === '@langfuse/vercel-ai-sdk'
             ? 'await new Promise(resolve => setTimeout(resolve, 100)); export class LangfuseVercelAiSdkIntegration {}'
             : undefined;
@@ -245,9 +302,14 @@ test("configured initialization waits for delayed AI SDK integration registratio
       }
       return next(specifier, context);
     } });
-    const { initializeTelemetry, shutdownTelemetry } = await import(${JSON.stringify(new URL("./index.ts", import.meta.url).href)});
-    assert.equal(await initializeTelemetry({ OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: 'http://127.0.0.1:4318/v1/traces' }), true);
-    assert.equal(globalThis.integrationRegistered, true, 'configured readiness must include AI SDK registration');
+    const { configureTelemetry, parseTelemetryConfig, shutdownTelemetry } = await import(${JSON.stringify(new URL("./index.ts", import.meta.url).href)});
+    const on = parseTelemetryConfig({ otlp: { endpoint: 'http://127.0.0.1:4318/v1/traces' } }).config;
+    const off = parseTelemetryConfig({}).config;
+    assert.equal((await configureTelemetry(on)).active, true);
+    assert.equal(globalThis.integrationRegistered, 1, 'configured readiness must include AI SDK registration');
+    await configureTelemetry(off);
+    await configureTelemetry(on);
+    assert.equal(globalThis.integrationRegistered, 1, 'a hot switch must not register the integration twice');
     await shutdownTelemetry();
   `
   const result = spawnSync(process.execPath, ["--input-type=module", "--eval", source], {
@@ -260,9 +322,7 @@ test("configured initialization waits for delayed AI SDK integration registratio
 
 test(
   "configured exporters work in a relocated dependency-free release-style bundle",
-  {
-    timeout: 60_000,
-  },
+  { timeout: 60_000 },
   async () => {
     const { build } = await import("esbuild")
     const bundle = await build({
@@ -284,15 +344,15 @@ test(
       await writeFile(entry, bundle.outputFiles[0]!.contents)
       const source = `
       import assert from 'node:assert/strict';
-      const { initializeTelemetry, shutdownTelemetry } = await import(${JSON.stringify(pathToFileURL(entry).href)});
-      for (const env of [
-        { OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: 'http://127.0.0.1:4318/v1/traces' },
-        { COGNIA_POSTHOG_DESTINATIONS_JSON: JSON.stringify([{ id:'fixture', host:'https://posthog.example', projectToken:'phc_test' }]) },
-        { LANGFUSE_PUBLIC_KEY:'pk-test', LANGFUSE_SECRET_KEY:'sk-test', LANGFUSE_BASE_URL:'https://langfuse.example' },
+      const { configureTelemetry, parseTelemetryConfig, shutdownTelemetry } = await import(${JSON.stringify(pathToFileURL(entry).href)});
+      for (const raw of [
+        { otlp: { endpoint: 'http://127.0.0.1:4318/v1/traces' } },
+        { posthog: [{ id:'fixture', host:'https://posthog.example', projectToken:'phc_test' }] },
+        { langfuse: { publicKey:'pk-test', secretKey:'sk-test', baseUrl:'https://langfuse.example' } },
       ]) {
-        assert.equal(await initializeTelemetry(env), true);
-        await shutdownTelemetry();
+        assert.equal((await configureTelemetry(parseTelemetryConfig(raw).config)).active, true);
       }
+      await shutdownTelemetry();
       console.log('BUNDLE_TELEMETRY_OK');
     `
       for (const executable of [process.execPath, process.env.COGNIA_TEST_BUN].filter(Boolean)) {

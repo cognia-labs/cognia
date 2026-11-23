@@ -134,3 +134,16 @@ versions, and fingerprints.
   and secret boundary used by the rest of this decision.
 - Span events for product analytics: they pollute latency waterfalls; OTel Logs
   match instantaneous events more closely.
+
+## Amendment — 2026-11-23: configured by message
+
+- **The sidecar is configured by message, not by environment.** The Host sends
+  one process-level `{ type: "telemetry", revision, config }` line on the
+  sidecar's stdin when it spawns it and again whenever the configuration
+  changes (generic OTLP, PostHog, the account's Langfuse destination,
+  credentials included); the sidecar answers `telemetry_applied`. `NodeSDK`
+  starts once and swaps its destinations behind one span processor, discarding
+  what the old destinations still held, so a settings change never restarts
+  the sidecar or interrupts a turn. The child inherits no `OTEL_*`, Langfuse or
+  PostHog variable (`crates/cognia-sidecar/src/supervisor.rs`,
+  `sidecar/src/platform/telemetry/`).
