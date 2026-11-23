@@ -300,6 +300,12 @@ export type ToolSurfaceHost = "desktop" | "web" | "mobile" | "cli" | "brain"
 /** What a tool family reads to decide what to offer a run. Read-only, no `SendOptions`. */
 export interface ToolSurfaceContext extends CapabilityContributionContext {
   host: ToolSurfaceHost
+  /**
+   * Whether the kernel resolved this run with A2UI surfaces on (session,
+   * mode, agent and app default, and the bound IM channel's capability), the
+   * same answer that decides its A2UI system section; absent means off.
+   */
+  a2ui?: boolean
   /** The run's workspace (`resolveSessionWorkspace`), not whichever one is on screen. */
   activeProject: Readonly<Project> | null
   /**

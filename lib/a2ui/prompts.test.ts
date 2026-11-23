@@ -10,7 +10,14 @@ import { __resetPromptVerdictsForTests, resolvePrompt } from "@/lib/prompts/reso
 import { getStandardComponentTypes } from "./catalog"
 import { A2UI_LOCAL_ACTION_NAMES } from "./chat-action-routing"
 import { A2UI_COMPUTED_OPS } from "@cognia/a2ui-core/computed"
-import { A2UI_PROTOCOL_PROMPT, A2UI_SYSTEM_PROMPT } from "./prompts"
+import { A2UI_COMPONENT_DESCRIPTORS_TOOL } from "./agent-tools"
+import {
+  A2UI_DESCRIPTORS_ON_DEMAND,
+  A2UI_PROTOCOL_PROMPT,
+  A2UI_SYSTEM_PROMPT,
+  inlineA2UIDescriptorsBlock,
+  withInlineA2UIDescriptors,
+} from "./prompts"
 
 afterEach(() => {
   __setPromptOverrideSnapshotForTests(null)
@@ -93,9 +100,26 @@ describe("A2UI_SYSTEM_PROMPT", () => {
     expect(A2UI_SYSTEM_PROMPT).not.toContain("**List**: List with `items` array")
   })
 
-  it("includes renderer-valid starting descriptors for every standard catalog type", () => {
+  // T03: the descriptors were half the section; it now names every type and
+  // sends the model to the descriptor tool for their fields.
+  it("names every standard type and loads the descriptors on demand", () => {
+    const list = A2UI_SYSTEM_PROMPT.slice(A2UI_SYSTEM_PROMPT.indexOf("## Standard components"))
+    for (const type of getStandardComponentTypes()) expect(list).toContain(type)
+    expect(A2UI_SYSTEM_PROMPT.endsWith(A2UI_DESCRIPTORS_ON_DEMAND)).toBe(true)
+    expect(A2UI_DESCRIPTORS_ON_DEMAND).toContain(`\`${A2UI_COMPONENT_DESCRIPTORS_TOOL}\``)
+    expect(A2UI_SYSTEM_PROMPT).not.toContain('"component":"')
+  })
+
+  it("prints every descriptor in place of the tool paragraph for a turn without the tool", () => {
+    const inline = withInlineA2UIDescriptors()
+    expect(inline).not.toContain(A2UI_COMPONENT_DESCRIPTORS_TOOL)
+    expect(inline.startsWith(A2UI_SYSTEM_PROMPT.slice(0, -A2UI_DESCRIPTORS_ON_DEMAND.length))).toBe(
+      true
+    )
+    expect(inline.endsWith(inlineA2UIDescriptorsBlock())).toBe(true)
     for (const type of getStandardComponentTypes())
-      expect(A2UI_SYSTEM_PROMPT).toContain(`"component":"${type}"`)
+      expect(inline).toContain(`"component":"${type}"`)
+    expect(A2UI_SYSTEM_PROMPT.length).toBeLessThan(inline.length / 1.5)
   })
 
   it("documents the RichOutput component and its advanced profiles", () => {
@@ -143,10 +167,15 @@ describe("A2UI_SYSTEM_PROMPT", () => {
 
   it("defers display-only charts to the visual-output routing while allowing no-dock A2UI fallback", () => {
     expect(A2UI_SYSTEM_PROMPT).toContain(
-      "A chart or table the reader only looks at follows this conversation's visual-output guidance"
+      "A chart or table the reader only looks at follows this conversation's visual-output guidance:"
+    )
+    // T03: one rule per case, so "and RichOutput …" no longer reads as a
+    // second exception to the dock case.
+    expect(A2UI_SYSTEM_PROMPT).toContain(
+      "- When it offers a dock chart or an inline `chart` fence, draw the chart there (or use a Markdown table). An A2UI Chart or Table then belongs only inside a surface that also has controls, and RichOutput only to the visualizations listed under Rich Output."
     )
     expect(A2UI_SYSTEM_PROMPT).toContain(
-      "use a standalone A2UI Chart only when the visual-output guidance explicitly selects it as the fallback quantitative route"
+      "- When it offers neither, a standalone A2UI Chart is the route only if that guidance names it for quantitative data; otherwise use a Markdown table."
     )
   })
 })

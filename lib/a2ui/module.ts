@@ -40,6 +40,14 @@ export default defineHostModule({
     // The dialog that turns a workflow run or a conversation into a page.
     { port: "interactive-page", load: () => import("./ports/interactive-page") },
   ],
+  // The standard component descriptors the protocol section lists by name,
+  // offered to a run the kernel resolved with A2UI on (T03).
+  tools: {
+    declare: {
+      a2ui_component_descriptors: { consent: "allow", effect: "read", cancellable: false },
+    },
+    load: () => import("./agent-tools"),
+  },
   // The protocol prompt, the app create/edit prompts and the execution-page
   // enhancer.
   prompts: () => import("./prompts-contribution"),

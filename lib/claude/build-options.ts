@@ -2989,84 +2989,6 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   const artifactAuthoringEnabled =
     artifactsChannelAvailable && appSettings?.artifacts?.agentAuthoring !== false
 
-  const commandRules = appSettings?.agentPermissions?.commandRules
-  const toolRules = appSettings?.agentPermissions?.toolRules
-  // In-process tools feature modules contribute (ADR-0250 §14 amendment). One
-  // answer per family gates both its manifest entries below and the tier
-  // derived from their declarations here, so neither appears without the other.
-  const { collectContributedTools, toolSurfaceHost, toolOwnerBeforePlugin, mergeContributedTools } =
-    await import("@/lib/ai/agent/execution/contributions/tool-contributions")
-  const contributedTools = await collectContributedTools({
-    session: session ?? null,
-    agent: character,
-    settings: appSettings ?? null,
-    activeGoal: ctx.activeGoal ?? null,
-    prompts: { snapshot: promptSnapshot, context: promptContext },
-    host: toolSurfaceHost(),
-    activeProject: ctx.activeProject ?? null,
-    skills: skills.map(({ id, kind }) => ({ id, kind })),
-  })
-  const mergedRuleset = mergeRulesets(
-    contributedTools.ruleset,
-    commandRules && Object.keys(commandRules).length > 0 ? { Bash: commandRules } : undefined,
-    toolRules
-  )
-  // Fold in what the user REFUSED in this conversation. A refusal becomes an
-  // explicit `deny`, which `canUseTool` honours ahead of `alwaysAllowTools` —
-  // so a later widening cannot resurrect something already turned down. If the
-  // session refused more than the memory can track it fails closed here: every
-  // auto-approval is stripped and the session asks about everything, rather
-  // than pretending a refusal it can no longer hold is still in force.
-  const { applySessionDenials } =
-    await import("@/lib/ai/agent/execution/permissions/session-denials")
-  const sessionPermissions = applySessionDenials(session?.id, {
-    ruleset: mergedRuleset,
-    ...(appSettings?.alwaysAllowTools && appSettings.alwaysAllowTools.length > 0
-      ? { alwaysAllowTools: [...appSettings.alwaysAllowTools].sort() }
-      : {}),
-  })
-
-  if (Object.keys(sessionPermissions.ruleset).length > 0) {
-    opts.permissionRuleset = deterministicRulesetSort(sessionPermissions.ruleset)
-  }
-
-  // Session-global "Allow always" list — honored directly in the sidecar gates
-  // so an always-allowed tool skips the redundant `permission_request`
-  // round-trip (previously only the renderer's `allowListRef` short-circuited).
-  // Sorted for prompt-cache stability.
-  if (sessionPermissions.alwaysAllowTools && sessionPermissions.alwaysAllowTools.length > 0) {
-    opts.alwaysAllowTools = sessionPermissions.alwaysAllowTools
-  }
-
-  // --- Tool whitelist/blacklist --------------------------------------------
-  // Member override REPLACES the character's allowedTools (does not union).
-  // Skills still contribute their tools so an override doesn't accidentally
-  // strip a skill's required permissions.
-  const allowed = new Set<string>()
-  const baseAllowed = memberOverride?.allowedToolsOverride ?? character?.allowedTools
-  for (const t of baseAllowed ?? []) allowed.add(t)
-  for (const sk of skills) for (const t of sk.allowedTools ?? []) allowed.add(t)
-  // Plugin-contributed skills' allowedTools (Task M4) — same treatment as
-  // chat skills so a plugin declaring required tools isn't silently denied.
-  for (const t of pluginAllowedTools) allowed.add(t)
-  // Agent mode tools union in too — picking "Code Generator" should grant
-  // execute_code without forcing the user to also tweak the character.
-  for (const t of activePreset?.defaultToolSet ?? []) allowed.add(t)
-  // The user's "may agents manage the schedule" switch, read once and only
-  // for turns that could be offered scheduler tools. Read from settings at
-  // call time rather than `appSettings`, which the scheduler store's policy
-  // writes do not refresh.
-  let agentSchedulerToolsEnabled: Promise<boolean> | null = null
-  const readAgentSchedulerToolsEnabled = (): Promise<boolean> =>
-    (agentSchedulerToolsEnabled ??= import("@/lib/scheduler/write-authority")
-      .then(({ loadSchedulerPolicy }) => loadSchedulerPolicy())
-      .then((policy) => policy.agentToolsEnabled !== false)
-      // Fail closed: a policy that cannot even be loaded must not be read as
-      // the user saying yes to agents reading and changing their schedule.
-      .catch(() => false))
-  if (imHostCapabilities.schedule_tools && (await readAgentSchedulerToolsEnabled())) {
-    for (const tool of SCHEDULER_AGENT_TOOL_NAMES) allowed.add(tool)
-  }
   // A2UI: when the active scope opts in, fold the 4 bridge tools into the
   // whitelist + tack the A2UI system-prompt extension onto appendSystemPrompt
   // so the model knows when to paint surfaces. Resolution order matches the
@@ -3129,6 +3051,88 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     }
   }
   const a2uiEnabled = imA2uiPreference ?? (baseA2uiEnabled || connectorCapabilityPrompt !== null)
+
+  const commandRules = appSettings?.agentPermissions?.commandRules
+  const toolRules = appSettings?.agentPermissions?.toolRules
+  // In-process tools feature modules contribute (ADR-0250 §14 amendment). One
+  // answer per family gates both its manifest entries below and the tier
+  // derived from their declarations here, so neither appears without the other.
+  const { collectContributedTools, toolSurfaceHost, toolOwnerBeforePlugin, mergeContributedTools } =
+    await import("@/lib/ai/agent/execution/contributions/tool-contributions")
+  const contributedTools = await collectContributedTools({
+    session: session ?? null,
+    agent: character,
+    settings: appSettings ?? null,
+    activeGoal: ctx.activeGoal ?? null,
+    prompts: { snapshot: promptSnapshot, context: promptContext },
+    host: toolSurfaceHost(),
+    activeProject: ctx.activeProject ?? null,
+    skills: skills.map(({ id, kind }) => ({ id, kind })),
+    a2ui: a2uiEnabled,
+  })
+  const mergedRuleset = mergeRulesets(
+    contributedTools.ruleset,
+    commandRules && Object.keys(commandRules).length > 0 ? { Bash: commandRules } : undefined,
+    toolRules
+  )
+  // Fold in what the user REFUSED in this conversation. A refusal becomes an
+  // explicit `deny`, which `canUseTool` honours ahead of `alwaysAllowTools` —
+  // so a later widening cannot resurrect something already turned down. If the
+  // session refused more than the memory can track it fails closed here: every
+  // auto-approval is stripped and the session asks about everything, rather
+  // than pretending a refusal it can no longer hold is still in force.
+  const { applySessionDenials } =
+    await import("@/lib/ai/agent/execution/permissions/session-denials")
+  const sessionPermissions = applySessionDenials(session?.id, {
+    ruleset: mergedRuleset,
+    ...(appSettings?.alwaysAllowTools && appSettings.alwaysAllowTools.length > 0
+      ? { alwaysAllowTools: [...appSettings.alwaysAllowTools].sort() }
+      : {}),
+  })
+
+  if (Object.keys(sessionPermissions.ruleset).length > 0) {
+    opts.permissionRuleset = deterministicRulesetSort(sessionPermissions.ruleset)
+  }
+
+  // Session-global "Allow always" list — honored directly in the sidecar gates
+  // so an always-allowed tool skips the redundant `permission_request`
+  // round-trip (previously only the renderer's `allowListRef` short-circuited).
+  // Sorted for prompt-cache stability.
+  if (sessionPermissions.alwaysAllowTools && sessionPermissions.alwaysAllowTools.length > 0) {
+    opts.alwaysAllowTools = sessionPermissions.alwaysAllowTools
+  }
+
+  // --- Tool whitelist/blacklist --------------------------------------------
+  // Member override REPLACES the character's allowedTools (does not union).
+  // Skills still contribute their tools so an override doesn't accidentally
+  // strip a skill's required permissions.
+  const allowed = new Set<string>()
+  const baseAllowed = memberOverride?.allowedToolsOverride ?? character?.allowedTools
+  for (const t of baseAllowed ?? []) allowed.add(t)
+  for (const sk of skills) for (const t of sk.allowedTools ?? []) allowed.add(t)
+  // Plugin-contributed skills' allowedTools (Task M4) — same treatment as
+  // chat skills so a plugin declaring required tools isn't silently denied.
+  for (const t of pluginAllowedTools) allowed.add(t)
+  // Agent mode tools union in too — picking "Code Generator" should grant
+  // execute_code without forcing the user to also tweak the character.
+  for (const t of activePreset?.defaultToolSet ?? []) allowed.add(t)
+  // The user's "may agents manage the schedule" switch, read once and only
+  // for turns that could be offered scheduler tools. Read from settings at
+  // call time rather than `appSettings`, which the scheduler store's policy
+  // writes do not refresh.
+  let agentSchedulerToolsEnabled: Promise<boolean> | null = null
+  const readAgentSchedulerToolsEnabled = (): Promise<boolean> =>
+    (agentSchedulerToolsEnabled ??= import("@/lib/scheduler/write-authority")
+      .then(({ loadSchedulerPolicy }) => loadSchedulerPolicy())
+      .then((policy) => policy.agentToolsEnabled !== false)
+      // Fail closed: a policy that cannot even be loaded must not be read as
+      // the user saying yes to agents reading and changing their schedule.
+      .catch(() => false))
+  if (imHostCapabilities.schedule_tools && (await readAgentSchedulerToolsEnabled())) {
+    for (const tool of SCHEDULER_AGENT_TOOL_NAMES) allowed.add(tool)
+  }
+  // A2UI on: fold the 4 bridge tools into the whitelist (`a2uiEnabled` is
+  // resolved above, before the module tool surfaces that also read it).
   if (a2uiEnabled) {
     for (const t of namespacedA2UIToolNames()) allowed.add(t)
   }
@@ -3318,6 +3322,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     const a2uiPrompt = (await loadPort("a2ui-system-prompt"))?.systemSection({
       catalogId: character?.a2uiCatalogId,
       configuredCatalogId: appSettings?.a2uiDefaultCatalogId,
+      offeredTools: new Set(contributedTools.tools.map((tool) => tool.name)),
     })
     if (a2uiPrompt) {
       const existing = opts.appendSystemPrompt?.trim() ?? ""

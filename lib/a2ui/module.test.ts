@@ -20,6 +20,15 @@ describe("a2ui module manifest", () => {
     expect(interactivePage.port).toEqual({ marker: "interactive-page" })
   })
 
+  // T03: the descriptor lookup is a read of code-owned data, so it never asks.
+  it("declares the descriptor tool and loads it from its own family file", async () => {
+    expect(a2uiModule.tools?.declare).toEqual({
+      a2ui_component_descriptors: { consent: "allow", effect: "read", cancellable: false },
+    })
+    jest.doMock("./agent-tools", () => ({ toolFamily: { marker: "tools" } }))
+    expect((await a2uiModule.tools!.load()).toolFamily).toEqual({ marker: "tools" })
+  })
+
   it("contributes its prompts to the catalog", async () => {
     jest.doMock("./prompts-contribution", () => ({ prompts: ["marker"] }))
     const loaded = await a2uiModule.prompts!()

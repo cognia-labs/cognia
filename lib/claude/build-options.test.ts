@@ -2662,6 +2662,29 @@ describe("resolveSendOptions — the agent mode's A2UI switch", () => {
     })
     expect(opts.appendSystemPrompt ?? "").toMatch(/A2UI/i)
   })
+
+  // T03: the standard descriptors load through the a2ui module's tool, which
+  // the kernel offers exactly when it resolved the run with A2UI on.
+  it("offers the descriptor tool and sends the model to it when A2UI is on", async () => {
+    const { A2UI_DESCRIPTORS_ON_DEMAND } = await import("@/lib/a2ui/prompts")
+    const opts = await resolveSendOptions({
+      session: makeSession({ id: "s1" }),
+      character: makeChar(),
+      agentMode: a2uiMode(true),
+    })
+    expect((opts.pluginTools ?? []).map((t) => t.name)).toContain("a2ui_component_descriptors")
+    expect(opts.appendSystemPrompt).toContain(A2UI_DESCRIPTORS_ON_DEMAND)
+    expect(opts.appendSystemPrompt).not.toContain('"component":"Button"')
+  })
+
+  it("offers no descriptor tool on a turn without A2UI", async () => {
+    const opts = await resolveSendOptions({
+      session: makeSession({ id: "s1" }),
+      character: makeChar(),
+      agentMode: a2uiMode(false),
+    })
+    expect((opts.pluginTools ?? []).map((t) => t.name)).not.toContain("a2ui_component_descriptors")
+  })
 })
 
 describe("resolveSendOptions — agent-mode prompt template variables", () => {

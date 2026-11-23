@@ -6,19 +6,36 @@
  * inspect-only in the Prompt Center (ADR-0236) rather than an editable
  * template. The definition is the one source; {@link A2UI_SYSTEM_PROMPT} is
  * read from it.
+ *
+ * It lists the standard component types and sends the model to the
+ * `a2ui_component_descriptors` tool for their exact fields (T03): the
+ * descriptors are half the section's size and a reply uses a few components.
+ * A turn without that tool gets them inline instead
+ * ({@link withInlineA2UIDescriptors}).
  */
 
-import { createA2UIComponentBundle } from "./component-definitions"
 import { getStandardComponentTypes } from "./catalog"
+import { A2UI_COMPONENT_DESCRIPTORS_TOOL, standardComponentDescriptorLines } from "./agent-tools"
 import { A2UI_LOCAL_ACTION_NAMES } from "./chat-action-routing"
 import { A2UI_COMPUTED_LIMITS, A2UI_COMPUTED_OPS } from "@cognia/a2ui-core/computed"
-import { getA2UIEnumPropertyDefinitions } from "./component-properties"
 import { definePrompt } from "@/lib/prompts/types"
+
+/** The paragraph that sends the model to the descriptor tool; the section ends with it. */
+export const A2UI_DESCRIPTORS_ON_DEMAND = `Before you use a component whose exact fields you are unsure of, call \`${A2UI_COMPONENT_DESCRIPTORS_TOOL}\` with its type names: it returns an example tree from the editor's component factories and the allowed enum values. Use unique IDs and update child references together. Bind values to dataModel paths.`
+
+/** The descriptors themselves, for a turn that does not carry the descriptor tool. */
+export function inlineA2UIDescriptorsBlock(): string {
+  return [
+    "These starting descriptors come from the editor's component factories. Use unique IDs and update child references together. Bind values to dataModel paths. Optional fields are not exhaustively listed here.",
+    ...standardComponentDescriptorLines(),
+  ].join("\n")
+}
 
 export const A2UI_PROTOCOL_PROMPT = definePrompt({
   id: "chat.a2ui.protocol",
   // 2: action round trip and declared `computed` values (ADR-0240).
-  contractVersion: 2,
+  // 3: component descriptors on demand, chart routing rewritten (T03).
+  contractVersion: 3,
   kind: "protocol",
   group: "chat",
   operation: "inspect-only",
@@ -56,7 +73,9 @@ Generate A2UI interfaces when:
 6. Settings or configuration interfaces
 7. A calculator-like tool whose result follows its inputs (see Computed Values)
 
-A chart or table the reader only looks at follows this conversation's visual-output guidance: prefer a dock chart, an inline \`chart\` fence or a Markdown table when those routes are offered, and use a standalone A2UI Chart only when the visual-output guidance explicitly selects it as the fallback quantitative route because no dock or inline \`chart\` fence is available. Whenever a dock or inline \`chart\` fence is available, use an A2UI Chart or Table only when it sits inside a surface that also has controls, and RichOutput for the advanced profiles listed below.
+A chart or table the reader only looks at follows this conversation's visual-output guidance:
+- When it offers a dock chart or an inline \`chart\` fence, draw the chart there (or use a Markdown table). An A2UI Chart or Table then belongs only inside a surface that also has controls, and RichOutput only to the visualizations listed under Rich Output.
+- When it offers neither, a standalone A2UI Chart is the route only if that guidance names it for quantitative data; otherwise use a Markdown table.
 
 ## A2UI JSON Format
 
@@ -232,18 +251,13 @@ useful if the visualization can't render. Example (a trend chart):
 }
 \`\`\`
 
-Remember: Only use A2UI when it genuinely improves the user experience. For simple text responses, regular markdown is preferred.` +
-    "\n\n## Complete standard catalog starting descriptors\n" +
-    "These examples come from the editor's component factories. Use unique IDs and update child references together. Bind values to dataModel paths. Optional fields are not exhaustively listed here.\n" +
-    getStandardComponentTypes()
-      .map((type) =>
-        JSON.stringify({
-          component: type,
-          example: createA2UIComponentBundle(type, "example").components,
-          enums: getA2UIEnumPropertyDefinitions(type),
-        })
-      )
-      .join("\n"),
+Remember: Only use A2UI when it genuinely improves the user experience. For simple text responses, regular markdown is preferred.
+
+## Standard components
+
+Every standard component type: ${getStandardComponentTypes().join(", ")}.
+
+` + A2UI_DESCRIPTORS_ON_DEMAND,
 })
 
 /**
@@ -253,3 +267,18 @@ Remember: Only use A2UI when it genuinely improves the user experience. For simp
  * no override can change it.
  */
 export const A2UI_SYSTEM_PROMPT: string = A2UI_PROTOCOL_PROMPT.defaultBody
+
+/**
+ * {@link A2UI_SYSTEM_PROMPT} for a turn that does not carry the descriptor
+ * tool: the on-demand paragraph gives way to the descriptors themselves, so the
+ * section never names a tool the turn lacks.
+ */
+export function withInlineA2UIDescriptors(section: string = A2UI_SYSTEM_PROMPT): string {
+  const at = section.lastIndexOf(A2UI_DESCRIPTORS_ON_DEMAND)
+  if (at < 0) return section
+  return (
+    section.slice(0, at) +
+    inlineA2UIDescriptorsBlock() +
+    section.slice(at + A2UI_DESCRIPTORS_ON_DEMAND.length)
+  )
+}
