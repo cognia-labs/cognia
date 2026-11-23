@@ -139,4 +139,28 @@ describe("DraftNotice", () => {
       )
     })
   })
+
+  it("closes the open sheet when the pending draft switches from A to B so B is never approved with A's text (F13)", async () => {
+    const first = makeDraft({ id: "cdr_a", segments: [{ type: "text", text: "First draft body" }] })
+    const second = makeDraft({
+      id: "cdr_b",
+      segments: [{ type: "text", text: "Second draft body" }],
+    })
+    const ui = render(<DraftNotice draft={first} conversationKey="ck1" />)
+    fireEvent.click(screen.getByTestId("draft-review-btn"))
+    expect(screen.getByTestId("draft-segment-text-0")).toHaveValue("First draft body")
+
+    ui.rerender(<DraftNotice draft={second} conversationKey="ck1" />)
+    expect(screen.queryByTestId("draft-editor")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("draft-review-btn"))
+    expect(screen.getByTestId("draft-segment-text-0")).toHaveValue("Second draft body")
+    fireEvent.click(screen.getByTestId("draft-approve-btn"))
+    await waitFor(() => {
+      expect(mockApproveInbox).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: "cdr_b" }),
+        expect.objectContaining({ segments: [{ type: "text", text: "Second draft body" }] })
+      )
+    })
+  })
 })

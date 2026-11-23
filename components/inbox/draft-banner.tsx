@@ -24,7 +24,11 @@ export interface DraftNoticeProps {
 
 export function DraftNotice({ draft, conversationKey }: DraftNoticeProps) {
   const t = useTranslations("inbox.draftBanner")
-  const [open, setOpen] = useState(false)
+  // F13: bind the review sheet's open state to the exact draft id the operator
+  // opened. If `firstDraft` in `InboxNoticeArea` advances to draft B while A's
+  // sheet is open, `open` becomes false so B cannot be approved under A's edits.
+  const [reviewingDraftId, setReviewingDraftId] = useState<string | null>(null)
+  const open = reviewingDraftId === draft.id
 
   return (
     <>
@@ -53,7 +57,7 @@ export function DraftNotice({ draft, conversationKey }: DraftNoticeProps) {
               size="sm"
               variant="outline"
               className="h-6 px-2 text-[11px]"
-              onClick={() => setOpen(true)}
+              onClick={() => setReviewingDraftId(draft.id)}
               data-testid="draft-review-btn"
             >
               {t("review")}
@@ -62,13 +66,16 @@ export function DraftNotice({ draft, conversationKey }: DraftNoticeProps) {
         }
       />
 
-      <Sheet open={open} onOpenChange={setOpen}>
+      <Sheet
+        open={open}
+        onOpenChange={(nextOpen) => setReviewingDraftId(nextOpen ? draft.id : null)}
+      >
         <SheetContent side="bottom" className="max-h-[80vh] overflow-y-auto">
           <SheetHeader>
             <SheetTitle>{t("reviewAria")}</SheetTitle>
           </SheetHeader>
           <div className="px-4 pb-6" data-testid="draft-sheet-body">
-            <DraftEditor draft={draft} onClose={() => setOpen(false)} />
+            <DraftEditor key={draft.id} draft={draft} onClose={() => setReviewingDraftId(null)} />
           </div>
         </SheetContent>
       </Sheet>

@@ -902,12 +902,17 @@
     "aria": "{count} unread"
   },
   "draftApproval": {
-    "approved": "Draft sent",
+    "approved": "Draft approved — queued to send",
+    "draftSent": "Draft sent",
+    "approveDeliveryUnknown": "Draft approved — awaiting platform delivery confirmation",
     "approveQueued": "Draft approved — your host will send it",
     "rejected": "Draft rejected",
     "rejectQueued": "Rejection sent to your host",
     "approveFailed": "Couldn't send the draft",
     "rejectFailed": "Couldn't reject the draft",
+    "expiredFallback": "This draft expired before it could be sent.",
+    "missingTargetFallback": "No delivery channel is bound to this draft.",
+    "conflictFallback": "This draft was already handled.",
     "failedFallback": "Please try again."
   },
   "controls": {
@@ -1036,6 +1041,7 @@
     "unreadShort": "Unread",
     "undo": "Undo",
     "undone": "{count, plural, =1 {Change undone} other {# changes undone}}",
+    "undoConflict": "{count, plural, =1 {Conversation changed since then — undo skipped} other {# conversations changed since then — undo skipped}}",
     "undoFailed": "{count, plural, =1 {Couldn't undo 1 change} other {Couldn't undo # changes}}",
     "partialFailed": "{count, plural, =1 {1 conversation couldn't be updated} other {# conversations couldn't be updated}}",
     "failed": "{count, plural, =1 {Couldn't update the conversation} other {Couldn't update # conversations}}",

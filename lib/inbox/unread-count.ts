@@ -24,36 +24,46 @@ import type { ChatSession } from "@cognia/agent-config-types"
 
 /**
  * The session fields the counts actually read. Mirrors `UnreadSession` in
- * `use-guild-unread.ts` and adds the two IM binding markers, which are what
- * separates an Inbox conversation from an ordinary one.
+ * `use-guild-unread.ts` and adds `platformBinding`, which is the exact
+ * membership predicate `filterConversationSessions` uses for `/inbox`.
  */
 export type UnreadCountSession = Pick<
   ChatSession,
-  | "id"
-  | "kind"
-  | "archivedAt"
-  | "visibility"
-  | "platformBinding"
-  | "platformConversationKey"
-  | "integrationBinding"
+  "id" | "kind" | "archivedAt" | "visibility" | "projectId" | "platformBinding"
 >
 
 export interface MobileUnreadCounts {
   /** Unread conversations the Chat tab would show. */
   chat: number
-  /** The subset bound to an IM platform or a service integration. */
+  /** The subset `/inbox` actually lists in the active workspace. */
   inbox: number
+}
+
+export interface CountMobileUnreadOptions {
+  /**
+   * Active workspace id on `/inbox`. Matches `filterConversationSessions`:
+   * workspace-less sessions remain visible, while sessions pinned to a
+   * different workspace are excluded from the Inbox dot (F09).
+   */
+  activeProjectId?: string | null
 }
 
 export const EMPTY_UNREAD_COUNTS: MobileUnreadCounts = Object.freeze({ chat: 0, inbox: 0 })
 
-/** Whether the Inbox, rather than only the chat list, files this conversation. */
-function isInboxConversation(session: UnreadCountSession): boolean {
-  return (
-    session.platformBinding != null ||
-    session.platformConversationKey != null ||
-    session.integrationBinding != null
-  )
+/**
+ * Whether `/inbox` actually files this conversation (`filterConversationSessions`
+ * parity, F09): requires a real `platformBinding` (excluding integration-only
+ * sessions) and matches the active workspace when one is selected.
+ */
+function isInboxConversation(
+  session: UnreadCountSession,
+  activeProjectId?: string | null
+): boolean {
+  if (session.platformBinding == null) return false
+  if (activeProjectId && session.projectId && session.projectId !== activeProjectId) {
+    return false
+  }
+  return true
 }
 
 /**
@@ -61,12 +71,14 @@ function isInboxConversation(session: UnreadCountSession): boolean {
  *
  * Same filter as the desktop guild badge (`isBadgeableUnread`), for the same
  * reason: an archived conversation and a transcript the main list never shows
- * must not contribute to a badge that promises something tappable. No
- * workspace scope: the phone's Chat tab lists every workspace.
+ * must not contribute to a badge that promises something tappable. `chat` has
+ * no workspace scope because the phone's Chat tab lists every workspace;
+ * `inbox` matches `/inbox`'s `platformBinding` + `activeProjectId` filter.
  */
 export function countMobileUnread(
   sessions: ReadonlyArray<UnreadCountSession | undefined>,
-  unreadBySession: ReadonlyMap<string, number>
+  unreadBySession: ReadonlyMap<string, number>,
+  options: CountMobileUnreadOptions = {}
 ): MobileUnreadCounts {
   let chat = 0
   let inbox = 0
@@ -74,7 +86,7 @@ export function countMobileUnread(
     if (!session || !unreadBySession.has(session.id)) continue
     if (!isBadgeableUnread(session)) continue
     chat += 1
-    if (isInboxConversation(session)) inbox += 1
+    if (isInboxConversation(session, options.activeProjectId)) inbox += 1
   }
   return { chat, inbox }
 }

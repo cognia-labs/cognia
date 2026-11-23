@@ -132,8 +132,6 @@ const BADGE_FIELDS = [
   "visibility",
   "projectId",
   "platformBinding",
-  "platformConversationKey",
-  "integrationBinding",
 ] as const satisfies ReadonlyArray<keyof ChatSession>
 
 /** An unread conversation, projected to the fields the badges read. */

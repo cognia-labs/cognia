@@ -10,8 +10,15 @@ jest.mock("sonner", () => ({
 jest.mock("@/hooks/chat/use-sessions", () => ({
   useSessions: jest.fn(),
 }))
-jest.mock("@/lib/connectors/inbox-writes", () => ({
-  mutateConversationOverride: jest.fn(),
+jest.mock("@/lib/connectors/inbox-writes", () => {
+  const actual = jest.requireActual("@/lib/connectors/inbox-writes")
+  return {
+    ConversationStateConflictError: actual.ConversationStateConflictError,
+    mutateConversationOverride: jest.fn(),
+  }
+})
+jest.mock("@/lib/db/schema", () => ({
+  getDb: jest.fn(() => undefined),
 }))
 jest.mock("@/lib/connectors/assignment/notify-assignment", () => ({
   notifyAssignmentChanged: jest.fn(),
@@ -176,8 +183,32 @@ describe("useTriageActions", () => {
       sessionId: "a",
       status: "pending",
       snoozeUntil: undefined,
+      expectedStatus: "resolved",
     })
     expect(mockToast.success).toHaveBeenLastCalledWith("Change undone")
+  })
+
+  it("skips a stale resolve Undo with a conflict warning when fresh inbound reopened the conversation (F10)", async () => {
+    const { ConversationStateConflictError } = await import("@/lib/connectors/inbox-writes")
+    const { result } = renderHook(() => useTriageActions())
+    await act(async () => {
+      await result.current.run({ kind: "setStatus", status: "resolved" }, [
+        target("a", { status: "snoozed", snoozeUntil: Date.now() + 60_000 }),
+      ])
+    })
+    const { action } = mockToast.success.mock.calls[0]![1] as {
+      action: { onClick: () => void }
+    }
+    mockMutate.mockRejectedValueOnce(
+      new ConversationStateConflictError("tg:a1:a", "resolved", "open")
+    )
+    await act(async () => {
+      action.onClick()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(mockToast.warning).toHaveBeenCalledWith("Conversation changed since then — undo skipped")
+    expect(mockToast.error).not.toHaveBeenCalled()
   })
 
   it("offers Undo after an archive", async () => {

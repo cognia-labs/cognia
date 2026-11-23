@@ -7,7 +7,13 @@ import messages from "@/i18n/messages/en.json"
 // contract — count, disclosure, per-source mobile suppression — rather than
 // re-testing five presenters that own their own suites.
 jest.mock("../connection-loss-banner", () => ({
-  ConnectionLossNotice: () => <div data-testid="src-connection-loss" />,
+  ConnectionLossNotice: ({ onDismiss }: { onDismiss: () => void }) => (
+    <div data-testid="src-connection-loss">
+      <button type="button" onClick={onDismiss}>
+        Dismiss
+      </button>
+    </div>
+  ),
 }))
 jest.mock("../outbound-saturation-banner", () => ({
   OutboundSaturationNotice: () => <div data-testid="src-outbound-saturation" />,
@@ -120,11 +126,33 @@ describe("InboxNoticeArea", () => {
   })
 
   // Unmounting would tear down the Sheet the draft notice owns mid-review.
-  it("keeps the rows mounted while collapsed", () => {
+  it("keeps the rows mounted while collapsed, but marks them inert and unreachable via Tab (F15)", async () => {
     degradedAdapters = [{ adapterId: "a" }]
     pendingDrafts = [{ id: "d1" }]
-    renderArea("ck")
+    render(
+      <NextIntlClientProvider locale="en" messages={messages}>
+        <InboxNoticeArea conversationKey="ck" />
+        <button type="button" data-testid="after-notices">
+          After notices
+        </button>
+      </NextIntlClientProvider>
+    )
     expect(screen.getByTestId("src-draft")).toBeInTheDocument()
+    const list = screen.getByTestId("inbox-notice-list")
+    expect(list).toHaveAttribute("inert")
+    expect(list).toHaveAttribute("aria-hidden", "true")
+
+    const toggle = screen.getByTestId("inbox-notice-toggle")
+    toggle.focus()
+    await userEvent.tab()
+    expect(screen.getByTestId("after-notices")).toHaveFocus()
+
+    await userEvent.click(toggle)
+    expect(list).not.toHaveAttribute("inert")
+    expect(list).not.toHaveAttribute("aria-hidden")
+    toggle.focus()
+    await userEvent.tab()
+    expect(screen.getByRole("button", { name: "Dismiss" })).toHaveFocus()
   })
 
   it("counts each source that has content", () => {

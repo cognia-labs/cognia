@@ -29,8 +29,14 @@ export type TriageAction =
   | { kind: "markRead" }
   | { kind: "markUnread" }
   | { kind: "setPinned"; pinned: boolean }
-  | { kind: "setArchived"; archived: boolean }
-  | { kind: "setStatus"; status: ConversationStatus; snoozeUntil?: number }
+  | { kind: "setArchived"; archived: boolean; expectedArchived?: boolean }
+  | {
+      kind: "setStatus"
+      status: ConversationStatus
+      snoozeUntil?: number
+      expectedStatus?: ConversationStatus
+      expectedUpdatedAt?: number
+    }
   | { kind: "setAssignee"; assignee: ConversationAssignee | null }
   | { kind: "addLabel"; labelId: string }
   | { kind: "removeLabel"; labelId: string }
@@ -74,12 +80,18 @@ export interface TriageWriters {
   markRead: (sessionId: string) => Promise<void>
   markUnread: (sessionId: string) => Promise<void>
   setPinned: (sessionId: string, pinned: boolean) => Promise<void>
-  setArchived: (sessionId: string, archived: boolean) => Promise<void>
+  setArchived: (
+    sessionId: string,
+    archived: boolean,
+    options?: { expectedArchived?: boolean }
+  ) => Promise<void>
   setStatus: (input: {
     conversationKey: string
     sessionId: string
     status: ConversationStatus
     snoozeUntil?: number
+    expectedStatus?: ConversationStatus
+    expectedUpdatedAt?: number
   }) => Promise<void>
   setAssignee: (input: {
     conversationKey: string
@@ -157,13 +169,21 @@ export async function applyTriageAction(
     case "setPinned":
       return writers.setPinned(sessionId, action.pinned)
     case "setArchived":
-      return writers.setArchived(sessionId, action.archived)
+      return action.expectedArchived !== undefined
+        ? writers.setArchived(sessionId, action.archived, {
+            expectedArchived: action.expectedArchived,
+          })
+        : writers.setArchived(sessionId, action.archived)
     case "setStatus":
       return writers.setStatus({
         conversationKey,
         sessionId,
         status: action.status,
         snoozeUntil: action.status === "snoozed" ? action.snoozeUntil : undefined,
+        ...(action.expectedStatus !== undefined ? { expectedStatus: action.expectedStatus } : {}),
+        ...(action.expectedUpdatedAt !== undefined
+          ? { expectedUpdatedAt: action.expectedUpdatedAt }
+          : {}),
       })
     case "setAssignee": {
       await writers.setAssignee({
@@ -295,7 +315,11 @@ export function inverseTriageActions(
 ): Array<{ action: TriageAction; target: TriageTarget }> {
   if (action.kind === "setArchived") {
     return succeeded.map((target) => ({
-      action: { kind: "setArchived", archived: target.archived },
+      action: {
+        kind: "setArchived",
+        archived: target.archived,
+        expectedArchived: action.archived,
+      },
       target: { ...target, archived: action.archived },
     }))
   }
@@ -312,6 +336,7 @@ export function inverseTriageActions(
           kind: "setStatus",
           status,
           snoozeUntil: status === "snoozed" ? target.snoozeUntil : undefined,
+          expectedStatus: "resolved",
         },
         target: { ...target, status: "resolved", snoozeUntil: undefined },
       }

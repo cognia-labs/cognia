@@ -287,10 +287,15 @@ describe("inverseTriageActions", () => {
       NOW
     )
     expect(inverse.map(({ action }) => action)).toEqual([
-      { kind: "setStatus", status: "pending", snoozeUntil: undefined },
-      { kind: "setStatus", status: "snoozed", snoozeUntil: NOW + 50 },
+      { kind: "setStatus", status: "pending", snoozeUntil: undefined, expectedStatus: "resolved" },
+      {
+        kind: "setStatus",
+        status: "snoozed",
+        snoozeUntil: NOW + 50,
+        expectedStatus: "resolved",
+      },
       // The snooze ran out in the meantime: back to open, not a dead snooze.
-      { kind: "setStatus", status: "open", snoozeUntil: undefined },
+      { kind: "setStatus", status: "open", snoozeUntil: undefined, expectedStatus: "resolved" },
     ])
     // The undo runs against the post-write state, so it is never a no-op.
     for (const { action, target: after } of inverse) {
@@ -305,7 +310,10 @@ describe("inverseTriageActions", () => {
       NOW
     )
     expect(inverse).toEqual([
-      { action: { kind: "setArchived", archived: false }, target: target("a", { archived: true }) },
+      {
+        action: { kind: "setArchived", archived: false, expectedArchived: true },
+        target: target("a", { archived: true }),
+      },
     ])
   })
 

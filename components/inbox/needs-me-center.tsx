@@ -225,7 +225,7 @@ function ResponsibilityCard({
             {t("actions.openConversation")}
           </Button>
         </div>
-        <DraftEditor draft={item.draft} />
+        <DraftEditor key={item.draft.id} draft={item.draft} />
       </Surface>
     )
   }

@@ -34,7 +34,7 @@
  * class is what stops adapter notices flashing in before the store settles.
  */
 
-import { useState, type ReactNode } from "react"
+import { useRef, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { motion, useReducedMotion } from "motion/react"
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react"
@@ -80,6 +80,8 @@ export function InboxNoticeArea({
   const reduce = useReducedMotion()
   const isMobile = useIsMobile()
   const [expanded, setExpanded] = useState(false)
+  const toggleRef = useRef<HTMLButtonElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
 
   const degraded = useDegradedAdapters()
   const saturation = useOutboundSaturation()
@@ -169,10 +171,25 @@ export function InboxNoticeArea({
     >
       {collapsible && (
         <Button
+          ref={toggleRef}
           variant="ghost"
           size="sm"
           className="w-full justify-start gap-1.5 rounded-none px-3 py-1 text-xs text-muted-foreground"
-          onClick={() => setExpanded((v) => !v)}
+          onClick={() => {
+            setExpanded((prev) => {
+              const next = !prev
+              if (
+                !next &&
+                listRef.current &&
+                typeof document !== "undefined" &&
+                document.activeElement instanceof HTMLElement &&
+                listRef.current.contains(document.activeElement)
+              ) {
+                toggleRef.current?.focus()
+              }
+              return next
+            })
+          }}
           aria-expanded={expanded}
           aria-label={expanded ? t("collapse") : t("expand")}
           data-testid="inbox-notice-toggle"
@@ -186,12 +203,18 @@ export function InboxNoticeArea({
         </Button>
       )}
       {/* Always mounted, height-animated. Unmounting the rows would tear down
-          the Sheet the draft notice owns mid-review. */}
+          the Sheet portal the draft notice owns mid-review; `inert` +
+          `aria-hidden` + `visibility: hidden` keep collapsed inline controls
+          out of keyboard Tab order and assistive navigation (F15). */}
       <motion.div
+        ref={listRef}
         initial={false}
         animate={open ? { height: "auto", opacity: 1 } : { height: 0, opacity: 0 }}
         transition={reduce ? { duration: 0 } : undefined}
         className="overflow-hidden"
+        inert={!open || undefined}
+        aria-hidden={!open || undefined}
+        style={open ? undefined : { visibility: "hidden" }}
         data-testid="inbox-notice-list"
       >
         {visible.map((notice) => (

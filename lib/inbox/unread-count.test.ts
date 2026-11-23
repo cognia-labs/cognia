@@ -46,19 +46,25 @@ describe("countMobileUnread", () => {
     expect(countMobileUnread([embedded], unread("a"))).toEqual({ chat: 0, inbox: 0 })
   })
 
-  it("files an IM-bound conversation under both chat and inbox", () => {
+  it("files only platformBinding conversations in the active workspace under inbox (F09)", () => {
+    const imBinding = {
+      platform: "lark",
+      adapterId: "a1",
+      conversationKey: "lark:a1:oc_1",
+      conversationRef: { platform: "lark", adapterId: "a1" },
+    } as unknown as UnreadCountSession["platformBinding"]
     const counts = countMobileUnread(
       [
-        session({ id: "a" }),
-        session({ id: "b", platformConversationKey: "lark:oc_1" }),
-        session({
-          id: "c",
-          integrationBinding: { integrationId: "i1" } as UnreadCountSession["integrationBinding"],
-        }),
+        session({ id: "plain" }),
+        session({ id: "im-a", projectId: "proj-A", platformBinding: imBinding }),
+        session({ id: "im-b", projectId: "proj-B", platformBinding: imBinding }),
+        // Integration-only sessions appear in Chat, never in `/inbox`.
+        session({ id: "integration-only" }),
       ],
-      unread("a", "b", "c")
+      unread("plain", "im-a", "im-b", "integration-only"),
+      { activeProjectId: "proj-A" }
     )
-    expect(counts).toEqual({ chat: 3, inbox: 2 })
+    expect(counts).toEqual({ chat: 4, inbox: 1 })
   })
 
   it("counts nothing when every pointer is read", () => {

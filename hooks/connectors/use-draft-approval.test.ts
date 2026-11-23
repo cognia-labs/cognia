@@ -202,7 +202,7 @@ describe("useDraftApproval", () => {
     expect(result.current.busy).toBe(false)
   })
 
-  it("approve toasts success, distinguishing a relayed (queued) approval", async () => {
+  it("approve toasts truthful delivery state: local queued vs platform sent vs relayed (F11)", async () => {
     const draft = makeDraft()
     const { result } = renderHook(() => useDraftApproval(draft))
     let outcome: unknown
@@ -210,13 +210,59 @@ describe("useDraftApproval", () => {
       outcome = await result.current.approve()
     })
     expect(outcome).toEqual({ ok: true, action: "approve", route: "local" })
+    expect(mockToastSuccess).toHaveBeenLastCalledWith("Draft approved — queued to send")
+
+    mockApprove.mockResolvedValueOnce({
+      route: "local",
+      draftId: "cdr_1",
+      jobId: "oqj_1",
+      deliveryStatus: "sent",
+    })
+    await act(async () => {
+      await result.current.approve()
+    })
     expect(mockToastSuccess).toHaveBeenLastCalledWith("Draft sent")
+
+    mockApprove.mockResolvedValueOnce({
+      route: "local",
+      draftId: "cdr_1",
+      jobId: "oqj_1",
+      deliveryStatus: "delivery_unknown",
+    })
+    await act(async () => {
+      await result.current.approve()
+    })
+    expect(mockToastSuccess).toHaveBeenLastCalledWith(
+      "Draft approved — awaiting platform delivery confirmation"
+    )
 
     mockApprove.mockResolvedValueOnce({ route: "remote", draftId: "cdr_1" })
     await act(async () => {
       await result.current.approve()
     })
     expect(mockToastSuccess).toHaveBeenLastCalledWith("Draft approved — your host will send it")
+  })
+
+  it("resets editable segments immediately when draft.id changes without remounting (F13)", async () => {
+    const first = makeDraft({ id: "cdr_a", segments: [{ type: "text", text: "First body" }] })
+    const second = makeDraft({ id: "cdr_b", segments: [{ type: "text", text: "Second body" }] })
+    const { result, rerender } = renderHook(({ current }) => useDraftApproval(current), {
+      initialProps: { current: first },
+    })
+    act(() => result.current.setSegment(0, "Edited first body"))
+    expect(result.current.segments).toEqual([{ type: "text", text: "Edited first body" }])
+
+    rerender({ current: second })
+    expect(result.current.segments).toEqual([{ type: "text", text: "Second body" }])
+    expect(result.current.dirty).toBe(false)
+
+    await act(async () => {
+      await result.current.approve()
+    })
+    expect(mockApprove).toHaveBeenLastCalledWith(
+      second,
+      expect.objectContaining({ segments: [{ type: "text", text: "Second body" }] })
+    )
   })
 
   it("stays quiet when notify is off but still returns the outcome", async () => {

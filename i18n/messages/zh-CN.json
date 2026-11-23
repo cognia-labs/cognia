@@ -23695,6 +23695,7 @@
       "selectAllShort": "全选",
       "toolbarAria": "{count, plural, other {对已选的 # 个会话执行操作}}",
       "undo": "撤销",
+      "undoConflict": "{count, plural, other {有 # 个会话状态已变更，已跳过撤销}}",
       "undoFailed": "{count, plural, other {有 # 项更改未能撤销}}",
       "undone": "{count, plural, =1 {已撤销更改} other {已撤销 # 项更改}}",
       "unreadShort": "未读"
@@ -24151,10 +24152,15 @@
       "statusAria": "状态：{status}"
     },
     "draftApproval": {
+      "approveDeliveryUnknown": "草稿已批准，正在确认平台送达结果",
       "approveFailed": "草稿发送失败",
       "approveQueued": "草稿已批准，将由主机代为发送",
-      "approved": "草稿已发送",
+      "approved": "草稿已批准并加入发送队列",
+      "conflictFallback": "该草稿已被处理。",
+      "draftSent": "草稿已送达",
+      "expiredFallback": "该草稿已过期，未发送。",
       "failedFallback": "请稍后重试。",
+      "missingTargetFallback": "该草稿缺少可用的发送目标。",
       "rejectFailed": "草稿驳回失败",
       "rejectQueued": "驳回已转交给主机",
       "rejected": "草稿已驳回"

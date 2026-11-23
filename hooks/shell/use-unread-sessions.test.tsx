@@ -63,12 +63,18 @@ describe("useMobileUnread", () => {
     expect(result.current).toEqual({ chat: 0, inbox: 0 })
   })
 
-  it("counts the shared read the mobile way", () => {
+  it("counts the shared read the mobile way and scopes inbox to platformBinding + active workspace (F09)", () => {
+    const imBinding = {
+      platform: "lark",
+      adapterId: "a1",
+      conversationKey: "lark:a1:c1",
+      conversationRef: { platform: "lark", adapterId: "a1" },
+    } as UnreadBadgeSession["platformBinding"]
     const { result } = renderHook(() => useMobileUnread())
     act(() =>
       emit([
         badge("plain"),
-        badge("im", { platformConversationKey: "lark:c1" }),
+        badge("im", { platformBinding: imBinding }),
         badge("archived", { archivedAt: 1 }),
       ])
     )

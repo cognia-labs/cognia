@@ -6,7 +6,7 @@ import { toast } from "sonner"
 
 import { approveInboxDraft, rejectInboxDraft } from "@/lib/connectors/inbox-writes"
 import type { InboxWriteRoute } from "@/lib/connectors/inbox-writes/route"
-import type { ConnectorDraftRow } from "@/lib/db/connector-types"
+import type { ConnectorDraftRow, OutboundJobRow } from "@/lib/db/connector-types"
 import type { MessageSegment } from "@/types/connectors/segment"
 
 export type DraftApprovalAction = "approve" | "reject"
@@ -20,7 +20,12 @@ export type DraftApprovalAction = "approve" | "reject"
  * draft only on success, say).
  */
 export type DraftApprovalOutcome =
-  | { ok: true; action: DraftApprovalAction; route: Exclude<InboxWriteRoute, "unavailable"> }
+  | {
+      ok: true
+      action: DraftApprovalAction
+      route: Exclude<InboxWriteRoute, "unavailable">
+      deliveryStatus?: OutboundJobRow["status"]
+    }
   | { ok: false; action: DraftApprovalAction; error: unknown }
 
 /** Editable segments compare by their text; everything else by identity. */
@@ -30,6 +35,16 @@ function sameSegment(a: MessageSegment, b: MessageSegment | undefined): boolean 
   if (a.type === "text" && b.type === "text") return a.text === b.text
   if (a.type === "markdown" && b.type === "markdown") return a.md === b.md
   return false
+}
+
+function sameSegmentList(a: readonly MessageSegment[], b: readonly MessageSegment[]): boolean {
+  return a.length === b.length && a.every((seg, index) => sameSegment(seg, b[index]))
+}
+
+function errorCodeOf(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") return undefined
+  const code = (error as { code?: unknown }).code
+  return typeof code === "string" ? code : undefined
 }
 
 export interface UseDraftApprovalOptions {
@@ -81,8 +96,29 @@ export function useDraftApproval(
   draft: ConnectorDraftRow,
   opts: UseDraftApprovalOptions = {}
 ): UseDraftApprovalResult {
+  const [activeDraftId, setActiveDraftId] = useState(draft.id)
+  const [baselineSegments, setBaselineSegments] = useState<MessageSegment[]>(draft.segments)
   const [segments, setSegments] = useState<MessageSegment[]>(draft.segments)
   const [busy, setBusy] = useState(false)
+
+  // F13: bind local edits strictly to `draft.id`. If an unkeyed parent swaps
+  // draft A for draft B, discard A's segments immediately during render so
+  // `approve()` can never pair B's id with A's text. When the same draft row
+  // updates upstream, adopt the new segments only while local edits are clean.
+  let currentSegments = segments
+  if (activeDraftId !== draft.id) {
+    setActiveDraftId(draft.id)
+    setBaselineSegments(draft.segments)
+    setSegments(draft.segments)
+    currentSegments = draft.segments
+  } else if (baselineSegments !== draft.segments) {
+    const clean = sameSegmentList(segments, baselineSegments)
+    setBaselineSegments(draft.segments)
+    if (clean) {
+      setSegments(draft.segments)
+      currentSegments = draft.segments
+    }
+  }
 
   const setSegment = useCallback((index: number, text: string) => {
     setSegments((prev) => {
@@ -103,22 +139,36 @@ export function useDraftApproval(
     (outcome: DraftApprovalOutcome): DraftApprovalOutcome => {
       if (!notify) return outcome
       if (outcome.ok) {
-        // A relayed write is queued for the paired host, not delivered yet;
-        // saying "sent" there would be a promise this device cannot keep.
+        // F11: derive copy from actual delivery state. Only an already-settled
+        // platform receipt (`sent`) claims delivery; local approvals are queued
+        // in `outboundQueue`, and remote approvals are queued for the host.
         const key =
           outcome.action === "approve"
             ? outcome.route === "remote"
               ? "approveQueued"
-              : "approved"
+              : outcome.deliveryStatus === "sent"
+                ? "draftSent"
+                : outcome.deliveryStatus === "delivery_unknown"
+                  ? "approveDeliveryUnknown"
+                  : "approved"
             : outcome.route === "remote"
               ? "rejectQueued"
               : "rejected"
         toast.success(t(key))
       } else {
-        // Connector and transport errors are English and internal; the error
-        // stays on the returned outcome for callers that log it.
+        // Connector and transport errors are English and internal; map known
+        // domain codes to localized explanations and keep raw error on outcome.
+        const code = errorCodeOf(outcome.error)
+        const descriptionKey =
+          code === "draft_expired"
+            ? "expiredFallback"
+            : code === "draft_delivery_target_missing"
+              ? "missingTargetFallback"
+              : code === "draft_not_pending"
+                ? "conflictFallback"
+                : "failedFallback"
         toast.error(t(outcome.action === "approve" ? "approveFailed" : "rejectFailed"), {
-          description: t("failedFallback"),
+          description: t(descriptionKey),
         })
       }
       return outcome
@@ -130,21 +180,28 @@ export function useDraftApproval(
     setBusy(true)
     try {
       if (opts.beforeApprove) {
-        await opts.beforeApprove({ draft, segments })
+        await opts.beforeApprove({ draft, segments: currentSegments })
       }
       // One call for every shell: a connector host enqueues the governed
       // outbound job and flips the draft; a thin client relays both to its
-      // paired host under a draft-derived idempotency key. The EDITED
-      // segments travel with it, so the phone's edits are what get sent.
-      const result = await approveInboxDraft(draft, { segments, label: opts.label })
+      // paired host under a draft-derived UUID idempotency key.
+      const result = await approveInboxDraft(draft, {
+        segments: currentSegments,
+        label: opts.label,
+      })
       opts.onComplete?.()
-      return report({ ok: true, action: "approve", route: result.route })
+      return report({
+        ok: true,
+        action: "approve",
+        route: result.route,
+        ...(result.deliveryStatus ? { deliveryStatus: result.deliveryStatus } : {}),
+      })
     } catch (error) {
       return report({ ok: false, action: "approve", error })
     } finally {
       setBusy(false)
     }
-  }, [draft, segments, opts, report])
+  }, [draft, currentSegments, opts, report])
 
   const reject = useCallback(async (): Promise<DraftApprovalOutcome> => {
     setBusy(true)
@@ -164,11 +221,9 @@ export function useDraftApproval(
 
   const resetSegments = useCallback(() => setSegments(draft.segments), [draft.segments])
   const dirty = useMemo(
-    () =>
-      segments.length !== draft.segments.length ||
-      segments.some((segment, index) => !sameSegment(segment, draft.segments[index])),
-    [segments, draft.segments]
+    () => !sameSegmentList(currentSegments, draft.segments),
+    [currentSegments, draft.segments]
   )
 
-  return { segments, setSegment, dirty, resetSegments, busy, approve, reject }
+  return { segments: currentSegments, setSegment, dirty, resetSegments, busy, approve, reject }
 }

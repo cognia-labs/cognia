@@ -23,6 +23,7 @@ import {
   EMPTY_UNREAD_COUNTS,
   type MobileUnreadCounts,
 } from "@/lib/inbox/unread-count"
+import { useProjectStore } from "@/stores/project/project-store"
 
 /** The window's unread conversations, or `null` before the first read lands. */
 export function useUnreadSessions(): UnreadSessions | null {
@@ -36,11 +37,12 @@ export function useUnreadSessions(): UnreadSessions | null {
 /** The mobile shell's two unread counts, from the shared read. Zero until it lands. */
 export function useMobileUnread(): MobileUnreadCounts {
   const unread = useUnreadSessions()
+  const activeProjectId = useProjectStore((state) => state.activeProjectId)
   return useMemo(
     () =>
       unread && unread.unreadBySession.size > 0
-        ? countMobileUnread(unread.sessions, unread.unreadBySession)
+        ? countMobileUnread(unread.sessions, unread.unreadBySession, { activeProjectId })
         : EMPTY_UNREAD_COUNTS,
-    [unread]
+    [unread, activeProjectId]
   )
 }

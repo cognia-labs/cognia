@@ -23695,6 +23695,7 @@
       "selectAllShort": "Select all",
       "toolbarAria": "{count, plural, =1 {Actions for 1 selected conversation} other {Actions for # selected conversations}}",
       "undo": "Undo",
+      "undoConflict": "{count, plural, =1 {Conversation changed since then — undo skipped} other {# conversations changed since then — undo skipped}}",
       "undoFailed": "{count, plural, =1 {Couldn't undo 1 change} other {Couldn't undo # changes}}",
       "undone": "{count, plural, =1 {Change undone} other {# changes undone}}",
       "unreadShort": "Unread"
@@ -24151,10 +24152,15 @@
       "statusAria": "Status: {status}"
     },
     "draftApproval": {
+      "approveDeliveryUnknown": "Draft approved — awaiting platform delivery confirmation",
       "approveFailed": "Couldn't send the draft",
       "approveQueued": "Draft approved — your host will send it",
-      "approved": "Draft sent",
+      "approved": "Draft approved — queued to send",
+      "conflictFallback": "This draft was already handled.",
+      "draftSent": "Draft sent",
+      "expiredFallback": "This draft expired before it could be sent.",
       "failedFallback": "Please try again.",
+      "missingTargetFallback": "No delivery channel is bound to this draft.",
       "rejectFailed": "Couldn't reject the draft",
       "rejectQueued": "Rejection sent to your host",
       "rejected": "Draft rejected"

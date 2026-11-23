@@ -902,12 +902,17 @@
     "aria": "{count} 条未读"
   },
   "draftApproval": {
-    "approved": "草稿已发送",
+    "approved": "草稿已批准并加入发送队列",
+    "draftSent": "草稿已送达",
+    "approveDeliveryUnknown": "草稿已批准，正在确认平台送达结果",
     "approveQueued": "草稿已批准，将由主机代为发送",
     "rejected": "草稿已驳回",
     "rejectQueued": "驳回已转交给主机",
     "approveFailed": "草稿发送失败",
     "rejectFailed": "草稿驳回失败",
+    "expiredFallback": "该草稿已过期，未发送。",
+    "missingTargetFallback": "该草稿缺少可用的发送目标。",
+    "conflictFallback": "该草稿已被处理。",
     "failedFallback": "请稍后重试。"
   },
   "controls": {
@@ -1036,6 +1041,7 @@
     "unreadShort": "未读",
     "undo": "撤销",
     "undone": "{count, plural, =1 {已撤销更改} other {已撤销 # 项更改}}",
+    "undoConflict": "{count, plural, other {有 # 个会话状态已变更，已跳过撤销}}",
     "undoFailed": "{count, plural, other {有 # 项更改未能撤销}}",
     "partialFailed": "{count, plural, other {有 # 个会话未能更新}}",
     "failed": "{count, plural, =1 {无法更新该会话} other {无法更新 # 个会话}}",

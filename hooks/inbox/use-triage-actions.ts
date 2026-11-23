@@ -23,8 +23,12 @@ import { useCallback, useMemo } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { useSessions } from "@/hooks/chat/use-sessions"
-import { mutateConversationOverride } from "@/lib/connectors/inbox-writes"
+import {
+  ConversationStateConflictError,
+  mutateConversationOverride,
+} from "@/lib/connectors/inbox-writes"
 import { notifyAssignmentChanged } from "@/lib/connectors/assignment/notify-assignment"
+import { getDb } from "@/lib/db/schema"
 import { markSessionRead, markSessionUnread } from "@/lib/db/session-state"
 import {
   applyTriageAction,
@@ -54,17 +58,40 @@ export function useTriageActions(): UseTriageActionsResult {
       markRead: markSessionRead,
       markUnread: markSessionUnread,
       setPinned: (sessionId, pinned) => bulkSetPinned([sessionId], pinned),
-      setArchived: async (sessionId, archived) => {
+      setArchived: async (sessionId, archived, options) => {
+        if (options?.expectedArchived !== undefined) {
+          const sessionsTable = getDb()?.sessions
+          const current = sessionsTable ? await sessionsTable.get(sessionId) : undefined
+          if (current !== undefined) {
+            const actualArchived = current.archivedAt != null
+            if (actualArchived !== options.expectedArchived) {
+              throw new ConversationStateConflictError(
+                sessionId,
+                options.expectedArchived ? "archived" : "unarchived",
+                actualArchived ? "archived" : "unarchived"
+              )
+            }
+          }
+        }
         if (archived) await archive(sessionId)
         else await unarchive(sessionId)
       },
-      setStatus: async ({ conversationKey, sessionId, status, snoozeUntil }) => {
+      setStatus: async ({
+        conversationKey,
+        sessionId,
+        status,
+        snoozeUntil,
+        expectedStatus,
+        expectedUpdatedAt,
+      }) => {
         await mutateConversationOverride({
           kind: "setStatus",
           conversationKey,
           sessionId,
           status,
           snoozeUntil,
+          ...(expectedStatus !== undefined ? { expectedStatus } : {}),
+          ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}),
         })
       },
       setAssignee: async ({ conversationKey, sessionId, adapterId, assignee }) => {
@@ -100,9 +127,22 @@ export function useTriageActions(): UseTriageActionsResult {
       const settled = await Promise.allSettled(
         inverse.map(({ action, target }) => applyTriageAction(action, target, writers))
       )
-      const failed = settled.filter((outcome) => outcome.status === "rejected").length
-      if (failed > 0) toast.error(t("undoFailed", { count: failed }))
-      else toast.success(t("undone", { count: inverse.length }))
+      const rejected = settled.filter(
+        (outcome): outcome is PromiseRejectedResult => outcome.status === "rejected"
+      )
+      if (rejected.length > 0) {
+        const allConflicts = rejected.every(
+          (outcome) =>
+            outcome.reason instanceof ConversationStateConflictError ||
+            (outcome.reason &&
+              typeof outcome.reason === "object" &&
+              (outcome.reason as { code?: unknown }).code === "conversation_state_conflict")
+        )
+        if (allConflicts) toast.warning(t("undoConflict", { count: rejected.length }))
+        else toast.error(t("undoFailed", { count: rejected.length }))
+      } else {
+        toast.success(t("undone", { count: inverse.length }))
+      }
     },
     [t, writers]
   )
