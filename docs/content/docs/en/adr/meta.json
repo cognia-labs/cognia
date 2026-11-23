@@ -253,6 +253,7 @@
     "0255-runs-that-share-a-directory-keep-their-diffs-and-lose-undo",
     "0256-provider-credentials-leave-the-settings-row",
     "0257-a-remote-reader-folds-the-hosts-transcript-without-its-detail",
-    "0258-every-environment-replaces-a-plugin-package-under-one-contract"
+    "0258-every-environment-replaces-a-plugin-package-under-one-contract",
+    "0259-a-journey-is-judged-by-its-field-slo-and-capacity-by-an-open-arrival-rate"
   ]
 }
