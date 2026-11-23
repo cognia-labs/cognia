@@ -143,7 +143,6 @@ pub enum Direction {
     ResponsesToAnthropic,
     GeminiToOpenAi,
     GeminiToAnthropic,
-    GeminiToResponses,
     OpenAiToGemini,
     AnthropicToGemini,
     ResponsesToGemini,
@@ -175,7 +174,6 @@ pub struct StreamTranscoder {
     message_id: String,
     gemini_tool_index: u64,
     gemini_tool_parts: std::collections::BTreeMap<u64, Value>,
-    responses: Option<super::responses::ResponsesStream>,
     /// The upstream sent its own end of a finished answer.
     upstream_answered: bool,
     /// Why the client's stream ended in an error, when it did.
@@ -188,12 +186,9 @@ impl StreamTranscoder {
         client_model: impl Into<String>,
         message_id: impl Into<String>,
     ) -> Self {
-        let client_model = client_model.into();
-        let responses = (direction == Direction::GeminiToResponses)
-            .then(|| super::responses::ResponsesStream::new(&client_model, Vec::new()));
         Self {
             direction,
-            client_model,
+            client_model: client_model.into(),
             started: false,
             finished: false,
             open_block: OpenBlock::None,
@@ -206,7 +201,6 @@ impl StreamTranscoder {
             message_id: message_id.into(),
             gemini_tool_index: 0,
             gemini_tool_parts: Default::default(),
-            responses,
             upstream_answered: false,
             failure: None,
         }
@@ -257,9 +251,7 @@ impl StreamTranscoder {
             Direction::ResponsesToOpenAi
             | Direction::ResponsesToAnthropic
             | Direction::ResponsesToGemini => InboundFormat::OpenAiResponses,
-            Direction::GeminiToOpenAi
-            | Direction::GeminiToAnthropic
-            | Direction::GeminiToResponses => InboundFormat::Gemini,
+            Direction::GeminiToOpenAi | Direction::GeminiToAnthropic => InboundFormat::Gemini,
         }
     }
 
@@ -272,7 +264,6 @@ impl StreamTranscoder {
             Direction::AnthropicToOpenAi
             | Direction::ResponsesToOpenAi
             | Direction::GeminiToOpenAi => InboundFormat::OpenAiChat,
-            Direction::GeminiToResponses => InboundFormat::OpenAiResponses,
             Direction::OpenAiToGemini
             | Direction::AnthropicToGemini
             | Direction::ResponsesToGemini => InboundFormat::Gemini,
@@ -289,9 +280,6 @@ impl StreamTranscoder {
         }
         self.finished = true;
         self.note_failure(message);
-        if let Some(responses) = &mut self.responses {
-            return Self::from_wire_frames(responses.fail(message));
-        }
         vec![stream_error_event(self.client_format(), message)]
     }
 
@@ -315,9 +303,7 @@ impl StreamTranscoder {
             Direction::ResponsesToOpenAi
             | Direction::ResponsesToAnthropic
             | Direction::ResponsesToGemini => self.push_responses_event(data),
-            Direction::GeminiToOpenAi
-            | Direction::GeminiToAnthropic
-            | Direction::GeminiToResponses => self.push_gemini(data),
+            Direction::GeminiToOpenAi | Direction::GeminiToAnthropic => self.push_gemini(data),
             Direction::OpenAiToGemini => self.push_chat_to_gemini(data),
             Direction::AnthropicToGemini => {
                 let chat = self.push_anthropic_event(data);
@@ -336,26 +322,6 @@ impl StreamTranscoder {
     pub fn finish(&mut self) -> Vec<SseOut> {
         if self.finished {
             return Vec::new();
-        }
-        if self.direction == Direction::GeminiToResponses {
-            let frames = if let Some(stop) = self.stop_reason {
-                let chunk = self.terminal_chat_chunk(stop);
-                let responses = self
-                    .responses
-                    .as_mut()
-                    .expect("Responses destination initialized");
-                let mut frames = responses.push(&chunk.to_string());
-                frames.extend(responses.push("[DONE]"));
-                frames
-            } else {
-                self.note_failure("Gemini stream ended without a finish reason");
-                self.responses
-                    .as_mut()
-                    .expect("Responses destination initialized")
-                    .fail("Gemini stream ended without a finish reason")
-            };
-            self.finished = true;
-            return Self::from_wire_frames(frames);
         }
         if matches!(
             self.direction,
@@ -438,31 +404,6 @@ impl StreamTranscoder {
         out
     }
 
-    fn terminal_chat_chunk(&self, stop: IrStopReason) -> Value {
-        json!({"id":self.message_id,"object":"chat.completion.chunk","model":self.client_model,
-            "choices":[{"index":0,"delta":{},"finish_reason":stop.to_openai()}],
-            "usage":{"prompt_tokens":self.usage.input_tokens,"completion_tokens":self.usage.output_tokens,
-                "total_tokens":self.usage.input_tokens.saturating_add(self.usage.output_tokens),
-                "prompt_tokens_details":{"cached_tokens":self.usage.cache_read_tokens}}})
-    }
-
-    fn from_wire_frames(frames: Vec<String>) -> Vec<SseOut> {
-        frames
-            .into_iter()
-            .map(|frame| {
-                let event = frame
-                    .lines()
-                    .find_map(|line| line.strip_prefix("event: ").map(str::to_owned));
-                let data = frame
-                    .lines()
-                    .filter_map(|line| line.strip_prefix("data: "))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                SseOut { event, data }
-            })
-            .collect()
-    }
-
     fn gemini_error(message: &str) -> SseOut {
         SseOut::json(
             None,
@@ -481,18 +422,7 @@ impl StreamTranscoder {
             &mut self.gemini_tool_index,
         ) {
             Ok(chunks) => chunks,
-            Err(error) => {
-                self.finished = true;
-                self.note_failure(&error.reason);
-                return if let Some(responses) = &mut self.responses {
-                    Self::from_wire_frames(responses.fail(&error.reason))
-                } else {
-                    vec![SseOut::json(
-                        Some("error"),
-                        json!({"error":{"type":"api_error","message":error.reason}}),
-                    )]
-                };
-            }
+            Err(error) => return self.fail(&error.reason),
         };
         let mut out = Vec::new();
         for mut chunk in chunks {
@@ -504,12 +434,6 @@ impl StreamTranscoder {
             }
             match self.direction {
                 Direction::GeminiToAnthropic => out.extend(self.push_openai_chunk(&chunk)),
-                Direction::GeminiToResponses => out.extend(Self::from_wire_frames(
-                    self.responses
-                        .as_mut()
-                        .expect("Responses destination initialized")
-                        .push(&chunk.to_string()),
-                )),
                 _ => out.push(SseOut::json(None, chunk)),
             }
         }
@@ -939,11 +863,7 @@ mod tests {
 
     #[test]
     fn gemini_stream_reaches_chat_messages_and_responses_with_tools_reasoning_and_cache() {
-        for direction in [
-            Direction::GeminiToOpenAi,
-            Direction::GeminiToAnthropic,
-            Direction::GeminiToResponses,
-        ] {
+        for direction in [Direction::GeminiToOpenAi, Direction::GeminiToAnthropic] {
             let mut transcoder = StreamTranscoder::new(direction, "alias", "message");
             let mut frames = transcoder.push(&json!({"candidates":[{"content":{"parts":[
                 {"text":"consider","thought":true},{"text":"answer"},
@@ -966,6 +886,23 @@ mod tests {
                 Direction::GeminiToOpenAi => {
                     assert!(wire.contains("reasoning_content"));
                     assert_eq!(frames.last().unwrap().data, "[DONE]");
+                    // `/v1/responses` wraps this Chat stream in Responses
+                    // events (`openai_responses`): that is how Gemini reaches
+                    // a Responses client.
+                    let mut responses =
+                        crate::translate::responses::ResponsesStream::new("alias", Vec::new());
+                    let mut events = responses.start();
+                    for frame in &frames {
+                        events.extend(responses.push(&frame.data));
+                    }
+                    let events = events.concat();
+                    assert!(
+                        events.contains("response.reasoning_summary_text.delta"),
+                        "{events}"
+                    );
+                    assert!(events.contains("lookup"), "{events}");
+                    assert!(events.contains("cached_tokens"), "{events}");
+                    assert!(events.contains("response.completed"), "{events}");
                 }
                 Direction::GeminiToAnthropic => {
                     assert!(wire.contains("thinking_delta"));
@@ -974,11 +911,6 @@ mod tests {
                         frames.last().unwrap().event.as_deref(),
                         Some("message_stop")
                     );
-                }
-                Direction::GeminiToResponses => {
-                    assert!(wire.contains("response.reasoning_summary_text.delta"));
-                    assert!(wire.contains("response.completed"));
-                    assert!(wire.contains("cached_tokens"));
                 }
                 _ => unreachable!(),
             }
@@ -1073,7 +1005,6 @@ mod tests {
         for direction in [
             Direction::GeminiToOpenAi,
             Direction::GeminiToAnthropic,
-            Direction::GeminiToResponses,
             Direction::OpenAiToGemini,
             Direction::AnthropicToGemini,
             Direction::ResponsesToGemini,
@@ -1327,10 +1258,6 @@ mod tests {
                 json!({"candidates":[{"content":{"parts":[{"text":"half"}]}}]}),
             ),
             (
-                Direction::GeminiToResponses,
-                json!({"candidates":[{"content":{"parts":[{"text":"half"}]}}]}),
-            ),
-            (
                 Direction::OpenAiToGemini,
                 json!({"choices":[{"index":0,"delta":{"content":"half"}}]}),
             ),
@@ -1386,9 +1313,6 @@ mod tests {
                     let data: Value = serde_json::from_str(&last.data).unwrap();
                     assert_eq!(data["type"], "error");
                     assert_eq!(data["error"]["type"], "api_error");
-                }
-                Direction::GeminiToResponses => {
-                    assert_eq!(last.event.as_deref(), Some("response.failed"));
                 }
                 Direction::OpenAiToGemini
                 | Direction::AnthropicToGemini
@@ -1519,10 +1443,6 @@ mod tests {
             ),
             (
                 Direction::GeminiToOpenAi,
-                json!({"error":{"code":503,"message":"Overloaded"}}),
-            ),
-            (
-                Direction::GeminiToResponses,
                 json!({"error":{"code":503,"message":"Overloaded"}}),
             ),
         ];

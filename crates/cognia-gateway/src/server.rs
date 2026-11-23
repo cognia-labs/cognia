@@ -4515,9 +4515,15 @@ async fn handle_chat_once(
 
         if stream {
             // The Responses endpoint adds Responses events around the shared
-            // Chat stream. A Chat upstream already supplies that intermediate.
+            // Chat stream (`openai_responses`, with the request's custom tools
+            // and namespaces), so every upstream but a Responses one hands it
+            // Chat: a Chat upstream already is, the others are translated to
+            // it. A Gemini upstream used to be translated to Responses events
+            // here and then read as Chat again, which never completed: a
+            // whole answer reached the client as `response.failed` with no
+            // text.
             let stream_format = if format == InboundFormat::OpenAiResponses
-                && candidate.provider.protocol == "openai"
+                && candidate.provider.protocol != "responses"
             {
                 InboundFormat::OpenAiChat
             } else {
@@ -5033,7 +5039,6 @@ async fn stream_response(
 
     let direction = match (candidate.provider.protocol.as_str(), format) {
         ("google" | "gemini", InboundFormat::AnthropicMessages) => Direction::GeminiToAnthropic,
-        ("google" | "gemini", InboundFormat::OpenAiResponses) => Direction::GeminiToResponses,
         ("google" | "gemini", _) => Direction::GeminiToOpenAi,
         ("openai", InboundFormat::Gemini) => Direction::OpenAiToGemini,
         ("responses", InboundFormat::Gemini) => Direction::ResponsesToGemini,
@@ -8572,24 +8577,34 @@ mod router_fusion_server_tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK, "{protocol} {path}");
-        let wire = axum::body::to_bytes(response.into_body(), 1 << 20)
+        let wire = wire_of(response).await;
+        let outcome = first_outcome(&gateway.host, &format!("{protocol} {path}")).await;
+        (wire, outcome)
+    }
+
+    /// The client's whole stream, or why its connection broke.
+    async fn wire_of(response: Response) -> Result<String, String> {
+        axum::body::to_bytes(response.into_body(), 1 << 20)
             .await
             .map(|bytes| String::from_utf8(bytes.to_vec()).unwrap())
-            .map_err(|error| error.to_string());
+            .map_err(|error| error.to_string())
+    }
+
+    /// The first request outcome the gateway emitted, once it has.
+    async fn first_outcome(host: &crate::host::RecordingGatewayHost, case: &str) -> Value {
         for _ in 0..300 {
-            let outcome = gateway
-                .host
+            let outcome = host
                 .events
                 .lock()
                 .iter()
                 .find(|(event, _)| event == REQUEST_OUTCOME_EVENT)
                 .map(|(_, payload)| payload.clone());
             if let Some(outcome) = outcome {
-                return (wire, outcome);
+                return outcome;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        panic!("{protocol} {path}: no request outcome was emitted");
+        panic!("{case}: no request outcome was emitted");
     }
 
     const OPENAI_HALF: &[&str] = &[
@@ -8798,5 +8813,89 @@ mod router_fusion_server_tests {
             assert_no_finished_trailers(&case, &wire);
             assert_failed_outcome(&case, &outcome, "Overloaded");
         }
+    }
+
+    const GEMINI_WHOLE: &[&str] = &[
+        "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"consider\",\"thought\":true},{\"text\":\"a whole answer\"}]}}]}\n\n",
+        "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":3,\"candidatesTokenCount\":3,\"cachedContentTokenCount\":2}}\n\n",
+    ];
+    const GEMINI_HALF: &[&str] = &[
+        "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"half an answer\"}]}}]}\n\n",
+    ];
+
+    /// The `response.completed` event's response, from a client's wire.
+    fn completed_response(wire: &str) -> Option<Value> {
+        wire.split("\n\n")
+            .find(|event| event.starts_with("event: response.completed\n"))
+            .and_then(|event| event.lines().find_map(|line| line.strip_prefix("data: ")))
+            .and_then(|data| serde_json::from_str::<Value>(data).ok())
+            .map(|data| data["response"].clone())
+    }
+
+    /// A Gemini upstream was translated to Responses events and then read
+    /// as Chat again by the Responses route, which never completed: a whole
+    /// answer reached the client as `response.failed` with no text, while
+    /// the outcome said ok.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gemini_upstream_streams_a_whole_answer_to_a_responses_client() {
+        let upstream = spawn_breaking_upstream(GEMINI_WHOLE, StubEnd::Close).await;
+        let gateway = stream_gateway(upstream, "google", 300);
+        let response = send(
+            &gateway.app,
+            request(
+                "POST",
+                "/v1/responses",
+                Some(SECRET),
+                Some(stream_body("/v1/responses")),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let wire = wire_of(response).await.expect("the stream ends cleanly");
+        assert!(wire.contains("event: response.output_text.delta"), "{wire}");
+        assert!(wire.contains("a whole answer"), "{wire}");
+        assert!(
+            wire.contains("event: response.reasoning_summary_text.delta"),
+            "{wire}"
+        );
+        assert!(!wire.contains("response.failed"), "{wire}");
+        let completed = completed_response(&wire).unwrap_or_else(|| panic!("{wire}"));
+        assert_eq!(completed["status"], "completed");
+        assert_eq!(completed["usage"]["input_tokens"], 3);
+        assert_eq!(
+            completed["usage"]["input_tokens_details"]["cached_tokens"],
+            2
+        );
+        let outcome = first_outcome(&gateway.host, "gemini /v1/responses").await;
+        assert_eq!(outcome["ok"], true, "{outcome}");
+
+        // Its history is kept like any other upstream's: the next turn may
+        // name it instead of resending the whole input.
+        let next = send(
+            &gateway.app,
+            request(
+                "POST",
+                "/v1/responses",
+                Some(SECRET),
+                Some(json!({"model":"up-model","stream":true,"input":"and then?",
+                    "previous_response_id": completed["id"]})),
+            ),
+        )
+        .await;
+        assert_eq!(next.status(), StatusCode::OK);
+        let wire = wire_of(next).await.expect("the stream ends cleanly");
+        assert!(completed_response(&wire).is_some(), "{wire}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gemini_stream_cut_mid_answer_fails_the_responses_client() {
+        let (wire, outcome) =
+            stream_through("google", "/v1/responses", GEMINI_HALF, StubEnd::Cut, 300).await;
+        let wire = wire.expect("the stream ends in an error event");
+        assert!(wire.contains("half an answer"), "{wire}");
+        assert!(wire.contains("event: response.failed"), "{wire}");
+        assert!(wire.contains(UPSTREAM_CUT_REASON), "{wire}");
+        assert_no_finished_trailers("gemini /v1/responses", &wire);
+        assert_failed_outcome("gemini /v1/responses", &outcome, UPSTREAM_CUT_REASON);
     }
 }
