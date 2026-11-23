@@ -332,6 +332,68 @@ describe("conversation-overrides — CRM (v83)", () => {
     expect(row?.snoozeUntil).toBeUndefined()
   })
 
+  it("wakeSnoozedConversations preserves a newer Resolve or extended Snooze interleaved before update (F07)", async () => {
+    const seeded = await upsertByConversationKey({
+      conversationKey: KEY,
+      sessionId: "s1",
+      status: "snoozed",
+      snoozeUntil: 1000,
+    })
+    const table = getDb().conversationOverrides
+    type OverrideWhereClause = import("dexie").WhereClause<
+      import("./connector-types").ConversationOverrideRow,
+      string,
+      import("./connector-types").ConversationOverrideRow
+    >
+    const origWhere = table.where.bind(table) as unknown as (index: string) => OverrideWhereClause
+    let injected = false
+    jest
+      .spyOn(table as unknown as { where: (index: string) => OverrideWhereClause }, "where")
+      .mockImplementation((indexName: string) => {
+        const clause = origWhere(indexName)
+        if (indexName === "status" && !injected) {
+          injected = true
+          const origEquals = clause.equals.bind(clause)
+          clause.equals = (val: import("dexie").IndexableType) => {
+            const coll = origEquals(val)
+            const origToArray = () => coll.toArray()
+            const mutable = coll as unknown as { toArray: typeof origToArray }
+            mutable.toArray = () =>
+              origToArray().then((rows) =>
+                table
+                  .update(seeded.id, { status: "resolved", snoozeUntil: undefined })
+                  .then(() => rows)
+              ) as ReturnType<typeof origToArray>
+            return coll
+          }
+        }
+        return clause
+      })
+    try {
+      const woke = await wakeSnoozedConversations(2000)
+      expect(woke).toBe(0)
+      expect((await readForResolution(KEY))?.status).toBe("resolved")
+    } finally {
+      jest.restoreAllMocks()
+    }
+  })
+
+  it("setStatus enforces expectedStatus so a stale Undo cannot overwrite a reopened conversation (F10)", async () => {
+    await upsertByConversationKey({
+      conversationKey: KEY,
+      sessionId: "s1",
+      status: "snoozed",
+      snoozeUntil: 10_000,
+    })
+    await setStatus(KEY, "resolved")
+    // Inbound bus reopens the conversation on fresh message.
+    await setStatus(KEY, "open")
+    await expect(
+      setStatus(KEY, "snoozed", { snoozeUntil: 10_000, expectedStatus: "resolved" })
+    ).rejects.toMatchObject({ code: "conversation_state_conflict" })
+    expect((await readForResolution(KEY))?.status).toBe("open")
+  })
+
   it("setAssignee emits assigned → reassigned → unassigned and mirrors assigneeKind", async () => {
     await setAssignee(KEY, { kind: "character", id: "char-1" }, { sessionId: "s1" })
     let row = await readForResolution(KEY)
@@ -359,6 +421,17 @@ describe("conversation-overrides — CRM (v83)", () => {
 
     const kinds = (await listAssignmentEvents(KEY)).map((e) => e.kind)
     expect(kinds).toEqual(["label.added", "label.added", "label.removed"])
+  })
+
+  it("preserves both labels and exact audit parity under concurrent addLabel / removeLabel calls (F06)", async () => {
+    const CKEY = "discord:adp_1:ch_concurrent_labels"
+    await Promise.all([addLabel(CKEY, "alpha", "s1"), addLabel(CKEY, "beta", "s1")])
+    expect((await readForResolution(CKEY))?.labelIds?.toSorted()).toEqual(["alpha", "beta"])
+    const addedEvents = (await listAssignmentEvents(CKEY)).filter((e) => e.kind === "label.added")
+    expect(addedEvents).toHaveLength(2)
+
+    await Promise.all([addLabel(CKEY, "gamma", "s1"), removeLabel(CKEY, "alpha", "s1")])
+    expect((await readForResolution(CKEY))?.labelIds?.toSorted()).toEqual(["beta", "gamma"])
   })
 
   it("setSlaDue sets timers and markResponded clears next + stamps first response once", async () => {

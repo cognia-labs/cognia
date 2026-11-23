@@ -282,11 +282,28 @@ export async function setArchived(id: string, archived: boolean): Promise<void> 
 // transitions append to the conversationAssignmentEvents trail.
 // ---------------------------------------------------------------------------
 
+export class ConversationStateConflictError extends Error {
+  readonly code = "conversation_state_conflict"
+  readonly retryable = false
+  constructor(
+    readonly conversationKey: string,
+    readonly expected: string,
+    readonly actual: string
+  ) {
+    super(`conversation ${conversationKey} changed (expected ${expected}, found ${actual})`)
+    this.name = "ConversationStateConflictError"
+  }
+}
+
 export interface SetStatusOptions {
   /** Needed only when the override row doesn't exist yet. */
   sessionId?: string
   /** For status === "snoozed": epoch ms to auto-wake. */
   snoozeUntil?: number
+  /** Precondition fence (F10 Undo): reject if current effective status differs. */
+  expectedStatus?: ConversationStatus
+  /** Optional timestamp fence: reject if `row.updatedAt` differs. */
+  expectedUpdatedAt?: number
 }
 
 /** Set the lifecycle status; emits a `status.*` trail entry on an actual change. */
@@ -296,53 +313,123 @@ export async function setStatus(
   opts: SetStatusOptions = {}
 ): Promise<void> {
   const db = getDb()
-  const row = await ensureRow(conversationKey, opts.sessionId)
-  const fromStatus = effectiveStatus(row)
-  await db.conversationOverrides.update(row.id, {
-    status,
-    snoozeUntil: status === "snoozed" ? opts.snoozeUntil : undefined,
-    // Resolving closes the SLA breach window: the escalation chain restarts
-    // from step 0 if the conversation later reopens and goes overdue again.
-    ...(status === "resolved" ? { escalatedStep: undefined, escalatedAt: undefined } : {}),
-    updatedAt: Date.now(),
-  })
-  invalidate(conversationKey)
-  if (fromStatus !== status) {
-    await appendAssignmentEvent({
-      conversationKey,
-      kind: `status.${status}` as AssignmentEventKind,
-      fields: { fromStatus, toStatus: status },
-    })
+  const preExisting = await readForResolution(conversationKey)
+  if (!preExisting && !opts.sessionId && opts.expectedStatus === undefined) {
+    throw new Error(
+      `conversationOverrides: no row for ${conversationKey} and no sessionId to create one`
+    )
   }
+  const fallbackProjectId =
+    !preExisting && opts.sessionId ? await resolveSessionProjectId(opts.sessionId) : undefined
+  let mutated = false
+  await db.transaction(
+    "rw",
+    [db.conversationOverrides, db.conversationAssignmentEvents],
+    async () => {
+      const existing = await db.conversationOverrides
+        .where("conversationKey")
+        .equals(conversationKey)
+        .first()
+      const fromStatus = effectiveStatus(existing)
+      if (opts.expectedStatus !== undefined && fromStatus !== opts.expectedStatus) {
+        throw new ConversationStateConflictError(conversationKey, opts.expectedStatus, fromStatus)
+      }
+      if (
+        opts.expectedUpdatedAt !== undefined &&
+        (existing?.updatedAt ?? undefined) !== opts.expectedUpdatedAt
+      ) {
+        throw new ConversationStateConflictError(
+          conversationKey,
+          `${opts.expectedStatus ?? fromStatus}@${opts.expectedUpdatedAt}`,
+          `${fromStatus}@${existing?.updatedAt ?? "none"}`
+        )
+      }
+      if (!existing) {
+        if (!opts.sessionId) {
+          throw new Error(
+            `conversationOverrides: no row for ${conversationKey} and no sessionId to create one`
+          )
+        }
+        const now = Date.now()
+        await db.conversationOverrides.add({
+          id: newId(),
+          conversationKey,
+          sessionId: opts.sessionId,
+          projectId: fallbackProjectId,
+          status,
+          snoozeUntil: status === "snoozed" ? opts.snoozeUntil : undefined,
+          createdAt: now,
+          updatedAt: now,
+        })
+      } else {
+        await db.conversationOverrides.update(existing.id, {
+          status,
+          snoozeUntil: status === "snoozed" ? opts.snoozeUntil : undefined,
+          // Resolving closes the SLA breach window: the escalation chain restarts
+          // from step 0 if the conversation later reopens and goes overdue again.
+          ...(status === "resolved" ? { escalatedStep: undefined, escalatedAt: undefined } : {}),
+          updatedAt: Date.now(),
+        })
+      }
+      mutated = true
+      if (fromStatus !== status) {
+        await appendAssignmentEvent({
+          conversationKey,
+          kind: `status.${status}` as AssignmentEventKind,
+          fields: { fromStatus, toStatus: status },
+        })
+      }
+    }
+  )
+  if (mutated) invalidate(conversationKey)
 }
 
 /**
  * Flip every "snoozed" conversation whose `snoozeUntil` has elapsed back to
  * "open" (emitting a trail entry). Returns the count woken. Called by the
  * outbound-runner tick so it works headless.
+ *
+ * Uses a transaction + cursor-level compare-and-swap (F07) so a concurrent
+ * Resolve or extended snooze between scan and update is never overwritten.
  */
 export async function wakeSnoozedConversations(now: number = Date.now()): Promise<number> {
   const db = getDb()
-  const snoozed = await db.conversationOverrides.where("status").equals("snoozed").toArray()
-  let woken = 0
-  for (const row of snoozed) {
-    if (row.snoozeUntil !== undefined && row.snoozeUntil <= now) {
-      await db.conversationOverrides.update(row.id, {
-        status: "open",
-        snoozeUntil: undefined,
-        updatedAt: now,
-      })
-      invalidate(row.conversationKey)
-      await appendAssignmentEvent({
-        conversationKey: row.conversationKey,
-        kind: "status.open",
-        at: now,
-        fields: { reason: "snooze-elapsed" },
-      })
-      woken++
+  const wokenKeys: string[] = []
+  await db.transaction(
+    "rw",
+    [db.conversationOverrides, db.conversationAssignmentEvents],
+    async () => {
+      const snoozed = await db.conversationOverrides.where("status").equals("snoozed").toArray()
+      for (const row of snoozed) {
+        if (row.snoozeUntil === undefined || row.snoozeUntil > now) continue
+        const modified = await db.conversationOverrides
+          .where("id")
+          .equals(row.id)
+          .and(
+            (fresh) =>
+              fresh.status === "snoozed" &&
+              fresh.snoozeUntil !== undefined &&
+              fresh.snoozeUntil <= now
+          )
+          .modify({
+            status: "open",
+            snoozeUntil: undefined,
+            updatedAt: now,
+          })
+        if (modified > 0) {
+          wokenKeys.push(row.conversationKey)
+          await appendAssignmentEvent({
+            conversationKey: row.conversationKey,
+            kind: "status.open",
+            at: now,
+            fields: { reason: "snooze-elapsed" },
+          })
+        }
+      }
     }
-  }
-  return woken
+  )
+  for (const key of wokenKeys) invalidate(key)
+  return wokenKeys.length
 }
 
 export interface SetAssigneeOptions {
@@ -635,15 +722,46 @@ export async function addLabel(
   sessionId?: string
 ): Promise<void> {
   const db = getDb()
-  const row = await ensureRow(conversationKey, sessionId)
-  const current = row.labelIds ?? []
-  if (current.includes(labelId)) return
-  await db.conversationOverrides.update(row.id, {
-    labelIds: [...current, labelId],
-    updatedAt: Date.now(),
-  })
-  invalidate(conversationKey)
-  await appendAssignmentEvent({ conversationKey, kind: "label.added", fields: { labelId } })
+  const preExisting = await readForResolution(conversationKey)
+  if (!preExisting && !sessionId) {
+    throw new Error(
+      `conversationOverrides: no row for ${conversationKey} and no sessionId to create one`
+    )
+  }
+  const fallbackProjectId =
+    !preExisting && sessionId ? await resolveSessionProjectId(sessionId) : undefined
+  const added = await db.transaction(
+    "rw",
+    [db.conversationOverrides, db.conversationAssignmentEvents],
+    async () => {
+      const existing = await db.conversationOverrides
+        .where("conversationKey")
+        .equals(conversationKey)
+        .first()
+      const current = existing?.labelIds ?? []
+      if (current.includes(labelId)) return false
+      const now = Date.now()
+      if (!existing) {
+        await db.conversationOverrides.add({
+          id: newId(),
+          conversationKey,
+          sessionId: sessionId as string,
+          projectId: fallbackProjectId,
+          labelIds: [labelId],
+          createdAt: now,
+          updatedAt: now,
+        })
+      } else {
+        await db.conversationOverrides.update(existing.id, {
+          labelIds: [...current, labelId],
+          updatedAt: now,
+        })
+      }
+      await appendAssignmentEvent({ conversationKey, kind: "label.added", fields: { labelId } })
+      return true
+    }
+  )
+  if (added) invalidate(conversationKey)
 }
 
 /** Remove a label from a conversation (idempotent); emits `label.removed`. */
@@ -653,15 +771,46 @@ export async function removeLabel(
   sessionId?: string
 ): Promise<void> {
   const db = getDb()
-  const row = await ensureRow(conversationKey, sessionId)
-  const current = row.labelIds ?? []
-  if (!current.includes(labelId)) return
-  await db.conversationOverrides.update(row.id, {
-    labelIds: current.filter((l) => l !== labelId),
-    updatedAt: Date.now(),
-  })
-  invalidate(conversationKey)
-  await appendAssignmentEvent({ conversationKey, kind: "label.removed", fields: { labelId } })
+  const preExisting = await readForResolution(conversationKey)
+  if (!preExisting && !sessionId) {
+    throw new Error(
+      `conversationOverrides: no row for ${conversationKey} and no sessionId to create one`
+    )
+  }
+  const fallbackProjectId =
+    !preExisting && sessionId ? await resolveSessionProjectId(sessionId) : undefined
+  const removed = await db.transaction(
+    "rw",
+    [db.conversationOverrides, db.conversationAssignmentEvents],
+    async () => {
+      const existing = await db.conversationOverrides
+        .where("conversationKey")
+        .equals(conversationKey)
+        .first()
+      const current = existing?.labelIds ?? []
+      if (!current.includes(labelId)) {
+        if (!existing && sessionId) {
+          const now = Date.now()
+          await db.conversationOverrides.add({
+            id: newId(),
+            conversationKey,
+            sessionId,
+            projectId: fallbackProjectId,
+            createdAt: now,
+            updatedAt: now,
+          })
+        }
+        return false
+      }
+      await db.conversationOverrides.update(existing!.id, {
+        labelIds: current.filter((l) => l !== labelId),
+        updatedAt: Date.now(),
+      })
+      await appendAssignmentEvent({ conversationKey, kind: "label.removed", fields: { labelId } })
+      return true
+    }
+  )
+  if (removed) invalidate(conversationKey)
 }
 
 /** Set SLA due timestamps (no trail entry — SLA is derived, not an action). */

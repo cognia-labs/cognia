@@ -111,6 +111,58 @@ describe("syncConversationOverrides", () => {
       .first()
     expect(kept?.pinned).toBe(true)
   })
+
+  it("holds the sync cursor below deferred rows so authoritative routing lands once the relay ACK settles (F14)", async () => {
+    const { mutateOverrideRemotely } = await import("@/lib/connectors/inbox-writes/remote")
+    const { applyConversationOverrideMutation } =
+      await import("@/lib/connectors/inbox-writes/override-mutation")
+    const { markSent } = await import("@/lib/db/mobile-outbound-queue")
+    const { upsertByConversationKey, readForResolution } =
+      await import("@/lib/db/conversation-overrides")
+
+    const KEY = "telegram:a:f14"
+    await upsertByConversationKey({ conversationKey: KEY, sessionId: "s1" })
+    const mutation = {
+      kind: "setAssignee" as const,
+      conversationKey: KEY,
+      sessionId: "s1",
+      assignee: { kind: "character" as const, id: "char-target" },
+    }
+    const queued = await mutateOverrideRemotely(mutation)
+    const optimistic = (await readForResolution(KEY))!
+    expect(optimistic.characterId).toBeUndefined()
+
+    const authoritative = (await applyConversationOverrideMutation(mutation))!
+    expect(authoritative.characterId).toBe("char-target")
+    expect(authoritative.routingSource).toBe("assignment")
+    await getDb().conversationOverrides.put(optimistic)
+
+    const call = jest.fn(async (_command: string, args: { since: number }) => ({
+      rows: args.since < authoritative.updatedAt ? [authoritative] : [],
+      deleted_ids: [],
+      next_since: authoritative.updatedAt,
+    }))
+    const tx: Transport = {
+      call: call as unknown as Transport["call"],
+      subscribe: jest.fn(() => () => {}) as unknown as Transport["subscribe"],
+    }
+
+    const first = await syncConversationOverrides(tx, { since: 0 })
+    expect(first.ok).toBe(true)
+    if (!first.ok) throw new Error("first sync failed")
+    expect(first.result.nextSince).toBeLessThan(authoritative.updatedAt)
+    expect((await readForResolution(KEY))?.characterId).toBeUndefined()
+
+    await markSent(queued.id)
+    const second = await syncConversationOverrides(tx, { since: first.result.nextSince })
+    expect(second.ok).toBe(true)
+    if (!second.ok) throw new Error("second sync failed")
+    expect(second.result.applied).toBe(1)
+    expect(await readForResolution(KEY)).toMatchObject({
+      characterId: "char-target",
+      routingSource: "assignment",
+    })
+  })
 })
 
 it("checks cancellation after reading pending override mutations", async () => {

@@ -70,7 +70,11 @@ describe("isConversationOverrideMutation — wire validation", () => {
         patch: {},
       },
       { kind: "setStatus", conversationKey: KEY, status: "resolved" },
+      { kind: "setStatus", conversationKey: KEY, status: "open", expectedStatus: "resolved" },
+      { kind: "setAssignee", conversationKey: KEY, assignee: { kind: "human" } },
       { kind: "setAssignee", conversationKey: KEY, assignee: { kind: "human", id: "u1" } },
+      { kind: "setAssignee", conversationKey: KEY, assignee: { kind: "character", id: "c1" } },
+      { kind: "setAssignee", conversationKey: KEY, assignee: { kind: "team", id: "t1" } },
       { kind: "setAssignee", conversationKey: KEY, assignee: null },
       { kind: "addLabel", conversationKey: KEY, labelId: "l1" },
       { kind: "removeLabel", conversationKey: KEY, labelId: "l1" },
@@ -99,11 +103,14 @@ describe("isConversationOverrideMutation — wire validation", () => {
       { kind: "patch", conversationKey: KEY, patch: [] },
       { kind: "upsert", input: { conversationKey: KEY } }, // no sessionId
       { kind: "setStatus", conversationKey: KEY, status: "archived" },
+      { kind: "setStatus", conversationKey: KEY, status: "open", expectedStatus: "archived" },
       { kind: "setStatus", conversationKey: KEY, status: "snoozed", snoozeUntil: "soon" },
       { kind: "configSection", conversationKey: KEY, patch: {}, section: "behavior" }, // no adapterId
       { kind: "configSection", adapterId: "a", conversationKey: KEY, patch: {}, section: "nope" },
       { kind: "setAssignee", conversationKey: KEY, assignee: { kind: "robot", id: "x" } },
-      { kind: "setAssignee", conversationKey: KEY, assignee: { kind: "human" } },
+      { kind: "setAssignee", conversationKey: KEY, assignee: { kind: "character" } },
+      { kind: "setAssignee", conversationKey: KEY, assignee: { kind: "character", id: "   " } },
+      { kind: "setAssignee", conversationKey: KEY, assignee: { kind: "team" } },
       { kind: "addLabel", conversationKey: KEY }, // missing labelId
       { kind: "delete" }, // missing key
     ]
@@ -201,6 +208,17 @@ describe("applyConversationOverrideMutation — host semantics", () => {
     expect(events.map((e) => e.kind)).toEqual(["assigned"])
     expect(events[0]?.fields?.via).toBe("device:phone-1")
     expect(events[0]?.fields?.to).toEqual({ kind: "human", id: "u9" })
+  })
+
+  it("accepts the UI's id-less human takeover payload on the host contract (F05)", async () => {
+    await seedRow()
+    await applyConversationOverrideMutation(
+      { kind: "setAssignee", conversationKey: KEY, assignee: { kind: "human" } },
+      { via: "device:phone-1" }
+    )
+    const humanRow = await readForResolution(KEY)
+    expect(humanRow?.assignee).toEqual({ kind: "human" })
+    expect(humanRow?.engagement).toBe("human")
   })
 
   it("prefers the mutation's own `via` over the caller default", async () => {

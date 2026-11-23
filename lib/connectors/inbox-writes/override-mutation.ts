@@ -28,8 +28,10 @@ import { abortConversationRunControllers } from "@/lib/connectors/live-steer"
 import { parseConversationKey } from "@/types/connectors/event"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 import {
+  ConversationStateConflictError,
   addLabel,
   deleteByConversationKey,
+  effectiveStatus,
   patchConversationOverride,
   readForResolution,
   removeLabel,
@@ -45,6 +47,8 @@ import {
   type ConversationOverrideInput,
   type ConversationStatus,
 } from "@/lib/db/conversation-overrides"
+
+export { ConversationStateConflictError }
 
 type OverridePatch = Partial<Omit<ConversationOverrideRow, "id" | "conversationKey" | "createdAt">>
 
@@ -66,6 +70,8 @@ export type ConversationOverrideMutation =
       status: ConversationStatus
       sessionId?: string
       snoozeUntil?: number
+      expectedStatus?: ConversationStatus
+      expectedUpdatedAt?: number
     }
   | {
       kind: "setAssignee"
@@ -229,18 +235,32 @@ export function isConversationOverrideMutation(
       return (
         ["open", "pending", "snoozed", "resolved"].includes(m.status as string) &&
         optionalString(m.sessionId) &&
-        (m.snoozeUntil === undefined || typeof m.snoozeUntil === "number")
+        (m.snoozeUntil === undefined || typeof m.snoozeUntil === "number") &&
+        (m.expectedStatus === undefined ||
+          ["open", "pending", "snoozed", "resolved"].includes(m.expectedStatus as string)) &&
+        (m.expectedUpdatedAt === undefined || typeof m.expectedUpdatedAt === "number")
       )
     case "setAssignee": {
       const assignee = m.assignee
+      // F05: single-operator human takeover carries no person id (`{ kind: "human" }`),
+      // whereas character / team targets must name a non-empty target id.
       const validAssignee =
         assignee === null ||
         (isObject(assignee) &&
-          ["human", "character", "team"].includes(
-            (assignee as { kind?: unknown }).kind as string
-          ) &&
-          typeof (assignee as { id?: unknown }).id === "string")
-      return validAssignee && optionalString(m.sessionId) && optionalString(m.via)
+          (((assignee as { kind?: unknown }).kind === "human" &&
+            optionalString((assignee as { id?: unknown }).id) &&
+            optionalString((assignee as { label?: unknown }).label)) ||
+            (((assignee as { kind?: unknown }).kind === "character" ||
+              (assignee as { kind?: unknown }).kind === "team") &&
+              typeof (assignee as { id?: unknown }).id === "string" &&
+              (assignee as { id: string }).id.trim().length > 0 &&
+              optionalString((assignee as { label?: unknown }).label))))
+      return (
+        validAssignee &&
+        optionalString(m.sessionId) &&
+        optionalString(m.via) &&
+        optionalString(m.adapterId)
+      )
     }
     case "addLabel":
     case "removeLabel":
@@ -302,6 +322,8 @@ async function applyOverrideMutation(
       await setStatus(mutation.conversationKey, mutation.status, {
         sessionId: mutation.sessionId,
         snoozeUntil: mutation.snoozeUntil,
+        expectedStatus: mutation.expectedStatus,
+        expectedUpdatedAt: mutation.expectedUpdatedAt,
       })
       return readForResolution(mutation.conversationKey)
     case "setAssignee":
@@ -379,7 +401,28 @@ async function applyOptimisticMutation(relayed: ConversationOverrideMutation): P
     case "configSection":
       await patchLocal(mutation.conversationKey, mutation.patch, mutation.sessionId)
       return
-    case "setStatus":
+    case "setStatus": {
+      if (mutation.expectedStatus !== undefined || mutation.expectedUpdatedAt !== undefined) {
+        const existing = await readForResolution(mutation.conversationKey)
+        const currentStatus = effectiveStatus(existing)
+        if (mutation.expectedStatus !== undefined && currentStatus !== mutation.expectedStatus) {
+          throw new ConversationStateConflictError(
+            mutation.conversationKey,
+            mutation.expectedStatus,
+            currentStatus
+          )
+        }
+        if (
+          mutation.expectedUpdatedAt !== undefined &&
+          (existing?.updatedAt ?? undefined) !== mutation.expectedUpdatedAt
+        ) {
+          throw new ConversationStateConflictError(
+            mutation.conversationKey,
+            `${mutation.expectedStatus ?? currentStatus}@${mutation.expectedUpdatedAt}`,
+            `${currentStatus}@${existing?.updatedAt ?? "none"}`
+          )
+        }
+      }
       await patchLocal(
         mutation.conversationKey,
         {
@@ -389,6 +432,7 @@ async function applyOptimisticMutation(relayed: ConversationOverrideMutation): P
         mutation.sessionId
       )
       return
+    }
     case "setAssignee":
       await patchLocal(
         mutation.conversationKey,
