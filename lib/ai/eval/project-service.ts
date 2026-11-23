@@ -13,6 +13,7 @@ import {
   type EvalExperimentRow,
   type EvalPersistenceScope,
 } from "@/lib/db/eval-lab"
+import { DEFAULT_PROJECT_ID } from "@/lib/db/project-defaults"
 import { getDb } from "@/lib/db/schema"
 import { createSeededRandom } from "@cognia/eval-core/seeded-random"
 
@@ -94,10 +95,16 @@ export function estimateEvalTaskCost(
   return targetCost + primaryJudgeCost + secondJudgeCost
 }
 
-const NON_EXECUTION_ENTITY_KEYS = new Set([
+/**
+ * Presentation and bookkeeping on a stored row. Only the row's own top level
+ * is trimmed: nested values are what the target runs (a workflow node's
+ * `sortOrder` or `isFavorite` parameter is an argument it sends).
+ */
+const ROW_PRESENTATION_KEYS = [
   "avatarColor",
   "avatarEmoji",
   "avatarUrl",
+  "avatarId",
   "createdAt",
   "updatedAt",
   "lastUsedAt",
@@ -105,46 +112,84 @@ const NON_EXECUTION_ENTITY_KEYS = new Set([
   "usageCount",
   "isFavorite",
   "sortOrder",
-])
+] as const
 
-function stripNonExecutionFields(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stripNonExecutionFields)
-  if (value && typeof value === "object" && !(value instanceof Date)) {
-    return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>)
-        .filter(([key]) => !NON_EXECUTION_ENTITY_KEYS.has(key))
-        .map(([key, nested]) => [key, stripNonExecutionFields(nested)])
-    )
-  }
-  return value
+/**
+ * What earlier Squad runs wrote back onto the team, teammate and task rows.
+ * An isolated evaluation run replaces the team's request and every task's
+ * status and starts with none of this state (`team-execution.ts`).
+ */
+const TEAM_RUN_STATE_KEYS = [
+  "task",
+  "status",
+  "progress",
+  "totalTokenUsage",
+  "finalResult",
+  "error",
+  "startedAt",
+  "completedAt",
+  "totalDuration",
+  "executionReport",
+  "messageIds",
+  "consensusIds",
+  "delegationIds",
+] as const
+const TEAMMATE_RUN_STATE_KEYS = [
+  "teamId",
+  "status",
+  "currentTaskId",
+  "proposedPlan",
+  "planFeedback",
+  "completedTaskIds",
+  "tokenUsage",
+  "progress",
+  "lastActivity",
+  "lastActiveAt",
+  "error",
+] as const
+const TASK_RUN_STATE_KEYS = [
+  "teamId",
+  "status",
+  "claimedBy",
+  "result",
+  "error",
+  "startedAt",
+  "completedAt",
+  "actualDuration",
+  "tokenUsage",
+  "retryCount",
+  "delegationRecord",
+] as const
+
+function omitRowKeys(row: unknown, ...keySets: ReadonlyArray<readonly string[]>): unknown {
+  if (!row || typeof row !== "object" || Array.isArray(row)) return row ?? null
+  const omitted = new Set(keySets.flat())
+  return Object.fromEntries(
+    Object.entries(row as Record<string, unknown>).filter(([key]) => !omitted.has(key))
+  )
 }
 
+/**
+ * Whether a published override reaches what this target sends. A chat or
+ * workflow run belongs to the workspace active when it starts (the eval
+ * session is created there, and a workflow run binds to it), so that
+ * workspace's overrides apply. A workflow can run any agent through its nodes
+ * and post into existing sessions, so every agent and session override counts
+ * for it. The isolated team run sends each member's own system prompt through a
+ * pure model target and resolves no Prompt Center slot.
+ */
 function bindingAppliesToEvalVariant(
   binding: { scope: string; targetId: string },
-  variant: EvalVariant
+  variant: EvalVariant,
+  runWorkspaceId: string
 ): boolean {
-  if (variant.kind === "team") {
-    // Isolated team eval uses pure model targets and does not read promptOverrides.
-    return false
-  }
+  if (variant.kind === "team" || variant.kind === "model") return false
   if (binding.scope === "account") return true
-  if (variant.kind === "chat") {
-    return (
-      binding.scope === "agent" &&
-      Boolean(variant.targetId) &&
-      binding.targetId === variant.targetId
-    )
-  }
-  if (variant.kind === "workflow") {
-    const workspaceId = variant.parameters?.workspaceId
-    return (
-      binding.scope === "workspace" &&
-      typeof workspaceId === "string" &&
-      workspaceId.length > 0 &&
-      binding.targetId === workspaceId
-    )
-  }
-  return false
+  if (binding.scope === "workspace") return binding.targetId === runWorkspaceId
+  if (variant.kind === "workflow") return true
+  return (
+    binding.scope === "agent" && Boolean(variant.targetId) && binding.targetId === variant.targetId
+  )
 }
 
 /** Hash the live definition and published prompt revisions, never persist content. */
@@ -167,54 +212,63 @@ export async function readEvalTargetDependency(
     scope?.assertActive()
     return { variant, executionSettings }
   }
-  const readActivePrompts = async () => {
-    const allBindings = (await db.promptOverrides.toArray()).filter(
-      (binding) => binding.activeRevisionId && bindingAppliesToEvalVariant(binding, variant)
-    )
-    const revisions = await db.promptOverrideRevisions.bulkGet(
-      allBindings.map((binding) => binding.activeRevisionId!)
-    )
-    return { bindings: allBindings, revisions }
-  }
-  const { bindings, revisions } =
-    typeof (db as { transaction?: unknown }).transaction === "function"
-      ? await db.transaction("r", db.promptOverrides, db.promptOverrideRevisions, readActivePrompts)
-      : await readActivePrompts()
+  // `resolveScopeProjectId` without its first-run write: no active workspace
+  // means the run lands in the Default one.
+  const runWorkspaceId = settings.activeProjectId || DEFAULT_PROJECT_ID
+  const { bindings, revisions } = await db.transaction(
+    "r",
+    db.promptOverrides,
+    db.promptOverrideRevisions,
+    async () => {
+      const applicable = (await db.promptOverrides.toArray()).filter(
+        (binding) =>
+          binding.activeRevisionId && bindingAppliesToEvalVariant(binding, variant, runWorkspaceId)
+      )
+      const rows = await db.promptOverrideRevisions.bulkGet(
+        applicable.map((binding) => binding.activeRevisionId!)
+      )
+      return { bindings: applicable, revisions: rows }
+    }
+  )
   let definition: unknown
   if (variant.kind === "team") {
     const { useAgentTeamStore } = await import("@/stores/squads/agent-team-store/store")
     const store = useAgentTeamStore.getState()
-    definition = stripNonExecutionFields({
-      team: store.getTeam(variant.targetId ?? ""),
-      teammates: store.getTeammates(variant.targetId ?? ""),
-    })
-  } else if (variant.kind === "chat") {
-    let rawCharacter: unknown = null
-    if (!variant.targetId) {
-      rawCharacter = null
-    } else if (!scope) {
-      const { resolveCharacterById } = await import("@/lib/db/characters")
-      rawCharacter = (await resolveCharacterById(variant.targetId)) ?? null
-    } else {
-      rawCharacter = (await db.characters.get(variant.targetId)) ?? null
+    const teamId = variant.targetId ?? ""
+    // The tasks are the graph the isolated run executes, so they count.
+    definition = {
+      team: omitRowKeys(store.getTeam(teamId), ROW_PRESENTATION_KEYS, TEAM_RUN_STATE_KEYS),
+      teammates: store
+        .getTeammates(teamId)
+        .map((row) => omitRowKeys(row, ROW_PRESENTATION_KEYS, TEAMMATE_RUN_STATE_KEYS)),
+      tasks: store
+        .getTeamTasks(teamId)
+        .map((row) => omitRowKeys(row, ROW_PRESENTATION_KEYS, TASK_RUN_STATE_KEYS)),
     }
-    definition = stripNonExecutionFields(rawCharacter)
+  } else if (variant.kind === "chat") {
+    // The chat target runs `resolveCharacterById`: a variant with its base's
+    // current profile, a plugin pack's projection. A live scope guarantees the
+    // active database is the scope's, so this reads the same account.
+    const { resolveCharacterById } = await import("@/lib/db/characters")
+    const character = variant.targetId ? await resolveCharacterById(variant.targetId) : null
+    definition = omitRowKeys(character, ROW_PRESENTATION_KEYS)
   } else {
     const versionId = variant.parameters?.workflowVersionId
-    const rawWorkflow =
+    const workflow =
       typeof versionId === "string"
         ? await db.workflowVersions.get(versionId)
         : await db.workflows.get(variant.targetId ?? "")
-    definition = stripNonExecutionFields(rawWorkflow)
+    definition = omitRowKeys(workflow, ROW_PRESENTATION_KEYS)
   }
   scope?.assertActive()
   return {
     variant,
     executionSettings,
+    workspaceId: runWorkspaceId,
     definition,
     // What the target runs, never the editing state or unrelated targets around
-    // it: a saved draft, another agent's or workspace's override, or cosmetic
-    // fields like avatars and timestamps change nothing this target sends.
+    // it: a saved draft, another agent's or another workspace's override, or a
+    // row's avatar and timestamps change nothing this target sends.
     prompts: bindings
       .map((binding, index) => {
         const revision = revisions[index]

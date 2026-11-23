@@ -11,7 +11,9 @@ import {
 import { getSettings } from "@/lib/db/settings"
 import { saveEvalProject } from "@/lib/db/eval-lab"
 import { publishPromptOverride, savePromptOverrideDraft } from "@/lib/db/prompt-overrides"
+import { DEFAULT_PROJECT_ID } from "@/lib/db/project-defaults"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 
 const project = (): EvalProject => ({
   id: "project-1",
@@ -362,5 +364,157 @@ describe("EvalProjectService v2", () => {
       origin: "editor",
     })
     expect(await digestEvalDependency(await readEvalTargetDependency(variant))).not.toBe(baseline)
+  })
+
+  const publishAt = (target: { scope: "workspace" | "agent"; targetId: string }, id: string) =>
+    publishPromptOverride({
+      promptId: "chat.brief-mode",
+      target,
+      body: `Brevity for ${id}.`,
+      contractVersion: 1,
+      baseDigest: "sha256:base",
+      expectedRev: 0,
+      mutationId: id,
+      origin: "editor",
+    })
+
+  // T06 follow-up: chat sessions and workflow runs belong to the active
+  // workspace, so its overrides change what they send; another workspace's do not.
+  it.each(["chat", "workflow"] as const)(
+    "counts the active workspace's overrides for a %s target and no other workspace's",
+    async (kind) => {
+      await getDb().settings.put({ ...(await getSettings()), activeProjectId: "ws-active" })
+      await getDb().workflows.put({ id: "wf-1", name: "Flow", nodes: [], edges: [] } as never)
+      const variant = {
+        ...project().variants[0],
+        kind,
+        targetId: kind === "chat" ? "agent-1" : "wf-1",
+      }
+      const digest = async () =>
+        digestEvalDependency(await readEvalTargetDependency(variant as never))
+      const baseline = await digest()
+      await publishAt({ scope: "workspace", targetId: "ws-other" }, `${kind}-other`)
+      expect(await digest()).toBe(baseline)
+      await publishAt({ scope: "workspace", targetId: "ws-active" }, `${kind}-active`)
+      expect(await digest()).not.toBe(baseline)
+    }
+  )
+
+  it("lands a run with no active workspace in the Default workspace's overrides", async () => {
+    const variant = { ...project().variants[0], kind: "chat" as const, targetId: "agent-1" }
+    const baseline = await digestEvalDependency(await readEvalTargetDependency(variant))
+    await publishAt({ scope: "workspace", targetId: DEFAULT_PROJECT_ID }, "default-ws")
+    expect(await digestEvalDependency(await readEvalTargetDependency(variant))).not.toBe(baseline)
+  })
+
+  it("counts every agent override for a workflow, whose nodes can run any agent", async () => {
+    await getDb().workflows.put({ id: "wf-1", name: "Flow", nodes: [], edges: [] } as never)
+    const variant = { ...project().variants[0], kind: "workflow" as const, targetId: "wf-1" }
+    const baseline = await digestEvalDependency(await readEvalTargetDependency(variant))
+    await publishAt({ scope: "agent", targetId: "agent-used-by-a-node" }, "wf-agent")
+    expect(await digestEvalDependency(await readEvalTargetDependency(variant))).not.toBe(baseline)
+  })
+
+  // The previous trim ran at every depth and hid node arguments named like
+  // bookkeeping fields: a goal-template node's `sortOrder` is what it writes.
+  it("keeps nested workflow node parameters named like row bookkeeping", async () => {
+    const node = (sortOrder: number) => ({
+      id: "n1",
+      type: "action.goal.template.upsert",
+      data: { params: { title: "T", objectiveText: "O", sortOrder, isFavorite: true } },
+    })
+    await getDb().workflows.put({
+      id: "wf-1",
+      name: "Flow",
+      nodes: [node(1)],
+      edges: [],
+      updatedAt: 1,
+    } as never)
+    const variant = { ...project().variants[0], kind: "workflow" as const, targetId: "wf-1" }
+    const baseline = await digestEvalDependency(await readEvalTargetDependency(variant))
+    await getDb().workflows.update("wf-1", { updatedAt: 2 } as never)
+    expect(await digestEvalDependency(await readEvalTargetDependency(variant))).toBe(baseline)
+    await getDb().workflows.update("wf-1", { nodes: [node(2)] } as never)
+    expect(await digestEvalDependency(await readEvalTargetDependency(variant))).not.toBe(baseline)
+  })
+
+  // A variant runs with its base's current profile (ADR-0199), and the chat
+  // target resolves it that way inside a scope too.
+  it("follows a variant's base inside a live scope", async () => {
+    await getDb().characters.bulkPut([
+      { id: "base-1", name: "Base", systemPrompt: "Base prompt v1" },
+      {
+        id: "variant-1",
+        name: "Variant",
+        systemPrompt: "Base prompt v1",
+        variant: { baseId: "base-1" },
+      },
+    ] as never)
+    const scope = { db: getDb(), assertActive: () => undefined }
+    const variant = { ...project().variants[0], kind: "chat" as const, targetId: "variant-1" }
+    const baseline = await digestEvalDependency(await readEvalTargetDependency(variant, scope))
+    await getDb().characters.update("base-1", { systemPrompt: "Base prompt v2" } as never)
+    expect(await digestEvalDependency(await readEvalTargetDependency(variant, scope))).not.toBe(
+      baseline
+    )
+  })
+
+  describe("team targets", () => {
+    const teamState = (task: Record<string, unknown>, team: Record<string, unknown> = {}) => ({
+      teams: {
+        "team-1": {
+          id: "team-1",
+          name: "Squad",
+          config: { defaultModel: "m" },
+          teammateIds: ["mate-1"],
+          taskIds: ["task-1"],
+          status: "idle",
+          task: "Earlier request",
+          ...team,
+        },
+      },
+      teammates: {
+        "mate-1": { id: "mate-1", teamId: "team-1", role: "teammate", status: "idle", config: {} },
+      },
+      tasks: {
+        "task-1": {
+          id: "task-1",
+          teamId: "team-1",
+          title: "Collect",
+          description: "Collect the sources",
+          dependencies: [],
+          order: 0,
+          status: "pending",
+          ...task,
+        },
+      },
+    })
+    const variant = { ...project().variants[0], kind: "team" as const, targetId: "team-1" }
+    const digest = async () => digestEvalDependency(await readEvalTargetDependency(variant))
+
+    afterEach(() => {
+      useAgentTeamStore.setState({ teams: {}, teammates: {}, tasks: {} } as never)
+    })
+
+    it("changes when a task the isolated run executes changes", async () => {
+      useAgentTeamStore.setState(teamState({}) as never)
+      const baseline = await digest()
+      useAgentTeamStore.setState(
+        teamState({ description: "Collect and rank the sources" }) as never
+      )
+      expect(await digest()).not.toBe(baseline)
+    })
+
+    it("ignores what an earlier run wrote back onto the team and its tasks", async () => {
+      useAgentTeamStore.setState(teamState({}) as never)
+      const baseline = await digest()
+      useAgentTeamStore.setState(
+        teamState(
+          { status: "completed", result: "Done", completedAt: new Date(5) },
+          { status: "completed", task: "Another request", progress: 100 }
+        ) as never
+      )
+      expect(await digest()).toBe(baseline)
+    })
   })
 })
