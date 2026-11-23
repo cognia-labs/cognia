@@ -3118,27 +3118,38 @@ async fn openai_responses(
         return refusal;
     }
     let format = InboundFormat::OpenAiChat;
-    let native = state.snapshot.read().as_ref().is_some_and(|snapshot| {
-        let model = body["model"].as_str().unwrap_or("");
-        let candidates = if let Some(ticket) = &ctx.ticket {
-            ticket_base_candidates(
-                snapshot,
-                ticket,
-                ticket.resolve_model(model).as_deref(),
-                Some(model),
+    // Whether every candidate, or at least one, is a native Responses
+    // upstream.
+    let (native, any_native) = state
+        .snapshot
+        .read()
+        .as_ref()
+        .map(|snapshot| {
+            let model = body["model"].as_str().unwrap_or("");
+            let candidates = if let Some(ticket) = &ctx.ticket {
+                ticket_base_candidates(
+                    snapshot,
+                    ticket,
+                    ticket.resolve_model(model).as_deref(),
+                    Some(model),
+                )
+            } else {
+                resolve_candidates(snapshot, model)
+            };
+            let is_native = |c: &Candidate| c.provider.protocol == "responses";
+            (
+                !candidates.is_empty() && candidates.iter().all(is_native),
+                candidates.iter().any(is_native),
             )
-        } else {
-            resolve_candidates(snapshot, model)
-        };
-        !candidates.is_empty()
-            && candidates
-                .iter()
-                .all(|c| c.provider.protocol == "responses")
-    });
+        })
+        .unwrap_or((false, false));
     let compensated_search =
         state.config.read().bridge_models.search.is_some() && bridges::has_search(&body);
-    if let Some(reason) =
-        responses_translate::unsupported_feature(&body).filter(|_| !native && !compensated_search)
+    // Review F14: what only a native upstream can serve is refused here only
+    // when no candidate is one; otherwise `handle_chat` leaves out the
+    // candidates that would need it translated.
+    if let Some(reason) = responses_translate::unsupported_feature(&body)
+        .filter(|_| !any_native && !compensated_search)
     {
         return logged_error(
             &state,
@@ -3179,7 +3190,7 @@ async fn openai_responses(
     }
     body["input"] = json!(input);
     let stream = body["stream"].as_bool().unwrap_or(false);
-    if !native && !compensated_search {
+    if !any_native && !compensated_search {
         if let Err(error) = responses_translate::request_to_ir(&body) {
             return logged_error(
                 &state,
@@ -4023,27 +4034,49 @@ async fn handle_chat_once(
         );
     }
 
-    let needs_translation = candidates.iter().any(|c| {
-        c.provider.protocol != format.protocol_name()
-            && !(format == InboundFormat::Gemini && c.provider.protocol == "gemini")
-    });
-    let ir = if needs_translation {
+    let serves_natively = |c: &Candidate| {
+        c.provider.protocol == format.protocol_name()
+            || (format == InboundFormat::Gemini && c.provider.protocol == "gemini")
+    };
+    // Why the candidates that need translation were left out: the first
+    // entries of the error when every candidate that was tried fails.
+    let mut failures: Vec<String> = Vec::new();
+    let (candidates, ir) = if candidates.iter().all(serves_natively) {
+        (candidates, None)
+    } else {
         match request_to_ir(format, &body) {
-            Ok(ir) => Some(ir),
+            Ok(ir) => (candidates, Some(ir)),
+            // Review F14: a request the IR cannot carry is refused only when
+            // no candidate takes it as it is. It used to be refused outright
+            // whenever any candidate needed translation, so adding a
+            // cross-protocol fallback took requests away from a native
+            // primary that served them.
             Err(err) => {
-                return logged_error(
-                    &state,
-                    &ctx,
-                    format,
-                    StatusCode::BAD_REQUEST,
-                    "invalid_request_error",
-                    &err.reason,
-                    Some(&model),
-                )
+                let (native, translated): (Vec<_>, Vec<_>) =
+                    candidates.into_iter().partition(serves_natively);
+                if native.is_empty() {
+                    return logged_error(
+                        &state,
+                        &ctx,
+                        format,
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request_error",
+                        &err.reason,
+                        Some(&model),
+                    );
+                }
+                let mut named = std::collections::BTreeSet::new();
+                for candidate in &translated {
+                    if named.insert(candidate.provider.id.clone()) {
+                        failures.push(format!(
+                            "{}: not translatable: {}",
+                            candidate.provider.id, err.reason
+                        ));
+                    }
+                }
+                (native, None)
             }
         }
-    } else {
-        None
     };
 
     // ADR-0090: cross-protocol translation may drop/merge fields — surface
@@ -4057,7 +4090,6 @@ async fn handle_chat_once(
         }
     }
 
-    let mut failures: Vec<String> = Vec::new();
     let attempt_limit = route_attempt_limit(&cfg, &snapshot, candidates.len());
     let mut retry_wait_remaining_ms = cfg.max_retry_wait_ms;
     // ADR-0188 D13: with `gatewayPassthroughLedger` on, every upstream attempt is
@@ -4577,7 +4609,7 @@ async fn handle_chat_once(
         // response below completes — holding the concurrency slots and the
         // in-flight tally for the whole non-streaming request without being
         // passed down.
-        let response = buffered_response(
+        let mut response = buffered_response(
             state,
             ctx,
             format,
@@ -4591,6 +4623,14 @@ async fn handle_chat_once(
             ledgered,
         )
         .await;
+        // As on the streaming path: the Responses route must know a native
+        // body when the candidates are mixed, or it would restore custom
+        // tools and namespaces on a body that never lost them.
+        if format == InboundFormat::OpenAiResponses && candidate.provider.protocol == "responses" {
+            response
+                .headers_mut()
+                .insert("x-cognia-upstream-responses", HeaderValue::from_static("1"));
+        }
         return with_ledger_headers(
             response,
             &ledger_header,
@@ -8996,5 +9036,234 @@ mod router_fusion_server_tests {
             assert!(!wire.contains("response.failed"), "{case}: {wire}");
             assert_eq!(outcome["ok"], true, "{case}: {outcome}");
         }
+    }
+
+    // ---- candidates a request cannot be translated for (review F14) --------
+
+    /// An upstream answering every POST with `status` and `body`, recording
+    /// each request body it got.
+    async fn spawn_answering_upstream(
+        status: u16,
+        body: Value,
+    ) -> (SocketAddr, Arc<parking_lot::Mutex<Vec<Value>>>) {
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let record = seen.clone();
+        let app = Router::new().fallback(move |Json(request): Json<Value>| {
+            let record = record.clone();
+            let body = body.clone();
+            async move {
+                record.lock().push(request);
+                (StatusCode::from_u16(status).unwrap(), Json(body)).into_response()
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (address, seen)
+    }
+
+    /// One alias over `entries` (`(provider id, protocol, address)`), tried
+    /// in order.
+    fn fallback_gateway(alias: &str, entries: &[(&str, &str, SocketAddr)]) -> Gateway {
+        let snapshot = snapshot_with(json!({
+            "aliases": [{ "alias": alias, "entries": entries.iter()
+                .map(|(id, _, _)| json!({ "providerId": id, "modelId": format!("{id}-model") }))
+                .collect::<Vec<_>>() }],
+            "providers": entries.iter().map(|(id, protocol, address)| json!({
+                "id": id, "protocol": protocol, "baseUrl": format!("http://{address}/v1"),
+                "apiKey": format!("sk-{id}"), "enabled": true, "models": [format!("{id}-model")],
+            })).collect::<Vec<_>>(),
+            "generatedAtMs": 1
+        }));
+        gateway_with(
+            Arc::new(RecordingBrainBridge::new()),
+            false,
+            false,
+            Some(snapshot),
+        )
+    }
+
+    fn anthropic_document_request() -> Value {
+        json!({"model":"doc-route","max_tokens":32,"messages":[{"role":"user","content":[
+            {"type":"document","source":{"type":"text","media_type":"text/plain","data":"hello"}},
+            {"type":"text","text":"summarize"}
+        ]}]})
+    }
+
+    fn anthropic_answer() -> Value {
+        json!({"id":"msg_up","type":"message","role":"assistant","model":"native-model",
+            "content":[{"type":"text","text":"read it"}],"stop_reason":"end_turn","stop_sequence":null,
+            "usage":{"input_tokens":3,"output_tokens":2}})
+    }
+
+    fn openai_answer() -> Value {
+        json!({"id":"chatcmpl-up","object":"chat.completion","created":1,"model":"fallback-model",
+            "choices":[{"index":0,"message":{"role":"assistant","content":"from fallback"},"finish_reason":"stop"}],
+            "usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}})
+    }
+
+    /// Review F14: an Anthropic `document` block the IR cannot carry was
+    /// served by a native-only route (200) and refused (400) once an OpenAI
+    /// fallback was added, without trying the native primary.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cross_protocol_fallback_no_longer_refuses_what_the_native_primary_serves() {
+        let (native, native_seen) = spawn_answering_upstream(200, anthropic_answer()).await;
+        let (fallback, fallback_seen) = spawn_answering_upstream(200, openai_answer()).await;
+        let gateway = fallback_gateway(
+            "doc-route",
+            &[
+                ("native", "anthropic", native),
+                ("fallback", "openai", fallback),
+            ],
+        );
+        let response = send(
+            &gateway.app,
+            request(
+                "POST",
+                "/v1/messages",
+                Some(SECRET),
+                Some(anthropic_document_request()),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(json_of(response).await["content"][0]["text"], "read it");
+        assert_eq!(native_seen.lock().len(), 1);
+        assert_eq!(
+            native_seen.lock()[0]["messages"][0]["content"][0]["type"],
+            "document"
+        );
+        assert!(fallback_seen.lock().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_native_primary_names_the_fallback_it_could_not_translate_for() {
+        let (native, native_seen) = spawn_answering_upstream(
+            500,
+            json!({"type":"error","error":{"type":"api_error","message":"boom"}}),
+        )
+        .await;
+        let (fallback, fallback_seen) = spawn_answering_upstream(200, openai_answer()).await;
+        let gateway = fallback_gateway(
+            "doc-route",
+            &[
+                ("native", "anthropic", native),
+                ("fallback", "openai", fallback),
+            ],
+        );
+        let response = send(
+            &gateway.app,
+            request(
+                "POST",
+                "/v1/messages",
+                Some(SECRET),
+                Some(anthropic_document_request()),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let message = json_of(response).await["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(message.contains("fallback: not translatable"), "{message}");
+        assert!(message.contains("document"), "{message}");
+        assert_eq!(native_seen.lock().len(), 1);
+        assert!(fallback_seen.lock().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_no_candidate_can_serve_is_still_refused_before_any_upstream() {
+        let (fallback, fallback_seen) = spawn_answering_upstream(200, openai_answer()).await;
+        let gateway = fallback_gateway("doc-route", &[("fallback", "openai", fallback)]);
+        let response = send(
+            &gateway.app,
+            request(
+                "POST",
+                "/v1/messages",
+                Some(SECRET),
+                Some(anthropic_document_request()),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(json_of(response).await["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("document"));
+        assert!(fallback_seen.lock().is_empty());
+    }
+
+    /// The Responses route had the same all-candidates-native test: with a
+    /// Chat fallback, `background` was refused before the native primary.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_responses_only_feature_reaches_the_native_primary_past_a_chat_fallback() {
+        let queued = json!({"id":"resp_up","object":"response","created_at":1,"model":"native-model",
+            "status":"queued","background":true,"output":[]});
+        let (native, native_seen) = spawn_answering_upstream(200, queued.clone()).await;
+        let (fallback, fallback_seen) = spawn_answering_upstream(200, openai_answer()).await;
+        let gateway = fallback_gateway(
+            "bg-route",
+            &[
+                ("native", "responses", native),
+                ("fallback", "openai", fallback),
+            ],
+        );
+        let body = json!({"model":"bg-route","input":"hi","background":true});
+        let response = send(
+            &gateway.app,
+            request("POST", "/v1/responses", Some(SECRET), Some(body.clone())),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(json_of(response).await, queued);
+        assert_eq!(native_seen.lock().len(), 1);
+        assert_eq!(native_seen.lock()[0]["background"], true);
+        assert!(fallback_seen.lock().is_empty());
+
+        let chat_only = fallback_gateway("bg-route", &[("fallback", "openai", fallback)]);
+        let refused = send(
+            &chat_only.app,
+            request("POST", "/v1/responses", Some(SECRET), Some(body)),
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        assert!(json_of(refused).await["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("background"));
+        assert!(fallback_seen.lock().is_empty());
+    }
+
+    /// Review F15 at the route: a Chat upstream gets a turn's parallel calls
+    /// as one assistant message followed by their results.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn responses_parallel_tool_history_reaches_a_chat_upstream_as_one_turn() {
+        let (chat, chat_seen) = spawn_answering_upstream(200, openai_answer()).await;
+        let gateway = fallback_gateway("tools-route", &[("chat", "openai", chat)]);
+        let body = json!({"model":"tools-route","input":[
+            {"role":"user","content":"look"},
+            {"type":"function_call","call_id":"c1","name":"read","arguments":"{\"path\":\"a\"}"},
+            {"type":"function_call","call_id":"c2","name":"read","arguments":"{\"path\":\"b\"}"},
+            {"type":"function_call_output","call_id":"c1","output":"A"},
+            {"type":"function_call_output","call_id":"c2","output":"B"}
+        ],"tools":[{"type":"function","name":"read","parameters":{"type":"object"}}]});
+        let response = send(
+            &gateway.app,
+            request("POST", "/v1/responses", Some(SECRET), Some(body)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let sent = chat_seen.lock()[0]["messages"].clone();
+        let roles: Vec<&str> = sent
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| message["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(roles, ["user", "assistant", "tool", "tool"], "{sent}");
+        assert_eq!(sent[1]["tool_calls"].as_array().unwrap().len(), 2, "{sent}");
     }
 }

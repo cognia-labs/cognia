@@ -159,6 +159,15 @@ pub enum Direction {
     ResponsesToGemini,
 }
 
+/// An OpenAI tool call that began while another tool's Anthropic block was
+/// open: held whole until that block closes (review F06).
+#[derive(Debug, Default)]
+struct PendingTool {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum OpenBlock {
     None,
@@ -175,8 +184,17 @@ pub struct StreamTranscoder {
     finished: bool,
     open_block: OpenBlock,
     next_block_index: u64,
-    /// openai tool_calls index → anthropic content-block index.
+    /// openai tool_calls index → anthropic content-block index, for every
+    /// tool whose block was started: the open one and the closed ones.
     tool_block_index: std::collections::HashMap<u64, u64>,
+    /// Anthropic content blocks are sequential, one open at a time, but an
+    /// OpenAI turn may stream several tool calls with their arguments
+    /// interleaved. The first streams live; a call that begins while it is
+    /// open waits here, keyed by its OpenAI index, and is written whole when
+    /// that block closes. They used to close the open block at once, and the
+    /// first call's later fragments then landed after its
+    /// `content_block_stop`.
+    pending_tools: std::collections::BTreeMap<u64, PendingTool>,
     /// anthropic content-block index → openai tool_calls index.
     openai_tool_index: std::collections::HashMap<u64, u64>,
     next_openai_tool_index: u64,
@@ -205,6 +223,7 @@ impl StreamTranscoder {
             open_block: OpenBlock::None,
             next_block_index: 0,
             tool_block_index: std::collections::HashMap::new(),
+            pending_tools: Default::default(),
             openai_tool_index: std::collections::HashMap::new(),
             next_openai_tool_index: 0,
             stop_reason: None,
@@ -623,6 +642,8 @@ impl StreamTranscoder {
         ));
     }
 
+    /// Close the open block, then write each tool call that waited for it
+    /// as a whole block, in OpenAI index order.
     fn close_open_block(&mut self, out: &mut Vec<SseOut>) {
         let index = match self.open_block {
             OpenBlock::None => return,
@@ -635,6 +656,41 @@ impl StreamTranscoder {
             json!({ "type": "content_block_stop", "index": index }),
         ));
         self.open_block = OpenBlock::None;
+        for (oa_index, tool) in std::mem::take(&mut self.pending_tools) {
+            let index = self.next_block_index;
+            self.next_block_index += 1;
+            self.tool_block_index.insert(oa_index, index);
+            out.push(Self::tool_block_start(index, &tool.id, &tool.name));
+            if !tool.arguments.is_empty() {
+                out.push(Self::tool_block_delta(index, &tool.arguments));
+            }
+            out.push(SseOut::json(
+                Some("content_block_stop"),
+                json!({ "type": "content_block_stop", "index": index }),
+            ));
+        }
+    }
+
+    fn tool_block_start(index: u64, id: &str, name: &str) -> SseOut {
+        SseOut::json(
+            Some("content_block_start"),
+            json!({
+                "type": "content_block_start",
+                "index": index,
+                "content_block": { "type": "tool_use", "id": id, "name": name, "input": {} },
+            }),
+        )
+    }
+
+    fn tool_block_delta(index: u64, fragment: &str) -> SseOut {
+        SseOut::json(
+            Some("content_block_delta"),
+            json!({
+                "type": "content_block_delta",
+                "index": index,
+                "delta": { "type": "input_json_delta", "partial_json": fragment },
+            }),
+        )
     }
 
     fn push_openai_chunk(&mut self, chunk: &Value) -> Vec<SseOut> {
@@ -719,40 +775,54 @@ impl StreamTranscoder {
                 let oa_index = call["index"].as_u64().unwrap_or(0);
                 let is_new =
                     call["id"].as_str().is_some() || call["function"]["name"].as_str().is_some();
-                if is_new && !self.tool_block_index.contains_key(&oa_index) {
-                    self.close_open_block(&mut out);
-                    let index = self.next_block_index;
-                    self.next_block_index += 1;
-                    self.tool_block_index.insert(oa_index, index);
-                    self.open_block = OpenBlock::Tool { index };
-                    out.push(SseOut::json(
-                        Some("content_block_start"),
-                        json!({
-                            "type": "content_block_start",
-                            "index": index,
-                            "content_block": {
-                                "type": "tool_use",
-                                "id": call["id"].as_str().unwrap_or(""),
-                                "name": call["function"]["name"].as_str().unwrap_or(""),
-                                "input": {},
+                let known = self.tool_block_index.contains_key(&oa_index)
+                    || self.pending_tools.contains_key(&oa_index);
+                if is_new && !known {
+                    let id = call["id"].as_str().unwrap_or("").to_owned();
+                    let name = call["function"]["name"].as_str().unwrap_or("").to_owned();
+                    if matches!(self.open_block, OpenBlock::Tool { .. }) {
+                        self.pending_tools.insert(
+                            oa_index,
+                            PendingTool {
+                                id,
+                                name,
+                                arguments: String::new(),
                             },
-                        }),
-                    ));
-                }
-                if let Some(fragment) = call["function"]["arguments"].as_str() {
-                    if !fragment.is_empty() {
-                        if let Some(&index) = self.tool_block_index.get(&oa_index) {
-                            out.push(SseOut::json(
-                                Some("content_block_delta"),
-                                json!({
-                                    "type": "content_block_delta",
-                                    "index": index,
-                                    "delta": { "type": "input_json_delta", "partial_json": fragment },
-                                }),
-                            ));
-                        }
+                        );
+                    } else {
+                        self.close_open_block(&mut out);
+                        let index = self.next_block_index;
+                        self.next_block_index += 1;
+                        self.tool_block_index.insert(oa_index, index);
+                        self.open_block = OpenBlock::Tool { index };
+                        out.push(Self::tool_block_start(index, &id, &name));
                     }
                 }
+                let Some(fragment) = call["function"]["arguments"]
+                    .as_str()
+                    .filter(|fragment| !fragment.is_empty())
+                else {
+                    continue;
+                };
+                if let Some(tool) = self.pending_tools.get_mut(&oa_index) {
+                    tool.arguments.push_str(fragment);
+                    continue;
+                }
+                let Some(&index) = self.tool_block_index.get(&oa_index) else {
+                    // Arguments for a call that never began: nothing to
+                    // attach them to.
+                    continue;
+                };
+                if self.open_block != (OpenBlock::Tool { index }) {
+                    // Its block closed when text, reasoning or another
+                    // block came between its fragments; a delta after
+                    // `content_block_stop` is not a valid Anthropic stream.
+                    out.extend(self.fail(
+                        "upstream sent tool call arguments after the call's content block ended",
+                    ));
+                    return out;
+                }
+                out.push(Self::tool_block_delta(index, fragment));
             }
         }
 
@@ -1615,6 +1685,143 @@ mod tests {
         assert!(!openai.upstream_answered());
         openai.mark_upstream_answered();
         assert!(openai.upstream_answered());
+    }
+
+    /// The Anthropic content-block lifecycle: one block open at a time,
+    /// deltas only into it, increasing indices. Returns each tool block's
+    /// `(id, name, arguments)` in stream order.
+    fn anthropic_tool_blocks(frames: &[SseOut]) -> Vec<(String, String, Value)> {
+        let mut open: Option<u64> = None;
+        let mut last_index: Option<u64> = None;
+        let mut tools: Vec<(u64, String, String, String)> = Vec::new();
+        for frame in frames {
+            let data = parse(frame);
+            let index = data["index"].as_u64();
+            match frame.event.as_deref() {
+                Some("content_block_start") => {
+                    assert_eq!(
+                        open, None,
+                        "a block started while {open:?} was open: {frames:?}"
+                    );
+                    let index = index.unwrap();
+                    assert!(last_index.is_none_or(|last| index > last), "{frames:?}");
+                    open = Some(index);
+                    last_index = Some(index);
+                    let block = &data["content_block"];
+                    if block["type"] == "tool_use" {
+                        tools.push((
+                            index,
+                            block["id"].as_str().unwrap().to_owned(),
+                            block["name"].as_str().unwrap().to_owned(),
+                            String::new(),
+                        ));
+                    }
+                }
+                Some("content_block_delta") => {
+                    assert_eq!(index, open, "a delta outside its open block: {frames:?}");
+                    if let Some(fragment) = data["delta"]["partial_json"].as_str() {
+                        let tool = tools.last_mut().unwrap();
+                        assert_eq!(Some(tool.0), index);
+                        tool.3.push_str(fragment);
+                    }
+                }
+                Some("content_block_stop") => {
+                    assert_eq!(
+                        index, open,
+                        "a stop for a block that is not open: {frames:?}"
+                    );
+                    open = None;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(open, None, "a block was left open: {frames:?}");
+        tools
+            .into_iter()
+            .map(|(_, id, name, arguments)| {
+                (
+                    id,
+                    name,
+                    serde_json::from_str(&arguments).expect("whole JSON arguments"),
+                )
+            })
+            .collect()
+    }
+
+    /// Review F06: two parallel OpenAI tool calls whose argument fragments
+    /// interleave used to close the first block when the second began, and
+    /// the first call's later fragments were written after its
+    /// `content_block_stop`.
+    #[test]
+    fn interleaved_parallel_tool_calls_keep_a_valid_anthropic_block_lifecycle() {
+        let chunk = |calls: Value| json!({"choices":[{"index":0,"delta":{"tool_calls":calls}}]});
+        let mut transcoder = StreamTranscoder::new(Direction::OpenAiToAnthropic, "m", "msg");
+        let mut frames = Vec::new();
+        for part in [
+            chunk(
+                json!([{"index":0,"id":"call_a","type":"function","function":{"name":"read","arguments":"{\"pa"}}]),
+            ),
+            chunk(
+                json!([{"index":1,"id":"call_b","type":"function","function":{"name":"grep","arguments":"{\"pat"}}]),
+            ),
+            chunk(json!([{"index":0,"function":{"arguments":"th\":\"a.rs\"}"}}])),
+            chunk(json!([{"index":1,"function":{"arguments":"tern\":\"fn\"}"}}])),
+            chunk(
+                json!([{"index":2,"id":"call_c","type":"function","function":{"name":"ls","arguments":"{}"}}]),
+            ),
+            json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+        ] {
+            frames.extend(transcoder.push(&part));
+        }
+        frames.extend(transcoder.finish());
+        assert_eq!(
+            anthropic_tool_blocks(&frames),
+            vec![
+                ("call_a".into(), "read".into(), json!({"path":"a.rs"})),
+                ("call_b".into(), "grep".into(), json!({"pattern":"fn"})),
+                ("call_c".into(), "ls".into(), json!({})),
+            ]
+        );
+        let ending = frames.iter().map(SseOut::to_frame).collect::<String>();
+        assert!(ending.contains("\"stop_reason\":\"tool_use\""), "{ending}");
+        assert_eq!(transcoder.failure(), None);
+    }
+
+    /// Sequential calls, the usual shape, still stream each block live.
+    #[test]
+    fn sequential_tool_calls_stream_live() {
+        let mut transcoder = StreamTranscoder::new(Direction::OpenAiToAnthropic, "m", "msg");
+        let first = transcoder.push(&json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"read","arguments":"{\"path\":"}}]}}]}));
+        assert!(first
+            .iter()
+            .any(|frame| frame.data.contains("input_json_delta")));
+        let more = transcoder.push(&json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"a.rs\"}"}}]}}]}));
+        assert_eq!(more.len(), 1, "{more:?}");
+        let mut frames = first;
+        frames.extend(more);
+        frames.extend(
+            transcoder
+                .push(&json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]})),
+        );
+        frames.extend(transcoder.finish());
+        assert_eq!(anthropic_tool_blocks(&frames).len(), 1);
+    }
+
+    /// Text between a call's fragments closes its block; arguments after
+    /// that cannot be written validly, so the stream fails instead.
+    #[test]
+    fn tool_arguments_after_the_calls_block_closed_fail_the_stream() {
+        let mut transcoder = StreamTranscoder::new(Direction::OpenAiToAnthropic, "m", "msg");
+        let mut frames = transcoder.push(&json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"read","arguments":"{"}}]}}]}));
+        frames.extend(
+            transcoder.push(&json!({"choices":[{"index":0,"delta":{"content":"meanwhile"}}]})),
+        );
+        frames.extend(transcoder.push(&json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]}}]})));
+        assert!(transcoder
+            .failure()
+            .is_some_and(|reason| reason.contains("after the call's content block ended")));
+        assert_eq!(frames.last().unwrap().event.as_deref(), Some("error"));
+        assert!(transcoder.finish().is_empty());
     }
 
     #[test]

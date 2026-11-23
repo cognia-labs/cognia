@@ -27,7 +27,14 @@ pub fn unsupported_feature(body: &Value) -> Option<String> {
 }
 
 /// Parse an OpenAI Responses request body into the canonical [`ChatIR`].
+///
+/// It refuses what only a native Responses upstream can serve
+/// ([`unsupported_feature`]), so the gateway leaves translating candidates
+/// out of such a request rather than drop the feature.
 pub fn request_to_ir(body: &Value) -> Result<ChatIR, NotTranslatable> {
+    if let Some(reason) = unsupported_feature(body) {
+        return Err(NotTranslatable::new(reason));
+    }
     let model = body
         .get("model")
         .and_then(Value::as_str)
@@ -67,10 +74,19 @@ pub fn request_to_ir(body: &Value) -> Result<ChatIR, NotTranslatable> {
                             |_| NotTranslatable::new("function_call arguments must be JSON"),
                         )?
                     };
-                    messages.push(IrMessage {
-                        role: IrRole::Assistant,
-                        content: vec![IrContent::ToolUse { id, name, input }],
-                    });
+                    // Calls of one turn are one assistant message, after the
+                    // turn's text when it had some (review F15). Each used
+                    // to be its own message, so Chat got
+                    // `assistant(c1), assistant(c2), tool(c1), tool(c2)`: a
+                    // tool result no longer followed the turn that called it.
+                    let call = IrContent::ToolUse { id, name, input };
+                    match messages.last_mut() {
+                        Some(last) if last.role == IrRole::Assistant => last.content.push(call),
+                        _ => messages.push(IrMessage {
+                            role: IrRole::Assistant,
+                            content: vec![call],
+                        }),
+                    }
                     continue;
                 }
                 if matches!(
@@ -82,10 +98,28 @@ pub fn request_to_ir(body: &Value) -> Result<ChatIR, NotTranslatable> {
                         .get("output")
                         .ok_or_else(|| NotTranslatable::new("tool output is required"))?;
                     let parts = parse_content(Some(output))?;
-                    messages.push(IrMessage {
-                        role: IrRole::User,
-                        content: vec![super::ir::tool_result(tool_use_id, parts, false)],
-                    });
+                    let result = super::ir::tool_result(tool_use_id, parts, false);
+                    // The turn's results are one user message, as the Chat
+                    // reader merges consecutive `tool` messages: Anthropic
+                    // wants them all right after the calling turn.
+                    match messages.last_mut() {
+                        Some(last)
+                            if last.role == IrRole::User
+                                && last.content.iter().all(|part| {
+                                    matches!(
+                                        part,
+                                        IrContent::ToolResult { .. }
+                                            | IrContent::ToolResultMedia { .. }
+                                    )
+                                }) =>
+                        {
+                            last.content.push(result)
+                        }
+                        _ => messages.push(IrMessage {
+                            role: IrRole::User,
+                            content: vec![result],
+                        }),
+                    }
                     continue;
                 }
                 if item_type == "reasoning" {
@@ -875,6 +909,64 @@ impl ResponsesStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review F15: a turn's parallel calls and their outputs.
+    #[test]
+    fn parallel_tool_history_keeps_each_turn_whole_for_chat() {
+        let body = json!({"model":"m","input":[
+            {"role":"user","content":"look"},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"checking both"}]},
+            {"type":"function_call","call_id":"c1","name":"read","arguments":"{\"path\":\"a\"}"},
+            {"type":"function_call","call_id":"c2","name":"read","arguments":"{\"path\":\"b\"}"},
+            {"type":"function_call_output","call_id":"c1","output":"A"},
+            {"type":"function_call_output","call_id":"c2","output":"B"},
+            {"type":"function_call","call_id":"c3","name":"read","arguments":"{}"},
+            {"type":"function_call_output","call_id":"c3","output":"C"},
+            {"role":"user","content":"and?"}
+        ]});
+        let ir = request_to_ir(&body).unwrap();
+        let shape: Vec<(IrRole, usize)> = ir
+            .messages
+            .iter()
+            .map(|message| (message.role.clone(), message.content.len()))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                (IrRole::User, 1),
+                (IrRole::Assistant, 3),
+                (IrRole::User, 2),
+                (IrRole::Assistant, 1),
+                (IrRole::User, 1),
+                (IrRole::User, 1),
+            ]
+        );
+        let chat = to_chat(&body).unwrap();
+        let roles: Vec<&str> = chat["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| message["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                "user",
+                "assistant",
+                "tool",
+                "tool",
+                "assistant",
+                "tool",
+                "user"
+            ]
+        );
+        let turn = &chat["messages"][1];
+        assert_eq!(turn["content"], "checking both");
+        assert_eq!(turn["tool_calls"][0]["id"], "c1");
+        assert_eq!(turn["tool_calls"][1]["id"], "c2");
+        assert_eq!(chat["messages"][2]["tool_call_id"], "c1");
+        assert_eq!(chat["messages"][3]["tool_call_id"], "c2");
+    }
 
     #[test]
     fn namespace_tools_restore_namespace_and_name_on_stream_events() {
