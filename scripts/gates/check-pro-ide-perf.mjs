@@ -2,28 +2,30 @@
 /**
  * The Pro IDE performance gates (compatibility.mdx, "Performance gates").
  *
- * The real-binary E2E (`lib/plugin/ide/real-code-server.e2e.test.ts`) measures
- * one run against a real code-server and writes `target/pro-ide-perf.json`.
- * This compares that run with the committed baseline for the same platform:
+ * The real-binary E2E (`lib/plugin/ide/real-code-server.e2e.test.ts`) runs once
+ * per code-server profile and writes `target/pro-ide-perf/<profile>.json`.
+ * This checks every profile's result:
  *
- *   - cold readiness: a regression of at most 20% and at most 2 s;
- *   - idle RSS of the host's process tree: at most 20% and at most 150 MiB;
- *   - empty broker RPC p95: at most 30 ms, absolute;
- *   - relay overhead p95 over loopback: at most 75 ms, absolute;
- *   - lifecycle events lost from a burst within the event bus's declared
- *     capacity: none.
+ *   - absolute ceilings on any platform: cold readiness at most 60 s, idle RSS
+ *     of the host's process tree at most 2 GiB (about 10x and 3x the macOS
+ *     baseline: they catch a broken run, not a regression), empty broker RPC
+ *     p95 at most 30 ms, relay overhead p95 over loopback at most 75 ms, no
+ *     relay sample with a failed or differing response, and no lifecycle event
+ *     lost from a burst within the event bus's declared capacity;
+ *   - against the committed baseline for the same platform, profile and
+ *     code-server version: cold readiness may regress by at most 20% and 2 s,
+ *     idle RSS by at most 20% and 150 MiB.
  *
  * "At most 20% and 2 s" means both: a slow baseline does not buy a larger
  * absolute regression, and a fast one does not fail on noise below 20%.
  *
- * Baselines are per platform (`<os>-<arch>`): a laptop and a CI runner do not
- * start code-server in the same time. A platform with no baseline still gets
- * the absolute gates; its regression gates fail unless
- * `--allow-missing-baseline` is passed, which says so in the output. Record
- * one with `--write-baseline` from a run on that platform.
+ * A profile whose result is missing, or that took no samples, fails. A result
+ * with no matching baseline cannot be evaluated against one: its regression
+ * gates say so and do not fail; the ceilings still apply. Record a baseline
+ * with `--write-baseline` from a run on that platform.
  *
  * Usage:
- *   pnpm audit:pro-ide-perf [--result <file>] [--allow-missing-baseline]
+ *   pnpm audit:pro-ide-perf [--results <dir>]
  *   pnpm audit:pro-ide-perf --write-baseline
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
@@ -31,8 +33,11 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
-export const DEFAULT_RESULT = join(REPO_ROOT, "target", "pro-ide-perf.json")
+export const DEFAULT_RESULTS = join(REPO_ROOT, "target", "pro-ide-perf")
 export const BASELINE_FILE = join(REPO_ROOT, "scripts", "gates", "pro-ide-perf-baseline.json")
+
+/** The profiles the E2E runs; each writes its own result. */
+export const PROFILES = ["managed", "native"]
 
 /** Regression budgets: relative to the baseline, and capped in absolute units. */
 export const REGRESSION_GATES = [
@@ -40,62 +45,78 @@ export const REGRESSION_GATES = [
   { metric: "idleRssMb", label: "idle RSS", ratio: 0.2, max: 150, unit: "MiB" },
 ]
 
-/** Absolute ceilings, independent of any baseline. */
+/** Absolute ceilings, independent of any baseline or platform. */
 export const ABSOLUTE_GATES = [
+  { metric: "coldReadinessMs", label: "cold readiness", max: 60_000, unit: "ms" },
+  { metric: "idleRssMb", label: "idle RSS", max: 2048, unit: "MiB" },
   { metric: "emptyRpcP95Ms", label: "empty broker RPC p95", max: 30, unit: "ms" },
   { metric: "relayOverheadP95Ms", label: "relay overhead p95", max: 75, unit: "ms" },
+  { metric: "relayFailedSamples", label: "relay samples failed", max: 0, unit: "samples" },
   { metric: "eventLoss", label: "lifecycle events lost", max: 0, unit: "events" },
 ]
 
-const METRICS = [...REGRESSION_GATES, ...ABSOLUTE_GATES].map((gate) => gate.metric)
+/** A relay sample may come back faster than loopback; its overhead is kept as measured. */
+const SIGNED_METRICS = new Set(["relayOverheadP95Ms"])
+const METRICS = [...new Set(ABSOLUTE_GATES.map((gate) => gate.metric))]
+const SAMPLE_KINDS = ["emptyRpc", "relayOverhead", "eventBurst"]
 
-/** Every metric present as a finite, non-negative number, or why not. */
+/** Every field present and every sample count positive, or why not. */
 export function validateResult(result) {
   if (!result || typeof result !== "object") return ["result is not an object"]
   const problems = []
   if (typeof result.platform !== "string" || result.platform.length === 0) {
     problems.push("result has no platform")
   }
+  if (!PROFILES.includes(result.profile)) problems.push("result has no known profile")
+  if (typeof result.codeServer !== "string" || result.codeServer.length === 0) {
+    problems.push("result has no code-server version")
+  }
   for (const metric of METRICS) {
     const value = result[metric]
-    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
-      problems.push(`${metric} is missing or not a non-negative number`)
+    const signed = SIGNED_METRICS.has(metric)
+    if (typeof value !== "number" || !Number.isFinite(value) || (!signed && value < 0)) {
+      problems.push(`${metric} is missing or not a ${signed ? "finite" : "non-negative"} number`)
     }
+  }
+  for (const kind of SAMPLE_KINDS) {
+    const count = result.samples?.[kind]
+    if (!Number.isInteger(count) || count <= 0) problems.push(`no ${kind} samples`)
   }
   return problems
 }
 
 /**
- * Compare one run with its platform's baseline.
+ * Check one profile's run against the ceilings and its baseline.
  *
  * Returns `{ failures, lines }`: `lines` is the report, one per gate.
  */
-export function evaluate(result, baselines, { allowMissingBaseline = false } = {}) {
+export function evaluate(result, baselines) {
   const failures = []
   const lines = []
-  const baseline = baselines?.[result.platform]
+  const baseline = baselines?.[result.platform]?.[result.profile]
   for (const gate of ABSOLUTE_GATES) {
     const value = result[gate.metric]
     const ok = value <= gate.max
     lines.push(`${ok ? "ok  " : "FAIL"} ${gate.label}: ${value} ${gate.unit} (max ${gate.max})`)
     if (!ok) failures.push(`${gate.label} ${value} ${gate.unit} exceeds ${gate.max} ${gate.unit}`)
   }
+  const missing = !baseline
+    ? `no ${result.platform} ${result.profile} baseline`
+    : baseline.codeServer !== result.codeServer
+      ? `the ${result.platform} ${result.profile} baseline is for code-server ${baseline.codeServer}`
+      : null
   for (const gate of REGRESSION_GATES) {
     const value = result[gate.metric]
-    const base = baseline?.[gate.metric]
-    if (typeof base !== "number") {
-      const note = `no ${result.platform} baseline for ${gate.label}`
-      lines.push(
-        `${allowMissingBaseline ? "skip" : "FAIL"} ${gate.label}: ${value} ${gate.unit} (${note})`
-      )
-      if (!allowMissingBaseline) failures.push(`${note}; record one with --write-baseline`)
+    if (missing) {
+      lines.push(`n/a  ${gate.label} regression: ${value} ${gate.unit} (not evaluable: ${missing})`)
       continue
     }
+    const base = baseline[gate.metric]
     const budget = Math.min(base * gate.ratio, gate.max)
     const regression = value - base
     const ok = regression <= budget
     lines.push(
-      `${ok ? "ok  " : "FAIL"} ${gate.label}: ${value} ${gate.unit} vs baseline ${base} (budget +${Math.round(budget)})`
+      `${ok ? "ok  " : "FAIL"} ${gate.label} regression: ${value} ${gate.unit} vs baseline ${base} (budget +${Math.round(budget)})`
     )
     if (!ok) {
       failures.push(
@@ -106,13 +127,16 @@ export function evaluate(result, baselines, { allowMissingBaseline = false } = {
   return { failures, lines }
 }
 
-/** The baseline file with `result` recorded for its platform. */
+/** The baseline file with `result` recorded for its platform and profile. */
 export function withBaseline(baselines, result) {
   return {
     ...baselines,
     [result.platform]: {
-      codeServer: result.codeServer,
-      ...Object.fromEntries(METRICS.map((metric) => [metric, result[metric]])),
+      ...baselines?.[result.platform],
+      [result.profile]: {
+        codeServer: result.codeServer,
+        ...Object.fromEntries(REGRESSION_GATES.map((gate) => [gate.metric, result[gate.metric]])),
+      },
     },
   }
 }
@@ -123,30 +147,47 @@ function argument(args, name) {
 }
 
 export function main(args = process.argv.slice(2), log = console.log) {
-  const resultFile = argument(args, "--result") ?? DEFAULT_RESULT
-  if (!existsSync(resultFile)) {
-    log(
-      `pro-ide perf: ${resultFile} not found. Run the real-binary E2E first (pnpm test:pro-ide:e2e).`
-    )
-    return 1
+  const dir = argument(args, "--results") ?? DEFAULT_RESULTS
+  const results = []
+  let failed = false
+  for (const profile of PROFILES) {
+    const file = join(dir, `${profile}.json`)
+    if (!existsSync(file)) {
+      log(
+        `pro-ide perf: ${file} not found: the ${profile} profile took no samples. Run the real-binary E2E first (pnpm test:pro-ide:e2e).`
+      )
+      failed = true
+      continue
+    }
+    const result = JSON.parse(readFileSync(file, "utf8"))
+    const problems = validateResult(result)
+    if (result.profile !== undefined && result.profile !== profile) {
+      problems.push(`${file} holds the ${result.profile} profile`)
+    }
+    if (problems.length > 0) {
+      log(`pro-ide perf: ${file} is not a perf result:\n  ${problems.join("\n  ")}`)
+      failed = true
+      continue
+    }
+    results.push(result)
   }
-  const result = JSON.parse(readFileSync(resultFile, "utf8"))
-  const problems = validateResult(result)
-  if (problems.length > 0) {
-    log(`pro-ide perf: ${resultFile} is not a perf result:\n  ${problems.join("\n  ")}`)
-    return 1
-  }
+  if (failed) return 1
   const baselines = existsSync(BASELINE_FILE) ? JSON.parse(readFileSync(BASELINE_FILE, "utf8")) : {}
   if (args.includes("--write-baseline")) {
-    writeFileSync(BASELINE_FILE, `${JSON.stringify(withBaseline(baselines, result), null, 2)}\n`)
-    log(`pro-ide perf: recorded the ${result.platform} baseline in ${BASELINE_FILE}`)
+    const recorded = results.reduce(withBaseline, baselines)
+    writeFileSync(BASELINE_FILE, `${JSON.stringify(recorded, null, 2)}\n`)
+    log(`pro-ide perf: recorded the ${results[0].platform} baselines in ${BASELINE_FILE}`)
     return 0
   }
-  const { failures, lines } = evaluate(result, baselines, {
-    allowMissingBaseline: args.includes("--allow-missing-baseline"),
-  })
-  log(`pro-ide perf (${result.platform}, code-server ${result.codeServer ?? "?"}):`)
-  for (const line of lines) log(`  ${line}`)
+  const failures = []
+  for (const result of results) {
+    const evaluated = evaluate(result, baselines)
+    log(
+      `pro-ide perf (${result.platform}, ${result.profile}, code-server ${result.codeServer}; ${SAMPLE_KINDS.map((kind) => `${result.samples[kind]} ${kind}`).join(", ")}):`
+    )
+    for (const line of evaluated.lines) log(`  ${line}`)
+    failures.push(...evaluated.failures.map((failure) => `${result.profile}: ${failure}`))
+  }
   if (failures.length > 0) {
     log(`\n${failures.length} gate(s) failed:\n  ${failures.join("\n  ")}`)
     return 1

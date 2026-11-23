@@ -14,8 +14,10 @@
  *      supervises the protocol servers;
  *   4. the `codeserver-e2e-host` binary (feature `e2e-host`).
  *
- * Then Jest runs the suite, which writes `target/pro-ide-perf.json`; with
- * `--perf` the performance gate checks it (`pnpm audit:pro-ide-perf`).
+ * Then Jest runs the suite, which writes `target/pro-ide-perf/<profile>.json`
+ * for each profile; with `--perf` the performance gate checks them
+ * (`pnpm audit:pro-ide-perf`). Earlier results are removed first, so the gate
+ * never reads a profile this run did not measure.
  *
  * Usage:
  *   pnpm test:pro-ide:e2e [--perf] [--skip-build] [-- <extra perf-gate args>]
@@ -113,6 +115,7 @@ export async function main(args = process.argv.slice(2)) {
       "codeserver-e2e-host",
     ])
   }
+  rmSync(join(REPO_ROOT, "target", "pro-ide-perf"), { recursive: true, force: true })
   run(
     "pnpm",
     ["-s", "exec", "jest", "lib/plugin/ide/real-code-server.e2e.test.ts", "--runInBand"],

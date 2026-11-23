@@ -18,9 +18,9 @@
  *
  * The extension's test probe (`COGNIA_CS_TEST_PROBE=1`, see
  * `sidecar/codeserver-agent-ext/src/test-probe.ts`) asks VS Code what each
- * provider produced; a family that does not round-trip fails here. The same
- * run measures the performance gates and writes them for
- * `pnpm audit:pro-ide-perf`.
+ * provider produced; a family that does not round-trip fails here. Each
+ * profile's run measures the performance gates and writes them to
+ * `target/pro-ide-perf/<profile>.json` for `pnpm audit:pro-ide-perf`.
  *
  * Opt-in: needs a code-server binary, so it runs only with
  * `COGNIA_CODE_SERVER_BIN` set — `pnpm test:pro-ide:e2e` builds the pieces
@@ -36,7 +36,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { join } from "node:path"
 import { createInterface } from "node:readline"
 
 import type {
@@ -64,7 +64,8 @@ const BROKER_VSIX =
   process.env.COGNIA_CODE_SERVER_AGENT_VSIX ??
   join(REPO, "sidecar", "codeserver-agent-ext", "cognia-managed-broker.vsix")
 const SIDECAR_HOST = join(REPO, "sidecar", "vscode-ext-host", "dist", "host.js")
-const PERF_OUT = process.env.COGNIA_PRO_IDE_PERF_OUT ?? join(REPO, "target", "pro-ide-perf.json")
+/** One result per profile, read by `scripts/gates/check-pro-ide-perf.mjs`. */
+const PERF_DIR = process.env.COGNIA_PRO_IDE_PERF_DIR ?? join(REPO, "target", "pro-ide-perf")
 const FIXTURE_ROOT = join(__dirname, "pro-ide-fixture")
 const NS = "cognia.cognia-pro-ide-fixture"
 const PROXY_EXTENSION = "cognia-managed.proxy-cognia-pro-ide-fixture"
@@ -231,6 +232,22 @@ async function timed(fn: () => Promise<unknown>): Promise<number> {
   return performance.now() - started
 }
 
+/** One timed GET: its status and body are part of the sample, not just its time. */
+async function timedFetch(url: string): Promise<{ ms: number; ok: boolean; body: string }> {
+  const started = performance.now()
+  const response = await fetch(url)
+  const body = await response.text()
+  return { ms: performance.now() - started, ok: response.ok, body }
+}
+
+/** The version the binary reports (`4.128.0 <commit> with Code <x>`), not the pin. */
+function codeServerVersion(): string {
+  const output = execFileSync(CODE_SERVER_BIN!, ["--version"], { encoding: "utf8" })
+  const version = output.trim().split(/\s+/)[0]
+  if (!version) throw new Error(`code-server --version printed nothing usable: ${output}`)
+  return version
+}
+
 const until = async (condition: () => boolean, label: string, timeoutMs = 60_000) => {
   const deadline = Date.now() + timeoutMs
   while (!condition()) {
@@ -242,7 +259,6 @@ const until = async (condition: () => boolean, label: string, timeoutMs = 60_000
 // ── The suite ───────────────────────────────────────────────────────────────
 
 describeReal.each(["managed", "native"] as const)(SUITE, (profile) => {
-  const startedAt = performance.now()
   const workspace = mkdtempSync(join(tmpdir(), "cognia-pro-ide-e2e-ws-"))
   const dataDir = mkdtempSync(join(tmpdir(), "cognia-pro-ide-e2e-data-"))
   const manifest = JSON.parse(
@@ -264,6 +280,10 @@ describeReal.each(["managed", "native"] as const)(SUITE, (profile) => {
   const file = (name: string) => join(ready.root, name)
 
   beforeAll(async () => {
+    // Each profile's clock starts with its own setup. Started when the
+    // describe registered, the second profile's readiness included the whole
+    // first profile's run (audit F15).
+    const startedAt = performance.now()
     const settings = buildCodeServerSettings({ colors: DEFAULT_FALLBACKS.dark, variant: "dark" })
     for (const targetProfile of ["managed", "native"]) {
       const userDir = join(dataDir, "code-server", "profiles", targetProfile, "user-data", "User")
@@ -654,10 +674,19 @@ describeReal.each(["managed", "native"] as const)(SUITE, (profile) => {
     const direct = `http://127.0.0.1:${ready.port}/healthz`
     const relayed = `${ready.relayOrigin}${ready.relayPath}healthz`
     const overhead: number[] = []
+    // A sample counts only when both sides answered and the relay returned
+    // what loopback did: a fast relay 503 is a failure, not low overhead
+    // (audit A11). A relay sample faster than loopback keeps its negative
+    // difference; clamping it to 0 biased the p95 down.
+    let relayFailedSamples = 0
     for (let i = 0; i < 100; i += 1) {
-      const viaRelay = await timed(() => fetch(relayed).then((response) => response.text()))
-      const viaLoopback = await timed(() => fetch(direct).then((response) => response.text()))
-      overhead.push(Math.max(0, viaRelay - viaLoopback))
+      const viaRelay = await timedFetch(relayed)
+      const viaLoopback = await timedFetch(direct)
+      if (!viaRelay.ok || !viaLoopback.ok || viaRelay.body !== viaLoopback.body) {
+        relayFailedSamples += 1
+        continue
+      }
+      overhead.push(viaRelay.ms - viaLoopback.ms)
     }
     // Zero lifecycle-event loss within declared capacity: a burst under the
     // companion event bus's broadcast capacity (256) arrives whole and in order.
@@ -682,15 +711,20 @@ describeReal.each(["managed", "native"] as const)(SUITE, (profile) => {
     await new Promise((resolve) => setTimeout(resolve, 5_000))
     const result = {
       platform: `${process.platform}-${process.arch}`,
-      codeServer: "4.128.0",
+      profile,
+      codeServer: codeServerVersion(),
       coldReadinessMs: Math.round(coldReadinessMs),
       idleRssMb: Math.round(treeRssMb(host.child.pid!)),
       emptyRpcP95Ms: Number(p95(rpc).toFixed(2)),
-      relayOverheadP95Ms: Number(p95(overhead).toFixed(2)),
+      // No valid sample leaves no overhead to report; the gate fails it on
+      // relayFailedSamples and a zero sample count.
+      relayOverheadP95Ms: overhead.length > 0 ? Number(p95(overhead).toFixed(2)) : 0,
+      relayFailedSamples,
       eventLoss: burst - seen.length,
+      samples: { emptyRpc: rpc.length, relayOverhead: overhead.length, eventBurst: sent },
     }
-    mkdirSync(dirname(PERF_OUT), { recursive: true })
-    writeFileSync(PERF_OUT, `${JSON.stringify(result, null, 2)}\n`)
+    mkdirSync(PERF_DIR, { recursive: true })
+    writeFileSync(join(PERF_DIR, `${profile}.json`), `${JSON.stringify(result, null, 2)}\n`)
     expect(result.emptyRpcP95Ms).toBeGreaterThan(0)
   })
 

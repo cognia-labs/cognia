@@ -910,19 +910,20 @@ jobs:
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
 
-      # No Linux perf baseline is committed yet: the regression gates report
-      # "skip" and only the absolute p95 gates fail the job. Record one from
-      # this job's pro-ide-perf artifact with `--write-baseline`, then drop
-      # --allow-missing-baseline here.
+      # No Linux perf baseline is committed: the regression gates report "not
+      # evaluable" and the absolute ceilings (cold start, idle RSS, RPC and
+      # relay p95, failed relay samples, event loss) still fail the job, as
+      # does a profile that took no samples. Record a baseline from this job's
+      # pro-ide-perf artifact with `--write-baseline` to add the regressions.
       - name: Run the Pro IDE E2E and performance gates
-        run: node scripts/test/run-pro-ide-e2e.mjs --perf -- --allow-missing-baseline
+        run: node scripts/test/run-pro-ide-e2e.mjs --perf
 
       - name: Upload performance result
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: pro-ide-perf
-          path: target/pro-ide-perf.json
+          path: target/pro-ide-perf/
           if-no-files-found: ignore
 
   build:

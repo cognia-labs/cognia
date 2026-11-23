@@ -30,18 +30,26 @@ DAP, MCP, SCM, tests, notebooks, webviews/custom editors, and Chat flows.
 Performance gates are: cold readiness regression at most 20% and 2 seconds;
 idle RSS regression at most 20% and 150 MiB; local empty broker RPC p95 at most
 30 ms; remote relay overhead excluding physical RTT p95 at most 75 ms; and no
-control/lifecycle event loss within declared capacity.
+control/lifecycle event loss within declared capacity. On any platform, cold
+readiness above 60 seconds or idle RSS above 2 GiB fails outright.
 
 The real-binary E2E (`pnpm test:pro-ide:e2e`) runs every family above through
-a real code-server and measures one run: cold readiness, the idle RSS of the
+a real code-server, once per profile (`managed` and `native`), and measures
+each run from that profile's own setup: cold readiness, the idle RSS of the
 host's process tree, 200 empty broker RPCs, 100 relayed versus direct
 requests, and a burst of 200 lifecycle events (within the companion event
-bus's broadcast capacity of 256) that must all arrive, in order.
-`pnpm audit:pro-ide-perf` compares the run with the committed baseline for its
-platform (`scripts/gates/pro-ide-perf-baseline.json`); record one with
-`--write-baseline`. CI runs both on PRs that touch the pathway and on the
-nightly full run. Until a Linux baseline is recorded there, CI enforces the
-absolute gates and reports the two regression gates as skipped.
+bus's broadcast capacity of 256) that must all arrive, in order. A relay
+sample counts only when both requests succeed and return the same body; a
+failed sample fails the gate, and a relay faster than loopback keeps its
+negative difference. Each profile writes `target/pro-ide-perf/<profile>.json`
+with its platform, code-server version and sample counts.
+`pnpm audit:pro-ide-perf` checks both: a profile with no result or no samples
+fails, and each is compared with the committed baseline for its platform,
+profile and code-server version (`scripts/gates/pro-ide-perf-baseline.json`);
+record one with `--write-baseline`. CI runs both on PRs that touch the pathway
+and on the nightly full run. A result with no matching baseline, such as any
+Linux run until one is recorded, reports the two regression gates as not
+evaluable; every other gate still applies.
 
 Remote telemetry is opt-in and aggregate-only. Source, paths, prompts,
 arguments, environments, secrets, and content handles never enter telemetry.
