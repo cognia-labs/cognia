@@ -923,6 +923,84 @@ test("AI SDK dispatch restores successful tool discoveries with the saved conver
   assert.ok(!active.includes("not_permitted"), "history cannot restore unavailable tools")
 })
 
+// T04: three tiny tools cost more deferred (ToolSearch plus a catalog naming
+// them) than inline, so the opt-in deferral is skipped for them.
+const TINY_PLUGIN_TOOLS = ["alpha", "bravo", "charlie"].map((name) => ({
+  name,
+  description: "Lookup.",
+  pluginId: "synthetic",
+  jsonSchema: { type: "object" },
+}))
+
+test("AI SDK dispatch loads a catalog inline when deferring it would cost more", async () => {
+  const { events, emit } = captureEmit()
+  const captured = capturingStream([{ type: "finish", finishReason: "stop" }])
+  dispatchAiSdk({
+    provider: "openai",
+    sessionId: "tiny-tool-search",
+    firstPrompt: "look something up",
+    sendOptions: {
+      model: "gpt-x",
+      providerCredentials: { apiKey: "k", protocol: "openai" },
+      builtinTools: {},
+      planTools: false,
+      pluginTools: TINY_PLUGIN_TOOLS,
+      toolSearchEnabled: true,
+    },
+    emit,
+    log: () => {},
+    streamText: captured.fn,
+  })
+  await waitForEvent(events, (event) => event.type === "session_ended")
+  const call = captured.calls[0]!
+  assert.equal(call.tools.ToolSearch, undefined)
+  for (const name of ["alpha", "bravo", "charlie"]) assert.ok(call.tools[name], name)
+  assert.equal(call.prepareStep, undefined)
+  assert.doesNotMatch(
+    JSON.stringify(call.instructions ?? null),
+    /Tools available through ToolSearch:/,
+    "no catalog message for an inline catalog"
+  )
+})
+
+test("AI SDK dispatch keeps ToolSearch for a small catalog the conversation already searched", async () => {
+  const { events, emit } = captureEmit()
+  const captured = capturingStream([{ type: "finish", finishReason: "stop" }])
+  dispatchAiSdk({
+    provider: "openai",
+    sessionId: "tiny-tool-search-restored",
+    firstPrompt: "continue",
+    sendOptions: {
+      model: "gpt-x",
+      providerCredentials: { apiKey: "k", protocol: "openai" },
+      builtinTools: {},
+      planTools: false,
+      pluginTools: TINY_PLUGIN_TOOLS,
+      toolSearchEnabled: true,
+      initialConversation: [
+        {
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              toolCallId: "old-search",
+              toolName: "ToolSearch",
+              output: { type: "text", value: JSON.stringify({ activated: ["alpha"] }) },
+            },
+          ],
+        },
+      ],
+    },
+    emit,
+    log: () => {},
+    streamText: captured.fn,
+  })
+  await waitForEvent(events, (event) => event.type === "session_ended")
+  const call = captured.calls[0]!
+  assert.ok(call.tools.ToolSearch, "history that called ToolSearch keeps it callable")
+  assert.ok(call.prepareStep().activeTools.includes("alpha"))
+})
+
 test("AI SDK dispatch keeps a disabled tool surface empty after MCP and ToolSearch overlays", async () => {
   const { events, emit } = captureEmit()
   const captured = capturingStream([{ type: "finish", finishReason: "stop" }])

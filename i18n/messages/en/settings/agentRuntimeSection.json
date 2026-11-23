@@ -415,7 +415,7 @@
   "toolSearch": {
     "addAria": "Add",
     "description": "Load tools on demand to keep the system prompt small. Pin servers or tools below to keep them always available.",
-    "enableHelp": "Tools are discovered on demand instead of all being injected up front.",
+    "enableHelp": "Tools are discovered on demand instead of all being injected up front. When the deferrable tools are smaller than the search tool and its tool list, they stay loaded instead.",
     "enableLabel": "Enable deferred tool loading",
     "removeAria": "Remove {value}",
     "serversHelp": "These MCP servers stay resident and are never deferred.",

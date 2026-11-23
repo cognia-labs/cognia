@@ -12,7 +12,7 @@
 // owns more tools than the cap allows, keeps the most important ones resident,
 // and unloads the least recently discovered tool when discovery would cross it.
 
-import { tool } from "ai"
+import { asSchema, tool } from "ai"
 import type { ToolSet } from "ai"
 import { z } from "zod"
 import { modelToolName, restoreToolName } from "../../policy/tool-catalog/model-names.ts"
@@ -145,6 +145,65 @@ function searchCandidates(
     .filter((entry) => entry.score > 0)
     .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
     .slice(0, limit)
+}
+
+/**
+ * Serialized size of one tool definition the way a provider request carries
+ * it (name, description, JSON Schema), or null when its schema cannot be
+ * rendered.
+ */
+async function definitionSize(name: string, value: unknown): Promise<number | null> {
+  const definition = value as { description?: unknown; inputSchema?: unknown } | undefined
+  try {
+    const schema =
+      definition?.inputSchema === undefined
+        ? {}
+        : await asSchema(definition.inputSchema as Parameters<typeof asSchema>[0]).jsonSchema
+    return JSON.stringify({
+      name,
+      description: String(definition?.description ?? ""),
+      input_schema: schema,
+    }).length
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Whether deferring the controller's tools makes each request smaller (T04).
+ * Deferral removes the deferred tools' definitions and adds ToolSearch's own
+ * definition plus the system message naming every deferred tool, so a small
+ * catalog of small schemas costs more deferred than inline. Both sides are
+ * measured in serialized characters, which keeps the comparison independent
+ * of the tokenizer. A definition that cannot be measured counts as larger than
+ * any overhead, so the user's choice stands; nothing deferred never pays off.
+ */
+export async function deferralPaysOff(controller: AiSdkToolSearchController): Promise<boolean> {
+  const deferred = controller.deferredToolNames()
+  if (deferred.length === 0) return false
+  const overhead =
+    ((await definitionSize(AI_SDK_TOOL_SEARCH_NAME, controller.tools[AI_SDK_TOOL_SEARCH_NAME])) ??
+      0) + (controller.deferredToolsPrompt()?.length ?? 0)
+  let saved = 0
+  for (const name of deferred) {
+    const size = await definitionSize(name, controller.tools[name])
+    if (size === null) return true
+    saved += size
+    if (saved > overhead) return true
+  }
+  return false
+}
+
+/** Whether a restored conversation already holds a ToolSearch result. */
+export function conversationUsedToolSearch(messages: readonly ConversationMessage[]): boolean {
+  return messages.some(
+    (message) =>
+      message.role === "tool" &&
+      Array.isArray(message.content) &&
+      message.content.some(
+        (part) => part.type === "tool-result" && part.toolName === AI_SDK_TOOL_SEARCH_NAME
+      )
+  )
 }
 
 /**

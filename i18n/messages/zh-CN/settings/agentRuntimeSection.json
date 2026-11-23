@@ -415,7 +415,7 @@
   "toolSearch": {
     "addAria": "添加",
     "description": "按需加载工具以保持系统提示精简。在下方固定服务器或工具以使其始终可用。",
-    "enableHelp": "工具将按需被发现，而非一次性全部注入。",
+    "enableHelp": "工具将按需被发现，而非一次性全部注入。可延迟的工具比搜索工具及其工具清单还小时，仍会直接载入。",
     "enableLabel": "启用工具延迟加载",
     "removeAria": "移除 {value}",
     "serversHelp": "这些 MCP 服务器将常驻、永不延迟加载。",

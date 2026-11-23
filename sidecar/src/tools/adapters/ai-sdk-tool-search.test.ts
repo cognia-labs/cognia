@@ -1,11 +1,16 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
+import { jsonSchema, tool } from "ai"
 import type { Tool } from "ai"
+import { z } from "zod"
 
+import type { ConversationMessage } from "../../shared/wire/conversation.ts"
 import {
   AI_SDK_TOOL_SEARCH_NAME,
+  conversationUsedToolSearch,
   createAiSdkToolSearchController,
+  deferralPaysOff,
   markAiSdkToolSource,
   type AiSdkToolSearchController,
 } from "./ai-sdk-tool-search.ts"
@@ -429,4 +434,109 @@ test("under cap=1, ToolSearch yields the single active slot to the top discovere
   const output = await search(controller, { query: "write file", limit: 2 })
   assert.deepEqual(output.activated, ["write"])
   assert.deepEqual(controller!.prepareStep().activeTools, ["write"])
+})
+
+// T04: deferral only pays off when the deferred definitions outweigh what it
+// adds (ToolSearch's own definition plus the catalog message naming them).
+test("deferral does not pay off for a few tools with tiny schemas", async () => {
+  const tools = Object.fromEntries(
+    ["alpha", "bravo", "charlie"].map((name) => [
+      name,
+      tool({ description: "Lookup.", inputSchema: jsonSchema({ type: "object" }) }),
+    ])
+  )
+  const controller = createAiSdkToolSearchController({
+    tools,
+    sendOptions: { toolSearchEnabled: true },
+  })
+  assert.equal(await deferralPaysOff(controller!), false)
+})
+
+test("deferral pays off once the deferred schemas outweigh ToolSearch and its catalog", async () => {
+  const tools = Object.fromEntries(
+    Array.from({ length: 10 }, (_, index) => [
+      `lookup_purchase_orders_${index}`,
+      tool({
+        description: "Find purchase orders by customer, city and shipping window.",
+        inputSchema: z.object({
+          customerId: z.string().describe("Customer identifier"),
+          city: z.string().optional().describe("City the order shipped to"),
+          since: z.string().optional().describe("First shipping date, ISO format"),
+        }),
+      }),
+    ])
+  )
+  const controller = createAiSdkToolSearchController({
+    tools,
+    sendOptions: { toolSearchEnabled: true },
+  })
+  assert.equal(await deferralPaysOff(controller!), true)
+})
+
+test("deferral never pays off when every tool is pinned resident", async () => {
+  const big = tool({
+    description: "x".repeat(5_000),
+    inputSchema: jsonSchema({ type: "object" }),
+  })
+  const controller = createAiSdkToolSearchController({
+    tools: { big },
+    sendOptions: { toolSearchEnabled: true, alwaysLoadTools: ["big"] },
+  })
+  assert.deepEqual(controller!.deferredToolNames(), [])
+  assert.equal(await deferralPaysOff(controller!), false)
+})
+
+test("a definition whose schema cannot be rendered keeps the user's choice", async () => {
+  const broken = {
+    description: "Lookup.",
+    inputSchema: {
+      "~standard": {
+        version: 1,
+        vendor: "broken",
+        validate: () => ({ value: {} }),
+        jsonSchema: {
+          input: () => {
+            throw new Error("no JSON Schema")
+          },
+        },
+      },
+    },
+    execute: async () => "ok",
+  } as unknown as Tool
+  const controller = createAiSdkToolSearchController({
+    tools: { broken },
+    sendOptions: { toolSearchEnabled: true },
+  })
+  assert.equal(await deferralPaysOff(controller!), true)
+})
+
+test("a conversation with a ToolSearch result counts as having used it", () => {
+  const result = {
+    role: "tool",
+    content: [
+      {
+        type: "tool-result",
+        toolCallId: "c1",
+        toolName: AI_SDK_TOOL_SEARCH_NAME,
+        output: { type: "text", value: "{}" },
+      },
+    ],
+  } as unknown as ConversationMessage
+  const other = {
+    role: "tool",
+    content: [
+      {
+        type: "tool-result",
+        toolCallId: "c2",
+        toolName: "read",
+        output: { type: "text", value: "" },
+      },
+    ],
+  } as unknown as ConversationMessage
+  assert.equal(conversationUsedToolSearch([other]), false)
+  assert.equal(conversationUsedToolSearch([other, result]), true)
+  assert.equal(
+    conversationUsedToolSearch([{ role: "user", content: "hi" } as ConversationMessage]),
+    false
+  )
 })

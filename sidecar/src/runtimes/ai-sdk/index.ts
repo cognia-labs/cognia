@@ -546,6 +546,9 @@ export function dispatchAiSdk({
    * (`toolSearchEnabled`) until the session owns more tools than the provider
    * accepts; then it is forced, with the core file and shell tools kept
    * resident and the rest named in a system message and loaded on demand.
+   * The user's choice applies only where deferral shrinks each request: a
+   * catalog cheaper inline than ToolSearch plus its name list stays loaded,
+   * unless the conversation already discovered tools through it (T04).
    */
   async function capToolSurface() {
     if (!baseTools) return
@@ -554,9 +557,13 @@ export function dispatchAiSdk({
     if (toolSearchController) {
       if (toolLimit !== null) toolSearchController.setMaxActiveTools(toolLimit)
     } else if (agentScopedSendOptions.toolSearchEnabled === true || overLimit) {
-      const { createAiSdkToolSearchController, AI_SDK_TOOL_SEARCH_NAME } =
-        await import("../../tools/adapters/ai-sdk-tool-search.ts")
-      toolSearchController = createAiSdkToolSearchController({
+      const {
+        createAiSdkToolSearchController,
+        conversationUsedToolSearch,
+        deferralPaysOff,
+        AI_SDK_TOOL_SEARCH_NAME,
+      } = await import("../../tools/adapters/ai-sdk-tool-search.ts")
+      const controller = createAiSdkToolSearchController({
         tools: baseTools,
         sendOptions: agentScopedSendOptions,
         toolNameAliases,
@@ -567,6 +574,13 @@ export function dispatchAiSdk({
             ? []
             : (TOOL_NAMES_BY_CATEGORY.coreFiles ?? []),
       })
+      toolSearchController =
+        controller &&
+        !overLimit &&
+        !conversationUsedToolSearch(conversation) &&
+        !(await deferralPaysOff(controller))
+          ? null
+          : controller
       if (toolSearchController) {
         toolSearchController.restoreConversation(conversation)
         toolsCache = toolSearchController.tools
