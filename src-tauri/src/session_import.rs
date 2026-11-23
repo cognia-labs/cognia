@@ -49,11 +49,62 @@ fn history_read_roots(
         result.push(root.join("sessions"));
     }
     if !roots.omp_session_dir.is_empty() {
-        result.push(PathBuf::from(&roots.omp_session_dir));
-    } else if let Some(root) = base(&roots.omp_agent_dir, ".omp/agent") {
-        result.push(root.join("sessions"));
+        let omp_sessions = PathBuf::from(&roots.omp_session_dir);
+        result.push(omp_sessions.clone());
+        // Allow OMP's content-addressed image blob store alongside XDG/custom sessions,
+        // without granting read access to `auth.json` or `config.yml`.
+        if omp_sessions.file_name().and_then(|n| n.to_str()) == Some("sessions") {
+            if let Some(parent) = omp_sessions.parent() {
+                if parent.file_name().and_then(|n| n.to_str()) == Some("omp") {
+                    result.push(parent.join("blobs"));
+                } else if parent
+                    .parent()
+                    .and_then(|gp| gp.file_name())
+                    .and_then(|n| n.to_str())
+                    == Some("profiles")
+                {
+                    if let Some(omp_root) = parent.parent().and_then(|gp| gp.parent()) {
+                        if omp_root.file_name().and_then(|n| n.to_str()) == Some("omp") {
+                            result.push(omp_root.join("blobs"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(root) = base(&roots.omp_agent_dir, ".omp/agent") {
+        // Keep legacy `<ompAgentDir>/sessions` and `<ompAgentDir>/blobs` readable
+        // even when `$XDG_DATA_HOME` redirects `omp_session_dir`, unless
+        // `$PI_CODING_AGENT_SESSION_DIR` explicitly pinned a shared session root.
+        if roots.omp_session_dir.is_empty() || roots.omp_session_dir != roots.pi_session_dir {
+            result.push(root.join("sessions"));
+            result.push(root.join("blobs"));
+        }
     }
     if let Some(home) = home {
+        if roots.omp_session_dir.is_empty() || roots.omp_session_dir != roots.pi_session_dir {
+            result.push(home.join(".local/share/omp/sessions"));
+            result.push(home.join(".local/share/omp/blobs"));
+            let agent_path = Path::new(&roots.omp_agent_dir);
+            if agent_path.file_name().and_then(|n| n.to_str()) == Some("agent") {
+                if let Some(profile_dir) = agent_path.parent() {
+                    if profile_dir
+                        .parent()
+                        .and_then(|gp| gp.file_name())
+                        .and_then(|n| n.to_str())
+                        == Some("profiles")
+                    {
+                        if let Some(profile_name) = profile_dir.file_name() {
+                            result.push(
+                                home.join(".local/share/omp/profiles")
+                                    .join(profile_name)
+                                    .join("sessions"),
+                            );
+                        }
+                    }
+                }
+            }
+        }
         for relative in [
             ".cline/sessions",
             ".cline/data",
@@ -216,6 +267,7 @@ mod tests {
         );
         let omp_roots = vendor_roots_from(
             RootEnv {
+                xdg_data_home: Some("/xdg/data".into()),
                 omp_profile: Some("team".into()),
                 ..Default::default()
             },
@@ -224,8 +276,16 @@ mod tests {
             None,
             false,
         );
-        assert!(history_read_roots(Some(Path::new("/home/u")), &omp_roots)
-            .contains(&PathBuf::from("/home/u/.omp/profiles/team/agent/sessions")));
+        let omp_allowed = history_read_roots(Some(Path::new("/home/u")), &omp_roots);
+        assert!(omp_allowed.contains(&PathBuf::from("/xdg/data/omp/profiles/team/sessions")));
+        assert!(omp_allowed.contains(&PathBuf::from("/xdg/data/omp/blobs")));
+        assert!(omp_allowed.contains(&PathBuf::from("/home/u/.omp/profiles/team/agent/sessions")));
+        assert!(omp_allowed.contains(&PathBuf::from(
+            "/home/u/.local/share/omp/profiles/team/sessions"
+        )));
+        assert!(!omp_allowed.iter().any(|root| {
+            Path::new("/home/u/.omp/profiles/team/agent/auth.json").starts_with(root)
+        }));
     }
 
     #[test]

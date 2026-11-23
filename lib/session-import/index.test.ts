@@ -10,6 +10,8 @@ import { applyImported } from "@/lib/data/import-registry"
 import {
   __resetDynamicSessionSourcesForTesting,
   attributePickedFiles,
+  detectSourceForFiles,
+  detectSourcesForFiles,
   getSessionSource,
   importSessions,
   listAllSessions,
@@ -653,4 +655,126 @@ it("keeps Claude task dependencies ahead of weak vendor words in mixed picks", a
   } finally {
     spy.mockRestore()
   }
+})
+
+it("attributes OMP-marked transcripts to oh-my-pi, deduplicates shared Pi/OMP session dirs, excludes pre-/clear seed text, and drops empty init-only sessions", async () => {
+  const { vendorRootsFromEnv } = await import("@/lib/agent-roots")
+  const header = {
+    type: "session",
+    version: 3,
+    id: "omp-shared-1",
+    cwd: "/work",
+    timestamp: "2026-11-18T10:00:00.000Z",
+  }
+  const ompMarked = [
+    JSON.stringify(header),
+    JSON.stringify({
+      type: "message",
+      id: "m1",
+      parentId: null,
+      timestamp: "2026-11-18T10:00:01.000Z",
+      message: { role: "user", content: "Old before clear" },
+    }),
+    JSON.stringify({
+      type: "reset_boundary",
+      id: "r1",
+      parentId: "m1",
+      timestamp: "2026-11-18T10:00:02.000Z",
+    }),
+    JSON.stringify({
+      type: "message",
+      id: "m2",
+      parentId: "r1",
+      timestamp: "2026-11-18T10:00:03.000Z",
+      message: { role: "user", content: "Fresh after clear" },
+    }),
+    JSON.stringify({
+      type: "mode_change",
+      id: "mc",
+      parentId: "m2",
+      timestamp: "2026-11-18T10:00:04.000Z",
+      mode: "plan",
+    }),
+  ].join("\n")
+
+  const pickedFiles = [{ name: "test.jsonl", path: "/picked/test.jsonl", content: ompMarked }]
+  expect(detectSourceForFiles(pickedFiles)).toBe("oh-my-pi")
+  const pickedInput: SessionScanInput = {
+    home: "/home/u",
+    fs: {
+      exists: async () => false,
+      readDir: async () => [],
+      readTextFile: async () => "",
+      stat: async () => ({ size: 0, isFile: false }),
+    },
+    pickedFiles,
+  }
+  const candidates = detectSourcesForFiles(pickedFiles)
+  attributePickedFiles(pickedInput, candidates)
+  const summaries = (
+    await Promise.all(candidates.map((id) => listSessionsForSource(id, pickedInput)))
+  ).flat()
+  expect(summaries.map((s) => s.sourceId)).toEqual(["oh-my-pi"])
+
+  const [imported] = await parseSessions(
+    summaries.map((s) => s.ref),
+    pickedInput
+  )
+  expect(imported?.session.branchSeed?.content).not.toContain("Old before clear")
+  expect(imported?.session.branchSeed?.content).toContain("Fresh after clear")
+  expect(imported?.session.importLossReport?.losses).toContainEqual(
+    expect.objectContaining({ path: "entries.reset_boundary" })
+  )
+
+  // Shared explicit session dir: plain Pi file is listed only by `pi`, never duplicated by `oh-my-pi`.
+  const sharedRoots = vendorRootsFromEnv("/home/u", {
+    PI_CODING_AGENT_SESSION_DIR: "/shared-sessions",
+  })
+  const plainPi = [
+    JSON.stringify({ ...header, id: "pi-plain" }),
+    JSON.stringify({
+      type: "message",
+      id: "p1",
+      parentId: null,
+      timestamp: "2026-11-18T10:00:01.000Z",
+      message: { role: "user", content: "Plain Pi" },
+    }),
+  ].join("\n")
+  const sharedInput: SessionScanInput = {
+    home: "/home/u",
+    roots: sharedRoots,
+    fs: {
+      exists: async (p) => p === "/shared-sessions",
+      readDir: async (p) => (p === "/shared-sessions" ? ["plain.jsonl"] : []),
+      readDirEntries: async (p) =>
+        p === "/shared-sessions" ? [{ name: "plain.jsonl", isFile: true }] : [],
+      readTextFile: async () => plainPi,
+      stat: async () => ({ size: plainPi.length, isFile: true }),
+    },
+  }
+  const sharedListed = (
+    await Promise.all(["pi", "oh-my-pi"].map((id) => listSessionsForSource(id, sharedInput)))
+  ).flat()
+  expect(sharedListed.map((s) => s.sourceId)).toEqual(["pi"])
+
+  // Empty init/mode-only OMP transcript produces no 0-message imported conversation.
+  const emptyOmp = [
+    JSON.stringify({ ...header, id: "omp-empty" }),
+    JSON.stringify({ type: "session_init", id: "init", parentId: null, task: "child" }),
+    JSON.stringify({ type: "mode_change", id: "mode", parentId: "init", mode: "plan" }),
+  ].join("\n")
+  const emptyParsed = await parseSessions(
+    [{ sourceId: "oh-my-pi", originalSessionId: "omp-empty", locator: "/omp/empty.jsonl" }],
+    {
+      home: "/home/u",
+      fs: {
+        exists: async () => false,
+        readDir: async () => [],
+        readTextFile: async () => emptyOmp,
+        stat: async () => ({ size: emptyOmp.length, isFile: true }),
+      },
+      pickedFiles: [{ name: "empty.jsonl", path: "/omp/empty.jsonl", content: emptyOmp }],
+    }
+  )
+  expect(emptyParsed).toEqual([])
 })

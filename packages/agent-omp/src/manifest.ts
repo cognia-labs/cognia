@@ -52,7 +52,7 @@ export const ompManifest: OmpIntegrationManifest = {
     migrationVendor: "oh-my-pi",
     vendorRootKeys: ["ompAgentDir", "ompSessionDir"],
     configRootKey: "ompAgentDir",
-    probeRootKeys: ["ompAgentDir"],
+    probeRootKeys: ["ompAgentDir", "ompSessionDir"],
     pluginEcosystem: null,
     subagentSourceId: "oh-my-pi",
     memoryAgentId: "oh-my-pi",

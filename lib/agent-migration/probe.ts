@@ -9,33 +9,41 @@ export interface ProbeVendorsDeps {
 }
 
 async function defaultDeps(): Promise<ProbeVendorsDeps> {
-  const [{ resolveVendorRoots }, { exists }, { readAgentConfig }] = await Promise.all([
-    import("@/lib/agent-roots"),
-    import("@/lib/file/file-operations"),
-    import("@/lib/native/agent-config"),
-  ])
+  const [{ resolveVendorRoots }, { exists }, { readAgentConfig }, { realSessionFs }] =
+    await Promise.all([
+      import("@/lib/agent-roots"),
+      import("@/lib/file/file-operations"),
+      import("@/lib/native/agent-config"),
+      import("@/lib/session-import/fs"),
+    ])
+  const sessionFs = realSessionFs()
   return {
     roots: resolveVendorRoots,
-    exists,
-    readAgentConfig: async (vendor) =>
-      vendor === "oh-my-pi" ? { exists: false, path: null } : readAgentConfig(vendor),
+    exists: async (path) => {
+      if (await exists(path).catch(() => false)) return true
+      return sessionFs.exists(path).catch(() => false)
+    },
+    readAgentConfig: (vendor) => readAgentConfig(vendor),
   }
 }
 
 export async function probeVendors(deps?: ProbeVendorsDeps): Promise<MigrationVendorProbe[]> {
   const resolved = deps ?? (await defaultDeps())
   const roots = await resolved.roots()
-  // The catalog's `probeRootKeys` are ordered and the first non-empty one wins,
-  // which is how OpenCode keeps preferring its data directory over its config
-  // directory. That preference used to be a `||` in a hand-written map.
-  const rootFor = (vendor: MigrationVendor): string => {
+  // The catalog's `probeRootKeys` are ordered and checked sequentially: the
+  // first existing directory wins (preserving OpenCode's data-dir preference
+  // without probing the fallback when the primary exists), while falling
+  // through to confined history roots on Tauri when general plugin-fs cannot
+  // stat an external config directory.
+  const rootsFor = (vendor: MigrationVendor): string[] => {
     const keys = probeRootKeysForMigrationVendor(vendor)
     const values = roots as unknown as Record<string, string | undefined>
+    const candidates: string[] = []
     for (const key of keys) {
       const value = values[key]
-      if (value) return value
+      if (value && !candidates.includes(value)) candidates.push(value)
     }
-    return ""
+    return candidates
   }
   return Promise.all(
     MIGRATION_VENDORS.map(async (vendor) => {
@@ -45,8 +53,13 @@ export async function probeVendors(deps?: ProbeVendorsDeps): Promise<MigrationVe
       } catch {
         // Directory probe still identifies installs whose config is absent.
       }
-      const root = rootFor(vendor)
-      const rootExists = root ? await resolved.exists(root).catch(() => false) : false
+      let rootExists = false
+      for (const root of rootsFor(vendor)) {
+        if (await resolved.exists(root).catch(() => false)) {
+          rootExists = true
+          break
+        }
+      }
       return {
         vendor,
         installed: config.exists || rootExists,

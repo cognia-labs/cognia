@@ -2,15 +2,21 @@
  * Oh My Pi (`oh-my-pi`) session-history source (#19).
  *
  * Reads OMP's JSONL DAG format (versions 1–3) stored under
- * `~/.omp/agent/sessions` (or `$PI_CODING_AGENT_SESSION_DIR` /
- * `$OMP_PROFILE` / `$PI_CONFIG_DIR` via `VendorRoots.ompSessionDir`).
+ * `~/.omp/agent/sessions`, XDG `$XDG_DATA_HOME/omp/[profiles/<p>/]sessions`
+ * (`~/.local/share/omp/...`), or `$PI_CODING_AGENT_SESSION_DIR` /
+ * `$OMP_PROFILE` / `$PI_CONFIG_DIR` via `VendorRoots`.
  *
  * Kept self-contained in `lib/session-import` without pulling in the
  * unregistered `@cognia/agent-omp` RPC package.
  */
 
 import type { ImportedConversation } from "@/lib/data/importers/types"
-import type { SessionLossEntry } from "@cognia/agent-config-types/canonical-session"
+import type {
+  CanonicalHistoryEvent,
+  CanonicalSessionGoal,
+  CanonicalSessionRelationKind,
+  SessionLossEntry,
+} from "@cognia/agent-config-types/canonical-session"
 import type {
   HistoryMessage,
   HistoryPart,
@@ -52,8 +58,23 @@ const OMP_DISTINCTIVE_TYPES = new Set([
   "mode_change",
   "reset_boundary",
   "session_init",
+  "model_usage",
 ])
-const OMP_DISTINCTIVE_ROLES = new Set(["bashExecution", "pythonExecution"])
+const OMP_DISTINCTIVE_ROLES = new Set([
+  "bashExecution",
+  "pythonExecution",
+  "custom",
+  "hookMessage",
+  "fileMention",
+])
+const SYSTEM_LIKE_MESSAGE_ROLES = new Set([
+  "custom",
+  "hookMessage",
+  "developer",
+  "branchSummary",
+  "compactionSummary",
+])
+const BLOB_SHA256_RE = /^blob:sha256:([0-9a-f]{64})$/i
 
 type RecordValue = Record<string, unknown>
 
@@ -71,7 +92,19 @@ function asTime(value: unknown, fallback = 0): number {
 }
 
 function asNum(value: unknown): number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0
+  return typeof value === "number" && Number.isFinite(value) && nOrZero(value) >= 0 ? value : 0
+}
+
+function nOrZero(value: number): number {
+  return value
+}
+
+function normalizeSep(path: string): string {
+  return path.replace(/\\/g, "/").replace(/\/+$/, "")
+}
+
+function isOmpNativePath(normalizedPath: string): boolean {
+  return /(?:^|\/)(?:\.omp|omp\/(?:sessions|profiles))(?:\/|$)/.test(normalizedPath)
 }
 
 function parseParentId(value: unknown): string | undefined {
@@ -83,6 +116,35 @@ function parseParentId(value: unknown): string | undefined {
     .pop()
     ?.replace(/\.jsonl$/i, "")
   return name?.includes("_") ? name.slice(name.lastIndexOf("_") + 1) : name
+}
+
+function resolveHeaderRelation(header: RecordValue): {
+  relationKind?: CanonicalSessionRelationKind
+  parentNativeSessionId?: string
+} {
+  const continuationParent = parseParentId(header.continuationOf)
+  if (continuationParent) {
+    return {
+      relationKind: "continuation",
+      parentNativeSessionId: continuationParent,
+    }
+  }
+  if (asStr(header.continuationOf)?.trim()) {
+    return {
+      relationKind: "continuation",
+      ...(parseParentId(header.parentSession)
+        ? { parentNativeSessionId: parseParentId(header.parentSession) }
+        : {}),
+    }
+  }
+  const forkParent = parseParentId(header.parentSession)
+  if (forkParent) {
+    return {
+      relationKind: "fork",
+      parentNativeSessionId: forkParent,
+    }
+  }
+  return {}
 }
 
 function parseUsage(value: unknown): HistoryUsage | undefined {
@@ -145,6 +207,29 @@ function parseOmpJsonl(content: string): ParsedFile {
   return { header, entries, title, corruptLines, version }
 }
 
+function hasOmpDistinctiveMarkers(parsed: ParsedFile): boolean {
+  if (
+    parsed.title !== undefined ||
+    "continuationOf" in parsed.header ||
+    "additionalDirectories" in parsed.header
+  ) {
+    return true
+  }
+  return parsed.entries.some((entry) => {
+    if (OMP_DISTINCTIVE_TYPES.has(asStr(entry.type) ?? "")) return true
+    if ("activeLeafId" in entry) return true
+    const msg = asRecord(entry.message)
+    if (OMP_DISTINCTIVE_ROLES.has(asStr(msg.role) ?? "")) return true
+    if (
+      Array.isArray(msg.content) &&
+      msg.content.some((block) => asStr(asRecord(block).data)?.startsWith("blob:") === true)
+    ) {
+      return true
+    }
+    return false
+  })
+}
+
 function extractTextFromContent(content: unknown): string {
   if (typeof content === "string") return content
   if (!Array.isArray(content)) return ""
@@ -157,6 +242,34 @@ function extractTextFromContent(content: unknown): string {
     .join("\n")
 }
 
+interface DagNode {
+  uuid: string
+  parentUuid: string | null
+  timestamp?: string
+  entry: RecordValue
+}
+
+function walkChain(leaf: DagNode | undefined, byId: ReadonlyMap<string, DagNode>): DagNode[] {
+  const chain: DagNode[] = []
+  const visited = new Set<string>()
+  let cur = leaf
+  while (cur && !visited.has(cur.uuid)) {
+    visited.add(cur.uuid)
+    chain.push(cur)
+    cur = cur.parentUuid ? byId.get(cur.parentUuid) : undefined
+  }
+  return chain.reverse()
+}
+
+/**
+ * Resolve active and alternate branches per upstream OMP `resolveActiveLeafId`
+ * (`packages/coding-agent/src/session/session-entries.ts`):
+ * - If the last entry carries `activeLeafId === null`, the active branch is empty.
+ * - If the last entry carries `activeLeafId: "<id>"` matching a known entry, that
+ *   entry (even an internal node) is the active leaf.
+ * - Otherwise fall back to `linearizeActiveLeaf` (newest timestamp, breaking ties
+ *   by last-appended order).
+ */
 function linearizeEntries(entries: RecordValue[]): {
   active: RecordValue[]
   alternateBranches: Array<{ leafId: string; entries: RecordValue[] }>
@@ -165,32 +278,42 @@ function linearizeEntries(entries: RecordValue[]): {
   if (!hasIds) {
     return { active: entries, alternateBranches: [] }
   }
-  const nodes = entries.map((e, i) => ({
+  const nodes: DagNode[] = entries.map((e, i) => ({
     uuid: asStr(e.id) ?? `line-${i}`,
     parentUuid: asStr(e.parentId) ?? null,
     timestamp: asStr(e.timestamp),
     entry: e,
   }))
-  const activeNodes = linearizeActiveLeaf(nodes)
-  const activeLeafId = activeNodes.at(-1)?.uuid
-
   const byId = new Map(nodes.map((n) => [n.uuid, n]))
+  const lastRaw = entries.at(-1)
+  let activeNodes: DagNode[]
+  let activeLeafId: string | null
+  if (lastRaw && "activeLeafId" in lastRaw) {
+    if (lastRaw.activeLeafId === null) {
+      activeNodes = []
+      activeLeafId = null
+    } else if (typeof lastRaw.activeLeafId === "string" && byId.has(lastRaw.activeLeafId)) {
+      const leaf = byId.get(lastRaw.activeLeafId)!
+      activeNodes = walkChain(leaf, byId)
+      activeLeafId = leaf.uuid
+    } else {
+      activeNodes = linearizeActiveLeaf(nodes)
+      activeLeafId = activeNodes.at(-1)?.uuid ?? null
+    }
+  } else {
+    activeNodes = linearizeActiveLeaf(nodes)
+    activeLeafId = activeNodes.at(-1)?.uuid ?? null
+  }
+
   const parents = new Set<string>()
   for (const n of nodes) {
     if (n.parentUuid && byId.has(n.parentUuid)) parents.add(n.parentUuid)
   }
   const alternateLeaves = nodes.filter((n) => !parents.has(n.uuid) && n.uuid !== activeLeafId)
-  const alternateBranches = alternateLeaves.map((leaf) => {
-    const chain: RecordValue[] = []
-    const visited = new Set<string>()
-    let cur: (typeof nodes)[number] | undefined = leaf
-    while (cur && !visited.has(cur.uuid)) {
-      visited.add(cur.uuid)
-      chain.push(cur.entry)
-      cur = cur.parentUuid ? byId.get(cur.parentUuid) : undefined
-    }
-    return { leafId: leaf.uuid, entries: chain.reverse() }
-  })
+  const alternateBranches = alternateLeaves.map((leaf) => ({
+    leafId: leaf.uuid,
+    entries: walkChain(leaf, byId).map((n) => n.entry),
+  }))
 
   return {
     active: activeNodes.map((n) => n.entry),
@@ -198,12 +321,78 @@ function linearizeEntries(entries: RecordValue[]): {
   }
 }
 
+function collectBlobDigests(content: string): Set<string> {
+  const digests = new Set<string>()
+  const pattern = /"blob:sha256:([0-9a-f]{64})"/gi
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(content)) !== null) {
+    digests.add(match[1]!.toLowerCase())
+  }
+  return digests
+}
+
+function candidateBlobDirs(locator: string, input: SessionScanInput): string[] {
+  const dirs: string[] = []
+  const push = (dir: string | undefined) => {
+    if (!dir) return
+    const norm = normalizeSep(dir)
+    if (norm && !dirs.includes(norm)) dirs.push(norm)
+  }
+  const normalizedLocator = normalizeSep(locator)
+  const sessionsMarker = "/sessions/"
+  const idx = normalizedLocator.lastIndexOf(sessionsMarker)
+  if (idx > 0) {
+    const parent = normalizedLocator.slice(0, idx)
+    push(joinPath(parent, "blobs"))
+    const profileIdx = parent.lastIndexOf("/profiles/")
+    if (profileIdx > 0) push(joinPath(parent.slice(0, profileIdx), "blobs"))
+  }
+  if (input.roots?.ompSessionDir) {
+    const ompSess = normalizeSep(input.roots.ompSessionDir)
+    if (ompSess.endsWith("/sessions")) {
+      const parent = ompSess.slice(0, -"/sessions".length)
+      push(joinPath(parent, "blobs"))
+      const profileIdx = parent.lastIndexOf("/profiles/")
+      if (profileIdx > 0) push(joinPath(parent.slice(0, profileIdx), "blobs"))
+    }
+  }
+  if (input.roots?.ompAgentDir) push(joinPath(input.roots.ompAgentDir, "blobs"))
+  if (input.home) {
+    push(joinPath(input.home, ".local/share/omp/blobs"))
+    push(joinPath(input.home, ".omp/agent/blobs"))
+  }
+  return dirs
+}
+
+async function resolveExternalBlobs(
+  content: string,
+  locator: string,
+  input: SessionScanInput
+): Promise<ReadonlyMap<string, string>> {
+  const resolved = new Map<string, string>()
+  if (!input.fs.readBlobBase64) return resolved
+  const digests = collectBlobDigests(content)
+  if (digests.size === 0) return resolved
+  const dirs = candidateBlobDirs(locator, input)
+  for (const digest of digests) {
+    for (const dir of dirs) {
+      const base64 = await input.fs.readBlobBase64(joinPath(dir, digest)).catch(() => null)
+      if (base64) {
+        resolved.set(`blob:sha256:${digest}`, base64)
+        break
+      }
+    }
+  }
+  return resolved
+}
+
 function buildBranchSession(
   header: RecordValue,
   branchEntries: RecordValue[],
   fileTitle: string | undefined,
   corruptLines: number,
-  fallbackId: string
+  fallbackId: string,
+  blobs?: ReadonlyMap<string, string>
 ): ParsedHistorySession {
   const losses: SessionLossEntry[] = []
   if (corruptLines > 0) {
@@ -213,13 +402,77 @@ function buildBranchSession(
       detail: `Skipped ${corruptLines} unreadable JSONL line(s).`,
     })
   }
+  const additionalDirs = Array.isArray(header.additionalDirectories)
+    ? header.additionalDirectories.filter(
+        (dir): dir is string => typeof dir === "string" && dir.trim().length > 0
+      )
+    : []
+  if (additionalDirs.length > 0) {
+    losses.push({
+      path: "header.additionalDirectories",
+      kind: "dropped",
+      detail: `Single-root session model omitted ${additionalDirs.length} additional workspace director${additionalDirs.length === 1 ? "y" : "ies"}: ${additionalDirs.join(", ")}.`,
+    })
+  }
 
   const createdAt = asTime(header.timestamp)
   let updatedAt = createdAt
   let model = asStr(header.model)
   let currentTitle = fileTitle ?? asStr(header.title)
   const messages: HistoryMessage[] = []
+  const history: CanonicalHistoryEvent[] = []
+  const goals: CanonicalSessionGoal[] = []
   const pendingTools = new Map<string, HistoryToolPart>()
+  let sawSessionInit = false
+  let droppedModeChanges = 0
+  let resetBoundariesCount = 0
+  let resetClearedMessages = 0
+
+  const resolveImageBlock = (block: RecordValue): HistoryPart | null => {
+    const rawData = asStr(block.data)
+    if (!rawData) return null
+    const mimeType = asStr(block.mimeType) ?? "image/png"
+    if (rawData.startsWith("blob:")) {
+      const normalizedRef = BLOB_SHA256_RE.test(rawData) ? rawData.toLowerCase() : rawData
+      const resolvedBase64 = blobs?.get(normalizedRef) ?? blobs?.get(rawData)
+      if (!resolvedBase64) {
+        losses.push({
+          path: "entries.image.blob",
+          kind: "dropped",
+          detail: `Externalized oh-my-pi image (${rawData.slice(0, 28)}…) could not be resolved from the blob store.`,
+        })
+        return null
+      }
+      return historyFile({
+        url: `data:${mimeType};base64,${resolvedBase64}`,
+        mediaType: mimeType,
+        filename: asStr(block.name) ?? "image",
+      })
+    }
+    return historyFile({
+      url: rawData.startsWith("data:") ? rawData : `data:${mimeType};base64,${rawData}`,
+      mediaType: mimeType,
+      filename: asStr(block.name) ?? "image",
+    })
+  }
+
+  const extractContentParts = (content: unknown): HistoryPart[] => {
+    if (typeof content === "string") {
+      return content ? [historyText(content)] : []
+    }
+    if (!Array.isArray(content)) return []
+    const parts: HistoryPart[] = []
+    for (const raw of content) {
+      const block = asRecord(raw)
+      if (block.type === "text" && typeof block.text === "string" && block.text) {
+        parts.push(historyText(block.text))
+      } else if (block.type === "image") {
+        const imagePart = resolveImageBlock(block)
+        if (imagePart) parts.push(imagePart)
+      }
+    }
+    return parts
+  }
 
   for (const entry of branchEntries) {
     const ts = asTime(entry.timestamp, updatedAt)
@@ -235,6 +488,64 @@ function buildBranchSession(
       if (modelId) model = provider ? `${provider}/${modelId}` : modelId
       continue
     }
+    if (entry.type === "reset_boundary") {
+      resetBoundariesCount++
+      for (const prior of messages) {
+        if (prior.annotations?.contextCleared !== true) {
+          prior.annotations = { ...prior.annotations, contextCleared: true }
+          resetClearedMessages++
+        }
+      }
+      history.push({
+        historyId: asStr(entry.id) ?? `reset-${history.length}`,
+        kind: "rewind",
+        ...(asStr(entry.timestamp) ? { at: asStr(entry.timestamp) } : {}),
+        summary: "Context cleared (/clear)",
+      })
+      continue
+    }
+    if (entry.type === "session_init") {
+      sawSessionInit = true
+      losses.push({
+        path: "entries.session_init",
+        kind: "dropped",
+        detail: "Subagent session_init systemPrompt/tool metadata is not a visible chat turn.",
+      })
+      continue
+    }
+    if (entry.type === "mode_change") {
+      const goal = asRecord(asRecord(entry.data).goal)
+      if (typeof goal.objective === "string" && typeof goal.id === "string") {
+        const status =
+          goal.status === "complete"
+            ? "completed"
+            : goal.status === "dropped"
+              ? "cancelled"
+              : goal.status === "paused" || goal.status === "budget-limited"
+                ? "blocked"
+                : "active"
+        const item: CanonicalSessionGoal = {
+          goalId: goal.id,
+          description: goal.objective,
+          status,
+          updatedAt: new Date(asTime(goal.updatedAt, ts)).toISOString(),
+        }
+        const existingIdx = goals.findIndex((g) => g.goalId === goal.id)
+        if (existingIdx < 0) goals.push(item)
+        else goals[existingIdx] = item
+      } else {
+        droppedModeChanges++
+      }
+      continue
+    }
+    if (entry.type === "custom") {
+      losses.push({
+        path: `entries.custom.${asStr(entry.customType) ?? "state"}`,
+        kind: "dropped",
+        detail: "Extension state entry is not a visible chat turn.",
+      })
+      continue
+    }
     if (entry.type === "compaction") {
       const summary = asStr(entry.summary)
       if (summary) {
@@ -244,6 +555,13 @@ function buildBranchSession(
           parts: [historyText(`[Compaction summary]\n${summary}`)],
         })
       }
+      history.push({
+        historyId: asStr(entry.id) ?? `compaction-${history.length}`,
+        kind: "compaction",
+        ...(asStr(entry.timestamp) ? { at: asStr(entry.timestamp) } : {}),
+        ...(summary ? { summary } : {}),
+        ...(asStr(entry.firstKeptEntryId) ? { toTurnId: asStr(entry.firstKeptEntryId) } : {}),
+      })
       continue
     }
     if (entry.type === "branch_summary") {
@@ -258,12 +576,20 @@ function buildBranchSession(
       continue
     }
     if (entry.type === "custom_message") {
-      const text = extractTextFromContent(entry.content)
-      if (text) {
+      if (entry.display === false) {
+        losses.push({
+          path: "entries.custom_message",
+          kind: "dropped",
+          detail: `Omitted hidden extension custom_message (${asStr(entry.customType) ?? "custom"}) with display=false from visible chat turns.`,
+        })
+        continue
+      }
+      const parts = extractContentParts(entry.content)
+      if (parts.length > 0) {
         messages.push({
-          role: "user",
+          role: entry.attribution === "user" ? "user" : "system",
           createdAt: ts,
-          parts: [historyText(text)],
+          parts,
         })
       }
       continue
@@ -277,12 +603,32 @@ function buildBranchSession(
 
     if (role === "toolResult") {
       const callId = asStr(msg.toolCallId) ?? asStr(msg.id)
-      const output = stringifyToolResult(msg.content ?? msg.output ?? "")
+      const contentParts = Array.isArray(msg.content) ? extractContentParts(msg.content) : []
+      const textOutput = Array.isArray(msg.content)
+        ? contentParts
+            .filter((part): part is Extract<HistoryPart, { type: "text" }> => part.type === "text")
+            .map((part) => part.text)
+            .join("\n")
+        : stringifyToolResult(msg.content ?? msg.output ?? "")
+      const attachments = contentParts.filter((part) => part.type === "file")
       const isError = msg.isError === true
       const existing = callId ? pendingTools.get(callId) : undefined
       if (existing) {
-        existing.result = isError ? { ok: false, errorText: output } : { ok: true, output }
+        existing.result = isError
+          ? { ok: false, errorText: textOutput }
+          : { ok: true, output: textOutput }
         existing.status = isError ? "failed" : "completed"
+      } else if (textOutput || attachments.length > 0) {
+        messages.push({
+          role: "assistant",
+          createdAt: msgTs,
+          parts: [...(textOutput ? [historyText(textOutput)] : []), ...attachments],
+        })
+        losses.push({
+          path: "entries.toolResult",
+          kind: "approximated",
+          detail: "Orphan toolResult rendered as assistant output.",
+        })
       }
       continue
     }
@@ -301,33 +647,43 @@ function buildBranchSession(
           : { ok: true, output },
         status: isError ? "failed" : "completed",
       })
-      messages.push({ role: "assistant", createdAt: msgTs, parts: [toolPart] })
+      const imageParts = Array.isArray(msg.images)
+        ? msg.images
+            .map((raw) => resolveImageBlock(asRecord(raw)))
+            .filter((part): part is HistoryPart => part !== null)
+        : []
+      messages.push({ role: "assistant", createdAt: msgTs, parts: [toolPart, ...imageParts] })
+      continue
+    }
+
+    if (role === "fileMention") {
+      const files = Array.isArray(msg.files) ? msg.files : []
+      for (const rawFile of files) {
+        const file = asRecord(rawFile)
+        const parts: HistoryPart[] = []
+        const text = asStr(file.content) ?? (asStr(file.path) ? `[File: ${asStr(file.path)}]` : "")
+        if (text) parts.push(historyText(text))
+        if (file.image) {
+          const img = resolveImageBlock(asRecord(file.image))
+          if (img) parts.push(img)
+        }
+        if (parts.length > 0) {
+          messages.push({ role: "system", createdAt: msgTs, parts })
+        }
+      }
+      continue
+    }
+
+    if (role && SYSTEM_LIKE_MESSAGE_ROLES.has(role)) {
+      const parts = extractContentParts(msg.content ?? msg.summary)
+      if (parts.length > 0) {
+        messages.push({ role: "system", createdAt: msgTs, parts })
+      }
       continue
     }
 
     if (role === "user") {
-      const parts: HistoryPart[] = []
-      if (typeof msg.content === "string") {
-        if (msg.content) parts.push(historyText(msg.content))
-      } else if (Array.isArray(msg.content)) {
-        for (const raw of msg.content) {
-          const block = asRecord(raw)
-          if (block.type === "text" && typeof block.text === "string" && block.text) {
-            parts.push(historyText(block.text))
-          } else if (block.type === "image" && typeof block.data === "string") {
-            const mimeType = asStr(block.mimeType) ?? "image/png"
-            parts.push(
-              historyFile({
-                url: block.data.startsWith("data:")
-                  ? block.data
-                  : `data:${mimeType};base64,${block.data}`,
-                mediaType: mimeType,
-                filename: asStr(block.name) ?? "image",
-              })
-            )
-          }
-        }
-      }
+      const parts = extractContentParts(msg.content)
       if (parts.length > 0) {
         messages.push({ role: "user", createdAt: msgTs, parts })
       }
@@ -337,7 +693,7 @@ function buildBranchSession(
     if (role === "assistant") {
       const msgModel = asStr(msg.model)
       const msgProvider = asStr(msg.provider)
-      if (msgModel) model = msgProvider ? `${msgProvider}/${msgModel}` : msgModel
+      if (msgModel) model = msgProvider ? `${providerPrefix(msgProvider, msgModel)}` : msgModel
 
       const parts: HistoryPart[] = []
       if (typeof msg.content === "string") {
@@ -358,6 +714,9 @@ function buildBranchSession(
             })
             pendingTools.set(callId, toolPart)
             parts.push(toolPart)
+          } else if (block.type === "image") {
+            const imagePart = resolveImageBlock(block)
+            if (imagePart) parts.push(imagePart)
           }
         }
       }
@@ -371,16 +730,48 @@ function buildBranchSession(
           ...(usage ? { usage } : {}),
         })
       }
+      continue
     }
+
+    if (role) {
+      losses.push({
+        path: `entries.message.${role}`,
+        kind: "dropped",
+        detail: `Unmapped oh-my-pi message role "${role}" omitted.`,
+      })
+    }
+  }
+
+  if (resetBoundariesCount > 0) {
+    losses.push({
+      path: "entries.reset_boundary",
+      kind: "approximated",
+      detail: `Excluded ${resetClearedMessages} pre-clear message(s) across ${resetBoundariesCount} /clear reset boundar${resetBoundariesCount === 1 ? "y" : "ies"} from continuation context while retaining them in the transcript.`,
+    })
+  }
+  if (droppedModeChanges > 0 && messages.length === 0) {
+    losses.push({
+      path: "entries.mode_change",
+      kind: "dropped",
+      detail: `Omitted ${droppedModeChanges} mode_change metadata record(s) from empty transcript.`,
+    })
   }
 
   const firstUserText =
     messages
+      .find((m) => m.role === "user" && m.annotations?.contextCleared !== true)
+      ?.parts.map((p) => (p.type === "text" ? p.text : ""))
+      .join(" ") ||
+    messages
       .find((m) => m.role === "user")
       ?.parts.map((p) => (p.type === "text" ? p.text : ""))
-      .join(" ") ?? ""
+      .join(" ") ||
+    ""
 
-  const parentNativeSessionId = parseParentId(header.parentSession)
+  const headerRelation = resolveHeaderRelation(header)
+  const relationKind =
+    headerRelation.relationKind ?? (sawSessionInit ? ("subagent" as const) : undefined)
+  const parentNativeSessionId = headerRelation.parentNativeSessionId
 
   return {
     sourceId: OH_MY_PI_SOURCE_ID,
@@ -391,21 +782,58 @@ function buildBranchSession(
     createdAt,
     updatedAt,
     messages,
-    goals: [],
+    goals,
     plans: [],
     tasks: [],
-    history: [],
+    history,
     interAgentMessages: [],
     recordedEvents: [],
     losses,
     sourceVersion: String(header.version ?? 1),
-    ...(parentNativeSessionId ? { parentNativeSessionId, relationKind: "fork" as const } : {}),
+    ...(relationKind ? { relationKind } : {}),
+    ...(parentNativeSessionId ? { parentNativeSessionId } : {}),
   }
 }
 
-export function summarizeOhMyPiFile(content: string, locator: string): SessionSummary | null {
+function providerPrefix(provider: string, modelId: string): string {
+  return modelId.startsWith(`${provider}/`) ? modelId : `${provider}/${modelId}`
+}
+
+function countVisibleSummaryEntry(entry: RecordValue): number {
+  if (entry.type === "compaction" || entry.type === "branch_summary") {
+    return asStr(entry.summary) ? 1 : 0
+  }
+  if (entry.type === "custom_message") {
+    if (entry.display === false) return 0
+    return extractTextFromContent(entry.content) || Array.isArray(entry.content) ? 1 : 0
+  }
+  if (entry.type !== "message") return 0
+  const msg = asRecord(entry.message)
+  const role = asStr(msg.role)
+  if (!role || role === "toolResult") return 0
+  if (role === "bashExecution" || role === "pythonExecution") return 1
+  if (role === "fileMention") {
+    return Array.isArray(msg.files) ? msg.files.length : 0
+  }
+  if (role === "user" || role === "assistant" || SYSTEM_LIKE_MESSAGE_ROLES.has(role)) {
+    if (role === "assistant" && parseUsage(msg.usage)) return 1
+    const content = msg.content ?? msg.summary
+    if (typeof content === "string") return content.length > 0 ? 1 : 0
+    if (Array.isArray(content)) return content.length > 0 ? 1 : 0
+  }
+  return 0
+}
+
+export function summarizeOhMyPiFile(
+  content: string,
+  locator: string,
+  options?: { requireDistinctive?: boolean }
+): SessionSummary | null {
   try {
     const parsed = parseOmpJsonl(content)
+    if (options?.requireDistinctive && !hasOmpDistinctiveMarkers(parsed)) {
+      return null
+    }
     const { active } = linearizeEntries(parsed.entries)
     let first = ""
     let messageCount = 0
@@ -417,21 +845,16 @@ export function summarizeOhMyPiFile(content: string, locator: string): SessionSu
       if (entry.type === "title_change" && parsed.title === undefined) {
         currentTitle = asStr(entry.title) ?? currentTitle
       }
+      messageCount += countVisibleSummaryEntry(entry)
       const msg = asRecord(entry.message)
-      if (
-        entry.type === "custom_message" ||
-        entry.type === "compaction" ||
-        entry.type === "branch_summary" ||
-        (entry.type === "message" && msg.role !== "toolResult")
-      ) {
-        messageCount++
-      }
-      if (!first && msg.role === "user") {
+      if (!first && entry.type === "message" && msg.role === "user") {
         first = extractTextFromContent(msg.content)
       }
     }
 
-    const parentNativeSessionId = parseParentId(parsed.header.parentSession)
+    if (messageCount === 0) return null
+
+    const headerRelation = resolveHeaderRelation(parsed.header)
     return historySummaryToSessionSummary(
       {
         sourceId: OH_MY_PI_SOURCE_ID,
@@ -441,7 +864,10 @@ export function summarizeOhMyPiFile(content: string, locator: string): SessionSu
         updatedAt,
         ...(asStr(parsed.header.cwd) ? { cwd: asStr(parsed.header.cwd) } : {}),
         sourceVersion: String(parsed.header.version ?? 1),
-        ...(parentNativeSessionId ? { parentNativeSessionId, relationKind: "fork" as const } : {}),
+        ...(headerRelation.relationKind ? { relationKind: headerRelation.relationKind } : {}),
+        ...(headerRelation.parentNativeSessionId
+          ? { parentNativeSessionId: headerRelation.parentNativeSessionId }
+          : {}),
       },
       locator
     )
@@ -460,14 +886,7 @@ export function detectOhMyPiSession(files: readonly PickedSessionFile[]): Sessio
     if (normalized.includes("/.pi/")) continue
     try {
       const parsed = parseOmpJsonl(file.content)
-      const isOmpDistinctive =
-        parsed.title !== undefined ||
-        parsed.entries.some(
-          (e) =>
-            OMP_DISTINCTIVE_TYPES.has(asStr(e.type) ?? "") ||
-            OMP_DISTINCTIVE_ROLES.has(asStr(asRecord(e.message).role) ?? "")
-        )
-      if (normalized.includes("/.omp/") || isOmpDistinctive) native++
+      if (isOmpNativePath(normalized) || hasOmpDistinctiveMarkers(parsed)) native++
       else ambiguous++
     } catch {
       /* Not an OMP JSONL transcript. */
@@ -492,9 +911,23 @@ function ohMyPiResumeBinding(parsed: ParsedHistorySession) {
   }
 }
 
+function attachCanonicalState(
+  session: ImportedConversation["session"],
+  parsed: ParsedHistorySession
+): void {
+  if (parsed.goals.length > 0 || parsed.history.length > 0) {
+    session.importCanonicalState = {
+      ...session.importCanonicalState,
+      ...(parsed.goals.length > 0 ? { goals: parsed.goals } : {}),
+      ...(parsed.history.length > 0 ? { history: parsed.history } : {}),
+    }
+  }
+}
+
 function ohMyPiConversation(
   ref: SessionRef,
-  content: string
+  content: string,
+  blobs?: ReadonlyMap<string, string>
 ): { conversation: ImportedConversation; losses: Map<string, SessionLossEntry[]> } {
   const parsed = parseOmpJsonl(content)
   const { active, alternateBranches } = linearizeEntries(parsed.entries)
@@ -503,12 +936,14 @@ function ohMyPiConversation(
     active,
     parsed.title,
     parsed.corruptLines,
-    ref.originalSessionId
+    ref.originalSessionId,
+    blobs
   )
   const sessionId = importedSessionId(OH_MY_PI_SOURCE_ID, main.originalSessionId)
   const losses = new Map<string, SessionLossEntry[]>([[sessionId, main.losses]])
 
   const messages = historyMessagesToStored(sessionId, main.messages)
+  const seedMessages = messages.filter((message) => message.metadata?.contextCleared !== true)
   const session = buildSession({
     id: sessionId,
     title: main.title,
@@ -516,14 +951,16 @@ function ohMyPiConversation(
     ...(main.cwd ? { workingDir: main.cwd } : {}),
     createdAt: main.createdAt,
     updatedAt: main.updatedAt,
-    seedMessages: messages,
+    seedMessages,
   })
   session.importRuntimeBinding = ohMyPiResumeBinding(main)
-  if (main.relationKind === "fork") {
+  attachCanonicalState(session, main)
+  if (main.relationKind) {
     session.importRelation = {
-      kind: "fork",
+      kind: main.relationKind,
       ...(main.parentNativeSessionId ? { parentNativeSessionId: main.parentNativeSessionId } : {}),
     }
+    if (main.relationKind === "subagent") session.kind = "subagent"
   }
 
   const nested: ImportedConversation[] = []
@@ -534,9 +971,23 @@ function ohMyPiConversation(
       branch.entries,
       parsed.title,
       0,
-      `${main.originalSessionId}:branch:${branch.leafId}`
+      `${main.originalSessionId}:branch:${branch.leafId}`,
+      blobs
     )
+    if (branchParsed.messages.length === 0 && branchParsed.goals.length === 0) continue
+    // OMP ACP session/load, session/resume, and session/fork address only the
+    // file's active leaf (`header.id`), never an archived `leafId`. Leave
+    // `importRuntimeBinding` unset so archived branches continue contextually
+    // via `branchSeed` instead of silently resuming the active branch.
+    branchParsed.losses.push({
+      path: "runtimeBinding.leafId",
+      kind: "approximated",
+      detail: `Archived branch leaf "${branch.leafId}" cannot be addressed over ACP session resume; continuation uses transcript context.`,
+    })
     const branchMessages = historyMessagesToStored(branchSessionId, branchParsed.messages)
+    const branchSeedMessages = branchMessages.filter(
+      (message) => message.metadata?.contextCleared !== true
+    )
     const branchSession = buildSession({
       id: branchSessionId,
       title: branchParsed.title,
@@ -544,14 +995,14 @@ function ohMyPiConversation(
       ...(branchParsed.cwd ? { workingDir: branchParsed.cwd } : {}),
       createdAt: branchParsed.createdAt,
       updatedAt: branchParsed.updatedAt,
-      seedMessages: branchMessages,
+      seedMessages: branchSeedMessages,
     })
     branchSession.parentSessionId = sessionId
     branchSession.importRelation = {
       kind: "branch",
       parentNativeSessionId: main.originalSessionId,
     }
-    branchSession.importRuntimeBinding = ohMyPiResumeBinding(branchParsed)
+    attachCanonicalState(branchSession, branchParsed)
     nested.push({ session: branchSession, messages: branchMessages })
     losses.set(branchSessionId, branchParsed.losses)
   }
@@ -562,8 +1013,12 @@ function ohMyPiConversation(
   }
 }
 
-export function parseOhMyPiSession(ref: SessionRef, content: string): ImportedConversation {
-  return ohMyPiConversation(ref, content).conversation
+export function parseOhMyPiSession(
+  ref: SessionRef,
+  content: string,
+  blobs?: ReadonlyMap<string, string>
+): ImportedConversation {
+  return ohMyPiConversation(ref, content, blobs).conversation
 }
 
 /** Import-only structured codec (no materialize; reverse replay is not declared). */
@@ -586,8 +1041,31 @@ export const ohMyPiSessionSource: AgentSessionSourceAdapter = {
   acceptedExtensions: [".jsonl"],
 
   scanRoots(home, roots) {
-    const sessions = roots?.ompSessionDir || (home ? joinPath(home, ".omp/agent/sessions") : "")
-    return sessions ? [sessions] : []
+    const out: string[] = []
+    const push = (candidate: string | undefined) => {
+      if (!candidate) return
+      const trimmed = candidate.replace(/[\\/]+$/, "")
+      if (trimmed && !out.includes(trimmed)) out.push(trimmed)
+    }
+    const sharedExplicitOverride = Boolean(
+      roots?.ompSessionDir &&
+      roots.piSessionDir &&
+      normalizeSep(roots.ompSessionDir) === normalizeSep(roots.piSessionDir)
+    )
+    push(roots?.ompSessionDir || (home ? joinPath(home, ".omp/agent/sessions") : ""))
+    if (!sharedExplicitOverride && roots?.ompAgentDir) {
+      push(joinPath(roots.ompAgentDir, "sessions"))
+    }
+    if (!sharedExplicitOverride && home) {
+      const normAgent = roots?.ompAgentDir ? normalizeSep(roots.ompAgentDir) : ""
+      const profileMatch = normAgent.match(/\/profiles\/([^/]+)\/agent$/)
+      if (profileMatch?.[1]) {
+        push(joinPath(home, `.local/share/omp/profiles/${profileMatch[1]}/sessions`))
+      } else if (!roots || normAgent === normalizeSep(joinPath(home, ".omp/agent"))) {
+        push(joinPath(home, ".local/share/omp/sessions"))
+      }
+    }
+    return out
   },
 
   detect(files: PickedSessionFile[]): SessionDetectVerdict {
@@ -595,20 +1073,33 @@ export const ohMyPiSessionSource: AgentSessionSourceAdapter = {
   },
 
   async listSessions(input: SessionScanInput): Promise<SessionSummary[]> {
+    const sharedPiRoot = input.roots?.piSessionDir ? normalizeSep(input.roots.piSessionDir) : ""
     return scanFileSummaries(
       input,
       this.scanRoots(input.home, input.roots),
       (path) => path.endsWith(".jsonl"),
-      summarizeOhMyPiFile
+      (content, locator) => {
+        const normLocator = normalizeSep(locator)
+        const inSharedPiRoot = Boolean(
+          !input.pickedFiles &&
+          sharedPiRoot &&
+          (normLocator === sharedPiRoot || normLocator.startsWith(`${sharedPiRoot}/`))
+        )
+        return summarizeOhMyPiFile(content, locator, { requireDistinctive: inSharedPiRoot })
+      }
     )
   },
 
   async parseSession(ref: SessionRef, input: SessionScanInput): Promise<ImportedConversation> {
-    return parseOhMyPiSession(ref, await readFile(input, ref.locator))
+    const content = await readFile(input, ref.locator)
+    const blobs = await resolveExternalBlobs(content, ref.locator, input)
+    return parseOhMyPiSession(ref, content, blobs)
   },
 
   async parseGraph(ref: SessionRef, input: SessionScanInput) {
-    const { conversation, losses } = ohMyPiConversation(ref, await readFile(input, ref.locator))
+    const content = await readFile(input, ref.locator)
+    const blobs = await resolveExternalBlobs(content, ref.locator, input)
+    const { conversation, losses } = ohMyPiConversation(ref, content, blobs)
     const graph = buildImportedSessionGraph(conversation, {
       sourceRuntime: this.id,
       sourceVersion: this.verifiedVersion,
@@ -623,6 +1114,6 @@ export const ohMyPiSessionSource: AgentSessionSourceAdapter = {
     return graph
   },
 
-  summarizeFile: summarizeOhMyPiFile,
+  summarizeFile: (content, locator) => summarizeOhMyPiFile(content, locator),
   codec: ohMyPiCodec,
 }

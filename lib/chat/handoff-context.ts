@@ -3,7 +3,19 @@ import type { UIMessage } from "ai"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import { serializeHandoffParts } from "./export-handoff-to-cli"
 
-type HandoffMessage = Pick<UIMessage, "id" | "role" | "parts">
+type HandoffMessage = Pick<UIMessage, "id" | "role" | "parts"> & {
+  metadata?: unknown
+}
+
+function isContextClearedMessage(message: HandoffMessage): boolean {
+  const meta = message.metadata
+  return Boolean(
+    meta &&
+    typeof meta === "object" &&
+    !Array.isArray(meta) &&
+    (meta as Record<string, unknown>).contextCleared === true
+  )
+}
 export interface HandoffContextLoss {
   messageId: string
   kind: string
@@ -82,7 +94,8 @@ export function buildHandoffContext(
 ): HandoffContext {
   const max = options.maxChars ?? DEFAULT_BUDGET
   if (!Number.isFinite(max) || max < 128) throw new Error("handoff_context_budget_too_small")
-  const { blocks, losses } = project(messages)
+  const visibleMessages = messages.filter((message) => !isContextClearedMessage(message))
+  const { blocks, losses } = project(visibleMessages)
   if (!blocks.length && options.state === undefined && !options.summary)
     return { text: "", losses, omittedMessageIds: [] }
   const prefix = [NOTICE]
@@ -120,7 +133,7 @@ export function buildHandoffContext(
   // Reserve the notice before choosing messages; never cut a tool result into an apparent success.
   let remaining = max - [...prefix, lossNotice, budgetNotice].filter(Boolean).join("\n\n").length
   const kept = new Set<number>()
-  const firstUser = messages.findIndex((message) => message.role === "user")
+  const firstUser = visibleMessages.findIndex((message) => message.role === "user")
   const order = [firstUser, ...blocks.map((_, index) => index).reverse()].filter(
     (index) => index >= 0
   )
@@ -156,10 +169,11 @@ export async function prepareHandoffContext(
   messages: readonly HandoffMessage[],
   options: HandoffContextOptions & { client?: LlmClient | null; signal?: AbortSignal } = {}
 ): Promise<HandoffContext> {
-  const initial = buildHandoffContext(messages, options)
+  const visibleMessages = messages.filter((message) => !isContextClearedMessage(message))
+  const initial = buildHandoffContext(visibleMessages, options)
   if (!initial.losses.some((loss) => loss.kind === "budget")) return initial
   const { summarizeMaterial } = await import("@/lib/ai/generation/summarize-material")
-  const { blocks } = project(messages)
+  const { blocks } = project(visibleMessages)
   const outcome = await summarizeMaterial({
     segments: [
       ...blocks.map((block) => block.text),
@@ -171,5 +185,5 @@ export async function prepareHandoffContext(
   })
   if (outcome.kind !== "summary")
     throw new Error(`handoff_context_summary_unavailable:${outcome.reason}`)
-  return buildHandoffContext(messages, { ...options, summary: outcome.text })
+  return buildHandoffContext(visibleMessages, { ...options, summary: outcome.text })
 }

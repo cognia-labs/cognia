@@ -285,11 +285,15 @@ async function parseRefConversations(
           recordedEvents: _events,
           ...state
         } = target.importCanonicalState
-        const context = buildHandoffContext(node.conversation.messages, {
+        const activeMessages = node.conversation.messages.filter(
+          (message) => message.metadata?.contextCleared !== true
+        )
+        const context = buildHandoffContext(activeMessages, {
           maxChars: 12_000,
           state: Object.values(state).some((entries) => entries?.length) ? state : undefined,
         })
         if (context.text) target.branchSeed = { kind: "transcript", content: context.text }
+        else target.branchSeed = undefined
         for (const loss of context.losses) {
           node.loss.losses.push({
             path: `continuation.${loss.messageId}`,
@@ -343,11 +347,26 @@ async function parseRefConversations(
       if (header.lifecycle) target.importLifecycle = header.lifecycle
     }
 
-    // Graph nodes are meaningful even with no chat turns: a background task can
-    // be pending/failed and carry only lifecycle/task/checkpoint state. Flat
-    // legacy plugins keep the old empty-transcript filter.
+    // Graph nodes are meaningful even with no chat turns when a background task
+    // is pending/failed and carries lifecycle/task/plan/goal/checkpoint state.
+    // Empty initialization/mode-only nodes with neither turns nor structured
+    // task/lifecycle state are excluded so zero-message ghost sessions are not
+    // created while still preserving canonical loss projections.
+    const hasGraphState = (conversation: ImportedConversation) => {
+      const s = conversation.session
+      const state = s.importCanonicalState
+      return Boolean(
+        s.importLifecycle ||
+        state?.tasks?.length ||
+        state?.plans?.length ||
+        state?.goals?.length ||
+        state?.checkpoints?.length
+      )
+    }
     const importable = richGraph
-      ? conversations
+      ? conversations.filter(
+          (conversation) => conversation.messages.length > 0 || hasGraphState(conversation)
+        )
       : conversations.filter((conversation) => conversation.messages.length > 0)
     if (importable.length === 0) return { conversations: [], canonicalNodes, parsed: true }
     return {

@@ -38,7 +38,10 @@ function isConversationBranch(session: ChatSession): boolean {
   if (session.importTombstonedAt || session.visibility === "embedded" || session.attachedChild) {
     return false
   }
-  return !session.importRelation || ["branch", "fork"].includes(session.importRelation.kind)
+  return (
+    !session.importRelation ||
+    ["branch", "continuation", "fork"].includes(session.importRelation.kind)
+  )
 }
 
 export function BranchChildrenChip({

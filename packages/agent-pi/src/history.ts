@@ -615,8 +615,60 @@ export function readPiSession(content: string, fallbackSessionId: string): Parse
 // Summaries and detection
 // ============================================================================
 
+const OMP_ONLY_ENTRY_TYPES = new Set([
+  "title",
+  "title_change",
+  "mode_change",
+  "reset_boundary",
+  "session_init",
+  "model_usage",
+])
+const OMP_ONLY_MESSAGE_ROLES = new Set(["pythonExecution", "custom", "hookMessage", "fileMention"])
+
+function isOmpNativePath(normalizedPath: string): boolean {
+  return /(?:^|\/)(?:\.omp|omp\/(?:sessions|profiles))(?:\/|$)/.test(normalizedPath)
+}
+
+function hasOmpOnlyRecord(content: string): boolean {
+  for (const line of content.split("\n")) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    try {
+      const row = JSON.parse(trimmed) as Record<string, unknown>
+      if (!row || typeof row !== "object" || Array.isArray(row)) continue
+      if (typeof row.type === "string" && OMP_ONLY_ENTRY_TYPES.has(row.type)) return true
+      if ("activeLeafId" in row) return true
+      if (row.type === "session" && ("continuationOf" in row || "additionalDirectories" in row)) {
+        return true
+      }
+      if (row.type === "message" && row.message && typeof row.message === "object") {
+        const msg = row.message as Record<string, unknown>
+        if (typeof msg.role === "string" && OMP_ONLY_MESSAGE_ROLES.has(msg.role)) return true
+        if (
+          Array.isArray(msg.content) &&
+          msg.content.some(
+            (block) =>
+              block &&
+              typeof block === "object" &&
+              (block as Record<string, unknown>).type === "image" &&
+              typeof (block as Record<string, unknown>).data === "string" &&
+              ((block as Record<string, unknown>).data as string).startsWith("blob:")
+          )
+        ) {
+          return true
+        }
+      }
+    } catch {
+      /* Truncated or non-JSON lines are handled by the full parser. */
+    }
+  }
+  return false
+}
+
 /** Cheap single-pass summary for a picker (no message allocation). */
 export function summarizePiSession(content: string, locator: string): HistorySessionSummary | null {
+  const normalizedLocator = locator.replace(/\\/g, "/")
+  if (isOmpNativePath(normalizedLocator) || hasOmpOnlyRecord(content)) return null
   const { header, entries } = parsePiSessionFile(content)
   if (!isSupportedPiHeader(header)) return null
 
@@ -651,14 +703,15 @@ function pathSep(path: string): string {
 }
 
 /**
- * Whether picked files are Pi sessions: a path under `.pi/agent`, or a first
- * line that is a `session` header carrying `cwd`.
+ * Whether picked files are Pi sessions: a path under `.pi/agent`, or a JSONL
+ * session header carrying `cwd` with no Oh My Pi-only records.
  */
 export function detectPiSession(files: readonly HistoryPickedFile[]): HistoryDetectVerdict {
   if (files.some((file) => file.path.includes(`.pi${pathSep(file.path)}agent`))) return "match"
   const sniffed = files.some((file) => {
     const normalized = file.path.replace(/\\/g, "/")
-    if (normalized.includes("/.omp/")) return false
+    if (isOmpNativePath(normalized)) return false
+    if (hasOmpOnlyRecord(file.content)) return false
     const first = file.content.split("\n").find((line) => line.trim())
     if (!first) return false
     try {

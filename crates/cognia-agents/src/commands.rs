@@ -31,6 +31,7 @@ pub fn read_agent_config(agent: String) -> Result<AgentReadResult, String> {
         super::paths::AgentFormat::Json => "json",
         super::paths::AgentFormat::Jsonc => "jsonc",
         super::paths::AgentFormat::Toml => "toml",
+        super::paths::AgentFormat::Yaml => "yaml",
     };
     let Some(path) = spec.path.clone() else {
         return Ok(AgentReadResult {

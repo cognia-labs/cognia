@@ -52,6 +52,7 @@
     "relationships": {
       "background": "后台任务",
       "branch": "分支",
+      "continuation": "续接",
       "fork": "派生",
       "subagent": "子 Agent",
       "team-member": "团队成员"

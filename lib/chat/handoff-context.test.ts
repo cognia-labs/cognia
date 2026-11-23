@@ -144,4 +144,23 @@ describe("handoff context", () => {
     expect(result.text).toContain("Derived summary")
     expect(result.text).toContain("Task constraint: preserve the original fixtures.")
   })
+
+  it("excludes pre-/clear messages marked contextCleared from both verbatim and summarized handoffs", async () => {
+    const cleared: UIMessage = {
+      ...message("old", "Secret before /clear"),
+      metadata: { contextCleared: true },
+    }
+    const postClear = message("new", "Fresh instruction after /clear")
+    const verbatim = buildHandoffContext([cleared, postClear])
+    expect(verbatim.text).not.toContain("Secret before /clear")
+    expect(verbatim.text).toContain("Fresh instruction after /clear")
+
+    const complete = jest.fn().mockResolvedValue("Summary of post-clear work.")
+    const summarized = await prepareHandoffContext(
+      [cleared, { ...message("post-long", "after ".repeat(1000)) }],
+      { maxChars: 600, client: { complete } }
+    )
+    expect(JSON.stringify(complete.mock.calls)).not.toContain("Secret before /clear")
+    expect(summarized.text).toContain("Summary of post-clear work.")
+  })
 })

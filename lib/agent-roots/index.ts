@@ -75,11 +75,21 @@ function safeOmpSegment(value: string | undefined): string | null {
   return trimmed
 }
 
+const WINDOWS_RESERVED_PROFILE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
+
 function safeOmpProfile(value: string | undefined): string | null {
   const trimmed = value?.trim()
   if (!trimmed || trimmed === "default") return null
   if (trimmed.includes("\0") || /[\\/]/.test(trimmed) || trimmed.includes("..")) return null
+  if (trimmed.endsWith(".") || !/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(trimmed)) return null
+  if (WINDOWS_RESERVED_PROFILE.test(trimmed)) return null
   return trimmed
+}
+
+function resolveOmpProfile(env: VendorRootEnv): string | null {
+  const primary = env.OMP_PROFILE?.trim()
+  if (primary) return safeOmpProfile(primary)
+  return safeOmpProfile(env.PI_PROFILE)
 }
 
 /**
@@ -119,18 +129,26 @@ export function vendorRootsFromEnv(
   const piAgentDir = piOverride ?? (base ? joinPath(base, ".pi/agent") : "")
   const piSessionDir = piSessionOverride ?? (piAgentDir ? joinPath(piAgentDir, "sessions") : "")
 
-  // OMP resolves `<home>/${PI_CONFIG_DIR:-.omp}`, with `$OMP_PROFILE`/`$PI_PROFILE`
-  // selecting `<configRoot>/profiles/<profile>/agent`, else `$PI_CODING_AGENT_DIR`,
-  // else `<configRoot>/agent`.
+  // OMP resolves `<home>/${PI_CONFIG_DIR:-.omp}`, with `$OMP_PROFILE` (taking
+  // precedence even when explicitly `"default"`) or `$PI_PROFILE` selecting
+  // `<configRoot>/profiles/<profile>/agent`, else `$PI_CODING_AGENT_DIR`,
+  // else `<configRoot>/agent`. When `$XDG_DATA_HOME` is set and neither
+  // `$PI_CODING_AGENT_SESSION_DIR` nor an unprofiled `$PI_CODING_AGENT_DIR`
+  // overrides it, OMP stores sessions under `$XDG_DATA_HOME/omp/[profiles/<p>/]sessions`.
   const ompConfigName = safeOmpSegment(env.PI_CONFIG_DIR) ?? ".omp"
-  const ompProfile = safeOmpProfile(env.OMP_PROFILE) ?? safeOmpProfile(env.PI_PROFILE)
+  const ompProfile = resolveOmpProfile(env)
   const ompConfigRoot = base ? joinPath(base, ompConfigName) : ""
   const ompAgentDir = ompProfile
     ? ompConfigRoot
       ? joinPath(ompConfigRoot, `profiles/${ompProfile}/agent`)
       : ""
     : (piOverride ?? (ompConfigRoot ? joinPath(ompConfigRoot, "agent") : ""))
-  const ompSessionDir = piSessionOverride ?? (ompAgentDir ? joinPath(ompAgentDir, "sessions") : "")
+  const ompXdgSessions =
+    xdgData && (ompProfile !== null || !piOverride)
+      ? joinPath(xdgData, ompProfile ? `omp/profiles/${ompProfile}/sessions` : "omp/sessions")
+      : null
+  const ompSessionDir =
+    piSessionOverride ?? ompXdgSessions ?? (ompAgentDir ? joinPath(ompAgentDir, "sessions") : "")
 
   return {
     claudeConfigDir: envDir(env.CLAUDE_CONFIG_DIR) ?? (base ? joinPath(base, ".claude") : ""),

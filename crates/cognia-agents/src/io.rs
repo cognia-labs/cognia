@@ -43,6 +43,16 @@ pub fn read_file(path: &Path, format: AgentFormat) -> ReadOutcome {
             parse_error: None,
         };
     }
+    if matches!(format, AgentFormat::Yaml) {
+        // YAML agent configs (e.g. oh-my-pi's config.yml) are probed read-only
+        // for installation detection; we do not expose raw YAML or mutate them.
+        return ReadOutcome {
+            exists: path.is_file(),
+            raw: String::new(),
+            parsed: Json::Null,
+            parse_error: None,
+        };
+    }
     let raw = match fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
@@ -66,6 +76,7 @@ pub fn read_file(path: &Path, format: AgentFormat) -> ReadOutcome {
         AgentFormat::Json => parse_json(&raw),
         AgentFormat::Jsonc => parse_jsonc(&raw),
         AgentFormat::Toml => parse_toml(&raw),
+        AgentFormat::Yaml => Ok(Json::Null),
     };
     match parse_result {
         Ok(parsed) => ReadOutcome {
@@ -285,6 +296,7 @@ pub fn write_file(
         AgentFormat::Json => serialize_json(value),
         AgentFormat::Jsonc => serialize_json(value), // comments don't survive — documented
         AgentFormat::Toml => serialize_toml(value, existing_raw)?,
+        AgentFormat::Yaml => return Err("yaml agent config is read-only".to_string()),
     };
 
     // Backup the existing file (if any) and atomically rename our staged file

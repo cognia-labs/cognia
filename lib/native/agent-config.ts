@@ -18,7 +18,7 @@ export interface AgentReadResult {
   path: string | null
   exists: boolean
   writable: boolean
-  format: "json" | "jsonc" | "toml"
+  format: "json" | "jsonc" | "toml" | "yaml"
   /** Raw file content (or empty string when missing). */
   raw: string
   /** Parsed canonical JSON tree, or `null` when missing / unparseable. */
@@ -27,7 +27,7 @@ export interface AgentReadResult {
   parseError?: string
 }
 
-export async function readAgentConfig(agent: AgentId): Promise<AgentReadResult> {
+export async function readAgentConfig(agent: AgentId | "oh-my-pi"): Promise<AgentReadResult> {
   return transport.call<AgentReadResult>("read_agent_config", { agent })
 }
 

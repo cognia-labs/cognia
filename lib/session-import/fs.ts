@@ -8,6 +8,7 @@ import type { SessionFs } from "./types"
 
 type HistoryFsResults = {
   readText: { kind: "text"; content: string }
+  readBlobBase64: { kind: "blob"; base64: string }
   readDir: { kind: "directory"; entries: Array<{ name: string; isFile?: boolean }> }
   stat: { kind: "stat"; exists: boolean; size: number; isFile: boolean }
 }
@@ -18,7 +19,12 @@ async function readNativeHistory<K extends keyof HistoryFsResults>(
 ): Promise<HistoryFsResults[K]> {
   const { invoke } = await import("@tauri-apps/api/core")
   const result = await invoke<HistoryFsResults[K]>("session_import_fs", { operation, path })
-  const expected = { readText: "text", readDir: "directory", stat: "stat" }[operation]
+  const expected = {
+    readText: "text",
+    readBlobBase64: "blob",
+    readDir: "directory",
+    stat: "stat",
+  }[operation]
   if (result.kind !== expected)
     throw new Error(`Unexpected history filesystem response: ${result.kind}`)
   return result
@@ -57,6 +63,21 @@ export function realSessionFs(): SessionFs {
       if (isTauri()) return (await readNativeHistory("readText", path)).content
       const { readTextFile } = await import("@/lib/file/file-operations")
       return readTextFile(path)
+    },
+    async readBlobBase64(path) {
+      try {
+        if (isTauri()) return (await readNativeHistory("readBlobBase64", path)).base64
+        const ops = (await import("@/lib/file/file-operations")) as {
+          readBinaryFile?: (target: string) => Promise<Uint8Array>
+        }
+        if (typeof ops.readBinaryFile !== "function") return null
+        const bytes = await ops.readBinaryFile(path)
+        let binary = ""
+        for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]!)
+        return typeof btoa === "function" ? btoa(binary) : Buffer.from(bytes).toString("base64")
+      } catch {
+        return null
+      }
     },
   }
 }

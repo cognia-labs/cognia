@@ -138,7 +138,7 @@ export interface CanonicalSessionHeader {
 }
 
 export type CanonicalSessionRelationKind =
-  "branch" | "fork" | "subagent" | "background" | "team-member"
+  "branch" | "continuation" | "fork" | "subagent" | "background" | "team-member"
 
 export interface CanonicalSessionLineage {
   kind: CanonicalSessionRelationKind
@@ -345,6 +345,7 @@ export function validateCanonicalSession(value: unknown): string[] {
     if (header.lineage) {
       const kinds: readonly CanonicalSessionRelationKind[] = [
         "branch",
+        "continuation",
         "fork",
         "subagent",
         "background",

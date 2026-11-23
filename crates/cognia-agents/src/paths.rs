@@ -14,6 +14,7 @@ pub enum AgentFormat {
     Json,
     Jsonc,
     Toml,
+    Yaml,
 }
 
 #[derive(Debug, Clone)]
@@ -162,19 +163,69 @@ fn safe_omp_config_dir(value: Option<String>) -> Option<String> {
     Some(trimmed.to_string())
 }
 
+fn is_windows_reserved_profile(value: &str) -> bool {
+    matches!(
+        value.to_ascii_lowercase().as_str(),
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
+}
+
 fn safe_omp_profile(value: Option<String>) -> Option<String> {
     let v = value?;
     let trimmed = v.trim();
     if trimmed.is_empty()
         || trimmed == "default"
+        || trimmed.len() > 64
+        || trimmed.ends_with('.')
         || trimmed.contains('\0')
         || trimmed.contains('/')
         || trimmed.contains('\\')
         || trimmed.contains("..")
+        || is_windows_reserved_profile(trimmed)
+    {
+        return None;
+    }
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else {
+        return None;
+    };
+    if !first.is_ascii_alphanumeric()
+        || !chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
     {
         return None;
     }
     Some(trimmed.to_string())
+}
+
+fn resolve_omp_profile(omp_profile: Option<String>, pi_profile: Option<String>) -> Option<String> {
+    if let Some(primary) = omp_profile {
+        let trimmed = primary.trim();
+        if !trimmed.is_empty() {
+            return safe_omp_profile(Some(trimmed.to_string()));
+        }
+    }
+    safe_omp_profile(pi_profile)
 }
 
 fn to_string(path: Option<PathBuf>) -> String {
@@ -209,7 +260,9 @@ pub fn vendor_roots_from(
             }
         });
     let opencode_platform_data = data_dir.as_ref().map(|dir| dir.join("opencode"));
-    let opencode_data = env_path(env.xdg_data_home)
+    let xdg_data_override = env_path(env.xdg_data_home);
+    let opencode_data = xdg_data_override
+        .as_ref()
         .map(|x| x.join("opencode"))
         .or_else(|| {
             if windows {
@@ -232,15 +285,31 @@ pub fn vendor_roots_from(
         .clone()
         .or_else(|| pi_agent.as_ref().map(|d| d.join("sessions")));
 
-    // OMP: `<home>/${PI_CONFIG_DIR:-.omp}`, with `$OMP_PROFILE`/`$PI_PROFILE`
-    // selecting `<configRoot>/profiles/<profile>/agent`, else `$PI_CODING_AGENT_DIR`,
-    // else `<configRoot>/agent`. Sessions live under `$PI_CODING_AGENT_SESSION_DIR`
-    // or `<omp_agent_dir>/sessions`.
+    // OMP: `<home>/${PI_CONFIG_DIR:-.omp}`, with `$OMP_PROFILE` (taking
+    // precedence even when `"default"`) or `$PI_PROFILE` selecting
+    // `<configRoot>/profiles/<profile>/agent`, else `$PI_CODING_AGENT_DIR`,
+    // else `<configRoot>/agent`. When `$XDG_DATA_HOME` is set and neither
+    // `$PI_CODING_AGENT_SESSION_DIR` nor an unprofiled `$PI_CODING_AGENT_DIR`
+    // overrides it, OMP stores sessions under `$XDG_DATA_HOME/omp/[profiles/<p>/]sessions`.
     let omp_config_name =
         safe_omp_config_dir(env.pi_config_dir).unwrap_or_else(|| ".omp".to_string());
-    let omp_profile =
-        safe_omp_profile(env.omp_profile).or_else(|| safe_omp_profile(env.pi_profile));
+    let omp_profile = resolve_omp_profile(env.omp_profile, env.pi_profile);
     let omp_config_root = home_dir.as_ref().map(|h| h.join(&omp_config_name));
+    let has_omp_profile = omp_profile.is_some();
+    let omp_xdg_session = xdg_data_override.as_ref().and_then(|xdg| {
+        if !has_omp_profile && pi_agent_override.is_some() {
+            None
+        } else if let Some(profile) = omp_profile.as_ref() {
+            Some(
+                xdg.join("omp")
+                    .join("profiles")
+                    .join(profile)
+                    .join("sessions"),
+            )
+        } else {
+            Some(xdg.join("omp").join("sessions"))
+        }
+    });
     let omp_agent = if let Some(profile) = omp_profile {
         omp_config_root
             .as_ref()
@@ -248,8 +317,9 @@ pub fn vendor_roots_from(
     } else {
         pi_agent_override.or_else(|| omp_config_root.as_ref().map(|r| r.join("agent")))
     };
-    let omp_session =
-        pi_session_override.or_else(|| omp_agent.as_ref().map(|d| d.join("sessions")));
+    let omp_session = pi_session_override
+        .or(omp_xdg_session)
+        .or_else(|| omp_agent.as_ref().map(|d| d.join("sessions")));
 
     let gemini = home_dir.as_ref().map(|h| h.join(".gemini"));
     let continue_dir = home_dir.as_ref().map(|h| h.join(".continue"));
@@ -314,6 +384,22 @@ fn pi_agent_dir() -> Option<PathBuf> {
     } else {
         Some(PathBuf::from(roots.pi_agent_dir))
     }
+}
+
+/// OMP's user-scope config file (`config.yml`, `config.yaml`, or `models.yml`).
+fn omp_config_path() -> Option<PathBuf> {
+    let roots = vendor_roots();
+    if roots.omp_agent_dir.is_empty() {
+        return None;
+    }
+    let dir = PathBuf::from(roots.omp_agent_dir);
+    for candidate in ["config.yml", "config.yaml", "models.yml"] {
+        let path = dir.join(candidate);
+        if path.exists() {
+            return Some(path);
+        }
+    }
+    Some(dir.join("config.yml"))
 }
 
 #[cfg(target_os = "macos")]
@@ -525,6 +611,14 @@ pub fn spec_for(agent: &str) -> Option<AgentSpec> {
             format = AgentFormat::Json;
             writable = true;
         }
+        "oh-my-pi" => {
+            // Read-only probe of OMP's YAML config (`config.yml` / `models.yml`)
+            // so the migration wizard can detect OMP on default Tauri permissions
+            // without widening general plugin-fs scope.
+            path = omp_config_path();
+            format = AgentFormat::Yaml;
+            writable = false;
+        }
         "cline" => {
             path = cline_path();
             format = AgentFormat::Json;
@@ -660,10 +754,38 @@ mod tests {
         let fallback = unix_roots(RootEnv {
             pi_config_dir: Some("../escape".to_string()),
             omp_profile: Some("../bad".to_string()),
+            pi_profile: Some("team".to_string()),
             ..RootEnv::default()
         });
         assert_eq!(fallback.omp_agent_dir, "/h/.omp/agent");
         assert_eq!(fallback.omp_session_dir, "/h/.omp/agent/sessions");
+
+        let explicit_default = unix_roots(RootEnv {
+            omp_profile: Some("default".to_string()),
+            pi_profile: Some("team".to_string()),
+            ..RootEnv::default()
+        });
+        assert_eq!(explicit_default.omp_agent_dir, "/h/.omp/agent");
+        assert_eq!(explicit_default.omp_session_dir, "/h/.omp/agent/sessions");
+
+        let xdg_profiled = unix_roots(RootEnv {
+            xdg_data_home: Some("/xdg/data".to_string()),
+            omp_profile: Some("team".to_string()),
+            ..RootEnv::default()
+        });
+        assert_eq!(xdg_profiled.omp_agent_dir, "/h/.omp/profiles/team/agent");
+        assert_eq!(
+            xdg_profiled.omp_session_dir,
+            "/xdg/data/omp/profiles/team/sessions"
+        );
+    }
+
+    #[test]
+    fn spec_for_oh_my_pi_is_read_only_yaml_probe() {
+        let spec = spec_for("oh-my-pi").expect("oh-my-pi spec");
+        assert!(!spec.writable);
+        assert_eq!(spec.format, AgentFormat::Yaml);
+        assert!(spec.path.is_some());
     }
 
     #[test]

@@ -42,7 +42,7 @@ describe("lookups", () => {
       migrationVendor: "oh-my-pi",
       vendorRootKeys: ["ompAgentDir", "ompSessionDir"],
       configRootKey: "ompAgentDir",
-      probeRootKeys: ["ompAgentDir"],
+      probeRootKeys: ["ompAgentDir", "ompSessionDir"],
     })
   })
 

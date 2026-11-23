@@ -286,4 +286,8 @@ it("binds personal provenance to the canonical sequence digest without changing 
   expect(validateCanonicalSession(session)).toEqual([])
   session.turns[0].metadata = [] as never
   expect(validateCanonicalSession(session)).toContain("turns[0].metadata must be an object")
+
+  const continued = validSession()
+  continued.header.lineage = { kind: "continuation", parentNativeSessionId: "parent-1" }
+  expect(validateCanonicalSession(continued)).toEqual([])
 })

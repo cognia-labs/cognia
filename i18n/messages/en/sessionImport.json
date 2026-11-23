@@ -52,6 +52,7 @@
     "relationships": {
       "background": "Background",
       "branch": "Branch",
+      "continuation": "Continuation",
       "fork": "Fork",
       "subagent": "Subagent",
       "team-member": "Team member"

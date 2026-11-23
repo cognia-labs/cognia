@@ -1,0 +1,5 @@
+---
+"cognia-next": patch
+---
+
+Harden Pi (`pi-rpc`) and Oh My Pi (`oh-my-pi` ACP & JSONL history import) lifecycle, permission, readiness, and migration contracts across 25 adversarial review findings: gate OMP Plan mode on interactive form elicitation and reconcile host permission ceilings on Plan exit; prevent Manager replay of already-ACKed Pi prompts and silent new-session fallback on missing history; isolate Pi foreground turn queues from delayed background stats, add per-spawn process-ID generations and serialized resume/close epochs, auto-resume LRU-evicted sessions, and enforce the 4-process-per-host cap across configurations; align Pi and OMP version ranges and unbilled/cancelled turn readiness projections; and fix OMP JSONL DAG `activeLeafId` resolution, `/clear` (`reset_boundary`) continuation exclusion, XDG/profile root discovery, Pi/OMP source attribution, externalized image blob handling, extension message visibility, desktop migration probing, and `continuationOf` lineage.

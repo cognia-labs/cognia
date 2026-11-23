@@ -87,4 +87,56 @@ describe("probeVendors", () => {
     await run("", "/opencode-config")
     expect(probed).toContain("/opencode-config")
   })
+
+  it("detects oh-my-pi via config probe or confined ompSessionDir fallback when ompAgentDir is unreadable", async () => {
+    const bySessionFallback = await probeVendors({
+      roots: async () => ({
+        claudeConfigDir: "",
+        codexHome: "",
+        opencodeConfigDir: "",
+        opencodeDataDir: "",
+        piAgentDir: "",
+        piSessionDir: "",
+        ompAgentDir: "/omp/agent",
+        ompSessionDir: "/omp/agent/sessions",
+        geminiDir: "",
+        continueDir: "",
+        cursorDir: "",
+      }),
+      // Simulate default desktop plugin-fs scope denying `/omp/agent` while
+      // `realSessionFs().exists("/omp/agent/sessions")` succeeds.
+      exists: async (path) => path === "/omp/agent/sessions",
+      readAgentConfig: async () => ({ exists: false, path: null }),
+    })
+    expect(bySessionFallback.find((r) => r.vendor === "oh-my-pi")).toEqual({
+      vendor: "oh-my-pi",
+      installed: true,
+    })
+
+    const byNativeConfig = await probeVendors({
+      roots: async () => ({
+        claudeConfigDir: "",
+        codexHome: "",
+        opencodeConfigDir: "",
+        opencodeDataDir: "",
+        piAgentDir: "",
+        piSessionDir: "",
+        ompAgentDir: "/omp/agent",
+        ompSessionDir: "/omp/agent/sessions",
+        geminiDir: "",
+        continueDir: "",
+        cursorDir: "",
+      }),
+      exists: async () => false,
+      readAgentConfig: async (vendor) =>
+        vendor === "oh-my-pi"
+          ? { exists: true, path: "/omp/agent/config.yml" }
+          : { exists: false, path: null },
+    })
+    expect(byNativeConfig.find((r) => r.vendor === "oh-my-pi")).toEqual({
+      vendor: "oh-my-pi",
+      installed: true,
+      configPath: "/omp/agent/config.yml",
+    })
+  })
 })

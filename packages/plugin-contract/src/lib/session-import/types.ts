@@ -34,6 +34,8 @@ export interface SessionFs {
   readDirEntries?(path: string): Promise<Array<{ name: string; isFile?: boolean }>>
   stat(path: string): Promise<{ size: number; isFile: boolean }>
   readTextFile(path: string): Promise<string>
+  /** Optional confined reader for content-addressed image blobs (`blobs/<sha256>`). */
+  readBlobBase64?(path: string): Promise<string | null>
 }
 
 /** Everything an adapter needs to scan / parse. */

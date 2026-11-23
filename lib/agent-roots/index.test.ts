@@ -130,9 +130,28 @@ describe("vendorRootsFromEnv", () => {
     expect(profiled.ompAgentDir).toBe("/home/u/.omp-custom/profiles/team/agent")
     expect(profiled.ompSessionDir).toBe("/home/u/.omp-custom/profiles/team/agent/sessions")
 
+    const defaultWinsOverPiProfile = vendorRootsFromEnv("/home/u", {
+      OMP_PROFILE: "default",
+      PI_PROFILE: "team",
+    })
+    expect(defaultWinsOverPiProfile.ompAgentDir).toBe("/home/u/.omp/agent")
+    expect(defaultWinsOverPiProfile.ompSessionDir).toBe("/home/u/.omp/agent/sessions")
+
+    const xdgProfiled = vendorRootsFromEnv(
+      "/home/u",
+      {
+        XDG_DATA_HOME: "/sample-data",
+        OMP_PROFILE: "team",
+      },
+      "macos"
+    )
+    expect(xdgProfiled.ompAgentDir).toBe("/home/u/.omp/profiles/team/agent")
+    expect(xdgProfiled.ompSessionDir).toBe("/sample-data/omp/profiles/team/sessions")
+
     const traversed = vendorRootsFromEnv("/home/u", {
       PI_CONFIG_DIR: "../escape",
       OMP_PROFILE: "../bad",
+      PI_PROFILE: "team",
     })
     expect(traversed.ompAgentDir).toBe("/home/u/.omp/agent")
     expect(traversed.ompSessionDir).toBe("/home/u/.omp/agent/sessions")

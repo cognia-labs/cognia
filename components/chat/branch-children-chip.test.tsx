@@ -118,16 +118,20 @@ describe("BranchPointMarker", () => {
     expect(screen.getByTestId("branch-point-marker")).toHaveTextContent("2 branches from here")
   })
 
-  it("ignores non-branch children at a matching message", () => {
+  it("ignores non-branch children at a matching message while keeping continuations", () => {
     branches = [
       branch("b1", "A", 2, "m1"),
+      {
+        ...branch("cont", "Continued", 2.5, "m1"),
+        importRelation: { kind: "continuation", parentCanonicalSessionId: "parent-1" },
+      },
       {
         ...branch("worker", "Worker", 3, "m1"),
         importRelation: { kind: "team-member", parentCanonicalSessionId: "parent-1" },
       },
     ]
     wrap(<BranchPointMarker sessionId="parent-1" messageId="m1" />)
-    expect(screen.getByTestId("branch-point-marker")).toHaveTextContent("1 branch from here")
+    expect(screen.getByTestId("branch-point-marker")).toHaveTextContent("2 branches from here")
   })
 
   it("jumps into the most recent branch cut here", async () => {

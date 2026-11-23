@@ -21,6 +21,7 @@ use std::path::PathBuf;
 #[serde(rename_all = "camelCase")]
 pub enum SessionHistoryFsOperation {
     ReadText,
+    ReadBlobBase64,
     ReadDir,
     Stat,
 }
@@ -51,6 +52,9 @@ pub enum SessionHistoryFsResult {
     Text {
         content: String,
     },
+    Blob {
+        base64: String,
+    },
     Directory {
         entries: Vec<SessionHistoryDirEntry>,
     },
@@ -60,6 +64,43 @@ pub enum SessionHistoryFsResult {
         #[serde(rename = "isFile")]
         is_file: bool,
     },
+}
+
+const MAX_HISTORY_BLOB_BYTES: u64 = 32 * 1024 * 1024;
+
+fn is_sha256_blob_filename(path: &Path) -> bool {
+    let parent_ok = path
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
+        == Some("blobs");
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    parent_ok && name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = *chunk.get(1).unwrap_or(&0);
+        let b2 = *chunk.get(2).unwrap_or(&0);
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(b2 & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }
 
 /// Choose the lexical vendor history root before filesystem work. Both roots
@@ -138,6 +179,24 @@ pub fn session_history_fs(
             std::fs::read_to_string(resolved)
                 .map(|content| SessionHistoryFsResult::Text { content })
                 .map_err(|error| format!("read history text: {error}"))
+        }
+        SessionHistoryFsOperation::ReadBlobBase64 => {
+            if !is_sha256_blob_filename(path) {
+                return Err("history blob must be a 64-hex sha256 digest under blobs/".into());
+            }
+            let metadata = std::fs::metadata(&resolved)
+                .map_err(|error| format!("stat history blob: {error}"))?;
+            if !metadata.is_file() {
+                return Err("history blob must be a regular file".into());
+            }
+            if metadata.len() > MAX_HISTORY_BLOB_BYTES {
+                return Err("history blob exceeds maximum allowed size".into());
+            }
+            std::fs::read(resolved)
+                .map(|bytes| SessionHistoryFsResult::Blob {
+                    base64: encode_base64(&bytes),
+                })
+                .map_err(|error| format!("read history blob: {error}"))
         }
         SessionHistoryFsOperation::ReadDir => {
             let mut entries = Vec::new();
@@ -1763,5 +1822,47 @@ mod tests {
     fn external_store_reader_rejects_unregistered_sources() {
         let result = read_external_agent_sessions("unknown".into(), "/tmp".into());
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn read_blob_base64_accepts_only_sha256_digests_under_confined_blobs_dir() {
+        let root = TestRoot::new("omp-blobs");
+        let blobs_dir = root.0.join(".omp/agent/blobs");
+        let sessions_dir = root.0.join(".omp/agent/sessions");
+        std::fs::create_dir_all(&blobs_dir).unwrap();
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        let digest = "a".repeat(64);
+        let blob_path = blobs_dir.join(&digest);
+        std::fs::write(&blob_path, b"hello").unwrap();
+
+        let trusted = vec![blobs_dir.clone(), sessions_dir.clone()];
+        match session_history_fs(
+            SessionHistoryFsOperation::ReadBlobBase64,
+            &blob_path,
+            &trusted,
+        )
+        .expect("valid blob")
+        {
+            SessionHistoryFsResult::Blob { base64 } => assert_eq!(base64, "aGVsbG8="),
+            other => panic!("unexpected variant: {other:?}"),
+        }
+
+        let not_digest = blobs_dir.join("auth.json");
+        std::fs::write(&not_digest, b"{}").unwrap();
+        assert!(session_history_fs(
+            SessionHistoryFsOperation::ReadBlobBase64,
+            &not_digest,
+            &trusted
+        )
+        .is_err());
+
+        let wrong_parent = sessions_dir.join(&digest);
+        std::fs::write(&wrong_parent, b"hello").unwrap();
+        assert!(session_history_fs(
+            SessionHistoryFsOperation::ReadBlobBase64,
+            &wrong_parent,
+            &trusted
+        )
+        .is_err());
     }
 }

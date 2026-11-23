@@ -409,4 +409,19 @@ describe("detectPiSession", () => {
     expect(detectPiSession([file("/tmp/a.jsonl", "not json")])).toBe("no")
     expect(detectPiSession([file("/tmp/a.jsonl", "")])).toBe("no")
   })
+
+  it("rejects Oh My Pi XDG paths and transcripts with OMP-only records", () => {
+    const ompModeTranscript = jsonl(
+      header(),
+      { type: "message", id: "m1", parentId: null, message: { role: "user", content: "Hello" } },
+      { type: "mode_change", id: "mc1", parentId: "m1", mode: "plan" }
+    )
+    expect(detectPiSession([file("/picked/test.jsonl", ompModeTranscript)])).toBe("no")
+    expect(summarizePiSession(ompModeTranscript, "/picked/test.jsonl")).toBeNull()
+    expect(
+      detectPiSession([
+        file("/sample-data/omp/profiles/team/sessions/s.jsonl", JSON.stringify(header())),
+      ])
+    ).toBe("no")
+  })
 })
