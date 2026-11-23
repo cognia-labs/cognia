@@ -16,6 +16,13 @@ export interface BehaviorEventDeliveryOptions {
   signal?: AbortSignal
   /** Flush final metrics without waiting for the destination batch timer. */
   flushImmediately?: boolean
+  /**
+   * Events that update one measurement share a key (a Web Vital's id): the
+   * first sampling decision for a key holds for every later update, so a
+   * destination never keeps an early value while the final one is sampled
+   * away (audit A14). Raising the rate to 1 or lowering it to 0 still wins.
+   */
+  samplingKey?: string
 }
 
 export interface BehaviorEventEnvelope {
@@ -52,6 +59,24 @@ export interface BehaviorEventDeliveryResult {
 }
 
 let exporters: BehaviorEventExporter[] = []
+
+/** Recent per-measurement decisions; a document holds a few dozen at most. */
+const SAMPLING_DECISION_LIMIT = 256
+const samplingDecisions = new Map<string, boolean>()
+
+function sampledIn(sampleRate: number, key: string | undefined): boolean {
+  if (sampleRate >= 1) return true
+  if (sampleRate <= 0) return false
+  if (key === undefined) return Math.random() < sampleRate
+  const decided = samplingDecisions.get(key)
+  if (decided !== undefined) return decided
+  const decision = Math.random() < sampleRate
+  samplingDecisions.set(key, decision)
+  if (samplingDecisions.size > SAMPLING_DECISION_LIMIT) {
+    samplingDecisions.delete(samplingDecisions.keys().next().value as string)
+  }
+  return decision
+}
 
 subscribeBehaviorTelemetrySettings((previous, next) => {
   if (previous.enabled && !next.enabled) {
@@ -180,12 +205,9 @@ export async function trackEventDelivery<Name extends TelemetryEventName>(
   // the master/category consent and passes every privacy gate, but sampling it
   // away would make a healthy PostHog destination appear broken at random.
   const isDeliveryProbe = name === "telemetry.posthog.test"
-  if (
-    !isDeliveryProbe &&
-    (settings.sampleRate <= 0 || (settings.sampleRate < 1 && Math.random() >= settings.sampleRate))
-  ) {
-    return empty()
-  }
+  const samplingKey =
+    options?.samplingKey === undefined ? undefined : `${name}:${options.samplingKey}`
+  if (!isDeliveryProbe && !sampledIn(settings.sampleRate, samplingKey)) return empty()
   const normalized = normalizeEventAttributes(attributes)
   if (!normalized) return empty()
   if (!hasNoLeakingPii(JSON.stringify({ name, attributes: normalized }))) return empty()
@@ -231,4 +253,4 @@ export async function trackEvent<Name extends TelemetryEventName>(
   return delivery.delivered.length > 0
 }
 
-export const __TESTING__ = { toOtlpLogBody }
+export const __TESTING__ = { toOtlpLogBody, samplingDecisions }

@@ -19,6 +19,8 @@ const metric = {
   delta: 1250,
   rating: "good",
   navigationType: "navigate",
+  navigationKind: "hard" as const,
+  visitId: "visit-1",
   route: "/performance",
   runtime: "browser",
   appVersion: "0.1.0",
@@ -48,7 +50,7 @@ it("only forwards approved scalars through the existing consent and privacy gate
       category: "app",
       attributes: metric,
     }),
-    { signal, flushImmediately: true }
+    { signal, flushImmediately: true, samplingKey: metric.id }
   )
   expect(appendBehaviorEvent).toHaveBeenCalledWith(
     expect.objectContaining({ attributes: metric }),
@@ -85,4 +87,32 @@ it("rejects privacy violations and non-finite metrics", async () => {
   jest.mocked(hasNoLeakingPii).mockReturnValue(false)
   await expect(reportWebVital(metric, { signal })).resolves.toBe(false)
   expect(appendBehaviorEvent).not.toHaveBeenCalled()
+})
+
+it("samples every update of one measurement together (audit A14)", async () => {
+  saveBehaviorTelemetrySettings({
+    ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+    enabled: true,
+    sampleRate: 0.5,
+  })
+  const exportEvent = jest.fn().mockResolvedValue(undefined)
+  configureBehaviorEventExporters([{ id: "test", export: exportEvent }])
+  const signal = new AbortController().signal
+  const cls = { ...metric, name: "CLS", rating: "good" }
+  // Draws that would keep the early value and drop the final one if each
+  // update were sampled on its own, and the reverse.
+  const random = jest.spyOn(Math, "random")
+  random.mockReturnValueOnce(0.4).mockReturnValueOnce(0.6)
+  await reportWebVital({ ...cls, id: "v6-kept", value: 0.01, delta: 0.01 }, { signal })
+  await reportWebVital({ ...cls, id: "v6-kept", value: 0.9, delta: 0.89 }, { signal })
+  random.mockReturnValueOnce(0.6).mockReturnValueOnce(0.4)
+  await reportWebVital({ ...cls, id: "v6-dropped", value: 0.01, delta: 0.01 }, { signal })
+  await reportWebVital({ ...cls, id: "v6-dropped", value: 0.9, delta: 0.89 }, { signal })
+  random.mockRestore()
+  expect(
+    exportEvent.mock.calls.map(([event]) => [event.attributes.id, event.attributes.value])
+  ).toEqual([
+    ["v6-kept", 0.01],
+    ["v6-kept", 0.9],
+  ])
 })

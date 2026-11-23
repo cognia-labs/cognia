@@ -5,16 +5,45 @@ import { WebVitalsReporter } from "./web-vitals-reporter"
 import { webVitalsStore } from "@/lib/perf/web-vitals"
 import { reportWebVital } from "@/lib/telemetry/web-vitals"
 
-const { onLCP } = jest.requireMock("next/dist/compiled/web-vitals") as { onLCP: jest.Mock }
+const { onLCP, onFCP } = jest.requireMock("next/dist/compiled/web-vitals") as {
+  onLCP: jest.Mock
+  onFCP: jest.Mock
+}
 
 // Exercise the actual Next hook/effect replay. Only the browser metric source
 // is simulated, including the random per-registration IDs it produces.
 jest.mock("next/dist/compiled/web-vitals", () => {
   let sequence = 0
+  let paints = 0
   return {
     onCLS: jest.fn(),
-    onFID: jest.fn(),
-    onFCP: jest.fn(),
+    // A fast page load, then a slow in-app navigation (audit A07).
+    onFCP: jest.fn((callback) => {
+      const ids = [`v6-paint-${++paints}`, `v6-paint-${++paints}`]
+      queueMicrotask(() => {
+        callback({
+          name: "FCP",
+          id: ids[0],
+          value: 50,
+          delta: 50,
+          rating: "good",
+          navigationType: "navigate",
+          navigationId: 1,
+          entries: [],
+        })
+        callback({
+          name: "FCP",
+          id: ids[1],
+          value: 5000,
+          delta: 5000,
+          rating: "poor",
+          navigationType: "soft-navigation",
+          navigationId: "2",
+          navigationURL: "http://localhost/settings?private=1",
+          entries: [],
+        })
+      })
+    }),
     onTTFB: jest.fn((callback) => {
       window.addEventListener(
         "pageshow",
@@ -61,13 +90,19 @@ it("coalesces StrictMode observer replays into one report without registering ag
   )
   expect(onLCP).not.toHaveBeenCalled()
   act(() => webVitalsStore.updateSettings({ enabled: true, reporting: true }))
-  await waitFor(() => expect(reportWebVital).toHaveBeenCalledTimes(1))
+  // LCP, the page load's FCP and the navigation's FCP; the replays coalesce.
+  await waitFor(() => expect(reportWebVital).toHaveBeenCalledTimes(3))
   expect(onLCP).toHaveBeenCalledTimes(2)
+  expect(onFCP).toHaveBeenCalledWith(expect.any(Function), { reportSoftNavs: true })
   expect(webVitalsStore.getSnapshot().metrics.LCP?.id).toBe("v4-1")
+  expect(webVitalsStore.getSnapshot().metrics.FCP).toMatchObject({ value: 50, id: "v6-paint-1" })
+  expect(webVitalsStore.getSnapshot().softNavigations).toMatchObject([
+    { route: "/settings", metrics: { FCP: { value: 5000, navigationKind: "soft" } } },
+  ])
   act(() => webVitalsStore.updateSettings({ enabled: false }))
   act(() => webVitalsStore.updateSettings({ enabled: true }))
   expect(onLCP).toHaveBeenCalledTimes(2)
-  expect(reportWebVital).toHaveBeenCalledTimes(1)
+  expect(reportWebVital).toHaveBeenCalledTimes(3)
   act(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })))
   expect(webVitalsStore.getSnapshot().metrics.TTFB).toMatchObject({
     value: 0,

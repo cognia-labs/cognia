@@ -1,3 +1,4 @@
+import { nanoid } from "nanoid"
 import { detectPlatform } from "@/lib/platform/detect"
 import { toReportableRoute } from "@/lib/telemetry/reportable-route"
 import {
@@ -5,9 +6,20 @@ import {
   subscribeBehaviorTelemetrySettings,
 } from "@/lib/telemetry/events/settings"
 
-export const WEB_VITAL_NAMES = ["LCP", "INP", "CLS", "FCP", "TTFB", "FID"] as const
+/** The metrics Next's `useReportWebVitals` actually subscribes to. */
+export const WEB_VITAL_NAMES = ["LCP", "INP", "CLS", "FCP", "TTFB"] as const
 export type WebVitalName = (typeof WEB_VITAL_NAMES)[number]
+/**
+ * Next reports these again for each in-app navigation (`reportSoftNavs`) where
+ * the browser exposes soft navigations; TTFB belongs to the page load only.
+ */
+export const SOFT_NAVIGATION_VITALS: readonly WebVitalName[] = ["LCP", "INP", "CLS", "FCP"]
+/** In-app navigations kept on screen, newest first. */
+export const SOFT_VISIT_LIMIT = 5
 export const WEB_VITALS_STORAGE_KEY = "cognia-web-vitals-v1"
+
+/** `hard`: the page load or a BFCache restore. `soft`: one in-app navigation. */
+export type WebVitalNavigationKind = "hard" | "soft"
 
 export interface WebVitalsSettings {
   enabled: boolean
@@ -22,16 +34,32 @@ export interface WebVitalRecord {
   delta: number
   rating: "good" | "needs-improvement" | "poor"
   navigationType: string
+  navigationKind: WebVitalNavigationKind
+  /** One visit (the page load, or one in-app navigation); generated here, never the browser's id. */
+  visitId: string
   route: string
   runtime: string
   appVersion: string
   observedAt: number
 }
 
+/** One in-app navigation's measurements, apart from the page load's. */
+export interface WebVitalSoftVisit {
+  visitId: string
+  /** The route the navigation landed on, captured when it was first measured. */
+  route: string
+  metrics: Partial<Record<WebVitalName, WebVitalRecord>>
+}
+
 export interface WebVitalsSnapshot {
   settings: WebVitalsSettings
+  /** The page load's measurements. */
   metrics: Partial<Record<WebVitalName, WebVitalRecord>>
+  /** In-app navigations, newest first, at most `SOFT_VISIT_LIMIT`. */
+  softNavigations: WebVitalSoftVisit[]
   supported: WebVitalName[] | null
+  /** Whether this browser reports soft navigations; `null` before connecting. */
+  softNavigationSupported: boolean | null
   started: boolean
   error: boolean
   persistenceError: boolean
@@ -41,20 +69,24 @@ interface Dependencies {
   storage?: Pick<Storage, "getItem" | "setItem">
   supportedEntryTypes?: () => readonly string[]
   supportsInteractionId?: () => boolean
+  supportsSoftNavigations?: (entryTypes: readonly string[]) => boolean
   context?: () => Pick<WebVitalRecord, "route" | "runtime" | "appVersion">
   report?: (metric: WebVitalRecord, options: { signal: AbortSignal }) => Promise<boolean>
   now?: () => number
+  visitId?: () => string
 }
 
 const DEFAULT_SETTINGS: WebVitalsSettings = {
   enabled: false,
   reporting: false,
-  metrics: { LCP: true, INP: true, CLS: true, FCP: true, TTFB: true, FID: false },
+  metrics: { LCP: true, INP: true, CLS: true, FCP: true, TTFB: true },
 }
 const SERVER_SNAPSHOT: WebVitalsSnapshot = {
   settings: DEFAULT_SETTINGS,
   metrics: {},
+  softNavigations: [],
   supported: null,
+  softNavigationSupported: null,
   started: false,
   error: false,
   persistenceError: false,
@@ -65,8 +97,8 @@ const ENTRY_TYPES: Record<WebVitalName, string> = {
   CLS: "layout-shift",
   FCP: "paint",
   TTFB: "navigation",
-  FID: "first-input",
 }
+const SOFT_NAVIGATION_TYPE = "soft-navigation"
 const NAVIGATION_TYPES = new Set([
   "navigate",
   "reload",
@@ -74,7 +106,38 @@ const NAVIGATION_TYPES = new Set([
   "back-forward-cache",
   "prerender",
   "restore",
+  SOFT_NAVIGATION_TYPE,
 ])
+const BROWSER_NAVIGATION_ID = /^[A-Za-z0-9_.:-]{1,128}$/
+
+/** Mirrors the bundled library's own check before it reports soft navigations. */
+function browserSupportsSoftNavigations(entryTypes: readonly string[]): boolean {
+  const softNavigation = (globalThis as { PerformanceSoftNavigation?: { prototype?: object } })
+    .PerformanceSoftNavigation
+  return (
+    entryTypes.includes(SOFT_NAVIGATION_TYPE) &&
+    typeof (softNavigation?.prototype as { getLargestInteractionContentfulPaint?: unknown })
+      ?.getLargestInteractionContentfulPaint === "function"
+  )
+}
+
+/** The route a soft navigation landed on; its URL never leaves this function. */
+function softNavigationRoute(url: unknown): string {
+  if (typeof url !== "string") return "other"
+  try {
+    return toReportableRoute(new URL(url, "http://localhost").pathname)
+  } catch {
+    return "other"
+  }
+}
+
+/** Canonical identity and dedupe state of one visit's measurements. */
+interface VisitState {
+  visitId: string
+  route: string
+  fingerprints: Map<WebVitalName, string>
+  metricIds: Map<WebVitalName, string>
+}
 
 function settingsFrom(value: unknown): WebVitalsSettings {
   const source = value && typeof value === "object" ? (value as Partial<WebVitalsSettings>) : {}
@@ -108,14 +171,20 @@ function documentContext(): Pick<WebVitalRecord, "route" | "runtime" | "appVersi
   }
 }
 
-/** A document summary, not interval samples. At most six records are retained. */
+/**
+ * A document summary, not interval samples: one record per metric for the
+ * page load, and the same for each of the last `SOFT_VISIT_LIMIT` in-app
+ * navigations, kept apart so a slow navigation never folds into the page load
+ * (audit A07).
+ */
 export class WebVitalsStore {
   private snapshot: WebVitalsSnapshot = SERVER_SNAPSHOT
   private listeners = new Set<() => void>()
   private connections = 0
   private context: Pick<WebVitalRecord, "route" | "runtime" | "appVersion"> | null = null
-  private fingerprints = new Map<WebVitalName, string>()
-  private metricIds = new Map<WebVitalName, string>()
+  private hardVisit: VisitState | null = null
+  /** Keyed by the browser's navigation id, oldest first. */
+  private softVisits = new Map<string, VisitState>()
   private sends = new Map<WebVitalName, AbortController>()
   private unsubscribeConsent: (() => void) | null = null
 
@@ -148,6 +217,9 @@ export class WebVitalsStore {
         supported: WEB_VITAL_NAMES.filter(
           (name) => types.includes(ENTRY_TYPES[name]) && (name !== "INP" || interactionId)
         ),
+        softNavigationSupported: (
+          this.dependencies.supportsSoftNavigations ?? browserSupportsSoftNavigations
+        )(types),
       })
       this.unsubscribeConsent = subscribeBehaviorTelemetrySettings(() => this.cancelReports())
       if (typeof window !== "undefined") {
@@ -195,10 +267,10 @@ export class WebVitalsStore {
   private onPageShow = (event: PageTransitionEvent): void => {
     if (!event.persisted) return
     this.cancelReports()
-    this.fingerprints.clear()
-    this.metricIds.clear()
+    this.hardVisit = null
+    this.softVisits.clear()
     this.context = (this.dependencies.context ?? documentContext)()
-    this.publish({ metrics: {} })
+    this.publish({ metrics: {}, softNavigations: [] })
   }
 
   updateSettings = (patch: Partial<WebVitalsSettings>): void => {
@@ -218,15 +290,25 @@ export class WebVitalsStore {
   }
 
   private applySettings(settings: WebVitalsSettings): void {
-    const metrics = { ...this.snapshot.metrics }
+    const kept = (metrics: Partial<Record<WebVitalName, WebVitalRecord>>) =>
+      Object.fromEntries(
+        Object.entries(metrics).filter(
+          ([name]) => settings.enabled && settings.metrics[name as WebVitalName]
+        )
+      ) as Partial<Record<WebVitalName, WebVitalRecord>>
     for (const name of WEB_VITAL_NAMES) {
-      if (!settings.enabled || !settings.metrics[name]) delete metrics[name]
       if (!settings.enabled || !settings.reporting || !settings.metrics[name]) {
         this.sends.get(name)?.abort()
         this.sends.delete(name)
       }
     }
-    this.publish({ settings, metrics })
+    this.publish({
+      settings,
+      metrics: kept(this.snapshot.metrics),
+      softNavigations: this.snapshot.softNavigations
+        .map((visit) => ({ ...visit, metrics: kept(visit.metrics) }))
+        .filter((visit) => Object.keys(visit.metrics).length > 0),
+    })
   }
 
   markStarted = (): void => {
@@ -263,16 +345,21 @@ export class WebVitalsStore {
       !NAVIGATION_TYPES.has(raw.navigationType)
     )
       return
+    const navigationKind: WebVitalNavigationKind =
+      raw.navigationType === SOFT_NAVIGATION_TYPE ? "soft" : "hard"
+    const context = this.context ?? (this.dependencies.context ?? documentContext)()
+    const visit =
+      navigationKind === "soft" ? this.softVisit(name, raw) : this.pageLoadVisit(context)
+    if (!visit) return
     // The hook has no effect cleanup: Strict Mode can create two observers
     // with different random IDs for the same visit. Canonicalize the visit's
     // metric identity and coalesce identical readings. BFCache starts a new
     // visit in onPageShow before the library emits its restored measurements.
     const fingerprint = `${raw.navigationType}:${raw.value}:${raw.delta}`
-    if (this.fingerprints.get(name) === fingerprint) return
-    this.fingerprints.set(name, fingerprint)
-    const context = this.context ?? (this.dependencies.context ?? documentContext)()
-    const id = this.metricIds.get(name) ?? raw.id
-    this.metricIds.set(name, id)
+    if (visit.fingerprints.get(name) === fingerprint) return
+    visit.fingerprints.set(name, fingerprint)
+    const id = visit.metricIds.get(name) ?? raw.id
+    visit.metricIds.set(name, id)
     const metric: WebVitalRecord = {
       name,
       id,
@@ -280,14 +367,38 @@ export class WebVitalsStore {
       delta: raw.delta,
       rating: raw.rating as WebVitalRecord["rating"],
       navigationType: raw.navigationType,
-      route: toReportableRoute(context.route),
+      navigationKind,
+      visitId: visit.visitId,
+      route: visit.route,
       runtime: context.runtime,
       appVersion: context.appVersion,
       observedAt: (this.dependencies.now ?? Date.now)(),
     }
     // Receipt proves support even if an engine omits a supportedEntryTypes entry.
     const supported = [...new Set([...(this.snapshot.supported ?? []), name])]
-    this.publish({ metrics: { ...this.snapshot.metrics, [name]: metric }, supported })
+    if (navigationKind === "hard") {
+      this.publish({ metrics: { ...this.snapshot.metrics, [name]: metric }, supported })
+    } else {
+      const previous = this.snapshot.softNavigations.find(
+        (entry) => entry.visitId === visit.visitId
+      )
+      const updated: WebVitalSoftVisit = {
+        visitId: visit.visitId,
+        route: visit.route,
+        metrics: { ...previous?.metrics, [name]: metric },
+      }
+      const live = new Set([...this.softVisits.values()].map((entry) => entry.visitId))
+      this.publish({
+        softNavigations: [
+          updated,
+          ...this.snapshot.softNavigations.filter(
+            (entry) => entry.visitId !== visit.visitId && live.has(entry.visitId)
+          ),
+        ],
+        supported,
+        softNavigationSupported: true,
+      })
+    }
     if (!settings.reporting) return
     let controller = this.sends.get(name)
     if (!controller) {
@@ -301,10 +412,44 @@ export class WebVitalsStore {
     })
   }
 
+  private pageLoadVisit(context: Pick<WebVitalRecord, "route">): VisitState {
+    this.hardVisit ??= {
+      visitId: (this.dependencies.visitId ?? nanoid)(),
+      // The page load keeps the document's initial route through SPA changes.
+      route: toReportableRoute(context.route),
+      fingerprints: new Map(),
+      metricIds: new Map(),
+    }
+    return this.hardVisit
+  }
+
+  /** The in-app navigation a sample belongs to, by the browser's navigation id. */
+  private softVisit(name: WebVitalName, raw: Record<string, unknown>): VisitState | null {
+    if (!SOFT_NAVIGATION_VITALS.includes(name)) return null
+    const key =
+      typeof raw.navigationId === "string" || typeof raw.navigationId === "number"
+        ? String(raw.navigationId)
+        : ""
+    if (!BROWSER_NAVIGATION_ID.test(key)) return null
+    const existing = this.softVisits.get(key)
+    if (existing) return existing
+    const visit: VisitState = {
+      visitId: (this.dependencies.visitId ?? nanoid)(),
+      route: softNavigationRoute(raw.navigationURL),
+      fingerprints: new Map(),
+      metricIds: new Map(),
+    }
+    this.softVisits.set(key, visit)
+    if (this.softVisits.size > SOFT_VISIT_LIMIT) {
+      this.softVisits.delete(this.softVisits.keys().next().value as string)
+    }
+    return visit
+  }
+
   clear = (): void => {
     this.cancelReports()
     // Keep the bounded dedupe fingerprints: a replay cannot undo Clear.
-    this.publish({ metrics: {} })
+    this.publish({ metrics: {}, softNavigations: [] })
   }
 
   private cancelReports(): void {

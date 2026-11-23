@@ -1,6 +1,12 @@
 /** @jest-environment jsdom */
 
-import { createWebVitalsStore, WEB_VITALS_STORAGE_KEY, type WebVitalRecord } from "./web-vitals"
+import {
+  createWebVitalsStore,
+  SOFT_VISIT_LIMIT,
+  WEB_VITAL_NAMES,
+  WEB_VITALS_STORAGE_KEY,
+  type WebVitalRecord,
+} from "./web-vitals"
 import {
   DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
   saveBehaviorTelemetrySettings,
@@ -22,7 +28,24 @@ const metric = {
   entries: [{ element: "private content" }],
 }
 
-function setup(saved?: string) {
+/** An in-app navigation's sample, as Next reports it with `reportSoftNavs`. */
+function soft(navigationId: string, overrides: Record<string, unknown> = {}) {
+  return {
+    ...metric,
+    name: "FCP",
+    id: `v6-soft-${navigationId}`,
+    value: 5000,
+    delta: 5000,
+    rating: "poor",
+    navigationType: "soft-navigation",
+    navigationId,
+    navigationURL: `https://app.example/settings/models?key=${navigationId}#private`,
+    ...overrides,
+  }
+}
+
+function setup(saved?: string, extra: Parameters<typeof createWebVitalsStore>[0] = {}) {
+  let visits = 0
   const storage = new Map<string, string>(saved ? [[WEB_VITALS_STORAGE_KEY, saved]] : [])
   const report = jest.fn(async (_metric: WebVitalRecord, _options: { signal: AbortSignal }) => true)
   const store = createWebVitalsStore({
@@ -37,6 +60,8 @@ function setup(saved?: string) {
     context: () => ({ route: "/chat?secret=hidden", runtime: "browser", appVersion: "1.0.0" }),
     report,
     now: () => 123,
+    visitId: () => `visit-${++visits}`,
+    ...extra,
   })
   cleanups.push(store.connect())
   return { store, storage, report }
@@ -57,6 +82,8 @@ describe("Web Vitals collection controls", () => {
       delta: 1250,
       rating: "good",
       navigationType: "navigate",
+      navigationKind: "hard",
+      visitId: "visit-1",
       route: "/chat",
       runtime: "browser",
       appVersion: "1.0.0",
@@ -128,6 +155,124 @@ describe("Web Vitals collection controls", () => {
     expect(signal.aborted).toBe(true)
     store.ingest({ ...metric, value: 2000, delta: 750 })
     expect(report.mock.calls[1][1].signal.aborted).toBe(false)
+  })
+
+  it("keeps a slow in-app navigation apart from a fast page load (audit A07)", () => {
+    const { store, report } = setup()
+    store.updateSettings({ enabled: true, reporting: true })
+    store.ingest({ ...metric, name: "FCP", id: "v6-hard", value: 50, delta: 50 })
+    store.ingest(soft("2"))
+    // Strict Mode's second observer reports the same navigation again.
+    store.ingest(soft("2", { id: "v6-soft-duplicate" }))
+    const snapshot = store.getSnapshot()
+    expect(snapshot.metrics.FCP).toMatchObject({
+      value: 50,
+      navigationKind: "hard",
+      visitId: "visit-1",
+      route: "/chat",
+    })
+    expect(snapshot.softNavigations).toEqual([
+      {
+        visitId: "visit-2",
+        route: "/settings/models",
+        metrics: {
+          FCP: expect.objectContaining({
+            id: "v6-soft-2",
+            value: 5000,
+            navigationType: "soft-navigation",
+            navigationKind: "soft",
+            visitId: "visit-2",
+            route: "/settings/models",
+          }),
+        },
+      },
+    ])
+    expect(snapshot.softNavigationSupported).toBe(true)
+    expect(
+      report.mock.calls.map(([sent]) => [sent.value, sent.navigationKind, sent.visitId])
+    ).toEqual([
+      [50, "hard", "visit-1"],
+      [5000, "soft", "visit-2"],
+    ])
+    // The URL is reduced to its route pattern; nothing else of it is kept.
+    expect(JSON.stringify(snapshot)).not.toContain("key=")
+  })
+
+  it("groups one navigation's updates into one visit and keeps only the latest navigations", () => {
+    const { store } = setup()
+    store.updateSettings({ enabled: true })
+    store.ingest(soft("1"))
+    store.ingest(
+      soft("1", { name: "CLS", id: "v6-cls-1", value: 0.01, delta: 0.01, rating: "good" })
+    )
+    store.ingest(
+      soft("1", { name: "CLS", id: "v6-cls-1", value: 0.9, delta: 0.89, rating: "poor" })
+    )
+    expect(store.getSnapshot().softNavigations).toHaveLength(1)
+    expect(store.getSnapshot().softNavigations[0].metrics.CLS).toMatchObject({
+      id: "v6-cls-1",
+      value: 0.9,
+    })
+    for (let index = 2; index <= SOFT_VISIT_LIMIT + 2; index++) store.ingest(soft(String(index)))
+    const kept = store.getSnapshot().softNavigations
+    expect(kept).toHaveLength(SOFT_VISIT_LIMIT)
+    expect(kept.map((visit) => visit.metrics.FCP?.id)).toEqual(
+      ["7", "6", "5", "4", "3"].map((id) => `v6-soft-${id}`)
+    )
+  })
+
+  it.each([
+    { name: "TTFB" },
+    { navigationId: undefined },
+    { navigationId: "https://private.example/" },
+  ])("rejects an in-app navigation sample it cannot attribute %p", (invalid) => {
+    const { store, report } = setup()
+    store.updateSettings({ enabled: true, reporting: true })
+    store.ingest(soft("2", invalid))
+    expect(store.getSnapshot().softNavigations).toEqual([])
+    expect(report).not.toHaveBeenCalled()
+  })
+
+  it("applies metric switches, Clear and a BFCache restore to in-app navigations too", () => {
+    const { store } = setup()
+    store.updateSettings({ enabled: true })
+    store.ingest(soft("1"))
+    store.ingest(soft("2", { name: "LCP", id: "v6-lcp-2" }))
+    store.ingest(soft("2"))
+    store.updateSettings({ metrics: { ...store.getSnapshot().settings.metrics, FCP: false } })
+    expect(store.getSnapshot().softNavigations.map((visit) => Object.keys(visit.metrics))).toEqual([
+      ["LCP"],
+    ])
+    store.clear()
+    expect(store.getSnapshot().softNavigations).toEqual([])
+    store.ingest(soft("2", { name: "LCP", id: "v6-lcp-2" }))
+    expect(store.getSnapshot().softNavigations).toEqual([])
+    store.ingest(soft("3", { name: "LCP", id: "v6-lcp-3" }))
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))
+    expect(store.getSnapshot().softNavigations).toEqual([])
+  })
+
+  it("reports whether the browser exposes soft navigations", () => {
+    expect(
+      setup(undefined, { supportsSoftNavigations: () => false }).store.getSnapshot()
+        .softNavigationSupported
+    ).toBe(false)
+    expect(
+      setup(undefined, {
+        supportsSoftNavigations: (types) => types.includes("soft-navigation"),
+        supportedEntryTypes: () => ["paint", "soft-navigation"],
+      }).store.getSnapshot().softNavigationSupported
+    ).toBe(true)
+  })
+
+  it("no longer lists FID, which Next never subscribes to (audit A07)", () => {
+    expect(WEB_VITAL_NAMES).not.toContain("FID")
+    const { store } = setup(undefined, { supportedEntryTypes: () => ["first-input", "paint"] })
+    store.updateSettings({ enabled: true })
+    store.ingest({ ...metric, name: "FID", value: 5, delta: 5 })
+    expect(store.getSnapshot().supported).toEqual(["FCP"])
+    expect(store.getSnapshot().metrics).toEqual({})
+    expect(Object.keys(store.getSnapshot().settings.metrics)).not.toContain("FID")
   })
 
   it("does not advertise INP just because an old engine supports event entries", () => {

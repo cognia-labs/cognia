@@ -34163,7 +34163,7 @@
         "label": "Collect Web Vitals"
       },
       "description": "Page loading, responsiveness and visual stability for this window. These are document-level measurements, not per-second samples or model response times. Values stay in memory for the current session.",
-      "lifecycleHint": "Choices apply to this device or browser. Metrics cover the whole document, not individual routes, and may arrive after interaction or when hidden. Turning collection off stops recording and reporting immediately; Next.js observers remain until reload. Reload to begin a fresh measurement session after changing switches or clearing values.",
+      "lifecycleHint": "Choices apply to this device or browser. Page-load metrics cover the document's first route; in-app navigations are measured separately where the browser reports them. Metrics may arrive after interaction or when hidden. Turning collection off stops recording and reporting immediately; Next.js observers remain until reload. Reload to begin a fresh measurement session after changing switches or clearing values.",
       "loadError": "Could not start Web Vitals collection. Reload this window to try again.",
       "metricToggle": "Collect {metric}",
       "metrics": {
@@ -34174,10 +34174,6 @@
         "FCP": {
           "description": "First Contentful Paint · first visible content",
           "label": "FCP"
-        },
-        "FID": {
-          "description": "First Input Delay · legacy metric, off by default",
-          "label": "FID"
         },
         "INP": {
           "description": "Interaction to Next Paint · responsiveness",
@@ -34193,6 +34189,9 @@
         }
       },
       "milliseconds": "{value} ms",
+      "pageLoad": {
+        "title": "Page load"
+      },
       "persistenceError": "Your choices apply to this page but could not be saved for your next visit. Turning collection off still takes effect immediately.",
       "ratings": {
         "good": "Good",
@@ -34203,6 +34202,13 @@
         "description": "Allow new measurements through the existing telemetry pipeline. Behavior telemetry consent, the app category, sampling and destination settings must also allow delivery. Previously collected values are not replayed.",
         "label": "Report through telemetry",
         "settings": "Telemetry settings"
+      },
+      "softNavigations": {
+        "description": "Each navigation inside the app is its own visit with its own route, kept apart from the page load. The latest 5 are shown.",
+        "empty": "No in-app navigation measured yet.",
+        "title": "In-app navigations",
+        "unsupported": "This browser does not report in-app navigations, so only the page load is measured.",
+        "visit": "Navigation to {route}"
       },
       "status": {
         "disabled": "Off",

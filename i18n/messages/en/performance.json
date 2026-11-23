@@ -736,7 +736,17 @@
       "needs-improvement": "Needs improvement",
       "poor": "Poor"
     },
-    "lifecycleHint": "Choices apply to this device or browser. Metrics cover the whole document, not individual routes, and may arrive after interaction or when hidden. Turning collection off stops recording and reporting immediately; Next.js observers remain until reload. Reload to begin a fresh measurement session after changing switches or clearing values.",
+    "pageLoad": {
+      "title": "Page load"
+    },
+    "softNavigations": {
+      "title": "In-app navigations",
+      "description": "Each navigation inside the app is its own visit with its own route, kept apart from the page load. The latest 5 are shown.",
+      "visit": "Navigation to {route}",
+      "empty": "No in-app navigation measured yet.",
+      "unsupported": "This browser does not report in-app navigations, so only the page load is measured."
+    },
+    "lifecycleHint": "Choices apply to this device or browser. Page-load metrics cover the document's first route; in-app navigations are measured separately where the browser reports them. Metrics may arrive after interaction or when hidden. Turning collection off stops recording and reporting immediately; Next.js observers remain until reload. Reload to begin a fresh measurement session after changing switches or clearing values.",
     "metrics": {
       "LCP": {
         "label": "LCP",
@@ -757,10 +767,6 @@
       "TTFB": {
         "label": "TTFB",
         "description": "Time to First Byte · document response"
-      },
-      "FID": {
-        "label": "FID",
-        "description": "First Input Delay · legacy metric, off by default"
       }
     }
   },

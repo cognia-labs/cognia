@@ -213,6 +213,56 @@ it("samples fractional rates deterministically", async () => {
   random.mockRestore()
 })
 
+it("holds the first sampling decision for every event that shares a key", async () => {
+  saveBehaviorTelemetrySettings({
+    ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+    enabled: true,
+    sampleRate: 0.5,
+  })
+  const random = jest.spyOn(Math, "random").mockReturnValue(0.9)
+  const attributes = { sessionId: "s", provider: "anthropic", surface: "chat" } as const
+  random.mockReturnValueOnce(0.1)
+  await expect(trackEvent("chat.message.sent", attributes, { samplingKey: "m-1" })).resolves.toBe(
+    true
+  )
+  await expect(trackEvent("chat.message.sent", attributes, { samplingKey: "m-1" })).resolves.toBe(
+    true
+  )
+  // The key is per event name: another event decides afresh.
+  await expect(trackEvent("chat.turn.completed", attributes, { samplingKey: "m-1" })).resolves.toBe(
+    false
+  )
+  // Turning sampling off still wins over a measurement that was sampled in.
+  saveBehaviorTelemetrySettings({
+    ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+    enabled: true,
+    sampleRate: 0,
+  })
+  await expect(trackEvent("chat.message.sent", attributes, { samplingKey: "m-1" })).resolves.toBe(
+    false
+  )
+  expect(random).toHaveBeenCalledTimes(2)
+  random.mockRestore()
+})
+
+it("keeps a bounded number of sampling decisions", async () => {
+  saveBehaviorTelemetrySettings({
+    ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,
+    enabled: true,
+    sampleRate: 0.5,
+  })
+  __TESTING__.samplingDecisions.clear()
+  const random = jest.spyOn(Math, "random").mockReturnValue(0.1)
+  const attributes = { sessionId: "s", provider: "anthropic", surface: "chat" } as const
+  for (let index = 0; index < 300; index++) {
+    await trackEvent("chat.message.sent", attributes, { samplingKey: `m-${index}` })
+  }
+  random.mockRestore()
+  expect(__TESTING__.samplingDecisions.size).toBe(256)
+  expect(__TESTING__.samplingDecisions.has("chat.message.sent:m-0")).toBe(false)
+  expect(__TESTING__.samplingDecisions.has("chat.message.sent:m-299")).toBe(true)
+})
+
 it("does not sample away an explicit PostHog test event", async () => {
   saveBehaviorTelemetrySettings({
     ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS,

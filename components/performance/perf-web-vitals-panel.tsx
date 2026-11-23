@@ -8,9 +8,34 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
-import { WEB_VITAL_NAMES, webVitalsStore } from "@/lib/perf/web-vitals"
+import {
+  SOFT_NAVIGATION_VITALS,
+  WEB_VITAL_NAMES,
+  webVitalsStore,
+  type WebVitalRecord,
+} from "@/lib/perf/web-vitals"
 
-/** Document-level measurements are separate from the dashboard's rolling samples. */
+type Translate = ReturnType<typeof useTranslations<"performance.webVitals">>
+
+function MetricReading({ metric, t }: { metric: WebVitalRecord; t: Translate }) {
+  return (
+    <>
+      <span className="font-mono text-lg tabular-nums">
+        {metric.name === "CLS"
+          ? metric.value.toFixed(3)
+          : t("milliseconds", { value: Math.round(metric.value) })}
+      </span>
+      <Badge variant={metric.rating === "poor" ? "destructive" : "secondary"}>
+        {t(`ratings.${metric.rating}`)}
+      </Badge>
+    </>
+  )
+}
+
+/**
+ * Document-level measurements are separate from the dashboard's rolling
+ * samples. The page load and each in-app navigation are separate visits.
+ */
 export function PerfWebVitalsPanel() {
   const t = useTranslations("performance.webVitals")
   const id = useId()
@@ -19,7 +44,15 @@ export function PerfWebVitalsPanel() {
     webVitalsStore.getSnapshot,
     webVitalsStore.getServerSnapshot
   )
-  const { settings, metrics, supported, error, persistenceError } = snapshot
+  const {
+    settings,
+    metrics,
+    softNavigations,
+    supported,
+    softNavigationSupported,
+    error,
+    persistenceError,
+  } = snapshot
 
   return (
     <section className="border-y bg-background" aria-labelledby={`${id}-title`}>
@@ -34,7 +67,7 @@ export function PerfWebVitalsPanel() {
           type="button"
           variant="outline"
           size="sm"
-          disabled={Object.keys(metrics).length === 0}
+          disabled={Object.keys(metrics).length === 0 && softNavigations.length === 0}
           onClick={() => webVitalsStore.clear()}
         >
           <Trash2Icon aria-hidden />
@@ -89,6 +122,7 @@ export function PerfWebVitalsPanel() {
             {t("loadError")}
           </p>
         ) : null}
+        <h3 className="text-sm font-medium">{t("pageLoad.title")}</h3>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {WEB_VITAL_NAMES.map((name) => {
             const enabled = settings.enabled && settings.metrics[name]
@@ -125,16 +159,7 @@ export function PerfWebVitalsPanel() {
                 </p>
                 <div className="mt-3 flex min-h-7 flex-wrap items-center gap-2">
                   {metric ? (
-                    <>
-                      <span className="font-mono text-lg tabular-nums">
-                        {name === "CLS"
-                          ? metric.value.toFixed(3)
-                          : t("milliseconds", { value: Math.round(metric.value) })}
-                      </span>
-                      <Badge variant={metric.rating === "poor" ? "destructive" : "secondary"}>
-                        {t(`ratings.${metric.rating}`)}
-                      </Badge>
-                    </>
+                    <MetricReading metric={metric} t={t} />
                   ) : (
                     <span className="text-xs text-muted-foreground">{t(`status.${status}`)}</span>
                   )}
@@ -143,6 +168,49 @@ export function PerfWebVitalsPanel() {
             )
           })}
         </div>
+        <section aria-labelledby={`${id}-soft-title`} className="space-y-2">
+          <h3 id={`${id}-soft-title`} className="text-sm font-medium">
+            {t("softNavigations.title")}
+          </h3>
+          <p className="text-xs text-muted-foreground">{t("softNavigations.description")}</p>
+          {settings.enabled && softNavigations.length > 0 ? (
+            <ul className="space-y-2">
+              {softNavigations.map((visit) => (
+                <li
+                  key={visit.visitId}
+                  aria-label={t("softNavigations.visit", { route: visit.route })}
+                  className="rounded-md border p-3"
+                >
+                  <span className="font-mono text-xs">{visit.route}</span>
+                  <div className="mt-2 flex flex-wrap gap-x-4 gap-y-2">
+                    {SOFT_NAVIGATION_VITALS.map((name) => {
+                      const metric = visit.metrics[name]
+                      return metric ? (
+                        <div
+                          key={name}
+                          role="group"
+                          aria-label={t(`metrics.${name}.label`)}
+                          className="flex items-center gap-2"
+                        >
+                          <span className="text-xs font-medium">{t(`metrics.${name}.label`)}</span>
+                          <MetricReading metric={metric} t={t} />
+                        </div>
+                      ) : null
+                    })}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              {!settings.enabled
+                ? t("status.disabled")
+                : softNavigationSupported === false
+                  ? t("softNavigations.unsupported")
+                  : t("softNavigations.empty")}
+            </p>
+          )}
+        </section>
         <p className="text-xs text-muted-foreground">{t("lifecycleHint")}</p>
       </div>
     </section>

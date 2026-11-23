@@ -19,10 +19,13 @@ export function reportWebVital(
       delta: metric.delta,
       rating: metric.rating,
       navigationType: metric.navigationType,
+      navigationKind: metric.navigationKind,
+      visitId: metric.visitId,
       route: metric.route,
       runtime: metric.runtime,
       appVersion: metric.appVersion,
     },
-    { signal: options.signal, flushImmediately: true }
+    // Every update of one measurement shares the first sampling decision.
+    { signal: options.signal, flushImmediately: true, samplingKey: metric.id }
   )
 }

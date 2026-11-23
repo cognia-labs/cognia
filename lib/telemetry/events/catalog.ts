@@ -187,7 +187,12 @@ export interface TelemetryEventCatalog {
    * pattern and never an id. Anything unexpected reports `other`.
    */
   "app.screen.viewed": { route: string }
-  /** Scalar Web Vitals only; no browser entries, DOM attribution, or URLs. */
+  /**
+   * Scalar Web Vitals only; no browser entries, DOM attribution, or URLs. One
+   * `id` is one measurement, reported again as it updates: keep the latest per
+   * id. A visit is the page load (`navigationKind` `hard`) or one in-app
+   * navigation (`soft`); aggregate the two apart, each by its own `visitId`.
+   */
   "app.web_vital": {
     name: string
     id: string
@@ -195,6 +200,8 @@ export interface TelemetryEventCatalog {
     delta: number
     rating: string
     navigationType: string
+    navigationKind: "hard" | "soft"
+    visitId: string
     route: string
     runtime: string
     appVersion: string
