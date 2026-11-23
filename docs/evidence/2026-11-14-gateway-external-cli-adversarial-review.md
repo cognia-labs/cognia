@@ -72,6 +72,7 @@
 - **证据（状态机）**：partial OpenAI 输出后生成 `end_turn`、`message_stop`；Anthropic `overloaded_error` 被丢弃，生成 `finish_reason=stop`、`[DONE]`。
 - **影响**：客户端看到的成功终帧可能掩盖截断、阻止正确重试并污染后续历史。是否某一真实客户端在收到后续错误时仍能补救，未在本轮逐版本验证。
 - **修复方向**：必须观察合法完成标志后才能生成成功终帧；EOF、error 和 idle timeout 走 inbound 协议的失败终止。
+- **状态（2026-11-23）**：部分修复，70df4a9bf6。上游断流、idle timeout 与上游自报的流内错误（Anthropic `overloaded_error`、OpenAI `{"error":…}`）都以 inbound 协议自己的错误事件结束，不再先写成功终帧，outcome 记失败（另见性能审计账本 X9）。仍未修：上游**干净 EOF** 而从未发出完成标志（无 `[DONE]`、`finish_reason`、`message_stop`）时，OpenAI/Anthropic/Responses 方向仍默认 `Stop` 写成功终帧。
 
 ### F06 — 并行工具参数片段写入已经关闭的 Anthropic block
 
@@ -88,6 +89,7 @@
 - **证据（HTTP + 状态机）**：upstream 正常返回 `gemini answer` 与 STOP；客户端 HTTP 200，但没有该文本，`output=[]`，终帧为 `response.failed`，错误为 `upstream stream ended before completion`。
 - **影响**：这一组合下基础文本生成也不能正常返回。
 - **修复方向**：明确内部流的协议类型，保证 Responses framing 仅执行一次。
+- **状态（2026-11-23）**：已修复，156762b6e0。非 Responses 上游一律以 Chat 流交给 `/v1/responses` 外层编码；`GeminiToResponses` 已删除。路由测试覆盖完整回答（文本、reasoning、usage、`response.completed`，且其 id 可作 `previous_response_id`）与断流（`response.failed` 写明断流）。非流式路径复核正常。
 
 ### F08 — `allowAuthFailover=false` 在下一次请求被绕过
 
