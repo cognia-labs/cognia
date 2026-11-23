@@ -276,6 +276,11 @@ export function processToolFloor(
  * The Pi-specific questions only the host can answer: the adapter runs in the
  * renderer under static export and has no filesystem of its own.
  */
+export interface PiSessionListOptions {
+  agentDir?: string
+  sessionDir?: string
+}
+
 export interface PiHostServices {
   /**
    * Resolve and hash the bundled Cognia Pi extension. Rejects on a host that
@@ -283,8 +288,11 @@ export interface PiHostServices {
    * host-side resolver already put a verified path on the config.
    */
   resolveExtension(): Promise<PiExtensionVerdict>
-  /** Header records of the stored Pi sessions, optionally for one cwd. */
-  listSessions(cwd?: string): Promise<PiSessionRecord[] | null | undefined>
+  /** Header records of the stored Pi sessions, optionally for one cwd and state override. */
+  listSessions(
+    cwd?: string,
+    options?: PiSessionListOptions
+  ): Promise<PiSessionRecord[] | null | undefined>
 }
 
 /**
@@ -480,6 +488,16 @@ export interface PiRpcAdapterOptions {
   resolvePiPackages: PiPackageResolver
 }
 
+interface PiForegroundTurn {
+  readonly queue: EventQueue
+  terminalDelivered: boolean
+}
+
+interface PiDeferredEvent {
+  readonly event: ExternalAgentEvent
+  readonly targetTurn?: PiForegroundTurn
+}
+
 interface PiProcess {
   createOptions: SessionCreateOptions
   /** Host-level process id (what `spawn_external_agent` was given). */
@@ -496,12 +514,14 @@ interface PiProcess {
   framing: "unknown" | "raw" | "line"
   /** Consumers waiting on `prompt()`. */
   queues: Set<EventQueue>
+  activeTurn?: PiForegroundTurn
   streamState: PiStreamState
   usageBaseline?: ExternalAgentTokenUsage
   busy: boolean
   starting?: boolean
   cancelling?: boolean
   retiring?: boolean
+  reclaimingOrphan?: boolean
   closing?: Promise<void>
   spawning?: Promise<unknown>
   lastUsedAt: number
@@ -512,14 +532,10 @@ interface PiProcess {
   handshake: Promise<void>
   settleHandshake?: () => void
   /**
-   * Events that arrived while a `done` was being held for its usage query.
-   *
-   * `done` is the terminal event a consumer returns on, so anything dispatched
-   * during that round-trip must not overtake it — it would reach the iterator
-   * after the caller has already stopped reading, or ahead of the terminal
-   * event it precedes. Buffered here and flushed straight after `done`.
+   * Events that arrived while a `done` was being held for its usage query,
+   * tagged with the turn owner active when each event arrived.
    */
-  deferredWhileSettling?: ExternalAgentEvent[]
+  deferredWhileSettling?: PiDeferredEvent[]
   commandSources?: Map<string, string>
   listeners: Set<(event: ExternalAgentEvent) => void>
   extensionUi: ExternalAgentUiState
@@ -588,6 +604,23 @@ class EventQueue {
   }
 }
 
+interface PiHostProcessPool {
+  readonly adapters: Set<PiRpcClientAdapter>
+  reserved: number
+  queue: Promise<void>
+}
+
+const hostProcessPools = new WeakMap<AgentProcessHost, PiHostProcessPool>()
+
+function getHostProcessPool(host: AgentProcessHost): PiHostProcessPool {
+  let pool = hostProcessPools.get(host)
+  if (!pool) {
+    pool = { adapters: new Set(), reserved: 0, queue: Promise.resolve() }
+    hostProcessPools.set(host, pool)
+  }
+  return pool
+}
+
 export class PiRpcClientAdapter extends BaseProtocolAdapter {
   readonly protocol = PI_RPC_PROTOCOL
   readonly semantics = PI_RPC_EXECUTION_SEMANTICS
@@ -600,13 +633,17 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
   private readonly isDisabled: () => boolean
   private readonly classifySpawnConflict: (error: unknown) => Error | null
   private readonly maxProcesses: number
+  private readonly hasCustomMaxProcesses: boolean
   private readonly newSessionId: () => string
   private readonly resolvePiPackages: PiPackageResolver
   private readonly processes = new Map<string, PiProcess>()
+  private readonly sessionProcessSeq = new Map<string, number>()
+  private readonly sessionEpoch = new Map<string, number>()
+  private readonly startingSessions = new Map<string, Promise<ExternalAgentSession>>()
+  private readonly evictedSessions = new Set<string>()
   private probeSeq = 0
   private connectionGeneration = 0
   private reservedSlots = 0
-  private slotQueue: Promise<void> = Promise.resolve()
   private readonly inFlightStarts = new Set<Promise<unknown>>()
   private readonly unpersistedSessions = new Set<string>()
 
@@ -636,6 +673,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     this.matchToolPattern = options.matchToolPattern
     this.isDisabled = options.isDisabled
     this.classifySpawnConflict = options.classifySpawnConflict ?? (() => null)
+    this.hasCustomMaxProcesses = options.maxProcesses !== undefined
     this.maxProcesses = options.maxProcesses ?? PI_MAX_CONCURRENT_PROCESSES
     this.resolvePiPackages = options.resolvePiPackages
     this.newSessionId =
@@ -698,18 +736,31 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     }
   }
 
+  private syncHostPoolMembership(): void {
+    const pool = getHostProcessPool(this.processHost)
+    if (this.processes.size > 0 || this.reservedSlots > 0) {
+      pool.adapters.add(this)
+    } else {
+      pool.adapters.delete(this)
+    }
+  }
+
   async disconnect(): Promise<void> {
     this.connectionGeneration++
     this._connectionStatus = "disconnected"
-    await Promise.allSettled([...this.processes.keys()].map((id) => this.closeSession(id)))
+    await Promise.allSettled([...this.processes.keys()].map((id) => this.closeSessionInternal(id)))
     if (this.inFlightStarts.size > 0) {
       await Promise.allSettled([...this.inFlightStarts])
     }
     if (this.processes.size > 0) {
-      await Promise.allSettled([...this.processes.keys()].map((id) => this.closeSession(id)))
+      await Promise.allSettled(
+        [...this.processes.keys()].map((id) => this.closeSessionInternal(id))
+      )
     }
     this.sessionOptions.clear()
     this.unpersistedSessions.clear()
+    this.evictedSessions.clear()
+    this.syncHostPoolMembership()
   }
 
   /**
@@ -840,12 +891,35 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
   // ---------------------------------------------------------------- sessions
 
   private isProcessActive(record: PiProcess): boolean {
-    return Boolean(record.busy || record.nativeRunning || record.shellRunning)
+    return Boolean(
+      record.busy || record.nativeRunning || record.shellRunning || record.deferredWhileSettling
+    )
   }
 
-  private hasCustomSessionDirOverride(): boolean {
+  private sessionListOverrides(): PiSessionListOptions | undefined {
     const env = this._config?.process?.env
-    return Boolean(env?.PI_CODING_AGENT_DIR?.trim() || env?.PI_CODING_AGENT_SESSION_DIR?.trim())
+    const agentDir = env?.PI_CODING_AGENT_DIR?.trim() || undefined
+    const sessionDir = env?.PI_CODING_AGENT_SESSION_DIR?.trim() || undefined
+    return agentDir || sessionDir ? { agentDir, sessionDir } : undefined
+  }
+
+  private hasHostManagedIsolatedSessionDir(): boolean {
+    const config = this._config
+    return Boolean(
+      config?.stateIsolation === "isolated" ||
+      config?.process?.env?.COGNIA_AGENT_STATE_KEY?.trim() ||
+      config?.metadata?.cogniaGatewayTask
+    )
+  }
+
+  private ensureSessionOpen(sessionId: string, generation: number, startEpoch: number): void {
+    if (
+      generation !== this.connectionGeneration ||
+      !this.isConnected() ||
+      (this.sessionEpoch.get(sessionId) ?? 0) !== startEpoch
+    ) {
+      throw new Error("Pi session closed during startup")
+    }
   }
 
   async createSession(options: SessionCreateOptions = {}): Promise<ExternalAgentSession> {
@@ -875,6 +949,9 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
         ? session
         : this.resumeSession(sessionId, suppliedOptions)
     }
+    if (!this._config || !this.isConnected()) throw new Error("Pi adapter is not connected")
+    const generation = this.connectionGeneration
+    const startEpoch = this.sessionEpoch.get(sessionId) ?? 0
     const existing = this.processes.get(sessionId)
     const options =
       suppliedOptions ?? existing?.createOptions ?? this.sessionOptions.get(sessionId) ?? {}
@@ -890,46 +967,67 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     buildPiSystemPrompt(options, this.outboundGate)
     const allowEmptyUnpersisted = this.unpersistedSessions.has(sessionId)
     const cwd = options.cwd ?? this._config?.process?.cwd
-    if (!existing && !allowEmptyUnpersisted && !this.hasCustomSessionDirOverride()) {
-      const records = await this.services.listSessions(cwd)
-      if (Array.isArray(records) && !records.some((record) => record?.id === sessionId)) {
-        throw new PiSessionNotFoundError(sessionId)
-      }
-    }
+    const listOverrides = this.sessionListOverrides()
+
     const restart = (async () => {
-      // Retire the dead peer/listeners before reusing its host process id.
-      if (existing) await this.closeSession(sessionId)
+      this.ensureSessionOpen(sessionId, generation, startEpoch)
+      if (!existing && !allowEmptyUnpersisted && !this.hasHostManagedIsolatedSessionDir()) {
+        const records = listOverrides
+          ? await this.services.listSessions(cwd, listOverrides)
+          : await this.services.listSessions(cwd)
+        this.ensureSessionOpen(sessionId, generation, startEpoch)
+        if (Array.isArray(records) && !records.some((record) => record?.id === sessionId)) {
+          throw new PiSessionNotFoundError(sessionId)
+        }
+      }
+      if (existing) {
+        await this.closeRecord(sessionId, existing)
+        this.ensureSessionOpen(sessionId, generation, startEpoch)
+      }
+      this.evictedSessions.delete(sessionId)
       try {
-        const resumed = await this.startSession(sessionId, options, { resumed: true })
-        if (
-          !allowEmptyUnpersisted &&
-          compareVersions(this.versionVerdict?.version ?? "0", PI_CERTIFIED_VERSION) >= 0
-        ) {
-          const entries = await this.getSessionEntries(resumed.id)
-          const hasPersistedHistory = entries.some(
-            (entry) =>
-              entry.type === "message" ||
-              entry.type === "compaction" ||
-              entry.type === "branch_summary" ||
-              entry.type === "custom_message" ||
-              entry.type === "session_info"
-          )
-          if (!hasPersistedHistory) {
-            await this.closeSession(resumed.id)
-            throw new PiSessionNotFoundError(sessionId)
+        const resumed = await this.startSession(sessionId, options, {
+          resumed: true,
+          startEpoch,
+        })
+        if (!allowEmptyUnpersisted) {
+          let entries: ExternalAgentSessionEntry[] | undefined
+          try {
+            entries = await this.getSessionEntries(resumed.id)
+          } catch (error) {
+            if (!(error instanceof PiRpcCommandRejectedError)) throw error
+          }
+          this.ensureSessionOpen(sessionId, generation, startEpoch)
+          if (entries !== undefined) {
+            const hasPersistedHistory = entries.some(
+              (entry) =>
+                entry.type === "message" ||
+                entry.type === "compaction" ||
+                entry.type === "branch_summary" ||
+                entry.type === "custom_message" ||
+                entry.type === "session_info"
+            )
+            if (!hasPersistedHistory) {
+              await this.closeSessionInternal(resumed.id)
+              throw new PiSessionNotFoundError(sessionId)
+            }
           }
         }
         return resumed
       } catch (error) {
-        await this.closeSession(sessionId)
+        await this.closeSessionInternal(sessionId)
         throw error
       }
     })()
     this.sessionRestarts.set(sessionId, restart)
+    this.inFlightStarts.add(restart)
     try {
       return await restart
     } finally {
-      this.sessionRestarts.delete(sessionId)
+      if (this.sessionRestarts.get(sessionId) === restart) {
+        this.sessionRestarts.delete(sessionId)
+      }
+      this.inFlightStarts.delete(restart)
     }
   }
 
@@ -986,15 +1084,14 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
   private async startSession(
     piSessionId: string,
     options: SessionCreateOptions,
-    extra: { forkFrom?: string; resumed?: boolean } = {}
+    extra: { forkFrom?: string; resumed?: boolean; startEpoch?: number } = {}
   ): Promise<ExternalAgentSession> {
     if (!this._config || !this.isConnected()) throw new Error("Pi adapter is not connected")
     const generation = this.connectionGeneration
+    const startEpoch = extra.startEpoch ?? this.sessionEpoch.get(piSessionId) ?? 0
     const config = this._config
     const ensureConnected = () => {
-      if (generation !== this.connectionGeneration || !this.isConnected()) {
-        throw new Error("Pi session closed during startup")
-      }
+      this.ensureSessionOpen(piSessionId, generation, startEpoch)
     }
     const startPromise = (async () => {
       assertNativeToolDeniesExpressible("pi-rpc", options.nativePolicy?.tools)
@@ -1056,30 +1153,37 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
       if (mcpServers.some((server) => "serverId" in server))
         throw new Error("Pi cannot mount ACP-channel MCP; use stdio, HTTP, or SSE transport")
 
-      const releaseSlot = await this.acquireProcessSlot(generation)
+      const releaseSlot = await this.acquireProcessSlot(generation, piSessionId, startEpoch)
       let registered = false
+      let record: PiProcess | undefined
       try {
         ensureConnected()
-        const agentId = `${config.id}:${piSessionId}`
+        const seq = (this.sessionProcessSeq.get(piSessionId) ?? 0) + 1
+        this.sessionProcessSeq.set(piSessionId, seq)
+        const agentId =
+          seq === 1 ? `${config.id}:${piSessionId}` : `${config.id}:${piSessionId}:${seq}`
         const args = this.buildArgs(piSessionId, options, extra, extension, packages)
 
         const peer = new PiRpcPeer({
           writeRaw: (frame) => this.processHost.send(agentId, frame).then(() => undefined),
-          onEvent: (event) => this.dispatchEvent(record, event as PiEvent),
+          onEvent: (event) => this.dispatchEvent(createdRecord, event as PiEvent),
           onOrphanResponse: (response) => {
             // Pi rejecting our own input. Never fails a pending command (it has
             // no id), but it means a frame we wrote was malformed.
             if (response.command === "parse") {
-              this.dispatchError(record, `Pi rejected a malformed command: ${response.error ?? ""}`)
+              this.dispatchError(
+                createdRecord,
+                `Pi rejected a malformed command: ${response.error ?? ""}`
+              )
             }
           },
           onProtocolError: (error: PiFrameError) => {
-            this.dispatchError(record, error.message)
-            void this.closeSession(record.piSessionId)
+            this.dispatchError(createdRecord, error.message)
+            void this.closeRecord(createdRecord.piSessionId, createdRecord)
           },
         })
 
-        const record: PiProcess = {
+        const createdRecord: PiProcess = {
           createOptions: structuredClone(options),
           agentId,
           piSessionId,
@@ -1105,86 +1209,76 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
           exited: false,
           handshake: Promise.resolve(),
         }
-        record.handshake = new Promise<void>((resolve) => {
-          record.settleHandshake = resolve
+        record = createdRecord
+        createdRecord.handshake = new Promise<void>((resolve) => {
+          createdRecord.settleHandshake = resolve
         })
-        this.processes.set(piSessionId, record)
-        this.sessionOptions.set(piSessionId, record.createOptions)
+        this.processes.set(piSessionId, createdRecord)
+        this.sessionOptions.set(piSessionId, createdRecord.createOptions)
+        this.syncHostPoolMembership()
         registered = true
         releaseSlot()
 
-        // Two hosts, two framings, one codec.
-        //
-        // The Node/CLI backend honours `framing: "raw"` and emits base64 chunks on
-        // `stdout-raw`. The Rust host (desktop and headless) reads with
-        // `BufReader::lines()` and emits `\n`-stripped lines on `stdout`; its
-        // `ExternalAgentSpawnConfig` has no `framing` field, so the flag below is
-        // simply ignored there. Subscribing to only `stdout-raw` is why the desktop
-        // received nothing at all: the process started, the version probe (which
-        // listens on `stdout`) succeeded, and then every frame fell on the floor.
-        //
-        // The two are mutually exclusive per host today. The latch makes that a
-        // property of the data rather than an assumption: once a raw frame arrives,
-        // line events for this session are ignored, so a host that later emitted
-        // both cannot double-feed the decoder.
-        record.unlisten.push(
+        // Node and Rust LocalProcessBackend forward raw chunks on `stdout-raw`;
+        // container/workspace-runtime backends emit `\n`-stripped lines on
+        // `stdout`. Once a raw frame arrives, line events are ignored so a host
+        // cannot double-feed the strict LF decoder.
+        createdRecord.unlisten.push(
           await this.processHost.onStdoutRaw((payload) => {
             if (
               payload.processId !== agentId ||
-              this.processes.get(record.piSessionId) !== record ||
-              record.retiring
+              this.processes.get(createdRecord.piSessionId) !== createdRecord ||
+              createdRecord.retiring ||
+              createdRecord.reclaimingOrphan
             )
               return
-            record.framing = "raw"
+            createdRecord.framing = "raw"
             peer.ingest(base64ToBytes(payload.data))
           })
         )
         ensureConnected()
-        record.unlisten.push(
+        createdRecord.unlisten.push(
           await this.processHost.onStdoutLine((payload) => {
             if (
               payload.processId !== agentId ||
-              this.processes.get(record.piSessionId) !== record ||
-              record.retiring
+              this.processes.get(createdRecord.piSessionId) !== createdRecord ||
+              createdRecord.retiring ||
+              createdRecord.reclaimingOrphan
             )
               return
-            if (record.framing === "raw") return
-            record.framing = "line"
-            // Re-append exactly the one byte the line reader stripped, so the
-            // strict LF codec sees the frame Pi actually wrote. Safe because the
-            // Rust reader splits on the `\n` BYTE only: U+2028/U+2029 do not
-            // split there (that is a Node `readline` defect, ADR-0119), and a raw
-            // `\r` cannot occur inside a Pi frame because `JSON.stringify`
-            // escapes it as `\\r`.
+            if (createdRecord.framing === "raw") return
+            createdRecord.framing = "line"
             peer.ingest(textToBytes(`${payload.data}\n`))
           })
         )
         ensureConnected()
-        record.unlisten.push(
+        createdRecord.unlisten.push(
           await this.processHost.onExit((payload) => {
-            if (payload.processId !== agentId) return
-            const isCurrent = this.processes.get(record.piSessionId) === record
-            const hadInFlightTurn = record.busy && !record.terminalDelivered
-            record.exited = true
-            record.exitCode = payload.code
-            record.settleHandshake?.()
-            if (isCurrent && !record.retiring) {
+            if (payload.processId !== agentId || createdRecord.reclaimingOrphan) return
+            const isCurrent = this.processes.get(createdRecord.piSessionId) === createdRecord
+            const hadInFlightTurn = Boolean(
+              createdRecord.activeTurn && !createdRecord.activeTurn.terminalDelivered
+            )
+            createdRecord.exited = true
+            createdRecord.exitCode = payload.code
+            createdRecord.settleHandshake?.()
+            if (isCurrent && !createdRecord.retiring) {
               peer.endOfStream()
             }
-            this.cancelPendingDialogs(record.piSessionId, record)
+            this.cancelPendingDialogs(createdRecord.piSessionId, createdRecord)
             peer.rejectAll(`Pi process exited (code ${payload.code})`)
-            if (isCurrent && !record.retiring && !record.shellStopped)
+            if (isCurrent && !createdRecord.retiring && !createdRecord.shellStopped)
               this.dispatchError(
-                record,
+                createdRecord,
                 `Pi process exited with code ${payload.code}`,
                 hadInFlightTurn ? PI_TURN_DELIVERY_UNCERTAIN_ERROR_CODE : undefined
               )
-            this.finishQueues(record)
+            this.finishQueues(createdRecord)
           })
         )
 
         ensureConnected()
-        if (record.cancelling) throw new Error("Pi session closed during startup")
+        if (createdRecord.cancelling) throw new Error("Pi session closed during startup")
         const spawnConfig: { config: AgentProcessSpawnSpec } = {
           config: {
             id: agentId,
@@ -1225,34 +1319,26 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
             framing: "raw",
           },
         }
-        // The Rust process manager outlives this realm. A reload (watchdog, Fast
-        // Refresh, a restarted renderer) forgets the Pi process it started while
-        // the host keeps it registered, and every later resume of this
-        // conversation was refused with "Agent <id> is already running" — a
-        // lease held by a process with no owner left. The other adapters reclaim
-        // that orphan already; Pi never did. It is safe for the same reason:
-        // `resumeSession` retires any process THIS adapter still owns for the id
-        // before it gets here, so whatever the host still has registered is dead
-        // weight. A second collision after the reclaim is a live holder and
-        // surfaces as a typed conflict, never as a generic spawn failure.
-        record.spawning = spawnReclaimingOrphan({
+        createdRecord.spawning = spawnReclaimingOrphan({
           id: agentId,
-          spawn: () => this.processHost.spawn(spawnConfig.config),
+          onReclaim: () => {
+            createdRecord.reclaimingOrphan = true
+          },
+          spawn: () => {
+            createdRecord.reclaimingOrphan = false
+            return this.processHost.spawn(spawnConfig.config)
+          },
           kill: (id) => this.processHost.kill(id),
         }).catch((error: unknown) => {
+          createdRecord.reclaimingOrphan = false
           throw this.classifySpawnConflict(error) ?? error
         })
 
-        await record.spawning
+        await createdRecord.spawning
         ensureConnected()
 
-        // Unconditional: `assertExtensionReady` above already refused the session
-        // if no verified extension exists, so reaching here means one was loaded
-        // and must prove it. The budget follows the policy, because `session_start`
-        // waits for every OTHER loaded extension too and only `isolated` bounds
-        // that set.
         const settled = await withTimeout(
-          record.handshake.then(() => true),
+          createdRecord.handshake.then(() => true),
           piHandshakeTimeoutMs(
             this.extensionPolicy(),
             mcpServers.length,
@@ -1261,10 +1347,10 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
           false
         )
         ensureConnected()
-        if (record.exited) throw new PiProcessExitedError(record.exitCode)
-        if (record.cancelling) throw new Error("Pi session closed during startup")
+        if (createdRecord.exited) throw new PiProcessExitedError(createdRecord.exitCode)
+        if (createdRecord.cancelling) throw new Error("Pi session closed during startup")
         if (!settled) {
-          await this.closeSession(piSessionId)
+          await this.closeRecord(piSessionId, createdRecord)
           throw new PiExtensionHandshakeError(
             piSessionId,
             this.extensionPolicy(),
@@ -1284,7 +1370,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
           lastActivityAt: new Date(),
           metadata: {
             piSessionId,
-            extensionUi: record.extensionUi,
+            extensionUi: createdRecord.extensionUi,
             piVersion: this.versionVerdict?.version,
             piVersionStatus: this.versionVerdict?.status,
             cwd,
@@ -1300,7 +1386,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
         // before the first new prompt so historical usage is never charged twice.
         if (extra.resumed || extra.forkFrom) await this.readSessionUsage(piSessionId)
         ensureConnected()
-        record.starting = false
+        createdRecord.starting = false
         return session
       } catch (error) {
         if (!registered) {
@@ -1308,17 +1394,21 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
           throw error
         }
         try {
-          await this.closeSession(piSessionId)
+          if (record) await this.closeRecord(piSessionId, record)
         } catch (cleanup) {
           throw new AggregateError([error, cleanup], "Pi startup and process cleanup failed")
         }
         throw error
       }
     })()
+    this.startingSessions.set(piSessionId, startPromise)
     this.inFlightStarts.add(startPromise)
     try {
       return await startPromise
     } finally {
+      if (this.startingSessions.get(piSessionId) === startPromise) {
+        this.startingSessions.delete(piSessionId)
+      }
       this.inFlightStarts.delete(startPromise)
     }
   }
@@ -1531,53 +1621,82 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
   }
 
   /**
-   * Atomically reserve one process slot, closing the least-recently-used idle
-   * process when at capacity. Serialized so concurrent starts cannot overshoot
-   * `maxProcesses` or evict the same idle process twice.
+   * Atomically reserve one process slot on the shared host pool, closing the
+   * least-recently-used idle process when at the adapter or per-host capacity.
    */
-  private async acquireProcessSlot(generation: number): Promise<() => void> {
-    const previous = this.slotQueue
+  private async acquireProcessSlot(
+    generation: number,
+    sessionId: string,
+    startEpoch: number
+  ): Promise<() => void> {
+    const pool = getHostProcessPool(this.processHost)
+    const previous = pool.queue
     let releaseQueue!: () => void
-    this.slotQueue = new Promise<void>((resolve) => {
+    pool.queue = new Promise<void>((resolve) => {
       releaseQueue = resolve
     })
     await previous
     try {
       for (;;) {
-        if (generation !== this.connectionGeneration || !this.isConnected()) {
-          throw new Error("Pi session closed during startup")
+        this.ensureSessionOpen(sessionId, generation, startEpoch)
+        const adapterActive = this.processes.size + this.reservedSlots
+        let hostActive = pool.reserved
+        for (const peer of pool.adapters) {
+          hostActive += peer.processes.size
         }
-        if (this.processes.size + this.reservedSlots < this.maxProcesses) {
+        const hostLimit = this.hasCustomMaxProcesses
+          ? Math.max(PI_MAX_CONCURRENT_PROCESSES, this.maxProcesses)
+          : PI_MAX_CONCURRENT_PROCESSES
+        if (adapterActive < this.maxProcesses && hostActive < hostLimit) {
           this.reservedSlots++
+          pool.reserved++
+          pool.adapters.add(this)
           let released = false
           return () => {
             if (released) return
             released = true
             this.reservedSlots = Math.max(0, this.reservedSlots - 1)
+            pool.reserved = Math.max(0, pool.reserved - 1)
+            this.syncHostPoolMembership()
           }
         }
-        const idle = [...this.processes.values()]
-          .filter(
-            (record) =>
+        const candidateAdapters =
+          adapterActive >= this.maxProcesses ? [this] : [...pool.adapters, this]
+        const seenAdapters = new Set<PiRpcClientAdapter>()
+        const idle: Array<{ owner: PiRpcClientAdapter; record: PiProcess }> = []
+        for (const owner of candidateAdapters) {
+          if (seenAdapters.has(owner)) continue
+          seenAdapters.add(owner)
+          for (const record of owner.processes.values()) {
+            if (
               !record.starting &&
-              !this.isProcessActive(record) &&
+              !owner.isProcessActive(record) &&
               !record.closing &&
               !record.retiring
-          )
-          .sort((a, b) => a.lastUsedAt - b.lastUsedAt)
-        if (idle.length === 0) {
-          throw new PiResourceLimitError(this.maxProcesses)
+            ) {
+              idle.push({ owner, record })
+            }
+          }
         }
-        await this.closeSession(idle[0].piSessionId)
+        idle.sort((a, b) => a.record.lastUsedAt - b.record.lastUsedAt)
+        if (idle.length === 0) {
+          throw new PiResourceLimitError(
+            adapterActive >= this.maxProcesses ? this.maxProcesses : hostLimit
+          )
+        }
+        await idle[0].owner.evictIdleSession(idle[0].record.piSessionId)
       }
     } finally {
       releaseQueue()
     }
   }
 
-  async closeSession(sessionId: string): Promise<void> {
-    const record = this.processes.get(sessionId)
-    if (!record) return
+  private async evictIdleSession(sessionId: string): Promise<void> {
+    this.evictedSessions.add(sessionId)
+    await this.closeSessionInternal(sessionId)
+  }
+
+  private async closeRecord(sessionId: string, record: PiProcess): Promise<void> {
     if (record.closing) return record.closing
     record.closing = this.disposeSession(sessionId, record)
     try {
@@ -1587,10 +1706,31 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     }
   }
 
+  private async closeSessionInternal(sessionId: string): Promise<void> {
+    const record = this.processes.get(sessionId)
+    if (!record) return
+    await this.closeRecord(sessionId, record)
+  }
+
+  async closeSession(sessionId: string): Promise<void> {
+    this.evictedSessions.delete(sessionId)
+    const inFlight = this.sessionRestarts.get(sessionId) ?? this.startingSessions.get(sessionId)
+    if (this.processes.has(sessionId) || inFlight) {
+      this.sessionEpoch.set(sessionId, (this.sessionEpoch.get(sessionId) ?? 0) + 1)
+    }
+    await this.closeSessionInternal(sessionId)
+    if (inFlight) {
+      await inFlight.catch(() => undefined)
+      await this.closeSessionInternal(sessionId)
+    }
+  }
+
   private async disposeSession(sessionId: string, record: PiProcess): Promise<void> {
     const session = this._sessions.get(sessionId)
-    if (session) session.status = "closed"
-    this._sessions.delete(sessionId)
+    if (session && this.processes.get(sessionId) === record) {
+      session.status = "closed"
+      this._sessions.delete(sessionId)
+    }
     record.cancelling = true
     record.settleHandshake?.()
     // A close can arrive while the host is still materializing the process.
@@ -1622,7 +1762,10 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
       }
     }
     for (const off of record.unlisten.splice(0)) off()
-    this.processes.delete(sessionId)
+    if (this.processes.get(sessionId) === record) {
+      this.processes.delete(sessionId)
+    }
+    this.syncHostPoolMembership()
   }
 
   // ------------------------------------------------------------------ prompt
@@ -1665,7 +1808,8 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     // effects may already have reached the host before an unexpected exit.
     if (
       (this.processes.get(sessionId)?.exited && !this.processes.get(sessionId)?.retiring) ||
-      this.sessionRestarts.has(sessionId)
+      this.sessionRestarts.has(sessionId) ||
+      (!this.processes.has(sessionId) && this.evictedSessions.has(sessionId))
     ) {
       await this.resumeSession(sessionId)
     }
@@ -1676,7 +1820,9 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     const prompt = messageToPiPrompt(message)
 
     const queue = new EventQueue()
+    const turn: PiForegroundTurn = { queue, terminalDelivered: false }
     record.queues.add(queue)
+    record.activeTurn = turn
     record.busy = true
     record.terminalDelivered = false
     this.requireSession(sessionId).status = "executing"
@@ -1696,13 +1842,14 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
           // A handled command has no model usage of its own. Release its
           // consumer atomically: extension-triggered runs may start immediately
           // after this ACK and must belong to the out-of-band subscription.
-          this.publishSessionEvent(record, {
+          this.publishToTarget(record, turn, {
             type: "done",
             success: true,
             sessionId,
             timestamp: new Date(),
           })
-          record.terminalDelivered = true
+          turn.terminalDelivered = true
+          if (record.activeTurn === turn) record.terminalDelivered = true
         }
       })
     let acceptanceCleanup: Promise<void> | undefined
@@ -1718,8 +1865,9 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
       // subsequent turn on the same process. Retire the process immediately.
       if (!confirmedNotStarted || hasPendingDialog) {
         record.retiring = true
+        this.evictedSessions.delete(sessionId)
         this.cancelPendingDialogs(sessionId, record)
-        acceptanceCleanup = this.closeSession(sessionId)
+        acceptanceCleanup = this.closeRecord(sessionId, record)
         // The finally block propagates a failed cleanup and retains the retiring
         // guard. Attach a handler immediately while a consumer is still yielding.
         void acceptanceCleanup.catch(() => undefined)
@@ -1747,13 +1895,16 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
       } catch (error) {
         cleanupError = error
       } finally {
-        record.busy = false
+        if (record.activeTurn === turn) {
+          record.activeTurn = undefined
+          record.busy = false
+        }
         const session = this._sessions.get(sessionId)
         if (session && session.status !== "closed")
           session.status =
             record.exited || record.retiring
               ? "error"
-              : record.nativeRunning
+              : record.nativeRunning || record.activeTurn || record.deferredWhileSettling
                 ? "executing"
                 : "active"
         if (!record.nativeRunning) record.queuedInputs = undefined
@@ -1787,25 +1938,30 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     ) {
       record.shellGuardReady = true
     }
+    const eventTargetTurn =
+      record.activeTurn && !record.activeTurn.terminalDelivered ? record.activeTurn : undefined
     if (event.type === "agent_start") {
       record.nativeRunning = true
       record.nativeRunCount = (record.nativeRunCount ?? 0) + 1
       const session = this._sessions.get(sessionId)
       if (session) session.status = "executing"
-      if (!record.busy || record.terminalDelivered || record.deferredWhileSettling) {
+      if (!eventTargetTurn || record.deferredWhileSettling) {
         const start: ExternalAgentEvent = {
           type: "session_start",
           sessionId,
           timestamp: new Date(),
         }
-        if (record.deferredWhileSettling) record.deferredWhileSettling.push(start)
-        else this.publishSessionEvent(record, start)
+        if (!eventTargetTurn) {
+          if (record.deferredWhileSettling) {
+            record.deferredWhileSettling.push({ event: start, targetTurn: undefined })
+          } else {
+            this.publishToTarget(record, undefined, start)
+          }
+        }
       }
     }
-    if (event.type === "agent_settled" && event.cogniaSynthetic !== true) {
+    if (event.type === "agent_settled") {
       record.nativeRunning = false
-      const session = this._sessions.get(sessionId)
-      if (session) session.status = "active"
     }
     if (isCogniaHandshake(event)) {
       record.shellInterception =
@@ -1847,11 +2003,6 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
         const session = this._sessions.get(sessionId)
         if (session) session.metadata = { ...session.metadata, extensionUi: record.extensionUi }
       }
-      // A Pi dialog BLOCKS its extension until answered. Remember which session
-      // owns each open request so `respondToElicitation` — which the canonical
-      // contract calls with only a `requestId` — can route the answer back, and
-      // so closing the session can cancel whatever is still open instead of
-      // leaving the extension parked forever.
       if (canonical.type === "elicitation_request" || canonical.type === "permission_request") {
         const method = String(event.method)
         const timeout =
@@ -1870,15 +2021,12 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
           this.cancelPendingDialogs(sessionId, record)
           continue
         }
-        // A specifier-qualified auto-approval can only be judged per call
-        // (`applyConfiguredApprovalToPiPolicy`): answer it here, unseen.
         if (
           canonical.type === "permission_request" &&
-          ((record.busy && !record.terminalDelivered) || record.listeners.size === 0) &&
+          (Boolean(eventTargetTurn) || record.listeners.size === 0) &&
           this.approvalPolicy(this._config ?? undefined, canonical.request) === "approve"
         ) {
           void this.respondToPermission(sessionId, {
-            // The dialog id, the key `pendingDialogs` was filed under above.
             requestId: canonical.request.id,
             granted: true,
           }).catch(() => undefined)
@@ -1886,63 +2034,37 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
         }
       }
       if (canonical.type === "done") {
-        // Pi can settle after a dialog times out or its extension aborts it.
-        // Its RPC protocol has no dialog-dismissed event; discard stale IDs here.
         this.cancelPendingDialogs(sessionId, record)
-        // `get_session_stats` is a round-trip, so it is only paid for once a
-        // turn actually finishes — but it has to finish BEFORE `done` reaches
-        // the consumer. `prompt()` returns on `done`, and `execute()` reads
-        // `tokenUsage` off that event, so firing the query afterwards meant the
-        // usage landed on a session object nobody was still reading: every Pi
-        // turn reported zero tokens and zero cost.
         if (record.deferredWhileSettling) {
-          // A settle is already in flight. This terminal event waits its turn
-          // like anything else and is settled in order when the buffer drains —
-          // starting a second settle here would race the first, and whichever
-          // finished sooner would clear the buffer for both, letting later
-          // events overtake a `done` still in flight.
-          record.deferredWhileSettling.push(canonical)
+          record.deferredWhileSettling.push({ event: canonical, targetTurn: eventTargetTurn })
           continue
         }
         record.deferredWhileSettling = []
-        void this.emitSettledWithUsage(sessionId, record, canonical)
+        void this.emitSettledWithUsage(sessionId, record, canonical, eventTargetTurn)
         continue
       }
-      // While a `done` is held, everything behind it waits too — see
-      // `deferredWhileSettling`.
       if (record.deferredWhileSettling) {
-        record.deferredWhileSettling.push(canonical)
+        record.deferredWhileSettling.push({ event: canonical, targetTurn: eventTargetTurn })
         continue
       }
-      this.publishSessionEvent(record, canonical)
+      this.publishToTarget(record, eventTargetTurn, canonical)
     }
   }
 
   /**
-   * Attach the turn's usage to `done`, then release it.
-   *
-   * A failed stats query must not strand the turn: the `done` is pushed either
-   * way, just without usage. Usage is reporting; the turn already succeeded.
-   *
-   * The record is passed in rather than re-read after the await, and the queues
-   * are read off it directly: a session torn down mid-round-trip (a close, a
-   * process exit) removes it from `this.processes`, and looking it up again
-   * there would drop the terminal event on the floor — leaving every consumer's
-   * `for await` waiting forever on a `done` that had already been produced.
-   * Delivering into the queues the turn was streaming to is always correct;
-   * a queue nobody is reading is simply garbage-collected with its consumer.
+   * Attach the turn's usage to `done`, then release it strictly to the turn
+   * owner (`targetTurn`) that was active when `agent_settled` arrived.
    */
   private async emitSettledWithUsage(
     sessionId: string,
     record: PiProcess,
-    done: ExternalAgentEvent & { type: "done" }
+    done: ExternalAgentEvent & { type: "done" },
+    targetTurn: PiForegroundTurn | undefined
   ): Promise<void> {
     const tokenUsage = await this.readSessionUsage(sessionId)
     if (record.retiring) return
-    // A canonical `usage_update` before `done` as well, so a streaming consumer
-    // that never inspects the terminal event still sees the turn's cost.
     if (tokenUsage) {
-      this.publishSessionEvent(record, {
+      this.publishToTarget(record, targetTurn, {
         type: "usage_update",
         sessionId,
         timestamp: new Date(),
@@ -1952,23 +2074,32 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     }
     const settled = tokenUsage ? { ...done, tokenUsage } : done
     this.unpersistedSessions.delete(sessionId)
-    this.publishSessionEvent(record, settled)
-    record.terminalDelivered = true
-    // Release anything that arrived behind the held `done`, in arrival order.
+    this.publishToTarget(record, targetTurn, settled)
+    if (targetTurn) {
+      targetTurn.terminalDelivered = true
+      if (record.activeTurn === targetTurn) record.terminalDelivered = true
+    }
     const deferred = record.deferredWhileSettling ?? []
     record.deferredWhileSettling = undefined
     for (let i = 0; i < deferred.length; i++) {
-      const event = deferred[i]
+      const { event, targetTurn: nextTarget } = deferred[i]
       if (event.type === "done") {
-        // A second terminal event that arrived while this one was settling. It
-        // gets the same treatment — its own usage query, with the rest of the
-        // buffer still held behind it — rather than being pushed raw ahead of
-        // its own stats.
         record.deferredWhileSettling = deferred.slice(i + 1)
-        void this.emitSettledWithUsage(sessionId, record, event)
+        void this.emitSettledWithUsage(sessionId, record, event, nextTarget)
         return
       }
-      this.publishSessionEvent(record, event)
+      this.publishToTarget(record, nextTarget, event)
+    }
+    const session = this._sessions.get(sessionId)
+    if (
+      session &&
+      session.status !== "closed" &&
+      !record.exited &&
+      !record.retiring &&
+      !record.activeTurn &&
+      !record.nativeRunning
+    ) {
+      session.status = "active"
     }
   }
 
@@ -1989,6 +2120,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
   private finishQueues(record: PiProcess): void {
     for (const queue of record.queues) queue.end()
     record.queues.clear()
+    record.activeTurn = undefined
     record.busy = false
     record.nativeRunning = false
   }
@@ -2083,12 +2215,22 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     }
   }
 
-  private publishSessionEvent(record: PiProcess, event: ExternalAgentEvent): void {
-    if (record.busy && !record.terminalDelivered) {
-      for (const queue of record.queues) queue.push(event)
+  private publishToTarget(
+    record: PiProcess,
+    targetTurn: PiForegroundTurn | undefined,
+    event: ExternalAgentEvent
+  ): void {
+    if (targetTurn && !targetTurn.terminalDelivered) {
+      targetTurn.queue.push(event)
     } else {
       for (const listener of record.listeners) listener(event)
     }
+  }
+
+  private publishSessionEvent(record: PiProcess, event: ExternalAgentEvent): void {
+    const targetTurn =
+      record.activeTurn && !record.activeTurn.terminalDelivered ? record.activeTurn : undefined
+    this.publishToTarget(record, targetTurn, event)
   }
 
   async refreshSessionCommands(sessionId: string): Promise<AcpAvailableCommand[]> {
@@ -2151,8 +2293,9 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
         [...this.pendingDialogs.values()].some((dialog) => dialog.sessionId === sessionId)
       ) {
         record.retiring = true
+        this.evictedSessions.delete(sessionId)
         this.cancelPendingDialogs(sessionId, record)
-        await this.closeSession(sessionId)
+        await this.closeRecord(sessionId, record)
       }
       throw error
     }

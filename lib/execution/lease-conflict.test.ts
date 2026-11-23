@@ -22,6 +22,17 @@ describe("lease conflicts", () => {
     expect(conflict?.holder).toBe("pi:s_123")
   })
 
+  it("extracts holder from Node and container duplicate-id collision messages (A13)", () => {
+    expect(agentProcessConflictFrom(new Error("agent already running: pi:s_node"))).toMatchObject({
+      resource: "agent-process",
+      holder: "pi:s_node",
+    })
+    expect(agentProcessConflictFrom("Agent pi:s_container already exists")).toMatchObject({
+      resource: "agent-process",
+      holder: "pi:s_container",
+    })
+  })
+
   it("leaves every other failure alone", () => {
     expect(agentProcessConflictFrom(new Error("No such file or directory (os error 2)"))).toBeNull()
     expect(isLeaseConflictError(new Error("boom"))).toBe(false)

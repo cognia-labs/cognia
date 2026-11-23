@@ -28,9 +28,18 @@
  * Note the Rust check runs *before* its `log::info!("Spawning external agent…")`,
  * so a collision leaves no trace in the native log.
  */
-export function isExternalAgentAlreadyRunningError(error: unknown): boolean {
+export function extractAlreadyRunningAgentId(error: unknown): string | undefined {
   const message = error instanceof Error ? error.message : String(error)
-  return /is already running/i.test(message)
+  return (
+    /\bagent\s+already\s+running:\s*(\S+)/i.exec(message)?.[1] ??
+    /\bagent\s+(\S+)\s+(?:is\s+)?already\s+(?:running|exists)\b/i.exec(message)?.[1]
+  )
+}
+
+export function isExternalAgentAlreadyRunningError(error: unknown): boolean {
+  if (extractAlreadyRunningAgentId(error)) return true
+  const message = error instanceof Error ? error.message : String(error)
+  return /\bis\s+already\s+running\b/i.test(message)
 }
 
 export interface SpawnReclaimingOrphanOptions<T> {

@@ -1963,10 +1963,13 @@ describe("PiRpcClientAdapter — streaming", () => {
       "Unknown Pi session"
     )
 
-    // Explicit resume opens a fresh process; turn B sees zero frames from turn A.
+    // Explicit resume opens a fresh process; turn B sees zero frames from turn A,
+    // even if the old process flushes late frames AFTER resumeSession rebinds.
     const spawnsBeforeResume = host.spawns.length
     await adapter.resumeSession("sess-1")
     expect(host.spawns).toHaveLength(spawnsBeforeResume + 1)
+    const resumedProcessId = host.spawns.at(-1)!.id
+    expect(resumedProcessId).not.toBe("agent-1:sess-1")
 
     const turnB = adapter.execute("sess-1", {
       ...message,
@@ -1976,8 +1979,20 @@ describe("PiRpcClientAdapter — streaming", () => {
     await Promise.resolve()
     await Promise.resolve()
     replyTo(host, "prompt", { disposition: "started" })
+    // Late frames arriving from the retired old process id AFTER rebind must still be ignored.
     host.emitStdout(
       "agent-1:sess-1",
+      [
+        JSON.stringify({ type: "agent_start" }),
+        JSON.stringify({
+          type: "message_update",
+          assistantMessageEvent: { type: "text_delta", delta: "Post-rebind late text from turn A" },
+        }),
+        JSON.stringify({ type: "agent_settled" }),
+      ].join("\n") + "\n"
+    )
+    host.emitStdout(
+      resumedProcessId,
       [
         JSON.stringify({ type: "agent_start" }),
         JSON.stringify({
@@ -1991,6 +2006,7 @@ describe("PiRpcClientAdapter — streaming", () => {
     expect(resultB.success).toBe(true)
     expect(resultB.finalResponse).toBe("Fresh answer for turn B")
     expect(resultB.finalResponse).not.toContain("Late text from turn A")
+    expect(resultB.finalResponse).not.toContain("Post-rebind late text from turn A")
   })
 
   it("blocks new turns and retains the slot when retirement kill fails until cleanup succeeds", async () => {
@@ -4474,4 +4490,263 @@ describe("managed native Pi subagent packages", () => {
       }
     }
   )
+})
+
+describe("Pi adversarial turn ownership, serialization, compatibility & host capacity (A03, A06, A10, A11, A12)", () => {
+  it("isolates delayed background get_session_stats settlement from a new foreground turn (A03)", async () => {
+    const host = createFakeHost()
+    const adapter = await connected(host)
+    const session = await adapter.createSession({ cwd: "/w" })
+    const subscribed: ExternalAgentEvent[] = []
+    adapter.subscribeSessionEvents(session.id, (event) => subscribed.push(event))
+
+    // Hold the background turn's get_session_stats reply until after the foreground prompt starts.
+    const baseInvoke = host.invoke.bind(host)
+    let holdStats = true
+    let releaseBackgroundStats!: () => void
+    let backgroundStatsId: string | undefined
+    host.invoke = async <T>(name: string, args: Record<string, unknown>): Promise<T> => {
+      if (name === "send_to_external_agent") {
+        const frame = JSON.parse(String(args.message)) as { id?: string; type?: string }
+        if (frame.type === "get_session_stats" && holdStats) {
+          holdStats = false
+          backgroundStatsId = frame.id
+          releaseBackgroundStats = () => {
+            host.emitStdout(
+              "agent-1:sess-1",
+              JSON.stringify({
+                type: "response",
+                id: backgroundStatsId,
+                command: "get_session_stats",
+                success: true,
+                data: { tokens: { input: 3, output: 2, total: 5 } },
+              }) + "\n"
+            )
+          }
+          return undefined as T
+        }
+      }
+      return baseInvoke<T>(name, args)
+    }
+
+    host.emitStdout("agent-1:sess-1", JSON.stringify({ type: "agent_start" }) + "\n")
+    host.emitStdout(
+      "agent-1:sess-1",
+      JSON.stringify({
+        type: "message_update",
+        assistantMessageEvent: { type: "text_delta", delta: "Background note" },
+      }) + "\n"
+    )
+    host.emitStdout("agent-1:sess-1", JSON.stringify({ type: "agent_settled" }) + "\n")
+    await Promise.resolve()
+    expect(backgroundStatsId).toBeDefined()
+
+    // Start foreground turn while background get_session_stats is still pending.
+    const fgTurn = adapter.execute(session.id, {
+      id: "fg-1",
+      role: "user",
+      content: [{ type: "text", text: "Foreground question" }],
+      timestamp: new Date(),
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    replyTo(host, "prompt", { disposition: "started" })
+
+    // Release delayed background stats response: its done must go to subscription, NOT end fgTurn!
+    releaseBackgroundStats()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // Now emit the foreground turn's own response and settlement.
+    host.emitStdout("agent-1:sess-1", JSON.stringify({ type: "agent_start" }) + "\n")
+    host.emitStdout(
+      "agent-1:sess-1",
+      JSON.stringify({
+        type: "message_update",
+        assistantMessageEvent: { type: "text_delta", delta: "Foreground real answer" },
+      }) + "\n"
+    )
+    host.emitStdout("agent-1:sess-1", JSON.stringify({ type: "agent_settled" }) + "\n")
+
+    const fgResult = await fgTurn
+    expect(fgResult.success).toBe(true)
+    expect(fgResult.finalResponse).toBe("Foreground real answer")
+    expect(subscribed.filter((event) => event.type === "done")).toHaveLength(1)
+    await adapter.disconnect()
+  })
+
+  it("serializes concurrent persisted resumeSession calls across slow listSessions and aborts when closed mid-preflight (A06)", async () => {
+    const host = createFakeHost()
+    let releaseList!: () => void
+    let listCalls = 0
+    const adapter = new PiRpcClientAdapter(
+      piDeps(host, {
+        hostServices: {
+          resolveExtension: async () => VERIFIED_EXTENSION,
+          listSessions: async () => {
+            listCalls++
+            await new Promise<void>((resolve) => {
+              releaseList = resolve
+            })
+            return [{ id: "persisted-race", cwd: "/w" }]
+          },
+        },
+      })
+    )
+    const connecting = adapter.connect(config)
+    await Promise.resolve()
+    host.emitVersion(host.spawns[0].id, PI_CERTIFIED_VERSION)
+    await connecting
+    const baseInvoke = host.invoke.bind(host)
+    host.invoke = async <T>(name: string, args: Record<string, unknown>): Promise<T> => {
+      if (name === "send_to_external_agent") {
+        const frame = JSON.parse(String(args.message)) as { id?: string; type?: string }
+        if (frame.type === "get_entries") {
+          host.emitStdout(
+            String(args.agentId),
+            JSON.stringify({
+              type: "response",
+              id: frame.id,
+              command: "get_entries",
+              success: true,
+              data: { entries: [{ id: "e1", type: "message" }] },
+            }) + "\n"
+          )
+          return undefined as T
+        }
+      }
+      return baseInvoke<T>(name, args)
+    }
+
+    const spawnsBefore = host.spawns.length
+    const both = Promise.all([
+      adapter.resumeSession("persisted-race", { cwd: "/w" }),
+      adapter.resumeSession("persisted-race", { cwd: "/w" }),
+    ])
+    await Promise.resolve()
+    releaseList()
+    const [r1, r2] = await both
+    expect(r1.status).toBe("active")
+    expect(r2).toBe(r1)
+    expect(listCalls).toBe(1)
+    expect(host.spawns.length - spawnsBefore).toBe(1)
+    await adapter.closeSession("persisted-race")
+
+    // Now start a resume and call closeSession BEFORE listSessions resolves.
+    const spawnsBeforeCloseRace = host.spawns.length
+    const pendingResume = adapter.resumeSession("persisted-race", { cwd: "/w" })
+    const rejected = expect(pendingResume).rejects.toThrow(/closed during startup/)
+    await Promise.resolve()
+    const closing = adapter.closeSession("persisted-race")
+    releaseList()
+    await Promise.all([closing, rejected])
+    expect(host.spawns.length - spawnsBeforeCloseRace).toBe(0)
+    expect(adapter.getSession("persisted-race")).toBeUndefined()
+    await adapter.disconnect()
+  })
+
+  it("rejects missing history on Pi 0.85.1 even when PI_CODING_AGENT_DIR is customized (A11)", async () => {
+    const host = createFakeHost()
+    let idSeq = 0
+    const adapter = new PiRpcClientAdapter(
+      piDeps(host, {
+        generateSessionId: () => `s-${++idSeq}`,
+        hostServices: {
+          resolveExtension: async () => VERIFIED_EXTENSION,
+          listSessions: async () => [],
+        },
+      })
+    )
+    const connecting = adapter.connect({
+      ...config,
+      process: {
+        command: "pi",
+        args: ["--mode", "rpc"],
+        env: { PI_CODING_AGENT_DIR: "/custom/pi-dir" },
+      },
+    })
+    await Promise.resolve()
+    host.emitVersion(host.spawns[0].id, "0.85.1")
+    await connecting
+
+    await expect(adapter.resumeSession("missing-0851", { cwd: "/w" })).rejects.toBeInstanceOf(
+      PiSessionNotFoundError
+    )
+    expect(adapter.getSession("missing-0851")).toBeUndefined()
+    await adapter.disconnect()
+  })
+
+  it("auto-resumes an LRU-evicted session on direct execute and enforces the 4-process cap across configs sharing a host (A10, A12)", async () => {
+    const host = createFakeHost()
+    let seqA = 0
+    let seqB = 0
+    const deps = piDeps(host)
+    const adapterA = new PiRpcClientAdapter({
+      ...deps,
+      generateSessionId: () => `a-${++seqA}`,
+      hostServices: {
+        resolveExtension: async () => VERIFIED_EXTENSION,
+        listSessions: async () => [{ id: "a-1", cwd: "/w" }],
+      },
+    })
+    const adapterB = new PiRpcClientAdapter({
+      ...deps,
+      generateSessionId: () => `b-${++seqB}`,
+      hostServices: {
+        resolveExtension: async () => VERIFIED_EXTENSION,
+        listSessions: async () => [],
+      },
+    })
+
+    const cA = adapterA.connect({ ...config, id: "pi-cfg-a" })
+    await Promise.resolve()
+    host.emitVersion(host.spawns[0].id, PI_CERTIFIED_VERSION)
+    await cA
+
+    const cB = adapterB.connect({ ...config, id: "pi-cfg-b" })
+    await Promise.resolve()
+    host.emitVersion(host.spawns[1].id, PI_CERTIFIED_VERSION)
+    await cB
+
+    const a1 = await adapterA.createSession({ cwd: "/w" })
+    await adapterA.createSession({ cwd: "/w" })
+    await adapterB.createSession({ cwd: "/w" })
+    await adapterB.createSession({ cwd: "/w" })
+    expect(adapterA.getSessions().length + adapterB.getSessions().length).toBe(4)
+
+    // Opening a 5th session across the two configs evicts the oldest idle session (a-1) on the shared host!
+    await adapterB.createSession({ cwd: "/w" })
+    expect(adapterA.getSessions().length + adapterB.getSessions().length).toBe(4)
+    expect(adapterA.getSession(a1.id)).toBeUndefined()
+
+    // Direct execute on evicted a-1 transparently resumes it instead of failing with Unknown Pi session.
+    const turn = adapterA.execute(a1.id, {
+      id: "m-evicted",
+      role: "user",
+      content: [{ type: "text", text: "After LRU" }],
+      timestamp: new Date(),
+    })
+    while (!host.lastCommand("prompt")) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    const resumedId = host.spawns.at(-1)!.id
+    replyTo(host, "prompt", { disposition: "started" })
+    host.emitStdout(
+      resumedId,
+      [
+        JSON.stringify({ type: "agent_start" }),
+        JSON.stringify({
+          type: "message_update",
+          assistantMessageEvent: { type: "text_delta", delta: "Resumed after LRU" },
+        }),
+        JSON.stringify({ type: "agent_settled" }),
+      ].join("\n") + "\n"
+    )
+    const res = await turn
+    expect(res.success).toBe(true)
+    expect(res.finalResponse).toBe("Resumed after LRU")
+
+    await adapterA.disconnect()
+    await adapterB.disconnect()
+  })
 })

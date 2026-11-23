@@ -13,9 +13,9 @@
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use std::collections::HashMap;
-use std::path::Path;
 #[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -352,9 +352,14 @@ impl ExternalAgentProcessManager {
         mut config: ExternalAgentSpawnConfig,
         sink: Arc<dyn ExternalAgentEventSink>,
     ) -> Result<String, String> {
-        if host_process_refused(crate::spawn_authority::execution_admission().is_some(),
-            cognia_core::deployment::deployment_mode()) {
-            return Err("execution_isolation_unavailable: multi-tenant execution cannot use a Host process".into());
+        if host_process_refused(
+            crate::spawn_authority::execution_admission().is_some(),
+            cognia_core::deployment::deployment_mode(),
+        ) {
+            return Err(
+                "execution_isolation_unavailable: multi-tenant execution cannot use a Host process"
+                    .into(),
+            );
         }
         crate::dsh_runtime::normalize_managed_launch(&mut config)?;
         let id = config.id.clone();
@@ -488,10 +493,7 @@ impl ExternalAgentProcessManager {
         } else {
             None
         };
-        let mcp_config = if config
-            .env
-            .contains_key(crate::mcp_config_file::PAYLOAD_ENV)
-        {
+        let mcp_config = if config.env.contains_key(crate::mcp_config_file::PAYLOAD_ENV) {
             let home = std::env::var_os("HOME")
                 .or_else(|| std::env::var_os("USERPROFILE"))
                 .ok_or("An engine MCP configuration requires a host home directory")?;
@@ -506,11 +508,20 @@ impl ExternalAgentProcessManager {
         };
         let companion = crate::launch_descriptor::companion_for(Path::new(&program))?;
         let program = if companion.is_some() {
-            Path::new(&program).canonicalize().map_err(|error| error.to_string())?.to_string_lossy().into_owned()
-        } else { program };
+            Path::new(&program)
+                .canonicalize()
+                .map_err(|error| error.to_string())?
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            program
+        };
         let mut cmd = Command::new(&program);
         if let Some(companion) = companion {
-            config.env.insert(companion.env.into(), companion.helper.to_string_lossy().into_owned());
+            config.env.insert(
+                companion.env.into(),
+                companion.helper.to_string_lossy().into_owned(),
+            );
         }
         // The child starts from what its launch inherits, never from the
         // Host's whole environment (ADR-0243 3C). A SIWC launch and a managed
@@ -663,7 +674,7 @@ impl ExternalAgentProcessManager {
         let stdout_id = id.clone();
         let stdout_sink = sink.clone();
         let stdout_framing = config.framing;
-        tokio::spawn(async move {
+        let stdout_task = tokio::spawn(async move {
             match stdout_framing {
                 ExternalAgentStdoutFraming::Line => {
                     let mut reader = BufReader::new(stdout).lines();
@@ -749,10 +760,13 @@ impl ExternalAgentProcessManager {
         let supervisor_process = Arc::downgrade(&process);
         let supervisor_processes = Arc::downgrade(&self.processes);
         tokio::spawn(async move {
-            let (code, signal) = tokio::select! {
+            let (code, signal, group_killed) = tokio::select! {
                 status = child.wait() => match status {
-                    Ok(status) => exit_info_from_status(status),
-                    Err(_) => (None, None),
+                    Ok(status) => {
+                        let (c, s) = exit_info_from_status(status);
+                        (c, s, false)
+                    }
+                    Err(_) => (None, None, false),
                 },
                 // `kill_rx` resolves on an explicit kill request *or* when the
                 // sender is dropped (process removed from the manager).
@@ -763,7 +777,7 @@ impl ExternalAgentProcessManager {
                     super::proc_group::kill_process_group(supervisor_pid);
                     let _ = child.kill().await;
                     let resolved = child.wait().await.ok();
-                    (resolved.and_then(|s| s.code()), Some("killed".to_string()))
+                    (resolved.and_then(|s| s.code()), Some("killed".to_string()), true)
                 }
             };
 
@@ -792,6 +806,14 @@ impl ExternalAgentProcessManager {
             if mcp_config.is_some() {
                 super::proc_group::kill_process_group(supervisor_pid);
             }
+            // Drain buffered stdout from the leader before signaling exit so late
+            // chunks cannot arrive after callers observe process termination.
+            let drain_budget = if group_killed || mcp_config.is_some() {
+                std::time::Duration::from_millis(250)
+            } else {
+                std::time::Duration::from_millis(50)
+            };
+            let _ = tokio::time::timeout(drain_budget, stdout_task).await;
             drop(mcp_config);
             // Exit observers may immediately restart this task. Release its
             // private files and lock before publishing that lifecycle barrier.
@@ -934,7 +956,9 @@ impl ExternalAgentProcessManager {
 }
 
 fn private_launch(config: &ExternalAgentSpawnConfig) -> bool {
-    config.env.contains_key(crate::state_isolation::AGENT_STATE_KEY_ENV)
+    config
+        .env
+        .contains_key(crate::state_isolation::AGENT_STATE_KEY_ENV)
         || crate::launch_profile::isolated(&config.env)
 }
 
@@ -968,7 +992,10 @@ fn review_engine_environment(
 /// A tenant's execution, or any execution on a multi-tenant Host, never runs
 /// as a Host process. The mode is read through the shared parser, so an alias
 /// or an invalid value refuses here exactly as it does everywhere else.
-fn host_process_refused(admitted_tenant_execution: bool, mode: cognia_core::deployment::DeploymentMode) -> bool {
+fn host_process_refused(
+    admitted_tenant_execution: bool,
+    mode: cognia_core::deployment::DeploymentMode,
+) -> bool {
     admitted_tenant_execution || mode == cognia_core::deployment::DeploymentMode::MultiTenant
 }
 
@@ -983,7 +1010,11 @@ mod tests {
         assert_eq!(hardened.command, "codex");
         assert_eq!(hardened.args, ["app-server"]);
         assert_eq!(hardened.env["CODEX_HOME"], "/owned/codex");
-        assert!(crate::native_bridge::validate_final_process_launch(&hardened.command, &hardened.args).is_ok());
+        assert!(crate::native_bridge::validate_final_process_launch(
+            &hardened.command,
+            &hardened.args
+        )
+        .is_ok());
     }
     #[cfg(unix)]
     #[tokio::test]
@@ -992,7 +1023,11 @@ mod tests {
         let cwd = crate::workspace_env_fixture("none");
         let server = cwd.path().join("agy_acp_server.par");
         let helper = cwd.path().join("localharness_external");
-        std::fs::write(&server, "#!/bin/sh\nprintf '%s\\n' \"$ANTIGRAVITY_HARNESS_PATH\"\ncat\n").unwrap();
+        std::fs::write(
+            &server,
+            "#!/bin/sh\nprintf '%s\\n' \"$ANTIGRAVITY_HARNESS_PATH\"\ncat\n",
+        )
+        .unwrap();
         std::fs::write(&helper, "#!/bin/sh\n").unwrap();
         for path in [&server, &helper] {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1000,17 +1035,30 @@ mod tests {
         let mut request = echo_config("antigravity-helper");
         request.command = server.to_string_lossy().into_owned();
         request.cwd = Some(cwd.path().to_string_lossy().into_owned());
-        request.env.insert("ANTIGRAVITY_HARNESS_PATH".into(), "/untrusted/helper".into());
+        request.env.insert(
+            "ANTIGRAVITY_HARNESS_PATH".into(),
+            "/untrusted/helper".into(),
+        );
         let manager = ExternalAgentProcessManager::new();
         let sink = Arc::new(CollectorSink::default());
         manager.spawn(request, sink.clone()).await.unwrap();
         for _ in 0..200 {
-            if !sink.stdout.lock().unwrap().is_empty() { break; }
+            if !sink.stdout.lock().unwrap().is_empty() {
+                break;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        tokio::time::timeout(std::time::Duration::from_secs(3), manager.kill("antigravity-helper"))
-            .await.unwrap().unwrap();
-        assert_eq!(sink.stdout.lock().unwrap().first().map(String::as_str), Some(helper.canonicalize().unwrap().to_str().unwrap()));
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            manager.kill("antigravity-helper"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            sink.stdout.lock().unwrap().first().map(String::as_str),
+            Some(helper.canonicalize().unwrap().to_str().unwrap())
+        );
     }
 
     #[cfg(unix)]
@@ -1066,23 +1114,53 @@ mod tests {
 
     #[tokio::test]
     async fn p4_admitted_tenant_execution_refuses_the_host_process_path() {
-        use crate::spawn_authority::{with_execution_admission, ExecutionAdmission, PlacementBinding};
-        let decision = ExecutionAdmission { binding: PlacementBinding { org_id: "org_a".into(), workspace_id: "w".into(), actor_user_id: "usr_a".into(), run_id: "run".into() }, actions: vec!["execution.request".into(), "workspace.write".into()] };
+        use crate::spawn_authority::{
+            with_execution_admission, ExecutionAdmission, PlacementBinding,
+        };
+        let decision = ExecutionAdmission {
+            binding: PlacementBinding {
+                org_id: "org_a".into(),
+                workspace_id: "w".into(),
+                actor_user_id: "usr_a".into(),
+                run_id: "run".into(),
+            },
+            actions: vec!["execution.request".into(), "workspace.write".into()],
+        };
         let manager = ExternalAgentProcessManager::new();
-        let error = with_execution_admission(Some(decision), manager.spawn(echo_config("tenant"), Arc::new(CollectorSink::default()))).await.unwrap_err();
+        let error = with_execution_admission(
+            Some(decision),
+            manager.spawn(echo_config("tenant"), Arc::new(CollectorSink::default())),
+        )
+        .await
+        .unwrap_err();
         assert!(error.starts_with("execution_isolation_unavailable:"));
         assert!(manager.list().await.is_empty());
     }
     #[test]
     fn host_process_refusal_reads_the_shared_mode() {
         use cognia_core::deployment::{mode_from, DeploymentMode};
-        assert!(super::host_process_refused(true, DeploymentMode::SingleUser));
+        assert!(super::host_process_refused(
+            true,
+            DeploymentMode::SingleUser
+        ));
         assert!(!super::host_process_refused(false, mode_from(None)));
         // The aliases and the fail-closed default the old exact match missed.
-        for value in ["multi-tenant", "cloud", "Multi-Tenant", "multi_tenant", "typo"] {
-            assert!(super::host_process_refused(false, mode_from(Some(value))), "{value}");
+        for value in [
+            "multi-tenant",
+            "cloud",
+            "Multi-Tenant",
+            "multi_tenant",
+            "typo",
+        ] {
+            assert!(
+                super::host_process_refused(false, mode_from(Some(value))),
+                "{value}"
+            );
         }
-        assert!(!super::host_process_refused(false, mode_from(Some("single-user"))));
+        assert!(!super::host_process_refused(
+            false,
+            mode_from(Some("single-user"))
+        ));
     }
     #[cfg(unix)]
     #[tokio::test]
@@ -1137,10 +1215,26 @@ mod tests {
     }
     #[test]
     fn siwc_environment_clears_inherited_credentials_and_keeps_runtime_only() {
-        let ambient = [("OPENAI_API_KEY", "synthetic"), ("CODEX_AUTH_TOKEN", "synthetic"), ("NODE_OPTIONS", "synthetic"), ("PATH", "/usr/bin")]
-            .map(|(key, value)| (std::ffi::OsString::from(key), std::ffi::OsString::from(value)));
-        let kept = crate::launch_environment::inherited(crate::launch_environment::Inheritance::Essential, ambient);
-        assert_eq!(kept.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["PATH"]);
+        let ambient = [
+            ("OPENAI_API_KEY", "synthetic"),
+            ("CODEX_AUTH_TOKEN", "synthetic"),
+            ("NODE_OPTIONS", "synthetic"),
+            ("PATH", "/usr/bin"),
+        ]
+        .map(|(key, value)| {
+            (
+                std::ffi::OsString::from(key),
+                std::ffi::OsString::from(value),
+            )
+        });
+        let kept = crate::launch_environment::inherited(
+            crate::launch_environment::Inheritance::Essential,
+            ambient,
+        );
+        assert_eq!(
+            kept.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(),
+            ["PATH"]
+        );
     }
     #[cfg(unix)]
     #[tokio::test]
@@ -1152,7 +1246,11 @@ mod tests {
                 let manager = ExternalAgentProcessManager::new();
                 let sink = Arc::new(CollectorSink::default());
                 let mut config = if isolated {
-                    dsh_fixture_config(runtime_data.path(), "port-env", "for (const [k,v] of Object.entries(process.env)) console.log(k+'='+v)")
+                    dsh_fixture_config(
+                        runtime_data.path(),
+                        "port-env",
+                        "for (const [k,v] of Object.entries(process.env)) console.log(k+'='+v)",
+                    )
                 } else {
                     let mut config = echo_config("port-env");
                     config.command = "/usr/bin/env".into();
@@ -1209,9 +1307,18 @@ mod tests {
         value["sandboxPolicy"] = serde_json::json!({"network":"allowlist", "allowedHosts":["api.example.com"], "readableScope":"workspace"});
         let config: ExternalAgentSpawnConfig = serde_json::from_value(value).unwrap();
         assert_eq!(config.sandbox_policy.network, SandboxNetworkMode::Allowlist);
-        assert_eq!(config.sandbox_policy.readable_scope, SandboxReadableScope::Workspace);
-        assert_eq!(serde_json::to_value(config).unwrap()["sandboxPolicy"]["allowedHosts"], serde_json::json!(["api.example.com"]));
-        assert!(serde_json::from_value::<ExternalAgentSandboxPolicy>(serde_json::json!({"network":"bogus"})).is_err());
+        assert_eq!(
+            config.sandbox_policy.readable_scope,
+            SandboxReadableScope::Workspace
+        );
+        assert_eq!(
+            serde_json::to_value(config).unwrap()["sandboxPolicy"]["allowedHosts"],
+            serde_json::json!(["api.example.com"])
+        );
+        assert!(serde_json::from_value::<ExternalAgentSandboxPolicy>(
+            serde_json::json!({"network":"bogus"})
+        )
+        .is_err());
     }
 
     #[test]
@@ -1270,7 +1377,9 @@ mod tests {
     }
 
     fn inherited(keys: &[&str]) -> Vec<(String, std::ffi::OsString)> {
-        keys.iter().map(|key| (key.to_string(), "ambient".into())).collect()
+        keys.iter()
+            .map(|key| (key.to_string(), "ambient".into()))
+            .collect()
     }
 
     fn names(inherited: &[(String, std::ffi::OsString)]) -> Vec<&str> {
@@ -1326,7 +1435,9 @@ mod tests {
     fn other_engines_keep_their_environment_unreviewed() {
         let mut config = echo_config("codex-env");
         config.command = "codex".into();
-        config.env.insert("KIMI_OAUTH_HOST".into(), "unrelated".into());
+        config
+            .env
+            .insert("KIMI_OAUTH_HOST".into(), "unrelated".into());
         let mut ambient = inherited(&["AIDER_MODEL"]);
         review_engine_environment(&mut config, &mut ambient, false);
         assert_eq!(names(&ambient), ["AIDER_MODEL"]);
@@ -1416,8 +1527,14 @@ mod tests {
         std::fs::write(&launcher, script).unwrap();
         std::fs::write(&composition, "fixture").unwrap();
         let mut config = echo_config(id);
-        config.command = crate::command_resolver::resolve_command_path("node").expect("managed DSH process tests require Node").to_string_lossy().into_owned();
-        config.args = vec![launcher.to_string_lossy().into_owned(), composition.to_string_lossy().into_owned()];
+        config.command = crate::command_resolver::resolve_command_path("node")
+            .expect("managed DSH process tests require Node")
+            .to_string_lossy()
+            .into_owned();
+        config.args = vec![
+            launcher.to_string_lossy().into_owned(),
+            composition.to_string_lossy().into_owned(),
+        ];
         config
     }
 
@@ -1520,7 +1637,8 @@ mod tests {
             (sibling.as_path(), root.path()),
         ] {
             let manager = ExternalAgentProcessManager::new();
-            let mut config = dsh_fixture_config(root.path(), "dsh-unwrapped-scope", "process.stdin.resume()");
+            let mut config =
+                dsh_fixture_config(root.path(), "dsh-unwrapped-scope", "process.stdin.resume()");
             config.cwd = Some(cwd.to_string_lossy().into_owned());
             config.env.insert(
                 "COGNIA_DSH_RUNTIME_HOME".into(),
@@ -1628,7 +1746,8 @@ mod tests {
     async fn dsh_cancelled_pending_spawn_and_failed_spawn_release_only_their_lease() {
         let root = tempfile::tempdir().unwrap();
         let manager = ExternalAgentProcessManager::new();
-        let mut config = dsh_fixture_config(root.path(), "dsh-cancel-pending", "process.stdin.resume()");
+        let mut config =
+            dsh_fixture_config(root.path(), "dsh-cancel-pending", "process.stdin.resume()");
         config.env.insert(
             "COGNIA_DSH_RUNTIME_HOME".into(),
             root.path()
@@ -1647,9 +1766,18 @@ mod tests {
         drop(spawning);
         assert!(crate::dsh_runtime::remove_runtime(root.path(), 0).is_ok());
         drop(registration);
-        let mut failed = dsh_fixture_config(root.path(), "dsh-failed-spawn", "process.stdin.resume()");
-        failed.command = root.path().join("missing/node").to_string_lossy().into_owned();
-        assert!(manager.spawn(failed, noop_sink()).await.unwrap_err().contains("Command not found"));
+        let mut failed =
+            dsh_fixture_config(root.path(), "dsh-failed-spawn", "process.stdin.resume()");
+        failed.command = root
+            .path()
+            .join("missing/node")
+            .to_string_lossy()
+            .into_owned();
+        assert!(manager
+            .spawn(failed, noop_sink())
+            .await
+            .unwrap_err()
+            .contains("Command not found"));
         assert!(crate::dsh_runtime::remove_runtime(root.path(), 0).is_ok());
     }
 
@@ -1660,7 +1788,11 @@ mod tests {
         let runtime_home = data_root.path().join("deepseek-harness");
         let mgr = ExternalAgentProcessManager::new();
         let sink = Arc::new(CollectorSink::default());
-        let mut cfg = dsh_fixture_config(data_root.path(), "dsh-env-isolation", "for (const [k,v] of Object.entries(process.env)) console.log(k+'='+v)");
+        let mut cfg = dsh_fixture_config(
+            data_root.path(),
+            "dsh-env-isolation",
+            "for (const [k,v] of Object.entries(process.env)) console.log(k+'='+v)",
+        );
         cfg.env = HashMap::from([
             (
                 "COGNIA_DSH_RUNTIME_HOME".into(),
@@ -1686,7 +1818,10 @@ mod tests {
             ("NO_COLOR".into(), "1".into()),
             ("FORCE_COLOR".into(), "0".into()),
             ("COGNIA_DSH_PROCESS_LEASE".into(), "caller-override".into()),
-            ("COGNIA_DSH_PROCESS_LEASE_NONCE".into(), "caller-nonce".into()),
+            (
+                "COGNIA_DSH_PROCESS_LEASE_NONCE".into(),
+                "caller-nonce".into(),
+            ),
             ("NODE_OPTIONS".into(), "--require=injected.js".into()),
         ]);
         mgr.spawn(cfg, sink.clone()).await.unwrap();
@@ -1716,13 +1851,16 @@ mod tests {
             .unwrap_or_else(|| panic!("missing host lease token in child environment: {lines:?}"));
         assert!(uuid::Uuid::parse_str(lease_id).is_ok());
         assert_ne!(lease_id, "caller-override");
-        let nonce = lines.iter().find_map(|line| line.strip_prefix("COGNIA_DSH_PROCESS_LEASE_NONCE=")).unwrap();
+        let nonce = lines
+            .iter()
+            .find_map(|line| line.strip_prefix("COGNIA_DSH_PROCESS_LEASE_NONCE="))
+            .unwrap();
         assert!(uuid::Uuid::parse_str(nonce).is_ok());
         assert_ne!(nonce, "caller-nonce");
         assert!(!metadata.to_string().contains(nonce));
-        assert!(lines
-            .iter()
-            .any(|line| line == &format!("HOME={}", runtime_home.canonicalize().unwrap().display())));
+        assert!(lines.iter().any(
+            |line| line == &format!("HOME={}", runtime_home.canonicalize().unwrap().display())
+        ));
         assert!(lines
             .iter()
             .any(|line| line == "DEEPSEEK_API_KEY=fixture-only"));

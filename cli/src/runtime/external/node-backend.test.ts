@@ -1831,3 +1831,51 @@ it.each([undefined, "explicit-fixture", ""])(
     expect(shared.XAI_API_KEY).toBe(explicit ?? "ambient-fixture")
   }
 )
+
+it("reserves duplicate spawn IDs across async launch preparation and emits canonical conflict text (A13)", async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cognia-node-dup-id-")))
+  const workspace = path.join(root, "ws")
+  fs.mkdirSync(workspace, { recursive: true })
+  let releaseLaunch!: () => void
+  const backend = new NodeExternalAgentBackend({
+    workspacesRoot: root,
+    allowSmokeAgent: true,
+    stateIsolationHost: {
+      platform: "darwin",
+      homedir: root,
+      env: {},
+    },
+    resolveLaunch: async () => {
+      await new Promise<void>((resolve) => {
+        releaseLaunch = resolve
+      })
+      return { command: process.execPath, args: ["-e", "setTimeout(() => {}, 5000)"], env: {} }
+    },
+  })
+  try {
+    const first = backend.invoke("spawn_external_agent", {
+      config: {
+        id: "dup-agent-1",
+        command: "pi",
+        args: ["--mode", "rpc"],
+        cwd: workspace,
+      },
+    })
+    await Promise.resolve()
+    await expect(
+      backend.invoke("spawn_external_agent", {
+        config: {
+          id: "dup-agent-1",
+          command: "pi",
+          args: ["--mode", "rpc"],
+          cwd: workspace,
+        },
+      })
+    ).rejects.toThrow("Agent dup-agent-1 is already running")
+    releaseLaunch()
+    await first
+  } finally {
+    await backend.invoke("kill_external_agent", { agentId: "dup-agent-1" }).catch(() => undefined)
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

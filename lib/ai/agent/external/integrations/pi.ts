@@ -27,8 +27,12 @@ import { configuredApprovalPolicy } from "../policy/tool-preapproval"
 /** The Pi-specific host commands, over the selected Host. */
 export const piHostServices: PiHostServices = {
   resolveExtension: () => agentInvoke<PiExtensionVerdict>("resolve_pi_extension", {}),
-  listSessions: (cwd) =>
-    agentInvoke<PiSessionRecord[] | null | undefined>("list_pi_sessions", cwd ? { cwd } : {}),
+  listSessions: (cwd, options) =>
+    agentInvoke<PiSessionRecord[] | null | undefined>("list_pi_sessions", {
+      ...(cwd ? { cwd } : {}),
+      ...(options?.agentDir ? { agentDir: options.agentDir } : {}),
+      ...(options?.sessionDir ? { sessionDir: options.sessionDir } : {}),
+    }),
 }
 
 /**

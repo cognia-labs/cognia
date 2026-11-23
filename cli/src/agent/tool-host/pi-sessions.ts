@@ -33,10 +33,25 @@ export interface PiSessionRecord {
   updatedAt?: string
 }
 
-/** Bytes of a file scanned for the header line before giving up on it. */
-const HEADER_SCAN_LIMIT = 64 * 1024
+/** Bytes of a file scanned per chunk for the header line before giving up on it. */
+const HEADER_CHUNK_BYTES = 64 * 1024
+const MAX_HEADER_BYTES = 1024 * 1024
 /** Files larger than this keep their header but skip the name scan. */
 const NAME_SCAN_LIMIT = 16 * 1024 * 1024
+
+function canonicalPath(value: string): string {
+  const resolved = path.resolve(value)
+  try {
+    return fs.realpathSync(resolved)
+  } catch {
+    return resolved
+  }
+}
+
+function isMissingDirError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  return code === "ENOENT" || code === "ENOTDIR"
+}
 
 export function piAgentDir(env: Record<string, string | undefined> = process.env): string {
   const override = env.PI_CODING_AGENT_DIR?.trim()
@@ -89,13 +104,23 @@ function readHeader(file: string): SessionHeader | null {
   let fd: number | undefined
   try {
     fd = fs.openSync(file, "r")
-    const buffer = Buffer.alloc(HEADER_SCAN_LIMIT)
-    const read = fs.readSync(fd, buffer, 0, buffer.length, 0)
-    const text = buffer.subarray(0, read).toString("utf8")
-    const newline = text.indexOf("\n")
-    return parseHeader(newline >= 0 ? text.slice(0, newline + 1) : text)
-  } catch {
-    return null
+    const chunks: Buffer[] = []
+    let total = 0
+    while (total < MAX_HEADER_BYTES) {
+      const buffer = Buffer.alloc(Math.min(HEADER_CHUNK_BYTES, MAX_HEADER_BYTES - total))
+      const read = fs.readSync(fd, buffer, 0, buffer.length, total)
+      if (read <= 0) break
+      const slice = buffer.subarray(0, read)
+      chunks.push(slice)
+      total += read
+      const nl = slice.indexOf(0x0a)
+      if (nl >= 0 && Buffer.concat(chunks).toString("utf8").trim().length > 0) break
+    }
+    const text = Buffer.concat(chunks).toString("utf8")
+    return parseHeader(text)
+  } catch (error) {
+    if (isMissingDirError(error)) return null
+    throw error
   } finally {
     if (fd !== undefined) fs.closeSync(fd)
   }
@@ -125,12 +150,16 @@ function readName(file: string, size: number): string | undefined {
   return name
 }
 
-function listDir(dir: string, cwdFilter: string | undefined): PiSessionRecord[] {
+function listDir(
+  dir: string,
+  cwdFilter: { resolved: string; canonical: string } | undefined
+): PiSessionRecord[] {
   let entries: string[]
   try {
     entries = fs.readdirSync(dir)
-  } catch {
-    return []
+  } catch (error) {
+    if (isMissingDirError(error)) return []
+    throw error
   }
   const records: PiSessionRecord[] = []
   for (const entry of entries) {
@@ -139,13 +168,21 @@ function listDir(dir: string, cwdFilter: string | undefined): PiSessionRecord[] 
     let stat: fs.Stats
     try {
       stat = fs.statSync(file)
-    } catch {
-      continue
+    } catch (error) {
+      if (isMissingDirError(error)) continue
+      throw error
     }
     if (!stat.isFile()) continue
     const header = readHeader(file)
     if (!header) continue
-    if (cwdFilter && (!header.cwd || path.resolve(header.cwd) !== cwdFilter)) continue
+    if (cwdFilter) {
+      if (!header.cwd) continue
+      const headerResolved = path.resolve(header.cwd)
+      const headerCanonical = canonicalPath(header.cwd)
+      if (headerResolved !== cwdFilter.resolved && headerCanonical !== cwdFilter.canonical) {
+        continue
+      }
+    }
     const name = readName(file, stat.size)
     records.push({
       id: header.id,
@@ -169,13 +206,54 @@ export function listPiSessions(
   const root = piSessionsRoot(env, options.agentDir ?? piAgentDir(env))
   let records: PiSessionRecord[]
   if (options.cwd) {
-    records = listDir(path.join(root, piSessionDirName(options.cwd)), path.resolve(options.cwd))
+    const resolved = path.resolve(options.cwd)
+    const canonical = canonicalPath(options.cwd)
+    let readlinkResolved: string | undefined
+    try {
+      readlinkResolved = path.resolve(path.dirname(resolved), fs.readlinkSync(resolved))
+    } catch {
+      readlinkResolved = undefined
+    }
+    const filter = { resolved, canonical }
+    const candidateDirs = [
+      piSessionDirName(resolved),
+      piSessionDirName(canonical),
+      ...(readlinkResolved ? [piSessionDirName(readlinkResolved)] : []),
+    ]
+    const dirs = [...new Set(candidateDirs)]
+    const seen = new Set<string>()
+    records = []
+    for (const dirName of dirs) {
+      for (const record of listDir(path.join(root, dirName), filter)) {
+        if (seen.has(record.id)) continue
+        seen.add(record.id)
+        records.push(record)
+      }
+    }
+    if (records.length === 0 && resolved !== canonical) {
+      let allDirs: string[]
+      try {
+        allDirs = fs.readdirSync(root)
+      } catch (error) {
+        if (isMissingDirError(error)) allDirs = []
+        else throw error
+      }
+      for (const dirName of allDirs) {
+        if (dirs.includes(dirName)) continue
+        for (const record of listDir(path.join(root, dirName), filter)) {
+          if (seen.has(record.id)) continue
+          seen.add(record.id)
+          records.push(record)
+        }
+      }
+    }
   } else {
     let dirs: string[]
     try {
       dirs = fs.readdirSync(root)
-    } catch {
-      dirs = []
+    } catch (error) {
+      if (isMissingDirError(error)) dirs = []
+      else throw error
     }
     records = dirs.flatMap((dir) => listDir(path.join(root, dir), undefined))
   }

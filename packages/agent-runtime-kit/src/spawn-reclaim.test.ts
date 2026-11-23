@@ -14,6 +14,12 @@ describe("isExternalAgentAlreadyRunningError", () => {
     ).toBe(true)
   })
 
+  it("matches Node CLI and container collision phrasings (A13)", () => {
+    expect(isExternalAgentAlreadyRunningError(new Error("agent already running: pi:s1"))).toBe(true)
+    expect(isExternalAgentAlreadyRunningError("agent pi:s1 already running")).toBe(true)
+    expect(isExternalAgentAlreadyRunningError("Agent pi:s1 already exists")).toBe(true)
+  })
+
   it("does not match unrelated spawn failures", () => {
     expect(isExternalAgentAlreadyRunningError("Failed to spawn process: ENOENT")).toBe(false)
     expect(isExternalAgentAlreadyRunningError(new Error("Request timeout: initialize"))).toBe(false)

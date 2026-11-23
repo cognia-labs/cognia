@@ -11,7 +11,8 @@
 //! is written, and message bodies never leave this module. The CLI's answer is
 //! `cli/src/agent/tool-host/pi-sessions.ts`, and both emit the same record shape.
 
-use std::path::{Path, PathBuf};
+use std::io::{BufRead, BufReader};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
@@ -31,19 +32,66 @@ pub struct PiSessionRecord {
 
 /// Files larger than this keep their header but skip the name scan.
 const NAME_SCAN_LIMIT: u64 = 16 * 1024 * 1024;
+const MAX_HEADER_BYTES: usize = 1024 * 1024;
 
-/// Pi's session store, from the shared vendor-root table.
-fn pi_sessions_root() -> Option<PathBuf> {
+fn validate_override_dir(raw: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(raw.trim());
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+    {
+        return Err("Pi session directory override must be absolute without '..'".to_string());
+    }
+    Ok(path)
+}
+
+/// Pi's session store, from the shared vendor-root table or an explicit config override.
+fn pi_sessions_root(agent_dir: Option<&str>, session_dir: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(dir) = session_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        return validate_override_dir(dir);
+    }
+    if let Some(dir) = agent_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(validate_override_dir(dir)?.join("sessions"));
+    }
     let dir = crate::agents::paths::vendor_roots().pi_session_dir;
-    (!dir.is_empty()).then(|| PathBuf::from(dir))
+    if dir.is_empty() {
+        Err("no home directory".to_string())
+    } else {
+        Ok(PathBuf::from(dir))
+    }
+}
+
+fn normalize_cwd(cwd: &str) -> String {
+    let trimmed = cwd.trim();
+    if trimmed == "/" || trimmed == "\\" {
+        return trimmed.to_string();
+    }
+    let stripped = trimmed.trim_end_matches(['/', '\\']);
+    if stripped.ends_with(':') && stripped.len() == 2 {
+        format!("{stripped}\\")
+    } else if stripped.is_empty() {
+        trimmed.to_string()
+    } else {
+        stripped.to_string()
+    }
+}
+
+fn canonical_or_normalized_cwd(cwd: &str) -> String {
+    let normalized = normalize_cwd(cwd);
+    std::fs::canonicalize(&normalized)
+        .ok()
+        .map(|p| normalize_cwd(&p.to_string_lossy()))
+        .unwrap_or(normalized)
 }
 
 /// Pi's session directory name for a working directory (`session-manager.js`).
 pub fn pi_session_dir_name(cwd: &str) -> String {
-    let trimmed = cwd
+    let normalized = normalize_cwd(cwd);
+    let trimmed = normalized
         .strip_prefix('/')
-        .or_else(|| cwd.strip_prefix('\\'))
-        .unwrap_or(cwd);
+        .or_else(|| normalized.strip_prefix('\\'))
+        .unwrap_or(&normalized);
     let encoded: String = trimmed
         .chars()
         .map(|c| {
@@ -77,47 +125,116 @@ fn parse_header(line: &str) -> Option<(String, Option<String>, Option<String>)> 
     Some((id, cwd, created))
 }
 
-fn read_records(dir: &Path, cwd_filter: Option<&str>) -> Vec<PiSessionRecord> {
-    let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return out;
+fn read_header_and_name(
+    path: &Path,
+    file_len: u64,
+) -> Result<Option<((String, Option<String>, Option<String>), Option<String>)>, String> {
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("failed to open Pi session {}: {e}", path.display())),
     };
-    for entry in entries.flatten() {
+    let mut reader = BufReader::new(file);
+    let mut line_buf = Vec::new();
+    let mut scanned = 0usize;
+    let mut header = None;
+    while scanned < MAX_HEADER_BYTES {
+        line_buf.clear();
+        let read = reader
+            .read_until(b'\n', &mut line_buf)
+            .map_err(|e| format!("failed to read Pi session {}: {e}", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        scanned += read;
+        let line = String::from_utf8_lossy(&line_buf);
+        if line.trim().is_empty() {
+            continue;
+        }
+        header = parse_header(&line);
+        break;
+    }
+    let Some(parsed_header) = header else {
+        return Ok(None);
+    };
+    if file_len > NAME_SCAN_LIMIT {
+        return Ok(Some((parsed_header, None)));
+    }
+    let mut name = None;
+    loop {
+        line_buf.clear();
+        let Ok(read) = reader.read_until(b'\n', &mut line_buf) else {
+            break;
+        };
+        if read == 0 {
+            break;
+        }
+        let line = String::from_utf8_lossy(&line_buf);
+        if !line.contains("\"session_info\"") {
+            continue;
+        }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+            if v.get("type").and_then(|t| t.as_str()) == Some("session_info") {
+                if let Some(n) = v
+                    .get("name")
+                    .and_then(|n| n.as_str())
+                    .filter(|n| !n.is_empty())
+                {
+                    name = Some(n.to_string());
+                }
+            }
+        }
+    }
+    Ok(Some((parsed_header, name)))
+}
+
+fn read_records_checked(
+    dir: &Path,
+    cwd_filter: Option<(&str, &str)>,
+) -> Result<Vec<PiSessionRecord>, String> {
+    let mut out = Vec::new();
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(out);
+        }
+        Err(e) => {
+            return Err(format!(
+                "failed to read Pi sessions directory {}: {e}",
+                dir.display()
+            ));
+        }
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("failed to read Pi session entry: {e}"))?;
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
             continue;
         }
-        let Ok(meta) = std::fs::metadata(&path) else {
-            continue;
+        let meta = match std::fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("failed to stat Pi session {}: {e}", path.display())),
         };
         if !meta.is_file() {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Some(((id, cwd, created), name)) = read_header_and_name(&path, meta.len())? else {
             continue;
         };
-        let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-        let Some(first) = lines.next() else { continue };
-        let Some((id, cwd, created)) = parse_header(first) else {
-            continue;
-        };
-        if let Some(filter) = cwd_filter {
+        if let Some((normalized_filter, canonical_filter)) = cwd_filter {
             match cwd.as_deref() {
-                Some(c) if c == filter => {}
+                Some(c)
+                    if normalize_cwd(c) == normalized_filter
+                        || canonical_or_normalized_cwd(c) == canonical_filter => {}
                 _ => continue,
             }
         }
-        let name = if meta.len() > NAME_SCAN_LIMIT {
-            None
-        } else {
-            lines
-                .filter(|l| l.contains("\"session_info\""))
-                .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-                .filter(|v| v.get("type").and_then(|t| t.as_str()) == Some("session_info"))
-                .filter_map(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_string))
-                .filter(|n| !n.is_empty())
-                .last()
-        };
         let updated = meta.modified().ok().map(|t| {
             chrono::DateTime::<chrono::Utc>::from(t)
                 .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
@@ -130,33 +247,81 @@ fn read_records(dir: &Path, cwd_filter: Option<&str>) -> Vec<PiSessionRecord> {
             updated_at: updated,
         });
     }
-    out
+    Ok(out)
+}
+
+pub fn list_in_sessions_root_checked(
+    root: &Path,
+    cwd: Option<&str>,
+) -> Result<Vec<PiSessionRecord>, String> {
+    let mut records = match cwd {
+        Some(cwd) => {
+            let normalized = normalize_cwd(cwd);
+            let canonical = canonical_or_normalized_cwd(cwd);
+            let filter = Some((normalized.as_str(), canonical.as_str()));
+            let mut dir_names = vec![pi_session_dir_name(&normalized)];
+            let canonical_dir = pi_session_dir_name(&canonical);
+            if !dir_names.contains(&canonical_dir) {
+                dir_names.push(canonical_dir);
+            }
+            let mut seen = std::collections::HashSet::new();
+            let mut merged = Vec::new();
+            for dir_name in dir_names {
+                for record in read_records_checked(&root.join(dir_name), filter)? {
+                    if seen.insert(record.id.clone()) {
+                        merged.push(record);
+                    }
+                }
+            }
+            merged
+        }
+        None => match std::fs::read_dir(root) {
+            Ok(entries) => {
+                let mut merged = Vec::new();
+                for entry in entries {
+                    let entry =
+                        entry.map_err(|e| format!("failed to read Pi sessions root: {e}"))?;
+                    if entry.path().is_dir() {
+                        merged.extend(read_records_checked(&entry.path(), None)?);
+                    }
+                }
+                merged
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Vec::new()
+            }
+            Err(e) => {
+                return Err(format!(
+                    "failed to read Pi sessions root {}: {e}",
+                    root.display()
+                ))
+            }
+        },
+    };
+    records.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    Ok(records)
 }
 
 /// Sessions for one working directory, or for every directory when `cwd` is
 /// absent. Newest activity first.
 pub fn list_in_sessions_root(root: &Path, cwd: Option<&str>) -> Vec<PiSessionRecord> {
-    let mut records = match cwd {
-        Some(cwd) => read_records(&root.join(pi_session_dir_name(cwd)), Some(cwd)),
-        None => std::fs::read_dir(&root)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .filter(|e| e.path().is_dir())
-                    .flat_map(|e| read_records(&e.path(), None))
-                    .collect()
-            })
-            .unwrap_or_default(),
-    };
-    records.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    records
+    list_in_sessions_root_checked(root, cwd).unwrap_or_default()
 }
 
 #[tauri::command]
-pub fn list_pi_sessions(cwd: Option<String>) -> Result<Vec<PiSessionRecord>, String> {
-    let root = pi_sessions_root().ok_or_else(|| "no home directory".to_string())?;
+pub fn list_pi_sessions(
+    cwd: Option<String>,
+    agent_dir: Option<String>,
+    session_dir: Option<String>,
+) -> Result<Vec<PiSessionRecord>, String> {
+    let root = pi_sessions_root(agent_dir.as_deref(), session_dir.as_deref())?;
     let cwd = cwd.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
-    Ok(list_in_sessions_root(&root, cwd.as_deref()))
+    list_in_sessions_root_checked(&root, cwd.as_deref())
 }
 
 #[cfg(test)]
@@ -234,5 +399,21 @@ mod tests {
     fn a_missing_store_is_empty_not_an_error() {
         let tmp = tempfile::tempdir().expect("tempdir");
         assert!(list_in_sessions_root(&tmp.path().join("absent"), Some("/x")).is_empty());
+    }
+
+    #[test]
+    fn keeps_valid_header_when_body_contains_invalid_utf8_and_normalizes_trailing_slash() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join(pi_session_dir_name("/w/project/"));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let mut raw =
+            br#"{"type":"session","version":3,"id":"id-raw","cwd":"/w/project"}"#.to_vec();
+        raw.push(b'\n');
+        raw.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        std::fs::write(dir.join("raw.jsonl"), raw).expect("write");
+
+        let found = list_in_sessions_root_checked(tmp.path(), Some("/w/project/")).expect("list");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "id-raw");
     }
 }

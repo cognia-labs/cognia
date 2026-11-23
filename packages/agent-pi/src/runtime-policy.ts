@@ -1,6 +1,8 @@
 import type { AgentRuntimePolicy } from "@cognia/agent-contracts/runtime-policy"
 import { piRpcExtension } from "./rpc-client"
 export const piRuntimePolicy: AgentRuntimePolicy = {
+  ownsExecutionRetries: true,
+  authoritativeSessions: () => true,
   discoverModels: async (adapter) => {
     const pi = piRpcExtension.resolve(adapter)
     if (!pi) return undefined

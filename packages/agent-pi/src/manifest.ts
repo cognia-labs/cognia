@@ -54,6 +54,8 @@ export const PI_RUNTIMES: readonly ExternalAgentRuntimeCatalogEntry[] = [
       parser: "semver-anywhere",
       timeoutMs: 10000,
     },
+    supportedRange: ">=0.85.1",
+    certifiedVersions: ["1.0.2"],
     distributions: [],
     sandbox: {
       required: true,

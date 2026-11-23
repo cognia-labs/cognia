@@ -108,4 +108,18 @@ describe("listPiSessions", () => {
       []
     )
   })
+
+  it("reads headers larger than 64 KiB and matches symlinked working directories (A11)", () => {
+    const root = scratch()
+    const realWork = path.join(root, "real-work")
+    const linkWork = path.join(root, "link-work")
+    fs.mkdirSync(realWork, { recursive: true })
+    fs.symlinkSync(realWork, linkWork)
+
+    const longField = "x".repeat(70 * 1024)
+    writeSession(root, realWork, "big-header.jsonl", [
+      { type: "session", version: 3, id: "id-big", cwd: realWork, padding: longField },
+    ])
+    expect(listPiSessions({ cwd: linkWork, agentDir: root }).map((r) => r.id)).toEqual(["id-big"])
+  })
 })

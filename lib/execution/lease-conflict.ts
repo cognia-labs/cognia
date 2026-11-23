@@ -12,7 +12,10 @@
  * branch on `resource` instead of re-matching text.
  */
 
-import { isExternalAgentAlreadyRunningError } from "@cognia/agent-runtime-kit/spawn-reclaim"
+import {
+  extractAlreadyRunningAgentId,
+  isExternalAgentAlreadyRunningError,
+} from "@cognia/agent-runtime-kit/spawn-reclaim"
 
 /** The exclusive resources a turn can find already held. */
 export type LeaseConflictResource =
@@ -70,7 +73,7 @@ export function agentProcessConflictFrom(error: unknown): LeaseConflictError | n
   if (error instanceof LeaseConflictError) return error.resource === "agent-process" ? error : null
   if (!isExternalAgentAlreadyRunningError(error)) return null
   const message = messageOf(error)
-  const holder = /Agent\s+(\S+)\s+is already running/i.exec(message)?.[1]
+  const holder = extractAlreadyRunningAgentId(error)
   return new LeaseConflictError("agent-process", message, {
     ...(holder ? { holder } : {}),
     cause: error,
