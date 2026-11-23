@@ -75,6 +75,7 @@ use super::translate::errors::{error_body, InboundFormat};
 use super::translate::responses as responses_translate;
 use super::translate::stream::{
     payload_ending, stream_error_event, Direction, PayloadEnding, SseOut, StreamTranscoder,
+    UPSTREAM_UNFINISHED_REASON,
 };
 use super::translate::{request_from_ir, request_to_ir, response_from_ir, response_to_ir};
 use super::types::{BindInterface, BindTimeConfig, GatewayConfig, GatewayError};
@@ -126,6 +127,9 @@ enum UpstreamBreak {
     /// The connection or the body failed mid-stream. It used to be reported
     /// as a stall that had waited the whole idle timeout.
     Cut,
+    /// The upstream closed cleanly before saying its answer finished: no
+    /// finish reason and no terminal event (review F05).
+    Unfinished,
 }
 
 impl UpstreamBreak {
@@ -135,6 +139,7 @@ impl UpstreamBreak {
                 format!("upstream stream stalled: no data for {}s", limit.as_secs())
             }
             Self::Cut => UPSTREAM_CUT_REASON.to_string(),
+            Self::Unfinished => UPSTREAM_UNFINISHED_REASON.to_string(),
         }
     }
 }
@@ -3268,9 +3273,9 @@ async fn openai_responses(
     }
     let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(16);
     spawn_request_task(&state.clone(), &ctx.clone(), async move {
-        // What `response.failed` says when the chat stream ends without
-        // completing the response (`fail` is a no-op after it completed).
-        let mut failed_with = "upstream stream ended before completion";
+        // Why the Chat stream broke, when its body failed; a clean close is
+        // left to `end`, which completes only after a finish reason.
+        let mut cut = false;
         let mut upstream = response.into_body().into_data_stream();
         let mut deframer = SseDeframer::default();
         let mut encoder = responses_translate::ResponsesStream::new(&model, custom_tools)
@@ -3315,7 +3320,7 @@ async fn openai_responses(
                     }
                 }
                 Some(Err(_)) => {
-                    failed_with = UPSTREAM_CUT_REASON;
+                    cut = true;
                     break;
                 }
                 None => {
@@ -3336,7 +3341,15 @@ async fn openai_responses(
         if native {
             return;
         }
-        for frame in encoder.fail(failed_with) {
+        // A Chat stream may give its finish reason and close without `[DONE]`;
+        // the response then completes (`fail` and `end` are no-ops after it
+        // did). It used to fail as "ended before completion".
+        let ending = if cut {
+            encoder.fail(UPSTREAM_CUT_REASON)
+        } else {
+            encoder.end()
+        };
+        for frame in ending {
             if tx.send(Bytes::from(frame)).await.is_err() {
                 return;
             }
@@ -4929,11 +4942,15 @@ async fn stream_response(
             // The last byte the client was sent: an error event can only
             // follow a whole line.
             let mut last_sent: Option<u8> = None;
+            let mut upstream_closed = false;
             'pump: loop {
                 let next = tokio::select! { biased; _ = tx.closed() => return, next = next_chunk_before_idle(&mut upstream, idle_timeout) => next };
                 let chunk = match next {
                     Ok(Some(chunk)) => chunk,
-                    Ok(None) => break 'pump, // clean end of stream
+                    Ok(None) => {
+                        upstream_closed = true;
+                        break 'pump;
+                    }
                     Err(limit) => {
                         failure = Some(UpstreamBreak::Stalled(limit));
                         break 'pump;
@@ -4957,6 +4974,11 @@ async fn stream_response(
             }
             if let Some(data) = deframer.finish() {
                 watch.observe(format, &data);
+            }
+            // A clean close is a finished answer only once the upstream said
+            // so; it used to count as one whatever it had sent (review F05).
+            if upstream_closed {
+                failure = Some(UpstreamBreak::Unfinished);
             }
             // A break after the answer's own ending, or after the upstream's
             // own error event, changes nothing for the client.
@@ -5068,11 +5090,17 @@ async fn stream_response(
         let mut deframer = SseDeframer::default();
         let mut upstream = resp.bytes_stream();
         let mut failure: Option<UpstreamBreak> = None;
+        // The client stopped reading: nothing more reaches it, and the
+        // upstream did not fail. `finish` would now call the unfinished
+        // answer a provider failure.
+        let mut client_gone = false;
         'pump: loop {
             let next = tokio::select! { biased; _ = tx.closed() => return, next = next_chunk_before_idle(&mut upstream, idle_timeout) => next };
             let chunk = match next {
                 Ok(Some(chunk)) => chunk,
-                Ok(None) => break 'pump, // clean end of stream
+                // A clean end: `finish` refuses to call it a finished answer
+                // unless the upstream said so (review F05).
+                Ok(None) => break 'pump,
                 Err(limit) => {
                     failure = Some(UpstreamBreak::Stalled(limit));
                     break 'pump;
@@ -5084,6 +5112,7 @@ async fn stream_response(
             };
             for frame in transcode_upstream_sse_bytes(&mut deframer, &mut transcoder, &bytes) {
                 if tx.send(Ok(Bytes::from(frame.to_frame()))).await.is_err() {
+                    client_gone = true;
                     break 'pump;
                 }
             }
@@ -5098,6 +5127,7 @@ async fn stream_response(
         // answer's own ending changes nothing for the client.
         let failure = failure.filter(|_| !transcoder.finished() && !transcoder.upstream_answered());
         let ending = match failure {
+            _ if client_gone => Vec::new(),
             Some(failure) => transcoder.fail(&failure.reason()),
             None => finish_upstream_sse_stream(&mut deframer, &mut transcoder),
         };
@@ -5491,13 +5521,15 @@ fn log_success_status(
 /// and cumulative output on `message_delta`; OpenAI reports both on a trailing
 /// `usage` object (present only when the client asked for it).
 /// What a forwarded stream has shown so far: its usage, whether the answer
-/// has ended for the client, and the upstream's own error if it sent one.
+/// has ended for the client (its finish reason or terminal event, see
+/// [`PayloadEnding::Answered`]), and the upstream's own error if it sent one.
 #[derive(Debug, Default)]
 struct PassthroughWatch {
     input: Option<u64>,
     output: Option<u64>,
-    /// The client has the format's own ending, or the upstream's error event:
-    /// a break after it is no failure of the answer and gets no error event.
+    /// The client has the answer's end, or the upstream's error event: a
+    /// break or close after it is no failure of the answer and gets no error
+    /// event.
     ended: bool,
     upstream_error: Option<String>,
 }
@@ -8897,5 +8929,72 @@ mod router_fusion_server_tests {
         assert!(wire.contains(UPSTREAM_CUT_REASON), "{wire}");
         assert_no_finished_trailers("gemini /v1/responses", &wire);
         assert_failed_outcome("gemini /v1/responses", &outcome, UPSTREAM_CUT_REASON);
+    }
+
+    /// A finish reason and a usage trailer, and no `[DONE]`.
+    const OPENAI_FINISHED_WITHOUT_DONE: &[&str] = &[
+        "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"up-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"a whole answer\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"up-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":3}}\n\n",
+    ];
+
+    /// Review F05: an upstream that closed cleanly before saying its answer
+    /// finished got a finished answer on every route: translated trailers
+    /// with the stop reason defaulted to `stop`, a forwarded stream closed as
+    /// a success. Each now ends in its client's error and fails its outcome.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_clean_close_before_the_answer_finished_fails_on_every_route() {
+        let cases = [
+            ("openai", "/v1/messages", OPENAI_HALF),
+            ("anthropic", "/v1/chat/completions", ANTHROPIC_HALF),
+            ("openai", GEMINI_STREAM, OPENAI_HALF),
+            ("google", "/v1/messages", GEMINI_HALF),
+            ("openai", "/v1/chat/completions", OPENAI_HALF),
+            ("anthropic", "/v1/messages", ANTHROPIC_HALF),
+            ("openai", "/v1/responses", OPENAI_HALF),
+            ("anthropic", "/v1/responses", ANTHROPIC_HALF),
+            ("google", "/v1/responses", GEMINI_HALF),
+        ];
+        for (protocol, path, frames) in cases {
+            let case = format!("{protocol} upstream, {path}");
+            let (wire, outcome) = stream_through(protocol, path, frames, StubEnd::Close, 300).await;
+            let wire = wire.unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert!(wire.contains("half an "), "{case}: {wire}");
+            assert!(wire.contains(UPSTREAM_UNFINISHED_REASON), "{case}: {wire}");
+            assert_no_finished_trailers(&case, &wire);
+            if path == "/v1/responses" {
+                assert!(wire.contains("event: response.failed"), "{case}: {wire}");
+            }
+            assert_failed_outcome(&case, &outcome, UPSTREAM_UNFINISHED_REASON);
+        }
+    }
+
+    /// A finish reason ends the answer without its terminal event: no route
+    /// calls it unfinished, and `/v1/responses` completes instead of failing
+    /// as "ended before completion".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_finish_reason_without_done_is_a_finished_answer_on_every_route() {
+        let cases = [
+            ("/v1/chat/completions", "\"finish_reason\":\"stop\""),
+            ("/v1/messages", "event: message_stop\n"),
+            ("/v1/responses", "event: response.completed\n"),
+            (GEMINI_STREAM, "\"finishReason\":\"STOP\""),
+        ];
+        for (path, ending) in cases {
+            let case = format!("openai upstream, {path}");
+            let (wire, outcome) = stream_through(
+                "openai",
+                path,
+                OPENAI_FINISHED_WITHOUT_DONE,
+                StubEnd::Close,
+                300,
+            )
+            .await;
+            let wire = wire.unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert!(wire.contains("a whole answer"), "{case}: {wire}");
+            assert!(wire.contains(ending), "{case}: {wire}");
+            assert!(!wire.contains("\"error\""), "{case}: {wire}");
+            assert!(!wire.contains("response.failed"), "{case}: {wire}");
+            assert_eq!(outcome["ok"], true, "{case}: {outcome}");
+        }
     }
 }

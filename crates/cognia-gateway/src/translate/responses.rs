@@ -762,9 +762,20 @@ impl ResponsesStream {
         }
         out
     }
+    /// The Chat stream closed cleanly: the response completes when the
+    /// stream gave a finish reason, with or without its `[DONE]`, and fails
+    /// otherwise.
+    pub fn end(&mut self) -> Vec<String> {
+        if self.finished {
+            return vec![];
+        }
+        let mut out = self.start();
+        out.extend(self.complete());
+        out
+    }
     fn complete(&mut self) -> Vec<String> {
         if self.stop_reason.is_none() {
-            return self.fail("upstream ended without a finish reason");
+            return self.fail(super::stream::UPSTREAM_UNFINISHED_REASON);
         }
         let mut out = Vec::new();
         let count = self.response["output"].as_array().unwrap().len();

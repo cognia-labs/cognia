@@ -72,6 +72,10 @@ pub fn stream_error_event(format: InboundFormat, message: &str) -> SseOut {
     }
 }
 
+/// What a client and the books are told when an upstream stream closes
+/// cleanly before its answer finished: no finish reason and no terminal event.
+pub const UPSTREAM_UNFINISHED_REASON: &str = "upstream stream ended without a finish reason";
+
 /// What one upstream payload means for the answer, read in the format it is
 /// in. `[DONE]` is not JSON: it is [`PayloadEnding::Answered`] in every
 /// format, and the caller sees it before parsing.
@@ -79,9 +83,12 @@ pub fn stream_error_event(format: InboundFormat, message: &str) -> SseOut {
 pub enum PayloadEnding {
     /// More of the answer may follow.
     Continues,
-    /// The format's own end of a finished answer: Anthropic `message_stop`,
-    /// Responses `response.completed` / `response.incomplete`, a Gemini
-    /// candidate's finish reason.
+    /// The answer is finished: its finish reason (an OpenAI choice's
+    /// `finish_reason`, Anthropic `message_delta.stop_reason`, a Gemini
+    /// candidate's `finishReason`) or the format's terminal event (Anthropic
+    /// `message_stop`, Responses `response.completed` / `response.incomplete`).
+    /// What may follow it (a usage trailer, `[DONE]`) adds nothing to the
+    /// answer, so a break after it lost nothing.
     Answered,
     /// The upstream reported its own failure mid-stream, with its message.
     Failed(String),
@@ -100,15 +107,24 @@ pub fn payload_ending(format: InboundFormat, value: &Value) -> PayloadEnding {
     if let Some(error) = value.get("error").filter(|error| !error.is_null()) {
         return PayloadEnding::Failed(upstream_error_message(error));
     }
-    match format {
-        InboundFormat::OpenAiChat => PayloadEnding::Continues,
-        InboundFormat::AnthropicMessages => {
-            if value["type"] == "message_stop" {
-                PayloadEnding::Answered
-            } else {
-                PayloadEnding::Continues
-            }
+    let answered = |yes: bool| {
+        if yes {
+            PayloadEnding::Answered
+        } else {
+            PayloadEnding::Continues
         }
+    };
+    match format {
+        InboundFormat::OpenAiChat => answered(value["choices"].as_array().is_some_and(|choices| {
+            choices
+                .iter()
+                .any(|choice| choice["finish_reason"].is_string())
+        })),
+        InboundFormat::AnthropicMessages => answered(match value["type"].as_str() {
+            Some("message_stop") => true,
+            Some("message_delta") => value["delta"]["stop_reason"].is_string(),
+            _ => false,
+        }),
         InboundFormat::OpenAiResponses => match value["type"].as_str() {
             Some("response.completed" | "response.incomplete") => PayloadEnding::Answered,
             Some("response.failed") => {
@@ -121,16 +137,11 @@ pub fn payload_ending(format: InboundFormat, value: &Value) -> PayloadEnding {
         // Gemini has no terminal event: the candidate's finish reason is the
         // last of the answer, a usage trailer may follow it.
         InboundFormat::Gemini => {
-            let finished = value["candidates"].as_array().is_some_and(|candidates| {
+            answered(value["candidates"].as_array().is_some_and(|candidates| {
                 candidates
                     .iter()
                     .any(|candidate| !candidate["finishReason"].is_null())
-            });
-            if finished {
-                PayloadEnding::Answered
-            } else {
-                PayloadEnding::Continues
-            }
+            }))
         }
     }
 }
@@ -217,7 +228,8 @@ impl StreamTranscoder {
         self.finished
     }
 
-    /// Whether the upstream sent its own end of a finished answer. A
+    /// Whether the upstream said its answer is finished: a finish reason or
+    /// the format's terminal event ([`PayloadEnding::Answered`]). A
     /// connection that breaks after it lost nothing.
     pub fn upstream_answered(&self) -> bool {
         self.upstream_answered
@@ -319,21 +331,24 @@ impl StreamTranscoder {
     }
 
     /// Upstream ended — emit the trailing frames for the inbound format.
+    ///
+    /// The trailers of a finished answer need the upstream to have said it
+    /// finished. An upstream that closed cleanly without a finish reason or
+    /// terminal event cut its answer short as surely as a broken connection
+    /// (review F05): those trailers used to default the stop reason to
+    /// `stop` and pass half an answer off as a whole one. The Gemini
+    /// directions already refused this; every direction now does.
     pub fn finish(&mut self) -> Vec<SseOut> {
         if self.finished {
             return Vec::new();
+        }
+        if self.stop_reason.is_none() && !self.upstream_answered {
+            return self.fail(UPSTREAM_UNFINISHED_REASON);
         }
         if matches!(
             self.direction,
             Direction::OpenAiToGemini | Direction::AnthropicToGemini | Direction::ResponsesToGemini
         ) {
-            if self.stop_reason.is_none() {
-                self.finished = true;
-                self.note_failure("upstream stream ended without a finish reason");
-                return vec![Self::gemini_error(
-                    "upstream stream ended without a finish reason",
-                )];
-            }
             let mut out = self.flush_gemini_tools();
             if self.finished {
                 return out;
@@ -343,18 +358,6 @@ impl StreamTranscoder {
                 "usageMetadata":{"promptTokenCount":self.usage.input_tokens,"candidatesTokenCount":self.usage.output_tokens,"cachedContentTokenCount":self.usage.cache_read_tokens,"totalTokenCount":self.usage.input_tokens.saturating_add(self.usage.output_tokens)}})));
             self.finished = true;
             return out;
-        }
-        if matches!(
-            self.direction,
-            Direction::GeminiToOpenAi | Direction::GeminiToAnthropic
-        ) && self.stop_reason.is_none()
-        {
-            self.finished = true;
-            self.note_failure("Gemini stream ended without a finish reason");
-            return vec![SseOut::json(
-                Some("error"),
-                json!({"error":{"type":"api_error","message":"Gemini stream ended without a finish reason"}}),
-            )];
         }
         self.finished = true;
         let mut out = Vec::new();
@@ -1215,16 +1218,131 @@ mod tests {
         assert_eq!(parse(&all[4])["choices"][0]["finish_reason"], "tool_calls");
     }
 
+    /// The stop reason defaults to `stop` only once the upstream said the
+    /// answer finished: here by its `[DONE]`, with no finish reason.
     #[test]
-    fn finish_is_idempotent_and_defaults_stop() {
+    fn finish_is_idempotent_and_defaults_stop_after_the_upstreams_end() {
         let mut t = StreamTranscoder::new(Direction::OpenAiToAnthropic, "m", "msg_1");
+        t.mark_upstream_answered();
         let first = t.finish();
-        // Even with zero chunks the anthropic client gets a valid envelope.
         assert_eq!(
             events(&first),
             vec!["message_start", "message_delta", "message_stop"]
         );
+        assert_eq!(parse(&first[1])["delta"]["stop_reason"], "end_turn");
         assert!(t.finish().is_empty());
+        assert_eq!(t.failure(), None);
+    }
+
+    /// Review F05: an upstream that closed cleanly without a finish reason
+    /// or terminal event used to get a finished answer's trailers, the stop
+    /// reason defaulted to `stop`. Every direction now ends in its client's
+    /// error instead.
+    #[test]
+    fn a_clean_end_without_a_finish_reason_fails_in_every_direction() {
+        let cases = [
+            (
+                Direction::OpenAiToAnthropic,
+                json!({"choices":[{"index":0,"delta":{"content":"half"}}]}),
+            ),
+            (
+                Direction::OpenAiToGemini,
+                json!({"choices":[{"index":0,"delta":{"content":"half"}}]}),
+            ),
+            (
+                Direction::AnthropicToOpenAi,
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"half"}}),
+            ),
+            (
+                Direction::AnthropicToGemini,
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"half"}}),
+            ),
+            (
+                Direction::ResponsesToOpenAi,
+                json!({"type":"response.output_text.delta","delta":"half"}),
+            ),
+            (
+                Direction::ResponsesToAnthropic,
+                json!({"type":"response.output_text.delta","delta":"half"}),
+            ),
+            (
+                Direction::ResponsesToGemini,
+                json!({"type":"response.output_text.delta","delta":"half"}),
+            ),
+            (
+                Direction::GeminiToOpenAi,
+                json!({"candidates":[{"content":{"parts":[{"text":"half"}]}}]}),
+            ),
+            (
+                Direction::GeminiToAnthropic,
+                json!({"candidates":[{"content":{"parts":[{"text":"half"}]}}]}),
+            ),
+        ];
+        for (direction, chunk) in cases {
+            for chunks in [vec![], vec![chunk.clone()]] {
+                let mut transcoder = StreamTranscoder::new(direction, "alias", "message");
+                let mut frames = Vec::new();
+                for chunk in &chunks {
+                    frames.extend(transcoder.push(chunk));
+                }
+                frames.extend(transcoder.finish());
+                let case = format!("{direction:?} after {} chunks", chunks.len());
+                assert_eq!(
+                    transcoder.failure(),
+                    Some(UPSTREAM_UNFINISHED_REASON),
+                    "{case}"
+                );
+                let wire = frames.iter().map(SseOut::to_frame).collect::<String>();
+                assert!(wire.contains(UPSTREAM_UNFINISHED_REASON), "{case}: {wire}");
+                for trailer in [
+                    "message_stop",
+                    "end_turn",
+                    "[DONE]",
+                    "finish_reason\":\"stop",
+                    "finishReason",
+                    "response.completed",
+                ] {
+                    assert!(!wire.contains(trailer), "{case} sent {trailer}: {wire}");
+                }
+                assert!(transcoder.finish().is_empty(), "{case}");
+            }
+        }
+    }
+
+    /// Each upstream's finish reason alone finishes the answer, without its
+    /// terminal event (`[DONE]`, `message_stop`).
+    #[test]
+    fn a_finish_reason_without_its_terminal_event_finishes_the_answer() {
+        let cases = [
+            (
+                Direction::OpenAiToAnthropic,
+                json!({"choices":[{"index":0,"delta":{"content":"whole"},"finish_reason":"stop"}]}),
+                "message_stop",
+            ),
+            (
+                Direction::OpenAiToGemini,
+                json!({"choices":[{"index":0,"delta":{"content":"whole"},"finish_reason":"stop"}]}),
+                "\"finishReason\":\"STOP\"",
+            ),
+            (
+                Direction::AnthropicToOpenAi,
+                json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}),
+                "[DONE]",
+            ),
+            (
+                Direction::GeminiToOpenAi,
+                json!({"candidates":[{"content":{"parts":[{"text":"whole"}]},"finishReason":"STOP"}]}),
+                "[DONE]",
+            ),
+        ];
+        for (direction, chunk, ending) in cases {
+            let mut transcoder = StreamTranscoder::new(direction, "alias", "message");
+            let mut frames = transcoder.push(&chunk);
+            frames.extend(transcoder.finish());
+            let wire = frames.iter().map(SseOut::to_frame).collect::<String>();
+            assert!(wire.contains(ending), "{direction:?}: {wire}");
+            assert_eq!(transcoder.failure(), None, "{direction:?}: {wire}");
+        }
     }
 
     /// A broken-off upstream ends every client format with its own error and
@@ -1356,9 +1474,24 @@ mod tests {
                 Failed("upstream stream failed".into()),
             ),
             (
+                InboundFormat::OpenAiChat,
+                json!({"choices":[{"delta":{},"finish_reason":null}]}),
+                Continues,
+            ),
+            (
+                InboundFormat::OpenAiChat,
+                json!({"choices":[{"delta":{},"finish_reason":"length"}]}),
+                Answered,
+            ),
+            (
+                InboundFormat::AnthropicMessages,
+                json!({"type":"message_delta","delta":{"stop_reason":null},"usage":{"output_tokens":2}}),
+                Continues,
+            ),
+            (
                 InboundFormat::AnthropicMessages,
                 json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}),
-                Continues,
+                Answered,
             ),
             (
                 InboundFormat::AnthropicMessages,
