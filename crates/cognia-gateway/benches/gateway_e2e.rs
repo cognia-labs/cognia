@@ -1,3 +1,5 @@
+#[path = "support/responses.rs"]
+mod responses;
 #[path = "support/stats.rs"]
 mod stats;
 
@@ -30,7 +32,9 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::task::JoinSet;
 
-use stats::{summarize_ms, Distribution};
+use responses::{
+    summarize_endpoint, EndpointReport, Observation, Outcome, Protocol, ResponseCheck,
+};
 
 const DEFAULT_WARMUPS: usize = 5;
 const DEFAULT_SAMPLES: usize = 30;
@@ -70,6 +74,22 @@ impl PathKind {
     fn streams(self) -> bool {
         !matches!(self, Self::BufferedOpenAi)
     }
+
+    /// What the deterministic upstream answers this path's request with.
+    fn direct_protocol(self) -> Protocol {
+        match self {
+            Self::BufferedOpenAi => Protocol::OpenAiBuffered,
+            Self::StreamingOpenAi | Self::StreamingTranslatedAnthropic => Protocol::OpenAiStream,
+        }
+    }
+
+    /// What the gateway answers it with: `/v1/messages` translates to Anthropic.
+    fn gateway_protocol(self) -> Protocol {
+        match self {
+            Self::StreamingTranslatedAnthropic => Protocol::AnthropicStream,
+            Self::BufferedOpenAi | Self::StreamingOpenAi => self.direct_protocol(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -100,23 +120,7 @@ struct RequestSpec {
     url: String,
     body: Value,
     gateway_auth: bool,
-}
-
-#[derive(Debug)]
-struct Observation {
-    ttft_ms: f64,
-    completion_ms: f64,
-    response_bytes: usize,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct EndpointReport {
-    ttft: Distribution,
-    completion: Distribution,
-    throughput_requests_per_sec: f64,
-    response_bytes: usize,
-    observations: usize,
+    protocol: Protocol,
 }
 
 #[derive(Debug, Serialize)]
@@ -466,31 +470,66 @@ fn request_body(kind: PathKind, bytes: usize) -> Value {
     }
 }
 
+/// One request, classified. Never panics: a refused or broken response is an
+/// outcome of the batch, and the batch's other results are kept.
 async fn observe(client: &reqwest::Client, spec: &RequestSpec) -> Observation {
     let started = Instant::now();
+    let elapsed_ms = || started.elapsed().as_secs_f64() * 1_000.0;
     let mut request = client.post(&spec.url).json(&spec.body);
     if spec.gateway_auth {
         request = request.header("x-api-key", GATEWAY_SECRET);
     }
-    let mut response = request.send().await.expect("benchmark request succeeds");
-    assert_eq!(
-        response.status(),
-        reqwest::StatusCode::OK,
-        "benchmark endpoint returned a non-success response"
-    );
-    let first = response
-        .chunk()
-        .await
-        .expect("read first response chunk")
-        .expect("benchmark response must not be empty");
-    let ttft_ms = started.elapsed().as_secs_f64() * 1_000.0;
-    let mut response_bytes = first.len();
-    while let Some(chunk) = response.chunk().await.expect("read response chunk") {
-        response_bytes += chunk.len();
+    let failed = |outcome, status, ttfb_ms, response_bytes| Observation {
+        outcome,
+        status,
+        ttfb_ms,
+        ttft_ms: None,
+        completion_ms: elapsed_ms(),
+        response_bytes,
+    };
+    let mut response = match request.send().await {
+        Ok(response) => response,
+        Err(_) => return failed(Outcome::TransportError, None, None, 0),
+    };
+    let status = response.status().as_u16();
+    if response.status() != reqwest::StatusCode::OK {
+        return failed(Outcome::NonSuccessStatus, Some(status), None, 0);
     }
+    let mut check = ResponseCheck::new(spec.protocol);
+    let mut ttfb_ms = None;
+    let mut ttft_ms = None;
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                ttfb_ms.get_or_insert_with(elapsed_ms);
+                if check.push(&chunk) {
+                    ttft_ms = Some(elapsed_ms());
+                }
+            }
+            Ok(None) => break,
+            Err(_) => {
+                return failed(
+                    Outcome::TransportError,
+                    Some(status),
+                    ttfb_ms,
+                    check.bytes(),
+                );
+            }
+        }
+    }
+    let completion_ms = elapsed_ms();
+    let response_bytes = check.bytes();
+    let outcome = check.finish();
     Observation {
-        ttft_ms,
-        completion_ms: started.elapsed().as_secs_f64() * 1_000.0,
+        outcome,
+        status: Some(status),
+        ttfb_ms,
+        // A buffered body's text arrives with the whole body.
+        ttft_ms: match (outcome, spec.protocol) {
+            (Outcome::Completed, Protocol::OpenAiBuffered) => Some(completion_ms),
+            _ => ttft_ms,
+        },
+        completion_ms,
         response_bytes,
     }
 }
@@ -531,22 +570,7 @@ async fn measure_endpoint(
         observations.append(&mut batch);
         total_elapsed += elapsed;
     }
-    let ttft: Vec<f64> = observations.iter().map(|value| value.ttft_ms).collect();
-    let completion: Vec<f64> = observations
-        .iter()
-        .map(|value| value.completion_ms)
-        .collect();
-    let response_bytes = observations
-        .first()
-        .map(|value| value.response_bytes)
-        .unwrap_or_default();
-    EndpointReport {
-        ttft: summarize_ms(&ttft),
-        completion: summarize_ms(&completion),
-        throughput_requests_per_sec: observations.len() as f64 / total_elapsed.as_secs_f64(),
-        response_bytes,
-        observations: observations.len(),
-    }
+    summarize_endpoint(&observations, total_elapsed)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -565,11 +589,13 @@ async fn measure_scenario(
         url: format!("http://{upstream}{}", kind.direct_path()),
         body: body.clone(),
         gateway_auth: false,
+        protocol: kind.direct_protocol(),
     };
     let gateway = RequestSpec {
         url: format!("http://127.0.0.1:{gateway_port}{}", kind.gateway_path()),
         body,
         gateway_auth: true,
+        protocol: kind.gateway_protocol(),
     };
     let direct_report =
         measure_endpoint(client, &direct, concurrency, args.warmups, args.samples).await;
@@ -647,8 +673,24 @@ async fn main() {
             }
         }
     }
+    for scenario in &scenarios {
+        for (endpoint, report) in [("direct", &scenario.direct), ("gateway", &scenario.gateway)] {
+            if report.completed < report.observations {
+                eprintln!(
+                    "{} {endpoint}: {} of {} responses completed: {:?} {:?}",
+                    scenario.name,
+                    report.completed,
+                    report.observations,
+                    report.outcomes,
+                    report.non_success_statuses
+                );
+            }
+        }
+    }
     let report = BenchmarkReport {
-        schema_version: 1,
+        // 2: per-outcome counts, throughput of completed responses only,
+        // ttfb beside ttft, and ttft from the first parsed body text.
+        schema_version: 2,
         label: args.label,
         generated_at: chrono::Utc::now().to_rfc3339(),
         environment: Environment {
