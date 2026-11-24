@@ -169,7 +169,7 @@ const report = {
   scenario: quick(),
   scenarioDigest: "a".repeat(64),
   providerProfile: { name: "synthetic-fast", source: "synthetic" },
-  runner: { kind: "host-capacity", commit: null, colocated: true, buildProfile: "dev" },
+  runner: { kind: "gateway-bench", commit: null, colocated: true, buildProfile: "dev" },
   environment: {
     os: "macos",
     osVersion: null,
@@ -199,4 +199,24 @@ test("the report schema refuses unknown outcomes and stray stage fields", () => 
     false
   )
   assert.equal(validateReportShape({ ...report, total: { ...window, name: "total" } }), false)
+})
+
+test("only a Host capacity report carries the Host section, and it must", () => {
+  const hostRunner = { ...report.runner, kind: "host-capacity" }
+  assert.equal(validateReportShape({ ...report, runner: hostRunner }), false)
+  assert.equal(validateReportShape({ ...report, host: {} }), false)
+})
+
+test("a Host workload needs unique sender groups", () => {
+  const scenario = JSON.parse(
+    readFileSync(path.join(PROTOCOL_LOAD_DIR, "scenarios/host-fairness.json"), "utf8")
+  )
+  assert.equal(parseScenario(scenario).workload.kind, "host-chat-turn")
+  scenario.workload.senders[1].group = scenario.workload.senders[0].group
+  assert.deepEqual(
+    problemsOf(() => parseScenario(scenario)),
+    ['sender group "heavy" is named twice']
+  )
+  scenario.workload.senders = []
+  assert.ok(problemsOf(() => parseScenario(scenario)).some((problem) => /senders/.test(problem)))
 })

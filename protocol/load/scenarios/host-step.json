@@ -1,0 +1,84 @@
+{
+  "$schema": "../scenario.schema.json",
+  "name": "host-step",
+  "description": "Poisson arrivals from eight members of one org on a multi-tenant Host, the rate doubling every 5 minutes from 1/s to 16/s, to find the knee (ADR-0259 §11, §12): the highest step at which both SLIs meet the target and the generator dropped nothing.",
+  "seed": 22,
+  "arrival": {
+    "process": "poisson"
+  },
+  "maxInFlight": 2048,
+  "requestTimeoutMs": 120000,
+  "validity": {
+    "maxDroppedShare": 0.01,
+    "maxSendLagP99Ms": 50
+  },
+  "goodput": {
+    "maxFirstTextMs": 4000,
+    "maxCompletionMs": 40000
+  },
+  "provider": {
+    "profile": "synthetic-chat",
+    "faults": {
+      "rateLimitShare": 0,
+      "serverErrorShare": 0,
+      "cutShare": 0,
+      "stallShare": 0,
+      "retryAfterSeconds": 1
+    }
+  },
+  "workload": {
+    "kind": "host-chat-turn",
+    "mode": "persons",
+    "conversation": "per-turn",
+    "promptBytes": 1024,
+    "model": {
+      "provider": "openai",
+      "model": "load-stub"
+    },
+    "senders": [
+      {
+        "group": "members",
+        "count": 8,
+        "weight": 1
+      }
+    ]
+  },
+  "stages": [
+    {
+      "name": "warmup",
+      "durationMs": 300000,
+      "ratePerSecond": 0.5,
+      "judged": false
+    },
+    {
+      "name": "step-1",
+      "durationMs": 300000,
+      "ratePerSecond": 1,
+      "judged": true
+    },
+    {
+      "name": "step-2",
+      "durationMs": 300000,
+      "ratePerSecond": 2,
+      "judged": true
+    },
+    {
+      "name": "step-4",
+      "durationMs": 300000,
+      "ratePerSecond": 4,
+      "judged": true
+    },
+    {
+      "name": "step-8",
+      "durationMs": 300000,
+      "ratePerSecond": 8,
+      "judged": true
+    },
+    {
+      "name": "step-16",
+      "durationMs": 300000,
+      "ratePerSecond": 16,
+      "judged": true
+    }
+  ]
+}

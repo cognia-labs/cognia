@@ -3,8 +3,9 @@
  *
  * The JSON Schemas under `protocol/load/` are the contract. This module
  * validates against them with ajv, then makes the checks a schema cannot
- * express: unique stage names, fault shares that sum to at most 1, ascending
- * non-overlapping profile buckets, and a provider profile that exists. The
+ * express: unique stage names and sender groups, fault shares that sum to at
+ * most 1, ascending non-overlapping profile buckets, and a provider profile
+ * that exists. The
  * gateway bench's reader (`crates/cognia-gateway/benches/support/load_contract.rs`)
  * makes the same checks.
  */
@@ -49,7 +50,23 @@ export interface GatewayRequestWorkload {
   }
 }
 
-export type Workload = GatewayRequestWorkload
+export interface SenderGroup {
+  group: string
+  count: number
+  weight: number
+}
+
+/** Chat turns paired devices send to a Host (scripts/load/host-capacity/). */
+export interface HostChatTurnWorkload {
+  kind: "host-chat-turn"
+  mode: "owner" | "persons"
+  conversation: "per-turn" | "per-sender"
+  promptBytes: number
+  model: { provider: string; model: string }
+  senders: SenderGroup[]
+}
+
+export type Workload = GatewayRequestWorkload | HostChatTurnWorkload
 
 export interface Scenario {
   name: string
@@ -128,6 +145,13 @@ export function scenarioProblems(scenario: Scenario): string[] {
   const faultShare = rateLimitShare + serverErrorShare + cutShare + stallShare
   if (faultShare > 1 + 1e-9) problems.push(`fault shares sum to ${faultShare}, more than 1`)
   if (!scenario.stages.some((stage) => stage.judged)) problems.push("no stage is judged")
+  if (scenario.workload.kind === "host-chat-turn") {
+    const groups = new Set<string>()
+    for (const sender of scenario.workload.senders) {
+      if (groups.has(sender.group)) problems.push(`sender group "${sender.group}" is named twice`)
+      groups.add(sender.group)
+    }
+  }
   return problems
 }
 

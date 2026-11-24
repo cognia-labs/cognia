@@ -86,9 +86,273 @@
       "type": "object",
       "$ref": "#/$defs/window",
       "unevaluatedProperties": false
+    },
+    "host": { "$ref": "#/$defs/host" }
+  },
+  "if": {
+    "type": "object",
+    "properties": {
+      "runner": { "type": "object", "properties": { "kind": { "const": "host-capacity" } } }
     }
   },
+  "then": { "type": "object", "properties": { "host": true }, "required": ["host"] },
+  "else": {
+    "type": "object",
+    "not": { "type": "object", "properties": { "host": true }, "required": ["host"] }
+  },
   "$defs": {
+    "host": {
+      "description": "What only the Host capacity runner measures (ADR-0259 §11, §12).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "url",
+        "mode",
+        "conversation",
+        "providerStub",
+        "server",
+        "senders",
+        "fairness",
+        "crossCheck",
+        "refusals",
+        "stages",
+        "settlement"
+      ],
+      "properties": {
+        "url": { "type": "string" },
+        "mode": { "enum": ["owner", "persons"] },
+        "conversation": { "enum": ["per-turn", "per-sender"] },
+        "providerStub": {
+          "description": "scenario: the run was told the Host's provider is a stub serving the scenario's provider profile and faults (the load compose profile's). other: anything else, a real provider or a stub with other timing, so the profile does not describe what the Host waited on.",
+          "enum": ["scenario", "other"]
+        },
+        "server": {
+          "description": "What the Host's /healthz said when the run started.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["version", "catalogHash"],
+          "properties": {
+            "version": { "type": ["string", "null"] },
+            "catalogHash": { "type": ["string", "null"] }
+          }
+        },
+        "senders": {
+          "description": "Each sender's turns over the judged stages: a warmup every sender is served in says nothing about fairness.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/hostSender" }
+        },
+        "fairness": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["jainIndex", "groups"],
+          "properties": {
+            "jainIndex": {
+              "description": "Jain's index over each sender's served share (completed / planned), senders with nothing planned left out; null when none had anything planned. 1 is perfectly even.",
+              "type": ["number", "null"],
+              "minimum": 0,
+              "maximum": 1
+            },
+            "groups": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "group",
+                  "senders",
+                  "servedShareMin",
+                  "servedShareMax",
+                  "admissionWaitP95"
+                ],
+                "properties": {
+                  "group": { "type": "string" },
+                  "senders": { "$ref": "#/$defs/count" },
+                  "servedShareMin": { "type": ["number", "null"], "minimum": 0 },
+                  "servedShareMax": { "type": ["number", "null"], "minimum": 0 },
+                  "admissionWaitP95": {
+                    "description": "The worst sender's admission wait p95 in the group.",
+                    "oneOf": [{ "$ref": "#/$defs/quantile" }, { "type": "null" }]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "crossCheck": {
+          "description": "The runner's counts against the Host's own (§11): turns by how they settled, from cognia_turns_total, and refusals, from cognia_rpc_rejections_total on the public plane. Windows are cut by settle time at each stage end, then the drain, then the whole run.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["toleranceShare", "toleranceAbsolute", "windows"],
+          "properties": {
+            "toleranceShare": { "type": "number", "minimum": 0 },
+            "toleranceAbsolute": {
+              "description": "Disagreement within this many is allowed in a stage window, for a turn that settled between the Host's counter and the runner's clock reading at the boundary. The drain and the whole run allow none beyond the share.",
+              "$ref": "#/$defs/count"
+            },
+            "windows": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "fromMs", "toMs", "runner", "host", "agrees", "problems"],
+                "properties": {
+                  "name": { "type": "string" },
+                  "fromMs": { "type": "number", "minimum": 0 },
+                  "toMs": { "type": "number", "minimum": 0 },
+                  "runner": { "$ref": "#/$defs/hostCounts" },
+                  "host": {
+                    "description": "null when the Host's metrics could not be read for the window.",
+                    "oneOf": [{ "$ref": "#/$defs/hostCounts" }, { "type": "null" }]
+                  },
+                  "agrees": { "type": "boolean" },
+                  "problems": { "type": "array", "items": { "type": "string" } }
+                }
+              }
+            }
+          }
+        },
+        "refusals": {
+          "description": "The overload invariant's evidence (§12): every refusal of a send, how fast it came back and whether it said when to retry.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["count", "withoutRetryAfter", "unexpected", "latencyUs"],
+          "properties": {
+            "count": {
+              "description": "429s and capacity 503s answering a send.",
+              "$ref": "#/$defs/count"
+            },
+            "withoutRetryAfter": {
+              "description": "Of those, the ones with neither a Retry-After header nor retryAfterSeconds in the body.",
+              "$ref": "#/$defs/count"
+            },
+            "unexpected": {
+              "description": "Sends refused any other way, by HTTP status (the Host may refuse only with 429 or a capacity 503).",
+              "type": "object",
+              "propertyNames": { "pattern": "^[1-5][0-9]{2}$" },
+              "additionalProperties": { "$ref": "#/$defs/count" }
+            },
+            "latencyUs": {
+              "description": "Send to refusal.",
+              "$ref": "#/$defs/latencyOrNull"
+            }
+          }
+        },
+        "stages": {
+          "description": "Gauges sampled from the Host while each stage ran: the largest value seen, null when never reported.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "samples",
+              "rpcInFlightMax",
+              "brainRssBytesMax",
+              "personBrainsRunningMax",
+              "personBrainRssBytesMax",
+              "containerCpuCoresMax",
+              "containerMemoryBytesMax"
+            ],
+            "properties": {
+              "name": { "type": "string" },
+              "samples": { "$ref": "#/$defs/count" },
+              "rpcInFlightMax": {
+                "description": "cognia_rpc_in_flight on the public plane.",
+                "type": ["number", "null"],
+                "minimum": 0
+              },
+              "brainRssBytesMax": { "type": ["number", "null"], "minimum": 0 },
+              "personBrainsRunningMax": { "type": ["number", "null"], "minimum": 0 },
+              "personBrainRssBytesMax": {
+                "description": "cognia_person_brain_rss_bytes summed over the Host's person brains.",
+                "type": ["number", "null"],
+                "minimum": 0
+              },
+              "containerCpuCoresMax": {
+                "description": "From Prometheus (cAdvisor), when the run was given one.",
+                "type": ["number", "null"],
+                "minimum": 0
+              },
+              "containerMemoryBytesMax": { "type": ["number", "null"], "minimum": 0 }
+            }
+          }
+        },
+        "settlement": {
+          "description": "Whether every admitted turn settled exactly once (§12).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "duplicateSettles",
+            "lostAfterAdmission",
+            "lateSettles",
+            "eventStreamReconnects",
+            "resyncs"
+          ],
+          "properties": {
+            "duplicateSettles": {
+              "description": "A second end for a turn that had already ended.",
+              "$ref": "#/$defs/count"
+            },
+            "lostAfterAdmission": {
+              "description": "Admitted turns with no end by the end of the drain.",
+              "$ref": "#/$defs/count"
+            },
+            "lateSettles": {
+              "description": "Turns that ended after the runner had already counted them as timed out.",
+              "$ref": "#/$defs/count"
+            },
+            "eventStreamReconnects": { "$ref": "#/$defs/count" },
+            "resyncs": {
+              "description": "Reconnects the Host could not replay from the last frame; the pending turns were read back from snapshots.",
+              "$ref": "#/$defs/count"
+            }
+          }
+        }
+      }
+    },
+    "hostCounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["completed", "failed", "cancelled", "rateLimited", "capacity"],
+      "properties": {
+        "completed": { "$ref": "#/$defs/count" },
+        "failed": { "$ref": "#/$defs/count" },
+        "cancelled": { "$ref": "#/$defs/count" },
+        "rateLimited": { "$ref": "#/$defs/count" },
+        "capacity": { "$ref": "#/$defs/count" }
+      }
+    },
+    "hostSender": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "group",
+        "weight",
+        "planned",
+        "sent",
+        "admitted",
+        "completed",
+        "goodput",
+        "admissionWaitUs",
+        "completionUs"
+      ],
+      "properties": {
+        "name": { "type": "string" },
+        "group": { "type": "string" },
+        "weight": { "type": "number", "exclusiveMinimum": 0 },
+        "planned": { "$ref": "#/$defs/count" },
+        "sent": { "$ref": "#/$defs/count" },
+        "admitted": { "$ref": "#/$defs/count" },
+        "completed": { "$ref": "#/$defs/count" },
+        "goodput": {
+          "description": "Completed turns within the goodput thresholds.",
+          "$ref": "#/$defs/count"
+        },
+        "admissionWaitUs": { "$ref": "#/$defs/latencyOrNull" },
+        "completionUs": { "$ref": "#/$defs/latencyOrNull" }
+      }
+    },
     "stage": {
       "type": "object",
       "unevaluatedProperties": false,
@@ -168,13 +432,20 @@
           "description": "Actual minus planned send time, over sent arrivals.",
           "$ref": "#/$defs/latency"
         },
-        "firstByteUs": { "$ref": "#/$defs/latencyOrNull" },
+        "firstByteUs": {
+          "description": "Gateway: the first response byte. Host: the turn started on its runtime (dispatched).",
+          "$ref": "#/$defs/latencyOrNull"
+        },
         "firstTextUs": { "$ref": "#/$defs/latencyOrNull" },
         "interTextUs": {
           "description": "Gap between consecutive response chunks that carried text.",
           "$ref": "#/$defs/latencyOrNull"
         },
         "completionUs": { "$ref": "#/$defs/latencyOrNull" },
+        "admissionWaitUs": {
+          "description": "Host runner only: the send to the Host's receipt for it, over admitted turns.",
+          "$ref": "#/$defs/latencyOrNull"
+        },
         "completedPerSecond": { "type": "number", "minimum": 0 },
         "goodputPerSecond": {
           "description": "Completed requests per second within the scenario's goodput thresholds.",

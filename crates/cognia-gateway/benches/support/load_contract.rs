@@ -108,6 +108,35 @@ pub struct GatewayLimits {
     pub concurrency_wait_ms: u32,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HostMode {
+    Owner,
+    Persons,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HostConversation {
+    PerTurn,
+    PerSender,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostModel {
+    pub provider: String,
+    pub model: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SenderGroup {
+    pub group: String,
+    pub count: u32,
+    pub weight: f64,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Workload {
@@ -118,6 +147,26 @@ pub enum Workload {
         max_tokens: u32,
         gateway: GatewayLimits,
     },
+    /// Run by the Node Host capacity runner (`scripts/load/host-capacity/`),
+    /// never by the gateway bench. Read here so every committed scenario
+    /// parses on both sides of the contract.
+    #[serde(rename_all = "camelCase")]
+    HostChatTurn {
+        mode: HostMode,
+        conversation: HostConversation,
+        prompt_bytes: u32,
+        model: HostModel,
+        senders: Vec<SenderGroup>,
+    },
+}
+
+impl Workload {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::GatewayRequest { .. } => "gateway-request",
+            Self::HostChatTurn { .. } => "host-chat-turn",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -220,6 +269,14 @@ pub fn scenario_problems(scenario: &Scenario) -> Vec<String> {
     }
     if !scenario.stages.iter().any(|stage| stage.judged) {
         problems.push("no stage is judged".into());
+    }
+    if let Workload::HostChatTurn { senders, .. } = &scenario.workload {
+        let mut groups = std::collections::BTreeSet::new();
+        for sender in senders {
+            if !groups.insert(sender.group.as_str()) {
+                problems.push(format!("sender group \"{}\" is named twice", sender.group));
+            }
+        }
     }
     problems
 }

@@ -1,0 +1,65 @@
+{
+  "$schema": "../scenario.schema.json",
+  "name": "host-fairness",
+  "description": "One member sending at 10x and eight at 1x on a multi-tenant Host (ADR-0259 §11): every 1x member must still meet both SLIs, and per-member admission wait and Jain's index are reported. The 4/s total is a placeholder below any knee; set it from the measured knee before an acceptance run.",
+  "seed": 23,
+  "arrival": {
+    "process": "poisson"
+  },
+  "maxInFlight": 512,
+  "requestTimeoutMs": 120000,
+  "validity": {
+    "maxDroppedShare": 0.01,
+    "maxSendLagP99Ms": 50
+  },
+  "goodput": {
+    "maxFirstTextMs": 4000,
+    "maxCompletionMs": 40000
+  },
+  "provider": {
+    "profile": "synthetic-chat",
+    "faults": {
+      "rateLimitShare": 0,
+      "serverErrorShare": 0,
+      "cutShare": 0,
+      "stallShare": 0,
+      "retryAfterSeconds": 1
+    }
+  },
+  "workload": {
+    "kind": "host-chat-turn",
+    "mode": "persons",
+    "conversation": "per-turn",
+    "promptBytes": 1024,
+    "model": {
+      "provider": "openai",
+      "model": "load-stub"
+    },
+    "senders": [
+      {
+        "group": "heavy",
+        "count": 1,
+        "weight": 10
+      },
+      {
+        "group": "light",
+        "count": 8,
+        "weight": 1
+      }
+    ]
+  },
+  "stages": [
+    {
+      "name": "warmup",
+      "durationMs": 300000,
+      "ratePerSecond": 1,
+      "judged": false
+    },
+    {
+      "name": "steady",
+      "durationMs": 600000,
+      "ratePerSecond": 4,
+      "judged": true
+    }
+  ]
+}

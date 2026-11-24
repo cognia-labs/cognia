@@ -49,7 +49,7 @@
  */
 
 import process from "node:process"
-import { createHash, randomBytes, randomUUID, webcrypto } from "node:crypto"
+import { randomBytes, randomUUID, webcrypto } from "node:crypto"
 import http from "node:http"
 import https from "node:https"
 import { readFileSync } from "node:fs"
@@ -58,6 +58,17 @@ import { promisify } from "node:util"
 import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import path from "node:path"
+
+import {
+  deviceProof,
+  hostStateAction,
+  newDeviceKeys,
+  parsePairPayload,
+  partitionAccountId,
+  registerDevice,
+  sessionStateChannel,
+  signInDevice,
+} from "./lib/host-device.mjs"
 
 const execFile = promisify(execFileCb)
 
@@ -524,116 +535,49 @@ async function pairDevice() {
   ])
   // cgnp4 when the runner can reach the relay, cgnp3 when it cannot; both
   // carry the direct fields registered against below.
-  const match = out.match(/cgnp[34]\|([A-Za-z0-9_-]+)/)
-  check(!!match, "pair subcommand printed a cgnp3 or cgnp4 payload")
-  if (!match) return null
-  const payload = JSON.parse(Buffer.from(match[1], "base64url").toString())
+  const payload = parsePairPayload(out)
+  check(!!payload, "pair subcommand printed a cgnp3 or cgnp4 payload")
+  if (!payload) return null
   check(payload.mode === "owner-invitation", "pair payload uses Owner invitation mode")
   const config = await fetch(`${SERVER_URL}/api/auth/config`).then((response) => response.json())
   check(config.hostId === payload.host, "auth config Host matches the pair payload")
-  const authKeys = await webcrypto.subtle.generateKey(
-    { name: "ECDSA", namedCurve: "P-256" },
-    true,
-    ["sign", "verify"]
-  )
-  const signalingKeys = await webcrypto.subtle.generateKey(
-    { name: "ECDSA", namedCurve: "P-256" },
-    true,
-    ["sign", "verify"]
-  )
+  const keys = await newDeviceKeys()
   const deviceId = randomUUID()
-  const publicKeyPem = spkiPem(await webcrypto.subtle.exportKey("spki", authKeys.publicKey))
-  const signalingPublicKey = Buffer.from(
-    await webcrypto.subtle.exportKey("raw", signalingKeys.publicKey)
-  ).toString("base64url")
-  const challenge = await requestDeviceChallenge(payload.tenant)
-  const res = await fetch(`${SERVER_URL}/api/auth/device/register`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      tenantId: payload.tenant,
-      invitation: payload.invitation,
-      challengeId: challenge.challengeId,
-      challengeNonce: challenge.nonce,
-      deviceId,
-      displayName: "compose-smoke",
-      publicKeyPem,
-      signalingPublicKey,
-      proof: await deviceProof(
-        authKeys.privateKey,
-        challenge.nonce,
-        "POST",
-        "/api/auth/device/register"
-      ),
-    }),
+  const registered = await registerDevice({
+    baseUrl: SERVER_URL,
+    tenantId: payload.tenant,
+    invitation: payload.invitation,
+    deviceId,
+    displayName: "compose-smoke",
+    keys,
   })
-  check(res.status === 200, `POST /api/auth/device/register → 200 (got ${res.status})`)
-  const body = await res.json()
   check(
-    body.signaling?.roomDescriptor?.mobileSigningKey === signalingPublicKey,
+    registered.status === 200,
+    `POST /api/auth/device/register → 200 (got ${registered.status})`
+  )
+  const body = registered.body
+  check(
+    body?.signaling?.roomDescriptor?.mobileSigningKey === keys.signalingPublicKey,
     "registration returned the bound signaling descriptor"
   )
-  const tokenChallenge = await requestDeviceChallenge(payload.tenant)
-  const tokenResponse = await fetch(`${SERVER_URL}/api/auth/token`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      tenantId: payload.tenant,
-      deviceId,
-      challengeId: tokenChallenge.challengeId,
-      challengeNonce: tokenChallenge.nonce,
-      proof: await deviceProof(
-        authKeys.privateKey,
-        tokenChallenge.nonce,
-        "POST",
-        "/api/auth/token"
-      ),
-    }),
+  const signedIn = await signInDevice({
+    baseUrl: SERVER_URL,
+    tenantId: payload.tenant,
+    deviceId,
+    privateKey: keys.auth.privateKey,
   })
-  check(tokenResponse.status === 200, `POST /api/auth/token → 200 (got ${tokenResponse.status})`)
-  const token = await tokenResponse.json()
-  const claims = JSON.parse(Buffer.from(token.accessToken.split(".")[1], "base64url").toString())
+  check(signedIn.status === 200, `POST /api/auth/token → 200 (got ${signedIn.status})`)
+  if (!signedIn.auth) return null
   return {
     deviceId,
-    privateKey: authKeys.privateKey,
-    accessToken: token.accessToken,
-    accessJti: claims.jti,
+    privateKey: keys.auth.privateKey,
+    accessToken: signedIn.auth.accessToken,
+    accessJti: signedIn.auth.accessJti,
     signalingRoom: {
-      descriptor: body.signaling.roomDescriptor,
-      mobile: signalingKeys,
+      descriptor: body?.signaling?.roomDescriptor,
+      mobile: keys.signaling,
     },
   }
-}
-
-async function requestDeviceChallenge(tenantId) {
-  const response = await fetch(`${SERVER_URL}/api/auth/device/challenge`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ tenantId }),
-  })
-  return response.json()
-}
-
-function spkiPem(buffer) {
-  const base64 = Buffer.from(buffer).toString("base64")
-  return `-----BEGIN PUBLIC KEY-----\n${base64.match(/.{1,64}/g).join("\n")}\n-----END PUBLIC KEY-----\n`
-}
-
-async function deviceProof(privateKey, nonce, method, path) {
-  const now = Math.floor(Date.now() / 1000)
-  const header = Buffer.from(JSON.stringify({ alg: "ES256", typ: "dpop+jwt" })).toString(
-    "base64url"
-  )
-  const payload = Buffer.from(
-    JSON.stringify({ nonce, htm: method, htu: path, iat: now, exp: now + 60, jti: randomUUID() })
-  ).toString("base64url")
-  const signingInput = `${header}.${payload}`
-  const signature = await webcrypto.subtle.sign(
-    { name: "ECDSA", hash: "SHA-256" },
-    privateKey,
-    Buffer.from(signingInput)
-  )
-  return `${signingInput}.${Buffer.from(signature).toString("base64url")}`
 }
 
 async function dataPlaneRoundtrip(jwt) {
@@ -714,8 +658,7 @@ async function createHostSession(jwt) {
       adminLease,
       actions: [
         {
-          // sessionStateChannel() in packages/agent-config-types/src/host-state.ts
-          channel: `cognia://target/${encodeURIComponent(scope.runtimeTargetId)}/sessions/${encodeURIComponent(sessionId)}`,
+          channel: sessionStateChannel(scope.runtimeTargetId, sessionId),
           ...scope,
           hostId: status.body.hostId,
           hostGeneration: status.body.hostGeneration,
@@ -1422,19 +1365,6 @@ const PERSONS_MODEL_NAME = process.env.COGNIA_SMOKE_PERSONS_MODEL_NAME ?? ""
  */
 const PERSONS_SANDBOX = process.env.COGNIA_SMOKE_PERSONS_SANDBOX === "1"
 
-/**
- * The partition account a Host derives for a person: `pb_` + the first 24 hex
- * of SHA-256(org NUL user) (crates/cognia-companion/src/person_partition.rs).
- */
-export function partitionAccountId(orgId, userId) {
-  return `pb_${createHash("sha256")
-    .update(orgId)
-    .update(Buffer.from([0]))
-    .update(userId)
-    .digest("hex")
-    .slice(0, 24)}`
-}
-
 export function parsePersons(spec) {
   const people = spec
     .split(",")
@@ -1448,28 +1378,6 @@ export function parsePersons(spec) {
     })
   if (people.length !== 2) throw new Error("COGNIA_SMOKE_PERSONS must name exactly two people")
   return people
-}
-
-/**
- * One HostState action envelope, addressed to `sessionId`'s channel.
- * `baseRevision` is the channel revision the action builds on (1 after
- * `session.create`); a stale one is answered `host_state_revision_conflict`.
- */
-export function hostStateAction(scope, status, sessionId, clientSeq, action, baseRevision) {
-  return {
-    // sessionStateChannel() in packages/agent-config-types/src/host-state.ts
-    channel: `cognia://target/${encodeURIComponent(scope.runtimeTargetId)}/sessions/${encodeURIComponent(sessionId)}`,
-    ...scope,
-    hostId: status.hostId,
-    hostGeneration: status.hostGeneration,
-    sessionId,
-    clientId: "compose-smoke-persons",
-    clientSeq,
-    actionId: randomUUID(),
-    ...(baseRevision === undefined ? {} : { baseRevision }),
-    createdAt: Date.now(),
-    action,
-  }
 }
 
 /** The in-container `cognia-server` for the persons Host (operator side). */
@@ -1506,16 +1414,6 @@ async function personsJson(url, init = {}) {
   }
 }
 
-async function personsChallenge() {
-  return (
-    await personsJson(`${PERSONS_SERVER_URL}/api/auth/device/challenge`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ tenantId: PERSONS_LOGTO_ORG }),
-    })
-  ).body
-}
-
 /** Register one OIDC device for `person` and sign it in: a device auth for {@link rpc}. */
 async function pairPerson(person, audience) {
   const minted = await personsJson(PERSONS_TOKEN_URL, {
@@ -1534,40 +1432,15 @@ async function pairPerson(person, audience) {
     `fixture mints a token for ${person.subject}`
   )
   if (!minted.body?.access_token) return null
-  const keys = await webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
-    "sign",
-    "verify",
-  ])
-  const signaling = await webcrypto.subtle.generateKey(
-    { name: "ECDSA", namedCurve: "P-256" },
-    true,
-    ["sign", "verify"]
-  )
+  const keys = await newDeviceKeys()
   const deviceId = randomUUID()
-  const challenge = await personsChallenge()
-  const registered = await personsJson(`${PERSONS_SERVER_URL}/api/auth/device/register`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${minted.body.access_token}`,
-    },
-    body: JSON.stringify({
-      tenantId: PERSONS_LOGTO_ORG,
-      challengeId: challenge.challengeId,
-      challengeNonce: challenge.nonce,
-      deviceId,
-      displayName: `smoke-${person.subject}`,
-      publicKeyPem: spkiPem(await webcrypto.subtle.exportKey("spki", keys.publicKey)),
-      signalingPublicKey: Buffer.from(
-        await webcrypto.subtle.exportKey("raw", signaling.publicKey)
-      ).toString("base64url"),
-      proof: await deviceProof(
-        keys.privateKey,
-        challenge.nonce,
-        "POST",
-        "/api/auth/device/register"
-      ),
-    }),
+  const registered = await registerDevice({
+    baseUrl: PERSONS_SERVER_URL,
+    tenantId: PERSONS_LOGTO_ORG,
+    bearer: minted.body.access_token,
+    deviceId,
+    displayName: `smoke-${person.subject}`,
+    keys,
   })
   check(
     registered.status === 200,
@@ -1576,28 +1449,19 @@ async function pairPerson(person, audience) {
       : `${person.subject} registers an OIDC device (got ${registered.status}: ${JSON.stringify(registered.body)})`
   )
   if (registered.status !== 200) return null
-  const tokenChallenge = await personsChallenge()
-  const token = await personsJson(`${PERSONS_SERVER_URL}/api/auth/token`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      tenantId: PERSONS_LOGTO_ORG,
-      deviceId,
-      challengeId: tokenChallenge.challengeId,
-      challengeNonce: tokenChallenge.nonce,
-      proof: await deviceProof(keys.privateKey, tokenChallenge.nonce, "POST", "/api/auth/token"),
-    }),
+  const signedIn = await signInDevice({
+    baseUrl: PERSONS_SERVER_URL,
+    tenantId: PERSONS_LOGTO_ORG,
+    deviceId,
+    privateKey: keys.auth.privateKey,
   })
-  check(token.status === 200, `${person.subject} signs the device in (got ${token.status})`)
-  if (token.status !== 200) return null
-  const claims = JSON.parse(
-    Buffer.from(token.body.accessToken.split(".")[1], "base64url").toString()
-  )
+  check(signedIn.status === 200, `${person.subject} signs the device in (got ${signedIn.status})`)
+  if (!signedIn.auth) return null
   return {
     baseUrl: PERSONS_SERVER_URL,
-    privateKey: keys.privateKey,
-    accessToken: token.body.accessToken,
-    accessJti: claims.jti,
+    privateKey: keys.auth.privateKey,
+    accessToken: signedIn.auth.accessToken,
+    accessJti: signedIn.auth.accessJti,
   }
 }
 
@@ -2629,7 +2493,9 @@ export {
   containerRpc,
   containerRpcResponse,
   deviceProof,
+  hostStateAction,
   pairDevice,
+  partitionAccountId,
   rpc,
   SERVER_URL,
   signalingRelay,

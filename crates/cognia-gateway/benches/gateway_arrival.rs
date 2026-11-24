@@ -139,7 +139,14 @@ async fn main() {
         request_bytes,
         max_tokens,
         gateway,
-    } = &scenario.workload;
+    } = &scenario.workload
+    else {
+        panic!(
+            "{} is a {} scenario: the Host capacity runner runs it (node scripts/load/host-capacity/run.ts), not this bench",
+            scenario.name,
+            scenario.workload.kind()
+        );
+    };
     let stub = start_provider_stub(
         loaded.profile.clone(),
         scenario.provider.faults.clone(),

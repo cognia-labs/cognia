@@ -63,8 +63,9 @@ export const NO_FAULTS: ProviderFaults = {
 }
 
 /** murmur3's 32-bit finalizer: spreads (seed, request) over the generator's
- * seed space, so requests' streams do not start one draw apart. */
-function mix(seed: number, request: number): number {
+ * seed space, so requests' streams do not start one draw apart. Runners use it
+ * for any per-request draw that must not depend on iteration order. */
+export function mixSeed(seed: number, request: number): number {
   let value = (seed ^ Math.imul(request + 1, 0x9e3779b1)) >>> 0
   value = Math.imul(value ^ (value >>> 16), 0x85ebca6b)
   value = Math.imul(value ^ (value >>> 13), 0xc2b2ae35)
@@ -80,7 +81,7 @@ export function planRequest(
   seed: number,
   request: number
 ): RequestPlan {
-  const random = createSeededRandom(mix(seed, request))
+  const random = createSeededRandom(mixSeed(seed, request))
   const fault = random()
   let threshold = 0
   let answer: StubAnswer = "normal"

@@ -1,0 +1,60 @@
+{
+  "$schema": "../scenario.schema.json",
+  "name": "host-quick",
+  "description": "Under a minute of owner turns against a Host with a millisecond-scale stub: checks the Host capacity runner, its cross-check and its report, measures nothing worth quoting.",
+  "seed": 21,
+  "arrival": {
+    "process": "constant"
+  },
+  "maxInFlight": 256,
+  "requestTimeoutMs": 60000,
+  "validity": {
+    "maxDroppedShare": 0.01,
+    "maxSendLagP99Ms": 50
+  },
+  "goodput": {
+    "maxFirstTextMs": 5000,
+    "maxCompletionMs": 15000
+  },
+  "provider": {
+    "profile": "synthetic-fast",
+    "faults": {
+      "rateLimitShare": 0,
+      "serverErrorShare": 0,
+      "cutShare": 0,
+      "stallShare": 0,
+      "retryAfterSeconds": 1
+    }
+  },
+  "workload": {
+    "kind": "host-chat-turn",
+    "mode": "owner",
+    "conversation": "per-turn",
+    "promptBytes": 256,
+    "model": {
+      "provider": "openai",
+      "model": "load-stub"
+    },
+    "senders": [
+      {
+        "group": "devices",
+        "count": 2,
+        "weight": 1
+      }
+    ]
+  },
+  "stages": [
+    {
+      "name": "warmup",
+      "durationMs": 10000,
+      "ratePerSecond": 1,
+      "judged": false
+    },
+    {
+      "name": "steady",
+      "durationMs": 30000,
+      "ratePerSecond": 2,
+      "judged": true
+    }
+  ]
+}

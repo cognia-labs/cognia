@@ -259,6 +259,20 @@ S2 的追问选项写的是“Rust 从它转发的 HostState 帧派生 turn 指�
 - 输出 LD1 报告与 Markdown 摘要到 `.cache/load/<run-id>/`；发压端与被测同机时标 `colocated`。
 - 测试：node 测试覆盖阶段编排、交叉核对判定、无效运行判定、公平统计（每人准入等待 p95 与 Jain 指数）；compose-smoke 的现有测试继续通过。
 
+**状态（2026-11-24）：完成，尚未对真实 Host 实跑。** 与上文的出入与实现说明：
+
+- 契约：场景新增 `host-chat-turn` 负载（`mode` owner/persons、`conversation` per-turn/per-sender、`promptBytes`、`model`、`senders` 发送组：组名、人数、权重），两个运行器各自拒绝对方的负载（Rust 读取端同步，`gateway_arrival` 遇到 Host 场景直接报错并指向本运行器）。报告新增 `host` 段，运行器为 `host-capacity` 时必填、否则禁止：服务端标识、每个发送者、公平统计、交叉核对窗口、拒绝统计（次数、无重试提示的次数、其他非 200 状态、拒绝耗时）、每阶段的 Host 仪表最大值、结算（重复结束、准入后丢失、超时后才结束、事件流重连与 resync）。窗口新增 `admissionWaitUs`，Host 的 `firstByteUs` 指 turn 在运行时上开始。新增场景 `host-quick`（owner，40 秒）、`host-step`（persons 8 人，泊松 0.5→16/s）、`host-fairness`（1 个权重 10 的重度用户对 8 个轻度用户，稳态速率待 LD6 测出拐点后再定）。
+- `scripts/load/lib/report.ts`：TS 端的报告窗口语义，与 gateway bench 一致（共享分桶、分位数取桶中点并夹在观测极值内、溢出桶记 `atLeast`、goodput、生成器自测无效的判定文字与 Rust 相同）。
+- 共用模块 `scripts/smoke/lib/host-device.mjs`：设备密钥、DPoP 证明、按 Owner 邀请或 OIDC bearer 注册、登录、到期前自动续签的会话、事件 socket 票据、person 分区 id、HostState 动作信封。compose-smoke 改为导入它，检查与报错文字不变（compose-smoke 18 项通过）。密钥注入在 persons 模式是 `org_model_credential_set`（`$COGNIA_LOAD_ORG_KEY` 与 `--org-owner`）。
+- 运行器 `scripts/load/host-capacity/`：`run.ts`（命令行）、`orchestrate.ts`（开放到达、按节奏与每个阶段结束读取 `/metrics`、drain、交叉核对窗口）、`host-transport.ts`（配对、owner 的管理租约与同意流程、事件流、发送）、`turns.ts`（提交结果分类与事件归属）、`metrics.ts`（Prometheus 文本解析、cAdvisor 查询）、`verdict.ts`（交叉核对与公平统计）、`senders.ts`（按权重分配发送者，种子与到达序号决定，与抽取顺序无关）、`host-report.ts`（报告与 Markdown 摘要）。报告写入前按 schema 校验。
+- 归属：`turn.started`/`turn.settled` 只指会话、不指哪次发送，所以按 Host 自己的 observer 的方式对应（先看 `message.dequeued`，否则取最早未结束的发送）；`message.dropped` 与未开始就失败的操作计为失败 turn，与 `cognia_turns_total` 一致。per-turn 会话把 `session.create` 与 `message.enqueue` 放在同一次提交里（enqueue 不要求匹配 revision）；per-sender 会话在运行前建好。首段正文取 `agent://message` 主循环 `text-delta` 或 `transcript://live` 中带正文的帧，同一 turn 只用先到的那一种。owner 的多台设备看到同一帧，按 `hostSeq` 去重。
+- 交叉核对：两边都是累计计数，在基线、每个阶段结束、drain 结束各读一次，窗口取差值；运行器的计数在 Host 的应答到达时取。容差为较大一方的 1%，阶段窗口另允许 `--tolerance-absolute`（默认 3）个落在边界上的 turn，drain 与整次运行不放宽。读不到 Host 指标的窗口判为不一致，运行无效；运行前读不到指标直接拒绝运行。运行器所有 RPC 的拒绝都计入（Host 统计公共面的全部拒绝，不只是发送的）。
+- provider：运行器不自己提供桩。persons Host 的端点来自其部署配置，owner Host 的 provider 端点无法经设备面设置（`app_settings_update` 白名单不含 provider 键，`provider_profiles_import` 只在服务面），所以桩由环境提供（LD5 的 compose profile），报告的 `providerStub` 由 `--provider-stub scenario|other` 声明，默认 `other`。
+- 公平统计与每个发送者的数字只算评判阶段：预热时每个人都能被服务，说明不了公平。
+- 测试：`pnpm scripts:test:load` 104 项（新增 host-capacity 31 项：指标解析与核对计数、交叉核对与 Jain 指数、发送者分配、提交分类与事件归属、离散事件时钟下的阶段编排与四种判定、传输层的 RPC、租约同意与续期、事件流重连与 resync、发送路径），`compose:smoke:runtime-environment:test` 24 项（含共用模块 6 项），`cargo test -p cognia-gateway --test arrival_contract` 16 项。
+- 未做：对真实 Host 的实跑。本机没有构建好的 `cognia-server`，colima 未启动，磁盘约剩 3 GiB，owner 模式也缺可指向的 provider 桩，留给 LD5/LD6。以下几点只按代码与契约推断、未经实机确认：同一次提交里先建会话再入队；各条路径（builtin、member-chat、member-agent）的正文实际走哪个频道；`host_admin_lease_issue` 的 `expiresAt` 单位（按秒与毫秒都能读）。
+- 内部改动，不带 changeset。
+
 ### LD5 · `load` compose profile
 
 - `deploy/compose/compose.load.yaml`：Toxiproxy（digest 固定）在发压端与 Host 之间，cAdvisor，fixture-model 作为 provider 桩容器，Prometheus 增加两者的抓取。
