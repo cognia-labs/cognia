@@ -11,8 +11,7 @@ import {
 import { getDb } from "@/lib/db/schema"
 import { buildDocumentStructure } from "@cognia/document/document-structure"
 import { rollbackKnowledgeBaseSourceRevision } from "@/lib/knowledge-base/revisions"
-import { knowledgeBaseVectorCollectionName } from "@/lib/knowledge-base/runtime/retrieve"
-import { persistKnowledgeBaseChunks } from "./persist"
+import { knowledgeBaseVectorCollectionName, persistKnowledgeBaseChunks } from "./persist"
 
 const dbFixture = createDbTestFixture({
   emptyTables: ["knowledgeBases", "knowledgeBaseSources", "knowledgeBaseChunks"],

@@ -120,8 +120,9 @@ describe("<TwinBindingSection />", () => {
     // Runtime knob labels.
     expect(screen.getByText("enableRag")).toBeInTheDocument()
     expect(screen.getByText("ragTopK")).toBeInTheDocument()
-    expect(screen.getByText("enableHybrid")).toBeInTheDocument()
-    expect(screen.getByText("hybridKeywordWeight")).toBeInTheDocument()
+    // How the chunks are searched is the shared retrieval setting, not a twin knob.
+    expect(screen.queryByText("enableHybrid")).not.toBeInTheDocument()
+    expect(screen.queryByText("hybridKeywordWeight")).not.toBeInTheDocument()
     expect(screen.getByText("enableStyleFewShot")).toBeInTheDocument()
     expect(screen.getByText("styleSamplesK")).toBeInTheDocument()
   })
@@ -157,7 +158,7 @@ describe("<TwinBindingSection />", () => {
     expect(screen.getByRole("status")).toHaveTextContent("embeddingNotConfigured")
   })
 
-  it("toggling enableHybrid calls onChange with updated settings", () => {
+  it("toggling enableQueryExpansion calls onChange with updated settings", () => {
     const onChange = jest.fn()
     render(
       <TwinBindingSection
@@ -165,9 +166,10 @@ describe("<TwinBindingSection />", () => {
         onChange={onChange}
       />
     )
-    fireEvent.click(screen.getByLabelText("enableHybrid"))
+    fireEvent.click(screen.getByLabelText("enableQueryExpansion"))
     const last = onChange.mock.calls[onChange.mock.calls.length - 1][0]
-    expect(last.twinSettings.enableHybrid).toBe(true)
+    expect(last.twinSettings.enableQueryExpansion).toBe(true)
+    expect(last.twinSettings).not.toHaveProperty("enableHybrid")
     expect(last.twinId).toBe("twin_x")
   })
 

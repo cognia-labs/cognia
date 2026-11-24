@@ -60,45 +60,31 @@ export interface ProjectChunk {
 }
 
 /**
- * Per-project knowledge-base / RAG settings. Stored on `Project.knowledgeSettings`
- * (all fields optional; resolve-at-read via `resolveProjectKnowledgeSettings` so
- * no data migration is needed when defaults change).
+ * Per-project knowledge settings. Stored on `Project.knowledgeSettings` (all
+ * fields optional; resolve-at-read via `resolveProjectKnowledgeSettings`).
+ * How many excerpts a turn takes and how they are ranked are the retrieval
+ * settings' one budget, shared with the agent's knowledge bases (ADR-0115
+ * §12, D21); the workspace keeps only its switch.
  */
 export interface ProjectKnowledgeSettings {
   /** Master switch for injecting workspace knowledge into chat. Default on. */
   enableProjectRag?: boolean
-  /** Number of chunks to retrieve per turn. Default 5. */
-  ragTopK?: number
-  /** Candidate lane. Vector retains the historical fast-RAG behavior. */
-  retrievalStrategy?: "vector" | "hybrid" | "keyword"
 }
 
 export interface ResolvedProjectKnowledgeSettings {
   enableProjectRag: boolean
-  ragTopK: number
-  retrievalStrategy: "vector" | "hybrid" | "keyword"
 }
 
 export const DEFAULT_PROJECT_KNOWLEDGE_SETTINGS: ResolvedProjectKnowledgeSettings = {
   enableProjectRag: true,
-  ragTopK: 5,
-  retrievalStrategy: "vector",
 }
 
 export function resolveProjectKnowledgeSettings(
   settings?: ProjectKnowledgeSettings | null
 ): ResolvedProjectKnowledgeSettings {
   return {
-    retrievalStrategy:
-      settings?.retrievalStrategy === "hybrid" || settings?.retrievalStrategy === "keyword"
-        ? settings.retrievalStrategy
-        : "vector",
     enableProjectRag:
       settings?.enableProjectRag ?? DEFAULT_PROJECT_KNOWLEDGE_SETTINGS.enableProjectRag,
-    ragTopK:
-      settings?.ragTopK && settings.ragTopK > 0
-        ? Math.floor(settings.ragTopK)
-        : DEFAULT_PROJECT_KNOWLEDGE_SETTINGS.ragTopK,
   }
 }
 
@@ -124,9 +110,9 @@ export interface ProjectKnowledgeExcerpt {
 }
 
 /**
- * What the project-knowledge module's `retrieval` context contribution
- * reports for the UI (`SendOptions.contextSources["project-knowledge.retrieval"]`):
- * the workspace excerpts the turn's prompt holds.
+ * What the workspace-knowledge domain reports for the UI, under
+ * `SendOptions.contextSources["retrieval.search"].project`: the workspace
+ * excerpts the turn's prompt holds.
  */
 export interface ProjectKnowledgeRetrievalSources {
   retrievedChunks: ProjectKnowledgeExcerpt[]

@@ -198,19 +198,6 @@ jest.mock("@/lib/twin/runtime", () => ({
   applyTwinContext: (...args: Parameters<typeof mApplyTwinContext>) => mApplyTwinContext(...args),
 }))
 
-// Project-scoped RAG (workspace knowledge base) — dynamically imported by
-// resolveSendOptions. Mock so we can drive the injected section deterministically.
-const mApplyProjectKnowledge = jest.fn()
-jest.mock("@/lib/project-knowledge/runtime/apply-project-context", () => ({
-  applyProjectKnowledgeContext: (...args: Parameters<typeof mApplyProjectKnowledge>) =>
-    mApplyProjectKnowledge(...args),
-}))
-
-const mApplyAgentKnowledge = jest.fn()
-jest.mock("@/lib/knowledge-base/runtime/apply-agent-knowledge-context", () => ({
-  applyAgentKnowledgeContextFromDb: (...args: Parameters<typeof mApplyAgentKnowledge>) =>
-    mApplyAgentKnowledge(...args),
-}))
 
 // skills-bridge is dynamically imported by resolveSendOptions when a character
 // has pluginSkillIds. Mock it so we can drive the anthropic-managed (container)

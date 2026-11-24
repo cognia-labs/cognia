@@ -9,12 +9,11 @@ import {
   deleteKnowledgeBaseSource,
   putKnowledgeBaseChunks,
 } from "@/lib/db/knowledge-bases"
-import {
-  retrieveKnowledgeBaseChunks,
-  type KnowledgeBaseRuntimeDeps,
-} from "@/lib/knowledge-base/runtime/retrieve"
+import { retrieveAgentKnowledge } from "@/lib/knowledge-base/runtime/retrieve"
+import type { RetrievalRuntime } from "@/lib/retrieval/runtime"
 import { createKnowledgeReader } from "@/lib/knowledge-base/runtime/progressive-reading"
 import type { KnowledgeBaseChunk, KnowledgeBaseDocumentSnapshot } from "@/types/knowledge-base"
+import { DEFAULT_RETRIEVAL_SETTINGS } from "@/types/retrieval/settings"
 import {
   runStructuredReadingEvaluation,
   STRUCTURED_READING_ABSTENTION,
@@ -103,13 +102,21 @@ async function installFixture(
     updatedAt: revision,
   })
   await putKnowledgeBaseChunks(rows)
-  const deps: KnowledgeBaseRuntimeDeps = {
+  const vector: NonNullable<RetrievalRuntime["vector"]> = {
     vectorBackend: "native",
     embedding: { provider: "openai", model: "text-embedding-3-small", apiKey: "unused-no-network" },
     store: {
-      getCollectionInfo: async (name) => ({ name, dimension: 3, documentCount: rows.length }),
+      getCollectionInfo: async (name: string) => ({
+        name,
+        dimension: 3,
+        documentCount: rows.length,
+      }),
       // Deterministic vector boundary: give recovery chunks the highest score.
-      searchByEmbedding: async (collection, _embedding, options) =>
+      searchByEmbedding: async (
+        collection: string,
+        _embedding: number[],
+        options?: { limit?: number }
+      ) =>
         rows
           .filter((row) => row.vectorCollection === collection)
           .map((row) => ({
@@ -123,16 +130,43 @@ async function installFixture(
           }))
           .sort((a, b) => b.score - a.score)
           .slice(0, options?.limit ?? rows.length),
-    },
+    } as never,
   }
-  return { input, document, snapshot, rows, deps }
+  return { input, document, snapshot, rows, vector }
+}
+
+/** Keyword only, or keyword plus the deterministic vector store: the two modes a search runs in. */
+function runtimeFor(
+  mode: "keyword" | "hybrid",
+  vector: NonNullable<RetrievalRuntime["vector"]>
+): RetrievalRuntime {
+  const settings = { ...DEFAULT_RETRIEVAL_SETTINGS, storage: { vectorBackend: "native" as const } }
+  return mode === "hybrid" ? { settings, vector } : { settings }
+}
+
+async function retrieveFixture(
+  userMessage: string,
+  options: {
+    mode: "keyword" | "hybrid"
+    vector: NonNullable<RetrievalRuntime["vector"]>
+    tokenBudget?: number
+  }
+) {
+  return retrieveAgentKnowledge({
+    knowledgeBaseIds: [kb],
+    userMessage,
+    topK: 3,
+    tokenBudget: options.tokenBudget ?? 1000,
+    ...(options.mode === "hybrid" ? { precomputedQueryEmbedding: [1, 0, 0] } : {}),
+    runtime: runtimeFor(options.mode, options.vector),
+  })
 }
 
 describe("structured reading deterministic evaluation", () => {
-  it.each(["vector", "keyword", "hybrid"] as const)(
+  it.each(["keyword", "hybrid"] as const)(
     "compares %s fast context with executed original section reads and reused RAG scores",
-    async (strategy) => {
-      const { input, deps } = await installFixture()
+    async (mode) => {
+      const { input, vector } = await installFixture()
       const reader = createKnowledgeReader({ knowledgeBaseIds: [kb], settings: { enabled: true } })
       const documents = await reader.listDocuments()
       expect(documents.documents).toHaveLength(1)
@@ -140,17 +174,9 @@ describe("structured reading deterministic evaluation", () => {
       const outline = await reader.readOutline(identity)
       const results = await runStructuredReadingEvaluation(input, {
         retrieveFast: async (query) => {
-          const result = await retrieveKnowledgeBaseChunks({
-            knowledgeBaseId: kb,
-            userMessage: query,
-            topK: 3,
-            strategy,
-            tokenBudget: 1000,
-            precomputedQueryEmbedding: [1, 0, 0],
-            deps,
-          })
+          const result = await retrieveFixture(query, { mode, vector })
           expect(result.degraded).toBe(false)
-          return result.chunks.map(({ chunk, score }) => ({
+          return result.retrievedChunks.map(({ chunk, score }) => ({
             id: chunk.id,
             text: chunk.content,
             score,
@@ -195,7 +221,7 @@ describe("structured reading deterministic evaluation", () => {
         process.stdout.write(
           JSON.stringify({
             fixture: input.id,
-            strategy,
+            mode,
             originalChars: input.originalText.length,
             progressiveReadChars: reader.budget().readChars,
             syntheticAnswerAndJudge: true,
@@ -217,21 +243,14 @@ describe("structured reading deterministic evaluation", () => {
   )
 
   it("recovers code evidence from original snapshots when legacy embedding projections omit it", async () => {
-    const { input, deps } = await installFixture(1, "embedding")
+    const { input, vector } = await installFixture(1, "embedding")
     const reader = createKnowledgeReader({ knowledgeBaseIds: [kb], settings: { enabled: true } })
     const identity = { knowledgeBaseId: kb, sourceId: input.id }
     const outline = await reader.readOutline(identity)
     const results = await runStructuredReadingEvaluation(input, {
       retrieveFast: async (userMessage) => {
-        const result = await retrieveKnowledgeBaseChunks({
-          knowledgeBaseId: kb,
-          userMessage,
-          topK: 3,
-          strategy: "keyword",
-          tokenBudget: 1000,
-          deps,
-        })
-        return result.chunks.map(({ chunk }) => ({ id: chunk.id, text: chunk.content }))
+        const result = await retrieveFixture(userMessage, { mode: "keyword", vector })
+        return result.retrievedChunks.map(({ chunk }) => ({ id: chunk.id, text: chunk.content }))
       },
       readOriginal: async (title) => {
         const section = outline.nodes.find((node) => node.title === title)!
@@ -251,7 +270,7 @@ describe("structured reading deterministic evaluation", () => {
   })
 
   it("honors configured read and retrieval budgets rather than scoring unseen original text", async () => {
-    const { input, document, deps } = await installFixture()
+    const { input, document, vector } = await installFixture()
     const section = document.structure!.nodes.find(
       (node) => node.title === "Recovery configuration"
     )!
@@ -271,15 +290,12 @@ describe("structured reading deterministic evaluation", () => {
     ).rejects.toMatchObject({ code: "read_budget_exhausted" })
     const results = await runStructuredReadingEvaluation(input, {
       retrieveFast: async (userMessage) => {
-        const result = await retrieveKnowledgeBaseChunks({
-          knowledgeBaseId: kb,
-          userMessage,
-          strategy: "keyword",
-          topK: 3,
+        const result = await retrieveFixture(userMessage, {
+          mode: "keyword",
+          vector,
           tokenBudget: 0,
-          deps,
         })
-        return result.chunks.map(({ chunk }) => ({ text: chunk.content }))
+        return result.retrievedChunks.map(({ chunk }) => ({ text: chunk.content }))
       },
       readOriginal: async () => [{ text: read.text }],
     })
@@ -361,23 +377,18 @@ describe("structured reading deterministic evaluation", () => {
     ).toBe(true)
   })
 
-  it("uses actual parser, chunker, revision filtering, and configurable keyword retrieval", async () => {
-    const { input, document, deps } = await installFixture()
+  it("uses actual parser, chunker, revision filtering, and keyword-only retrieval", async () => {
+    const { input, document, vector } = await installFixture()
     expect(document.content).toBe(input.originalText)
     expect(document.embeddableContent).not.toContain("recovery_delay_seconds = 47")
-    const result = await retrieveKnowledgeBaseChunks({
-      knowledgeBaseId: kb,
-      userMessage: "recovery approval owner",
-      topK: 3,
-      strategy: "keyword",
-      tokenBudget: 1000,
-      deps,
-    })
+    const result = await retrieveFixture("recovery approval owner", { mode: "keyword", vector })
     expect(result.degraded).toBe(false)
-    expect(result.chunks.some(({ chunk }) => chunk.content.includes("Cedar operations"))).toBe(true)
-    expect(result.chunks.every(({ chunk }) => chunk.generationId === "fixture-generation-1")).toBe(
-      true
-    )
+    expect(
+      result.retrievedChunks.some(({ chunk }) => chunk.content.includes("Cedar operations"))
+    ).toBe(true)
+    expect(
+      result.retrievedChunks.every(({ chunk }) => chunk.generationId === "fixture-generation-1")
+    ).toBe(true)
   })
 
   it("propagates adapter failures instead of reporting a successful evaluation", async () => {

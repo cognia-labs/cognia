@@ -3,28 +3,22 @@ import {
   getModelMaxTokens,
   getRAGLogger,
   getStorageBackendReadiness,
-  proxyFetch,
   resetRAGRuntimeAdaptersForTesting,
   setRAGRuntimeAdapters,
   updateStorageBackendReadiness,
 } from "./runtime-adapters"
 
 describe("RAG runtime adapters", () => {
-  const originalFetch = globalThis.fetch
-
   beforeEach(() => {
     resetRAGRuntimeAdaptersForTesting()
-    globalThis.fetch = jest.fn().mockResolvedValue(new Response("ok")) as unknown as typeof fetch
   })
 
   afterEach(() => {
     resetRAGRuntimeAdaptersForTesting()
-    globalThis.fetch = originalFetch
   })
 
-  it("uses safe defaults for logger, fetch, model limits, and readiness", async () => {
+  it("uses safe defaults for logger, model limits, and readiness", () => {
     expect(() => getRAGLogger().warn("noop")).not.toThrow()
-    await expect(proxyFetch("https://example.com")).resolves.toBeInstanceOf(Response)
     expect(getModelMaxTokens("gpt-4o")).toBe(128000)
     expect(getModelContextLimits("unknown-model")).toEqual({
       maxTokens: 100000,
@@ -33,19 +27,16 @@ describe("RAG runtime adapters", () => {
     expect(getStorageBackendReadiness("vector-qdrant")).toBeUndefined()
   })
 
-  it("forwards logger and fetch calls through injected adapters", async () => {
+  it("forwards logger calls through the injected adapter", () => {
     const logger = { warn: jest.fn(), error: jest.fn() }
-    const fetcher = jest.fn().mockResolvedValue(new Response("wired"))
 
-    setRAGRuntimeAdapters({ logger, proxyFetch: fetcher })
+    setRAGRuntimeAdapters({ logger })
 
     getRAGLogger().warn("warned", { source: "test" })
     getRAGLogger().error("failed", new Error("boom"))
-    await proxyFetch("https://example.com", { method: "POST" })
 
     expect(logger.warn).toHaveBeenCalledWith("warned", { source: "test" })
     expect(logger.error).toHaveBeenCalledWith("failed", expect.any(Error), undefined)
-    expect(fetcher).toHaveBeenCalledWith("https://example.com", { method: "POST" })
   })
 
   it("stores readiness records locally", () => {

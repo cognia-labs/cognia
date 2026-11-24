@@ -822,16 +822,15 @@ export async function buildSendOptions(
     targetAgentId,
     memoryBranch,
     memoryPath,
-    twinDeps: twinHandshake,
-    twinUserMessage: twinHandshake ? userMessage : undefined,
+    // The twin and the turn's retrieval search by keyword without a vector
+    // leg; with one, they share its store client and the turn's embedding.
+    ...(twinHandshake ? { twinDeps: twinHandshake } : {}),
+    twinUserMessage: userMessage?.trim() ? userMessage : undefined,
     memoryDeps: memoryHandshake,
     memoryUserMessage: memoryHandshake ? userMessage : undefined,
-    // Project-scoped RAG (workspace knowledge base). Reuses the same twin deps
-    // (shared vector store + embedding); `resolveSendOptions` gates injection on
-    // the active workspace having knowledge files + project RAG enabled. Shares
-    // the turn's query embedding — no extra embed call.
-    projectKnowledgeDeps: twinHandshake,
-    projectKnowledgeUserMessage: twinHandshake ? userMessage : undefined,
+    // Workspace knowledge and the agent's knowledge bases, under the retrieval
+    // settings' one budget; the retrieval module decides what this turn reads.
+    retrievalUserMessage: userMessage?.trim() ? userMessage : undefined,
     precomputedQueryEmbedding: turnEmbedding,
     // Routing context-window pre-check input (B4): always pass the raw user
     // message (unlike twin/memory it needs no handshake gate). Attachment

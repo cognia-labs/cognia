@@ -1006,20 +1006,15 @@ export async function defaultTeamToolDeps(): Promise<TeamToolDeps> {
         }
       }
       if (!target) target = [...allowed][0]
+      // The shared vector leg when one is configured; keyword search otherwise.
       const { tryBuildRetrievalVectorDeps } = await import("@/lib/retrieval/runtime")
       const twinDeps = await tryBuildRetrievalVectorDeps()
-      if (!twinDeps) {
-        return {
-          ok: false,
-          error: "the twin runtime is not configured (no embedding key / vector store)",
-        }
-      }
       const { searchTwinKnowledge: runSearch } = await import("@/lib/squads/teammate/twin-context")
       const res = await runSearch({
         twinId: target,
         query: input.query,
         ...(typeof input.topK === "number" ? { topK: input.topK } : {}),
-        twinDeps,
+        ...(twinDeps ? { twinDeps } : {}),
         personalContext: input.personalContext,
       })
       return { ok: true, twinId: target, hits: res.hits }

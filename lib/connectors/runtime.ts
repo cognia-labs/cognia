@@ -1547,11 +1547,10 @@ async function resolveInboundSendOptions(params: {
   }
 
   // Twin runtime injection (parity with the in-app chat path in
-  // use-agent-chat): when the conversation's character is twin-bound, hand
-  // resolveSendOptions the RAG deps so the inbound message is grounded in the
-  // twin's knowledge. Best-effort — tryBuildRetrievalVectorDeps returns undefined when the
-  // twin runtime is disabled/unconfigured, and a twinId-less character skips the
-  // lookup entirely.
+  // use-agent-chat): when the conversation's character is twin-bound, the
+  // inbound message is grounded in the twin's knowledge. The shared vector leg
+  // is handed over when one is configured (undefined otherwise: the twin is
+  // then searched by keyword), and a twinId-less character skips the lookup.
   const twinHandshake =
     character?.twinId && event.plainText.trim() ? await tryBuildRetrievalVectorDeps() : undefined
 
@@ -1604,7 +1603,7 @@ async function resolveInboundSendOptions(params: {
     imOverrideRow: override,
     imAdapterRow: adapterRow,
     twinDeps: twinHandshake,
-    twinUserMessage: twinHandshake && embedSafe ? event.plainText : undefined,
+    twinUserMessage: character?.twinId && embedSafe ? event.plainText : undefined,
     memoryDeps: memoryHandshake,
     memoryUserMessage: memoryHandshake && embedSafe ? event.plainText : undefined,
     precomputedQueryEmbedding: turnEmbedding,

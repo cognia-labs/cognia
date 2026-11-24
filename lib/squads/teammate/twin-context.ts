@@ -5,15 +5,15 @@
  *  1. `resolveTeamTwinRuntime` — called ONCE per team run in `runTeamLifecycle`.
  *     Gathers the per-run `twinDeps` (a shared vector-store client, built only
  *     when the team actually uses a twin) plus a content-free summary of the
- *     twins the lead may recruit / consult. Best-effort: returns `{ twinDeps:
- *     undefined, availableTwins: [] }` when the twin runtime isn't configured
- *     or Dexie is unreachable (headless/CLI), so callers short-circuit cleanly.
+ *     twins the lead may recruit / consult. Best-effort: `twinDeps` is absent
+ *     without a configured vector leg (twins are then searched by keyword),
+ *     and `availableTwins` is empty when Dexie is unreachable (headless/CLI).
  *
  *  2. `applyTeammateTwinContext` — inject a twin's persona (voice / playbooks /
  *     entities) + per-task RAG knowledge into a system prompt for the
  *     TEXT-ONLY dispatch channel (`executeAgent` on web/mobile) and for
  *     `delegateToTwin`. The desktop SIDECAR channel does NOT use this — it
- *     threads `twinDeps` + the task prompt into `resolveSendOptions`, which
+ *     threads the task prompt (and `twinDeps`, when built) into `resolveSendOptions`, which
  *     calls `applyTwinContext` itself. We cannot reuse the workflow
  *     `injectTwinContext` helper here because it does `getCharacter(id)` (a DB
  *     lookup), while a teammate's `Character` is synthesized in memory
@@ -25,7 +25,7 @@
 
 import type { Character } from "@cognia/agent-config-types"
 import { hasNoLeakingPii } from "@cognia/redact"
-import type { ApplyTwinContextDeps } from "@/lib/twin/runtime/apply-twin-context"
+import type { TwinRerankerGuard } from "@/lib/twin/runtime/apply-twin-context"
 import type { TwinRuntimeDepsForBuild } from "@/lib/claude/build-options"
 import type { TwinSettings } from "@/types/twin"
 import type { TeamTwinSummary } from "../team-run-context"
@@ -56,13 +56,9 @@ async function visibleTwinHistory(consumer: PersonalTwinConsumer | undefined, co
   )
 }
 
-function visibleTwinDeps(deps: TwinRuntimeDepsForBuild, consumer?: PersonalTwinConsumer) {
-  return {
-    ...deps,
-    ...(deps.reranker
-      ? { reranker: withPersonalRerankerVisibility(deps.reranker, consumer ?? {}) }
-      : {}),
-  } as unknown as ApplyTwinContextDeps
+/** Twin chunks are personal: the reranker scores them only while the consumer may read them. */
+function personalRerankerGuard(consumer?: PersonalTwinConsumer): TwinRerankerGuard {
+  return (reranker) => withPersonalRerankerVisibility(reranker, consumer ?? {})
 }
 
 /** Default / max knowledge hits returned by `searchTwinKnowledge`. */
@@ -75,7 +71,7 @@ const MAX_EXPERTISE_CHARS = 240
 const MAX_EXPERTISE_ENTITIES = 6
 
 export interface ResolveTeamTwinRuntimeOptions {
-  /** Build the shared vector-store `twinDeps` (needed for any twin injection). */
+  /** Build the shared vector leg `twinDeps` (twins search by keyword without it). */
   buildDeps: boolean
   /** Enumerate recruitable twins (needed only when the run can re-staff). */
   listAvailable: boolean
@@ -171,8 +167,11 @@ export interface ApplyTeammateTwinContextInput {
   userPrompt: string
   twinId: string
   twinSettings?: TwinSettings
-  /** The per-run shared vector-store deps (from `resolveTeamTwinRuntime`). */
-  twinDeps: TwinRuntimeDepsForBuild
+  /**
+   * The per-run shared vector leg (from `resolveTeamTwinRuntime`), when one
+   * is configured. Without it the twin is searched by keyword.
+   */
+  twinDeps?: TwinRuntimeDepsForBuild
   /** Reuse a per-turn query embedding, if the caller already has one. */
   precomputedQueryEmbedding?: number[]
   /** Inject-log source tag, e.g. `"team"` / `"team-delegation"`. */
@@ -232,10 +231,8 @@ export async function applyTeammateTwinContext(
       ...(input.precomputedQueryEmbedding
         ? { precomputedQueryEmbedding: input.precomputedQueryEmbedding }
         : {}),
-      // `twinDeps` is the structural mirror declared in build-options; at
-      // runtime the store is the real IVectorStore, so widening here is safe
-      // (same cast the workflow twin-injector uses).
-      deps: visibleTwinDeps(input.twinDeps, input.personalContext),
+      ...(input.twinDeps ? { deps: input.twinDeps } : {}),
+      guardReranker: personalRerankerGuard(input.personalContext),
     })
     const visible = await visibleTwinHistory(input.personalContext, JSON.stringify(result))
     if (visible.withheldMessageIds.length > 0) {
@@ -318,7 +315,8 @@ export interface SearchTwinKnowledgeInput {
   twinId: string
   query: string
   topK?: number
-  twinDeps: TwinRuntimeDepsForBuild
+  /** The shared vector leg, when one is configured; keyword search otherwise. */
+  twinDeps?: TwinRuntimeDepsForBuild
   personalContext?: PersonalTwinConsumer
 }
 
@@ -330,8 +328,8 @@ export interface SearchTwinKnowledgeResult {
 
 /**
  * On-demand RAG over a twin's knowledge base for the `twin_knowledge_search`
- * team tool. Reuses the vetted `applyTwinContext` retrieval pipeline (dimension
- * guard / hybrid / rerank / corrective filter) to pick the chunks, then RE-LOADS
+ * team tool. Reuses the `applyTwinContext` retrieval (the shared kernel:
+ * keyword + vector ranking, rerank, corrective filter) to pick the chunks, then RE-LOADS
  * their `contentRedacted` so ONLY PII-scrubbed text is ever handed back to the
  * model — the raw `content` surfaced to the chat UI is deliberately dropped.
  * Never throws.
@@ -373,7 +371,8 @@ export async function searchTwinKnowledge(
     const result = await applyTwinContext({
       character,
       userMessage: input.query,
-      deps: visibleTwinDeps(input.twinDeps, input.personalContext),
+      ...(input.twinDeps ? { deps: input.twinDeps } : {}),
+      guardReranker: personalRerankerGuard(input.personalContext),
     })
     const resultVisibility = await visibleTwinHistory(input.personalContext, JSON.stringify(result))
     if (resultVisibility.withheldMessageIds.length > 0) {

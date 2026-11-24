@@ -1,4 +1,4 @@
-import { filterByGrade } from "./corrective-filter"
+import { filterByGrade } from "./corrective"
 
 describe("filterByGrade", () => {
   it("returns [] for an empty pool", async () => {

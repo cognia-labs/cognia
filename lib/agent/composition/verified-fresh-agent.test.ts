@@ -184,7 +184,7 @@ describe("runVerifiedFreshAgentTurn", () => {
     expect(ctx).not.toHaveProperty("memoryDeps")
     expect(ctx).not.toHaveProperty("memoryUserMessage")
     expect(ctx).not.toHaveProperty("twinDeps")
-    expect(ctx).not.toHaveProperty("projectKnowledgeDeps")
+    expect(ctx).not.toHaveProperty("retrievalUserMessage")
 
     // The prompt is only request + reply + diff, and the turn is read-only.
     const [sessionId, prompt, options, cap] = calls.runArgs[0] as [

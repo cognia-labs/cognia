@@ -53,11 +53,9 @@ export interface RAGLogger {
   error(message: string, error?: Error | unknown, data?: Record<string, unknown>): void
 }
 
-export type RAGProxyFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
-
+/** What the host lends the package. It has no network transport: it makes no request of its own. */
 export interface RAGRuntimeAdapters {
   logger?: Partial<RAGLogger>
-  proxyFetch?: RAGProxyFetch
 }
 
 const MODEL_CONTEXT_LIMITS: Record<string, ModelContextLimits> = {
@@ -127,11 +125,7 @@ const noopLogger: RAGLogger = {
   error: () => {},
 }
 
-let adapters: Required<Pick<RAGRuntimeAdapters, "proxyFetch">> &
-  Pick<RAGRuntimeAdapters, "logger"> = {
-  proxyFetch: (input, init) => fetch(input, init),
-  logger: {},
-}
+let adapters: RAGRuntimeAdapters = { logger: {} }
 
 function categoryFor(id: StorageBackendId): StorageBackendCategory {
   return id === "web-dexie" ? "browser-persistence" : "vector-provider"
@@ -139,7 +133,6 @@ function categoryFor(id: StorageBackendId): StorageBackendCategory {
 
 export function setRAGRuntimeAdapters(next: RAGRuntimeAdapters): void {
   adapters = {
-    proxyFetch: next.proxyFetch ?? adapters.proxyFetch,
     logger: {
       ...adapters.logger,
       ...next.logger,
@@ -148,10 +141,7 @@ export function setRAGRuntimeAdapters(next: RAGRuntimeAdapters): void {
 }
 
 export function resetRAGRuntimeAdaptersForTesting(): void {
-  adapters = {
-    proxyFetch: (input, init) => fetch(input, init),
-    logger: {},
-  }
+  adapters = { logger: {} }
   readinessRegistry.clear()
 }
 
@@ -170,10 +160,6 @@ export function getRAGLogger(): RAGLogger {
       ;(adapters.logger?.error ?? noopLogger.error)(message, error, data)
     },
   }
-}
-
-export function proxyFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  return adapters.proxyFetch(input, init)
 }
 
 export function updateStorageBackendReadiness(

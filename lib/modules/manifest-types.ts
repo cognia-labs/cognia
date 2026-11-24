@@ -390,8 +390,7 @@ export interface ModuleToolFamily {
  * contribution runs before every other one, which read what it retrieved as
  * `ctx.kernelRetrieval.identityTexts`.
  */
-export type ContextSlot =
-  "identity" | "project-goal" | "memory" | "continuity" | "project-knowledge" | "agent-knowledge"
+export type ContextSlot = "identity" | "project-goal" | "memory" | "continuity" | "retrieval"
 
 /**
  * Host-built dependencies a caller injects into a resolution (a vector

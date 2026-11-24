@@ -33,6 +33,7 @@ import type {
 } from "@/lib/chat/parts-extensions"
 import type { ProjectHistoryEvidence } from "@/lib/chat/history-evidence-registry"
 import type { ProjectKnowledgeRetrievalSources } from "@/types/project-knowledge"
+import type { RetrievalSearchSources } from "@/types/retrieval/context-sources"
 import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import { usageInfoFromUsageBlock } from "@/lib/usage/usage-info"
 import { VIDEO_ATTACHMENT_PART_KEY } from "@/lib/chat/attachments/video/attachment-info"
@@ -1941,6 +1942,22 @@ export interface AgentKnowledgeSourcesContext {
     lineEnd?: number
     score: number
   }>
+}
+
+/**
+ * Merge the turn's shared retrieval (`contextSources["retrieval.search"]`)
+ * into the persisted SourcesPart: the workspace excerpts, then the agent's
+ * knowledge-base citations, each in the shape its domain reported.
+ */
+export function mergeRetrievalSourcesIntoLastAssistant(
+  messages: UIMessage[],
+  sources: Pick<RetrievalSearchSources, "project" | "kb"> | undefined | null
+): UIMessage[] {
+  if (!sources) return messages
+  return mergeAgentKnowledgeSourcesIntoLastAssistant(
+    mergeProjectKnowledgeSourcesIntoLastAssistant(messages, sources.project),
+    sources.kb
+  )
 }
 
 /**

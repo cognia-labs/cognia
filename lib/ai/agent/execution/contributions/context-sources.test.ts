@@ -3,16 +3,14 @@ import { contextSourcesOf } from "./context-sources"
 describe("contextSourcesOf", () => {
   it("reads one contribution's report from SendOptions.contextSources", () => {
     const sources = {
-      "knowledge-base.retrieval": {
-        retrievedChunks: [],
-        citations: [],
-        failures: [],
+      "retrieval.search": {
         budget: { limit: 10, used: 0, truncated: false },
         degraded: true,
+        reasons: [],
       },
     }
-    expect(contextSourcesOf(sources, "knowledge-base.retrieval")?.degraded).toBe(true)
-    expect(contextSourcesOf(undefined, "knowledge-base.retrieval")).toBeUndefined()
-    expect(contextSourcesOf({}, "knowledge-base.retrieval")).toBeUndefined()
+    expect(contextSourcesOf(sources, "retrieval.search")?.degraded).toBe(true)
+    expect(contextSourcesOf(undefined, "retrieval.search")).toBeUndefined()
+    expect(contextSourcesOf({}, "retrieval.search")).toBeUndefined()
   })
 })

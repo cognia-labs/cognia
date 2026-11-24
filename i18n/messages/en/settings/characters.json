@@ -339,15 +339,12 @@
       "enableCitationsHint": "Attach formatted citations for the retrieved chunks to the Twin-RAG sources (display only — never changes the prompt).",
       "enableCorrectiveFilter": "Corrective filtering",
       "enableCorrectiveFilterHint": "Drop low-relevance retrieved chunks with a heuristic grader before they reach the prompt.",
-      "enableHybrid": "Hybrid keyword search",
-      "enableHybridHint": "Blend BM25 keyword retrieval with the vector search so verbatim names, ids, and file references aren't missed.",
       "enableQueryExpansion": "Query expansion",
-      "enableQueryExpansionHint": "Widen recall with synonym expansion (and optional LLM HyDE/step-back when configured in twin runtime settings).",
+      "enableQueryExpansionHint": "Widen recall with synonym expansion, and with a model-written query when query expansion is turned on in the retrieval settings.",
       "enableRag": "Enable RAG",
       "enableRagHint": "Retrieve top-K twin chunks at send time and inject them into the system prompt.",
       "enableStyleFewShot": "Style few-shot",
       "enableStyleFewShotHint": "Pick representative writing samples from the twin profile for tone matching.",
-      "hybridKeywordWeight": "Keyword weight",
       "never": "(never)",
       "newTwinId": "Twin id",
       "newTwinIdHint": "Letters, digits, and underscores. Must be unique across your characters.",
@@ -473,11 +470,8 @@
       "unsupportedFormat": "Choose a source format for this file.",
       "reading": {
         "title": "Agent knowledge reading defaults",
-        "description": "Global defaults for all Agents. Character and session settings can override these values. Retrieval settings also apply to fast RAG when progressive reading is off.",
+        "description": "Global defaults for all Agents. Character and session settings can override these values. How many excerpts a message takes from the knowledge bases is the shared budget in the retrieval settings.",
         "enabled": "Enable progressive document reading",
-        "retrievalStrategy": "Candidate retrieval strategy",
-        "topKPerBase": "Candidates per Knowledge Base",
-        "ragTokenBudget": "Fast RAG token budget",
         "maxCalls": "Maximum reading tool calls",
         "maxReadChars": "Characters per read",
         "totalReadChars": "Total reading characters",
@@ -486,12 +480,7 @@
         "summaryProviderId": "Navigation summary provider",
         "summaryProviderPlaceholder": "Optional registered provider ID",
         "summaryProviderHint": "Optional provider ID registered by a plugin. Leave empty to use stored navigation summaries. Summaries help navigate; answers use original text.",
-        "saveFailed": "Could not save knowledge reading settings. Try again.",
-        "strategies": {
-          "vector": "Vector",
-          "hybrid": "Hybrid (keyword + vector)",
-          "keyword": "Keyword"
-        }
+        "saveFailed": "Could not save knowledge reading settings. Try again."
       }
     },
     "title": "Knowledge Bases"

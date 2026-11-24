@@ -8,7 +8,7 @@ import {
 import { getDb } from "@/lib/db/schema"
 import { persistKnowledgeBaseChunks } from "@/lib/knowledge-base/ingest/persist"
 import { assertKnowledgeBaseRevisionBindings } from "@/lib/knowledge-base/revisions"
-import { applyAgentKnowledgeContextFromDb } from "@/lib/knowledge-base/runtime/apply-agent-knowledge-context"
+import { retrieveAgentKnowledge } from "@/lib/knowledge-base/runtime/retrieve"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { prepareChunks } from "@/lib/retrieval/ingest/chunk"
 import { buildRetrievalIngestDeps, ingestStoreOf } from "@/lib/retrieval/ingest/deps"
@@ -16,7 +16,6 @@ import { EmbeddingPiiLeakError, embedGatedChunks } from "@/lib/retrieval/ingest/
 import { generationProfileFingerprint } from "@/lib/retrieval/fingerprint"
 import { parseSource, type ParsedSource } from "@/lib/retrieval/ingest/parse"
 import { runTwinPdfOcrWithProvenance } from "@/lib/retrieval/ingest/ocr-fallback"
-import { tryBuildRetrievalVectorDeps } from "@/lib/retrieval/runtime"
 import {
   redactText,
   translateOffsetsThroughRedaction,
@@ -475,12 +474,8 @@ export async function runKnowledgeRetrieve(
   if (missing.length > 0) {
     throw nonRetryable(`Knowledge Bases were not found: ${missing.join(", ")}`)
   }
-  const deps = await tryBuildRetrievalVectorDeps()
-  if (!deps) throw nonRetryable("Knowledge retrieval runtime is not configured")
-
   const run = await getDb().workflowRuns.get(ctx.runId)
   const accessBySourceId = new Map<string, ReturnType<typeof authorizeKnowledgeSource>>()
-  const revisionMismatches = new Set<string>()
   const lockedIndexes = ctx.executionBinding?.dependencyLock?.indexes ?? {}
   const revisionBindings = Object.fromEntries(
     knowledgeBaseIds.flatMap((knowledgeBaseId) => {
@@ -509,28 +504,17 @@ export async function runKnowledgeRetrieve(
       assertKnowledgeBaseRevisionBindings(knowledgeBaseId, generationIds)
     )
   )
-  const result = await applyAgentKnowledgeContextFromDb({
+  // One ranked pool across the bases; the node's per-base count sizes it.
+  const topKPerBase = Math.floor(params.topKPerBase ?? 4)
+  const result = await retrieveAgentKnowledge({
     knowledgeBaseIds,
     userMessage: query,
-    topKPerBase: Math.floor(params.topKPerBase ?? 4),
+    topK: topKPerBase * knowledgeBaseIds.length,
     ...(params.scoreThreshold !== undefined ? { minScore: params.scoreThreshold } : {}),
     tokenBudget: Math.floor(params.tokenBudget ?? 4000),
-    runtimeDeps: {
-      store: deps.store,
-      embedding: deps.embedding,
-      vectorBackend: deps.vectorBackend ?? "native",
-    },
+    // Pinned revisions were checked above; the search reads only their chunks.
     revisionBindings,
-    authorizeChunk: ({ chunk, source }) => {
-      if (!source) return false
-      const expectedRevisions = revisionBindings[chunk.knowledgeBaseId]
-      if (
-        expectedRevisions &&
-        (!chunk.generationId || !expectedRevisions.includes(chunk.generationId))
-      ) {
-        revisionMismatches.add(`${chunk.knowledgeBaseId}:${expectedRevisions.join("|")}`)
-        return false
-      }
+    authorizeSource: (source) => {
       const decision = authorizeKnowledgeSource({
         source,
         entrypoint: ctx.executionBinding?.entrypoint,
@@ -540,11 +524,6 @@ export async function runKnowledgeRetrieve(
       return decision.allowed
     },
   })
-  if (revisionMismatches.size > 0) {
-    throw nonRetryable(
-      `Frozen Knowledge Base revisions are unavailable: ${[...revisionMismatches].join(", ")}`
-    )
-  }
 
   const citationByChunkId = new Map(
     result.citations.map((citation) => [citation.chunkId, citation])

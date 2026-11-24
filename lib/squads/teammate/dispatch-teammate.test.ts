@@ -3535,7 +3535,7 @@ describe("dispatchTeammate — twin-backed teammate (ADR-0003)", () => {
     expect(opts).not.toHaveProperty("twinInjectSource")
   })
 
-  it("omits twin fields from resolveSendOptions when the run built no twinDeps", async () => {
+  it("keeps the twin on keyword search when the run built no twinDeps", async () => {
     isTauriMock.mockReturnValue(true)
     createSessionMock.mockResolvedValue({ id: "sess1" })
     getSessionMock.mockResolvedValue({ id: "sess1", kind: "team" })
@@ -3547,6 +3547,7 @@ describe("dispatchTeammate — twin-backed teammate (ADR-0003)", () => {
 
     const opts = resolveSendOptionsMock.mock.calls[0][0]
     expect(opts).not.toHaveProperty("twinDeps")
+    expect(opts).toMatchObject({ twinUserMessage: "edit code", twinInjectSource: "team" })
   })
 
   it("invokes applyTeammateTwinContext on the text-only channel when twin-bound with twinDeps", async () => {
@@ -3591,15 +3592,22 @@ describe("dispatchTeammate — twin-backed teammate (ADR-0003)", () => {
     )
   })
 
-  it("does not invoke applyTeammateTwinContext on the text-only channel when the run built no twinDeps", async () => {
+  it("invokes applyTeammateTwinContext without a vector leg when the run built no twinDeps", async () => {
     isTauriMock.mockReturnValue(false)
+    applyTeammateTwinContextMock.mockResolvedValue({ systemPrompt: "keyword twin", applied: true })
     executeAgentMock.mockResolvedValue({ text: "ok" })
     const { ctx } = makeCtx(makeTeammate({ config: { twinId: "twin-1" } }))
     // No twinDeps on the run context.
 
     await dispatchTeammate(ctx, { taskId: "t1", prompt: "reason about this" })
 
-    expect(applyTeammateTwinContextMock).not.toHaveBeenCalled()
+    expect(applyTeammateTwinContextMock).toHaveBeenCalledWith(
+      expect.not.objectContaining({ twinDeps: expect.anything() })
+    )
+    expect(executeAgentMock).toHaveBeenCalledWith(
+      "reason about this",
+      expect.objectContaining({ systemPrompt: "keyword twin" })
+    )
   })
 })
 

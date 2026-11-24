@@ -2,11 +2,9 @@
  * Bounded LLM reranker for memory recall. Ported from ai-memory's
  * `reranker.rs` + the bounds `memory_query` applies around it.
  *
- * Why not `@cognia/rag`'s `rerankWithLLM`: that helper keeps a document's
- * ORIGINAL score when the model skips it, so a partial answer silently mixes two
- * incomparable scales. The contract here is all-or-nothing — exactly one valid
- * score per candidate, or the local order stands untouched — plus the bounds a
- * per-turn call path needs:
+ * The contract is all-or-nothing — exactly one valid score per candidate, or
+ * the local order stands untouched, so a partial answer never mixes two
+ * incomparable scales — plus the bounds a per-turn call path needs:
  *
  * - at most {@link RERANK_MAX_CANDIDATES} candidates, one model call per recall;
  * - at most {@link RERANK_MAX_IN_FLIGHT} calls in flight process-wide — when

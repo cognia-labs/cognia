@@ -55,11 +55,10 @@ jest.mock("@/lib/chat/sdk-message-adapter", () => ({
     role: "user",
     parts: [{ type: "text", text: c }],
   })),
-  mergeAgentKnowledgeSourcesIntoLastAssistant: jest.fn((msgs: unknown[]) => msgs),
   mergeMemorySourcesIntoLastAssistant: jest.fn((msgs: unknown[]) => msgs),
   mergeProjectClaimSourcesIntoLastAssistant: jest.fn((msgs: unknown[]) => msgs),
   mergeProjectHistorySourcesIntoLastAssistant: jest.fn((msgs: unknown[]) => msgs),
-  mergeProjectKnowledgeSourcesIntoLastAssistant: jest.fn((msgs: unknown[]) => msgs),
+  mergeRetrievalSourcesIntoLastAssistant: jest.fn((msgs: unknown[]) => msgs),
   mergeTwinSourcesIntoLastAssistant: jest.fn((msgs: unknown[]) => msgs),
   mergeWebSearchSourcesIntoLastAssistant: jest.fn((msgs: unknown[]) => msgs),
 }))

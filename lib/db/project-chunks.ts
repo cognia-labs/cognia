@@ -4,14 +4,13 @@
  * Each row is a single sliced chunk of a workspace `KnowledgeFile`, with both
  * the original text and the (optionally) PII-redacted version, plus a pointer
  * (`vectorBackend` + `vectorCollection` + `vectorDocId`) into the remote vector
- * store. The runtime (`lib/project-knowledge/runtime/retrieve.ts`) resolves
+ * store. The retrieval search (`lib/retrieval/search.ts`) resolves
  * vector search hits back to full chunks via `getProjectChunksByVectorDocIds`.
  *
  * Mirrors `lib/db/twin-chunks.ts` but keyed by `projectId` (project-scoped)
  * instead of `twinId` (profile-global).
  */
 
-import Dexie from "dexie"
 import type { ProjectChunk } from "@/types/project-knowledge"
 import { getDb } from "./schema"
 
@@ -110,25 +109,6 @@ export async function getIndexedContentHash(
     .equals([projectId, fileId])
     .first()
   return first?.contentHash
-}
-
-/**
- * Cheap content-version signal for a project's chunk corpus — `count` plus the
- * newest `createdAt`. Both reads ride existing indexes (`projectId` count + the
- * `[projectId+createdAt]` compound for the newest row). Mirrors
- * `getTwinChunksVersion`.
- */
-export async function getProjectChunksVersion(
-  projectId: string
-): Promise<{ count: number; latestCreatedAt: number }> {
-  const db = getDb()
-  const count = await db.projectChunks.where("projectId").equals(projectId).count()
-  if (count === 0) return { count: 0, latestCreatedAt: 0 }
-  const newest = await db.projectChunks
-    .where("[projectId+createdAt]")
-    .between([projectId, Dexie.minKey], [projectId, Dexie.maxKey])
-    .last()
-  return { count, latestCreatedAt: newest?.createdAt ?? 0 }
 }
 
 export async function deleteProjectChunk(id: string): Promise<void> {

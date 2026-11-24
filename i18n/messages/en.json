@@ -42736,6 +42736,14 @@
   },
   "retrieval": {
     "settings": {
+      "budget": {
+        "description": "How much a turn adds from the workspace's knowledge files and the agent's knowledge bases. Both are ranked together and share this budget.",
+        "title": "Retrieved knowledge budget",
+        "tokenBudget": "Token budget",
+        "tokenBudgetHint": "The most tokens the excerpts may take together, from {min} to {max}.",
+        "topK": "Excerpts per message",
+        "topKHint": "The most excerpts one message adds, from {min} to {max}."
+      },
       "description": "One embedding model and vector store for every source the agents search. Without an embedding model, everything is still indexed and searched by keyword.",
       "embedding": {
         "apiKey": "API key",
@@ -42819,7 +42827,7 @@
       }
     },
     "settingsSection": {
-      "description": "The embedding model, vector store, reranker and query expansion shared by workspace knowledge, knowledge bases, Digital Twins and memory.",
+      "description": "The embedding model, vector store, reranker and query expansion shared by workspace knowledge, knowledge bases, Digital Twins and memory, and the budget a turn's retrieved knowledge takes.",
       "label": "Retrieval"
     }
   },
@@ -49046,15 +49054,12 @@
           "enableCitationsHint": "Attach formatted citations for the retrieved chunks to the Twin-RAG sources (display only — never changes the prompt).",
           "enableCorrectiveFilter": "Corrective filtering",
           "enableCorrectiveFilterHint": "Drop low-relevance retrieved chunks with a heuristic grader before they reach the prompt.",
-          "enableHybrid": "Hybrid keyword search",
-          "enableHybridHint": "Blend BM25 keyword retrieval with the vector search so verbatim names, ids, and file references aren't missed.",
           "enableQueryExpansion": "Query expansion",
-          "enableQueryExpansionHint": "Widen recall with synonym expansion (and optional LLM HyDE/step-back when configured in twin runtime settings).",
+          "enableQueryExpansionHint": "Widen recall with synonym expansion, and with a model-written query when query expansion is turned on in the retrieval settings.",
           "enableRag": "Enable RAG",
           "enableRagHint": "Retrieve top-K twin chunks at send time and inject them into the system prompt.",
           "enableStyleFewShot": "Style few-shot",
           "enableStyleFewShotHint": "Pick representative writing samples from the twin profile for tone matching.",
-          "hybridKeywordWeight": "Keyword weight",
           "never": "(never)",
           "newTwinId": "Twin id",
           "newTwinIdHint": "Letters, digits, and underscores. Must be unique across your characters.",
@@ -49156,25 +49161,17 @@
           },
           "progress": "{phase} · {progress}%",
           "reading": {
-            "description": "Global defaults for all Agents. Character and session settings can override these values. Retrieval settings also apply to fast RAG when progressive reading is off.",
+            "description": "Global defaults for all Agents. Character and session settings can override these values. How many excerpts a message takes from the knowledge bases is the shared budget in the retrieval settings.",
             "enabled": "Enable progressive document reading",
             "maxCalls": "Maximum reading tool calls",
             "maxOutlineNodes": "Outline sections per call",
             "maxReadChars": "Characters per read",
-            "ragTokenBudget": "Fast RAG token budget",
-            "retrievalStrategy": "Candidate retrieval strategy",
             "saveFailed": "Could not save knowledge reading settings. Try again.",
-            "strategies": {
-              "hybrid": "Hybrid (keyword + vector)",
-              "keyword": "Keyword",
-              "vector": "Vector"
-            },
             "summaryMaxChars": "Navigation summary characters",
             "summaryProviderHint": "Optional provider ID registered by a plugin. Leave empty to use stored navigation summaries. Summaries help navigate; answers use original text.",
             "summaryProviderId": "Navigation summary provider",
             "summaryProviderPlaceholder": "Optional registered provider ID",
             "title": "Agent knowledge reading defaults",
-            "topKPerBase": "Candidates per Knowledge Base",
             "totalReadChars": "Total reading characters"
           },
           "rebuild": "Rebuild index",
@@ -66895,7 +66892,7 @@
       "never": "(never)",
       "openRetrievalSettings": "Open Retrieval settings",
       "provider": "Provider",
-      "ragDefaultsBody": "Per-character overrides live on the character record (twinSettings.ragTopK, twinSettings.styleSamplesK). When unset, the runtime falls back to topK = 6, styleSamplesK = 3, with both RAG and style few-shot enabled.",
+      "ragDefaultsBody": "Per-character overrides live on the character record (twinSettings.ragTopK, twinSettings.styleSamplesK). When unset, the runtime falls back to topK = 6, styleSamplesK = 3, with both RAG and style few-shot enabled. How the chunks are searched is the shared retrieval setting.",
       "ragDefaultsTitle": "RAG defaults",
       "retrievalSettingsNote": "Sources are indexed and searched with the embedding model and vector store set on the Retrieval page, shared by every twin.",
       "runtimeTitle": "Runtime configuration",
@@ -75297,7 +75294,7 @@
       "instructionsPlaceholder": "For example: use pnpm, and run the tests before proposing a commit.",
       "knowledge": {
         "addFile": "Upload files",
-        "backendHint": "Keyword retrieval is available without an embedding model. Semantic and hybrid retrieval use the configured vector backend and embedding model (Twin settings).",
+        "budgetHint": "Without an embedding model, knowledge is still searched by keyword. How many excerpts a message takes is the shared retrieval budget.",
         "cancel": "Cancel",
         "chunkCount": "{count, plural, one {# chunk} other {# chunks}}",
         "confirmRemoveFile": "Remove file",
@@ -75308,6 +75305,7 @@
         "importFailed": "Could not import {name}. {message}",
         "importing": "Importing…",
         "listLabel": "Knowledge files",
+        "openRetrievalSettings": "Open retrieval settings",
         "pasteNamePlaceholder": "Note name (optional)",
         "pastePlaceholder": "Paste text to add to this workspace's knowledge…",
         "pasteText": "Add pasted text",
@@ -75319,18 +75317,13 @@
         "removeFile": "Remove file",
         "removeFileDescription": "“{name}” and every chunk indexed from it will be removed from this workspace's knowledge base. A pasted note has no other copy.",
         "removeFileTitle": "Remove this file?",
-        "retrievalStrategy": "Retrieval strategy",
         "status": {
           "indexed": "Indexed",
           "outdated": "Outdated",
           "pending": "Pending"
         },
-        "strategyHybrid": "Semantic + keyword",
-        "strategyKeyword": "Keyword",
-        "strategyVector": "Semantic",
         "summary": "{files, plural, one {# file} other {# files}} · {chunks, plural, one {# chunk} other {# chunks}}",
-        "title": "Knowledge base",
-        "topK": "Chunks per message"
+        "title": "Knowledge base"
       },
       "knowledgeAfterCreate": "Create the workspace to add knowledge files.",
       "listLabel": "Workspaces",

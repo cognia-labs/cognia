@@ -293,19 +293,29 @@ jest.mock("@/lib/twin/runtime/apply-twin-context", () => ({
   applyTwinContext: (...args: Parameters<typeof mApplyTwinContext>) => mApplyTwinContext(...args),
 }))
 
-// Project-scoped RAG (workspace knowledge base) — dynamically imported by
-// resolveSendOptions. Mock so we can drive the injected section deterministically.
-const mApplyProjectKnowledge = jest.fn()
-jest.mock("@/lib/project-knowledge/runtime/apply-project-context", () => ({
-  applyProjectKnowledgeContext: (...args: Parameters<typeof mApplyProjectKnowledge>) =>
-    mApplyProjectKnowledge(...args),
+// The turn's retrieval (workspace knowledge + the agent's knowledge bases) is
+// the retrieval module's contribution; its one search is mocked so the
+// resolver's wiring can be checked without a corpus. Its own behaviour is
+// covered by `lib/retrieval/context.test.ts`.
+const mSearchRetrieval = jest.fn()
+jest.mock("@/lib/retrieval/search", () => ({
+  ...jest.requireActual("@/lib/retrieval/search"),
+  searchRetrieval: (...args: unknown[]) => mSearchRetrieval(...args),
 }))
-
-const mApplyAgentKnowledge = jest.fn()
-jest.mock("@/lib/knowledge-base/runtime/apply-agent-knowledge-context", () => ({
-  applyAgentKnowledgeContextFromDb: (...args: Parameters<typeof mApplyAgentKnowledge>) =>
-    mApplyAgentKnowledge(...args),
+jest.mock("@/lib/retrieval/runtime", () => ({
+  ...jest.requireActual("@/lib/retrieval/runtime"),
+  buildRetrievalRuntime: jest.fn(async () => ({
+    settings: jest.requireActual("@/types/retrieval/settings").DEFAULT_RETRIEVAL_SETTINGS,
+  })),
 }))
+const EMPTY_SEARCH = {
+  hits: [],
+  degraded: false,
+  reasons: [],
+  vectorFailures: [],
+  failedDomains: [],
+  budget: { limit: 4000, used: 0, truncated: false },
+}
 
 // skills-bridge is dynamically imported by resolveSendOptions when a character
 // has pluginSkillIds. Mock it so we can drive the anthropic-managed (container)
@@ -3849,6 +3859,24 @@ describe("resolveSendOptions — system prompt assembly", () => {
     })
     expect(opts.systemPrompt).toBe("TWIN PROMPT")
     expect(opts.systemPrompt).not.toContain("## Persona")
+  })
+
+  it("speaks as the twin without a vector leg, its reranker behind the personal guard", async () => {
+    mApplyTwinContext.mockResolvedValueOnce({
+      applied: { systemPrompt: "KEYWORD TWIN" },
+      retrievedChunks: [],
+      selectedStyleSamples: [],
+      degraded: false,
+    })
+    const opts = await resolveSendOptions({
+      character: makeChar({ id: "c1", systemPrompt: "base", twinId: "twin1" }),
+      twinUserMessage: "hello",
+    })
+    expect(opts.systemPrompt).toBe("KEYWORD TWIN")
+    const input = mApplyTwinContext.mock.calls.at(-1)![0]
+    expect(input).not.toHaveProperty("deps")
+    expect(input.guardReranker).toEqual(expect.any(Function))
+    expect(input.guardReranker(undefined)).toBeUndefined()
   })
 })
 
@@ -8161,7 +8189,7 @@ describe("agent self-invocation tools (Skill / SlashCommand / spawn_task / sessi
         {
           id: "status",
           cache: "turn",
-          slot: "agent-knowledge",
+          slot: "retrieval",
           produce: () => ({ text: "## Crate status" }),
         },
         {
@@ -8184,7 +8212,7 @@ describe("agent self-invocation tools (Skill / SlashCommand / spawn_task / sessi
         {
           id: "status",
           cache: "turn",
-          slot: "agent-knowledge",
+          slot: "retrieval",
           produce: () => ({ text: "## Crate status" }),
         },
       ])
@@ -8206,7 +8234,7 @@ describe("agent self-invocation tools (Skill / SlashCommand / spawn_task / sessi
       const knowledgeAccess = { allowedKnowledgeBaseIds: ["kb-1"] }
       const opts = await resolveSendOptions({
         session: makeSession({ id: "s-ctx" }),
-        projectKnowledgeUserMessage: "where is the handbook?",
+        retrievalUserMessage: "where is the handbook?",
         knowledgeAccess: knowledgeAccess as never,
       })
       expect(produce).toHaveBeenCalledWith(
@@ -8839,7 +8867,7 @@ describe("resolveSendOptions — IM prompt-fragment memos", () => {
   })
 })
 
-describe("resolveSendOptions — project knowledge base (project-scoped RAG)", () => {
+describe("resolveSendOptions — the turn's retrieval", () => {
   function projectWithKb(overrides: Partial<Project> = {}): Project {
     return {
       id: "ws1",
@@ -8866,136 +8894,72 @@ describe("resolveSendOptions — project knowledge base (project-scoped RAG)", (
     } as Project
   }
 
-  const deps = { store: {}, embedding: {} } as never
+  beforeEach(() => {
+    mSearchRetrieval.mockReset().mockResolvedValue(EMPTY_SEARCH)
+  })
 
-  it("appends a project-knowledge section after the base prompt (does not replace it)", async () => {
-    mApplyProjectKnowledge.mockResolvedValue({
-      systemPromptSection: "## Project knowledge base\nchunk text",
-      retrievedChunks: [{ fileId: "f1", fileName: "guide.md", content: "chunk text", score: 0.9 }],
-      degraded: false,
-    })
-    const opts = await resolveSendOptions({
-      character: makeChar({ id: "c1", systemPrompt: "base prompt" }),
-      appSettings: { cacheOptimizationEnabled: false } as never,
+  it("searches the workspace's files and the agent's bases in one pass, under the shared budget", async () => {
+    await resolveSendOptions({
+      character: makeChar({ id: "c1", knowledgeBaseIds: ["kb-1"] }),
       activeProject: projectWithKb(),
-      projectKnowledgeDeps: deps,
-      projectKnowledgeUserMessage: "hello",
+      retrievalUserMessage: "hello",
     })
-    expect(opts.systemPrompt).toContain("base prompt")
-    expect(opts.systemPrompt).toContain("## Project knowledge base")
-    expect(opts.systemPrompt!.indexOf("base prompt")).toBeLessThan(
-      opts.systemPrompt!.indexOf("## Project knowledge base")
-    )
-    expect(opts.contextSources?.["project-knowledge.retrieval"]).toEqual({
-      retrievedChunks: [{ fileId: "f1", fileName: "guide.md", content: "chunk text", score: 0.9 }],
-      degraded: false,
-    })
-    expect(opts).not.toHaveProperty("projectKnowledgeContext")
-    expect(mApplyProjectKnowledge).toHaveBeenCalledWith(
+    expect(mSearchRetrieval).toHaveBeenCalledTimes(1)
+    expect(mSearchRetrieval).toHaveBeenCalledWith(
       expect.objectContaining({
-        projectId: "ws1",
-        userMessage: "hello",
-        topK: 5,
-        strategy: "vector",
-        fileIds: ["f1"],
-        fileNames: { f1: "guide.md" },
+        query: "hello",
+        topK: 8,
+        tokenBudget: 4000,
+        scopes: {
+          project: { projectId: "ws1", fileIds: ["f1"], fileNames: { f1: "guide.md" } },
+          kb: expect.objectContaining({ knowledgeBaseIds: ["kb-1"] }),
+        },
+        promptScope: { workspaceId: "ws1", agentId: "c1" },
       })
     )
   })
 
-  it("keeps the workspace excerpts ahead of the agent's in the dynamic tail", async () => {
-    mApplyProjectKnowledge.mockResolvedValue({
-      systemPromptSection: "## Project knowledge base\nchunk text",
-      retrievedChunks: [{ fileId: "f1", content: "chunk text", score: 0.9 }],
-      degraded: false,
-    })
-    mApplyAgentKnowledge.mockResolvedValue({
-      systemPromptSection: "## Agent knowledge bases\nagent text",
-      retrievedChunks: [],
-      citations: [],
-      failures: [],
-      degraded: false,
-      budget: { limit: 2000, used: 0, truncated: false },
-    })
-    const opts = await resolveSendOptions({
-      character: makeChar({ id: "c1", systemPrompt: "base prompt", knowledgeBaseIds: ["kb-1"] }),
-      appSettings: { cacheOptimizationEnabled: true } as never,
-      activeProject: projectWithKb(),
-      projectKnowledgeDeps: { ...(deps as object), vectorBackend: "native" } as never,
-      projectKnowledgeUserMessage: "hello",
-    })
-    expect(opts.systemPrompt).not.toContain("## Project knowledge base")
-    expect(opts.dynamicSystemPrompt).toContain("## Project knowledge base")
-    expect(opts.dynamicSystemPrompt!.indexOf("## Project knowledge base")).toBeLessThan(
-      opts.dynamicSystemPrompt!.indexOf("## Agent knowledge bases")
-    )
-  })
-
-  it("leaves out a retrieved chunk whose text leaks PII", async () => {
-    mApplyProjectKnowledge.mockResolvedValue({
-      systemPromptSection: null,
-      retrievedChunks: [],
-      degraded: false,
-    })
+  it("leaves out a row whose text leaks PII before it is scored", async () => {
     await resolveSendOptions({
       character: makeChar({ id: "c1" }),
       activeProject: projectWithKb(),
-      projectKnowledgeDeps: deps,
-      projectKnowledgeUserMessage: "hello",
+      retrievalUserMessage: "hello",
     })
-    const { keepChunk } = mApplyProjectKnowledge.mock.calls.at(-1)![0]
-    expect(keepChunk({ fileId: "f1", fileName: "guide.md", content: "Use pnpm.", score: 1 })).toBe(
-      true
-    )
-    expect(
-      keepChunk({
-        fileId: "f1",
-        fileName: "guide.md",
-        content: "Mail jane.doe@example.com",
-        score: 1,
-      })
-    ).toBe(false)
-    expect(
-      keepChunk({
-        fileId: "f1",
-        fileName: "jane.doe@example.com.md",
-        content: "Use pnpm.",
-        score: 1,
-      })
-    ).toBe(false)
+    const { keepRow } = mSearchRetrieval.mock.calls.at(-1)![0]
+    expect(keepRow("project", { content: "Use pnpm." })).toBe(true)
+    expect(keepRow("project", { content: "Mail jane.doe@example.com" })).toBe(false)
   })
 
-  it("skips when the workspace has no knowledge files", async () => {
-    const opts = await resolveSendOptions({
-      character: makeChar({ id: "c1", systemPrompt: "base prompt" }),
-      appSettings: { cacheOptimizationEnabled: false } as never,
+  it("skips a workspace without knowledge files, or with project RAG off", async () => {
+    await resolveSendOptions({
+      character: makeChar({ id: "c1" }),
       activeProject: projectWithKb({ knowledgeBase: [] }),
-      projectKnowledgeDeps: deps,
-      projectKnowledgeUserMessage: "hello",
+      retrievalUserMessage: "hello",
     })
-    expect(mApplyProjectKnowledge).not.toHaveBeenCalled()
-    expect(opts.systemPrompt).not.toContain("## Project knowledge base")
-  })
-
-  it("skips when project RAG is disabled for the workspace", async () => {
     await resolveSendOptions({
-      character: makeChar({ id: "c1", systemPrompt: "base prompt" }),
-      appSettings: { cacheOptimizationEnabled: false } as never,
+      character: makeChar({ id: "c1" }),
       activeProject: projectWithKb({ knowledgeSettings: { enableProjectRag: false } }),
-      projectKnowledgeDeps: deps,
-      projectKnowledgeUserMessage: "hello",
+      retrievalUserMessage: "hello",
     })
-    expect(mApplyProjectKnowledge).not.toHaveBeenCalled()
+    expect(mSearchRetrieval).not.toHaveBeenCalled()
   })
 
-  it("skips when no project-knowledge deps are supplied", async () => {
+  it("searches by keyword without any caller-supplied vector deps", async () => {
+    // No deps argument exists any more: the retrieval module builds its runtime.
     await resolveSendOptions({
-      character: makeChar({ id: "c1", systemPrompt: "base prompt" }),
-      appSettings: { cacheOptimizationEnabled: false } as never,
+      character: makeChar({ id: "c1" }),
       activeProject: projectWithKb(),
-      projectKnowledgeUserMessage: "hello",
+      retrievalUserMessage: "hello",
     })
-    expect(mApplyProjectKnowledge).not.toHaveBeenCalled()
+    expect(mSearchRetrieval).toHaveBeenCalledTimes(1)
+  })
+
+  it("skips without a query", async () => {
+    await resolveSendOptions({
+      character: makeChar({ id: "c1", knowledgeBaseIds: ["kb-1"] }),
+      activeProject: projectWithKb(),
+    })
+    expect(mSearchRetrieval).not.toHaveBeenCalled()
   })
 })
 
@@ -9016,7 +8980,7 @@ describe("resolveSendOptions — reusable Agent Knowledge Bases", () => {
     })
     const session = {
       id: "reading-session",
-      knowledgeReading: { maxCalls: 2, retrievalStrategy: "keyword" },
+      knowledgeReading: { maxCalls: 2 },
     } as never
     const opts = await resolveSendOptions({
       session,
@@ -9034,7 +8998,6 @@ describe("resolveSendOptions — reusable Agent Knowledge Bases", () => {
     )
     expect(getKnowledgeReaderForSession("reading-session")?.settings).toMatchObject({
       maxCalls: 2,
-      retrievalStrategy: "keyword",
     })
     const disabled = await resolveSendOptions({
       session: { id: "reading-session", knowledgeReading: { enabled: false } } as never,
@@ -9046,115 +9009,34 @@ describe("resolveSendOptions — reusable Agent Knowledge Bases", () => {
     clearKnowledgeReaderForSession("reading-session")
   })
 
-  it("uses configurable lexical retrieval without vector deps and enforces HTTP source ACL", async () => {
-    mApplyAgentKnowledge.mockResolvedValue({
-      systemPromptSection: null,
-      retrievedChunks: [],
-      citations: [],
-      failures: [],
-      degraded: false,
-      budget: { limit: 33, used: 0, truncated: false },
-    })
+  it("applies the HTTP entrypoint's document ACL to the shared search over the bound bases", async () => {
+    mSearchRetrieval.mockReset().mockResolvedValue(EMPTY_SEARCH)
     await resolveSendOptions({
       character: makeChar({ knowledgeBaseIds: ["kb-1"] }),
-      appSettings: {
-        knowledgeReading: { retrievalStrategy: "keyword", topKPerBase: 3, ragTokenBudget: 33 },
-      } as never,
-      projectKnowledgeUserMessage: "query",
+      retrievalUserMessage: "query",
       knowledgeAccess: { entrypoint: "http", revisionBindings: { "kb-1": ["revision"] } },
     })
-    const input = mApplyAgentKnowledge.mock.calls.at(-1)![0]
-    expect(input).toMatchObject({
-      retrievalStrategy: "keyword",
-      topKPerBase: 3,
-      tokenBudget: 33,
+    const { scopes } = mSearchRetrieval.mock.calls.at(-1)![0]
+    expect(scopes.kb).toMatchObject({
+      knowledgeBaseIds: ["kb-1"],
       revisionBindings: { "kb-1": ["revision"] },
     })
-    const chunk = { content: "Refunds take five days." }
-    expect(input.authorizeChunk({ chunk, source: { knowledgeBaseId: "kb-1" } })).toBe(false)
+    expect(scopes.kb.authorizeSource({ knowledgeBaseId: "kb-1" })).toBe(false)
     expect(
-      input.authorizeChunk({
-        chunk,
-        source: { knowledgeBaseId: "kb-1", acl: { visibility: "public" } },
-      })
+      scopes.kb.authorizeSource({ knowledgeBaseId: "kb-1", acl: { visibility: "public" } })
     ).toBe(true)
     expect(
-      input.authorizeChunk({
-        chunk,
-        source: { knowledgeBaseId: "other", acl: { visibility: "public" } },
-      })
+      scopes.kb.authorizeSource({ knowledgeBaseId: "other", acl: { visibility: "public" } })
     ).toBe(false)
-    // A chunk that leaks PII stays out of the prompt; the others still go in.
-    expect(
-      input.authorizeChunk({
-        chunk: { content: "Mail jane.doe@example.com" },
-        source: { knowledgeBaseId: "kb-1", acl: { visibility: "public" } },
-      })
-    ).toBe(false)
-  })
-
-  it("appends bound-library context and preserves citation metadata", async () => {
-    mApplyAgentKnowledge.mockResolvedValue({
-      systemPromptSection: "## Agent knowledge bases\nanswer context",
-      retrievedChunks: [
-        {
-          chunk: {
-            id: "chunk-1",
-            knowledgeBaseId: "kb-1",
-            sourceId: "source-1",
-            content: "answer context",
-            vectorDocId: "vector-1",
-          },
-          score: 0.9,
-        },
-      ],
-      citations: [
-        {
-          scope: "agent-knowledge-base",
-          knowledgeBaseId: "kb-1",
-          knowledgeBaseName: "Product",
-          sourceId: "source-1",
-          sourceTitle: "Guide",
-          chunkId: "chunk-1",
-          charStart: 0,
-          charEnd: 14,
-          score: 0.9,
-        },
-      ],
-      failures: [],
-      degraded: false,
-      budget: { limit: 2000, used: 4, truncated: false },
-    })
-
-    const opts = await resolveSendOptions({
-      character: makeChar({
-        id: "agent-1",
-        systemPrompt: "base prompt",
-        knowledgeBaseIds: ["kb-1", "kb-2"],
-      }),
-      appSettings: { cacheOptimizationEnabled: false } as never,
-      projectKnowledgeDeps: deps,
-      projectKnowledgeUserMessage: "question",
-    })
-
-    expect(opts.systemPrompt).toContain("base prompt")
-    expect(opts.systemPrompt).toContain("## Agent knowledge bases")
-    expect(mApplyAgentKnowledge).toHaveBeenCalledWith(
-      expect.objectContaining({ knowledgeBaseIds: ["kb-1", "kb-2"], tokenBudget: 2000 })
-    )
-    expect(opts.contextSources?.["knowledge-base.retrieval"]).toMatchObject({
-      citations: [expect.objectContaining({ knowledgeBaseId: "kb-1", sourceId: "source-1" })],
-    })
-    expect(opts).not.toHaveProperty("agentKnowledgeContext")
   })
 
   it("skips unbound Agents", async () => {
+    mSearchRetrieval.mockReset().mockResolvedValue(EMPTY_SEARCH)
     await resolveSendOptions({
       character: makeChar({ knowledgeBaseIds: [] }),
-      projectKnowledgeDeps: deps,
-      projectKnowledgeUserMessage: "question",
+      retrievalUserMessage: "question",
     })
-    expect(mApplyAgentKnowledge).not.toHaveBeenCalled()
+    expect(mSearchRetrieval).not.toHaveBeenCalled()
   })
 })
 
@@ -9785,23 +9667,15 @@ describe("resolveSendOptions — capability grants", () => {
   })
 
   it("queries granted knowledge bases alongside the character's", async () => {
-    mApplyAgentKnowledge.mockResolvedValue({
-      systemPromptSection: "",
-      retrievedChunks: [],
-      citations: [],
-      failures: [],
-      degraded: false,
-      budget: { limit: 2000, used: 0, truncated: false },
-    })
+    mSearchRetrieval.mockReset().mockResolvedValue(EMPTY_SEARCH)
     await resolveSendOptions({
       character: makeChar({ knowledgeBaseIds: ["kb-1"] }),
-      projectKnowledgeDeps: { store: {}, embedding: {}, vectorBackend: "native" } as never,
-      projectKnowledgeUserMessage: "question",
+      retrievalUserMessage: "question",
       capabilityGrants: [grant({ knowledgeBases: { add: ["kb-2"] } })],
     })
-    expect(mApplyAgentKnowledge).toHaveBeenCalledWith(
-      expect.objectContaining({ knowledgeBaseIds: ["kb-1", "kb-2"] })
-    )
+    expect(mSearchRetrieval.mock.calls.at(-1)![0].scopes.kb).toMatchObject({
+      knowledgeBaseIds: ["kb-1", "kb-2"],
+    })
   })
 
   it("keeps only the subagents a grant names and refuses a routed turn to a filtered one (F07/T06)", async () => {

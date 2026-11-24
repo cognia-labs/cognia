@@ -72,13 +72,20 @@ describe("twinContextGet", () => {
     expect(tryBuildRetrievalVectorDepsMock).not.toHaveBeenCalled()
   })
 
-  it("degrades honestly when the twin runtime is not configured", async () => {
+  it("runs the twin by keyword when no vector leg is configured", async () => {
     getCharacterMock.mockResolvedValue({ id: "c1", twinId: "tw1" })
     tryBuildRetrievalVectorDepsMock.mockResolvedValue(undefined)
+    applyTwinContextMock.mockResolvedValue({
+      applied: { systemPrompt: "TWIN", cacheSegments: { stable: "S", dynamic: "D" } },
+      degraded: false,
+      retrievedChunks: [],
+      selectedStyleSamples: [],
+    })
     const out = await twinContextGet({ characterId: "c1", message: "hi" })
     expect(out.ok).toBe(true)
-    expect(out.degraded).toBe(true)
-    expect(out.degradedReason).toMatch(/not configured/)
+    expect(out.degraded).toBe(false)
+    expect(applyTwinContextMock.mock.calls[0][0]).not.toHaveProperty("deps")
+    expect(applyTwinContextMock.mock.calls[0][0].guardReranker).toEqual(expect.any(Function))
   })
 
   it("projects the applied prompt + segments and strips chunk content", async () => {

@@ -31,7 +31,6 @@ import {
   calculateSimilarity,
   embeddingProviderRequiresApiKey,
   embeddingProviderSettingsKey,
-  findMostSimilar,
   generateEmbedding,
   generateEmbeddings,
   getEmbeddingApiKey,
@@ -235,80 +234,6 @@ describe("calculateSimilarity", () => {
 
     expect(result).toBeGreaterThanOrEqual(-1)
     expect(result).toBeLessThanOrEqual(1)
-  })
-})
-
-describe("findMostSimilar", () => {
-  const embeddings = [
-    { id: "a", embedding: [1, 0, 0] },
-    { id: "b", embedding: [0.9, 0.1, 0] },
-    { id: "c", embedding: [0, 1, 0] },
-    { id: "d", embedding: [0, 0, 1] },
-    { id: "e", embedding: [0.5, 0.5, 0] },
-  ]
-
-  it("finds most similar embeddings", () => {
-    const query = [1, 0, 0]
-    const results = findMostSimilar(query, embeddings, 2)
-
-    expect(results).toHaveLength(2)
-    expect(results[0].id).toBe("a")
-  })
-
-  it("returns results sorted by similarity descending", () => {
-    const query = [1, 0, 0]
-    const results = findMostSimilar(query, embeddings, 3)
-
-    for (let i = 1; i < results.length; i++) {
-      expect(results[i - 1].similarity).toBeGreaterThanOrEqual(results[i].similarity)
-    }
-  })
-
-  it("respects topK parameter", () => {
-    const query = [1, 0, 0]
-    const results = findMostSimilar(query, embeddings, 3)
-
-    expect(results).toHaveLength(3)
-  })
-
-  it("filters by threshold", () => {
-    const query = [1, 0, 0]
-    const results = findMostSimilar(query, embeddings, 10, 0.8)
-
-    results.forEach((result) => {
-      expect(result.similarity).toBeGreaterThanOrEqual(0.8)
-    })
-  })
-
-  it("returns empty array when no matches above threshold", () => {
-    const query = [0, 0, 1]
-    const lowThreshold = findMostSimilar(query, [embeddings[0], embeddings[1]], 5, 0.99)
-
-    expect(lowThreshold.length).toBeLessThan(2)
-  })
-
-  it("handles empty embeddings array", () => {
-    const query = [1, 0, 0]
-    const results = findMostSimilar(query, [], 5)
-
-    expect(results).toHaveLength(0)
-  })
-
-  it("uses default values", () => {
-    const query = [1, 0, 0]
-    const results = findMostSimilar(query, embeddings)
-
-    expect(results.length).toBeLessThanOrEqual(5)
-  })
-
-  it("includes similarity scores in results", () => {
-    const query = [1, 0, 0]
-    const results = findMostSimilar(query, embeddings, 2)
-
-    results.forEach((result) => {
-      expect(result.id).toBeDefined()
-      expect(typeof result.similarity).toBe("number")
-    })
   })
 })
 

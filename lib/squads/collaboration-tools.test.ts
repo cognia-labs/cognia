@@ -1040,15 +1040,18 @@ describe("defaultTeamToolDeps.searchTwinKnowledge (authorization + redaction)", 
     expect((res as { ok: false; error: string }).error).toMatch(/not an authorized/)
   })
 
-  it("errors when the twin runtime is unavailable", async () => {
+  it("searches by keyword when no vector leg is configured", async () => {
     const team = useAgentTeamStore.getState().createTeam({ name: "T", task: "t" })
     const cfg = useAgentTeamStore.getState().teams[team.id]!.config
     useAgentTeamStore.getState().updateTeamConfig(team.id, { ...cfg, knowledgeTwinIds: ["tw1"] })
     tryBuildRetrievalVectorDepsMock.mockResolvedValue(undefined)
+    runTwinSearchMock.mockResolvedValue({ hits: [], degraded: false })
     const deps = await defaultTeamToolDeps()
     const res = await deps.searchTwinKnowledge({ teamId: team.id, query: "q" })
-    expect(res.ok).toBe(false)
-    expect((res as { ok: false; error: string }).error).toMatch(/twin runtime is not configured/)
+    expect(res.ok).toBe(true)
+    expect(runTwinSearchMock).toHaveBeenCalledWith(
+      expect.not.objectContaining({ twinDeps: expect.anything() })
+    )
   })
 
   it("returns redacted hits for an authorized member-bound twin", async () => {

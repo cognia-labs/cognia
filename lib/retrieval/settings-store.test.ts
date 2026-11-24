@@ -118,11 +118,25 @@ describe("retrieval settings row", () => {
     expect((await getRetrievalSettings()).embedding.apiKey).toBe("")
   })
 
+  it("clamps the shared budget into its bounds on read and save", async () => {
+    await table().put({
+      id: "retrieval-runtime",
+      payload: { embedding: OPENAI, budget: { topK: 999, tokenBudget: 12.7 } },
+    })
+    expect((await getRetrievalSettings()).budget).toEqual({ topK: 50, tokenBudget: 200 })
+    await saveRetrievalSettings(settings({ budget: { topK: 0, tokenBudget: Number.NaN } }))
+    expect((await table().get("retrieval-runtime")).payload.budget).toEqual({
+      topK: 1,
+      tokenBudget: DEFAULT_RETRIEVAL_SETTINGS.budget.tokenBudget,
+    })
+  })
+
   it("fills a partial stored payload from the defaults", async () => {
     await table().put({ id: "retrieval-runtime", payload: { embedding: OPENAI } })
     const loaded = await getRetrievalSettings()
     expect(loaded.reranker).toEqual({ enabled: false })
     expect(loaded.queryExpansion).toEqual({ enabled: false, strategy: "hyde" })
+    expect(loaded.budget).toEqual(DEFAULT_RETRIEVAL_SETTINGS.budget)
   })
 
   it("deletes a cleared key, but keeps its reference while the Web Vault is locked", async () => {

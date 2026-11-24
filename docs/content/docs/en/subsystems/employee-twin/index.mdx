@@ -10,8 +10,8 @@ description: How Cognia distils a person's documents, chats, and code into a cha
 <TLDR>
   The Employee Digital Twin distils a person's documents, chat exports, and code into four assets — a
   **knowledge index** (RAG), a **style profile** (few-shot voice), a **playbook library**, and
-  **Character / Skill drafts**. At send time, `applyTwinContext` (`lib/twin/runtime/apply-twin-context.ts:235`)
-  embeds the user message once, runs hybrid (vector + BM25/RRF) retrieval with an optional lexical rerank,
+  **Character / Skill drafts**. At send time, `applyTwinContext` (`lib/twin/runtime/apply-twin-context.ts:205`)
+  searches the twin's redacted chunks on the shared retrieval kernel (keyword always, vectors once configured),
   picks style few-shot samples, and assembles a four-segment system prompt — now wired straight into
   `resolveSendOptions` (`lib/claude/build-options.ts:625`). PII is replaced with `<KIND_NNN>` placeholders
   **before** any embedding or LLM call; the reverse map is AES-GCM-256 encrypted on disk
@@ -100,8 +100,8 @@ Character opts in via `Character.twinId` and tunes the runtime via `Character.tw
   type={{
     enableRag: { description: "Retrieve chunks from the bound twin at send time.", type: "boolean", default: "true" },
     ragTopK: { description: "How many chunks to keep per send (after fusion / rerank).", type: "number", default: "6" },
-    enableHybrid: { description: "Fuse BM25 keyword retrieval with vector search via Reciprocal Rank Fusion.", type: "boolean", default: "false" },
-    hybridKeywordWeight: { description: "Weight of the BM25 list in RRF (0–1); the vector list takes 1 − this.", type: "number", default: "0.5" },
+    enableQueryExpansion: { description: "Expand the query (heuristic synonyms; HyDE / step-back when an expansion model is picked in Settings → Retrieval).", type: "boolean", default: "false" },
+    enableCorrectiveFilter: { description: "Drop retrieved chunks the heuristic grader rates weak, keeping at least `correctiveMinKeep`.", type: "boolean", default: "false" },
     enableStyleFewShot: { description: "Include style few-shot samples in the system prompt.", type: "boolean", default: "true" },
     styleSamplesK: { description: "How many style samples to include (ranked by topical similarity).", type: "number", default: "3" },
   }}

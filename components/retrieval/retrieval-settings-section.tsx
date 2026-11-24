@@ -3,7 +3,9 @@
 /**
  * Settings → 检索 (ADR-0115 §12.2): the one embedding model, vector store,
  * reranker and query expansion every retrieval domain shares — workspace
- * knowledge, knowledge bases, Digital Twins and memory.
+ * knowledge, knowledge bases, Digital Twins and memory — and the one budget a
+ * turn's automatic retrieval of workspace knowledge and knowledge bases takes
+ * (D7, D21).
  *
  * Nothing here is required: without an embedding model every source is still
  * indexed and searched by keyword. Saving a change of model or vector store
@@ -16,7 +18,14 @@ import { useEffect, useRef, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
-import { DatabaseIcon, Loader2Icon, ListOrderedIcon, SearchIcon, SparklesIcon } from "lucide-react"
+import {
+  DatabaseIcon,
+  GaugeIcon,
+  Loader2Icon,
+  ListOrderedIcon,
+  SearchIcon,
+  SparklesIcon,
+} from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -29,6 +38,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { ClampedNumberInput } from "@/components/settings/common/clamped-number-input"
 import {
   ModelOverrideFields,
   useUtilityProviderOptions,
@@ -49,6 +59,8 @@ import { isRetrievalEmbeddingReady } from "@/lib/retrieval/embedding-readiness"
 import { observeRetrievalSettings, saveRetrievalSettings } from "@/lib/retrieval/settings-store"
 import {
   DEFAULT_RETRIEVAL_SETTINGS,
+  RETRIEVAL_BUDGET_BOUNDS,
+  type RetrievalBudgetSettings,
   type RetrievalModelChoice,
   type RetrievalSettings,
   type VectorBackend,
@@ -255,6 +267,43 @@ export function RetrievalSettingsSection() {
             </div>
           ) : (
             <p className="text-xs text-muted-foreground">{t("vectorStore.desktopOnly")}</p>
+          )}
+        </SettingsBlock>
+
+        <SettingsBlock
+          icon={<GaugeIcon />}
+          title={t("budget.title")}
+          description={t("budget.description")}
+          headingLevel={3}
+        >
+          {(Object.keys(RETRIEVAL_BUDGET_BOUNDS) as Array<keyof RetrievalBudgetSettings>).map(
+            (field) => {
+              const [min, max] = RETRIEVAL_BUDGET_BOUNDS[field]
+              const id = `retrieval-budget-${field}`
+              return (
+                <SettingsField
+                  key={field}
+                  label={t(`budget.${field}`)}
+                  description={t(`budget.${field}Hint`, { min, max })}
+                  htmlFor={id}
+                >
+                  <ClampedNumberInput
+                    id={id}
+                    data-testid={id}
+                    aria-label={t(`budget.${field}`)}
+                    value={settings.budget[field]}
+                    min={min}
+                    max={max}
+                    integer
+                    commitWhileTyping={false}
+                    onCommit={(value) =>
+                      update({ ...settings, budget: { ...settings.budget, [field]: value } })
+                    }
+                    className="w-full @md/settings-stack:w-[10rem]"
+                  />
+                </SettingsField>
+              )
+            }
           )}
         </SettingsBlock>
 

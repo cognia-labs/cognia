@@ -1,4 +1,3 @@
-import { selectOption } from "@/lib/testing/select-option"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 const mockSettingsSave = jest.fn()
@@ -99,7 +98,7 @@ beforeEach(() => {
     .mockResolvedValue({ completedSourceIds: ["source-1"], failedSourceIds: [] })
 })
 
-it("saves global reading enablement and strategy while preserving other current settings", async () => {
+it("saves global reading enablement and budgets while preserving other current settings", async () => {
   render(<KnowledgeBaseManager knowledgeBases={knowledgeBases} />)
   await screen.findByTestId("knowledge-reading-enabled")
   act(() => {
@@ -112,13 +111,15 @@ it("saves global reading enablement and strategy while preserving other current 
     }))
   })
   fireEvent.click(screen.getByTestId("knowledge-reading-enabled"))
-  await selectOption(screen.getByTestId("knowledge-reading-strategy"), "hybrid")
+  const maxOutlineNodesInput = screen.getByTestId("knowledge-reading-maxOutlineNodes")
+  fireEvent.change(maxOutlineNodesInput, { target: { value: "120" } })
+  fireEvent.blur(maxOutlineNodesInput)
   await waitFor(() => expect(mockSettingsSave).toHaveBeenCalledTimes(2))
   expect(useSettingsStore.getState().settings).toMatchObject({
     locale: "zh-CN",
     knowledgeReading: {
       enabled: true,
-      retrievalStrategy: "hybrid",
+      maxOutlineNodes: 120,
       maxCalls: 77,
       totalReadChars: 456789,
       summaryProviderId: "existing-provider",
@@ -132,8 +133,6 @@ it("saves global reading enablement and strategy while preserving other current 
 it("commits and clamps every numeric reading budget using the shared controls", async () => {
   render(<KnowledgeBaseManager knowledgeBases={knowledgeBases} />)
   const values = {
-    topKPerBase: 9,
-    ragTokenBudget: 7000,
     maxCalls: 90,
     maxReadChars: 21000,
     totalReadChars: 120000,
@@ -145,8 +144,12 @@ it("commits and clamps every numeric reading budget using the shared controls", 
     fireEvent.change(input, { target: { value: String(value) } })
     fireEvent.blur(input)
   }
-  await waitFor(() => expect(mockSettingsSave).toHaveBeenCalledTimes(7))
+  await waitFor(() => expect(mockSettingsSave).toHaveBeenCalledTimes(5))
   expect(useSettingsStore.getState().settings?.knowledgeReading).toMatchObject(values)
+  // The count and the budget of fast retrieval are the shared retrieval settings.
+  expect(screen.queryByTestId("knowledge-reading-topKPerBase")).not.toBeInTheDocument()
+  expect(screen.queryByTestId("knowledge-reading-ragTokenBudget")).not.toBeInTheDocument()
+  expect(screen.queryByTestId("knowledge-reading-strategy")).not.toBeInTheDocument()
   const input = screen.getByTestId("knowledge-reading-maxCalls")
   fireEvent.change(input, { target: { value: "99999" } })
   fireEvent.blur(input)
@@ -166,7 +169,9 @@ it("queues rapid saves and commits an optional summary provider without dropping
   render(<KnowledgeBaseManager knowledgeBases={knowledgeBases} />)
   fireEvent.click(screen.getByTestId("knowledge-reading-enabled"))
   await waitFor(() => expect(mockSettingsSave).toHaveBeenCalledTimes(1))
-  await selectOption(screen.getByTestId("knowledge-reading-strategy"), "keyword")
+  const maxCallsInput = screen.getByTestId("knowledge-reading-maxCalls")
+  fireEvent.change(maxCallsInput, { target: { value: "40" } })
+  fireEvent.blur(maxCallsInput)
   const provider = screen.getByTestId("knowledge-reading-summary-provider")
   fireEvent.change(provider, { target: { value: " navigation-provider " } })
   fireEvent.blur(provider)
@@ -175,7 +180,7 @@ it("queues rapid saves and commits an optional summary provider without dropping
   await waitFor(() => expect(mockSettingsSave).toHaveBeenCalledTimes(3))
   expect(useSettingsStore.getState().settings?.knowledgeReading).toMatchObject({
     enabled: true,
-    retrievalStrategy: "keyword",
+    maxCalls: 40,
     summaryProviderId: "navigation-provider",
   })
   fireEvent.change(provider, { target: { value: "" } })
@@ -191,12 +196,14 @@ it("reports a failed settings write and continues queued edits and retries", asy
   mockSettingsSave.mockRejectedValueOnce(new Error("storage unavailable"))
   render(<KnowledgeBaseManager knowledgeBases={knowledgeBases} />)
   fireEvent.click(screen.getByTestId("knowledge-reading-enabled"))
-  await selectOption(screen.getByTestId("knowledge-reading-strategy"), "hybrid")
+  const maxCallsInput = screen.getByTestId("knowledge-reading-maxCalls")
+  fireEvent.change(maxCallsInput, { target: { value: "40" } })
+  fireEvent.blur(maxCallsInput)
   await waitFor(() => expect(mockSettingsSave).toHaveBeenCalledTimes(2))
   expect(mockToastError).toHaveBeenCalledWith(expect.any(String))
   expect(useSettingsStore.getState().settings?.knowledgeReading).toMatchObject({
     enabled: false,
-    retrievalStrategy: "hybrid",
+    maxCalls: 40,
     totalReadChars: 456_789,
   })
   fireEvent.click(screen.getByTestId("knowledge-reading-enabled"))

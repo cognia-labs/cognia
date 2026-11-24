@@ -196,8 +196,8 @@ export async function queryTwinMemory(
       import("@/lib/modules/ports"),
       import("@/lib/twin/runtime/apply-twin-context"),
     ])
+    // The shared vector leg when one is configured; keyword search otherwise.
     const deps = await (await loadPort("retrieval-runtime"))?.vectorDeps()
-    if (!deps) return []
     // Honor an explicit topK by overriding the character's ragTopK setting.
     const scoped =
       typeof options.topK === "number" && options.topK > 0
@@ -209,10 +209,8 @@ export async function queryTwinMemory(
     const result = await applyTwinContext({
       character: scoped,
       userMessage: query,
-      deps: {
-        ...deps,
-        reranker: withPersonalRerankerVisibility(deps.reranker, host ?? {}),
-      } as unknown as Parameters<typeof applyTwinContext>[0]["deps"],
+      ...(deps ? { deps } : {}),
+      guardReranker: (reranker) => withPersonalRerankerVisibility(reranker, host ?? {}),
     })
     const current = await preparePersonalHistory(host?.sessionId, projection.messages, {
       executionRunId: host?.executionRunId,

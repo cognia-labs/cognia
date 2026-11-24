@@ -58,8 +58,6 @@ const DEFAULT_TWIN_SETTINGS_FIXTURE = {
   ragTopK: 6,
   enableStyleFewShot: true,
   styleSamplesK: 3,
-  enableHybrid: false,
-  hybridKeywordWeight: 0.5,
   enableQueryExpansion: false,
   enableCorrectiveFilter: false,
   correctiveMinKeep: 1,
@@ -486,6 +484,13 @@ describe("searchTwinKnowledge", () => {
       personalContext: { executionRunId: "execution:verified" },
     })
     expect(result.hits).toEqual([{ text: placeholder, score: 0 }])
+    // The runtime applies the guard to whichever reranker its search uses.
+    const { guardReranker, deps } = applyTwinContextMock.mock.calls.at(-1)![0] as {
+      guardReranker: (r: unknown) => unknown
+      deps: { reranker?: unknown }
+    }
+    expect(deps.reranker).toBe(reranker)
+    guardReranker(reranker)
     expect(withPersonalRerankerVisibility).toHaveBeenCalledWith(reranker, {
       executionRunId: "execution:verified",
     })
@@ -610,7 +615,7 @@ describe("searchTwinKnowledge", () => {
     applyTwinContextMock.mockResolvedValue({
       applied: null,
       degraded: true,
-      degradedReason: "hybrid-bm25-failed: timeout",
+      degradedReason: "retrieve-failed: timeout",
       retrievedChunks: [
         { chunk: { vectorDocId: "vd1", content: "raw", sourceId: "src1" }, score: 0.5 },
       ],
@@ -623,7 +628,7 @@ describe("searchTwinKnowledge", () => {
     const result = await searchTwinKnowledge({ ...baseInput, query: "find X" })
 
     expect(result.degraded).toBe(true)
-    expect(result.degradedReason).toBe("hybrid-bm25-failed: timeout")
+    expect(result.degradedReason).toBe("retrieve-failed: timeout")
   })
 
   it("degrades to an empty result with the error message when applyTwinContext throws", async () => {

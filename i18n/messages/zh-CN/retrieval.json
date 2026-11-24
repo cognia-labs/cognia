@@ -1,7 +1,7 @@
 {
   "settingsSection": {
     "label": "检索",
-    "description": "工作区知识、知识库、数字分身和记忆共用的向量模型、向量库、重排和查询扩展。"
+    "description": "工作区知识、知识库、数字分身和记忆共用的向量模型、向量库、重排和查询扩展，以及每轮检索知识占用的预算。"
   },
   "settings": {
     "title": "检索",
@@ -60,6 +60,14 @@
       "description": "向量的存放位置。更换后会重建所有索引。",
       "desktopOnly": "云端和本地向量库仅在桌面端可用。浏览器中按关键词检索。",
       "chromaEmbeddedRetired": "内嵌 Chroma 已停用。请填写 Chroma 服务器地址以继续使用该后端；在此之前不会写入向量。"
+    },
+    "budget": {
+      "title": "检索知识预算",
+      "description": "每轮从工作区知识文件和 Agent 知识库中添加多少内容。两者统一排序，共用这份预算。",
+      "topK": "每条消息片段数",
+      "topKHint": "一条消息最多添加的片段数，范围 {min} 到 {max}。",
+      "tokenBudget": "Token 预算",
+      "tokenBudgetHint": "这些片段合计最多占用的 token 数，范围 {min} 到 {max}。"
     },
     "rerank": {
       "title": "重排",

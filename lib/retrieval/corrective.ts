@@ -1,9 +1,7 @@
 /**
- * Shared corrective-RAG filter.
- *
- * Wraps the (previously dormant) `@cognia/rag/retrieval-grader` heuristic
- * grader into one adapter the twin runtime uses to drop low-relevance chunks
- * after fusion/rerank. Heuristic-only (no LLM, no network), so it is safe on
+ * Corrective retrieval (ADR-0115 §12): the `@cognia/rag/retrieval-grader`
+ * heuristic grader as the one filter the retrieval search runs to drop
+ * low-relevance hits after fusion and rerank. Heuristic-only (no LLM, no network), so it is safe on
  * every send path. Never empties a non-empty pool below `minKeep`, and skips
  * grading entirely when the pool is already weak-but-only (a weak-but-only
  * result set still beats returning no context).

@@ -1882,39 +1882,37 @@ describe("buildAgentBoundContext", () => {
     expect(mockTryBuildTwinDeps).not.toHaveBeenCalled()
   })
 
-  it("supplies knowledge deps for the agent's own knowledge bases", async () => {
+  it("hands the query to the turn's retrieval for the agent's own knowledge bases", async () => {
     expect(
       await buildAgentBoundContext("q", persona({ knowledgeBaseIds: ["kb"] }), undefined)
-    ).toEqual({
-      projectKnowledgeDeps: deps,
-      projectKnowledgeUserMessage: "q",
-    })
+    ).toEqual({ retrievalUserMessage: "q" })
+    // The retrieval module builds its own runtime; no vector leg is fetched for it.
+    expect(mockTryBuildTwinDeps).not.toHaveBeenCalled()
   })
 
-  it("supplies knowledge deps when only a grant attaches a knowledge base", async () => {
+  it("hands the query over when only a grant attaches a knowledge base", async () => {
     const out = await buildAgentBoundContext("q", persona(), [
       { schemaVersion: 1, source: { kind: "workflow" }, knowledgeBases: { add: ["kb"] } },
     ])
-    expect(out.projectKnowledgeDeps).toBe(deps)
+    expect(out).toEqual({ retrievalUserMessage: "q" })
   })
 
-  it("supplies twin deps for a twin-bound agent", async () => {
+  it("supplies the twin its query and the shared vector leg", async () => {
     expect(await buildAgentBoundContext("q", persona({ twinId: "t" }), undefined)).toEqual({
       twinDeps: deps,
       twinUserMessage: "q",
     })
   })
 
-  it("retains a bound knowledge query when no vector runtime exists for keyword retrieval", async () => {
+  it("keeps the twin's query without a vector leg, for keyword retrieval", async () => {
     mockTryBuildTwinDeps.mockResolvedValueOnce(undefined)
-    expect(
-      await buildAgentBoundContext("q", persona({ knowledgeBaseIds: ["kb"] }), undefined)
-    ).toEqual({ projectKnowledgeUserMessage: "q" })
+    expect(await buildAgentBoundContext("q", persona({ twinId: "t" }), undefined)).toEqual({
+      twinUserMessage: "q",
+    })
   })
 
-  it("degrades to no retrieval when the vector store is not configured or the prompt is empty", async () => {
-    mockTryBuildTwinDeps.mockResolvedValueOnce(undefined)
-    expect(await buildAgentBoundContext("q", persona({ twinId: "t" }), undefined)).toEqual({})
+  it("builds nothing for an empty prompt", async () => {
     expect(await buildAgentBoundContext("  ", persona({ twinId: "t" }), undefined)).toEqual({})
   })
+
 })

@@ -4787,7 +4787,7 @@
       "lexicalGate": null,
       "classification": "tool-gated",
       "authority": "lib/plugin/bridge/agent-tool-dispatch.ts#runPluginToolExec",
-      "reason": "Installer lends proxyFetch to web-search/RAG packages. Run web_search enters the concrete plugin-tool gate; RAG fixed-provider/model consumers are a separate reviewed channel and do not establish arbitrary tool egress.",
+      "reason": "Installer lends proxyFetch to the web-search package (RAG takes only the logger and makes no request). Run web_search enters the concrete plugin-tool gate.",
       "basis": [
         "lib/network/desktop-network-runtime.ts#defaultDeps>proxyFetch",
         "lib/plugin/bridge/agent-tool-dispatch.ts#runPluginToolExec",
@@ -11003,74 +11003,6 @@
         "packages/provider-types/src/perplexity-agent.ts#withPerplexityAgentFetch>response",
         "lib/twin/distill/llm.ts#createLlmClient",
         "packages/provider-types/src/perplexity-agent.ts#withPerplexityAgentFetch"
-      ]
-    },
-    {
-      "key": "packages/rag/src/reranker.ts::rerankWithCohere>response::network::f73e18522d22:1",
-      "file": "packages/rag/src/reranker.ts",
-      "owner": "rerankWithCohere>response",
-      "kind": "network",
-      "primitive": "proxyFetch",
-      "line": 174,
-      "lexicalGate": null,
-      "classification": "host-system",
-      "authority": "packages/rag/src/reranker.ts#rerankWithCohere>response; packages/rag/src/reranker.ts#rerankWithCohere; lib/network/desktop-network-runtime.ts#setRAGRuntimeAdapters installation",
-      "reason": "RAG proxyFetch has only reranker.ts as its package caller. Cohere rerank is used by package RAGPipeline/RAGRuntime; a production-source search found no Host/TUI/plugin caller of their constructors, getSharedRAGRuntime, createRAGTools or runtime rerankWithCohere. Outside-package reranker imports are type-only. Therefore this current wiring is dormant library code; reset callback is testing-only. Future tool wiring requires a real source-aware gate.",
-      "basis": [
-        "packages/rag/src/reranker.ts#rerankWithCohere>response",
-        "packages/rag/src/reranker.ts#rerankWithCohere",
-        "lib/network/desktop-network-runtime.ts#setRAGRuntimeAdapters installation"
-      ]
-    },
-    {
-      "key": "packages/rag/src/runtime-adapters.ts::adapters>proxyFetch::network::0694fbc44c8b:1",
-      "file": "packages/rag/src/runtime-adapters.ts",
-      "owner": "adapters>proxyFetch",
-      "kind": "network",
-      "primitive": "fetch",
-      "line": 132,
-      "lexicalGate": null,
-      "classification": "host-system",
-      "authority": "packages/rag/src/runtime-adapters.ts#adapters>proxyFetch; packages/rag/src/reranker.ts#rerankWithCohere; lib/network/desktop-network-runtime.ts#setRAGRuntimeAdapters installation",
-      "reason": "RAG proxyFetch has only reranker.ts as its package caller. Cohere rerank is used by package RAGPipeline/RAGRuntime; a production-source search found no Host/TUI/plugin caller of their constructors, getSharedRAGRuntime, createRAGTools or runtime rerankWithCohere. Outside-package reranker imports are type-only. Therefore this current wiring is dormant library code; reset callback is testing-only. Future tool wiring requires a real source-aware gate.",
-      "basis": [
-        "packages/rag/src/runtime-adapters.ts#adapters>proxyFetch",
-        "packages/rag/src/reranker.ts#rerankWithCohere",
-        "lib/network/desktop-network-runtime.ts#setRAGRuntimeAdapters installation"
-      ]
-    },
-    {
-      "key": "packages/rag/src/runtime-adapters.ts::resetRAGRuntimeAdaptersForTesting>proxyFetch::network::0694fbc44c8b:1",
-      "file": "packages/rag/src/runtime-adapters.ts",
-      "owner": "resetRAGRuntimeAdaptersForTesting>proxyFetch",
-      "kind": "network",
-      "primitive": "fetch",
-      "line": 152,
-      "lexicalGate": null,
-      "classification": "host-system",
-      "authority": "packages/rag/src/runtime-adapters.ts#resetRAGRuntimeAdaptersForTesting>proxyFetch; packages/rag/src/reranker.ts#rerankWithCohere; lib/network/desktop-network-runtime.ts#setRAGRuntimeAdapters installation",
-      "reason": "RAG proxyFetch has only reranker.ts as its package caller. Cohere rerank is used by package RAGPipeline/RAGRuntime; a production-source search found no Host/TUI/plugin caller of their constructors, getSharedRAGRuntime, createRAGTools or runtime rerankWithCohere. Outside-package reranker imports are type-only. Therefore this current wiring is dormant library code; reset callback is testing-only. Future tool wiring requires a real source-aware gate.",
-      "basis": [
-        "packages/rag/src/runtime-adapters.ts#resetRAGRuntimeAdaptersForTesting>proxyFetch",
-        "packages/rag/src/reranker.ts#rerankWithCohere",
-        "lib/network/desktop-network-runtime.ts#setRAGRuntimeAdapters installation"
-      ]
-    },
-    {
-      "key": "packages/rag/src/runtime-adapters.ts::proxyFetch::network::47c0bb098f81:1",
-      "file": "packages/rag/src/runtime-adapters.ts",
-      "owner": "proxyFetch",
-      "kind": "network",
-      "primitive": "adapters.proxyFetch",
-      "line": 176,
-      "lexicalGate": null,
-      "classification": "host-system",
-      "authority": "packages/rag/src/runtime-adapters.ts#proxyFetch; packages/rag/src/reranker.ts#rerankWithCohere; lib/network/desktop-network-runtime.ts#setRAGRuntimeAdapters installation",
-      "reason": "RAG proxyFetch has only reranker.ts as its package caller. Cohere rerank is used by package RAGPipeline/RAGRuntime; a production-source search found no Host/TUI/plugin caller of their constructors, getSharedRAGRuntime, createRAGTools or runtime rerankWithCohere. Outside-package reranker imports are type-only. Therefore this current wiring is dormant library code; reset callback is testing-only. Future tool wiring requires a real source-aware gate.",
-      "basis": [
-        "packages/rag/src/runtime-adapters.ts#proxyFetch",
-        "packages/rag/src/reranker.ts#rerankWithCohere",
-        "lib/network/desktop-network-runtime.ts#setRAGRuntimeAdapters installation"
       ]
     },
     {

@@ -106,6 +106,20 @@ export async function getActiveRetrievalGeneration(
   return pointer ? db.retrievalGenerations.get(pointer.generationId) : undefined
 }
 
+/**
+ * The profile fingerprint each generation was built with, by id. Unknown ids
+ * are absent. Search uses it to tell keyword-only generations (no vectors)
+ * from those whose collection holds vectors.
+ */
+export async function getRetrievalGenerationFingerprints(
+  ids: readonly string[]
+): Promise<Map<string, string>> {
+  const unique = [...new Set(ids)]
+  if (unique.length === 0) return new Map()
+  const rows = await getDb().retrievalGenerations.bulkGet(unique)
+  return new Map(rows.flatMap((row) => (row ? [[row.id, row.profileFingerprint] as const] : [])))
+}
+
 export async function activateRetrievalGeneration(
   id: string,
   now: number = Date.now()
@@ -259,7 +273,9 @@ export async function listRetrievalControlSnapshot(
 export async function claimNextRetrievalJob(
   workerId: string,
   now: number = Date.now(),
-  leaseTtlMs = 60_000
+  leaseTtlMs = 60_000,
+  /** Only these kinds; a worker must not claim work it cannot run. */
+  kinds?: readonly RetrievalJobRow["kind"][]
 ): Promise<RetrievalJobRow | undefined> {
   const db = getDb()
   return db.transaction("rw", db.retrievalJobs, async () => {
@@ -270,6 +286,7 @@ export async function claimNextRetrievalJob(
     )
     const next = candidates
       .flat()
+      .filter((job) => !kinds || kinds.includes(job.kind))
       .filter((job) => canClaimRetrievalJob(job, now))
       .sort((left, right) => left.queuedAt - right.queuedAt)[0]
     if (!next) return undefined

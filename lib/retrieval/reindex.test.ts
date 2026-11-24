@@ -35,7 +35,9 @@ function domain(
     corpusPrefix: prefix,
     listCorpora: async () => corpora.map((corpusId) => ({ corpusId })),
     rebuildCorpus: jest.fn(rebuild),
-  }
+    // Reindexing never searches.
+    searchRows: async () => ({ rows: [], generationKey: "" }),
+  } as RetrievalDomainPort
 }
 
 async function jobs() {

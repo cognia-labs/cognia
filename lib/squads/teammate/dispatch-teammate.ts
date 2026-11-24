@@ -352,13 +352,12 @@ async function runToolEnabled(
         // out so the text classifier keeps its say.
         ...(taskKind === "code" || taskKind === "ui" ? { category: "coding" as const } : {}),
       },
-      // Twin-backed teammate (ADR-0003): feed the per-run vector-store deps +
-      // the task prompt so resolveSendOptions' twin branch injects the twin's
-      // persona + per-task RAG. Guard is satisfied only when the teammate is
-      // twin-bound (`character.twinId`) AND the run built twin deps.
-      ...(character.twinId && teamCtx.twinDeps
+      // Twin-backed teammate (ADR-0003): feed the task prompt (and the per-run
+      // vector leg, when the run built one) so resolveSendOptions' twin
+      // branch injects the twin's persona + per-task RAG.
+      ...(character.twinId
         ? {
-            twinDeps: teamCtx.twinDeps,
+            ...(teamCtx.twinDeps ? { twinDeps: teamCtx.twinDeps } : {}),
             twinUserMessage: prompt,
             twinInjectSource: "team",
           }
@@ -2278,14 +2277,14 @@ export async function dispatchTeammate(
       // Twin-backed teammate on the text-only channel (web/mobile): executeAgent
       // bypasses resolveSendOptions, so pre-inject the twin's persona + per-task RAG.
       let textSystemPrompt = systemPrompt
-      if (teammate.config?.twinId && teamCtx.twinDeps) {
+      if (teammate.config?.twinId) {
         const injected = await applyTeammateTwinContext({
           actorName: teammate.name,
           baseSystemPrompt: systemPrompt,
           userPrompt: promptText,
           twinId: teammate.config.twinId,
           ...(teammate.config.twinSettings ? { twinSettings: teammate.config.twinSettings } : {}),
-          twinDeps: teamCtx.twinDeps,
+          ...(teamCtx.twinDeps ? { twinDeps: teamCtx.twinDeps } : {}),
           source: "team",
           personalContext: {
             executionRunId: teamCtx.personalExecutionRunId ?? `execution:team:${teamCtx.runId}`,

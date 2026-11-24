@@ -1023,8 +1023,6 @@
   "packages/provider-core/src/providers/runtime-adapters.ts | defaultProxyFetch | fetch | 1",
   "packages/provider-core/src/providers/runtime-adapters.ts | defaultProxyFetch | fetch | 2",
   "packages/provider-embedding/src/generation-seam.ts | generateThroughSeam | send | 1",
-  "packages/rag/src/runtime-adapters.ts | <module>.proxyFetch | fetch | 1",
-  "packages/rag/src/runtime-adapters.ts | resetRAGRuntimeAdaptersForTesting.proxyFetch | fetch | 1",
   "packages/transformers-runtime/src/manager.ts | dispose | send | 1",
   "packages/transformers-runtime/src/manager.ts | disposeModel | send | 1",
   "packages/transformers-runtime/src/manager.ts | generateEmbeddings | send | 1",

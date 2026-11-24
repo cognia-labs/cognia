@@ -28,20 +28,8 @@ export {
   createHybridSearchEngine,
 } from "./hybrid-search"
 
-// Reranking
-export {
-  type RerankDocument,
-  type RerankResult,
-  type RerankConfig,
-  rerankWithLLM,
-  rerankWithCohere,
-  rerankWithHeuristics,
-  rerankWithMMR,
-  rerank,
-  filterByRelevance,
-  boostByMetadata,
-  boostByRecency,
-} from "./reranker"
+// Scored documents (ranking itself is the host's retrieval kernel)
+export type { RerankResult } from "./reranker"
 
 // Query Expansion
 export {

@@ -169,12 +169,6 @@
     "protection": "User-authored query; derived query sources require caller-side gating."
   },
   {
-    "file": "packages/rag/src/reranker.ts",
-    "boundaries": ["@cognia/provider-embedding/embedding", "ai"],
-    "reason": "Reusable reranker receives caller-prepared documents.",
-    "protection": "Owning feature gates derived local data before calling the package."
-  },
-  {
     "file": "packages/rag/src/retrieval-grader.ts",
     "boundaries": ["ai"],
     "reason": "Reusable grader receives caller-prepared documents.",

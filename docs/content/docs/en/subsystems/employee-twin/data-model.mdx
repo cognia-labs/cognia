@@ -113,7 +113,6 @@ The compound indexes are not decorative — each one backs a hot query:
 | `twinSources.[twinId+status]` | "pending sources to queue" (`listTwinSourcesByTwinAndStatus`) |
 | `twinSources.[twinId+fingerprint]` | re-ingest dedupe (`findTwinSourceByFingerprint`, v58) |
 | `twinChunks.[twinId+sourceId]` | cascade delete + per-source listing |
-| `twinChunks.[twinId+createdAt]` | the BM25 cache-invalidation signature (`getTwinChunksVersion`) |
 | `twinDrafts.[twinId+status]` | the "needs review" queue |
 | `twinJobs.[twinId+status]` | "in-flight" badges + the queued-job claim |
 
@@ -126,7 +125,7 @@ directly — they go through these.
 | --- | --- |
 | `twins.ts` (325) | `createTwin` · `listTwins` · `renameTwin` · `cloneTwin` (metadata only) · `archiveTwin` · **`deleteTwin`** (cascade, L188) · `backfillTwinRegistryFromUsage` (registry backfill, L290) · `setTwinEmbeddingIndex` / `resetTwinEmbeddingIndex` (index record + rebuild reset) |
 | `twin-sources.ts` (114) | `createTwinSource` · `listTwinSourcesByTwinAndStatus` · `listTwinSourcesByTwinAndKind` · **`findTwinSourceByFingerprint`** (L67, dedupe) · `getTwinSourcesByIds` (bulkGet) · `deleteTwinSource` (cascades chunks) |
-| `twin-chunks.ts` (143) | `bulkCreateTwinChunks` · **`getTwinChunkByVectorDocId`** (L78, RAG hit → chunk) · `getTwinChunksByVectorDocIds` · `listTwinChunksByTwin` · **`getTwinChunksVersion`** (L115, BM25 cache key) · `deleteTwinChunksBySource` |
+| `twin-chunks.ts` (122) | `bulkCreateTwinChunks` · **`getTwinChunkByVectorDocId`** (L79, RAG hit → chunk) · `getTwinChunksByVectorDocIds` · `listTwinChunksByTwin` · `deleteTwinChunksBySource` |
 | `twin-profile.ts` (473) | `ensureTwinProfile` · `upsertStyleSamples` / `upsertPlaybooks` / `upsertEntities` (re-distill-safe, pin-preserving) · `backfillStyleSampleEmbeddings` · per-item `add*` / `update*` / `remove*` / `set*Pinned` for the persona browser |
 | `twin-drafts.ts` (165) | `bulkCreateTwinDrafts` · **`listPendingTwinDraftsSortedByQuality`** (L83) · `markTwinDraftAccepted` / `Rejected` / `Edited` · `updateTwinDraftPayload` |
 | `twin-jobs.ts` (272) | **`claimNextQueuedJob`** (L95, atomic) · `updateJobProgress` (lease refresh) · `completeJob` · `failJob` · `requeueJob` · `cancelJob` · `retryDeadLetterJob` |

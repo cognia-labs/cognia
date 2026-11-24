@@ -88,17 +88,16 @@ function optionHits(options: SendOptions): RetrievalHit[] {
         score: memory.score,
       })
     ) ?? []),
-    ...(contextSourcesOf(
-      options.contextSources,
-      "project-knowledge.retrieval"
-    )?.retrievedChunks.map((chunk) => ({
-      id: `project-${chunk.chunkId}`,
-      title: chunk.fileName ?? chunk.fileId,
-      snippet: chunk.content,
-      origin: "project-knowledge" as const,
-      score: chunk.score,
-    })) ?? []),
-    ...(contextSourcesOf(options.contextSources, "knowledge-base.retrieval")?.retrievedChunks.map(
+    ...(contextSourcesOf(options.contextSources, "retrieval.search")?.project?.retrievedChunks.map(
+      (chunk) => ({
+        id: `project-${chunk.chunkId}`,
+        title: chunk.fileName ?? chunk.fileId,
+        snippet: chunk.content,
+        origin: "project-knowledge" as const,
+        score: chunk.score,
+      })
+    ) ?? []),
+    ...(contextSourcesOf(options.contextSources, "retrieval.search")?.kb?.retrievedChunks.map(
       ({ chunk, score }) => ({
         id: `kb-${chunk.id}`,
         title: chunk.sourceId,
@@ -131,8 +130,7 @@ export function attachInteractiveGrounding(
   if (
     !contextSourcesOf(options?.contextSources, "twin.identity") &&
     !contextSourcesOf(options?.contextSources, "memory.recall") &&
-    !contextSourcesOf(options?.contextSources, "project-knowledge.retrieval") &&
-    !contextSourcesOf(options?.contextSources, "knowledge-base.retrieval")
+    !contextSourcesOf(options?.contextSources, "retrieval.search")
   ) {
     return messages
   }

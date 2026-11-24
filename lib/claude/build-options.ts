@@ -633,21 +633,24 @@ export interface BuildOptionsContext {
    */
   agentMode?: AgentModeConfig | null
   /**
-   * Optional twin runtime configuration, passed to the twin module's identity
-   * section as `hostDeps.twin` (ADR-0250 §14 `context` amendment). When BOTH
-   * this and `twinUserMessage` are supplied AND the resolving character
-   * carries a `twinId`, that section replaces the base character system
-   * prompt with the four-segment twin prompt (character + identity +
-   * retrieved chunks + style few-shot). Mode / Skill sections still append
-   * below.
+   * The vector leg the caller resolved for twin retrieval, passed to the twin
+   * module's identity section as `hostDeps.twin` (ADR-0250 §14 `context`
+   * amendment). Optional: without it the twin builds the one the retrieval
+   * settings describe (keyword only without an embedding). Callers that share
+   * one store client and query embedding across several twin-bound members
+   * pass it.
    *
    * Structurally typed so build-options.ts does not import the twin and
    * tests / non-twin callers can omit it cleanly.
    */
   twinDeps?: TwinRuntimeDepsForBuild
   /**
-   * The user's current message text. Required input to twin RAG; ignored when
-   * `twinDeps` or `character.twinId` is missing.
+   * The user's current message text. With it, a character carrying a
+   * `twinId` speaks as its twin: the identity section replaces the base
+   * character system prompt with the four-segment twin prompt (character +
+   * identity + retrieved chunks + style few-shot). Mode / Skill sections still
+   * append below. Withheld from the section while the run may not read
+   * personal history.
    */
   twinUserMessage?: string
   /**
@@ -725,21 +728,14 @@ export interface BuildOptionsContext {
    */
   memoryUserMessage?: string
   /**
-   * Optional knowledge retrieval dependencies, passed to the modules' context
-   * contributions as `hostDeps.projectKnowledge`: the project-knowledge
-   * module retrieves the workspace knowledge base through them, and the
-   * knowledge-base module the agent's bound libraries. Reuses the twin deps
-   * shape (built by `tryBuildProjectKnowledgeDeps`, which shares the twin
-   * vector store). Undefined → only keyword retrieval runs.
+   * The user's current message text for the turn's retrieval (the context
+   * contributions' `query.text`): the retrieval module searches the
+   * workspace's knowledge files and the agent's knowledge bases with it,
+   * under the retrieval settings' one budget (ADR-0115 §12). Usually the same
+   * value as `twinUserMessage`; kept separate so a caller can drive one
+   * without the other. Absent → the routing hint's prompt text.
    */
-  projectKnowledgeDeps?: TwinRuntimeDepsForBuild
-  /**
-   * The user's current message text for knowledge retrieval (the context
-   * contributions' `query.text`). Usually the same value as
-   * `twinUserMessage`; kept separate so a caller can drive one without the
-   * other.
-   */
-  projectKnowledgeUserMessage?: string
+  retrievalUserMessage?: string
   /**
    * Per-message ephemeral skill ids unioned with the active character's
    * `skillIds`. The composer's SkillPicker drives this; the chat send hook
@@ -1458,7 +1454,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     ? await preparePersonalHistory(historySessionId, [], { executionRunId: historyRunId })
     : undefined
   const twinReaders =
-    ctx.character?.twinId && ctx.twinDeps && ctx.twinUserMessage?.trim()
+    ctx.character?.twinId && ctx.twinUserMessage?.trim()
       ? await preparePersonalHistory(
           historySessionId,
           [
@@ -2542,8 +2538,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // The retrieval query the modules' context contributions read (the
   // workspace and agent knowledge bases): the caller's message, or the routing
   // hint when it passed none.
-  const projectKnowledgeQuery =
-    ctx.projectKnowledgeUserMessage ?? ctx.routingContextHint?.promptText
+  const retrievalQuery = ctx.retrievalUserMessage ?? ctx.routingContextHint?.promptText
 
   // --- Working directory ---------------------------------------------------
   // Shared chain (see lib/workspace/effective-cwd.ts): per-session override →
@@ -2818,29 +2813,30 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       host: contextHost(),
       activeProject: ctx.activeProject ?? null,
       query: {
-        text: projectKnowledgeQuery?.trim() ? projectKnowledgeQuery : null,
+        text: retrievalQuery?.trim() ? retrievalQuery : null,
         embedding: ctx.precomputedQueryEmbedding ?? null,
       },
       hostDeps: Object.fromEntries(
         Object.entries({
-          twin:
-            twinReaders?.withheldMessageIds.length === 0 && ctx.twinDeps
-              ? {
-                  ...ctx.twinDeps,
-                  reranker: withPersonalRerankerVisibility(ctx.twinDeps.reranker, {
+          // The twin speaks only while the run may read personal history;
+          // its reranker scores personal chunks under the same check.
+          ...(twinReaders?.withheldMessageIds.length === 0
+            ? {
+                twin: ctx.twinDeps,
+                twinRerankerGuard: (reranker: TwinRuntimeDepsForBuild["reranker"]) =>
+                  withPersonalRerankerVisibility(reranker, {
                     sessionId: historySessionId,
                     executionRunId: historyRunId,
                   }),
-                }
-              : undefined,
-          twinQuery: ctx.twinUserMessage,
+                twinQuery: ctx.twinUserMessage,
+              }
+            : {}),
           twinInjectSource: ctx.twinInjectSource,
           memory: personalMemoryDeps,
           memoryQuery: ctx.memoryUserMessage,
           memoryScope: ctx.memoryDeps
             ? { targetAgentId: ctx.targetAgentId, branch: ctx.memoryBranch, path: ctx.memoryPath }
             : undefined,
-          projectKnowledge: ctx.projectKnowledgeDeps,
           knowledgeAccess: ctx.knowledgeAccess,
         }).filter(([, value]) => value !== undefined)
       ) as ContextTurnContext["hostDeps"],
@@ -2889,8 +2885,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     ...contextSlot("project-goal"),
     ...contextSlot("memory"),
     ...contextSlot("continuity"),
-    ...contextSlot("project-knowledge"),
-    ...contextSlot("agent-knowledge"),
+    // Workspace knowledge and the agent's knowledge bases, ranked together
+    // under one budget (ADR-0115 §12).
+    ...contextSlot("retrieval"),
     modeSection,
     skillSection,
     pluginSkillSection,

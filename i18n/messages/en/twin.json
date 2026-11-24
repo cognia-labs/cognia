@@ -352,7 +352,7 @@
     "model": "Model",
     "never": "(never)",
     "provider": "Provider",
-    "ragDefaultsBody": "Per-character overrides live on the character record (twinSettings.ragTopK, twinSettings.styleSamplesK). When unset, the runtime falls back to topK = 6, styleSamplesK = 3, with both RAG and style few-shot enabled.",
+    "ragDefaultsBody": "Per-character overrides live on the character record (twinSettings.ragTopK, twinSettings.styleSamplesK). When unset, the runtime falls back to topK = 6, styleSamplesK = 3, with both RAG and style few-shot enabled. How the chunks are searched is the shared retrieval setting.",
     "ragDefaultsTitle": "RAG defaults",
     "runtimeTitle": "Runtime configuration",
     "save": "Save runtime settings",

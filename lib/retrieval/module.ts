@@ -8,7 +8,9 @@ import { defineHostModule } from "@/lib/modules/define"
 //
 // The domains (workspace knowledge, knowledge bases, the Digital Twin) are
 // members of its `retrieval-domain` collection port, so it imports none of
-// them; the kernel reaches its adapters through the `retrieval-runtime` port.
+// them; every search runs on one kernel (`./search.ts`), and the turn's
+// automatic retrieval is its context contribution. The kernel reaches its
+// adapters through the `retrieval-runtime` port.
 // Its settings live in their own row of the `settings` table, not in
 // `AppSettings`, so it claims no settings keys; the 检索 section is in its UI
 // manifest (`components/retrieval/module.ui.ts`).
@@ -45,10 +47,15 @@ export default defineHostModule({
     "lib/retrieval/rerank.ts",
     "lib/retrieval/runtime.ts",
     "lib/retrieval/safe-embedding.ts",
+    "lib/retrieval/search-rows.ts",
+    "lib/retrieval/search.ts",
     "lib/retrieval/settings-store.ts",
   ],
   // The reranker's system prompt and its per-call request.
   prompts: () => import("./prompts"),
+  // The turn's automatic retrieval: workspace knowledge and the agent's
+  // knowledge bases, one ranking under one budget, in the `retrieval` slot.
+  context: { load: () => import("./context") },
   // The shared vector adapters and query embedding, for the kernel's send
   // paths.
   provides: [{ port: "retrieval-runtime", load: () => import("./runtime-port") }],

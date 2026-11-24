@@ -512,17 +512,16 @@ function runGrants(
 /**
  * Retrieval inputs for the context an agent is bound to: its knowledge bases
  * (and the grants' additions) and its twin. The resolver still decides whether
- * to inject; this only supplies the deps it gates on, mirroring what the chat
- * composer hands it. `{}` when nothing is bound or the vector store is not
- * configured, so the run proceeds without retrieval exactly as before.
+ * to inject; this only hands it the query, mirroring what the chat composer
+ * does, and the twin the shared vector leg when one is configured. `{}` when
+ * nothing is bound. Without a vector leg both search by keyword.
  */
 export async function buildAgentBoundContext(
   prompt: string,
   character: Character,
   grants: readonly AgentCapabilityGrantV1[] | undefined
 ): Promise<{
-  projectKnowledgeDeps?: import("@/lib/claude/build-options").TwinRuntimeDepsForBuild
-  projectKnowledgeUserMessage?: string
+  retrievalUserMessage?: string
   twinDeps?: import("@/lib/claude/build-options").TwinRuntimeDepsForBuild
   twinUserMessage?: string
 }> {
@@ -531,14 +530,15 @@ export async function buildAgentBoundContext(
   const hasTwin = Boolean(character.twinId)
   if (!prompt.trim() || (!hasKnowledge && !hasTwin)) return {}
   // The shared retrieval adapters, through the port the retrieval module provides.
-  const { loadPort } = await import("@/lib/modules/ports")
-  const deps = await loadPort("retrieval-runtime")
-    .then((retrieval) => retrieval?.vectorDeps())
-    .catch(() => undefined)
-  if (!deps) return hasKnowledge ? { projectKnowledgeUserMessage: prompt } : {}
+  const deps = hasTwin
+    ? await import("@/lib/modules/ports")
+        .then(({ loadPort }) => loadPort("retrieval-runtime"))
+        .then((retrieval) => retrieval?.vectorDeps())
+        .catch(() => undefined)
+    : undefined
   return {
-    ...(hasKnowledge ? { projectKnowledgeDeps: deps, projectKnowledgeUserMessage: prompt } : {}),
-    ...(hasTwin ? { twinDeps: deps, twinUserMessage: prompt } : {}),
+    ...(hasKnowledge ? { retrievalUserMessage: prompt } : {}),
+    ...(hasTwin ? { twinUserMessage: prompt, ...(deps ? { twinDeps: deps } : {}) } : {}),
   }
 }
 

@@ -10,7 +10,7 @@ description: Cognia 如何把一个人的文档、聊天与代码蒸馏成可对
 <TLDR>
   员工数字孪生把一个人的文档、聊天导出与代码蒸馏成四类资产 —— **知识索引**（RAG）、**风格画像**（少样本语气）、
   **Playbook 库**、以及 **角色 / 技能草稿**。发送时 `applyTwinContext`
-  （`lib/twin/runtime/apply-twin-context.ts:235`）只对用户消息嵌入一次，执行混合检索（向量 + BM25/RRF）并可选做词法重排，
+  （`lib/twin/runtime/apply-twin-context.ts:205`）在共享检索内核上搜索孪生的脱敏 chunk（关键词始终可用，配置后加向量），
   挑选风格少样本，组装四段式系统提示 —— 现已直接接入 `resolveSendOptions`（`lib/claude/build-options.ts:625`）。
   PII 在任何嵌入或 LLM 调用 **之前** 就被替换为 `<KIND_NNN>` 占位符；逆向映射以 AES-GCM-256 加密后写入文件
   （`lib/twin/ingest/redaction-key.ts:255`）。
@@ -94,8 +94,8 @@ flowchart LR
   type={{
     enableRag: { description: "发送时是否从绑定孪生召回 chunk。", type: "boolean", default: "true" },
     ragTopK: { description: "每次发送保留多少个 chunk（融合 / 重排之后）。", type: "number", default: "6" },
-    enableHybrid: { description: "是否通过 Reciprocal Rank Fusion 将 BM25 关键词检索与向量检索融合。", type: "boolean", default: "false" },
-    hybridKeywordWeight: { description: "RRF 中 BM25 列表的权重（0–1）；向量列表取 1 − 此值。", type: "number", default: "0.5" },
+    enableQueryExpansion: { description: "是否扩展查询（启发式同义词；在「设置 → 检索」选了扩展模型时还做 HyDE / step-back）。", type: "boolean", default: "false" },
+    enableCorrectiveFilter: { description: "是否丢掉启发式评分器判为偏弱的召回 chunk，至少保留 `correctiveMinKeep` 条。", type: "boolean", default: "false" },
     enableStyleFewShot: { description: "是否在系统提示中加入风格少样本。", type: "boolean", default: "true" },
     styleSamplesK: { description: "包含多少个风格样本（按话题相似度排序）。", type: "number", default: "3" },
   }}

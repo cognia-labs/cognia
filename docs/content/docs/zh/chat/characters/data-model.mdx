@@ -56,7 +56,7 @@ export interface Character {
   twinSettings?: {
     enableRag?: boolean; ragTopK?: number
     enableStyleFewShot?: boolean; styleSamplesK?: number
-    enableHybrid?: boolean; hybridKeywordWeight?: number
+    enableQueryExpansion?: boolean; enableCorrectiveFilter?: boolean; correctiveMinKeep?: number
   }
   // Sandbox (ADR-0028)
   sandboxEnabled?: boolean

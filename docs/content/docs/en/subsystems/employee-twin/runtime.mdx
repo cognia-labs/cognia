@@ -1,6 +1,6 @@
 ---
 title: Runtime
-description: Send-time applyTwinContext — embed once, hybrid vector + BM25/RRF retrieval, optional lexical rerank, topical style few-shot selection, and the four-segment system prompt — wired into resolveSendOptions with a never-throws degradation contract.
+description: Send-time applyTwinContext — embed once, search the twin's chunks on the shared retrieval kernel (keyword always, vectors when configured, one reranker), topical style few-shot selection, and the four-segment system prompt — wired into resolveSendOptions with a never-throws degradation contract.
 ---
 
 # Runtime
@@ -8,12 +8,13 @@ description: Send-time applyTwinContext — embed once, hybrid vector + BM25/RRF
 <Status variant="stable" />
 
 <TLDR>
-  `applyTwinContext` (`lib/twin/runtime/apply-twin-context.ts:235`) is the single send-time entry point. For a
-  twin-bound character it embeds the user message **once**, runs RAG (vector, optionally fused with BM25 via
-  RRF, optionally over-fetched and lexically reranked), selects style few-shot samples, and assembles a
-  four-segment system prompt. It **never throws** — every fallible I/O step is individually guarded and
-  degrades to "less context" rather than breaking the chat. The chat send path reaches it through the twin
-  module's `identity` context section (`lib/twin/context.ts`, ADR-0250 §14 `context` amendment).
+  `applyTwinContext` (`lib/twin/runtime/apply-twin-context.ts:205`) is the single send-time entry point. For a
+  twin-bound character it embeds the user message **once** (when a vector leg is configured), searches the
+  twin's chunks on the shared retrieval kernel (`lib/retrieval/search.ts`, ADR-0115 §12), selects style
+  few-shot samples, and assembles a four-segment system prompt. It **never throws** — every fallible I/O step
+  is individually guarded and degrades to "less context" rather than breaking the chat. The chat send path
+  reaches it through the twin module's `identity` context section (`lib/twin/context.ts`, ADR-0250 §14
+  `context` amendment).
 </TLDR>
 
 ## The send-time flow
@@ -23,19 +24,16 @@ flowchart TB
   Start([applyTwinContext]) --> Bind{character.twinId?}
   Bind -->|no| Noop([applied: null])
   Bind -->|yes| Prof[load twinProfile<br/>try/catch → degrade]
-  Prof --> Emb[embed user message ONCE<br/>try/catch → degrade]
+  Prof --> Run[retrieval runtime<br/>caller's vector leg or the settings']
+  Run --> Plan{index built with<br/>this embedding?}
+  Plan -->|no| Kw[keyword only<br/>degrade rebuild-required]
+  Plan -->|yes| Emb[embed user message ONCE<br/>failure → keyword only]
+  Kw --> Rag
   Emb --> Rag{enableRag?}
-  Rag -->|yes| Vec[vector search<br/>over-fetch if reranker]
-  Vec --> Hyb{enableHybrid?}
-  Hyb -->|yes| RRF[BM25 keywordSearch<br/>+ reciprocalRankFusion]
-  Hyb -->|no| Hyd
-  RRF --> Hyd[hydrate chunks + sources]
-  Hyd --> Rrk{reranker?}
-  Rrk -->|yes| Rerank[lexical rerank → topK]
-  Rrk -->|no| Slice[slice topK]
+  Rag -->|yes| Search[searchRetrieval<br/>scopes.twin, topK ragTopK]
+  Search --> Hyd[hydrate chunks + sources]
   Rag -->|no| Style
-  Rerank --> Style[few-shot style select]
-  Slice --> Style
+  Hyd --> Style[few-shot style select]
   Style --> Tmpl[applySystemPromptTemplate<br/>4 segments]
   Tmpl --> Hook[dispatchRAGContextRetrieved]
   Hook --> Done([AppliedTemplate])
@@ -43,102 +41,68 @@ flowchart TB
   classDef step fill:#1e293b,stroke:#3b82f6,color:#e2e8f0
   classDef gate fill:#312e81,stroke:#a78bfa,color:#ede9fe
   classDef io fill:#0f172a,stroke:#475569,color:#cbd5e1
-  class Prof,Emb,Vec,RRF,Hyd,Rerank,Slice,Style,Tmpl,Hook step
-  class Bind,Rag,Hyb,Rrk gate
+  class Prof,Run,Kw,Emb,Search,Hyd,Style,Tmpl,Hook step
+  class Bind,Plan,Rag gate
   class Start,Noop,Done io
 ```
 
-All six `TwinSettings` are resolved once in `settingsFor(character)` (`apply-twin-context.ts:172`), each
+The `TwinSettings` are resolved once in `settingsFor(character)` (`apply-twin-context.ts:144`), each
 defaulting via `?? DEFAULT_TWIN_SETTINGS.*`. The user message is embedded a single time and that one vector
-feeds both the RAG and style passes — team chat skips even that by passing `precomputedQueryEmbedding`.
+feeds both the search and the style pass — team chat skips even that by passing `precomputedQueryEmbedding`.
 
-The embedding used for that vector is the shared retrieval embedding in `deps.embedding` (Settings →
-Retrieval); there is no per-twin override, so a caller's precomputed vector is always reusable. The twin row is
-still checked (`loadTwinEmbeddingPlan`): when its recorded `embeddingIndex` was built with another model the turn
-degrades with `rebuild-required: …` (no twin RAG, style few-shot on token overlap) until the rebuild a
-retrieval profile change queues has landed. See
-[Rebuild on profile change](../../data/vector-store#rebuild-on-profile-change).
+The embedding is the shared retrieval embedding (Settings → Retrieval); there is no per-twin override, so a
+caller's precomputed vector is always reusable. The twin row is still checked (`loadTwinEmbeddingPlan`): when
+its recorded `embeddingIndex` was built with another model, the turn searches by keyword only and degrades with
+`rebuild-required: …` (style few-shot on token overlap) until the rebuild a retrieval profile change queues has
+landed. See [Rebuild on profile change](../../data/vector-store#rebuild-on-profile-change).
 
-### Over-fetch + vector search
+### Search on the shared kernel
 
-When a reranker is configured, retrieval over-fetches a wider candidate pool (default 3×) so the rerank pass
-has something to re-order:
+The twin is a member of the `retrieval-domain` collection port (`lib/twin/retrieval-domain.ts`). Its rows are
+the twin's chunks, and both their keyword text and their content are `contentRedacted` (ADR-0115 §12 D20): a
+twin hit is always the redacted projection, wherever it is read. `applyTwinContext` asks the kernel for that one
+domain:
 
-```ts title="lib/twin/runtime/apply-twin-context.ts:318-333"
-const overFetch = deps.reranker?.overFetch ?? 3
-const fetchLimit = deps.reranker
-  ? Math.max(settings.ragTopK * overFetch, settings.ragTopK)
-  : settings.ragTopK
-
-// Dimension guard: if the collection was built with a different
-// embedding model than the one now configured, block before searching
-// with a mismatched query vector (cloud backends error / native rejects).
-await ensureCollectionDimensionCompatible(deps.store, collection, queryEmbedding.length, {
-  provider: twinEmbedding.provider,
-  model: twinEmbedding.model,
-})
-
-const vectorHits = await deps.store.searchByEmbedding(collection, queryEmbedding, {
-  limit: fetchLimit,
+```ts title="lib/twin/runtime/apply-twin-context.ts:289-300"
+const result = await searchRetrieval({
+  query: userMessage,
+  scopes: { twin: { twinId } },
+  topK: settings.ragTopK,
+  ...(queryEmbedding ? { precomputedEmbedding: queryEmbedding } : {}),
+  expansion: settings.enableQueryExpansion,
+  ...(settings.enableCorrectiveFilter
+    ? { corrective: { minKeep: settings.correctiveMinKeep ?? 1 } }
+    : {}),
+  promptScope: { agentId: character.id },
+  runtime: searchRuntime,
 })
 ```
 
-### Hybrid retrieval (BM25 + RRF)
+The kernel does the rest, the same way for every domain:
 
-When `enableHybrid` is on, a per-twin BM25 keyword search runs alongside the vector search and the two ranked
-lists are fused with Reciprocal Rank Fusion. If BM25 fails, retrieval falls back to vector-only:
+- **Keyword, always.** One BM25 index (`BM25Index`, `k1 = 1.2`, `b = 0.75`, CJK-aware tokeniser) over the rows,
+  cached by the rows' generation key, so an ingest invalidates it. With query expansion on, the keyword query
+  gets heuristic synonyms. Keyword-only is a configured mode, not a degradation.
+- **Vectors, when configured.** The twin's collection is checked against the query's dimensions first; a
+  collection of a keyword-only generation is never searched. With an expansion model picked, a HyDE or
+  step-back query is embedded and searched too, through the ledgered generation seam.
+- **One fusion, one reranker.** The lanes are fused with RRF, and the retrieval module's reranker
+  (`lib/retrieval/rerank.ts`) re-scores the pool: lexical by default, or a rerank model picked in
+  Settings → Retrieval. It falls back to the fused order on any error or timeout, so a reranker failure never
+  drops results. The caller's personal-visibility guard wraps it (`guardReranker`).
+- **Budget and grading.** The top `ragTopK` are kept within the token budget, and with the corrective filter on,
+  the heuristic grader drops what stays weak (keeping `correctiveMinKeep`).
 
-```ts title="lib/twin/runtime/apply-twin-context.ts:395-405"
-const keywordQuery = settings.enableQueryExpansion
-  ? buildExpandedKeywordQuery(userMessage)
-  : userMessage
-const keywordHits = await keywordSearch(character.twinId, keywordQuery, fetchLimit)
-const keywordWeight = Math.min(1, Math.max(0, settings.hybridKeywordWeight))
-const fused = reciprocalRankFusion(
-  [vectorRanking, keywordHits],
-  [1 - keywordWeight, keywordWeight],
-  60
-)
-orderedIds = fused.slice(0, fetchLimit).map((f) => f.id)
-```
-
-The BM25 index (`bm25-index.ts`) is a per-twin LRU cache (max 3 twins) over the shared `BM25Index`
-(`lib/ai/rag/hybrid-search.ts`, `k1 = 1.2`, `b = 0.75`, CJK-aware tokeniser). It indexes `contentRedacted`,
-the same text the embedder sees, so keyword and vector views stay consistent. Its cache key is
-`getTwinChunksVersion` (count + latest `createdAt`), so an ingest invalidates it automatically. RRF combines
-the lists as `Σ weight_i · 1/(k + rank + 1)` with `k = 60` (`reciprocalRankFusion`, `hybrid-search.ts:247`).
-
-### Lexical rerank
-
-If a reranker is configured and there are more candidates than `ragTopK`, the over-fetched pool is re-scored
-and trimmed. The reranker is the retrieval module's (`lib/retrieval/rerank.ts`): with a rerank model picked in
-Settings → Retrieval it scores the whole pool in one batched call (`createLlmRerankScorer`, `overFetch: 5`,
-8 s timeout); without one, the built-in lexical scorer blends the prior cosine score with query-term coverage:
-
-```ts title="lib/retrieval/rerank.ts:207-217"
-export function lexicalRerankScorer(query: string, c: RerankCandidate): number {
-  const queryTerms = tokenSet(query)
-  if (queryTerms.size === 0) return c.score
-  const contentTerms = tokenSet(c.content)
-  let covered = 0
-  for (const term of queryTerms) if (contentTerms.has(term)) covered += 1
-  const coverage = covered / queryTerms.size
-  // 70% original cosine signal, 30% keyword coverage. Keeps the semantic order
-  // dominant while letting strong keyword matches climb.
-  return 0.7 * c.score + 0.3 * coverage
-}
-```
-
-`rerank` (`rerank.ts:103`) races the scorers against a timeout (1.5 s by default) and falls back to identity ordering on
-any error — so a reranker failure never drops results. It preserves the fused order.
+A dimension mismatch, an unreadable chunk table or a failed expansion is reported as the inject log's
+`degradedReason` (`searchDegradedReason`, `apply-twin-context.ts:435`); the turn keeps whatever answered.
 
 ### Style few-shot selection
 
 `selectFewShotSamples` (`few-shot-selector.ts:70`) ranks style samples **per sample**: if a sample has a
 cached embedding it scores by cosine to the query embedding, otherwise it falls back individually to token
 overlap (or a length heuristic when there's no query text). So a single un-embedded sample doesn't disable
-the whole pass — and a lazy backfill (`maybeBackfillStyleEmbeddings`, `apply-twin-context.ts:204`) fills the
-missing embeddings in the background.
+the whole pass — and a lazy backfill (`maybeBackfillStyleEmbeddings`, `apply-twin-context.ts:174`) fills the
+missing embeddings in the background. Without any vector leg the pass runs on token overlap alone.
 
 ## The four-segment prompt
 
@@ -154,15 +118,17 @@ missing embeddings in the background.
 Empty sections are skipped, so there are never dangling headings. Retrieved chunks render their
 `contentRedacted` (not raw content), keeping the prompt consistent with what was embedded and indexed.
 
-## Dependency injection
+## The retrieval runtime
 
-`applyTwinContext` takes its vector store, embedding config, and optional reranker and query expansion via
-`deps`. They are the shared retrieval vector leg: `tryBuildRetrievalVectorDeps()` (`lib/retrieval/runtime.ts:104`)
-builds it from the retrieval settings and returns `undefined` (no twin injection) until an embedding model is ready
-and the vector backend's required fields are present. It never looks at the twin worker switch, which only gates
-distillation. The reranker is built only when reranking is enabled, and the expansion leg only when query
-expansion is enabled with a model picked. Kernel callers reach the same builder through the `retrieval-runtime`
-port (`vectorDeps()`).
+`applyTwinContext` needs no dependencies from its caller. Without them it builds the runtime from the
+retrieval settings (`buildRetrievalRuntime`, `lib/retrieval/runtime.ts`): keyword always, a vector leg once an
+embedding model is ready and the vector backend's fields are present, the reranker when reranking is on.
+It never looks at the twin worker switch, which only gates distillation.
+
+A caller that already resolved a vector leg passes it as `deps` (`RetrievalVectorDeps`: store, embedding,
+backend, optional reranker and expansion), and the chat send path does. A caller that may not read personal
+history passes `guardReranker`, which wraps whichever reranker is chosen. `runtime` replaces the whole thing,
+for tests and evals.
 
 ## Where the runtime is invoked
 
@@ -173,9 +139,9 @@ sequenceDiagram
   participant CC as context collector
   participant ID as twin identity section
   participant RT as applyTwinContext
-  Hook->>Hook: tryBuildRetrievalVectorDeps()
-  Hook->>BO: resolveSendOptions(ctx incl. twinDeps + twinUserMessage)
-  BO->>CC: collect (hostDeps.twin, hostDeps.twinQuery)
+  Hook->>Hook: tryBuildRetrievalVectorDeps() (twin-bound only)
+  Hook->>BO: resolveSendOptions(ctx incl. twinDeps? + twinUserMessage)
+  BO->>CC: collect (hostDeps.twin?, twinRerankerGuard, twinQuery)
   CC->>ID: produce (runs first, 15 s)
   ID->>RT: applyTwinContext(...)
   RT-->>ID: { applied, retrievedChunks, degraded }
@@ -186,20 +152,22 @@ sequenceDiagram
 ```
 
 - **Chat (primary)** — the twin module's `identity` section (`lib/twin/context.ts`) runs when the agent is
-  twin-bound and the caller supplied `twinDeps` + `twinUserMessage` (passed on as `hostDeps.twin` and
-  `hostDeps.twinQuery`). It runs before every other context contribution, within 15 s. When it applies, the
+  twin-bound and the caller supplied `twinUserMessage` (passed on as `hostDeps.twinQuery`; the resolver
+  withholds it when the run may not read personal history). `twinDeps`, when the caller resolved a vector
+  leg, travels as `hostDeps.twin`, and the resolver always adds `hostDeps.twinRerankerGuard`. It runs before every other context contribution, within 15 s. When it applies, the
   resolver replaces `baseSystem` with the twin prompt and sets `identityReplacedBase = true` (which suppresses
   the v2 persona section to avoid contradictory guidance); with cache optimization on, the stable part
   replaces `baseSystem` and the retrieved chunks and style few-shot lead the dynamic tail. The redacted chunk
   text it hands over is what memory recall leaves out (`kernelRetrieval.identityTexts`). A failure, a timeout
   or a prompt that leaks PII keeps the original prompt. The retrieved context is reported under
   `contextSources["twin.identity"]` for the UI, grounding and compaction.
-- **Chat hook** — `hooks/chat/agent-chat-send-options.ts` builds the deps (`tryBuildRetrievalVectorDeps`) when
-  there's a user message; at `turnComplete`, `hooks/chat/agent-chat-events.ts` attaches a Twin SourcesPart to the
+- **Chat hook** — `hooks/chat/agent-chat-send-options.ts` builds the deps (`tryBuildRetrievalVectorDeps`) for a
+  twin-bound agent with a user message; at `turnComplete`, `hooks/chat/agent-chat-events.ts` attaches a Twin SourcesPart to the
   assistant message.
-- **Workflow** — `lib/workflow/nodes/shared/twin-injector.ts` is the other invoker; it also builds its deps with
-  `tryBuildRetrievalVectorDeps()`. Team chat rooms, Agent Team teammates, connectors and the plugin agent SDK
-  build theirs the same way (directly, or through the `retrieval-runtime` port).
+- **Direct callers** — the workflow `twin-injector` (`lib/workflow/nodes/shared/twin-injector.ts`), the CLI
+  bridge, plugin agent SDK context providers, Agent Team teammates and connectors call `applyTwinContext`
+  directly. None has to build deps: without them the twin is searched on the settings' runtime (keyword only
+  when no embedding is configured), with each caller's `guardReranker`.
 
 <Callout type="info" title="Inject log">
   `recordTwinInject` (`lib/twin/runtime/inject-log.ts`) is an in-memory ring buffer (last 200, also persisted

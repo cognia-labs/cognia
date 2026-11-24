@@ -26,7 +26,7 @@ describe("installDesktopNetworkRuntime", () => {
     __resetDesktopNetworkRuntime()
   })
 
-  it("installs the host transport into every listed package", () => {
+  it("installs the host transport into web search, and only a logger into RAG", () => {
     const deps = makeDeps()
 
     installDesktopNetworkRuntime(deps)
@@ -34,7 +34,7 @@ describe("installDesktopNetworkRuntime", () => {
     expect(deps.setWebSearchAdapters).toHaveBeenCalledTimes(1)
     expect(deps.setRagAdapters).toHaveBeenCalledTimes(1)
     expect(deps.setWebSearchAdapters.mock.calls[0][0].proxyFetch).toBe(deps.proxyFetch)
-    expect(deps.setRagAdapters.mock.calls[0][0].proxyFetch).toBe(deps.proxyFetch)
+    expect(Object.keys(deps.setRagAdapters.mock.calls[0][0])).toEqual(["logger"])
   })
 
   it("is idempotent so Strict Mode and the headless bootstrap can both call it", () => {
@@ -64,7 +64,7 @@ describe("installDesktopNetworkRuntime", () => {
     const consoleDebug = jest.spyOn(console, "debug").mockImplementation(() => {})
     try {
       expect(() =>
-        logger.error("rerank failed", new Error("boom"), { provider: "cohere" })
+        logger.error("grading failed", new Error("boom"), { stage: "grade" })
       ).not.toThrow()
     } finally {
       consoleError.mockRestore()

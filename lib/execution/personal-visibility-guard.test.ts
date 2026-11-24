@@ -358,7 +358,6 @@ const REVIEWED_SITES: Record<string, string> = {
   "packages/provider-embedding/src/chunking.ts": "generateText:1",
   "packages/rag/src/answer-grounding.ts": "generateText:1",
   "packages/rag/src/query-expansion.ts": "generateText:5",
-  "packages/rag/src/reranker.ts": "generateText:1",
   "packages/rag/src/retrieval-grader.ts": "generateText:1",
   "plugins/config-governance/src/runtime/adherence.ts": "complete:1",
   "plugins/config-governance/src/runtime/audit.ts": "complete:2",

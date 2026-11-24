@@ -53,8 +53,7 @@ export const CONTEXT_SLOTS: readonly ContextSlot[] = [
   "project-goal",
   "memory",
   "continuity",
-  "project-knowledge",
-  "agent-knowledge",
+  "retrieval",
 ]
 
 /** How long a contribution may take when it names no deadline of its own. */

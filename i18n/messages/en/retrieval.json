@@ -1,7 +1,7 @@
 {
   "settingsSection": {
     "label": "Retrieval",
-    "description": "The embedding model, vector store, reranker and query expansion shared by workspace knowledge, knowledge bases, Digital Twins and memory."
+    "description": "The embedding model, vector store, reranker and query expansion shared by workspace knowledge, knowledge bases, Digital Twins and memory, and the budget a turn's retrieved knowledge takes."
   },
   "settings": {
     "title": "Retrieval",
@@ -60,6 +60,14 @@
       "description": "Where the vectors live. Changing it rebuilds every index.",
       "desktopOnly": "Cloud and local vector stores are available in the desktop app. In the browser, sources are searched by keyword.",
       "chromaEmbeddedRetired": "Embedded Chroma has been retired. Enter the URL of a Chroma server to keep using this backend; until then vectors are not written."
+    },
+    "budget": {
+      "title": "Retrieved knowledge budget",
+      "description": "How much a turn adds from the workspace's knowledge files and the agent's knowledge bases. Both are ranked together and share this budget.",
+      "topK": "Excerpts per message",
+      "topKHint": "The most excerpts one message adds, from {min} to {max}.",
+      "tokenBudget": "Token budget",
+      "tokenBudgetHint": "The most tokens the excerpts may take together, from {min} to {max}."
     },
     "rerank": {
       "title": "Rerank",

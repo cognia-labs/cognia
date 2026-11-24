@@ -509,42 +509,31 @@ export interface TwinJob {
 // Character extension — runtime-side soft binding.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/**
- * Per-character twin runtime preferences. All fields are optional with sane
- * defaults (`enableRag = true`, `ragTopK = 6`, `enableStyleFewShot = true`,
- * `styleSamplesK = 3`, `enableHybrid = false`, `hybridKeywordWeight = 0.5`).
- * Apply via `runtime/apply-twin-context.ts` (Phase 6).
- */
 /** Citation style for the twin RAG SourcesPart. Mirrors `@cognia/rag` `CitationStyle`. */
 export type TwinCitationStyle = "simple" | "apa" | "mla" | "chicago" | "harvard" | "ieee"
 
+/**
+ * Per-character twin runtime preferences, applied by
+ * `lib/twin/runtime/apply-twin-context.ts`. Every field resolves against
+ * `DEFAULT_TWIN_SETTINGS`. How the twin's chunks are searched (keyword and
+ * vector ranked together, the reranker, the expansion model) is the shared
+ * retrieval configuration, not a per-twin choice (ADR-0115 §12, D21).
+ */
 export interface TwinSettings {
   enableRag: boolean
+  /** The most chunks the twin's identity section retrieves. */
   ragTopK: number
   enableStyleFewShot: boolean
   styleSamplesK: number
   /**
-   * When true, RAG fuses BM25 keyword retrieval with the vector search via
-   * Reciprocal Rank Fusion. Off by default — opt-in per character. Improves
-   * recall for verbatim identifiers, proper nouns, and code/file references
-   * that pure semantic search ranks low.
-   */
-  enableHybrid: boolean
-  /**
-   * Relative weight of the BM25 keyword list in the RRF fusion (0–1); the
-   * vector list takes `1 - hybridKeywordWeight`. Ignored when `enableHybrid`
-   * is false.
-   */
-  hybridKeywordWeight: number
-  /**
-   * Heuristic synonym expansion of the BM25 keyword leg (recall lift for the
-   * hybrid path). Off by default; the LLM HyDE/step-back leg additionally
-   * requires the global `queryExpansion` block. Optional — resolves to false.
+   * Let this twin's retrieval expand the query: heuristic synonyms on the
+   * keyword leg, and the HyDE / step-back leg when the retrieval settings
+   * turn query expansion on with a model. Optional — resolves to false.
    */
   enableQueryExpansion?: boolean
   /**
    * Corrective-RAG relevance grading — drops low-relevance retrieved chunks
-   * after fusion/rerank (never below `correctiveMinKeep`). Optional → false.
+   * after ranking (never below `correctiveMinKeep`). Optional → false.
    */
   enableCorrectiveFilter?: boolean
   /** Minimum chunks the corrective filter always keeps. Optional → 1. */
@@ -563,8 +552,6 @@ export const DEFAULT_TWIN_SETTINGS: TwinSettings = {
   ragTopK: 6,
   enableStyleFewShot: true,
   styleSamplesK: 3,
-  enableHybrid: false,
-  hybridKeywordWeight: 0.5,
   enableQueryExpansion: false,
   enableCorrectiveFilter: false,
   correctiveMinKeep: 1,

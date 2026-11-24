@@ -42736,6 +42736,14 @@
   },
   "retrieval": {
     "settings": {
+      "budget": {
+        "description": "每轮从工作区知识文件和 Agent 知识库中添加多少内容。两者统一排序，共用这份预算。",
+        "title": "检索知识预算",
+        "tokenBudget": "Token 预算",
+        "tokenBudgetHint": "这些片段合计最多占用的 token 数，范围 {min} 到 {max}。",
+        "topK": "每条消息片段数",
+        "topKHint": "一条消息最多添加的片段数，范围 {min} 到 {max}。"
+      },
       "description": "所有检索来源共用一个向量模型和向量库。没有向量模型时，所有内容仍会建立关键词索引并按关键词检索。",
       "embedding": {
         "apiKey": "API key",
@@ -42819,7 +42827,7 @@
       }
     },
     "settingsSection": {
-      "description": "工作区知识、知识库、数字分身和记忆共用的向量模型、向量库、重排和查询扩展。",
+      "description": "工作区知识、知识库、数字分身和记忆共用的向量模型、向量库、重排和查询扩展，以及每轮检索知识占用的预算。",
       "label": "检索"
     }
   },
@@ -49046,15 +49054,12 @@
           "enableCitationsHint": "为检索到的片段附上格式化引用（仅展示，不改变提示词）。",
           "enableCorrectiveFilter": "纠错过滤",
           "enableCorrectiveFilterHint": "在片段进入提示词前，用启发式评分器剔除相关性低的检索片段。",
-          "enableHybrid": "混合关键词检索",
-          "enableHybridHint": "将 BM25 关键词检索与向量检索融合，避免漏掉精确的名称、ID 和文件引用。",
           "enableQueryExpansion": "查询扩展",
-          "enableQueryExpansionHint": "用同义词扩展提升召回（在孪生运行时设置中配置后，还可启用 LLM HyDE/回退查询）。",
+          "enableQueryExpansionHint": "用同义词扩展提升召回；在检索设置中开启查询扩展后，还会用模型改写查询。",
           "enableRag": "启用 RAG",
           "enableRagHint": "发送时检索 top-K 个孪生切片，注入到系统提示词。",
           "enableStyleFewShot": "风格少样本",
           "enableStyleFewShotHint": "从孪生档案中挑选代表性写作示例，帮助语气对齐。",
-          "hybridKeywordWeight": "关键词权重",
           "never": "（暂无）",
           "newTwinId": "孪生 ID",
           "newTwinIdHint": "支持字母、数字与下划线。必须在所有角色中唯一。",
@@ -49156,25 +49161,17 @@
           },
           "progress": "{phase} · {progress}%",
           "reading": {
-            "description": "所有 Agent 的全局默认设置，可由角色和会话设置覆盖。关闭渐进阅读时，检索设置仍适用于快速 RAG。",
+            "description": "所有 Agent 的全局默认设置，可由角色和会话设置覆盖。每条消息从知识库取多少片段，由检索设置中的共用预算决定。",
             "enabled": "启用渐进式文档阅读",
             "maxCalls": "阅读工具调用次数上限",
             "maxOutlineNodes": "每次目录返回的章节数",
             "maxReadChars": "每次读取的字符数",
-            "ragTokenBudget": "快速 RAG Token 预算",
-            "retrievalStrategy": "候选检索策略",
             "saveFailed": "无法保存知识阅读设置，请重试。",
-            "strategies": {
-              "hybrid": "混合检索（关键词 + 向量）",
-              "keyword": "关键词检索",
-              "vector": "向量检索"
-            },
             "summaryMaxChars": "导航摘要字符数",
             "summaryProviderHint": "可填写插件注册的提供方 ID，留空则使用已保存的导航摘要。摘要用于导航，回答依据原文。",
             "summaryProviderId": "导航摘要提供方",
             "summaryProviderPlaceholder": "可选的已注册提供方 ID",
             "title": "Agent 知识阅读默认设置",
-            "topKPerBase": "每个知识库的候选数量",
             "totalReadChars": "读取字符总预算"
           },
           "rebuild": "重建索引",
@@ -66895,7 +66892,7 @@
       "never": "（从未）",
       "openRetrievalSettings": "打开检索设置",
       "provider": "提供方",
-      "ragDefaultsBody": "每个角色可以在角色记录上单独覆盖（twinSettings.ragTopK、twinSettings.styleSamplesK）。未设置时，运行时回落到 topK = 6、styleSamplesK = 3，并默认启用 RAG 与风格少样本。",
+      "ragDefaultsBody": "每个角色可以在角色记录上单独覆盖（twinSettings.ragTopK、twinSettings.styleSamplesK）。未设置时，运行时回落到 topK = 6、styleSamplesK = 3，并默认启用 RAG 与风格少样本。片段的检索方式由共用的检索设置决定。",
       "ragDefaultsTitle": "RAG 默认值",
       "retrievalSettingsNote": "数据源使用「检索」页设置的向量模型和向量库建立索引并检索，所有分身共用。",
       "runtimeTitle": "运行时配置",
@@ -75297,7 +75294,7 @@
       "instructionsPlaceholder": "例如：使用 pnpm，提交前先运行测试。",
       "knowledge": {
         "addFile": "上传文件",
-        "backendHint": "关键词检索无需嵌入模型。语义与混合检索使用已配置的向量后端和嵌入模型（Twin 设置）。",
+        "budgetHint": "未配置嵌入模型时，知识仍按关键词检索。每条消息取多少片段，由共用的检索预算决定。",
         "cancel": "取消",
         "chunkCount": "{count, plural, other {# 个片段}}",
         "confirmRemoveFile": "移除文件",
@@ -75308,6 +75305,7 @@
         "importFailed": "无法导入 {name}。{message}",
         "importing": "正在导入…",
         "listLabel": "知识文件",
+        "openRetrievalSettings": "打开检索设置",
         "pasteNamePlaceholder": "笔记名称（可选）",
         "pastePlaceholder": "粘贴要加入该工作区知识库的文本…",
         "pasteText": "添加粘贴的文本",
@@ -75319,18 +75317,13 @@
         "removeFile": "移除文件",
         "removeFileDescription": "“{name}”及其所有已索引的片段将从该工作区的知识库中移除。粘贴的笔记没有其他副本。",
         "removeFileTitle": "移除此文件？",
-        "retrievalStrategy": "检索策略",
         "status": {
           "indexed": "已索引",
           "outdated": "已过期",
           "pending": "待处理"
         },
-        "strategyHybrid": "语义与关键词",
-        "strategyKeyword": "关键词检索",
-        "strategyVector": "语义检索",
         "summary": "{files, plural, other {# 个文件}} · {chunks, plural, other {# 个片段}}",
-        "title": "知识库",
-        "topK": "每条消息片段数"
+        "title": "知识库"
       },
       "knowledgeAfterCreate": "创建工作区后即可添加知识文件。",
       "listLabel": "工作区",

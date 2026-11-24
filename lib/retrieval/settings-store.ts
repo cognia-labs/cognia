@@ -18,7 +18,11 @@ import { getDb } from "@/lib/db/schema"
 import { isTauri } from "@/lib/tauri"
 import { createKeyringStore } from "@/lib/credentials/keyring-store"
 import { useVectorStore, type VectorSettings } from "@/stores/vector/vector-store"
-import { DEFAULT_RETRIEVAL_SETTINGS, type RetrievalSettings } from "@/types/retrieval/settings"
+import {
+  DEFAULT_RETRIEVAL_SETTINGS,
+  normalizeRetrievalBudget,
+  type RetrievalSettings,
+} from "@/types/retrieval/settings"
 import { retrievalProfileFingerprint } from "./fingerprint"
 import { enqueueRetrievalReindex } from "./reindex"
 import { persistRetrievalVectorCredentials } from "./vector-credentials"
@@ -82,6 +86,7 @@ function defaults(): RetrievalSettings {
     embedding: { ...DEFAULT_RETRIEVAL_SETTINGS.embedding },
     reranker: { ...DEFAULT_RETRIEVAL_SETTINGS.reranker },
     queryExpansion: { ...DEFAULT_RETRIEVAL_SETTINGS.queryExpansion },
+    budget: { ...DEFAULT_RETRIEVAL_SETTINGS.budget },
   }
 }
 
@@ -93,6 +98,7 @@ function withDefaults(payload: Partial<RetrievalSettings>): RetrievalSettings {
     embedding: { ...base.embedding, ...payload.embedding },
     reranker: { ...base.reranker, ...payload.reranker },
     queryExpansion: { ...base.queryExpansion, ...payload.queryExpansion },
+    budget: normalizeRetrievalBudget(payload.budget),
   }
 }
 
@@ -144,7 +150,7 @@ export async function saveRetrievalSettings(
   const fingerprint = retrievalProfileFingerprint(payload)
   const row: RetrievalSettingsRow = {
     id: RETRIEVAL_SETTINGS_ROW_ID,
-    payload: stripInlineSecrets(payload),
+    payload: stripInlineSecrets({ ...payload, budget: normalizeRetrievalBudget(payload.budget) }),
     ...(Object.keys(secretRefs).length > 0 ? { secretRefs } : {}),
     indexFingerprint: fingerprint,
   }

@@ -15,11 +15,10 @@ import { revealArtifactInWorkspace } from "@/lib/artifacts/reveal"
 import {
   applySdkEvent,
   extractUsage,
-  mergeAgentKnowledgeSourcesIntoLastAssistant,
   mergeMemorySourcesIntoLastAssistant,
   mergeProjectClaimSourcesIntoLastAssistant,
   mergeProjectHistorySourcesIntoLastAssistant,
-  mergeProjectKnowledgeSourcesIntoLastAssistant,
+  mergeRetrievalSourcesIntoLastAssistant,
   mergeTwinSourcesIntoLastAssistant,
   mergeWebSearchSourcesIntoLastAssistant,
 } from "@/lib/chat/sdk-message-adapter"
@@ -1522,28 +1521,12 @@ export async function handleEvent(
           )
           if (withHistory !== nextMessages) nextMessages = withHistory
         }
-        const projectKnowledgeCtx = contextSourcesOf(
-          last?.options.contextSources,
-          "project-knowledge.retrieval"
+        // The workspace and knowledge-base excerpts of the turn's one search.
+        const withRetrieval = mergeRetrievalSourcesIntoLastAssistant(
+          nextMessages,
+          contextSourcesOf(last?.options.contextSources, "retrieval.search")
         )
-        if (projectKnowledgeCtx) {
-          const withProjectKnowledge = mergeProjectKnowledgeSourcesIntoLastAssistant(
-            nextMessages,
-            projectKnowledgeCtx
-          )
-          if (withProjectKnowledge !== nextMessages) nextMessages = withProjectKnowledge
-        }
-        const agentKnowledgeCtx = contextSourcesOf(
-          last?.options.contextSources,
-          "knowledge-base.retrieval"
-        )
-        if (agentKnowledgeCtx) {
-          const withAgentKnowledge = mergeAgentKnowledgeSourcesIntoLastAssistant(
-            nextMessages,
-            agentKnowledgeCtx
-          )
-          if (withAgentKnowledge !== nextMessages) nextMessages = withAgentKnowledge
-        }
+        if (withRetrieval !== nextMessages) nextMessages = withRetrieval
         const completedAt = Date.now()
         const startedAt = behaviorTurnStartedAt.get(sessionId)
         const result = sdkResult as { duration_ms?: number; subtype?: string } | undefined

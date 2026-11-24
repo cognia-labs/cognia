@@ -284,8 +284,6 @@ export interface Project {
    */
   knowledgeSettings?: {
     enableProjectRag?: boolean
-    ragTopK?: number
-    retrievalStrategy?: "vector" | "hybrid" | "keyword"
   }
   /**
    * Per-workspace enablement deltas for globally-defined capabilities —

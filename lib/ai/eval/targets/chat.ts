@@ -455,7 +455,11 @@ export function defaultChatTargetDeps(scope?: EvalPersistenceScope): ChatTargetD
           session: sessionRow,
           character,
           appSettings: appSettings ?? null,
-          ...(twinDeps ? { twinDeps, twinUserMessage: promptText } : {}),
+          // A twin is searched through the shared vector leg when one is
+          // configured, by keyword otherwise.
+          ...(character.twinId
+            ? { ...(twinDeps ? { twinDeps } : {}), twinUserMessage: promptText }
+            : {}),
         })
         assertActive()
         const result = await runner.runAndCaptureAssistantReply(session.id, prompt, sendOptions, {

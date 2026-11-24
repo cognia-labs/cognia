@@ -10,7 +10,6 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { ClampedNumberInput } from "@/components/settings/common/clamped-number-input"
 import { useSettingDraft } from "@/hooks/settings/use-setting-draft"
 import { useSettingsStore } from "@/stores/settings"
@@ -271,27 +270,6 @@ export function KnowledgeBaseManager({ knowledgeBases }: { knowledgeBases: Knowl
           />
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1">
-            <Label htmlFor="knowledge-reading-strategy">{t("reading.retrievalStrategy")}</Label>
-            <NativeSelect
-              id="knowledge-reading-strategy"
-              data-testid="knowledge-reading-strategy"
-              value={reading.retrievalStrategy}
-              onChange={(event) =>
-                void saveReading({
-                  retrievalStrategy: event.target
-                    .value as KnowledgeReadingSettings["retrievalStrategy"],
-                })
-              }
-              wrapperClassName="w-full"
-            >
-              {(["vector", "hybrid", "keyword"] as const).map((strategy) => (
-                <NativeSelectOption key={strategy} value={strategy}>
-                  {t(`reading.strategies.${strategy}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </div>
           {Object.entries(KNOWLEDGE_READING_BOUNDS).map(([key, [min, max]]) => {
             const field = key as keyof typeof KNOWLEDGE_READING_BOUNDS
             const id = `knowledge-reading-${field}`

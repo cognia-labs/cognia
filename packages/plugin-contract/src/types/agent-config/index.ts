@@ -2505,9 +2505,6 @@ export type ExternalAgentModelChoice =
 /** Layered, opt-in progressive document reading; original text is always the evidence. */
 export interface KnowledgeReadingSettings {
   enabled: boolean
-  retrievalStrategy: "vector" | "hybrid" | "keyword"
-  topKPerBase: number
-  ragTokenBudget: number
   maxCalls: number
   maxReadChars: number
   totalReadChars: number
@@ -7153,8 +7150,6 @@ export interface Character {
     ragTopK?: number
     enableStyleFewShot?: boolean
     styleSamplesK?: number
-    enableHybrid?: boolean
-    hybridKeywordWeight?: number
     enableQueryExpansion?: boolean
     enableCorrectiveFilter?: boolean
     correctiveMinKeep?: number

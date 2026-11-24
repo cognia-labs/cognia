@@ -1,7 +1,6 @@
 import { getKnowledgeBaseSourcesByIds } from "@/lib/db/knowledge-bases"
 import { getDb } from "@/lib/db/schema"
 import { runGenerationSwap } from "@/lib/retrieval/ingest/generation-ingest"
-import { knowledgeBaseVectorCollectionName } from "@/lib/knowledge-base/runtime/retrieve"
 import { ensureCollectionDimensionCompatible } from "@cognia/vector/dimension-guard"
 import { documentContentHash } from "@cognia/document/document-structure"
 import type { IVectorStore } from "@cognia/vector/store"
@@ -46,6 +45,11 @@ export interface PersistKnowledgeBaseChunksInput {
 }
 
 /** The retrieval corpus one source indexes into. */
+/** The vector collection name a base's generations extend with `__<generation>`. */
+export function knowledgeBaseVectorCollectionName(knowledgeBaseId: string): string {
+  return `cognia_kb_${knowledgeBaseId}`
+}
+
 export const KNOWLEDGE_BASE_CORPUS_PREFIX = "knowledge_base:"
 const SOURCE_SEPARATOR = ":source:"
 

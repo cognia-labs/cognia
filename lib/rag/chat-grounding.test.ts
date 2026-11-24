@@ -27,7 +27,14 @@ const base: UIMessage[] = [
 describe("attachInteractiveGrounding", () => {
   it("persists exact unsupported-claim offsets after a retrieval-backed chat turn", () => {
     const next = attachInteractiveGrounding(base, {
-      contextSources: { "project-knowledge.retrieval": { retrievedChunks: [], degraded: false } },
+      contextSources: {
+        "retrieval.search": {
+          budget: { limit: 4000, used: 0, truncated: false },
+          degraded: false,
+          reasons: [],
+          project: { retrievedChunks: [], degraded: false },
+        },
+      },
     } as SendOptions)
 
     expect(next).not.toBe(base)
@@ -49,7 +56,14 @@ describe("attachInteractiveGrounding", () => {
 
   it("is idempotent", () => {
     const options = {
-      contextSources: { "project-knowledge.retrieval": { retrievedChunks: [], degraded: false } },
+      contextSources: {
+        "retrieval.search": {
+          budget: { limit: 4000, used: 0, truncated: false },
+          degraded: false,
+          reasons: [],
+          project: { retrievedChunks: [], degraded: false },
+        },
+      },
     } as SendOptions
     const once = attachInteractiveGrounding(base, options)
     expect(attachInteractiveGrounding(once, options)).toBe(once)
@@ -60,20 +74,25 @@ describe("attachInteractiveGrounding", () => {
       "The workspace uses pnpm. Revenue doubled yesterday.",
       {
         contextSources: {
-          "project-knowledge.retrieval": {
-            retrievedChunks: [
-              {
-                projectId: "p",
-                fileId: "package",
-                chunkId: "package-c0",
-                contentHash: "h",
-                charStart: 0,
-                charEnd: 24,
-                content: "The workspace uses pnpm.",
-                score: 1,
-              },
-            ],
+          "retrieval.search": {
+            budget: { limit: 4000, used: 6, truncated: false },
             degraded: false,
+            reasons: [],
+            project: {
+              retrievedChunks: [
+                {
+                  projectId: "p",
+                  fileId: "package",
+                  chunkId: "package-c0",
+                  contentHash: "h",
+                  charStart: 0,
+                  charEnd: 24,
+                  content: "The workspace uses pnpm.",
+                  score: 1,
+                },
+              ],
+              degraded: false,
+            },
           },
         },
       } as SendOptions,
@@ -81,5 +100,39 @@ describe("attachInteractiveGrounding", () => {
     )
 
     expect(result).toMatchObject({ blocked: true, action: "block" })
+  })
+
+  it("grounds against the knowledge-base hits of the same search", () => {
+    const result = groundSendOptionsAnswer(
+      "Refunds take five working days.",
+      {
+        contextSources: {
+          "retrieval.search": {
+            budget: { limit: 4000, used: 6, truncated: false },
+            degraded: false,
+            reasons: [],
+            kb: {
+              retrievedChunks: [
+                {
+                  chunk: {
+                    id: "kb-c0",
+                    sourceId: "refunds",
+                    content: "Refunds take five working days.",
+                  },
+                  score: 1,
+                },
+              ],
+              citations: [],
+              failures: [],
+              budget: { limit: 4000, used: 6, truncated: false },
+              degraded: false,
+            },
+          },
+        },
+      } as unknown as SendOptions,
+      "external_send"
+    )
+
+    expect(result).toMatchObject({ blocked: false })
   })
 })

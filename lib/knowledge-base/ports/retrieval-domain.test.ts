@@ -10,14 +10,27 @@ jest.mock("@/lib/retrieval/ingest/deps", () => ({
   buildRetrievalIngestDeps: jest.fn(async () => ({ vectorBackend: "native" })),
 }))
 
-import { createKnowledgeBase, createKnowledgeBaseSource } from "@/lib/db/knowledge-bases"
+import {
+  createKnowledgeBase,
+  createKnowledgeBaseSource,
+  putKnowledgeBaseChunks,
+} from "@/lib/db/knowledge-bases"
+import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
+import type { ContextTurnContext } from "@/lib/modules/manifest-types"
+import type { KnowledgeBaseChunk } from "@/types/knowledge-base"
 import { ingestKnowledgeBaseSource } from "../ingest/ingest-source"
 import { knowledgeBaseCorpusId, parseKnowledgeBaseCorpusId } from "../ingest/persist"
 import { port } from "./retrieval-domain"
 
 const dbFixture = createDbTestFixture({
-  emptyTables: ["knowledgeBases", "knowledgeBaseSources"],
+  emptyTables: [
+    "knowledgeBases",
+    "knowledgeBaseSources",
+    "knowledgeBaseChunks",
+    "retrievalGenerations",
+    "retrievalActivePointers",
+  ],
 })
 beforeAll(dbFixture.initialize)
 beforeEach(async () => {
@@ -44,6 +57,73 @@ async function seed() {
       fingerprint: `sha256:${id}`,
       now: 2,
     })
+  }
+}
+
+/** One active generation per source, with one chunk each; `s3`'s was indexed by keyword only. */
+async function seedIndexed() {
+  await seed()
+  const db = getDb()
+  const chunks: KnowledgeBaseChunk[] = []
+  for (const [sourceId, knowledgeBaseId, content] of [
+    ["s1", "kb-a", "Refunds take five working days."],
+    ["s2", "kb-b", "Refund requests go to billing."],
+    ["s3", "kb-a", "Shipping is free over fifty."],
+  ] as const) {
+    const generationId = `gen-${sourceId}`
+    const corpusId = `knowledge_base:${knowledgeBaseId}:source:${sourceId}`
+    await db.retrievalGenerations.put({
+      id: generationId,
+      corpusId,
+      domain: "kb",
+      profileFingerprint: sourceId === "s3" ? "keyword" : "native:openai::small::3",
+      status: "active",
+      createdAt: 3,
+      validation: { valid: true, count: 1, contentHash: `hash-${sourceId}` },
+    })
+    await db.retrievalActivePointers.put({
+      corpusId,
+      generationId,
+      domain: "kb",
+      profileFingerprint: "fixture",
+      updatedAt: 3,
+    })
+    chunks.push({
+      id: `chunk-${sourceId}`,
+      knowledgeBaseId,
+      sourceId,
+      generationId,
+      content,
+      contentRedacted: content,
+      charStart: 0,
+      charEnd: content.length,
+      strategy: "paragraph",
+      tokenCount: 6,
+      metadata: { pageNumber: 2 },
+      vectorBackend: "native",
+      vectorCollection: `cognia_kb_${knowledgeBaseId}__${generationId}`,
+      vectorDocId: `doc-${sourceId}`,
+      contentHash: `hash-${sourceId}`,
+      createdAt: 3,
+    } as KnowledgeBaseChunk)
+  }
+  await putKnowledgeBaseChunks(chunks)
+}
+
+function turn(fields: Partial<ContextTurnContext> = {}): ContextTurnContext {
+  return {
+    session: { id: "s" } as ContextTurnContext["session"],
+    agent: { knowledgeBaseIds: ["kb-a"] } as ContextTurnContext["agent"],
+    settings: null,
+    activeGoal: null,
+    prompts: { snapshot: null, context: {} },
+    host: "desktop",
+    activeProject: null,
+    query: { text: "refunds", embedding: null },
+    hostDeps: {},
+    grant: null,
+    kernelRetrieval: { identityTexts: [] },
+    ...fields,
   }
 }
 
@@ -106,5 +186,103 @@ describe("the knowledge base retrieval domain", () => {
     await expect(
       port.rebuildCorpus("knowledge_base:kb-a:source:s1", new AbortController().signal)
     ).rejects.toThrow("cancelled")
+  })
+})
+
+describe("knowledge base search rows", () => {
+  it("hands over the active chunks of the scope's bases, with vectors only where they were built", async () => {
+    await seedIndexed()
+    const { rows, generationKey } = await port.searchRows({ knowledgeBaseIds: ["kb-a"] })
+    expect(rows.map((row) => [row.id, row.sourceId, row.vectorCollection])).toEqual(
+      expect.arrayContaining([
+        ["doc-s1", "s1", "cognia_kb_kb-a__gen-s1"],
+        ["doc-s3", "s3", undefined],
+      ])
+    )
+    expect(rows).toHaveLength(2)
+    expect(rows.find((row) => row.id === "doc-s1")).toMatchObject({
+      keywordText: "Refunds take five working days.",
+      tokenCount: 6,
+      citation: { sourceRevision: "gen-s1", startOffset: 0, endOffset: 31 },
+    })
+    expect(generationKey).toContain("kb-a")
+  })
+
+  it("leaves out sources the scope refuses, and keys the rows by what it let through", async () => {
+    await seedIndexed()
+    const all = await port.searchRows({ knowledgeBaseIds: ["kb-a"] })
+    const narrowed = await port.searchRows({
+      knowledgeBaseIds: ["kb-a"],
+      authorizeSource: (source) => source.id !== "s3",
+    })
+    expect(narrowed.rows.map((row) => row.sourceId)).toEqual(["s1"])
+    expect(narrowed.generationKey).not.toBe(all.generationKey)
+  })
+
+  it("reads a pinned revision instead of the active one", async () => {
+    await seedIndexed()
+    const { rows } = await port.searchRows({
+      knowledgeBaseIds: ["kb-a"],
+      revisionBindings: { "kb-a": ["gen-s3"] },
+    })
+    expect(rows.map((row) => row.sourceId)).toEqual(["s3"])
+  })
+})
+
+describe("knowledge base turn injection", () => {
+  it("reads the agent's bases within the caller's ceiling, and nothing without one", () => {
+    expect(port.turnScope(turn())).toMatchObject({ knowledgeBaseIds: ["kb-a"] })
+    expect(
+      port.turnScope(turn({ hostDeps: { knowledgeAccess: { allowedKnowledgeBaseIds: ["kb-b"] } } }))
+    ).toBeNull()
+    expect(port.turnScope(turn({ agent: null }))).toBeNull()
+  })
+
+  it("labels hits library / document and cites them, reporting a failed collection by its base", async () => {
+    await seedIndexed()
+    const { rows } = await port.searchRows({ knowledgeBaseIds: ["kb-a", "kb-b"] })
+    const hits = rows.map((row, index) => ({ row, score: 1 - index / 10 }))
+    const { labels, sources } = await port.present(
+      hits,
+      { knowledgeBaseIds: ["kb-a", "kb-b"] },
+      {
+        failures: [
+          {
+            domain: "kb",
+            collection: "cognia_kb_kb-b__gen-s2",
+            reason: "dimension-mismatch",
+          },
+        ],
+        degraded: true,
+        budget: { limit: 100, used: 18, truncated: false },
+      }
+    )
+    expect(labels.get("doc-s1")).toBe("A / s1")
+    expect(labels.get("doc-s2")).toBe("B / s2")
+    expect(sources.citations.find((citation) => citation.sourceId === "s1")).toMatchObject({
+      scope: "agent-knowledge-base",
+      knowledgeBaseName: "A",
+      chunkId: "chunk-s1",
+      generationId: "gen-s1",
+      pageNumber: 2,
+    })
+    expect(sources.retrievedChunks).toHaveLength(3)
+    expect(sources.failures).toEqual([
+      { knowledgeBaseId: "kb-b", reason: "dimension-mismatch", rebuildRequired: true },
+    ])
+    expect(sources).toMatchObject({ degraded: true, budget: { limit: 100, used: 18 } })
+  })
+
+  it("leaves out a hit whose document title leaks PII", async () => {
+    await seedIndexed()
+    await getDb().knowledgeBaseSources.update("s1", { title: "jane.doe@example.com notes" })
+    const { rows } = await port.searchRows({ knowledgeBaseIds: ["kb-a"] })
+    const { labels, sources } = await port.present(
+      rows.map((row) => ({ row, score: 1 })),
+      { knowledgeBaseIds: ["kb-a"] },
+      { failures: [], degraded: false, budget: { limit: 100, used: 12, truncated: false } }
+    )
+    expect([...labels.keys()]).toEqual(["doc-s3"])
+    expect(sources.citations.map((citation) => citation.sourceId)).toEqual(["s3"])
   })
 })

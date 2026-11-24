@@ -66,11 +66,30 @@ export interface RetrievalQueryExpansionSettings {
   model?: RetrievalModelChoice
 }
 
+/**
+ * How much the turn's automatic retrieval may add to the prompt. Workspace
+ * knowledge and the agent's knowledge bases share it: one ranking, one
+ * budget (ADR-0115 §12, D7).
+ */
+export interface RetrievalBudgetSettings {
+  /** The most excerpts a turn injects. */
+  topK: number
+  /** The most tokens the excerpts may take together. */
+  tokenBudget: number
+}
+
+/** The range each budget field is clamped to on read and save. */
+export const RETRIEVAL_BUDGET_BOUNDS = {
+  topK: [1, 50],
+  tokenBudget: [200, 32_000],
+} as const satisfies Record<keyof RetrievalBudgetSettings, readonly [number, number]>
+
 export interface RetrievalSettings {
   storage: RetrievalStorageConfig
   embedding: RetrievalEmbeddingSettings
   reranker: RetrievalRerankSettings
   queryExpansion: RetrievalQueryExpansionSettings
+  budget: RetrievalBudgetSettings
 }
 
 export const DEFAULT_RETRIEVAL_SETTINGS: RetrievalSettings = {
@@ -78,4 +97,19 @@ export const DEFAULT_RETRIEVAL_SETTINGS: RetrievalSettings = {
   embedding: { provider: "openai", model: "text-embedding-3-small", apiKey: "" },
   reranker: { enabled: false },
   queryExpansion: { enabled: false, strategy: "hyde" },
+  budget: { topK: 8, tokenBudget: 4_000 },
+}
+
+/** A budget with every field a whole number inside its bounds; the default fills a gap. */
+export function normalizeRetrievalBudget(
+  budget: Partial<RetrievalBudgetSettings> | undefined
+): RetrievalBudgetSettings {
+  const normalized = { ...DEFAULT_RETRIEVAL_SETTINGS.budget }
+  for (const key of Object.keys(RETRIEVAL_BUDGET_BOUNDS) as Array<keyof RetrievalBudgetSettings>) {
+    const value = budget?.[key]
+    if (typeof value !== "number" || !Number.isFinite(value)) continue
+    const [min, max] = RETRIEVAL_BUDGET_BOUNDS[key]
+    normalized[key] = Math.min(max, Math.max(min, Math.floor(value)))
+  }
+  return normalized
 }

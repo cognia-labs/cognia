@@ -186,7 +186,7 @@ Each backend has its own implementation; `fromSettings(settings)` reads the user
 
 ## Settings
 
-The backend is part of the shared retrieval profile in **Settings → Retrieval** (`/settings?section=retrieval`, Capabilities group, after Memory). The section is `components/retrieval/retrieval-settings-section.tsx`, registered by the retrieval module's UI manifest `components/retrieval/module.ui.ts`. It holds four blocks, typed as `RetrievalSettings` in `types/retrieval/settings.ts`:
+The backend is part of the shared retrieval profile in **Settings → Retrieval** (`/settings?section=retrieval`, Capabilities group, after Memory). The section is `components/retrieval/retrieval-settings-section.tsx`, registered by the retrieval module's UI manifest `components/retrieval/module.ui.ts`. It holds five blocks, typed as `RetrievalSettings` in `types/retrieval/settings.ts`:
 
 | Block | Field | What it sets |
 | ----- | ----- | ------------ |
@@ -194,6 +194,7 @@ The backend is part of the shared retrieval profile in **Settings → Retrieval*
 | Vector store | `storage` | `vectorBackend` plus the chosen backend's connection fields (`components/retrieval/vector-backend-fields.tsx`). Desktop only; native also shows the data folder and a guarded reset. |
 | Rerank | `reranker` | `enabled` and an optional `model` picked from the configured providers (`lib/retrieval/models.ts`). Without a model the key-free lexical scorer runs. |
 | Query expansion | `queryExpansion` | `enabled`, `strategy` (`hyde` / `stepback`) and an optional `model`. Without a model only heuristic synonym expansion runs. |
+| Budget | `budget` | `topK` (1–50, default 8) and `tokenBudget` (200–32 000 tokens, default 4 000): how many excerpts the turn's search injects and how many tokens they may take (`RETRIEVAL_BUDGET_BOUNDS`, clamped on read and save). Workspace knowledge and knowledge bases share it; the twin keeps its own `ragTopK`. |
 
 The settings are one row of the Dexie `settings` table under the id `retrieval-runtime` (`lib/retrieval/settings-store.ts`), beside the app settings row. Keys never stay in the row: each is written to the `retrieval-runtime` keyring namespace and the row keeps only the reference; a key found inline in a stored row is ignored.
 
@@ -204,6 +205,12 @@ The settings are one row of the Dexie `settings` table under the id `retrieval-r
 Every domain's ingest always writes keyword (BM25) rows. Vectors are added only when an embedding model is ready and the vector backend is complete (`buildRetrievalRuntime` in `lib/retrieval/runtime.ts`; ingest takes its deps from `buildRetrievalIngestDeps` in `lib/retrieval/ingest/deps.ts`). Until then `vector` is absent and `vectorUnavailable.reason` says why: `embedding-not-configured`, `incomplete-storage`, or `adapter-unavailable`. Workspace knowledge and knowledge-base imports redact PII only when vectors go to a non-native store (a local `native` backend and a keyword-only index keep the original text); the twin redacts every source at ingest.
 
 Kernel callers reach the vector leg through the `retrieval-runtime` port (`types/modules/ports/retrieval-runtime.ts`: `vectorDeps()`, `embedQuery()`); module code calls `tryBuildRetrievalVectorDeps()` directly. Both return `undefined` while the vector leg is not configured and never throw.
+
+## The turn's search
+
+Every domain is searched by one function, `searchRetrieval` (`lib/retrieval/search.ts`), on the shared kernel. Each `retrieval-domain` member hands over the rows of its scope (`searchRows`: the active generation, already authorized; ids namespaced by domain); the search builds one BM25 index over their union (cached by the domains' generation keys), adds the vector lane for every collection that matches the query's dimensions, fuses the lanes with RRF, re-scores the pool with the configured reranker, keeps the top-K within the token budget, and lets the heuristic grader drop what stays weak. A collection built with another model is skipped and reported; the others still answer. Keyword-only is a configured mode, not a degradation.
+
+Workspace knowledge and the agent's knowledge bases are retrieved together every turn by the retrieval module's `search` context contribution (`lib/retrieval/context.ts`): a turn section in the `retrieval` prompt slot with a 15 s deadline. Each injected member says what its domain reads this turn (`turnScope`: the run's workspace files, the agent's knowledge bases narrowed by the grant and the caller's ceiling) and how its hits are labelled and reported (`present`). The section is one ranking under the shared budget, with a row that leaks PII left out, and its sources are reported as `contextSources["retrieval.search"]` (`types/retrieval/context-sources.ts`), one entry per domain plus the budget and the degrade reasons; chat grounding, compaction and the assistant message's sources part read them there. The twin is not injected here: it is searched by its own identity section (see [Twin runtime](../subsystems/employee-twin/runtime)).
 
 ## Rebuild on profile change
 
@@ -224,7 +231,7 @@ The corpora come from the `retrieval-domain` collection port (`types/modules/por
 
 The twin member calls `rebuildTwinIndex` (`lib/twin/lifecycle.ts`): it cancels the twin's active ingest jobs, drops every collection its chunks point at (plus `cognia_twin_{twinId}`), deletes the chunk rows, resets live sources to `pending`, drops cached style-sample vectors, clears `Twin.embeddingIndex`, and queues one ingest job that the twin worker runs under the current settings. Until it finishes the twin has no index and answers without retrieved context.
 
-**Twin index record.** Ingest still records which model built a twin's vectors in `Twin.embeddingIndex` (`${provider}::${model}::${dimensions}`, `lib/twin/runtime/twin-embedding.ts`), because same-dimension models (cohere / mistral / voyage / bedrock are all 1024-dim) would otherwise return wrong neighbours. When the record names another model than the retrieval embedding, retrieval (`applyTwinContext`) degrades with `rebuild-required: …` (twin RAG skipped, style few-shot falls back to token overlap) and an ingest job that would mix two models fails without retry. The agent editor reads the same state through `getTwinEmbeddingStatus(twinId)` in `lib/twin/runtime/twin-embedding-status.ts`.
+**Twin index record.** Ingest still records which model built a twin's vectors in `Twin.embeddingIndex` (`${provider}::${model}::${dimensions}`, `lib/twin/runtime/twin-embedding.ts`), because same-dimension models (cohere / mistral / voyage / bedrock are all 1024-dim) would otherwise return wrong neighbours. When the record names another model than the retrieval embedding, retrieval (`applyTwinContext`) searches the twin by keyword only and degrades with `rebuild-required: …` (style few-shot falls back to token overlap) and an ingest job that would mix two models fails without retry. The agent editor reads the same state through `getTwinEmbeddingStatus(twinId)` in `lib/twin/runtime/twin-embedding-status.ts`.
 
 ## Performance notes
 

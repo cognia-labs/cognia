@@ -2,7 +2,7 @@
 import "fake-indexeddb/auto"
 
 import { createDbTestFixture } from "./test-fixture"
-import { cancelJob, createTwinJob, getTwinJob, pauseJob } from "./twin-jobs"
+import { cancelJob, claimNextQueuedJob, createTwinJob, getTwinJob, pauseJob } from "./twin-jobs"
 import {
   __resetActiveTwinJobsForTesting,
   isTwinJobInterrupted,
@@ -44,4 +44,21 @@ it("updates an inactive job when it is cancelled", async () => {
     phase: "cancelled",
     errorMessage: "[USER_CANCELLED] user request",
   })
+})
+
+it("claims only the kinds asked for, leaving the others queued", async () => {
+  const distill = await createTwinJob({
+    twinId: "twin-1",
+    kind: "distill",
+    sourceIds: [],
+    queuedAt: 1,
+  })
+  const ingest = await createTwinJob({ twinId: "twin-1", kind: "ingest", sourceIds: [], queuedAt: 2 })
+
+  // A worker without a distill model claims the newer ingest, not the older distill.
+  expect(await claimNextQueuedJob("twin-1", 10, ["ingest"])).toMatchObject({ id: ingest.id })
+  expect(await getTwinJob(distill.id)).toMatchObject({ status: "queued" })
+  expect(await claimNextQueuedJob("twin-1", 10, ["ingest"])).toBeUndefined()
+  // Without a filter every kind is claimable, oldest first.
+  expect(await claimNextQueuedJob("twin-1", 10)).toMatchObject({ id: distill.id })
 })

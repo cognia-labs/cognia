@@ -1,9 +1,11 @@
 import { defineHostModule } from "@/lib/modules/define"
 
 // Reusable knowledge bases an agent binds (independent of any project or
-// Twin): ingest, revisions, retrieval, and progressive reading. The turn's
-// retrieved excerpts and the conversation's reading scope are its context
-// contributions; the `knowledge_*` reads are its tool contribution.
+// Twin): ingest, revisions, retrieval, and progressive reading. The
+// conversation's reading scope is its context contribution; the turn's
+// retrieved excerpts come from the retrieval module's search over its
+// `retrieval-domain` member; the `knowledge_*` reads are its tool
+// contribution.
 export default defineHostModule({
   id: "knowledge-base",
   kind: "module",
@@ -11,14 +13,15 @@ export default defineHostModule({
   acceptance: { realSmoke: "pending" },
   dependsOn: ["retrieval", "workflow"],
   // Ingest and revisions for the settings manager and workflow apps; the
-  // reader, its settings and the captured scope for nested dispatch, the
-  // workflow knowledge node and the plugin project API.
+  // reader, its settings and the captured scope for nested dispatch and the
+  // plugin project API; explicit retrieval for the structured-reading
+  // evaluation.
   api: [
     "lib/knowledge-base/ingest/ingest-source.ts",
     "lib/knowledge-base/ingest/persist.ts",
     "lib/knowledge-base/revisions.ts",
-    "lib/knowledge-base/runtime/apply-agent-knowledge-context.ts",
     "lib/knowledge-base/runtime/progressive-reading.ts",
+    "lib/knowledge-base/runtime/retrieve.ts",
     "lib/knowledge-base/runtime/reading-settings.ts",
     "lib/knowledge-base/runtime/session-reader.ts",
   ],
@@ -34,7 +37,7 @@ export default defineHostModule({
     },
     load: () => import("./agent-tools"),
   },
-  // The reading scope (session state, no text) and the retrieved excerpts.
+  // The reading scope (session state, no text).
   context: { load: () => import("./context") },
   // Pinning a workflow deployment to index generations, which the workflow
   // engine asks for through a port rather than importing the knowledge base.

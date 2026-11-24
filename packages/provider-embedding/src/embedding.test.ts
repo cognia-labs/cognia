@@ -14,14 +14,10 @@ import {
   generateEmbeddings,
   generateEmbeddingsBatched,
   cosineSimilarity,
-  euclideanDistance,
   createEmbeddingCache,
   defaultEmbeddingModels,
   embeddingDimensions,
   getEmbeddingDimension,
-  findMostSimilar,
-  normalizeEmbedding,
-  averageEmbeddings,
   VOYAGE_EMBEDDING_BASE_URL,
   type EmbeddingConfig,
   type EmbeddingProviderName,
@@ -134,102 +130,6 @@ describe("embedding", () => {
     it("should return -1 for opposite vectors", () => {
       const result = cosineSimilarity([1, 0, 0], [-1, 0, 0])
       expect(result).toBeCloseTo(-1, 5)
-    })
-  })
-
-  describe("euclideanDistance", () => {
-    it("should calculate euclidean distance correctly", () => {
-      const result = euclideanDistance([0, 0, 0], [3, 4, 0])
-      expect(result).toBeCloseTo(5, 5)
-    })
-
-    it("should return 0 for identical vectors", () => {
-      const result = euclideanDistance([1, 2, 3], [1, 2, 3])
-      expect(result).toBeCloseTo(0, 5)
-    })
-
-    it("should throw for mismatched lengths", () => {
-      expect(() => euclideanDistance([1, 2], [1, 2, 3])).toThrow()
-    })
-  })
-
-  describe("findMostSimilar", () => {
-    it("should find most similar embeddings", () => {
-      const query = [1, 0, 0]
-      const candidates = [
-        { id: "a", embedding: [1, 0, 0] },
-        { id: "b", embedding: [0, 1, 0] },
-        { id: "c", embedding: [0.9, 0.1, 0] },
-      ]
-
-      const results = findMostSimilar(query, candidates, { topK: 2 })
-
-      expect(results[0].id).toBe("a")
-      expect(results[0].score).toBeCloseTo(1, 5)
-      expect(results.length).toBe(2)
-    })
-
-    it("should filter by threshold", () => {
-      const query = [1, 0, 0]
-      const candidates = [
-        { id: "a", embedding: [1, 0, 0] },
-        { id: "b", embedding: [0, 1, 0] },
-      ]
-
-      const results = findMostSimilar(query, candidates, { threshold: 0.9 })
-
-      expect(results.length).toBe(1)
-      expect(results[0].id).toBe("a")
-    })
-
-    it("supports default options and euclidean scoring", () => {
-      const results = findMostSimilar(
-        [0, 0],
-        [
-          { id: "near", embedding: [1, 0] },
-          { id: "far", embedding: [3, 4] },
-        ],
-        { metric: "euclidean" }
-      )
-
-      expect(results.map((result) => result.id)).toEqual(["near", "far"])
-      expect(findMostSimilar([1], [{ id: "only", embedding: [1] }])).toEqual([
-        { id: "only", score: 1 },
-      ])
-    })
-  })
-
-  describe("normalizeEmbedding", () => {
-    it("should normalize embedding to unit length", () => {
-      const result = normalizeEmbedding([3, 4, 0])
-      const magnitude = Math.sqrt(result.reduce((sum, v) => sum + v * v, 0))
-      expect(magnitude).toBeCloseTo(1, 5)
-    })
-
-    it("should handle zero vector", () => {
-      const result = normalizeEmbedding([0, 0, 0])
-      expect(result).toEqual([0, 0, 0])
-    })
-  })
-
-  describe("averageEmbeddings", () => {
-    it("should average multiple embeddings", () => {
-      const result = averageEmbeddings([
-        [1, 2],
-        [3, 4],
-        [5, 6],
-      ])
-      expect(result).toEqual([3, 4])
-    })
-
-    it("should throw for empty array", () => {
-      expect(() => averageEmbeddings([])).toThrow()
-    })
-
-    it("should throw when embeddings have different dimensions", () => {
-      expect(() => averageEmbeddings([[1, 2], [3]])).toThrow(
-        "All embeddings must have the same length"
-      )
     })
   })
 

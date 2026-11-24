@@ -46,7 +46,7 @@ describe("injectTwinContext", () => {
     expect(readTwinInjectLog()).toHaveLength(0)
   })
 
-  it("returns the base prompt when the twin runtime is not configured", async () => {
+  it("injects the twin by keyword when no vector leg is configured", async () => {
     const character = await createCharacter({
       name: "Twinned",
       systemPrompt: "Original",
@@ -58,18 +58,17 @@ describe("injectTwinContext", () => {
       baseSystemPrompt: "Original",
       source: "test:source",
     })
-    expect(result.applied).toBe(false)
-    expect(result.systemPrompt).toBe("Original")
-    // The log captures the degraded attempt so users can see "tried but
-    // runtime was unavailable".
+    // No embedding model: the twin still speaks, its chunks searched by keyword.
+    expect(result.applied).toBe(true)
+    expect(result.systemPrompt).toContain("You are Twinned.")
     const log = readTwinInjectLog()
     expect(log).toHaveLength(1)
     expect(log[0]).toMatchObject({
       twinId: "twin_a",
       source: "test:source",
-      applied: false,
-      degraded: true,
-      degradedReason: "twin-deps-unavailable",
+      applied: true,
+      degraded: false,
+      chunkCount: 0,
     })
   })
 

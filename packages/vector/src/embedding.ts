@@ -279,26 +279,6 @@ export function calculateSimilarity(a: number[], b: number[]): number {
 }
 
 /**
- * Find most similar embeddings from a collection.
- */
-export function findMostSimilar(
-  queryEmbedding: number[],
-  embeddings: { id: string; embedding: number[] }[],
-  topK: number = 5,
-  threshold: number = 0.5
-): { id: string; similarity: number }[] {
-  const similarities = embeddings.map((item) => ({
-    id: item.id,
-    similarity: calculateSimilarity(queryEmbedding, item.embedding),
-  }))
-
-  return similarities
-    .filter((item) => item.similarity >= threshold)
-    .sort((a, b) => b.similarity - a.similarity)
-    .slice(0, topK)
-}
-
-/**
  * Normalize text for embedding (clean whitespace, etc.).
  */
 export function normalizeTextForEmbedding(text: string): string {

@@ -4,6 +4,7 @@ import { useMemo, useRef, useState } from "react"
 import type { ProjectKnowledgeIngestController } from "@/lib/project-knowledge/wire-ingest"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
+import Link from "next/link"
 import { FileTextIcon, RefreshCwIcon, Trash2Icon, UploadIcon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -22,9 +23,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Spinner } from "@/components/ui/spinner"
-import { ClampedNumberInput } from "@/components/settings/common/clamped-number-input"
 import { StatusBadge } from "@/components/status-badge"
 import { processDocumentAsync } from "@cognia/document/document-processor"
 import { DEFAULT_DOCUMENT_LIMITS } from "@cognia/document/limits"
@@ -45,6 +44,9 @@ import { createProjectKnowledgeIngestController } from "@/lib/project-knowledge/
 import { resolveProjectKnowledgeSettings } from "@/types/project-knowledge"
 import type { KnowledgeFile, Project } from "@/types"
 
+/** How many excerpts a turn takes, and how they rank, is the shared retrieval budget. */
+const RETRIEVAL_SETTINGS_HREF = "/settings?section=retrieval"
+
 interface Props {
   project: Project
 }
@@ -56,7 +58,7 @@ const KNOWLEDGE_FILE_ACCEPT = getDocumentAcceptString("knowledge-base")
  * RAG). Lists each `KnowledgeFile` with a live ingest-status badge derived from
  * the `projectChunks` table, supports adding files (upload text-readable files or
  * paste text), removing, and manual reindex. Also exposes the per-project RAG
- * toggle + topK.
+ * toggle; how many excerpts a turn takes is the shared retrieval budget.
  */
 export function WorkspaceKnowledgeSection({ project }: Props) {
   const t = useTranslations("workspace.manage.knowledge")
@@ -249,15 +251,6 @@ export function WorkspaceKnowledgeSection({ project }: Props) {
       knowledgeSettings: { ...project.knowledgeSettings, enableProjectRag: enabled },
     })
   }
-  const setTopK = (value: number) => {
-    if (!Number.isFinite(value)) return
-    updateProject(project.id, {
-      knowledgeSettings: {
-        ...project.knowledgeSettings,
-        ragTopK: Math.min(50, Math.max(1, Math.floor(value))),
-      },
-    })
-  }
 
   return (
     <div className="space-y-3">
@@ -395,44 +388,12 @@ export function WorkspaceKnowledgeSection({ project }: Props) {
           onCheckedChange={setEnabled}
         />
       </div>
-      <div className="flex items-center justify-between gap-2">
-        <Label htmlFor="project-rag-topk" className="text-xs font-normal text-muted-foreground">
-          {t("topK")}
-        </Label>
-        <ClampedNumberInput
-          id="project-rag-topk"
-          aria-label={t("topK")}
-          min={1}
-          max={50}
-          integer
-          value={settings.ragTopK}
-          onCommit={setTopK}
-          className="h-7 w-20 text-xs"
-        />
-      </div>
-      <div className="flex items-center justify-between gap-2">
-        <Label htmlFor="project-rag-strategy" className="text-xs font-normal text-muted-foreground">
-          {t("retrievalStrategy")}
-        </Label>
-        <NativeSelect
-          id="project-rag-strategy"
-          aria-label={t("retrievalStrategy")}
-          value={settings.retrievalStrategy}
-          className="h-7 text-xs"
-          onChange={(event) => {
-            const strategy = event.target.value
-            if (strategy !== "vector" && strategy !== "hybrid" && strategy !== "keyword") return
-            updateProject(project.id, {
-              knowledgeSettings: { ...project.knowledgeSettings, retrievalStrategy: strategy },
-            })
-          }}
-        >
-          <NativeSelectOption value="vector">{t("strategyVector")}</NativeSelectOption>
-          <NativeSelectOption value="hybrid">{t("strategyHybrid")}</NativeSelectOption>
-          <NativeSelectOption value="keyword">{t("strategyKeyword")}</NativeSelectOption>
-        </NativeSelect>
-      </div>
-      <p className="text-[11px] text-muted-foreground">{t("backendHint")}</p>
+      <p className="text-[11px] text-muted-foreground">
+        {t("budgetHint")}{" "}
+        <Link href={RETRIEVAL_SETTINGS_HREF} className="text-foreground underline">
+          {t("openRetrievalSettings")}
+        </Link>
+      </p>
 
       {/*
         Removing a file drops its text and every chunk indexed from it, and a

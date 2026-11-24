@@ -10,7 +10,6 @@ import {
   getIndexedContentHash,
   getProjectChunk,
   getProjectChunksByVectorDocIds,
-  getProjectChunksVersion,
   listProjectChunksByFile,
   listProjectChunksByProject,
   type ProjectChunkDraft,
@@ -97,19 +96,6 @@ describe("project-chunks CRUD", () => {
     expect(await getIndexedContentHash("proj-a", "file-1")).toBeUndefined()
     await createProjectChunk(draft({ fileId: "file-1", contentHash: "h-current" }))
     expect(await getIndexedContentHash("proj-a", "file-1")).toBe("h-current")
-  })
-
-  it("getProjectChunksVersion returns count + newest createdAt", async () => {
-    expect(await getProjectChunksVersion("proj-a")).toEqual({ count: 0, latestCreatedAt: 0 })
-    await createProjectChunk(
-      draft({ vectorDocId: "v0", createdAt: 1000 } as Partial<ProjectChunkDraft>)
-    )
-    await createProjectChunk(
-      draft({ vectorDocId: "v1", createdAt: 5000 } as Partial<ProjectChunkDraft>)
-    )
-    const version = await getProjectChunksVersion("proj-a")
-    expect(version.count).toBe(2)
-    expect(version.latestCreatedAt).toBe(5000)
   })
 
   it("deleteProjectChunk removes a single row", async () => {

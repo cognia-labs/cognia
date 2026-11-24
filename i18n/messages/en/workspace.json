@@ -141,7 +141,6 @@
     "empty": "No workspaces yet",
     "knowledge": {
       "addFile": "Upload files",
-      "backendHint": "Keyword retrieval is available without an embedding model. Semantic and hybrid retrieval use the configured vector backend and embedding model (Twin settings).",
       "chunkCount": "{count, plural, one {# chunk} other {# chunks}}",
       "emptyFile": "No readable text was found in the file.",
       "fileRejected": "The file was refused: its contents do not match its type, or it carries executable content.",
@@ -170,11 +169,8 @@
       },
       "summary": "{files, plural, one {# file} other {# files}} · {chunks, plural, one {# chunk} other {# chunks}}",
       "title": "Knowledge base",
-      "retrievalStrategy": "Retrieval strategy",
-      "strategyVector": "Semantic",
-      "strategyHybrid": "Semantic + keyword",
-      "strategyKeyword": "Keyword",
-      "topK": "Chunks per message"
+      "budgetHint": "Without an embedding model, knowledge is still searched by keyword. How many excerpts a message takes is the shared retrieval budget.",
+      "openRetrievalSettings": "Open retrieval settings"
     },
     "listLabel": "Workspaces",
     "nameLabel": "Name",

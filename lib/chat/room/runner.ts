@@ -49,11 +49,10 @@ import { drainProjectHistoryEvidence } from "@/lib/chat/history-evidence-registr
 import {
   applySdkEvent,
   makeUserMessage,
-  mergeAgentKnowledgeSourcesIntoLastAssistant,
   mergeMemorySourcesIntoLastAssistant,
   mergeProjectClaimSourcesIntoLastAssistant,
   mergeProjectHistorySourcesIntoLastAssistant,
-  mergeProjectKnowledgeSourcesIntoLastAssistant,
+  mergeRetrievalSourcesIntoLastAssistant,
   mergeTwinSourcesIntoLastAssistant,
   mergeWebSearchSourcesIntoLastAssistant,
 } from "@/lib/chat/sdk-message-adapter"
@@ -2112,13 +2111,9 @@ export class RoomRunner {
             tagged,
             drainProjectHistoryEvidence(sub)
           )
-          tagged = mergeProjectKnowledgeSourcesIntoLastAssistant(
+          tagged = mergeRetrievalSourcesIntoLastAssistant(
             tagged,
-            contextSourcesOf(ctx?.options.contextSources, "project-knowledge.retrieval")
-          )
-          tagged = mergeAgentKnowledgeSourcesIntoLastAssistant(
-            tagged,
-            contextSourcesOf(ctx?.options.contextSources, "knowledge-base.retrieval")
+            contextSourcesOf(ctx?.options.contextSources, "retrieval.search")
           )
           tagged = mergeWebSearchSourcesIntoLastAssistant(
             tagged,

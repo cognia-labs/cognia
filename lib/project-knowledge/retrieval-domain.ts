@@ -1,17 +1,27 @@
 /**
- * The workspace knowledge files as a `retrieval-domain` member (ADR-0115
- * §12.4): one corpus per file, rebuilt from the file's stored text when the
- * retrieval profile changes. Keyword rows always; vectors when the current
- * settings have a ready embedding.
+ * The workspace knowledge files as a `retrieval-domain` member (ADR-0115 §12):
+ *
+ * - **Rebuild.** One corpus per file, rebuilt from the file's stored text when
+ *   the retrieval profile changes. Keyword rows always; vectors when the
+ *   current settings have a ready embedding.
+ * - **Search.** The chunks of the files still in the workspace.
+ * - **Turn injection.** A turn reads the run's workspace when it has knowledge
+ *   files and the workspace has Project Knowledge on. Its hits are labelled by
+ *   file name and character range, and reported as
+ *   `contextSources["retrieval.search"].project`.
  */
 
+import { hasNoLeakingPii } from "@cognia/redact"
+import { getProjectChunksByVectorDocIds, listProjectChunksByProject } from "@/lib/db/project-chunks"
 import { getDb } from "@/lib/db/schema"
 import { buildRetrievalIngestDeps } from "@/lib/retrieval/ingest/deps"
-import type { RetrievalDomainPort } from "@/types/modules/ports/retrieval-domain"
+import { rowsGenerationKey, vectorCollectionResolver } from "@/lib/retrieval/search-rows"
+import type { RetrievalInjectedDomainPort } from "@/types/modules/ports/retrieval-domain"
+import { resolveProjectKnowledgeSettings, type ProjectKnowledgeExcerpt } from "@/types/project-knowledge"
 import { ingestKnowledgeFile } from "./ingest/ingest-file"
 import { PROJECT_CORPUS_PREFIX, parseProjectCorpusId, projectCorpusId } from "./ingest/persist"
 
-export const port: RetrievalDomainPort = {
+export const port: RetrievalInjectedDomainPort<"project"> = {
   domain: "project",
   corpusPrefix: PROJECT_CORPUS_PREFIX,
 
@@ -35,5 +45,96 @@ export const port: RetrievalDomainPort = {
     signal.throwIfAborted()
     await ingestKnowledgeFile({ projectId: ids.projectId, file, deps, skipUnchanged: false })
     return { status: "rebuilt", sources: 1, failed: 0 }
+  },
+
+  async searchRows(scope) {
+    const fileIds = new Set(scope.fileIds)
+    const chunks = (await listProjectChunksByProject(scope.projectId)).filter(
+      (chunk) => chunk.projectId === scope.projectId && fileIds.has(chunk.fileId)
+    )
+    const collectionOf = await vectorCollectionResolver(chunks)
+    return {
+      rows: chunks.map((chunk) => ({
+        id: chunk.vectorDocId,
+        sourceId: chunk.fileId,
+        keywordText: chunk.contentRedacted || chunk.content,
+        content: chunk.content,
+        tokenCount: Number.isFinite(chunk.tokenCount)
+          ? chunk.tokenCount
+          : Math.ceil(chunk.content.length / 4),
+        vectorCollection: collectionOf(chunk),
+        citation: {
+          sourceRevision: chunk.generationId ?? chunk.contentHash,
+          startOffset: chunk.charStart,
+          endOffset: chunk.charEnd,
+        },
+      })),
+      generationKey: rowsGenerationKey(
+        `${scope.projectId}:${[...fileIds].sort().join(",")}`,
+        chunks
+      ),
+    }
+  },
+
+  turnScope(ctx) {
+    const project = ctx.activeProject
+    const files = project?.knowledgeBase ?? []
+    if (!project || files.length === 0) return null
+    if (!resolveProjectKnowledgeSettings(project.knowledgeSettings).enableProjectRag) return null
+    return {
+      projectId: project.id,
+      fileIds: files.map((file) => file.id),
+      fileNames: Object.fromEntries(files.map((file) => [file.id, file.name])),
+    }
+  },
+
+  async present(hits, scope, { degraded }) {
+    const chunks = await getProjectChunksByVectorDocIds(hits.map(({ row }) => row.id))
+    const chunkByDocId = new Map(chunks.map((chunk) => [chunk.vectorDocId, chunk]))
+    const excerpts: Array<{ rowId: string; excerpt: ProjectKnowledgeExcerpt }> = []
+    for (const { row, score } of hits) {
+      const chunk = chunkByDocId.get(row.id)
+      if (!chunk || chunk.projectId !== scope.projectId) continue
+      const fileName = scope.fileNames[chunk.fileId]
+      // A file name that leaks PII would leak through the label.
+      if (fileName && !hasNoLeakingPii(fileName)) continue
+      excerpts.push({
+        rowId: row.id,
+        excerpt: {
+          projectId: chunk.projectId,
+          fileId: chunk.fileId,
+          ...(fileName ? { fileName } : {}),
+          chunkId: chunk.id,
+          ...(chunk.generationId ? { generationId: chunk.generationId } : {}),
+          contentHash: chunk.contentHash,
+          charStart: chunk.charStart,
+          charEnd: chunk.charEnd,
+          content: chunk.content,
+          score,
+        },
+      })
+    }
+    // Two files may share a name; their excerpts must still read as distinct.
+    const fileIdsByName = new Map<string, Set<string>>()
+    for (const { excerpt } of excerpts)
+      if (excerpt.fileName)
+        fileIdsByName.set(
+          excerpt.fileName,
+          (fileIdsByName.get(excerpt.fileName) ?? new Set()).add(excerpt.fileId)
+        )
+    const labels = new Map(
+      excerpts.map(({ rowId, excerpt }) => {
+        const name = excerpt.fileName
+          ? (fileIdsByName.get(excerpt.fileName)?.size ?? 0) > 1
+            ? `${excerpt.fileName} (file ${excerpt.fileId})`
+            : excerpt.fileName
+          : `file ${excerpt.fileId}`
+        return [rowId, `${name}, characters ${excerpt.charStart}–${excerpt.charEnd}`] as const
+      })
+    )
+    return {
+      labels,
+      sources: { retrievedChunks: excerpts.map(({ excerpt }) => excerpt), degraded },
+    }
   },
 }

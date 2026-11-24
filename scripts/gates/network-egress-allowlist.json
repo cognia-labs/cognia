@@ -229,12 +229,6 @@
       "note": "The package's inert default, replaced at boot by the host's proxyFetch."
     },
     {
-      "file": "packages/rag/src/runtime-adapters.ts",
-      "kind": "fetch",
-      "reason": "transport-impl",
-      "note": "The package's inert default, replaced at boot by installDesktopNetworkRuntime."
-    },
-    {
       "file": "packages/tts/src/proxy-fetch.ts",
       "kind": "fetch",
       "reason": "transport-impl",

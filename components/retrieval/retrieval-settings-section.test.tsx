@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import { render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 let mockLive: unknown
@@ -163,6 +163,24 @@ describe("RetrievalSettingsSection", () => {
     )
     expect(mockedToast.success).toHaveBeenCalledWith(
       expect.stringContaining("every index is being rebuilt")
+    )
+  })
+
+  it("sets the shared budget of the turn's retrieved knowledge, clamped to its bounds", async () => {
+    const user = userEvent.setup()
+    render(<RetrievalSettingsSection />)
+    const topK = screen.getByLabelText("Excerpts per message")
+    expect(topK).toHaveValue(8)
+    fireEvent.change(topK, { target: { value: "99" } })
+    fireEvent.blur(topK)
+    const tokens = screen.getByLabelText("Token budget")
+    fireEvent.change(tokens, { target: { value: "6000" } })
+    fireEvent.blur(tokens)
+    await user.click(saveButton())
+    await waitFor(() =>
+      expect(mockedSave).toHaveBeenCalledWith(
+        expect.objectContaining({ budget: { topK: 50, tokenBudget: 6000 } })
+      )
     )
   })
 

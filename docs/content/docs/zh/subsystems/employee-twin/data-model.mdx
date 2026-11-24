@@ -107,7 +107,6 @@ twinJobs:    "&id, twinId, status, queuedAt, [twinId+status], [twinId+kind]",
 | `twinSources.[twinId+status]` | "待入队的 pending 源"（`listTwinSourcesByTwinAndStatus`） |
 | `twinSources.[twinId+fingerprint]` | 重新 ingest 去重（`findTwinSourceByFingerprint`，v58） |
 | `twinChunks.[twinId+sourceId]` | 级联删除 + 按源列举 |
-| `twinChunks.[twinId+createdAt]` | BM25 缓存失效签名（`getTwinChunksVersion`） |
 | `twinDrafts.[twinId+status]` | "待审核"队列 |
 | `twinJobs.[twinId+status]` | "进行中"徽标 + 排队任务认领 |
 
@@ -119,7 +118,7 @@ twinJobs:    "&id, twinId, status, queuedAt, [twinId+status], [twinId+kind]",
 | --- | --- |
 | `twins.ts`（325） | `createTwin` · `listTwins` · `renameTwin` · `cloneTwin`（仅元数据）· `archiveTwin` · **`deleteTwin`**（级联，L188）· `backfillTwinRegistryFromUsage`（registry 回填，L290）· `setTwinEmbeddingIndex` / `resetTwinEmbeddingIndex`（索引记录 + 重建重置） |
 | `twin-sources.ts`（114） | `createTwinSource` · `listTwinSourcesByTwinAndStatus` · `listTwinSourcesByTwinAndKind` · **`findTwinSourceByFingerprint`**（L67，去重）· `getTwinSourcesByIds`（bulkGet）· `deleteTwinSource`（级联 chunk） |
-| `twin-chunks.ts`（143） | `bulkCreateTwinChunks` · **`getTwinChunkByVectorDocId`**（L78，RAG 命中 → chunk）· `getTwinChunksByVectorDocIds` · `listTwinChunksByTwin` · **`getTwinChunksVersion`**（L115，BM25 缓存键）· `deleteTwinChunksBySource` |
+| `twin-chunks.ts`（122） | `bulkCreateTwinChunks` · **`getTwinChunkByVectorDocId`**（L79，RAG 命中 → chunk）· `getTwinChunksByVectorDocIds` · `listTwinChunksByTwin`· `deleteTwinChunksBySource` |
 | `twin-profile.ts`（473） | `ensureTwinProfile` · `upsertStyleSamples` / `upsertPlaybooks` / `upsertEntities`（重蒸馏安全、保留 pin）· `backfillStyleSampleEmbeddings` · 供 persona 浏览器用的逐项 `add*` / `update*` / `remove*` / `set*Pinned` |
 | `twin-drafts.ts`（165） | `bulkCreateTwinDrafts` · **`listPendingTwinDraftsSortedByQuality`**（L83）· `markTwinDraftAccepted` / `Rejected` / `Edited` · `updateTwinDraftPayload` |
 | `twin-jobs.ts`（272） | **`claimNextQueuedJob`**（L95，原子）· `updateJobProgress`（lease 续期）· `completeJob` · `failJob` · `requeueJob` · `cancelJob` · `retryDeadLetterJob` |

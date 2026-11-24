@@ -95,7 +95,9 @@ export async function listActiveJobsByTwin(twinId: string): Promise<TwinJob[]> {
  */
 export async function claimNextQueuedJob(
   twinId?: string,
-  now: number = Date.now()
+  now: number = Date.now(),
+  /** Only these kinds: a worker without a distill LLM leaves distill jobs queued. */
+  kinds?: readonly TwinJob["kind"][]
 ): Promise<TwinJob | undefined> {
   const db = getDb()
   return db.transaction("rw", db.twinJobs, async () => {
@@ -113,7 +115,9 @@ export async function claimNextQueuedJob(
     const eligible = [
       ...queued.filter((j) => (j.nextAttemptAt ?? 0) <= now),
       ...stuck.filter((j) => j.leaseExpiresAt !== undefined && j.leaseExpiresAt <= now),
-    ].sort((a, b) => a.queuedAt - b.queuedAt)
+    ]
+      .filter((j) => !kinds || kinds.includes(j.kind))
+      .sort((a, b) => a.queuedAt - b.queuedAt)
     if (eligible.length === 0) return undefined
 
     const oldest = eligible[0]

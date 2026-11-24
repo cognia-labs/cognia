@@ -97,26 +97,17 @@ export async function twinContextGet(
     )
       return { ok: true, ...EMPTY, degraded: true, degradedReason: "personal_history_withheld" }
 
+    // The shared vector leg when one is configured; keyword search otherwise.
     const { tryBuildRetrievalVectorDeps } = await import("@/lib/retrieval/runtime")
     const deps = await tryBuildRetrievalVectorDeps()
-    if (!deps) {
-      return {
-        ok: true,
-        ...EMPTY,
-        degraded: true,
-        degradedReason: "twin runtime not configured (worker disabled or incomplete settings)",
-      }
-    }
 
     const { applyTwinContext } = await import("@/lib/twin/runtime/apply-twin-context")
     const result = await applyTwinContext({
       character,
       userMessage: message,
       ...(typeof req.sessionId === "string" && req.sessionId ? { sessionId: req.sessionId } : {}),
-      deps: {
-        ...deps,
-        reranker: withPersonalRerankerVisibility(deps.reranker, consumer),
-      } as Parameters<typeof applyTwinContext>[0]["deps"],
+      ...(deps ? { deps } : {}),
+      guardReranker: (reranker) => withPersonalRerankerVisibility(reranker, consumer),
     })
 
     if (

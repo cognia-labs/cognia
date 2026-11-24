@@ -114,11 +114,10 @@ jest.mock("@/lib/chat/sdk-message-adapter", () => {
           : content.map((b) => (b.type === "text" ? { type: "text", text: b.text } : b)),
       ...(manifest ? { metadata: { attachmentManifest: manifest } } : {}),
     }),
-    mergeAgentKnowledgeSourcesIntoLastAssistant: identity,
     mergeMemorySourcesIntoLastAssistant: identity,
     mergeProjectClaimSourcesIntoLastAssistant: identity,
     mergeProjectHistorySourcesIntoLastAssistant: identity,
-    mergeProjectKnowledgeSourcesIntoLastAssistant: identity,
+    mergeRetrievalSourcesIntoLastAssistant: identity,
     mergeTwinSourcesIntoLastAssistant: identity,
     mergeWebSearchSourcesIntoLastAssistant: identity,
   }

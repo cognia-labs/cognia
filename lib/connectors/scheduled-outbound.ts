@@ -503,8 +503,8 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
 
   // Twin runtime injection (parity with runtime.ts ai-run + the in-app chat
   // path): ground a twin-bound character's digest reply in the twin's
-  // knowledge. Best-effort — undefined when the twin runtime is disabled or
-  // the character is not twin-bound.
+  // knowledge, through the shared vector leg when one is configured and by
+  // keyword otherwise.
   const twinHandshake =
     character?.twinId && prompt.trim() ? await tryBuildRetrievalVectorDeps() : undefined
 
@@ -522,7 +522,7 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
     platformBinding: session.platformBinding,
     inboxPolicy,
     twinDeps: twinHandshake,
-    twinUserMessage: twinHandshake ? prompt : undefined,
+    twinUserMessage: character?.twinId && prompt.trim() ? prompt : undefined,
     memoryDeps: memoryHandshake,
     memoryUserMessage: memoryHandshake ? prompt : undefined,
     ...(input.capabilityGrants?.length ? { capabilityGrants: input.capabilityGrants } : {}),

@@ -280,10 +280,16 @@ describe("queryTwinMemory", () => {
     expect(await queryTwinMemory("c1", "q")).toEqual([])
   })
 
-  it("returns [] when twin deps are unavailable", async () => {
+  it("searches by keyword when no vector leg is configured", async () => {
     getCharacterMock.mockResolvedValue({ id: "c1", twinId: "t1" })
-    vectorDepsMock.mockResolvedValue(null)
-    expect(await queryTwinMemory("c1", "q")).toEqual([])
+    vectorDepsMock.mockResolvedValue(undefined)
+    applyTwinContextMock.mockResolvedValue({
+      retrievedChunks: [{ chunk: { contentRedacted: "kw fact" }, score: 0.4 }],
+    })
+    const out = await queryTwinMemory("c1", "q", {}, await localHost())
+    expect(applyTwinContextMock.mock.calls[0][0]).not.toHaveProperty("deps")
+    expect(applyTwinContextMock.mock.calls[0][0].guardReranker).toEqual(expect.any(Function))
+    expect(out).toEqual([{ content: "kw fact", score: 0.4 }])
   })
 
   it("maps retrieved chunks and honors topK override", async () => {

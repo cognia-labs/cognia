@@ -141,7 +141,6 @@
     "empty": "暂无工作区",
     "knowledge": {
       "addFile": "上传文件",
-      "backendHint": "关键词检索无需嵌入模型。语义与混合检索使用已配置的向量后端和嵌入模型（Twin 设置）。",
       "chunkCount": "{count, plural, other {# 个片段}}",
       "emptyFile": "未能从该文件中提取到可读文本。",
       "fileRejected": "文件已被拒绝：内容与类型不符，或包含可执行内容。",
@@ -170,11 +169,8 @@
       },
       "summary": "{files, plural, other {# 个文件}} · {chunks, plural, other {# 个片段}}",
       "title": "知识库",
-      "retrievalStrategy": "检索策略",
-      "strategyVector": "语义检索",
-      "strategyHybrid": "语义与关键词",
-      "strategyKeyword": "关键词检索",
-      "topK": "每条消息片段数"
+      "budgetHint": "未配置嵌入模型时，知识仍按关键词检索。每条消息取多少片段，由共用的检索预算决定。",
+      "openRetrievalSettings": "打开检索设置"
     },
     "listLabel": "工作区",
     "nameLabel": "名称",

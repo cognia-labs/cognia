@@ -20,6 +20,7 @@ import {
   mergeMemorySourcesIntoLastAssistant,
   mergeWebSearchSourcesIntoLastAssistant,
   mergeProjectKnowledgeSourcesIntoLastAssistant,
+  mergeRetrievalSourcesIntoLastAssistant,
   mergeProjectHistorySourcesIntoLastAssistant,
   mergeTwinSourcesIntoLastAssistant,
   resetStreamingToolInputs,
@@ -2026,6 +2027,62 @@ describe("mergeProjectKnowledgeSourcesIntoLastAssistant", () => {
       charStart: 400,
       charEnd: 414,
     })
+  })
+})
+
+describe("mergeRetrievalSourcesIntoLastAssistant", () => {
+  const messages: UIMessage[] = [
+    { id: "a1", role: "assistant", parts: [{ type: "text", text: "answer" } as never] },
+  ]
+
+  it("persists the workspace excerpts, then the knowledge-base citations, of one search", () => {
+    const next = mergeRetrievalSourcesIntoLastAssistant(messages, {
+      project: {
+        retrievedChunks: [
+          {
+            projectId: "p",
+            fileId: "file-1",
+            fileName: "README.md",
+            chunkId: "pc-1",
+            contentHash: "h",
+            charStart: 0,
+            charEnd: 9,
+            content: "Workspace",
+            score: 0.03,
+          },
+        ],
+        degraded: false,
+      },
+      kb: {
+        retrievedChunks: [
+          {
+            chunk: {
+              id: "kc-1",
+              knowledgeBaseId: "kb-1",
+              sourceId: "source-1",
+              content: "Library fact",
+            } as never,
+            score: 0.02,
+          },
+        ],
+        citations: [],
+        failures: [],
+        budget: { limit: 4000, used: 6, truncated: false },
+        degraded: false,
+      },
+    })
+    const part = next[0].parts.find(
+      (candidate) => (candidate as { type?: string }).type === "sources"
+    ) as unknown as SourcesPart
+    expect(part.sources.map((source) => [source.id, source.origin])).toEqual([
+      ["project-knowledge-pc-1", "project-knowledge"],
+      ["agent-kb-kc-1", "agent-knowledge-base"],
+    ])
+  })
+
+  it("leaves the messages alone without sources, or with only a budget report", () => {
+    expect(mergeRetrievalSourcesIntoLastAssistant(messages, undefined)).toBe(messages)
+    expect(mergeRetrievalSourcesIntoLastAssistant(messages, {})).toBe(messages)
   })
 })
 

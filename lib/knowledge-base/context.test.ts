@@ -1,13 +1,9 @@
 import type { ContextContribution, ContextTurnContext } from "@/lib/modules/manifest-types"
-import type { KnowledgeBaseChunk, KnowledgeBaseSource } from "@/types/knowledge-base"
+import type { KnowledgeBaseSource } from "@/types/knowledge-base"
 
-const mockApply = jest.fn()
-jest.mock("./runtime/apply-agent-knowledge-context", () => ({
-  applyAgentKnowledgeContextFromDb: (input: unknown) => mockApply(input),
-}))
-const mockRetrieve = jest.fn()
-jest.mock("./runtime/retrieve", () => ({
-  retrieveKnowledgeBaseChunks: (input: unknown) => mockRetrieve(input),
+const mockSearch = jest.fn()
+jest.mock("@/lib/retrieval/search", () => ({
+  searchRetrieval: (input: unknown) => mockSearch(input),
 }))
 const mockSources = new Map<string, KnowledgeBaseSource>()
 jest.mock("@/lib/db/knowledge-bases", () => ({
@@ -15,7 +11,18 @@ jest.mock("@/lib/db/knowledge-bases", () => ({
   getKnowledgeBaseSourcesByIds: jest.fn(async (ids: string[]) =>
     ids.map((id) => mockSources.get(id)).filter(Boolean)
   ),
-  getKnowledgeBaseDocumentSnapshot: jest.fn(async () => undefined),
+  getKnowledgeBaseDocumentSnapshot: jest.fn(async ({ sourceId }: { sourceId: string }) =>
+    mockSources.has(sourceId)
+      ? {
+          generationId: `gen-${sourceId}`,
+          contentHash: `hash-${sourceId}`,
+          originalText: "Refunds take 5 days.",
+          title: `Doc ${sourceId}`,
+          format: "markdown",
+          createdAt: 1,
+        }
+      : undefined
+  ),
 }))
 
 import { contributions } from "./context"
@@ -25,9 +32,6 @@ const byId = (id: string) => contributions.find((c) => c.id === id) as ContextCo
 
 function source(id: string, fields: Partial<KnowledgeBaseSource> = {}): KnowledgeBaseSource {
   return { id, knowledgeBaseId: "kb", title: `Doc ${id}`, ...fields } as KnowledgeBaseSource
-}
-function chunk(sourceId: string, content: string): KnowledgeBaseChunk {
-  return { id: `c-${sourceId}`, knowledgeBaseId: "kb", sourceId, content } as KnowledgeBaseChunk
 }
 
 function turn(fields: Partial<ContextTurnContext> = {}): ContextTurnContext {
@@ -40,7 +44,7 @@ function turn(fields: Partial<ContextTurnContext> = {}): ContextTurnContext {
     host: "desktop",
     activeProject: null,
     query: { text: "how do refunds work?", embedding: [0.5, 0.25] },
-    hostDeps: { projectKnowledge: { vectorBackend: "native" } as never },
+    hostDeps: {},
     grant: null,
     kernelRetrieval: { identityTexts: [] },
     ...fields,
@@ -48,8 +52,7 @@ function turn(fields: Partial<ContextTurnContext> = {}): ContextTurnContext {
 }
 
 beforeEach(() => {
-  mockApply.mockReset()
-  mockRetrieve.mockReset()
+  mockSearch.mockReset()
   mockSources.clear()
 })
 
@@ -73,152 +76,41 @@ describe("reader", () => {
     expect((section!.sessionState as KnowledgeSessionState).knowledgeBaseIds).toEqual([])
   })
 
-  it("builds a reader whose candidates pass the document authorization", async () => {
+  it("builds a reader whose candidates come from the shared search over the run's bases", async () => {
     mockSources.set("pub", source("pub"))
-    mockSources.set("other", source("other", { knowledgeBaseId: "elsewhere" }))
-    mockRetrieve.mockImplementation(
-      async (input: { authorizeChunk: (c: KnowledgeBaseChunk) => Promise<boolean> }) => {
-        const kept = []
-        for (const candidate of [chunk("pub", "a"), chunk("other", "b")])
-          if (await input.authorizeChunk(candidate)) kept.push({ chunk: candidate, score: 1 })
-        return { chunks: kept }
+    mockSources.set("unranked", source("unranked"))
+    mockSearch.mockImplementation(
+      async (input: { scopes: { kb: { authorizeSource: (s: KnowledgeBaseSource) => boolean } } }) => {
+        expect(input.scopes.kb.authorizeSource(source("pub"))).toBe(true)
+        expect(input.scopes.kb.authorizeSource(source("other", { knowledgeBaseId: "elsewhere" }))).toBe(
+          false
+        )
+        return { hits: [{ domain: "kb", row: { id: "v-pub", sourceId: "pub" }, score: 2 }] }
       }
     )
     const section = await byId("reader").produce(
       turn({
-        agent: { knowledgeBaseIds: ["kb"], knowledgeReading: { enabled: true } } as never,
+        agent: { id: "agent-1", knowledgeBaseIds: ["kb"], knowledgeReading: { enabled: true } } as never,
       })
     )
     const state = section!.sessionState as KnowledgeSessionState
     expect(state.reader?.settings.enabled).toBe(true)
     const listed = await state.reader!.listDocuments({ query: "refunds" })
-    expect(mockRetrieve).toHaveBeenCalledWith(
-      expect.objectContaining({ knowledgeBaseId: "kb", userMessage: "refunds" })
+    expect(mockSearch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: "refunds",
+        scopes: { kb: expect.objectContaining({ knowledgeBaseIds: ["kb"] }) },
+        topK: 50,
+        promptScope: { agentId: "agent-1" },
+      })
     )
-    expect(listed).toBeDefined()
+    expect(listed.candidateStrategy).toBe("retrieval")
+    expect(listed.documents.map((document) => document.sourceId)).toEqual(["pub"])
   })
 })
 
-describe("retrieval", () => {
-  const result = {
-    systemPromptSection: "## Agent knowledge\n\nRefunds take 5 days.",
-    retrievedChunks: [{ chunk: chunk("a", "Refunds take 5 days."), score: 0.9 }],
-    citations: [],
-    failures: [],
-    budget: { limit: 2_000, used: 6, truncated: false },
-    degraded: false,
-  }
-
-  it("is a turn section in the agent-knowledge slot with a longer deadline", () => {
-    expect(byId("retrieval")).toMatchObject({
-      cache: "turn",
-      slot: "agent-knowledge",
-      deadlineMs: 15_000,
-    })
-  })
-
-  it("returns the section and reports its chunks for the UI", async () => {
-    mockApply.mockResolvedValue(result)
-    const section = await byId("retrieval").produce(turn())
-    expect(section).toEqual({
-      text: result.systemPromptSection,
-      sources: {
-        retrievedChunks: result.retrievedChunks,
-        citations: [],
-        failures: [],
-        budget: result.budget,
-        degraded: false,
-      },
-    })
-    expect(mockApply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        knowledgeBaseIds: ["kb", "kb2"],
-        userMessage: "how do refunds work?",
-        topKPerBase: 5,
-        tokenBudget: 2_000,
-        retrievalStrategy: "vector",
-        precomputedQueryEmbedding: [0.5, 0.25],
-      })
-    )
-  })
-
-  it("reports nothing beside a section with no chunks and no degradation", async () => {
-    mockApply.mockResolvedValue({ ...result, systemPromptSection: null, retrievedChunks: [] })
-    expect(await byId("retrieval").produce(turn())).toEqual({ text: "" })
-  })
-
-  it("skips without bases, a query, or a vector runtime for vector retrieval", async () => {
-    expect(await byId("retrieval").produce(turn({ agent: null }))).toBeNull()
-    expect(
-      await byId("retrieval").produce(turn({ query: { text: "  ", embedding: null } }))
-    ).toBeNull()
-    expect(await byId("retrieval").produce(turn({ hostDeps: {} }))).toBeNull()
-    mockApply.mockResolvedValue(result)
-    expect(
-      await byId("retrieval").produce(
-        turn({
-          hostDeps: {},
-          agent: {
-            knowledgeBaseIds: ["kb"],
-            knowledgeReading: { retrievalStrategy: "keyword" },
-          } as never,
-        })
-      )
-    ).not.toBeNull()
-  })
-
-  it("leaves out a chunk whose text or document title leaks PII, and unauthorized documents", async () => {
-    mockApply.mockResolvedValue(result)
-    await byId("retrieval").produce(turn())
-    const { authorizeChunk } = mockApply.mock.calls[0][0] as {
-      authorizeChunk: (input: {
-        chunk: KnowledgeBaseChunk
-        source?: KnowledgeBaseSource
-      }) => boolean
-    }
-    expect(authorizeChunk({ chunk: chunk("a", "Refunds take 5 days."), source: source("a") })).toBe(
-      true
-    )
-    expect(
-      authorizeChunk({ chunk: chunk("a", "Mail jane.doe@example.com"), source: source("a") })
-    ).toBe(false)
-    expect(
-      authorizeChunk({
-        chunk: chunk("a", "Refunds take 5 days."),
-        source: source("a", { title: "jane.doe@example.com notes" }),
-      })
-    ).toBe(false)
-    expect(authorizeChunk({ chunk: chunk("a", "Refunds"), source: undefined })).toBe(false)
-    expect(
-      authorizeChunk({
-        chunk: chunk("a", "Refunds"),
-        source: source("a", { knowledgeBaseId: "unbound" }),
-      })
-    ).toBe(false)
-  })
-
-  it("applies public entrypoint document ACLs from the caller's ceiling", async () => {
-    mockApply.mockResolvedValue(result)
-    await byId("retrieval").produce(
-      turn({
-        hostDeps: {
-          projectKnowledge: { vectorBackend: "native" } as never,
-          knowledgeAccess: { entrypoint: "http" },
-        },
-      })
-    )
-    const { authorizeChunk } = mockApply.mock.calls[0][0] as {
-      authorizeChunk: (input: {
-        chunk: KnowledgeBaseChunk
-        source?: KnowledgeBaseSource
-      }) => boolean
-    }
-    expect(authorizeChunk({ chunk: chunk("a", "Refunds"), source: source("a") })).toBe(false)
-    expect(
-      authorizeChunk({
-        chunk: chunk("a", "Refunds"),
-        source: source("a", { acl: { visibility: "public" } } as Partial<KnowledgeBaseSource>),
-      })
-    ).toBe(true)
+describe("contributions", () => {
+  it("contributes only the reader: the turn's excerpts come from the retrieval module", () => {
+    expect(contributions.map((contribution) => contribution.id)).toEqual(["reader"])
   })
 })

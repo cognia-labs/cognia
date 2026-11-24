@@ -75,11 +75,22 @@ describe("twin-answer port", () => {
     )
   })
 
+  it("injects the persona without a vector leg: the twin is searched by keyword", async () => {
+    tryBuildRetrievalVectorDepsMock.mockResolvedValue(undefined)
+    getTwinMock.mockResolvedValue({ name: "Ada" })
+    applyTeammateTwinContextMock.mockResolvedValue({ systemPrompt: "keyword persona" })
+    executeAgentMock.mockResolvedValue({ text: "answer" })
+    await port.start({ twinId: "twin-1", question: "q", grants: [] }).outcome
+    expect(applyTeammateTwinContextMock).toHaveBeenCalledWith(
+      expect.not.objectContaining({ twinDeps: expect.anything() })
+    )
+    expect(executeAgentMock).toHaveBeenCalledWith(
+      "q",
+      expect.objectContaining({ systemPrompt: "keyword persona" })
+    )
+  })
+
   it.each([
-    [
-      "the twin runtime is not configured",
-      () => tryBuildRetrievalVectorDepsMock.mockResolvedValue(undefined),
-    ],
     [
       "the twin runtime throws",
       () => tryBuildRetrievalVectorDepsMock.mockRejectedValue(new Error("no store")),

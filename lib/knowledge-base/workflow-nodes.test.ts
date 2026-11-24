@@ -10,8 +10,8 @@ jest.mock("@/lib/knowledge-base/ingest/persist", () => ({ persistKnowledgeBaseCh
 jest.mock("@/lib/knowledge-base/revisions", () => ({
   assertKnowledgeBaseRevisionBindings: jest.fn().mockResolvedValue(undefined),
 }))
-jest.mock("@/lib/knowledge-base/runtime/apply-agent-knowledge-context", () => ({
-  applyAgentKnowledgeContextFromDb: jest.fn(),
+jest.mock("@/lib/knowledge-base/runtime/retrieve", () => ({
+  retrieveAgentKnowledge: jest.fn(),
 }))
 jest.mock("@/lib/network/proxy-fetch", () => ({ proxyFetch: jest.fn() }))
 jest.mock("@/lib/retrieval/ingest/embed", () => ({
@@ -22,7 +22,6 @@ jest.mock("@/lib/retrieval/ingest/deps", () => ({
   ...jest.requireActual("@/lib/retrieval/ingest/deps"),
   buildRetrievalIngestDeps: jest.fn(),
 }))
-jest.mock("@/lib/retrieval/runtime", () => ({ tryBuildRetrievalVectorDeps: jest.fn() }))
 jest.mock("@/lib/workflow/knowledge/artifacts", () => ({
   openWorkflowKnowledgeArtifact: jest.fn(),
   storeWorkflowKnowledgeArtifact: jest.fn(),
@@ -31,10 +30,10 @@ jest.mock("@/lib/workflow/knowledge/artifacts", () => ({
 import { persistKnowledgeBaseChunks } from "@/lib/knowledge-base/ingest/persist"
 import { getKnowledgeBasesByIds, getKnowledgeBaseSourcesByIds } from "@/lib/db/knowledge-bases"
 import { getDb } from "@/lib/db/schema"
-import { applyAgentKnowledgeContextFromDb } from "@/lib/knowledge-base/runtime/apply-agent-knowledge-context"
+import { assertKnowledgeBaseRevisionBindings } from "@/lib/knowledge-base/revisions"
+import { retrieveAgentKnowledge } from "@/lib/knowledge-base/runtime/retrieve"
 import { EmbeddingPiiLeakError, embedGatedChunks } from "@/lib/retrieval/ingest/embed"
 import { buildRetrievalIngestDeps } from "@/lib/retrieval/ingest/deps"
-import { tryBuildRetrievalVectorDeps } from "@/lib/retrieval/runtime"
 import {
   openWorkflowKnowledgeArtifact,
   storeWorkflowKnowledgeArtifact,
@@ -81,11 +80,6 @@ beforeEach(() => {
   jest
     .mocked(storeWorkflowKnowledgeArtifact)
     .mockResolvedValue({ artifactId: "next", stage: "embedded" } as never)
-  jest.mocked(tryBuildRetrievalVectorDeps).mockResolvedValue({
-    embedding: { provider: "openai", model: "text-embedding-3-small" },
-    vectorBackend: "native",
-    store: {},
-  } as never)
   jest.mocked(buildRetrievalIngestDeps).mockResolvedValue({
     vectorBackend: "native",
     vector: {
@@ -124,19 +118,18 @@ it("retrieves only ACL-authorized chunks with stable revisions and answer citati
       }),
     },
   } as never)
-  jest.mocked(applyAgentKnowledgeContextFromDb).mockImplementation(async (input) => {
-    const allowed = input.authorizeChunk?.({
-      chunk: {
-        id: "chunk_1",
-        knowledgeBaseId: "kb_1",
-        sourceId: "source_1",
-        generationId: "gen_1",
-      } as never,
-      source: {
-        id: "source_1",
-        acl: { visibility: "restricted", groupIds: ["team_1"] },
-      } as never,
+  jest.mocked(retrieveAgentKnowledge).mockImplementation(async (input) => {
+    expect(input).toMatchObject({
+      knowledgeBaseIds: ["kb_1"],
+      userMessage: "question",
+      topK: 4,
+      tokenBudget: 4000,
+      revisionBindings: { kb_1: ["gen_1"] },
     })
+    const allowed = input.authorizeSource?.({
+      id: "source_1",
+      acl: { visibility: "restricted", groupIds: ["team_1"] },
+    } as never)
     expect(allowed).toBe(true)
     return {
       systemPromptSection: "Allowed context",
@@ -202,32 +195,16 @@ it("retrieves only ACL-authorized chunks with stable revisions and answer citati
   })
 })
 
-it("fails closed when a frozen revision no longer matches the active index", async () => {
+it("fails closed when a frozen revision is no longer a valid generation", async () => {
   jest
     .mocked(getKnowledgeBasesByIds)
     .mockResolvedValue([{ id: "kb_1", name: "Docs", createdAt: 1, updatedAt: 1 }])
   jest.mocked(getDb).mockReturnValue({
     workflowRuns: { get: jest.fn().mockResolvedValue({ triggeredBy: { source: "api" } }) },
   } as never)
-  jest.mocked(applyAgentKnowledgeContextFromDb).mockImplementation(async (input) => {
-    input.authorizeChunk?.({
-      chunk: {
-        id: "chunk_1",
-        knowledgeBaseId: "kb_1",
-        sourceId: "source_1",
-        generationId: "gen_new",
-      } as never,
-      source: { id: "source_1", acl: { visibility: "public" } } as never,
-    })
-    return {
-      systemPromptSection: null,
-      retrievedChunks: [],
-      citations: [],
-      failures: [],
-      degraded: false,
-      budget: { limit: 100, used: 0, truncated: false },
-    }
-  })
+  jest
+    .mocked(assertKnowledgeBaseRevisionBindings)
+    .mockRejectedValueOnce(new Error("Frozen Knowledge Base revisions are unavailable: gen_old"))
 
   await expect(
     runKnowledgeRetrieve(
@@ -238,6 +215,34 @@ it("fails closed when a frozen revision no longer matches the active index", asy
       })
     )
   ).rejects.toThrow("Frozen Knowledge Base revisions are unavailable")
+  expect(retrieveAgentKnowledge).not.toHaveBeenCalled()
+})
+
+it("sizes one ranked pool by the per-base count and searches without a vector runtime", async () => {
+  jest.mocked(getKnowledgeBasesByIds).mockResolvedValue([
+    { id: "kb_1", name: "Docs", createdAt: 1, updatedAt: 1 },
+    { id: "kb_2", name: "Notes", createdAt: 1, updatedAt: 1 },
+  ])
+  jest.mocked(getDb).mockReturnValue({
+    workflowRuns: { get: jest.fn().mockResolvedValue({ triggeredBy: { source: "api" } }) },
+  } as never)
+  jest.mocked(retrieveAgentKnowledge).mockResolvedValue({
+    systemPromptSection: null,
+    retrievedChunks: [],
+    citations: [],
+    failures: [],
+    degraded: false,
+    budget: { limit: 900, used: 0, truncated: false },
+  })
+
+  await expect(
+    runKnowledgeRetrieve(
+      context({ knowledgeBaseIds: ["kb_1", "kb_2"], query: "question", topKPerBase: 3, tokenBudget: 900 })
+    )
+  ).resolves.toMatchObject({ output: { context: null, results: [], degraded: false } })
+  expect(retrieveAgentKnowledge).toHaveBeenCalledWith(
+    expect.objectContaining({ topK: 6, tokenBudget: 900, revisionBindings: {} })
+  )
 })
 
 it("embeds every protected chunk in one gated batch", async () => {

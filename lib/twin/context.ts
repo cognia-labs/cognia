@@ -11,12 +11,17 @@
  * redacted text of its chunks over, which memory recall leaves out
  * (`ctx.kernelRetrieval.identityTexts`).
  *
- * It runs only for an agent bound to a twin, with the caller's twin deps and
- * a non-blank query (`hostDeps.twin`, `hostDeps.twinQuery`). The runtime
- * never throws; a prompt that leaks PII is left out here (and the kernel's
- * gate checks again), and a retrieval that takes longer than the deadline
- * counts as a failure. Every run is recorded in the inject log the Settings
- * card reads.
+ * It runs only for an agent bound to a twin with a non-blank query
+ * (`hostDeps.twinQuery`, which the send resolver withholds when the run may
+ * not read personal history). The twin's chunks are searched on the shared
+ * retrieval kernel: through the caller's vector leg when it passed one
+ * (`hostDeps.twin`), otherwise through the one the retrieval settings build
+ * (keyword only without an embedding); the reranker passes the caller's
+ * personal-visibility guard (`hostDeps.twinRerankerGuard`) either way. The
+ * runtime never throws; a prompt that leaks PII is left out here (and the
+ * kernel's gate checks again), and a retrieval that takes longer than the
+ * deadline counts as a failure. Every run is recorded in the inject log the
+ * Settings card reads.
  */
 
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
@@ -27,8 +32,12 @@ import type { TwinIdentitySources } from "@/types/twin/context-sources"
 
 declare module "@/lib/modules/manifest-types" {
   interface ContextHostDepsMap {
-    /** The vector store and embedding the caller resolved for twin retrieval. */
+    /** The vector leg the caller resolved for twin retrieval, when it has one. */
     twin: TwinRuntimeDepsForBuild
+    /** Wraps the reranker twin retrieval uses, so personal chunks are scored only when readable. */
+    twinRerankerGuard: (
+      reranker: TwinRuntimeDepsForBuild["reranker"]
+    ) => TwinRuntimeDepsForBuild["reranker"]
     /** The turn's text for twin retrieval; the twin does not run without it. */
     twinQuery: string
     /** Who asked, as the inject log names it (chat, team, workflow node, connector). */
@@ -70,8 +79,9 @@ export const contributions: readonly ContextContribution[] = [
       const character = ctx.agent
       const twinId = character?.twinId
       const deps = ctx.hostDeps.twin
+      const guardReranker = ctx.hostDeps.twinRerankerGuard
       const query = ctx.hostDeps.twinQuery
-      if (!character || !twinId || !deps || !query?.trim()) return null
+      if (!character || !twinId || !query?.trim()) return null
       const [{ applyTwinContext }, { recordTwinInject }] = await Promise.all([
         import("./runtime/apply-twin-context"),
         import("./runtime/inject-log"),
@@ -85,7 +95,9 @@ export const contributions: readonly ContextContribution[] = [
             character,
             userMessage: query,
             ...(ctx.query.embedding ? { precomputedQueryEmbedding: [...ctx.query.embedding] } : {}),
-            deps: deps as Parameters<typeof applyTwinContext>[0]["deps"],
+            ...(deps ? { deps } : {}),
+            ...(guardReranker ? { guardReranker } : {}),
+            ...(ctx.session?.id ? { sessionId: ctx.session.id } : {}),
           })
         )
       } catch (error) {

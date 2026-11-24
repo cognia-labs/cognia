@@ -17,7 +17,11 @@ import { generationProfileFingerprint } from "@/lib/retrieval/fingerprint"
 import { parseSource, type RawSource } from "@/lib/retrieval/ingest/parse"
 import { runTwinPdfOcrWithProvenance } from "@/lib/retrieval/ingest/ocr-fallback"
 import { getDb } from "@/lib/db/schema"
-import { KnowledgeBaseSourceChangedError, persistKnowledgeBaseChunks } from "./persist"
+import {
+  KnowledgeBaseSourceChangedError,
+  knowledgeBaseVectorCollectionName,
+  persistKnowledgeBaseChunks,
+} from "./persist"
 import { EmbeddingDimensionMismatchError } from "@cognia/vector/dimension-guard"
 import {
   redactText,
@@ -93,7 +97,7 @@ export async function removeKnowledgeBase(
   const store = options.deps ? ingestStoreOf(options.deps) : undefined
   if (store) {
     const collections = await listKnowledgeBaseVectorCollections(knowledgeBaseId)
-    if (collections.length === 0) collections.push(`cognia_kb_${knowledgeBaseId}`)
+    if (collections.length === 0) collections.push(knowledgeBaseVectorCollectionName(knowledgeBaseId))
     for (const collection of collections) {
       try {
         await store.deleteCollection(collection)
@@ -112,7 +116,7 @@ export async function rebuildKnowledgeBaseIndex(
   deps: KnowledgeBaseIngestDeps
 ): Promise<RebuildKnowledgeBaseIndexResult> {
   const sources = await listKnowledgeBaseSources(knowledgeBaseId)
-  const generationCollection = `cognia_kb_${knowledgeBaseId}__rebuild_${Date.now().toString(36)}`
+  const generationCollection = `${knowledgeBaseVectorCollectionName(knowledgeBaseId)}__rebuild_${Date.now().toString(36)}`
 
   const result: RebuildKnowledgeBaseIndexResult = {
     completedSourceIds: [],

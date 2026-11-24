@@ -57,10 +57,12 @@ export interface KnowledgeReadingDeps {
     text: string
     maxChars: number
   }) => Promise<string>
-  /** Existing RAG candidate selection; adapters must apply the same scope/ACL/revisions. */
+  /**
+   * Full-text candidate selection on the retrieval kernel; adapters must apply
+   * the same scope, ACL and revisions.
+   */
   retrieveCandidates?: (
-    query: string,
-    strategy: KnowledgeReadingSettings["retrievalStrategy"]
+    query: string
   ) => Promise<Array<{ knowledgeBaseId: string; sourceId: string; score: number }>>
 }
 type SummaryProvider = NonNullable<KnowledgeReadingDeps["summarize"]>
@@ -297,10 +299,7 @@ export function createKnowledgeReader(authority: KnowledgeReaderInput) {
       }
       if (request.query?.trim()) {
         if (deps.retrieveCandidates) {
-          const candidates = await deps.retrieveCandidates(
-            request.query,
-            settings.retrievalStrategy
-          )
+          const candidates = await deps.retrieveCandidates(request.query)
           const scores = new Map<string, number>()
           for (let index = documents.length - 1; index >= 0; index--) {
             try {
@@ -325,7 +324,7 @@ export function createKnowledgeReader(authority: KnowledgeReaderInput) {
             documents: ranked.slice(offset, offset + limit),
             total: ranked.length,
             nextOffset: offset + limit < ranked.length ? offset + limit : null,
-            candidateStrategy: settings.retrievalStrategy,
+            candidateStrategy: "retrieval",
             contentPolicy: DATA_POLICY,
             budget: budget(),
           }

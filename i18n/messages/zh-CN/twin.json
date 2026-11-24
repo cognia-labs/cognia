@@ -352,7 +352,7 @@
     "model": "模型",
     "never": "（从未）",
     "provider": "提供方",
-    "ragDefaultsBody": "每个角色可以在角色记录上单独覆盖（twinSettings.ragTopK、twinSettings.styleSamplesK）。未设置时，运行时回落到 topK = 6、styleSamplesK = 3，并默认启用 RAG 与风格少样本。",
+    "ragDefaultsBody": "每个角色可以在角色记录上单独覆盖（twinSettings.ragTopK、twinSettings.styleSamplesK）。未设置时，运行时回落到 topK = 6、styleSamplesK = 3，并默认启用 RAG 与风格少样本。片段的检索方式由共用的检索设置决定。",
     "ragDefaultsTitle": "RAG 默认值",
     "runtimeTitle": "运行时配置",
     "save": "保存运行时设置",

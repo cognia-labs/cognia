@@ -6,6 +6,7 @@ import type {
 import {
   CONTEXT_CONTRIBUTION_MAX_DEADLINE_MS,
   __resetContextContributionsForTests,
+  CONTEXT_SLOTS,
   collectContextContributions,
 } from "./context-contributions"
 
@@ -56,36 +57,36 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks())
 
 describe("placement", () => {
+  it("has one retrieval slot, not one per knowledge domain", () => {
+    expect(CONTEXT_SLOTS).toEqual(["project-goal", "memory", "continuity", "retrieval"])
+  })
+
+
   it("puts turn sections in the tail by slot order, slot-less last, and module id within one", async () => {
     const entries = [
       entry("alpha", [section("status", "alpha status")]),
-      entry("beta", [section("kb", "beta agent kb", { slot: "agent-knowledge" })]),
+      entry("beta", [section("search", "beta retrieved", { slot: "retrieval" })]),
       entry("gamma", [
-        section("pk", "gamma project kb", { slot: "project-knowledge" }),
+        section("recall", "gamma memory", { slot: "memory" }),
         section("draft", "gamma draft"),
       ]),
     ]
     const result = await collectContextContributions(ctx, { cacheOptimization: true }, entries)
-    expect(result.tail).toEqual([
-      "gamma project kb",
-      "beta agent kb",
-      "alpha status",
-      "gamma draft",
-    ])
+    expect(result.tail).toEqual(["gamma memory", "beta retrieved", "alpha status", "gamma draft"])
     expect(result.slots).toEqual({})
     expect(result.skipped).toEqual([])
   })
 
   it("moves slotted turn sections into their slots when cache optimization is off", async () => {
     const entries = [
-      entry("alpha", [section("kb", "alpha kb", { slot: "agent-knowledge" })]),
+      entry("alpha", [section("kb", "alpha kb", { slot: "retrieval" })]),
       entry("beta", [
-        section("kb", "beta kb", { slot: "agent-knowledge" }),
+        section("kb", "beta kb", { slot: "retrieval" }),
         section("status", "beta status"),
       ]),
     ]
     const result = await collectContextContributions(ctx, { cacheOptimization: false }, entries)
-    expect(result.slots).toEqual({ "agent-knowledge": ["alpha kb", "beta kb"] })
+    expect(result.slots).toEqual({ retrieval: ["alpha kb", "beta kb"] })
     expect(result.tail).toEqual(["beta status"])
   })
 
@@ -128,7 +129,7 @@ describe("side outputs", () => {
         {
           id: "agent",
           cache: "turn",
-          slot: "agent-knowledge",
+          slot: "retrieval",
           produce: () => ({ text: "", sources: { chunks: 2 }, sessionState: { ids: ["x"] } }),
         },
       ]),

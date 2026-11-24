@@ -36,6 +36,37 @@ import {
 } from "./schema"
 import type { OutboundJobRow } from "./connector-types"
 
+it("v264 drops the chunk-version indexes that no search reads any more, keeping the chunks", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(264)
+  const name = "cognia-chunk-version-index-drop-v264-upgrade"
+  const previous = new Dexie(name)
+  previous.version(263).stores({
+    ...CURRENT_SCHEMA,
+    twinChunks:
+      "&id, twinId, sourceId, vectorDocId, generationId, [twinId+sourceId], [twinId+generationId], [twinId+createdAt]",
+    projectChunks:
+      "&id, projectId, fileId, vectorDocId, generationId, [projectId+fileId], [projectId+generationId], [projectId+createdAt]",
+  })
+  await previous.open()
+  await previous.table("twinChunks").put({ id: "t", twinId: "tw", sourceId: "s", createdAt: 1 })
+  await previous.table("projectChunks").put({ id: "p", projectId: "w", fileId: "f", createdAt: 1 })
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(current.verno).toBe(CURRENT_SCHEMA_VERSION)
+    const indexes = (table: { schema: { indexes: { name: string }[] } }) =>
+      table.schema.indexes.map((index) => index.name)
+    expect(indexes(current.twinChunks)).not.toContain("[twinId+createdAt]")
+    expect(indexes(current.projectChunks)).not.toContain("[projectId+createdAt]")
+    expect(await current.twinChunks.get("t")).toMatchObject({ twinId: "tw" })
+    expect(await current.projectChunks.get("p")).toMatchObject({ projectId: "w" })
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})
+
 it("v263 drops the Code Wiki tables and the retrieval migration journal, keeping the bridge audit log", async () => {
   expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(263)
   const name = "cognia-code-wiki-drop-v263-upgrade"

@@ -423,7 +423,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 263
+export const CURRENT_SCHEMA_VERSION = 264
 
 /**
  * The immutable cumulative v240 schema baseline.
@@ -482,7 +482,7 @@ const SCHEMA_V240: Record<string, string | null> = {
   twinSources:
     "&id, twinId, kind, format, status, fingerprint, [twinId+kind], [twinId+status], [twinId+fingerprint]",
   twinChunks:
-    "&id, twinId, sourceId, vectorDocId, generationId, [twinId+sourceId], [twinId+generationId], [twinId+createdAt]",
+    "&id, twinId, sourceId, vectorDocId, generationId, [twinId+sourceId], [twinId+generationId]",
   twinProfile: "&id, twinId",
   twinDrafts: "&id, twinId, jobId, kind, status, [twinId+status], [twinId+kind]",
   twinJobs: "&id, twinId, status, queuedAt, [twinId+status], [twinId+kind]",
@@ -611,7 +611,7 @@ const SCHEMA_V240: Record<string, string | null> = {
   inboundDrafts: "&id, kind, status, createdAt, canonicalHash, [status+createdAt]",
   gatewayRequestLog: "&id, at, status, model, keyId",
   projectChunks:
-    "&id, projectId, fileId, vectorDocId, generationId, [projectId+fileId], [projectId+generationId], [projectId+createdAt]",
+    "&id, projectId, fileId, vectorDocId, generationId, [projectId+fileId], [projectId+generationId]",
   opticalArchives: "&id, sessionId, createdAt, [sessionId+createdAt]",
   teamPrObservations: "&id, teamId, [teamId+updatedAt], runId, derivedStatus",
   sessionPrObservations: "&id, sessionId, projectId, derivedStatus, updatedAt",

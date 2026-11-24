@@ -4,9 +4,10 @@
 // the knowledge relevant to the question join the system prompt
 // (`applyTeammateTwinContext`), then the launcher's own agent engine runs it.
 //
-// The persona is best-effort, as it always was for a twin delegation: with
-// the twin runtime unavailable (no vector store, the twin deleted) the
-// question runs on the base instructions.
+// The persona is best-effort, as it always was for a twin delegation: the
+// twin's knowledge is searched through the shared vector leg when one is
+// configured and by keyword otherwise; with the twin deleted the question
+// runs on the base instructions.
 
 import type { TwinAnswerInput, TwinAnswerPort } from "@/types/modules/ports/twin-answer"
 import type { StartedChildEngine } from "@/types/execution/child-run"
@@ -16,7 +17,6 @@ async function twinSystemPrompt(input: TwinAnswerInput): Promise<string | undefi
   try {
     const { tryBuildRetrievalVectorDeps } = await import("@/lib/retrieval/runtime")
     const twinDeps = await tryBuildRetrievalVectorDeps()
-    if (!twinDeps) return input.systemPrompt
     const [{ applyTeammateTwinContext }, { getTwin }] = await Promise.all([
       import("../teammate/twin-context"),
       import("@/lib/db/twins"),
@@ -27,7 +27,7 @@ async function twinSystemPrompt(input: TwinAnswerInput): Promise<string | undefi
       baseSystemPrompt: input.systemPrompt ?? "",
       userPrompt: input.question,
       twinId: input.twinId,
-      twinDeps,
+      ...(twinDeps ? { twinDeps } : {}),
       source: "team-delegation",
       ...(input.personalContext ? { personalContext: input.personalContext } : {}),
     })

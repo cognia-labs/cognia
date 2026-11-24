@@ -68,16 +68,15 @@ function reinjectionRefs(
     []) {
     refs.push({ kind: "rag", id: `twin:${item.chunk.id}`, version: item.chunk.vectorDocId })
   }
-  for (const item of contextSourcesOf(options?.contextSources, "project-knowledge.retrieval")
-    ?.retrievedChunks ?? []) {
+  const retrieval = contextSourcesOf(options?.contextSources, "retrieval.search")
+  for (const item of retrieval?.project?.retrievedChunks ?? []) {
     refs.push({
       kind: "rag",
       id: `project:${item.chunkId}`,
       version: item.generationId ?? item.contentHash,
     })
   }
-  for (const item of contextSourcesOf(options?.contextSources, "knowledge-base.retrieval")
-    ?.retrievedChunks ?? []) {
+  for (const item of retrieval?.kb?.retrievedChunks ?? []) {
     refs.push({ kind: "rag", id: `kb:${item.chunk.id}`, version: item.chunk.vectorDocId })
   }
   const seen = new Set<string>()

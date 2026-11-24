@@ -12,6 +12,7 @@ import {
   enqueueRetrievalJob,
   failRetrievalGeneration,
   getActiveRetrievalGeneration,
+  getRetrievalGenerationFingerprints,
   heartbeatStoredRetrievalJob,
   listRetrievalControlSnapshot,
   markRetrievalGenerationValidating,
@@ -75,6 +76,34 @@ describe("retrieval control repository", () => {
     expect(await getActiveRetrievalGeneration("project:1")).toMatchObject({ id: "g2" })
   })
 
+  it("reads each generation's profile fingerprint by id, skipping unknown ids", async () => {
+    await stageRetrievalGeneration({
+      id: "g-keyword",
+      corpusId: "project:2",
+      domain: "project",
+      profileFingerprint: "keyword",
+      createdAt: 1,
+    })
+    await stageRetrievalGeneration({
+      id: "g-vector",
+      corpusId: "project:3",
+      domain: "project",
+      profileFingerprint: "native:openai::m",
+      createdAt: 1,
+    })
+    const fingerprints = await getRetrievalGenerationFingerprints([
+      "g-keyword",
+      "g-vector",
+      "g-keyword",
+      "missing",
+    ])
+    expect([...fingerprints]).toEqual([
+      ["g-keyword", "keyword"],
+      ["g-vector", "native:openai::m"],
+    ])
+    expect(await getRetrievalGenerationFingerprints([])).toEqual(new Map())
+  })
+
   it("marks an unactivated generation failed without moving the active pointer", async () => {
     await stageRetrievalGeneration({
       id: "failed-generation",
@@ -112,6 +141,34 @@ describe("retrieval control repository", () => {
     )
     await expect(heartbeatStoredRetrievalJob("job-1", "worker-1", 120, 50)).resolves.toMatchObject({
       leaseExpiresAt: 170,
+    })
+  })
+
+  it("claims only the kinds a worker asks for", async () => {
+    await enqueueRetrievalJob({
+      id: "job-delete",
+      dedupeKey: "delete:project:1",
+      kind: "delete",
+      corpusId: "project:1",
+      queuedAt: 50,
+      maxAttempts: 1,
+    })
+    await enqueueRetrievalJob({
+      id: "job-reindex",
+      dedupeKey: "reindex:project:1:fp",
+      kind: "reindex",
+      corpusId: "project:1",
+      queuedAt: 100,
+      maxAttempts: 3,
+    })
+
+    await expect(claimNextRetrievalJob("worker-1", 200, 50, ["reindex"])).resolves.toMatchObject({
+      id: "job-reindex",
+      status: "running",
+    })
+    await expect(claimNextRetrievalJob("worker-1", 200, 50, ["reindex"])).resolves.toBeUndefined()
+    await expect(claimNextRetrievalJob("worker-1", 200, 50)).resolves.toMatchObject({
+      id: "job-delete",
     })
   })
 

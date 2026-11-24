@@ -1,6 +1,6 @@
 /**
  * One place that hands every framework-agnostic package the host's network
- * transport.
+ * transport (and `@cognia/rag`, which makes no request, the host logger).
  *
  * Several `@cognia/*` packages are written with zero app imports and reach the
  * network through a runtime adapter the host installs at boot. Each ships an
@@ -42,7 +42,10 @@ import { proxyFetch } from "@/lib/network/proxy-fetch"
 
 const log = loggers.network
 
-/** Packages this installer owns, in install order. Read by the wiring test. */
+/**
+ * Packages this installer owns, in install order. Read by the wiring test.
+ * `@cognia/rag` takes only the logger: it has no network transport.
+ */
 export const DESKTOP_NETWORK_RUNTIME_PACKAGES = ["@cognia/web-search", "@cognia/rag"] as const
 
 export interface DesktopNetworkRuntimeDeps {
@@ -82,7 +85,6 @@ export function installDesktopNetworkRuntime(
 
   deps.setWebSearchAdapters({ proxyFetch: deps.proxyFetch })
   deps.setRagAdapters({
-    proxyFetch: deps.proxyFetch,
     logger: {
       debug: (message, data) => log.debug(message, data),
       info: (message, data) => log.info(message, data),

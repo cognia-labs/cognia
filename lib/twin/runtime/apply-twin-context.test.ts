@@ -1,9 +1,9 @@
 /** @jest-environment jsdom */
 /**
- * Integration coverage for `applyTwinContext`. Uses fake-indexeddb +
- * in-memory IVectorStore + jest.spyOn for `generateEmbedding` so the
- * test exercises the full Dexie + retrieval path without touching the
- * network.
+ * Integration coverage for `applyTwinContext`. Uses fake-indexeddb, an
+ * in-memory IVectorStore and a mocked `generateEmbedding`, so the test runs
+ * the whole path — Dexie, the twin's retrieval-domain member, the shared
+ * retrieval kernel — without touching the network.
  */
 
 import "fake-indexeddb/auto"
@@ -26,17 +26,23 @@ jest.mock("@cognia/vector/embedding", () => ({
   resolveEmbeddingApiKey: jest.requireActual("@cognia/vector/embedding").resolveEmbeddingApiKey,
 }))
 
-// Wrap getTwinProfile / keywordSearch as jest.fns that call through to the real
+// The kernel embeds expansion queries through the provider-embedding module.
+jest.mock("@cognia/provider-embedding/embedding", () => ({
+  ...jest.requireActual("@cognia/provider-embedding/embedding"),
+  generateEmbedding: jest.fn(async () => {
+    if (mockEmbeddingResult instanceof Error) throw mockEmbeddingResult
+    if (typeof mockEmbeddingResult === "string") throw mockEmbeddingResult
+    return { ...mockEmbeddingResult, usage: undefined }
+  }),
+}))
+
+// Wrap getTwinProfile as a jest.fn that calls through to the real
 // implementation by default. Module exports are non-configurable getters under
 // the ts-jest transform, so spyOn can't redefine them — a mock factory is the
-// only way to override these per-test (T2.3 degradation tests).
+// only way to override it per-test (T2.3 degradation tests).
 jest.mock("@/lib/db/twin-profile", () => {
   const actual = jest.requireActual("@/lib/db/twin-profile")
   return { ...actual, getTwinProfile: jest.fn(actual.getTwinProfile) }
-})
-jest.mock("./bm25-index", () => {
-  const actual = jest.requireActual("./bm25-index")
-  return { ...actual, keywordSearch: jest.fn(actual.keywordSearch) }
 })
 // Stub only the LLM query-expansion legs; `expandWithSynonyms` (used by the
 // heuristic keyword expansion) stays real via `...actual`.
@@ -61,10 +67,11 @@ import {
   appendPlaybooks,
   getTwinProfile,
 } from "@/lib/db/twin-profile"
-import { __resetTwinBm25Cache, keywordSearch } from "./bm25-index"
 import { createTwin, setTwinEmbeddingIndex } from "@/lib/db/twins"
-import { buildExpandedKeywordQuery } from "@cognia/rag/keyword-expansion"
 import { generateHypotheticalAnswer } from "@cognia/rag/query-expansion"
+import type { RetrievalRuntime } from "@/lib/retrieval/runtime"
+import { __resetRetrievalSearchCache } from "@/lib/retrieval/search"
+import { DEFAULT_RETRIEVAL_SETTINGS } from "@/types/retrieval/settings"
 import type { Character } from "@cognia/agent-config-types"
 import type { IVectorStore, VectorSearchResult, SearchOptions } from "@cognia/vector/store"
 import {
@@ -84,7 +91,7 @@ beforeEach(async () => {
   await whenSeeded()
   const db = getDb()
   await Promise.all([db.twinSources.clear(), db.twinChunks.clear(), db.twinProfile.clear()])
-  __resetTwinBm25Cache()
+  __resetRetrievalSearchCache()
 })
 
 function makeCharacter(overrides: Partial<Character> = {}): Character {
@@ -137,6 +144,51 @@ const baseDeps: ApplyTwinContextDeps = {
     model: "text-embedding-3-small",
     apiKey: "sk-test",
   },
+}
+
+/** The retrieval settings without a vector leg: the caller's deps supply one. */
+const retrievalSettings = {
+  ...DEFAULT_RETRIEVAL_SETTINGS,
+  storage: { vectorBackend: "native" as const },
+}
+const keywordRuntime: RetrievalRuntime = { settings: retrievalSettings }
+const expansionRuntime: RetrievalRuntime = {
+  settings: { ...retrievalSettings, queryExpansion: { enabled: true, strategy: "hyde" } },
+}
+
+async function seedTwinChunk(opts: {
+  content: string
+  vectorDocId: string
+  title?: string
+  fingerprint?: string
+}) {
+  const source = await createTwinSource({
+    twinId: "twin_alice",
+    kind: "document",
+    format: "markdown",
+    source: "/notes.md",
+    title: opts.title ?? "Onboarding notes",
+    bytes: 100,
+    fingerprint: opts.fingerprint ?? `f-${opts.vectorDocId}`,
+    redacted: false,
+  })
+  const [chunk] = await bulkCreateTwinChunks([
+    {
+      twinId: "twin_alice",
+      sourceId: source.id,
+      content: opts.content,
+      contentRedacted: opts.content,
+      charStart: 0,
+      charEnd: opts.content.length,
+      vectorBackend: "qdrant",
+      vectorCollection: "cognia_twin_twin_alice",
+      vectorDocId: opts.vectorDocId,
+      strategy: "paragraph",
+      tokenCount: 5,
+      metadata: {},
+    },
+  ])
+  return { source, chunk }
 }
 
 beforeEach(() => {
@@ -257,7 +309,12 @@ describe("applyTwinContext", () => {
     })
 
     expect(result.applied?.systemPrompt).toContain("## Relevant historical material")
-    expect(result.applied?.systemPrompt).toContain("Onboarding notes (score 0.91)")
+    expect(result.applied?.systemPrompt).toContain("Onboarding notes (score ")
+    expect(store.searchByEmbedding).toHaveBeenCalledWith(
+      "cognia_twin_twin_alice",
+      FAKE_EMBEDDING,
+      expect.any(Object)
+    )
     expect(result.applied?.metadata.retrievedChunkIds).toEqual([chunk.id])
     expect(result.retrievedChunks[0]).toEqual(
       expect.objectContaining({
@@ -271,85 +328,85 @@ describe("applyTwinContext", () => {
     expect(result.degraded).toBe(false)
   })
 
-  it("surfaces a BM25-only match via hybrid fusion that pure vector search missed", async () => {
+  it("ranks a keyword match the vector search missed alongside the vector hit", async () => {
     mockEmbedding()
-    const source = await createTwinSource({
-      twinId: "twin_alice",
-      kind: "document",
-      format: "markdown",
-      source: "/finance.md",
-      title: "Finance runbook",
-      bytes: 100,
-      fingerprint: "f-hybrid",
-      redacted: false,
-    })
-    await bulkCreateTwinChunks([
-      {
-        twinId: "twin_alice",
-        sourceId: source.id,
-        content: "team onboarding overview and welcome",
-        contentRedacted: "team onboarding overview and welcome",
-        charStart: 0,
-        charEnd: 36,
-        vectorBackend: "qdrant",
-        vectorCollection: "cognia_twin_twin_alice",
-        vectorDocId: "vec_sem",
-        strategy: "paragraph",
-        tokenCount: 6,
-        metadata: {},
-      },
-      {
-        twinId: "twin_alice",
-        sourceId: source.id,
-        content: "annual payroll reconciliation procedure",
-        contentRedacted: "annual payroll reconciliation procedure",
-        charStart: 0,
-        charEnd: 39,
-        vectorBackend: "qdrant",
-        vectorCollection: "cognia_twin_twin_alice",
-        vectorDocId: "vec_kw",
-        strategy: "paragraph",
-        tokenCount: 5,
-        metadata: {},
-      },
-    ])
+    await seedTwinChunk({ content: "team onboarding overview and welcome", vectorDocId: "vec_sem" })
+    await seedTwinChunk({ content: "annual payroll reconciliation procedure", vectorDocId: "vec_kw" })
     // Vector search returns ONLY the semantic chunk — it misses the keyword one.
     const store = makeFakeStore({
       onSearch: () => [
         { id: "vec_sem", content: "team onboarding overview and welcome", score: 0.9 },
       ],
     })
-    const character = makeCharacter({
-      twinSettings: { enableRag: true, enableHybrid: true, hybridKeywordWeight: 0.5 },
-    })
     const result = await applyTwinContext({
-      character,
+      character: makeCharacter(),
       userMessage: "what is the payroll reconciliation procedure?",
       deps: { ...baseDeps, store },
     })
-    const ids = result.applied?.metadata.retrievedChunkIds ?? []
     const contents = result.retrievedChunks.map((rc) => rc.chunk.contentRedacted)
-    // BM25 lane pulls in the keyword chunk that the vector lane never returned.
-    expect(contents).toContain("annual payroll reconciliation procedure")
-    expect(ids.length).toBeGreaterThanOrEqual(2)
+    expect(contents).toEqual(
+      expect.arrayContaining([
+        "annual payroll reconciliation procedure",
+        "team onboarding overview and welcome",
+      ])
+    )
     expect(result.degraded).toBe(false)
   })
 
-  it("degrades cleanly when embedding fails", async () => {
+  it("searches by keyword alone when no vector leg is configured", async () => {
+    const generateEmbeddingMock = jest.requireMock("@cognia/vector/embedding")
+      .generateEmbedding as jest.Mock
+    generateEmbeddingMock.mockClear()
+    const { chunk } = await seedTwinChunk({
+      content: "annual payroll reconciliation procedure",
+      vectorDocId: "vec_kw_only",
+      title: "Finance runbook",
+    })
+    await seedTwinChunk({ content: "a cooking recipe for the weekend", vectorDocId: "vec_other" })
+    const result = await applyTwinContext({
+      character: makeCharacter(),
+      userMessage: "payroll reconciliation",
+    })
+    expect(result.retrievedChunks.map((rc) => rc.chunk.id)).toEqual([chunk.id])
+    expect(result.retrievedChunks[0]?.sourceTitle).toBe("Finance runbook")
+    expect(result.applied?.systemPrompt).toContain("annual payroll reconciliation procedure")
+    expect(generateEmbeddingMock).not.toHaveBeenCalled()
+    // Keyword only is a configured mode, not a degradation.
+    expect(result.degraded).toBe(false)
+  })
+
+  it("passes the reranker through the caller's guard", async () => {
+    await seedTwinChunk({ content: "annual payroll reconciliation procedure", vectorDocId: "vec_g" })
+    await seedTwinChunk({ content: "payroll calendar for the year", vectorDocId: "vec_g2" })
+    const scorer = jest.fn(async () => 0.5)
+    const guard = jest.fn(() => ({ model: "lexical", scorer }))
+    await applyTwinContext({
+      character: makeCharacter(),
+      userMessage: "payroll reconciliation",
+      runtime: { ...keywordRuntime, reranker: { model: "lexical", scorer: async () => 1 } },
+      guardReranker: guard,
+    })
+    expect(guard).toHaveBeenCalledWith(expect.objectContaining({ scorer: expect.any(Function) }))
+    expect(scorer).toHaveBeenCalled()
+  })
+  it("degrades to keyword search when embedding fails", async () => {
     mockEmbeddingFailure(new Error("openai is down"))
+    const { chunk } = await seedTwinChunk({ content: "anything goes here", vectorDocId: "vec_e" })
+    const store = makeFakeStore()
     const result = await applyTwinContext({
       character: makeCharacter(),
       userMessage: "anything",
-      deps: baseDeps,
+      deps: { ...baseDeps, store },
     })
     expect(result.degraded).toBe(true)
     expect(result.degradedReason).toContain("embed-failed")
-    // Still produces a usable prompt — just without RAG / few-shot.
+    expect(store.searchByEmbedding).not.toHaveBeenCalled()
+    expect(result.retrievedChunks.map((rc) => rc.chunk.id)).toEqual([chunk.id])
     expect(result.applied?.systemPrompt).toContain("You are Twin Alice.")
   })
-
-  it("degrades when the vector store call throws", async () => {
+  it("degrades, keeping keyword hits, when the vector store call throws", async () => {
     mockEmbedding()
+    const { chunk } = await seedTwinChunk({ content: "anything goes here", vectorDocId: "vec_t" })
     const store = makeFakeStore({ shouldThrow: true })
     const result = await applyTwinContext({
       character: makeCharacter(),
@@ -357,9 +414,9 @@ describe("applyTwinContext", () => {
       deps: { ...baseDeps, store },
     })
     expect(result.degraded).toBe(true)
-    expect(result.degradedReason).toContain("retrieve-failed")
+    expect(result.degradedReason).toBe("retrieve-failed: cognia_twin_twin_alice")
+    expect(result.retrievedChunks.map((rc) => rc.chunk.id)).toEqual([chunk.id])
   })
-
   it("includes style few-shot samples when enableStyleFewShot is true", async () => {
     mockEmbedding()
     await ensureTwinProfile("twin_alice")
@@ -445,34 +502,6 @@ describe("applyTwinContext", () => {
     expect(result.applied?.systemPrompt).toContain("You are Twin Alice.")
   })
 
-  it("degrades with 'retrieve-failed: unknown' when vector store rejects with a non-Error value", async () => {
-    mockEmbedding()
-    const store: IVectorStore = {
-      provider: "qdrant",
-      addDocuments: jest.fn(async () => undefined),
-      updateDocuments: jest.fn(async () => undefined),
-      deleteDocuments: jest.fn(async () => undefined),
-      searchDocuments: jest.fn(async () => []),
-      searchByEmbedding: jest.fn(async () => {
-        // Reject with non-Error value
-        throw "vector-store-error-string"
-      }),
-      getDocuments: jest.fn(async () => []),
-      createCollection: jest.fn(async () => undefined),
-      deleteCollection: jest.fn(async () => undefined),
-      listCollections: jest.fn(async () => []),
-      getCollectionInfo: jest.fn(async () => ({ name: "x", documentCount: 0 })),
-    }
-    const result = await applyTwinContext({
-      character: makeCharacter(),
-      userMessage: "anything",
-      deps: { ...baseDeps, store },
-    })
-    expect(result.degraded).toBe(true)
-    expect(result.degradedReason).toBe("retrieve-failed: unknown")
-    expect(result.applied?.systemPrompt).toContain("You are Twin Alice.")
-  })
-
   it("degrades (does not throw) when getTwinProfile fails to load (T2.3)", async () => {
     mockEmbedding()
     ;(getTwinProfile as jest.Mock).mockRejectedValueOnce(new Error("db locked"))
@@ -487,63 +516,18 @@ describe("applyTwinContext", () => {
     expect(result.applied?.systemPrompt).toContain("BASE_SYSTEM_PROMPT")
   })
 
-  it("degrades with 'store-no-search' when the store can't search by embedding (T2.3)", async () => {
+  it("answers by keyword when the store cannot search by embedding (T2.3)", async () => {
     mockEmbedding()
+    const { chunk } = await seedTwinChunk({ content: "anything goes here", vectorDocId: "vec_n" })
     const store = { ...makeFakeStore(), searchByEmbedding: undefined } as unknown as IVectorStore
     const result = await applyTwinContext({
       character: makeCharacter(),
       userMessage: "anything",
       deps: { ...baseDeps, store },
     })
-    expect(result.degraded).toBe(true)
-    expect(result.degradedReason).toBe("store-no-search")
+    expect(result.retrievedChunks.map((rc) => rc.chunk.id)).toEqual([chunk.id])
     expect(result.applied?.systemPrompt).toContain("You are Twin Alice.")
   })
-
-  it("falls back to vector-only (keeping hits) when the BM25 lane throws (T2.3)", async () => {
-    mockEmbedding()
-    const source = await createTwinSource({
-      twinId: "twin_alice",
-      kind: "document",
-      format: "markdown",
-      source: "/v.md",
-      title: "Vector doc",
-      bytes: 10,
-      fingerprint: "f-bm25-throw",
-      redacted: false,
-    })
-    const [chunk] = await bulkCreateTwinChunks([
-      {
-        twinId: "twin_alice",
-        sourceId: source.id,
-        content: "vector hit content",
-        contentRedacted: "vector hit content",
-        charStart: 0,
-        charEnd: 18,
-        vectorBackend: "qdrant",
-        vectorCollection: "cognia_twin_twin_alice",
-        vectorDocId: "vec_keep",
-        strategy: "paragraph",
-        tokenCount: 4,
-        metadata: {},
-      },
-    ])
-    const store = makeFakeStore({
-      onSearch: () => [{ id: chunk.vectorDocId, content: "vector hit content", score: 0.88 }],
-    })
-    ;(keywordSearch as jest.Mock).mockRejectedValueOnce(new Error("bm25 index corrupt"))
-    const result = await applyTwinContext({
-      character: makeCharacter({ twinSettings: { enableHybrid: true } as never }),
-      userMessage: "find the vector hit",
-      deps: { ...baseDeps, store },
-    })
-    // Vector hit is preserved (NOT discarded), and the degradation is labelled
-    // as the hybrid lane, not a blanket retrieve-failed.
-    expect(result.applied?.metadata.retrievedChunkIds).toEqual([chunk.id])
-    expect(result.degraded).toBe(true)
-    expect(result.degradedReason).toContain("hybrid-bm25-failed")
-  })
-
   it("resolves the template scaffolding against the twin's character (ADR-0236)", async () => {
     mockEmbedding()
     __setPromptOverrideSnapshotForTests(
@@ -660,7 +644,7 @@ describe("applyTwinContext", () => {
       deps: { ...baseDeps, store },
     })
     expect(dispatchSpy).toHaveBeenCalledWith("session-rag", [
-      { id: "vec_rag", content: "the rag-dispatch payload", score: 0.7 },
+      { id: "vec_rag", content: "the rag-dispatch payload", score: expect.any(Number) },
     ])
   })
 
@@ -709,40 +693,7 @@ describe("applyTwinContext", () => {
 })
 
 describe("applyTwinContext — flagship stages (Part 2)", () => {
-  async function seedChunk(opts: {
-    content: string
-    vectorDocId: string
-    title?: string
-    fingerprint?: string
-  }) {
-    const source = await createTwinSource({
-      twinId: "twin_alice",
-      kind: "document",
-      format: "markdown",
-      source: "/notes.md",
-      title: opts.title ?? "Onboarding notes",
-      bytes: 100,
-      fingerprint: opts.fingerprint ?? `f-${opts.vectorDocId}`,
-      redacted: false,
-    })
-    const [chunk] = await bulkCreateTwinChunks([
-      {
-        twinId: "twin_alice",
-        sourceId: source.id,
-        content: opts.content,
-        contentRedacted: opts.content,
-        charStart: 0,
-        charEnd: opts.content.length,
-        vectorBackend: "qdrant",
-        vectorCollection: "cognia_twin_twin_alice",
-        vectorDocId: opts.vectorDocId,
-        strategy: "paragraph",
-        tokenCount: 5,
-        metadata: {},
-      },
-    ])
-    return { source, chunk }
-  }
+  const seedChunk = seedTwinChunk
 
   it("attaches formatted citations when enableCitations is on", async () => {
     const { chunk } = await seedChunk({
@@ -806,26 +757,27 @@ describe("applyTwinContext — flagship stages (Part 2)", () => {
     expect(ids).not.toContain("vec_irrel")
   })
 
-  it("expands the BM25 keyword query when enableQueryExpansion + hybrid", async () => {
-    const { chunk } = await seedChunk({ content: "delete the record", vectorDocId: "vec_kw" })
-    const store = makeFakeStore({
-      onSearch: () => [{ id: chunk.vectorDocId, content: "x", score: 0.8 }],
+  it("widens the keyword query with synonyms when the twin and the settings opt in", async () => {
+    // "delete" expands to "remove"; the chunk only says "remove".
+    const { chunk } = await seedChunk({ content: "remove the record", vectorDocId: "vec_kw" })
+    const plain = await applyTwinContext({
+      character: makeCharacter(),
+      userMessage: "delete",
+      runtime: expansionRuntime,
     })
-    const kwMock = keywordSearch as jest.Mock
-    kwMock.mockClear()
-    const userMessage = "remove the record"
-    await applyTwinContext({
-      character: makeCharacter({
-        twinSettings: { enableHybrid: true, enableQueryExpansion: true },
-      }),
-      userMessage,
-      deps: { ...baseDeps, store },
+    expect(plain.retrievedChunks).toEqual([])
+    const expanded = await applyTwinContext({
+      character: makeCharacter({ twinSettings: { enableQueryExpansion: true } }),
+      userMessage: "delete",
+      runtime: expansionRuntime,
     })
-    expect(kwMock).toHaveBeenCalledWith(
-      "twin_alice",
-      buildExpandedKeywordQuery(userMessage),
-      expect.any(Number)
-    )
+    expect(expanded.retrievedChunks.map((rc) => rc.chunk.id)).toEqual([chunk.id])
+    const settingsOff = await applyTwinContext({
+      character: makeCharacter({ twinSettings: { enableQueryExpansion: true } }),
+      userMessage: "delete",
+      runtime: keywordRuntime,
+    })
+    expect(settingsOff.retrievedChunks).toEqual([])
   })
 
   it("runs the LLM expansion leg (second vector search) on a PII-clean query", async () => {
@@ -837,7 +789,12 @@ describe("applyTwinContext — flagship stages (Part 2)", () => {
     const result = await applyTwinContext({
       character: makeCharacter({ twinSettings: { enableQueryExpansion: true } }),
       userMessage: "how do I onboard a new hire",
-      deps: { ...baseDeps, store, expansion: { model: {} as never, strategy: "hyde" } },
+      runtime: expansionRuntime,
+      deps: {
+        ...baseDeps,
+        store,
+        expansion: { model: {} as never, providerId: "openai", strategy: "hyde" },
+      },
     })
     expect(generateHypotheticalAnswer).toHaveBeenCalled()
     expect(searchSpy.mock.calls.length).toBe(2)
@@ -853,7 +810,12 @@ describe("applyTwinContext — flagship stages (Part 2)", () => {
     const result = await applyTwinContext({
       character: makeCharacter({ twinSettings: { enableQueryExpansion: true } }),
       userMessage: "please email me at jane.doe@example.com about it",
-      deps: { ...baseDeps, store, expansion: { model: {} as never, strategy: "hyde" } },
+      runtime: expansionRuntime,
+      deps: {
+        ...baseDeps,
+        store,
+        expansion: { model: {} as never, providerId: "openai", strategy: "hyde" },
+      },
     })
     expect(searchSpy.mock.calls.length).toBe(1)
     expect(result.degradedReason).toBe("expansion-pii-skip")
@@ -892,7 +854,7 @@ describe("applyTwinContext — twin index record", () => {
     expect(result.degraded).toBe(false)
   })
 
-  it("degrades with rebuild-required, skips twin RAG, and keeps token-overlap style few-shot", async () => {
+  it("degrades with rebuild-required, searches by keyword only, and keeps token-overlap style few-shot", async () => {
     await createTwin({ id: "twin_alice", name: "Alice" })
     await setTwinEmbeddingIndex("twin_alice", {
       provider: "cohere",
@@ -903,6 +865,10 @@ describe("applyTwinContext — twin index record", () => {
     })
     await ensureTwinProfile("twin_alice")
     await appendStyleSamples("twin_alice", [styleSample])
+    const { chunk } = await seedTwinChunk({
+      content: "a polite rejection template",
+      vectorDocId: "vec_stale",
+    })
     const store = makeFakeStore()
 
     const result = await applyTwinContext({
@@ -917,7 +883,7 @@ describe("applyTwinContext — twin index record", () => {
     expect(result.degradedReason).toContain("cohere::embed-english-v3.0::1024")
     expect(store.searchByEmbedding).not.toHaveBeenCalled()
     expect(generateEmbeddingMock()).not.toHaveBeenCalled()
-    expect(result.retrievedChunks).toEqual([])
+    expect(result.retrievedChunks.map((rc) => rc.chunk.id)).toEqual([chunk.id])
     expect(result.selectedStyleSamples.map((sample) => sample.id)).toEqual(["ss_style"])
     await __flushStyleBackfills()
   })
@@ -927,11 +893,9 @@ describe("applyTwinContext — twin index record", () => {
       character: makeCharacter(),
       userMessage: "hello",
       precomputedQueryEmbedding: [0.1, 0.2, 0.3],
-      deps: {
-        ...baseDeps,
-        resolveTwinEmbedding: async () => {
-          throw new Error("dexie locked")
-        },
+      deps: baseDeps,
+      resolveTwinEmbedding: async () => {
+        throw new Error("dexie locked")
       },
     })
     expect(generateEmbeddingMock()).not.toHaveBeenCalled()
