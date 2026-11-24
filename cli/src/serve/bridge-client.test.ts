@@ -406,6 +406,21 @@ describe("BridgeClient", () => {
     })
   })
 
+  it("says on each pong what the start holds under its startup policy", async () => {
+    let holds = { plugins: 0, replays: 3 }
+    const h = makeClient({ startupHolds: () => holds })
+    await handshake(h)
+    h.sockets[0].serverSend({ v: BRIDGE_PROTOCOL_VERSION, type: "ping", ts: 42 })
+    expect(h.sockets[0].lastSent()).toMatchObject({ heldPlugins: 0, heldReplays: 3 })
+    holds = { plugins: 1, replays: 0 }
+    h.sockets[0].serverSend({ v: BRIDGE_PROTOCOL_VERSION, type: "ping", ts: 43 })
+    expect(h.sockets[0].lastSent()).toMatchObject({ heldPlugins: 1, heldReplays: 0 })
+    const plain = makeClient()
+    await handshake(plain)
+    plain.sockets[0].serverSend({ v: BRIDGE_PROTOCOL_VERSION, type: "ping", ts: 44 })
+    expect(plain.sockets[0].lastSent()).not.toHaveProperty("heldPlugins")
+  })
+
   it("reports no runs, never a negative or fractional count", async () => {
     const h = makeClient({ activeRuns: () => -3.7 })
     await handshake(h)

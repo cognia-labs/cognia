@@ -35,6 +35,7 @@ import {
   MEDIA_RESPONSE_COMMAND,
   DEFAULT_BRAIN_CAPABILITIES,
   type RuntimeHealthReport,
+  type StartupHoldsReport,
 } from "./protocol"
 
 export type BridgeClientState = "idle" | "connecting" | "connected" | "reconnecting" | "closed"
@@ -123,6 +124,8 @@ export interface BridgeClientOptions {
   failedRuntimes?: () => readonly string[]
   /** Presence advertises runtime-health in hello, closing the first-pong startup window. */
   runtimeHealth?: () => RuntimeHealthReport
+  /** What this start holds under its startup policy (ADR-0260), for pong frames. */
+  startupHolds?: () => StartupHoldsReport
   log?: (level: "info" | "warn" | "error", message: string) => void
 }
 
@@ -311,7 +314,8 @@ export class BridgeClient implements RuntimeBridge {
             rss.lastFlushAt,
             activeRuns,
             this.opts.failedRuntimes?.() ?? [],
-            this.opts.runtimeHealth?.()
+            this.opts.runtimeHealth?.(),
+            this.opts.startupHolds?.()
           )
         )
       )

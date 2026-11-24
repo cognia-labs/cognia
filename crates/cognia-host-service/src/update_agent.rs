@@ -21,9 +21,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::io::{AsyncBufRead, AsyncWrite};
 
 use crate::install_home::UpdateOutcome;
+pub use crate::line_message::MAX_MESSAGE_BYTES;
 
 /// Set on the server container: where its deploy agent listens.
 pub const SOCKET_ENV: &str = "COGNIA_HOST_UPDATE_SOCKET";
@@ -31,8 +32,6 @@ pub const SOCKET_ENV: &str = "COGNIA_HOST_UPDATE_SOCKET";
 pub const DEFAULT_SOCKET_PATH: &str = "/run/cognia-host-updates/agent.sock";
 /// Wire version; either side refuses another.
 pub const PROTOCOL_VERSION: u32 = 1;
-/// Longest line either side reads.
-pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
 /// A request to the agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,13 +123,7 @@ where
         .as_object_mut()
         .ok_or("a message must be a JSON object")?;
     object.insert("v".into(), PROTOCOL_VERSION.into());
-    let mut line = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
-    line.push(b'\n');
-    writer
-        .write_all(&line)
-        .await
-        .map_err(|error| error.to_string())?;
-    writer.flush().await.map_err(|error| error.to_string())
+    crate::line_message::write_line(writer, &value).await
 }
 
 /// Read one line-message; `None` at a clean end of stream.
@@ -139,30 +132,9 @@ where
     R: AsyncBufRead + Unpin,
     T: serde::de::DeserializeOwned,
 {
-    let mut line = Vec::new();
-    loop {
-        let buffer = reader.fill_buf().await.map_err(|error| error.to_string())?;
-        if buffer.is_empty() {
-            if line.is_empty() {
-                return Ok(None);
-            }
-            return Err("the message ended before its newline".into());
-        }
-        let (taken, done) = match buffer.iter().position(|byte| *byte == b'\n') {
-            Some(at) => (at + 1, true),
-            None => (buffer.len(), false),
-        };
-        line.extend_from_slice(&buffer[..taken]);
-        reader.consume(taken);
-        if line.len() > MAX_MESSAGE_BYTES {
-            return Err("the message is too long".into());
-        }
-        if done {
-            break;
-        }
-    }
-    let value: serde_json::Value =
-        serde_json::from_slice(&line).map_err(|error| format!("not a message: {error}"))?;
+    let Some(value) = crate::line_message::read_line(reader).await? else {
+        return Ok(None);
+    };
     match value.get("v").and_then(serde_json::Value::as_u64) {
         Some(v) if v == u64::from(PROTOCOL_VERSION) => {}
         other => {

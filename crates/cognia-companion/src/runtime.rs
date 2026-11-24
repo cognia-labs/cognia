@@ -182,10 +182,18 @@ pub struct BrainStatus {
     pub version: Option<String>,
     /// Why the server last refused the brain, until one is accepted.
     pub refusal: Option<super::ws_bridge::BrainRefusal>,
-    /// The supervisor stopped respawning because the brain was refused: the
-    /// installed brain and server come from different builds. It resumes when
-    /// the brain entry changes (ADR-0224 A10).
+    /// The supervisor stopped respawning: the brain was refused (the
+    /// installed brain and server come from different builds, ADR-0224 A10),
+    /// or it was unhealthy in safe boot too (ADR-0260 §5). It resumes when the
+    /// brain entry changes or an admin restarts it.
     pub parked: bool,
+    /// Why it is parked, while it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parked_reason: Option<cognia_host_service::recovery_socket::BrainParkReason>,
+    /// What the operator brain's current (or last) start held back
+    /// (ADR-0260 §6). Absent for a brain started without a startup policy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub startup: Option<cognia_observability::startup_policy::StartupDecision>,
 }
 
 /// Whatever supervises the brain child.
@@ -328,6 +336,8 @@ mod tests {
                 },
             }),
             parked: true,
+            parked_reason: Some(cognia_host_service::recovery_socket::BrainParkReason::Refused),
+            startup: None,
         })
         .unwrap();
         assert_eq!(
@@ -355,6 +365,7 @@ mod tests {
                     },
                 },
                 "parked": true,
+                "parked_reason": "refused",
             })
         );
     }

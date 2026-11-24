@@ -757,6 +757,30 @@
       "reason": "Starts recording observations of browser/native input, not a process, agent, PTY, workflow or plugin program."
     },
     {
+      "arm": "recovery_startup_apply",
+      "reason": "ADR-0260 \u00a77: a person changes the desktop's own startup policy file (skip, quarantine, release, safe boot, resume held work); it starts nothing now and runs no plugin, process or agent."
+    },
+    {
+      "arm": "recovery_startup_begin",
+      "reason": "ADR-0260 \u00a72: the desktop's plugin boot claims this start's decision from its own policy file before any plugin runs; it starts no plugin, process or agent."
+    },
+    {
+      "arm": "recovery_startup_finish",
+      "reason": "ADR-0260 \u00a73: the desktop reports its plugin boot finished, spending the start's one-shot skips in its policy file; nothing runs."
+    },
+    {
+      "arm": "recovery_startup_get",
+      "reason": "ADR-0260 \u00a77: reads the desktop's startup policy and the next start's decision; nothing runs."
+    },
+    {
+      "arm": "recovery_startup_mark",
+      "reason": "ADR-0260 \u00a73: appends one activation mark to the desktop's activation log before or after a plugin activates; the mark runs nothing."
+    },
+    {
+      "arm": "recovery_startup_reset",
+      "reason": "ADR-0260 \u00a71: moves an untrusted startup policy file aside so the next start reads a fresh one; nothing runs."
+    },
+    {
       "arm": "scheduled_task_cancel_run",
       "reason": "Stops, removes or cancels existing work/artifacts; does not start execution (cleanup remains available)."
     },

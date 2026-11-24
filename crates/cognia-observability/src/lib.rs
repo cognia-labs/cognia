@@ -38,6 +38,7 @@ pub mod spool;
 // its files. Tauri-free, so `cognia-cli` and `cognia-server` write it offline.
 pub mod startup_policy;
 pub mod startup_policy_store;
+pub mod startup_policy_text;
 pub mod writer;
 
 pub use diagnostic_package::{

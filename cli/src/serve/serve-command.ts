@@ -73,8 +73,16 @@ import { BridgeClient, type BridgeClientOptions, type WebSocketLike } from "./br
 import { startHeadlessCollabReader } from "./collab-reader"
 import { startDurability } from "./durability"
 import { resolveServeHome } from "./persistence/backend"
+import { configurePluginStartupAdmission } from "../plugin/plugin-runtime"
 import { createNodePluginRuntimeAdapter } from "./plugin-runtime-adapter"
 import { installRuntimeControl } from "./runtime-control"
+import {
+  brainStartupAdmission,
+  installBrainBootGate,
+  readBrainStartup,
+  startupHoldCounts,
+  type HeldPluginSubject,
+} from "./startup-recovery"
 
 export interface ServeDeps {
   out: OutputSink
@@ -305,6 +313,19 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
         onWorkerFrame: (connectionId, frame) => workerPool.receive(connectionId, frame),
         onWorkerDetach: ({ connectionId, reason }) => workerPool.detach(connectionId, reason),
       }
+  // ADR-0260: the start's decision from cognia-server. Plugins are admitted
+  // with it from their first activation, and its boot replay gate is shut
+  // before anything that replays left-over work starts. A person brain runs
+  // no plugins and follows no policy.
+  const startup = personBrain ? null : readBrainStartup(env)
+  if (startup?.unreadable) {
+    out.error(
+      `serve: the startup decision cannot be read (${startup.unreadable}); holding user plugins and interrupted work\n`
+    )
+  }
+  configurePluginStartupAdmission(startup ? brainStartupAdmission(startup) : undefined)
+  // Read once the plugin runtime has loaded its store; nothing is held before.
+  let startupPlugins: () => Iterable<HeldPluginSubject> = () => []
   const bridge = new BridgeClient({
     url: bridgeUrl,
     token: currentToken,
@@ -327,6 +348,9 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
         .filter((runtime) => runtime.criticality === "required" && runtime.state === "restarting")
         .map((runtime) => runtime.name),
     }),
+    ...(startup
+      ? { startupHolds: () => startupHoldCounts(startup.decision, startupPlugins()) }
+      : {}),
     failedRuntimes: () => {
       const failed = (runtimeStatus?.() ?? currentRuntimeStatus)
         .filter((runtime) => runtime.state === "failed")
@@ -349,6 +373,9 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
     },
   })
   bridgeRef.current = bridge
+  // Listening before the handshake: the server tells a brain whose work was
+  // released before its hello right after that hello.
+  const stopBootGate = startup ? await installBrainBootGate(startup.decision, bridge) : () => {}
   await bridge.connect()
   const uninstallWorkerRuntime = personBrain
     ? () => undefined
@@ -399,6 +426,10 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
     }
   )
   runtimeStatus = runtimes.status
+  if (startup) {
+    const { usePluginStore } = await import("@/stores/plugin-runtime")
+    startupPlugins = () => Object.values(usePluginStore.getState().plugins)
+  }
   bootstrapped = true
   bridge.publishRuntimeStatus()
   const uninstallRuntimeControl = await installRuntimeControl(
@@ -428,6 +459,7 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
     }))
 
   out.write("serve: shutting down…\n")
+  stopBootGate()
   uninstallRuntimeControl()
   await runtimes.stop()
   // A stopping person brain forgets its partition key base (ADR-0253 §6).

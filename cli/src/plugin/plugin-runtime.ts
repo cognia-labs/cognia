@@ -24,6 +24,7 @@
 import os from "node:os"
 
 import { isHeadlessHost } from "@/lib/platform/detect"
+import type { StartupAdmissionPort } from "@/lib/plugin/core/startup-admission"
 import { setHostAuthBackend } from "@/lib/plugin/auth/connection-credentials"
 import {
   releaseAuthProviderOwnership,
@@ -206,9 +207,23 @@ export interface PluginRuntimeDeps {
   /** Registers the host's OS-tier sandbox executor. Injected in tests. */
   installOsSandbox?: () => void | Promise<void>
   manifestCount?: () => number | Promise<number>
+  /** This start's admission port (ADR-0260); defaults to the configured one. */
+  startupAdmission?: StartupAdmissionPort
 }
 
 let cached: Promise<PluginRuntimeResult> | null = null
+let configuredStartupAdmission: StartupAdmissionPort | undefined
+
+/**
+ * Hand the plugin manager this start's startup admission (ADR-0260): the
+ * decision `cognia-server` claimed for a supervised Brain. Set before the
+ * first bootstrap, so every caller of {@link ensurePluginRuntime} (the
+ * runtime adapter, a chat that arrives first) admits plugins with it. A host
+ * that never sets one admits everything.
+ */
+export function configurePluginStartupAdmission(port: StartupAdmissionPort | undefined): void {
+  configuredStartupAdmission = port
+}
 let stopObservingUninstalls: (() => void) | null = null
 
 /**
@@ -294,6 +309,7 @@ async function bootstrap(deps: PluginRuntimeDeps): Promise<PluginRuntimeResult> 
           builtinAssetFetcher: makeNodeBuiltinAssetFetcher(),
           nodeHostInvoker,
           nodeHostSubscriber,
+          startupAdmission: deps.startupAdmission ?? configuredStartupAdmission,
           lifecycleStateAdapter: createCliPluginLifecycleStateAdapter(home),
           lifecycleFeatures: {
             ledgerV2: true,
@@ -437,6 +453,7 @@ export function ensurePluginRuntime(deps: PluginRuntimeDeps = {}): Promise<Plugi
 /** Test-only: forget the cached bootstrap so the next call re-runs. */
 export function __resetPluginRuntimeForTesting(): void {
   cached = null
+  configuredStartupAdmission = undefined
   forcedDisabled.clear()
   stopObservingUninstalls?.()
   stopObservingUninstalls = null

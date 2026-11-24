@@ -86,7 +86,7 @@ A Brain start is unhealthy when any of these happens:
 - three heartbeats in a row get no pong (75 seconds), and the server kills it;
 - its required runtimes have not finished starting 120 seconds after `hello`, and the server kills it.
 
-Two unhealthy starts within ten minutes make the next spawn follow the policy: a suspect is skipped once, and with no suspect the Brain starts in safe boot. If a safe-boot Brain is also unhealthy, the supervisor parks it the way it parks a refused Brain today. `cognia-server` stays up as the minimal diagnostic surface.
+Two unhealthy starts within ten minutes make the next spawn follow the policy: a suspect is skipped once, and with no suspect the Brain starts in safe boot. If a safe-boot Brain is also unhealthy and the budget is spent again within the window, the supervisor parks it the way it parks a refused Brain today; a single safe-boot crash long after the last one starts a new window instead. `cognia-server` stays up as the minimal diagnostic surface.
 
 The service manager catches only `cognia-server` itself: systemd units get `StartLimitIntervalSec=600` and `StartLimitBurst=5`, launchd plists get `ThrottleInterval=10`. Compose's `restart: unless-stopped` and the Kubernetes probes stay as they are; the in-process budget is the same inside a container.
 
@@ -94,7 +94,7 @@ On the desktop, the existing budgets stand: two unhealthy starts in ten minutes 
 
 ### 6. Readiness reports safe boot as ready
 
-In safe boot `/readyz` returns 200 with `mode: "safe"`, the number of skipped plugins and held replays, and the reason. A plugin runtime held by the policy is not a failed required runtime. A boot that only skips a suspect returns `mode: "normal"` and lists the skipped plugin. A parked Brain is not ready (503, reason `brainParked`). `/livez` is unchanged. A low-cardinality `host_safe_boot` gauge carries the mode and reason class for alerting.
+In safe boot `/readyz` returns 200 with `mode: "safe"`, the number of skipped plugins and held replays, and the reason. A plugin runtime held by the policy is not a failed required runtime. A boot that only skips a suspect returns `mode: "normal"` and lists the skipped plugin. A parked Brain is not ready (503, reason `brainParked`). `/livez` is unchanged. A low-cardinality `cognia_host_safe_boot` gauge, named like the Host's other metrics, carries the mode and reason class for alerting.
 
 ### 7. Entries that work while the WebView or the Brain is down
 

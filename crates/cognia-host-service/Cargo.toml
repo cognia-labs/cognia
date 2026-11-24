@@ -24,15 +24,16 @@ serde_json.workspace = true
 sha2.workspace = true
 tar.workspace = true
 thiserror.workspace = true
-# The Compose deploy agent's socket (`update_agent`).
-tokio = { workspace = true, features = ["io-util", "net", "time"] }
+# The Compose deploy agent's socket (`update_agent`) and the server's
+# recovery socket (`recovery_socket`, which answers each connection on a task).
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }
 
 [target."cfg(unix)".dependencies]
 libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 
 [features]
 # Build host installs and archives, for other crates' tests.

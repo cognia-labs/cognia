@@ -871,7 +871,64 @@ pub struct StartupDecision {
     pub unreadable: Option<UnreadableReason>,
 }
 
+/// Why a start holds what it holds, as one low-cardinality label for readiness
+/// and alerting (ADR-0260 §6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HoldReasonClass {
+    /// Nothing is held.
+    None,
+    /// The restart budget ran out with no plugin to blame.
+    RestartBudget,
+    /// A person turned safe boot on.
+    Operator,
+    /// The policy file cannot be trusted.
+    UntrustedPolicy,
+    /// A normal start that skips some plugins (a suspect, a one-shot, a launch
+    /// argument, plugins kept off) or still holds interrupted work.
+    Partial,
+}
+
+impl HoldReasonClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::RestartBudget => "restartBudget",
+            Self::Operator => "operator",
+            Self::UntrustedPolicy => "untrustedPolicy",
+            Self::Partial => "partial",
+        }
+    }
+}
+
+impl StartupMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Safe => "safe",
+            Self::Minimal => "minimal",
+        }
+    }
+}
+
 impl StartupDecision {
+    /// Why this start holds what it holds.
+    pub fn reason_class(&self) -> HoldReasonClass {
+        match self.mode {
+            StartupMode::Minimal => HoldReasonClass::UntrustedPolicy,
+            StartupMode::Safe => match self.safe_boot.as_ref().map(|safe| safe.reason) {
+                Some(SafeBootReason::RestartBudget) => HoldReasonClass::RestartBudget,
+                _ => HoldReasonClass::Operator,
+            },
+            StartupMode::Normal
+                if self.skip_user_plugins || !self.plugins.is_empty() || self.replays_held =>
+            {
+                HoldReasonClass::Partial
+            }
+            StartupMode::Normal => HoldReasonClass::None,
+        }
+    }
+
     /// The decision when the policy file cannot be trusted: hold every user
     /// plugin and every boot replay, and say why.
     pub fn minimal(boot_id: &str, reason: UnreadableReason, overrides: &LaunchOverrides) -> Self {
@@ -1243,6 +1300,46 @@ mod tests {
         assert!(!overrides.disable_all, "the next flag was consumed as the id slot");
         let overrides = LaunchOverrides::from_args(["--disable-plugin"]);
         assert!(overrides.is_empty());
+    }
+
+    #[test]
+    fn each_start_names_why_it_holds_what_it_holds() {
+        let none = LaunchOverrides::default();
+        let mut policy = StartupPolicy::default();
+        assert_eq!(
+            policy.decision("b", &none).reason_class(),
+            HoldReasonClass::None
+        );
+
+        policy
+            .skip_plugin_once(&person(T0), "fault", PluginFacts::default(), "r")
+            .unwrap();
+        let partial = policy.decision("b", &none);
+        assert_eq!(partial.mode, StartupMode::Normal);
+        assert_eq!(partial.reason_class(), HoldReasonClass::Partial);
+
+        policy.enter_safe_boot(&PolicyActor::automatic(T0), SafeBootReason::RestartBudget);
+        assert_eq!(
+            policy.decision("b", &none).reason_class(),
+            HoldReasonClass::RestartBudget
+        );
+        policy.leave_safe_boot(&person(T0));
+        policy.enter_safe_boot(&person(T0), SafeBootReason::Operator);
+        assert_eq!(
+            policy.decision("b", &none).reason_class(),
+            HoldReasonClass::Operator
+        );
+
+        let minimal = StartupDecision::minimal(
+            "b",
+            UnreadableReason::Parse {
+                message: "x".into(),
+            },
+            &none,
+        );
+        assert_eq!(minimal.reason_class(), HoldReasonClass::UntrustedPolicy);
+        assert_eq!(minimal.reason_class().as_str(), "untrustedPolicy");
+        assert_eq!(minimal.mode.as_str(), "minimal");
     }
 
     #[test]

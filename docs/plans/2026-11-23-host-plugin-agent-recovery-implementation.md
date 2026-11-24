@@ -198,13 +198,15 @@ StartupPolicy
   - `cognia-server`：从数据目录读取策略；Brain 监督器增加不健康判定、10 分钟窗口和按策略拉起 Brain，安全启动也失败时停住 Brain。
   - `ws_bridge`：pong 连续 3 次超时就杀掉 Brain；hello 后 120 秒内必需 runtime 未就绪，同样杀掉。
   - Brain 拉起时传入策略路径和启动决定，Brain 在 runtime 启动之前发布 `recovery.boot`。
-  - `/readyz` 按 §4.5 返回，并新增 `host_safe_boot` 指标。
+  - `/readyz` 按 §4.5 返回，并新增 `cognia_host_safe_boot` 指标。
   - `cognia-server recovery status|safe-boot on|off|quarantine|release|resume-tasks|restart-brain`：服务未运行时写文件；运行中时，经 `<data>/recovery.sock`（权限 0600）通知服务，并读回 revision 和 Brain 代号。socket 协议放在 `cognia-host-service`，与 `update_agent` 同层。
   - systemd 单元加 StartLimit，launchd plist 加 ThrottleInterval。
 - **测试**：
   - Rust 单测覆盖预算窗口、各种不健康判定、停住状态、socket 权限和协议、单元文本。
   - 真实子进程集成测试：一个会卡死的假 Brain、一个会退出的假 Brain，以及 runtime 超时。
 - **完成**：`cargo test --locked -p cognia-server -p cognia-companion -p cognia-host-service` 通过；companion API 与 schema 目录生成检查通过。
+
+进度：S6 已完成。先在 HEAD 的构建上复现了无头的崩溃循环：Brain 启动时崩溃会带退避无限重启（O22）；本地前端插件在运行任何代码之前就被信任闸拒绝，所以 H3 需要受信任的插件或 dev 插件（O21）。`cognia-server` 从 `<data>/diagnostics/recovery/` 读取策略。监督器按不健康启动计数（非 78 退出、90 秒内没有 hello、连续 3 次 pong 超时、hello 后 120 秒必需 runtime 未就绪），10 分钟窗口内满 2 次就按策略拉起：有嫌疑插件就跳过它，没有就进入安全启动；安全启动在窗口内再次用完预算时停住 Brain（D17）。管理员重启不计入预算。必需 runtime 就绪后由服务端消耗一次性跳过，Brain 侧的 `finish` 什么都不做（D18）。Brain 通过 `COGNIA_STARTUP_DECISION` 和 `COGNIA_RECOVERY_DIR` 拿到决定，从第一次插件激活起按它准入并写激活标记，在 runtime 启动之前发布 `recovery.boot`；决定读不出来时按不可信策略处理（D22）。放行通过 Brain 的 bridge 连接通知，而不是事件总线，因为总线只到配对设备（O23）；Brain 还没 hello 时，就在 hello 时补发（D21）。`/readyz` 在安全启动时返回 200 并带 `recovery` 块；Brain 停住时返回 503 和 `brainParked`。指标名是 `cognia_host_safe_boot`（D19）。`cognia-server recovery` 在服务停止时直接写文件，运行中经 `recovery.sock`（0600）通知并读回 revision 和 Brain 代号；Brain 的门不提供恢复，交给 `resume-tasks`（D20）。systemd 单元加了 StartLimit，launchd 加了 ThrottleInterval。另外修了 S2 留下的问题：`recovery_startup_*` 登记为已审查的非执行命令（O24）。三个 crate 一起跑时磁盘不够，改为逐个 crate 跑；`cognia-companion` 有 11 个失败用例早于 S6，和本次改动无关（O25，X9）。
 
 ### S7 配对端
 

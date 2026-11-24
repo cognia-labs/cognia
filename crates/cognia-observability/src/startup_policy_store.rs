@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 
 use crate::startup_policy::{
     attribute_failed_boot, latest_boot_id, ActivationMark, LaunchOverrides, PluginHoldState,
-    PolicyActor, PolicyRequestError, StartupDecision, StartupPolicy, StartupPolicyRequest,
-    UnreadableReason,
+    PolicyActor, PolicyRequestError, SafeBootReason, StartupDecision, StartupPolicy,
+    StartupPolicyRequest, UnreadableReason,
 };
 
 pub const POLICY_FILE: &str = "startup-policy.json";
@@ -472,6 +472,18 @@ impl StartupPolicyRuntime {
         self.log.append(mark)
     }
 
+    /// The restart budget ran out with no plugin to blame: enter safe boot,
+    /// which persists until a person leaves it (ADR-0260 §5). Answers whether
+    /// the policy changed (`false` when it was already in safe boot).
+    pub fn enter_budget_safe_boot(&self, at: i64) -> Result<bool, StartupPolicyError> {
+        self.store
+            .update(None, |policy| {
+                Ok(policy
+                    .enter_safe_boot(&PolicyActor::automatic(at), SafeBootReason::RestartBudget))
+            })
+            .map(|(changed, _)| changed)
+    }
+
     pub fn reached_ready(&self, boot_id: &str, at: i64) -> Result<bool, StartupPolicyError> {
         self.store
             .update(None, |policy| Ok(policy.consume_boot(boot_id, at)))
@@ -812,6 +824,28 @@ mod tests {
         };
         assert_eq!(policy.hold("hang").unwrap().state, PluginHoldState::SkipOnce);
         assert_eq!(policy.plugins["hang"].suspect_at, vec![T0]);
+    }
+
+    #[test]
+    fn a_spent_restart_budget_enters_safe_boot_once_and_keeps_it() {
+        let dir = TempDir::new().unwrap();
+        let runtime = StartupPolicyRuntime::new(dir.path());
+        assert!(runtime.enter_budget_safe_boot(T0).unwrap());
+        assert!(
+            !runtime.enter_budget_safe_boot(T0 + 1).unwrap(),
+            "already in safe boot"
+        );
+        let decision = runtime.begin_boot("boot-1", &LaunchOverrides::default(), T0 + 2);
+        assert_eq!(decision.mode, StartupMode::Safe);
+        assert!(decision.replays_held);
+        // Reaching the ready point spends one-shots, never safe boot itself.
+        runtime.reached_ready("boot-1", T0 + 3).unwrap();
+        let PolicyLoad::Loaded(policy) = runtime.store().load() else {
+            panic!("policy written");
+        };
+        let safe_boot = policy.safe_boot.expect("persists until a person leaves it");
+        assert_eq!(safe_boot.reason, SafeBootReason::RestartBudget);
+        assert_eq!(safe_boot.entry, PolicyEntry::Automatic);
     }
 
     #[test]

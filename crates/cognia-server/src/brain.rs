@@ -10,6 +10,19 @@
 //! hellos within [`BrainConfig::ready_timeout`] is killed and the crash
 //! backoff escalates.
 //!
+//! # Restart budget (ADR-0260 §5)
+//!
+//! The operator brain's start is unhealthy when it exits (any code but 78),
+//! never hellos, leaves three heartbeats in a row unanswered, or its required
+//! runtimes have not started 120 s after its hello. Each unhealthy start blames
+//! the plugins it was activating (the next start skips them once); a second
+//! unhealthy start within ten minutes with no plugin to blame turns safe boot
+//! on, and a start that skipped every user plugin and still failed that way
+//! parks the supervisor until an admin restarts the brain or replaces it.
+//! Every spawn carries the decision it claimed from the startup policy
+//! ([`STARTUP_DECISION_ENV`]) and where to write its activation marks
+//! ([`RECOVERY_DIR_ENV`]).
+//!
 //! # Env contract (canonical, keep in sync with `cli/src/serve`)
 //!
 //! `COGNIA_SERVER_URL`, `COGNIA_SERVICE_TOKEN` (env-only, never argv, re-
@@ -35,10 +48,15 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{watch, Mutex};
 
+use cognia_companion::bridge_transport::BridgeTransport as _;
 use cognia_companion::jwt::issue_service_jwt;
 use cognia_companion::{ws_bridge, SharedState};
 use cognia_core::supervision_backoff::CrashBackoff;
 use cognia_core::host_runtime::{RuntimeConfig, RuntimeError, RuntimeRole};
+use cognia_host_service::recovery_socket::{BrainParkReason, BrainRecoveryStatus};
+use cognia_observability::recovery::HEALTH_WINDOW_MS;
+use cognia_observability::startup_policy::{LaunchOverrides, StartupDecision, StartupMode};
+use cognia_observability::startup_policy_store::StartupPolicyRuntime;
 
 /// Env var naming the brain entry script. Set by `Dockerfile.cognia-server`.
 pub use cognia_companion::runtime::BRAIN_ENTRY_ENV;
@@ -58,15 +76,48 @@ pub const BRAIN_REFUSED_EXIT_CODE: i32 = 78;
 /// How often a parked supervisor looks for a replaced brain entry.
 const PARKED_ENTRY_POLL: Duration = Duration::from_secs(30);
 
+/// How long the operator brain's required runtimes may take to finish starting
+/// after its hello before the supervisor kills it (ADR-0260 §4.4).
+const RUNTIME_READY_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How often the supervisor reads the reported runtime health while it waits.
+const RUNTIME_READY_POLL: Duration = Duration::from_millis(500);
+
+/// Unhealthy starts inside [`HEALTH_WINDOW_MS`] that spend the budget
+/// (ADR-0260 §4.4, the desktop's rule).
+const UNHEALTHY_STARTS_BUDGET: usize = 2;
+
+/// How long an admin's restart waits for the next brain to spawn.
+const RESTART_SPAWN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The startup decision the child's plugin boot claimed, as JSON.
+pub const STARTUP_DECISION_ENV: &str = "COGNIA_STARTUP_DECISION";
+
+/// Where the child appends its plugin activation marks.
+pub const RECOVERY_DIR_ENV: &str = "COGNIA_RECOVERY_DIR";
+
+/// Event telling the running brain its boot replay gate may open.
+pub const RECOVERY_BOOT_EVENT: &str = "recovery://boot";
+
 /// How one child's run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChildOutcome {
-    /// Exited, crashed or was killed by the ready watchdog: respawn.
-    Exited,
+    /// Exited, crashed or was killed for being unhealthy (no hello, no pongs,
+    /// runtimes not started): an unhealthy start, then respawn.
+    Unhealthy,
+    /// Bun exited before ready and the next spawn falls back to Node: not the
+    /// brain's fault, so respawn without spending the budget.
+    RuntimeFallback,
+    /// An admin asked for a fresh brain (`cognia-server recovery restart-brain`).
+    Restarted,
     /// The server refused it. This build will be refused again, so stop.
     Refused,
     /// Shutdown was requested.
     Shutdown,
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
 }
 
 #[derive(Clone, Copy)]
@@ -117,8 +168,13 @@ pub struct BrainConfig {
     pub node_extra_ca_certs: Option<PathBuf>,
     /// How long a fresh child has to complete the bridge hello.
     pub ready_timeout: Duration,
+    /// How long its required runtimes may take after the hello.
+    pub runtime_ready_timeout: Duration,
     /// How often a parked supervisor looks for a replaced brain entry.
     pub parked_entry_poll: Duration,
+    /// The startup policy's directory (`<data>/diagnostics/recovery`). The
+    /// operator brain's starts follow it; `None` admits every plugin.
+    pub recovery_dir: Option<PathBuf>,
 }
 
 impl BrainConfig {
@@ -137,6 +193,7 @@ impl BrainConfig {
         tls_fingerprint: String,
         node_extra_ca_certs: Option<PathBuf>,
     ) -> Self {
+        let recovery_dir = cognia_observability::recovery_runtime::headless_recovery_dir(&data_dir);
         Self {
             entry,
             server_url: format!("https://127.0.0.1:{port}"),
@@ -148,7 +205,9 @@ impl BrainConfig {
             tls_fingerprint,
             node_extra_ca_certs,
             ready_timeout: Duration::from_secs(90),
+            runtime_ready_timeout: RUNTIME_READY_TIMEOUT,
             parked_entry_poll: PARKED_ENTRY_POLL,
+            recovery_dir: Some(recovery_dir),
         }
     }
 }
@@ -240,9 +299,20 @@ pub struct BrainSupervisor {
     runtime_config: std::sync::OnceLock<Result<RuntimeConfig, RuntimeError>>,
     bun_active: AtomicBool,
     bun_disabled: AtomicBool,
-    /// Respawning stopped after a refusal (see [`ChildOutcome::Refused`]).
+    /// Respawning stopped: refused, or unhealthy in safe boot too.
     parked: AtomicBool,
+    park_reason: parking_lot::Mutex<Option<BrainParkReason>>,
     restart_count: AtomicU64,
+    /// ADR-0260: the operator brain's startup policy and activation log.
+    /// `None` for a person brain and for a config without a recovery dir.
+    startup: Option<StartupPolicyRuntime>,
+    /// The decision the current (or last) operator start claimed.
+    decision: parking_lot::Mutex<Option<StartupDecision>>,
+    /// When recent operator starts were unhealthy (epoch ms).
+    unhealthy_starts: parking_lot::Mutex<Vec<i64>>,
+    /// An admin's restart is pending; the next spawn satisfies it.
+    restart_requested: AtomicBool,
+    restart_signal: tokio::sync::Notify,
     shutdown_tx: watch::Sender<bool>,
     shutdown_rx: watch::Receiver<bool>,
 }
@@ -369,8 +439,17 @@ impl BrainSupervisor {
 
     fn with_profile(config: BrainConfig, state: SharedState, person: bool) -> Arc<Self> {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let startup = (!person)
+            .then(|| config.recovery_dir.as_ref().map(StartupPolicyRuntime::new))
+            .flatten();
         Arc::new(Self {
             person_authority: person.then(|| cognia_companion::person_partition::PersonBrainAuthority::new(config.account_id.clone())),
+            startup,
+            decision: parking_lot::Mutex::new(None),
+            unhealthy_starts: parking_lot::Mutex::new(Vec::new()),
+            restart_requested: AtomicBool::new(false),
+            restart_signal: tokio::sync::Notify::new(),
+            park_reason: parking_lot::Mutex::new(None),
             config,
             person,
             state,
@@ -395,7 +474,108 @@ impl BrainSupervisor {
             version: if self.person { None } else { ws_bridge::brain_hello().map(|h| h.brain_version) },
             refusal: if self.person { None } else { ws_bridge::brain_refusal() },
             parked: self.parked.load(Ordering::SeqCst),
+            parked_reason: *self.park_reason.lock(),
+            startup: self.decision.lock().clone(),
         }
+    }
+
+    /// What `cognia-server recovery status` shows of the running brain.
+    pub fn recovery_status(&self) -> BrainRecoveryStatus {
+        let decision = self.decision.lock().clone();
+        BrainRecoveryStatus {
+            generation: self.restart_count.load(Ordering::SeqCst),
+            running: self.running.load(Ordering::SeqCst),
+            ready: self.ready(),
+            parked: (*self.park_reason.lock()).filter(|_| self.parked.load(Ordering::SeqCst)),
+            replays_held: decision
+                .as_ref()
+                .is_some_and(|decision| decision.replays_held),
+            decision: decision.and_then(|decision| serde_json::to_value(decision).ok()),
+            held_replays: ws_bridge::brain_startup_holds().map_or(0, |holds| holds.replays),
+            unhealthy_starts: self.unhealthy_starts_in_window(now_ms()) as u32,
+        }
+    }
+
+    fn unhealthy_starts_in_window(&self, now: i64) -> usize {
+        let mut starts = self.unhealthy_starts.lock();
+        starts.retain(|at| *at <= now && now - at <= HEALTH_WINDOW_MS);
+        starts.len()
+    }
+
+    /// The startup policy this supervisor follows, if any.
+    pub fn startup_policy(&self) -> Option<&StartupPolicyRuntime> {
+        self.startup.as_ref()
+    }
+
+    /// The policy no longer holds interrupted work: tell the running brain to
+    /// open its boot replay gate (ADR-0260 §4). Returns whether it was told.
+    ///
+    /// The brain hears it over its bridge socket, not the event bus (which
+    /// only reaches paired devices). A brain that has not said hello yet is
+    /// told at its hello, so the running start keeps reading as held until
+    /// it really was told.
+    pub fn release_replays(&self) -> bool {
+        self.release_replays_with(|payload| {
+            let transport = ws_bridge::socket_bridge_transport()
+                .ok_or_else(|| "no brain is connected".to_string())?;
+            transport.emit(RECOVERY_BOOT_EVENT, payload)
+        })
+    }
+
+    fn release_replays_with(
+        &self,
+        tell: impl FnOnce(serde_json::Value) -> Result<(), String>,
+    ) -> bool {
+        let Some(startup) = &self.startup else {
+            return false;
+        };
+        let status = startup.status(None, &LaunchOverrides::default());
+        if status.decision.replays_held {
+            return false;
+        }
+        let mut decision = self.decision.lock();
+        let Some(running) = decision.as_mut().filter(|decision| decision.replays_held) else {
+            return false;
+        };
+        let payload =
+            serde_json::json!({ "replaysHeld": false, "revision": status.decision.revision });
+        match tell(payload) {
+            Ok(()) => {
+                running.replays_held = false;
+                log::info!(
+                    "brain supervisor: interrupted work released; told the brain to resume it"
+                );
+                true
+            }
+            Err(error) => {
+                log::info!("brain supervisor: interrupted work released; the brain is told at its hello ({error})");
+                false
+            }
+        }
+    }
+
+    /// Kill the running brain (or wake a parked supervisor) and wait for the
+    /// next one to spawn. The kill is an admin's, so it spends no budget.
+    /// Answers the new brain's generation.
+    pub async fn restart_now(&self) -> Result<u64, String> {
+        if self.is_stopping() {
+            return Err("the server is shutting down".into());
+        }
+        let before = self.restart_count.load(Ordering::SeqCst);
+        self.restart_requested.store(true, Ordering::SeqCst);
+        self.restart_signal.notify_one();
+        let deadline = Instant::now() + RESTART_SPAWN_TIMEOUT;
+        while Instant::now() < deadline {
+            let now = self.restart_count.load(Ordering::SeqCst);
+            if now > before {
+                return Ok(now);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Err(format!(
+            "no brain spawned within {} s; check the server log",
+            RESTART_SPAWN_TIMEOUT.as_secs()
+        ))
     }
 
     /// Signal the supervision loop to kill the child and stop respawning.
@@ -452,12 +632,19 @@ impl BrainSupervisor {
 
     async fn run(&self) {
         let mut shutdown = self.shutdown_rx.clone();
+        // A new server process: the previous process's marks are not this
+        // one's to blame (the service manager restarted the server itself).
+        if let Some(startup) = &self.startup {
+            if let Err(error) = startup.begin_process(false, now_ms()) {
+                log::warn!("brain supervisor: starting the activation log over failed: {error}");
+            }
+        }
         loop {
             if *shutdown.borrow() {
                 break;
             }
 
-            // Crash backoff (interruptible by shutdown).
+            // Crash backoff (interruptible by shutdown and an admin's restart).
             let remaining = self.backoff.lock().await.remaining(Instant::now());
             if let Some(rem) = remaining {
                 log::info!(
@@ -466,15 +653,28 @@ impl BrainSupervisor {
                 );
                 tokio::select! {
                     _ = tokio::time::sleep(rem) => {}
+                    _ = self.restart_signal.notified() => {}
                     _ = shutdown.changed() => continue,
                 }
             }
 
+            // This spawn satisfies any restart an admin asked for.
+            self.restart_requested.store(false, Ordering::SeqCst);
             match self.spawn_once().await {
                 Ok((child, generation, startup)) => {
                     let outcome = self.supervise_child(child, generation, &mut shutdown, startup).await;
-                    if outcome == ChildOutcome::Refused {
-                        self.park(&mut shutdown).await;
+                    match outcome {
+                        ChildOutcome::Refused => {
+                            self.park(BrainParkReason::Refused, &mut shutdown).await
+                        }
+                        ChildOutcome::Unhealthy => {
+                            if self.note_unhealthy_start(now_ms()) {
+                                self.park(BrainParkReason::SafeBootFailed, &mut shutdown)
+                                    .await;
+                            }
+                        }
+                        ChildOutcome::Restarted => self.backoff.lock().await.reset(),
+                        ChildOutcome::RuntimeFallback | ChildOutcome::Shutdown => {}
                     }
                 }
                 Err(e) => {
@@ -495,11 +695,17 @@ impl BrainSupervisor {
     /// process restarts. Respawning the same build would be refused for the
     /// same reason every time, so the supervisor reports the state instead
     /// of looping (ADR-0224 A10).
-    async fn park(&self, shutdown: &mut watch::Receiver<bool>) {
+    async fn park(&self, reason: BrainParkReason, shutdown: &mut watch::Receiver<bool>) {
         let installed = entry_identity(&self.config.entry);
+        *self.park_reason.lock() = Some(reason);
         self.parked.store(true, Ordering::SeqCst);
-        match ws_bridge::brain_refusal() {
-            Some(refusal) => log::error!(
+        match (reason, ws_bridge::brain_refusal()) {
+            (BrainParkReason::SafeBootFailed, _) => log::error!(
+                "brain supervisor: the brain failed in safe boot too, with every user plugin \
+                 skipped; not respawning. Read the brain log above, then run \
+                 `cognia-server recovery restart-brain` (or replace the brain) to try again"
+            ),
+            (BrainParkReason::Refused, Some(refusal)) => log::error!(
                 "brain supervisor: the server refused the brain ({}): brain {} contract {}, \
                  server {} contract {}. Not respawning until the brain is replaced; update \
                  the host so its server and brain come from the same build",
@@ -509,7 +715,7 @@ impl BrainSupervisor {
                 refusal.server.version,
                 refusal.server.contract_version,
             ),
-            None => log::error!(
+            (BrainParkReason::Refused, None) => log::error!(
                 "brain supervisor: the brain exited because it does not match this server; \
                  not respawning until it is replaced"
             ),
@@ -522,6 +728,13 @@ impl BrainSupervisor {
                         break;
                     }
                 }
+                _ = self.restart_signal.notified() => {
+                    // A stale wake-up from a restart already satisfied is not one.
+                    if self.restart_requested.load(Ordering::SeqCst) {
+                        log::info!("brain supervisor: an admin restarted the brain; respawning");
+                        break;
+                    }
+                }
                 _ = shutdown.changed() => {
                     if *shutdown.borrow() {
                         break;
@@ -530,7 +743,109 @@ impl BrainSupervisor {
             }
         }
         self.parked.store(false, Ordering::SeqCst);
+        *self.park_reason.lock() = None;
         self.backoff.lock().await.reset();
+    }
+
+    /// Claim the startup decision for the next operator start (ADR-0260 §4.2):
+    /// what it skips, with its one-shots claimed for this boot id.
+    fn claim_startup_decision(&self) -> Option<StartupDecision> {
+        let startup = self.startup.as_ref()?;
+        let boot_id = format!("brain-{}", uuid::Uuid::new_v4());
+        let decision = startup.begin_boot(&boot_id, &LaunchOverrides::default(), now_ms());
+        if decision.skip_user_plugins || !decision.plugins.is_empty() || decision.replays_held {
+            log::warn!(
+                "brain supervisor: this start holds {} ({}): user plugins {}, {} plugin(s) held by name, interrupted work {}",
+                decision.mode.as_str(),
+                decision.reason_class().as_str(),
+                if decision.skip_user_plugins { "skipped" } else { "admitted" },
+                decision.plugins.len(),
+                if decision.replays_held { "held" } else { "resumed" },
+            );
+        }
+        *self.decision.lock() = Some(decision.clone());
+        Some(decision)
+    }
+
+    /// One unhealthy operator start (ADR-0260 §5): blame what it was
+    /// activating, count it, and spend the budget. Answers whether to park.
+    fn note_unhealthy_start(&self, now: i64) -> bool {
+        let Some(startup) = &self.startup else {
+            return false;
+        };
+        let decision = self.decision.lock().clone();
+        let held = match decision.as_ref() {
+            Some(decision) => startup
+                .attribute_failed_boot(Some(&decision.boot_id), now)
+                .unwrap_or_else(|error| {
+                    log::warn!("brain supervisor: blaming the failed start failed: {error}");
+                    Vec::new()
+                }),
+            None => Vec::new(),
+        };
+        for (plugin, state) in &held {
+            log::warn!(
+                "brain supervisor: plugin {plugin} was activating when the brain failed; the next start holds it ({state:?})"
+            );
+        }
+        let in_window = {
+            let mut starts = self.unhealthy_starts.lock();
+            starts.retain(|at| *at <= now && now - at <= HEALTH_WINDOW_MS);
+            starts.push(now);
+            starts.len()
+        };
+        if in_window < UNHEALTHY_STARTS_BUDGET {
+            return false;
+        }
+        // The start already skipped every user plugin: respawning it again
+        // would fail the same way.
+        if decision
+            .as_ref()
+            .is_some_and(|decision| decision.mode != StartupMode::Normal)
+        {
+            return true;
+        }
+        if held.is_empty() {
+            match startup.enter_budget_safe_boot(now) {
+                Ok(true) => log::error!(
+                    "brain supervisor: {in_window} unhealthy starts in ten minutes and no plugin to blame; \
+                     the next start is safe boot (user plugins and interrupted work held). \
+                     `cognia-server recovery safe-boot off` leaves it"
+                ),
+                Ok(false) => {}
+                Err(error) => {
+                    log::error!("brain supervisor: entering safe boot failed: {error}")
+                }
+            }
+        }
+        false
+    }
+
+    /// The operator brain's runtimes are up: its plugin boot reached its ready
+    /// point, so spend the one-shots it claimed. A plugin runtime that failed
+    /// to start did not activate its plugins, so nothing is spent.
+    fn finish_startup_boot(&self, health: &ws_bridge::BrainRuntimeHealth) {
+        let Some(startup) = &self.startup else {
+            return;
+        };
+        if health
+            .failed
+            .iter()
+            .any(|runtime| runtime == "plugin-runtime")
+        {
+            return;
+        }
+        let Some(boot_id) = self
+            .decision
+            .lock()
+            .as_ref()
+            .map(|decision| decision.boot_id.clone())
+        else {
+            return;
+        };
+        if let Err(error) = startup.reached_ready(&boot_id, now_ms()) {
+            log::warn!("brain supervisor: spending the start's one-shots failed: {error}");
+        }
     }
 
     async fn spawn_once(
@@ -557,6 +872,11 @@ impl BrainSupervisor {
             .get_or_init(|| RuntimeConfig::from_env(RuntimeRole::Brain))
             .clone()
             .map_err(|error| error.to_string())?;
+        // One decision per spawn: a Bun spawn that falls back to Node below is
+        // still the same start.
+        let decision = self
+            .claim_startup_decision()
+            .and_then(|decision| serde_json::to_string(&decision).ok());
         let mut bun = if self.bun_disabled.load(Ordering::SeqCst) {
             None
         } else {
@@ -603,6 +923,13 @@ impl BrainSupervisor {
             cmd.env_remove("COGNIA_PERSON_EXECUTION"); // P6d never inherit the operator environment.
             cmd.env_remove("COGNIA_PERSON_CHAT"); // P6c is advertised only by this supervisor.
             cmd.env_remove("COGNIA_HOST_BOOTED_AT"); // ADR-0253 §7: only this supervisor says when the Host started.
+                                                     // ADR-0260: only this supervisor hands a start its decision.
+            cmd.env_remove(STARTUP_DECISION_ENV);
+            cmd.env_remove(RECOVERY_DIR_ENV);
+            if let (Some(decision), Some(dir)) = (&decision, &self.config.recovery_dir) {
+                cmd.env(STARTUP_DECISION_ENV, decision);
+                cmd.env(RECOVERY_DIR_ENV, dir);
+            }
             if withhold_unpaired_collab_url(
                 std::env::var("COGNIA_COLLAB_URL").ok().as_deref(),
                 std::env::var("COGNIA_COLLAB_ORG_ID").ok().as_deref(),
@@ -654,7 +981,13 @@ impl BrainSupervisor {
         let mut refusals = ws_bridge::subscribe_refusals();
         refusals.mark_unchanged();
         let mut refused = false;
-        let mut outcome = ChildOutcome::Exited;
+        let mut outcome = ChildOutcome::Unhealthy;
+        let mut unresponsive = ws_bridge::subscribe_unresponsive();
+        unresponsive.mark_unchanged();
+        // ADR-0260 §5: the required runtimes' deadline runs from the hello.
+        let mut hello_at: Option<Instant> = None;
+        let mut runtimes_ready = false;
+        let mut runtime_tick = tokio::time::interval(RUNTIME_READY_POLL);
         self.restart_count.fetch_add(1, Ordering::SeqCst);
 
         // Pipe child output to the server log, keeping the level the child
@@ -708,6 +1041,10 @@ impl BrainSupervisor {
                         outcome = ChildOutcome::Refused;
                         break;
                     }
+                    if self.restart_requested.load(Ordering::SeqCst) {
+                        outcome = ChildOutcome::Restarted;
+                        break;
+                    }
                     // Any exit is a failure for backoff purposes; a healthy
                     // run reset the counter at hello time, so a single crash
                     // after a long healthy run respawns immediately.
@@ -718,6 +1055,7 @@ impl BrainSupervisor {
                         self.bun_disabled.store(true, Ordering::SeqCst);
                         self.backoff.lock().await.reset();
                         log::warn!("brain: Bun exited before ready; falling back to Node");
+                        outcome = ChildOutcome::RuntimeFallback;
                     } else {
                         self.backoff.lock().await.note_failure(Instant::now());
                     }
@@ -746,6 +1084,8 @@ impl BrainSupervisor {
                         was_ready = true;
                         self.backoff.lock().await.reset();
                         log::info!("brain supervisor: bridge hello received — brain ready");
+                        // Work released before this hello reaches the brain now.
+                        self.release_replays();
                     }
                 }
 
@@ -766,6 +1106,47 @@ impl BrainSupervisor {
                     cognia_exec_sandbox::proc_group::kill_process_group(child_pid);
                     let _ = child.start_kill();
                     // Loop continues; child.wait() observes the kill.
+                }
+
+                // ADR-0260 §5: three heartbeats in a row unanswered. The
+                // bridge closed the socket; a blocked brain never comes back.
+                changed = unresponsive.changed(), if !self.person && was_ready => {
+                    if changed.is_err() {
+                        continue;
+                    }
+                    log::error!("brain supervisor: the brain stopped answering heartbeats; killing it");
+                    cognia_exec_sandbox::proc_group::kill_process_group(child_pid);
+                    let _ = child.start_kill();
+                }
+
+                // ADR-0260 §5: required runtimes must start within the
+                // deadline after the hello.
+                _ = runtime_tick.tick(), if !self.person && was_ready && !runtimes_ready => {
+                    let health = ws_bridge::brain_runtime_health();
+                    if health.required_ready() {
+                        runtimes_ready = true;
+                        self.finish_startup_boot(&health);
+                        continue;
+                    }
+                    let since = *hello_at.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= self.config.runtime_ready_timeout {
+                        runtimes_ready = true; // fire once; the kill ends this child
+                        log::error!(
+                            "brain supervisor: required runtimes were not running {} s after the hello (failed: {:?}, restarting: {:?}); killing the brain",
+                            self.config.runtime_ready_timeout.as_secs(),
+                            health.failed_required,
+                            health.restarting_required,
+                        );
+                        cognia_exec_sandbox::proc_group::kill_process_group(child_pid);
+                        let _ = child.start_kill();
+                    }
+                }
+
+                // An admin asked for a fresh brain.
+                _ = self.restart_signal.notified(), if self.restart_requested.load(Ordering::SeqCst) => {
+                    log::info!("brain supervisor: an admin restarted the brain; killing it");
+                    cognia_exec_sandbox::proc_group::kill_process_group(child_pid);
+                    let _ = child.start_kill();
                 }
 
                 _ = refresh_ticker.tick() => {
@@ -956,7 +1337,7 @@ pub(crate) mod tests {
                 if refused {
                     ChildOutcome::Refused
                 } else {
-                    ChildOutcome::Exited
+                    ChildOutcome::Unhealthy
                 }
             );
             assert!(!supervisor.bun_disabled.load(Ordering::SeqCst));
@@ -992,7 +1373,7 @@ pub(crate) mod tests {
                     StartupEvidence::capture()
                 )
                 .await,
-            ChildOutcome::Exited
+            ChildOutcome::Unhealthy
         );
         assert!(!supervisor.bun_disabled.load(Ordering::SeqCst));
         assert!(!authority.accepts(&id));
@@ -1027,7 +1408,9 @@ pub(crate) mod tests {
             tls_fingerprint: "ff00".into(),
             node_extra_ca_certs: Some(PathBuf::from("/data/cognia/companion/tls.pem")),
             ready_timeout,
+            runtime_ready_timeout: RUNTIME_READY_TIMEOUT,
             parked_entry_poll: Duration::from_millis(50),
+            recovery_dir: None,
         }
     }
 
@@ -1140,7 +1523,17 @@ pub(crate) mod tests {
         let token = cognia_companion::jwt::verify_person_brain(&supervisor.state.secret.read(), &supervisor.mint_token().unwrap()).unwrap();
         let child = Command::new("/bin/sh").arg("-c").arg("exit 7").kill_on_drop(true).spawn().unwrap();
         let mut shutdown = supervisor.shutdown_rx.clone();
-        assert_eq!(supervisor.supervise_child(child, Some(child_generation), &mut shutdown, StartupEvidence::capture()).await, ChildOutcome::Exited);
+        assert_eq!(
+            supervisor
+                .supervise_child(
+                    child,
+                    Some(child_generation),
+                    &mut shutdown,
+                    StartupEvidence::capture()
+                )
+                .await,
+            ChildOutcome::Unhealthy
+        );
         assert!(!authority.accepts(&token.generation));
         let _respawn = authority.begin_child().unwrap();
         assert!(!authority.accepts(&token.generation));
@@ -1480,6 +1873,351 @@ pub(crate) mod tests {
         assert_eq!(info.min(log::Level::Warn), log::Level::Warn);
         let (error, _) = classify_brain_line("[ERROR] spawn failed", log::Level::Warn);
         assert_eq!(error.min(log::Level::Warn), log::Level::Error);
+    }
+
+    // ── ADR-0260 §5: the restart budget, with real child processes ──────
+
+    fn node_available() -> bool {
+        let found = cognia_external_agent::command_resolver::check_command_exists("node");
+        if !found {
+            eprintln!("skip: node not on PATH");
+        }
+        found
+    }
+
+    /// A supervisor that follows a startup policy in `dir`.
+    fn budgeted(entry: PathBuf, dir: &std::path::Path) -> Arc<BrainSupervisor> {
+        let mut config = test_config(entry, Duration::from_secs(5));
+        config.recovery_dir = Some(dir.to_path_buf());
+        BrainSupervisor::new(config, test_state())
+    }
+
+    fn decisions(log: &std::path::Path) -> Vec<StartupDecision> {
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a decision per start"))
+            .collect()
+    }
+
+    async fn wait_parked(sup: &BrainSupervisor, reason: BrainParkReason) {
+        for _ in 0..300 {
+            if *sup.park_reason.lock() == Some(reason) && sup.status().parked {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("never parked for {reason:?} (status {:?})", sup.status());
+    }
+
+    /// The brain keeps exiting with nothing to blame: the second unhealthy
+    /// start turns safe boot on, and a safe start that fails too parks.
+    #[tokio::test]
+    async fn an_exiting_brain_spends_the_budget_then_safe_boot_then_parks() {
+        if !node_available() {
+            return;
+        }
+        let _guard = ws_bridge::test_support::lock_slot().await;
+        ws_bridge::test_support::clear_socket_for_testing();
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("decisions.ndjson");
+        let entry = tmp.path().join("exits.mjs");
+        std::fs::write(
+            &entry,
+            format!(
+                "import fs from 'node:fs'\nfs.appendFileSync({log:?}, process.env.{STARTUP_DECISION_ENV} + '\\n')\nprocess.exit(3)\n"
+            ),
+        )
+        .unwrap();
+        let recovery = tmp.path().join("recovery");
+        let sup = budgeted(entry, &recovery);
+        let handle = sup.start();
+        wait_parked(&sup, BrainParkReason::SafeBootFailed).await;
+
+        let seen = decisions(&log);
+        assert_eq!(seen.first().unwrap().mode, StartupMode::Normal);
+        let last = seen.last().unwrap();
+        assert_eq!(
+            last.mode,
+            StartupMode::Safe,
+            "the budget turned safe boot on"
+        );
+        assert!(last.skip_user_plugins && last.replays_held);
+        let status = StartupPolicyRuntime::new(&recovery).status(None, &LaunchOverrides::default());
+        let safe_boot = status.policy.unwrap().safe_boot.expect("persists");
+        assert_eq!(
+            safe_boot.reason,
+            cognia_observability::startup_policy::SafeBootReason::RestartBudget
+        );
+        let parked = sup.recovery_status();
+        assert_eq!(parked.parked, Some(BrainParkReason::SafeBootFailed));
+        assert!(parked.unhealthy_starts >= 3);
+        let healthz = sup.status();
+        assert_eq!(healthz.startup.unwrap().mode, StartupMode::Safe);
+
+        // Parked means parked: no further spawn.
+        let spawned = sup.status().restart_count;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(sup.status().restart_count, spawned);
+
+        sup.shutdown();
+        tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    /// A brain that dies while a plugin is activating names it: the next start
+    /// skips that plugin once instead of entering safe boot.
+    #[tokio::test]
+    async fn the_plugin_a_brain_was_activating_when_it_died_is_skipped_next_start() {
+        if !node_available() {
+            return;
+        }
+        let _guard = ws_bridge::test_support::lock_slot().await;
+        ws_bridge::test_support::clear_socket_for_testing();
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("decisions.ndjson");
+        let entry = tmp.path().join("dies-in-fault.mjs");
+        std::fs::write(
+            &entry,
+            format!(
+                "import fs from 'node:fs'\nimport path from 'node:path'\n\
+                 const raw = process.env.{STARTUP_DECISION_ENV}\n\
+                 fs.appendFileSync({log:?}, raw + '\\n')\n\
+                 const decision = JSON.parse(raw)\n\
+                 if (!decision.skipUserPlugins && !decision.plugins.some((p) => p.pluginId === 'fault')) {{\n\
+                   const mark = {{ bootId: decision.bootId, pluginId: 'fault', phase: 'started', at: Date.now() }}\n\
+                   fs.appendFileSync(path.join(process.env.{RECOVERY_DIR_ENV}, 'plugin-activations.ndjson'), JSON.stringify(mark) + '\\n')\n\
+                 }}\n\
+                 process.exit(3)\n"
+            ),
+        )
+        .unwrap();
+        let recovery = tmp.path().join("recovery");
+        std::fs::create_dir_all(&recovery).unwrap();
+        let sup = budgeted(entry, &recovery);
+        let handle = sup.start();
+        wait_parked(&sup, BrainParkReason::SafeBootFailed).await;
+
+        let seen = decisions(&log);
+        let skipped = seen
+            .iter()
+            .position(|decision| {
+                decision
+                    .plugins
+                    .iter()
+                    .any(|plugin| plugin.plugin_id == "fault")
+            })
+            .expect("a later start skips the plugin it died in");
+        assert_eq!(
+            seen[skipped].mode,
+            StartupMode::Normal,
+            "a suspect is skipped, not safe boot"
+        );
+        assert!(!seen[skipped].skip_user_plugins);
+        // Only after a failure with nothing to blame does safe boot follow.
+        assert_eq!(seen.last().unwrap().mode, StartupMode::Safe);
+        assert!(seen.len() > skipped + 1);
+
+        sup.shutdown();
+        tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    fn sleeper() -> tokio::process::Child {
+        Command::new("/bin/sh")
+            .args(["-c", "sleep 30"])
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    }
+
+    /// A connected brain that stops answering heartbeats is killed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_brain_that_stops_answering_heartbeats_is_killed() {
+        let _guard = ws_bridge::test_support::lock_slot().await;
+        let sup = BrainSupervisor::new(
+            test_config(PathBuf::from("x.mjs"), Duration::from_secs(30)),
+            test_state(),
+        );
+        let _socket = ws_bridge::test_support::install_socket_for_testing(&sup.state);
+        let (_tx, mut shutdown) = watch::channel(false);
+        let started = Instant::now();
+        let (outcome, ()) = tokio::join!(
+            sup.supervise_child(sleeper(), None, &mut shutdown, StartupEvidence::capture()),
+            async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                ws_bridge::test_support::report_unresponsive_for_testing();
+            }
+        );
+        assert_eq!(outcome, ChildOutcome::Unhealthy);
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "killed, not waited out"
+        );
+        ws_bridge::test_support::clear_socket_for_testing();
+    }
+
+    /// A brain whose required runtimes never start after its hello is killed
+    /// at the deadline.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_brain_whose_runtimes_never_start_is_killed_at_the_deadline() {
+        let _guard = ws_bridge::test_support::lock_slot().await;
+        let mut config = test_config(PathBuf::from("x.mjs"), Duration::from_secs(30));
+        config.runtime_ready_timeout = Duration::from_millis(300);
+        let sup = BrainSupervisor::new(config, test_state());
+        let _socket = ws_bridge::test_support::install_socket_with_capabilities_for_testing(
+            &sup.state,
+            &["runtime-health"],
+        );
+        assert!(!ws_bridge::brain_runtime_health().required_ready());
+        let (_tx, mut shutdown) = watch::channel(false);
+        let started = Instant::now();
+        let outcome = sup
+            .supervise_child(sleeper(), None, &mut shutdown, StartupEvidence::capture())
+            .await;
+        assert_eq!(outcome, ChildOutcome::Unhealthy);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        ws_bridge::test_support::clear_socket_for_testing();
+    }
+
+    /// Runtimes that come up mark the plugin boot ready, which spends the
+    /// one-shot skips its decision claimed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runtimes_that_come_up_spend_the_starts_one_shots() {
+        let _guard = ws_bridge::test_support::lock_slot().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let runtime = StartupPolicyRuntime::new(tmp.path());
+        runtime
+            .apply(
+                &cognia_observability::startup_policy::PolicyActor::automatic(1),
+                cognia_observability::startup_policy::StartupPolicyRequest::SkipPluginOnce {
+                    plugin_id: "fault".into(),
+                    version: None,
+                    package_digest: None,
+                },
+                None,
+            )
+            .unwrap();
+        let sup = budgeted(PathBuf::from("x.mjs"), tmp.path());
+        let claimed = sup.claim_startup_decision().unwrap();
+        assert_eq!(claimed.plugins[0].plugin_id, "fault");
+        let _socket = ws_bridge::test_support::install_socket_with_capabilities_for_testing(
+            &sup.state,
+            &["runtime-health"],
+        );
+        let (tx, mut shutdown) = watch::channel(false);
+        let (outcome, ()) = tokio::join!(
+            sup.supervise_child(sleeper(), None, &mut shutdown, StartupEvidence::capture()),
+            async {
+                ws_bridge::test_support::report_runtime_health_for_testing(
+                    ws_bridge::BrainRuntimeHealth {
+                        bootstrapped: Some(true),
+                        ..Default::default()
+                    },
+                );
+                tokio::time::sleep(Duration::from_millis(1_200)).await;
+                let _ = tx.send(true);
+            }
+        );
+        assert_eq!(outcome, ChildOutcome::Shutdown);
+        let next = runtime.status(None, &LaunchOverrides::default()).decision;
+        assert!(next.plugins.is_empty(), "skip once is spent: {next:?}");
+        ws_bridge::test_support::clear_socket_for_testing();
+    }
+
+    /// An admin's restart respawns the brain at once and spends no budget.
+    #[tokio::test]
+    async fn an_admin_restart_respawns_without_spending_the_budget() {
+        if !node_available() {
+            return;
+        }
+        let _guard = ws_bridge::test_support::lock_slot().await;
+        ws_bridge::test_support::clear_socket_for_testing();
+        let tmp = tempfile::tempdir().unwrap();
+        let entry = tmp.path().join("sleeps.mjs");
+        std::fs::write(&entry, "setInterval(() => {}, 60_000)\n").unwrap();
+        let sup = budgeted(entry, &tmp.path().join("recovery"));
+        let handle = sup.start();
+        wait_for(&sup, "child running", |s| s.running).await;
+        assert_eq!(sup.restart_now().await.unwrap(), 2);
+        wait_for(&sup, "second child running", |s| {
+            s.running && s.restart_count == 2
+        })
+        .await;
+        assert_eq!(sup.recovery_status().unhealthy_starts, 0);
+        let status = StartupPolicyRuntime::new(tmp.path().join("recovery"))
+            .status(None, &LaunchOverrides::default());
+        assert!(status
+            .policy
+            .is_none_or(|policy| policy.safe_boot.is_none()));
+        sup.shutdown();
+        tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    /// Resuming interrupted work reaches the running brain only once the
+    /// policy no longer holds it, and only once.
+    #[tokio::test]
+    async fn released_replays_reach_the_running_brain_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let runtime = StartupPolicyRuntime::new(tmp.path());
+        let actor = cognia_observability::startup_policy::PolicyActor::automatic(1);
+        runtime
+            .apply(
+                &actor,
+                cognia_observability::startup_policy::StartupPolicyRequest::EnterSafeBoot,
+                None,
+            )
+            .unwrap();
+        let sup = budgeted(PathBuf::from("x.mjs"), tmp.path());
+        assert!(sup.claim_startup_decision().unwrap().replays_held);
+        let told = parking_lot::Mutex::new(Vec::new());
+        let tell = |payload: serde_json::Value| {
+            told.lock().push(payload);
+            Ok(())
+        };
+        assert!(
+            !sup.release_replays_with(tell),
+            "the policy still holds them"
+        );
+        runtime
+            .apply(
+                &actor,
+                cognia_observability::startup_policy::StartupPolicyRequest::ResumeReplays,
+                None,
+            )
+            .unwrap();
+        // No brain connected yet: the running start still reads as held, so
+        // the hello tells it.
+        assert!(!sup.release_replays_with(|_| Err("no brain is connected".into())));
+        assert!(sup.recovery_status().replays_held);
+        assert!(sup.release_replays_with(tell));
+        assert!(!sup.recovery_status().replays_held);
+        assert!(!sup.release_replays_with(tell), "told once");
+        let told = told.into_inner();
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0]["replaysHeld"], false);
+        assert_eq!(told[0]["revision"], 2);
+    }
+
+    #[test]
+    fn a_person_brain_follows_no_startup_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = test_config(PathBuf::from("x.mjs"), Duration::from_secs(1));
+        config.recovery_dir = Some(tmp.path().to_path_buf());
+        let person = BrainSupervisor::new_person(config, test_state());
+        assert!(person.claim_startup_decision().is_none());
+        assert!(!person.note_unhealthy_start(1));
+        assert!(person.status().startup.is_none());
     }
 
     #[test]

@@ -125,6 +125,14 @@ pub fn recovery_state_dir(diagnostics: &std::path::Path) -> PathBuf {
     diagnostics.join(RECOVERY_DIR_NAME)
 }
 
+/// Where a headless Host (`cognia-server`) keeps its startup policy and its
+/// Brain's activation log: `diagnostics/recovery` under the service data
+/// directory (ADR-0260 §4.1). The server and `cognia-server recovery` both
+/// resolve it here, so they always edit one file.
+pub fn headless_recovery_dir(data_dir: &std::path::Path) -> PathBuf {
+    recovery_state_dir(&data_dir.join("diagnostics"))
+}
+
 /// The build identity shared between recovery state and `scope.buildId` on
 /// every event.
 ///

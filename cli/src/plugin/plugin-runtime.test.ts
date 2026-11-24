@@ -379,4 +379,34 @@ describe("ensurePluginRuntime", () => {
     jest.dontMock("@/lib/plugin/core/manager")
     jest.dontMock("./node-importer")
   })
+
+  it("admits plugins with the start's configured decision from the first bootstrap (ADR-0260)", async () => {
+    jest.resetModules()
+    const initializePluginManager = jest.fn(async (_config: Record<string, unknown>) => undefined)
+    jest.doMock("@/lib/plugin/core/manager", () => ({ initializePluginManager }))
+    const fresh = await import("./plugin-runtime")
+    fresh.__resetPluginRuntimeForTesting()
+    const port = {
+      decision: null,
+      mark: async () => {},
+      finish: async () => {},
+    }
+    fresh.configurePluginStartupAdmission(port)
+    const seams = {
+      installShims: () => {},
+      installIndexedDb: async () => {},
+      configureGuard: () => {},
+      applyDisabled: () => {},
+      registerDisk: () => {},
+      manifestCount: () => 0,
+    }
+    await expect(fresh.ensurePluginRuntime(seams)).resolves.toMatchObject({ ok: true })
+    expect(initializePluginManager.mock.calls[0][0].startupAdmission).toBe(port)
+
+    // A reset forgets it: a host that configures none admits everything.
+    fresh.__resetPluginRuntimeForTesting()
+    await fresh.ensurePluginRuntime(seams)
+    expect(initializePluginManager.mock.calls[1][0].startupAdmission).toBeUndefined()
+    jest.dontMock("@/lib/plugin/core/manager")
+  })
 })

@@ -306,6 +306,20 @@ enum CliCommand {
         #[arg(long, default_value_t = false)]
         keychain: bool,
     },
+    /// Read or change what the brain's next start holds back, and restart it
+    /// (ADR-0260 §7). Works with the server stopped: changes are written to
+    /// `<data dir>/diagnostics/recovery/startup-policy.json`. When the server
+    /// runs, it is also told over `<data dir>/recovery.sock`.
+    Recovery {
+        /// Refuse the change unless the policy is still at this revision.
+        #[arg(long, global = true)]
+        expected_revision: Option<u64>,
+        /// Print JSON instead of text.
+        #[arg(long, global = true, default_value_t = false)]
+        json: bool,
+        #[command(subcommand)]
+        command: cognia_server::recovery_admin::RecoveryCommand,
+    },
     /// Run this host as an always-on OS service: a LaunchDaemon or LaunchAgent
     /// on macOS, a systemd unit on Linux (ADR-0224 A1).
     Service {
@@ -1340,6 +1354,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let CliCommand::Init { keychain } = &cli.command {
         return run_init(&data_dir(), *keychain).map_err(Into::into);
     }
+    if let CliCommand::Recovery {
+        expected_revision,
+        json,
+        command,
+    } = &cli.command
+    {
+        // No master key, no store: this has to work while the server cannot.
+        let report =
+            cognia_server::recovery_admin::run(&data_dir(), *expected_revision, command.clone())
+                .await?;
+        if *json {
+            println!("{}", serde_json::to_string_pretty(&report.json)?);
+        } else {
+            for line in report.lines {
+                println!("{line}");
+            }
+        }
+        return Ok(());
+    }
     if let CliCommand::Stage {
         archive,
         home,
@@ -1571,6 +1604,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         CliCommand::DesktopHost { .. }
         | CliCommand::Service { .. }
         | CliCommand::Init { .. }
+        | CliCommand::Recovery { .. }
         | CliCommand::Stage { .. }
         | CliCommand::TunnelIngress { .. } => {
             unreachable!("handled before headless initialization")
@@ -3307,6 +3341,10 @@ async fn run_serve(
             );
         }
     }
+    // ADR-0260 §7: `cognia-server recovery` reaches this server here. Held
+    // until shutdown; dropping it removes the socket.
+    let _recovery_socket =
+        cognia_server::recovery_admin::serve(&data_dir, brain_supervisor.clone()).await;
     start_host_updater(
         &data_dir,
         host_install,

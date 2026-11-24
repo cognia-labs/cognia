@@ -19,6 +19,8 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 pub mod install_home;
+mod line_message;
+pub mod recovery_socket;
 pub mod server;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -63,6 +65,13 @@ impl ServicePlatform {
         }
     }
 }
+
+/// systemd's start-rate window for a Cognia service (ADR-0260 §4.4).
+pub const SYSTEMD_START_LIMIT_INTERVAL_SECS: u32 = 600;
+/// Starts systemd allows inside [`SYSTEMD_START_LIMIT_INTERVAL_SECS`].
+pub const SYSTEMD_START_LIMIT_BURST: u32 = 5;
+/// The shortest gap between two launchd relaunches (ADR-0260 §4.4).
+pub const LAUNCHD_THROTTLE_INTERVAL_SECS: u32 = 10;
 
 /// How the service manager restarts the process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -455,6 +464,12 @@ pub fn render_launchd_plist(spec: &ServiceSpec, scope: ServiceScope) -> String {
         }
     }
     out.push_str("  <key>RunAtLoad</key>\n  <true/>\n  <key>KeepAlive</key>\n  <true/>\n");
+    // A process that keeps exiting is relaunched at most every ten seconds
+    // (ADR-0260 §5): the server owns the Brain's budget, launchd only its own.
+    let _ = writeln!(
+        out,
+        "  <key>ThrottleInterval</key>\n  <integer>{LAUNCHD_THROTTLE_INTERVAL_SECS}</integer>"
+    );
     out.push_str("</dict>\n</plist>\n");
     out
 }
@@ -492,7 +507,14 @@ fn systemd_path(path: &Path) -> String {
 pub fn render_systemd_unit(spec: &ServiceSpec, scope: ServiceScope) -> String {
     let mut out = String::from("[Unit]\n");
     let _ = writeln!(out, "Description={}", spec.description.replace('\n', " "));
-    out.push_str("After=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\n");
+    out.push_str("After=network-online.target\nWants=network-online.target\n");
+    // Five starts in ten minutes and systemd stops restarting the process
+    // (ADR-0260 §5): the server owns the Brain's budget, systemd only its own.
+    let _ = writeln!(
+        out,
+        "StartLimitIntervalSec={SYSTEMD_START_LIMIT_INTERVAL_SECS}\nStartLimitBurst={SYSTEMD_START_LIMIT_BURST}"
+    );
+    out.push_str("\n[Service]\nType=simple\n");
     let mut exec = systemd_quote(&spec.program.to_string_lossy());
     for arg in &spec.args {
         exec.push(' ');
@@ -791,6 +813,8 @@ mod tests {
         assert!(plist.contains("<key>COGNIA_DATA_DIR</key>\n    <string>/var/lib/cognia</string>"));
         assert!(plist.contains("<key>StandardErrorPath</key>"));
         assert!(plist.contains("<key>KeepAlive</key>\n  <true/>"));
+        assert!(plist.contains("<key>ThrottleInterval</key>\n  <integer>10</integer>"));
+        assert!(plist.ends_with("</dict>\n</plist>\n"));
         // A user agent never names a user: it is always the one logged in.
         assert!(!render_launchd_plist(&spec, ServiceScope::User).contains("UserName"));
     }
@@ -806,6 +830,9 @@ mod tests {
         assert!(unit.contains("LoadCredential=cognia-master-key:/etc/cognia/master.key"));
         assert!(unit.contains("User=max"));
         assert!(unit.contains("Restart=always"));
+        // Start limits belong to [Unit]; systemd ignores them under [Service].
+        let unit_section = &unit[..unit.find("[Service]").unwrap()];
+        assert!(unit_section.contains("StartLimitIntervalSec=600\nStartLimitBurst=5\n"));
         assert!(unit.contains("WantedBy=multi-user.target"));
         let user = render_systemd_unit(&spec(), ServiceScope::User);
         assert!(!user.contains("User=max"));

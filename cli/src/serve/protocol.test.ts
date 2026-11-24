@@ -108,6 +108,16 @@ describe("bridge protocol golden fixtures", () => {
     expect(pong.failedRequiredRuntimes).toEqual(["scheduler"])
   })
 
+  it("adds what the start holds only when the brain follows a startup policy (ADR-0260)", () => {
+    expect(buildPong(1, 2, 3, 0, [], undefined)).not.toHaveProperty("heldPlugins")
+    const pong = buildPong(1, 2, 3, 0, [], undefined, { plugins: 2.9, replays: -1 })
+    expect(pong).toMatchObject({ heldPlugins: 2, heldReplays: 0 })
+    expect(parseBridgeFrame(JSON.stringify(pong))).toMatchObject({
+      heldPlugins: 2,
+      heldReplays: 0,
+    })
+  })
+
   it("rejects malformed and unknown frames without throwing", () => {
     expect(parseBridgeFrame("not json")).toBeNull()
     expect(parseBridgeFrame("42")).toBeNull()

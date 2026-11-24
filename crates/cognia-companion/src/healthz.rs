@@ -108,6 +108,21 @@ pub async fn readyz_handler(State(_state): State<SharedState>, headers: HeaderMa
     if let Some(refusal) = super::ws_bridge::brain_refusal() {
         body["brainRefusal"] = serde_json::to_value(refusal).unwrap_or_default();
     }
+    if let Some(brain) = super::runtime::brain_status() {
+        // A parked brain is not still starting: nothing respawns it until an
+        // admin acts or the brain is replaced (ADR-0260 §6).
+        if brain.parked {
+            body["reason"] = json!("brainParked");
+            if let Some(reason) = brain.parked_reason {
+                body["parkedReason"] = json!(reason);
+            }
+        }
+        if let Some(recovery) = recovery_readiness(&brain, super::ws_bridge::brain_startup_holds())
+        {
+            body["mode"] = recovery["mode"].clone();
+            body["recovery"] = recovery;
+        }
+    }
     // Preserve the legacy failure list; only required failures block readiness.
     let failed_runtimes = runtime_health.failed;
     if !failed_runtimes.is_empty() {
@@ -115,6 +130,30 @@ pub async fn readyz_handler(State(_state): State<SharedState>, headers: HeaderMa
         body["failedRuntimes"] = json!(failed_runtimes);
     }
     (status, Json(body)).into_response()
+}
+
+/// What `/readyz` says about the start the operator brain is in (ADR-0260
+/// §6): safe boot is ready, so its mode and what it holds ride along instead
+/// of failing the probe. Plugins the policy holds are not failed runtimes.
+pub(crate) fn recovery_readiness(
+    brain: &super::runtime::BrainStatus,
+    holds: Option<super::ws_bridge::BrainStartupHolds>,
+) -> Option<serde_json::Value> {
+    let decision = brain.startup.as_ref()?;
+    let skipped: Vec<&str> = decision
+        .plugins
+        .iter()
+        .map(|plugin| plugin.plugin_id.as_str())
+        .collect();
+    Some(json!({
+        "mode": decision.mode.as_str(),
+        "reason": decision.reason_class().as_str(),
+        "userPluginsSkipped": decision.skip_user_plugins,
+        "skippedPlugins": skipped,
+        "heldPlugins": holds.map(|holds| holds.plugins),
+        "replaysHeld": decision.replays_held,
+        "heldReplays": holds.map(|holds| holds.replays),
+    }))
 }
 
 fn config_revision_matches(expected: Option<&str>, actual: Option<&str>) -> bool {
@@ -577,6 +616,69 @@ mod tests {
             ])
         );
         assert_eq!(body["runtimes"]["degraded"], true);
+    }
+
+    #[tokio::test]
+    async fn readiness_reports_what_a_safe_start_holds_without_failing_it() {
+        use cognia_observability::startup_policy::{
+            LaunchOverrides, PluginFacts, PolicyActor, SafeBootReason, StartupPolicy,
+        };
+        let brain = |startup| crate::runtime::BrainStatus {
+            running: true,
+            ready: true,
+            restart_count: 3,
+            rss_bytes: 0,
+            version: None,
+            refusal: None,
+            parked: false,
+            parked_reason: None,
+            startup,
+        };
+        assert_eq!(
+            recovery_readiness(&brain(None), None),
+            None,
+            "no policy, no block"
+        );
+
+        let mut policy = StartupPolicy::default();
+        policy
+            .skip_plugin_once(
+                &PolicyActor::automatic(1),
+                "fault",
+                PluginFacts::default(),
+                "r",
+            )
+            .unwrap();
+        let suspect = policy.decision("b", &LaunchOverrides::default());
+        let block = recovery_readiness(&brain(Some(suspect)), None).unwrap();
+        assert_eq!(
+            block["mode"], "normal",
+            "skipping a suspect is a normal start"
+        );
+        assert_eq!(block["reason"], "partial");
+        assert_eq!(block["skippedPlugins"], json!(["fault"]));
+        assert_eq!(
+            block["heldReplays"],
+            serde_json::Value::Null,
+            "not reported yet"
+        );
+
+        policy.enter_safe_boot(&PolicyActor::automatic(1), SafeBootReason::RestartBudget);
+        let safe = policy.decision("b", &LaunchOverrides::default());
+        let block = recovery_readiness(
+            &brain(Some(safe)),
+            Some(crate::ws_bridge::BrainStartupHolds {
+                plugins: 5,
+                replays: 2,
+            }),
+        )
+        .unwrap();
+        assert_eq!(block["mode"], "safe");
+        assert_eq!(block["reason"], "restartBudget");
+        assert_eq!(block["userPluginsSkipped"], true);
+        assert_eq!(block["heldPlugins"], 5);
+        assert_eq!(block["replaysHeld"], true);
+        assert_eq!(block["heldReplays"], 2);
     }
 
     #[tokio::test]

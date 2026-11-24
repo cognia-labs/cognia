@@ -104,6 +104,13 @@ export interface PongFrame {
   bootstrapped?: boolean
   failedRequiredRuntimes?: string[]
   restartingRequiredRuntimes?: string[]
+  /**
+   * What this start holds under its startup policy (ADR-0260): plugins its
+   * decision keeps from running and items the boot replay entries hold.
+   * Absent on a Brain spawned without a decision.
+   */
+  heldPlugins?: number
+  heldReplays?: number
 }
 
 export interface TokenRefreshFrame {
@@ -241,13 +248,20 @@ export function buildRespond(command: string, payload: Record<string, unknown>):
   return { v: BRIDGE_PROTOCOL_VERSION, type: "respond", command, payload }
 }
 
+/** What a start holds under its startup policy, for the pong (ADR-0260). */
+export interface StartupHoldsReport {
+  plugins: number
+  replays: number
+}
+
 export function buildPong(
   ts: number,
   rssBytes: number,
   lastFlushAt: number,
   activeRuns: number,
   failedRuntimes: readonly string[] = [],
-  runtimeHealth?: RuntimeHealthReport
+  runtimeHealth?: RuntimeHealthReport,
+  startupHolds?: StartupHoldsReport
 ): PongFrame {
   const pong: PongFrame = {
     v: BRIDGE_PROTOCOL_VERSION,
@@ -262,6 +276,10 @@ export function buildPong(
     pong.bootstrapped = runtimeHealth.bootstrapped
     pong.failedRequiredRuntimes = [...runtimeHealth.failedRequiredRuntimes]
     pong.restartingRequiredRuntimes = [...runtimeHealth.restartingRequiredRuntimes]
+  }
+  if (startupHolds) {
+    pong.heldPlugins = Math.max(0, Math.trunc(startupHolds.plugins))
+    pong.heldReplays = Math.max(0, Math.trunc(startupHolds.replays))
   }
   return pong
 }

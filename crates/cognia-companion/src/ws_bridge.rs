@@ -78,6 +78,10 @@ const HELLO_TIMEOUT: Duration = Duration::from_millis(400);
 
 /// Interval between server-sent protocol pings.
 const HEARTBEAT_SECS: u64 = 25;
+/// Heartbeats in a row the operator brain may leave unanswered (75 s) before
+/// the server tells its supervisor to kill it (ADR-0260 §5). A brain whose
+/// event loop is blocked answers nothing at all.
+pub const MISSED_PONG_LIMIT: u32 = 3;
 
 /// Maximum silence from the brain before the server closes the connection.
 const IDLE_TIMEOUT_SECS: u64 = 90;
@@ -206,6 +210,21 @@ pub enum BridgeFrame {
             skip_serializing_if = "Option::is_none"
         )]
         restarting_required_runtimes: Option<Vec<String>>,
+        /// Plugins this start held back (ADR-0260 §6); absent from a brain
+        /// started without a startup decision and from the server's pongs.
+        #[serde(
+            rename = "heldPlugins",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        held_plugins: Option<u64>,
+        /// Interrupted work items its boot replay gate holds (ADR-0260 §4).
+        #[serde(
+            rename = "heldReplays",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        held_replays: Option<u64>,
     },
     /// server → brain: a re-minted service token (12h refresh, R8).
     TokenRefresh { v: u32, token: String },
@@ -411,6 +430,33 @@ pub fn brain_refusal() -> Option<BrainRefusal> {
 }
 
 /// Wakes on every refusal.
+/// Bumped each time the operator brain left [`MISSED_PONG_LIMIT`] heartbeats
+/// in a row unanswered and its connection was closed. The supervisor kills
+/// the brain on a change: a blocked event loop never reconnects.
+static UNRESPONSIVE: Lazy<(watch::Sender<u64>, watch::Receiver<u64>)> =
+    Lazy::new(|| watch::channel(0));
+
+pub fn subscribe_unresponsive() -> watch::Receiver<u64> {
+    UNRESPONSIVE.1.clone()
+}
+
+fn record_unresponsive() {
+    UNRESPONSIVE
+        .0
+        .send_modify(|count| *count = count.wrapping_add(1));
+}
+
+/// Whether the heartbeat that is due finds the brain unresponsive: `missed`
+/// counts the pings in a row that got no pong before the next one was due.
+fn heartbeat_missed(missed: &mut u32, pong_since_last_ping: bool, pinged_before: bool) -> bool {
+    if !pinged_before || pong_since_last_ping {
+        *missed = 0;
+    } else {
+        *missed += 1;
+    }
+    *missed >= MISSED_PONG_LIMIT
+}
+
 pub fn subscribe_refusals() -> watch::Receiver<u64> {
     REFUSALS.1.clone()
 }
@@ -442,6 +488,22 @@ static BRAIN_LAST_FLUSH_AT: AtomicI64 = AtomicI64::new(0);
 static BRAIN_ACTIVE_RUNS: AtomicI64 = AtomicI64::new(-1);
 /// When it last reported them (epoch ms).
 static BRAIN_ACTIVITY_AT: AtomicI64 = AtomicI64::new(0);
+/// What the operator brain's current start holds back, from its pongs
+/// (ADR-0260 §6). `None` until a brain started with a decision reports.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrainStartupHolds {
+    pub plugins: u64,
+    pub replays: u64,
+}
+
+static BRAIN_STARTUP_HOLDS: Lazy<parking_lot::Mutex<Option<BrainStartupHolds>>> =
+    Lazy::new(|| parking_lot::Mutex::new(None));
+
+pub fn brain_startup_holds() -> Option<BrainStartupHolds> {
+    *BRAIN_STARTUP_HOLDS.lock()
+}
+
 /// One atomic runtime-health snapshot, replaced by each pong.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BrainRuntimeHealth {
@@ -547,6 +609,7 @@ fn reset_brain_gauges(bootstrapped: Option<bool>) {
     BRAIN_LAST_FLUSH_AT.store(0, Ordering::SeqCst);
     BRAIN_ACTIVE_RUNS.store(-1, Ordering::SeqCst);
     BRAIN_ACTIVITY_AT.store(0, Ordering::SeqCst);
+    *BRAIN_STARTUP_HOLDS.lock() = None;
     *BRAIN_RUNTIME_HEALTH.lock() = BrainRuntimeHealth {
         bootstrapped,
         ..Default::default()
@@ -1113,6 +1176,10 @@ async fn handle_socket(mut socket: WebSocket, state: SharedState, account_id: St
     hb_ticker.tick().await; // consume the immediate first tick
     let idle_timeout = Duration::from_secs(IDLE_TIMEOUT_SECS);
     let mut last_brain_activity = Instant::now();
+    // ADR-0260 §5: consecutive pings the operator brain left unanswered.
+    let mut missed_pongs = 0u32;
+    let mut pinged = false;
+    let mut pong_since_last_ping = false;
 
     loop {
         tokio::select! {
@@ -1133,7 +1200,9 @@ async fn handle_socket(mut socket: WebSocket, state: SharedState, account_id: St
                 match msg {
                     Some(Ok(Message::Text(text))) => {
                         last_brain_activity = Instant::now();
-                        handle_brain_frame(&state, text.as_str(), &transport, &account_id);
+                        if handle_brain_frame(&state, text.as_str(), &transport, &account_id) {
+                            pong_since_last_ping = true;
+                        }
                     }
                     Some(Ok(Message::Ping(data))) => {
                         last_brain_activity = Instant::now();
@@ -1158,10 +1227,19 @@ async fn handle_socket(mut socket: WebSocket, state: SharedState, account_id: St
 
             // Heartbeat.
             _ = hb_ticker.tick() => {
+                if !person && heartbeat_missed(&mut missed_pongs, pong_since_last_ping, pinged) {
+                    log::error!(
+                        "companion-api ws-bridge: the brain answered none of the last {MISSED_PONG_LIMIT} heartbeats; closing and asking its supervisor to kill it"
+                    );
+                    record_unresponsive();
+                    break;
+                }
                 if last_brain_activity.elapsed() > idle_timeout {
                     log::warn!("companion-api ws-bridge: brain idle timeout, closing");
                     break;
                 }
+                pinged = true;
+                pong_since_last_ping = false;
                 let ping = BridgeFrame::Ping { v: BRIDGE_PROTOCOL_VERSION, ts: now_ms() };
                 match serde_json::to_string(&ping) {
                     Ok(text) => {
@@ -1205,20 +1283,39 @@ async fn await_hello(socket: &mut WebSocket) -> Option<BridgeFrame> {
 }
 
 /// Dispatch one parsed brain→server frame.
+/// Handle one frame from a connected brain. Answers whether it was a pong, so
+/// the heartbeat can tell an answered ping from other traffic.
 fn handle_brain_frame(
     state: &SharedState,
     text: &str,
     transport: &SocketBridgeTransport,
     account_id: &str,
-) {
-    if !SOCKET_BRIDGE.read().get(account_id).is_some_and(|slot| slot.transport.conn_id == transport.conn_id) { return; }
+) -> bool {
+    if !SOCKET_BRIDGE
+        .read()
+        .get(account_id)
+        .is_some_and(|slot| slot.transport.conn_id == transport.conn_id)
+    {
+        return false;
+    }
     let frame = match serde_json::from_str::<BridgeFrame>(text) {
         Ok(f) => f,
         Err(e) => {
             log::debug!("companion-api ws-bridge: ignoring unparseable frame: {e}");
-            return;
+            return false;
         }
     };
+    let pong = matches!(frame, BridgeFrame::Pong { .. });
+    dispatch_brain_frame(state, frame, transport, account_id);
+    pong
+}
+
+fn dispatch_brain_frame(
+    state: &SharedState,
+    frame: BridgeFrame,
+    transport: &SocketBridgeTransport,
+    account_id: &str,
+) {
     match frame {
         BridgeFrame::Respond {
             command, payload, ..
@@ -1239,6 +1336,8 @@ fn handle_brain_frame(
             bootstrapped,
             failed_required_runtimes,
             restarting_required_runtimes,
+            held_plugins,
+            held_replays,
             ..
         } => {
             let mut slots = SOCKET_BRIDGE.write();
@@ -1261,6 +1360,12 @@ fn handle_brain_frame(
                 BRAIN_ACTIVE_RUNS.store(i64::from(runs), Ordering::SeqCst);
                 BRAIN_ACTIVITY_AT.store(now_ms(), Ordering::SeqCst);
             }
+            if held_plugins.is_some() || held_replays.is_some() {
+                *BRAIN_STARTUP_HOLDS.lock() = Some(BrainStartupHolds {
+                    plugins: held_plugins.unwrap_or_default(),
+                    replays: held_replays.unwrap_or_default(),
+                });
+            }
         }
         BridgeFrame::Ping { ts, .. } => {
             let _ = transport.send_frame(&BridgeFrame::Pong {
@@ -1273,6 +1378,8 @@ fn handle_brain_frame(
                 bootstrapped: None,
                 failed_required_runtimes: None,
                 restarting_required_runtimes: None,
+                held_plugins: None,
+                held_replays: None,
             });
         }
         BridgeFrame::WorkerFrame {
@@ -1849,6 +1956,12 @@ pub mod test_support {
             vec![],
             vec![],
         );
+    }
+
+    /// Signal the supervisor as if the brain had left three heartbeats
+    /// unanswered.
+    pub fn report_unresponsive_for_testing() {
+        record_unresponsive();
     }
 
     /// Record a refusal as if a brain had just been refused.
@@ -2694,6 +2807,80 @@ mod tests {
         });
         reset_brain_gauges(None);
         assert!(brain_runtime_health().required_ready());
+    }
+
+    #[test]
+    fn three_unanswered_heartbeats_in_a_row_make_the_brain_unresponsive() {
+        let mut missed = 0;
+        // The first tick has sent nothing yet, so nothing went unanswered.
+        assert!(!heartbeat_missed(&mut missed, false, false));
+        assert!(!heartbeat_missed(&mut missed, false, true));
+        assert!(!heartbeat_missed(&mut missed, false, true));
+        // One pong in between starts the count over.
+        assert!(!heartbeat_missed(&mut missed, true, true));
+        assert_eq!(missed, 0);
+        assert!(!heartbeat_missed(&mut missed, false, true));
+        assert!(!heartbeat_missed(&mut missed, false, true));
+        assert!(heartbeat_missed(&mut missed, false, true));
+        assert_eq!(missed, MISSED_PONG_LIMIT);
+        assert_eq!(
+            u64::from(MISSED_PONG_LIMIT) * HEARTBEAT_SECS,
+            75,
+            "ADR-0260 §4.4: 75 seconds"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pong_reports_what_the_start_holds_and_a_disconnect_forgets_it() {
+        let _guard = test_support::lock_slot().await;
+        let state = test_state();
+        let _receiver = test_support::install_socket_for_testing(&state);
+        let transport = socket_bridge_transport().unwrap();
+        assert_eq!(brain_startup_holds(), None);
+
+        let plain = json!({ "v": BRIDGE_PROTOCOL_VERSION, "type": "pong", "ts": 1 });
+        assert!(handle_brain_frame(
+            &state,
+            &plain.to_string(),
+            &transport,
+            ACCOUNT_ID
+        ));
+        assert_eq!(
+            brain_startup_holds(),
+            None,
+            "a brain without a decision reports none"
+        );
+
+        let held = json!({
+            "v": BRIDGE_PROTOCOL_VERSION, "type": "pong", "ts": 2,
+            "heldPlugins": 4, "heldReplays": 7,
+        });
+        assert!(handle_brain_frame(
+            &state,
+            &held.to_string(),
+            &transport,
+            ACCOUNT_ID
+        ));
+        assert_eq!(
+            brain_startup_holds(),
+            Some(BrainStartupHolds {
+                plugins: 4,
+                replays: 7
+            })
+        );
+        let ping = json!({ "v": BRIDGE_PROTOCOL_VERSION, "type": "ping", "ts": 3 });
+        assert!(!handle_brain_frame(
+            &state,
+            &ping.to_string(),
+            &transport,
+            ACCOUNT_ID
+        ));
+        assert!(!handle_brain_frame(
+            &state, "not json", &transport, ACCOUNT_ID
+        ));
+
+        test_support::clear_socket_for_testing();
+        assert_eq!(brain_startup_holds(), None);
     }
 
     #[tokio::test]

@@ -37,6 +37,8 @@ jest.mock("@/lib/storage/retention", () => ({
 
 const mockBootOrder: string[] = []
 let mockRuntimeContext: HeadlessRuntimeContext | undefined
+/** The boot replay gate as the runtimes found it when they started. */
+let mockGateAtRuntimes: unknown
 let mockBackupFailure = false
 const mockCollabAdapter = {
   resolve: jest.fn().mockResolvedValue(null),
@@ -79,6 +81,7 @@ jest.mock("@/lib/headless/bootstrap", () => {
       onChange: (statuses: unknown[]) => void
     ) => {
       mockRuntimeContext = context
+      mockGateAtRuntimes = (await import("@/lib/runtime/topics")).readTopic("recovery.boot")
       if (context.host === "person-brain") {
         expect(context.collab).toBeUndefined()
         const { personChatCapability } = await import("@/lib/headless/person-chat")
@@ -737,6 +740,85 @@ describe("serveCommand", () => {
     __resetDbForTesting()
     __resetCliDbForTesting()
     fs.rmSync(home, { recursive: true, force: true })
+  }, 30_000)
+
+  it("holds interrupted work under the start's decision until the server releases it (ADR-0260)", async () => {
+    __resetCliDbForTesting()
+    mockBackupFailure = false
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-serve-recovery-"))
+    fs.writeFileSync(path.join(home, "installation-id"), "00000000-0000-4000-8000-000000000001\n", {
+      mode: 0o600,
+    })
+    const recoveryDir = path.join(home, "diagnostics", "recovery")
+    const controlPlane = await startControlPlane("test-host-recovery-key")
+    const out = sink()
+    let verificationError: unknown
+    let verified = false
+    const { __resetTopicsForTesting, readTopic } = await import("@/lib/runtime/topics")
+    __resetTopicsForTesting()
+    try {
+      await expect(
+        serveCommand(parseArgv(["serve", "--home", home]), {
+          out,
+          env: env({
+            COGNIA_SERVER_URL: controlPlane.url,
+            COGNIA_SERVICE_TOKEN: "recovery-test",
+            COGNIA_COLLAB_URL: "https://collab.test",
+            COGNIA_COLLAB_ORG_ID: "org_acme",
+            COGNIA_STARTUP_DECISION: JSON.stringify({
+              bootId: "boot-7",
+              revision: 3,
+              mode: "safe",
+              skipUserPlugins: true,
+              skipUserPluginsReason: "safeBoot",
+              plugins: [],
+              replaysHeld: true,
+              safeBoot: { reason: "restartBudget", enteredAt: 1, entry: "automatic" },
+            }),
+            COGNIA_RECOVERY_DIR: recoveryDir,
+          }),
+          wsFactory: (url) => new FakeServerSocket(url),
+          shutdown: Promise.resolve(),
+          onStarted: async () => {
+            try {
+              // Shut before the first runtime started.
+              expect(mockGateAtRuntimes).toEqual({ allowed: false, reason: "safeBoot" })
+              const server = FakeServerSocket.last!
+              server.serverSend({ v: BRIDGE_PROTOCOL_VERSION, type: "ping", ts: 1 })
+              const pong = server.sent
+                .map((frame) => JSON.parse(frame))
+                .filter((frame) => frame.type === "pong")
+                .at(-1)
+              expect(pong).toMatchObject({
+                heldPlugins: expect.any(Number),
+                heldReplays: expect.any(Number),
+              })
+              server.serverSend({
+                v: BRIDGE_PROTOCOL_VERSION,
+                type: "event",
+                event: "recovery://boot",
+                payload: { replaysHeld: false, revision: 4 },
+              })
+              expect(readTopic("recovery.boot")).toEqual({ allowed: true })
+              verified = true
+            } catch (error) {
+              verificationError = error
+            }
+          },
+        })
+      ).resolves.toBe(0)
+      if (verificationError) throw verificationError
+      expect(verified).toBe(true)
+    } finally {
+      await controlPlane.close()
+      const { __resetDbForTesting } = await import("@/lib/db/schema")
+      __resetDbForTesting()
+      __resetCliDbForTesting()
+      __resetTopicsForTesting()
+      const { __resetPluginRuntimeForTesting } = await import("../plugin/plugin-runtime")
+      __resetPluginRuntimeForTesting()
+      fs.rmSync(home, { recursive: true, force: true })
+    }
   }, 30_000)
 })
 

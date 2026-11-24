@@ -8,22 +8,21 @@
 use std::path::PathBuf;
 
 use anyhow::{bail, Context, Result};
-use cognia_observability::startup_policy::{
-    LaunchOverrides, PolicyActor, PolicyAuditEntry, PolicyChange, PolicyEntry, SkipReason,
-    SkippedState, StartupDecision, StartupMode, StartupPolicy, StartupPolicyRequest,
-    UnreadableReason,
-};
 use cognia_observability::recovery_runtime::{diagnostics_path, recovery_state_dir};
+use cognia_observability::startup_policy::{
+    LaunchOverrides, PolicyActor, PolicyEntry, StartupPolicy, StartupPolicyRequest,
+};
 use cognia_observability::startup_policy_store::{
     StartupPolicyError, StartupPolicyRuntime, StartupStatus,
 };
+use cognia_observability::startup_policy_text::{next_start_lines, policy_lines};
 use serde_json::json;
 
 use crate::cli::{OutputFormat, RecoveryCommand, SwitchState};
 use crate::commands::diagnostic_common::emit;
 
-/// How many audit entries `status` prints in human form.
-const AUDIT_TAIL: usize = 10;
+/// How this CLI names itself in the repair hints it prints.
+const COMMAND: &str = "cognia recovery";
 
 pub fn run(
     dir: Option<PathBuf>,
@@ -132,143 +131,7 @@ fn applied_lines(policy: &StartupPolicy) -> Vec<String> {
 }
 
 pub(crate) fn status_lines(status: &StartupStatus) -> Vec<String> {
-    let mut lines = Vec::new();
-    if let Some(reason) = &status.unreadable {
-        lines.push(format!(
-            "The startup policy at {} cannot be trusted: {}.",
-            status.path,
-            unreadable_text(reason)
-        ));
-        lines.push(
-            "The next start holds every user plugin and all interrupted work. Run `cognia recovery reset` to move the file aside."
-                .to_string(),
-        );
-        return lines;
-    }
-    lines.extend(next_start_lines(&status.decision));
-    if let Some(policy) = &status.policy {
-        lines.extend(policy_lines(policy));
-        let tail: Vec<&PolicyAuditEntry> = policy.audit.iter().rev().take(AUDIT_TAIL).collect();
-        if !tail.is_empty() {
-            lines.push("Recent changes:".to_string());
-            for entry in tail {
-                lines.push(format!("  {}", audit_text(entry)));
-            }
-        }
-        lines.push(format!("Revision {} at {}.", policy.revision, status.path));
-    }
-    lines
-}
-
-fn next_start_lines(decision: &StartupDecision) -> Vec<String> {
-    let mut lines = Vec::new();
-    lines.push(format!(
-        "Next start: {}.",
-        match decision.mode {
-            StartupMode::Normal => "normal",
-            StartupMode::Safe => "safe boot",
-            StartupMode::Minimal => "minimal diagnostics",
-        }
-    ));
-    if let Some(reason) = decision.skip_user_plugins_reason {
-        lines.push(format!(
-            "User plugins: skipped ({}).",
-            match reason {
-                SkipReason::SafeBoot => "safe boot",
-                SkipReason::OneShot => "once, as requested",
-                SkipReason::LaunchArg => "launch argument",
-                SkipReason::Minimal => "the policy cannot be trusted",
-                SkipReason::KeptOff => "plugins kept off in the diagnostics shell",
-            }
-        ));
-    }
-    lines.push(format!(
-        "Interrupted work: {}.",
-        if decision.replays_held {
-            "held until resumed"
-        } else {
-            "resumes at start"
-        }
-    ));
-    lines
-}
-
-fn policy_lines(policy: &StartupPolicy) -> Vec<String> {
-    let mut lines = Vec::new();
-    for (id, entry) in &policy.plugins {
-        let Some(hold) = &entry.hold else { continue };
-        let state = match SkippedState::from(hold.state) {
-            SkippedState::SkipOnce => "skipped once",
-            SkippedState::PendingQuarantine => "pending quarantine (confirm or release it)",
-            SkippedState::Quarantined => "quarantined",
-            SkippedState::LaunchArg => "launch argument",
-        };
-        let version = hold
-            .version
-            .as_deref()
-            .map(|version| format!(" at {version}"))
-            .unwrap_or_default();
-        lines.push(format!("  {id}{version}: {state}"));
-    }
-    if lines.is_empty() {
-        lines.push("  No plugin is held.".to_string());
-    }
-    lines.insert(0, "Plugin holds:".to_string());
-    lines
-}
-
-fn audit_text(entry: &PolicyAuditEntry) -> String {
-    let when = chrono::DateTime::from_timestamp_millis(entry.at)
-        .map(|at| at.format("%Y-%m-%d %H:%M:%S UTC").to_string())
-        .unwrap_or_else(|| entry.at.to_string());
-    let who = entry.actor.as_deref().unwrap_or("system");
-    let what = match &entry.change {
-        PolicyChange::SkipUserPluginsOnce => "skip user plugins once".to_string(),
-        PolicyChange::LaunchOverride {
-            disable_all,
-            plugin_ids,
-        } => {
-            if *disable_all {
-                "launched with --disable-plugins".to_string()
-            } else {
-                format!("launched with --disable-plugin {}", plugin_ids.join(", "))
-            }
-        }
-        PolicyChange::SkipPluginOnce { plugin_id } => format!("skip {plugin_id} once"),
-        PolicyChange::SuspectRecorded { plugin_id, state } => {
-            format!("{plugin_id} was activating when a start failed ({state:?})")
-        }
-        PolicyChange::Quarantined { plugin_id } => format!("quarantine {plugin_id}"),
-        PolicyChange::Released { plugin_id } => format!("release {plugin_id}"),
-        PolicyChange::SafeBootEntered { reason } => format!("safe boot on ({reason:?})"),
-        PolicyChange::SafeBootLeft => "safe boot off".to_string(),
-        PolicyChange::ReplaysResumed => "resume interrupted work".to_string(),
-        PolicyChange::OneShotsConsumed {
-            user_plugins,
-            plugin_ids,
-        } => {
-            let mut spent = plugin_ids.clone();
-            if *user_plugins {
-                spent.insert(0, "skip user plugins".to_string());
-            }
-            format!("start finished; spent {}", spent.join(", "))
-        }
-    };
-    format!("{when}  {who} ({:?}): {what}", entry.entry)
-}
-
-fn unreadable_text(reason: &UnreadableReason) -> String {
-    match reason {
-        UnreadableReason::Io { message } => format!("it could not be read ({message})"),
-        UnreadableReason::Parse { message } => format!("it is not a valid policy ({message})"),
-        UnreadableReason::WrongOwner {
-            file_uid,
-            expected_uid,
-        } => format!("it belongs to uid {file_uid}, not {expected_uid}"),
-        UnreadableReason::InsecurePermissions { mode } => {
-            format!("other accounts may write it (mode {mode:o})")
-        }
-    }
+    cognia_observability::startup_policy_text::status_lines(status, COMMAND)
 }
 
 fn now_ms() -> i64 {
@@ -285,6 +148,7 @@ fn local_account_name() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cognia_observability::startup_policy::StartupMode;
     use tempfile::TempDir;
 
     fn status(dir: &TempDir) -> StartupStatus {

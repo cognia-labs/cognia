@@ -719,9 +719,12 @@ pub fn render_prometheus() -> String {
             &mut out,
             "cognia_brain_parked",
             "gauge",
-            "1 when the server refused the brain and the supervisor stopped respawning it.",
+            "1 when the supervisor stopped respawning the brain (refused, or unhealthy in safe boot too).",
             u8::from(status.parked),
         );
+        if let Some(decision) = &status.startup {
+            push_safe_boot_metric(&mut out, decision);
+        }
     }
     if let Some(services) = super::runtime::headless() {
         push_metric(
@@ -776,6 +779,27 @@ pub async fn metrics_handler() -> Response {
         .into_response()
 }
 
+/// `cognia_host_safe_boot{mode,reason_class}`: 1 while the operator brain's
+/// start holds plugins or interrupted work (ADR-0260 §6). Both labels come from
+/// closed sets, so the series count stays fixed.
+fn push_safe_boot_metric(
+    out: &mut String,
+    decision: &cognia_observability::startup_policy::StartupDecision,
+) {
+    let class = decision.reason_class();
+    let held = class != cognia_observability::startup_policy::HoldReasonClass::None;
+    out.push_str(
+        "# HELP cognia_host_safe_boot 1 while this start holds plugins or interrupted work; labels name the mode and why.\n",
+    );
+    out.push_str("# TYPE cognia_host_safe_boot gauge\n");
+    out.push_str(&format!(
+        "cognia_host_safe_boot{{mode=\"{}\",reason_class=\"{}\"}} {}\n",
+        decision.mode.as_str(),
+        class.as_str(),
+        u8::from(held)
+    ));
+}
+
 fn push_runtime_metrics(out: &mut String, health: &super::ws_bridge::BrainRuntimeHealth) {
     for (name, help, value) in [
         ("cognia_brain_failed_runtimes", "Headless runtimes the brain reported failed to start.", health.failed.len()),
@@ -788,6 +812,25 @@ fn push_runtime_metrics(out: &mut String, health: &super::ws_bridge::BrainRuntim
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_safe_boot_gauge_names_the_mode_and_why_with_closed_labels() {
+        use cognia_observability::startup_policy::{
+            LaunchOverrides, PolicyActor, SafeBootReason, StartupPolicy,
+        };
+        let mut policy = StartupPolicy::default();
+        let mut out = String::new();
+        push_safe_boot_metric(&mut out, &policy.decision("b", &LaunchOverrides::default()));
+        assert!(out.contains("cognia_host_safe_boot{mode=\"normal\",reason_class=\"none\"} 0\n"));
+
+        policy.enter_safe_boot(&PolicyActor::automatic(1), SafeBootReason::RestartBudget);
+        let mut out = String::new();
+        push_safe_boot_metric(&mut out, &policy.decision("b", &LaunchOverrides::default()));
+        assert!(out.contains("# TYPE cognia_host_safe_boot gauge\n"));
+        assert!(out.contains(
+            "cognia_host_safe_boot{mode=\"safe\",reason_class=\"restartBudget\"} 1\n"
+        ));
+    }
 
     #[test]
     fn runtime_metrics_distinguish_required_failures_and_restarts() {

@@ -86,7 +86,7 @@ JavaScript 从不直接写这个文件。桌面端通过 `recovery_boot_get` 读
 - 连续三次心跳没有 pong（75 秒），服务端将其杀掉；
 - `hello` 后 120 秒内必需 runtime 仍未启动完成，服务端将其杀掉。
 
-十分钟内两次不健康启动，下一次拉起就遵循策略：有嫌疑则跳过一次，无嫌疑则以安全启动拉起 Brain。安全启动的 Brain 也不健康时，监督器像今天停住被拒绝的 Brain 一样把它停住。`cognia-server` 保持存活，作为最小诊断入口。
+十分钟内两次不健康启动，下一次拉起就遵循策略：有嫌疑则跳过一次，无嫌疑则以安全启动拉起 Brain。安全启动的 Brain 也不健康，并且在窗口内再次用完预算时，监督器像今天停住被拒绝的 Brain 一样把它停住；距上次很久之后的单次安全启动崩溃则开始新的窗口。`cognia-server` 保持存活，作为最小诊断入口。
 
 服务管理器只兜底 `cognia-server` 自身：systemd 单元加 `StartLimitIntervalSec=600` 和 `StartLimitBurst=5`，launchd plist 加 `ThrottleInterval=10`。Compose 的 `restart: unless-stopped` 和 Kubernetes 探针不变；容器内的进程内预算相同。
 
@@ -94,7 +94,7 @@ JavaScript 从不直接写这个文件。桌面端通过 `recovery_boot_get` 读
 
 ### 6. 就绪探针把安全启动报告为就绪
 
-安全启动时 `/readyz` 返回 200，带 `mode: "safe"`、被跳过的插件数、被挡住的重放数和原因。被策略挡住的插件 runtime 不算必需 runtime 失败。只跳过一个嫌疑插件的启动返回 `mode: "normal"`，并列出被跳过的插件。Brain 停住时不算就绪（503，原因 `brainParked`）。`/livez` 不变。低基数的 `host_safe_boot` 指标携带模式和原因类别，用于告警。
+安全启动时 `/readyz` 返回 200，带 `mode: "safe"`、被跳过的插件数、被挡住的重放数和原因。被策略挡住的插件 runtime 不算必需 runtime 失败。只跳过一个嫌疑插件的启动返回 `mode: "normal"`，并列出被跳过的插件。Brain 停住时不算就绪（503，原因 `brainParked`）。`/livez` 不变。低基数的 `cognia_host_safe_boot` 指标携带模式和原因类别，用于告警，命名与 Host 的其他指标一致。
 
 ### 7. WebView 或 Brain 停摆时仍可用的入口
 
