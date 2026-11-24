@@ -2072,6 +2072,9 @@
     "host_state_submit": {
       "to": "host.state.submit"
     },
+    "host_turn_observe": {
+      "to": "host.turn.record"
+    },
     "integration_ingress_ack": {
       "to": "integration.ingress.ack"
     },

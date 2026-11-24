@@ -14997,6 +14997,23 @@
       "outputSchema": "#/components/schemas/RpcResult"
     },
     {
+      "name": "host_turn_observe",
+      "resource": "host.turn",
+      "verb": "record",
+      "arm": "host_turn_observe",
+      "target": "service",
+      "operation": "write",
+      "capability": "service.internal",
+      "risk": "critical",
+      "approval": "signed-policy",
+      "idempotency": "required",
+      "transports": ["internal"],
+      "pagination": "none",
+      "longRunning": false,
+      "inputSchema": "#/components/schemas/RpcArgs",
+      "outputSchema": "#/components/schemas/RpcResult"
+    },
+    {
       "name": "host_update_configure",
       "resource": "host.update",
       "verb": "configure",

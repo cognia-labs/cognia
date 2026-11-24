@@ -69,6 +69,11 @@ import {
   installHostStateSyncForTarget,
   type HostRestartRecovery,
 } from "./host-state-service"
+import {
+  createHostTurnObserver,
+  type HostTurnObserver,
+  type HostTurnReport,
+} from "./host-turn-observer"
 import type { InterruptedHostStateTurn } from "@/lib/work-submission/host-adapter"
 import { replaceSessionTranscript } from "@/lib/db/messages"
 import { refusedHostMessageOf, refusedHostMessageId } from "@/lib/chat/refused-host-message"
@@ -1412,6 +1417,34 @@ describe("HostStateService", () => {
         dispatchRuntime,
       }
     }
+
+    it.each([false, true])(
+      "reports the interrupted turn and the message dropped behind it once each, stopped: %s (ADR-0259 §7)",
+      async (stopped) => {
+        await interruptedConversation({ stopped })
+        const reports: HostTurnReport[] = []
+        const second = createHostStateService({
+          ...scope,
+          hostId,
+          ownerId: "brain-b",
+          now: () => 200,
+          dispatchRuntime: jest.fn(),
+          publish: jest.fn(async () => undefined),
+          hostRestart: recovery(),
+          turnObserver: createHostTurnObserver({ report: (report) => reports.push(report) }),
+        })
+        await second.start({ now: HOST_STATE_LEASE_TTL_MS + 1, heartbeat: false })
+        await second.restartSettled()
+        await second.stop()
+        // Neither was timed here: their accept went with the previous Host.
+        expect(reports).toEqual([
+          stopped
+            ? { rail: "other", outcome: "cancelled", phases: {} }
+            : { rail: "other", outcome: "failed", failureClass: "app", phases: {} },
+          { rail: "other", outcome: "failed", failureClass: "app", phases: {} },
+        ])
+      }
+    )
 
     it("ends the interrupted turn host_restarted and drops what queued behind it, when off", async () => {
       await interruptedConversation()
@@ -4509,6 +4542,182 @@ describe("HostStateService", () => {
     })
     sync.stop()
   })
+
+  describe("turn metrics (ADR-0259 §7)", () => {
+    function metered() {
+      let clock = 0
+      const reports: HostTurnReport[] = []
+      const turnObserver = createHostTurnObserver({
+        now: () => clock,
+        report: (report) => reports.push(report),
+      })
+      return {
+        reports,
+        turnObserver,
+        at(ms: number) {
+          clock = ms
+        },
+      }
+    }
+    const enqueue = (actionId: string, clientSeq: number) =>
+      action(
+        { kind: "message.enqueue", messageId: `m-${actionId}`, text: "hi", attachments: [] },
+        { actionId, clientSeq }
+      )
+
+    it("reports a paired send once, timed from its accept on the brain's clock", async () => {
+      const { reports, turnObserver, at } = metered()
+      const dispatchRuntime = jest.fn(async (sent: HostStateAction) => {
+        // What the real dispatcher tells the observer (tested below).
+        turnObserver.dispatching(sent.actionId, { rail: "builtin", turnId: "turn-1" })
+        return { correlationId: sent.actionId }
+      })
+      const service = createHostStateService({
+        ...scope,
+        hostId,
+        ownerId: "brain-a",
+        now: () => 100,
+        dispatchRuntime,
+        publish: jest.fn(async () => undefined),
+        turnObserver,
+      })
+      await service.start({ now: 0, heartbeat: false })
+      at(10)
+      await service.submit({ ...scope, actions: [enqueue("action-1", 1)] }, owner)
+      at(250)
+      await service.projectRuntimeEnvelope(
+        runtimeEnvelope({ kind: "lifecycle", phase: "started" }, "evt-start")
+      )
+      at(900)
+      await service.projectRuntimeEnvelope(
+        runtimeEnvelope({ kind: "text-delta", delta: "Hel" }, "evt-text-1")
+      )
+      at(950)
+      await service.projectRuntimeEnvelope(
+        runtimeEnvelope({ kind: "text-delta", delta: "lo" }, "evt-text-2")
+      )
+      at(4_000)
+      await service.projectRuntimeEnvelope(
+        runtimeEnvelope({ kind: "lifecycle", phase: "ended" }, "evt-end")
+      )
+      // A replayed end, a second end of the same turn and the client
+      // retrying its send say nothing new.
+      await service.projectRuntimeEnvelope(
+        runtimeEnvelope({ kind: "lifecycle", phase: "ended" }, "evt-end")
+      )
+      await service.projectRuntimeEnvelope(
+        runtimeEnvelope({ kind: "session-state", state: "idle" }, "evt-idle")
+      )
+      await service.submit({ ...scope, actions: [enqueue("action-1", 1)] }, owner)
+      expect(reports).toEqual([
+        {
+          rail: "builtin",
+          outcome: "completed",
+          phases: {
+            acceptedToAdmittedMs: 0,
+            admittedToDispatchedMs: 240,
+            acceptedToDispatchedMs: 240,
+            acceptedToFirstTextMs: 890,
+            acceptedToSettledMs: 3_990,
+          },
+        },
+      ])
+      expect(turnObserver.tracked()).toBe(0)
+      await service.stop()
+    })
+
+    it("counts a failed turn by its class, and a send refused for good as a failed turn", async () => {
+      const { reports, turnObserver, at } = metered()
+      const dispatchRuntime = jest
+        .fn()
+        .mockImplementationOnce(async (sent: HostStateAction) => {
+          turnObserver.dispatching(sent.actionId, { rail: "member-chat" })
+          return { correlationId: sent.actionId }
+        })
+        .mockImplementationOnce(async (sent: HostStateAction) => {
+          turnObserver.dispatching(sent.actionId, { rail: "member-chat" })
+          throw new HostStateDispatchAbandonedError("member_usage_cap_reached")
+        })
+      const service = createHostStateService({
+        ...scope,
+        hostId,
+        ownerId: "brain-a",
+        now: () => 100,
+        dispatchRuntime,
+        publish: jest.fn(async () => undefined),
+        turnObserver,
+      })
+      await service.start({ now: 0, heartbeat: false })
+      await service.submit({ ...scope, actions: [enqueue("action-1", 1)] }, owner)
+      at(30)
+      await service.projectRuntimeEnvelope(
+        runtimeEnvelope({ kind: "lifecycle", phase: "started" }, "evt-start")
+      )
+      at(70)
+      await service.projectRuntimeEnvelope(
+        runtimeEnvelope(
+          { kind: "failure", code: "api_error", message: "HTTP 429: rate limited" },
+          "evt-failure"
+        )
+      )
+      at(100)
+      await service.submit({ ...scope, actions: [enqueue("action-2", 2)] }, owner)
+      await flush()
+      expect(reports).toEqual([
+        {
+          rail: "member-chat",
+          outcome: "failed",
+          failureClass: "provider",
+          phases: {
+            acceptedToAdmittedMs: 0,
+            admittedToDispatchedMs: 30,
+            acceptedToDispatchedMs: 30,
+            acceptedToSettledMs: 70,
+          },
+        },
+        {
+          rail: "member-chat",
+          outcome: "failed",
+          failureClass: "quota",
+          phases: { acceptedToAdmittedMs: 0, acceptedToSettledMs: 0 },
+        },
+      ])
+      await service.stop()
+    })
+
+    it("reports the turn a previous owner left running once, on the other rail", async () => {
+      const before = metered()
+      const first = createHostStateService({
+        ...scope,
+        hostId,
+        ownerId: "brain-a",
+        now: () => 100,
+        publish: jest.fn(async () => undefined),
+        turnObserver: before.turnObserver,
+      })
+      await first.start({ now: 0, heartbeat: false })
+      await first.projectRuntimeEnvelope(
+        runtimeEnvelope({ kind: "lifecycle", phase: "started" }, "evt-start")
+      )
+      await first.stop()
+
+      const after = metered()
+      const second = createHostStateService({
+        ...scope,
+        hostId,
+        ownerId: "brain-b",
+        now: () => 200,
+        publish: jest.fn(async () => undefined),
+        turnObserver: after.turnObserver,
+      })
+      await second.start({ now: HOST_STATE_LEASE_TTL_MS + 1, heartbeat: false })
+      await second.stop()
+      expect(before.reports).toEqual([])
+      expect(after.reports).toEqual([
+        { rail: "other", outcome: "failed", failureClass: "app", phases: {} },
+      ])
+    })
+  })
 })
 
 describe("HostState Agent RPC dispatcher", () => {
@@ -4638,6 +4847,23 @@ describe("HostState Agent RPC dispatcher", () => {
     personChat.endAllPersonChatTurns()
     await getDb().delete()
     __resetDbForTesting()
+  })
+
+  it("tells the turn observer which rail a send runs on and its turn id (ADR-0259 §7)", async () => {
+    const dispatching = jest.fn()
+    const turnObserver = { dispatching } as unknown as HostTurnObserver
+    prepareTranscriptRuntimeSendMock.mockImplementationOnce(async (...args: unknown[]) => ({
+      ...(args[1] as object),
+      turnId: "turn-prepared",
+    }))
+    await createAgentRpcHostStateDispatcher({ turnObserver })(
+      action({ kind: "message.enqueue", messageId: "m-rail", text: "hello", attachments: [] })
+    )
+    expect(dispatching.mock.calls).toEqual([
+      ["action-1", { rail: "builtin" }],
+      ["action-1", { rail: "builtin" }],
+      ["action-1", { rail: "builtin", turnId: "turn-prepared" }],
+    ])
   })
 
   it("reuses the action id for every idempotent runtime command", async () => {
@@ -5250,6 +5476,23 @@ describe("HostState Agent RPC dispatcher", () => {
       expect(buildSendOptionsMock).not.toHaveBeenCalled()
       expect(mintPersonModelTicket).not.toHaveBeenCalled()
       expect(markHostStateChatTurnStartedMock).toHaveBeenCalledWith("action-1")
+    })
+
+    it("tells the turn observer a member's agent runs the send as its own turn (ADR-0259 §7)", async () => {
+      const { initializePersonChat } = await import("@/lib/headless/person-chat")
+      initializePersonChat("person-brain", {
+        COGNIA_PERSON_CHAT: "tool-less",
+        COGNIA_PERSON_EXECUTION: "sandboxed",
+      })
+      const dispatching = jest.fn()
+      await createAgentRpcHostStateDispatcher({
+        turnObserver: { dispatching } as unknown as HostTurnObserver,
+      })(action({ kind: "message.enqueue", messageId: "m-agent", text: "build", attachments: [] }))
+      expect(dispatching.mock.calls).toEqual([
+        ["action-1", { rail: "member-agent" }],
+        ["action-1", { rail: "member-agent", turnId: "action-1" }],
+      ])
+      expect(personAgentStartMock).toHaveBeenCalled()
     })
 
     it("g25 hands a member's agent the files of the turn and holds them until it settles", async () => {

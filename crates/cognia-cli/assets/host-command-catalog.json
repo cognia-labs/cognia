@@ -46393,6 +46393,109 @@
       "outputTyped": true
     },
     {
+      "name": "host_turn_observe",
+      "category": "system",
+      "resource": "host",
+      "target": "service",
+      "operation": "write",
+      "capability": "service.internal",
+      "risk": "critical",
+      "approval": "signed-policy",
+      "idempotency": "required",
+      "summary": "host_turn_observe (service.internal)",
+      "description": "Loopback service-token command. Target: service; risk: critical.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "report"
+        ],
+        "properties": {
+          "report": {
+            "type": "object",
+            "required": [
+              "rail",
+              "outcome"
+            ],
+            "properties": {
+              "rail": {
+                "enum": [
+                  "builtin",
+                  "member-chat",
+                  "member-agent",
+                  "other"
+                ]
+              },
+              "outcome": {
+                "enum": [
+                  "completed",
+                  "failed",
+                  "cancelled"
+                ]
+              },
+              "failureClass": {
+                "enum": [
+                  "provider",
+                  "credential",
+                  "quota",
+                  "app",
+                  "unknown"
+                ]
+              },
+              "phases": {
+                "type": "object",
+                "properties": {
+                  "acceptedToAdmittedMs": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 604800000
+                  },
+                  "admittedToDispatchedMs": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 604800000
+                  },
+                  "acceptedToDispatchedMs": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 604800000
+                  },
+                  "acceptedToFirstTextMs": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 604800000
+                  },
+                  "acceptedToSettledMs": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 604800000
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "x-cognia-wire-source": "metrics::turns::rpc_turn_observe — json!({ \"ok\": true }). A report out of shape or range is an Err, so `ok` is only ever literal true.",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputTyped": true
+    },
+    {
       "name": "host_update_configure",
       "category": "system",
       "resource": "host",
@@ -115542,5 +115645,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "c04b550878d66872e73290db10ff6e88c5dfc0a187b8ab4f23e170839a6e9f98"
+  "catalogHash": "144290af945280cd9793abc7914fc0e595874a5152be71f4ca098656921f6c7e"
 }

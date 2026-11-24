@@ -3515,6 +3515,7 @@ mod tests {
             ("lark_entry_issue", json!({ "token": "t" })),
             ("lark_result_complete", json!({ "accepted": true })),
             ("lark_metrics_record", json!({ "ok": true })),
+            ("host_turn_observe", json!({ "ok": true })),
         ];
 
         let failures: Vec<String> = cases
@@ -3560,6 +3561,7 @@ mod tests {
             // `ok` is literal true — a false here would mean the arm returned
             // success for an unknown metric, which it never does.
             ("lark_metrics_record", json!({ "ok": false })),
+            ("host_turn_observe", json!({ "ok": false })),
             ("lark_entry_issue", json!({ "jti": "j" })),
         ];
 

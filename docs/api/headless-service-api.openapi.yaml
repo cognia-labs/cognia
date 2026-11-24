@@ -106957,6 +106957,229 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
       x-cognia-response-schema-source: contract
+  /internal/_rpc/host_turn_observe:
+    post:
+      operationId: internalRpcHostTurnObserve
+      tags:
+        - headless-rpc
+      summary: host_turn_observe (service.internal)
+      description: "Loopback service-token command. Target: service; risk: critical."
+      x-cognia-request-schema-source: contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - report
+              properties:
+                report:
+                  type: object
+                  required:
+                    - rail
+                    - outcome
+                  properties:
+                    rail:
+                      enum:
+                        - builtin
+                        - member-chat
+                        - member-agent
+                        - other
+                    outcome:
+                      enum:
+                        - completed
+                        - failed
+                        - cancelled
+                    failureClass:
+                      enum:
+                        - provider
+                        - credential
+                        - quota
+                        - app
+                        - unknown
+                    phases:
+                      type: object
+                      properties:
+                        acceptedToAdmittedMs:
+                          type: number
+                          minimum: 0
+                          maximum: 604800000
+                        admittedToDispatchedMs:
+                          type: number
+                          minimum: 0
+                          maximum: 604800000
+                        acceptedToDispatchedMs:
+                          type: number
+                          minimum: 0
+                          maximum: 604800000
+                        acceptedToFirstTextMs:
+                          type: number
+                          minimum: 0
+                          maximum: 604800000
+                        acceptedToSettledMs:
+                          type: number
+                          minimum: 0
+                          maximum: 604800000
+                      additionalProperties: false
+                  additionalProperties: false
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                x-cognia-wire-source: 'metrics::turns::rpc_turn_observe — json!({ "ok": true }). A report out of shape or range is an
+                  Err, so `ok` is only ever literal true.'
+                required:
+                  - ok
+                properties:
+                  ok:
+                    const: true
+                additionalProperties: false
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
   /internal/_rpc/host_update_configure:
     post:
       operationId: internalRpcHostUpdateConfigure
@@ -231158,6 +231381,7 @@ components:
           - host_state_snapshot
           - host_state_status
           - host_state_submit
+          - host_turn_observe
           - host_update_configure
           - host_update_install
           - host_update_refresh
@@ -231939,10 +232163,10 @@ x-cognia-generated:
     - protocol/companion-response-schemas.json
     - protocol/headless-command-dispositions.json
     - scripts/build/companion-request-schema-contracts.mjs
-  internalCommandCount: 1006
-  generatedRequestSchemaCount: 1006
+  internalCommandCount: 1007
+  generatedRequestSchemaCount: 1007
   runtimeInferredRequestSchemaCount: 0
-  contractRequestSchemaCount: 1006
+  contractRequestSchemaCount: 1007
   genericRequestSchemaCount: 0
-  generatedResponseSchemaCount: 1006
+  generatedResponseSchemaCount: 1007
   loopbackOnly: true

@@ -5211,6 +5211,17 @@
       },
       "additionalProperties": false
     },
+    "HostTurnObserveAck": {
+      "type": "object",
+      "x-cognia-wire-source": "metrics::turns::rpc_turn_observe \u2014 json!({ \"ok\": true }). A report out of shape or range is an Err, so `ok` is only ever literal true.",
+      "required": ["ok"],
+      "properties": {
+        "ok": {
+          "const": true
+        }
+      },
+      "additionalProperties": false
+    },
     "HostStateSubmitResponse": {
       "type": "object",
       "x-cognia-wire-source": "packages/agent-config-types/src/host-state.ts",
@@ -19558,6 +19569,9 @@
     },
     "host_state_submit": {
       "$ref": "#/$defs/HostStateSubmitResponse"
+    },
+    "host_turn_observe": {
+      "$ref": "#/$defs/HostTurnObserveAck"
     },
     "integration_ingress_ack": {
       "$ref": "#/$defs/NullResult"

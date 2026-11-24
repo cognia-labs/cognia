@@ -1784,6 +1784,10 @@ pub fn run() {
             // reaches commands through Tauri IPC.
             companion_api::host_consent::host_consent_pending,
             companion_api::host_consent::host_consent_respond,
+            // ADR-0259 §7 — the desktop Host's brain reports its settled chat
+            // turns to `/metrics` the way a headless brain does over its
+            // service RPC.
+            companion_api::metrics::turns::host_turn_observe,
             automation::commands::automation_drain_init_failure,
             automation::commands::desktop_pick_session_start,
             automation::commands::desktop_pick_session_cancel,

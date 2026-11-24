@@ -12890,6 +12890,80 @@
       },
       "additionalProperties": false
     },
+    "host_turn_observe": {
+      "type": "object",
+      "required": [
+        "report"
+      ],
+      "properties": {
+        "report": {
+          "type": "object",
+          "required": [
+            "rail",
+            "outcome"
+          ],
+          "properties": {
+            "rail": {
+              "enum": [
+                "builtin",
+                "member-chat",
+                "member-agent",
+                "other"
+              ]
+            },
+            "outcome": {
+              "enum": [
+                "completed",
+                "failed",
+                "cancelled"
+              ]
+            },
+            "failureClass": {
+              "enum": [
+                "provider",
+                "credential",
+                "quota",
+                "app",
+                "unknown"
+              ]
+            },
+            "phases": {
+              "type": "object",
+              "properties": {
+                "acceptedToAdmittedMs": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 604800000
+                },
+                "admittedToDispatchedMs": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 604800000
+                },
+                "acceptedToDispatchedMs": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 604800000
+                },
+                "acceptedToFirstTextMs": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 604800000
+                },
+                "acceptedToSettledMs": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 604800000
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "integration_github_account_connect_from_secret": {
       "type": "object",
       "properties": {

@@ -33,6 +33,7 @@ pub(super) const COMMANDS: &[&str] = &[
     "lark_entry_issue",
     "lark_result_complete",
     "lark_metrics_record",
+    "host_turn_observe",
 ];
 
 fn require_owner(
@@ -320,6 +321,10 @@ pub(super) async fn dispatch(
         "lark_metrics_record" => {
             cognia_companion::lark_entry::rpc_metrics_record(&args).map_err(RpcError::internal)
         }
+
+        // ── Chat turn metrics (ADR-0259 §7, service scope) ───────────────────
+        "host_turn_observe" => cognia_companion::metrics::turns::rpc_turn_observe(&args)
+            .map_err(RpcError::validation_failed),
         unknown => Err(RpcError::unknown_command(unknown)),
     };
     result

@@ -990,6 +990,7 @@ mod tests {
         ("lark_entry_issue", OutputShape::Declared(RootType::Object)),
         ("lark_result_complete", OutputShape::Declared(RootType::Object)),
         ("lark_metrics_record", OutputShape::Declared(RootType::Object)),
+        ("host_turn_observe", OutputShape::Declared(RootType::Object)),
 
         // ── browser_gateway (browser_gateway.rs) ─────────────────────────────
         ("browser_capability", OutputShape::Opaque(RootType::Any)),

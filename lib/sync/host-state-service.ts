@@ -87,6 +87,13 @@ import { pickReferenceMetadata } from "@/lib/chat/mentions/read"
 import { instantSessionTitle, isPlaceholderTitle } from "@/lib/chat/placeholder-title"
 import { refusedHostMessageId } from "@/lib/chat/refused-host-message"
 import { announceFileSpaceSessionsChanged } from "@/lib/filespace/lifecycle"
+import { runtimeFailureSource, type TurnFailureSource } from "@/lib/perf/turn-failure-class"
+import {
+  hostTurnObserver,
+  type DispatchedHostTurnRail,
+  type HostTurnObserver,
+  type HostTurnOutcome,
+} from "./host-turn-observer"
 
 export const HOST_STATE_ACTION_TOPIC = "host-state://action"
 export const MAX_HOST_STATE_SNAPSHOT_BYTES = 512 * 1024
@@ -201,6 +208,8 @@ interface AgentRpcHostStateDispatcherDependencies {
   resolveElicitation?: (sessionId: string, requestId: string, response: unknown) => Promise<void>
   /** Where a queued member turn's `queue` events go; the brain's projection by default. */
   projectRuntimeEnvelope?: (envelope: AgentEventEnvelope) => Promise<void>
+  /** Told which runtime runs each send, and its turn id (ADR-0259 §7). */
+  turnObserver?: HostTurnObserver
 }
 
 /** A `queue` event the Host raises for a member's tool-less turn it holds back. */
@@ -469,6 +478,17 @@ export function createAgentRpcHostStateDispatcher(
             // resolves; otherwise as tool-less chat (P6c). The policy is read
             // fresh, so an admin's change applies from the next turn.
             const capability = personChatCapability()
+            const turnObserver = dependencies.turnObserver ?? hostTurnObserver
+            // Provisional, so a send refused while its agent resolves is still
+            // counted on its member's rail; settled once the runtime is chosen.
+            turnObserver.dispatching(action.actionId, {
+              rail:
+                capability.execution === "sandboxed"
+                  ? "member-agent"
+                  : capability.chat === "tool-less"
+                    ? "member-chat"
+                    : "builtin",
+            })
             let personAgent: { runtimeId: string; provider: string; model: string } | null = null
             if (capability.execution === "sandboxed") {
               const [{ fetchPersonAgentPolicy, resolvePersonAgent }, { transport }] =
@@ -505,6 +525,17 @@ export function createAgentRpcHostStateDispatcher(
               }
             }
             const partitionChat = !personAgent && capability.chat === "tool-less"
+            const rail: DispatchedHostTurnRail = personAgent
+              ? "member-agent"
+              : partitionChat
+                ? "member-chat"
+                : "builtin"
+            // A member's agent runs its turn under the submitting action's id;
+            // the other rails name theirs once the send is prepared, below.
+            turnObserver.dispatching(action.actionId, {
+              rail,
+              ...(personAgent ? { turnId: action.actionId } : {}),
+            })
             if ((partitionChat || personAgent) && receipt) holdUntilSettled = receipt.submissionId
             const options =
               partitionChat || personAgent
@@ -580,6 +611,8 @@ export function createAgentRpcHostStateDispatcher(
                   prepared.turnId ??= receipt.turnId
                   bindToolCallRun(sessionId, prepared.turnId, receipt.runId)
                 }
+                if (prepared.turnId)
+                  turnObserver.dispatching(action.actionId, { rail, turnId: prepared.turnId })
                 // Read from the rows the commit branched, so a dispatch retried
                 // after a restart arms the same stamp.
                 const arming = await import("@/lib/chat/branch-arming")
@@ -872,6 +905,11 @@ export interface HostStateServiceOptions {
    * that. Absent everywhere else, where recovery is what it always was.
    */
   hostRestart?: HostRestartRecovery
+  /**
+   * Times each turn and reports it once settled (ADR-0259 §7). The brain's
+   * shared observer by default, which its dispatcher also tells.
+   */
+  turnObserver?: HostTurnObserver
 }
 
 /**
@@ -1724,6 +1762,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
   const now = options.now ?? Date.now
   const maxSnapshotBytes = options.maxSnapshotBytes ?? MAX_HOST_STATE_SNAPSHOT_BYTES
   const maxActionBatch = options.maxActionBatch ?? MAX_HOST_STATE_ACTION_BATCH
+  const turns = options.turnObserver ?? hostTurnObserver
   let generation: number | null = null
   let heartbeat: ReturnType<typeof setInterval> | null = null
   let recovery: HostStateRecoveryStatus = "recovering"
@@ -1962,6 +2001,14 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
         ) {
           announceFileSpaceSessionsChanged([action.sessionId!])
         }
+        if (
+          action.action.kind === "message.enqueue" &&
+          action.sessionId &&
+          committed.event.outcome === "applied" &&
+          !committed.duplicate
+        ) {
+          turns.accepted(action.actionId, action.sessionId)
+        }
         const row = await getHostStateAction(action.hostGeneration, action.actionId)
         if (!row) throw new Error("host_state_ledger_missing")
         // The action is committed: the receipt is the answer whatever happens
@@ -2023,6 +2070,10 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
 
     async projectRuntimeEnvelope(envelope) {
       if (generation === null) throw new Error("host_state_lease_missing")
+      // A subagent's text is not the answer the person is waiting for.
+      if (envelope.event.kind === "text-delta" && !envelope.parentRunId) {
+        turns.text(envelope.sessionId, envelope.turnId)
+      }
       if (!isProjectableRuntimeEvent(envelope)) return null
       const committed = await commitHostStateRuntimeProjection({
         hostId: options.hostId,
@@ -2036,6 +2087,13 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
       })
       // The late end of a superseded turn: nothing to record or broadcast.
       if (!committed.event && !committed.duplicate) return null
+      const event = envelope.event
+      observeProjection(envelope.sessionId, committed, {
+        turnId: envelope.turnId,
+        ...(event.kind === "failure"
+          ? { failure: runtimeFailureSource(event.code, event.message) }
+          : {}),
+      })
       const row = await getHostStateAction(generation, `runtime:${envelope.eventId}`)
       if (!row) throw new Error("host_state_ledger_missing")
       await processRow(row)
@@ -2417,6 +2475,9 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
     if (!options.dispatchRuntime) throw new Error("host_state_runtime_dispatch_unavailable")
     inFlight.add(key)
     try {
+      if (row.action.action.kind === "message.enqueue" && row.action.sessionId) {
+        turns.admitted(row.actionId, row.action.sessionId)
+      }
       let result: HostStateRuntimeDispatchResult | void
       try {
         result = await options.dispatchRuntime(row.action)
@@ -2542,7 +2603,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
     const dropping = dropQueued === true && change.status === "failed" && !!change.errorCode
     const envelopeId = `operation:${row.actionId}:${dropping ? "dropped" : change.status}`
     const at = now()
-    await commitHostStateRuntimeProjection({
+    const committed = await commitHostStateRuntimeProjection({
       hostId: options.hostId,
       hostGeneration: generation,
       ownerId: options.ownerId,
@@ -2570,6 +2631,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
             },
       now: at,
     })
+    observeProjection(row.action.sessionId, committed, {})
     const operationRow = await getHostStateAction(generation, `runtime:${envelopeId}`)
     if (operationRow) await processRow(operationRow)
   }
@@ -2631,7 +2693,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
       return null
     }
     const envelopeId = `recovery:${generation}:${channel}`
-    await commitHostStateRuntimeProjection({
+    const lost = await commitHostStateRuntimeProjection({
       hostId: options.hostId,
       hostGeneration: generation,
       ownerId: options.ownerId,
@@ -2647,18 +2709,32 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
     })
     const row = await getHostStateAction(generation, `runtime:${envelopeId}`)
     if (row) await processRow(row)
-    if (!restart) return null
+    // The turn the previous owner was running ends here, once, on the
+    // `other` rail: nothing of it was timed by this process. A turn that was
+    // only queued had not started, and its messages are sent or dropped below.
+    const ran = turn !== "queued"
+    const orphanTurnId = session.activeTurn?.turnId ?? envelopeId
+    const lostApplied = !lost.duplicate && lost.event?.outcome === "applied"
+    const reportOrphan = (outcome: HostTurnOutcome, code: string) =>
+      turns.settled(session.sessionId, orphanTurnId, outcome, { from: "cognia", code })
+    if (!restart) {
+      if (ran && lostApplied) reportOrphan("failed", "host_state_runtime_unavailable")
+      return null
+    }
     // ADR-0253 §7: a turn the previous Host held is one its restart
     // interrupted, and the member is told so rather than that the runtime
     // went away. A brain that crashed under a live Host keeps the code above.
     const interrupted = await restart.interruptedTurns(session.sessionId)
     const startedBefore = (session.activeTurn?.startedAt ?? Infinity) < restart.bootedAt
-    if (interrupted.length === 0 && !startedBefore) return null
+    if (interrupted.length === 0 && !startedBefore) {
+      if (ran && lostApplied) reportOrphan("failed", "host_state_runtime_unavailable")
+      return null
+    }
     // A Stop the previous Host acknowledged is finished by its restart: the
     // turn reads as stopped, not as one the restart broke and may retry.
     const stopped = turn === "stopping"
     const restartedId = `recovery:${generation}:${channel}:host-restarted`
-    await commitHostStateRuntimeProjection({
+    const ended = await commitHostStateRuntimeProjection({
       hostId: options.hostId,
       hostGeneration: generation,
       ownerId: options.ownerId,
@@ -2680,6 +2756,11 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
             },
       now: now(),
     })
+    if (ran && !ended.duplicate && ended.event?.outcome === "applied") {
+      // Mirrors the settle above. A turn sent again after the restart is a
+      // turn of its own, timed from its resend.
+      reportOrphan(stopped ? "cancelled" : "failed", HOST_STATE_HOST_RESTARTED)
+    }
     const restartedRow = await getHostStateAction(generation, `runtime:${restartedId}`)
     if (restartedRow) await processRow(restartedRow)
     const queuedIds = new Set(session.queue.map((item) => item.actionId))
@@ -2800,10 +2881,18 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
       },
     }
     restart.permit(message.actionId)
+    // Sent again by this Host: timed from now, its accept time went with the
+    // previous one.
+    turns.admitted(message.actionId, channel.sessionId)
     try {
       await options.dispatchRuntime(action)
     } catch (error) {
       restart.revoke(message.actionId)
+      turns.sendEnded(message.actionId, {
+        from: "cognia",
+        code:
+          error instanceof HostStateDispatchAbandonedError ? error.code : HOST_STATE_HOST_RESTARTED,
+      })
       loggers.sync.warn("[host-state] a turn interrupted by a Host restart was not sent again", {
         actionId: message.actionId,
         error: error instanceof Error ? error.message : String(error),
@@ -2825,7 +2914,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
     if (generation === null) throw new Error("host_state_lease_missing")
     const envelopeId = `restart-drop:${generation}:${actionId}`
     const at = now()
-    await commitHostStateRuntimeProjection({
+    const committed = await commitHostStateRuntimeProjection({
       hostId: options.hostId,
       hostGeneration: generation,
       ownerId: options.ownerId,
@@ -2841,8 +2930,36 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
       }),
       now: at,
     })
+    observeProjection(undefined, committed, {})
     const row = await getHostStateAction(generation, `runtime:${envelopeId}`)
     if (row) await processRow(row)
+  }
+
+  /**
+   * Tell the turn observer what a freshly applied runtime projection did: a
+   * turn started, a turn settled, or a send ended without one. A duplicate
+   * commit or an unapplied one says nothing new, so each is observed once.
+   */
+  function observeProjection(
+    sessionId: string | undefined,
+    committed: { event: HostStateAppliedAction | null; duplicate: boolean },
+    context: { turnId?: string; failure?: TurnFailureSource }
+  ): void {
+    if (committed.duplicate || committed.event?.outcome !== "applied") return
+    const mutation = committed.event.mutation
+    if (!mutation) return
+    if (mutation.kind === "turn.started" && sessionId) {
+      turns.started(sessionId, mutation.turnId)
+    } else if (mutation.kind === "turn.settled" && sessionId && context.turnId) {
+      turns.settled(
+        sessionId,
+        context.turnId,
+        hostTurnOutcome(mutation.turn),
+        context.failure ?? { from: "unknown" }
+      )
+    } else if (mutation.kind === "message.dropped") {
+      turns.sendEnded(mutation.actionId, runtimeFailureSource(mutation.errorCode))
+    }
   }
 
   async function projectSessionSummary(source: HostStateActionRow): Promise<void> {
@@ -3062,6 +3179,15 @@ function settlesAnotherTurn(
   if (!terminal) return false
   if (state.activeTurn) return state.activeTurn.turnId !== envelope.turnId
   return TERMINAL_TURN_STATUSES.includes(state.turn)
+}
+
+/** A settled turn's outcome for the turn metrics (ADR-0259 §7). */
+function hostTurnOutcome(
+  turn: Extract<HostStateMutation, { kind: "turn.settled" }>["turn"]
+): HostTurnOutcome {
+  if (turn === "completed") return "completed"
+  if (turn === "aborted") return "cancelled"
+  return "failed"
 }
 
 function parseRuntimeTimestamp(value: string): number {

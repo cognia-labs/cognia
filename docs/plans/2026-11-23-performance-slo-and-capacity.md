@@ -177,6 +177,18 @@ S2 的追问选项写的是“Rust 从它转发的 HostState 帧派生 turn 指�
 - 测试：Rust 单测覆盖计数与直方图输出、超范围拒绝、SLO 阈值都是分桶边界；TS 单测覆盖一个 turn 只上报一次、重启后孤儿 turn 结算时也上报。
 - changeset：patch，“Host 指标增加聊天 turn 的结果与阶段时延”。
 
+**状态（2026-11-24）：完成。** 与上文的出入与实现说明：
+
+- 阶段多一段 `accepted_to_dispatched`：ADR §7 的 Host 时延 SLI 判的就是 accepted → dispatched ≤ 500 ms，原阶段列表只有它两侧的两段。分桶 `[0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300]` 秒，单测钉住 0.1 与 0.5 是边界。
+- Rust 在 `crates/cognia-companion/src/metrics/turns.rs`：封闭结构（`deny_unknown_fields`，标签取值是闭集，失败的 turn 必须带类别、其他 turn 不能带，时长须在 0 到 7 天之间），整份报告要么全收要么全拒；服务平面经 diagnostics 分支返回 `validation_failed`（400）。所有合法的标签组合从启动起就以 0 输出。
+- 协议里命令记为 `host.turn` + `record`（动词表没有 `observe`），命令名仍是 `host_turn_observe`，改名表指向 `host.turn.record`；资源树加 `host.turn`。`host_` 前缀已落在 system 类别，`headless-command-dispositions.json` 不需要改（仅服务平面的命令不在其中，与 `lark_metrics_record` 相同）。
+- FD5 的纯函数提前到本批：`lib/perf/turn-failure-class.ts` 的 `turnFailureClass(source)` 按 §6 的表映射，`runtimeFailureSource(code, message)` 从运行时的 `failure` 事件判断来源（provider 腿的代码与兜底代码看消息；其他具名代码是 Cognia 自己的）。`network` 归 `unknown`（§6 未列）。FD5 只剩客户端接入。
+- brain 侧观察器是 `lib/sync/host-turn-observer.ts`（进程单例，service 与 dispatcher 共用，可注入）。HostState 只在新提交且已应用的 mutation 上通知它（`turn.started`、`turn.settled`、`message.dropped`），重放与重复的提交不算，所以一个 turn、一次发送各只报一次。首段正文取第一个主循环 `text-delta`（子代理的不算）。
+- 通道由 dispatcher 决定：先按 capability 报一个暂定通道（解析 agent 时被拒的发送仍记在成员通道上），选定运行时后再报一次，并给出 turn id（builtin 与 member-chat 用准备好的 `turnId`，member-agent 用 action id）。报不出 turn id 时按会话内的发送顺序匹配。本进程没有发起的 turn（桌面端自己发起的、上一个 Host 留下的）记为 `other`，没有阶段。
+- 重启：上一个 owner 留下的运行中 turn 在恢复时报一次（`other`，failed/app；已确认停止的记 cancelled）；排在后面被丢弃的消息各报一次 failed；重启后重发的 turn 是一个新 turn，从重发时计时（没有 accepted）。
+- 测试：`metrics/turns.rs` 单测 4 个；`lib/perf/turn-failure-class.test.ts`、`lib/sync/host-turn-observer.test.ts`；`host-state-service.test.ts` 新增 7 个（端到端计时与只报一次、失败类别与被拒发送、孤儿 turn、重启后两种结局、dispatcher 的通道与 turn id）。
+- 未做：真实 Host 上拉取 `/metrics` 的核对（留给 LD4 的交叉核对）。
+
 ### HM2 · Prometheus 规则与 Alertmanager
 
 - `scripts/build/gen-slo-rules.mjs`：从 `@cognia/perf-contract` 的 SLO 表生成 `deploy/compose/prometheus/rules/journeys.yml`（recording rules 与多窗口燃烧率告警），`--check` 检查一致。

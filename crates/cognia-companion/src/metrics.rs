@@ -13,6 +13,8 @@ use std::time::Instant;
 use axum::response::{IntoResponse, Response};
 use once_cell::sync::Lazy;
 
+pub mod turns;
+
 static STARTED_AT: Lazy<Instant> = Lazy::new(Instant::now);
 
 static AUTH_FAILURES_TOTAL: AtomicU64 = AtomicU64::new(0);
@@ -757,6 +759,7 @@ pub fn render_prometheus() -> String {
             ));
         }
     }
+    turns::render(&mut out);
     push_sandbox_metrics(&mut out);
     out
 }

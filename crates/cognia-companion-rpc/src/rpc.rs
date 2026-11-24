@@ -1450,6 +1450,8 @@ const KNOWN_COMMANDS: &[&str] = &[
     "lark_entry_issue",
     "lark_result_complete",
     "lark_metrics_record",
+    // The brain's settled chat turns (ADR-0259 §7). SERVICE_ONLY.
+    "host_turn_observe",
     // Runtime environments (ADR-0182/0183). The catalog and the driver are
     // deployment facts (`host.observe` / `host.admin`); the approvals and the
     // egress grants are workspace-scoped and carry their own ADR-0149
@@ -2969,6 +2971,9 @@ const SERVICE_ONLY_COMMANDS: &[&str] = &[
     "lark_entry_issue",
     "lark_result_complete",
     "lark_metrics_record",
+    // The brain's own turn reports feed `/metrics` (ADR-0259 §7). A paired
+    // device reporting turns would write the operator's SLO.
+    "host_turn_observe",
     // Connector egress that carries account credentials to a third party. A
     // paired device asking this host to upload on its behalf is asking it to
     // spend a token the device does not hold.
