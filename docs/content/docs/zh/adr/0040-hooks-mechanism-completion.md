@@ -5,7 +5,7 @@ description: "为 Claude Agent SDK、Codex、OpenCode 与外部 Agent 定义统�
 
 # ADR-0040 — Hooks 机制完善
 
-**状态：** 已接受（2026-06-01），修订于 2026-08-06 **研究记录：** `docs/research/hooks-agent-fleet-gap-analysis-2026-08-06.md`
+**状态：** 已接受（2026-06-01），修订于 2026-08-06、2026-08-21、2026-09-17、2026-11-24 **研究记录：** `docs/research/hooks-agent-fleet-gap-analysis-2026-08-06.md`
 
 ## 背景
 
@@ -117,6 +117,7 @@ Hook 支持被定义为版本化能力矩阵，而不是单一的全局事件或
 ## 一手资料
 
 - [Claude Code Hooks 参考](https://code.claude.com/docs/en/hooks)
+- [Claude Code 受管设置](https://code.claude.com/docs/en/managed-settings)
 - [Claude Agent SDK TypeScript](https://github.com/anthropics/claude-agent-sdk-typescript)
 - [Codex 高级配置：Hooks](https://developers.openai.com/codex/config-advanced/#hooks)
 - [OpenAI Codex](https://github.com/openai/codex)
@@ -156,3 +157,38 @@ Hook 支持被定义为版本化能力矩阵，而不是单一的全局事件或
 provenance 由拥有工具面的那一层解析，绝不由 Rust 解析：sidecar 在载荷序列化之前把它注入 `identifiedInput`（`sidecar/dispatch/tool-provenance.mjs`，与 `lib/claude/hooks/tool-provenance.ts` 互为镜像），数据来源为 `sendOptions.pluginTools`（每条目的 `manifestPath`）与 `sendOptions.mcpDeclaredBy`（`resolveSendOptions` 构建的按 server 定位表）；外部 agent 桥则把它附在原有经 `run_agent_hook` 发送的 `payload` 上。Rust 运行时保持纯透传 —— 它没有 registry 访问权，`fields` flatten 会原样保留该字段（由 `hooks/types.rs` 内 `#[cfg(test)]` 测试钉住）。
 
 随附的 `tool-provenance-guard` 内置 hook（注册于两份 `BUILTIN_HOOKS` 目录与 lockstep 表，默认关闭）是该字段的第一个消费者：`COGNIA_DENY_TOOL_PROVENANCE` 选择器 `kind` / `kind:source` / `kind:source:declared`（对 `declared_by` 做子串匹配）可拒绝匹配的调用，满足 parity 计划"至少一个内置 hook 脚本消费该字段"的验收项。
+
+## 修订 —— 受管作用域、Host 信任与统一失败契约（2026-11-24）
+
+本次修订源于 2026-11-24 的缺口审计（F01–F36，`docs/evidence/2026-11-24-agent-hooks-gap-audit.md`）及其修复计划（`docs/plans/2026-11-24-agent-hooks-remediation.md`）。它取代前文关于失败策略、由 Rust 执行的可信工作区门禁、经模型执行 `mcp_tool` 以及 CLI 仅支持 command 的表述。计划按批次落地，本节记录各批次共同遵循的契约。
+
+### 问题
+
+1. **`policyClass: "managed"` 没有受管来源。** 任何作用域都能写它，包括项目文件。只有 sidecar 认这个字段，Rust 和 CLI 都忽略它。「集中管理的策略保持 fail-closed」描述的是一个并不存在的东西。
+2. **作用域合并会整块替换。** Rust 浅合并会整体换掉 `hooks` 键，可信项目因此能让用户的 guard 消失。CLI 在任何信任检查之前就合并了项目层的 `builtinHookOverrides`。一个坏文件、一个坏插件 manifest 或一个坏事件条目，都会清空其他所有来源（F04、F13、F28）。
+3. **信任分散在三份存储里，路径规范化也各不相同。** 三份分别是 renderer 的 Dexie 行、靠「发出即不管」推送维持的 Rust 进程镜像，以及 CLI 的 `~/.cognia/trusted-folders.json`。撤销可能丢失。headless Host 从不写入镜像，而它的交互发送又因为 `!isTauri()` 被当作网页而绕过了 Restricted Mode。重新信任一个目录，会清掉存在同一行里的配置和环境审批。CLI 不执行 Restricted Mode，配对端既读不到也无法授予 Host 的信任。
+4. **几个 runner 互不一致。** sidecar、Rust 与 CLI 的失败处理、执行顺序和短路规则各不相同（F03、F10）。AI SDK 运行时忽略了 Rust 注入的 hooks（F14），CLI 的外部 Agent 则完全收不到 hooks（F05）。
+5. **模型类 handler 没有边界。** `mcp_tool` hook 让一个嵌套模型去调用工具，并且挂上了全部已合并的 MCP server（F21）。Hook 的花费是一个没有预留的内存计数器，并行 handler 会超卖，配置的 timeout 也未生效（F22）。
+6. **两个内置条目行为有误。** 默认开启的 `auto-context-loader` 会返回未受信项目的文本，首轮还可能返回两次，并且与指令加载器重复。`cost-quota-guard` 读取的 `tokensUsed` 没有任何生产者设置，所以永远放行（F01、F06）。
+
+### 决策
+
+- **受管作用域。** Cognia 读取 Claude Code 的受管设置：`managed-settings.json` 及同目录下的 `managed-settings.d/*.json`（macOS `/Library/Application Support/ClaudeCode/`、Linux `/etc/claude-code/`、Windows `C:\Program Files\ClaudeCode\`）。它的优先级最高，任何下层作用域都不能关闭其中的 hook，每个 runner 都按 fail-closed 执行。当前用户可写的文件不算受管，按用户作用域读取并给出诊断。`allowManagedHooksOnly` 与 `disableAllHooks` 沿用 Claude Code 的锁定语义：取最严格的值，且 `disableAllHooks` 不能卸载受管 hook。MDM 配置描述文件、HKLM 和服务端下发不在本次范围内。
+- **`policyClass` 由来源推导，`failClosed` 由用户选择。** `policyClass` 不再从配置读取：受管作用域的条目和内置保护型 guard（PII、命令鉴权）为 `managed`，其余都是 `user`。用户作用域的 handler 可以写 `failClosed: true`，主动选择 fail-closed；项目或本地作用域写了这个键会被忽略并给出诊断。
+- **按事件叠加合并。** 所有可信作用域的 handler 都会执行，按 (type、command 或 URL、matcher) 去重，与 Claude Code 读取这些文件的方式一致。下层作用域只能新增。`builtinHookOverrides` 只有在用户作用域里才能关闭内置条目，项目和本地作用域只能开启。每个来源独立加载、独立失败：坏文件、坏插件 manifest 或坏事件条目只丢弃该项本身并给出诊断，不影响同级。
+- **所有 runner 共用一份失败契约。** managed 与 `failClosed` handler 在超时、启动失败、退出码不是 0 或 2、输出无效、或适配器不可用时一律阻断，每种阻断都带有可区分的理由：达到上限、数据未知、凭据被拒、检查失败或超时。用户 handler 在退出 2 或明确 deny 时阻断，其他失败只记为警告，回合继续。同一事件命中的 handler 并行执行，再按 deny > ask > allow 合并，任何 runner 都不短路。只带 `updatedInput`、没有决定的结果保持「未决定」，不会变成 `allow`（F20）。超时时，POSIX 结束整个进程组，Windows 结束整棵进程树；取消后不再接收迟到的输出。
+- **Host 持有单一信任文件，在决策时读取。** `~/.cognia/trusted-folders.json` 是唯一的信任权威，同一台机器上的桌面和 CLI 共用；多用户 Host 按人分区各持一份。键是规范化路径（realpath），以 git 仓库根为准，子目录和 worktree 继承信任。Rust（hooks、sidecar 注入、worktree hooks）、renderer（Restricted Mode，经 Host 命令）和 CLI 都在做决定时读取这份文件。删除 Rust 镜像、`set_trusted_workspaces` 和 Dexie 中的信任标记。配置、环境和验收审批迁到各自的 Dexie 表，旧表直接删除、不做回填，因此用户需要重新信任一次。撤销在运行中回合的下一次工具调用时生效（工具门会重新读取文件，按 mtime 缓存），也在下一次 hook 派发时生效。headless Host 和 CLI 执行同一份 Restricted Mode 拒绝表。配对端通过 Host RPC 读取信任状态并申请授予，授予需要 Host 所有者权限。项目来源的 hooks、脚本和设置在未受信目录中一律不执行。指令文本（`AGENTS.md`、`CLAUDE.md`、`.cognia/instructions/`）不在信任边界之内，这与 Restricted Mode 现有的定义一致。
+- **统一的 TypeScript 内核。** 匹配、合并、失败契约、command/HTTP handler 和结果映射从 `sidecar/src/hooks/` 移到 `packages/hooks-kernel`。这个包不含 `@/` 导入，并提供编译后的 `dist`，以满足 sidecar 的 `link:` 规则。sidecar 的 Claude SDK 与 AI SDK 运行时、CLI（内置路径、fallback firer、外部 Agent）都使用它。Hook 类型统一到 `packages/plugin-contract`。Rust 的 `cognia-hooks` 为非 Node 调用方保留，用 `hooks/matcher-conformance.json` 加一份失败契约夹具与内核保持一致。
+- **覆盖范围以唯一的能力表为准。** 每个适配器在 manifest 里逐事件声明 hook 能力：observe、deny、ask、rewrite、inject，或附带原因的 unavailable。现有生成器把它写入 `protocol/agent-capabilities.json`，设置页、CLI `/hooks`、Fleet 和外部 Agent 能力都读取这一份。运行时探测结果按实例覆盖，并标为「探测」。AI SDK 运行时执行 `UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`PostToolUseFailure`（`gate` 与 `mcpGate` 两处都接）、`Stop`、`StopFailure`、`SessionStart`、`SessionEnd` 和 `PreCompact`。受管 hook 无法执行时拒绝启动会话，并写明是哪条 guard、哪个 Agent。用户 guard 落在只能观察的入口时只做标注，不拒绝。Host 提供规范的 `tool_kind`，使内置 guard 能跨运行时匹配。
+- **模型类 handler。** `mcp_tool` 不经模型，直接调用声明的那一个工具，只连接它所在的 server。`prompt` 只跑一轮，不带任何工具和 MCP server。`agent` 保留嵌套 query，其工具和 MCP 范围继承父运行的限制，PreToolUse 会拒绝不属于该 handler 类型的工具。每个模型类 handler 在发起 query 前从所在回合的运行预算中预留自己的上限，结束后按实际花费结算；未确认停止的按整笔预留计费。回合没有预算时，仍先预留 0.25 USD 的上限。配置的 timeout 就是 query 的截止时间。
+- **内置条目。** 删除 `auto-context-loader`（两个条目）和 `cost-quota-guard`，额度交给 ADR-0243 的运行账本。保留 `pii-safety-guard`（prompt 与 tool）、`tool-provenance-guard` 和 `command-auth-gate`。内置脚本只从安装包的 `hooks/builtin/` 资源目录解析，该目录以 Tauri 目录映射声明，并由一道门禁校验。删除进程 cwd 回退，源码目录回退只保留在 debug 构建中。
+- **设置写入。** 由唯一的 Host patch 命令写入 `hooks.<event>` 或 `builtinHookOverrides.<id>`，写入时携带期望的内容 revision，并持有进程锁和文件锁。不相交的字段自动合并，同一字段冲突时拒绝写入，读取失败时禁止写入。`fs_atomic` 为每次写入使用独立的临时文件，并保留原文件权限。
+- **不保留兼容层。** 新语义直接取代旧语义。settings.json 的字段形状不变，因此不需要迁移。契约改动（`failClosed`、推导出的 `policyClass`、统一的 hook 类型、Workflow 的 run 与 attempt 身份）合并为一次 authoring kit 重新固定。
+
+### 后果
+
+- 项目再也不能移除或削弱用户或受管的 guard；在任何 shell 上，未受信目录里都不会执行项目来源的内容。
+- 受管 hook 在每个 runner 上的执行方式相同，无法执行的地方会拒绝启动会话。
+- AI SDK 运行时上的会话和 CLI 外部 Agent 都会执行设置型 hooks。
+- 信任存储迁移后，用户需要重新信任一次自己的目录，并重新批准工作区配置和环境。
+- 插件作者要等下一次 authoring kit 重新固定后，才能看到新的契约字段。

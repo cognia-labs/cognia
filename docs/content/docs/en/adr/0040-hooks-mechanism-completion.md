@@ -5,7 +5,7 @@ description: "Defines one capability-aware lifecycle Hook architecture for the C
 
 # ADR-0040 — Hooks mechanism completion
 
-**Status:** Accepted (2026-06-01), amended (2026-08-06)
+**Status:** Accepted (2026-06-01), amended (2026-08-06, 2026-08-21, 2026-09-17, 2026-11-24)
 **Research record:** `docs/research/hooks-agent-fleet-gap-analysis-2026-08-06.md`
 
 ## Context
@@ -242,9 +242,131 @@ first consumer: `COGNIA_DENY_TOOL_PROVENANCE` selectors
 deny matching calls, satisfying the parity plan's "one built-in hook script
 consuming it" acceptance.
 
+## Amendment — managed scope, Host trust and one failure contract (2026-11-24)
+
+The 2026-11-24 gap audit (F01–F36, `docs/evidence/2026-11-24-agent-hooks-gap-audit.md`) and
+its remediation plan (`docs/plans/2026-11-24-agent-hooks-remediation.md`) drive this amendment.
+It supersedes the earlier statements on failure policy, the Rust-enforced trusted-workspace gate,
+model-backed `mcp_tool` execution, and the CLI's command-only runner. The plan lands it in
+batches; this section records the contract those batches build to.
+
+### What was wrong
+
+1. **`policyClass: "managed"` had no managed source.** Any scope could write it, a project file
+   included. Only the sidecar honoured it; Rust and the CLI ignored it. "Centrally managed policy
+   is fail-closed" described nothing that existed.
+2. **Scope merge replaced whole blocks.** The Rust shallow merge swapped the entire `hooks` key,
+   so a trusted project could make a user's guard disappear. The CLI merged project
+   `builtinHookOverrides` before any trust check. One malformed file, plugin manifest or event
+   entry emptied every other source (F04, F13, F28).
+3. **Trust lived in three stores with three path normalizations.** They were the renderer's Dexie
+   row, a Rust process mirror fed by fire-and-forget pushes, and the CLI's
+   `~/.cognia/trusted-folders.json`. Revocation could be lost. A headless Host never seeded the
+   mirror, while its interactive sends skipped Restricted Mode because `!isTauri()` read as web.
+   Re-trusting a folder wiped the config and environment approvals stored on the same row. The CLI
+   enforced no Restricted Mode, and paired clients could neither read nor grant Host trust.
+4. **The runners disagreed.** Failure handling, ordering and short-circuiting differed between the
+   sidecar, Rust and the CLI (F03, F10). The AI SDK runtime ignored the hooks Rust injected (F14),
+   and CLI external agents received none (F05).
+5. **Model-backed handlers were not bounded.** An `mcp_tool` hook asked a nested model to call
+   the tool, with every merged MCP server attached (F21). Hook spend was an unreserved in-memory
+   counter that parallel handlers oversold, and the configured timeout was not applied (F22).
+6. **Two builtins misbehaved.** The default-on `auto-context-loader` returned untrusted project
+   text, possibly twice per first turn, and duplicated the instruction loader. `cost-quota-guard`
+   read a `tokensUsed` field no producer sets, so it always allowed (F01, F06).
+
+### Decisions
+
+- **Managed scope.** Cognia reads Claude Code's managed settings: `managed-settings.json` and the
+  `managed-settings.d/*.json` files beside it (macOS `/Library/Application Support/ClaudeCode/`,
+  Linux `/etc/claude-code/`, Windows `C:\Program Files\ClaudeCode\`). It takes the highest
+  precedence. No lower scope can disable its hooks, and every runner executes them fail-closed. A
+  file the current user can write is not managed; it is read as user scope with a diagnostic.
+  `allowManagedHooksOnly` and `disableAllHooks` follow Claude Code's lock semantics: the strictest
+  value wins, and `disableAllHooks` cannot unload managed hooks. MDM profiles, HKLM and
+  server-delivered policy are out of scope.
+- **`policyClass` is derived, `failClosed` is chosen.** `policyClass` is no longer read from
+  config. Entries from the managed scope and the builtin protective guards (PII, command auth) are
+  `managed`; everything else is `user`. A user-scope handler may set `failClosed: true` to opt into
+  fail-closed execution. In project or local scope that key is ignored with a diagnostic.
+- **Per-event additive merge.** Handlers from every trusted scope run, deduplicated on (type,
+  command or URL, matcher), the same way Claude Code reads these files. Lower scopes only add.
+  `builtinHookOverrides` may disable a builtin only from user scope; project and local scope may
+  enable one. Each source loads and fails on its own: a malformed file, plugin manifest or event
+  entry drops that item with a diagnostic, never its siblings.
+- **One failure contract for every runner.** Managed and `failClosed` handlers block on timeout,
+  spawn failure, an exit code other than 0 or 2, invalid output, or an unavailable adapter. Each
+  block carries a distinct reason: limit reached, data unknown, credential refused, check failed or
+  timed out. User handlers block on exit 2 or an explicit deny; otherwise a failure is a warning and
+  the turn continues. Matched handlers of one event run in parallel and merge deny > ask > allow; no
+  runner short-circuits. `updatedInput` without a decision stays undecided and never becomes
+  `allow` (F20). A timeout ends the whole process group on POSIX and the process tree on Windows,
+  and cancellation drops late output.
+- **One Host trust file, read at decision time.** `~/.cognia/trusted-folders.json` is the only
+  trust authority, shared by the desktop and the CLI on one machine; a multi-user Host keeps one
+  per person partition. Keys are canonical paths (realpath) at the git repo root, and subdirectories
+  and worktrees inherit. Rust (hooks, sidecar injection, worktree hooks), the renderer (Restricted
+  Mode, through a Host command) and the CLI all read it when they decide. The Rust mirror,
+  `set_trusted_workspaces` and the Dexie trust flag are removed. Config, environment and acceptance
+  approvals move to their own Dexie table; the old table is dropped without a backfill, so users
+  re-trust once. Revocation takes effect at the next tool call of a running turn (tool gates re-read
+  the file, cached by mtime) and at the next hook dispatch. Headless Hosts and the CLI enforce the
+  same Restricted Mode deny set. Paired clients read trust and request grants through Host RPC, and
+  a grant requires the Host owner. Project-sourced hooks, scripts and settings never run in an
+  untrusted folder. Instruction text (`AGENTS.md`, `CLAUDE.md`, `.cognia/instructions/`) stays
+  outside the trust boundary, as Restricted Mode already defines it.
+- **One TypeScript kernel.** Matching, merge, the failure contract, command and HTTP handlers and
+  result mapping move from `sidecar/src/hooks/` into `packages/hooks-kernel`. The package has no
+  `@/` imports and ships a built `dist` to satisfy the sidecar's `link:` rule. The sidecar's Claude
+  SDK and AI SDK runtimes and the CLI (built-in path, fallback firer, external agents) all use it.
+  Hook types are unified in `packages/plugin-contract`. Rust `cognia-hooks` stays for its non-Node
+  callers and is held to the kernel by `hooks/matcher-conformance.json` plus a failure-contract
+  fixture.
+- **Coverage follows one capability table.** Each adapter manifest declares per-event hook
+  capability: observe, deny, ask, rewrite, inject, or unavailable with a reason. The existing
+  generator writes it into `protocol/agent-capabilities.json`, which Settings, CLI `/hooks`, Fleet
+  and the external-agent capability all read. Runtime probes override it per instance and are
+  marked as probed. The AI SDK runtime runs `UserPromptSubmit`, `PreToolUse`, `PostToolUse` and
+  `PostToolUseFailure` (at both `gate` and `mcpGate`), `Stop`, `StopFailure`, `SessionStart`,
+  `SessionEnd` and `PreCompact`. Where a managed hook cannot be enforced, the session is refused
+  with the guard and agent named. A user guard on an observe-only path is labelled, not refused. The
+  Host supplies a canonical `tool_kind` so builtin guards match across runtimes.
+- **Model-backed handlers.** `mcp_tool` calls the one declared tool directly, without a model, and
+  connects only its server. `prompt` runs one turn with no tools and no MCP servers. `agent` keeps a
+  nested query whose tool and MCP surface inherits the parent run's limits, and PreToolUse rejects
+  tools outside the handler's type. Each model-backed handler reserves its cap from the turn's run
+  budget before the query and settles actual spend afterwards; an unconfirmed stop charges the whole
+  hold. With no turn budget, the USD 0.25 cap still reserves first. The configured timeout is the
+  query deadline.
+- **Builtins.** `auto-context-loader` (both entries) and `cost-quota-guard` are deleted. Quotas
+  belong to the ADR-0243 run ledger. The remaining builtins are `pii-safety-guard` (prompt and
+  tool), `tool-provenance-guard` and `command-auth-gate`. Bundled scripts resolve only from the
+  install's `hooks/builtin/` resource directory, declared as a Tauri directory map and checked by a
+  gate. The process-cwd fallback is deleted, and the source-tree fallback exists only in debug
+  builds.
+- **Settings writes.** One Host patch command writes `hooks.<event>` or
+  `builtinHookOverrides.<id>` against an expected content revision, under a process lock and a file
+  lock. Disjoint fields merge; a same-field conflict is refused; a failed read disables writing.
+  `fs_atomic` gives each write its own temp file and keeps the original file mode.
+- **No compatibility layer.** These semantics replace the old ones directly. The settings.json
+  field shapes do not change, so nothing migrates. The contract changes (`failClosed`, derived
+  `policyClass`, unified hook types, workflow run and attempt identity) ship in one authoring-kit
+  repin.
+
+### Consequences
+
+- A project can no longer remove or weaken a user or managed guard. Nothing project-sourced runs in
+  an untrusted folder on any shell.
+- Managed hooks run the same way on every runner, and a session is refused where one cannot run.
+- Sessions on the AI SDK runtime and CLI external agents run settings hooks.
+- After the trust store moves, users trust their folders again once and re-approve workspace
+  config and environments.
+- Plugin authors see the new contract fields only after the next authoring-kit repin.
+
 ## Primary sources
 
 - [Claude Code hooks reference](https://code.claude.com/docs/en/hooks)
+- [Claude Code managed settings](https://code.claude.com/docs/en/managed-settings)
 - [Claude Agent SDK TypeScript](https://github.com/anthropics/claude-agent-sdk-typescript)
 - [Codex advanced configuration: hooks](https://developers.openai.com/codex/config-advanced/#hooks)
 - [OpenAI Codex](https://github.com/openai/codex)
