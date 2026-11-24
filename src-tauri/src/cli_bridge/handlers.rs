@@ -201,7 +201,7 @@ async fn renderer_roundtrip_with_timeout(
 }
 
 /// `POST /api/dev/twin/context` — build the twin runtime context for a
-/// message (renderer runs `tryBuildTwinDeps` → `applyTwinContext`). The
+/// message (renderer runs `tryBuildRetrievalVectorDeps` → `applyTwinContext`). The
 /// renderer handler returns REDACTED prompt segments only — raw chunk
 /// content never crosses this boundary.
 pub async fn twin_context(

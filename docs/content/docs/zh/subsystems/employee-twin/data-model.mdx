@@ -7,7 +7,7 @@ description: types/twin/index.ts 中的七个类型簇、六张 Dexie 表及其�
 
 <Status variant="stable" />
 
-本子系统使用 `types/twin/index.ts`（572 行）中的类型模型，以及对应的六张 Dexie 表。建议先阅读本页。
+本子系统使用 `types/twin/index.ts`（`packages/plugin-contract/src/types/twin/index.ts` 的再导出，716 行）中的类型模型，以及对应的六张 Dexie 表。建议先阅读本页。
 
 ## 七个类型簇
 
@@ -53,19 +53,19 @@ erDiagram
   }
 ```
 
-| 类型簇 | 关键类型（`types/twin/index.ts`） | 用途 |
+| 类型簇 | 关键类型（`packages/plugin-contract/src/types/twin/index.ts`） | 用途 |
 | --- | --- | --- |
-| **Sources** | `TwinSource`（L64）、`TwinSourceKind`（L28）、`TwinSourceFormat`（L34）、`TwinSourceStatus`（L62） | 每个被 ingest 的原始素材的注册表。横跨文档 / 聊天 / 邮件 / 代码四族共 22 种格式。 |
-| **Chunks** | `TwinChunk`（L148）、`TwinChunkMetadata`（L130）、`ChunkingStrategyId`（L111）、`VectorBackend`（L123） | 切片 + 向量库指针（`vectorDocId`）+ 溯源。同时保存 `content`（显示）与 `contentRedacted`（被嵌入）。 |
-| **Profile** | `TwinProfile`（L270）、`StyleSample`（L188）、`Playbook`（L228）、`ProfileEntity`（L245）、`DecisionRecord`（L257） | 蒸馏后的画像，1:1 对应每个孪生。每条子记录都带 `pinned?` 标记（重蒸馏保护）。 |
-| **Drafts** | `TwinDraft`（L330）、`TwinDraftPayload`（L300）、`TwinDraftProvenance`（L312）、`TwinDraftEvaluation`（L321） | 待审核的合成角色 / 技能草稿，含溯源 + 评估分。 |
-| **Jobs** | `TwinJob`（L368）、`TwinJobKind`（L356）、`TwinJobStatus`（L358） | 持久化的 ingest / distill / re-distill 任务状态，带 `nextAttemptAt`（退避）+ `leaseExpiresAt`（崩溃恢复）。 |
-| **Bindings** | `TwinSettings`（L425）、`DEFAULT_TWIN_SETTINGS`（L445）、`Twin`（L480）、`TwinCronSettings`（L460） | 角色软绑定、每孪生 cron，以及多孪生 registry 行。 |
-| **Runtime config** | `TwinRuntimeSettings`（L541）、`TwinRuntimeStorageConfig`（L502）、`TwinRuntimeEmbeddingSettings`（L511）、`TwinRuntimeRerankSettings`（L526） | 向量后端 + 嵌入 + 蒸馏 LLM + 重排器，存为一行设置。 |
+| **Sources** | `TwinSource`（L87）、`TwinSourceKind`（L30）、`TwinSourceFormat`（L36）、`TwinSourceStatus`（L65） | 每个被 ingest 的原始素材的注册表。横跨文档 / 聊天 / 邮件 / 代码四族共 22 种格式。 |
+| **Chunks** | `TwinChunk`（L214）、`TwinChunkMetadata`（L192）、`ChunkingStrategyId`（L151）、`VectorBackend`（L163） | 切片 + 向量库指针（`vectorDocId`）+ 溯源。同时保存 `content`（显示）与 `contentRedacted`（被嵌入）。 |
+| **Profile** | `TwinProfile`（L354）、`StyleSample`（L272）、`Playbook`（L312）、`ProfileEntity`（L329）、`DecisionRecord`（L341） | 蒸馏后的画像，1:1 对应每个孪生。每条子记录都带 `pinned?` 标记（重蒸馏保护）。 |
+| **Drafts** | `TwinDraft`（L414）、`TwinDraftPayload`（L384）、`TwinDraftProvenance`（L396）、`TwinDraftEvaluation`（L405） | 待审核的合成角色 / 技能草稿，含溯源 + 评估分。 |
+| **Jobs** | `TwinJob`（L452）、`TwinJobKind`（L440）、`TwinJobStatus`（L442） | 持久化的 ingest / distill / re-distill 任务状态，带 `nextAttemptAt`（退避）+ `leaseExpiresAt`（崩溃恢复）。 |
+| **Bindings** | `TwinSettings`（L521）、`DEFAULT_TWIN_SETTINGS`（L561）、`Twin`（L601）、`TwinCronSettings`（L581） | 角色软绑定、每孪生 cron，以及多孪生 registry 行（含记录索引由谁构建的 `embeddingIndex` —— `TwinEmbeddingIndexRecord`，L625）。所有孪生都用共享的检索嵌入，没有按孪生的覆盖。 |
+| **Runtime config** | `TwinRuntimeSettings`（L655）、`TwinRuntimeLlmSettings`（L643）、`DEFAULT_TWIN_RUNTIME_SETTINGS`（L708） | 蒸馏开关 + 蒸馏 LLM + 必脱敏姓名提示，存为一行设置。嵌入模型、向量后端与重排器属于共享的检索设置（`types/retrieval/settings.ts`）。 |
 
 ### 源格式族
 
-`TwinSourceFormat`（`types/twin/index.ts:34-60`）是每个导入器与 ingest 分发器所依据的联合类型。各族与 `lib/twin/ingest/dispatch.ts:55`（`KIND_BY_FORMAT`）一一对应：
+`TwinSourceFormat`（`packages/plugin-contract/src/types/twin/index.ts:36-63`）是每个导入器与 ingest 分发器所依据的联合类型。各族与 `lib/retrieval/ingest/dispatch.ts:72`（`KIND_BY_FORMAT`）一一对应：
 
 - **文档** → `markdown · pdf · docx · xlsx · pptx · odt · odp · html · csv · epub · rtf · code`（路由到 `lib/document/document-processor`；`xlsx` 同时覆盖 `.xls/.xlsm/.ods` 表格）。
 - **聊天** → `chatgpt-export · claude-export · gemini-export · slack-export · lark-export · dingtalk-export · wechat-export`。
@@ -117,47 +117,75 @@ twinJobs:    "&id, twinId, status, queuedAt, [twinId+status], [twinId+kind]",
 
 | 模块 | 重要入口 |
 | --- | --- |
-| `twins.ts`（231） | `createTwin` · `listTwins` · `renameTwin` · `cloneTwin`（仅元数据）· `archiveTwin` · **`deleteTwin`**（级联，L110）· `backfillTwinRegistryFromUsage`（registry 回填，L195） |
+| `twins.ts`（325） | `createTwin` · `listTwins` · `renameTwin` · `cloneTwin`（仅元数据）· `archiveTwin` · **`deleteTwin`**（级联，L188）· `backfillTwinRegistryFromUsage`（registry 回填，L290）· `setTwinEmbeddingIndex` / `resetTwinEmbeddingIndex`（索引记录 + 重建重置） |
 | `twin-sources.ts`（114） | `createTwinSource` · `listTwinSourcesByTwinAndStatus` · `listTwinSourcesByTwinAndKind` · **`findTwinSourceByFingerprint`**（L67，去重）· `getTwinSourcesByIds`（bulkGet）· `deleteTwinSource`（级联 chunk） |
 | `twin-chunks.ts`（143） | `bulkCreateTwinChunks` · **`getTwinChunkByVectorDocId`**（L78，RAG 命中 → chunk）· `getTwinChunksByVectorDocIds` · `listTwinChunksByTwin` · **`getTwinChunksVersion`**（L115，BM25 缓存键）· `deleteTwinChunksBySource` |
 | `twin-profile.ts`（473） | `ensureTwinProfile` · `upsertStyleSamples` / `upsertPlaybooks` / `upsertEntities`（重蒸馏安全、保留 pin）· `backfillStyleSampleEmbeddings` · 供 persona 浏览器用的逐项 `add*` / `update*` / `remove*` / `set*Pinned` |
 | `twin-drafts.ts`（165） | `bulkCreateTwinDrafts` · **`listPendingTwinDraftsSortedByQuality`**（L83）· `markTwinDraftAccepted` / `Rejected` / `Edited` · `updateTwinDraftPayload` |
 | `twin-jobs.ts`（272） | **`claimNextQueuedJob`**（L95，原子）· `updateJobProgress`（lease 续期）· `completeJob` · `failJob` · `requeueJob` · `cancelJob` · `retryDeadLetterJob` |
-| `twin-runtime-settings.ts`（93） | `getTwinRuntimeSettings`（默认合并）· `saveTwinRuntimeSettings` · `observeTwinRuntimeSettings` |
+| `twin-runtime-settings.ts`（113） | `getTwinRuntimeSettings`（默认合并）· `saveTwinRuntimeSettings` · `observeTwinRuntimeSettings` |
 
 ### 级联删除
 
-`deleteTwin` 在所有六张孪生表 **加上** `characters` 上跑一个事务，随后对调度器与远程向量库做尽力而为的提交后清理：
+`deleteTwin` 在所有六张孪生表 **加上** `characters`、`syncTombstones` 与 `messageMediaRefs` 上跑一个事务（释放素材存储的原件，并为孪生、其草稿与画像写入同步墓碑），随后对调度器与向量库做尽力而为的提交后清理：
 
-```ts title="lib/db/twins.ts:132-156"
-result.chunks  = await db.twinChunks.where("twinId").equals(id).delete()
+```ts title="lib/db/twins.ts:216-251"
+result.chunks = await db.twinChunks.where("twinId").equals(id).delete()
+const sourceIds = (await db.twinSources.where("twinId").equals(id).primaryKeys()) as string[]
+releasedOriginals = await releaseTwinSourceOriginalRefs(sourceIds)
 result.sources = await db.twinSources.where("twinId").equals(id).delete()
-result.drafts  = await db.twinDrafts.where("twinId").equals(id).delete()
-result.jobs    = await db.twinJobs.where("twinId").equals(id).delete()
+// Read the draft ids before dropping them: `twins` and `twinDrafts` are
+// companion-synced, and without a tombstone a paired phone keeps a
+// deleted Twin in its selector and its drafts in the review queue
+// forever, because a pull only ever carries rows that still exist.
+const draftIds = (await db.twinDrafts.where("twinId").equals(id).primaryKeys()) as string[]
+result.drafts = await db.twinDrafts.where("twinId").equals(id).delete()
+result.jobs = await db.twinJobs.where("twinId").equals(id).delete()
 const profile = await db.twinProfile.where("twinId").equals(id).first()
-if (profile) { await db.twinProfile.delete(profile.id); result.profileDeleted = true }
+if (profile) {
+  await db.twinProfile.delete(profile.id)
+  result.profileDeleted = true
+}
+const profileIds = profile ? [profile.id] : []
+// Detach any character that still references this id so it doesn't
+// dangle with a stale twinId pointing at a now-missing row. We scan
+// in memory because `characters.twinId` is not indexed (the field
+// was bolted on after the table existed for two schema versions).
 const characters = await db.characters.toArray()
 for (const character of characters) {
   if (character.twinId !== id) continue
   await db.characters.update(character.id, (obj) => {
     const o = obj as unknown as Record<string, unknown>
-    delete o.twinId; delete o.twinSettings
+    delete o.twinId
+    delete o.twinSettings
   })
   result.detachedCharacterIds.push(character.id)
 }
 await db.twins.delete(id)
+const at = Date.now()
+await recordTombstones("twins", [id], at)
+await recordTombstones("twinDrafts", draftIds, at)
+await recordTombstones("twinProfile", profileIds, at)
 ```
 
-角色在内存里逐一扫描（`characters` 上未给 `twinId` 建索引）；事务提交后，`syncTwinCronToScheduler(id, undefined)` 删除两个 cron 行（`twins.ts:168`），`store.deleteCollection(vectorCollectionName(id))` 删掉远程向量（`twins.ts:174`），两者均包在 try/catch 中，清理失败绝不阻塞本地删除。
+角色在内存里逐一扫描（`characters` 上未给 `twinId` 建索引）；事务提交后，`syncTwinCronToScheduler(id, undefined)` 删除两个 cron 行（`twins.ts:270`），`dropTwinVectorCollection(id)`（`lib/twin/ingest/persist.ts:36`）从检索设置配置的向量库中删掉该孪生的 collection（`twins.ts:276`），两者均包在 try/catch 中，清理失败绝不阻塞本地删除。
 
 ### 运行时设置存在哪里
 
-`TwinRuntimeSettings` **不是** 独立表 —— 它寄居在 `settings` 单例表的 `id: "twin-runtime"` 行下，以避免 schema 升级（`twin-runtime-settings.ts:17`）。`getTwinRuntimeSettings` 把存储的 payload 深合并到 `DEFAULT_TWIN_RUNTIME_SETTINGS` 之上（重新合并 `storage` / `embedding` / `llm`），回填旧版本缺失的任何字段。向量后端默认值在调用时计算—— Tauri 上为 `native`（sqlite-vec），浏览器里为 web 基线 `qdrant`：
+`TwinRuntimeSettings` **不是** 独立表 —— 它寄居在 `settings` 单例表的 `id: "twin-runtime"` 行下，以避免 schema 升级（`twin-runtime-settings.ts:17`）。它只保存蒸馏开关（`workerEnabled`）、蒸馏 LLM 与 `extraNameHints`；LLM 密钥存于 `twin-runtime` 钥匙串命名空间，行内只保留引用。`getTwinRuntimeSettings` 只读取该行仍有的字段，因此旧版本中带已退役嵌入 / 向量库字段的行会被忽略这些字段，`saveTwinRuntimeSettings` 会删除它们遗留的密钥引用：
 
-```ts title="lib/db/twin-runtime-settings.ts:50"
-const derivedVectorBackendDefault = () =>
-  isTauri() ? "native" : DEFAULT_TWIN_RUNTIME_SETTINGS.storage.vectorBackend
+```ts title="lib/db/twin-runtime-settings.ts:55-62"
+// Only the fields the row still has: a stored row from an older release may
+// carry retired ones (the embedding and vector store moved to retrieval).
+const payload = row.payload as Partial<TwinRuntimeSettings>
+const settings: TwinRuntimeSettings = {
+  workerEnabled: payload.workerEnabled ?? DEFAULT_TWIN_RUNTIME_SETTINGS.workerEnabled,
+  llm: { ...DEFAULT_TWIN_RUNTIME_SETTINGS.llm, ...payload.llm, apiKey: "" },
+  extraNameHints: payload.extraNameHints ?? DEFAULT_TWIN_RUNTIME_SETTINGS.extraNameHints,
+}
 ```
+
+嵌入模型与向量库是共享的检索设置，存放在独立的 `retrieval-runtime` 行（`lib/retrieval/settings-store.ts`；见 [向量库](../../data/vector-store)）。
 
 ## 下一步
 

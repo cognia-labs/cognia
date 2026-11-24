@@ -4,13 +4,14 @@ import { defineHostModule } from "@/lib/modules/define"
 // at boot (the desktop shell, the headless brain and the CLI), so the package
 // can reach the platform probe and the sidecar's Bedrock embedding model
 // without importing the app. The agent's own `vector_*` tools are gone
-// (ADR-0115 §12); `ctx.vector` and the twin's store sync use the package
-// through `stores/vector/vector-store.ts`.
+// (ADR-0115 §12); `ctx.vector` and the retrieval settings, which point it at
+// the configured backend on save, use the package through
+// `stores/vector/vector-store.ts`.
 export default defineHostModule({
   id: "vector",
   kind: "module",
   stage: "stable",
   acceptance: { realSmoke: "pending" },
   dependsOn: [],
-  api: ["lib/vector/runtime-adapters.ts"],
+  api: ["lib/vector/runtime-adapters.ts", "stores/vector/vector-store.ts"],
 })

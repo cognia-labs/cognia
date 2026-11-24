@@ -25,16 +25,20 @@ jest.mock("@/stores/squads/agent-team-store/selectors", () => ({
 }))
 
 const getCharacterMock = jest.fn()
-const tryBuildTwinDepsMock = jest.fn()
+const vectorDepsMock = jest.fn()
 const applyTwinContextMock = jest.fn()
 jest.mock("@/lib/db/characters", () => ({
   ...jest.requireActual("@/lib/db/characters"),
   __esModule: true,
   getCharacter: (id: string) => getCharacterMock(id),
 }))
-jest.mock("@/lib/twin/runtime/build-deps", () => ({
+jest.mock("@/lib/modules/ports", () => ({
+  ...jest.requireActual("@/lib/modules/ports"),
   __esModule: true,
-  tryBuildTwinDeps: () => tryBuildTwinDepsMock(),
+  loadPort: async (id: string) =>
+    id === "retrieval-runtime"
+      ? { vectorDeps: () => vectorDepsMock() }
+      : jest.requireActual("@/lib/modules/ports").loadPort(id),
 }))
 jest.mock("@/lib/twin/runtime/apply-twin-context", () => ({
   __esModule: true,
@@ -278,13 +282,13 @@ describe("queryTwinMemory", () => {
 
   it("returns [] when twin deps are unavailable", async () => {
     getCharacterMock.mockResolvedValue({ id: "c1", twinId: "t1" })
-    tryBuildTwinDepsMock.mockResolvedValue(null)
+    vectorDepsMock.mockResolvedValue(null)
     expect(await queryTwinMemory("c1", "q")).toEqual([])
   })
 
   it("maps retrieved chunks and honors topK override", async () => {
     getCharacterMock.mockResolvedValue({ id: "c1", twinId: "t1", twinSettings: { ragTopK: 6 } })
-    tryBuildTwinDepsMock.mockResolvedValue({ store: {}, embedding: {} })
+    vectorDepsMock.mockResolvedValue({ store: {}, embedding: {} })
     applyTwinContextMock.mockResolvedValue({
       retrievedChunks: [
         {
@@ -315,7 +319,7 @@ describe("queryTwinMemory", () => {
 
   it("degrades to [] when retrieval throws", async () => {
     getCharacterMock.mockResolvedValue({ id: "c1", twinId: "t1" })
-    tryBuildTwinDepsMock.mockResolvedValue({ store: {}, embedding: {} })
+    vectorDepsMock.mockResolvedValue({ store: {}, embedding: {} })
     applyTwinContextMock.mockRejectedValue(new Error("vector store down"))
     expect(await queryTwinMemory("c1", "q")).toEqual([])
   })

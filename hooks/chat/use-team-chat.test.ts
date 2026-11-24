@@ -100,8 +100,8 @@ jest.mock("@cognia/provider-embedding/embedding", () => ({
   generateEmbedding: jest.fn().mockResolvedValue({ embedding: [0.1, 0.2, 0.3], tokens: 1 }),
 }))
 
-jest.mock("@/lib/twin/runtime/build-deps", () => ({
-  tryBuildTwinDeps: jest.fn().mockResolvedValue(undefined),
+jest.mock("@/lib/retrieval/runtime", () => ({
+  tryBuildRetrievalVectorDeps: jest.fn().mockResolvedValue(undefined),
 }))
 
 jest.mock("@/lib/memory/runtime/build-deps", () => ({
@@ -398,7 +398,7 @@ beforeEach(() => {
   ;(jest.requireMock("@cognia/provider-embedding/embedding").generateEmbedding as jest.Mock)
     .mockReset()
     .mockResolvedValue({ embedding: [0.1, 0.2, 0.3], tokens: 1 })
-  ;(jest.requireMock("@/lib/twin/runtime/build-deps").tryBuildTwinDeps as jest.Mock)
+  ;(jest.requireMock("@/lib/retrieval/runtime").tryBuildRetrievalVectorDeps as jest.Mock)
     .mockReset()
     .mockResolvedValue(undefined)
   chatState.activeSessionId = "team-1"
@@ -825,9 +825,9 @@ describe("useTeamChat — actions", () => {
       embedding: stubEmbeddingConfig,
       vectorBackend: "qdrant" as const,
     }
-    const tryBuildTwinDepsMock = jest.requireMock("@/lib/twin/runtime/build-deps")
-      .tryBuildTwinDeps as jest.Mock
-    tryBuildTwinDepsMock.mockResolvedValue(stubDeps)
+    const tryBuildRetrievalVectorDepsMock = jest.requireMock("@/lib/retrieval/runtime")
+      .tryBuildRetrievalVectorDeps as jest.Mock
+    tryBuildRetrievalVectorDepsMock.mockResolvedValue(stubDeps)
 
     // Capture the event callback registered by the hook so we can simulate
     // session_ended events to unblock runMemberSubSession's promise.
@@ -888,8 +888,8 @@ describe("useTeamChat — actions", () => {
       await result.current.send("how does Alice handle P1s?")
     })
 
-    // tryBuildTwinDeps called exactly ONCE per turn (not per member).
-    expect(tryBuildTwinDepsMock).toHaveBeenCalledTimes(1)
+    // tryBuildRetrievalVectorDeps called exactly ONCE per turn (not per member).
+    expect(tryBuildRetrievalVectorDepsMock).toHaveBeenCalledTimes(1)
 
     // generateEmbedding called exactly ONCE per turn (not per member).
     expect(generateEmbeddingMock).toHaveBeenCalledTimes(1)
@@ -927,12 +927,12 @@ describe("useTeamChat — actions", () => {
     ])
   })
 
-  it("twin embed is skipped gracefully when tryBuildTwinDeps returns undefined", async () => {
+  it("twin embed is skipped gracefully when tryBuildRetrievalVectorDeps returns undefined", async () => {
     const generateEmbeddingMock = jest.requireMock("@cognia/provider-embedding/embedding")
       .generateEmbedding as jest.Mock
-    const tryBuildTwinDepsMock = jest.requireMock("@/lib/twin/runtime/build-deps")
-      .tryBuildTwinDeps as jest.Mock
-    tryBuildTwinDepsMock.mockResolvedValue(undefined)
+    const tryBuildRetrievalVectorDepsMock = jest.requireMock("@/lib/retrieval/runtime")
+      .tryBuildRetrievalVectorDeps as jest.Mock
+    tryBuildRetrievalVectorDepsMock.mockResolvedValue(undefined)
 
     let emitTeamEvent: ((evt: unknown) => void) | null = null
     onClaudeMessageMock.mockImplementationOnce(async (cb: (evt: unknown) => void) => {
@@ -972,9 +972,9 @@ describe("useTeamChat — actions", () => {
       .generateEmbedding as jest.Mock
     generateEmbeddingMock.mockRejectedValue(new Error("embed network fail"))
 
-    const tryBuildTwinDepsMock = jest.requireMock("@/lib/twin/runtime/build-deps")
-      .tryBuildTwinDeps as jest.Mock
-    tryBuildTwinDepsMock.mockResolvedValue({
+    const tryBuildRetrievalVectorDepsMock = jest.requireMock("@/lib/retrieval/runtime")
+      .tryBuildRetrievalVectorDeps as jest.Mock
+    tryBuildRetrievalVectorDepsMock.mockResolvedValue({
       store: {},
       embedding: { provider: "openai" as const, model: "m", apiKey: "k" },
     })
@@ -1017,8 +1017,8 @@ describe("useTeamChat — actions", () => {
   it("empty user text skips embed entirely", async () => {
     const generateEmbeddingMock = jest.requireMock("@cognia/provider-embedding/embedding")
       .generateEmbedding as jest.Mock
-    const tryBuildTwinDepsMock = jest.requireMock("@/lib/twin/runtime/build-deps")
-      .tryBuildTwinDeps as jest.Mock
+    const tryBuildRetrievalVectorDepsMock = jest.requireMock("@/lib/retrieval/runtime")
+      .tryBuildRetrievalVectorDeps as jest.Mock
 
     getSessionMock.mockResolvedValueOnce({ id: "team-1", kind: "team", teamId: "t-1", title: "T" })
     getTeamMock.mockResolvedValueOnce({
@@ -1036,7 +1036,7 @@ describe("useTeamChat — actions", () => {
       await result.current.send("   ")
     })
 
-    expect(tryBuildTwinDepsMock).not.toHaveBeenCalled()
+    expect(tryBuildRetrievalVectorDepsMock).not.toHaveBeenCalled()
     expect(generateEmbeddingMock).not.toHaveBeenCalled()
   })
 })

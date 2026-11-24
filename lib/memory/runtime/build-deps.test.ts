@@ -8,7 +8,7 @@ import { commitMessageDelta, listMessages } from "@/lib/db/messages"
 import { contributions } from "@/lib/memory/context"
 import type { ContextTurnContext } from "@/lib/modules/manifest-types"
 
-const mockTryBuildTwinDeps = jest.fn()
+const mockTryBuildVectorDeps = jest.fn()
 const mockCreateVectorStore = jest.fn()
 const mockCreateProviderEmbeddingAdapter = jest.fn()
 const mockSearchByEmbedding = jest.fn()
@@ -19,8 +19,8 @@ const mockCreateMemoryLlmReranker = jest.fn()
 jest.mock("@cognia/vector/store", () => ({
   createVectorStore: (...args: unknown[]) => mockCreateVectorStore(...args),
 }))
-jest.mock("@/lib/twin/runtime/build-deps", () => ({
-  tryBuildTwinDeps: (...args: unknown[]) => mockTryBuildTwinDeps(...args),
+jest.mock("@/lib/retrieval/runtime", () => ({
+  tryBuildRetrievalVectorDeps: (...args: unknown[]) => mockTryBuildVectorDeps(...args),
 }))
 jest.mock("@cognia/memory/runtime/provider-embedding-adapter", () => ({
   createProviderEmbeddingAdapter: (...args: unknown[]) =>
@@ -371,12 +371,12 @@ describe("tryBuildMemoryDeps", () => {
   })
 
   it("builds local deps when global recall is off so a chat-level opt-in can work", async () => {
-    mockTryBuildTwinDeps.mockResolvedValue(undefined)
+    mockTryBuildVectorDeps.mockResolvedValue(undefined)
     expect(await tryBuildMemoryDeps(cfg({ useMemory: false }))).toBeDefined()
   })
 
   it("returns base (BM25-only) deps when no twin backend is available", async () => {
-    mockTryBuildTwinDeps.mockResolvedValue(undefined)
+    mockTryBuildVectorDeps.mockResolvedValue(undefined)
     const deps = await tryBuildMemoryDeps(cfg())
     expect(deps).toBeDefined()
     expect(deps!.embed).toBeUndefined()
@@ -386,7 +386,7 @@ describe("tryBuildMemoryDeps", () => {
   })
 
   it("does NOT attach cloud embedding when allowCloudEmbedding is false", async () => {
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding },
       embedding: { provider: "openai", model: "x", apiKey: "k" },
     })
@@ -396,7 +396,7 @@ describe("tryBuildMemoryDeps", () => {
   })
 
   it("attaches embedding for a local provider even without cloud opt-in", async () => {
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding },
       embedding: { provider: "transformersjs", model: "x", apiKey: "" },
     })
@@ -412,7 +412,7 @@ describe("tryBuildMemoryDeps", () => {
   })
 
   it("attaches cloud embedding when the user opts in", async () => {
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding },
       embedding: { provider: "openai", model: "x", apiKey: "k" },
     })
@@ -423,7 +423,7 @@ describe("tryBuildMemoryDeps", () => {
 
   it("builds a sidecar embedding proxy for Bedrock default-chain auth", async () => {
     const bedrock = { authMode: "default-chain" as const, region: "us-west-2", profile: "dev" }
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding },
       embedding: {
         provider: "amazon-bedrock",
@@ -446,14 +446,14 @@ describe("tryBuildMemoryDeps", () => {
   })
 
   it("falls back to BM25-only when building the backend throws", async () => {
-    mockTryBuildTwinDeps.mockRejectedValue(new Error("boom"))
+    mockTryBuildVectorDeps.mockRejectedValue(new Error("boom"))
     const deps = await tryBuildMemoryDeps(cfg())
     expect(deps).toBeDefined()
     expect(deps!.embed).toBeUndefined()
   })
 
   it("skips embedding when the store lacks searchByEmbedding", async () => {
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: {},
       embedding: { provider: "transformersjs", model: "x", apiKey: "" },
     })
@@ -462,7 +462,7 @@ describe("tryBuildMemoryDeps", () => {
   })
 
   it("stays BM25-only when hybridEnabled is off, even with a usable local backend", async () => {
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding },
       embedding: { provider: "transformersjs", model: "x", apiKey: "" },
     })
@@ -480,7 +480,7 @@ describe("tryBuildMemoryDeps", () => {
       { id: "auth-close", embedding: [1, 0] },
       { id: "auth-far", embedding: [0, 1] },
     ])
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding, getDocuments },
       embedding: { provider: "transformersjs", model: "x", apiKey: "" },
     })
@@ -498,7 +498,7 @@ describe("tryBuildMemoryDeps", () => {
 
   it("returns [] for an empty allowlist without touching the store", async () => {
     const getDocuments = jest.fn()
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding, getDocuments },
       embedding: { provider: "transformersjs", model: "x", apiKey: "" },
     })
@@ -517,7 +517,7 @@ describe("tryBuildMemoryDeps", () => {
         embedding: id === "memory-600" ? [1, 0] : [0, 1],
       }))
     })
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding, getDocuments },
       embedding: { provider: "transformersjs", model: "x", apiKey: "" },
     })
@@ -535,7 +535,7 @@ describe("tryBuildMemoryDeps", () => {
       { id: "infinite", embedding: [Infinity, 0] },
       { id: "safe", embedding: [0, 1] },
     ])
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding, getDocuments },
       embedding: { provider: "transformersjs", model: "x", apiKey: "" },
     })
@@ -553,7 +553,7 @@ describe("tryBuildMemoryDeps", () => {
       controller.abort()
       return []
     })
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding, getDocuments },
       embedding: { provider: "transformersjs", model: "x", apiKey: "" },
     })
@@ -568,7 +568,7 @@ describe("tryBuildMemoryDeps", () => {
   })
 
   it("passes cancellation to the embedding adapter and refuses an aborted query", async () => {
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding },
       embedding: { provider: "transformersjs", model: "x", apiKey: "" },
     })
@@ -591,7 +591,7 @@ describe("tryBuildMemoryDeps", () => {
       { id: "best", embedding: [1, 0] },
       { id: "worst", embedding: [-1, 0] },
     ])
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding, getDocuments },
       embedding: { provider: "transformersjs", model: "x", apiKey: "" },
     })
@@ -603,7 +603,7 @@ describe("tryBuildMemoryDeps", () => {
   })
 
   it("keeps the global search for a plan-less (legacy) call", async () => {
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding, getDocuments: jest.fn() },
       embedding: { provider: "transformersjs", model: "x", apiKey: "" },
     })
@@ -614,7 +614,7 @@ describe("tryBuildMemoryDeps", () => {
     })
   })
 
-  it("reuses prebuilt twin deps and does not call tryBuildTwinDeps again", async () => {
+  it("reuses prebuilt twin deps and does not build the retrieval vector deps again", async () => {
     const prebuilt = {
       store: { searchByEmbedding: mockSearchByEmbedding },
       embedding: { provider: "transformersjs", model: "x", apiKey: "" },
@@ -622,15 +622,15 @@ describe("tryBuildMemoryDeps", () => {
     const deps = await tryBuildMemoryDeps(cfg(), prebuilt)
     expect(deps!.embed).toBeDefined()
     expect(deps!.vectorSearch).toBeDefined()
-    // The second tryBuildTwinDeps() call is skipped — the backend came from the
+    // The second tryBuildRetrievalVectorDeps() call is skipped — the backend came from the
     // caller-supplied deps.
-    expect(mockTryBuildTwinDeps).not.toHaveBeenCalled()
+    expect(mockTryBuildVectorDeps).not.toHaveBeenCalled()
   })
 })
 
 describe("tryBuildMemoryDeps defaults / historical / rerank", () => {
   beforeEach(() => {
-    mockTryBuildTwinDeps.mockResolvedValue(undefined)
+    mockTryBuildVectorDeps.mockResolvedValue(undefined)
   })
 
   it("loads historical candidates through listHistoricalForReader", async () => {
@@ -764,20 +764,20 @@ describe("tryBuildMemoryVectorReader", () => {
   it("returns undefined when memory is disabled or temporary, without touching the backend", async () => {
     expect(await tryBuildMemoryVectorReader(cfg({ enabled: false }))).toBeUndefined()
     expect(await tryBuildMemoryVectorReader(cfg({ temporary: true }))).toBeUndefined()
-    expect(mockTryBuildTwinDeps).not.toHaveBeenCalled()
+    expect(mockTryBuildVectorDeps).not.toHaveBeenCalled()
   })
 
   it("returns undefined when the privacy/capability gate yields no backend", async () => {
-    mockTryBuildTwinDeps.mockResolvedValue(undefined)
+    mockTryBuildVectorDeps.mockResolvedValue(undefined)
     expect(await tryBuildMemoryVectorReader(cfg())).toBeUndefined()
 
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding, getDocuments: jest.fn() },
       embedding: localEmbedding,
     })
     expect(await tryBuildMemoryVectorReader(cfg({ hybridEnabled: false }))).toBeUndefined()
 
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding, getDocuments: jest.fn() },
       embedding: { provider: "openai", model: "x", apiKey: "k" },
     })
@@ -786,7 +786,7 @@ describe("tryBuildMemoryVectorReader", () => {
   })
 
   it("returns undefined when the store cannot read documents", async () => {
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding },
       embedding: localEmbedding,
     })
@@ -794,7 +794,7 @@ describe("tryBuildMemoryVectorReader", () => {
   })
 
   it("returns undefined when building the backend throws", async () => {
-    mockTryBuildTwinDeps.mockRejectedValue(new Error("boom"))
+    mockTryBuildVectorDeps.mockRejectedValue(new Error("boom"))
     expect(await tryBuildMemoryVectorReader(cfg())).toBeUndefined()
   })
 
@@ -803,7 +803,7 @@ describe("tryBuildMemoryVectorReader", () => {
       { id: "doc-a", embedding: [1, 0] },
       { id: "doc-b", embedding: [0, 1] },
     ])
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding, getDocuments },
       embedding: localEmbedding,
     })
@@ -825,7 +825,7 @@ describe("tryBuildMemoryVectorReader", () => {
 
   it("does not query the store when no memory has a vector", async () => {
     const getDocuments = jest.fn()
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding, getDocuments },
       embedding: localEmbedding,
     })
@@ -845,7 +845,7 @@ describe("tryBuildMemoryVectorReader", () => {
       { id: "doc-3d", embedding: [1, 0, 0] },
       { id: "doc-ok2", embedding: [0.1, 0.9] },
     ])
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding, getDocuments },
       embedding: localEmbedding,
     })
@@ -869,7 +869,7 @@ describe("tryBuildMemoryVectorReader", () => {
         embedding: id === "doc-599" ? [1, 0, 0] : [1, 0],
       }))
     })
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding, getDocuments },
       embedding: localEmbedding,
     })
@@ -890,7 +890,7 @@ describe("tryBuildMemoryVectorSink", () => {
     async (gate) => {
       const addDocuments = jest.fn(async () => undefined)
       const deleteDocuments = jest.fn(async () => undefined)
-      mockTryBuildTwinDeps.mockResolvedValue({
+      mockTryBuildVectorDeps.mockResolvedValue({
         store: { searchByEmbedding: mockSearchByEmbedding, addDocuments, deleteDocuments },
         embedding: { provider: "transformersjs", model: "x", apiKey: "" },
       })
@@ -903,7 +903,7 @@ describe("tryBuildMemoryVectorSink", () => {
   )
   it("blocks unsafe content at the sink before provider embedding or persistence", async () => {
     const addDocuments = jest.fn(async () => undefined)
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding, addDocuments },
       embedding: { provider: "openai", model: "x", apiKey: "k" },
     })
@@ -919,12 +919,12 @@ describe("tryBuildMemoryVectorSink", () => {
   })
 
   it("returns undefined when there is no embedding backend", async () => {
-    mockTryBuildTwinDeps.mockResolvedValue(undefined)
+    mockTryBuildVectorDeps.mockResolvedValue(undefined)
     expect(await tryBuildMemoryVectorSink(cfg())).toBeUndefined()
   })
 
   it("returns undefined when the store cannot add documents", async () => {
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding }, // no addDocuments
       embedding: { provider: "transformersjs", model: "x", apiKey: "" },
     })
@@ -934,7 +934,7 @@ describe("tryBuildMemoryVectorSink", () => {
   it("upserts a memory's text into the collection when a backend is available", async () => {
     const addDocuments = jest.fn(async () => undefined)
     const deleteDocuments = jest.fn(async () => undefined)
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding, addDocuments, deleteDocuments },
       embedding: { provider: "transformersjs", model: "x", apiKey: "" },
     })
@@ -951,7 +951,7 @@ describe("tryBuildMemoryVectorSink", () => {
   it("exposes listIds paging over scrollDocuments, absent otherwise", async () => {
     const addDocuments = jest.fn(async () => undefined)
     // No scrollDocuments → no listIds (reconcile degrades to heal-only).
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding, addDocuments },
       embedding: { provider: "transformersjs", model: "x", apiKey: "" },
     })
@@ -962,7 +962,7 @@ describe("tryBuildMemoryVectorSink", () => {
       .fn()
       .mockResolvedValueOnce({ documents: [{ id: "a" }, { id: "b" }], hasMore: true })
       .mockResolvedValueOnce({ documents: [{ id: "c" }], hasMore: false })
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding, addDocuments, scrollDocuments },
       embedding: { provider: "transformersjs", model: "x", apiKey: "" },
     })
@@ -979,7 +979,7 @@ describe("tryBuildMemoryVectorSink", () => {
   })
 
   it("returns undefined when hybridEnabled is off", async () => {
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding, addDocuments: jest.fn() },
       embedding: { provider: "transformersjs", model: "x", apiKey: "" },
     })
@@ -987,7 +987,7 @@ describe("tryBuildMemoryVectorSink", () => {
   })
 
   it("respects the cloud-embedding privacy gate", async () => {
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding, addDocuments: jest.fn() },
       embedding: { provider: "openai", model: "x", apiKey: "k" },
     })
@@ -1006,7 +1006,7 @@ describe("describeMemoryRetrievalMode", () => {
       kind: "off",
       reason: "temporary",
     })
-    expect(mockTryBuildTwinDeps).not.toHaveBeenCalled()
+    expect(mockTryBuildVectorDeps).not.toHaveBeenCalled()
   })
 
   it("reports hybrid_disabled without even consulting the backend", async () => {
@@ -1014,11 +1014,11 @@ describe("describeMemoryRetrievalMode", () => {
       kind: "bm25",
       reason: "hybrid_disabled",
     })
-    expect(mockTryBuildTwinDeps).not.toHaveBeenCalled()
+    expect(mockTryBuildVectorDeps).not.toHaveBeenCalled()
   })
 
   it("reports no_backend when twin embeddings were never configured", async () => {
-    mockTryBuildTwinDeps.mockResolvedValue(undefined)
+    mockTryBuildVectorDeps.mockResolvedValue(undefined)
     await expect(describeMemoryRetrievalMode(cfg())).resolves.toEqual({
       kind: "bm25",
       reason: "no_backend",
@@ -1026,7 +1026,7 @@ describe("describeMemoryRetrievalMode", () => {
   })
 
   it("reports store_unsupported when the vector store cannot search by embedding", async () => {
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: {},
       embedding: { provider: "transformersjs", model: "x", apiKey: "" },
     })
@@ -1041,7 +1041,7 @@ describe("describeMemoryRetrievalMode", () => {
     // hybridEnabled defaults to true and allowCloudEmbedding defaults to false,
     // so anyone whose twin embedder is cloud-hosted silently gets keyword-only
     // recall while the config claims hybrid. This is the case the alert exists for.
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding },
       embedding: { provider: "openai", model: "x", apiKey: "k" },
     })
@@ -1053,7 +1053,7 @@ describe("describeMemoryRetrievalMode", () => {
   })
 
   it("reports hybrid once every gate passes", async () => {
-    mockTryBuildTwinDeps.mockResolvedValue({
+    mockTryBuildVectorDeps.mockResolvedValue({
       store: { searchByEmbedding: mockSearchByEmbedding },
       embedding: { provider: "transformersjs", model: "x", apiKey: "" },
     })
@@ -1061,11 +1061,12 @@ describe("describeMemoryRetrievalMode", () => {
       kind: "hybrid",
       provider: "transformersjs",
     })
-    expect(mockTryBuildTwinDeps).toHaveBeenCalledWith({ requireEnabled: false })
+    // The retrieval settings' vector leg, whatever the Twin worker switch says.
+    expect(mockTryBuildVectorDeps).toHaveBeenCalledWith()
   })
 
   it("never throws — a backend explosion reads as no_backend", async () => {
-    mockTryBuildTwinDeps.mockRejectedValue(new Error("boom"))
+    mockTryBuildVectorDeps.mockRejectedValue(new Error("boom"))
     await expect(describeMemoryRetrievalMode(cfg())).resolves.toEqual({
       kind: "bm25",
       reason: "no_backend",
@@ -1079,7 +1080,7 @@ describe("describeMemoryRetrievalMode", () => {
       { provider: "transformersjs", model: "x", apiKey: "" },
       { provider: "openai", model: "x", apiKey: "k" },
     ]) {
-      mockTryBuildTwinDeps.mockResolvedValue({
+      mockTryBuildVectorDeps.mockResolvedValue({
         store: { searchByEmbedding: mockSearchByEmbedding },
         embedding,
       })
@@ -1090,41 +1091,15 @@ describe("describeMemoryRetrievalMode", () => {
     }
   })
 
-  it("builds a dedicated memory vector backend independent of Twin when embeddingSource is custom (G6)", async () => {
-    mockTryBuildTwinDeps.mockResolvedValue(undefined)
-
-    const incompleteCustom = cfg({
-      embeddingSource: "custom",
-      embedding: { provider: "openai", model: "text-embedding-3-small" },
-      allowCloudEmbedding: true,
-    })
-    await expect(describeMemoryRetrievalMode(incompleteCustom)).resolves.toEqual({
+  it("recalls by keyword only while the retrieval settings have no vector leg", async () => {
+    mockTryBuildVectorDeps.mockResolvedValue(undefined)
+    await expect(describeMemoryRetrievalMode(cfg({ allowCloudEmbedding: true }))).resolves.toEqual({
       kind: "bm25",
       reason: "no_backend",
     })
-    expect(mockTryBuildTwinDeps).not.toHaveBeenCalled()
-
-    const localCustom = cfg({
-      embeddingSource: "custom",
-      embedding: { provider: "transformersjs", model: "Xenova/all-MiniLM-L6-v2" },
-      vectorStore: { backend: "native" },
-    })
-    await expect(describeMemoryRetrievalMode(localCustom)).resolves.toEqual({
-      kind: "hybrid",
-      provider: "transformersjs",
-    })
-    const deps = await tryBuildMemoryDeps(localCustom)
-    expect(deps?.embed).toBeDefined()
-    expect(deps?.vectorSearch).toBeDefined()
-    expect(mockCreateVectorStore).toHaveBeenCalledWith(
-      expect.objectContaining({
-        provider: "native",
-        embeddingConfig: expect.objectContaining({
-          provider: "transformersjs",
-          model: "Xenova/all-MiniLM-L6-v2",
-        }),
-      })
-    )
-    expect(mockTryBuildTwinDeps).not.toHaveBeenCalled()
+    const deps = await tryBuildMemoryDeps(cfg())
+    expect(deps?.vectorSearch).toBeUndefined()
+    // Memory builds no store of its own.
+    expect(mockCreateVectorStore).not.toHaveBeenCalled()
   })
 })

@@ -21,7 +21,6 @@
  */
 
 import type { RagEmbeddingProvider } from "@cognia/provider-embedding/embedding-catalog"
-import type { BedrockConnectionSettings } from "@cognia/provider-types"
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Sources — original ingested artifacts.
@@ -180,7 +179,7 @@ export interface TwinBoundingBox {
 /**
  * One PDF page's char range within the text that gets redacted + chunked,
  * plus the union of the page's native text-item boxes. Produced by
- * `computePdfPageMap` (lib/twin/ingest/parse.ts); offsets are translated
+ * `computePdfPageMap` (lib/retrieval/ingest/parse.ts); offsets are translated
  * into redacted space before chunking.
  */
 export interface TwinPageMapEntry {
@@ -612,12 +611,6 @@ export interface Twin {
   /** Hidden from the default list but rows remain reachable by id. */
   archived?: boolean
   /**
-   * Embedding model this twin embeds with. Absent means the twin inherits the
-   * global `TwinRuntimeSettings.embedding`. Credentials are never stored here:
-   * see `resolveTwinEmbeddingConfig` in `lib/twin/runtime/twin-embedding.ts`.
-   */
-  embedding?: TwinEmbeddingOverride
-  /**
    * What built the twin's current vector index. Written by the ingest worker
    * once every chunk of the twin comes from one embedding model, cleared by
    * `rebuildTwinIndex`. Absent on a twin indexed before this field existed
@@ -626,13 +619,6 @@ export interface Twin {
   embeddingIndex?: TwinEmbeddingIndexRecord
   createdAt: number
   updatedAt: number
-}
-
-/** Per-twin embedding choice. Provider + model only; no secrets. */
-export interface TwinEmbeddingOverride {
-  provider: RagEmbeddingProvider
-  /** Blank or absent means the catalog's default model for `provider`. */
-  model?: string
 }
 
 /** The embedding model a twin's vector index was built with. */
@@ -648,27 +634,11 @@ export interface TwinEmbeddingIndexRecord {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Runtime settings — vector store + embedding + distill LLM configuration.
-// Stored as a single Dexie row under id "twin-runtime"; see
-// `lib/db/twin-runtime-settings.ts`.
+// Runtime settings — the distillation worker and its LLM. Stored as a single
+// Dexie row under id "twin-runtime"; see `lib/db/twin-runtime-settings.ts`.
+// The embedding model and vector store are the retrieval settings
+// (`types/retrieval/settings.ts`), shared by every retrieval domain.
 // ─────────────────────────────────────────────────────────────────────────────
-
-export interface TwinRuntimeStorageConfig {
-  vectorBackend: VectorBackend
-  qdrant?: { url: string; apiKey?: string }
-  pinecone?: { apiKey: string; indexName: string; namespace?: string }
-  weaviate?: { url: string; apiKey?: string }
-  milvus?: { address: string; token?: string; ssl?: boolean }
-  chroma?: { mode: "embedded" | "server"; serverUrl?: string }
-}
-
-export interface TwinRuntimeEmbeddingSettings {
-  provider: RagEmbeddingProvider
-  model: string
-  apiKey: string
-  baseURL?: string
-  bedrock?: BedrockConnectionSettings
-}
 
 export interface TwinRuntimeLlmSettings {
   /**
@@ -682,45 +652,13 @@ export interface TwinRuntimeLlmSettings {
   baseURL?: string
 }
 
-export interface TwinRuntimeRerankSettings {
-  /**
-   * When true, runtime RAG over-fetches a wider candidate pool and re-scores it
-   * with the configured reranker before keeping the top-K. When false, RAG
-   * fetches exactly `ragTopK` (no over-fetch, no rerank pass).
-   */
-  enabled: boolean
-  /**
-   * Reranker model id. `"lexical"` is the built-in, key-free re-scorer that
-   * blends cosine score with query-term coverage. Other ids are reserved for
-   * future model-backed rerankers.
-   */
-  model: "lexical" | (string & {})
-}
-
-export interface TwinRuntimeQueryExpansionSettings {
-  /**
-   * When true (AND a character opts in via `enableQueryExpansion`), the runtime
-   * runs an LLM query-expansion leg before the vector search: it generates a
-   * hypothetical answer (HyDE) or a step-back query with the twin's distill
-   * LLM, embeds it, runs a second vector search, and RRF-fuses the two vector
-   * rankings. Falls back to heuristic-only when the LLM is unconfigured.
-   */
-  enabled: boolean
-  /** `"hyde"` = hypothetical-answer embedding; `"stepback"` = broader step-back query. */
-  strategy: "hyde" | "stepback"
-}
-
 export interface TwinRuntimeSettings {
-  /** When false, the workbench does not auto-start its job-worker even if
-   *  jobs are queued. */
+  /**
+   * Distillation switch. When false, distill jobs stay queued; ingest jobs
+   * (parsing, chunking, keyword and vector indexing) run regardless.
+   */
   workerEnabled: boolean
-  storage: TwinRuntimeStorageConfig
-  embedding: TwinRuntimeEmbeddingSettings
   llm: TwinRuntimeLlmSettings
-  /** Optional RAG reranking stage. Off by default. */
-  reranker?: TwinRuntimeRerankSettings
-  /** Optional LLM query-expansion (HyDE / step-back) stage. Off by default. */
-  queryExpansion?: TwinRuntimeQueryExpansionSettings
   /**
    * User-configured names that must ALWAYS be redacted during ingest,
    * regardless of source metadata — e.g. the user's own name, which chat
@@ -770,25 +708,9 @@ export type TwinCommand =
 export const DEFAULT_TWIN_RUNTIME_SETTINGS: TwinRuntimeSettings = {
   workerEnabled: false,
   extraNameHints: [],
-  storage: {
-    vectorBackend: "qdrant",
-  },
-  embedding: {
-    provider: "openai",
-    model: "text-embedding-3-small",
-    apiKey: "",
-  },
   llm: {
     provider: "anthropic",
     model: "claude-sonnet-4-6",
     apiKey: "",
-  },
-  reranker: {
-    enabled: false,
-    model: "lexical",
-  },
-  queryExpansion: {
-    enabled: false,
-    strategy: "hyde",
   },
 }

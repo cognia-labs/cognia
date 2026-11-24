@@ -22,7 +22,7 @@ import {
   personalMarkContextForSession,
   personalMessageAttributedMarks,
 } from "./personal-marks"
-import type { RerankerOptions } from "@/lib/twin/runtime/reranker"
+import type { RerankerOptions } from "@/lib/retrieval/rerank"
 import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 import { personalDisclosureMessageHash } from "./personal-disclosure"
 import { stableJson } from "@/lib/account-sync/data/stable-json"

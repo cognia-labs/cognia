@@ -103,7 +103,7 @@ let getCharacterImpl: jest.Mock = jest.fn(async () => undefined)
 // DEFAULTS). A stubbed active project id lets resolveScopeProjectId — used by
 // enqueueOutbound — short-circuit without hitting the (unmocked) saveSettings.
 let getSettingsImpl: jest.Mock = jest.fn(async () => ({ activeProjectId: "proj_test" }))
-let tryBuildTwinDepsImpl: jest.Mock = jest.fn(async () => undefined)
+let tryBuildRetrievalVectorDepsImpl: jest.Mock = jest.fn(async () => undefined)
 
 jest.mock("./runtime", () => ({
   findSessionByConversationKey: (k: string) => sessionLookup(k),
@@ -112,12 +112,12 @@ jest.mock("@/lib/claude/build-options", () => ({
   __esModule: true,
   resolveSendOptions: (opts: unknown) => resolveSendOptionsImpl(opts),
 }))
-jest.mock("@/lib/twin/runtime/build-deps", () => ({
+jest.mock("@/lib/retrieval/runtime", () => ({
   __esModule: true,
-  tryBuildTwinDeps: () => tryBuildTwinDepsImpl(),
+  tryBuildRetrievalVectorDeps: () => tryBuildRetrievalVectorDepsImpl(),
 }))
 // See runtime.test.ts: memory deps are mocked so the real builder (which calls
-// tryBuildTwinDeps) doesn't pollute the twin call-count assertions.
+// tryBuildRetrievalVectorDeps) doesn't pollute the twin call-count assertions.
 let tryBuildMemoryDepsImpl: jest.Mock = jest.fn(async () => undefined)
 jest.mock("@/lib/memory/runtime/build-deps", () => ({
   __esModule: true,
@@ -236,7 +236,7 @@ beforeEach(async () => {
   readOverrideImpl = jest.fn(async () => undefined)
   getCharacterImpl = jest.fn(async () => undefined)
   getSettingsImpl = jest.fn(async () => ({ activeProjectId: "proj_test" }))
-  tryBuildTwinDepsImpl = jest.fn(async () => undefined)
+  tryBuildRetrievalVectorDepsImpl = jest.fn(async () => undefined)
   tryBuildMemoryDepsImpl = jest.fn(async () => undefined)
   enqueueFailure = null
   __setDigestSendPromptForTesting(null)
@@ -995,7 +995,7 @@ describe("connection:scheduled:digest executor — full AI loop", () => {
         prompt: "   ",
       })
     )
-    expect(tryBuildTwinDepsImpl).not.toHaveBeenCalled()
+    expect(tryBuildRetrievalVectorDepsImpl).not.toHaveBeenCalled()
     expect(tryBuildMemoryDepsImpl).not.toHaveBeenCalled()
   })
 
@@ -1307,7 +1307,7 @@ describe("connection:scheduled:digest executor — full AI loop", () => {
   it("injects twin deps into resolveSendOptions when the character is twin-bound", async () => {
     getCharacterImpl = jest.fn(async () => ({ id: "char_001", name: "Twinned", twinId: "twin_42" }))
     const twinDeps = { store: {}, embedding: {}, vectorBackend: "native" }
-    tryBuildTwinDepsImpl = jest.fn(async () => twinDeps)
+    tryBuildRetrievalVectorDepsImpl = jest.fn(async () => twinDeps)
     __setDigestSendPromptForTesting(
       jest.fn(async () => ({
         text: "ok",
@@ -1328,7 +1328,7 @@ describe("connection:scheduled:digest executor — full AI loop", () => {
       })
     )
 
-    expect(tryBuildTwinDepsImpl).toHaveBeenCalledTimes(1)
+    expect(tryBuildRetrievalVectorDepsImpl).toHaveBeenCalledTimes(1)
     expect(resolveSendOptionsImpl).toHaveBeenCalledWith(
       expect.objectContaining({ twinDeps, twinUserMessage: "summarise" })
     )
@@ -1356,7 +1356,7 @@ describe("connection:scheduled:digest executor — full AI loop", () => {
       })
     )
 
-    expect(tryBuildTwinDepsImpl).not.toHaveBeenCalled()
+    expect(tryBuildRetrievalVectorDepsImpl).not.toHaveBeenCalled()
     expect(resolveSendOptionsImpl).toHaveBeenCalledWith(
       expect.objectContaining({ twinDeps: undefined, twinUserMessage: undefined })
     )

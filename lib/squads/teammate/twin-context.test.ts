@@ -23,9 +23,9 @@ jest.mock("@/lib/execution/personal-visibility", () => ({
 }))
 
 // ── Module mocks (all dynamically imported inside twin-context.ts) ─────────
-const tryBuildTwinDepsMock = jest.fn()
-jest.mock("@/lib/twin/runtime/build-deps", () => ({
-  tryBuildTwinDeps: (...a: unknown[]) => tryBuildTwinDepsMock(...a),
+const tryBuildRetrievalVectorDepsMock = jest.fn()
+jest.mock("@/lib/retrieval/runtime", () => ({
+  tryBuildRetrievalVectorDeps: (...a: unknown[]) => tryBuildRetrievalVectorDepsMock(...a),
 }))
 
 const listTwinsMock = jest.fn()
@@ -95,7 +95,7 @@ const twinDepsFixture: TwinRuntimeDepsForBuild = {
 
 beforeEach(() => {
   jest.clearAllMocks()
-  tryBuildTwinDepsMock.mockResolvedValue(undefined)
+  tryBuildRetrievalVectorDepsMock.mockResolvedValue(undefined)
   listTwinsMock.mockResolvedValue([])
   getTwinProfileMock.mockResolvedValue(undefined)
   applyTwinContextMock.mockResolvedValue({
@@ -109,13 +109,13 @@ beforeEach(() => {
 
 describe("resolveTeamTwinRuntime", () => {
   it("builds twinDeps and skips the twin list when only buildDeps is requested", async () => {
-    tryBuildTwinDepsMock.mockResolvedValue(twinDepsFixture)
+    tryBuildRetrievalVectorDepsMock.mockResolvedValue(twinDepsFixture)
 
     const result = await resolveTeamTwinRuntime({ buildDeps: true, listAvailable: false })
 
     expect(result.twinDeps).toBe(twinDepsFixture)
     expect(result.availableTwins).toEqual([])
-    expect(tryBuildTwinDepsMock).toHaveBeenCalledTimes(1)
+    expect(tryBuildRetrievalVectorDepsMock).toHaveBeenCalledTimes(1)
     expect(listTwinsMock).not.toHaveBeenCalled()
   })
 
@@ -129,11 +129,11 @@ describe("resolveTeamTwinRuntime", () => {
 
     expect(result.availableTwins).toEqual([{ id: "t1", name: "Twin One", expertise: "d1" }])
     expect("twinDeps" in result).toBe(false)
-    expect(tryBuildTwinDepsMock).not.toHaveBeenCalled()
+    expect(tryBuildRetrievalVectorDepsMock).not.toHaveBeenCalled()
   })
 
-  it("omits twinDeps when tryBuildTwinDeps throws", async () => {
-    tryBuildTwinDepsMock.mockRejectedValue(new Error("build failed"))
+  it("omits twinDeps when tryBuildRetrievalVectorDeps throws", async () => {
+    tryBuildRetrievalVectorDepsMock.mockRejectedValue(new Error("build failed"))
 
     const result = await resolveTeamTwinRuntime({ buildDeps: true, listAvailable: false })
 
@@ -141,8 +141,8 @@ describe("resolveTeamTwinRuntime", () => {
     expect(result.availableTwins).toEqual([])
   })
 
-  it("omits twinDeps when tryBuildTwinDeps resolves undefined", async () => {
-    tryBuildTwinDepsMock.mockResolvedValue(undefined)
+  it("omits twinDeps when tryBuildRetrievalVectorDeps resolves undefined", async () => {
+    tryBuildRetrievalVectorDepsMock.mockResolvedValue(undefined)
 
     const result = await resolveTeamTwinRuntime({ buildDeps: true, listAvailable: false })
 
@@ -153,7 +153,7 @@ describe("resolveTeamTwinRuntime", () => {
     const result = await resolveTeamTwinRuntime({ buildDeps: false, listAvailable: false })
 
     expect(result).toEqual({ availableTwins: [] })
-    expect(tryBuildTwinDepsMock).not.toHaveBeenCalled()
+    expect(tryBuildRetrievalVectorDepsMock).not.toHaveBeenCalled()
     expect(listTwinsMock).not.toHaveBeenCalled()
   })
 })

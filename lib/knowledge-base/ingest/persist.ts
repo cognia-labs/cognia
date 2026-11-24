@@ -1,6 +1,6 @@
 import { getKnowledgeBaseSourcesByIds } from "@/lib/db/knowledge-bases"
 import { getDb } from "@/lib/db/schema"
-import { runGenerationSwap } from "@/lib/rag/generation-ingest"
+import { runGenerationSwap } from "@/lib/retrieval/ingest/generation-ingest"
 import { knowledgeBaseVectorCollectionName } from "@/lib/knowledge-base/runtime/retrieve"
 import { ensureCollectionDimensionCompatible } from "@cognia/vector/dimension-guard"
 import { documentContentHash } from "@cognia/document/document-structure"
@@ -17,7 +17,8 @@ export interface PersistKnowledgeBaseChunksInput {
   sourceId: string
   vectorBackend: VectorBackend
   vectorCollection?: string
-  store: IVectorStore
+  /** Where vectors are written. Absent when no vector store is configured. */
+  store?: IVectorStore
   contentHash: string
   profileFingerprint?: string
   documentSnapshot?: Omit<
@@ -31,6 +32,7 @@ export interface PersistKnowledgeBaseChunksInput {
   >
   expectedSourceFingerprint?: string
   signal?: AbortSignal
+  /** `embeddings` is empty for keyword-only ingest; otherwise it matches `chunks`. */
   chunks: Array<{
     content: string
     contentRedacted: string
@@ -41,6 +43,24 @@ export interface PersistKnowledgeBaseChunksInput {
     metadata: TwinChunkMetadata
   }>
   embeddings: number[][]
+}
+
+/** The retrieval corpus one source indexes into. */
+export const KNOWLEDGE_BASE_CORPUS_PREFIX = "knowledge_base:"
+const SOURCE_SEPARATOR = ":source:"
+
+export function knowledgeBaseCorpusId(knowledgeBaseId: string, sourceId: string): string {
+  return `${KNOWLEDGE_BASE_CORPUS_PREFIX}${knowledgeBaseId}${SOURCE_SEPARATOR}${sourceId}`
+}
+
+export function parseKnowledgeBaseCorpusId(
+  corpusId: string
+): { knowledgeBaseId: string; sourceId: string } | undefined {
+  if (!corpusId.startsWith(KNOWLEDGE_BASE_CORPUS_PREFIX)) return undefined
+  const rest = corpusId.slice(KNOWLEDGE_BASE_CORPUS_PREFIX.length)
+  const at = rest.lastIndexOf(SOURCE_SEPARATOR)
+  if (at <= 0 || at + SOURCE_SEPARATOR.length >= rest.length) return undefined
+  return { knowledgeBaseId: rest.slice(0, at), sourceId: rest.slice(at + SOURCE_SEPARATOR.length) }
 }
 
 export class KnowledgeBaseSourceChangedError extends Error {
@@ -99,7 +119,8 @@ function canonicalChunkMetadata(
 export async function persistKnowledgeBaseChunks(
   input: PersistKnowledgeBaseChunksInput
 ): Promise<PersistKnowledgeBaseChunksResult> {
-  if (input.chunks.length !== input.embeddings.length) {
+  const withVectors = input.embeddings.length > 0
+  if (withVectors && input.chunks.length !== input.embeddings.length) {
     throw new Error(
       `persistKnowledgeBaseChunks: chunks (${input.chunks.length}) and embeddings (${input.embeddings.length}) length mismatch`
     )
@@ -127,6 +148,11 @@ export async function persistKnowledgeBaseChunks(
     throw new Error("Knowledge Base source ownership does not match")
   }
 
+  const store = input.store
+  if (withVectors && !store) {
+    throw new Error("persistKnowledgeBaseChunks: embeddings were given without a vector store")
+  }
+
   const collectionBase =
     input.vectorCollection ?? knowledgeBaseVectorCollectionName(input.knowledgeBaseId)
   const dimension = input.embeddings[0]?.length
@@ -136,22 +162,23 @@ export async function persistKnowledgeBaseChunks(
   let builtGenerationId: string | undefined
   const result = await runGenerationSwap({
     idPrefix: "kbgen",
-    corpusId: `knowledge_base:${input.knowledgeBaseId}:source:${input.sourceId}`,
+    corpusId: knowledgeBaseCorpusId(input.knowledgeBaseId, input.sourceId),
     domain: "kb",
     profileFingerprint:
       input.profileFingerprint ?? `legacy:${input.vectorBackend}:${dimension ?? "none"}`,
     collection: collectionForGeneration,
     prepare: async (collection) => {
-      await ensureCollectionDimensionCompatible(input.store, collection, dimension)
+      if (!withVectors || !store) return
+      await ensureCollectionDimensionCompatible(store, collection, dimension)
       if (dimension !== undefined) {
         try {
-          await input.store.createCollection(collection, { dimension })
+          await store.createCollection(collection, { dimension })
         } catch {
           // Existing collections are valid after the dimension guard above.
         }
       }
     },
-    store: input.store,
+    store,
     contentHash: input.contentHash,
     expectedCount: input.chunks.length,
     expectedDimension: dimension,
@@ -181,17 +208,19 @@ export async function persistKnowledgeBaseChunks(
       return {
         value: rows,
         count: rows.length,
-        documents: rows.map((row, index) => ({
-          id: row.vectorDocId,
-          content: row.contentRedacted,
-          metadata: {
-            knowledgeBaseId: row.knowledgeBaseId,
-            chunkId: row.id,
-            sourceId: row.sourceId,
-            generationId: row.generationId,
-          },
-          embedding: input.embeddings[index],
-        })),
+        documents: withVectors
+          ? rows.map((row, index) => ({
+              id: row.vectorDocId,
+              content: row.contentRedacted,
+              metadata: {
+                knowledgeBaseId: row.knowledgeBaseId,
+                chunkId: row.id,
+                sourceId: row.sourceId,
+                generationId: row.generationId,
+              },
+              embedding: input.embeddings[index],
+            }))
+          : [],
       }
     },
     commit: async (rows, activate) => {

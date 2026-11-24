@@ -5,7 +5,7 @@ description: Native sqlite-vec on desktop, plus five cloud backends — how Cogn
 
 # Vector store
 
-Cognia needs a vector index for the [Employee Digital Twin](../subsystems/employee-twin) RAG path.
+Cognia's retrieval domains (workspace knowledge, agent knowledge bases, the [Employee Digital Twin](../subsystems/employee-twin) and long-term memory) share one vector index, configured once in **Settings → Retrieval** (the `retrieval` module, `lib/retrieval/`).
 The store interface is `packages/vector/src/store.ts`.
 The rest of the app uses this interface without needing to know which backend is active.
 
@@ -22,7 +22,7 @@ The full design rationale is in [ADR-0004](../adr/0004-vector-native-backend).
 | **Chroma**              | Web + Desktop | `chromadb`                                                      |
 | **Milvus**              | Web + Desktop | `@zilliz/milvus2-sdk-node`                                      |
 
-Web mode hides the native option in twin settings (`!isTauri()`); cloud is required.
+The backend picker in **Settings → Retrieval** is desktop-only; in the browser the page says so and sources are searched by keyword.
 
 <Tabs groupId="vector-backend" persist items={["sqlite-vec", "Pinecone", "Qdrant", "Weaviate", "Chroma", "Milvus"]}>
   <Tab value="sqlite-vec">
@@ -33,7 +33,7 @@ Web mode hides the native option in twin settings (`!isTauri()`); cloud is requi
 
   </Tab>
   <Tab value="Pinecone">
-    Managed cloud, fastest setup. Set API key + environment in twin settings.
+    Managed cloud, fastest setup. Set API key + index name (and an optional namespace) in Settings → Retrieval.
     **Note**: latency is dominated by region — pick the one closest to your users.
   </Tab>
   <Tab value="Qdrant">
@@ -53,9 +53,10 @@ Web mode hides the native option in twin settings (`!isTauri()`); cloud is requi
 </Tabs>
 
 <Callout type="info" title="Switching backends">
-  Re-indexing is **manual**. After switching backends, use **Rebuild index** on the "Embedding for
-  this twin" card in the twin workbench Settings tab — dimensions, distance metrics, and metadata
-  schemas may differ.
+  Re-indexing is **automatic**. Saving another backend in Settings → Retrieval changes the profile
+  fingerprint and queues a rebuild of every corpus from its stored originals (see
+  [Rebuild on profile change](#rebuild-on-profile-change)) — dimensions, distance metrics, and
+  metadata schemas may differ.
 </Callout>
 
 ## Why sqlite-vec on desktop
@@ -122,7 +123,7 @@ It returns `(id, score, metadata)` triples sorted by cosine similarity. The scor
 
 ```mermaid
 flowchart TB
-  Caller[Twin runtime / ingest persist]
+  Caller[Retrieval runtime / domain ingest]
   Caller --> Store[packages/vector/src/store.ts<br/>VectorStore interface]
   Store --> Settings{settings.vector.backend}
 
@@ -185,51 +186,45 @@ Each backend has its own implementation; `fromSettings(settings)` reads the user
 
 ## Settings
 
-The user picks their backend in **Settings → Twin → Vector store**:
+The backend is part of the shared retrieval profile in **Settings → Retrieval** (`/settings?section=retrieval`, Capabilities group, after Memory). The section is `components/retrieval/retrieval-settings-section.tsx`, registered by the retrieval module's UI manifest `components/retrieval/module.ui.ts`. It holds four blocks, typed as `RetrievalSettings` in `types/retrieval/settings.ts`:
 
-- Backend (radio: sqlite-vec / Pinecone / Qdrant / Weaviate / Chroma / Milvus). Native is hidden in web mode.
-- Connection details (URL, API key, namespace) for cloud backends.
-- Embedding dimension — must match the chosen embedder's output (default 1536 for OpenAI text-embedding-3-small).
+| Block | Field | What it sets |
+| ----- | ----- | ------------ |
+| Embedding model | `embedding` | Provider, model, key / base URL (Bedrock connection when relevant). Optional: without a ready model every source is indexed and searched by keyword. |
+| Vector store | `storage` | `vectorBackend` plus the chosen backend's connection fields (`components/retrieval/vector-backend-fields.tsx`). Desktop only; native also shows the data folder and a guarded reset. |
+| Rerank | `reranker` | `enabled` and an optional `model` picked from the configured providers (`lib/retrieval/models.ts`). Without a model the key-free lexical scorer runs. |
+| Query expansion | `queryExpansion` | `enabled`, `strategy` (`hyde` / `stepback`) and an optional `model`. Without a model only heuristic synonym expansion runs. |
 
-`readiness.ts` runs a health check on save: a tiny upsert + query round-trip. If it fails, the user sees a clear error and the previous backend stays active.
+The settings are one row of the Dexie `settings` table under the id `retrieval-runtime` (`lib/retrieval/settings-store.ts`), beside the app settings row. Keys never stay in the row: each is written to the `retrieval-runtime` keyring namespace and the row keeps only the reference; a key found inline in a stored row is ignored.
 
-## Re-ingest on backend switch
+**Save and test connection** (`VectorBackendReadiness`) saves the form first, then probes the backend with `verifyVectorBackendReadiness` (`packages/vector/src/readiness.ts`) and shows its state. Saving on desktop also registers the cloud backend's credentials with the Rust registry under a stable id (`retrieval-qdrant`, `retrieval-pinecone`, …; `lib/retrieval/vector-credentials.ts`) and points plugin `ctx.vector` (`stores/vector/vector-store.ts`) at the same backend and embedding model.
 
-Switching backends does **not** automatically migrate. Rebuild each twin's index (**Rebuild index** in the twin workbench Settings tab, `rebuildTwinIndex` in `lib/twin/lifecycle.ts`): it re-runs ingestion of every source against the current backend with the twin's effective embedding. This is the only safe way: dimensions, distance metrics, and metadata schemas may differ.
+## Keyword first
 
-## Per-twin embedding and the index fingerprint
+Every domain's ingest always writes keyword (BM25) rows. Vectors are added only when an embedding model is ready and the vector backend is complete (`buildRetrievalRuntime` in `lib/retrieval/runtime.ts`; ingest takes its deps from `buildRetrievalIngestDeps` in `lib/retrieval/ingest/deps.ts`). Until then `vector` is absent and `vectorUnavailable.reason` says why: `embedding-not-configured`, `incomplete-storage`, or `adapter-unavailable`. Workspace knowledge and knowledge-base imports redact PII only when vectors go to a non-native store (a local `native` backend and a keyword-only index keep the original text); the twin redacts every source at ingest.
 
-Embedding settings belong to the **twin**, not to a character. Every twin inherits the global `TwinRuntimeSettings.embedding` unless its row carries an override:
+Kernel callers reach the vector leg through the `retrieval-runtime` port (`types/modules/ports/retrieval-runtime.ts`: `vectorDeps()`, `embedQuery()`); module code calls `tryBuildRetrievalVectorDeps()` directly. Both return `undefined` while the vector leg is not configured and never throw.
 
-```ts title="types/twin/index.ts"
-export interface TwinEmbeddingOverride {
-  provider: RagEmbeddingProvider
-  model?: string // blank = the catalog default model for that provider
-}
-```
+## Rebuild on profile change
 
-**Precedence** (`resolveTwinEmbeddingConfig` in `lib/twin/runtime/twin-embedding.ts`): `Twin.embedding` first, then the global config. The override stores no secrets. On the global provider it reuses the global key / base URL / Bedrock settings; on another provider it resolves the key from **Settings → Providers** through `resolveEmbeddingApiKey` (the same seam the plugin vector API uses), and a local engine's base URL from its provider settings, falling back to the engine's default localhost port. Memory, project knowledge, and agent knowledge bases are **not** affected: they keep the global model.
+Every index generation records the profile it was built with (`lib/retrieval/fingerprint.ts`):
 
-**Fingerprint.** After an ingest writes chunks, the job worker records on the twin row:
+- `keyword` when the generation holds no vectors;
+- `<backend>:<provider>::<model>` for a vector profile, with `::<dims>` appended once vectors were written.
 
-```ts
-Twin.embeddingIndex = { provider, model, dimensions, fingerprint: `${provider}::${model}::${dimensions}`, builtAt }
-```
+The settings row keeps the fingerprint of the current profile (`indexFingerprint`). A save that changes it (a new embedding model or vector backend) queues one durable `reindex` job per corpus (`enqueueRetrievalReindex` in `lib/retrieval/reindex.ts`), and the page toasts that every index is being rebuilt. The jobs live in the retrieval job queue (`lib/db/retrieval-control.ts`), deduplicated per corpus and fingerprint, so a closed window resumes them and a repeated save queues nothing twice. The `retrieval-reindex` runtime drains them one at a time on desktop and mobile; a job queued for a profile the settings have since left is skipped.
 
-The same fingerprint stamps each source's retrieval generation (`persistChunks`' `profileFingerprint`) instead of the dimension-only `legacy:<backend>:<dim>`. The record is written only when it is true for **every** chunk of the twin (a fresh twin, a full re-ingest, or a rebuild).
+The corpora come from the `retrieval-domain` collection port (`types/modules/ports/retrieval-domain.ts`). Each member lists its corpora and rebuilds one from its stored originals (keyword rows always, vectors when an embedding is configured):
 
-**Retrieval** (`applyTwinContext`):
+| Domain | Member | Corpus |
+| ------ | ------ | ------ |
+| Workspace knowledge | `lib/project-knowledge/retrieval-domain.ts` | one per file: `project:<projectId>:file:<fileId>` |
+| Agent knowledge bases | `lib/knowledge-base/ports/retrieval-domain.ts` | one per source: `knowledge_base:<knowledgeBaseId>:source:<sourceId>` |
+| Digital Twin | `lib/twin/retrieval-domain.ts` | one per twin: `twin:<twinId>` |
 
-- The twin's effective embedding is resolved per turn. When it differs from the shared `deps.embedding` (the global model, also used by memory / KB legs), the query is embedded again with the twin's config and a caller's `precomputedQueryEmbedding` is ignored.
-- When the recorded `embeddingIndex` names another provider/model, the turn degrades with `rebuild-required: …`: twin RAG is skipped, style few-shot falls back to token-overlap scoring, and the chat still runs. Dimension checks stay with the existing guard (`dimension-mismatch: …`).
-- An override without credentials degrades with `twin-embedding-unconfigured: <provider>`.
-- A **legacy** index (no record) keeps the old behaviour — dimension guard only — so a swap between same-dimension models (cohere / mistral / voyage / bedrock are all 1024-dim) is not detected there. The workbench recommends a rebuild for it.
+The twin member calls `rebuildTwinIndex` (`lib/twin/lifecycle.ts`): it cancels the twin's active ingest jobs, drops every collection its chunks point at (plus `cognia_twin_{twinId}`), deletes the chunk rows, resets live sources to `pending`, drops cached style-sample vectors, clears `Twin.embeddingIndex`, and queues one ingest job that the twin worker runs under the current settings. Until it finishes the twin has no index and answers without retrieved context.
 
-**Ingest guard.** An ingest job fails without retry (`rebuild-required: …`) when the recorded model differs from the effective one and chunks from the recorded model would survive the job — two models never share one index. An override without credentials fails the job with `twin-embedding-unconfigured: …`.
-
-**Rebuild** (`rebuildTwinIndex`): pre-flight first (runtime ready — worker enabled, vector store configured — and effective embedding has credentials; nothing is destroyed otherwise), then cancel the twin's active ingest jobs, drop every collection its chunks point at (plus `cognia_twin_{twinId}`), and in one Dexie transaction delete the chunk rows, reset live sources to `pending`, drop cached style-sample vectors, and clear `embeddingIndex`. Finally one ingest job is queued over those sources; the worker embeds them with the effective config and records the new fingerprint. Until it finishes the twin has no index and answers without retrieved context.
-
-The workbench card (`components/twin/twin-embedding-card.tsx`) holds the override picker, the "index built with …" status line, the rebuild-required warning, and the **Rebuild index** button. Other surfaces read the same state through `getTwinEmbeddingStatus(twinId)` in `lib/twin/runtime/twin-embedding-status.ts`.
+**Twin index record.** Ingest still records which model built a twin's vectors in `Twin.embeddingIndex` (`${provider}::${model}::${dimensions}`, `lib/twin/runtime/twin-embedding.ts`), because same-dimension models (cohere / mistral / voyage / bedrock are all 1024-dim) would otherwise return wrong neighbours. When the record names another model than the retrieval embedding, retrieval (`applyTwinContext`) degrades with `rebuild-required: …` (twin RAG skipped, style few-shot falls back to token overlap) and an ingest job that would mix two models fails without retry. The agent editor reads the same state through `getTwinEmbeddingStatus(twinId)` in `lib/twin/runtime/twin-embedding-status.ts`.
 
 ## Performance notes
 
@@ -237,7 +232,7 @@ The workbench card (`components/twin/twin-embedding-card.tsx`) holds the overrid
   type={{
     "Batch size": {
       description:
-        "100 chunks per LLM embed call, 100 rows per backend upsert. Tunable in `lib/twin/ingest/{embed,persist}.ts`.",
+        "64 chunks per embed call by default (`batchSize` in `lib/retrieval/ingest/embed.ts`).",
       type: "tuning",
     },
     "Concurrent ingests": {
@@ -257,10 +252,10 @@ The workbench card (`components/twin/twin-embedding-card.tsx`) holds the overrid
 />
 
 <Callout type="info" title="Don't mix models">
-  Switching the embedding model can switch the vector dimension — rebuild the index before querying.
-  A different dimension is caught by the dimension guard (`packages/vector/src/dimension-guard.ts`)
-  before any write or search. A same-dimension model swap is caught only on twins that recorded an
-  `embeddingIndex` (`rebuild-required`); a legacy index can still return nearest-neighbour garbage.
+  Saving a new embedding model or vector backend queues a rebuild of every corpus, so generations of
+  two profiles never share one index. A different dimension is also caught by the dimension guard
+  (`packages/vector/src/dimension-guard.ts`) before any write or search, and a twin whose recorded
+  `embeddingIndex` names another model is not searched (`rebuild-required`) until its rebuild lands.
 </Callout>
 
 ## Where to start contributing

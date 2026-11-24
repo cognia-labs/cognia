@@ -12,8 +12,8 @@ jest.mock("@/lib/db/knowledge-bases", () => ({
 jest.mock("@/lib/db/retrieval-control", () => ({
   isRetrievalKillSwitchEngaged: jest.fn(async () => false),
 }))
-jest.mock("@/lib/db/twin-runtime-settings", () => ({
-  getTwinRuntimeSettings: jest.fn(async () => ({
+jest.mock("@/lib/retrieval/settings-store", () => ({
+  getRetrievalSettings: jest.fn(async () => ({
     embedding: { provider: "openai", model: "text-embedding-3-small" },
     storage: { vectorBackend: "native" },
   })),

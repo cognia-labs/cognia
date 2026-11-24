@@ -27,11 +27,15 @@ jest.mock("@/lib/memory/run-turn-memory", () => ({ runTurnMemory: jest.fn(async 
 jest.mock("@/lib/memory/runtime/build-deps", () => ({
   tryBuildMemoryDeps: jest.fn(async () => "memory-deps"),
 }))
-jest.mock("@/lib/twin/runtime/build-deps", () => ({
-  tryBuildTwinDeps: jest.fn(async () => "twin-deps"),
-}))
-jest.mock("@/lib/rag/safe-embedding", () => ({
-  generateSafeEmbedding: jest.fn(async () => ({ embedding: [1] })),
+jest.mock("@/lib/modules/ports", () => ({
+  loadPort: jest.fn(async (id: string) =>
+    id === "retrieval-runtime"
+      ? {
+          vectorDeps: jest.fn(async () => "twin-deps"),
+          embedQuery: jest.fn(async () => ({ embedding: [1] })),
+        }
+      : null
+  ),
 }))
 jest.mock("@/lib/ai/generation/utility-client", () => ({
   buildUtilityLlmClient: jest.fn(() => "client"),
@@ -258,7 +262,7 @@ it("never lets a bridge failure escape the room loop", async () => {
 
 it("binds the per-turn AI helpers and the recovery phase", async () => {
   const deps = createProductionRoomDeps()
-  await expect(deps.ai.tryBuildTwinDeps()).resolves.toBe("twin-deps")
+  await expect(deps.ai.tryBuildRetrievalVectorDeps()).resolves.toBe("twin-deps")
   await expect(deps.ai.tryBuildMemoryDeps({}, undefined)).resolves.toBe("memory-deps")
   await expect(
     deps.ai.generateSafeEmbedding("q", { profileId: "p", purpose: "query" } as never)

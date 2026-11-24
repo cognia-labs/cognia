@@ -14,8 +14,15 @@ jest.mock("@/lib/knowledge-base/runtime/apply-agent-knowledge-context", () => ({
   applyAgentKnowledgeContextFromDb: jest.fn(),
 }))
 jest.mock("@/lib/network/proxy-fetch", () => ({ proxyFetch: jest.fn() }))
-jest.mock("@/lib/rag/safe-embedding", () => ({ generateSafeEmbedding: jest.fn() }))
-jest.mock("@/lib/twin/runtime/build-deps", () => ({ tryBuildTwinDeps: jest.fn() }))
+jest.mock("@/lib/retrieval/ingest/embed", () => ({
+  ...jest.requireActual("@/lib/retrieval/ingest/embed"),
+  embedGatedChunks: jest.fn(),
+}))
+jest.mock("@/lib/retrieval/ingest/deps", () => ({
+  ...jest.requireActual("@/lib/retrieval/ingest/deps"),
+  buildRetrievalIngestDeps: jest.fn(),
+}))
+jest.mock("@/lib/retrieval/runtime", () => ({ tryBuildRetrievalVectorDeps: jest.fn() }))
 jest.mock("@/lib/workflow/knowledge/artifacts", () => ({
   openWorkflowKnowledgeArtifact: jest.fn(),
   storeWorkflowKnowledgeArtifact: jest.fn(),
@@ -25,8 +32,9 @@ import { persistKnowledgeBaseChunks } from "@/lib/knowledge-base/ingest/persist"
 import { getKnowledgeBasesByIds, getKnowledgeBaseSourcesByIds } from "@/lib/db/knowledge-bases"
 import { getDb } from "@/lib/db/schema"
 import { applyAgentKnowledgeContextFromDb } from "@/lib/knowledge-base/runtime/apply-agent-knowledge-context"
-import { generateSafeEmbedding } from "@/lib/rag/safe-embedding"
-import { tryBuildTwinDeps } from "@/lib/twin/runtime/build-deps"
+import { EmbeddingPiiLeakError, embedGatedChunks } from "@/lib/retrieval/ingest/embed"
+import { buildRetrievalIngestDeps } from "@/lib/retrieval/ingest/deps"
+import { tryBuildRetrievalVectorDeps } from "@/lib/retrieval/runtime"
 import {
   openWorkflowKnowledgeArtifact,
   storeWorkflowKnowledgeArtifact,
@@ -73,11 +81,18 @@ beforeEach(() => {
   jest
     .mocked(storeWorkflowKnowledgeArtifact)
     .mockResolvedValue({ artifactId: "next", stage: "embedded" } as never)
-  jest.mocked(tryBuildTwinDeps).mockResolvedValue({
+  jest.mocked(tryBuildRetrievalVectorDeps).mockResolvedValue({
     embedding: { provider: "openai", model: "text-embedding-3-small" },
     vectorBackend: "native",
     store: {},
   } as never)
+  jest.mocked(buildRetrievalIngestDeps).mockResolvedValue({
+    vectorBackend: "native",
+    vector: {
+      store: {} as never,
+      embedding: { provider: "openai", model: "text-embedding-3-small", apiKey: "sk" },
+    },
+  })
 })
 
 it("registers every workflow-native knowledge stage", () => {
@@ -225,21 +240,83 @@ it("fails closed when a frozen revision no longer matches the active index", asy
   ).rejects.toThrow("Frozen Knowledge Base revisions are unavailable")
 })
 
-it("embeds every protected chunk through the mandatory safe gateway", async () => {
+it("embeds every protected chunk in one gated batch", async () => {
+  jest.mocked(openWorkflowKnowledgeArtifact).mockResolvedValue({
+    knowledgeBaseId: "kb_1",
+    sourceId: "src_1",
+    fingerprint: "hash",
+    chunks: [chunk, chunk],
+  })
+  jest.mocked(embedGatedChunks).mockResolvedValue({
+    embeddings: [
+      [0.1, 0.2],
+      [0.3, 0.4],
+    ],
+  })
+  await expect(runKnowledgeEmbed(context({ artifactId: "chunked" }))).resolves.toMatchObject({
+    output: { artifactId: "next", vectorCount: 2 },
+  })
+  expect(embedGatedChunks).toHaveBeenCalledTimes(1)
+  expect(embedGatedChunks).toHaveBeenCalledWith(
+    ["Contact [REDACTED]", "Contact [REDACTED]"],
+    expect.objectContaining({ model: "text-embedding-3-small" }),
+    expect.objectContaining({ profileId: "workflow-knowledge:kb_1", vectorBackend: "native" })
+  )
+  expect(storeWorkflowKnowledgeArtifact).toHaveBeenCalledWith(
+    expect.objectContaining({
+      value: expect.objectContaining({
+        embeddingModel: { provider: "openai", model: "text-embedding-3-small" },
+      }),
+    })
+  )
+})
+
+it("passes chunks through unembedded while no embedding is configured", async () => {
   jest.mocked(openWorkflowKnowledgeArtifact).mockResolvedValue({
     knowledgeBaseId: "kb_1",
     sourceId: "src_1",
     fingerprint: "hash",
     chunks: [chunk],
   })
-  jest.mocked(generateSafeEmbedding).mockResolvedValue({ embedding: [0.1, 0.2] } as never)
+  jest.mocked(buildRetrievalIngestDeps).mockResolvedValue({ vectorBackend: "native" })
   await expect(runKnowledgeEmbed(context({ artifactId: "chunked" }))).resolves.toMatchObject({
-    output: { artifactId: "next", vectorCount: 1 },
+    output: { vectorCount: 0 },
   })
-  expect(generateSafeEmbedding).toHaveBeenCalledWith(
-    "Contact [REDACTED]",
-    expect.objectContaining({ purpose: "document", vectorBackend: "native" })
-  )
+  expect(embedGatedChunks).not.toHaveBeenCalled()
+  const stored = jest.mocked(storeWorkflowKnowledgeArtifact).mock.calls[0][0].value as {
+    embeddings: number[][]
+    embeddingModel?: unknown
+  }
+  expect(stored.embeddings).toEqual([])
+  expect(stored.embeddingModel).toBeUndefined()
+})
+
+it("does not retry a batch the PII gate refused", async () => {
+  jest.mocked(openWorkflowKnowledgeArtifact).mockResolvedValue({
+    knowledgeBaseId: "kb_1",
+    sourceId: "src_1",
+    fingerprint: "hash",
+    chunks: [chunk],
+  })
+  jest.mocked(embedGatedChunks).mockRejectedValue(new EmbeddingPiiLeakError(0))
+  await expect(runKnowledgeEmbed(context({ artifactId: "chunked" }))).rejects.toMatchObject({
+    message: expect.stringContaining("still contains PII"),
+  })
+  expect(storeWorkflowKnowledgeArtifact).not.toHaveBeenCalled()
+})
+
+it("indexes a keyword-only artifact without vectors", async () => {
+  jest.mocked(openWorkflowKnowledgeArtifact).mockResolvedValue({
+    knowledgeBaseId: "kb_1",
+    sourceId: "src_1",
+    fingerprint: "hash",
+    chunks: [chunk],
+    embeddings: [],
+    vectorBackend: "native",
+  })
+  await expect(runKnowledgeIndex(context({ artifactId: "embedded" }))).resolves.toMatchObject({
+    output: { vectorCount: 0 },
+  })
 })
 
 it("blocks an index artifact with inconsistent vector dimensions", async () => {
@@ -265,6 +342,7 @@ it("publishes only validated artifacts through the generation swap repository", 
     chunks: [chunk],
     embeddings: [[0.1, 0.2]],
     vectorBackend: "native",
+    embeddingModel: { provider: "openai", model: "text-embedding-3-small" },
     dimensions: 2,
     validated: true,
     originalText: "# Guide\nOriginal",
@@ -285,6 +363,7 @@ it("publishes only validated artifacts through the generation swap repository", 
       sourceId: "src_1",
       contentHash: "hash",
       embeddings: [[0.1, 0.2]],
+      profileFingerprint: "native:openai::text-embedding-3-small::2",
       expectedSourceFingerprint: "hash",
       documentSnapshot: {
         originalText: "# Guide\nOriginal",
@@ -294,6 +373,55 @@ it("publishes only validated artifacts through the generation swap repository", 
       },
     })
   )
+})
+
+it("publishes a keyword-only artifact as keyword rows, without a store", async () => {
+  jest.mocked(openWorkflowKnowledgeArtifact).mockResolvedValue({
+    knowledgeBaseId: "kb_1",
+    sourceId: "src_1",
+    fingerprint: "hash",
+    chunks: [chunk],
+    embeddings: [],
+    vectorBackend: "native",
+    validated: true,
+    originalText: "# Guide\nOriginal",
+    title: "Guide",
+    format: "markdown",
+  })
+  jest.mocked(buildRetrievalIngestDeps).mockResolvedValue({ vectorBackend: "native" })
+  jest.mocked(persistKnowledgeBaseChunks).mockResolvedValue({
+    rows: [{ id: "row_1" }],
+    vectorDocIds: [],
+    generationId: "gen_1",
+  } as never)
+  await expect(runKnowledgePublish(context({ artifactId: "indexed" }))).resolves.toMatchObject({
+    output: { chunkCount: 1 },
+  })
+  expect(persistKnowledgeBaseChunks).toHaveBeenCalledWith(
+    expect.objectContaining({ store: undefined, embeddings: [], profileFingerprint: "keyword" })
+  )
+})
+
+it("refuses to publish vectors once the vector store is gone", async () => {
+  jest.mocked(openWorkflowKnowledgeArtifact).mockResolvedValue({
+    knowledgeBaseId: "kb_1",
+    sourceId: "src_1",
+    fingerprint: "hash",
+    chunks: [chunk],
+    embeddings: [[0.1, 0.2]],
+    vectorBackend: "native",
+    embeddingModel: { provider: "openai", model: "text-embedding-3-small" },
+    dimensions: 2,
+    validated: true,
+    originalText: "# Guide\nOriginal",
+    title: "Guide",
+    format: "markdown",
+  })
+  jest.mocked(buildRetrievalIngestDeps).mockResolvedValue({ vectorBackend: "native" })
+  await expect(runKnowledgePublish(context({ artifactId: "indexed" }))).rejects.toThrow(
+    "vector store changed"
+  )
+  expect(persistKnowledgeBaseChunks).not.toHaveBeenCalled()
 })
 
 it("carries canonical text and navigation through transform and chunk artifacts", async () => {

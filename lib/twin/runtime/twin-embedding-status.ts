@@ -1,11 +1,11 @@
 /**
- * IO half of per-twin embedding: loads the twin row + credentials and answers
- * "what does this twin embed with, and does its index still match?".
+ * IO half of the twin index record: loads the twin row and answers "does this
+ * twin's index still match the retrieval embedding?".
  *
- * The pure rules live in `./twin-embedding`. This module is the single place
- * that reads them against Dexie and the chat-provider settings store, so
- * ingest (`lib/twin/job-worker.ts`), retrieval (`applyTwinContext`), the
- * workbench card and the agent editor all see the same answer.
+ * Every twin embeds with the retrieval embedding (`lib/retrieval/`). The pure
+ * rules live in `./twin-embedding`; this module is the single place that reads
+ * them against Dexie, so ingest (`lib/twin/job-worker.ts`), retrieval
+ * (`applyTwinContext`) and the agent editor all see the same answer.
  *
  * Legacy behaviour: a twin indexed before `Twin.embeddingIndex` existed has no
  * record. It never reports `rebuildRequired`; retrieval keeps relying on the
@@ -16,85 +16,52 @@
 
 import { getTwin, setTwinEmbeddingIndex } from "@/lib/db/twins"
 import { getDb } from "@/lib/db/schema"
-import type {
-  Twin,
-  TwinEmbeddingIndexRecord,
-  TwinEmbeddingOverride,
-  TwinRuntimeEmbeddingSettings,
-} from "@/types/twin"
+import type { Twin, TwinEmbeddingIndexRecord } from "@/types/twin"
 import type { RagEmbeddingProvider } from "@cognia/provider-embedding/embedding-catalog"
 import {
-  TWIN_EMBEDDING_UNCONFIGURED,
   buildTwinEmbeddingIndexRecord,
   describeTwinIndexMismatch,
   expectedTwinEmbeddingDimensions,
-  resolveTwinEmbeddingConfig,
   sameEmbeddingModel,
   twinIndexRebuildRequired,
-  type EmbeddingProviderSettingsMap,
-  type TwinEffectiveEmbedding,
-  type TwinEmbeddingSource,
+  type TwinEmbeddingModelRef,
 } from "./twin-embedding"
 
-export interface TwinEmbeddingPlan extends TwinEffectiveEmbedding {
+export interface TwinEmbeddingPlan {
   twinId: string
-  /** Undefined when the twin row does not exist (the global config applies). */
+  /** The retrieval embedding the twin embeds with; absent when none is configured. */
+  embedding?: TwinEmbeddingModelRef
+  /** Undefined when the twin row does not exist. */
   twin?: Twin
   index?: TwinEmbeddingIndexRecord
+  /** A recorded index names another model than `embedding`. */
   rebuildRequired: boolean
 }
 
 export interface TwinEmbeddingIoDeps {
   getTwin: (twinId: string) => Promise<Twin | undefined>
-  loadProviderSettings: () => Promise<EmbeddingProviderSettingsMap>
 }
 
-async function loadProviderSettingsFromStore(): Promise<EmbeddingProviderSettingsMap> {
-  const { useSettingsStore } = await import("@/stores/settings")
-  return (useSettingsStore.getState().settings?.providerSettings ??
-    {}) as EmbeddingProviderSettingsMap
-}
-
-const defaultIoDeps: TwinEmbeddingIoDeps = {
-  getTwin,
-  loadProviderSettings: loadProviderSettingsFromStore,
-}
-
-/** Provider settings are only needed when the override leaves the global provider. */
-function needsProviderSettings(
-  override: TwinEmbeddingOverride | undefined,
-  global: TwinRuntimeEmbeddingSettings
-): boolean {
-  return Boolean(override && override.provider !== global.provider)
-}
+const defaultIoDeps: TwinEmbeddingIoDeps = { getTwin }
 
 /**
- * Resolve the embedding a twin embeds with right now, plus its recorded index
- * state. `globalEmbedding` is the global twin-runtime embedding with its key
- * already hydrated (the `embedding` of the runtime deps / worker config).
+ * The twin's recorded index state against `embedding`, the retrieval
+ * embedding a turn or a job embeds with (`undefined` when no embedding is
+ * configured: keyword-only ingest never conflicts with a recorded index).
  */
 export async function loadTwinEmbeddingPlan(
   twinId: string,
-  globalEmbedding: TwinRuntimeEmbeddingSettings,
+  embedding: TwinEmbeddingModelRef | undefined,
   deps: TwinEmbeddingIoDeps = defaultIoDeps
 ): Promise<TwinEmbeddingPlan> {
   const twin = await deps.getTwin(twinId)
-  const override = twin?.embedding
-  const providerSettings = needsProviderSettings(override, globalEmbedding)
-    ? await deps.loadProviderSettings()
-    : undefined
-  const effective = resolveTwinEmbeddingConfig({
-    override,
-    global: globalEmbedding,
-    providerSettings,
-  })
   const index = twin?.embeddingIndex
   return {
-    ...effective,
     twinId,
+    ...(embedding ? { embedding } : {}),
     ...(twin ? { twin } : {}),
     ...(index ? { index } : {}),
-    rebuildRequired: twinIndexRebuildRequired(effective.config, index),
+    rebuildRequired: embedding ? twinIndexRebuildRequired(embedding, index) : false,
   }
 }
 
@@ -104,17 +71,6 @@ export class TwinEmbeddingRebuildRequiredError extends Error {
   constructor(message: string) {
     super(message)
     this.name = "TwinEmbeddingRebuildRequiredError"
-  }
-}
-
-/** Thrown by ingest when the twin's effective embedding has no credentials. */
-export class TwinEmbeddingUnconfiguredError extends Error {
-  readonly code = TWIN_EMBEDDING_UNCONFIGURED
-  constructor(provider: RagEmbeddingProvider) {
-    super(
-      `${TWIN_EMBEDDING_UNCONFIGURED}: the twin embeds with "${provider}" but no API key / base URL is configured for it`
-    )
-    this.name = "TwinEmbeddingUnconfiguredError"
   }
 }
 
@@ -141,20 +97,21 @@ export async function countTwinChunksOutsideSources(
 }
 
 /**
- * Ingest pre-flight. Refuses (throws) when the effective config has no
- * credentials, or when the recorded index was built with another model AND
- * chunks from that model would survive this job (sources outside it). A job
- * that replaces every chunk of the twin may proceed: it rebuilds the index.
+ * Ingest pre-flight. Refuses (throws) when the recorded index was built with
+ * another model AND chunks from that model would survive this job (sources
+ * outside it). A job that replaces every chunk of the twin may proceed: it
+ * rebuilds the index. Keyword-only ingest never refuses.
  */
 export async function assertTwinIngestCompatible(
   plan: TwinEmbeddingPlan,
   jobSourceIds: string[]
 ): Promise<void> {
-  if (!plan.credentialsReady) throw new TwinEmbeddingUnconfiguredError(plan.config.provider)
-  if (!plan.rebuildRequired || !plan.index) return
+  if (!plan.embedding || !plan.rebuildRequired || !plan.index) return
   const outside = await countTwinChunksOutsideSources(plan.twinId, jobSourceIds)
   if (outside > 0) {
-    throw new TwinEmbeddingRebuildRequiredError(describeTwinIndexMismatch(plan.config, plan.index))
+    throw new TwinEmbeddingRebuildRequiredError(
+      describeTwinIndexMismatch(plan.embedding, plan.index)
+    )
   }
 }
 
@@ -190,94 +147,89 @@ export async function recordTwinEmbeddingIndexAfterIngest(input: {
   return record
 }
 
-// ─── Read API for the workbench card and the agent editor ───────────────────
+// ─── Read API for the agent editor ──────────────────────────────────────────
 
 export interface TwinEmbeddingStatus {
   twinId: string
-  /** False when no twin row exists for `twinId` (the global config is reported). */
+  /** False when no twin row exists for `twinId`. */
   exists: boolean
-  /** Where the effective embedding comes from. */
-  source: TwinEmbeddingSource
+  /** The retrieval embedding, as configured on the retrieval page. */
   effective: { provider: RagEmbeddingProvider; model: string; expectedDimensions?: number }
-  global: { provider: RagEmbeddingProvider; model: string }
-  override?: TwinEmbeddingOverride
-  /** False when the effective provider is missing its key / base URL. */
-  credentialsReady: boolean
+  /** False when the retrieval embedding is not ready: the twin is searched by keyword only. */
+  vectorReady: boolean
   /** What built the current index, when recorded. */
   index?: TwinEmbeddingIndexRecord
   chunkCount: number
   /** Chunks exist but nothing recorded which model built them. */
   legacyIndex: boolean
-  /** Recorded index model differs from the effective one: twin RAG is skipped. */
+  /** Recorded index model differs from the retrieval embedding: its vectors are not searched. */
   rebuildRequired: boolean
 }
 
-/** Pure status assembly — the workbench card feeds it live-query inputs. */
+/** Pure status assembly. */
 export function computeTwinEmbeddingStatus(input: {
   twinId: string
   twin: Twin | undefined
-  global: TwinRuntimeEmbeddingSettings
-  providerSettings?: EmbeddingProviderSettingsMap
+  embedding: TwinEmbeddingModelRef
+  vectorReady: boolean
   chunkCount: number
 }): TwinEmbeddingStatus {
-  const { twin, global } = input
-  const effective = resolveTwinEmbeddingConfig({
-    override: twin?.embedding,
-    global,
-    providerSettings: input.providerSettings,
-  })
-  const index = twin?.embeddingIndex
-  const expectedDimensions = expectedTwinEmbeddingDimensions(effective.config)
+  const index = input.twin?.embeddingIndex
+  const expectedDimensions = expectedTwinEmbeddingDimensions(input.embedding)
   return {
     twinId: input.twinId,
-    exists: Boolean(twin),
-    source: effective.source,
+    exists: Boolean(input.twin),
     effective: {
-      provider: effective.config.provider,
-      model: effective.config.model,
+      provider: input.embedding.provider,
+      model: input.embedding.model,
       ...(expectedDimensions !== undefined ? { expectedDimensions } : {}),
     },
-    global: { provider: global.provider, model: global.model },
-    ...(twin?.embedding ? { override: twin.embedding } : {}),
-    credentialsReady: effective.credentialsReady,
+    vectorReady: input.vectorReady,
     ...(index ? { index } : {}),
     chunkCount: input.chunkCount,
     legacyIndex: !index && input.chunkCount > 0,
-    rebuildRequired: twinIndexRebuildRequired(effective.config, index),
+    rebuildRequired: input.vectorReady && twinIndexRebuildRequired(input.embedding, index),
   }
 }
 
 export interface TwinEmbeddingStatusDeps extends TwinEmbeddingIoDeps {
-  getGlobalEmbedding: () => Promise<TwinRuntimeEmbeddingSettings>
+  getRetrievalEmbedding: () => Promise<{ embedding: TwinEmbeddingModelRef; vectorReady: boolean }>
   countChunks: (twinId: string) => Promise<number>
 }
 
 const defaultStatusDeps: TwinEmbeddingStatusDeps = {
   ...defaultIoDeps,
-  // Lazy: the runtime-settings module pulls in the keyring + vector store, and
-  // this file is also imported by the retrieval path, which never needs it.
-  getGlobalEmbedding: async () => {
-    const { getTwinRuntimeSettings } = await import("@/lib/db/twin-runtime-settings")
-    return (await getTwinRuntimeSettings()).embedding
+  // Lazy: the settings row pulls in the keyring, and this file is also
+  // imported by the retrieval path, which never needs it.
+  getRetrievalEmbedding: async () => {
+    const [{ getRetrievalSettings }, { isRetrievalEmbeddingReady }] = await Promise.all([
+      import("@/lib/retrieval/settings-store"),
+      import("@/lib/retrieval/embedding-readiness"),
+    ])
+    const { embedding } = await getRetrievalSettings()
+    return { embedding, vectorReady: isRetrievalEmbeddingReady(embedding) }
   },
   countChunks: (twinId) => getDb().twinChunks.where("twinId").equals(twinId).count(),
 }
 
 /**
- * The bound twin's effective embedding + index status for a given twinId.
+ * The bound twin's index status against the retrieval embedding.
  * Intended for surfaces outside the twin workbench (e.g. the agent editor).
  */
 export async function getTwinEmbeddingStatus(
   twinId: string,
   deps: TwinEmbeddingStatusDeps = defaultStatusDeps
 ): Promise<TwinEmbeddingStatus> {
-  const [twin, global, chunkCount] = await Promise.all([
+  const [twin, retrieval, chunkCount] = await Promise.all([
     deps.getTwin(twinId),
-    deps.getGlobalEmbedding(),
+    deps.getRetrievalEmbedding(),
     deps.countChunks(twinId),
   ])
-  const providerSettings = needsProviderSettings(twin?.embedding, global)
-    ? await deps.loadProviderSettings()
-    : undefined
-  return computeTwinEmbeddingStatus({ twinId, twin, global, providerSettings, chunkCount })
+  return computeTwinEmbeddingStatus({
+    twinId,
+    twin,
+    embedding: retrieval.embedding,
+    vectorReady: retrieval.vectorReady,
+    chunkCount,
+  })
 }

@@ -11,11 +11,11 @@
 import { createTwinJob, type TwinJobDraft } from "@/lib/db/twin-jobs"
 import type { TwinJob } from "@/types/twin"
 
-export type { RawSource, ParsedSource } from "./parse"
+export type { RawSource, ParsedSource } from "@/lib/retrieval/ingest/parse"
 export type { PersistInput, PersistResult } from "./persist"
-export type { EmbeddingConfig, EmbeddingResult } from "./embed"
-export type { PreparedChunk, ChunkInput } from "./chunk"
-export type { DispatchResult } from "./dispatch"
+export type { EmbeddingConfig, EmbeddingResult } from "@/lib/retrieval/ingest/embed"
+export type { PreparedChunk, ChunkInput } from "@/lib/retrieval/ingest/chunk"
+export type { DispatchResult } from "@/lib/retrieval/ingest/dispatch"
 export type { RunIngestInput, RunIngestResult } from "./job-runner"
 
 export {
@@ -24,14 +24,14 @@ export {
   dispatchSource,
   listSupportedExtensions,
   listSupportedFormats,
-} from "./dispatch"
+} from "@/lib/retrieval/ingest/dispatch"
 export { hasNoLeakingPii, redactText, unredactText } from "@cognia/redact"
 export type { RedactionRecord, RedactionResult, PiiKind } from "@cognia/redact"
-export { prepareChunks } from "./chunk"
-export { embedRedactedChunks } from "./embed"
+export { prepareChunks } from "@/lib/retrieval/ingest/chunk"
+export { embedRedactedChunks } from "@/lib/retrieval/ingest/embed"
 export { persistChunks, vectorCollectionName } from "./persist"
 export { runIngestJob } from "./job-runner"
-export { parseSource } from "./parse"
+export { parseSource } from "@/lib/retrieval/ingest/parse"
 export { registerTwinSource, type RegisterTwinSourceResult } from "./source-registration"
 
 /**

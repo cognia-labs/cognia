@@ -17,4 +17,13 @@ describe("the knowledge-base manifest", () => {
     const { contributions } = await knowledgeBaseModule.context!.load()
     expect(contributions.map((contribution) => contribution.id)).toEqual(["reader", "retrieval"])
   })
+
+  it("is a retrieval domain, so a retrieval profile change rebuilds its corpora", async () => {
+    const entry = knowledgeBaseModule.provides?.find(
+      (provided) => provided.port === "retrieval-domain"
+    )
+    expect(entry).toBeDefined()
+    const { port } = (await entry!.load()) as { port: { domain: string } }
+    expect(port.domain).toBe("kb")
+  })
 })

@@ -37,7 +37,7 @@ describe("RetrievalModeAlert", () => {
     expect(onEnableHybrid).toHaveBeenCalledTimes(1)
   })
 
-  it("links to /twin where the shared embedding and vector backend is configured (G6)", () => {
+  it("links to the retrieval settings, where the shared embedding and vector backend is configured", () => {
     render(
       <RetrievalModeAlert
         mode={{ kind: "bm25", reason: "no_backend" }}
@@ -47,7 +47,7 @@ describe("RetrievalModeAlert", () => {
     )
     expect(screen.getByRole("link", { name: /Configure embeddings/i })).toHaveAttribute(
       "href",
-      "/twin"
+      "/settings?section=retrieval"
     )
   })
 

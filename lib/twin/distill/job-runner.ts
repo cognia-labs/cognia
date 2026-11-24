@@ -21,7 +21,7 @@ import {
 } from "@/lib/db/twin-profile"
 import { generateEmbedding } from "@cognia/vector/embedding"
 import type { TwinDraft, TwinJob } from "@/types/twin"
-import type { EmbeddingConfig } from "@/lib/twin/ingest/embed"
+import type { EmbeddingConfig } from "@/lib/retrieval/ingest/embed"
 import type { LlmClient, LlmUsageSnapshot } from "./llm"
 import { runOrchestrator } from "./orchestrator"
 import { throwIfTwinJobInterrupted } from "@/lib/twin/job-control"

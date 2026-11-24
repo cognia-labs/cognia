@@ -29,7 +29,7 @@ import type { SteerEntry, ChatStatus } from "@/stores/chat"
 import type { SteerDrainReferences } from "@/lib/execution/steer-queue"
 import type { MemberStatus } from "@/stores/ui"
 import type { ApplyMemoryContextDeps } from "@/lib/memory/runtime/apply-memory-context"
-import type { TwinDepsForBuild } from "@/lib/twin/runtime/build-deps"
+import type { TwinRuntimeDepsForBuild as TwinDepsForBuild } from "@/lib/claude/build-options"
 import type { BuildOptionsContext } from "@/lib/claude/build-options"
 import type { ApproveToolAttribution } from "@/lib/ai/agent/execution/sidecar-client"
 import type { CogniaDiagnostic } from "@cognia/diagnostics"
@@ -119,7 +119,7 @@ export interface RoomRunnerAi {
   preparePersonalHistory: typeof preparePersonalHistory
   preparePersonalDerivedHistory: typeof preparePersonalDerivedHistory
   resolveSendOptions: (ctx: BuildOptionsContext) => Promise<SendOptions>
-  tryBuildTwinDeps: () => Promise<TwinDepsForBuild | undefined>
+  tryBuildRetrievalVectorDeps: () => Promise<TwinDepsForBuild | undefined>
   tryBuildMemoryDeps: (
     config: unknown,
     twin: TwinDepsForBuild | undefined

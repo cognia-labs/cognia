@@ -19,8 +19,8 @@ jest.mock("@/lib/db/settings", () => ({
 jest.mock("@/lib/claude/build-options", () => ({
   resolveSendOptions: jest.fn(async () => ({ resolved: true })),
 }))
-jest.mock("@/lib/twin/runtime/build-deps", () => ({
-  tryBuildTwinDeps: jest.fn(async () => ({ store: { provider: "test" } })),
+jest.mock("@/lib/retrieval/runtime", () => ({
+  tryBuildRetrievalVectorDeps: jest.fn(async () => ({ store: { provider: "test" } })),
 }))
 jest.mock("@/lib/ai/agent/execution/run-and-capture", () => ({
   runAndCaptureAssistantReply: jest.fn(async () => ({ text: "captured reply", messageId: "m1" })),

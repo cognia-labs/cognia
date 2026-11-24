@@ -5,7 +5,7 @@
  *   ② parse                     — `parse.ts`
  *   ③ redact (PII)              — `redact.ts`
  *   ④ chunk                     — `chunk.ts`
- *   ⑤ embed                     — `embed.ts`
+ *   ⑤ embed (when configured)   — `embed.ts`
  *   ⑥ persist                   — `persist.ts`
  *   ⑦ finalise                  — `finalizeIngestRun` below
  *
@@ -21,11 +21,11 @@ import { ensureTwinProfile, setTwinProfile } from "@/lib/db/twin-profile"
 import { updateJobProgress } from "@/lib/db/twin-jobs"
 import type { IVectorStore } from "@cognia/vector/store"
 import type { TwinJob, TwinSource, VectorBackend } from "@/types/twin"
-import { type EmbeddingConfig, embedRedactedChunks } from "./embed"
-import { parseSource, type RawSource } from "./parse"
-import { runTwinPdfOcrWithProvenance } from "./ocr-fallback"
+import { type EmbeddingConfig, embedRedactedChunks } from "@/lib/retrieval/ingest/embed"
+import { parseSource, type RawSource } from "@/lib/retrieval/ingest/parse"
+import { runTwinPdfOcrWithProvenance } from "@/lib/retrieval/ingest/ocr-fallback"
 import { persistChunks, vectorCollectionName } from "./persist"
-import { prepareChunks } from "./chunk"
+import { prepareChunks } from "@/lib/retrieval/ingest/chunk"
 import {
   redactText,
   translateOffsetsThroughRedaction,
@@ -33,7 +33,7 @@ import {
 } from "@cognia/redact"
 import { encryptRedactionMap } from "./redaction-key"
 import { throwIfTwinJobInterrupted } from "@/lib/twin/job-control"
-import { twinEmbeddingFingerprint } from "@/lib/twin/runtime/twin-embedding"
+import { generationProfileFingerprint } from "@/lib/retrieval/fingerprint"
 
 export interface RunIngestInput {
   job: TwinJob
@@ -43,9 +43,14 @@ export interface RunIngestInput {
    * so the runner has no IO of its own.
    */
   rawSources: RawSource[]
-  embedding: EmbeddingConfig
+  /**
+   * The retrieval embedding. Absent when none is configured: the sources are
+   * indexed by keyword only (ADR-0115 §12.4).
+   */
+  embedding?: EmbeddingConfig
   vectorBackend: VectorBackend
-  store: IVectorStore
+  /** The vector store; absent for keyword-only ingest without a configured backend. */
+  store?: IVectorStore
   /** Optional override; defaults to `cognia_twin_{twinId}`. */
   vectorCollection?: string
   /** Hints fed to the redactor (per-source speakers / authors / …). */
@@ -90,7 +95,7 @@ export interface RunIngestResult {
 const TOTAL_STAGES = 6 // route+parse counted as one progress step
 
 // Speaker labels the chat importers emit for non-human roles (see
-// `lib/twin/importers/chat-export/*`). Feeding these to the redactor would
+// `lib/retrieval/ingest/importers/chat-export/*`). Feeding these to the redactor would
 // replace the literal words "User"/"System"/… throughout the transcript with
 // NAME placeholders, corrupting the embeddable text — so they are dropped.
 const GENERIC_SPEAKER_LABELS = new Set([
@@ -308,7 +313,8 @@ export async function runIngestJob(input: RunIngestInput): Promise<RunIngestResu
         content: parsed.originalText.slice(c.charStart, c.charEnd),
       }))
 
-      // Stage 5 — embed.
+      // Stage 5 — embed, when an embedding is configured. Without one the
+      // chunks are indexed by keyword only.
       await progress(
         job.id,
         `embedding:${raw.filename}`,
@@ -316,7 +322,7 @@ export async function runIngestJob(input: RunIngestInput): Promise<RunIngestResu
         input.signal
       )
       const embeddingResult =
-        enriched.length > 0
+        embedding && enriched.length > 0
           ? await embedRedactedChunks(
               enriched.map((c) => c.contentRedacted),
               embedding,
@@ -332,9 +338,9 @@ export async function runIngestJob(input: RunIngestInput): Promise<RunIngestResu
         (stageBase + 5) / TOTAL_STAGES,
         input.signal
       )
-      // The generation is stamped with the embedding that produced it
-      // (`provider::model::dimensions`) instead of the dimension-only legacy
-      // fingerprint, so a same-dimension model swap is visible in the record.
+      // The generation is stamped with the retrieval profile that produced it
+      // (`keyword`, or backend + model + dimensions), so a same-dimension
+      // model swap is visible in the record.
       const dimensions = embeddingResult.embeddings[0]?.length
       const persisted = await persistChunks({
         twinId: job.twinId,
@@ -359,11 +365,7 @@ export async function runIngestJob(input: RunIngestInput): Promise<RunIngestResu
         },
         chunks: enriched,
         embeddings: embeddingResult.embeddings,
-        profileFingerprint: twinEmbeddingFingerprint({
-          provider: embedding.provider,
-          model: embedding.model,
-          dimensions,
-        }),
+        profileFingerprint: generationProfileFingerprint({ vectorBackend, embedding, dimensions }),
       })
       totalChunks += persisted.rows.length
       if (dimensions !== undefined) embeddingDimensions = dimensions

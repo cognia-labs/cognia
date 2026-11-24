@@ -10,11 +10,14 @@
  * The store stays side-effect-free: this controller is driven from a zustand
  * subscription in `components/shell/project-kb-worker-initializer.tsx`, not from
  * inside the store mutations. All work is best-effort and never throws.
+ *
+ * Keyword-first (ADR-0115 §12.4): files are always ingested; their chunks are
+ * embedded only while the retrieval settings have a ready embedding.
  */
 
 import type { Project } from "@/types"
 import { hashKnowledgeFile, ingestKnowledgeFile } from "./ingest/ingest-file"
-import { tryBuildProjectKnowledgeDeps } from "./runtime/build-deps"
+import { buildRetrievalIngestDeps, ingestStoreOf } from "@/lib/retrieval/ingest/deps"
 import { deleteProjectChunksByFile, listProjectChunksByFile } from "@/lib/db/project-chunks"
 import { projectVectorCollectionName } from "./ingest/persist"
 
@@ -98,8 +101,7 @@ export function createProjectKnowledgeIngestController(): ProjectKnowledgeIngest
     file: Project["knowledgeBase"][number],
     skipUnchanged: boolean
   ): Promise<void> => {
-    const deps = await tryBuildProjectKnowledgeDeps()
-    if (!deps) return
+    const deps = await buildRetrievalIngestDeps()
     await ingestKnowledgeFile({ projectId, file, deps, skipUnchanged })
   }
 
@@ -109,9 +111,9 @@ export function createProjectKnowledgeIngestController(): ProjectKnowledgeIngest
       const existing = await listProjectChunksByFile(projectId, fileId)
       const vectorIds = existing.map((c) => c.vectorDocId).filter(Boolean)
       if (vectorIds.length > 0) {
-        const deps = await tryBuildProjectKnowledgeDeps()
-        if (deps?.store?.deleteDocuments) {
-          await deps.store.deleteDocuments(projectVectorCollectionName(projectId), vectorIds)
+        const store = ingestStoreOf(await buildRetrievalIngestDeps())
+        if (store?.deleteDocuments) {
+          await store.deleteDocuments(projectVectorCollectionName(projectId), vectorIds)
         }
       }
     } catch {

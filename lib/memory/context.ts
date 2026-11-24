@@ -69,9 +69,10 @@ async function memoryInputs(ctx: ContextTurnContext) {
     agentPolicy: ctx.agent?.memoryPolicy,
     projectPolicy: readProjectMemoryPolicy(project),
   })
-  const shareTwinQueryEmbedding =
-    (config.embeddingSource ?? "twin") !== "custom" && Boolean(ctx.query.embedding)
-  return { deps, query, config, policy, scope, projectId, shareTwinQueryEmbedding }
+  // Every retrieval domain embeds with the one retrieval model, so the query
+  // vector the turn already computed is memory's too.
+  const shareQueryEmbedding = Boolean(ctx.query.embedding)
+  return { deps, query, config, policy, scope, projectId, shareQueryEmbedding }
 }
 
 export const contributions: readonly ContextContribution[] = [
@@ -83,7 +84,7 @@ export const contributions: readonly ContextContribution[] = [
     produce: async (ctx) => {
       const inputs = await memoryInputs(ctx)
       if (!inputs) return null
-      const { deps, query, config, policy, scope, projectId, shareTwinQueryEmbedding } = inputs
+      const { deps, query, config, policy, scope, projectId, shareQueryEmbedding } = inputs
       await import("@/lib/db/memory-governance")
         .then(({ appendMemoryAuditEvent }) =>
           appendMemoryAuditEvent({
@@ -124,9 +125,7 @@ export const contributions: readonly ContextContribution[] = [
         recencyHalfLifeDays: config.decayHalfLifeDays,
         // Reuse the turn's query embedding only when memory shares Twin's
         // embedding model; dedicated custom memory embedders compute their own.
-        ...(shareTwinQueryEmbedding
-          ? { precomputedQueryEmbedding: [...ctx.query.embedding!] }
-          : {}),
+        ...(shareQueryEmbedding ? { precomputedQueryEmbedding: [...ctx.query.embedding!] } : {}),
         deps: scopedDeps,
       })
       if (result.systemPromptSection?.trim())
@@ -167,7 +166,7 @@ export const contributions: readonly ContextContribution[] = [
     produce: async (ctx) => {
       const inputs = await memoryInputs(ctx)
       if (!inputs) return null
-      const { deps, query, config, policy, scope, projectId, shareTwinQueryEmbedding } = inputs
+      const { deps, query, config, policy, scope, projectId, shareQueryEmbedding } = inputs
       const { evaluateProjectRecallGate } = await import("@cognia/memory/runtime/recall-gate")
       const gate = evaluateProjectRecallGate({
         userMessage: query,
@@ -199,9 +198,7 @@ export const contributions: readonly ContextContribution[] = [
         maxTokens: limit,
         enableQueryExpansion: config.enableQueryExpansion,
         recencyHalfLifeDays: config.decayHalfLifeDays,
-        ...(shareTwinQueryEmbedding
-          ? { precomputedQueryEmbedding: [...ctx.query.embedding!] }
-          : {}),
+        ...(shareQueryEmbedding ? { precomputedQueryEmbedding: [...ctx.query.embedding!] } : {}),
         deps,
       })
       if (result.systemPromptSection?.trim())

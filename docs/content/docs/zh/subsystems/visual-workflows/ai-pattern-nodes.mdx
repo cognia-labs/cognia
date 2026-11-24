@@ -84,12 +84,12 @@ flowchart TD
 
 ## Twin 注入
 
-AI prompt 路径可经由 `lib/workflow/nodes/shared/twin-injector.ts:40` 的 `injectTwinContext(input)` 注入员工 twin 上下文（文件共 118 行）。该辅助函数由 AI prompt 路径与 connector 外发共享，并被设计为**从不抛错**——它静默降级：
+AI prompt 路径可经由 `lib/workflow/nodes/shared/twin-injector.ts:41` 的 `injectTwinContext(input)` 注入员工 twin 上下文（文件共 123 行）。该辅助函数由 AI prompt 路径与 connector 外发共享，并被设计为**从不抛错**——它静默降级：
 
 | 步骤 | 行为 |
 | --- | --- |
 | 解析 character | 若无 `twinId`，原样返回基础 `systemPrompt` |
-| `tryBuildTwinDeps` | 若 twin 未配置，原样返回基础值 |
+| `tryBuildRetrievalVectorDeps` | 若未配置嵌入模型 / 向量库（「设置 → 检索」），原样返回基础值 |
 | embed + RAG | 检索 twin 记忆，再由 `applyTwinContext` 构建 4 段式 system prompt |
 | 记录 | 追加到 M6 inject-log 环形缓冲 |
 | 返回 | `{ systemPrompt, applied, degradedReason? }` |

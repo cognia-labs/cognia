@@ -181,7 +181,7 @@ const chunks = await ctx.agent.context.queryTwinMemory(characterId, "q")  // twi
 
 - **上下文提供器**贡献环境文本，追加到插件发起的每次运行的系统提示（与通道无关；抛错的提供器被跳过）。
 - **`readSharedMemory(teamId)`** 返回团队共享记忆黑板的 ACL 可读 operator 视图（受 `agent:shared-memory:read` 把关）。
-- **`queryTwinMemory(characterId, query)`** 对员工数字分身做 RAG 检索，复用 `tryBuildTwinDeps` + `applyTwinContext`（PII 在摄取期已审过）；未绑定/不可用时降级为 `[]`（受 `twin:read` 把关）。
+- **`queryTwinMemory(characterId, query)`** 对员工数字分身做 RAG 检索，复用共享的检索向量通路（`loadPort("retrieval-runtime")` → `vectorDeps()`）+ `applyTwinContext`（PII 在摄取期已审过）；未绑定，或「设置 → 检索」未配置嵌入模型 / 向量库时降级为 `[]`（受 `twin:read` 把关）。
 
 ## 健壮性（Package F）
 

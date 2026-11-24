@@ -14,8 +14,8 @@ import { startAgentEngine } from "@/lib/execution/launch-child-run"
 
 async function twinSystemPrompt(input: TwinAnswerInput): Promise<string | undefined> {
   try {
-    const { tryBuildTwinDeps } = await import("@/lib/twin/runtime/build-deps")
-    const twinDeps = await tryBuildTwinDeps()
+    const { tryBuildRetrievalVectorDeps } = await import("@/lib/retrieval/runtime")
+    const twinDeps = await tryBuildRetrievalVectorDeps()
     if (!twinDeps) return input.systemPrompt
     const [{ applyTeammateTwinContext }, { getTwin }] = await Promise.all([
       import("../teammate/twin-context"),

@@ -11,9 +11,9 @@ jest.mock("@/lib/db/characters", () => ({
   getCharacter: (...args: unknown[]) => getCharacterMock(...args),
 }))
 
-const tryBuildTwinDepsMock = jest.fn()
-jest.mock("@/lib/twin/runtime/build-deps", () => ({
-  tryBuildTwinDeps: (...args: unknown[]) => tryBuildTwinDepsMock(...args),
+const tryBuildRetrievalVectorDepsMock = jest.fn()
+jest.mock("@/lib/retrieval/runtime", () => ({
+  tryBuildRetrievalVectorDeps: (...args: unknown[]) => tryBuildRetrievalVectorDepsMock(...args),
 }))
 
 const applyTwinContextMock = jest.fn()
@@ -36,7 +36,7 @@ async function twinContextGet(payload: Record<string, unknown>) {
 
 beforeEach(() => {
   getCharacterMock.mockReset()
-  tryBuildTwinDepsMock.mockReset()
+  tryBuildRetrievalVectorDepsMock.mockReset()
   applyTwinContextMock.mockReset()
 })
 
@@ -57,7 +57,7 @@ describe("twinContextGet", () => {
       sources: [],
     })
     expect(out.applied).toBeUndefined()
-    expect(tryBuildTwinDepsMock).not.toHaveBeenCalled()
+    expect(tryBuildRetrievalVectorDepsMock).not.toHaveBeenCalled()
     expect(applyTwinContextMock).not.toHaveBeenCalled()
   })
   it("validates message and characterId", async () => {
@@ -69,12 +69,12 @@ describe("twinContextGet", () => {
     getCharacterMock.mockResolvedValue({ id: "c1" })
     const out = await twinContextGet({ characterId: "c1", message: "hi" })
     expect(out).toEqual({ ok: true, degraded: false, sources: [], styleSampleCount: 0 })
-    expect(tryBuildTwinDepsMock).not.toHaveBeenCalled()
+    expect(tryBuildRetrievalVectorDepsMock).not.toHaveBeenCalled()
   })
 
   it("degrades honestly when the twin runtime is not configured", async () => {
     getCharacterMock.mockResolvedValue({ id: "c1", twinId: "tw1" })
-    tryBuildTwinDepsMock.mockResolvedValue(undefined)
+    tryBuildRetrievalVectorDepsMock.mockResolvedValue(undefined)
     const out = await twinContextGet({ characterId: "c1", message: "hi" })
     expect(out.ok).toBe(true)
     expect(out.degraded).toBe(true)
@@ -83,7 +83,7 @@ describe("twinContextGet", () => {
 
   it("projects the applied prompt + segments and strips chunk content", async () => {
     getCharacterMock.mockResolvedValue({ id: "c1", twinId: "tw1" })
-    tryBuildTwinDepsMock.mockResolvedValue({ embedding: {}, store: {} })
+    tryBuildRetrievalVectorDepsMock.mockResolvedValue({ embedding: {}, store: {} })
     applyTwinContextMock.mockResolvedValue({
       applied: {
         systemPrompt: "TWIN PROMPT",

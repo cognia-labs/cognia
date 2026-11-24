@@ -530,8 +530,11 @@ export async function buildAgentBoundContext(
   const hasKnowledge = (character.knowledgeBaseIds?.length ?? 0) > 0 || grantKnowledge.length > 0
   const hasTwin = Boolean(character.twinId)
   if (!prompt.trim() || (!hasKnowledge && !hasTwin)) return {}
-  const { tryBuildTwinDeps } = await import("@/lib/twin/runtime/build-deps")
-  const deps = await tryBuildTwinDeps().catch(() => undefined)
+  // The shared retrieval adapters, through the port the retrieval module provides.
+  const { loadPort } = await import("@/lib/modules/ports")
+  const deps = await loadPort("retrieval-runtime")
+    .then((retrieval) => retrieval?.vectorDeps())
+    .catch(() => undefined)
   if (!deps) return hasKnowledge ? { projectKnowledgeUserMessage: prompt } : {}
   return {
     ...(hasKnowledge ? { projectKnowledgeDeps: deps, projectKnowledgeUserMessage: prompt } : {}),

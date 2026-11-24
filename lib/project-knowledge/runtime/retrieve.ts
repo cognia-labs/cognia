@@ -18,7 +18,7 @@
  * exactly what it was.
  */
 
-import { generateSafeEmbedding } from "@/lib/rag/safe-embedding"
+import { generateSafeEmbedding } from "@/lib/retrieval/safe-embedding"
 import type { RagEmbeddingProvider } from "@cognia/provider-embedding/embedding-catalog"
 import {
   ensureCollectionDimensionCompatible,
@@ -33,7 +33,7 @@ import type { LanguageModel } from "ai"
 import { resolveLedgeredGenerationSeam } from "@/lib/ai/ledgered-generation-seam"
 import { currentRouterFusionGateSettings } from "@/lib/router-fusion/gate/current-settings"
 import { routerFusionGate } from "@/lib/router-fusion/gate/feature-gate"
-import { rerank, type RerankCandidate } from "@/lib/twin/runtime/reranker"
+import { rerank, type RerankCandidate } from "@/lib/retrieval/rerank"
 import { filterByGrade } from "@/lib/ai/retrieval/corrective-filter"
 import { hasNoLeakingPii } from "@cognia/redact"
 import type { ProjectChunk } from "@/types/project-knowledge"
@@ -61,11 +61,10 @@ export interface ProjectKnowledgeRuntimeDeps {
   }
   /**
    * Optional LLM query expansion (HyDE / step-back). `providerId` is the app
-   * provider the model was built from, for the ledger's pricing; when a builder
-   * does not set it, the twin's distill LLM settings (which the twin deps build
-   * this model from) are read — only while the ledger surface is on.
+   * provider the model was built from (the retrieval settings' pick), which
+   * the ledger prices the call by.
    */
-  expansion?: { model: LanguageModel; strategy: "hyde" | "stepback"; providerId?: string }
+  expansion?: { model: LanguageModel; strategy: "hyde" | "stepback"; providerId: string }
   /** Override the collection name. Defaults to `cognia_project_{projectId}`. */
   vectorCollection?: string
   vectorBackend?: "qdrant" | "pinecone" | "milvus" | "weaviate" | "chroma" | "native"
@@ -126,17 +125,11 @@ async function expansionGenerationSeam(
     resolveBinding: async () => ({
       origin: "utility",
       featureId: PROJECT_KNOWLEDGE_EXPANSION_FEATURE,
-      providerId: expansion.providerId ?? (await twinDistillProviderId()),
+      providerId: expansion.providerId,
       // The project is the workspace: its data-class policy applies (D30).
       workspaceId: projectId,
     }),
   })
-}
-
-/** The twin's distill LLM provider — the one `tryBuildTwinDeps` built the expansion model from. */
-async function twinDistillProviderId(): Promise<string> {
-  const { getTwinRuntimeSettings } = await import("@/lib/db/twin-runtime-settings")
-  return (await getTwinRuntimeSettings()).llm.provider
 }
 
 export async function retrieveProjectChunks(

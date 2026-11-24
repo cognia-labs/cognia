@@ -33,7 +33,7 @@ import {
   listKnowledgeBaseSources,
 } from "@/lib/db/knowledge-bases"
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
-import { tryBuildProjectKnowledgeDeps } from "@/lib/project-knowledge/runtime/build-deps"
+import { buildRetrievalIngestDeps } from "@/lib/retrieval/ingest/deps"
 import {
   BINARY_TWIN_FORMATS,
   detectSourceFormat,
@@ -155,11 +155,7 @@ export function KnowledgeBaseManager({ knowledgeBases }: { knowledgeBases: Knowl
   }, [jobs])
 
   const ingest = async (sourceId: string) => {
-    const deps = await tryBuildProjectKnowledgeDeps()
-    if (!deps) {
-      throw new Error(t("backendUnavailable"))
-    }
-    await ingestKnowledgeBaseSource({ sourceId, deps })
+    await ingestKnowledgeBaseSource({ sourceId, deps: await buildRetrievalIngestDeps() })
   }
 
   const addManualSource = async () => {
@@ -225,9 +221,10 @@ export function KnowledgeBaseManager({ knowledgeBases }: { knowledgeBases: Knowl
     setBusy(true)
     try {
       if (source.errorCode === "embedding_dimension_mismatch") {
-        const deps = await tryBuildProjectKnowledgeDeps()
-        if (!deps) throw new Error(t("backendUnavailable"))
-        const result = await rebuildKnowledgeBaseIndex(source.knowledgeBaseId, deps)
+        const result = await rebuildKnowledgeBaseIndex(
+          source.knowledgeBaseId,
+          await buildRetrievalIngestDeps()
+        )
         if (result.failedSourceIds.length > 0) {
           throw new Error(t("rebuildPartial", { count: result.failedSourceIds.length }))
         }
@@ -246,8 +243,7 @@ export function KnowledgeBaseManager({ knowledgeBases }: { knowledgeBases: Knowl
   const remove = async (sourceId: string) => {
     setBusy(true)
     try {
-      const deps = await tryBuildProjectKnowledgeDeps()
-      await removeKnowledgeBaseSource(sourceId, deps)
+      await removeKnowledgeBaseSource(sourceId, await buildRetrievalIngestDeps())
       toast.success(t("removed"))
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error))

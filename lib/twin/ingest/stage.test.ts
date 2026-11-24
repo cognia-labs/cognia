@@ -45,22 +45,40 @@ jest.mock("@/lib/twin/ingest/lark-doc-fetcher", () => ({
 jest.mock("@cognia/document/document-processor", () => ({
   processDocumentAsync: jest.fn(),
 }))
-jest.mock("@/lib/twin/importers", () => ({
-  ...jest.requireActual("@/lib/twin/importers"),
+// Shape checkers + parsers are controllable so each importer switch arm is
+// testable without a full fixture per platform. Slack keeps the real parser
+// (its detection is a regex inside stage.ts, not a shape checker).
+jest.mock("@/lib/retrieval/ingest/importers/code-repo/git-repo", () => ({
+  ...jest.requireActual("@/lib/retrieval/ingest/importers/code-repo/git-repo"),
   parseGitRepo: jest.fn(),
-  // Shape checkers + parsers are controllable so each importer switch arm is
-  // testable without a full fixture per platform. Slack keeps the real
-  // parser (its detection is a regex inside stage.ts, not a shape checker).
+}))
+jest.mock("@/lib/retrieval/ingest/importers/chat-export/chatgpt", () => ({
+  ...jest.requireActual("@/lib/retrieval/ingest/importers/chat-export/chatgpt"),
   isChatgptExportShape: jest.fn(() => false),
   parseChatgptExport: jest.fn(),
+}))
+jest.mock("@/lib/retrieval/ingest/importers/chat-export/claude", () => ({
+  ...jest.requireActual("@/lib/retrieval/ingest/importers/chat-export/claude"),
   isClaudeExportShape: jest.fn(() => false),
   parseClaudeExport: jest.fn(),
+}))
+jest.mock("@/lib/retrieval/ingest/importers/chat-export/gemini", () => ({
+  ...jest.requireActual("@/lib/retrieval/ingest/importers/chat-export/gemini"),
   isGeminiExportShape: jest.fn(() => false),
   parseGeminiExport: jest.fn(),
+}))
+jest.mock("@/lib/retrieval/ingest/importers/chat-export/lark", () => ({
+  ...jest.requireActual("@/lib/retrieval/ingest/importers/chat-export/lark"),
   isLarkExportShape: jest.fn(() => false),
   parseLarkExport: jest.fn(),
+}))
+jest.mock("@/lib/retrieval/ingest/importers/chat-export/wechat", () => ({
+  ...jest.requireActual("@/lib/retrieval/ingest/importers/chat-export/wechat"),
   isWechatExportShape: jest.fn(() => false),
   parseWechatExport: jest.fn(),
+}))
+jest.mock("@/lib/retrieval/ingest/importers/chat-export/dingtalk", () => ({
+  ...jest.requireActual("@/lib/retrieval/ingest/importers/chat-export/dingtalk"),
   isDingtalkJsonShape: jest.fn(() => false),
   parseDingtalkExport: jest.fn(),
 }))
@@ -68,21 +86,31 @@ jest.mock("@/lib/twin/importers", () => ({
 import { fetchUrlAsRawSource } from "@/lib/twin/ingest/url-fetcher"
 import { fetchLarkDocAsRawSource } from "@/lib/twin/ingest/lark-doc-fetcher"
 import { processDocumentAsync } from "@cognia/document/document-processor"
+import { parseGitRepo } from "@/lib/retrieval/ingest/importers/code-repo/git-repo"
 import {
-  parseGitRepo,
   isChatgptExportShape,
   parseChatgptExport,
+} from "@/lib/retrieval/ingest/importers/chat-export/chatgpt"
+import {
   isClaudeExportShape,
   parseClaudeExport,
+} from "@/lib/retrieval/ingest/importers/chat-export/claude"
+import {
   isGeminiExportShape,
   parseGeminiExport,
+} from "@/lib/retrieval/ingest/importers/chat-export/gemini"
+import {
   isLarkExportShape,
   parseLarkExport,
+} from "@/lib/retrieval/ingest/importers/chat-export/lark"
+import {
   isWechatExportShape,
   parseWechatExport,
+} from "@/lib/retrieval/ingest/importers/chat-export/wechat"
+import {
   isDingtalkJsonShape,
   parseDingtalkExport,
-} from "@/lib/twin/importers"
+} from "@/lib/retrieval/ingest/importers/chat-export/dingtalk"
 
 const mockFetchUrl = fetchUrlAsRawSource as jest.MockedFunction<typeof fetchUrlAsRawSource>
 const mockFetchLark = fetchLarkDocAsRawSource as jest.Mock

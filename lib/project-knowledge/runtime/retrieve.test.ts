@@ -10,9 +10,6 @@ jest.mock("@/lib/router-fusion/gate/current-settings", () => ({
 jest.mock("@/lib/router-fusion/gate/load-engine", () => ({
   loadRouterFusionHost: jest.fn(),
 }))
-jest.mock("@/lib/db/twin-runtime-settings", () => ({
-  getTwinRuntimeSettings: jest.fn(async () => ({ llm: { provider: "anthropic" } })),
-}))
 jest.mock("@cognia/provider-embedding/embedding", () => ({
   generateEmbedding: jest.fn(async () => ({ embedding: [1, 0, 0] })),
 }))
@@ -49,7 +46,6 @@ const hydeMock = generateHypotheticalAnswer as jest.Mock
 
 import { currentRouterFusionGateSettings } from "@/lib/router-fusion/gate/current-settings"
 import { loadRouterFusionHost } from "@/lib/router-fusion/gate/load-engine"
-import { getTwinRuntimeSettings } from "@/lib/db/twin-runtime-settings"
 import { __resetBreakerForTesting } from "@/lib/router-fusion/gate/breaker"
 import type { RouterFusionHost } from "@/lib/router-fusion/gate/load-engine"
 import type { BeginLedgeredUtilityCallInput } from "@/lib/router-fusion/gate/utility-ledger"
@@ -59,7 +55,6 @@ const mockedGenerateText = jest.requireMock(
 ).generateText as jest.Mock
 const gateSettingsMock = currentRouterFusionGateSettings as jest.Mock
 const loadHostMock = loadRouterFusionHost as jest.Mock
-const twinSettingsMock = getTwinRuntimeSettings as jest.Mock
 
 function chunkRow(vectorDocId: string, content: string) {
   return { projectId: "p", vectorDocId, content, fileId: "file-1", contentRedacted: content }
@@ -212,7 +207,7 @@ describe("retrieveProjectChunks", () => {
 
   it("fuses an LLM query-expansion leg when configured (PII-free message)", async () => {
     const deps = makeDeps([{ id: "v0", content: "c0", score: 1 }], {
-      expansion: { model: {} as never, strategy: "hyde" },
+      expansion: { model: {} as never, providerId: "anthropic", strategy: "hyde" },
     })
     loadMock.mockResolvedValue([chunkRow("v0", "c0")])
     const res = await retrieveProjectChunks({
@@ -230,7 +225,7 @@ describe("retrieveProjectChunks", () => {
   it("uses the step-back strategy when configured", async () => {
     const { generateStepBackQuery } = jest.requireMock("@cognia/rag/query-expansion")
     const deps = makeDeps([{ id: "v0", content: "c0", score: 1 }], {
-      expansion: { model: {} as never, strategy: "stepback" },
+      expansion: { model: {} as never, providerId: "anthropic", strategy: "stepback" },
     })
     loadMock.mockResolvedValue([chunkRow("v0", "c0")])
     await retrieveProjectChunks({ projectId: "p", userMessage: "how does it work", topK: 5, deps })
@@ -241,7 +236,7 @@ describe("retrieveProjectChunks", () => {
   it("degrades (expansion-failed) but keeps vector results when expansion throws", async () => {
     hydeMock.mockRejectedValue(new Error("llm down"))
     const deps = makeDeps([{ id: "v0", content: "c0", score: 1 }], {
-      expansion: { model: {} as never, strategy: "hyde" },
+      expansion: { model: {} as never, providerId: "anthropic", strategy: "hyde" },
     })
     loadMock.mockResolvedValue([chunkRow("v0", "c0")])
     const res = await retrieveProjectChunks({
@@ -257,7 +252,7 @@ describe("retrieveProjectChunks", () => {
 
   it("skips expansion (degraded reason) when the message carries PII", async () => {
     const deps = makeDeps([{ id: "v0", content: "c0", score: 1 }], {
-      expansion: { model: {} as never, strategy: "hyde" },
+      expansion: { model: {} as never, providerId: "anthropic", strategy: "hyde" },
     })
     loadMock.mockResolvedValue([chunkRow("v0", "c0")])
     const res = await retrieveProjectChunks({
@@ -324,7 +319,6 @@ describe("retrieveProjectChunks — ledgered query expansion", () => {
     })
     // The real package function, so the seam is exercised end to end.
     hydeMock.mockImplementation(actualExpansion.generateHypotheticalAnswer)
-    twinSettingsMock.mockClear()
     loadHostMock.mockReset().mockResolvedValue({
       beginLedgeredUtilityCall: async (input: BeginLedgeredUtilityCallInput) => {
         reserved.push(input)
@@ -345,7 +339,7 @@ describe("retrieveProjectChunks — ledgered query expansion", () => {
   it("reserves the expansion call on the ledger when the utility switch is on", async () => {
     gateSettingsMock.mockResolvedValue(ON)
     const deps = makeDeps([{ id: "v0", content: "c0", score: 1 }], {
-      expansion: { model, strategy: "hyde" },
+      expansion: { model, strategy: "hyde", providerId: "anthropic" },
     })
     loadMock.mockResolvedValue([chunkRow("v0", "c0")])
 
@@ -370,7 +364,7 @@ describe("retrieveProjectChunks — ledgered query expansion", () => {
     )
   })
 
-  it("prefers a provider id the deps carry over a twin settings read", async () => {
+  it("bills the expansion to the provider picked on the retrieval page", async () => {
     gateSettingsMock.mockResolvedValue(ON)
     const deps = makeDeps([{ id: "v0", content: "c0", score: 1 }], {
       expansion: { model, strategy: "hyde", providerId: "deepseek" },
@@ -380,20 +374,18 @@ describe("retrieveProjectChunks — ledgered query expansion", () => {
     await retrieveProjectChunks({ projectId: "p", userMessage: "clean query", topK: 5, deps })
 
     expect(reserved[0]).toMatchObject({ providerId: "deepseek" })
-    expect(twinSettingsMock).not.toHaveBeenCalled()
   })
 
   it("[ACC:OFF-03] leaves the call untouched, and loads no ledger, while the switch is off", async () => {
     gateSettingsMock.mockResolvedValue(OFF)
     const deps = makeDeps([{ id: "v0", content: "c0", score: 1 }], {
-      expansion: { model, strategy: "hyde" },
+      expansion: { model, strategy: "hyde", providerId: "anthropic" },
     })
     loadMock.mockResolvedValue([chunkRow("v0", "c0")])
 
     await retrieveProjectChunks({ projectId: "p", userMessage: "clean query", topK: 5, deps })
 
     expect(loadHostMock).not.toHaveBeenCalled()
-    expect(twinSettingsMock).not.toHaveBeenCalled()
     const args = mockedGenerateText.mock.calls[0][0] as Record<string, unknown>
     expect(Object.keys(args).sort()).toEqual(["model", "prompt", "temperature"])
   })
@@ -403,7 +395,7 @@ describe("retrieveProjectChunks — ledgered query expansion", () => {
     gateSettingsMock.mockResolvedValue(ON)
     loadHostMock.mockRejectedValue(new Error("fusion database unavailable"))
     const deps = makeDeps([{ id: "v0", content: "c0", score: 1 }], {
-      expansion: { model, strategy: "hyde" },
+      expansion: { model, strategy: "hyde", providerId: "anthropic" },
     })
     loadMock.mockResolvedValue([chunkRow("v0", "c0")])
 

@@ -13,7 +13,7 @@ import { resolveSkillMarkdown } from "@/lib/skills/markdown-io"
 import { invokeMcpTool } from "@/lib/mcp/invoke"
 import { guardWorkflowEgress } from "@/lib/workflow/runtime/egress-guard"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
-import { generateSafeEmbedding } from "@/lib/rag/safe-embedding"
+import { generateSafeEmbedding } from "@/lib/retrieval/safe-embedding"
 import { nonRetryable, sha256Hex } from "../shared/executor-support"
 
 // ── action.skill.invoke ───────────────────────────────────────────────────
@@ -142,18 +142,18 @@ registerNodeExecutor({
     const topK = Math.max(1, Math.min(50, Math.floor(Number(params.topK ?? 6))))
 
     const [
-      { tryBuildTwinDeps },
+      { tryBuildRetrievalVectorDeps },
       { vectorCollectionName },
       { getTwinChunksByVectorDocIds },
       { getTwinSource },
     ] = await Promise.all([
-      import("@/lib/twin/runtime/build-deps"),
+      import("@/lib/retrieval/runtime"),
       import("@/lib/twin/ingest/persist"),
       import("@/lib/db/twin-chunks"),
       import("@/lib/db/twin-sources"),
     ])
 
-    const deps = await tryBuildTwinDeps()
+    const deps = await tryBuildRetrievalVectorDeps()
     if (!deps) {
       return {
         output: {

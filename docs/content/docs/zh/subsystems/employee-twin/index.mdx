@@ -10,7 +10,7 @@ description: Cognia 如何把一个人的文档、聊天与代码蒸馏成可对
 <TLDR>
   员工数字孪生把一个人的文档、聊天导出与代码蒸馏成四类资产 —— **知识索引**（RAG）、**风格画像**（少样本语气）、
   **Playbook 库**、以及 **角色 / 技能草稿**。发送时 `applyTwinContext`
-  （`lib/twin/runtime/apply-twin-context.ts:170`）只对用户消息嵌入一次，执行混合检索（向量 + BM25/RRF）并可选做词法重排，
+  （`lib/twin/runtime/apply-twin-context.ts:235`）只对用户消息嵌入一次，执行混合检索（向量 + BM25/RRF）并可选做词法重排，
   挑选风格少样本，组装四段式系统提示 —— 现已直接接入 `resolveSendOptions`（`lib/claude/build-options.ts:625`）。
   PII 在任何嵌入或 LLM 调用 **之前** 就被替换为 `<KIND_NNN>` 占位符；逆向映射以 AES-GCM-256 加密后写入文件
   （`lib/twin/ingest/redaction-key.ts:255`）。
@@ -38,13 +38,14 @@ description: Cognia 如何把一个人的文档、聊天与代码蒸馏成可对
 
 ```
 lib/twin/
-  ingest/        # 7 阶段先脱敏 ingest 流水线 + job-runner
-  importers/     # 第三方聊天/代码/邮件导出 → RawSource
+  ingest/        # 7 阶段先脱敏 ingest 流水线 + job-runner（共享阶段在 lib/retrieval/ingest/）
   distill/       # 6 agent 蒸馏流水线 + job-runner + PII 守卫
   runtime/       # 发送时混合 RAG + 重排 + 风格少样本
   cron/          # 每孪生 cron ⇄ 调度器对账
   job-worker.ts  # 消费 twinJobs 队列（并发上限 + 退避）
   job-retry.ts   # 指数退避 + 死信计算
+
+lib/retrieval/ingest/ # 共享 dispatch / parse / chunk / embed + importers/（聊天/代码/邮件导出 → RawSource）
 
 types/twin/index.ts   # 完整类型模型（Twin, Source, Chunk, Profile, Draft, Job, Settings）
 lib/db/twin-*.ts      # 6 张 Dexie 表 + twin-runtime 设置行
@@ -100,14 +101,14 @@ flowchart LR
   }}
 />
 
-`DEFAULT_TWIN_SETTINGS` 位于 `types/twin/index.ts:445`。多个角色可共享一个孪生，单个 Dexie 数据库可承载多个孪生（自己 / 导师 / 前任）—— 每个孪生作用域的行都带 `twinId`。registry（`lib/db/twins.ts`）负责创建 / 重命名 / 克隆 / 归档，以及 **级联删除**（`deleteTwin`，`lib/db/twins.ts:110`）：抹除每张孪生作用域表、解绑引用它的角色、删除两个 cron 任务、并删掉远程向量集合。
+`DEFAULT_TWIN_SETTINGS` 位于 `packages/plugin-contract/src/types/twin/index.ts:561`。多个角色可共享一个孪生，单个 Dexie 数据库可承载多个孪生（自己 / 导师 / 前任）—— 每个孪生作用域的行都带 `twinId`。registry（`lib/db/twins.ts`）负责创建 / 重命名 / 克隆 / 归档，以及 **级联删除**（`deleteTwin`，`lib/db/twins.ts:188`）：抹除每张孪生作用域表、解绑引用它的角色、删除两个 cron 任务、并删掉远程向量集合。
 
 ## 隐私红线
 
 <Callout type="warn" title="任何数据离开渲染端前先脱敏">
   ingest 的第 3 阶段（`redact`，`packages/redact/src/index.ts:227`）在 chunk 被嵌入或发给任何 LLM **之前**，
   就把 11 类 PII 替换为 `<KIND_NNN>` 占位符。只有 `contentRedacted` 会进入嵌入器
-  （`lib/twin/ingest/embed.ts:48`）或远程向量负载（`lib/twin/ingest/persist.ts:137`）。逆向映射以 AES-GCM-256
+  （`embedRedactedChunks`，`lib/retrieval/ingest/embed.ts:55`）或远程向量负载（`lib/twin/ingest/persist.ts:204`）。逆向映射以 AES-GCM-256
   加密落盘，原始文本从不持久化。
 </Callout>
 

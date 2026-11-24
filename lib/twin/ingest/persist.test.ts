@@ -5,7 +5,13 @@
  * active until the replacement is validated and committed.
  */
 
-import { persistChunks } from "./persist"
+const mockBuildIngestDeps = jest.fn()
+jest.mock("@/lib/retrieval/ingest/deps", () => ({
+  ...jest.requireActual("@/lib/retrieval/ingest/deps"),
+  buildRetrievalIngestDeps: () => mockBuildIngestDeps(),
+}))
+
+import { dropTwinVectorCollection, persistChunks } from "./persist"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createTwinChunk, listTwinChunksBySource } from "@/lib/db/twin-chunks"
 import { createTwinSource } from "@/lib/db/twin-sources"
@@ -431,4 +437,21 @@ it("cannot recreate a deleted source after the remote write completes", async ()
   expect(await getTwinSource("src_deleted")).toBeUndefined()
   expect(await listTwinChunksBySource("src_deleted")).toEqual([])
   expect(store.deletedIds).toEqual(store.addedIds)
+})
+
+describe("dropTwinVectorCollection", () => {
+  it("drops the twin's collection from the configured store, without embedding credentials", async () => {
+    const deleteCollection = jest.fn(async () => undefined)
+    mockBuildIngestDeps.mockResolvedValueOnce({
+      vectorBackend: "qdrant",
+      cleanupStore: { deleteCollection },
+    })
+    await dropTwinVectorCollection("twin_a")
+    expect(deleteCollection).toHaveBeenCalledWith("cognia_twin_twin_a")
+  })
+
+  it("is a no-op while no vector store is configured", async () => {
+    mockBuildIngestDeps.mockResolvedValueOnce({ vectorBackend: "native" })
+    await expect(dropTwinVectorCollection("twin_a")).resolves.toBeUndefined()
+  })
 })

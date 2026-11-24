@@ -63,7 +63,6 @@ import {
 } from "@/lib/db/twin-profile"
 import { __resetTwinBm25Cache, keywordSearch } from "./bm25-index"
 import { createTwin, setTwinEmbeddingIndex } from "@/lib/db/twins"
-import type { TwinEmbeddingPlan } from "./twin-embedding-status"
 import { buildExpandedKeywordQuery } from "@cognia/rag/keyword-expansion"
 import { generateHypotheticalAnswer } from "@cognia/rag/query-expansion"
 import type { Character } from "@cognia/agent-config-types"
@@ -861,7 +860,7 @@ describe("applyTwinContext — flagship stages (Part 2)", () => {
   })
 })
 
-describe("applyTwinContext — per-twin embedding", () => {
+describe("applyTwinContext — twin index record", () => {
   const generateEmbeddingMock = () =>
     jest.requireMock("@cognia/vector/embedding").generateEmbedding as jest.Mock
 
@@ -881,43 +880,8 @@ describe("applyTwinContext — per-twin embedding", () => {
     generateEmbeddingMock().mockClear()
   })
 
-  it("embeds with the twin's override and ignores a precomputed vector from the global model", async () => {
-    await createTwin({
-      id: "twin_alice",
-      name: "Alice",
-      embedding: { provider: "openai", model: "text-embedding-3-large" },
-    })
-    const searched: number[][] = []
-    const store = makeFakeStore({
-      onSearch: (_collection, embedding) => {
-        searched.push(embedding)
-        return []
-      },
-    })
-
-    const result = await applyTwinContext({
-      character: makeCharacter(),
-      userMessage: "what did Alice say?",
-      precomputedQueryEmbedding: [9, 9, 9],
-      deps: { ...baseDeps, store },
-    })
-
-    expect(generateEmbeddingMock()).toHaveBeenCalledTimes(1)
-    expect(generateEmbeddingMock().mock.calls[0][1]).toMatchObject({
-      provider: "openai",
-      model: "text-embedding-3-large",
-      apiKey: "sk-test",
-    })
-    expect(searched).toEqual([FAKE_EMBEDDING])
-    expect(result.degraded).toBe(false)
-  })
-
-  it("reuses the precomputed vector when the override resolves to the global model", async () => {
-    await createTwin({
-      id: "twin_alice",
-      name: "Alice",
-      embedding: { provider: "openai", model: "text-embedding-3-small" },
-    })
+  it("reuses the precomputed vector: every twin embeds with the retrieval model", async () => {
+    await createTwin({ id: "twin_alice", name: "Alice" })
     const result = await applyTwinContext({
       character: makeCharacter(),
       userMessage: "hello",
@@ -958,26 +922,7 @@ describe("applyTwinContext — per-twin embedding", () => {
     await __flushStyleBackfills()
   })
 
-  it("degrades with twin-embedding-unconfigured when the override has no credentials", async () => {
-    const store = makeFakeStore()
-    const plan: TwinEmbeddingPlan = {
-      twinId: "twin_alice",
-      config: { provider: "cohere", model: "embed-english-v3.0", apiKey: "" },
-      source: "twin",
-      credentialsReady: false,
-      rebuildRequired: false,
-    }
-    const result = await applyTwinContext({
-      character: makeCharacter(),
-      userMessage: "hello",
-      deps: { ...baseDeps, store, resolveTwinEmbedding: async () => plan },
-    })
-    expect(result.degradedReason).toBe("twin-embedding-unconfigured: cohere")
-    expect(store.searchByEmbedding).not.toHaveBeenCalled()
-    expect(generateEmbeddingMock()).not.toHaveBeenCalled()
-  })
-
-  it("keeps the legacy global path when the twin row cannot be read", async () => {
+  it("keeps searching behind the dimension guard when the twin row cannot be read", async () => {
     const result = await applyTwinContext({
       character: makeCharacter(),
       userMessage: "hello",
@@ -991,38 +936,5 @@ describe("applyTwinContext — per-twin embedding", () => {
     })
     expect(generateEmbeddingMock()).not.toHaveBeenCalled()
     expect(result.degraded).toBe(false)
-  })
-
-  it("resolves a cross-provider override through the chat-provider settings", async () => {
-    const plans: TwinEmbeddingPlan[] = []
-    const { loadTwinEmbeddingPlan } = jest.requireActual("./twin-embedding-status") as {
-      loadTwinEmbeddingPlan: typeof import("./twin-embedding-status").loadTwinEmbeddingPlan
-    }
-    await applyTwinContext({
-      character: makeCharacter(),
-      userMessage: "hello",
-      deps: {
-        ...baseDeps,
-        resolveTwinEmbedding: async (twinId, global) => {
-          const plan = await loadTwinEmbeddingPlan(twinId, global, {
-            getTwin: async () => ({
-              id: "twin_alice",
-              name: "Alice",
-              createdAt: 1,
-              updatedAt: 1,
-              embedding: { provider: "mistral" },
-            }),
-            loadProviderSettings: async () => ({ mistral: { apiKey: "mi-key" } }),
-          })
-          plans.push(plan)
-          return plan
-        },
-      },
-    })
-    expect(plans[0].config).toMatchObject({ provider: "mistral", apiKey: "mi-key" })
-    expect(generateEmbeddingMock().mock.calls[0][1]).toMatchObject({
-      provider: "mistral",
-      model: "mistral-embed",
-    })
   })
 })

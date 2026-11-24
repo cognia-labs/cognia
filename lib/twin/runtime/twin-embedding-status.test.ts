@@ -1,11 +1,10 @@
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createTwin, getTwin, setTwinEmbeddingIndex } from "@/lib/db/twins"
 import { createTwinChunk } from "@/lib/db/twin-chunks"
-import type { Twin, TwinRuntimeEmbeddingSettings } from "@/types/twin"
+import type { Twin } from "@/types/twin"
 import { buildTwinEmbeddingIndexRecord } from "./twin-embedding"
 import {
   TwinEmbeddingRebuildRequiredError,
-  TwinEmbeddingUnconfiguredError,
   assertTwinIngestCompatible,
   computeTwinEmbeddingStatus,
   countTwinChunksOutsideSources,
@@ -20,11 +19,7 @@ beforeAll(dbFixture.initialize)
 beforeEach(dbFixture.restore)
 afterAll(dbFixture.dispose)
 
-const GLOBAL: TwinRuntimeEmbeddingSettings = {
-  provider: "openai",
-  model: "text-embedding-3-small",
-  apiKey: "sk-global",
-}
+const OPENAI = { provider: "openai" as const, model: "text-embedding-3-small" }
 
 const COHERE_INDEX = buildTwinEmbeddingIndexRecord({
   provider: "cohere",
@@ -50,63 +45,45 @@ async function addChunk(twinId: string, sourceId: string, n: number): Promise<vo
   })
 }
 
-function ioDeps(twin: Twin | undefined, providerSettings = {}) {
-  return {
-    getTwin: jest.fn(async () => twin),
-    loadProviderSettings: jest.fn(async () => providerSettings),
-  }
+function ioDeps(twin: Twin | undefined) {
+  return { getTwin: jest.fn(async () => twin) }
 }
 
 describe("loadTwinEmbeddingPlan", () => {
-  it("falls back to the global config for an unknown twin", async () => {
-    const deps = ioDeps(undefined)
-    const plan = await loadTwinEmbeddingPlan("missing", GLOBAL, deps)
-    expect(plan).toMatchObject({ source: "global", config: GLOBAL, rebuildRequired: false })
-    expect(plan.twin).toBeUndefined()
-    expect(deps.loadProviderSettings).not.toHaveBeenCalled()
+  it("reports no record and no rebuild for an unknown twin", async () => {
+    const plan = await loadTwinEmbeddingPlan("missing", OPENAI, ioDeps(undefined))
+    expect(plan).toEqual({ twinId: "missing", embedding: OPENAI, rebuildRequired: false })
   })
 
-  it("resolves the override with provider settings and flags a mismatched index", async () => {
+  it("flags a recorded index built with another model", async () => {
     const twin: Twin = {
       id: "t1",
       name: "T",
       createdAt: 1,
       updatedAt: 1,
-      embedding: { provider: "mistral" },
       embeddingIndex: COHERE_INDEX,
     }
-    const deps = ioDeps(twin, { mistral: { apiKey: "mi-key" } })
-    const plan = await loadTwinEmbeddingPlan("t1", GLOBAL, deps)
-    expect(plan.source).toBe("twin")
-    expect(plan.config).toMatchObject({
-      provider: "mistral",
-      model: "mistral-embed",
-      apiKey: "mi-key",
-    })
-    expect(plan.credentialsReady).toBe(true)
+    const plan = await loadTwinEmbeddingPlan("t1", OPENAI, ioDeps(twin))
     expect(plan.index).toEqual(COHERE_INDEX)
     expect(plan.rebuildRequired).toBe(true)
-    expect(deps.loadProviderSettings).toHaveBeenCalledTimes(1)
   })
 
-  it("skips the provider-settings read when the override keeps the global provider", async () => {
+  it("never asks for a rebuild while no embedding is configured", async () => {
     const twin: Twin = {
       id: "t1",
       name: "T",
       createdAt: 1,
       updatedAt: 1,
-      embedding: { provider: "openai", model: "text-embedding-3-large" },
+      embeddingIndex: COHERE_INDEX,
     }
-    const deps = ioDeps(twin)
-    const plan = await loadTwinEmbeddingPlan("t1", GLOBAL, deps)
-    expect(plan.config).toEqual({ ...GLOBAL, model: "text-embedding-3-large" })
-    expect(deps.loadProviderSettings).not.toHaveBeenCalled()
+    const plan = await loadTwinEmbeddingPlan("t1", undefined, ioDeps(twin))
+    expect(plan.rebuildRequired).toBe(false)
+    expect(plan.embedding).toBeUndefined()
   })
 
   it("reads the real twin row by default", async () => {
-    const twin = await createTwin({ name: "Real", embedding: { provider: "openai", model: "m2" } })
-    const plan = await loadTwinEmbeddingPlan(twin.id, GLOBAL)
-    expect(plan.config.model).toBe("m2")
+    const twin = await createTwin({ name: "Real" })
+    const plan = await loadTwinEmbeddingPlan(twin.id, OPENAI)
     expect(plan.twin?.id).toBe(twin.id)
   })
 })
@@ -123,15 +100,12 @@ describe("chunk ownership + ingest pre-flight", () => {
     expect(await countTwinChunksOutsideSources("empty", ["s1"])).toBe(0)
   })
 
-  it("refuses an override without credentials", async () => {
-    const twin = await createTwin({ name: "C", embedding: { provider: "cohere" } })
-    const plan = await loadTwinEmbeddingPlan(twin.id, GLOBAL, {
-      getTwin,
-      loadProviderSettings: async () => ({}),
-    })
-    await expect(assertTwinIngestCompatible(plan, [])).rejects.toBeInstanceOf(
-      TwinEmbeddingUnconfiguredError
-    )
+  it("lets keyword-only ingest through whatever the record says", async () => {
+    const twin = await createTwin({ name: "C" })
+    await setTwinEmbeddingIndex(twin.id, COHERE_INDEX)
+    await addChunk(twin.id, "s1", 1)
+    const plan = await loadTwinEmbeddingPlan(twin.id, undefined)
+    await expect(assertTwinIngestCompatible(plan, ["s2"])).resolves.toBeUndefined()
   })
 
   it("refuses to mix models while chunks from the recorded model survive the job", async () => {
@@ -139,7 +113,7 @@ describe("chunk ownership + ingest pre-flight", () => {
     await setTwinEmbeddingIndex(twin.id, COHERE_INDEX)
     await addChunk(twin.id, "s1", 1)
     await addChunk(twin.id, "s2", 2)
-    const plan = await loadTwinEmbeddingPlan(twin.id, GLOBAL)
+    const plan = await loadTwinEmbeddingPlan(twin.id, OPENAI)
     expect(plan.rebuildRequired).toBe(true)
 
     const refused = assertTwinIngestCompatible(plan, ["s1"])
@@ -152,13 +126,13 @@ describe("chunk ownership + ingest pre-flight", () => {
   it("lets a legacy twin (no record) ingest as before", async () => {
     const twin = await createTwin({ name: "C" })
     await addChunk(twin.id, "s1", 1)
-    const plan = await loadTwinEmbeddingPlan(twin.id, GLOBAL)
+    const plan = await loadTwinEmbeddingPlan(twin.id, OPENAI)
     await expect(assertTwinIngestCompatible(plan, ["s2"])).resolves.toBeUndefined()
   })
 })
 
 describe("recordTwinEmbeddingIndexAfterIngest", () => {
-  const openai = { provider: "openai" as const, model: "text-embedding-3-small" }
+  const openai = OPENAI
 
   it("stamps the record when every chunk of the twin came from this job", async () => {
     const twin = await createTwin({ name: "R" })
@@ -237,65 +211,66 @@ describe("twin embedding status", () => {
     const status = computeTwinEmbeddingStatus({
       twinId: "t",
       twin: { id: "t", name: "T", createdAt: 1, updatedAt: 1 },
-      global: GLOBAL,
+      embedding: OPENAI,
+      vectorReady: true,
       chunkCount: 3,
     })
     expect(status).toEqual({
       twinId: "t",
       exists: true,
-      source: "global",
       effective: { provider: "openai", model: "text-embedding-3-small", expectedDimensions: 1536 },
-      global: { provider: "openai", model: "text-embedding-3-small" },
-      credentialsReady: true,
+      vectorReady: true,
       chunkCount: 3,
       legacyIndex: true,
       rebuildRequired: false,
     })
   })
 
-  it("getTwinEmbeddingStatus reports the override, the record and rebuild-required", async () => {
+  it("getTwinEmbeddingStatus reports the record and rebuild-required", async () => {
     const twin: Twin = {
       id: "t",
       name: "T",
       createdAt: 1,
       updatedAt: 1,
-      embedding: { provider: "voyage" },
       embeddingIndex: COHERE_INDEX,
     }
     const deps: TwinEmbeddingStatusDeps = {
       getTwin: jest.fn(async () => twin),
-      loadProviderSettings: jest.fn(async () => ({})),
-      getGlobalEmbedding: jest.fn(async () => GLOBAL),
+      getRetrievalEmbedding: jest.fn(async () => ({ embedding: OPENAI, vectorReady: true })),
       countChunks: jest.fn(async () => 12),
     }
-    const status = await getTwinEmbeddingStatus("t", deps)
-    expect(status).toMatchObject({
+    await expect(getTwinEmbeddingStatus("t", deps)).resolves.toMatchObject({
       exists: true,
-      source: "twin",
-      effective: { provider: "voyage", model: "voyage-3" },
-      override: { provider: "voyage" },
+      effective: { provider: "openai", model: "text-embedding-3-small" },
       index: COHERE_INDEX,
       chunkCount: 12,
       legacyIndex: false,
       rebuildRequired: true,
-      // No shared key for voyage when the global provider is openai.
-      credentialsReady: false,
+      vectorReady: true,
     })
-    expect(deps.loadProviderSettings).toHaveBeenCalledTimes(1)
   })
 
-  it("getTwinEmbeddingStatus reports a missing twin with the global config", async () => {
+  it("reports no rebuild while the twin is searched by keyword only", async () => {
+    const status = await getTwinEmbeddingStatus("t", {
+      getTwin: async () => ({
+        id: "t",
+        name: "T",
+        createdAt: 1,
+        updatedAt: 1,
+        embeddingIndex: COHERE_INDEX,
+      }),
+      getRetrievalEmbedding: async () => ({ embedding: OPENAI, vectorReady: false }),
+      countChunks: async () => 4,
+    })
+    expect(status).toMatchObject({ vectorReady: false, rebuildRequired: false })
+  })
+
+  it("getTwinEmbeddingStatus reports a missing twin", async () => {
     const status = await getTwinEmbeddingStatus("nope", {
       getTwin: async () => undefined,
-      loadProviderSettings: async () => ({}),
-      getGlobalEmbedding: async () => GLOBAL,
+      getRetrievalEmbedding: async () => ({ embedding: OPENAI, vectorReady: true }),
       countChunks: async () => 0,
     })
-    expect(status).toMatchObject({
-      exists: false,
-      source: "global",
-      legacyIndex: false,
-      rebuildRequired: false,
-    })
+    expect(status).toMatchObject({ exists: false, legacyIndex: false, rebuildRequired: false })
   })
 })

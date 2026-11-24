@@ -8,14 +8,14 @@ description: 7 阶段先脱敏 ingest 流水线 —— runIngestJob 的逐源循
 <Status variant="stable" />
 
 <TLDR>
-  `runIngestJob`（`lib/twin/ingest/job-runner.ts:104`）把每个已注册的 `twinSource` 转成经过嵌入的
-  `twinChunks`。每个源依次执行 **dispatch → parse → redact → chunk → embed → persist → finalize**。
+  `runIngestJob`（`lib/twin/ingest/job-runner.ts:196`）把每个已注册的 `twinSource` 转成按关键词索引的
+  `twinChunks`，在「设置 → 检索」配置了嵌入模型后还会嵌入。每个源依次执行 **dispatch → parse → redact → chunk → embed → persist → finalize**。
   脱敏（第 3 阶段）是隐私边界：只有 `contentRedacted` 会离开渲染端。单个源失败不会中止循环。执行器决定所有源均失败的运行是否令任务失败。
 </TLDR>
 
 ## 七个阶段
 
-实现：`lib/twin/ingest/`。编排器：`runIngestJob`（`job-runner.ts:104`）。进度以 `TOTAL_STAGES = 6`（`job-runner.ts:73`）跟踪 —— route + parse 共享一个进度步，finalize 固定为 99（100 留给执行器的 `completeJob`）。
+实现：`lib/twin/ingest/` 负责编排；共享阶段（dispatch、parse、OCR 回退、chunk、embed）是检索模块的 `lib/retrieval/ingest/`，知识库与工作区知识也复用它们。编排器：`runIngestJob`（`job-runner.ts:196`）。进度以 `TOTAL_STAGES = 6`（`job-runner.ts:95`）跟踪 —— route + parse 共享一个进度步，finalize 固定为 99（100 留给执行器的 `completeJob`）。无论孪生 worker 开关如何，ingest 都会运行；该开关只控制蒸馏（`lib/twin/worker-runtime.ts`）。
 
 ```mermaid
 flowchart LR
@@ -39,33 +39,31 @@ flowchart LR
   class S,END terminal
 ```
 
-runner 逐个处理 `rawSources`。每个源通过分数 `stageBase` 偏移占据进度条的 `1/N` 区段（`job-runner.ts:126`），因此 Jobs tab 能显示平滑的逐源进度。
+runner 逐个处理 `rawSources`。每个源通过分数 `stageBase` 偏移占据进度条的 `1/N` 区段（`job-runner.ts:223`），因此 Jobs tab 能显示平滑的逐源进度。
 
-```ts title="lib/twin/ingest/job-runner.ts:132-149（阶段主干）"
-// Stage 1+2 — dispatch + parse.
-await progress(job.id, `parsing:${raw.filename}`, (stageBase + 1) / TOTAL_STAGES)
-const parsed = await parseSource(raw)
-
+```ts title="lib/twin/ingest/job-runner.ts:255-265（阶段主干的第 3 阶段）"
 // Stage 3 — redact PII.
-await progress(job.id, `redacting:${raw.filename}`, (stageBase + 2) / TOTAL_STAGES)
-const redaction = redactText(parsed.embeddableText, input.nameHints ?? [])
-
-await updateTwinSource(row.id, { kind: parsed.kind, title: parsed.title, bytes: parsed.bytes, redacted: true })
-row = (await getTwinSource(row.id)) as TwinSource
-
-// Stage 4 — chunk.
-await progress(job.id, `chunking:${raw.filename}`, (stageBase + 3) / TOTAL_STAGES)
+await progress(
+  job.id,
+  `redacting:${raw.filename}`,
+  (stageBase + 2) / TOTAL_STAGES,
+  input.signal
+)
+const redaction = redactText(
+  parsed.embeddableText,
+  deriveNameHints(raw, input.nameHints, parsed.baseMetadata.speakers ?? [])
+)
 ```
 
 ### 1 · dispatch
 
-`dispatchSource(format)`（`dispatch.ts:84`）是纯路由 —— 给定 `TwinSourceFormat`，返回 `{ kind, routesToDocumentProcessor, importerKey? }`。文档格式（`DOCUMENT_FORMATS`，`dispatch.ts:31`）走 `lib/document/document-processor`；聊天 / 邮件 / 代码格式指定一个导入器（见 [导入器](./importers)）。未知格式抛错。`detectSourceFormat(filename)`（`dispatch.ts:146`）为上传器把扩展名映射成格式。
+`dispatchSource(format)`（`lib/retrieval/ingest/dispatch.ts:102`）是纯路由 —— 给定 `TwinSourceFormat`，返回 `{ kind, routesToDocumentProcessor, importerKey? }`。文档格式（`DOCUMENT_FORMATS`，`dispatch.ts:31`）走 `lib/document/document-processor`；聊天 / 邮件 / 代码格式指定一个导入器（见 [导入器](./importers)）。未知格式抛错。`detectSourceFormat(filename)`（`dispatch.ts:201`）为上传器把扩展名映射成格式。
 
 ### 2 · parse
 
-`parseSource(raw)`（`parse.ts:69`）产出含两份文本的 `ParsedSource`：`originalText`（逐字节、含 PII）与 `embeddableText`（尽力去格式化、进入脱敏的子集）。所有文档（二进制与文本）都走 `processDocumentAsync`，导入器族被惰性 `import()` 并由 `collectImporterText` 归约成一个 markdown 块。任务的 `AbortSignal` 会传入（`parseSource(raw, { signal })`），暂停或取消时 PDF 在页与页之间停下、AnyDoc worker 被取消，而不是先把大文档解析完。
+`parseSource(raw)`（`lib/retrieval/ingest/parse.ts:193`）产出含两份文本的 `ParsedSource`：`originalText`（逐字节、含 PII）与 `embeddableText`（尽力去格式化、进入脱敏的子集）。所有文档（二进制与文本）都走 `processDocumentAsync`，导入器族被惰性 `import()` 并由 `collectImporterText` 归约成一个 markdown 块。任务的 `AbortSignal` 会传入（`parseSource(raw, { signal })`），暂停或取消时 PDF 在页与页之间停下、AnyDoc worker 被取消，而不是先把大文档解析完。
 
-文本层（几乎）为空或有稀疏页的 PDF 随后进入 OCR 回退（`runTwinPdfOcrWithProvenance`，`ocr-fallback.ts`），它同样接收该 signal。结果的每一页在 `structure.pages` 中记录 `status`：`text`（文本层）、`ocr`、`blank`（OCR 未识别到文字）、`ocr-failed`（该页无法读取：保留其文本层文字，其余页照常保留），以及尚未 OCR 时的 `no-text-layer`。OCR 页只有在 provider 给出块置信度时才带 `confidence`（各块置信度的均值）。provider 在页内写出的表格（HTML 或管道表格）以按页定位的类型化网格进入 `structure.tables`。只有路由器完全无法打开的文档才保留纯文本层解析结果。
+文本层（几乎）为空或有稀疏页的 PDF 随后进入 OCR 回退（`runTwinPdfOcrWithProvenance`，`lib/retrieval/ingest/ocr-fallback.ts`），它同样接收该 signal。结果的每一页在 `structure.pages` 中记录 `status`：`text`（文本层）、`ocr`、`blank`（OCR 未识别到文字）、`ocr-failed`（该页无法读取：保留其文本层文字，其余页照常保留），以及尚未 OCR 时的 `no-text-layer`。OCR 页只有在 provider 给出块置信度时才带 `confidence`（各块置信度的均值）。provider 在页内写出的表格（HTML 或管道表格）以按页定位的类型化网格进入 `structure.tables`。只有路由器完全无法打开的文档才保留纯文本层解析结果。
 
 ### 3 · redact —— 隐私红线
 
@@ -103,18 +101,22 @@ function tokenize(state: RedactState, kind: PiiKind, original: string): string {
 
 <Callout type="info" title="闸门实际如何被执行">
   `hasNoLeakingPii` **并不** 在 ingest runner 内被调用。这里的云安全是 *结构性* 的：runner 只把 `redaction.redacted`
-  文本往下游传，且只有 `contentRedacted` 进入嵌入器（`embed.ts:48`）与远程向量负载（`persist.ts:137`）。显式的
+  文本往下游传，且只有 `contentRedacted` 进入嵌入器（`lib/retrieval/ingest/embed.ts:55`）与远程向量负载（`persist.ts:204`）。显式的
   `hasNoLeakingPii` / `hasNoLeakingPiiDeep` 断言守护的是 **distill** 草稿与共享记忆 `publishEntry` 路径 —— 那里
   LLM 生成的文本可能重新引入 PII。见 [Distill 流水线](./distill-pipeline#两层-pii-防线)。
 </Callout>
 
-切分后，用于显示的原文是通过 **对脱敏后的 chunk 反脱敏** 重建的，而非按偏移切原文 —— 占位符长度会移动字符偏移，按偏移切会错：
+切分后，chunk 偏移（指向脱敏文本，占位符长度会移动字符）先由 `restoreOffsetsThroughRedaction` 经脱敏映射还原，之后才从 `originalText` 切出用于显示的原文。落在占位符内部的边界会扩展为完整的原文片段：
 
-```ts title="lib/twin/ingest/job-runner.ts:169-173"
-const enriched = chunks.map((c) => ({
+```ts title="lib/twin/ingest/job-runner.ts:306-314"
+const enriched = restoreOffsetsThroughRedaction(
+  chunks,
+  redaction.redacted,
+  redaction.map
+).map((c) => ({
   ...c,
   contentRedacted: c.content,
-  content: unredactText(c.content, redaction.map),
+  content: parsed.originalText.slice(c.charStart, c.charEnd),
 }))
 ```
 
@@ -145,47 +147,74 @@ export async function getRedactionKey(): Promise<CryptoKey> {
 
 ### 4 · chunk
 
-`prepareChunks(input)`（`chunk.ts:90`）从 `FORMAT_TO_STRATEGY`（`chunk.ts:31`）选策略 —— markdown → `heading`，代码 / git-repo → `code`，pdf → `smart`，聊天 / 邮件 → `paragraph`，csv → `fixed` —— 再委托给 `chunkDocument`（`lib/ai/embedding/chunking`），由后者掌管 token 上限与重叠。token 计数用 `~4 字符/token` 近似（`chunk.ts:55`）。
+`prepareChunks(input)`（`lib/retrieval/ingest/chunk.ts:140`）从 `FORMAT_TO_STRATEGY`（`chunk.ts:38`）选策略 —— markdown → `heading`，代码 / git-repo → `code`，pdf → `smart`，聊天 / 邮件 → `paragraph`，csv → `fixed` —— 再委托给 `chunkDocument`（`@cognia/provider-embedding/chunking`），由后者掌管 token 上限与重叠。token 计数来自共享的 `estimateFallbackTokens`（`chunk.ts:64`）。同一个 `prepareChunks` 也服务于知识库与工作区知识。
 
-```ts title="lib/twin/ingest/chunk.ts:90-95"
+```ts title="lib/retrieval/ingest/chunk.ts:140-145"
 export function prepareChunks(input: ChunkInput): PreparedChunk[] {
   const strategy = input.strategy ?? FORMAT_TO_STRATEGY[input.format] ?? "paragraph"
-  const result = chunkDocument(input.redactedText, { ...input.options, strategy })
+  const result = chunkDocument(input.redactedText, {
+    ...input.options,
+    strategy,
+  })
 ```
 
-重新 ingest 的幂等不是靠内容哈希 —— 而是 persist 里的 `deleteTwinChunksBySource` 替换（见下）；按内容复用是嵌入缓存的职责。
+重新 ingest 的幂等不是靠内容哈希 —— 而是 persist 里 generation 切换时的替换（见下）；按内容复用是嵌入缓存的职责。
 
 ### 5 · embed
 
-`embedRedactedChunks(redactedTexts, config)`（`embed.ts:48`）以 `DEFAULT_BATCH_SIZE = 64`（`embed.ts:32`）分批调用 `generateEmbeddings`（`lib/ai/embedding/embedding`）。一个模块级 LRU 缓存（5 000 条，键 `provider::model::text`，`embed.ts:44`）加上调用内去重，避免重复嵌入相同文本。本层 **无重试/退避** —— `generateEmbeddings` 的拒绝会冒泡到 runner 的逐源 catch。
+仅当任务带有嵌入配置（即检索设置中有可用的嵌入模型与完整的向量后端）时此阶段才运行；否则 chunk 只作为关键词（BM25）行持久化：
+
+```ts title="lib/twin/ingest/job-runner.ts:316-331"
+// Stage 5 — embed, when an embedding is configured. Without one the
+// chunks are indexed by keyword only.
+await progress(
+  job.id,
+  `embedding:${raw.filename}`,
+  (stageBase + 4) / TOTAL_STAGES,
+  input.signal
+)
+const embeddingResult =
+  embedding && enriched.length > 0
+    ? await embedRedactedChunks(
+        enriched.map((c) => c.contentRedacted),
+        embedding,
+        input.signal
+      )
+    : { embeddings: [], tokensUsed: 0 }
+```
+
+`embedRedactedChunks(redactedTexts, config)`（`lib/retrieval/ingest/embed.ts:55`）以 `DEFAULT_BATCH_SIZE = 64`（`embed.ts:39`）分批调用 `generateEmbeddings`（`@cognia/vector/embedding`）。一个模块级 LRU 缓存（5 000 条，键 `provider::model::text`，`embed.ts:49`）加上调用内去重，避免重复嵌入相同文本。本层 **无重试/退避** —— `generateEmbeddings` 的拒绝会冒泡到 runner 的逐源 catch。
 
 ### 6 · persist —— 远程优先双写
 
-`persistChunks`（`persist.ts:67`）**先** 写远程向量库，再写 Dexie。远程写是硬闸门 —— 若抛错，本地什么都不写，避免两库分叉：
+`persistChunks`（`persist.ts:100`）通过共享的 `runGenerationSwap`（`lib/retrieval/ingest/generation-ingest.ts:59`）为每个源构建一个索引 generation。有向量时它 **先** 写远程向量库（经过维度守卫与尽力而为的 `createCollection`），校验 generation，然后才在一个事务里切换 Dexie chunk 行、源行与活跃 generation 指针；旧 generation 的向量随后退役。纯关键词 generation（无嵌入）不需要向量库，也不写向量。每个 generation 都标记其配置指纹（`keyword`，或 `<backend>:<provider>::<model>::<dims>`）：
 
-```ts title="lib/twin/ingest/persist.ts:132-150"
-await input.store.addDocuments(
+```ts title="lib/twin/ingest/persist.ts:165-178"
+const dimension = input.embeddings[0]?.length
+const result = await runGenerationSwap({
+  idPrefix: "twgen",
+  corpusId: `twin:${input.twinId}:source:${input.sourceId}`,
+  domain: "twin",
+  profileFingerprint:
+    input.profileFingerprint ?? `legacy:${input.vectorBackend}:${dimension ?? "none"}`,
   collection,
-  rows.map((row, i) => ({
-    id: row.vectorDocId,
-    content: row.contentRedacted,
-    metadata: { twinId: row.twinId, chunkId: row.id, sourceId: row.sourceId,
-      contentPreview: row.contentRedacted.slice(0, 200) },
-    embedding: input.embeddings[i],
-  }))
-)
-await bulkCreateTwinChunks(rows)
+  store: input.store,
+  contentHash: generationHash,
+  expectedCount: input.chunks.length,
+  expectedDimension: dimension,
+  oldVectors,
+  now,
 ```
 
-写入前 persist 做幂等替换：列出该源的既有 chunk，删其远程文档（失败可容忍）与 Dexie 行，再插入新行 —— 因此重跑绝不重复。集合名为 `cognia_twin_<twinId>`（`vectorCollectionName`，`persist.ts:24`）。
+该切换是幂等替换：提交时删除该源的旧 chunk 行再插入新行，并在索引过程中源被修改或删除时拒绝提交 —— 因此重跑绝不重复。集合名为 `cognia_twin_<twinId>`（`vectorCollectionName`，`persist.ts:28`）。
 
 ### 7 · finalize
 
-`finalizeIngestRun`（`job-runner.ts:243`）触碰 `twinProfile.updatedAt`（刷新工作台统计卡）、把任务进度钉到 99，并返回一个 `failureSummary`，其 `allFailed` 标志告诉执行器：全部源失败的运行是否应令整个任务失败。
+`finalizeIngestRun`（`job-runner.ts:437`）触碰 `twinProfile.updatedAt`（刷新工作台统计卡）、把任务进度钉到 99，并返回一个 `failureSummary`，其 `allFailed` 标志告诉执行器：全部源失败的运行是否应令整个任务失败。
 
 ## 失败模型
 
-单源错误被捕获并记录（`updateTwinSource(..., status: "failed")`），但循环继续到下一个源（`job-runner.ts:196-204`）。runner 本身 **无 lease 续期、无重试** —— 那些归 [任务 worker](./jobs-and-scheduling)。它唯一抛出的信号是 `failureSummary.allFailed`，worker 据此升级为任务级失败。
+单源错误被捕获并记录（`updateTwinSource(..., status: "failed")`，若旧 generation 仍在服务则回到 `parsed`），但循环继续到下一个源（`job-runner.ts:374-393`）。runner 本身 **无 lease 续期、无重试** —— 那些归 [任务 worker](./jobs-and-scheduling)。它唯一抛出的信号是 `failureSummary.allFailed`，worker 据此升级为任务级失败。
 
 ## URL ingest
 

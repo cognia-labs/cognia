@@ -1,12 +1,12 @@
 jest.mock("@cognia/vector/embedding", () => ({
   generateEmbeddings: jest.fn(),
 }))
-jest.mock("@/lib/twin/ingest/ocr-fallback", () => ({
+jest.mock("@/lib/retrieval/ingest/ocr-fallback", () => ({
   runTwinPdfOcrWithProvenance: jest.fn().mockResolvedValue(null),
 }))
 
 import { generateEmbeddings } from "@cognia/vector/embedding"
-import { runTwinPdfOcrWithProvenance } from "@/lib/twin/ingest/ocr-fallback"
+import { runTwinPdfOcrWithProvenance } from "@/lib/retrieval/ingest/ocr-fallback"
 import { buildDocumentStructure } from "@cognia/document/document-structure"
 import type { IVectorStore, VectorDocument } from "@cognia/vector/store"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
@@ -20,8 +20,8 @@ import {
   listKnowledgeBases,
   getKnowledgeBaseDocumentSnapshot,
 } from "@/lib/db/knowledge-bases"
-import { __resetTwinEmbeddingCache } from "@/lib/twin/ingest/embed"
-import { parseSource, type ParsedSource, type RawSource } from "@/lib/twin/ingest/parse"
+import { __resetIngestEmbeddingCache } from "@/lib/retrieval/ingest/embed"
+import { parseSource, type ParsedSource, type RawSource } from "@/lib/retrieval/ingest/parse"
 import {
   ingestKnowledgeBaseSource,
   rebuildKnowledgeBaseIndex,
@@ -42,7 +42,7 @@ const generateEmbeddingsMock = generateEmbeddings as jest.Mock
 beforeAll(dbFixture.initialize)
 beforeEach(async () => {
   await dbFixture.restore()
-  __resetTwinEmbeddingCache()
+  __resetIngestEmbeddingCache()
   generateEmbeddingsMock.mockReset()
   jest.mocked(runTwinPdfOcrWithProvenance).mockReset().mockResolvedValue(null)
 })
@@ -122,7 +122,7 @@ describe("ingestKnowledgeBaseSource", () => {
     generateEmbeddingsMock.mockResolvedValue({ embeddings: [[1, 2]] })
     await ingestKnowledgeBaseSource({
       sourceId: "source-1",
-      deps: { store: createStore(), embedding, vectorBackend: "qdrant" },
+      deps: { vectorBackend: "qdrant", vector: { store: createStore(), embedding } },
     })
     expect(
       await getKnowledgeBaseDocumentSnapshot({ knowledgeBaseId: "kb-1", sourceId: "source-1" })
@@ -150,7 +150,7 @@ describe("ingestKnowledgeBaseSource", () => {
     await expect(
       ingestKnowledgeBaseSource({
         sourceId: "source-1",
-        deps: { store: createStore(), embedding, vectorBackend: "native" },
+        deps: { vectorBackend: "native", vector: { store: createStore(), embedding } },
       })
     ).rejects.toMatchObject({ code: "source_changed" })
     expect((await listKnowledgeBaseSources("kb-1"))[0]).toMatchObject({
@@ -173,7 +173,7 @@ describe("ingestKnowledgeBaseSource", () => {
 
     const result = await ingestKnowledgeBaseSource({
       sourceId: "source-1",
-      deps: { store, embedding, vectorBackend: "qdrant" },
+      deps: { vectorBackend: "qdrant", vector: { store, embedding } },
     })
 
     expect(result).toEqual(
@@ -204,6 +204,43 @@ describe("ingestKnowledgeBaseSource", () => {
     ])
   })
 
+  it("ingests keyword rows from the original text while no embedding is configured", async () => {
+    await seedSource()
+
+    const result = await ingestKnowledgeBaseSource({
+      sourceId: "source-1",
+      deps: { vectorBackend: "qdrant" },
+    })
+
+    expect(result).toEqual(
+      expect.objectContaining({ status: "completed", chunkCount: 1, tokensUsed: 0 })
+    )
+    expect(generateEmbeddingsMock).not.toHaveBeenCalled()
+    // Nothing is sent anywhere, so the keyword index keeps the original text.
+    const [row] = await listKnowledgeBaseChunks("kb-1")
+    expect(row.contentRedacted).toContain("alice@example.com")
+    expect(row.vectorDocId).toBeTruthy()
+    const generation = await getDb().retrievalGenerations.get(row.generationId!)
+    expect(generation).toMatchObject({ status: "active", profileFingerprint: "keyword" })
+    expect(await listKnowledgeBaseSources("kb-1")).toEqual([
+      expect.objectContaining({ status: "ready", chunkCount: 1 }),
+    ])
+  })
+
+  it("records the vector profile on a generation written with an embedding", async () => {
+    await seedSource()
+    generateEmbeddingsMock.mockImplementation(async (texts) => ({
+      embeddings: texts.map(() => [0.1, 0.2]),
+    }))
+    await ingestKnowledgeBaseSource({
+      sourceId: "source-1",
+      deps: { vectorBackend: "native", vector: { store: createStore(), embedding } },
+    })
+    const [row] = await listKnowledgeBaseChunks("kb-1")
+    const generation = await getDb().retrievalGenerations.get(row.generationId!)
+    expect(generation?.profileFingerprint).toBe("native:openai::text-embedding-3-small::2")
+  })
+
   it("keeps original text for a fully local embedding backend", async () => {
     await seedSource()
     generateEmbeddingsMock.mockImplementation(async (texts) => ({
@@ -212,7 +249,7 @@ describe("ingestKnowledgeBaseSource", () => {
 
     await ingestKnowledgeBaseSource({
       sourceId: "source-1",
-      deps: { store: createStore(), embedding, vectorBackend: "native" },
+      deps: { vectorBackend: "native", vector: { store: createStore(), embedding } },
     })
 
     expect(generateEmbeddingsMock.mock.calls[0][0].join(" ")).toContain("alice@example.com")
@@ -235,7 +272,7 @@ describe("ingestKnowledgeBaseSource", () => {
     await expect(
       ingestKnowledgeBaseSource({
         sourceId: "source-1",
-        deps: { store, embedding, vectorBackend: "qdrant" },
+        deps: { vectorBackend: "qdrant", vector: { store, embedding } },
       })
     ).rejects.toMatchObject({ name: "EmbeddingDimensionMismatchError" })
     expect(store.documents.size).toBe(0)
@@ -264,7 +301,7 @@ describe("ingestKnowledgeBaseSource", () => {
 
     const result = await ingestKnowledgeBaseSource({
       sourceId: "source-1",
-      deps: { store: createStore(), embedding, vectorBackend: "qdrant" },
+      deps: { vectorBackend: "qdrant", vector: { store: createStore(), embedding } },
       signal: controller.signal,
     })
 
@@ -287,7 +324,7 @@ describe("ingestKnowledgeBaseSource", () => {
     const parse = jest.fn(parseSource)
     await ingestKnowledgeBaseSource({
       sourceId: "source-1",
-      deps: { store: createStore(), embedding, vectorBackend: "native" },
+      deps: { vectorBackend: "native", vector: { store: createStore(), embedding } },
       signal: controller.signal,
       parse,
     })
@@ -304,7 +341,7 @@ describe("ingestKnowledgeBaseSource", () => {
     })
     const result = await ingestKnowledgeBaseSource({
       sourceId: "source-1",
-      deps: { store: createStore(), embedding, vectorBackend: "native" },
+      deps: { vectorBackend: "native", vector: { store: createStore(), embedding } },
       signal: controller.signal,
       parse,
     })
@@ -322,10 +359,10 @@ describe("ingestKnowledgeBaseSource", () => {
     }))
     await ingestKnowledgeBaseSource({
       sourceId: "source-1",
-      deps: { store, embedding, vectorBackend: "native" },
+      deps: { vectorBackend: "native", vector: { store, embedding } },
     })
 
-    await removeKnowledgeBaseSource("source-1", { store })
+    await removeKnowledgeBaseSource("source-1", { vectorBackend: "native", cleanupStore: store })
 
     expect(store.documents.size).toBe(0)
     expect(await listKnowledgeBaseSources("kb-1")).toEqual([])
@@ -345,7 +382,7 @@ describe("ingestKnowledgeBaseSource", () => {
     await expect(
       ingestKnowledgeBaseSource({
         sourceId: "source-1",
-        deps: { store, embedding, vectorBackend: "qdrant" },
+        deps: { vectorBackend: "qdrant", vector: { store, embedding } },
       })
     ).resolves.toEqual(expect.objectContaining({ status: "completed", chunkCount: 1 }))
     expect(store.createCollection).toHaveBeenCalledWith(
@@ -359,9 +396,8 @@ describe("ingestKnowledgeBaseSource", () => {
 
     // A rebuild still re-ingests every source, into a collection family of its own.
     const result = await rebuildKnowledgeBaseIndex("kb-1", {
-      store,
-      embedding,
       vectorBackend: "qdrant",
+      vector: { store, embedding },
     })
 
     expect(result).toEqual({ completedSourceIds: ["source-1"], failedSourceIds: [] })
@@ -384,7 +420,7 @@ describe("ingestKnowledgeBaseSource", () => {
     await expect(
       ingestKnowledgeBaseSource({
         sourceId: "source-1",
-        deps: { store: createStore(), embedding, vectorBackend: "native" },
+        deps: { vectorBackend: "native", vector: { store: createStore(), embedding } },
         parse,
       })
     ).rejects.toThrow("malformed source body")
@@ -425,7 +461,7 @@ describe("ingestKnowledgeBaseSource", () => {
 
     await ingestKnowledgeBaseSource({
       sourceId: "source-1",
-      deps: { store: createStore(), embedding, vectorBackend: "native" },
+      deps: { vectorBackend: "native", vector: { store: createStore(), embedding } },
       parse,
     })
 
@@ -458,9 +494,8 @@ describe("ingestKnowledgeBaseSource", () => {
     })
 
     const result = await rebuildKnowledgeBaseIndex("kb-1", {
-      store: createStore(),
-      embedding,
       vectorBackend: "native",
+      vector: { store: createStore(), embedding },
     })
 
     expect(result).toEqual({ completedSourceIds: ["source-1"], failedSourceIds: ["source-2"] })
@@ -470,7 +505,7 @@ describe("ingestKnowledgeBaseSource", () => {
     await expect(
       ingestKnowledgeBaseSource({
         sourceId: "missing",
-        deps: { store: createStore(), embedding, vectorBackend: "native" },
+        deps: { vectorBackend: "native", vector: { store: createStore(), embedding } },
       })
     ).rejects.toThrow("source not found")
   })
@@ -494,7 +529,7 @@ describe("ingestKnowledgeBaseSource", () => {
 
     const result = await ingestKnowledgeBaseSource({
       sourceId: "source-1",
-      deps: { store: createStore(), embedding, vectorBackend: "native" },
+      deps: { vectorBackend: "native", vector: { store: createStore(), embedding } },
       signal: controller.signal,
       parse,
     })
@@ -512,11 +547,11 @@ describe("ingestKnowledgeBaseSource", () => {
     const store = createStore()
     await ingestKnowledgeBaseSource({
       sourceId: "source-1",
-      deps: { store, embedding, vectorBackend: "native" },
+      deps: { vectorBackend: "native", vector: { store, embedding } },
     })
     jest.mocked(store.deleteDocuments).mockRejectedValueOnce(new Error("remote unavailable"))
 
-    await removeKnowledgeBaseSource("source-1", { store })
+    await removeKnowledgeBaseSource("source-1", { vectorBackend: "native", cleanupStore: store })
     await expect(removeKnowledgeBaseSource("already-removed")).resolves.toBeUndefined()
     expect(await listKnowledgeBaseSources("kb-1")).toEqual([])
   })
@@ -524,9 +559,8 @@ describe("ingestKnowledgeBaseSource", () => {
   it("rebuilds an empty library without scheduling source jobs", async () => {
     await createKnowledgeBase({ id: "kb-1", name: "Empty", now: 1 })
     const result = await rebuildKnowledgeBaseIndex("kb-1", {
-      store: createStore(),
-      embedding,
       vectorBackend: "native",
+      vector: { store: createStore(), embedding },
     })
     expect(result).toEqual({ completedSourceIds: [], failedSourceIds: [] })
   })
@@ -549,7 +583,7 @@ describe("ingestKnowledgeBaseSource", () => {
 
     await ingestKnowledgeBaseSource({
       sourceId: "source-1",
-      deps: { store: createStore(), embedding, vectorBackend: "qdrant" },
+      deps: { vectorBackend: "qdrant", vector: { store: createStore(), embedding } },
       parse,
     })
 
@@ -564,14 +598,14 @@ describe("ingestKnowledgeBaseSource", () => {
     generateEmbeddingsMock.mockResolvedValue({ embeddings: [[0.1, 0.2]] })
     await ingestKnowledgeBaseSource({
       sourceId: "source-1",
-      deps: { store, embedding, vectorBackend: "native" },
+      deps: { vectorBackend: "native", vector: { store, embedding } },
     })
     const collections = [
       ...new Set((await listKnowledgeBaseChunks("kb-1")).map((chunk) => chunk.vectorCollection)),
     ]
     expect(collections).toEqual([expect.stringMatching(/^cognia_kb_kb-1__kbgen_/)])
 
-    await removeKnowledgeBase("kb-1", { deps: { store } })
+    await removeKnowledgeBase("kb-1", { deps: { vectorBackend: "native", cleanupStore: store } })
 
     expect(jest.mocked(store.deleteCollection).mock.calls.map(([name]) => name)).toEqual(
       collections
@@ -592,7 +626,9 @@ describe("ingestKnowledgeBaseSource", () => {
     })
     const store = createStore()
 
-    await expect(removeKnowledgeBase("kb-1", { deps: { store } })).rejects.toMatchObject({
+    await expect(
+      removeKnowledgeBase("kb-1", { deps: { vectorBackend: "native", cleanupStore: store } })
+    ).rejects.toMatchObject({
       code: "knowledge_base_in_use",
     })
 
@@ -605,7 +641,7 @@ describe("ingestKnowledgeBaseSource", () => {
     const store = createStore()
     jest.mocked(store.deleteCollection).mockRejectedValueOnce(new Error("remote unavailable"))
 
-    await removeKnowledgeBase("kb-1", { deps: { store } })
+    await removeKnowledgeBase("kb-1", { deps: { vectorBackend: "native", cleanupStore: store } })
 
     expect(await listKnowledgeBases()).toEqual([])
   })
@@ -628,7 +664,7 @@ describe("ingestKnowledgeBaseSource", () => {
 
     const result = await ingestKnowledgeBaseSource({
       sourceId: "source-1",
-      deps: { store: createStore(), embedding, vectorBackend: "native" },
+      deps: { vectorBackend: "native", vector: { store: createStore(), embedding } },
       signal,
     })
 

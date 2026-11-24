@@ -438,9 +438,9 @@ export function defaultChatTargetDeps(scope?: EvalPersistenceScope): ChatTargetD
         }
         assertActive()
         const twinDeps = character.twinId
-          ? await import("@/lib/twin/runtime/build-deps").then(({ tryBuildTwinDeps }) => {
+          ? await import("@/lib/retrieval/runtime").then(({ tryBuildRetrievalVectorDeps }) => {
               assertActive()
-              return tryBuildTwinDeps()
+              return tryBuildRetrievalVectorDeps()
             })
           : undefined
         assertActive()

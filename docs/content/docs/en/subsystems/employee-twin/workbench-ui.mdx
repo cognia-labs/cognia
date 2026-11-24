@@ -137,29 +137,43 @@ re-distill.
 
 ## Settings tab
 
-`twin-settings-tab.tsx:60` stacks a profile stats card and five cards:
+`TwinSettingsTab` (`twin-settings-tab.tsx:40`) stacks a profile stats card, then:
 
-- **`TwinOverviewCard`** (`twin-overview-card.tsx:73`) — recharts dashboard: 7-day chunk-growth area, source-kind pie, chunking-strategy bar, status row.
+- **`TwinOverviewCard`** (`twin-overview-card.tsx:74`) — recharts dashboard: 7-day chunk-growth area, source-kind pie, chunking-strategy bar, status row.
 - **`TwinCronCard`** (`twin-cron-card.tsx:42`) — the enabled switch plus ingest/distill cron fields with a `CRON_PRESETS` picker and a human-readable preview; saving calls `updateTwin` then `syncTwinCronToScheduler`, and `CronTriggerInfo` reads the scheduler rows for last/next run.
-- **`TwinEmbeddingCard`** (`twin-embedding-card.tsx`) — the per-twin embedding override (inherit global, or a provider + optional model), the "index built with …" status line from `Twin.embeddingIndex`, the rebuild-required / legacy-index / missing-credential warnings, and a confirm-guarded **Rebuild index** button calling `rebuildTwinIndex`. Saving calls `setTwinEmbeddingOverride`.
-- **`RuntimeConfigCard`** (`twin-settings-tab.tsx:101`) — the live `TwinRuntimeSettings` editor: worker-enabled + reranker switches, the embedding provider/model/key, the distill LLM, and the vector-store backend with per-backend fields (`native` shown only on Tauri, with open-folder / test-connection / reset-store actions). Saving calls `saveTwinRuntimeSettings`.
-- **`TwinInjectLogCard`** (`twin-inject-log-card.tsx:30`) — the last 50 entries of the in-memory inject ring buffer (applied / skipped / degraded + chunk/sample/token counts). As noted in the [runtime page](./runtime), this is currently fed only by the workflow path.
+- **RAG defaults** — a read-only note: per-character `twinSettings.ragTopK` / `styleSamplesK` overrides live on the character record, with the runtime defaults when unset.
+- **`RuntimeConfigCard`** (`twin-settings-tab.tsx:82`) — the live `TwinRuntimeSettings` editor: the background distillation switch (`workerEnabled`, desktop only; in the browser a note says sources are still indexed), the always-redacted extra name hints, and the distill LLM (provider / model / base URL / key). Saving calls `saveTwinRuntimeSettings`; it is blocked while distillation is on without an LLM key. A note links to **Settings → Retrieval** (`/settings?section=retrieval`), where the embedding model and vector store every twin shares are set; there is no per-twin embedding or rebuild button — a retrieval profile change rebuilds every twin.
+- **`TwinInjectLogCard`** (`twin-inject-log-card.tsx:30`) — the last 50 entries of the inject ring buffer (applied / skipped / degraded + chunk/sample/token counts), fed by the chat identity section and the workflow `twin-injector` (see the [runtime page](./runtime)).
+- **`TwinSettingsPluginSlot`** — plugin contributions for the twin settings.
 
 ## Worker lifecycle
 
 The job worker is **app-level, not panel-level**. `TwinWorkerInitializer` (`twin-worker-initializer.tsx`)
 is mounted once in `app/layout.tsx` (next to `SchedulerInitializer`) and calls `useBackgroundTwinWorker`,
-which live-reads `TwinRuntimeSettings`, builds a twin-independent `JobWorkerConfig` via `buildTwinWorkerConfig`
-(returning `null` — and thus no worker — when the worker is disabled, the vector config is incomplete, or the
-LLM key is missing), and starts an **all-twins** worker (`startJobWorker(config)`, no `twinId` → drains every
-twin's queue) that it stops on unmount:
+which live-reads `TwinRuntimeSettings` and the retrieval settings, builds a twin-independent `JobWorkerConfig`
+via `buildRetrievalRuntime` + `buildTwinWorkerConfig` (`lib/twin/worker-runtime.ts`), and starts an
+**all-twins** worker (`startJobWorker(config)`, no `twinId` → drains every twin's queue) that it stops on unmount
+or on a settings change. Ingest always runs — with vectors once the retrieval embedding is configured, by keyword
+before that; the worker switch and the distill LLM key only decide whether distill jobs run (without them the
+worker leaves distill jobs queued):
 
-```ts title="components/twin/use-twin-worker.ts (useBackgroundTwinWorker)"
+```ts title="components/twin/use-twin-worker.ts:69-84"
 useEffect(() => {
-  if (!config) return
-  const handle = startJobWorker(config)   // no twinId → all twins
-  return () => { void handle.stop() }
-}, [config])
+  let disposed = false
+  let handle: ReturnType<typeof startJobWorker> | undefined
+  void buildRetrievalRuntime({ settings: retrieval })
+    .then((runtime) => buildTwinWorkerConfig(settings, runtime))
+    .then((config) => {
+      if (disposed) return
+      // No twinId → claim across every twin's queue.
+      handle = startJobWorker(config)
+    })
+    .catch(() => undefined)
+  return () => {
+    disposed = true
+    if (handle) void handle.stop()
+  }
+}, [settings, retrieval])
 ```
 
 This is what lets cron-enqueued ingest/distill jobs actually drain whenever the app is open — `twinJobs` is an
@@ -169,7 +183,8 @@ unless the workbench happened to be open.
 
 The panel uses `useTwinWorkerStatus(twinId)` instead — a pure, side-effect-free derivation (it starts NO
 worker, avoiding a second loop against the same queue) that returns `{ active, reasonKey? }` (reasons:
-`noTwinSelected` / `disabled` / `incompleteConfig`) for the worker badge.
+`noTwinSelected` / `disabled` / `incompleteConfig`) for the worker badge; `active` reports whether distillation
+runs.
 
 ## Multi-twin switcher
 

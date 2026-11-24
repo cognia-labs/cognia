@@ -10,26 +10,27 @@ import {
   updateKnowledgeBaseIngestJob,
   updateKnowledgeBaseSource,
 } from "@/lib/db/knowledge-bases"
-import { prepareChunks } from "@/lib/twin/ingest/chunk"
-import { embedRedactedChunks, type EmbeddingConfig } from "@/lib/twin/ingest/embed"
-import { parseSource, type RawSource } from "@/lib/twin/ingest/parse"
-import { runTwinPdfOcrWithProvenance } from "@/lib/twin/ingest/ocr-fallback"
+import { prepareChunks } from "@/lib/retrieval/ingest/chunk"
+import { embedRedactedChunks } from "@/lib/retrieval/ingest/embed"
+import { ingestStoreOf, type RetrievalIngestDeps } from "@/lib/retrieval/ingest/deps"
+import { generationProfileFingerprint } from "@/lib/retrieval/fingerprint"
+import { parseSource, type RawSource } from "@/lib/retrieval/ingest/parse"
+import { runTwinPdfOcrWithProvenance } from "@/lib/retrieval/ingest/ocr-fallback"
 import { getDb } from "@/lib/db/schema"
 import { KnowledgeBaseSourceChangedError, persistKnowledgeBaseChunks } from "./persist"
 import { EmbeddingDimensionMismatchError } from "@cognia/vector/dimension-guard"
-import type { IVectorStore } from "@cognia/vector/store"
 import {
   redactText,
   translateOffsetsThroughRedaction,
   restoreOffsetsThroughRedaction,
 } from "@cognia/redact"
-import type { VectorBackend } from "@/types/twin"
 import type { KnowledgeBaseReference, KnowledgeBaseSource } from "@/types/knowledge-base"
 
-export interface KnowledgeBaseIngestDeps {
-  store: IVectorStore
-  embedding: EmbeddingConfig
-  vectorBackend: VectorBackend
+/**
+ * The retrieval ingest deps (keyword rows always; vectors when an embedding is
+ * configured), plus the generation namespace a full-library rebuild writes to.
+ */
+export interface KnowledgeBaseIngestDeps extends RetrievalIngestDeps {
   /** Generation namespace override used by safe full-library rebuilds. */
   vectorCollection?: string
 }
@@ -56,10 +57,11 @@ export interface RebuildKnowledgeBaseIndexResult {
 
 export async function removeKnowledgeBaseSource(
   sourceId: string,
-  deps?: Pick<KnowledgeBaseIngestDeps, "store">
+  deps?: RetrievalIngestDeps
 ): Promise<void> {
   const chunks = await listKnowledgeBaseChunksBySource(sourceId)
-  if (deps?.store.deleteDocuments) {
+  const store = deps ? ingestStoreOf(deps) : undefined
+  if (store?.deleteDocuments) {
     const idsByCollection = new Map<string, string[]>()
     for (const chunk of chunks) {
       const ids = idsByCollection.get(chunk.vectorCollection) ?? []
@@ -68,7 +70,7 @@ export async function removeKnowledgeBaseSource(
     }
     for (const [collection, ids] of idsByCollection) {
       try {
-        await deps.store.deleteDocuments(collection, ids)
+        await store.deleteDocuments(collection, ids)
       } catch {
         // Derived remote vectors can be reconciled; local ownership is canonical.
       }
@@ -81,19 +83,20 @@ export async function removeKnowledgeBase(
   knowledgeBaseId: string,
   options: {
     detachReferences?: boolean
-    deps?: Pick<KnowledgeBaseIngestDeps, "store">
+    deps?: RetrievalIngestDeps
   } = {}
 ): Promise<{ detachedReferences: KnowledgeBaseReference[] }> {
   const references = await getKnowledgeBaseReferences(knowledgeBaseId)
   if (references.length > 0 && !options.detachReferences) {
     return deleteKnowledgeBase(knowledgeBaseId)
   }
-  if (options.deps) {
+  const store = options.deps ? ingestStoreOf(options.deps) : undefined
+  if (store) {
     const collections = await listKnowledgeBaseVectorCollections(knowledgeBaseId)
     if (collections.length === 0) collections.push(`cognia_kb_${knowledgeBaseId}`)
     for (const collection of collections) {
       try {
-        await options.deps.store.deleteCollection(collection)
+        await store.deleteCollection(collection)
       } catch {
         // Local deletion remains authoritative if a derived remote index is unavailable.
       }
@@ -231,7 +234,10 @@ export async function ingestKnowledgeBaseSource(
 
     phase = "redacting"
     await updateKnowledgeBaseIngestJob(job.id, { phase, progress: 25 })
-    const redactForCloud = input.deps.vectorBackend !== "native"
+    // Cloud-only redaction: a local `native` backend and a keyword-only index
+    // (nothing is embedded or sent) keep the original text.
+    const embedding = input.deps.vector?.embedding
+    const redactForCloud = embedding !== undefined && input.deps.vectorBackend !== "native"
     const redaction = redactForCloud
       ? redactText(parsed.embeddableText, parsed.baseMetadata.speakers ?? [])
       : null
@@ -262,10 +268,12 @@ export async function ingestKnowledgeBaseSource(
 
     phase = "embedding"
     await updateKnowledgeBaseIngestJob(job.id, { phase, progress: 65 })
-    const embeddingResult = await embedRedactedChunks(
-      chunks.map((chunk) => chunk.contentRedacted),
-      input.deps.embedding
-    )
+    const embeddingResult = embedding
+      ? await embedRedactedChunks(
+          chunks.map((chunk) => chunk.contentRedacted),
+          embedding
+        )
+      : { embeddings: [] as number[][], tokensUsed: 0 }
     if (input.signal?.aborted) return cancelled()
 
     phase = "persisting"
@@ -274,9 +282,14 @@ export async function ingestKnowledgeBaseSource(
       knowledgeBaseId: source.knowledgeBaseId,
       sourceId: source.id,
       vectorBackend: input.deps.vectorBackend,
-      store: input.deps.store,
+      store: ingestStoreOf(input.deps),
       vectorCollection: input.deps.vectorCollection,
       contentHash: source.fingerprint,
+      profileFingerprint: generationProfileFingerprint({
+        vectorBackend: input.deps.vectorBackend,
+        embedding,
+        dimensions: embeddingResult.embeddings[0]?.length,
+      }),
       expectedSource: source,
       signal: input.signal,
       documentSnapshot: {

@@ -46,7 +46,7 @@ jest.mock("./add-source/add-source-flow", () => {
 // store / embedding / LLM triplet.
 jest.mock("./use-twin-worker", () => ({
   buildTwinWorkerConfig: jest.fn(() => ({})),
-  isTwinWorkerConfigComplete: jest.fn(() => true),
+  isTwinDistillConfigComplete: jest.fn(() => true),
 }))
 
 jest.mock("@/lib/twin/ingest", () => ({
@@ -57,7 +57,7 @@ jest.mock("@/lib/twin/distill", () => ({
 }))
 
 import { TwinCreationWizard } from "./twin-creation-wizard"
-import { isTwinWorkerConfigComplete } from "./use-twin-worker"
+import { isTwinDistillConfigComplete } from "./use-twin-worker"
 import { enqueueIngestJob } from "@/lib/twin/ingest"
 import { enqueueDistillJob } from "@/lib/twin/distill"
 import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
@@ -65,7 +65,7 @@ import { listTwins } from "@/lib/db/twins"
 import { getTwinRuntimeSettings } from "@/lib/db/twin-runtime-settings"
 import { createCharacter, listCharacters } from "@/lib/db/characters"
 
-const mockedComplete = jest.mocked(isTwinWorkerConfigComplete)
+const mockedComplete = jest.mocked(isTwinDistillConfigComplete)
 
 // These are Dexie + RTL integration flows (create → seed → readiness → bind →
 // finish) with many serial userEvent interactions; the default 5s per-test
@@ -150,7 +150,7 @@ describe("TwinCreationWizard", () => {
     await userEvent.click(screen.getByTestId("twin-wizard-next"))
 
     // Step 3: readiness is forced ready by the mocked worker-config probe
-    await screen.findByText(/Runtime is configured/i)
+    await screen.findByText(/Distillation is configured/i)
     await userEvent.click(screen.getByTestId("twin-wizard-next"))
 
     // Step 4: bind a NEW character
@@ -200,7 +200,7 @@ describe("TwinCreationWizard", () => {
     expect(mockedDistill).toHaveBeenCalledTimes(2)
   })
 
-  it("blocks ingest and skips queueing when the runtime is not configured", async () => {
+  it("still queues ingest when distillation is not configured", async () => {
     mockedComplete.mockReturnValue(false)
     const onCreated = jest.fn()
     render(<TwinCreationWizard open onOpenChange={jest.fn()} onCreated={onCreated} />)
@@ -210,17 +210,17 @@ describe("TwinCreationWizard", () => {
     await screen.findByText(/1 source registered/i)
     await userEvent.click(screen.getByTestId("twin-wizard-next"))
 
-    await screen.findByText(/Runtime not configured yet/i)
+    await screen.findByText(/Distillation not configured yet/i)
     await userEvent.click(screen.getByTestId("twin-wizard-next")) // step 3 → 4
     await screen.findByTestId("twin-wizard-bind-none")
     await userEvent.click(screen.getByTestId("twin-wizard-next")) // step 4 (bind none) → 5
 
-    // The ingest checkbox is disabled — no pending-source ingest is possible.
-    expect(await screen.findByTestId("twin-wizard-queue-ingest")).toBeDisabled()
+    // Ingest needs no configuration: keyword rows are always written.
+    expect(await screen.findByTestId("twin-wizard-queue-ingest")).toBeEnabled()
     await userEvent.click(screen.getByTestId("twin-wizard-done"))
 
     await waitFor(() => expect(onCreated).toHaveBeenCalled())
-    expect(mockedIngest).not.toHaveBeenCalled()
+    expect(mockedIngest).toHaveBeenCalledTimes(1)
   })
 
   it("persists identity edits when navigating back then forward (no duplicate row)", async () => {

@@ -27,7 +27,7 @@ export interface RetrievalModeAlertProps {
   /** Flip `hybridEnabled` / `allowCloudEmbedding` in place. */
   onEnableHybrid: () => void
   onAllowCloudEmbedding: () => void
-  /** Destination for embedding configuration (`/twin` when shared, or memory retrieval tab). */
+  /** Destination for embedding configuration: the retrieval settings page. */
   configureHref?: string
   /** Hide the "all good" state where a green banner would just be noise. */
   quietWhenHealthy?: boolean
@@ -37,7 +37,7 @@ export function RetrievalModeAlert({
   mode,
   onEnableHybrid,
   onAllowCloudEmbedding,
-  configureHref = "/twin",
+  configureHref = "/settings?section=retrieval",
   quietWhenHealthy,
 }: RetrievalModeAlertProps) {
   const t = useTranslations("settings.memory.retrievalMode")

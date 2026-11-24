@@ -261,47 +261,8 @@
   },
   "retrieval": {
     "backend": {
-      "apiKeyLabel": "API key",
-      "baseUrlLabel": "Base URL (optional)",
-      "modelLabel": "Embedding model",
-      "pineconeIndexLabel": "Pinecone index name",
-      "placeholders": {
-        "apiKey": "sk-...",
-        "chromaUrl": "http://localhost:8000",
-        "cloudUrl": "https://...",
-        "milvusAddress": "localhost:19530",
-        "model": "Xenova/all-MiniLM-L6-v2",
-        "ollamaUrl": "http://127.0.0.1:11434",
-        "pineconeIndex": "cognia-memory",
-        "qdrantUrl": "http://localhost:6333",
-        "weaviateUrl": "http://localhost:8080"
-      },
-      "providerLabel": "Embedding provider",
-      "providers": {
-        "cohere": "Cohere",
-        "google": "Google Gemini",
-        "mistral": "Mistral",
-        "ollama": "Ollama (Local)",
-        "openai": "OpenAI",
-        "transformersjs": "Transformers.js (Local)",
-        "voyage": "Voyage AI"
-      },
-      "sourceDescription": "Share Digital Twin's embedding and vector store, or configure a dedicated backend exclusively for long-term memory.",
-      "sourceLabel": "Embedding & vector backend",
-      "sources": {
-        "custom": "Dedicated memory backend",
-        "twin": "Shared with Digital Twin"
-      },
-      "vectorEndpointLabel": "Vector store URL / address",
-      "vectorStoreLabel": "Vector store",
-      "vectorStores": {
-        "chroma": "Chroma",
-        "milvus": "Milvus",
-        "native": "Local / Built-in",
-        "pinecone": "Pinecone",
-        "qdrant": "Qdrant",
-        "weaviate": "Weaviate"
-      }
+      "sharedDescription": "Semantic recall uses the embedding model and vector store set on the Retrieval page, shared with workspace knowledge, knowledge bases and Digital Twins.",
+      "openRetrievalSettings": "Open Retrieval settings"
     },
     "beliefWeight": {
       "description": "Rank memories confirmed across several conversations higher. At off, ranking ignores corroboration; it is still shown in the memory inspector.",

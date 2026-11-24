@@ -1,8 +1,7 @@
 /**
  * What the twin module contributes to the prompt catalog (ADR-0250 §14
- * prompt contributions): the distillation agents, the retrieval reranker and
- * the twin system prompt templates. Each definition stays beside the code
- * that resolves it.
+ * prompt contributions): the distillation agents and the twin system prompt
+ * templates. Each definition stays beside the code that resolves it.
  */
 
 import type { ModulePromptsModule } from "@/lib/modules/manifest-types"
@@ -14,7 +13,6 @@ import {
   STYLE_AGENT_PROMPT,
   SYNTHESIZER_PROMPT,
 } from "./distill/prompts"
-import { LLM_RERANK_REQUEST_PROMPT, LLM_RERANK_SYSTEM_PROMPT } from "./runtime/reranker"
 import { TWIN_SYSTEM_TEMPLATE_PROMPTS } from "./runtime/system-prompt-template"
 
 export const prompts: ModulePromptsModule["prompts"] = [
@@ -24,7 +22,5 @@ export const prompts: ModulePromptsModule["prompts"] = [
   SYNTHESIZER_PROMPT,
   EVALUATOR_PROMPT,
   ENTITY_MERGE_AGENT_PROMPT,
-  LLM_RERANK_SYSTEM_PROMPT,
-  LLM_RERANK_REQUEST_PROMPT,
   ...Object.values(TWIN_SYSTEM_TEMPLATE_PROMPTS),
 ]

@@ -1,10 +1,9 @@
 /**
  * Best-effort builders for the memory runtime's vector/embedding dependencies.
- * Mirrors `lib/twin/runtime/build-deps.ts`.
  *
- * Reuse: the embedding + vector-store backend is taken straight from
- * `tryBuildTwinDeps` (so a user who configured Twin embeddings gets memory
- * recall for free, with zero duplicated store-config switch). The Dexie
+ * Reuse: the embedding + vector-store backend is the retrieval settings' one
+ * (`tryBuildRetrievalVectorDeps`, ADR-0115 §12.2): one embedding model and one
+ * vector backend for every retrieval domain, memory included. The Dexie
  * candidate/procedural/touch functions come from `lib/db/memories`.
  *
  * Privacy gate (applied once in `resolveMemoryBackend`): embeddings are only
@@ -19,8 +18,7 @@
 import type { Memory, MemoryConfig } from "@/types/memory/memory"
 import type { ApplyMemoryContextDeps } from "./apply-memory-context"
 import { createProviderEmbeddingAdapter } from "@cognia/memory/runtime/provider-embedding-adapter"
-import { createVectorStore } from "@cognia/vector/store"
-import { tryBuildTwinDeps } from "@/lib/twin/runtime/build-deps"
+import { tryBuildRetrievalVectorDeps, type RetrievalVectorDeps } from "@/lib/retrieval/runtime"
 import {
   listActiveForReader,
   listActiveProcedural,
@@ -30,7 +28,7 @@ import {
 import { createBedrockSidecarEmbeddingModel } from "@/lib/ai/providers/sidecar-models"
 import type { EmbeddingConfig } from "@cognia/provider-embedding/embedding"
 import { isLocalEmbeddingProvider } from "@cognia/rag"
-import { generateSafeEmbedding } from "@/lib/rag/safe-embedding"
+import { generateSafeEmbedding } from "@/lib/retrieval/safe-embedding"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { MEMORY_RERANK_PROMPT } from "./rerank-prompt"
@@ -218,134 +216,20 @@ export function withPersonalMemoryVisibility(
   }
 }
 
-/** The (non-undefined) shape returned by `tryBuildTwinDeps`. */
-type PrebuiltTwinDeps = NonNullable<Awaited<ReturnType<typeof tryBuildTwinDeps>>>
-type VectorStoreConfig = Parameters<typeof createVectorStore>[0]
+/** The vector leg a turn already built (`tryBuildRetrievalVectorDeps`). */
+type PrebuiltVectorDeps = RetrievalVectorDeps
 
 interface MemoryBackend {
-  store: PrebuiltTwinDeps["store"]
-  embedding: PrebuiltTwinDeps["embedding"]
-  vectorBackend: NonNullable<PrebuiltTwinDeps["vectorBackend"]>
-}
-
-function isCustomMemoryEmbeddingReady(
-  embedding: MemoryConfig["embedding"]
-): embedding is NonNullable<MemoryConfig["embedding"]> {
-  if (!embedding?.provider?.trim() || !embedding?.model?.trim()) return false
-  const provider = embedding.provider.trim() as VectorStoreConfig["embeddingConfig"]["provider"]
-  if (isLocalEmbeddingProvider(provider) || provider === "ollama") return true
-  return Boolean(embedding.apiKey?.trim() || embedding.baseURL?.trim())
-}
-
-function buildCustomMemoryBackend(config: MemoryConfig): MemoryBackend | undefined {
-  if (!isCustomMemoryEmbeddingReady(config.embedding)) return undefined
-  const emb = config.embedding
-  const vectorBackend = config.vectorStore?.backend ?? "native"
-  const embeddingConfig = {
-    provider: emb.provider as VectorStoreConfig["embeddingConfig"]["provider"],
-    model: emb.model,
-    dimensions: emb.dimensions,
-    baseURL: emb.baseURL,
-  }
-  const embeddingApiKey = emb.apiKey ?? ""
-  let storeConfig: VectorStoreConfig | null = null
-  const vs = config.vectorStore
-  switch (vectorBackend) {
-    case "native":
-      storeConfig = {
-        provider: "native",
-        embeddingConfig,
-        embeddingApiKey,
-        native: {},
-      }
-      break
-    case "qdrant":
-      storeConfig = vs?.qdrantUrl?.trim()
-        ? {
-            provider: "qdrant",
-            configId: "memory-qdrant",
-            embeddingConfig,
-            embeddingApiKey,
-            qdrantUrl: vs.qdrantUrl.trim(),
-            qdrantApiKey: vs.qdrantApiKey,
-          }
-        : null
-      break
-    case "pinecone":
-      storeConfig =
-        vs?.pineconeApiKey?.trim() && vs.pineconeIndexName?.trim()
-          ? {
-              provider: "pinecone",
-              configId: "memory-pinecone",
-              embeddingConfig,
-              embeddingApiKey,
-              pineconeApiKey: vs.pineconeApiKey.trim(),
-              pineconeIndexName: vs.pineconeIndexName.trim(),
-              pineconeNamespace: vs.pineconeNamespace,
-            }
-          : null
-      break
-    case "weaviate":
-      storeConfig = vs?.weaviateUrl?.trim()
-        ? {
-            provider: "weaviate",
-            configId: "memory-weaviate",
-            embeddingConfig,
-            embeddingApiKey,
-            weaviateUrl: vs.weaviateUrl.trim(),
-            weaviateApiKey: vs.weaviateApiKey,
-          }
-        : null
-      break
-    case "milvus":
-      storeConfig = vs?.milvusAddress?.trim()
-        ? {
-            provider: "milvus",
-            configId: "memory-milvus",
-            embeddingConfig,
-            embeddingApiKey,
-            milvusAddress: vs.milvusAddress.trim(),
-            milvusToken: vs.milvusToken,
-            milvusSsl: vs.milvusSsl,
-          }
-        : null
-      break
-    case "chroma":
-      storeConfig = vs?.chromaServerUrl?.trim()
-        ? {
-            provider: "chroma",
-            configId: "memory-chroma",
-            embeddingConfig,
-            embeddingApiKey,
-            chromaMode: "server",
-            chromaServerUrl: vs.chromaServerUrl.trim(),
-          }
-        : null
-      break
-  }
-  if (!storeConfig) return undefined
-  try {
-    const store = createVectorStore(storeConfig)
-    return {
-      store,
-      embedding: {
-        provider: emb.provider as PrebuiltTwinDeps["embedding"]["provider"],
-        model: emb.model,
-        apiKey: embeddingApiKey,
-        baseURL: emb.baseURL,
-      },
-      vectorBackend,
-    }
-  } catch {
-    return undefined
-  }
+  store: PrebuiltVectorDeps["store"]
+  embedding: PrebuiltVectorDeps["embedding"]
+  vectorBackend: NonNullable<PrebuiltVectorDeps["vectorBackend"]>
 }
 
 /** Why recall fell back to keyword-only search. */
 export type MemoryRetrievalDegradeReason =
   /** The user turned `hybridEnabled` off — the only reason the old UI could show. */
   | "hybrid_disabled"
-  /** No Twin embedding/vector backend is configured at all. */
+  /** No retrieval embedding/vector backend is configured at all. */
   | "no_backend"
   /** A vector store exists but exposes no `searchByEmbedding`. */
   | "store_unsupported"
@@ -368,28 +252,19 @@ export type MemoryRetrievalMode =
  * usable backend (absent → BM25-only) and the reason, so the runtime and the
  * settings probe can never disagree about why recall degraded.
  *
- * `prebuiltTwinDeps`: when the caller already built twin deps this turn, pass
- * them to skip the second `tryBuildTwinDeps()` (a Dexie read + vector-client
- * construction). Falls back to building them when omitted.
+ * `prebuiltVectorDeps`: when the caller already built the retrieval vector
+ * leg this turn, pass it to skip a second build (a Dexie read + vector-client
+ * construction). Falls back to building it when omitted.
  */
 async function resolveMemoryBackendOutcome(
   config: MemoryConfig,
-  prebuiltTwinDeps?: PrebuiltTwinDeps
+  prebuiltVectorDeps?: PrebuiltVectorDeps
 ): Promise<{ backend?: MemoryBackend; mode: MemoryRetrievalMode }> {
   if (!config.hybridEnabled) return { mode: { kind: "bm25", reason: "hybrid_disabled" } }
-  const resolved: MemoryBackend | undefined =
-    config.embeddingSource === "custom"
-      ? buildCustomMemoryBackend(config)
-      : (() => {
-          return undefined
-        })()
-  const twinDeps =
-    config.embeddingSource === "custom"
-      ? undefined
-      : (prebuiltTwinDeps ?? (await tryBuildTwinDeps({ requireEnabled: false })))
-  const store = resolved?.store ?? twinDeps?.store
-  const embedding = resolved?.embedding ?? twinDeps?.embedding
-  const vectorBackend = resolved?.vectorBackend ?? twinDeps?.vectorBackend ?? "native"
+  const vectorDeps = prebuiltVectorDeps ?? (await tryBuildRetrievalVectorDeps())
+  const store = vectorDeps?.store
+  const embedding = vectorDeps?.embedding
+  const vectorBackend = vectorDeps?.vectorBackend ?? "native"
   if (!store || !embedding) return { mode: { kind: "bm25", reason: "no_backend" } }
   const provider = String(embedding.provider)
   if (typeof store.searchByEmbedding !== "function") {
@@ -408,17 +283,17 @@ async function resolveMemoryBackendOutcome(
  */
 async function resolveMemoryBackend(
   config: MemoryConfig,
-  prebuiltTwinDeps?: PrebuiltTwinDeps
+  prebuiltVectorDeps?: PrebuiltVectorDeps
 ): Promise<MemoryBackend | undefined> {
-  return (await resolveMemoryBackendOutcome(config, prebuiltTwinDeps)).backend
+  return (await resolveMemoryBackendOutcome(config, prebuiltVectorDeps)).backend
 }
 
 /**
  * Read-only probe for the settings UI: what recall does today, and why.
  *
- * Does no network I/O — `tryBuildTwinDeps` reads settings and constructs a
- * client object, and the capability check is a `typeof` test. Never throws;
- * a failure to even build twin deps reads as `no_backend`.
+ * Does no network I/O — `tryBuildRetrievalVectorDeps` reads settings and
+ * constructs a client object, and the capability check is a `typeof` test.
+ * Never throws; a failure to even build the vector leg reads as `no_backend`.
  */
 export async function describeMemoryRetrievalMode(
   config: MemoryConfig
@@ -434,7 +309,7 @@ export async function describeMemoryRetrievalMode(
 
 export async function tryBuildMemoryDeps(
   config: MemoryConfig,
-  prebuiltTwinDeps?: PrebuiltTwinDeps
+  prebuiltVectorDeps?: PrebuiltVectorDeps
 ): Promise<ApplyMemoryContextDeps | undefined> {
   // useMemory is resolved per session by resolveMemoryTurnPolicy. Building the
   // local dependency layer must not make a chat-level opt-in impossible.
@@ -479,7 +354,7 @@ export async function tryBuildMemoryDeps(
   }
 
   try {
-    const backend = await resolveMemoryBackend(config, prebuiltTwinDeps)
+    const backend = await resolveMemoryBackend(config, prebuiltVectorDeps)
     if (backend) {
       const baseEmbedConfig = backend.embedding as unknown as EmbeddingConfig
       const embedConfig: EmbeddingConfig = { ...baseEmbedConfig }
@@ -508,7 +383,7 @@ export async function tryBuildMemoryDeps(
           profileId: "memory",
           purpose: "query",
           embedding: embedConfig as EmbeddingConfig & {
-            provider: PrebuiltTwinDeps["embedding"]["provider"]
+            provider: PrebuiltVectorDeps["embedding"]["provider"]
           },
           vectorBackend: backend.vectorBackend,
           transport: options?.signal

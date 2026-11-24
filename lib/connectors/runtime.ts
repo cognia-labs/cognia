@@ -104,7 +104,7 @@ import { resolveCharacterById } from "@/lib/db/characters"
 import { getSettings } from "@/lib/db/settings"
 import type { resolveSendOptions } from "@/lib/claude/build-options"
 import { endSpan } from "@cognia/agent-trace/emitter"
-import { tryBuildTwinDeps } from "@/lib/twin/runtime/build-deps"
+import { tryBuildRetrievalVectorDeps } from "@/lib/retrieval/runtime"
 import { discloseTwinOutboundSegments } from "@/lib/twin/outbound-disclosure"
 import { inferBuiltInSkillIntents } from "@/lib/skills/intent-resolver"
 import { generateEmbedding } from "@cognia/provider-embedding/embedding"
@@ -1549,11 +1549,11 @@ async function resolveInboundSendOptions(params: {
   // Twin runtime injection (parity with the in-app chat path in
   // use-agent-chat): when the conversation's character is twin-bound, hand
   // resolveSendOptions the RAG deps so the inbound message is grounded in the
-  // twin's knowledge. Best-effort — tryBuildTwinDeps returns undefined when the
+  // twin's knowledge. Best-effort — tryBuildRetrievalVectorDeps returns undefined when the
   // twin runtime is disabled/unconfigured, and a twinId-less character skips the
   // lookup entirely.
   const twinHandshake =
-    character?.twinId && event.plainText.trim() ? await tryBuildTwinDeps() : undefined
+    character?.twinId && event.plainText.trim() ? await tryBuildRetrievalVectorDeps() : undefined
 
   // Long-term memory recall (parity with use-agent-chat): ground the inbound
   // reply in the operator's memory store. `tryBuildMemoryDeps` no-ops when

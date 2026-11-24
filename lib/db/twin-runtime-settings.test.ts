@@ -1,131 +1,114 @@
-jest.mock("@/lib/tauri", () => ({
-  ...jest.requireActual("@/lib/tauri"),
-  isTauri: jest.fn(),
+const mockSecrets = new Map<string, string>()
+let mockPersistent = true
+jest.mock("@/lib/credentials/keyring-store", () => ({
+  createKeyringStore: () => ({
+    save: jest.fn(async (key: string, value: string) => void mockSecrets.set(key, value)),
+    load: jest.fn(async (key: string) => mockSecrets.get(key) ?? null),
+    delete: jest.fn(async (key: string) => void mockSecrets.delete(key)),
+    isPersistent: () => mockPersistent,
+  }),
 }))
 
-jest.mock("@cognia/vector/invoke", () => ({
-  vectorCloudInvoke: { saveCredentials: jest.fn() },
-}))
-
-import { isTauri } from "@/lib/tauri"
 import { getTwinRuntimeSettings, saveTwinRuntimeSettings } from "./twin-runtime-settings"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
-import { DEFAULT_TWIN_RUNTIME_SETTINGS, type TwinRuntimeSettings } from "@/types/twin"
-import { vectorCloudInvoke } from "@cognia/vector/invoke"
-import { useVectorStore } from "@/stores/vector/vector-store"
-
-const mockedIsTauri = isTauri as jest.MockedFunction<typeof isTauri>
-const saveVectorCredentials = vectorCloudInvoke.saveCredentials as jest.MockedFunction<
-  typeof vectorCloudInvoke.saveCredentials
->
+import { DEFAULT_TWIN_RUNTIME_SETTINGS } from "@/types/twin"
 
 const dbFixture = createDbTestFixture()
+
+type Table = {
+  get(
+    id: string
+  ): Promise<{ payload: Record<string, unknown>; secretRefs?: Record<string, string> }>
+  put(row: unknown): Promise<unknown>
+}
+const table = () => getDb().settings as unknown as Table
 
 beforeAll(dbFixture.initialize)
 beforeEach(async () => {
   await dbFixture.restore()
-  mockedIsTauri.mockReturnValue(false)
-  saveVectorCredentials.mockReset().mockResolvedValue(undefined)
-  useVectorStore.getState().reset()
+  mockSecrets.clear()
+  mockPersistent = true
 })
 afterAll(dbFixture.dispose)
 
-describe("twin-runtime-settings CRUD", () => {
+describe("twin-runtime-settings", () => {
   it("returns defaults when no row exists", async () => {
-    const settings = await getTwinRuntimeSettings()
-    expect(settings).toEqual(DEFAULT_TWIN_RUNTIME_SETTINGS)
+    await expect(getTwinRuntimeSettings()).resolves.toEqual(DEFAULT_TWIN_RUNTIME_SETTINGS)
   })
 
-  it("round-trips a saved value", async () => {
+  it("round-trips the worker switch and the distill LLM, keeping the key in the keyring", async () => {
     await saveTwinRuntimeSettings({
       ...DEFAULT_TWIN_RUNTIME_SETTINGS,
       workerEnabled: true,
-      embedding: { provider: "openai", model: "text-embedding-3-large", apiKey: "sk-test" },
-      storage: {
-        vectorBackend: "qdrant",
-        qdrant: { url: "http://localhost:6333", apiKey: "qd-key" },
-      },
       llm: { provider: "anthropic", model: "claude-sonnet-4-6", apiKey: "sk-anthropic" },
     })
     const loaded = await getTwinRuntimeSettings()
     expect(loaded.workerEnabled).toBe(true)
-    expect(loaded.embedding.model).toBe("text-embedding-3-large")
-    expect(loaded.storage.qdrant?.url).toBe("http://localhost:6333")
     expect(loaded.llm.apiKey).toBe("sk-anthropic")
 
-    const persisted = await (
-      getDb().settings as unknown as { get(id: string): Promise<{ payload: TwinRuntimeSettings }> }
-    ).get("twin-runtime")
-    expect(persisted.payload.embedding.apiKey).toBe("")
-    expect(persisted.payload.llm.apiKey).toBe("")
-    expect(persisted.payload.storage.qdrant?.apiKey).toBeUndefined()
+    const persisted = await table().get("twin-runtime")
+    expect((persisted.payload.llm as { apiKey: string }).apiKey).toBe("")
+    expect(persisted.secretRefs).toEqual({ llm: "llm-api-key" })
   })
 
-  it("backfills missing nested fields from defaults on read", async () => {
-    // Simulate a partial row written by an older release.
-    const db = getDb()
-    await (db.settings as unknown as { put(row: unknown): Promise<unknown> }).put({
+  it("reads only the fields the row still has from an older row", async () => {
+    await table().put({
       id: "twin-runtime",
       payload: {
         workerEnabled: true,
-        // storage / embedding / llm intentionally missing some fields
         storage: { vectorBackend: "pinecone" },
         embedding: { provider: "openai", model: "text-embedding-3-small" },
         llm: { provider: "anthropic", model: "claude-sonnet-4-6" },
       },
     })
     const loaded = await getTwinRuntimeSettings()
-    expect(loaded.embedding.apiKey).toBe("")
-    expect(loaded.llm.apiKey).toBe("")
-    expect(loaded.storage.vectorBackend).toBe("pinecone")
-    // Older rows never wrote extraNameHints — must backfill to [] not crash.
-    expect(loaded.extraNameHints).toEqual([])
+    expect(loaded).toEqual({
+      workerEnabled: true,
+      llm: { provider: "anthropic", model: "claude-sonnet-4-6", apiKey: "" },
+      // Older rows never wrote extraNameHints — must backfill to [] not crash.
+      extraNameHints: [],
+    })
   })
 
-  it("preserves durable references when the Web Vault is unavailable", async () => {
-    await (
-      getDb().settings as unknown as {
-        put(row: unknown): Promise<unknown>
-      }
-    ).put({
+  it("deletes the keys of retired slots on save", async () => {
+    mockSecrets.set("embedding-api-key", "sk-embed")
+    mockSecrets.set("vector-qdrant-api-key", "qd")
+    await table().put({
       id: "twin-runtime",
       payload: DEFAULT_TWIN_RUNTIME_SETTINGS,
-      secretRefs: { embedding: "embedding-api-key" },
+      secretRefs: { embedding: "embedding-api-key", qdrant: "vector-qdrant-api-key" },
     })
 
     await saveTwinRuntimeSettings(DEFAULT_TWIN_RUNTIME_SETTINGS)
 
-    const persisted = await (
-      getDb().settings as unknown as {
-        get(id: string): Promise<{ secretRefs?: { embedding?: string } }>
-      }
-    ).get("twin-runtime")
-    expect(persisted.secretRefs?.embedding).toBe("embedding-api-key")
+    expect(mockSecrets.size).toBe(0)
+    expect((await table().get("twin-runtime")).secretRefs).toBeUndefined()
   })
 
-  it("ignores an inline secret left in the row instead of moving it", async () => {
-    const table = getDb().settings as unknown as {
-      get(id: string): Promise<{ secretRefs?: unknown }>
-      put(row: unknown): Promise<unknown>
-    }
-    await table.put({
+  it("preserves the LLM reference when the Web Vault is unavailable", async () => {
+    mockPersistent = false
+    await table().put({
+      id: "twin-runtime",
+      payload: DEFAULT_TWIN_RUNTIME_SETTINGS,
+      secretRefs: { llm: "llm-api-key", embedding: "embedding-api-key" },
+    })
+
+    await saveTwinRuntimeSettings(DEFAULT_TWIN_RUNTIME_SETTINGS)
+
+    // Nothing can be inspected or deleted while the vault is locked.
+    expect((await table().get("twin-runtime")).secretRefs).toEqual({ llm: "llm-api-key" })
+  })
+
+  it("ignores an inline key left in the row", async () => {
+    await table().put({
       id: "twin-runtime",
       payload: {
         ...DEFAULT_TWIN_RUNTIME_SETTINGS,
-        embedding: { ...DEFAULT_TWIN_RUNTIME_SETTINGS.embedding, apiKey: "sk-inline" },
-        storage: {
-          vectorBackend: "qdrant",
-          qdrant: { url: "http://localhost:6333", apiKey: "qd-inline" },
-        },
+        llm: { ...DEFAULT_TWIN_RUNTIME_SETTINGS.llm, apiKey: "sk-inline" },
       },
     })
-
-    const loaded = await getTwinRuntimeSettings()
-    expect(loaded.embedding.apiKey).toBe("")
-    expect(loaded.storage.qdrant?.apiKey).toBeUndefined()
-    expect(loaded.storage.qdrant?.url).toBe("http://localhost:6333")
-    expect((await table.get("twin-runtime")).secretRefs).toBeUndefined()
+    await expect(getTwinRuntimeSettings()).resolves.toMatchObject({ llm: { apiKey: "" } })
   })
 
   it("round-trips extraNameHints incl. CJK names", async () => {
@@ -133,129 +116,13 @@ describe("twin-runtime-settings CRUD", () => {
       ...DEFAULT_TWIN_RUNTIME_SETTINGS,
       extraNameHints: ["Alice Zhang", "张伟"],
     })
-    const loaded = await getTwinRuntimeSettings()
-    expect(loaded.extraNameHints).toEqual(["Alice Zhang", "张伟"])
-  })
-
-  it("registers complete cloud vector credentials when saving Tauri settings", async () => {
-    mockedIsTauri.mockReturnValue(true)
-    await saveTwinRuntimeSettings({
-      ...DEFAULT_TWIN_RUNTIME_SETTINGS,
-      storage: {
-        vectorBackend: "qdrant",
-        qdrant: { url: "http://localhost:6334", apiKey: "qdrant-secret" },
-      },
-    })
-
-    expect(saveVectorCredentials).toHaveBeenCalledWith("twin-runtime-qdrant", {
-      provider: "qdrant",
-      url: "http://localhost:6334",
-      api_key: "qdrant-secret",
-      collection_name: undefined,
-    })
-    expect(useVectorStore.getState().settings).toMatchObject({
-      provider: "qdrant",
-      embeddingProvider: DEFAULT_TWIN_RUNTIME_SETTINGS.embedding.provider,
-      embeddingModel: DEFAULT_TWIN_RUNTIME_SETTINGS.embedding.model,
-      qdrantConfigId: "twin-runtime-qdrant",
-    })
-  })
-
-  it("keeps reading settings free of registry writes", async () => {
-    await saveTwinRuntimeSettings({
-      ...DEFAULT_TWIN_RUNTIME_SETTINGS,
-      storage: {
-        vectorBackend: "qdrant",
-        qdrant: { url: "http://localhost:6334", apiKey: "existing-secret" },
-      },
-    })
-    mockedIsTauri.mockReturnValue(true)
-    saveVectorCredentials.mockClear()
-
-    // Reading settings must not touch the keyring or the shared vector store —
-    // the startup probe and every runtime-adapter build go through this call.
-    await expect(getTwinRuntimeSettings()).resolves.toMatchObject({
-      storage: { vectorBackend: "qdrant", qdrant: { url: "http://localhost:6334" } },
-    })
-    expect(saveVectorCredentials).not.toHaveBeenCalled()
-  })
-
-  // The keyring write is a second durable step, not a precondition. Aborting
-  // the row write on its failure left the user unable to change the backend or
-  // switch the worker off, because nothing they typed was ever persisted.
-  it("still persists the row when the vector keyring write fails, and reports the failure", async () => {
-    mockedIsTauri.mockReturnValue(true)
-    saveVectorCredentials.mockRejectedValue(new Error("keyring locked"))
-
-    await expect(
-      saveTwinRuntimeSettings({
-        ...DEFAULT_TWIN_RUNTIME_SETTINGS,
-        workerEnabled: false,
-        storage: {
-          vectorBackend: "weaviate",
-          weaviate: { url: "https://weaviate.example", apiKey: "secret" },
-        },
-      })
-    ).rejects.toThrow("keyring locked")
-
-    const loaded = await getTwinRuntimeSettings()
-    expect(loaded.workerEnabled).toBe(false)
-    expect(loaded.storage.vectorBackend).toBe("weaviate")
-    // No config id was registered, so the shared store must not claim one.
-    expect(useVectorStore.getState().settings.weaviateConfigId).toBeUndefined()
+    expect((await getTwinRuntimeSettings()).extraNameHints).toEqual(["Alice Zhang", "张伟"])
   })
 
   it("ignores rows whose id doesn't match the twin-runtime key", async () => {
-    // The settings table also hosts the AppSettings singleton; ensure the
-    // getter doesn't accidentally claim it.
-    const db = getDb()
-    await (db.settings as unknown as { put(row: unknown): Promise<unknown> }).put({
-      id: "singleton",
-      payload: { workerEnabled: true },
-    })
-    const loaded = await getTwinRuntimeSettings()
-    expect(loaded).toEqual(DEFAULT_TWIN_RUNTIME_SETTINGS)
-  })
-})
-
-describe("twin-runtime-settings vectorBackend derived default", () => {
-  it("defaults vectorBackend to 'native' when isTauri() is true and no persisted value exists", async () => {
-    mockedIsTauri.mockReturnValue(true)
-    const settings = await getTwinRuntimeSettings()
-    expect(settings.storage.vectorBackend).toBe("native")
-  })
-
-  it("defaults vectorBackend to 'qdrant' when isTauri() is false and no persisted value exists", async () => {
-    mockedIsTauri.mockReturnValue(false)
-    const settings = await getTwinRuntimeSettings()
-    expect(settings.storage.vectorBackend).toBe("qdrant")
-  })
-
-  it("preserves a persisted vectorBackend value over the derived default (regression: existing users keep their choice)", async () => {
-    // Even when isTauri() is true (would default to "native"), a user who
-    // explicitly chose "qdrant" and has it persisted must not have it silently
-    // migrated to "native".
-    mockedIsTauri.mockReturnValue(true)
-    await saveTwinRuntimeSettings({
-      ...DEFAULT_TWIN_RUNTIME_SETTINGS,
-      storage: { vectorBackend: "qdrant" },
-    })
-    const loaded = await getTwinRuntimeSettings()
-    expect(loaded.storage.vectorBackend).toBe("qdrant")
-  })
-
-  it("defaults vectorBackend to 'native' via merge when row exists but lacks storage.vectorBackend", async () => {
-    // Simulate an older row that pre-dates the vectorBackend field.
-    mockedIsTauri.mockReturnValue(true)
-    const db = getDb()
-    await (db.settings as unknown as { put(row: unknown): Promise<unknown> }).put({
-      id: "twin-runtime",
-      payload: {
-        workerEnabled: false,
-        // storage is entirely absent — simulates a very old row
-      },
-    })
-    const loaded = await getTwinRuntimeSettings()
-    expect(loaded.storage.vectorBackend).toBe("native")
+    // The settings table also hosts the AppSettings singleton and the
+    // retrieval row; the getter must not claim either.
+    await table().put({ id: "singleton", payload: { workerEnabled: true } })
+    await expect(getTwinRuntimeSettings()).resolves.toEqual(DEFAULT_TWIN_RUNTIME_SETTINGS)
   })
 })

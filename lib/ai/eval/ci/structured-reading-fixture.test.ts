@@ -1,6 +1,6 @@
 import { createLongDocumentFixture } from "@cognia/eval-core/fixtures/long-document"
 import { processDocument } from "@cognia/document/document-processor"
-import { prepareChunks } from "@/lib/twin/ingest/chunk"
+import { prepareChunks } from "@/lib/retrieval/ingest/chunk"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import {

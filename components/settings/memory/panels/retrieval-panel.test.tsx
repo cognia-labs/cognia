@@ -138,30 +138,33 @@ describe("RetrievalPanel", () => {
     ).not.toBeNull()
   })
 
-  it("renders dedicated memory embedding and vector store configuration when custom source is selected (G6)", () => {
-    const update = jest.fn()
+  it("points semantic recall at the shared retrieval settings instead of its own backend", () => {
     render(
       <RetrievalPanel
-        config={{
-          ...DEFAULT_MEMORY_CONFIG,
-          hybridEnabled: true,
-          embeddingSource: "custom",
-          embedding: { provider: "openai", model: "text-embedding-3-small" },
-          vectorStore: { backend: "qdrant", qdrantUrl: "http://localhost:6333" },
-        }}
-        update={update}
+        config={{ ...DEFAULT_MEMORY_CONFIG, hybridEnabled: true }}
+        update={jest.fn()}
         insights={insights}
       />
     )
-    expect(screen.getByTestId("memory-backend-config")).toBeInTheDocument()
-    const modelInput = screen.getByLabelText("Embedding model")
-    expect(modelInput).toHaveValue("text-embedding-3-small")
-    fireEvent.change(modelInput, { target: { value: "text-embedding-3-large" } })
-    expect(update).toHaveBeenCalledWith({
-      embedding: expect.objectContaining({
-        provider: "openai",
-        model: "text-embedding-3-large",
-      }),
-    })
+    expect(screen.getByTestId("memory-backend-config")).toHaveTextContent(
+      "set on the Retrieval page"
+    )
+    expect(screen.getByRole("link", { name: "Open Retrieval settings" })).toHaveAttribute(
+      "href",
+      "/settings?section=retrieval"
+    )
+    expect(screen.queryByLabelText("Embedding model")).not.toBeInTheDocument()
+    expect(screen.queryByLabelText("Vector store")).not.toBeInTheDocument()
+  })
+
+  it("hides the shared-backend note while hybrid recall is off", () => {
+    render(
+      <RetrievalPanel
+        config={{ ...DEFAULT_MEMORY_CONFIG, hybridEnabled: false }}
+        update={jest.fn()}
+        insights={insights}
+      />
+    )
+    expect(screen.queryByTestId("memory-backend-config")).not.toBeInTheDocument()
   })
 })

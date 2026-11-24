@@ -10,17 +10,20 @@ import { persistKnowledgeBaseChunks } from "@/lib/knowledge-base/ingest/persist"
 import { assertKnowledgeBaseRevisionBindings } from "@/lib/knowledge-base/revisions"
 import { applyAgentKnowledgeContextFromDb } from "@/lib/knowledge-base/runtime/apply-agent-knowledge-context"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
-import { generateSafeEmbedding } from "@/lib/rag/safe-embedding"
-import { prepareChunks } from "@/lib/twin/ingest/chunk"
-import { parseSource, type ParsedSource } from "@/lib/twin/ingest/parse"
-import { runTwinPdfOcrWithProvenance } from "@/lib/twin/ingest/ocr-fallback"
-import { tryBuildTwinDeps } from "@/lib/twin/runtime/build-deps"
+import { prepareChunks } from "@/lib/retrieval/ingest/chunk"
+import { buildRetrievalIngestDeps, ingestStoreOf } from "@/lib/retrieval/ingest/deps"
+import { EmbeddingPiiLeakError, embedGatedChunks } from "@/lib/retrieval/ingest/embed"
+import { generationProfileFingerprint } from "@/lib/retrieval/fingerprint"
+import { parseSource, type ParsedSource } from "@/lib/retrieval/ingest/parse"
+import { runTwinPdfOcrWithProvenance } from "@/lib/retrieval/ingest/ocr-fallback"
+import { tryBuildRetrievalVectorDeps } from "@/lib/retrieval/runtime"
 import {
   redactText,
   translateOffsetsThroughRedaction,
   restoreOffsetsThroughRedaction,
 } from "@cognia/redact"
-import type { TwinSourceFormat, TwinSourceKind } from "@/types/twin"
+import type { TwinSourceFormat, TwinSourceKind, VectorBackend } from "@/types/twin"
+import type { RagEmbeddingProvider } from "@cognia/provider-embedding/embedding-catalog"
 import type { StepExecutionContext, StepExecutionResult } from "@/types/workflow/visual"
 import {
   openWorkflowKnowledgeArtifact,
@@ -60,7 +63,10 @@ interface ChunkArtifact extends Pick<
 }
 
 interface EmbeddedArtifact extends ChunkArtifact {
-  vectorBackend: "native" | "qdrant" | "pinecone" | "weaviate" | "milvus" | "chroma"
+  vectorBackend: VectorBackend
+  /** The model the vectors came from; absent for a keyword-only artifact. */
+  embeddingModel?: { provider: RagEmbeddingProvider; model: string }
+  /** Empty when no embedding is configured: the chunks are published as keyword rows. */
   embeddings: number[][]
 }
 
@@ -329,20 +335,28 @@ export async function runKnowledgeEmbed(ctx: StepExecutionContext): Promise<Step
     artifactId,
     expectedStage: "chunked",
   })
-  const deps = await tryBuildTwinDeps()
-  if (!deps) throw nonRetryable("Knowledge embedding runtime is not configured")
-  const embeddings: number[][] = []
-  for (const chunk of chunked.chunks) {
-    if (ctx.signal.aborted) throw new DOMException("Aborted", "AbortError")
-    const result = await generateSafeEmbedding(chunk.contentRedacted, {
-      profileId: `workflow-knowledge:${chunked.knowledgeBaseId}`,
-      purpose: "document",
-      embedding: deps.embedding,
-      vectorBackend: deps.vectorBackend ?? "native",
-      traceId: ctx.traceId,
-    })
-    embeddings.push(result.embedding)
-  }
+  // Keyword-first (ADR-0115 §12.4): without a configured embedding the chunks
+  // pass through unembedded and are published as keyword rows.
+  const deps = await buildRetrievalIngestDeps()
+  const embedding = deps.vector?.embedding
+  // The transform step redacted every chunk; the gate refuses the batch if
+  // anything still leaks.
+  const { embeddings } = embedding
+    ? await embedGatedChunks(
+        chunked.chunks.map((chunk) => chunk.contentRedacted),
+        embedding,
+        {
+          profileId: `workflow-knowledge:${chunked.knowledgeBaseId}`,
+          vectorBackend: deps.vectorBackend,
+          signal: ctx.signal,
+          traceId: ctx.traceId,
+        }
+      ).catch((error: unknown) => {
+        // A retry would embed the same text again.
+        if (error instanceof EmbeddingPiiLeakError) throw nonRetryable(error.message)
+        throw error
+      })
+    : { embeddings: [] as number[][] }
   const ref = await storeWorkflowKnowledgeArtifact({
     ...artifactScope(ctx),
     stepId: ctx.stepId,
@@ -350,7 +364,10 @@ export async function runKnowledgeEmbed(ctx: StepExecutionContext): Promise<Step
     value: {
       ...chunked,
       embeddings,
-      vectorBackend: deps.vectorBackend ?? "native",
+      vectorBackend: deps.vectorBackend,
+      ...(embedding
+        ? { embeddingModel: { provider: embedding.provider, model: embedding.model } }
+        : {}),
     } satisfies EmbeddedArtifact,
   })
   return { output: { ...ref, sourceId: chunked.sourceId, vectorCount: embeddings.length } }
@@ -363,7 +380,7 @@ export async function runKnowledgeIndex(ctx: StepExecutionContext): Promise<Step
     artifactId,
     expectedStage: "embedded",
   })
-  if (embedded.chunks.length !== embedded.embeddings.length) {
+  if (embedded.embeddings.length > 0 && embedded.chunks.length !== embedded.embeddings.length) {
     throw nonRetryable("Knowledge index chunk/vector count mismatch")
   }
   const dimensions = new Set(embedded.embeddings.map((vector) => vector.length))
@@ -394,14 +411,20 @@ export async function runKnowledgePublish(ctx: StepExecutionContext): Promise<St
     artifactId,
     expectedStage: "indexed",
   })
-  const deps = await tryBuildTwinDeps()
-  if (!deps) throw nonRetryable("Knowledge vector runtime is not configured")
   if (!indexed.validated) throw nonRetryable("Knowledge publish requires a validated artifact")
+  if (indexed.embeddings.length > 0 && !indexed.embeddingModel) {
+    throw nonRetryable("Knowledge vectors do not name the model that embedded them")
+  }
+  const deps = await buildRetrievalIngestDeps()
+  const store = ingestStoreOf(deps)
+  if (indexed.embeddings.length > 0 && (!store || deps.vectorBackend !== indexed.vectorBackend)) {
+    throw nonRetryable("Knowledge vector store changed since the vectors were embedded")
+  }
   const result = await persistKnowledgeBaseChunks({
     knowledgeBaseId: indexed.knowledgeBaseId,
     sourceId: indexed.sourceId,
     vectorBackend: indexed.vectorBackend,
-    store: deps.store,
+    store,
     contentHash: indexed.fingerprint,
     expectedSourceFingerprint: indexed.fingerprint,
     signal: ctx.signal,
@@ -411,7 +434,11 @@ export async function runKnowledgePublish(ctx: StepExecutionContext): Promise<St
       title: indexed.title,
       format: indexed.format,
     },
-    profileFingerprint: `workflow:${indexed.vectorBackend}:${indexed.dimensions ?? "none"}`,
+    profileFingerprint: generationProfileFingerprint({
+      vectorBackend: indexed.vectorBackend,
+      embedding: indexed.embeddingModel,
+      dimensions: indexed.dimensions,
+    }),
     chunks: indexed.chunks,
     embeddings: indexed.embeddings,
   })
@@ -448,7 +475,7 @@ export async function runKnowledgeRetrieve(
   if (missing.length > 0) {
     throw nonRetryable(`Knowledge Bases were not found: ${missing.join(", ")}`)
   }
-  const deps = await tryBuildTwinDeps()
+  const deps = await tryBuildRetrievalVectorDeps()
   if (!deps) throw nonRetryable("Knowledge retrieval runtime is not configured")
 
   const run = await getDb().workflowRuns.get(ctx.runId)

@@ -255,7 +255,7 @@ Exceeding one throws `DocumentLimitError` (`scope`, `limit`, `observed`, diagnos
 
 The document processing layer is primarily consumed by:
 
-- **Twin ingest** — `lib/twin/ingest/parse.ts` calls `processDocumentAsync` to convert uploaded files into plain text, then runs its own redact → chunk → embed pipeline.
+- **Retrieval ingest** — the shared `lib/retrieval/ingest/parse.ts` (`parseSource`) calls `processDocumentAsync` to convert uploaded files into plain text for every retrieval domain (the Digital Twin, agent knowledge bases); each domain then chunks, indexes keyword rows and, once an embedding model is configured, embeds (the twin redacts PII first).
 - **Canvas import** — when users drag files into the canvas, the type determines the drop target (editor / presentation / table view).
 - **Knowledge base UI** — parses on upload, previewing the first paragraph + metadata.
 - **Skill / plugin** — consumes via the public exports in `packages/document/src/index.ts`.

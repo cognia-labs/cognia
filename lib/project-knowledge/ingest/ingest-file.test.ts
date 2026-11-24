@@ -2,7 +2,7 @@ jest.mock("./persist", () => ({
   persistProjectChunks: jest.fn(async () => ({ rows: [], vectorDocIds: [] })),
   projectVectorCollectionName: (id: string) => `cognia_project_${id}`,
 }))
-jest.mock("@/lib/twin/ingest/embed", () => ({
+jest.mock("@/lib/retrieval/ingest/embed", () => ({
   embedRedactedChunks: jest.fn(async (texts: string[]) => ({
     embeddings: texts.map(() => [0.1, 0.2]),
     tokensUsed: 0,
@@ -15,7 +15,7 @@ jest.mock("@/lib/db/project-chunks", () => ({
 import type { KnowledgeFile } from "@/types"
 import { hashContent, ingestKnowledgeFile } from "./ingest-file"
 import { persistProjectChunks } from "./persist"
-import { embedRedactedChunks } from "@/lib/twin/ingest/embed"
+import { embedRedactedChunks } from "@/lib/retrieval/ingest/embed"
 import { getIndexedContentHash } from "@/lib/db/project-chunks"
 
 const persistMock = persistProjectChunks as jest.Mock
@@ -35,12 +35,13 @@ function file(overrides: Partial<KnowledgeFile> = {}): KnowledgeFile {
   }
 }
 
-const nativeDeps = {
+const vector = {
   store: {} as never,
   embedding: { provider: "openai", model: "text-embedding-3-small", apiKey: "k" } as never,
-  vectorBackend: "native" as const,
 }
-const cloudDeps = { ...nativeDeps, vectorBackend: "qdrant" as const }
+const nativeDeps = { vectorBackend: "native" as const, vector }
+const cloudDeps = { vectorBackend: "qdrant" as const, vector }
+const cleanupStore = {} as never
 
 beforeEach(() => {
   persistMock.mockClear()
@@ -124,6 +125,31 @@ describe("ingestKnowledgeFile", () => {
     // The embedder was fed the redacted text.
     const embedArg = (embedMock.mock.calls[0][0] as string[]).join(" ")
     expect(embedArg).not.toContain("alice@example.com")
+  })
+
+  it("writes keyword rows from the ORIGINAL text, unembedded, while no embedding is configured", async () => {
+    await ingestKnowledgeFile({
+      projectId: "p",
+      file: file(),
+      deps: { vectorBackend: "qdrant", cleanupStore },
+    })
+    expect(embedMock).not.toHaveBeenCalled()
+    const arg = persistMock.mock.calls[0][0]
+    // Nothing leaves the machine, so even a cloud backend keeps the original.
+    const joined = arg.chunks.map((c: { contentRedacted: string }) => c.contentRedacted).join(" ")
+    expect(joined).toContain("alice@example.com")
+    expect(arg.embeddings).toEqual([])
+    expect(arg.profileFingerprint).toBe("keyword")
+    // The configured store still receives the old generation's deletions.
+    expect(arg.store).toBe(cleanupStore)
+  })
+
+  it("stamps the vector profile and dimensions on an embedded generation", async () => {
+    await ingestKnowledgeFile({ projectId: "p", file: file(), deps: cloudDeps })
+    expect(persistMock.mock.calls[0][0].profileFingerprint).toBe(
+      "qdrant:openai::text-embedding-3-small::2"
+    )
+    expect(persistMock.mock.calls[0][0].store).toBe(vector.store)
   })
 
   it("passes the content hash + backend through to persist", async () => {

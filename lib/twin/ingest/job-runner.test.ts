@@ -18,13 +18,13 @@ jest.mock("@/lib/db/twin-profile", () => ({
 jest.mock("@/lib/db/twin-jobs", () => ({
   updateJobProgress: jest.fn(),
 }))
-jest.mock("./parse", () => ({
+jest.mock("@/lib/retrieval/ingest/parse", () => ({
   parseSource: jest.fn(),
 }))
-jest.mock("./ocr-fallback", () => ({
+jest.mock("@/lib/retrieval/ingest/ocr-fallback", () => ({
   runTwinPdfOcrWithProvenance: jest.fn(),
 }))
-jest.mock("./embed", () => ({
+jest.mock("@/lib/retrieval/ingest/embed", () => ({
   embedRedactedChunks: jest.fn(),
 }))
 jest.mock("./persist", () => ({
@@ -45,10 +45,10 @@ import { ensureTwinProfile } from "@/lib/db/twin-profile"
 import { updateJobProgress } from "@/lib/db/twin-jobs"
 import type { IVectorStore } from "@cognia/vector/store"
 import type { TwinJob, TwinSource } from "@/types/twin"
-import { embedRedactedChunks, type EmbeddingConfig } from "./embed"
+import { embedRedactedChunks, type EmbeddingConfig } from "@/lib/retrieval/ingest/embed"
 import { deriveNameHints, runIngestJob } from "./job-runner"
-import { runTwinPdfOcrWithProvenance } from "./ocr-fallback"
-import { parseSource, type ParsedSource, type RawSource } from "./parse"
+import { runTwinPdfOcrWithProvenance } from "@/lib/retrieval/ingest/ocr-fallback"
+import { parseSource, type ParsedSource, type RawSource } from "@/lib/retrieval/ingest/parse"
 import { persistChunks } from "./persist"
 import { encryptRedactionMap } from "./redaction-key"
 
@@ -160,7 +160,9 @@ describe("runIngestJob — pageMap threading", () => {
       embedding: { provider: "cohere", model: "embed-english-v3.0", apiKey: "k" },
     })
 
-    expect(mockPersist.mock.calls[0][0].profileFingerprint).toBe("cohere::embed-english-v3.0::2")
+    expect(mockPersist.mock.calls[0][0].profileFingerprint).toBe(
+      "native:cohere::embed-english-v3.0::2"
+    )
     expect(result.embeddingDimensions).toBe(2)
     expect(result.writtenSourceIds).toEqual(["src1"])
   })

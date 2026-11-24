@@ -40,7 +40,7 @@ description: 持久化、受证据治理的跨会话记忆 —— 租约式后�
 | 治理状态 | `status`（`active` \| `invalidated`）、`evidenceState`（`legacy` \| `supported`）、`reviewStatus`（`unreviewed` \| `verified` \| `conflict`）、`trustState?`、`contaminationState`、`sensitivity` | 外部上下文或附件派生的候选默认保持隔离待审，直至显式审核 |
 | 来源边界 | `provenance`（`user` \| `explicit` \| `inbound` \| `system` \| `external`）、`sourceSessionId?`、`sourceMessageId?` | 仅 `user` / `explicit` 可成为直接生效的 `procedural` 指令 |
 
-`AppSettings.memory` 中的 `MemoryConfig` 统一管理全局学习（`enabled`、`learnFromChats`、`autoExtract`、`scopeDefault`、`disableLearningOnExternalContext`、`allowSensitiveTopics`）、项目上下文（`mineProjectContext`、`enableProjectContinuity`、`projectRecallTopK`、`projectRecallTokenBudget`，以及工作区级 `ProjectMemoryPolicy.isolationMode` `"inherit" | "project-only"`）、检索（`useMemory`、`hybridEnabled`、`embeddingSource` `"twin" | "custom"`、`embedding`、`vectorStore`、`allowCloudEmbedding`、`enableQueryExpansion`、`llmRerank`、`sessionRecallRouting`、`beliefRankingWeight`、`retrievalTopK`、`relevanceFloor`、`recallTokenBudget`）、生命周期（`maxActivePerScope`、`maxIdleDays`、`decayHalfLifeDays`、`accessReinforcementWeight`、`compactColdEpisodic`、`dedupColdClusters`、`coldRetentionThreshold`）及隐私授权（`temporary`、`principalGrants`）。单会话 `session.memoryUse` 与 `session.memoryLearn` 可独立覆盖全局默认值，并同时受 `Character.memoryPolicy` 与工作区 `project-only` 隔离策略上限约束（`lib/memory/agent-policy.ts`）。
+`AppSettings.memory` 中的 `MemoryConfig` 统一管理全局学习（`enabled`、`learnFromChats`、`autoExtract`、`scopeDefault`、`disableLearningOnExternalContext`、`allowSensitiveTopics`）、项目上下文（`mineProjectContext`、`enableProjectContinuity`、`projectRecallTopK`、`projectRecallTokenBudget`，以及工作区级 `ProjectMemoryPolicy.isolationMode` `"inherit" | "project-only"`）、检索（`useMemory`、`hybridEnabled`、`allowCloudEmbedding`、`enableQueryExpansion`、`llmRerank`、`sessionRecallRouting`、`beliefRankingWeight`、`retrievalTopK`、`relevanceFloor`、`recallTokenBudget`）、生命周期（`maxActivePerScope`、`maxIdleDays`、`decayHalfLifeDays`、`accessReinforcementWeight`、`compactColdEpisodic`、`dedupColdClusters`、`coldRetentionThreshold`）及隐私授权（`temporary`、`principalGrants`）。单会话 `session.memoryUse` 与 `session.memoryLearn` 可独立覆盖全局默认值，并同时受 `Character.memoryPolicy` 与工作区 `project-only` 隔离策略上限约束（`lib/memory/agent-policy.ts`）。
 
 ## 两条路径
 
@@ -86,7 +86,7 @@ flowchart TB
 
 ## 检索后端与降级提示
 
-记忆检索既支持**与数字分身共用后端**（`embeddingSource: "twin"`，由 `tryBuildTwinDeps` 按需构建适配器，无需启动 Twin 同步后台），也支持在「设置 → 记忆 → 检索」中配置**记忆独立的向量模型与向量存储后端**（`embeddingSource: "custom"`、`embedding`、`vectorStore`）。仅当向量库可用且（已开启 `allowCloudEmbedding` 或使用本地 `transformersjs`）时才启用混合向量检索；否则自动回退到纯 BM25，并在 `MemoryRetrievalChip` 与 `RetrievalModeAlert` 中如实展示原因。
+记忆没有自己的向量模型或向量存储：语义召回使用共享的**检索**向量通路（`lib/retrieval/runtime.ts` 中的 `tryBuildRetrievalVectorDeps`，由 `lib/memory/runtime/build-deps.ts` 调用），即所有检索领域共用的同一个向量模型与向量后端（「设置 → 检索」，`/settings?section=retrieval`）。「设置 → 记忆 → 检索」只提供跳转链接。仅当该向量通路已配置且（已开启 `allowCloudEmbedding` 或使用本地 `transformersjs`）时才启用混合向量检索；否则自动回退到纯 BM25，并在 `MemoryRetrievalChip` 与 `RetrievalModeAlert` 中如实展示原因（`hybrid_disabled`、`no_backend`、`store_unsupported`、`cloud_blocked`）。
 
 对开启项目连续性的工作区会话，`project_history_search`（`lib/memory/project-history-tool.ts`）支持跨会话轮询去重、分词/同义词回退检索及 `pagination.nextBefore` 深历史翻页。`/memory` 控制台内置按范围导出与导入审阅向导（`components/memory/memory-portability-dialog.tsx`），并在 `@cognia/memory/eval/e2e-memory-eval` 中提供覆盖抽取、知识更新、跨会话与时序推理、拒答及来源/敏感话题隔离的端到端质量评测套件。
 
@@ -95,5 +95,5 @@ flowchart TB
 <Cards>
   <Card title="长期记忆子系统" href="../../subsystems/long-term-memory" description="模块分层、治理表结构、外部 API 面与配对幂等回执。" />
   <Card title="Build-options 管线" href="./build-options" description="个人记忆与项目上下文如何拼入系统提示词数组。" />
-  <Card title="员工数字分身" href="../../subsystems/employee-twin" description="记忆复用的共享向量库与 embedder 基础设施。" />
+  <Card title="向量存储与检索设置" href="../../data/vector-store" description="记忆召回使用的共享向量模型与向量后端。" />
 </Cards>

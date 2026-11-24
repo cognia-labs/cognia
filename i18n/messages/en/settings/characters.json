@@ -372,11 +372,10 @@
       "unboundDescription": "Link this character to a Digital Twin to inject RAG-retrieved chunks and writing-style few-shots into every send.",
       "embeddingLabel": "Embedding",
       "embeddingValue": "{provider} · {model}",
-      "embeddingSourceTwin": "Set on this twin",
-      "embeddingSourceGlobal": "Twin runtime default",
-      "embeddingNoCredentials": "The twin's embedding provider has no credentials, so twin knowledge is skipped.",
-      "embeddingRebuildRequired": "The twin's index was built with another model, so twin knowledge is skipped until it is rebuilt in the Workbench.",
-      "embeddingHint": "Embedding belongs to the twin and is shared by every agent bound to it. Change it in the Workbench."
+      "embeddingKeywordOnly": "Keyword only",
+      "embeddingNotConfigured": "No embedding model is set on the Retrieval page, so the twin is searched by keyword only.",
+      "embeddingRebuildRequired": "The twin's index was built with another model, so its vectors are skipped until the index is rebuilt.",
+      "embeddingHint": "The embedding model is set on the Retrieval page and shared by every twin, workspace and knowledge base."
     },
     "useDefault": "Use app default",
     "voice": {
@@ -412,7 +411,6 @@
     "namePlaceholder": "Product documentation",
     "sources": {
       "addText": "Add text source",
-      "backendUnavailable": "Configure a vector and embedding backend before indexing sources.",
       "chunkCount": "{count, plural, =1 {# chunk} other {# chunks}}",
       "contentPlaceholder": "Paste reusable reference content…",
       "empty": "No sources imported into this Knowledge Base.",

@@ -72,7 +72,7 @@ import {
 import { usePluginMetadata } from "@/hooks/plugins/use-plugin-metadata"
 import { KnowledgeBaseManager } from "@/components/settings/knowledge-base-manager"
 import { removeKnowledgeBase } from "@/lib/knowledge-base/ingest/ingest-source"
-import { tryBuildProjectKnowledgeDeps } from "@/lib/project-knowledge/runtime/build-deps"
+import { buildRetrievalIngestDeps } from "@/lib/retrieval/ingest/deps"
 import { AGENTS_ROUTE } from "@/lib/agents/routes"
 import { isTauri } from "@/lib/tauri"
 import { createLogger } from "@cognia/logging"
@@ -153,7 +153,7 @@ function KnowledgeBaseSubsection({ knowledgeBases }: { knowledgeBases: Knowledge
   const confirmDelete = async () => {
     if (!pendingDelete) return
     try {
-      const deps = await tryBuildProjectKnowledgeDeps()
+      const deps = await buildRetrievalIngestDeps()
       await removeKnowledgeBase(pendingDelete.knowledgeBase.id, {
         detachReferences: pendingDelete.references.length > 0,
         deps,

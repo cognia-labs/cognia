@@ -1,4 +1,4 @@
-import { generateSafeEmbedding } from "@/lib/rag/safe-embedding"
+import { generateSafeEmbedding } from "@/lib/retrieval/safe-embedding"
 import type { RagEmbeddingProvider } from "@cognia/provider-embedding/embedding-catalog"
 import {
   EmbeddingDimensionMismatchError,
@@ -19,7 +19,7 @@ import {
   sha256Hex,
 } from "@cognia/rag/retrieval-profile"
 import { isRetrievalKillSwitchEngaged } from "@/lib/db/retrieval-control"
-import { getTwinRuntimeSettings } from "@/lib/db/twin-runtime-settings"
+import { getRetrievalSettings } from "@/lib/retrieval/settings-store"
 import type { KnowledgeBaseChunk } from "@/types/knowledge-base"
 
 export interface KnowledgeBaseRuntimeDeps {
@@ -186,7 +186,7 @@ async function retrieveHybridKnowledgeBaseChunks(
   for (const row of rows) keyword.addDocument(row.vectorDocId, row.contentRedacted || row.content)
   const topK = Math.min(100, Math.max(1, Math.floor(input.topK)))
   const deps = input.deps
-  const configured = deps ? undefined : await getTwinRuntimeSettings()
+  const configured = deps ? undefined : await getRetrievalSettings()
   const embeddingConfig = deps?.embedding ?? configured!.embedding
   const tokenBudget =
     input.tokenBudget === undefined

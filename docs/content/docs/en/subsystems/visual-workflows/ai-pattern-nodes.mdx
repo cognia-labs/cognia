@@ -84,12 +84,12 @@ flowchart TD
 
 ## Twin injection
 
-AI prompt paths can be enriched with employee-twin context through `injectTwinContext(input)` at `lib/workflow/nodes/shared/twin-injector.ts:40` (file is 118 lines). The helper is shared by the AI prompt paths and connector outbound sends, and is engineered to **never throw** — it degrades silently:
+AI prompt paths can be enriched with employee-twin context through `injectTwinContext(input)` at `lib/workflow/nodes/shared/twin-injector.ts:41` (file is 123 lines). The helper is shared by the AI prompt paths and connector outbound sends, and is engineered to **never throw** — it degrades silently:
 
 | Step | Behavior |
 | --- | --- |
 | resolve character | if no `twinId`, return base `systemPrompt` unchanged |
-| `tryBuildTwinDeps` | if twin unconfigured, return base unchanged |
+| `tryBuildRetrievalVectorDeps` | if no embedding model / vector store is configured (Settings → Retrieval), return base unchanged |
 | embed + RAG | retrieve twin memory, then `applyTwinContext` builds a 4-segment system prompt |
 | record | append to the M6 inject-log ring buffer |
 | return | `{ systemPrompt, applied, degradedReason? }` |

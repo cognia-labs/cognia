@@ -10,32 +10,29 @@ export default defineHostModule({
   kind: "module",
   stage: "stable",
   acceptance: { realSmoke: "pending" },
-  dependsOn: ["modules", "plugin", "rag", "share"],
-  // Scanned sources fall back to OCR, a deleted twin's memories are retired
-  // by the memory module and the persona tab's benchmark is built by the
-  // eval module. Each copes without a provider.
-  requires: ["ocr?", "memory-namespaces?", "eval-benchmarks?"],
+  dependsOn: ["modules", "plugin", "rag", "retrieval", "share"],
+  // A deleted twin's memories are retired by the memory module and the
+  // persona tab's benchmark is built by the eval module. Each copes without a
+  // provider. (Scanned sources fall back to OCR inside the retrieval ingest.)
+  requires: ["memory-namespaces?", "eval-benchmarks?"],
   api: [
     "components/twin/source-content-preview.tsx",
     "components/twin/twin-source-preview-dialog.tsx",
     "lib/twin/distill/llm.ts",
     "lib/twin/export-provenance.ts",
-    "lib/twin/ingest/chunk.ts",
-    "lib/twin/ingest/embed.ts",
     "lib/twin/ingest/lark-doc-fetcher.ts",
-    "lib/twin/ingest/ocr-fallback.ts",
-    "lib/twin/ingest/parse.ts",
     "lib/twin/ingest/persist.ts",
     "lib/twin/ingest/redaction-key.ts",
     "lib/twin/ingest/url-fetcher.ts",
     "lib/twin/outbound-disclosure.ts",
     "lib/twin/profile-summary.ts",
     "lib/twin/runtime/apply-twin-context.ts",
-    "lib/twin/runtime/build-deps.ts",
     "lib/twin/runtime/inject-log.ts",
-    "lib/twin/runtime/reranker.ts",
   ],
   prompts: () => import("./prompts"),
   // The twin's identity: it stands in for a twin-bound agent's base prompt.
   context: { load: () => import("./context") },
+  // Its twins are a retrieval domain: a retrieval profile change rebuilds
+  // every twin's index.
+  provides: [{ port: "retrieval-domain", load: () => import("./retrieval-domain") }],
 })

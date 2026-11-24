@@ -213,7 +213,7 @@ const MONACO_API_LEGACY_SPECIFIER = "monaco-editor/esm/vs/editor/editor.api.js"
 
 // Node.js built-ins that third-party deps reach for. Our first-party code no
 // longer touches any of these (the two surviving Node-leaning modules,
-// `lib/twin/importers/code-repo/git-repo.ts` and `lib/github/workspace.ts`,
+// `lib/retrieval/ingest/importers/code-repo/git-repo.ts` and `lib/github/workspace.ts`,
 // now invoke Tauri Rust commands instead of `simple-git` / `node:fs/promises`),
 // so the previous `SERVER_ONLY_PACKAGES = ["simple-git"]` entry is gone for
 // good. The list below still exists because the Next.js bundle pulls in

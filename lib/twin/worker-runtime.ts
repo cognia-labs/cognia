@@ -4,10 +4,7 @@ import { currentRouterFusionGateSettings } from "@/lib/router-fusion/gate/curren
 import { ledgerUtilityCalls } from "@/lib/router-fusion/gate/utility-ledger"
 import { createAnthropicLlmClient } from "@/lib/twin/distill"
 import { type JobWorkerConfig, type SourceLoader } from "@/lib/twin/job-worker"
-import {
-  buildTwinRuntimeAdapters,
-  deriveTwinVectorStoreConfig,
-} from "@/lib/twin/runtime/build-deps"
+import { buildRetrievalRuntime, type RetrievalRuntime } from "@/lib/retrieval/runtime"
 import type { TwinRuntimeSettings, TwinSource } from "@/types/twin"
 
 /**
@@ -45,45 +42,58 @@ export function buildSourceLoader(): SourceLoader {
   }
 }
 
-export function isTwinWorkerConfigComplete(settings: TwinRuntimeSettings): boolean {
-  if (!settings.workerEnabled) return false
-  if (!deriveTwinVectorStoreConfig(settings)) return false
-  if (!settings.llm.apiKey) return false
-  return true
+/**
+ * Whether distillation can run: the twin worker switch is on and the distill
+ * LLM has a key. Ingest does not depend on it.
+ */
+export function isTwinDistillConfigComplete(settings: TwinRuntimeSettings): boolean {
+  return settings.workerEnabled && Boolean(settings.llm.apiKey)
 }
 
+/**
+ * The background job worker's config. Ingest always runs: with vectors when
+ * the retrieval embedding is configured, by keyword otherwise. Distill jobs
+ * run only while distillation is configured; without its LLM the worker
+ * leaves them queued.
+ */
 export async function buildTwinWorkerConfig(
-  settings: TwinRuntimeSettings
-): Promise<JobWorkerConfig | null> {
-  if (!settings.workerEnabled || !settings.llm.apiKey) return null
-  const runtime = await buildTwinRuntimeAdapters(settings)
-  if (!runtime.ready) return null
+  settings: TwinRuntimeSettings,
+  retrieval?: RetrievalRuntime
+): Promise<JobWorkerConfig> {
+  const runtime = retrieval ?? (await buildRetrievalRuntime())
+  const llm = isTwinDistillConfigComplete(settings) ? await buildDistillLlm(settings) : undefined
+  return {
+    ...(runtime.vector
+      ? { vector: { embedding: runtime.vector.embedding, store: runtime.vector.store } }
+      : {}),
+    vectorBackend: runtime.settings.storage.vectorBackend,
+    ...(runtime.cleanupStore ? { cleanupStore: runtime.cleanupStore } : {}),
+    sourceLoader: buildSourceLoader(),
+    nameHints: settings.extraNameHints,
+    ...(llm ? { llm } : {}),
+  }
+}
+
+async function buildDistillLlm(settings: TwinRuntimeSettings) {
   const llm = createAnthropicLlmClient({
     provider: settings.llm.provider,
     model: settings.llm.model,
     apiKey: settings.llm.apiKey,
     baseURL: settings.llm.baseURL,
   })
-  return {
-    embedding: settings.embedding,
-    vectorBackend: settings.storage.vectorBackend,
-    store: runtime.adapters.store,
-    sourceLoader: buildSourceLoader(),
-    nameHints: settings.extraNameHints,
-    // Distillation is background generation, so Router + Fusion reserves and
-    // settles every sub-agent call the worker makes when `utilityLedger` is on
-    // (ADR-0188 D27). Off — the default — `ledgerUtilityCalls` hands `llm` back
-    // untouched and no Router + Fusion module is loaded.
-    llm: ledgerUtilityCalls(llm, {
-      binding: {
-        surface: "utilityLedger",
-        origin: "utility",
-        featureId: "twin-distill-worker",
-        providerId: settings.llm.provider,
-        modelId: settings.llm.model,
-        workspaceId: null,
-      },
-      settings: await currentRouterFusionGateSettings(),
-    }),
-  }
+  // Distillation is background generation, so Router + Fusion reserves and
+  // settles every sub-agent call the worker makes when `utilityLedger` is on
+  // (ADR-0188 D27). Off — the default — `ledgerUtilityCalls` hands `llm` back
+  // untouched and no Router + Fusion module is loaded.
+  return ledgerUtilityCalls(llm, {
+    binding: {
+      surface: "utilityLedger",
+      origin: "utility",
+      featureId: "twin-distill-worker",
+      providerId: settings.llm.provider,
+      modelId: settings.llm.model,
+      workspaceId: null,
+    },
+    settings: await currentRouterFusionGateSettings(),
+  })
 }

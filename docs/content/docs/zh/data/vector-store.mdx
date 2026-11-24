@@ -4,7 +4,7 @@ description: 桌面端原生 sqlite-vec，加 5 种云端后端 —— Cognia �
 ---
 
 # 向量库
-Cognia 的[员工数字孪生](../subsystems/employee-twin)使用向量索引支持 RAG。向量库通过 `IVectorStore`（`lib/vector/store.ts`）提供统一接口，应用其他模块无需判断当前使用的后端。
+Cognia 的各个检索领域（工作区知识、Agent 知识库、[员工数字孪生](../subsystems/employee-twin)与长期记忆）共用同一个向量索引，在「设置 → 检索」中统一配置（`retrieval` 模块，`lib/retrieval/`）。向量库通过 `IVectorStore`（`lib/vector/store.ts`）提供统一接口，应用其他模块无需判断当前使用的后端。
 
 完整设计理由参见 [ADR-0004](../adr/0004-vector-native-backend)。
 ## 后端
@@ -18,7 +18,7 @@ Cognia 的[员工数字孪生](../subsystems/employee-twin)使用向量索引支
 | **Chroma**               | Web + 桌面 | `chromadb`                                              |
 | **Milvus**               | Web + 桌面 | `@zilliz/milvus2-sdk-node`                              |
 
-Web 模式（`!isTauri()`）会在孪生设置中隐藏 native 选项；必须用云端。`VectorStoreProvider` 类型枚举六个值，与 `lib/vector/store.ts:10` 的定义一一对应。
+「设置 → 检索」里的后端选择仅在桌面端提供；浏览器中页面会说明这一点，素材只按关键词检索。`VectorStoreProvider` 类型枚举六个值，与 `lib/vector/store.ts:10` 的定义一一对应。
 
 <Tabs groupId="vector-backend" persist items={["sqlite-vec", "Pinecone", "Qdrant", "Weaviate", "Chroma", "Milvus"]}>
   <Tab value="sqlite-vec">
@@ -51,8 +51,8 @@ Web 模式（`!isTauri()`）会在孪生设置中隐藏 native 选项；必须�
 </Tabs>
 
 <Callout type="info" title="切换后端">
-  切换后端需**手动**重建索引。切后端后请在孪生工作台 Settings tab 的「该孪生的嵌入模型」卡片点击「重建索引」
-  —— 维度、距离度量、元数据 schema 可能不同。
+  重建索引是**自动**的。在「设置 → 检索」保存另一个后端会改变配置指纹，并为每个语料从其原件排队重建（见下文
+  「配置变更时重建」）—— 维度、距离度量、元数据 schema 可能不同。
 </Callout>
 
 ## 桌面为何选 sqlite-vec
@@ -139,7 +139,7 @@ fn register_vec_extension() {
 
 ```mermaid
 flowchart TB
-  Caller[孪生 runtime / ingest persist]
+  Caller[检索 runtime / 各领域 ingest]
   Caller --> Store[lib/vector/store.ts<br/>IVectorStore 接口]
   Store --> Settings{VectorStoreConfig.provider}
 
@@ -232,7 +232,7 @@ export interface IVectorStore {
 
 ### 迁移用法
 
-**后端切换时不会自动搬数据**。但 `exportCollection` + `importCollection` 提供了人工触发的迁移路径：
+**后端切换时不会搬运向量**，而是从原件重建（见下文「配置变更时重建」）。`exportCollection` + `importCollection` 另外提供了人工触发的迁移路径：
 
 ```ts title="迁移示意"
 // 1. 从源后端导出
@@ -242,7 +242,7 @@ const data = await sourceStore.exportCollection("cognia_twin_user1")
 await targetStore.importCollection(data, /* overwrite */ true)
 ```
 
-注意 export 携带原始 embedding 向量；如果新后端使用不同的 embedding 模型，`importCollection` 不会重新生成向量 —— 那种情况下应该对孪生执行「重建索引」（详见下文）。
+注意 export 携带原始 embedding 向量；如果新后端使用不同的 embedding 模型，`importCollection` 不会重新生成向量 —— 那种情况下依赖保存检索设置时自动排队的重建（详见下文）。
 
 ## Embedding 供应商
 
@@ -256,65 +256,49 @@ await targetStore.importCollection(data, /* overwrite */ true)
 | `mistral`        | `mistral-embed`           | 1024     |
 | `transformersjs` | `Xenova/all-MiniLM-L6-v2` | 384      |
 
-`DEFAULT_EMBEDDING_MODELS`（`packages/vector/src/embedding.ts`）持有默认配置，完整的 provider 列表以 `packages/provider-embedding/src/embedding-catalog.ts` 的 `RAG_EMBEDDING_PROVIDERS` 为准。孪生的嵌入模型属于**孪生**，而不是角色：见下一节。
-
-## 孪生的嵌入模型与索引指纹
-
-默认情况下，所有孪生 / 记忆 / 知识库都使用同一份全局配置 `TwinRuntimeSettings.embedding`（设置 → 孪生 → 运行时）。每个孪生可以在 `Twin.embedding` 上覆盖它（`types/twin/index.ts`）：
-
-```ts title="types/twin/index.ts"
-export interface TwinEmbeddingOverride {
-  provider: RagEmbeddingProvider
-  model?: string // 留空 = 该 provider 在目录中的默认模型
-}
-```
-
-**生效顺序**（`lib/twin/runtime/twin-embedding.ts` 的 `resolveTwinEmbeddingConfig`）：
-
-1. `Twin.embedding`（provider + 可选 model）。
-2. 全局 `TwinRuntimeSettings.embedding`。
-
-覆盖不保存任何密钥：与全局同一 provider 时复用全局的 key / baseURL / Bedrock 配置；换成其他 provider 时从「设置 → 提供商」的对应条目解析 key（与插件向量 API 相同的 `resolveEmbeddingApiKey`），本地引擎的 baseURL 取提供商设置，缺省为该引擎的默认 localhost 端口。记忆、项目知识库、Agent 知识库**不受**覆盖影响，仍用全局模型。
-
-**索引指纹。** 每次导入写入 chunk 后，job worker 在 Twin 行上记录 `Twin.embeddingIndex`：
-
-```ts
-{ provider, model, dimensions, fingerprint: `${provider}::${model}::${dimensions}`, builtAt }
-```
-
-同一指纹也写入该素材的检索 generation（`persistChunks` 的 `profileFingerprint`），取代以前只含维度的 `legacy:<backend>:<dim>`。只有当孪生的**所有** chunk 都出自同一模型时才会记录（全新孪生、全量重导入或重建之后）。
-
-**检索时的校验**（`applyTwinContext`）：
-
-- 解析孪生的生效嵌入；与 `deps.embedding`（全局）的 provider/model 不同时，用孪生自己的配置重新嵌入查询，忽略调用方预先计算好的查询向量（那是全局模型的向量）。
-- 若记录的 `embeddingIndex` 的 provider/model 与生效配置不一致，本轮以 `rebuild-required: …` 降级：跳过孪生 RAG，风格少样本退回 token 重叠打分，聊天照常进行。维度仍由原有的维度守卫检查（`dimension-mismatch:`）。
-- 覆盖的 provider 缺少凭据时以 `twin-embedding-unconfigured: <provider>` 降级。
-- **旧索引**（没有 `embeddingIndex` 记录）保持原行为：只有维度守卫。同维度模型（cohere / mistral / voyage /bedrock 均为 1024 维）之间的切换在旧索引上无法被发现，因此工作台会建议重建。
-
-**导入时的保护。** 记录的模型与生效模型不一致、且本次任务之外仍有旧模型的 chunk 时，导入任务直接失败（`rebuild-required: …`，不重试），不会把两种模型的向量混进同一索引。覆盖缺少凭据时任务以 `twin-embedding-unconfigured: …` 失败。
-
-**重建。** `rebuildTwinIndex(twinId)`（`lib/twin/lifecycle.ts`）：先确认运行时就绪（worker 已启用、向量库已配置）且生效嵌入有凭据，否则什么都不删；然后取消该孪生排队 / 运行中的导入任务，删除 chunk 指向的所有 collection（含 `cognia_twin_{twinId}`），在一个 Dexie 事务里删除 chunk 行、把未删除的素材重置为 `pending`、清掉风格样本的缓存向量、清除 `embeddingIndex`，最后为这些素材排一个导入任务。worker 用生效配置重新嵌入并写入新的 `embeddingIndex`。重建完成前，该孪生没有索引，回答不带检索上下文。
-
-工作台 Settings tab 的「该孪生的嵌入模型」卡片（`components/twin/twin-embedding-card.tsx`）提供覆盖选择、「索引由 … 构建」状态行、需要重建时的警告，以及「重建索引」按钮。其他界面（例如 Agent 编辑器）可调用 `getTwinEmbeddingStatus(twinId)`（`lib/twin/runtime/twin-embedding-status.ts`）读取同样的状态。
+`DEFAULT_EMBEDDING_MODELS`（`packages/vector/src/embedding.ts`）持有默认配置，完整的 provider 列表以 `packages/provider-embedding/src/embedding-catalog.ts` 的 `RAG_EMBEDDING_PROVIDERS` 为准。所有检索领域使用「设置 → 检索」中的同一个嵌入模型：见下一节。
 
 ## 设置
 
-用户在 **设置 → 孪生 → 向量库** 选择后端：
+后端属于「设置 → 检索」（`/settings?section=retrieval`，「能力」分组，位于「记忆」之后）中的共享检索配置。该分区是 `components/retrieval/retrieval-settings-section.tsx`，由检索模块的 UI 清单 `components/retrieval/module.ui.ts` 注册。它包含四个区块，类型为 `types/retrieval/settings.ts` 中的 `RetrievalSettings`：
 
-- 后端单选（sqlite-vec / Pinecone / Qdrant / Weaviate / Chroma / Milvus）。Web 模式隐藏 native 项。
-- 云端后端的连接信息（URL、API key、namespace）。
-- 嵌入维度 —— 必须与所选嵌入模型输出一致（OpenAI text-embedding-3-small 默认 1536）。
+| 区块 | 字段 | 设置内容 |
+| ---- | ---- | -------- |
+| 嵌入模型 | `embedding` | 提供商、模型、key / base URL（需要时含 Bedrock 连接）。可选：没有可用模型时，所有素材按关键词索引与检索。 |
+| 向量库 | `storage` | `vectorBackend` 及所选后端的连接字段（`components/retrieval/vector-backend-fields.tsx`）。仅桌面端；native 还提供数据目录与需确认的重置。 |
+| 重排 | `reranker` | `enabled` 与可选的 `model`，从已配置的提供商中选择（`lib/retrieval/models.ts`）。未选模型时运行免密钥的词法打分器。 |
+| 查询扩展 | `queryExpansion` | `enabled`、`strategy`（`hyde` / `stepback`）与可选的 `model`。未选模型时只运行启发式同义词扩展。 |
 
-`readiness.ts` 在保存时跑健康检查：一次小的 upsert + query 往返。失败则提示用户清晰错误，原后端保持不动。
+设置存放在 Dexie `settings` 表中 id 为 `retrieval-runtime` 的一行（`lib/retrieval/settings-store.ts`），与应用设置行并列。密钥从不留在该行：每个密钥写入 `retrieval-runtime` 钥匙串命名空间，行内只保存引用；存储行中内联的密钥会被忽略。
 
-## 切换后端时的重新 embed
+「保存并测试连接」（`VectorBackendReadiness`）先保存表单，再用 `verifyVectorBackendReadiness`（`packages/vector/src/readiness.ts`）探测后端并显示其状态。桌面端保存时还会把云端后端的凭据以稳定 id（`retrieval-qdrant`、`retrieval-pinecone` 等，`lib/retrieval/vector-credentials.ts`）注册到 Rust 凭据注册表，并让插件 `ctx.vector`（`stores/vector/vector-store.ts`）指向同一个后端与嵌入模型。
 
-切换后端**不会**自动迁移。两条路径：
+## 关键词优先
 
-1. **离线迁移** —— 在旧后端调 `exportCollection`，在新后端调 `importCollection`。维度 / 距离度量必须一致。
-2. **重建索引** —— 在孪生工作台 Settings tab 点击「重建索引」（`rebuildTwinIndex`），清空该孪生的索引并用生效嵌入对全部素材重跑导入。这是切换 embedding model 或 provider 时唯一正确的选择。
+每个领域的导入都始终写入关键词（BM25）行。只有当嵌入模型可用且向量后端配置完整时才追加向量（`lib/retrieval/runtime.ts` 的 `buildRetrievalRuntime`；导入通过 `lib/retrieval/ingest/deps.ts` 的 `buildRetrievalIngestDeps` 取得依赖）。在此之前 `vector` 不存在，`vectorUnavailable.reason` 说明原因：`embedding-not-configured`、`incomplete-storage` 或 `adapter-unavailable`。工作区知识与知识库导入仅在向量写入非 native 存储时才做 PII 脱敏（本地 `native` 后端与纯关键词索引保留原文）；孪生在导入时对每个素材都做脱敏。
 
-实现参考：`apply-twin-context.ts:120-125` 的 retrieve 路径；切换时 collection 名 `cognia_twin_{twinId}` 通常保持不变，但若 backend 改变 collection 命名约定也可能跟着改。
+内核调用方通过 `retrieval-runtime` 端口（`types/modules/ports/retrieval-runtime.ts`：`vectorDeps()`、`embedQuery()`）获取向量通路；模块代码直接调用 `tryBuildRetrievalVectorDeps()`。二者在向量通路未配置时都返回 `undefined`，且从不抛错。
+
+## 配置变更时重建
+
+每个索引 generation 都记录构建它的配置指纹（`lib/retrieval/fingerprint.ts`）：
+
+- 不含向量的 generation 为 `keyword`；
+- 向量配置为 `<backend>:<provider>::<model>`，写入向量后再追加 `::<dims>`。
+
+设置行保存当前配置的指纹（`indexFingerprint`）。一次改变指纹的保存（新的嵌入模型或向量后端）会为每个语料排一个持久化的 `reindex` 任务（`lib/retrieval/reindex.ts` 的 `enqueueRetrievalReindex`），页面提示所有索引正在重建。任务位于检索任务队列（`lib/db/retrieval-control.ts`），按语料与指纹去重，因此关闭窗口后可续跑，重复保存也不会排两次。`retrieval-reindex` runtime 在桌面端与移动端逐个执行；为设置已离开的配置排队的任务会被跳过。
+
+语料来自 `retrieval-domain` 集合端口（`types/modules/ports/retrieval-domain.ts`）。每个成员列出自己的语料，并按请求从存储的原件重建其中一个（关键词行总会重建，配置了嵌入时再写向量）：
+
+| 领域 | 成员 | 语料 |
+| ---- | ---- | ---- |
+| 工作区知识 | `lib/project-knowledge/retrieval-domain.ts` | 每个文件一个：`project:<projectId>:file:<fileId>` |
+| Agent 知识库 | `lib/knowledge-base/ports/retrieval-domain.ts` | 每个素材一个：`knowledge_base:<knowledgeBaseId>:source:<sourceId>` |
+| 数字孪生 | `lib/twin/retrieval-domain.ts` | 每个孪生一个：`twin:<twinId>` |
+
+孪生成员调用 `rebuildTwinIndex`（`lib/twin/lifecycle.ts`）：取消该孪生活跃的导入任务，删除 chunk 指向的所有 collection（含 `cognia_twin_{twinId}`），删除 chunk 行、把未删除的素材重置为 `pending`、清掉风格样本的缓存向量、清除 `Twin.embeddingIndex`，再排一个导入任务，由孪生 worker 按当前设置执行。重建完成前，该孪生没有索引，回答不带检索上下文。
+
+**孪生索引记录。** 导入仍在 `Twin.embeddingIndex` 中记录构建孪生向量的模型（`${provider}::${model}::${dimensions}`，`lib/twin/runtime/twin-embedding.ts`），因为同维度模型（cohere / mistral / voyage / bedrock 均为 1024 维）否则会返回错误的近邻。记录的模型与检索嵌入不一致时，检索（`applyTwinContext`）以 `rebuild-required: …` 降级（跳过孪生 RAG，风格少样本退回 token 重叠打分），会混入两种模型的导入任务直接失败、不重试。Agent 编辑器通过 `lib/twin/runtime/twin-embedding-status.ts` 的 `getTwinEmbeddingStatus(twinId)` 读取同样的状态。
 
 ## 性能要点
 
@@ -322,7 +306,7 @@ export interface TwinEmbeddingOverride {
   type={{
     批量大小: {
       description:
-        "每次 LLM 嵌入 100 chunk，每次后端 upsert 100 行。可在 `lib/twin/ingest/{embed,persist}.ts` 调。",
+        "每次嵌入调用默认 64 个 chunk（`lib/retrieval/ingest/embed.ts` 的 `batchSize`）。",
       type: "调参",
     },
     "并发 ingest": {
@@ -341,23 +325,28 @@ export interface TwinEmbeddingOverride {
 />
 
 <Callout type="info" title="不要混维度">
-  切换嵌入模型可能切换向量维度 —— 查询前必须重建索引。维度不同时，维度守卫
-  （`packages/vector/src/dimension-guard.ts`）会在写入 / 查询前报错；维度相同但模型不同时，只有记录了
-  `embeddingIndex` 的孪生会以 `rebuild-required` 拒绝检索，旧索引仍可能返回无意义的最近邻。
+  保存新的嵌入模型或向量后端会为每个语料排队重建，两种配置的 generation 不会共用一个索引。维度不同时，维度守卫
+  （`packages/vector/src/dimension-guard.ts`）还会在写入 / 查询前报错；记录的 `embeddingIndex` 指向其他模型的孪生
+  在重建完成前不会被检索（`rebuild-required`）。
 </Callout>
 
 ## 向量文档 ID 设计
 
-`lib/twin/ingest/persist.ts:49` 生成 `vectorDocId`：
+`lib/twin/ingest/persist.ts:82` 生成 `vectorDocId`：
 
-```ts title="lib/twin/ingest/persist.ts"
-function newVectorDocId(twinId: string, sourceId: string, idx: number): string {
-  return `${twinId}__${sourceId}__${idx.toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+```ts title="lib/twin/ingest/persist.ts:82-89"
+function newVectorDocId(
+  twinId: string,
+  sourceId: string,
+  generationId: string,
+  idx: number
+): string {
+  return `${twinId}__${sourceId}__${generationId}__${idx.toString(36)}`
 }
 ```
 
 - **唯一性** —— 同一孪生下不同 source 的 chunk 不会撞 id。
-- **可定位** —— 从 vectorDocId 即可解析回 twinId + sourceId（在审计 / 调试时方便）。
+- **可定位** —— 从 vectorDocId 即可解析回 twinId + sourceId + generationId（在审计 / 调试时方便）。
 - **稳定** —— Dexie 写完后不会变；远程后端的 vector point id 直接复用。
 
 Runtime 查询时拿到一批 `vectorDocId`，调 `getTwinChunksByVectorDocIds` 一次性回查 chunk 全文。这避免了 "一次相似度搜索 = N 次 Dexie 读"的扇出。

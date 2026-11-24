@@ -118,11 +118,6 @@
       "entries": ["ai:generateText", "ai:streamText"],
       "note": "createLlmClient / createAnthropicLlmClient: the raw LlmClient whose complete/stream call generateText/streamText. Ledgered only where a consumer wraps it; every consumer has its own row."
     },
-    "lib/twin/runtime/build-deps.ts": {
-      "reason": "ledgered-entry",
-      "entries": ["llm-client:createLlmClient"],
-      "note": "Twin LLM reranker: createLlmClient wrapped with ledgerUtilityCalls on utilityLedger (`twin-rerank`)."
-    },
     "lib/twin/worker-runtime.ts": {
       "reason": "ledgered-entry",
       "entries": ["llm-client:createAnthropicLlmClient"],
@@ -194,7 +189,7 @@
       "reason": "ledgered-entry",
       "entries": ["ai:generateText"],
       "seam": "lib/ai/ledgered-generation-seam.ts",
-      "note": "LLM cross-encoder rerank. `rerankWithLLM`/`rerank` take the host's `generate` seam from their caller; the app's own reranker is `lib/twin/runtime/reranker.ts`. The Cohere rerank API path is outside D27."
+      "note": "LLM cross-encoder rerank. `rerankWithLLM`/`rerank` take the host's `generate` seam from their caller; the app's own reranker is `lib/retrieval/rerank.ts`. The Cohere rerank API path is outside D27."
     },
     "packages/rag/src/retrieval-grader.ts": {
       "reason": "ledgered-entry",

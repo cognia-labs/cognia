@@ -308,13 +308,41 @@ describe("persistKnowledgeBaseChunks", () => {
       chunks: [chunk],
     }
 
-    await expect(persistKnowledgeBaseChunks({ ...input, embeddings: [] })).rejects.toThrow(
-      "length mismatch"
-    )
+    await expect(
+      persistKnowledgeBaseChunks({
+        ...input,
+        chunks: [chunk, chunk],
+        embeddings: [[0.1, 0.2, 0.3]],
+      })
+    ).rejects.toThrow("length mismatch")
+    await expect(
+      persistKnowledgeBaseChunks({ ...input, store: undefined, embeddings: [[0.1, 0.2, 0.3]] })
+    ).rejects.toThrow("without a vector store")
     await expect(
       persistKnowledgeBaseChunks({ ...input, embeddings: [[0.1, 0.2]] })
     ).rejects.toMatchObject({ name: "EmbeddingDimensionMismatchError" })
     expect(store.addDocuments).not.toHaveBeenCalled()
+  })
+
+  it("writes a keyword-only generation without a store and without vectors", async () => {
+    await seedSource()
+    const result = await persistKnowledgeBaseChunks({
+      knowledgeBaseId: "kb-1",
+      sourceId: "source-1",
+      vectorBackend: "native",
+      contentHash: "sha256:guide",
+      profileFingerprint: "keyword",
+      chunks: [chunk],
+      embeddings: [],
+    })
+
+    expect(result.vectorDocIds).toEqual([])
+    const rows = await listKnowledgeBaseChunks("kb-1")
+    expect(rows).toHaveLength(1)
+    // Keyword retrieval keys rows by their vector id, so every row keeps one.
+    expect(rows[0].vectorDocId).toMatch(/^kb-1__source-1__kbgen_/)
+    const generation = await getDb().retrievalGenerations.get(result.generationId!)
+    expect(generation).toMatchObject({ status: "active", profileFingerprint: "keyword" })
   })
 
   it("activates an empty revision without deleting immutable history", async () => {

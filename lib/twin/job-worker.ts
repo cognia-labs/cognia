@@ -27,11 +27,11 @@ import {
   resumeJob as resumeJobRow,
 } from "@/lib/db/twin-jobs"
 import { listTwinSourcesByTwin } from "@/lib/db/twin-sources"
-import { createVectorStore, type IVectorStore, type VectorStoreConfig } from "@cognia/vector/store"
+import type { IVectorStore } from "@cognia/vector/store"
 import { loggers } from "@cognia/logging"
 import type { TwinJob, TwinJobKind, TwinSource, VectorBackend } from "@/types/twin"
-import { type EmbeddingConfig } from "./ingest/embed"
-import { type RawSource } from "./ingest/parse"
+import { type EmbeddingConfig } from "@/lib/retrieval/ingest/embed"
+import { type RawSource } from "@/lib/retrieval/ingest/parse"
 import { runIngestJob } from "./ingest/job-runner"
 import { claimNextQueuedJob } from "@/lib/db/twin-jobs"
 import { runDistillJob } from "./distill/job-runner"
@@ -45,7 +45,6 @@ import {
 } from "./job-control"
 import {
   TwinEmbeddingRebuildRequiredError,
-  TwinEmbeddingUnconfiguredError,
   assertTwinIngestCompatible,
   loadTwinEmbeddingPlan,
   recordTwinEmbeddingIndexAfterIngest,
@@ -63,21 +62,18 @@ export type SourceLoader = (source: TwinSource) => Promise<RawSource>
 
 export interface JobWorkerConfig {
   /**
-   * The GLOBAL twin-runtime embedding (provider config + API key). Each job
-   * resolves its twin's effective embedding from it: a twin with its own
-   * `Twin.embedding` override embeds with that instead (see
-   * `loadTwinEmbeddingPlan`).
+   * The retrieval vector leg: the embedding (provider config + API key) and
+   * the store its vectors go to. Absent when no embedding is configured:
+   * ingest then indexes by keyword only (ADR-0115 §12.4).
    */
-  embedding: EmbeddingConfig
-  /** Vector backend identifier (must match `store.provider`). */
+  vector?: { embedding: EmbeddingConfig; store: IVectorStore }
+  /** Vector backend label stamped on chunk rows (the retrieval settings' backend). */
   vectorBackend: VectorBackend
   /**
-   * Vector store factory. When omitted the worker builds one from
-   * `vectorStoreConfig` via `createVectorStore`. Tests inject a mock.
+   * The configured store reached without embedding credentials, so a
+   * keyword-only re-ingest can still retire the source's old vectors.
    */
-  store?: IVectorStore
-  /** Used when `store` is not provided. */
-  vectorStoreConfig?: VectorStoreConfig
+  cleanupStore?: IVectorStore
   /** Loader that materialises a `TwinSource` row into a `RawSource`. */
   sourceLoader: SourceLoader
   /**
@@ -89,8 +85,9 @@ export interface JobWorkerConfig {
   /** Polling interval when running in `start()` mode. Defaults to 2 s. */
   pollIntervalMs?: number
   /**
-   * LLM client for distill jobs. Required when distill / re-distill jobs
-   * are queued; ingest-only deployments can leave it undefined.
+   * LLM client for distill jobs. Absent while distillation is off (the twin
+   * worker switch): the worker then claims ingest jobs only and distill jobs
+   * stay queued until it is on.
    */
   llm?: LlmClient
   /** Maximum chunks fed into a single distill run. */
@@ -107,12 +104,9 @@ export interface JobWorkerConfig {
   random?: () => number
 }
 
-function resolveStore(config: JobWorkerConfig): IVectorStore {
-  if (config.store) return config.store
-  if (!config.vectorStoreConfig) {
-    throw new Error("JobWorker: provide either `store` or `vectorStoreConfig`")
-  }
-  return createVectorStore(config.vectorStoreConfig)
+/** The kinds a worker with this config can run. */
+export function claimableJobKinds(config: JobWorkerConfig): readonly TwinJobKind[] | undefined {
+  return config.llm ? undefined : ["ingest"]
 }
 
 /**
@@ -146,9 +140,9 @@ async function processClaimedJob(
   signal: AbortSignal
 ): Promise<void> {
   if (job.kind === "ingest") {
-    const store = resolveStore(config)
+    const embedding = config.vector?.embedding
     try {
-      const plan = await loadTwinEmbeddingPlan(job.twinId, config.embedding)
+      const plan = await loadTwinEmbeddingPlan(job.twinId, embedding)
       const sources = await loadSourcesForJob(job, config.sourceLoader, signal)
       try {
         await assertTwinIngestCompatible(
@@ -156,12 +150,10 @@ async function processClaimedJob(
           sources.map((source) => source.id)
         )
       } catch (err) {
-        if (
-          err instanceof TwinEmbeddingRebuildRequiredError ||
-          err instanceof TwinEmbeddingUnconfiguredError
-        ) {
+        if (err instanceof TwinEmbeddingRebuildRequiredError) {
           // Configuration state, not a transient failure: retrying cannot
-          // succeed until the user rebuilds the index or adds credentials.
+          // succeed until the index is rebuilt (a retrieval profile change
+          // queues that rebuild).
           await failJob(job.id, err.message)
           log.warn("twin job-worker: ingest refused", { jobId: job.id, reason: err.code })
           return
@@ -171,9 +163,11 @@ async function processClaimedJob(
       const result = await runIngestJob({
         job,
         rawSources: sources,
-        embedding: plan.config,
+        ...(embedding ? { embedding } : {}),
         vectorBackend: config.vectorBackend,
-        store,
+        ...(config.vector || config.cleanupStore
+          ? { store: config.vector?.store ?? config.cleanupStore }
+          : {}),
         nameHints: config.nameHints,
         signal,
       })
@@ -190,13 +184,14 @@ async function processClaimedJob(
       // written, and a missing record only means retrieval falls back to the
       // dimension guard (legacy behaviour) until the next ingest records it.
       try {
-        await recordTwinEmbeddingIndexAfterIngest({
-          twinId: job.twinId,
-          embedding: plan.config,
-          dimensions: result.embeddingDimensions,
-          writtenSourceIds: result.writtenSourceIds,
-          now: (config.now ?? Date.now)(),
-        })
+        if (embedding)
+          await recordTwinEmbeddingIndexAfterIngest({
+            twinId: job.twinId,
+            embedding,
+            dimensions: result.embeddingDimensions,
+            writtenSourceIds: result.writtenSourceIds,
+            now: (config.now ?? Date.now)(),
+          })
       } catch (err) {
         log.warn("twin job-worker: failed to record the embedding index", {
           jobId: job.id,
@@ -241,10 +236,10 @@ async function processClaimedJob(
     }
     try {
       // Style samples must live in the same vector space as the query the
-      // runtime embeds for this twin, so distill uses the twin's effective
-      // embedding. Without credentials the samples are stored un-embedded and
-      // the runtime's lazy backfill fills them once credentials exist.
-      const plan = await loadTwinEmbeddingPlan(job.twinId, config.embedding)
+      // runtime embeds, so distill uses the retrieval embedding. Without one
+      // the samples are stored un-embedded and the runtime's lazy backfill
+      // fills them once an embedding is configured.
+      const embedding = config.vector?.embedding
       const result = await runDistillJob({
         job,
         llm: withJobSignal(config.llm, signal),
@@ -252,7 +247,7 @@ async function processClaimedJob(
         // Forward the twin's embedding config so distill can populate
         // `StyleSample.embedding` inline — runtime few-shot then scores
         // by cosine instead of the token-overlap fallback.
-        ...(plan.credentialsReady ? { embedding: plan.config } : {}),
+        ...(embedding ? { embedding } : {}),
         signal,
       })
       throwIfTwinJobInterrupted(signal)
@@ -391,7 +386,11 @@ export async function runNextQueuedJob(
   config: JobWorkerConfig,
   twinId?: string
 ): Promise<string | null> {
-  const job = await claimNextQueuedJob(twinId, (config.now ?? Date.now)())
+  const job = await claimNextQueuedJob(
+    twinId,
+    (config.now ?? Date.now)(),
+    claimableJobKinds(config)
+  )
   if (!job) return null
   await processJob(job.id, config)
   return job.id
@@ -442,7 +441,11 @@ export function startJobWorker(config: JobWorkerConfig, twinId?: string): JobWor
     // Don't claim anything when neither kind has a free seat — avoids churn
     // and avoids claiming a job we'd only have to release.
     if (!seatsOpen("ingest") && !seatsOpen("distill")) return
-    const job = await claimNextQueuedJob(twinId, (config.now ?? Date.now)())
+    const job = await claimNextQueuedJob(
+      twinId,
+      (config.now ?? Date.now)(),
+      claimableJobKinds(config)
+    )
     if (!job) return
     if (!seatsOpen(job.kind)) {
       // Claimed a job whose kind has no free seat — release it WITHOUT burning

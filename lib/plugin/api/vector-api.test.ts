@@ -186,13 +186,13 @@ describe("Vector API", () => {
       await api.listCollections()
       Object.assign(mockVectorSettings, {
         provider: "qdrant",
-        qdrantConfigId: "twin-runtime-qdrant",
+        qdrantConfigId: "retrieval-qdrant",
       })
       await api.listCollections()
 
       expect(mockedCreateVectorStore).toHaveBeenCalledTimes(callsBefore + 2)
       expect(mockedCreateVectorStore).toHaveBeenLastCalledWith(
-        expect.objectContaining({ provider: "qdrant", configId: "twin-runtime-qdrant" })
+        expect.objectContaining({ provider: "qdrant", configId: "retrieval-qdrant" })
       )
     })
   })

@@ -35,14 +35,14 @@ jest.mock("@/lib/db/knowledge-bases", () => ({
 }))
 
 const depsMock = jest.fn()
-jest.mock("@/lib/project-knowledge/runtime/build-deps", () => ({
-  tryBuildProjectKnowledgeDeps: (...args: unknown[]) => depsMock(...args),
+jest.mock("@/lib/retrieval/ingest/deps", () => ({
+  buildRetrievalIngestDeps: (...args: unknown[]) => depsMock(...args),
 }))
 jest.mock("@/lib/project-knowledge/ingest/ingest-file", () => ({
   hashContent: (value: string) => `hash-${value.length}`,
 }))
-jest.mock("@/lib/twin/ingest/dispatch", () => ({
-  ...jest.requireActual("@/lib/twin/ingest/dispatch"),
+jest.mock("@/lib/retrieval/ingest/dispatch", () => ({
+  ...jest.requireActual("@/lib/retrieval/ingest/dispatch"),
   dispatchSource: () => ({ kind: "document" }),
 }))
 
@@ -62,7 +62,7 @@ const knowledgeBases = [
   { id: "kb-1", name: "Product", createdAt: 1, updatedAt: 1 },
   { id: "kb-2", name: "Support", createdAt: 2, updatedAt: 2 },
 ]
-const deps = { store: {}, embedding: {}, vectorBackend: "native" }
+const deps = { vectorBackend: "native", vector: { store: {}, embedding: {} } }
 
 beforeEach(() => {
   mockToastError.mockReset()
@@ -329,16 +329,19 @@ it("uses the canonical file-format catalog for extensions and selectable formats
   )
 })
 
-it("keeps a newly added source pending when no indexing backend is configured", async () => {
-  depsMock.mockResolvedValue(undefined)
+it("imports a source as keyword rows while no embedding is configured", async () => {
+  const keywordOnly = { vectorBackend: "native" }
+  depsMock.mockResolvedValue(keywordOnly)
   render(<KnowledgeBaseManager knowledgeBases={knowledgeBases} />)
   await screen.findByText("No sources imported into this Knowledge Base.")
   fireEvent.change(screen.getByLabelText("Source title"), { target: { value: "Offline" } })
   fireEvent.change(screen.getByLabelText("Source content"), { target: { value: "Saved locally" } })
   fireEvent.click(screen.getByRole("button", { name: "Add text source" }))
 
-  await waitFor(() => expect(createSourceMock).toHaveBeenCalled())
-  expect(ingestMock).not.toHaveBeenCalled()
+  await waitFor(() =>
+    expect(ingestMock).toHaveBeenCalledWith({ sourceId: "source-new", deps: keywordOnly })
+  )
+  expect(mockToastError).not.toHaveBeenCalled()
 })
 
 it("re-indexes a non-dimension failure without clearing the whole library", async () => {
@@ -523,7 +526,7 @@ it("handles cleared file inputs, non-Error create failures, and missing rebuild 
       updatedAt: 2,
     },
   ])
-  depsMock.mockResolvedValue(undefined)
+  depsMock.mockResolvedValue({ vectorBackend: "native" })
   unmount()
   render(<KnowledgeBaseManager knowledgeBases={knowledgeBases} />)
   fireEvent.click(await screen.findByRole("button", { name: "Rebuild index" }))

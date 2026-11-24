@@ -38,7 +38,7 @@ export default defineHostModule({
     "modules",
     "playbooks",
     "plugin",
-    "rag",
+    "retrieval",
     "router-fusion",
     "scheduler",
     "share",

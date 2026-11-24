@@ -8,16 +8,18 @@ export default defineHostModule({
   kind: "module",
   stage: "stable",
   acceptance: { realSmoke: "pending" },
-  dependsOn: ["rag", "twin"],
+  dependsOn: ["retrieval"],
   // Content hashing and source formats for memory, the knowledge managers and
   // the plugin project API; the ingest controller the shell mounts; the
-  // retrieval runtime builder and collection naming the project scope reads.
+  // collection naming the project scope reads.
   api: [
     "lib/project-knowledge/ingest/ingest-file.ts",
     "lib/project-knowledge/ingest/persist.ts",
-    "lib/project-knowledge/runtime/build-deps.ts",
     "lib/project-knowledge/wire-ingest.ts",
   ],
   // The workspace excerpts, a turn section in the `project-knowledge` slot.
   context: { load: () => import("./context") },
+  // Its knowledge files as a retrieval domain: rebuilt when the retrieval
+  // profile changes.
+  provides: [{ port: "retrieval-domain", load: () => import("./retrieval-domain") }],
 })

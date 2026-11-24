@@ -181,7 +181,7 @@ const chunks = await ctx.agent.context.queryTwinMemory(characterId, "q")  // twi
 
 - **Context providers** contribute ambient text appended to the system prompt of every run the plugin starts (channel-agnostic; a throwing provider is skipped).
 - **`readSharedMemory(teamId)`** returns the ACL-readable operator view of a team's shared-memory blackboard (gated `agent:shared-memory:read`).
-- **`queryTwinMemory(characterId, query)`** runs RAG retrieval against the employee twin, reusing `tryBuildTwinDeps` + `applyTwinContext` (PII vetted at ingest); degrades to `[]` when unbound/unavailable (gated `twin:read`).
+- **`queryTwinMemory(characterId, query)`** runs RAG retrieval against the employee twin, reusing the shared retrieval vector leg (`loadPort("retrieval-runtime")` → `vectorDeps()`) + `applyTwinContext` (PII vetted at ingest); degrades to `[]` when unbound, or when no embedding model / vector store is configured in Settings → Retrieval (gated `twin:read`).
 
 ## Robustness (Package F)
 

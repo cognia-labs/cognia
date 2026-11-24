@@ -63,7 +63,7 @@ import { writeAutoSessionTitle } from "@/lib/chat/session-title-writes"
 import { smartContentPreview } from "@/lib/ai/generation/smart-preview"
 import { resolveMemoryConfig } from "@/types/memory/memory"
 import type { ApplyMemoryContextDeps } from "@/lib/memory/runtime/apply-memory-context"
-import type { TwinDepsForBuild } from "@/lib/twin/runtime/build-deps"
+import type { TwinRuntimeDepsForBuild as TwinDepsForBuild } from "@/lib/claude/build-options"
 import { attachInteractiveGrounding } from "@/lib/rag/chat-grounding"
 import {
   buildDispatchResultsSection,
@@ -814,7 +814,7 @@ export class RoomRunner {
         userText = stripPromptPreamble(steerTextOf(content, 0))
       }
       if (userText.trim()) {
-        turnTwinDeps = await deps.ai.tryBuildTwinDeps()
+        turnTwinDeps = await deps.ai.tryBuildRetrievalVectorDeps()
         if (turnTwinDeps) {
           try {
             const result = await deps.ai.generateSafeEmbedding(userText, {

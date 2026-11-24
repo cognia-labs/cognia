@@ -434,18 +434,14 @@ export async function deleteProjectCascade(projectId: string): Promise<void> {
  * project reusing the id can't hit stale vectors.
  *
  * Never throws: web / offline / an unreachable backend must not block project
- * deletion. When no vector backend is configured, `tryBuildProjectKnowledgeDeps`
- * returns `undefined` and this is a no-op. Dynamic import keeps `lib/db` free of
- * a static dependency on the project-knowledge runtime.
+ * deletion. When no vector backend is configured this is a no-op; deleting
+ * needs no embedding credentials. The dynamic import keeps `lib/db` free of a
+ * static dependency on the project-knowledge module.
  */
 async function purgeProjectVectorCollection(projectId: string): Promise<void> {
   try {
-    const { tryBuildProjectKnowledgeDeps } =
-      await import("@/lib/project-knowledge/runtime/build-deps")
-    const { projectVectorCollectionName } = await import("@/lib/project-knowledge/ingest/persist")
-    const deps = await tryBuildProjectKnowledgeDeps()
-    if (!deps?.store?.deleteCollection) return
-    await deps.store.deleteCollection(projectVectorCollectionName(projectId))
+    const { dropProjectVectorCollection } = await import("@/lib/project-knowledge/ingest/persist")
+    await dropProjectVectorCollection(projectId)
   } catch {
     // Non-fatal — the local rows are already dropped; a remote purge failure
     // must never block workspace deletion.

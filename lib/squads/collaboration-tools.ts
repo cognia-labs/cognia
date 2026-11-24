@@ -1006,8 +1006,8 @@ export async function defaultTeamToolDeps(): Promise<TeamToolDeps> {
         }
       }
       if (!target) target = [...allowed][0]
-      const { tryBuildTwinDeps } = await import("@/lib/twin/runtime/build-deps")
-      const twinDeps = await tryBuildTwinDeps()
+      const { tryBuildRetrievalVectorDeps } = await import("@/lib/retrieval/runtime")
+      const twinDeps = await tryBuildRetrievalVectorDeps()
       if (!twinDeps) {
         return {
           ok: false,

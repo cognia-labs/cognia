@@ -8,7 +8,7 @@ description: Send-time applyTwinContext — embed once, hybrid vector + BM25/RRF
 <Status variant="stable" />
 
 <TLDR>
-  `applyTwinContext` (`lib/twin/runtime/apply-twin-context.ts:170`) is the single send-time entry point. For a
+  `applyTwinContext` (`lib/twin/runtime/apply-twin-context.ts:235`) is the single send-time entry point. For a
   twin-bound character it embeds the user message **once**, runs RAG (vector, optionally fused with BM25 via
   RRF, optionally over-fetched and lexically reranked), selects style few-shot samples, and assembles a
   four-segment system prompt. It **never throws** — every fallible I/O step is individually guarded and
@@ -48,27 +48,36 @@ flowchart TB
   class Start,Noop,Done io
 ```
 
-All six `TwinSettings` are resolved once in `settingsFor(character)` (`apply-twin-context.ts:113`), each
+All six `TwinSettings` are resolved once in `settingsFor(character)` (`apply-twin-context.ts:172`), each
 defaulting via `?? DEFAULT_TWIN_SETTINGS.*`. The user message is embedded a single time and that one vector
 feeds both the RAG and style passes — team chat skips even that by passing `precomputedQueryEmbedding`.
 
-The embedding used for that vector is the **twin's** effective embedding (`loadTwinEmbeddingPlan`): a
-`Twin.embedding` override when set, else the global config in `deps.embedding`. A precomputed vector is only
-reused when both name the same provider/model. When the twin's recorded `embeddingIndex` was built with another
-model the turn degrades with `rebuild-required: …` (no twin RAG, style few-shot on token overlap); an override
-without credentials degrades with `twin-embedding-unconfigured: …`. See
-[Per-twin embedding](../../data/vector-store#per-twin-embedding-and-the-index-fingerprint).
+The embedding used for that vector is the shared retrieval embedding in `deps.embedding` (Settings →
+Retrieval); there is no per-twin override, so a caller's precomputed vector is always reusable. The twin row is
+still checked (`loadTwinEmbeddingPlan`): when its recorded `embeddingIndex` was built with another model the turn
+degrades with `rebuild-required: …` (no twin RAG, style few-shot on token overlap) until the rebuild a
+retrieval profile change queues has landed. See
+[Rebuild on profile change](../../data/vector-store#rebuild-on-profile-change).
 
 ### Over-fetch + vector search
 
 When a reranker is configured, retrieval over-fetches a wider candidate pool (default 3×) so the rerank pass
 has something to re-order:
 
-```ts title="lib/twin/runtime/apply-twin-context.ts:222-229"
+```ts title="lib/twin/runtime/apply-twin-context.ts:318-333"
 const overFetch = deps.reranker?.overFetch ?? 3
 const fetchLimit = deps.reranker
   ? Math.max(settings.ragTopK * overFetch, settings.ragTopK)
   : settings.ragTopK
+
+// Dimension guard: if the collection was built with a different
+// embedding model than the one now configured, block before searching
+// with a mismatched query vector (cloud backends error / native rejects).
+await ensureCollectionDimensionCompatible(deps.store, collection, queryEmbedding.length, {
+  provider: twinEmbedding.provider,
+  model: twinEmbedding.model,
+})
+
 const vectorHits = await deps.store.searchByEmbedding(collection, queryEmbedding, {
   limit: fetchLimit,
 })
@@ -79,11 +88,14 @@ const vectorHits = await deps.store.searchByEmbedding(collection, queryEmbedding
 When `enableHybrid` is on, a per-twin BM25 keyword search runs alongside the vector search and the two ranked
 lists are fused with Reciprocal Rank Fusion. If BM25 fails, retrieval falls back to vector-only:
 
-```ts title="lib/twin/runtime/apply-twin-context.ts:245-253"
-const keywordHits = await keywordSearch(character.twinId, userMessage, fetchLimit)
+```ts title="lib/twin/runtime/apply-twin-context.ts:395-405"
+const keywordQuery = settings.enableQueryExpansion
+  ? buildExpandedKeywordQuery(userMessage)
+  : userMessage
+const keywordHits = await keywordSearch(character.twinId, keywordQuery, fetchLimit)
 const keywordWeight = Math.min(1, Math.max(0, settings.hybridKeywordWeight))
 const fused = reciprocalRankFusion(
-  [vectorHits.map((h) => ({ id: h.id, score: h.score })), keywordHits],
+  [vectorRanking, keywordHits],
   [1 - keywordWeight, keywordWeight],
   60
 )
@@ -99,19 +111,25 @@ the lists as `Σ weight_i · 1/(k + rank + 1)` with `k = 60` (`reciprocalRankFus
 ### Lexical rerank
 
 If a reranker is configured and there are more candidates than `ragTopK`, the over-fetched pool is re-scored
-and trimmed. The built-in lexical scorer blends the prior cosine score with query-term coverage:
+and trimmed. The reranker is the retrieval module's (`lib/retrieval/rerank.ts`): with a rerank model picked in
+Settings → Retrieval it scores the whole pool in one batched call (`createLlmRerankScorer`, `overFetch: 5`,
+8 s timeout); without one, the built-in lexical scorer blends the prior cosine score with query-term coverage:
 
-```ts title="lib/twin/runtime/reranker.ts:147-157"
-const queryTerms = tokenSet(query)
-if (queryTerms.size === 0) return c.score
-const contentTerms = tokenSet(c.content)
-let covered = 0
-for (const term of queryTerms) if (contentTerms.has(term)) covered += 1
-const coverage = covered / queryTerms.size
-return 0.7 * c.score + 0.3 * coverage   // 70% cosine, 30% keyword coverage
+```ts title="lib/retrieval/rerank.ts:207-217"
+export function lexicalRerankScorer(query: string, c: RerankCandidate): number {
+  const queryTerms = tokenSet(query)
+  if (queryTerms.size === 0) return c.score
+  const contentTerms = tokenSet(c.content)
+  let covered = 0
+  for (const term of queryTerms) if (contentTerms.has(term)) covered += 1
+  const coverage = covered / queryTerms.size
+  // 70% original cosine signal, 30% keyword coverage. Keeps the semantic order
+  // dominant while letting strong keyword matches climb.
+  return 0.7 * c.score + 0.3 * coverage
+}
 ```
 
-`rerank` (`reranker.ts:73`) races the scorers against a 1.5 s timeout and falls back to identity ordering on
+`rerank` (`rerank.ts:103`) races the scorers against a timeout (1.5 s by default) and falls back to identity ordering on
 any error — so a reranker failure never drops results. It preserves the fused order.
 
 ### Style few-shot selection
@@ -119,7 +137,7 @@ any error — so a reranker failure never drops results. It preserves the fused 
 `selectFewShotSamples` (`few-shot-selector.ts:70`) ranks style samples **per sample**: if a sample has a
 cached embedding it scores by cosine to the query embedding, otherwise it falls back individually to token
 overlap (or a length heuristic when there's no query text). So a single un-embedded sample doesn't disable
-the whole pass — and a lazy backfill (`maybeBackfillStyleEmbeddings`, `apply-twin-context.ts:140`) fills the
+the whole pass — and a lazy backfill (`maybeBackfillStyleEmbeddings`, `apply-twin-context.ts:204`) fills the
 missing embeddings in the background.
 
 ## The four-segment prompt
@@ -138,22 +156,24 @@ Empty sections are skipped, so there are never dangling headings. Retrieved chun
 
 ## Dependency injection
 
-`applyTwinContext` takes its vector store, embedding config, and optional reranker via `deps`.
-`tryBuildTwinDeps` (`build-deps.ts:14`) assembles them from `TwinRuntimeSettings` — it returns `undefined`
-(no injection) unless the worker is enabled, an embedding API key exists, and the selected vector backend's
-required fields are present. The reranker is only built when `settings.reranker.enabled` is set, defaulting to
-the key-free `lexicalRerankScorer` with `overFetch: 3`.
+`applyTwinContext` takes its vector store, embedding config, and optional reranker and query expansion via
+`deps`. They are the shared retrieval vector leg: `tryBuildRetrievalVectorDeps()` (`lib/retrieval/runtime.ts:104`)
+builds it from the retrieval settings and returns `undefined` (no twin injection) until an embedding model is ready
+and the vector backend's required fields are present. It never looks at the twin worker switch, which only gates
+distillation. The reranker is built only when reranking is enabled, and the expansion leg only when query
+expansion is enabled with a model picked. Kernel callers reach the same builder through the `retrieval-runtime`
+port (`vectorDeps()`).
 
 ## Where the runtime is invoked
 
 ```mermaid
 sequenceDiagram
-  participant Hook as use-claude-chat
+  participant Hook as agent-chat-send-options
   participant BO as resolveSendOptions
   participant CC as context collector
   participant ID as twin identity section
   participant RT as applyTwinContext
-  Hook->>Hook: tryBuildTwinDeps()
+  Hook->>Hook: tryBuildRetrievalVectorDeps()
   Hook->>BO: resolveSendOptions(ctx incl. twinDeps + twinUserMessage)
   BO->>CC: collect (hostDeps.twin, hostDeps.twinQuery)
   CC->>ID: produce (runs first, 15 s)
@@ -174,9 +194,12 @@ sequenceDiagram
   text it hands over is what memory recall leaves out (`kernelRetrieval.identityTexts`). A failure, a timeout
   or a prompt that leaks PII keeps the original prompt. The retrieved context is reported under
   `contextSources["twin.identity"]` for the UI, grounding and compaction.
-- **Chat hook** — `use-claude-chat` builds the deps when there's a user message; at `turnComplete` it
-  attaches a Twin SourcesPart to the assistant message.
-- **Workflow** — `lib/workflow/nodes/shared/twin-injector.ts` is the other invoker.
+- **Chat hook** — `hooks/chat/agent-chat-send-options.ts` builds the deps (`tryBuildRetrievalVectorDeps`) when
+  there's a user message; at `turnComplete`, `hooks/chat/agent-chat-events.ts` attaches a Twin SourcesPart to the
+  assistant message.
+- **Workflow** — `lib/workflow/nodes/shared/twin-injector.ts` is the other invoker; it also builds its deps with
+  `tryBuildRetrievalVectorDeps()`. Team chat rooms, Agent Team teammates, connectors and the plugin agent SDK
+  build theirs the same way (directly, or through the `retrieval-runtime` port).
 
 <Callout type="info" title="Inject log">
   `recordTwinInject` (`lib/twin/runtime/inject-log.ts`) is an in-memory ring buffer (last 200, also persisted

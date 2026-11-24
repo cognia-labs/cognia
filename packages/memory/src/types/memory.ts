@@ -52,34 +52,6 @@ export interface ProjectMemoryPolicy {
   isolationMode: ProjectMemoryIsolationMode
 }
 
-export type MemoryEmbeddingSource = "twin" | "custom"
-
-export type MemoryVectorBackend =
-  "native" | "qdrant" | "pinecone" | "weaviate" | "milvus" | "chroma"
-
-export interface MemoryEmbeddingBackendConfig {
-  provider: string
-  model: string
-  apiKey?: string
-  baseURL?: string
-  dimensions?: number
-}
-
-export interface MemoryVectorStoreBackendConfig {
-  backend: MemoryVectorBackend
-  qdrantUrl?: string
-  qdrantApiKey?: string
-  pineconeApiKey?: string
-  pineconeIndexName?: string
-  pineconeNamespace?: string
-  weaviateUrl?: string
-  weaviateApiKey?: string
-  milvusAddress?: string
-  milvusToken?: string
-  milvusSsl?: boolean
-  chromaServerUrl?: string
-}
-
 /**
  * `active` rows are retrievable; `invalidated` rows are soft-deleted (kept for
  * history + temporal reasoning) and excluded from retrieval.
@@ -370,17 +342,11 @@ export interface MemoryConfig {
   allowSensitiveTopics?: boolean
   /** Default scope new auto-extracted memories land in. */
   scopeDefault: MemoryScope
-  /** Vector+BM25 hybrid vs BM25-only retrieval. */
-  hybridEnabled: boolean
   /**
-   * Which embedding + vector backend powers semantic recall (`"twin"` reuses
-   * Digital Twin's runtime adapters; `"custom"` uses dedicated memory settings).
+   * Vector+BM25 hybrid vs BM25-only retrieval. The vectors come from the
+   * retrieval settings' embedding model and vector backend (ADR-0115 §12.2).
    */
-  embeddingSource?: MemoryEmbeddingSource
-  /** Dedicated memory embedding model when `embeddingSource === "custom"`. */
-  embedding?: MemoryEmbeddingBackendConfig
-  /** Dedicated memory vector store when `embeddingSource === "custom"`. */
-  vectorStore?: MemoryVectorStoreBackendConfig
+  hybridEnabled: boolean
   /**
    * Gate for sending memory text to a cloud embedding provider. Default false →
    * prefer a local embedder; if none is available, fall back to BM25-only so
@@ -486,7 +452,6 @@ export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
   allowSensitiveTopics: false,
   scopeDefault: "global",
   hybridEnabled: true,
-  embeddingSource: "twin",
   allowCloudEmbedding: false,
   retrievalTopK: 8,
   recallTokenBudget: 900,

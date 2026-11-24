@@ -261,47 +261,8 @@
   },
   "retrieval": {
     "backend": {
-      "apiKeyLabel": "API 密钥",
-      "baseUrlLabel": "基础地址（可选）",
-      "modelLabel": "向量模型",
-      "pineconeIndexLabel": "Pinecone 索引名称",
-      "placeholders": {
-        "apiKey": "sk-...",
-        "chromaUrl": "http://localhost:8000",
-        "cloudUrl": "https://...",
-        "milvusAddress": "localhost:19530",
-        "model": "Xenova/all-MiniLM-L6-v2",
-        "ollamaUrl": "http://127.0.0.1:11434",
-        "pineconeIndex": "cognia-memory",
-        "qdrantUrl": "http://localhost:6333",
-        "weaviateUrl": "http://localhost:8080"
-      },
-      "providerLabel": "向量模型服务商",
-      "providers": {
-        "cohere": "Cohere",
-        "google": "Google Gemini",
-        "mistral": "Mistral",
-        "ollama": "Ollama（本地）",
-        "openai": "OpenAI",
-        "transformersjs": "Transformers.js（本地）",
-        "voyage": "Voyage AI"
-      },
-      "sourceDescription": "可与数字分身共用向量模型和向量库，也可为长期记忆单独配置独立的检索后端。",
-      "sourceLabel": "向量化与向量库后端",
-      "sources": {
-        "custom": "记忆独立后端",
-        "twin": "与数字分身共用"
-      },
-      "vectorEndpointLabel": "向量库地址 / URL",
-      "vectorStoreLabel": "向量存储后端",
-      "vectorStores": {
-        "chroma": "Chroma",
-        "milvus": "Milvus",
-        "native": "本地 / 内置存储",
-        "pinecone": "Pinecone",
-        "qdrant": "Qdrant",
-        "weaviate": "Weaviate"
-      }
+      "sharedDescription": "语义召回使用「检索」页设置的向量模型和向量库，与工作区知识、知识库和数字分身共用。",
+      "openRetrievalSettings": "打开检索设置"
     },
     "beliefWeight": {
       "description": "让在多次对话中得到印证的记忆排得更靠前。关闭时排序不考虑佐证，但记忆检查器中仍会显示。",

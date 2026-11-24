@@ -22,6 +22,7 @@ export default defineHostModule({
     "inbox",
     "project-knowledge",
     "rag",
+    "retrieval",
     "twin",
   ],
   api: [

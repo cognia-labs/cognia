@@ -39,6 +39,7 @@ export default defineHostModule({
     "knowledge-base",
     "memory",
     "plugin",
+    "retrieval",
     "router-fusion",
     "routing",
     "scm",

@@ -27,9 +27,9 @@ import { resolveCharacterById } from "@/lib/db/characters"
 import { getSession, updateSession } from "@/lib/db/sessions"
 import { listMessages } from "@/lib/db/messages"
 import { getDb } from "@/lib/db/schema"
-import { tryBuildTwinDeps } from "@/lib/twin/runtime/build-deps"
+import { tryBuildRetrievalVectorDeps } from "@/lib/retrieval/runtime"
 import { tryBuildMemoryDeps } from "@/lib/memory/runtime/build-deps"
-import { generateSafeEmbedding } from "@/lib/rag/safe-embedding"
+import { generateSafeEmbedding } from "@/lib/retrieval/safe-embedding"
 import { resolveMemoryConfig } from "@/types/memory/memory"
 import type { Character, ChatSession, SendOptions } from "@cognia/agent-config-types"
 import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
@@ -642,7 +642,7 @@ export async function buildSendOptions(
   // hand resolveSendOptions the deps so it can call applyTwinContext for
   // any twin-bound character. resolveSendOptions itself decides whether to
   // run the injection based on `character.twinId`.
-  const twinHandshake = userMessage?.trim() ? await tryBuildTwinDeps() : undefined
+  const twinHandshake = userMessage?.trim() ? await tryBuildRetrievalVectorDeps() : undefined
 
   // Embed the user message ONCE per turn (when twin deps exist) so the twin RAG
   // leg and the memory recall leg share one query vector instead of embedding

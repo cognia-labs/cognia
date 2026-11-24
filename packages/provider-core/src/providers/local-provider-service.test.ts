@@ -51,7 +51,7 @@ function jsonResponse(body: unknown, init: { status?: number } = {}): Response {
 
 // jsdom does not expose `fetch` on globalThis; assign a jest.fn() once and reset
 // it before every test. The mock survives across the suite — same pattern used
-// by lib/twin/ingest/embed.test.ts and others in the repo.
+// by lib/retrieval/ingest/embed.test.ts and others in the repo.
 const fetchSpy = jest.fn()
 ;(globalThis as unknown as { fetch: typeof fetch }).fetch = fetchSpy as unknown as typeof fetch
 

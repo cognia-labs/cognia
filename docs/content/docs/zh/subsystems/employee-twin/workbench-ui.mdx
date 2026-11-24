@@ -114,28 +114,41 @@ await markTwinDraftAccepted(draft.id, acceptedId)
 
 ## Settings tab
 
-`twin-settings-tab.tsx:60` 堆叠一张画像统计卡和四张卡：
+`TwinSettingsTab`（`twin-settings-tab.tsx:40`）先堆叠一张画像统计卡，然后是：
 
-- **`TwinOverviewCard`**（`twin-overview-card.tsx:73`）—— recharts 仪表盘：7 天 chunk 增长面积图、源种类饼图、切分策略柱图、状态行。
+- **`TwinOverviewCard`**（`twin-overview-card.tsx:74`）—— recharts 仪表盘：7 天 chunk 增长面积图、源种类饼图、切分策略柱图、状态行。
 - **`TwinCronCard`**（`twin-cron-card.tsx:42`）—— 启用开关加 ingest/distill cron 字段，带 `CRON_PRESETS` 选择器与人类可读预览；保存调用 `updateTwin` 再 `syncTwinCronToScheduler`，`CronTriggerInfo` 读调度器行显示上次/下次运行。
-- **`RuntimeConfigCard`**（`twin-settings-tab.tsx:101`）—— 实时 `TwinRuntimeSettings` 编辑器：worker-enabled + 重排器开关、嵌入 provider/model/key、distill LLM，以及向量库后端及其逐后端字段（`native` 仅在 Tauri 显示，带打开文件夹 / 测试连接 / 重置库操作）。保存调用 `saveTwinRuntimeSettings`。
-- **`TwinInjectLogCard`**（`twin-inject-log-card.tsx:30`）—— 内存注入环形缓冲的最近 50 条（applied / skipped / degraded + chunk/sample/token 计数）。如 [运行时页](./runtime) 所述，目前仅由工作流路径喂数据。
+- **RAG 默认值** —— 只读说明：按角色的 `twinSettings.ragTopK` / `styleSamplesK` 覆盖存于角色记录，未设置时使用运行时默认值。
+- **`RuntimeConfigCard`**（`twin-settings-tab.tsx:82`）—— 实时 `TwinRuntimeSettings` 编辑器：后台蒸馏开关（`workerEnabled`，仅桌面；浏览器中会提示素材仍会被索引）、必脱敏的额外姓名提示，以及 distill LLM（provider / model / base URL / key）。保存调用 `saveTwinRuntimeSettings`；开启蒸馏却缺少 LLM key 时无法保存。一条说明链接到 **「设置 → 检索」**（`/settings?section=retrieval`），所有孪生共享的嵌入模型与向量库在那里设置；没有按孪生的嵌入或重建按钮 —— 检索配置变更会重建每个孪生。
+- **`TwinInjectLogCard`**（`twin-inject-log-card.tsx:30`）—— 注入环形缓冲的最近 50 条（applied / skipped / degraded + chunk/sample/token 计数），由聊天身份段与工作流 `twin-injector` 写入（见 [运行时页](./runtime)）。
+- **`TwinSettingsPluginSlot`** —— 插件对孪生设置的扩展。
 
 ## worker 生命周期
 
-任务 worker 是 **应用级而非面板级**。`TwinWorkerInitializer`（`twin-worker-initializer.tsx`）在 `app/layout.tsx` 中挂载一次（紧邻 `SchedulerInitializer`），调用 `useBackgroundTwinWorker`：它实时读取 `TwinRuntimeSettings`，经 `buildTwinWorkerConfig` 构建一个与具体孪生无关的 `JobWorkerConfig`（当 worker 被禁用、向量配置不全或缺 LLM key 时返回 `null`，即无 worker），并启动一个 **全孪生** worker（`startJobWorker(config)`，不带 `twinId` → 排空每个孪生的队列），卸载时停止：
+任务 worker 是 **应用级而非面板级**。`TwinWorkerInitializer`（`twin-worker-initializer.tsx`）在 `app/layout.tsx` 中挂载一次（紧邻 `SchedulerInitializer`），调用 `useBackgroundTwinWorker`：它实时读取 `TwinRuntimeSettings` 与检索设置，经 `buildRetrievalRuntime` + `buildTwinWorkerConfig`（`lib/twin/worker-runtime.ts`）构建一个与具体孪生无关的 `JobWorkerConfig`，并启动一个 **全孪生** worker（`startJobWorker(config)`，不带 `twinId` → 排空每个孪生的队列），卸载或设置变化时停止。ingest 总会运行 —— 配置了检索嵌入时写向量，否则按关键词索引；worker 开关与 distill LLM key 只决定 distill 任务是否运行（缺少时 worker 让 distill 任务继续排队）：
 
-```ts title="components/twin/use-twin-worker.ts (useBackgroundTwinWorker)"
+```ts title="components/twin/use-twin-worker.ts:69-84"
 useEffect(() => {
-  if (!config) return
-  const handle = startJobWorker(config)   // 不带 twinId → 全孪生
-  return () => { void handle.stop() }
-}, [config])
+  let disposed = false
+  let handle: ReturnType<typeof startJobWorker> | undefined
+  void buildRetrievalRuntime({ settings: retrieval })
+    .then((runtime) => buildTwinWorkerConfig(settings, runtime))
+    .then((config) => {
+      if (disposed) return
+      // No twinId → claim across every twin's queue.
+      handle = startJobWorker(config)
+    })
+    .catch(() => undefined)
+  return () => {
+    disposed = true
+    if (handle) void handle.stop()
+  }
+}, [settings, retrieval])
 ```
 
 这正是让 cron 入队的 ingest/distill 作业在应用打开时就能排空的关键 —— `twinJobs` 是 IndexedDB（渲染端）表，调度器的 twin executor 只能往里 _入队_；排空需要一个活的渲染端 worker，若把它绑死在 `/twin` 页，凌晨 03:00 的定时 ingest 就只有在工作台恰好打开时才会运行。
 
-面板改用 `useTwinWorkerStatus(twinId)` —— 一个纯粹、无副作用的派生（不启动任何 worker，避免对同一队列起第二个轮询循环），返回 `{ active, reasonKey? }`（原因：`noTwinSelected` / `disabled` / `incompleteConfig`）用于 worker 徽标。
+面板改用 `useTwinWorkerStatus(twinId)` —— 一个纯粹、无副作用的派生（不启动任何 worker，避免对同一队列起第二个轮询循环），返回 `{ active, reasonKey? }`（原因：`noTwinSelected` / `disabled` / `incompleteConfig`）用于 worker 徽标；`active` 表示蒸馏是否在运行。
 
 ## 多孪生切换器
 

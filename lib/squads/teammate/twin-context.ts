@@ -102,8 +102,8 @@ export async function resolveTeamTwinRuntime(
 
 async function tryBuildDepsSafe(): Promise<TwinRuntimeDepsForBuild | undefined> {
   try {
-    const { tryBuildTwinDeps } = await import("@/lib/twin/runtime/build-deps")
-    return await tryBuildTwinDeps()
+    const { tryBuildRetrievalVectorDeps } = await import("@/lib/retrieval/runtime")
+    return await tryBuildRetrievalVectorDeps()
   } catch {
     return undefined
   }

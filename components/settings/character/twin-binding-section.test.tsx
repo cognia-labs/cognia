@@ -11,6 +11,7 @@
  *   • The "Unbind" path clears both `twinId` and `twinSettings`.
  */
 
+import type { TwinEmbeddingStatus } from "@/lib/twin/runtime/twin-embedding-status"
 import { fireEvent, render, screen, within } from "@testing-library/react"
 import { TwinBindingSection, TwinEmbeddingSummary } from "./twin-binding-section"
 import { DEFAULT_TWIN_SETTINGS } from "@/types/twin"
@@ -54,13 +55,11 @@ jest.mock("@/lib/db/twin-profile", () => ({
   }),
 }))
 // Returned synchronously so the useLiveQuery stub above hands it straight back.
-const embeddingStatus = {
+const embeddingStatus: TwinEmbeddingStatus = {
   twinId: "twin_x",
   exists: true,
-  source: "twin",
   effective: { provider: "ollama", model: "nomic-embed-text" },
-  global: { provider: "openai", model: "text-embedding-3-small" },
-  credentialsReady: true,
+  vectorReady: true,
   chunkCount: 42,
   legacyIndex: false,
   rebuildRequired: false,
@@ -135,28 +134,27 @@ describe("<TwinBindingSection />", () => {
       />
     )
     const summary = screen.getByTestId("twin-embedding-summary")
-    expect(within(summary).getByText("embeddingSourceTwin")).toBeInTheDocument()
+    expect(within(summary).getByText("embeddingValue")).toBeInTheDocument()
     expect(within(summary).getByText("embeddingHint")).toBeInTheDocument()
     expect(within(summary).queryByRole("status")).not.toBeInTheDocument()
   })
 
-  it("warns when the twin's index needs a rebuild or its provider lacks credentials", () => {
+  it("warns when the twin's index needs a rebuild, and says when it is keyword only", () => {
     const t = ((key: string) => key) as never
     const { rerender } = render(
-      <TwinEmbeddingSummary
-        status={{ ...embeddingStatus, source: "global", rebuildRequired: true } as never}
-        t={t}
-      />
+      <TwinEmbeddingSummary status={{ ...embeddingStatus, rebuildRequired: true }} t={t} />
     )
-    expect(screen.getByText("embeddingSourceGlobal")).toBeInTheDocument()
+    expect(screen.getByText("embeddingValue")).toBeInTheDocument()
     expect(screen.getByRole("status")).toHaveTextContent("embeddingRebuildRequired")
     rerender(
       <TwinEmbeddingSummary
-        status={{ ...embeddingStatus, credentialsReady: false } as never}
+        status={{ ...embeddingStatus, vectorReady: false, rebuildRequired: false }}
         t={t}
       />
     )
-    expect(screen.getByRole("status")).toHaveTextContent("embeddingNoCredentials")
+    expect(screen.getByText("embeddingKeywordOnly")).toBeInTheDocument()
+    expect(screen.queryByText("embeddingValue")).not.toBeInTheDocument()
+    expect(screen.getByRole("status")).toHaveTextContent("embeddingNotConfigured")
   })
 
   it("toggling enableHybrid calls onChange with updated settings", () => {

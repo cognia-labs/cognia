@@ -74,9 +74,9 @@ jest.mock("@/lib/execution/launch-child-run", () => ({
   })),
 }))
 // Twin runtime is dynamic-imported by defaultTeamToolDeps.searchTwinKnowledge.
-const tryBuildTwinDepsMock = jest.fn()
-jest.mock("@/lib/twin/runtime/build-deps", () => ({
-  tryBuildTwinDeps: (...a: unknown[]) => tryBuildTwinDepsMock(...a),
+const tryBuildRetrievalVectorDepsMock = jest.fn()
+jest.mock("@/lib/retrieval/runtime", () => ({
+  tryBuildRetrievalVectorDeps: (...a: unknown[]) => tryBuildRetrievalVectorDepsMock(...a),
 }))
 const runTwinSearchMock = jest.fn()
 jest.mock("@/lib/squads/teammate/twin-context", () => ({
@@ -1017,7 +1017,7 @@ describe("defaultTeamToolDeps (real store-backed orchestrators)", () => {
 describe("defaultTeamToolDeps.searchTwinKnowledge (authorization + redaction)", () => {
   beforeEach(() => {
     useAgentTeamStore.getState().reset()
-    tryBuildTwinDepsMock.mockReset()
+    tryBuildRetrievalVectorDepsMock.mockReset()
     runTwinSearchMock.mockReset()
   })
 
@@ -1044,7 +1044,7 @@ describe("defaultTeamToolDeps.searchTwinKnowledge (authorization + redaction)", 
     const team = useAgentTeamStore.getState().createTeam({ name: "T", task: "t" })
     const cfg = useAgentTeamStore.getState().teams[team.id]!.config
     useAgentTeamStore.getState().updateTeamConfig(team.id, { ...cfg, knowledgeTwinIds: ["tw1"] })
-    tryBuildTwinDepsMock.mockResolvedValue(undefined)
+    tryBuildRetrievalVectorDepsMock.mockResolvedValue(undefined)
     const deps = await defaultTeamToolDeps()
     const res = await deps.searchTwinKnowledge({ teamId: team.id, query: "q" })
     expect(res.ok).toBe(false)
@@ -1059,7 +1059,7 @@ describe("defaultTeamToolDeps.searchTwinKnowledge (authorization + redaction)", 
       role: "teammate",
       config: { twinId: "twMember" },
     })
-    tryBuildTwinDepsMock.mockResolvedValue({ store: {}, embedding: {} })
+    tryBuildRetrievalVectorDepsMock.mockResolvedValue({ store: {}, embedding: {} })
     runTwinSearchMock.mockResolvedValue({
       hits: [{ text: "REDACTED passage", sourceTitle: "Doc", score: 0.9 }],
       degraded: false,

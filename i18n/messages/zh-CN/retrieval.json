@@ -1,0 +1,89 @@
+{
+  "settingsSection": {
+    "label": "检索",
+    "description": "工作区知识、知识库、数字分身和记忆共用的向量模型、向量库、重排和查询扩展。"
+  },
+  "settings": {
+    "title": "检索",
+    "description": "所有检索来源共用一个向量模型和向量库。没有向量模型时，所有内容仍会建立关键词索引并按关键词检索。",
+    "statusKeyword": "仅关键词",
+    "statusVector": "{provider} · {model}，存于 {backend}",
+    "embedding": {
+      "title": "向量模型",
+      "description": "把切片转成向量用于语义检索。更换后会从原文重建所有索引。",
+      "provider": "提供方",
+      "model": "模型",
+      "baseURL": "服务地址 (Base URL)",
+      "apiKey": "API key",
+      "keywordOnlyHint": "尚无可用的向量模型：所有来源只建立关键词索引并按关键词检索。"
+    },
+    "vectorStore": {
+      "address": "地址",
+      "apiKey": "API key",
+      "apiKeyOptional": "API key（可选）",
+      "backend": "后端",
+      "cancel": "取消",
+      "chromaServerOnly": "Chroma 通过桌面端 Rust 后端运行，需要可访问的 Chroma 服务器。",
+      "completeVectorConfiguration": "请先补全当前后端的必填配置，再测试连接。",
+      "confirmReset": "确认重置",
+      "indexName": "索引名",
+      "namespace": "命名空间",
+      "nativeDescription": "把向量保存在应用数据目录里的本地 SQLite 文件，无需外部服务。",
+      "openDataFolder": "打开数据目录",
+      "resetButton": "重置向量库",
+      "resetDialogBody": "将删除本地的 vectors.sqlite 文件，此操作不可撤销。",
+      "resetDialogTitle": "重置向量库？",
+      "resetFailed": "重置失败：{msg}",
+      "resetSuccess": "向量库已重置。刷新页面以重新初始化。",
+      "saveAndTestConnection": "保存并测试连接",
+      "serverUrl": "服务器 URL",
+      "testing": "测试中…",
+      "tokenOptional": "Token（可选）",
+      "url": "URL",
+      "backendDisplay": {
+        "chroma": "Chroma",
+        "milvus": "Milvus",
+        "native": "原生（本地 SQLite）",
+        "pinecone": "Pinecone",
+        "qdrant": "Qdrant",
+        "weaviate": "Weaviate"
+      },
+      "readiness": {
+        "configured": "已配置",
+        "degraded": "已降级",
+        "operational": "可正常使用",
+        "reachable": "可连接",
+        "unconfigured": "未配置",
+        "unreachable": "无法连接"
+      },
+      "title": "向量库",
+      "description": "向量的存放位置。更换后会重建所有索引。",
+      "desktopOnly": "云端和本地向量库仅在桌面端可用。浏览器中按关键词检索。",
+      "chromaEmbeddedRetired": "内嵌 Chroma 已停用。请填写 Chroma 服务器地址以继续使用该后端；在此之前不会写入向量。"
+    },
+    "rerank": {
+      "title": "重排",
+      "description": "扩大候选池并重新打分，再保留最相关的结果。",
+      "enabled": "对检索结果重排",
+      "provider": "重排模型提供方",
+      "model": "重排模型",
+      "none": "不使用模型（词法，无需 API key）"
+    },
+    "expansion": {
+      "title": "查询扩展",
+      "description": "用模型改写查询并融合第二次向量检索。不选模型时仍会做同义词扩展。",
+      "enabled": "用模型扩展查询",
+      "strategy": "扩展策略",
+      "strategyHyde": "HyDE（假设性答案）",
+      "strategyStepback": "回退查询",
+      "provider": "扩展模型提供方",
+      "model": "扩展模型",
+      "none": "不使用模型（仅启发式）"
+    },
+    "save": "保存检索设置",
+    "saving": "保存中…",
+    "savedAt": "已保存于 {when}",
+    "saveFailed": "无法保存检索设置：{message}",
+    "reindexQueued": "向量配置已变更：正在从原文重建所有索引。"
+  }
+}

@@ -1,17 +1,13 @@
-import { getTwinRuntimeSettings } from "@/lib/db/twin-runtime-settings"
 import { getTwinSource, deleteTwinSource } from "@/lib/db/twin-sources"
 import { listTwinChunksBySource, listTwinChunksByTwin } from "@/lib/db/twin-chunks"
 import { getTwin, deleteTwin, resetTwinEmbeddingIndex, type DeleteTwinResult } from "@/lib/db/twins"
 import { cancelJob, listActiveJobsByTwin } from "@/lib/db/twin-jobs"
 import { syncTwinCronToScheduler } from "@/lib/twin/cron/cron-bridge"
-import { buildTwinRuntimeAdapters } from "@/lib/twin/runtime/build-deps"
+import { buildRetrievalRuntime } from "@/lib/retrieval/runtime"
 import { vectorCollectionName } from "@/lib/twin/ingest/persist"
 import type { IVectorStore } from "@cognia/vector/store"
 import { loadPort } from "@/lib/modules/ports"
 import { enqueueIngestJob } from "@/lib/twin/ingest"
-import { loadTwinEmbeddingPlan } from "@/lib/twin/runtime/twin-embedding-status"
-import { TWIN_EMBEDDING_UNCONFIGURED } from "@/lib/twin/runtime/twin-embedding"
-import type { TwinEmbeddingSource } from "@/lib/twin/runtime/twin-embedding"
 import type { RagEmbeddingProvider } from "@cognia/provider-embedding/embedding-catalog"
 
 export type TwinLifecycleStage =
@@ -22,8 +18,8 @@ export type TwinLifecycleResult<T> =
   | { ok: false; removed: false; stage: TwinLifecycleStage; error: string }
 
 interface TwinLifecycleDeps {
-  getSettings: typeof getTwinRuntimeSettings
-  buildAdapters: typeof buildTwinRuntimeAdapters
+  /** The retrieval runtime: its cleanup store reaches vectors without embedding keys. */
+  getRetrieval: () => ReturnType<typeof buildRetrievalRuntime>
   getSource: typeof getTwinSource
   listSourceChunks: typeof listTwinChunksBySource
   deleteSourceRows: typeof deleteTwinSource
@@ -34,14 +30,12 @@ interface TwinLifecycleDeps {
   syncCron: typeof syncTwinCronToScheduler
   invalidateMemories: (twinId: string) => Promise<number>
   deleteTwinRows: typeof deleteTwin
-  resolveEmbeddingPlan: typeof loadTwinEmbeddingPlan
   resetIndexRows: typeof resetTwinEmbeddingIndex
   enqueueIngest: typeof enqueueIngestJob
 }
 
 const defaultDeps: TwinLifecycleDeps = {
-  getSettings: getTwinRuntimeSettings,
-  buildAdapters: buildTwinRuntimeAdapters,
+  getRetrieval: () => buildRetrievalRuntime(),
   getSource: getTwinSource,
   listSourceChunks: listTwinChunksBySource,
   deleteSourceRows: deleteTwinSource,
@@ -54,16 +48,30 @@ const defaultDeps: TwinLifecycleDeps = {
   invalidateMemories: async (twinId) =>
     (await loadPort("memory-namespaces"))?.invalidateTwinNamespace(twinId) ?? 0,
   deleteTwinRows: deleteTwin,
-  resolveEmbeddingPlan: loadTwinEmbeddingPlan,
   resetIndexRows: resetTwinEmbeddingIndex,
   enqueueIngest: enqueueIngestJob,
 }
 
-async function resolveStore(deps: TwinLifecycleDeps): Promise<TwinLifecycleResult<IVectorStore>> {
-  const runtime = await deps.buildAdapters(await deps.getSettings(), { requireEnabled: false })
-  return runtime.ready
-    ? { ok: true, removed: false, value: runtime.adapters.store }
-    : { ok: false, removed: false, stage: "runtime-adapter", error: runtime.reason }
+/**
+ * The store to retire vectors from, when one is configured. Local deletion is
+ * authoritative (as for knowledge bases): with no store configured — a
+ * keyword-only twin, or a backend the user removed — the rows go and any old
+ * vectors stay in a store nothing reaches any more.
+ */
+async function resolveStore(
+  deps: TwinLifecycleDeps
+): Promise<TwinLifecycleResult<IVectorStore | undefined>> {
+  try {
+    const runtime = await deps.getRetrieval()
+    return { ok: true, removed: false, value: runtime.cleanupStore }
+  } catch (error) {
+    return {
+      ok: false,
+      removed: false,
+      stage: "runtime-adapter",
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
 }
 
 export async function removeTwinSource(
@@ -73,9 +81,9 @@ export async function removeTwinSource(
   const source = await deps.getSource(sourceId)
   if (!source) return { ok: true, removed: false }
   const chunks = await deps.listSourceChunks(sourceId)
-  if (chunks.length > 0) {
-    const storeResult = await resolveStore(deps)
-    if (!storeResult.ok) return storeResult
+  const storeResult = chunks.length > 0 ? await resolveStore(deps) : undefined
+  if (storeResult && !storeResult.ok) return storeResult
+  if (storeResult?.value) {
     const byCollection = new Map<string, string[]>()
     for (const chunk of chunks) {
       const ids = byCollection.get(chunk.vectorCollection) ?? []
@@ -84,7 +92,7 @@ export async function removeTwinSource(
     }
     try {
       for (const [collection, ids] of byCollection) {
-        await storeResult.value!.deleteDocuments(collection, ids)
+        await storeResult.value.deleteDocuments(collection, ids)
       }
     } catch (error) {
       return {
@@ -125,15 +133,14 @@ export async function removeTwin(
       error: error instanceof Error ? error.message : String(error),
     }
   }
+  const chunks = await deps.listTwinChunks(twinId)
   const storeResult = await resolveStore(deps)
   if (!storeResult.ok) return storeResult
-  const chunks = await deps.listTwinChunks(twinId)
   const collections = new Set(chunks.map((chunk) => chunk.vectorCollection))
   collections.add(vectorCollectionName(twinId))
   try {
-    for (const collection of collections) {
-      await storeResult.value!.deleteCollection(collection)
-    }
+    if (storeResult.value)
+      for (const collection of collections) await storeResult.value.deleteCollection(collection)
   } catch (error) {
     return {
       ok: false,
@@ -165,8 +172,7 @@ export async function removeTwin(
   }
 }
 
-export type TwinRebuildStage =
-  "runtime-adapter" | "embedding" | "scheduler" | "vector-store" | "database"
+export type TwinRebuildStage = "runtime-adapter" | "scheduler" | "vector-store" | "database"
 
 export interface RebuildTwinIndexValue {
   /** The queued re-ingest job; absent when the twin has no live sources. */
@@ -175,8 +181,8 @@ export interface RebuildTwinIndexValue {
   droppedCollections: string[]
   cancelledJobIds: string[]
   chunksRemoved: number
-  /** The embedding the rebuild will index with. */
-  embedding: { provider: RagEmbeddingProvider; model: string; source: TwinEmbeddingSource }
+  /** The embedding the rebuild will index with; absent for a keyword-only rebuild. */
+  embedding?: { provider: RagEmbeddingProvider; model: string }
 }
 
 export type RebuildTwinIndexResult =
@@ -193,22 +199,24 @@ function rebuildFailure(stage: TwinRebuildStage, error: unknown): RebuildTwinInd
 }
 
 /**
- * Rebuild a twin's vector index with its CURRENT effective embedding (the
- * twin's override, else the global config). Mirrors the knowledge-base
- * rebuild, adapted to the twin's single fixed collection name:
+ * Rebuild a twin's index from its sources under the CURRENT retrieval
+ * settings: keyword rows always, vectors when an embedding is configured.
+ * A retrieval profile change runs it for every twin (`./retrieval-domain.ts`).
+ * Mirrors the knowledge-base rebuild, adapted to the twin's single fixed
+ * collection name:
  *
- *   1. Pre-flight — the runtime adapter must be ready (worker enabled, vector
- *      store configured) and the effective embedding must have credentials.
- *      Nothing is destroyed when either check fails.
+ *   1. Pre-flight — read the retrieval runtime. Nothing is destroyed when it
+ *      cannot be read.
  *   2. Stop queued / running / paused ingest jobs so none writes into the
  *      index being torn down. Distill jobs are left alone.
  *   3. Drop every vector collection the twin's chunks point at (plus the
  *      default `cognia_twin_{id}`), so a model with another dimension can
- *      recreate it.
+ *      recreate it. Skipped when no store is configured: those vectors are
+ *      unreachable either way.
  *   4. `resetTwinEmbeddingIndex` — delete chunk rows, reset live sources to
  *      `pending`, drop cached style-sample vectors, clear `embeddingIndex`.
- *   5. Queue one ingest job over those sources. The worker embeds them with
- *      the effective config and records the new `embeddingIndex`.
+ *   5. Queue one ingest job over those sources. The worker indexes them and,
+ *      with an embedding, records the new `embeddingIndex`.
  *
  * Between step 3 and the end of step 5 the twin has no index; retrieval
  * degrades to "no twin RAG" exactly as it does for an empty twin.
@@ -219,26 +227,18 @@ export async function rebuildTwinIndex(
 ): Promise<RebuildTwinIndexResult> {
   if (!(await deps.getTwin(twinId))) return { ok: true, rebuilt: false }
 
-  let settings: Awaited<ReturnType<typeof getTwinRuntimeSettings>>
-  let store: IVectorStore
-  try {
-    settings = await deps.getSettings()
-    const runtime = await deps.buildAdapters(settings)
-    if (!runtime.ready) return rebuildFailure("runtime-adapter", runtime.reason)
-    store = runtime.adapters.store
-  } catch (error) {
-    return rebuildFailure("runtime-adapter", error)
-  }
-
+  let store: IVectorStore | undefined
   let embedding: RebuildTwinIndexValue["embedding"]
   try {
-    const plan = await deps.resolveEmbeddingPlan(twinId, settings.embedding)
-    if (!plan.credentialsReady) {
-      return rebuildFailure("embedding", `${TWIN_EMBEDDING_UNCONFIGURED}: ${plan.config.provider}`)
-    }
-    embedding = { provider: plan.config.provider, model: plan.config.model, source: plan.source }
+    const runtime = await deps.getRetrieval()
+    store = runtime.cleanupStore
+    if (runtime.vector)
+      embedding = {
+        provider: runtime.vector.embedding.provider,
+        model: runtime.vector.embedding.model,
+      }
   } catch (error) {
-    return rebuildFailure("embedding", error)
+    return rebuildFailure("runtime-adapter", error)
   }
 
   const cancelledJobIds: string[] = []
@@ -256,7 +256,7 @@ export async function rebuildTwinIndex(
   const collections = new Set<string>([vectorCollectionName(twinId)])
   try {
     for (const chunk of await deps.listTwinChunks(twinId)) collections.add(chunk.vectorCollection)
-    for (const collection of collections) await store.deleteCollection(collection)
+    if (store) for (const collection of collections) await store.deleteCollection(collection)
   } catch (error) {
     return rebuildFailure("vector-store", error)
   }
@@ -283,10 +283,10 @@ export async function rebuildTwinIndex(
     value: {
       ...(jobId ? { jobId } : {}),
       sourceIds: reset.sourceIds,
-      droppedCollections: [...collections],
+      droppedCollections: store ? [...collections] : [],
       cancelledJobIds,
       chunksRemoved: reset.chunks,
-      embedding,
+      ...(embedding ? { embedding } : {}),
     },
   }
 }

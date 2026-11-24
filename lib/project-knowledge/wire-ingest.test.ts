@@ -5,7 +5,10 @@ jest.mock("./ingest/ingest-file", () => {
     ingestKnowledgeFile: jest.fn(async () => ({ chunkCount: 1, skipped: false })),
   }
 })
-jest.mock("./runtime/build-deps", () => ({ tryBuildProjectKnowledgeDeps: jest.fn() }))
+jest.mock("@/lib/retrieval/ingest/deps", () => ({
+  ...jest.requireActual("@/lib/retrieval/ingest/deps"),
+  buildRetrievalIngestDeps: jest.fn(),
+}))
 jest.mock("@/lib/db/project-chunks", () => ({
   deleteProjectChunksByFile: jest.fn(async () => 1),
   listProjectChunksByFile: jest.fn(async () => []),
@@ -18,11 +21,11 @@ import {
   snapshotOf,
 } from "./wire-ingest"
 import { hashContent, ingestKnowledgeFile } from "./ingest/ingest-file"
-import { tryBuildProjectKnowledgeDeps } from "./runtime/build-deps"
+import { buildRetrievalIngestDeps } from "@/lib/retrieval/ingest/deps"
 import { deleteProjectChunksByFile, listProjectChunksByFile } from "@/lib/db/project-chunks"
 
 const ingestMock = ingestKnowledgeFile as jest.Mock
-const depsMock = tryBuildProjectKnowledgeDeps as jest.Mock
+const depsMock = buildRetrievalIngestDeps as jest.Mock
 const deleteByFileMock = deleteProjectChunksByFile as jest.Mock
 const listByFileMock = listProjectChunksByFile as jest.Mock
 
@@ -52,18 +55,15 @@ function project(id: string, files: Array<{ id: string; content: string }>): Pro
   } as unknown as Project
 }
 
-const okDeps = {
-  store: { deleteDocuments: jest.fn(async () => undefined) },
-  embedding: {},
-  vectorBackend: "native",
-}
+const store = { deleteDocuments: jest.fn(async () => undefined) }
+const okDeps = { vectorBackend: "native", vector: { store, embedding: {} } }
 
 beforeEach(() => {
   ingestMock.mockClear().mockResolvedValue({ chunkCount: 1, skipped: false })
   depsMock.mockReset().mockResolvedValue(okDeps)
   deleteByFileMock.mockClear().mockResolvedValue(1)
   listByFileMock.mockReset().mockResolvedValue([])
-  okDeps.store.deleteDocuments.mockClear()
+  store.deleteDocuments.mockClear()
 })
 
 describe("diffKnowledgeBases (pure)", () => {
@@ -126,11 +126,23 @@ describe("controller.reconcile", () => {
     expect(ingestMock.mock.calls[0][0].projectId).toBe("p")
   })
 
-  it("is a no-op when no backend is configured", async () => {
-    depsMock.mockResolvedValue(undefined)
+  it("still ingests keyword rows while no embedding is configured", async () => {
+    const keywordOnly = { vectorBackend: "native" }
+    depsMock.mockResolvedValue(keywordOnly)
     const controller = createProjectKnowledgeIngestController()
     await controller.reconcile([project("p", [{ id: "f1", content: "hello" }])])
-    expect(ingestMock).not.toHaveBeenCalled()
+    expect(ingestMock).toHaveBeenCalledTimes(1)
+    expect(ingestMock.mock.calls[0][0].deps).toBe(keywordOnly)
+  })
+
+  it("purges a deleted file's vectors through the cleanup store without an embedding", async () => {
+    const cleanupStore = { deleteDocuments: jest.fn(async () => undefined) }
+    depsMock.mockResolvedValue({ vectorBackend: "qdrant", cleanupStore })
+    listByFileMock.mockResolvedValue([{ vectorDocId: "p__f1__0" }])
+    const controller = createProjectKnowledgeIngestController()
+    await controller.reconcile([project("p", [{ id: "f1", content: "a" }])])
+    await controller.reconcile([project("p", [])])
+    expect(cleanupStore.deleteDocuments).toHaveBeenCalledWith("cognia_project_p", ["p__f1__0"])
   })
 
   it("does not re-ingest unchanged files on a second reconcile", async () => {
@@ -148,12 +160,12 @@ describe("controller.reconcile", () => {
     await controller.reconcile([project("p", [{ id: "f1", content: "a" }])])
     await controller.reconcile([project("p", [])])
     expect(deleteByFileMock).toHaveBeenCalledWith("p", "f1")
-    expect(okDeps.store.deleteDocuments).toHaveBeenCalledWith("cognia_project_p", ["p__f1__0"])
+    expect(store.deleteDocuments).toHaveBeenCalledWith("cognia_project_p", ["p__f1__0"])
   })
 
   it("still drops local rows when the remote purge throws", async () => {
     listByFileMock.mockResolvedValue([{ vectorDocId: "p__f1__0" }])
-    okDeps.store.deleteDocuments.mockRejectedValueOnce(new Error("remote down"))
+    store.deleteDocuments.mockRejectedValueOnce(new Error("remote down"))
     const controller = createProjectKnowledgeIngestController()
     await controller.reconcile([project("p", [{ id: "f1", content: "a" }])])
     await controller.reconcile([project("p", [])])

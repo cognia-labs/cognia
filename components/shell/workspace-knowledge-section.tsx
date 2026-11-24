@@ -138,8 +138,8 @@ export function WorkspaceKnowledgeSection({ project }: Props) {
           )
           if (processed.type === "pdf" && typeof data !== "string") {
             const [{ runTwinPdfOcrWithProvenance }, { computePdfPageMap }] = await Promise.all([
-              import("@/lib/twin/ingest/ocr-fallback"),
-              import("@/lib/twin/ingest/parse"),
+              import("@/lib/retrieval/ingest/ocr-fallback"),
+              import("@/lib/retrieval/ingest/parse"),
             ])
             const pageMap = computePdfPageMap("pdf", processed.parseResult, processed.content)
             if (processed.structure && pageMap) {

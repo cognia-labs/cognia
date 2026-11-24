@@ -41,6 +41,7 @@ export default defineHostModule({
     "loop",
     "memory",
     "rag",
+    "retrieval",
     "share",
     "slash-commands",
     "squads",

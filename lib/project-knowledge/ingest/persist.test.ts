@@ -1,3 +1,8 @@
+const mockBuildIngestDeps = jest.fn()
+jest.mock("@/lib/retrieval/ingest/deps", () => ({
+  ...jest.requireActual("@/lib/retrieval/ingest/deps"),
+  buildRetrievalIngestDeps: () => mockBuildIngestDeps(),
+}))
 jest.mock("@cognia/vector/dimension-guard", () => ({
   ensureCollectionDimensionCompatible: jest.fn(async () => undefined),
 }))
@@ -6,7 +11,11 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import type { KnowledgeFile } from "@/types"
 import { countProjectChunksByFile, listProjectChunksByFile } from "@/lib/db/project-chunks"
-import { persistProjectChunks, projectVectorCollectionName } from "./persist"
+import {
+  dropProjectVectorCollection,
+  persistProjectChunks,
+  projectVectorCollectionName,
+} from "./persist"
 import type { IVectorStore } from "@cognia/vector/store"
 
 const dbFixture = createDbTestFixture()
@@ -148,6 +157,65 @@ describe("persistProjectChunks", () => {
     ).rejects.toThrow(/length mismatch/)
   })
 
+  it("refuses vectors without a store", async () => {
+    await expect(
+      persistProjectChunks({
+        projectId: "p",
+        fileId: "f",
+        vectorBackend: "native",
+        contentHash: "h",
+        chunks: [chunk("a")],
+        embeddings: [[0.1]],
+      })
+    ).rejects.toThrow(/without a vector store/)
+  })
+
+  it("writes a keyword-only generation: rows with vector ids, no store and no vectors", async () => {
+    const result = await persistProjectChunks({
+      projectId: "proj-k",
+      fileId: "file-1",
+      vectorBackend: "native",
+      contentHash: "h1",
+      profileFingerprint: "keyword",
+      chunks: [chunk("alpha"), chunk("beta")],
+      embeddings: [],
+    })
+    const rows = await listProjectChunksByFile("proj-k", "file-1")
+    expect(rows).toHaveLength(2)
+    // Keyword retrieval keys rows by their vector id, so every row keeps one.
+    expect(rows.every((row) => /^proj-k__file-1__pgen_/.test(row.vectorDocId))).toBe(true)
+    expect(result.cleanupPending).toBe(false)
+    const generation = await getDb().retrievalGenerations.get(result.generationId!)
+    expect(generation).toMatchObject({ status: "active", profileFingerprint: "keyword" })
+  })
+
+  it("retires the previous generation's vectors through the store on a keyword-only re-ingest", async () => {
+    const { store, deleted, added } = fakeStore()
+    await persistProjectChunks({
+      projectId: "proj-r",
+      fileId: "file-1",
+      vectorBackend: "qdrant",
+      store,
+      contentHash: "h1",
+      chunks: [chunk("v1")],
+      embeddings: [[0.1]],
+    })
+    added.length = 0
+    await persistProjectChunks({
+      projectId: "proj-r",
+      fileId: "file-1",
+      vectorBackend: "qdrant",
+      store,
+      contentHash: "h2",
+      profileFingerprint: "keyword",
+      chunks: [chunk("v2")],
+      embeddings: [],
+    })
+    expect(added).toHaveLength(0)
+    expect(deleted).toHaveLength(1)
+    expect(deleted[0].ids[0]).toMatch(/^proj-r__file-1__pgen_.+__0$/)
+  })
+
   it("double-writes: remote upsert (redacted payload) + Dexie rows", async () => {
     const { store, added, created } = fakeStore()
     const result = await persistProjectChunks({
@@ -260,5 +328,22 @@ describe("persistProjectChunks", () => {
     expect(rows).toHaveLength(1)
     expect(rows[0].contentHash).toBe("h1")
     expect(rows[0].generationId).toBe(first.generationId)
+  })
+})
+
+describe("dropProjectVectorCollection", () => {
+  it("drops the workspace collection from the configured store", async () => {
+    const deleteCollection = jest.fn(async () => undefined)
+    mockBuildIngestDeps.mockResolvedValueOnce({
+      vectorBackend: "qdrant",
+      cleanupStore: { deleteCollection },
+    })
+    await dropProjectVectorCollection("p1")
+    expect(deleteCollection).toHaveBeenCalledWith(projectVectorCollectionName("p1"))
+  })
+
+  it("is a no-op while no vector store is configured", async () => {
+    mockBuildIngestDeps.mockResolvedValueOnce({ vectorBackend: "native" })
+    await expect(dropProjectVectorCollection("p1")).resolves.toBeUndefined()
   })
 })

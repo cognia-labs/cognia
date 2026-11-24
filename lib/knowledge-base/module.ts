@@ -9,7 +9,7 @@ export default defineHostModule({
   kind: "module",
   stage: "stable",
   acceptance: { realSmoke: "pending" },
-  dependsOn: ["rag", "twin", "workflow"],
+  dependsOn: ["retrieval", "workflow"],
   // Ingest and revisions for the settings manager and workflow apps; the
   // reader, its settings and the captured scope for nested dispatch, the
   // workflow knowledge node and the plugin project API.
@@ -38,7 +38,12 @@ export default defineHostModule({
   context: { load: () => import("./context") },
   // Pinning a workflow deployment to index generations, which the workflow
   // engine asks for through a port rather than importing the knowledge base.
-  provides: [{ port: "knowledge-base-revisions", load: () => import("./ports/revisions") }],
+  // Its sources are a retrieval domain, rebuilt when the retrieval profile
+  // changes.
+  provides: [
+    { port: "knowledge-base-revisions", load: () => import("./ports/revisions") },
+    { port: "retrieval-domain", load: () => import("./ports/retrieval-domain") },
+  ],
   // Its workflow nodes (ADR-0250 §14 `workflowNodes`): the knowledge ingestion pipeline and
   // retrieval. The workflow engine loads them before it looks an executor up.
   workflowNodes: { load: () => import("./workflow-nodes") },

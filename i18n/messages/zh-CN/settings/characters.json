@@ -372,11 +372,10 @@
       "unboundDescription": "把当前角色绑定到一个数字孪生（Digital Twin），系统会在每次发送前注入 RAG 检索到的片段以及写作风格的少样本示例。",
       "embeddingLabel": "嵌入",
       "embeddingValue": "{provider} · {model}",
-      "embeddingSourceTwin": "分身单独设置",
-      "embeddingSourceGlobal": "分身运行时默认值",
-      "embeddingNoCredentials": "分身的嵌入提供商缺少凭据，将跳过分身知识检索。",
-      "embeddingRebuildRequired": "分身的索引由其他模型构建，在工作台中重建之前将跳过分身知识检索。",
-      "embeddingHint": "嵌入设置属于分身，由绑定它的所有智能体共享，请在工作台中修改。"
+      "embeddingKeywordOnly": "仅关键词",
+      "embeddingNotConfigured": "「检索」页尚未设置向量模型，分身知识只按关键词检索。",
+      "embeddingRebuildRequired": "分身的索引由其他模型构建，索引重建完成前不使用其向量。",
+      "embeddingHint": "向量模型在「检索」页设置，所有分身、工作区和知识库共用。"
     },
     "useDefault": "使用应用默认值",
     "voice": {
@@ -412,7 +411,6 @@
     "namePlaceholder": "产品文档",
     "sources": {
       "addText": "添加文本来源",
-      "backendUnavailable": "请先配置向量与嵌入后端，再为来源建立索引。",
       "chunkCount": "{count} 个切片",
       "contentPlaceholder": "粘贴可复用的参考内容…",
       "empty": "此知识库尚未导入来源。",

@@ -48,7 +48,7 @@ export function makeFakeDeps(): RoomRunnerDeps {
         readers: [],
       }),
       resolveSendOptions: async () => ({}),
-      tryBuildTwinDeps: async () => undefined,
+      tryBuildRetrievalVectorDeps: async () => undefined,
       tryBuildMemoryDeps: async () => undefined,
       generateSafeEmbedding: async () => ({ embedding: [] }),
       runTurnMemory: async () => undefined,

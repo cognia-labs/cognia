@@ -21,7 +21,7 @@ jest.mock("@cognia/document/support-matrix", () => ({
 }))
 
 const runTwinPdfOcrWithProvenance = jest.fn()
-jest.mock("@/lib/twin/ingest/ocr-fallback", () => ({
+jest.mock("@/lib/retrieval/ingest/ocr-fallback", () => ({
   runTwinPdfOcrWithProvenance: (...args: unknown[]) => runTwinPdfOcrWithProvenance(...args),
 }))
 

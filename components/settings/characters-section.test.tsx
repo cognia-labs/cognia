@@ -48,8 +48,8 @@ jest.mock("@/lib/db/knowledge-bases", () => ({
 jest.mock("@/lib/knowledge-base/ingest/ingest-source", () => ({
   removeKnowledgeBase: jest.fn(async () => undefined),
 }))
-jest.mock("@/lib/project-knowledge/runtime/build-deps", () => ({
-  tryBuildProjectKnowledgeDeps: jest.fn(async () => undefined),
+jest.mock("@/lib/retrieval/ingest/deps", () => ({
+  buildRetrievalIngestDeps: jest.fn(async () => ({ vectorBackend: "native" })),
 }))
 jest.mock("@/hooks/plugins/use-plugin-metadata", () => ({ usePluginMetadata: () => undefined }))
 

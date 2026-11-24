@@ -192,11 +192,11 @@ export async function queryTwinMemory(
     const { getCharacter } = await import("@/lib/db/characters")
     const character = await getCharacter(characterId)
     if (!character?.twinId) return []
-    const [{ tryBuildTwinDeps }, { applyTwinContext }] = await Promise.all([
-      import("@/lib/twin/runtime/build-deps"),
+    const [{ loadPort }, { applyTwinContext }] = await Promise.all([
+      import("@/lib/modules/ports"),
       import("@/lib/twin/runtime/apply-twin-context"),
     ])
-    const deps = await tryBuildTwinDeps()
+    const deps = await (await loadPort("retrieval-runtime"))?.vectorDeps()
     if (!deps) return []
     // Honor an explicit topK by overriding the character's ragTopK setting.
     const scoped =

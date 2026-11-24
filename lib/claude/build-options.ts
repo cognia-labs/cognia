@@ -1004,7 +1004,7 @@ export interface TwinRuntimeDepsForBuild {
      * Amazon Bedrock connection settings. Unlike the other providers, Bedrock
      * is not configured by `apiKey` + `baseURL` alone — the auth mode decides
      * whether credentials come from a key, explicit IAM, or the ambient AWS
-     * chain, and the endpoint derives from the region. `tryBuildTwinDeps`
+     * chain, and the endpoint derives from the region. `buildRetrievalRuntime`
      * already forwards this; the type just never carried it.
      */
     bedrock?: BedrockConnectionSettings
@@ -1025,7 +1025,7 @@ export interface TwinRuntimeDepsForBuild {
       query: string,
       candidate: { id: string; content: string; score: number; sourceTitle?: string }
     ) => number | Promise<number>
-    /** Whole-pool scorer (LLM reranker). See `lib/twin/runtime/reranker.ts`. */
+    /** Whole-pool scorer (LLM reranker). See `lib/retrieval/rerank.ts`. */
     batchScorer?: (
       query: string,
       candidates: readonly { id: string; content: string; score: number; sourceTitle?: string }[]
@@ -1037,7 +1037,12 @@ export interface TwinRuntimeDepsForBuild {
    * is typed as `unknown` here so build-options stays decoupled from the twin
    * module (the `applyTwinContext` cast bridges it).
    */
-  expansion?: { model: unknown; strategy: "hyde" | "stepback" }
+  expansion?: {
+    model: unknown
+    /** The picked provider; the ledgered expansion call is billed to it. */
+    providerId: string
+    strategy: "hyde" | "stepback"
+  }
 }
 
 /**

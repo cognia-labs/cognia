@@ -5,7 +5,7 @@
  *
  *   1. Looks up the character — if it has no `twinId`, returns the
  *      original system prompt unchanged.
- *   2. Calls `tryBuildTwinDeps()` — if the runtime isn't configured
+ *   2. Calls `tryBuildRetrievalVectorDeps()` — if the runtime isn't configured
  *      (no embedding key, no vector store), returns the original.
  *   3. Embeds the prompt + runs RAG + assembles the 4-segment system
  *      prompt via `applyTwinContext`.
@@ -46,11 +46,11 @@ export async function injectTwinContext(input: TwinInjectionInput): Promise<Twin
   try {
     const character = await resolveCharacterById(input.characterId)
     if (!character?.twinId) return { systemPrompt: base, applied: false }
-    const [{ tryBuildTwinDeps }, { applyTwinContext }] = await Promise.all([
-      import("@/lib/twin/runtime/build-deps"),
+    const [{ tryBuildRetrievalVectorDeps }, { applyTwinContext }] = await Promise.all([
+      import("@/lib/retrieval/runtime"),
       import("@/lib/twin/runtime/apply-twin-context"),
     ])
-    const deps = await tryBuildTwinDeps()
+    const deps = await tryBuildRetrievalVectorDeps()
     if (!deps) {
       await recordTwinInject({
         ts: Date.now(),
@@ -72,7 +72,7 @@ export async function injectTwinContext(input: TwinInjectionInput): Promise<Twin
     const result = await applyTwinContext({
       character,
       userMessage: input.userPrompt,
-      // `tryBuildTwinDeps` returns the "structural mirror" of the deps shape
+      // `tryBuildRetrievalVectorDeps` returns the "structural mirror" of the deps shape
       // declared in build-options.ts; at runtime the store is the full
       // IVectorStore, so widening the type at this boundary is safe.
       deps: deps as unknown as Parameters<typeof applyTwinContext>[0]["deps"],

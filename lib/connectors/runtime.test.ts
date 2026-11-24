@@ -128,14 +128,14 @@ jest.mock("@/lib/gateway/mint-session-ticket", () => ({
 // Twin runtime deps loader is mocked so the ai-run path can be probed for the
 // twin handshake without standing up a real vector store. Returns undefined by
 // default (= twin runtime disabled), matching production when unconfigured.
-let tryBuildTwinDepsImpl: jest.Mock = jest.fn(async () => undefined)
-jest.mock("@/lib/twin/runtime/build-deps", () => ({
+let tryBuildRetrievalVectorDepsImpl: jest.Mock = jest.fn(async () => undefined)
+jest.mock("@/lib/retrieval/runtime", () => ({
   __esModule: true,
-  tryBuildTwinDeps: () => tryBuildTwinDepsImpl(),
+  tryBuildRetrievalVectorDeps: () => tryBuildRetrievalVectorDepsImpl(),
 }))
 
 // Memory read-deps are mocked so the connector tests stay focused: the real
-// builder transitively calls tryBuildTwinDeps, which would pollute the twin
+// builder transitively calls tryBuildRetrievalVectorDeps, which would pollute the twin
 // call-count assertions. Default → no backend (memory recall is a no-op).
 let tryBuildMemoryDepsImpl: jest.Mock = jest.fn(async () => undefined)
 jest.mock("@/lib/memory/runtime/build-deps", () => ({
@@ -344,7 +344,7 @@ beforeEach(async () => {
     text: "Hello back from Claude!",
     messageId: "uuid-asst-1",
   })
-  tryBuildTwinDepsImpl = jest.fn(async () => undefined)
+  tryBuildRetrievalVectorDepsImpl = jest.fn(async () => undefined)
   tryBuildMemoryDepsImpl = jest.fn(async () => undefined)
   endSpanMock.mockClear()
   mockBindExecutionRun.mockClear()
@@ -2891,12 +2891,12 @@ describe("installRuntime — ai-run (twin injection)", () => {
     await getDb().characters.put({ id: "char_abc", name: "Twinned", twinId: "twin_1" } as never)
     const event = makeEvent({ conversationKey: "telegram:adapter_1:chat_twin" })
     await callHandler(event, "ai-run")
-    expect(tryBuildTwinDepsImpl).toHaveBeenCalledTimes(1)
+    expect(tryBuildRetrievalVectorDepsImpl).toHaveBeenCalledTimes(1)
   })
 
   it("marks twin-generated outbound content visibly and structurally", async () => {
     await getDb().characters.put({ id: "char_abc", name: "Twinned", twinId: "twin_1" } as never)
-    tryBuildTwinDepsImpl = jest.fn(async () => ({ embedding: {}, store: {} }))
+    tryBuildRetrievalVectorDepsImpl = jest.fn(async () => ({ embedding: {}, store: {} }))
     const event = makeEvent({ conversationKey: "telegram:adapter_1:chat_twin_disclosure" })
     await callHandler(event, "ai-run")
     const [job] = await getDb().outboundQueue.toArray()
@@ -2912,7 +2912,7 @@ describe("installRuntime — ai-run (twin injection)", () => {
 
   it("persists Twin provenance in draft outbound previews", async () => {
     await getDb().characters.put({ id: "char_abc", name: "Twinned", twinId: "twin_1" } as never)
-    tryBuildTwinDepsImpl = jest.fn(async () => ({ embedding: {}, store: {} }))
+    tryBuildRetrievalVectorDepsImpl = jest.fn(async () => ({ embedding: {}, store: {} }))
     const event = makeEvent({ conversationKey: "telegram:adapter_1:chat_twin_draft" })
     await callHandler(event, "draft-prepare")
     const [draft] = await getDb().connectorDrafts.toArray()
@@ -2930,7 +2930,7 @@ describe("installRuntime — ai-run (twin injection)", () => {
     await getDb().characters.put({ id: "char_abc", name: "Plain" } as never)
     const event = makeEvent({ conversationKey: "telegram:adapter_1:chat_notwin" })
     await callHandler(event, "ai-run")
-    expect(tryBuildTwinDepsImpl).not.toHaveBeenCalled()
+    expect(tryBuildRetrievalVectorDepsImpl).not.toHaveBeenCalled()
   })
 
   it("builds memory recall deps for the inbound turn (parity with direct chat)", async () => {
@@ -2999,7 +2999,7 @@ describe("installRuntime — ai-run (PII embed gate covers the fallback legs)", 
 
   it("clean inbound still precomputes one shared query embedding (twin leg unchanged)", async () => {
     await getDb().characters.put({ id: "char_abc", name: "Twinned", twinId: "twin_1" } as never)
-    tryBuildTwinDepsImpl = jest.fn(async () => TWIN_DEPS)
+    tryBuildRetrievalVectorDepsImpl = jest.fn(async () => TWIN_DEPS)
     const event = makeEvent({ conversationKey: "telegram:adapter_1:chat_embed_clean" })
     await callHandler(event, "ai-run")
     expect(mockGenerateEmbedding).toHaveBeenCalledTimes(1)
@@ -3015,7 +3015,7 @@ describe("installRuntime — ai-run (PII embed gate covers the fallback legs)", 
     // gate blocked. The runtime now withholds the twin/memory user-message
     // levers entirely on a leak.
     await getDb().characters.put({ id: "char_abc", name: "Twinned", twinId: "twin_1" } as never)
-    tryBuildTwinDepsImpl = jest.fn(async () => TWIN_DEPS)
+    tryBuildRetrievalVectorDepsImpl = jest.fn(async () => TWIN_DEPS)
     const { deps, embed } = memoryDepsWithEmbedSpy()
     tryBuildMemoryDepsImpl = jest.fn(async () => deps)
     const event = makeEvent({
@@ -3088,7 +3088,7 @@ describe("installRuntime — ai-run (PII embed gate covers the fallback legs)", 
 
   it("settles an admitted identity when context preparation fails before dispatch", async () => {
     await getDb().characters.put({ id: "char_abc", name: "Twinned", twinId: "twin_1" } as never)
-    tryBuildTwinDepsImpl = jest.fn(async () => {
+    tryBuildRetrievalVectorDepsImpl = jest.fn(async () => {
       throw new Error("twin store unavailable")
     })
     await expect(
@@ -4599,7 +4599,7 @@ describe("installRuntime — ai-run (dispatch rules W3)", () => {
     await callHandler(makeEvent({ conversationKey: key }), "ai-run")
 
     expect(DEFAULT_RUN_AND_CAPTURE).toHaveBeenCalledTimes(1)
-    expect(tryBuildTwinDepsImpl).toHaveBeenCalledTimes(1)
+    expect(tryBuildRetrievalVectorDepsImpl).toHaveBeenCalledTimes(1)
     // Session creation keeps the resolved binding's character.
     const sessions = await getDb().sessions.toArray()
     expect(sessions[0].characterId).toBe("char_abc")

@@ -2,9 +2,9 @@ const executeAgentMock = jest.fn()
 jest.mock("@/lib/ai/agent/agent-executor", () => ({
   executeAgent: (...args: unknown[]) => executeAgentMock(...args),
 }))
-const tryBuildTwinDepsMock = jest.fn()
-jest.mock("@/lib/twin/runtime/build-deps", () => ({
-  tryBuildTwinDeps: (...args: unknown[]) => tryBuildTwinDepsMock(...args),
+const tryBuildRetrievalVectorDepsMock = jest.fn()
+jest.mock("@/lib/retrieval/runtime", () => ({
+  tryBuildRetrievalVectorDeps: (...args: unknown[]) => tryBuildRetrievalVectorDepsMock(...args),
 }))
 const applyTeammateTwinContextMock = jest.fn()
 jest.mock("../teammate/twin-context", () => ({
@@ -24,7 +24,7 @@ const grants: AgentCapabilityGrantV1[] = [
 
 beforeEach(() => {
   executeAgentMock.mockReset()
-  tryBuildTwinDepsMock.mockReset()
+  tryBuildRetrievalVectorDepsMock.mockReset()
   applyTeammateTwinContextMock.mockReset()
   getTwinMock.mockReset()
 })
@@ -32,7 +32,7 @@ beforeEach(() => {
 describe("twin-answer port", () => {
   it("answers with the twin's persona and knowledge added to the base instructions", async () => {
     const twinDeps = { vector: true }
-    tryBuildTwinDepsMock.mockResolvedValue(twinDeps)
+    tryBuildRetrievalVectorDepsMock.mockResolvedValue(twinDeps)
     getTwinMock.mockResolvedValue({ id: "twin-1", name: "Ada" })
     applyTeammateTwinContextMock.mockResolvedValue({ systemPrompt: "base + Ada's persona" })
     executeAgentMock.mockResolvedValue({
@@ -64,7 +64,7 @@ describe("twin-answer port", () => {
   })
 
   it("passes only the Host execution context to the twin visibility check", async () => {
-    tryBuildTwinDepsMock.mockResolvedValue({ vector: true })
+    tryBuildRetrievalVectorDepsMock.mockResolvedValue({ vector: true })
     getTwinMock.mockResolvedValue({ name: "Ada" })
     applyTeammateTwinContextMock.mockResolvedValue({ systemPrompt: "visible persona" })
     executeAgentMock.mockResolvedValue({ text: "answer" })
@@ -76,10 +76,13 @@ describe("twin-answer port", () => {
   })
 
   it.each([
-    ["the twin runtime is not configured", () => tryBuildTwinDepsMock.mockResolvedValue(undefined)],
+    [
+      "the twin runtime is not configured",
+      () => tryBuildRetrievalVectorDepsMock.mockResolvedValue(undefined),
+    ],
     [
       "the twin runtime throws",
-      () => tryBuildTwinDepsMock.mockRejectedValue(new Error("no store")),
+      () => tryBuildRetrievalVectorDepsMock.mockRejectedValue(new Error("no store")),
     ],
   ])("answers on the base instructions when %s", async (_case, arrange) => {
     arrange()
@@ -95,7 +98,9 @@ describe("twin-answer port", () => {
 
   it("never starts an answer stopped while the persona loads", async () => {
     let releaseDeps!: (value: unknown) => void
-    tryBuildTwinDepsMock.mockReturnValue(new Promise((resolve) => (releaseDeps = resolve)))
+    tryBuildRetrievalVectorDepsMock.mockReturnValue(
+      new Promise((resolve) => (releaseDeps = resolve))
+    )
     const engine = port.start({ twinId: "twin-1", question: "q", grants: [] })
     engine.stop("team delegation cancelled")
     releaseDeps(undefined)
@@ -107,7 +112,7 @@ describe("twin-answer port", () => {
   })
 
   it("aborts an answer that is running", async () => {
-    tryBuildTwinDepsMock.mockResolvedValue(undefined)
+    tryBuildRetrievalVectorDepsMock.mockResolvedValue(undefined)
     let started!: () => void
     const running = new Promise<void>((resolve) => (started = resolve))
     executeAgentMock.mockImplementation(

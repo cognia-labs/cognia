@@ -29,25 +29,35 @@ import {
   requireKeptCopySource,
 } from "@/lib/docs-providers/kept-copy-source"
 import type { DocsProviderAccountBinding, RemoteDocContent } from "@/lib/docs-providers/types"
+import { parseMbox } from "@/lib/retrieval/ingest/importers/email/mbox"
+import { parseEml } from "@/lib/retrieval/ingest/importers/email/eml"
+import { parseSlackExport } from "@/lib/retrieval/ingest/importers/chat-export/slack"
 import {
-  parseMbox,
-  parseEml,
-  parseSlackExport,
-  parseChatgptExport,
   isChatgptExportShape,
-  parseClaudeExport,
+  parseChatgptExport,
+} from "@/lib/retrieval/ingest/importers/chat-export/chatgpt"
+import {
   isClaudeExportShape,
-  parseGeminiExport,
+  parseClaudeExport,
+} from "@/lib/retrieval/ingest/importers/chat-export/claude"
+import {
   isGeminiExportShape,
-  parseLarkExport,
+  parseGeminiExport,
+} from "@/lib/retrieval/ingest/importers/chat-export/gemini"
+import {
   isLarkExportShape,
-  parseDingtalkExport,
-  isDingtalkTextShape,
+  parseLarkExport,
+} from "@/lib/retrieval/ingest/importers/chat-export/lark"
+import {
   isDingtalkJsonShape,
-  parseWechatExport,
+  isDingtalkTextShape,
+  parseDingtalkExport,
+} from "@/lib/retrieval/ingest/importers/chat-export/dingtalk"
+import {
   isWechatExportShape,
-  parseGitRepo,
-} from "@/lib/twin/importers"
+  parseWechatExport,
+} from "@/lib/retrieval/ingest/importers/chat-export/wechat"
+import { parseGitRepo } from "@/lib/retrieval/ingest/importers/code-repo/git-repo"
 import { BINARY_TWIN_FORMATS, detectSourceFormat } from "@/lib/twin/ingest"
 import { fetchUrlAsRawSource } from "@/lib/twin/ingest/url-fetcher"
 import { throwIfRequestAborted } from "@/lib/network/request-abort"

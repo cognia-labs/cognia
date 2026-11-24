@@ -1,8 +1,10 @@
-// The cascade dynamically imports the project-knowledge deps resolver for its
-// best-effort remote vector-collection drop. Mock it so tests control whether a
-// (fake) vector store is present.
-jest.mock("@/lib/project-knowledge/runtime/build-deps", () => ({
-  tryBuildProjectKnowledgeDeps: jest.fn(async () => undefined),
+// The cascade asks the project-knowledge module to drop the workspace's
+// remote vector collection, best-effort. Mock it so tests control whether the
+// (fake) store accepts the drop.
+const mockDropCollection = jest.fn(async (_projectId: string): Promise<void> => undefined)
+jest.mock("@/lib/project-knowledge/ingest/persist", () => ({
+  ...jest.requireActual("@/lib/project-knowledge/ingest/persist"),
+  dropProjectVectorCollection: (projectId: string) => mockDropCollection(projectId),
 }))
 
 const mockDeleteExternalSession = jest.fn().mockResolvedValue(undefined)
@@ -20,12 +22,10 @@ import Dexie from "dexie"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import { getSettings, saveSettings } from "./settings"
-import { tryBuildProjectKnowledgeDeps } from "@/lib/project-knowledge/runtime/build-deps"
 import { loggers } from "@cognia/logging"
 import { commitTranscriptIndexPage } from "./chat-transcript-index"
 import { enqueueOutbound } from "./outbound-jobs"
 
-const projectDepsMock = tryBuildProjectKnowledgeDeps as jest.Mock
 import {
   deleteProjectCascade,
   detachProjectContents,
@@ -857,18 +857,14 @@ describe("project-scope helper", () => {
       expect(await db.projectEnvironments.get("envB")).toBeDefined()
     }, 30000)
 
-    it("drops the remote vector collection best-effort when a backend exists", async () => {
-      const deleteCollection = jest.fn(async () => undefined)
-      projectDepsMock.mockResolvedValueOnce({ store: { deleteCollection } })
+    it("drops the workspace's vector collection best-effort", async () => {
+      mockDropCollection.mockClear()
       await deleteProjectCascade("A")
-      expect(deleteCollection).toHaveBeenCalledWith("cognia_project_A")
+      expect(mockDropCollection).toHaveBeenCalledWith("A")
     }, 30000)
 
     it("does not throw when the remote collection drop fails", async () => {
-      const deleteCollection = jest.fn(async () => {
-        throw new Error("remote down")
-      })
-      projectDepsMock.mockResolvedValueOnce({ store: { deleteCollection } })
+      mockDropCollection.mockRejectedValueOnce(new Error("remote down"))
       const db = getDb()
       await db.projectChunks.put({
         id: "pc",

@@ -1,16 +1,17 @@
 /**
  * Persist stage of the project-knowledge ingest pipeline.
  *
- * Writes chunks to BOTH Dexie (`projectChunks`, full text + provenance) AND the
- * remote vector store (vector + lightweight payload), reconcilable via the
- * deterministic `vectorDocId`. Mirrors `lib/twin/ingest/persist.ts` but keyed by
- * `projectId` / `fileId` and writing the project-scoped `cognia_project_{id}`
- * collection.
+ * Writes chunks to Dexie (`projectChunks`, full text + provenance) and, when an
+ * embedding is configured, to the vector store (vector + lightweight payload),
+ * reconcilable via the deterministic `vectorDocId`. A keyword-only generation
+ * (no embeddings) writes the rows alone. Mirrors `lib/twin/ingest/persist.ts`
+ * but keyed by `projectId` / `fileId` and writing the project-scoped
+ * `cognia_project_{id}` collection.
  */
 
 import { bulkCreateProjectChunks, listProjectChunksByFile } from "@/lib/db/project-chunks"
 import { getDb } from "@/lib/db/schema"
-import { runGenerationSwap } from "@/lib/rag/generation-ingest"
+import { runGenerationSwap } from "@/lib/retrieval/ingest/generation-ingest"
 import type { IVectorStore } from "@cognia/vector/store"
 import { ensureCollectionDimensionCompatible } from "@cognia/vector/dimension-guard"
 import type { ProjectChunk } from "@/types/project-knowledge"
@@ -21,6 +22,34 @@ const COLLECTION_PREFIX = "cognia_project_"
 
 export function projectVectorCollectionName(projectId: string): string {
   return `${COLLECTION_PREFIX}${projectId}`
+}
+
+/**
+ * Drop the workspace's vector collection from the configured store. Needs no
+ * embedding credentials, and is a no-op while no vector store is configured.
+ */
+export async function dropProjectVectorCollection(projectId: string): Promise<void> {
+  const { buildRetrievalIngestDeps, ingestStoreOf } = await import("@/lib/retrieval/ingest/deps")
+  const store = ingestStoreOf(await buildRetrievalIngestDeps())
+  await store?.deleteCollection(projectVectorCollectionName(projectId))
+}
+
+/** The retrieval corpus one knowledge file indexes into. */
+export const PROJECT_CORPUS_PREFIX = "project:"
+const FILE_SEPARATOR = ":file:"
+
+export function projectCorpusId(projectId: string, fileId: string): string {
+  return `${PROJECT_CORPUS_PREFIX}${projectId}${FILE_SEPARATOR}${fileId}`
+}
+
+export function parseProjectCorpusId(
+  corpusId: string
+): { projectId: string; fileId: string } | undefined {
+  if (!corpusId.startsWith(PROJECT_CORPUS_PREFIX)) return undefined
+  const rest = corpusId.slice(PROJECT_CORPUS_PREFIX.length)
+  const at = rest.lastIndexOf(FILE_SEPARATOR)
+  if (at <= 0 || at + FILE_SEPARATOR.length >= rest.length) return undefined
+  return { projectId: rest.slice(0, at), fileId: rest.slice(at + FILE_SEPARATOR.length) }
 }
 
 function newVectorDocId(
@@ -38,14 +67,21 @@ export interface PersistProjectChunksInput {
   vectorBackend: VectorBackend
   /** Default `cognia_project_{projectId}`. */
   vectorCollection?: string
-  store: IVectorStore
+  /**
+   * Where vectors are written, and where the previous generation's vectors are
+   * retired from. Absent when no vector store is configured.
+   */
+  store?: IVectorStore
   /** Change-detection hash of the source file content — stamped on every row. */
   contentHash: string
   /** Stable profile fingerprint; legacy callers derive a backend/dimension fingerprint. */
   profileFingerprint?: string
   /** Canonical file captured by ingestion before embedding; validates source ownership at commit. */
   expectedSource?: Pick<KnowledgeFile, "content" | "structure" | "embeddableContent" | "type">
-  /** Per-chunk arrays. `chunks` and `embeddings` MUST share the same length. */
+  /**
+   * Per-chunk arrays. `embeddings` is empty for keyword-only ingest; otherwise
+   * it MUST share the length of `chunks`.
+   */
   chunks: Array<{
     content: string
     contentRedacted: string
@@ -85,7 +121,8 @@ export interface PersistProjectChunksResult {
 export async function persistProjectChunks(
   input: PersistProjectChunksInput
 ): Promise<PersistProjectChunksResult> {
-  if (input.chunks.length !== input.embeddings.length) {
+  const withVectors = input.embeddings.length > 0
+  if (withVectors && input.chunks.length !== input.embeddings.length) {
     throw new Error(
       `persistProjectChunks: chunks (${input.chunks.length}) and embeddings (${input.embeddings.length}) length mismatch`
     )
@@ -103,17 +140,22 @@ export async function persistProjectChunks(
 
   const collection = input.vectorCollection ?? projectVectorCollectionName(input.projectId)
   const now = Date.now()
-  const corpusId = `project:${input.projectId}:file:${input.fileId}`
+  const corpusId = projectCorpusId(input.projectId, input.fileId)
   const dimension = input.embeddings[0]?.length
   const profileFingerprint =
     input.profileFingerprint ?? `legacy:${input.vectorBackend}:${dimension ?? "none"}`
+  if (withVectors && !input.store) {
+    throw new Error("persistProjectChunks: embeddings were given without a vector store")
+  }
   // 0. Dimension guard — block before writing vectors of a different dimension
   //    than an existing collection (e.g. the embedding model was changed).
-  await ensureCollectionDimensionCompatible(input.store, collection, dimension)
+  if (withVectors && input.store) {
+    await ensureCollectionDimensionCompatible(input.store, collection, dimension)
+  }
 
   // 0a. Ensure the collection exists (idempotent; clients short-circuit when
   //     already present). Non-fatal — the upsert below may auto-create.
-  if (dimension !== undefined) {
+  if (withVectors && input.store && dimension !== undefined) {
     try {
       await input.store.createCollection(collection, { dimension })
     } catch {
@@ -164,18 +206,20 @@ export async function persistProjectChunks(
       return {
         value: rows,
         count: rows.length,
-        documents: rows.map((row, index) => ({
-          id: row.vectorDocId,
-          content: row.contentRedacted,
-          metadata: {
-            projectId: row.projectId,
-            chunkId: row.id,
-            fileId: row.fileId,
-            generationId: row.generationId,
-            contentPreview: row.contentRedacted.slice(0, 200),
-          },
-          embedding: input.embeddings[index],
-        })),
+        documents: withVectors
+          ? rows.map((row, index) => ({
+              id: row.vectorDocId,
+              content: row.contentRedacted,
+              metadata: {
+                projectId: row.projectId,
+                chunkId: row.id,
+                fileId: row.fileId,
+                generationId: row.generationId,
+                contentPreview: row.contentRedacted.slice(0, 200),
+              },
+              embedding: input.embeddings[index],
+            }))
+          : [],
       }
     },
     commit: async (rows, activate) => {

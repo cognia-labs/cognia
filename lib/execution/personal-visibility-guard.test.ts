@@ -330,7 +330,7 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/twin/distill/agents/synthesizer.ts": "complete:1",
   "lib/twin/distill/llm.ts": "generateText:1;streamText:1",
   "lib/twin/job-worker.ts": "complete:1",
-  "lib/twin/runtime/reranker.ts": "complete:1",
+  "lib/retrieval/rerank.ts": "complete:1",
   "lib/voice/live/persist-turns.ts": "listMessages:1",
   "lib/voice/live/runtime-bindings.ts": "listMessages:2;prepareOwnerHistory:1",
   "lib/web/web-tools-core.ts": "complete:1",

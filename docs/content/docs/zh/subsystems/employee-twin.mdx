@@ -17,11 +17,13 @@ description: 把文档、聊天、代码蒸馏成可对话的孪生，发送时�
 
 ```
 lib/twin/
-  ingest/        # 7 阶段 ingest 流水线
+  ingest/        # 孪生 ingest 编排（job runner、stage、persist、redaction key）
   distill/       # 5 个 agent 的 distill 流水线 + with-timeout 包装
   runtime/       # 发送时 RAG + 风格少样本
   job-worker.ts  # 消费 twinJobs 队列
-  importers/     # 第三方导出 → TwinSource
+
+lib/retrieval/ingest/  # 共享 ingest 阶段（dispatch、parse、chunk、embed、OCR 回退）
+  importers/           # 第三方导出 → 文本（邮件、聊天导出、git 仓库）
 
 types/twin/      # 共享类型
 components/twin/ # 工作台 UI
@@ -66,11 +68,11 @@ lib/db/twin-*.ts # 5 张 Dexie 表（schema v14 加入）
   }}
 />
 
-多个角色可以共享一个孪生（例如"个人"孪生与"工作"孪生都绑到同一个用户角色）。一个 Dexie 数据库里可同时存在多个孪生。孪生的嵌入模型属于**孪生**而非角色：默认使用全局 `TwinRuntimeSettings.embedding`，也可以在 `Twin.embedding` 上为单个孪生覆盖（provider + 可选 model）。导入会在 `Twin.embeddingIndex` 记录构建索引的 `provider::model::dimensions` 指纹；检索发现生效模型与记录不一致时以 `rebuild-required` 跳过孪生 RAG，工作台可一键重建索引。细节见 [vector-store](../data/vector-store)「孪生的嵌入模型与索引指纹」。
+多个角色可以共享一个孪生（例如"个人"孪生与"工作"孪生都绑到同一个用户角色）。一个 Dexie 数据库里可同时存在多个孪生。所有孪生都使用「设置 → 检索」中共享的嵌入模型与向量后端；没有配置嵌入模型时按关键词（BM25）索引。导入会在 `Twin.embeddingIndex` 记录构建向量的 `provider::model::dimensions` 指纹；检索发现共享模型与记录不一致时以 `rebuild-required` 跳过孪生 RAG，而保存新的检索配置会自动为每个孪生排队重建。细节见 [vector-store](../data/vector-store)「配置变更时重建」。
 
 ## Ingest 流水线（7 阶段）
 
-实现：`lib/twin/ingest/`。编排器：`runIngestJob()`（`job-runner.ts`）。
+实现：`lib/twin/ingest/` 负责编排；共享阶段（dispatch、parse、chunk、embed）位于检索模块的 `lib/retrieval/ingest/`，知识库与工作区知识也复用它们。编排器：`runIngestJob()`（`lib/twin/ingest/job-runner.ts`）。
 
 ```mermaid
 flowchart LR
@@ -102,7 +104,7 @@ flowchart LR
 
 ### 1. dispatch
 
-根据 `TwinSource.format` 决定下游 parser。支持格式：`markdown`、`text`、`json`、`code`、`chat-export`、`html`、`pdf`、`office`。代码：`dispatch.ts`。详见 [document-processing](../data/document-processing)。
+根据 `TwinSource.format` 决定下游 parser。支持格式：`markdown`、`text`、`json`、`code`、`chat-export`、`html`、`pdf`、`office`。代码：`lib/retrieval/ingest/dispatch.ts`。详见 [document-processing](../data/document-processing)。
 
 ### 2. parse
 
@@ -131,7 +133,7 @@ flowchart LR
 
 ### 4. chunk
 
-`chunk.ts` 中的格式感知策略：
+`lib/retrieval/ingest/chunk.ts` 中的格式感知策略：
 
 ```mermaid
 flowchart LR
@@ -152,11 +154,11 @@ flowchart LR
   class MD,CODE,PARA,Hash step
 ```
 
-稳定哈希驱动重复 ingest 的去重 —— chunk 内容相同 → 哈希相同 → 不会产生重复行。chunker 与 distill 共享同一份 `lib/twin/ingest/chunk.ts:prepareChunks`（wiki 索引器也复用它）。
+稳定哈希驱动重复 ingest 的去重 —— chunk 内容相同 → 哈希相同 → 不会产生重复行。孪生、Agent 知识库（含工作流 `knowledge.embed` 节点）与工作区知识的导入共用同一份 `lib/retrieval/ingest/chunk.ts:prepareChunks`。
 
 ### 5. embed
 
-`lib/ai/embedding/embedding.ts` 是嵌入客户端，按 `TwinRuntimeEmbeddingConfig` 调任意支持的供应商（openai /google / cohere / mistral / transformersjs）。批量 100 一组嵌入，限流时重试。
+`lib/retrieval/ingest/embed.ts`（`embedRedactedChunks`）用「设置 → 检索」中的共享嵌入模型嵌入脱敏后的 chunk，默认 64 个一批，并经过按 `provider::model` 区分的嵌入缓存。仅当嵌入模型与向量后端都已配置时才运行此阶段；否则孪生只按关键词（BM25）索引。
 
 ### 6. persist
 
@@ -239,10 +241,10 @@ flowchart TB
   <Step>
     ### 嵌入用户消息
 
-    先解析孪生的生效嵌入（`Twin.embedding` 覆盖，否则全局配置）。若调用方传入
-    `precomputedQueryEmbedding`（team chat 在多成员间共享）且孪生与全局使用同一 provider/model，跳过 embed；
-    否则用孪生自己的配置把最近一条用户消息嵌入一次。记录的 `embeddingIndex` 与生效模型不一致时本轮以
-    `rebuild-required: …` 降级、跳过召回；覆盖缺少凭据时以 `twin-embedding-unconfigured: …` 降级。
+    所有孪生都用共享的检索嵌入（`deps.embedding`，来自「设置 → 检索」）。若调用方传入
+    `precomputedQueryEmbedding`（team chat 在多成员间共享），直接复用，跳过 embed；否则把最近一条用户消息
+    嵌入一次。记录的 `embeddingIndex` 与共享模型不一致时本轮以 `rebuild-required: …` 降级、跳过召回，直到
+    检索配置变更排队的重建完成。
 
   </Step>
   <Step>
@@ -344,7 +346,7 @@ Team chat（多个孪生角色在同一轮回复）通过 `BuildOptionsContext.p
 | **Sources**  | 粘贴 / 拖入文本。格式选择、状态标记、ingest 按钮。列出已有 sources 与大小、状态。                      |
 | **Jobs**     | ingest 与 distill 任务的实时进度。展示 `twinJobs` 中的 `phase` 与 `progress`。手动入队 / 取消 / 重试。 |
 | **Drafts**   | 优先排序待审核草稿。Accept 流写入真实 `Character` / `Skill` 行 + 把 draft 标记为已接受。               |
-| **Settings** | 画像统计、cron、「该孪生的嵌入模型」卡片（覆盖选择、索引构建模型、需重建警告、重建索引）、运行时配置。 |
+| **Settings** | 画像统计、概览、cron、RAG 默认值、运行时卡片（后台蒸馏开关、额外姓名提示、蒸馏 LLM），以及跳转「设置 → 检索」的说明。 |
 
 工作台是孪生生命周期的主入口，所有动作都从这里发起。
 
@@ -355,7 +357,8 @@ Team chat（多个孪生角色在同一轮回复）通过 `BuildOptionsContext.p
 - 新任务一旦 worker 空闲就处理。
 - 失败任务以指数退避重试（3 次失败后置 `status: "failed"`）。
 - 并发度由 `maxConcurrentIngest` 与 `maxConcurrentDistill` 控制（默认各 1）。
-- 每个任务按孪生解析生效嵌入（`loadTwinEmbeddingPlan`）：ingest 与 distill 的风格样本向量都用它；会把两种模型混进同一索引的 ingest（`rebuild-required`）或缺少凭据的覆盖（`twin-embedding-unconfigured`）直接失败、不重试。成功后写入 `Twin.embeddingIndex`。
+- ingest 总会运行：配置了检索嵌入时写入向量，否则只写关键词行。孪生运行时设置里的 worker 开关与蒸馏 LLM key 只决定 distill 任务是否运行（`lib/twin/worker-runtime.ts`）。
+- 每个 ingest 任务按孪生比对共享嵌入与记录的索引（`loadTwinEmbeddingPlan`）：会把两种模型混进同一索引的 ingest（`rebuild-required`）直接失败、不重试。带向量的成功导入写入 `Twin.embeddingIndex`。
 - Worker 是每浏览器 tab **单租户** —— `lib/scheduler/tab-lock.ts` 用 BroadcastChannel + visibilitychange 实现的"领导者"锁保证只有一个 tab 跑 worker。其他 tab 仍能看 Jobs UI 但不消费队列。
 
 通过调度器执行器实现 cron 触发的重试（如"每周重新 ingest"）是后续追加的能力。
@@ -384,7 +387,7 @@ Team chat（多个孪生角色在同一轮回复）通过 `BuildOptionsContext.p
 
 | 目标                     | 文件                                                                              |
 | ------------------------ | --------------------------------------------------------------------------------- |
-| 加一种 ingest 格式       | `lib/twin/ingest/dispatch.ts`、`lib/document/document-processor.ts`、`parse.ts`   |
+| 加一种 ingest 格式       | `lib/retrieval/ingest/dispatch.ts`、`lib/document/document-processor.ts`、`lib/retrieval/ingest/parse.ts` |
 | 加强脱敏                 | `packages/redact/src/index.ts`（连同测试！）                                         |
 | 加新的蒸馏 agent         | `lib/twin/distill/agents/`，在 `orchestrator.ts` 注册并加 `withTimeoutOrFallback` |
 | 调整 runtime 上下文形态  | `lib/twin/runtime/system-prompt-template.ts`                                      |

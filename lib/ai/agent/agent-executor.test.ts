@@ -140,8 +140,13 @@ jest.mock("@/lib/task-workspace/run-lease", () => ({
 }))
 jest.mock("@/lib/db/characters", () => ({ resolveCharacterById: jest.fn() }))
 const mockTryBuildTwinDeps = jest.fn()
-jest.mock("@/lib/twin/runtime/build-deps", () => ({
-  tryBuildTwinDeps: (...args: unknown[]) => mockTryBuildTwinDeps(...args),
+jest.mock("@/lib/modules/ports", () => ({
+  ...jest.requireActual("@/lib/modules/ports"),
+  loadPort: jest.fn(async (id: string) =>
+    id === "retrieval-runtime"
+      ? { vectorDeps: (...args: unknown[]) => mockTryBuildTwinDeps(...args) }
+      : jest.requireActual("@/lib/modules/ports").loadPort(id)
+  ),
 }))
 jest.mock("@/lib/db/sessions", () => ({
   createSession: jest.fn(),

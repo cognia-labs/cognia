@@ -1,0 +1,89 @@
+{
+  "settingsSection": {
+    "label": "Retrieval",
+    "description": "The embedding model, vector store, reranker and query expansion shared by workspace knowledge, knowledge bases, Digital Twins and memory."
+  },
+  "settings": {
+    "title": "Retrieval",
+    "description": "One embedding model and vector store for every source the agents search. Without an embedding model, everything is still indexed and searched by keyword.",
+    "statusKeyword": "Keyword only",
+    "statusVector": "{provider} · {model} on {backend}",
+    "embedding": {
+      "title": "Embedding model",
+      "description": "Turns chunks into vectors for semantic search. Changing it rebuilds every index from its originals.",
+      "provider": "Provider",
+      "model": "Model",
+      "baseURL": "Base URL",
+      "apiKey": "API key",
+      "keywordOnlyHint": "No usable embedding model yet: sources are indexed and searched by keyword only."
+    },
+    "vectorStore": {
+      "address": "Address",
+      "apiKey": "API key",
+      "apiKeyOptional": "API key (optional)",
+      "backend": "Backend",
+      "cancel": "Cancel",
+      "chromaServerOnly": "Chroma runs through the desktop Rust backend and requires a reachable Chroma server.",
+      "completeVectorConfiguration": "Complete the required backend fields before testing the connection.",
+      "confirmReset": "Confirm reset",
+      "indexName": "Index name",
+      "namespace": "Namespace",
+      "nativeDescription": "Stores vectors locally in a SQLite file inside your app data folder. No external service required.",
+      "openDataFolder": "Open data folder",
+      "resetButton": "Reset vector store",
+      "resetDialogBody": "This deletes the local vectors.sqlite file. This cannot be undone.",
+      "resetDialogTitle": "Reset vector store?",
+      "resetFailed": "Reset failed: {msg}",
+      "resetSuccess": "Vector store reset. Reload the page to reinitialise the store.",
+      "saveAndTestConnection": "Save and test connection",
+      "serverUrl": "Server URL",
+      "testing": "Testing…",
+      "tokenOptional": "Token (optional)",
+      "url": "URL",
+      "backendDisplay": {
+        "chroma": "Chroma",
+        "milvus": "Milvus",
+        "native": "Native (local SQLite)",
+        "pinecone": "Pinecone",
+        "qdrant": "Qdrant",
+        "weaviate": "Weaviate"
+      },
+      "readiness": {
+        "configured": "Configured",
+        "degraded": "Degraded",
+        "operational": "Operational",
+        "reachable": "Reachable",
+        "unconfigured": "Unconfigured",
+        "unreachable": "Unreachable"
+      },
+      "title": "Vector store",
+      "description": "Where the vectors live. Changing it rebuilds every index.",
+      "desktopOnly": "Cloud and local vector stores are available in the desktop app. In the browser, sources are searched by keyword.",
+      "chromaEmbeddedRetired": "Embedded Chroma has been retired. Enter the URL of a Chroma server to keep using this backend; until then vectors are not written."
+    },
+    "rerank": {
+      "title": "Rerank",
+      "description": "Re-scores a wider pool of hits before the best ones are kept.",
+      "enabled": "Rerank retrieved results",
+      "provider": "Rerank model provider",
+      "model": "Rerank model",
+      "none": "None (lexical, no API key)"
+    },
+    "expansion": {
+      "title": "Query expansion",
+      "description": "Rewrites the query with a model and fuses a second vector search. Synonym expansion runs without a model.",
+      "enabled": "Expand queries with a model",
+      "strategy": "Expansion strategy",
+      "strategyHyde": "HyDE (hypothetical answer)",
+      "strategyStepback": "Step-back query",
+      "provider": "Expansion model provider",
+      "model": "Expansion model",
+      "none": "None (heuristic only)"
+    },
+    "save": "Save retrieval settings",
+    "saving": "Saving…",
+    "savedAt": "saved {when}",
+    "saveFailed": "Could not save retrieval settings: {message}",
+    "reindexQueued": "The embedding profile changed: every index is being rebuilt from its originals."
+  }
+}

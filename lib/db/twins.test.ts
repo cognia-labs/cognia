@@ -17,7 +17,6 @@ import {
   renameTwin,
   resetTwinEmbeddingIndex,
   setTwinEmbeddingIndex,
-  setTwinEmbeddingOverride,
   updateTwin,
 } from "./twins"
 import { createTwinSource } from "./twin-sources"
@@ -36,9 +35,10 @@ import { syncTwinCronToScheduler } from "@/lib/twin/cron/cron-bridge"
 jest.mock("@/lib/twin/cron/cron-bridge", () => ({
   syncTwinCronToScheduler: jest.fn(async () => ({})),
 }))
-const mockDeleteCollection = jest.fn(async () => {})
-jest.mock("@/lib/twin/runtime/build-deps", () => ({
-  tryBuildTwinDeps: jest.fn(async () => ({ store: { deleteCollection: mockDeleteCollection } })),
+const mockDeleteCollection = jest.fn(async (_twinId: string) => {})
+jest.mock("@/lib/twin/ingest/persist", () => ({
+  ...jest.requireActual("@/lib/twin/ingest/persist"),
+  dropTwinVectorCollection: (twinId: string) => mockDeleteCollection(twinId),
 }))
 
 const dbFixture = createDbTestFixture()
@@ -156,7 +156,7 @@ describe("twins CRUD", () => {
   })
 })
 
-describe("per-twin embedding", () => {
+describe("twin index record", () => {
   const record = {
     provider: "openai" as const,
     model: "text-embedding-3-small",
@@ -165,44 +165,16 @@ describe("per-twin embedding", () => {
     builtAt: 10,
   }
 
-  it("sets, normalises and clears the embedding override", async () => {
+  it("records what built the index", async () => {
     const twin = await createTwin({ name: "E" })
-    const set = await setTwinEmbeddingOverride(twin.id, {
-      provider: "cohere",
-      model: "  embed-v4 ",
-    })
-    expect(set?.embedding).toEqual({ provider: "cohere", model: "embed-v4" })
-
-    const blankModel = await setTwinEmbeddingOverride(twin.id, { provider: "mistral", model: " " })
-    expect(blankModel?.embedding).toEqual({ provider: "mistral" })
-
-    const cleared = await setTwinEmbeddingOverride(twin.id, undefined)
-    expect(cleared?.embedding).toBeUndefined()
-    expect("embedding" in (cleared as object)).toBe(false)
-  })
-
-  it("rejects an unknown provider", async () => {
-    const twin = await createTwin({ name: "E" })
-    await expect(setTwinEmbeddingOverride(twin.id, { provider: "nope" as never })).rejects.toThrow(
-      /unknown provider/
-    )
-  })
-
-  it("keeps the recorded index when the override changes", async () => {
-    const twin = await createTwin({ name: "E" })
-    await setTwinEmbeddingIndex(twin.id, record)
-    const next = await setTwinEmbeddingOverride(twin.id, { provider: "cohere" })
+    const next = await setTwinEmbeddingIndex(twin.id, record)
     expect(next?.embeddingIndex).toEqual(record)
   })
 
-  it("clone copies the override but never the index record", async () => {
-    const twin = await createTwin({
-      name: "E",
-      embedding: { provider: "voyage", model: "voyage-3" },
-    })
+  it("clone never copies the index record", async () => {
+    const twin = await createTwin({ name: "E" })
     await setTwinEmbeddingIndex(twin.id, record)
     const clone = await cloneTwin(twin.id, "E2")
-    expect(clone.embedding).toEqual({ provider: "voyage", model: "voyage-3" })
     expect(clone.embeddingIndex).toBeUndefined()
   })
 
@@ -378,7 +350,7 @@ describe("deleteTwin cascade", () => {
     const twin = await createTwin({ id: "twin-cleanup", name: "X" })
     await deleteTwin(twin.id)
     expect(syncTwinCronToScheduler).toHaveBeenCalledWith("twin-cleanup", undefined)
-    expect(mockDeleteCollection).toHaveBeenCalledWith("cognia_twin_twin-cleanup")
+    expect(mockDeleteCollection).toHaveBeenCalledWith("twin-cleanup")
   })
 
   it("tolerates cleanup failures without failing the row delete (T1.3)", async () => {

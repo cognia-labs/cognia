@@ -5,8 +5,11 @@ describe("the vector manifest", () => {
     expect("tools" in vectorModule).toBe(false)
   })
 
-  it("exposes only the runtime adapters the hosts install at boot", () => {
-    expect(vectorModule.api).toEqual(["lib/vector/runtime-adapters.ts"])
+  it("exposes the runtime adapters the hosts install at boot and the store ctx.vector reads", () => {
+    expect(vectorModule.api).toEqual([
+      "lib/vector/runtime-adapters.ts",
+      "stores/vector/vector-store.ts",
+    ])
   })
 
   it("claims no settings key", () => {

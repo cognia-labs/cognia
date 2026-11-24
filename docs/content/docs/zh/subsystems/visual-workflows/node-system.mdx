@@ -205,8 +205,8 @@ execute: async (ctx) => {
 | `action.team.update` | L820 | 变更团队。 |
 | `action.team.run` | L1379 | `runTeamLifecycle`，配实时 Zustand 读写器 + IM 来源传播。 |
 | `action.team.task.dispatch` | L1472 | `retryable: true`（每次重试重新认领一名 teammate）。 |
-| `action.twin.rag` | L1534 | `tryBuildTwinDeps` → embed → `store.searchByEmbedding` → 富化；优雅降级（`degraded: true`，从不抛错）。 |
-| `action.twin.ingest` | L1630 | 摄入 twin 存储。 |
+| `action.twin.rag` | `integrations/index.ts` L133 | `tryBuildRetrievalVectorDeps`（共享的检索向量通路）→ 经 PII 闸门嵌入查询（`generateSafeEmbedding`）→ `store.searchByEmbedding` → 富化；未配置嵌入模型 / 向量库时优雅降级（`degraded: true`，从不抛错）。 |
+| `action.twin.ingest` | `integrations/index.ts` L232 | 把素材排入 twin ingest 流水线。 |
 | `action.connector.send` | L896 | `enqueueOutbound` source `"workflow"`，幂等键 `${runId}:${stepId}`。 |
 | `action.connector.draft` | L950 | 暂存一条出站草稿。 |
 | `action.mcp.invokeTool` | L1700 | 调用 MCP 工具。 |
@@ -246,7 +246,7 @@ execute: async (ctx) => {
 
 ## Twin-injector 辅助（`lib/workflow/nodes/shared/twin-injector.ts`)
 
-`injectTwinContext(input)`（L40）由 `ai.prompt` 风格路径与 connector 出站共享。对于一个角色：若没有 `twinId` 则返回 base；否则 `tryBuildTwinDeps` → 嵌入 prompt + RAG + `applyTwinContext`（4 段式 system prompt）+ 记录到 M6 inject-log 环形缓冲。它**从不抛错**（静默降级），返回 `{ systemPrompt, applied, degradedReason? }`。
+`injectTwinContext(input)`（L41）由 `ai.prompt` 风格路径与 connector 出站共享。对于一个角色：若没有 `twinId` 则返回 base；否则 `tryBuildRetrievalVectorDeps()`（`lib/retrieval/runtime.ts`；未配置嵌入模型 / 向量库时返回 base）→ 嵌入 prompt + RAG + `applyTwinContext`（4 段式 system prompt）+ 记录到 M6 inject-log 环形缓冲。它**从不抛错**（静默降级），返回 `{ systemPrompt, applied, degradedReason? }`。
 
 ## 插件执行器注册路径
 

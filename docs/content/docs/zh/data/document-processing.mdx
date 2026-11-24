@@ -242,7 +242,7 @@ Twin ingest 不直接调 `processDocument` 生成 chunks —— 它有自己的 
 
 文档处理层主要被以下场景消费：
 
-- **Twin ingest** —— `lib/twin/ingest/parse.ts` 调 `processDocumentAsync` 把上传文件转成纯文本，再走自己的 redact → chunk → embed。
+- **检索导入** —— 共享的 `lib/retrieval/ingest/parse.ts`（`parseSource`）调 `processDocumentAsync`，为各检索领域（数字孪生、Agent 知识库）把上传文件转成纯文本；各领域随后分块、写入关键词行，并在配置了嵌入模型后再做嵌入（孪生会先做 PII 脱敏）。
 - **画板导入** —— 用户拖文件进画板时，按类型选择落点（编辑器 / 演示文稿 / 表格视图）。
 - **知识库 UI** —— 上传时即时解析，预览首段 + 元数据。
 - **Skill / 插件** —— 通过 `lib/document/index.ts` 公共导出消费。

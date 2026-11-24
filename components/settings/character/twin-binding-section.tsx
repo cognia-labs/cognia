@@ -293,9 +293,9 @@ function TwinStatsStrip({ twinId, t }: { twinId: string; t: ReturnType<typeof us
 }
 
 /**
- * What the bound twin embeds with. Embedding is a twin setting (one twin can
- * back several agents, and its index must be queried with the model that built
- * it), so the agent editor only shows it and points to the Workbench.
+ * What the bound twin is searched with. The embedding model is the retrieval
+ * settings' one, shared by every twin and knowledge source, so the agent
+ * editor only shows it and whether the twin's index still matches it.
  */
 function TwinEmbeddingLine({
   twinId,
@@ -322,19 +322,22 @@ export function TwinEmbeddingSummary({
         <span className="text-muted-foreground text-[10px] uppercase tracking-wide">
           {t("embeddingLabel")}
         </span>
-        <span className="font-medium">
-          {t("embeddingValue", {
-            provider: status.effective.provider,
-            model: status.effective.model,
-          })}
-        </span>
-        <Badge variant="outline" className="text-[10px]">
-          {status.source === "twin" ? t("embeddingSourceTwin") : t("embeddingSourceGlobal")}
-        </Badge>
+        {status.vectorReady ? (
+          <span className="font-medium">
+            {t("embeddingValue", {
+              provider: status.effective.provider,
+              model: status.effective.model,
+            })}
+          </span>
+        ) : (
+          <Badge variant="outline" className="text-[10px]">
+            {t("embeddingKeywordOnly")}
+          </Badge>
+        )}
       </div>
-      {!status.credentialsReady ? (
-        <p className="text-destructive" role="status">
-          {t("embeddingNoCredentials")}
+      {!status.vectorReady ? (
+        <p className="text-muted-foreground" role="status">
+          {t("embeddingNotConfigured")}
         </p>
       ) : status.rebuildRequired ? (
         <p className="text-destructive" role="status">

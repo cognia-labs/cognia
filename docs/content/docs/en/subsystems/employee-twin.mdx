@@ -34,11 +34,13 @@ This page summarises the implementation. The full design rationale is in [ADR-00
 
 ```
 lib/twin/
-  ingest/        # 7-stage ingest pipeline
+  ingest/        # twin ingest orchestration (job runner, stage, persist, redaction key)
   distill/       # 5-agent distill pipeline
   runtime/       # send-time RAG + style few-shot
   job-worker.ts  # drains the twinJobs queue
-  importers/     # third-party export → TwinSource
+
+lib/retrieval/ingest/  # shared ingest stages (dispatch, parse, chunk, embed, OCR fallback)
+  importers/           # third-party export → text (email, chat exports, git repos)
 
 types/twin/      # shared types
 components/twin/ # workbench UI
@@ -87,7 +89,7 @@ Multiple characters can share a twin (e.g., a "personal" twin and a "work" twin 
 
 ## Ingest pipeline (7 stages)
 
-Implementation: `lib/twin/ingest/`. Orchestrator: `runIngestJob()` (`job-runner.ts`).
+Implementation: `lib/twin/ingest/` orchestrates; the shared stages (dispatch, parse, chunk, embed) live in the retrieval module's `lib/retrieval/ingest/`, which the knowledge bases and workspace knowledge reuse. Orchestrator: `runIngestJob()` (`lib/twin/ingest/job-runner.ts`).
 
 ```mermaid
 flowchart LR
@@ -120,7 +122,7 @@ flowchart LR
 
 ### 1. dispatch
 
-Decides which downstream parser to invoke based on `TwinSource.format`. Supported formats: `markdown`, `text`, `json`, `code`, `chat-export`, `html`, `pdf`, `office`. Code: `dispatch.ts`.
+Decides which downstream parser to invoke based on `TwinSource.format`. Supported formats: `markdown`, `text`, `json`, `code`, `chat-export`, `html`, `pdf`, `office`. Code: `lib/retrieval/ingest/dispatch.ts`.
 
 ### 2. parse
 
@@ -149,7 +151,7 @@ The reverse map is encrypted on disk (`twinSources.redactionMapEnc`) using AES-G
 
 ### 4. chunk
 
-Format-aware strategy in `chunk.ts`:
+Format-aware strategy in `lib/retrieval/ingest/chunk.ts`:
 
 ```mermaid
 flowchart LR
@@ -174,7 +176,7 @@ The stable hash is what powers deduplication on re-ingest — same chunk content
 
 ### 5. embed
 
-`lib/ai/embedding/embedding.ts` is the embedding client. Default provider is OpenAI text-embedding-3 (configurable). Embeds in batches of 100, with retries on rate limit.
+`lib/retrieval/ingest/embed.ts` (`embedRedactedChunks`) embeds the redacted chunks with the shared embedding model from Settings → Retrieval, in batches of 64 by default, through a `provider::model`-scoped embedding cache. The stage runs only once an embedding model and vector backend are configured; without them the twin is indexed by keyword (BM25) only.
 
 ### 6. persist
 
@@ -251,7 +253,8 @@ Implementation: `lib/twin/runtime/`. Single entry: `applyTwinContext(messages, t
   <Step>
     ### Embed the user message
 
-    Embed the most recent user message **once** through `lib/ai/embedding/embedding.ts`.
+    Embed the most recent user message **once** with the shared retrieval embedding, through the PII gate in
+    `lib/retrieval/safe-embedding.ts` (`generateSafeEmbedding`). A caller's `precomputedQueryEmbedding` is reused.
 
   </Step>
   <Step>
@@ -327,7 +330,7 @@ Route: `app/twin/`. Components: `components/twin/`. Four tabs:
 | **Sources**  | Paste / drag text. Format picker, status badges, ingest button. Lists existing sources with size + status.              |
 | **Jobs**     | Live progress for ingest and distill jobs. Shows `phase` and `progress` from `twinJobs`. Manual queue / cancel / retry. |
 | **Drafts**   | Pending drafts sorted first. Accept flow writes a real `Character` / `Skill` row + stamps the draft as accepted.        |
-| **Settings** | Read-only profile stats (chunk count, style sample count, last distill timestamp, vector backend).                      |
+| **Settings** | Profile stats, overview, cron, RAG defaults, the runtime card (background distillation switch, extra name hints, distill LLM) and a link to Settings → Retrieval. |
 
 The workbench is the primary surface for the twin lifecycle; everything happens through it.
 
@@ -336,6 +339,7 @@ The workbench is the primary surface for the twin lifecycle; everything happens 
 `lib/twin/job-worker.ts` drains the `twinJobs` queue for both `ingest` and `distill` jobs. Phase 4 (ADR-0003) ships **immediate-execute** semantics:
 
 - A new job is processed as soon as the worker is idle.
+- Ingest always runs: with vectors once the retrieval embedding is configured, by keyword before that. The worker switch and the distill LLM key in the twin runtime settings only decide whether distill jobs run (`lib/twin/worker-runtime.ts`).
 - Failed jobs retry with exponential backoff (3 attempts, then `status: "failed"`).
 - The worker is single-tenant per browser tab (`lib/scheduler/tab-lock.ts` ensures only one tab runs the worker).
 
@@ -365,7 +369,7 @@ Cron-driven retries (e.g., "re-ingest weekly") via the scheduler executor are a 
 
 | Goal                              | Files                                                                           |
 | --------------------------------- | ------------------------------------------------------------------------------- |
-| Add a new ingest format           | `lib/twin/ingest/dispatch.ts`, `lib/document/document-processor.ts`, `parse.ts` |
+| Add a new ingest format           | `lib/retrieval/ingest/dispatch.ts`, `lib/document/document-processor.ts`, `lib/retrieval/ingest/parse.ts` |
 | Tighten redaction                 | `packages/redact/src/index.ts` (and its tests!)                                    |
 | Add a new distill agent           | `lib/twin/distill/agents/`, register in `orchestrator.ts`                       |
 | Tweak runtime context shape       | `lib/twin/runtime/system-prompt-template.ts`                                    |

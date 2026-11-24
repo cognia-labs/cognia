@@ -319,7 +319,7 @@ function createWorld(init: { session?: Partial<ChatSession>; team?: Partial<Team
         readers: [],
       }),
       resolveSendOptions: async () => ({ systemPrompt: "sys", model: "m", provider: "p" }),
-      tryBuildTwinDeps: async () => undefined,
+      tryBuildRetrievalVectorDeps: async () => undefined,
       tryBuildMemoryDeps,
       generateSafeEmbedding: async () => ({ embedding: [] }),
       runTurnMemory,
@@ -1778,7 +1778,7 @@ describe("multi-device turn admission", () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve
     })
-    w.deps.ai.tryBuildTwinDeps = async () => {
+    w.deps.ai.tryBuildRetrievalVectorDeps = async () => {
       await gate
       return undefined
     }
@@ -2081,7 +2081,7 @@ describe("the room as other writers see it (ADR-0252 §4)", () => {
       readers: [],
     })) as jest.MockedFunction<RoomRunnerDeps["ai"]["preparePersonalDerivedHistory"]>
     w.deps.ai.preparePersonalDerivedHistory = project
-    w.deps.ai.tryBuildTwinDeps = async () => ({}) as never
+    w.deps.ai.tryBuildRetrievalVectorDeps = async () => ({}) as never
     const embed = jest.fn(async () => ({ embedding: [] }))
     w.deps.ai.generateSafeEmbedding = embed
     await w.runner.send("PRIVATE_SQUAD_RESULT", {

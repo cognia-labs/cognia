@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
 /**
- * Coverage for the distill-completion path of `processJob` — specifically
- * that per-agent `partialFailures` returned by `runDistillJob` are forwarded
- * onto the completed `twinJobs` row (and omitted on a clean run). The full
+ * Coverage for `processJob`: per-agent `partialFailures` forwarding, running
+ * job control, and the retrieval embedding ingest and distill use (keyword
+ * rows when none is configured). The full
  * worker lifecycle (claim / backoff / dead-letter) is exercised elsewhere;
  * this suite mocks the distill runner so it can drive the result shape.
  */
@@ -27,8 +27,16 @@ import { createTwinChunk } from "@/lib/db/twin-chunks"
 import type { LlmClient } from "./distill/llm"
 import type { RunDistillResult } from "./distill/job-runner"
 
+const EMBEDDING = {
+  provider: "openai",
+  model: "text-embedding-3-small",
+  apiKey: "sk-test",
+} as const
+const STORE = { provider: "native" } as never
+
+/** A worker whose retrieval settings have a ready embedding. */
 const baseConfig: JobWorkerConfig = {
-  embedding: { provider: "openai", model: "text-embedding-3-small", apiKey: "sk-test" },
+  vector: { embedding: { ...EMBEDDING }, store: STORE },
   vectorBackend: "native",
   sourceLoader: async () => {
     throw new Error("not used in distill tests")
@@ -106,11 +114,7 @@ describe("processJob — ingest nameHints forwarding", () => {
       phase: "parsing",
       progress: 0,
     })
-    await processJob(job.id, {
-      ...baseConfig,
-      store: { provider: "native" } as never,
-      nameHints: ["Carol"],
-    })
+    await processJob(job.id, { ...baseConfig, nameHints: ["Carol"] })
     expect(mockRunIngest).toHaveBeenCalledTimes(1)
     expect(mockRunIngest.mock.calls[0][0]).toMatchObject({ nameHints: ["Carol"] })
     const done = await getTwinJob(job.id)
@@ -174,14 +178,14 @@ describe("processJob — cooperative running-job control", () => {
   })
 })
 
-describe("processJob — per-twin embedding", () => {
+describe("processJob — the retrieval embedding", () => {
   const ingestResult = (overrides: Record<string, unknown> = {}) => ({
     failureSummary: { allFailed: false, failures: [], failureCount: 0 },
     totalEmbeddingTokens: 5,
     totalChunks: 2,
     parsedSourceIds: ["src_1"],
     writtenSourceIds: ["src_1"],
-    embeddingDimensions: 3072,
+    embeddingDimensions: 1536,
     ...overrides,
   })
 
@@ -194,33 +198,39 @@ describe("processJob — per-twin embedding", () => {
     mockRunIngest.mockReset()
   })
 
-  it("ingests with the twin's override and records what built the index", async () => {
-    const twin = await createTwin({
-      name: "Override",
-      embedding: { provider: "openai", model: "text-embedding-3-large" },
-    })
+  it("ingests with the retrieval embedding and records what built the index", async () => {
+    const twin = await createTwin({ name: "Vectors" })
     mockRunIngest.mockResolvedValue(ingestResult())
     const job = await ingestJob(twin.id)
 
-    await processJob(job.id, {
-      ...baseConfig,
-      store: { provider: "native" } as never,
-      now: () => 777,
-    })
+    await processJob(job.id, { ...baseConfig, now: () => 777 })
 
-    expect(mockRunIngest.mock.calls[0][0].embedding).toEqual({
-      provider: "openai",
-      model: "text-embedding-3-large",
-      apiKey: "sk-test",
-    })
+    expect(mockRunIngest.mock.calls[0][0]).toMatchObject({ embedding: EMBEDDING, store: STORE })
     expect((await getTwinJob(job.id))?.status).toBe("completed")
     expect((await getTwin(twin.id))?.embeddingIndex).toEqual({
       provider: "openai",
-      model: "text-embedding-3-large",
-      dimensions: 3072,
-      fingerprint: "openai::text-embedding-3-large::3072",
+      model: "text-embedding-3-small",
+      dimensions: 1536,
+      fingerprint: "openai::text-embedding-3-small::1536",
       builtAt: 777,
     })
+  })
+
+  it("ingests keyword rows without an embedding, and records no index", async () => {
+    const twin = await createTwin({ name: "Keyword" })
+    mockRunIngest.mockResolvedValue(ingestResult({ embeddingDimensions: undefined }))
+    const job = await ingestJob(twin.id)
+    const cleanupStore = { provider: "qdrant" } as never
+
+    await processJob(job.id, { ...baseConfig, vector: undefined, cleanupStore })
+
+    expect(mockRunIngest).toHaveBeenCalledTimes(1)
+    const input = mockRunIngest.mock.calls[0][0]
+    expect(input.embedding).toBeUndefined()
+    // The configured store still retires the previous generation's vectors.
+    expect(input.store).toBe(cleanupStore)
+    expect((await getTwinJob(job.id))?.status).toBe("completed")
+    expect((await getTwin(twin.id))?.embeddingIndex).toBeUndefined()
   })
 
   it("fails (without retry) instead of mixing models into a recorded index", async () => {
@@ -248,7 +258,7 @@ describe("processJob — per-twin embedding", () => {
     })
     const job = await ingestJob(twin.id)
 
-    await processJob(job.id, { ...baseConfig, store: { provider: "native" } as never })
+    await processJob(job.id, baseConfig)
 
     expect(mockRunIngest).not.toHaveBeenCalled()
     const failed = await getTwinJob(job.id)
@@ -259,21 +269,8 @@ describe("processJob — per-twin embedding", () => {
     expect(failed?.errorMessage).toMatch(/^rebuild-required:/)
   })
 
-  it("fails an ingest whose override has no credentials", async () => {
-    const twin = await createTwin({ name: "NoKey", embedding: { provider: "cohere" } })
-    const job = await ingestJob(twin.id)
-
-    await processJob(job.id, { ...baseConfig, store: { provider: "native" } as never })
-
-    expect(mockRunIngest).not.toHaveBeenCalled()
-    expect((await getTwinJob(job.id))?.errorMessage).toMatch(/^twin-embedding-unconfigured:/)
-  })
-
-  it("distills style samples with the twin's effective embedding", async () => {
-    const twin = await createTwin({
-      name: "Distill",
-      embedding: { provider: "openai", model: "text-embedding-3-large" },
-    })
+  it("distills style samples with the retrieval embedding", async () => {
+    const twin = await createTwin({ name: "Distill" })
     mockRunDistill.mockResolvedValue(distillResult({}))
     const job = await createTwinJob({ twinId: twin.id, kind: "distill", sourceIds: [] })
 
@@ -281,16 +278,16 @@ describe("processJob — per-twin embedding", () => {
 
     expect(mockRunDistill.mock.calls[0][0].embedding).toMatchObject({
       provider: "openai",
-      model: "text-embedding-3-large",
+      model: "text-embedding-3-small",
     })
   })
 
-  it("distills without embeddings when the override has no credentials", async () => {
-    const twin = await createTwin({ name: "NoKey", embedding: { provider: "mistral" } })
+  it("distills without embeddings while the retrieval settings have none", async () => {
+    const twin = await createTwin({ name: "NoVectors" })
     mockRunDistill.mockResolvedValue(distillResult({}))
     const job = await createTwinJob({ twinId: twin.id, kind: "distill", sourceIds: [] })
 
-    await processJob(job.id, baseConfig)
+    await processJob(job.id, { ...baseConfig, vector: undefined })
 
     expect(mockRunDistill.mock.calls[0][0].embedding).toBeUndefined()
     expect((await getTwinJob(job.id))?.status).toBe("completed")

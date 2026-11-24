@@ -8,17 +8,21 @@ description: The 7-stage redact-first ingest pipeline — runIngestJob's per-sou
 <Status variant="stable" />
 
 <TLDR>
-  `runIngestJob` (`lib/twin/ingest/job-runner.ts:104`) turns each registered `twinSource` into embedded
-  `twinChunks`. Per source it runs **dispatch → parse → redact → chunk → embed → persist → finalize**.
+  `runIngestJob` (`lib/twin/ingest/job-runner.ts:196`) turns each registered `twinSource` into keyword-indexed
+  `twinChunks`, embedded too once an embedding model is configured in Settings → Retrieval. Per source it runs
+  **dispatch → parse → redact → chunk → embed → persist → finalize**.
   Redaction (stage 3) enforces the privacy boundary: only `contentRedacted` ever leaves the renderer. A per-source
   failure is non-fatal. The loop continues, and the executor decides whether an all-failed run fails the job.
 </TLDR>
 
 ## The seven stages
 
-Implementation: `lib/twin/ingest/`. Orchestrator: `runIngestJob` (`job-runner.ts:104`). Progress is tracked
-as `TOTAL_STAGES = 6` (`job-runner.ts:73`) — route + parse share one progress step, and finalize is pinned
-at 99 (100 is reserved for the executor's `completeJob`).
+Implementation: `lib/twin/ingest/` orchestrates; the shared stages (dispatch, parse, OCR fallback, chunk,
+embed) are the retrieval module's `lib/retrieval/ingest/`, reused by the knowledge bases and workspace
+knowledge. Orchestrator: `runIngestJob` (`job-runner.ts:196`). Progress is tracked as `TOTAL_STAGES = 6`
+(`job-runner.ts:95`) — route + parse share one progress step, and finalize is pinned at 99 (100 is reserved
+for the executor's `completeJob`). Ingest runs regardless of the twin worker switch, which gates distillation
+only (`lib/twin/worker-runtime.ts`).
 
 ```mermaid
 flowchart LR
@@ -43,35 +47,33 @@ flowchart LR
 ```
 
 The runner walks `rawSources` one at a time. Each source occupies a `1/N` band of the progress bar via a
-fractional `stageBase` offset (`job-runner.ts:126`), so the Jobs tab shows smooth per-source progress.
+fractional `stageBase` offset (`job-runner.ts:223`), so the Jobs tab shows smooth per-source progress.
 
-```ts title="lib/twin/ingest/job-runner.ts:132-149 (the stage spine)"
-// Stage 1+2 — dispatch + parse.
-await progress(job.id, `parsing:${raw.filename}`, (stageBase + 1) / TOTAL_STAGES)
-const parsed = await parseSource(raw)
-
+```ts title="lib/twin/ingest/job-runner.ts:255-265 (stage 3 of the spine)"
 // Stage 3 — redact PII.
-await progress(job.id, `redacting:${raw.filename}`, (stageBase + 2) / TOTAL_STAGES)
-const redaction = redactText(parsed.embeddableText, input.nameHints ?? [])
-
-await updateTwinSource(row.id, { kind: parsed.kind, title: parsed.title, bytes: parsed.bytes, redacted: true })
-row = (await getTwinSource(row.id)) as TwinSource
-
-// Stage 4 — chunk.
-await progress(job.id, `chunking:${raw.filename}`, (stageBase + 3) / TOTAL_STAGES)
+await progress(
+  job.id,
+  `redacting:${raw.filename}`,
+  (stageBase + 2) / TOTAL_STAGES,
+  input.signal
+)
+const redaction = redactText(
+  parsed.embeddableText,
+  deriveNameHints(raw, input.nameHints, parsed.baseMetadata.speakers ?? [])
+)
 ```
 
 ### 1 · dispatch
 
-`dispatchSource(format)` (`dispatch.ts:84`) is pure routing — given a `TwinSourceFormat` it returns
+`dispatchSource(format)` (`lib/retrieval/ingest/dispatch.ts:102`) is pure routing — given a `TwinSourceFormat` it returns
 `{ kind, routesToDocumentProcessor, importerKey? }`. Document formats (`DOCUMENT_FORMATS`, `dispatch.ts:31`)
 go to `lib/document/document-processor`; chat / email / code formats name an importer (see
-[Importers](./importers)). Unknown formats throw. `detectSourceFormat(filename)` (`dispatch.ts:146`) maps a
+[Importers](./importers)). Unknown formats throw. `detectSourceFormat(filename)` (`dispatch.ts:201`) maps a
 file extension to a format for the uploader.
 
 ### 2 · parse
 
-`parseSource(raw)` (`parse.ts:69`) produces a `ParsedSource` with two text fields: `originalText`
+`parseSource(raw)` (`lib/retrieval/ingest/parse.ts:193`) produces a `ParsedSource` with two text fields: `originalText`
 (byte-for-byte, PII-present) and `embeddableText` (the best-effort scrubbed-of-formatting subset that goes
 into redaction). Every document goes through `processDocumentAsync` (binary and text alike), and importer
 families are `import()`-ed lazily and reduced to one markdown blob by `collectImporterText`. The job's
@@ -79,7 +81,7 @@ families are `import()`-ed lazily and reduced to one markdown blob by `collectIm
 and cancels the AnyDoc worker instead of letting a large document finish first.
 
 A PDF whose text layer is (near-)empty, or has a sparse page, then goes through the OCR fallback
-(`runTwinPdfOcrWithProvenance`, `ocr-fallback.ts`), which also takes the signal. Each page of the result
+(`runTwinPdfOcrWithProvenance`, `lib/retrieval/ingest/ocr-fallback.ts`), which also takes the signal. Each page of the result
 records its `status` in `structure.pages`: `text` (text layer), `ocr`, `blank` (OCR found nothing),
 `ocr-failed` (that page could not be read: it keeps its text-layer text and the other pages are kept), or,
 before any OCR, `no-text-layer`. An OCR'd page carries `confidence` (the mean of the provider's block
@@ -127,19 +129,25 @@ every detector and returns `false` on the first leak.
 <Callout type="info" title="How the gate is actually enforced">
   `hasNoLeakingPii` is **not** called inside the ingest runner. Cloud safety here is *structural*: the runner
   feeds only `redaction.redacted` text downstream, and only `contentRedacted` reaches the embedder
-  (`embed.ts:48`) and the remote vector payload (`persist.ts:137`). The explicit `hasNoLeakingPii` /
+  (`lib/retrieval/ingest/embed.ts:55`) and the remote vector payload (`persist.ts:204`). The explicit `hasNoLeakingPii` /
   `hasNoLeakingPiiDeep` assertions guard the **distill** drafts and the shared-memory `publishEntry` path,
   where LLM-generated text could re-introduce PII. See [Distill pipeline](./distill-pipeline#two-tier-pii-defense).
 </Callout>
 
-After chunking, the original display text is rebuilt by **un-redacting the redacted chunk** rather than
-offset-slicing the original — placeholder lengths shift character offsets, so a slice would be wrong:
+After chunking, the chunk offsets (which index the redacted text, where placeholder lengths shift
+characters) are mapped back through the redaction map by `restoreOffsetsThroughRedaction`; only then is the
+original display text sliced from `originalText`. A boundary inside a placeholder expands to the whole
+original span:
 
-```ts title="lib/twin/ingest/job-runner.ts:169-173"
-const enriched = chunks.map((c) => ({
+```ts title="lib/twin/ingest/job-runner.ts:306-314"
+const enriched = restoreOffsetsThroughRedaction(
+  chunks,
+  redaction.redacted,
+  redaction.map
+).map((c) => ({
   ...c,
   contentRedacted: c.content,
-  content: unredactText(c.content, redaction.map),
+  content: parsed.originalText.slice(c.charStart, c.charEnd),
 }))
 ```
 
@@ -175,61 +183,95 @@ export async function getRedactionKey(): Promise<CryptoKey> {
 
 ### 4 · chunk
 
-`prepareChunks(input)` (`chunk.ts:90`) picks a strategy from `FORMAT_TO_STRATEGY` (`chunk.ts:31`) — markdown
-→ `heading`, code / git-repo → `code`, pdf → `smart`, chat / email → `paragraph`, csv → `fixed` — then
-delegates to `chunkDocument` (`lib/ai/embedding/chunking`), which owns token limits and overlap. Token counts
-use a `~4 chars/token` approximation (`chunk.ts:55`).
+`prepareChunks(input)` (`lib/retrieval/ingest/chunk.ts:140`) picks a strategy from `FORMAT_TO_STRATEGY`
+(`chunk.ts:38`) — markdown → `heading`, code / git-repo → `code`, pdf → `smart`, chat / email → `paragraph`,
+csv → `fixed` — then delegates to `chunkDocument` (`@cognia/provider-embedding/chunking`), which owns token
+limits and overlap. Token counts come from the shared `estimateFallbackTokens` (`chunk.ts:64`). The same
+`prepareChunks` serves the knowledge bases and workspace knowledge.
 
-```ts title="lib/twin/ingest/chunk.ts:90-95"
+```ts title="lib/retrieval/ingest/chunk.ts:140-145"
 export function prepareChunks(input: ChunkInput): PreparedChunk[] {
   const strategy = input.strategy ?? FORMAT_TO_STRATEGY[input.format] ?? "paragraph"
-  const result = chunkDocument(input.redactedText, { ...input.options, strategy })
+  const result = chunkDocument(input.redactedText, {
+    ...input.options,
+    strategy,
+  })
 ```
 
-Re-ingest idempotency is not a content hash — it is the `deleteTwinChunksBySource` replace in persist (see
-below); content-keyed reuse is the embed cache.
+Re-ingest idempotency is not a content hash — it is the generation swap's replace in persist (see below);
+content-keyed reuse is the embed cache.
 
 ### 5 · embed
 
-`embedRedactedChunks(redactedTexts, config)` (`embed.ts:48`) calls `generateEmbeddings`
-(`lib/ai/embedding/embedding`) in batches of `DEFAULT_BATCH_SIZE = 64` (`embed.ts:32`). A module-local LRU
-cache (5 000 entries, keyed `provider::model::text`, `embed.ts:44`) plus intra-call de-duplication avoids
+The stage runs only when the job carries an embedding, i.e. the retrieval settings have a ready embedding
+model and a complete vector backend. Without one the chunks are persisted as keyword (BM25) rows only:
+
+```ts title="lib/twin/ingest/job-runner.ts:316-331"
+// Stage 5 — embed, when an embedding is configured. Without one the
+// chunks are indexed by keyword only.
+await progress(
+  job.id,
+  `embedding:${raw.filename}`,
+  (stageBase + 4) / TOTAL_STAGES,
+  input.signal
+)
+const embeddingResult =
+  embedding && enriched.length > 0
+    ? await embedRedactedChunks(
+        enriched.map((c) => c.contentRedacted),
+        embedding,
+        input.signal
+      )
+    : { embeddings: [], tokensUsed: 0 }
+```
+
+`embedRedactedChunks(redactedTexts, config)` (`lib/retrieval/ingest/embed.ts:55`) calls `generateEmbeddings`
+(`@cognia/vector/embedding`) in batches of `DEFAULT_BATCH_SIZE = 64` (`embed.ts:39`). A module-local LRU
+cache (5 000 entries, keyed `provider::model::text`, `embed.ts:49`) plus intra-call de-duplication avoids
 re-embedding repeated text. There is **no retry/backoff in this layer** — a `generateEmbeddings` rejection
 propagates to the runner's per-source catch.
 
 ### 6 · persist — remote-first double-write
 
-`persistChunks` (`persist.ts:67`) writes the remote vector store **first**, then Dexie. The remote write is
-the hard gate — if it throws, nothing is written locally, keeping the two stores from diverging:
+`persistChunks` (`persist.ts:100`) builds one index generation per source through the shared
+`runGenerationSwap` (`lib/retrieval/ingest/generation-ingest.ts:59`). With vectors it writes the remote
+vector store **first** (after the dimension guard and a best-effort `createCollection`), validates the
+generation, and only then swaps the Dexie chunk rows, the source row and the active generation pointer in one
+transaction; the previous generation's vectors are retired afterwards. A keyword-only generation (no
+embeddings) needs no store and writes no vectors. Each generation is stamped with its profile fingerprint
+(`keyword`, or `<backend>:<provider>::<model>::<dims>`):
 
-```ts title="lib/twin/ingest/persist.ts:132-150"
-await input.store.addDocuments(
+```ts title="lib/twin/ingest/persist.ts:165-178"
+const dimension = input.embeddings[0]?.length
+const result = await runGenerationSwap({
+  idPrefix: "twgen",
+  corpusId: `twin:${input.twinId}:source:${input.sourceId}`,
+  domain: "twin",
+  profileFingerprint:
+    input.profileFingerprint ?? `legacy:${input.vectorBackend}:${dimension ?? "none"}`,
   collection,
-  rows.map((row, i) => ({
-    id: row.vectorDocId,
-    content: row.contentRedacted,
-    metadata: { twinId: row.twinId, chunkId: row.id, sourceId: row.sourceId,
-      contentPreview: row.contentRedacted.slice(0, 200) },
-    embedding: input.embeddings[i],
-  }))
-)
-await bulkCreateTwinChunks(rows)
+  store: input.store,
+  contentHash: generationHash,
+  expectedCount: input.chunks.length,
+  expectedDimension: dimension,
+  oldVectors,
+  now,
 ```
 
-Before writing, persist does an idempotent replace: it lists existing chunks for the source, deletes their
-remote docs (tolerated on failure) and their Dexie rows, then inserts fresh ones — so a re-run never
-duplicates. The collection name is `cognia_twin_<twinId>` (`vectorCollectionName`, `persist.ts:24`).
+The swap is an idempotent replace: the commit deletes the source's old chunk rows and inserts the fresh ones,
+and refuses when the source changed or was deleted while indexing — so a re-run never duplicates. The
+collection name is `cognia_twin_<twinId>` (`vectorCollectionName`, `persist.ts:28`).
 
 ### 7 · finalize
 
-`finalizeIngestRun` (`job-runner.ts:243`) touches `twinProfile.updatedAt` (refreshes the workbench stat
+`finalizeIngestRun` (`job-runner.ts:437`) touches `twinProfile.updatedAt` (refreshes the workbench stat
 cards), pins job progress to 99, and returns a `failureSummary` whose `allFailed` flag tells the executor
 whether an all-sources-failed run should fail the whole job.
 
 ## Failure model
 
-A per-source error is caught and recorded (`updateTwinSource(..., status: "failed")`) but the loop continues
-to the next source (`job-runner.ts:196-204`). The runner itself has **no lease refresh and no retry** — those
+A per-source error is caught and recorded (`updateTwinSource(..., status: "failed")`, or back to `parsed` when
+an older generation still serves) but the loop continues to the next source (`job-runner.ts:374-393`). The runner itself has **no lease refresh and no retry** — those
 belong to the [job worker](./jobs-and-scheduling). The only signal it raises is `failureSummary.allFailed`,
 which the worker upgrades to a job-level failure.
 

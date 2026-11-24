@@ -21,8 +21,7 @@ import {
 } from "@/lib/execution/personal-visibility"
 import { runTurnMemory } from "@/lib/memory/run-turn-memory"
 import { tryBuildMemoryDeps } from "@/lib/memory/runtime/build-deps"
-import { tryBuildTwinDeps } from "@/lib/twin/runtime/build-deps"
-import { generateSafeEmbedding } from "@/lib/rag/safe-embedding"
+import { loadPort } from "@/lib/modules/ports"
 import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
 import { runTitleTask } from "@/lib/ai/generation/run-title-task"
 import { listMessages, persistMessages } from "@/lib/db/messages"
@@ -108,9 +107,14 @@ export function createProductionRoomDeps(opts: ProductionRoomDepsOptions = {}): 
       preparePersonalHistory,
       preparePersonalDerivedHistory,
       resolveSendOptions,
-      tryBuildTwinDeps: () => tryBuildTwinDeps(),
+      // The shared retrieval adapters, through the port the retrieval module provides.
+      tryBuildRetrievalVectorDeps: async () => (await loadPort("retrieval-runtime"))?.vectorDeps(),
       tryBuildMemoryDeps: (config, twin) => tryBuildMemoryDeps(config as never, twin),
-      generateSafeEmbedding: (text, options) => generateSafeEmbedding(text, options as never),
+      generateSafeEmbedding: async (text, options) => {
+        const retrieval = await loadPort("retrieval-runtime")
+        if (!retrieval) throw new Error("retrieval runtime unavailable")
+        return retrieval.embedQuery(text, options)
+      },
       runTurnMemory: (sessionId, input) => runTurnMemory(sessionId, input as never),
       buildUtilityLlmClient: (args) => buildUtilityLlmClient(args as never),
       runTitleTask: (args) => runTitleTask(args as never),

@@ -11,7 +11,7 @@ import {
 } from "@/lib/ai/eval/artifact-crypto"
 import { addCase, importedCaseId } from "@/lib/db/eval-datasets"
 import { getDb } from "@/lib/db/schema"
-import { generateSafeEmbedding } from "@/lib/rag/safe-embedding"
+import { generateSafeEmbedding } from "@/lib/retrieval/safe-embedding"
 import type {
   WorkflowAnnotationEntry,
   WorkflowAnnotationMatch,

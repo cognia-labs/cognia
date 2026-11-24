@@ -205,8 +205,8 @@ execute: async (ctx) => {
 | `action.team.update` | L820 | Mutate team. |
 | `action.team.run` | L1379 | `runTeamLifecycle` with live Zustand reader/writer + IM-origin propagation. |
 | `action.team.task.dispatch` | L1472 | `retryable: true` (each retry re-claims a teammate). |
-| `action.twin.rag` | L1534 | `tryBuildTwinDeps` → embed → `store.searchByEmbedding` → enrich; degrades (`degraded: true`, never throws). |
-| `action.twin.ingest` | L1630 | Ingest into the twin store. |
+| `action.twin.rag` | `integrations/index.ts` L133 | `tryBuildRetrievalVectorDeps` (the shared retrieval vector leg) → PII-gated query embed (`generateSafeEmbedding`) → `store.searchByEmbedding` → enrich; degrades (`degraded: true`, never throws) when no embedding model / vector store is configured. |
+| `action.twin.ingest` | `integrations/index.ts` L232 | Queue a source into the twin ingest pipeline. |
 | `action.connector.send` | L896 | `enqueueOutbound` source `"workflow"`, idempotency `${runId}:${stepId}`. |
 | `action.connector.draft` | L950 | Stage an outbound draft. |
 | `action.mcp.invokeTool` | L1700 | Call an MCP tool. |
@@ -246,7 +246,7 @@ A single executor `action.system.terminal` (L48, `retryable: false`) lazy-import
 
 ## Twin-injector helper (`lib/workflow/nodes/shared/twin-injector.ts`)
 
-`injectTwinContext(input)` (L40) is shared by `ai.prompt`-style paths and connector outbound. For a character: if there is no `twinId` it returns the base; otherwise `tryBuildTwinDeps` → embed prompt + RAG + `applyTwinContext` (4-segment system prompt) + records to the M6 inject-log ring buffer. It **never throws** (degrades silently) and returns `{ systemPrompt, applied, degradedReason? }`.
+`injectTwinContext(input)` (L41) is shared by `ai.prompt`-style paths and connector outbound. For a character: if there is no `twinId` it returns the base; otherwise `tryBuildRetrievalVectorDeps()` (`lib/retrieval/runtime.ts`; returns the base when no embedding model / vector store is configured) → embed prompt + RAG + `applyTwinContext` (4-segment system prompt) + records to the M6 inject-log ring buffer. It **never throws** (degrades silently) and returns `{ systemPrompt, applied, degradedReason? }`.
 
 ## Plugin executor registration path
 

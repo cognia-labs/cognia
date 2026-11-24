@@ -1,9 +1,12 @@
 /**
  * Persist stage of the twin ingest pipeline.
  *
- * Writes chunks to BOTH Dexie (full text + provenance) AND the remote
- * vector store (vector + lightweight payload), atomically enough that a
- * crash mid-flight leaves the two stores reconcilable via `vectorDocId`.
+ * Writes chunks to Dexie (full text + provenance: the keyword index) and,
+ * when an embedding is configured, to the vector store (vector + lightweight
+ * payload), atomically enough that a crash mid-flight leaves the two stores
+ * reconcilable via `vectorDocId`. A keyword-only generation (no embeddings)
+ * writes no vectors; its rows still get a `vectorDocId`, the id every
+ * retrieval leg keys chunks by.
  *
  * The `vectorBackend` + `vectorCollection` ids are stamped on every
  * `twinChunks` row so a future migration / re-host can iterate the table
@@ -15,7 +18,7 @@ import type { TwinDocumentSnapshot, TwinSource } from "@/types/twin"
 import { bulkCreateTwinChunks, listTwinChunksBySource } from "@/lib/db/twin-chunks"
 import { getDb } from "@/lib/db/schema"
 import { updateTwinSource } from "@/lib/db/twin-sources"
-import { runGenerationSwap } from "@/lib/rag/generation-ingest"
+import { runGenerationSwap } from "@/lib/retrieval/ingest/generation-ingest"
 import type { IVectorStore } from "@cognia/vector/store"
 import { ensureCollectionDimensionCompatible } from "@cognia/vector/dimension-guard"
 import type { ChunkingStrategyId, TwinChunk, TwinChunkMetadata, VectorBackend } from "@/types/twin"
@@ -26,14 +29,28 @@ export function vectorCollectionName(twinId: string): string {
   return `${COLLECTION_PREFIX}${twinId}`
 }
 
+/**
+ * Drop the twin's vector collection from the configured store. Needs no
+ * embedding credentials, and is a no-op while no vector store is configured.
+ */
+export async function dropTwinVectorCollection(twinId: string): Promise<void> {
+  const { buildRetrievalIngestDeps, ingestStoreOf } = await import("@/lib/retrieval/ingest/deps")
+  const store = ingestStoreOf(await buildRetrievalIngestDeps())
+  await store?.deleteCollection(vectorCollectionName(twinId))
+}
+
 export interface PersistInput {
   twinId: string
   sourceId: string
   vectorBackend: VectorBackend
   /** Default `cognia_twin_{twinId}` — overridable for sharded deployments. */
   vectorCollection?: string
-  store: IVectorStore
-  /** Per-chunk parallel arrays. All four MUST share the same length. */
+  /** Absent for keyword-only ingest; needed to write vectors or retire old ones. */
+  store?: IVectorStore
+  /**
+   * Per-chunk rows and, when the chunks were embedded, one vector each.
+   * `embeddings` is empty for keyword-only ingest.
+   */
   chunks: Array<{
     content: string
     contentRedacted: string
@@ -82,7 +99,8 @@ function newVectorDocId(
  * upsert silently dedupes — the row is the canonical record locally.
  */
 export async function persistChunks(input: PersistInput): Promise<PersistResult> {
-  if (input.chunks.length !== input.embeddings.length) {
+  const withVectors = input.embeddings.length > 0
+  if (withVectors && input.chunks.length !== input.embeddings.length) {
     throw new Error(
       `persistChunks: chunks (${input.chunks.length}) and embeddings (${input.embeddings.length}) length mismatch`
     )
@@ -117,7 +135,10 @@ export async function persistChunks(input: PersistInput): Promise<PersistResult>
   //    dimension (e.g. the embedding model was changed after the first
   //    ingest), block before writing mismatched vectors instead of silently
   //    corrupting the index.
-  if (input.chunks.length > 0) {
+  if (withVectors && !input.store) {
+    throw new Error("persistChunks: embeddings were given without a vector store")
+  }
+  if (withVectors && input.store && input.chunks.length > 0) {
     await ensureCollectionDimensionCompatible(input.store, collection, input.embeddings[0]?.length)
 
     // 0a. Ensure the collection exists. Most vector backends raise on
@@ -177,18 +198,20 @@ export async function persistChunks(input: PersistInput): Promise<PersistResult>
       return {
         value: rows,
         count: rows.length,
-        documents: rows.map((row, index) => ({
-          id: row.vectorDocId,
-          content: row.contentRedacted,
-          metadata: {
-            twinId: row.twinId,
-            chunkId: row.id,
-            sourceId: row.sourceId,
-            generationId: row.generationId,
-            contentPreview: row.contentRedacted.slice(0, 200),
-          },
-          embedding: input.embeddings[index],
-        })),
+        documents: withVectors
+          ? rows.map((row, index) => ({
+              id: row.vectorDocId,
+              content: row.contentRedacted,
+              metadata: {
+                twinId: row.twinId,
+                chunkId: row.id,
+                sourceId: row.sourceId,
+                generationId: row.generationId,
+                contentPreview: row.contentRedacted.slice(0, 200),
+              },
+              embedding: input.embeddings[index],
+            }))
+          : [],
       }
     },
     commit: async (rows, activate) => {

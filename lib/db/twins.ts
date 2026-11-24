@@ -14,12 +14,11 @@
  * the wiring.
  */
 
-import type { Twin, TwinEmbeddingIndexRecord, TwinEmbeddingOverride } from "@/types/twin"
+import type { Twin, TwinEmbeddingIndexRecord } from "@/types/twin"
 import {
   collectReleasedTwinSourceOriginals,
   releaseTwinSourceOriginalRefs,
 } from "./twin-source-originals"
-import { isRagEmbeddingProvider } from "@cognia/provider-embedding/embedding-catalog"
 import { getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
 
@@ -40,7 +39,6 @@ export async function createTwin(draft: TwinInput): Promise<Twin> {
     createdAt: draft.createdAt ?? now,
     updatedAt: draft.updatedAt ?? now,
     archived: draft.archived,
-    ...(draft.embedding ? { embedding: normalizeOverride(draft.embedding) } : {}),
   }
   await getDb().twins.add(row)
   return row
@@ -95,38 +93,8 @@ export async function cloneTwin(sourceId: string, newName: string): Promise<Twin
     name: newName.trim() || `${source.name} (copy)`,
     color: source.color,
     description: source.description,
-    // The embedding choice is configuration and travels with the clone; the
-    // index record does not, because the clone starts with no chunks.
-    ...(source.embedding ? { embedding: source.embedding } : {}),
+    // The index record does not travel: the clone starts with no chunks.
   })
-}
-
-function normalizeOverride(override: TwinEmbeddingOverride): TwinEmbeddingOverride {
-  if (!isRagEmbeddingProvider(override.provider)) {
-    throw new Error(`twin embedding override: unknown provider "${String(override.provider)}"`)
-  }
-  const model = override.model?.trim()
-  return model ? { provider: override.provider, model } : { provider: override.provider }
-}
-
-/**
- * Set (or with `undefined`, clear) the twin's embedding override. The recorded
- * `embeddingIndex` is left untouched on purpose: when the new choice differs
- * from it, retrieval reports `rebuild-required` until the index is rebuilt.
- */
-export async function setTwinEmbeddingOverride(
-  id: string,
-  override: TwinEmbeddingOverride | undefined
-): Promise<Twin | undefined> {
-  const next = override ? normalizeOverride(override) : undefined
-  const db = getDb()
-  await db.twins.update(id, (row) => {
-    const target = row as Twin
-    if (next) target.embedding = next
-    else delete target.embedding
-    target.updatedAt = Date.now()
-  })
-  return db.twins.get(id)
 }
 
 /** Record what built the twin's current vector index (written by ingest). */
@@ -304,13 +272,8 @@ export async function deleteTwin(
     console.warn(`deleteTwin: failed to remove scheduler cron tasks for ${id}`, err)
   }
   try {
-    const [{ tryBuildTwinDeps }, { vectorCollectionName }] = await Promise.all([
-      import("@/lib/twin/runtime/build-deps"),
-      import("@/lib/twin/ingest/persist"),
-    ])
-    const deps = await tryBuildTwinDeps()
-    const store = deps?.store as { deleteCollection?: (name: string) => Promise<void> } | undefined
-    await store?.deleteCollection?.(vectorCollectionName(id))
+    const { dropTwinVectorCollection } = await import("@/lib/twin/ingest/persist")
+    await dropTwinVectorCollection(id)
   } catch (err) {
     console.warn(`deleteTwin: failed to drop remote vector collection for ${id}`, err)
   }

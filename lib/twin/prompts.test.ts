@@ -9,8 +9,6 @@ describe("twin prompt contributions", () => {
       "twin.distill.synthesizer",
       "twin.distill.evaluator",
       "twin.distill.entity-merge",
-      "twin.runtime.rerank",
-      "twin.runtime.rerank-request",
       "twin.runtime.system-template.identity",
       "twin.runtime.system-template.voice",
       "twin.runtime.system-template.entities",

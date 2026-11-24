@@ -52,7 +52,7 @@ import { enqueueIngestJob } from "@/lib/twin/ingest"
 import { enqueueDistillJob } from "@/lib/twin/distill"
 import { DEFAULT_TWIN_SETTINGS, type Twin } from "@/types/twin"
 import { AddSourceFlow } from "./add-source/add-source-flow"
-import { isTwinWorkerConfigComplete } from "./use-twin-worker"
+import { isTwinDistillConfigComplete } from "./use-twin-worker"
 
 const TOTAL_STEPS = 5
 
@@ -121,14 +121,15 @@ export function TwinCreationWizard({ open, onOpenChange, onCreated }: TwinCreati
   const characters = useLiveQuery(() => listCharacters(), [], [])
   const pendingSources = useMemo(() => sources.filter((s) => s.status === "pending"), [sources])
 
-  // Config completeness is independent of the worker toggle — probe with the
-  // toggle forced on so a fully-configured-but-disabled runtime still reads as
-  // "ready" (the enable switch below flips the real toggle). Use the pure
-  // completeness check, NOT buildTwinWorkerConfig, which would construct (and
-  // then discard) a live vector-store + LLM client on every settings emission.
+  // Ingest needs no configuration (keyword rows always; vectors once the
+  // retrieval settings have an embedding model). What the runtime settings
+  // decide is distillation. Completeness is independent of the toggle — probe
+  // with it forced on so a configured-but-disabled runtime still reads as
+  // ready. The pure check, NOT buildTwinWorkerConfig, which would build (and
+  // discard) live clients on every settings emission.
   const runtimeReady = useMemo(() => {
     if (!runtimeSettings) return false
-    return isTwinWorkerConfigComplete({ ...runtimeSettings, workerEnabled: true })
+    return isTwinDistillConfigComplete({ ...runtimeSettings, workerEnabled: true })
   }, [runtimeSettings])
 
   const resetState = useCallback(() => {
@@ -243,7 +244,7 @@ export function TwinCreationWizard({ open, onOpenChange, onCreated }: TwinCreati
     }
   }, [twin, bindMode, newCharName, description, color, characters, existingCharId, t])
 
-  const canQueueIngest = pendingSources.length > 0 && runtimeReady
+  const canQueueIngest = pendingSources.length > 0
 
   // Step 5 → done: opt-in job queueing, then hand the twin to the panel.
   const finish = useCallback(async () => {

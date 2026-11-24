@@ -47,7 +47,7 @@ import { resolveCharacterById } from "@/lib/db/characters"
 import { getSettings } from "@/lib/db/settings"
 import { resolveSendOptions, type InboxSendPolicy } from "@/lib/claude/build-options"
 import { resolveInboxSuppression } from "./policy-resolve"
-import { tryBuildTwinDeps } from "@/lib/twin/runtime/build-deps"
+import { tryBuildRetrievalVectorDeps } from "@/lib/retrieval/runtime"
 import { tryBuildMemoryDeps } from "@/lib/memory/runtime/build-deps"
 import { resolveMemoryConfig } from "@/types/memory/memory"
 import { assistantReplyToSegments } from "@/lib/connectors/a2ui-bridge/a2ui-to-segments"
@@ -505,7 +505,8 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
   // path): ground a twin-bound character's digest reply in the twin's
   // knowledge. Best-effort — undefined when the twin runtime is disabled or
   // the character is not twin-bound.
-  const twinHandshake = character?.twinId && prompt.trim() ? await tryBuildTwinDeps() : undefined
+  const twinHandshake =
+    character?.twinId && prompt.trim() ? await tryBuildRetrievalVectorDeps() : undefined
 
   // Long-term memory recall parity (see runtime.ts): ground the scheduled
   // digest reply in the operator's memory store. No-ops when memory is off.

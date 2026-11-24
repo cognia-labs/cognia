@@ -97,8 +97,8 @@ export async function twinContextGet(
     )
       return { ok: true, ...EMPTY, degraded: true, degradedReason: "personal_history_withheld" }
 
-    const { tryBuildTwinDeps } = await import("@/lib/twin/runtime/build-deps")
-    const deps = await tryBuildTwinDeps()
+    const { tryBuildRetrievalVectorDeps } = await import("@/lib/retrieval/runtime")
+    const deps = await tryBuildRetrievalVectorDeps()
     if (!deps) {
       return {
         ok: true,

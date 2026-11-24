@@ -13,7 +13,7 @@
 
 import type { RagEmbeddingProvider } from "@cognia/provider-embedding/embedding-catalog"
 import type { BedrockConnectionSettings } from "@cognia/provider-types"
-import { generateSafeEmbedding } from "@/lib/rag/safe-embedding"
+import { generateSafeEmbedding } from "@/lib/retrieval/safe-embedding"
 import { generateEmbedding as generateVectorEmbedding } from "@cognia/vector/embedding"
 import {
   ensureCollectionDimensionCompatible,
@@ -42,16 +42,12 @@ import { formatCitations, type Citation } from "@cognia/rag/citation-formatter"
 import { applySystemPromptTemplate, type AppliedTemplate } from "./system-prompt-template"
 import { selectFewShotSamples } from "./few-shot-selector"
 import { keywordSearch } from "./bm25-index"
-import { rerank, type RerankCandidate, type RerankerOptions } from "./reranker"
+import { rerank, type RerankCandidate, type RerankerOptions } from "@/lib/retrieval/rerank"
 import { buildExpandedKeywordQuery } from "@cognia/rag/keyword-expansion"
 import { filterByGrade } from "@/lib/ai/retrieval/corrective-filter"
 import { hasNoLeakingPii } from "@cognia/redact"
 import type { LanguageModel } from "ai"
-import {
-  TWIN_EMBEDDING_UNCONFIGURED,
-  describeTwinIndexMismatch,
-  sameEmbeddingModel,
-} from "./twin-embedding"
+import { describeTwinIndexMismatch } from "./twin-embedding"
 import { loadTwinEmbeddingPlan, type TwinEmbeddingPlan } from "./twin-embedding-status"
 import { loadPromptOverrideSnapshot } from "@/lib/prompts/snapshot"
 
@@ -78,11 +74,8 @@ export interface ApplyTwinContextDeps {
   /** The remote vector store the twin's chunks live in. */
   store: IVectorStore
   /**
-   * The GLOBAL twin-runtime embedding. The same deps object also feeds the
-   * memory / project-KB / agent-KB legs, which embed with this config. The
-   * twin leg resolves the twin's own effective embedding from it (a
-   * `Twin.embedding` override wins) and only uses this config directly when
-   * the twin has no override.
+   * The retrieval embedding (`lib/retrieval/`). The same deps object also
+   * feeds the memory / project-KB / agent-KB legs, which embed with it too.
    */
   embedding: TwinRuntimeEmbeddingConfig
   /** Vector backend label persisted on chunks (defaults to store.provider). */
@@ -108,13 +101,13 @@ export interface ApplyTwinContextDeps {
    */
   expansion?: { model: LanguageModel; strategy: "hyde" | "stepback" }
   /**
-   * Resolves the twin's effective embedding + recorded index. Defaults to
-   * `loadTwinEmbeddingPlan` (reads the Twin row and the provider settings);
-   * injectable for callers that already hold the plan and for tests.
+   * Resolves the twin's recorded index against `embedding`. Defaults to
+   * `loadTwinEmbeddingPlan` (reads the Twin row); injectable for callers that
+   * already hold the plan and for tests.
    */
   resolveTwinEmbedding?: (
     twinId: string,
-    globalEmbedding: TwinRuntimeEmbeddingConfig
+    embedding: TwinRuntimeEmbeddingConfig
   ) => Promise<TwinEmbeddingPlan>
 }
 
@@ -125,10 +118,8 @@ export interface ApplyTwinContextInput {
   /**
    * Optional pre-embedded query vector. Team chat passes this in once per
    * turn so all twin-bound members share a single embed call. When provided,
-   * the runtime skips `generateEmbedding(userMessage)` — unless the twin
-   * embeds with a different provider/model than `deps.embedding` (a
-   * `Twin.embedding` override), in which case the vector is ignored and the
-   * query is embedded again with the twin's own config.
+   * the runtime skips `generateEmbedding(userMessage)`. It is never used
+   * against a stale index (rebuild-required).
    */
   precomputedQueryEmbedding?: number[]
   /**
@@ -270,11 +261,11 @@ export async function applyTwinContext(
       err instanceof Error ? `profile-load-failed: ${err.message}` : "profile-load-failed: unknown"
   }
 
-  // Resolve the embedding THIS twin embeds with. A twin row that cannot be
-  // read keeps the legacy behaviour (global config, dimension guard only).
-  let twinEmbedding: TwinRuntimeEmbeddingConfig = deps.embedding
-  // When set, the twin index cannot be searched this turn: rebuild-required or
-  // the override has no credentials. The turn still runs, without twin RAG.
+  // Every twin embeds with the retrieval embedding. A twin row that cannot
+  // be read keeps the legacy behaviour (dimension guard only).
+  const twinEmbedding: TwinRuntimeEmbeddingConfig = deps.embedding
+  // When set, the twin index cannot be searched this turn: it was built with
+  // another model and awaits its rebuild. The turn still runs, without twin RAG.
   let twinEmbeddingBlocked = false
   // Style samples may carry vectors from the model that built the stale index;
   // cosine against a query from another model would rank garbage.
@@ -284,31 +275,20 @@ export async function applyTwinContext(
       character.twinId,
       deps.embedding
     )
-    twinEmbedding = plan.config
-    // Only an override can be "unconfigured" here: a global config without
-    // credentials never produced these deps (`tryBuildTwinDeps` refuses it).
-    if (plan.source === "twin" && !plan.credentialsReady) {
+    if (plan.rebuildRequired && plan.index) {
       twinEmbeddingBlocked = true
       styleCosineUsable = false
       degraded = true
-      degradedReason = `${TWIN_EMBEDDING_UNCONFIGURED}: ${plan.config.provider}`
-    } else if (plan.rebuildRequired && plan.index) {
-      twinEmbeddingBlocked = true
-      styleCosineUsable = false
-      degraded = true
-      degradedReason = describeTwinIndexMismatch(plan.config, plan.index)
+      degradedReason = describeTwinIndexMismatch(twinEmbedding, plan.index)
     }
   } catch {
-    twinEmbedding = deps.embedding
+    // Unreadable row: search as before, behind the dimension guard.
   }
 
-  // The caller's precomputed vector was embedded with `deps.embedding`; it is
-  // only reusable when the twin embeds with the same provider + model, and is
-  // never used against a blocked (stale / unconfigured) twin index.
+  // The caller's precomputed vector was embedded with `deps.embedding`, the
+  // same model; it is never used against a blocked (stale) twin index.
   let queryEmbedding: number[] | null =
-    !twinEmbeddingBlocked &&
-    input.precomputedQueryEmbedding &&
-    sameEmbeddingModel(twinEmbedding, deps.embedding)
+    !twinEmbeddingBlocked && input.precomputedQueryEmbedding
       ? input.precomputedQueryEmbedding
       : null
 
