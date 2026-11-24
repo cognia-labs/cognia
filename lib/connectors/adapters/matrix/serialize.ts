@@ -16,7 +16,7 @@ import type { OutboundRequest, SegmentDowngrade } from "@/types/connectors/outbo
 import type { A2UISegmentContent, MessageSegment } from "@/types/connectors/segment"
 import { walkA2UISurface } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
 import { MATRIX_A2UI_CAPABILITY } from "./capability"
-import { bareMatrixEventId } from "./ids"
+import { bareMatrixEventId, matrixThreadIdOf } from "./ids"
 import type { MatrixMentions, MatrixRelatesTo } from "./parse"
 
 // All outbound assistant messages use `msgtype: "m.notice"` — the spec's
@@ -413,12 +413,13 @@ export function serializeOutbound(req: OutboundRequest): MatrixSerializedSend {
   // Apply reply / thread relations. A Matrix thread relation must be carried
   // by EVERY event in the thread (message and media alike), or later chunks
   // render outside the thread. A plain reply annotates only the first chunk.
-  if (contents.length > 0 && (req.replyTo || req.threadId)) {
+  const threadId = matrixThreadIdOf(req)
+  if (contents.length > 0 && (req.replyTo || threadId)) {
     // Callers (workflow nodes, stored platformMessageIds) may hold the
     // adapter-public "<roomId>|<eventId>" composite — the wire relation
     // needs the bare event id.
     const replyTarget = req.replyTo ? bareMatrixEventId(req.replyTo.messageId) : undefined
-    const threadRoot = req.threadId ? bareMatrixEventId(req.threadId) : undefined
+    const threadRoot = threadId ? bareMatrixEventId(threadId) : undefined
     const rel: MatrixRelatesTo = {}
     if (threadRoot) {
       rel.rel_type = "m.thread"
@@ -428,7 +429,7 @@ export function serializeOutbound(req: OutboundRequest): MatrixSerializedSend {
     } else if (replyTarget) {
       rel["m.in_reply_to"] = { event_id: replyTarget }
     }
-    const targets = req.threadId ? contents : [contents[0]]
+    const targets = threadId ? contents : [contents[0]]
     for (const chunk of targets) {
       if (chunk.kind === "media") chunk.relatesTo = rel
       else chunk["m.relates_to"] = rel

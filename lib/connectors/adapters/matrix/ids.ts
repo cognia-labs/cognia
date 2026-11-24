@@ -90,3 +90,31 @@ export function parseMatrixConversationKey(key: string): ParsedMatrixConversatio
   }
   return { adapterId, roomId: rest.join(":") }
 }
+
+/**
+ * The room a conversation reference names. An inbound reference carries
+ * `roomId`; one core built from a conversation key this host holds no stored
+ * target for carries the key's room as `channelId` (the address-only
+ * `{ platform, adapterId, channelId, threadTs? }` shape, F01). `""` when it
+ * names none, which every caller refuses.
+ */
+export function matrixRoomIdOf(ref: Record<string, unknown>): string {
+  for (const field of ["roomId", "channelId"]) {
+    const value = ref[field]
+    if (typeof value === "string" && value) return value
+  }
+  return ""
+}
+
+/**
+ * The thread root a request targets: its `threadId`, else the address-only
+ * reference's `threadTs` (F01).
+ */
+export function matrixThreadIdOf(req: {
+  threadId?: string
+  conversationRef: Record<string, unknown>
+}): string | undefined {
+  if (req.threadId) return req.threadId
+  const threadTs = req.conversationRef["threadTs"]
+  return typeof threadTs === "string" && threadTs ? threadTs : undefined
+}

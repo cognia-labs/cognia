@@ -56,10 +56,34 @@ export interface SerializedTelegramCall {
   }
 }
 
+/**
+ * The chat a conversation reference names. An inbound reference carries
+ * `chatId`; one core built from a conversation key this host holds no stored
+ * target for carries the key's chat as `channelId` (the address-only
+ * `{ platform, adapterId, channelId, threadTs? }` shape, F01).
+ */
+export function telegramChatIdOf(ref: Record<string, unknown>): string | number | undefined {
+  for (const field of ["chatId", "channelId"]) {
+    const value = ref[field]
+    if (typeof value === "number" && Number.isFinite(value)) return value
+    if (typeof value === "string" && value.trim()) return value
+  }
+  return undefined
+}
+
+/**
+ * The forum topic a request targets: the request's `threadId`, else the
+ * address-only reference's `threadTs` (F01).
+ */
+export function telegramThreadIdOf(req: OutboundRequest): string | undefined {
+  if (req.threadId) return req.threadId
+  const threadTs = (req.conversationRef as Record<string, unknown>)["threadTs"]
+  return typeof threadTs === "string" && threadTs ? threadTs : undefined
+}
+
 /** Extract chat_id from the conversation reference. */
 function chatIdFromRef(req: OutboundRequest): string | number {
-  const ref = req.conversationRef as Record<string, unknown>
-  return (ref["chatId"] as string | number | undefined) ?? ""
+  return telegramChatIdOf(req.conversationRef as Record<string, unknown>) ?? ""
 }
 
 /** Build the reply + thread routing fields common to send* methods. */
@@ -76,8 +100,9 @@ function routingFields(req: OutboundRequest): Record<string, unknown> {
       message_id: Number(idx === -1 ? raw : raw.slice(idx + 1)),
     }
   }
-  if (req.threadId) {
-    fields["message_thread_id"] = Number(req.threadId)
+  const threadId = telegramThreadIdOf(req)
+  if (threadId) {
+    fields["message_thread_id"] = Number(threadId)
   }
   return fields
 }
@@ -443,11 +468,8 @@ export function serializeReaction(
 function extractConversationKey(req: OutboundRequest): string | undefined {
   const ref = req.conversationRef as Record<string, unknown>
   const adapterId = typeof ref["adapterId"] === "string" ? ref["adapterId"] : ""
-  const chatId =
-    typeof ref["chatId"] === "string" || typeof ref["chatId"] === "number"
-      ? String(ref["chatId"])
-      : ""
+  const chatId = String(telegramChatIdOf(ref) ?? "")
   if (!adapterId || !chatId) return undefined
-  const thread = req.threadId
+  const thread = telegramThreadIdOf(req)
   return thread ? `telegram:${adapterId}:${chatId}:${thread}` : `telegram:${adapterId}:${chatId}`
 }

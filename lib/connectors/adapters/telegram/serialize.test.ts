@@ -185,6 +185,36 @@ describe("serializeOutbound", () => {
     expect(calls[0].payload["message_thread_id"]).toBe(42)
   })
 
+  it("reads an address-only reference's chat and topic (F01)", () => {
+    const calls = serializeOutbound(
+      makeReq([{ type: "text", text: "addressed" }], {
+        conversationRef: {
+          platform: "telegram",
+          adapterId: "tg-1",
+          channelId: "-1001",
+          threadTs: "42",
+        },
+      })
+    )
+    expect(calls[0].payload).toMatchObject({ chat_id: "-1001", message_thread_id: 42 })
+  })
+
+  it("prefers the reference's own chatId and the request's threadId", () => {
+    const calls = serializeOutbound(
+      makeReq([{ type: "text", text: "both" }], {
+        conversationRef: {
+          platform: "telegram",
+          adapterId: "tg-1",
+          chatId: "555",
+          channelId: "ignored",
+          threadTs: "1",
+        },
+        threadId: "7",
+      })
+    )
+    expect(calls[0].payload).toMatchObject({ chat_id: "555", message_thread_id: 7 })
+  })
+
   it("emoji segment → sendMessage with the emoji as text (send.emoji)", () => {
     const calls = serializeOutbound(makeReq([{ type: "emoji", code: "🎉" }]))
     expect(calls).toHaveLength(1)

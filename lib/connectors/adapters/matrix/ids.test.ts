@@ -1,9 +1,28 @@
 import {
   bareMatrixEventId,
   buildMatrixMessageId,
+  matrixRoomIdOf,
+  matrixThreadIdOf,
   parseMatrixConversationKey,
   splitMatrixMessageId,
 } from "./ids"
+
+describe("matrixRoomIdOf / matrixThreadIdOf (F01)", () => {
+  it("reads an inbound reference's roomId first", () => {
+    expect(matrixRoomIdOf({ roomId: "!a:s", channelId: "!b:s" })).toBe("!a:s")
+  })
+
+  it("reads the address-only reference core builds from a conversation key", () => {
+    expect(matrixRoomIdOf({ platform: "matrix", adapterId: "mx", channelId: "!b:s" })).toBe("!b:s")
+    expect(matrixThreadIdOf({ conversationRef: { threadTs: "$root" } })).toBe("$root")
+  })
+
+  it("prefers the request's threadId and names nothing when the reference names nothing", () => {
+    expect(matrixThreadIdOf({ threadId: "$t", conversationRef: { threadTs: "$root" } })).toBe("$t")
+    expect(matrixRoomIdOf({ platform: "matrix", adapterId: "mx" })).toBe("")
+    expect(matrixThreadIdOf({ conversationRef: {} })).toBeUndefined()
+  })
+})
 
 describe("buildMatrixMessageId / splitMatrixMessageId", () => {
   it("round-trips a room id containing colons", () => {

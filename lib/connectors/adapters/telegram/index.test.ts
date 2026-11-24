@@ -294,6 +294,64 @@ describe("createTelegramAdapter", () => {
     })
   })
 
+  it("send() addresses the chat and topic of an address-only reference (F01)", async () => {
+    mockInvoke.mockResolvedValue(makeSendOkResp(889))
+    const adapter = createTelegramAdapter({
+      id: "tg-addr",
+      displayName: "Test Bot",
+      transport: "longpoll",
+      botToken: async () => "MY_TOKEN",
+      selfId: "987654321",
+    })
+
+    // What core builds from `telegram:tg-addr:-1001:42` when no target is stored.
+    const result = await adapter.send({
+      conversationRef: {
+        platform: "telegram" as const,
+        adapterId: "tg-addr",
+        channelId: "-1001",
+        threadTs: "42",
+      },
+      segments: [{ type: "text" as const, text: "to the topic" }],
+      metadata: { idempotencyKey: "key-addr" },
+    })
+
+    expect(result).toMatchObject({ ok: true, platformMessageId: "-1001:889" })
+    const sent = mockInvoke.mock.calls.find(([, args]) =>
+      (args as { req: { url: string } }).req.url.endsWith("/sendMessage")
+    )
+    const body = JSON.parse((sent![1] as { req: { body: string } }).req.body) as Record<
+      string,
+      unknown
+    >
+    expect(body).toMatchObject({ chat_id: "-1001", message_thread_id: 42, text: "to the topic" })
+  })
+
+  it('send() refuses a reference that names no chat instead of sending chat_id "" (F01)', async () => {
+    mockInvoke.mockClear()
+    const adapter = createTelegramAdapter({
+      id: "tg-nochat",
+      displayName: "Test Bot",
+      transport: "longpoll",
+      botToken: async () => "MY_TOKEN",
+      selfId: "987654321",
+    })
+    const result = await adapter.send({
+      conversationRef: { platform: "telegram" as const, adapterId: "tg-nochat" },
+      segments: [{ type: "text" as const, text: "nowhere" }],
+      metadata: { idempotencyKey: "key-nochat" },
+    })
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: "validation",
+        message: "Telegram send: the conversation reference names no chat",
+        retryable: false,
+      },
+    })
+    expect(mockInvoke).not.toHaveBeenCalled()
+  })
+
   it("health() is 'running' after start()", async () => {
     mockInvoke.mockResolvedValue(makeOkUpdateResp([]))
 

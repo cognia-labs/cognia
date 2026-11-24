@@ -31,7 +31,12 @@ import {
   parseTelegramForceReplyCorrelation,
   type TelegramUpdate,
 } from "./parse"
-import { serializeOutboundAsync, serializeReaction, TelegramSerializationError } from "./serialize"
+import {
+  serializeOutboundAsync,
+  serializeReaction,
+  telegramChatIdOf,
+  TelegramSerializationError,
+} from "./serialize"
 import { markdownV2Entities, type TelegramTextEntity } from "./markdown-v2"
 import { fileUriToPath } from "@/lib/files/path-uri"
 import { recordCallbackBinding } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
@@ -744,6 +749,18 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
 
   async function send(req: OutboundRequest): Promise<OutboundResult> {
     let platformMessageId: string | undefined
+    // A reference that names no chat would serialize `chat_id: ""` and leave
+    // the refusal to Telegram; refuse it here as the validation error it is.
+    if (telegramChatIdOf(req.conversationRef as Record<string, unknown>) === undefined) {
+      return {
+        ok: false,
+        error: {
+          code: "validation",
+          message: "Telegram send: the conversation reference names no chat",
+          retryable: false,
+        },
+      }
+    }
 
     try {
       const calls = await serializeOutboundAsync(req, opts.id)
@@ -836,7 +853,7 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
       chatId = c
       msgId = m
     } else {
-      chatId = ref["chatId"]
+      chatId = telegramChatIdOf(ref)
     }
 
     try {
@@ -1082,7 +1099,7 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
     // A reply stays in the reference's chat; an edit goes to the chat its
     // "chatId:messageId" composite names, else the reference's (ADR-0239).
     messageRoute: async (messageId, use, conversationRef) => {
-      const refChat = String(conversationRef["chatId"] ?? "")
+      const refChat = String(telegramChatIdOf(conversationRef) ?? "")
       if (use === "reply" || !messageId.includes(":")) {
         return compositeEditRoute(use, undefined, refChat)
       }

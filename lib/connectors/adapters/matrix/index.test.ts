@@ -693,6 +693,20 @@ describe("createMatrixAdapter", () => {
     expect(mockE2EEPrepareRoomEvent.mock.calls[3][2]).toMatchObject({ file: encryptedFile })
   })
 
+  it("send() addresses the room of an address-only reference (F01)", async () => {
+    mockInvoke.mockResolvedValue(httpResp(200, { event_id: "$addr" }))
+    // What core builds from `matrix:mx-1:!r:matrix.org` when no target is stored.
+    const res = await adapter().send({
+      conversationRef: { platform: "matrix", adapterId: "mx-1", channelId: "!r:matrix.org" },
+      segments: [{ type: "text", text: "hello" }],
+      metadata: { idempotencyKey: "idem-addr" },
+    })
+    expect(res).toMatchObject({ ok: true, platformMessageId: "!r:matrix.org|$addr" })
+    expect(mockInvoke.mock.calls[0][1].req.url).toContain(
+      "/rooms/" + encodeURIComponent("!r:matrix.org") + "/send/m.room.message/"
+    )
+  })
+
   it("send() rejects a request without a roomId", async () => {
     const res = await adapter().send({
       conversationRef: { platform: "matrix", adapterId: "mx-1" },

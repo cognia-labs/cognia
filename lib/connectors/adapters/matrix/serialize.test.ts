@@ -93,6 +93,23 @@ describe("serializeOutbound", () => {
     })
   })
 
+  it("threads an address-only reference by its threadTs (F01)", () => {
+    const { contents } = serializeOutbound(
+      req([{ type: "text", text: "t" }], {
+        conversationRef: {
+          platform: "matrix",
+          adapterId: "mx-1",
+          channelId: "!r:s",
+          threadTs: "$root",
+        },
+      })
+    )
+    expect(asSend(contents[0])["m.relates_to"]).toMatchObject({
+      rel_type: "m.thread",
+      event_id: "$root",
+    })
+  })
+
   it("applies the thread relation to every chunk, media included", () => {
     const { contents } = serializeOutbound(
       req(

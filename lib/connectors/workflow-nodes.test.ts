@@ -15,9 +15,45 @@ jest.mock("@/lib/connectors/delivery-gateway", () => ({
   forwardGoverned: (...args: unknown[]) => mockForwardGoverned(...args),
 }))
 const mockWorkflowRun = jest.fn()
+const mockSessionGet = jest.fn(async (_id: string): Promise<unknown> => undefined)
 jest.mock("@/lib/db/schema", () => ({
-  getDb: () => ({ workflowRuns: { get: (id: string) => mockWorkflowRun(id) } }),
+  getDb: () => ({
+    workflowRuns: { get: (id: string) => mockWorkflowRun(id) },
+    sessions: { get: (id: string) => mockSessionGet(id) },
+  }),
 }))
+const mockConversationState = jest.fn(async (_key: string): Promise<unknown> => undefined)
+jest.mock("@/lib/db/connector-conversation-state", () => ({
+  getConnectorConversationState: (key: string) => mockConversationState(key),
+}))
+const mockBoundSession = jest.fn(async (_key: string): Promise<unknown> => undefined)
+jest.mock("@/lib/connectors/session-bindings", () => ({
+  findSessionByConversationKey: (key: string) => mockBoundSession(key),
+}))
+
+beforeEach(() => {
+  mockSessionGet.mockReset().mockResolvedValue(undefined)
+  mockConversationState.mockReset().mockResolvedValue(undefined)
+  mockBoundSession.mockReset().mockResolvedValue(undefined)
+  mockCreateDraft.mockClear()
+})
+
+/** A target an inbound Telegram topic message stored for its conversation. */
+function telegramTopicTarget(conversationKey: string) {
+  return {
+    address: {
+      conversationKey,
+      platform: "telegram",
+      adapterId: "tg",
+      scopeKind: "thread",
+      containerId: "-1001",
+      topicId: conversationKey,
+    },
+    conversationRef: { platform: "telegram", adapterId: "tg", chatId: "-1001", messageId: "77" },
+    sourceMessageId: "77",
+    refreshedAt: 1,
+  }
+}
 
 import { workflowNodeKinds } from "./workflow-nodes"
 import { getExecutor } from "@/lib/workflow/nodes/registry"
@@ -203,5 +239,128 @@ it("rejects malformed conversationKey in action.connector.draft as non-retryable
   ).rejects.toMatchObject({
     retryable: false,
     message: expect.stringContaining("malformed conversationKey"),
+  })
+})
+
+describe("where workflow connector nodes deliver (F01)", () => {
+  const TOPIC_KEY = "telegram:tg:-1001:42"
+  const draftNode = (params: Record<string, unknown>) =>
+    getExecutor("action.connector.draft" as never, 1)!.execute({
+      runId: "run-f01",
+      stepId: "draft-step",
+      params: { conversationKey: TOPIC_KEY, sessionId: "wf-chat", content: "hello", ...params },
+    } as never)
+  const previewOf = () =>
+    (
+      mockCreateDraft.mock.calls.at(-1) as unknown as [{ outboundPreview: Record<string, unknown> }]
+    )[0].outboundPreview
+
+  it("drafts for an unbound workflow chat with the key's own chat and topic, never a fabricated shape", async () => {
+    mockSessionGet.mockResolvedValue({ id: "wf-chat" }) // an ordinary chat, no IM binding
+    await draftNode({})
+    expect(previewOf()).toMatchObject({
+      conversationRef: {
+        platform: "telegram",
+        adapterId: "tg",
+        channelId: "-1001",
+        threadTs: "42",
+      },
+      threadId: "42",
+    })
+    expect(previewOf()).not.toHaveProperty("deliveryTarget")
+
+    // What the Telegram adapter actually sends for that preview.
+    const { serializeOutbound } = await import("./adapters/telegram/serialize")
+    const [call] = serializeOutbound(previewOf() as never)
+    expect(call!.payload).toMatchObject({ chat_id: "-1001", message_thread_id: 42, text: "hello" })
+  })
+
+  it("prefers the delivery target the host stored for the conversation", async () => {
+    const stored = telegramTopicTarget(TOPIC_KEY)
+    mockConversationState.mockResolvedValue({ deliveryTarget: stored })
+    await draftNode({})
+    expect(previewOf()).toMatchObject({
+      conversationRef: stored.conversationRef,
+      deliveryTarget: stored,
+      threadId: "42",
+    })
+  })
+
+  it("falls back to the bound IM session's binding when no conversation state exists", async () => {
+    const stored = telegramTopicTarget(TOPIC_KEY)
+    mockBoundSession.mockResolvedValue({
+      id: "im-session",
+      platformBinding: {
+        adapterId: "tg",
+        conversationKey: TOPIC_KEY,
+        platform: "telegram",
+        conversationRef: stored.conversationRef,
+        deliveryTarget: stored,
+      },
+    })
+    await draftNode({})
+    expect(previewOf()).toMatchObject({
+      conversationRef: stored.conversationRef,
+      deliveryTarget: stored,
+    })
+  })
+
+  it("ignores a stored target recorded for another conversation", async () => {
+    mockConversationState.mockResolvedValue({
+      deliveryTarget: telegramTopicTarget("telegram:tg:-1001:99"),
+    })
+    await draftNode({})
+    expect(previewOf()).toMatchObject({
+      conversationRef: {
+        platform: "telegram",
+        adapterId: "tg",
+        channelId: "-1001",
+        threadTs: "42",
+      },
+    })
+    expect(previewOf()).not.toHaveProperty("deliveryTarget")
+  })
+
+  it("refuses a session bound to a different conversation", async () => {
+    mockSessionGet.mockResolvedValue({
+      id: "wf-chat",
+      platformBinding: { conversationKey: "telegram:tg:-2002", adapterId: "tg" },
+    })
+    await expect(draftNode({})).rejects.toMatchObject({
+      retryable: false,
+      message: expect.stringContaining("is bound to 'telegram:tg:-2002'"),
+    })
+    expect(mockCreateDraft).not.toHaveBeenCalled()
+  })
+
+  it("sends through the stored target, and to the key's chat and topic without one", async () => {
+    mockWorkflowRun.mockResolvedValue(undefined)
+    mockEnqueueAuthorized.mockReset().mockResolvedValue({ kind: "queued", job: { id: "job-f01" } })
+    const send = () =>
+      getExecutor("action.connector.send" as never, 1)!.execute({
+        params: { adapterId: "tg", conversationKey: TOPIC_KEY, content: "hi" },
+        runId: "run-f01",
+        stepId: "send-step",
+        workflowId: "wf-f01",
+      } as never)
+    await send()
+    expect(mockEnqueueAuthorized.mock.calls[0][0].request).toMatchObject({
+      conversationRef: {
+        platform: "telegram",
+        adapterId: "tg",
+        channelId: "-1001",
+        threadTs: "42",
+      },
+      threadId: "42",
+    })
+
+    const stored = telegramTopicTarget(TOPIC_KEY)
+    mockConversationState.mockResolvedValue({ deliveryTarget: stored })
+    await send()
+    expect(mockEnqueueAuthorized.mock.calls[1][0].request).toMatchObject({
+      conversationRef: stored.conversationRef,
+      deliveryTarget: stored,
+      threadId: "42",
+    })
   })
 })

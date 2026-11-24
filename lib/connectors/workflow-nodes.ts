@@ -14,6 +14,75 @@ import {
 import { createDraft } from "@/lib/db/connector-drafts"
 import { nonRetryable } from "@/lib/workflow/nodes/shared/executor-support"
 import { assertPersonalSink } from "@/lib/execution/personal-sink"
+import type { ParsedConversationKey } from "@/types/connectors/event"
+
+type WorkflowOutboundRequest = Parameters<typeof enqueueOutbound>[0]["request"]
+
+/** Where a workflow node's message goes: the request fields that address it. */
+type WorkflowDeliveryAddress = Pick<
+  WorkflowOutboundRequest,
+  "conversationRef" | "deliveryTarget" | "threadId"
+>
+
+/**
+ * Where a workflow node delivers in `conversationKey` (F01).
+ *
+ * The target the host stored for the conversation wins: the one its inbound
+ * messages keep fresh, or the bound session's. It is the adapter's own
+ * reference, with whatever the platform needs beyond the chat id.
+ *
+ * A conversation this host has never seen falls back to the address-only
+ * reference every key-derived send in core uses, `{ platform, adapterId,
+ * channelId, threadTs? }`: the chat and topic exactly as the adapter wrote
+ * them into the key. Adapters read it as their chat and topic (Slack, Lark
+ * and Discord natively; Telegram and Matrix map it); never a guessed
+ * platform-specific shape.
+ *
+ * The topic also travels as `request.threadId`, the contract field Telegram,
+ * Slack, Discord and Matrix route a thread by, so a stored reference that
+ * names only the chat still lands in the right topic.
+ */
+async function workflowDeliveryAddress(
+  conversationKey: string,
+  parsedKey: ParsedConversationKey,
+  adapterId: string = parsedKey.adapterId
+): Promise<WorkflowDeliveryAddress> {
+  const [{ getConnectorConversationState }, { findSessionByConversationKey }] = await Promise.all([
+    import("@/lib/db/connector-conversation-state"),
+    import("@/lib/connectors/session-bindings"),
+  ])
+  const thread = parsedKey.threadId ? { threadId: parsedKey.threadId } : {}
+  const owns = (target: { address: { conversationKey: string; adapterId: string } }) =>
+    target.address.conversationKey === conversationKey && target.address.adapterId === adapterId
+  const state = await getConnectorConversationState(conversationKey)
+  if (state?.deliveryTarget && owns(state.deliveryTarget)) {
+    return {
+      conversationRef: state.deliveryTarget.conversationRef,
+      deliveryTarget: state.deliveryTarget,
+      ...thread,
+    }
+  }
+  const binding = (await findSessionByConversationKey(conversationKey))?.platformBinding
+  if (binding?.conversationKey === conversationKey && binding.adapterId === adapterId) {
+    if (binding.deliveryTarget && owns(binding.deliveryTarget)) {
+      return {
+        conversationRef: binding.deliveryTarget.conversationRef,
+        deliveryTarget: binding.deliveryTarget,
+        ...thread,
+      }
+    }
+    return { conversationRef: binding.conversationRef, ...thread }
+  }
+  return {
+    conversationRef: {
+      platform: parsedKey.platform,
+      adapterId,
+      channelId: parsedKey.remoteChatId,
+      ...(parsedKey.threadId ? { threadTs: parsedKey.threadId } : {}),
+    },
+    ...thread,
+  }
+}
 
 // ── action.connector.send ─────────────────────────────────────────────────
 // Enqueue an outbound message via the existing `outboundQueue`. The queue
@@ -49,10 +118,9 @@ registerNodeExecutor({
     if (!rawConversationKey) throw nonRetryable("action.connector.send requires 'conversationKey'")
     if (!content) throw nonRetryable("action.connector.send requires non-empty 'content'")
     const idempotencyKey = params.idempotencyKey?.trim() || `${ctx.runId}:${ctx.stepId}`
-    // Derive a real conversation ref from the composite key so adapters
-    // (which read `channelId` / `threadTs` off the ref, not the key) can
-    // resolve the platform recipient. An explicit `threadId` param targets
-    // a thread inside the conversation and extends the FIFO lane key.
+    // An explicit `threadId` param targets a thread inside the conversation
+    // and extends the FIFO lane key; the address is then resolved for that
+    // thread's own key (`workflowDeliveryAddress`).
     const { parseConversationKey, buildConversationKey } = await import("@/types/connectors/event")
     let parsedKey: ReturnType<typeof parseConversationKey>
     try {
@@ -72,6 +140,11 @@ registerNodeExecutor({
           threadId
         )
       : rawConversationKey
+    const address = await workflowDeliveryAddress(
+      conversationKey,
+      { ...parsedKey, threadId },
+      adapterId
+    )
     const editTargetMessageId = params.editTargetMessageId?.trim()
     // Optional A2UI interactive card: `cardJson` carries the surface
     // (`{components, dataModel, rootId, …}`); `content` doubles as the
@@ -122,12 +195,7 @@ registerNodeExecutor({
         adapterId,
         conversationKey,
         request: {
-          conversationRef: {
-            platform: parsedKey.platform,
-            adapterId,
-            channelId: parsedKey.remoteChatId,
-            ...(threadId ? { threadTs: threadId } : {}),
-          } as Parameters<typeof enqueueOutbound>[0]["request"]["conversationRef"],
+          ...address,
           segments,
           replyTo: params.replyToMessageId ? { messageId: params.replyToMessageId } : undefined,
           // Edit-in-place: the outbound runner routes jobs carrying an
@@ -237,45 +305,17 @@ registerNodeExecutor({
       )
     }
     const conversationKey = rawConversationKey
-    // Resolve the delivery target independently of whether `sessionId` is an
-    // ordinary unbound workflow chat or the IM session itself (F01): reuse the
-    // bound IM session's richer `conversationRef` when one exists, validate
-    // against a mismatched session binding, and otherwise build a deliverable
-    // `conversationRef` from `parsedKey` so approval never closes with no job.
-    let conversationRef = {
-      platform: parsedKey.platform,
-      adapterId: parsedKey.adapterId,
-      channelId: parsedKey.remoteChatId,
-      ...(parsedKey.threadId ? { threadTs: parsedKey.threadId } : {}),
-    } as Parameters<typeof enqueueOutbound>[0]["request"]["conversationRef"]
-    try {
-      const [{ getDb }, { findSessionByConversationKey }] = await Promise.all([
-        import("@/lib/db/schema"),
-        import("@/lib/connectors/session-bindings"),
-      ])
-      const db = getDb()
-      if (db?.sessions) {
-        const supplied = await db.sessions.get(sessionId)
-        if (supplied?.platformBinding) {
-          if (supplied.platformBinding.conversationKey !== conversationKey) {
-            throw nonRetryable(
-              `action.connector.draft: session '${sessionId}' is bound to '${supplied.platformBinding.conversationKey}', not '${conversationKey}'`
-            )
-          }
-          conversationRef = supplied.platformBinding.conversationRef
-        } else {
-          const bound = await findSessionByConversationKey(conversationKey)
-          if (bound?.platformBinding) {
-            conversationRef = bound.platformBinding.conversationRef
-          }
-        }
-      }
-    } catch (err) {
-      if (err && typeof err === "object" && "retryable" in err && err.retryable === false) {
-        throw err
-      }
-      // Synthetic unit tests without a seeded DB still carry the parsed ref.
+    // The delivery target is resolved from the conversation, independently of
+    // whether `sessionId` is an ordinary unbound workflow chat (F01). A session
+    // bound to ANOTHER conversation is a wiring mistake, refused outright.
+    const { getDb } = await import("@/lib/db/schema")
+    const supplied = await getDb().sessions.get(sessionId)
+    if (supplied?.platformBinding && supplied.platformBinding.conversationKey !== conversationKey) {
+      throw nonRetryable(
+        `action.connector.draft: session '${sessionId}' is bound to '${supplied.platformBinding.conversationKey}', not '${conversationKey}'`
+      )
     }
+    const address = await workflowDeliveryAddress(conversationKey, parsedKey)
     const expiresAt =
       typeof params.ttlMs === "number" && params.ttlMs > 0 ? Date.now() + params.ttlMs : undefined
     const segments = [{ type: "text" as const, text: content }]
@@ -294,7 +334,7 @@ registerNodeExecutor({
       sourceMessageId: params.sourceMessageId,
       expiresAt,
       outboundPreview: {
-        conversationRef,
+        ...address,
         segments,
         metadata: {
           idempotencyKey,

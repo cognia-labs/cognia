@@ -36,6 +36,8 @@ import { normalizeHomeserver } from "./auth"
 import {
   bareMatrixEventId,
   buildMatrixMessageId,
+  matrixRoomIdOf,
+  matrixThreadIdOf,
   parseMatrixConversationKey,
   splitMatrixMessageId,
 } from "./ids"
@@ -607,6 +609,7 @@ export function createMatrixAdapter(opts: MatrixAdapterOptions): PlatformAdapter
     eventId: string,
     surfaceId: string
   ): Promise<void> {
+    const threadId = matrixThreadIdOf(req)
     try {
       await recordCallbackBinding({
         adapterId: opts.id,
@@ -617,7 +620,7 @@ export function createMatrixAdapter(opts: MatrixAdapterOptions): PlatformAdapter
           "matrix",
           opts.id,
           roomId,
-          req.threadId ? bareMatrixEventId(req.threadId) : undefined
+          threadId ? bareMatrixEventId(threadId) : undefined
         ),
       })
     } catch {
@@ -626,8 +629,7 @@ export function createMatrixAdapter(opts: MatrixAdapterOptions): PlatformAdapter
   }
 
   async function send(req: OutboundRequest): Promise<OutboundResult> {
-    const ref = req.conversationRef as { roomId?: string }
-    const roomId = String(ref.roomId ?? "")
+    const roomId = matrixRoomIdOf(req.conversationRef)
     if (!roomId) {
       return {
         ok: false,
@@ -674,8 +676,7 @@ export function createMatrixAdapter(opts: MatrixAdapterOptions): PlatformAdapter
    * patch's conversationRef room).
    */
   async function edit(messageId: string, patch: OutboundRequest): Promise<OutboundResult> {
-    const ref = patch.conversationRef as { roomId?: string }
-    let roomId = String(ref.roomId ?? "")
+    let roomId = matrixRoomIdOf(patch.conversationRef)
     let targetEventId = messageId
     if (messageId.includes("|")) {
       const split = splitMatrixMessageId(messageId)
@@ -895,7 +896,7 @@ export function createMatrixAdapter(opts: MatrixAdapterOptions): PlatformAdapter
     // A reply is sent to the reference's room; an edit goes to the room its
     // "<roomId>|<eventId>" composite names, else the reference's (ADR-0239).
     messageRoute: async (messageId, use, conversationRef) => {
-      const refRoom = String(conversationRef["roomId"] ?? "")
+      const refRoom = matrixRoomIdOf(conversationRef)
       if (use === "reply" || !messageId.includes("|")) {
         return compositeEditRoute(use, undefined, refRoom)
       }
