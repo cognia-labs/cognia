@@ -13,6 +13,13 @@
  * A turn that fails (a non-2xx status, an error payload, a stream that ends
  * without a finish reason, an answer with no text) is reported and left out
  * of the samples: a profile describes answers, and faults are the scenario's.
+ *
+ * A reasoning model can spend the whole `max_tokens` budget before its first
+ * text. Some providers then send `[DONE]` with no finish reason at all, not
+ * `length` (seen 2026-11-24 on `ark-deepseek-v4.1-flash` through the aiden
+ * proxy: a 250-word answer needed about 2,200 reasoning tokens). Such turns
+ * are an artifact of the budget, not the provider's timing, so the default
+ * budget is generous and the failure says to raise it.
  */
 
 export interface TurnSample {
@@ -108,6 +115,7 @@ export async function measureTurn(request: TurnRequest): Promise<TurnResult> {
   const textTimes: number[] = []
   let reasoningDeltas = 0
   let finished = false
+  let done = false
   let completionTokens: number | undefined
   const decoder = new TextDecoder()
   let buffer = ""
@@ -118,7 +126,10 @@ export async function measureTurn(request: TurnRequest): Promise<TurnResult> {
       const taken = takeDataLines(buffer)
       buffer = taken.rest
       for (const payload of taken.payloads) {
-        if (payload === "[DONE]") continue
+        if (payload === "[DONE]") {
+          done = true
+          continue
+        }
         let chunk: Record<string, unknown>
         try {
           chunk = JSON.parse(payload) as Record<string, unknown>
@@ -142,7 +153,14 @@ export async function measureTurn(request: TurnRequest): Promise<TurnResult> {
   } catch (error) {
     return { ok: false, reason: `stream broke: ${errorMessage(error)}` }
   }
-  if (!finished) return { ok: false, reason: "stream ended without a finish reason" }
+  if (!finished) {
+    return {
+      ok: false,
+      reason: done
+        ? `stream ended at [DONE] without a finish reason after ${textTimes.length} text and ${reasoningDeltas} reasoning deltas; the provider may have hit max tokens without saying so, raise --max-tokens`
+        : "stream closed without a finish reason or [DONE]",
+    }
+  }
   if (textTimes.length === 0) {
     return {
       ok: false,

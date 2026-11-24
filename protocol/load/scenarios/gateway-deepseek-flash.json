@@ -1,0 +1,39 @@
+{
+  "$schema": "../scenario.schema.json",
+  "name": "gateway-deepseek-flash",
+  "description": "Poisson arrivals at the measured pace of ark-deepseek-v4.1-flash (often tens of seconds of reasoning before the first text) on the translated Anthropic path, to see how the gateway holds many long-lived streams. Goodput thresholds sit above the provider's own measured maximum, so lost goodput is what the gateway adds.",
+  "seed": 11,
+  "arrival": { "process": "poisson" },
+  "maxInFlight": 4000,
+  "requestTimeoutMs": 180000,
+  "validity": { "maxDroppedShare": 0.01, "maxSendLagP99Ms": 50 },
+  "goodput": { "maxFirstTextMs": 70000, "maxCompletionMs": 150000 },
+  "provider": {
+    "profile": "ark-deepseek-v4-1-flash",
+    "faults": {
+      "rateLimitShare": 0,
+      "serverErrorShare": 0,
+      "cutShare": 0,
+      "stallShare": 0,
+      "retryAfterSeconds": 1
+    }
+  },
+  "workload": {
+    "kind": "gateway-request",
+    "path": "streaming-translated-anthropic",
+    "requestBytes": 8192,
+    "maxTokens": 4096,
+    "gateway": {
+      "rateLimitPerMin": 1000000,
+      "maxConcurrentPerKey": 0,
+      "maxConcurrentPerUpstreamKey": 0,
+      "concurrencyWaitMs": 0
+    }
+  },
+  "stages": [
+    { "name": "warmup", "durationMs": 60000, "ratePerSecond": 2, "judged": false },
+    { "name": "steady-5", "durationMs": 120000, "ratePerSecond": 5, "judged": true },
+    { "name": "steady-10", "durationMs": 120000, "ratePerSecond": 10, "judged": true },
+    { "name": "steady-20", "durationMs": 120000, "ratePerSecond": 20, "judged": true }
+  ]
+}

@@ -3,7 +3,7 @@
  *
  *   OPENAI_API_KEY=… node scripts/load/calibrate-provider.ts \
  *     [--base-url http://127.0.0.1:8787/v1] [--model ark-deepseek-v4.1-flash] \
- *     [--name <profile>] [--turns 50] [--concurrency 1] [--max-tokens 1024] \
+ *     [--name <profile>] [--turns 50] [--concurrency 1] [--max-tokens 4096] \
  *     [--api-key-env OPENAI_API_KEY] [--out <file>]
  *
  * It streams `--turns` successful turns (at least 50) against an
@@ -52,7 +52,9 @@ async function main() {
       name: { type: "string" },
       turns: { type: "string", default: String(MIN_TURNS) },
       concurrency: { type: "string", default: "1" },
-      "max-tokens": { type: "string", default: "1024" },
+      // Generous: a reasoning model can spend 2,000+ tokens before its first
+      // text, and a budget it exhausts gives no sample (lib/calibrate.ts).
+      "max-tokens": { type: "string", default: "4096" },
       "max-failures": { type: "string" },
       "api-key-env": { type: "string", default: "OPENAI_API_KEY" },
       out: { type: "string" },

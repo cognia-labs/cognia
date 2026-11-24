@@ -228,7 +228,9 @@ S2 的追问选项写的是“Rust 从它转发的 HostState 帧派生 turn 指�
 - `scripts/smoke/agents/fixture-model.ts` 增加 `latencyProfile` 与故障注入选项，现有冒烟用法不变；Rust 上游读取同一配置。
 - 测试：配置往返；fixture 在给定配置下的首 token 分布与配置一致（假时钟）；未传配置时行为与现在相同。
 
-**状态（2026-11-23）：代码完成；校准得到的配置尚未生成。** aiden 代理当时拿不到上游凭据（`doctor`：`model_catalog` 阶段 503，提示检查 bytedcli 登录），需要先 `node dist/cli.js login` 再跑校准。与上文的出入与实现说明：
+**状态（2026-11-24）：完成。** 校准配置 `protocol/load/provider-profiles/ark-deepseek-v4-1-flash.json`：经 aiden 代理对 `ark-deepseek-v4.1-flash` 跑 50 个 turn，并发 1，0 失败。首正文 p50 2.1 s、p95 43.8 s、最大 67.4 s（大部分时间在推理）；相邻正文 delta 间隔 p50 4.7 ms、p95 82.6 ms（代理成批发正文，一个 delta 约 10 个 token）；每个回答的正文 delta p50 20、p95 78，provider 自报的 completion tokens p50 197。新增场景 `gateway-deepseek-flash` 使用它：翻译后的 Anthropic 路径，泊松到达 2→5→10→20/s，goodput 阈值高于 provider 自身的实测最大值，因此丢掉的 goodput 就是 gateway 增加的部分。LD1 的契约测试要求每个配置都被某个场景使用。该场景尚未实跑。与上文的出入与实现说明：
+
+- 第一次校准用 `max_tokens` 1024，57 个 turn 里有 7 个没有样本，其中约 250 词的那条提示 5 次全失败：推理把预算用完、还没出正文，代理随后只发 `[DONE]`，既没有结束原因也没有 `length`；同一提示在 4096 时以 `stop` 正常结束（推理约 2,175 token）。这是预算造成的假象，丢掉这些 turn 会让配置偏向短回答，所以默认预算改为 4096，失败信息也分开写明"在 `[DONE]` 处结束但没有结束原因（调大 `--max-tokens`）"和"连接直接关闭"。gateway 把 `[DONE]` 当作回答结束，所以这类流经翻译路由仍会以 `end_turn` 结束：上游没说是截断，gateway 无从得知。
 
 - 共用逻辑在 `scripts/load/lib/profile.ts`（纯函数，Jest 跑的 fixture 与 Node 跑的负载脚本都导入它）：按 Rust 桩 `plan_request` 的顺序抽样（故障、首 token、长度、逐个间隔），故障语义一致（429 带 `Retry-After`、500、半途断开、首段后停滞）；按共享分桶表 `protocol/perf-histogram-buckets.json` 分桶；写出与已提交配置同样排版的文件（每桶一行）。随机数用 `packages/eval-core` 的 mulberry32，每个请求一个生成器，所以与 Rust 只在分布上一致。
 - 测量在 `scripts/load/lib/calibrate.ts`，命令行入口 `scripts/load/calibrate-provider.ts`（`--turns` 至少 50，默认并发 1，密钥从环境变量读，`source.endpoint` 去掉凭据与查询串）。一个 turn 从发出请求计时：首个正文 delta、相邻正文 delta 的间隔、正文 delta 个数，这正是桩回放的量（一个"token"即一个正文 delta）。推理 delta 计数但不算正文，所以推理时间计入首正文等待。失败的 turn（非 2xx、流内错误、无结束原因、无正文）记原因、不进样本；跑到成功数够为止，失败超过上限（默认 max(5, turns/5)）即放弃。

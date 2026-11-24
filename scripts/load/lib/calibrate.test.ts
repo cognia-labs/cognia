@@ -112,7 +112,19 @@ test("failed turns say why and give no sample", async () => {
   const cases: Array<[ReturnType<Parameters<typeof scriptedFetch>[0]>, RegExp]> = [
     [{ status: 503, steps: [], text: "overloaded" }, /^status 503: overloaded/],
     [{ steps: [{ afterMs: 5, data: { error: { message: "quota" } } }] }, /stream error: quota/],
-    [{ steps: [{ afterMs: 5, data: chunk({ content: "half" }) }] }, /without a finish reason/],
+    [
+      { steps: [{ afterMs: 5, data: chunk({ content: "half" }) }] },
+      /^stream closed without a finish reason or \[DONE\]$/,
+    ],
+    [
+      {
+        steps: [
+          { afterMs: 5, data: chunk({ reasoning_content: "still thinking" }) },
+          { afterMs: 5, data: "[DONE]" },
+        ],
+      },
+      /at \[DONE\] without a finish reason after 0 text and 1 reasoning deltas.*raise --max-tokens/,
+    ],
     [
       { steps: [{ afterMs: 5, data: chunk({ reasoning_content: "…" }, "length") }] },
       /no text \(1 reasoning deltas\)/,
