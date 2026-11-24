@@ -1033,8 +1033,6 @@
     "sync": "数据同步",
     "test": "测试/健康检查",
     "twin": "员工数字分身",
-    "wiki-lint": "Wiki 检查",
-    "wiki-rebuild": "Wiki 重建",
     "workflow": "工作流"
   },
   "tasks": "任务",

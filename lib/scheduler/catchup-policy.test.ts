@@ -43,7 +43,7 @@ describe("resolveCatchupTier", () => {
   })
 
   it("replays state-rebuilding work", () => {
-    for (const type of ["backup", "wiki-rebuild", "wiki-lint", "radar-report", "twin"]) {
+    for (const type of ["backup", "radar-report", "twin"]) {
       expect(resolveCatchupTier(type)).toBe("all")
     }
   })

@@ -489,7 +489,6 @@ it("denies actual collaboration, shared-memory and fan-out tool names", () => {
       "team_read_memory",
       "list_sessions",
       "send_session_message",
-      "vector_add_document",
     ])
   )
 })

@@ -170,7 +170,7 @@ test(
       const assert=(await import("node:assert/strict")).default;
       const {createIndexService}=await import(${JSON.stringify(new URL(`file://${path.join(relocated, "index.mjs")}`).href)});
       let created=0,completed=0,fallback=0;process.on("worker",()=>created++);
-      const svc=createIndexService({root:${JSON.stringify(root)},forceMemory:true,extractionWorkers:2,onExtraction:event=>{if(event==="worker")completed++;if(event==="fallback")fallback++}});
+      const svc=createIndexService({root:${JSON.stringify(root)},dbPath:":memory:",extractionWorkers:2,onExtraction:event=>{if(event==="worker")completed++;if(event==="fallback")fallback++}});
       try {await svc.ensureIndexed();assert.equal(created,2);assert.equal(completed,1);assert.equal(fallback,0);assert.ok(svc.search("bundledWorker").length)}finally{svc.dispose()}
     `
       execFileSync(

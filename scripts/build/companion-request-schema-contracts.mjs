@@ -163,8 +163,6 @@ const scheduledTaskTypes = [
   "connection:housekeeping:execution-runs",
   "connection:housekeeping:attachment-cache",
   "connection:presence:refresh",
-  "wiki-rebuild",
-  "wiki-lint",
   "github-issue-sync",
   "external-sync-renewal",
   "issue-wakeup",

@@ -101,9 +101,6 @@ export function candidateGrant(
         "spawn_task",
         ...Object.values(TEAM_TOOL_NAMES),
         ...Object.values(SESSION_PEER_TOOL_NAMES),
-        "vector_search",
-        "vector_add_document",
-        "vector_delete_document",
       ],
     },
   }

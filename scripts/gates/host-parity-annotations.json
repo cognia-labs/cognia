@@ -622,9 +622,6 @@
     "lib/webdav": {
       "classification": "unmigrated"
     },
-    "lib/wiki": {
-      "classification": "unmigrated"
-    },
     "lib/workflow": {
       "classification": "unmigrated"
     },

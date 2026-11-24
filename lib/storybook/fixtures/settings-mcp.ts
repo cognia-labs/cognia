@@ -3,7 +3,7 @@
 // shared domain types so importing it from a story never drags a store/db graph
 // into the bundle. Stories pass overrides to shape each scenario.
 import type { McpCapabilityCacheRow, McpServer } from "@cognia/agent-config-types"
-import type { McpAuditLogRow } from "@/types/wiki"
+import type { McpAuditLogRow } from "@/types/external-bridge"
 
 let seq = 0
 
@@ -137,7 +137,7 @@ export function makeMcpAuditRow(overrides: Partial<McpAuditLogRow> = {}): McpAud
   return {
     id: overrides.id ?? `mau_${seq}`,
     ts: overrides.ts ?? Date.UTC(2026, 5, 1, 9, 0, seq),
-    tool: "wiki_search",
+    tool: "memory_search",
     scope: "n/a",
     allowed: true,
     latencyMs: 42,

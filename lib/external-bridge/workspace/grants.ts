@@ -16,7 +16,7 @@
 import { getAllProjects } from "@/lib/db/projects"
 import { getSettings } from "@/lib/db/settings"
 import type { Project } from "@/types"
-import type { ExternalBridgeSettings } from "@/types/wiki"
+import type { ExternalBridgeSettings } from "@/types/external-bridge"
 
 export { STDIO_BRIDGE_CALLER, bridgeCallerForClientId } from "../bridge-caller"
 

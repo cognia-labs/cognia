@@ -98,18 +98,18 @@ describe("StructuredToolPart", () => {
   it("folds the mcp__ namespace before looking the tool spec up", () => {
     render(
       <StructuredToolPart
-        part={part("tool-mcp__cognia-tools__wiki_search", {
-          input: { query: "adr" },
-          output: JSON.stringify({ hits: [{}, {}] }),
+        part={part("tool-mcp__cognia-tools__runtime_query", {
+          input: { entityType: "skill" },
+          output: JSON.stringify({ entities: [{}, {}] }),
         })}
       />
     )
     const row = screen.getByTestId("structured-tool-part")
-    expect(row.getAttribute("data-kind")).toBe("wiki_search")
-    expect(row.textContent).toContain("verb.wiki")
-    expect(row.textContent).toContain("adr")
+    expect(row.getAttribute("data-kind")).toBe("runtime_query")
+    expect(row.textContent).toContain("verb.query")
+    expect(row.textContent).toContain("skill")
     expect(screen.getByTestId("structured-tool-meta").textContent).toContain(
-      'chat.agentFlow.result.matches:{"count":2}'
+      'chat.agentFlow.result.entries:{"count":2}'
     )
   })
 

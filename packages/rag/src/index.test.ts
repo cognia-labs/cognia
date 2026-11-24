@@ -1,20 +1,27 @@
-import { LRUCache, createEmptyRAGSearchMetadata, detectCJKLanguage, isCJKText } from "./index"
+import * as rag from "./index"
 
 describe("rag package barrel", () => {
-  it("re-exports cache utilities", () => {
-    const cache = new LRUCache<string>(2, 1000)
-    cache.set("q:a", "answer", "docs")
-
-    expect(cache.get("q:a")).toBe("answer")
-    expect(cache.getStats()).toMatchObject({ hits: 1, size: 1, maxSize: 2 })
+  it("re-exports the tokenizer helpers", () => {
+    expect(rag.isCJKText("你好 world")).toBe(true)
+    expect(rag.detectCJKLanguage("你好")).toBe("chinese")
   })
 
-  it("re-exports retrieval metadata and tokenizer helpers", () => {
-    expect(createEmptyRAGSearchMetadata({ finalResultCount: 2 })).toMatchObject({
-      hybridSearchUsed: false,
-      finalResultCount: 2,
-    })
-    expect(isCJKText("你好 world")).toBe(true)
-    expect(detectCJKLanguage("你好")).toBe("chinese")
+  it("re-exports the retrieval kernel and the safe embedding gateway", () => {
+    expect(typeof rag.createRetrievalKernel).toBe("function")
+    expect(typeof rag.createSafeEmbeddingGateway).toBe("function")
+  })
+
+  it("no longer exports the modules ADR-0115 §12 removed", () => {
+    for (const name of [
+      "LRUCache",
+      "createEmptyRAGSearchMetadata",
+      "RAGPipeline",
+      "getSharedRAGRuntime",
+      "findRelevantContent",
+      "evaluateRAG",
+      "addContextToChunks",
+    ]) {
+      expect(rag).not.toHaveProperty(name)
+    }
   })
 })

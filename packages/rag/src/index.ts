@@ -1,11 +1,11 @@
 /**
- * Enhanced RAG Module
+ * Cognia retrieval toolkit
  *
- * Combines all advanced RAG components:
- * - Hybrid search (BM25 + Vector)
+ * The retrieval kernel and its building blocks:
+ * - Hybrid search (BM25 + vector)
  * - Reranking
- * - Contextual retrieval
  * - Query expansion
+ * - Context assembly, citations, grading and guardrails
  */
 
 // Canonical retrieval contracts and outbound embedding boundary
@@ -27,12 +27,6 @@ export {
   deduplicateResults,
   createHybridSearchEngine,
 } from "./hybrid-search"
-export {
-  decryptBM25Segment,
-  encryptBM25Segment,
-  type BM25SegmentIdentity,
-  type EncryptedBM25SegmentV1,
-} from "./bm25-segment"
 
 // Reranking
 export {
@@ -48,21 +42,6 @@ export {
   boostByMetadata,
   boostByRecency,
 } from "./reranker"
-
-// Contextual Retrieval
-export {
-  type ContextualChunk,
-  type ContextGenerationConfig,
-  type ContextCache,
-  createContextCache,
-  generateChunkContext,
-  generateDocumentSummary,
-  addContextToChunks,
-  addLightweightContext,
-  extractKeyEntities,
-  enrichChunkWithEntities,
-  PROMPT_TEMPLATES,
-} from "./contextual-retrieval"
 
 // Query Expansion
 export {
@@ -81,92 +60,6 @@ export {
   mergeQueryResults,
 } from "./query-expansion"
 
-// RAG Pipeline
-export {
-  type RAGPipelineConfig,
-  type RAGPipelineContext,
-  type IndexingOptions,
-  RAGPipeline,
-  createRAGPipeline,
-} from "./rag-pipeline"
-
-// Unified RAG runtime
-export {
-  type RAGRuntimeConfig,
-  type SharedRAGRuntimeSelection,
-  type VectorSettingsLike,
-  RAGRuntime,
-  createRAGRuntime,
-  createRAGRuntimeConfigFromVectorSettings,
-  getSharedRAGRuntime,
-  resolveSharedRAGRuntimeSelection,
-  resetSharedRAGRuntimes,
-} from "./rag-runtime"
-
-// RAG Consumption Contract
-export {
-  type RAGDegradeReason,
-  type RAGRetrievalOutcome,
-  type RAGCollectionSource,
-  type RAGCollectionResolutionStatus,
-  type RAGSearchMetadata,
-  type ResolveRAGCollectionInput,
-  type RAGCollectionResolution,
-  type NormalizeRAGRetrievalInput,
-  type NormalizedRAGDocument,
-  type NormalizedRAGRetrievalResult,
-  createEmptyRAGSearchMetadata,
-  composeRAGRuntimeConfig,
-  resolveRAGCollection,
-  normalizeRAGRetrievalResult,
-} from "./consumption-contract"
-
-// Find Relevant Content API
-export {
-  type DocumentWithEmbedding,
-  type RelevantContent,
-  type FindRelevantOptions,
-  findRelevantContent,
-  findRelevantContentWithEmbedding,
-  batchFindRelevantContent,
-  findMostRelevant,
-  hasRelevantContent,
-  groupBySimilarity,
-} from "./find-relevant"
-
-// RAG Tools for AI SDK Integration
-export {
-  type RAGToolsConfig,
-  createRAGTools,
-  createSimpleRetrievalTool,
-  createKnowledgeBaseManagementTools,
-  combineTools,
-} from "./rag-tools"
-
-// Query Cache
-export {
-  type RAGCacheConfig,
-  type CacheEntry,
-  type CacheStats as RAGCacheStats,
-  LRUCache,
-  RAGQueryCache,
-  createRAGQueryCache,
-  createHighPerformanceCache,
-  createLightweightCache,
-} from "./cache"
-
-// Embedding Batcher
-export {
-  type BatcherConfig,
-  type BatchRequest,
-  type BatcherStats,
-  EmbeddingBatcher,
-  batchGenerateEmbeddings,
-  createEmbeddingBatcher,
-  getGlobalBatcher,
-  resetGlobalBatcher,
-} from "./embedding-batcher"
-
 // Dynamic Context Manager
 export {
   type ContextManagerConfig,
@@ -177,42 +70,6 @@ export {
   createContextManager,
   getModelContextLimits,
 } from "./context-manager"
-
-// Adaptive Reranker
-export {
-  type RelevanceFeedback,
-  type FeedbackHistoryEntry,
-  type AdaptiveRerankerConfig,
-  type LearningStats,
-  AdaptiveReranker,
-  createAdaptiveReranker,
-  getGlobalAdaptiveReranker,
-  resetGlobalAdaptiveReranker,
-} from "./adaptive-reranker"
-
-// Persistent Storage
-export {
-  type StoredDocument,
-  type StoredCollection,
-  type PersistentStorageConfig,
-  type ExportData,
-  PersistentRAGStorage,
-  createPersistentStorage,
-  isIndexedDBAvailable,
-  getStorageEstimate,
-} from "./persistent-storage"
-
-// Collection Manager
-export {
-  type CollectionConfig,
-  type CollectionStats,
-  type CollectionInfo,
-  type CollectionManagerConfig,
-  RAGCollectionManager,
-  createCollectionManager,
-  getGlobalCollectionManager,
-  resetGlobalCollectionManager,
-} from "./collection-manager"
 
 // Citation Formatter
 export {
@@ -255,17 +112,6 @@ export {
   groundAnswer,
   attachGroundingToTrace,
 } from "./answer-grounding"
-
-// RAG Evaluator (Quality Metrics)
-export {
-  type RAGEvaluationConfig,
-  type RAGEvaluationResult,
-  evaluateContextPrecision,
-  evaluateContextRecall,
-  evaluateFaithfulness,
-  evaluateAnswerRelevance,
-  evaluateRAG,
-} from "./rag-evaluator"
 
 // RAG Guardrails (Input/Output Safety)
 export {

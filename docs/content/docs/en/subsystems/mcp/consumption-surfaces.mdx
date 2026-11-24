@@ -13,7 +13,7 @@ description: The places outside the main settings panel that consume MCP config 
   **scheduler picker** selects whole servers, distinguishing "use defaults" (`undefined`) from "explicitly
   none" (`[]`). The **CCSwitch tab** is a second importer, importing MCP configs from CCSwitch-managed CLIs
   into the `mcpServers` store. The **chat tool-card registry** maps tool names to bespoke result cards
-  (wiki/rag/read/plan/grep…) with a generic fallback. The **A2UI bridge tab** controls the always-on
+  (runtime/read/plan/grep…) with a generic fallback. The **A2UI bridge tab** controls the always-on
   a2ui-bridge row's per-agent projection and shows live bridge health.
 </TLDR>
 
@@ -84,7 +84,7 @@ failures:
 ```tsx title="components/chat/message-parts/mcp-tool-card.tsx:35"
 const REGISTRY: Record<string, CardComponent> = {
   // cognia external bridge
-  wiki_search: WikiSearchCard, wiki_read: WikiReadCard, rag_search: RagSearchCard, runtime_query: RuntimeQueryCard,
+  runtime_query: RuntimeQueryCard,
   // Claude built-ins
   Plan: PlanCard, Read: ReadCard, Glob: GlobCard, Grep: GrepCard,
   WebFetch: WebFetchCard, WebSearch: WebSearchCard, NotebookEdit: NotebookEditCard,

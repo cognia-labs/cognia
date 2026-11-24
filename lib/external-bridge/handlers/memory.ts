@@ -3,7 +3,7 @@
  *
  *   • `memory_search` / `memory_list` — read what the assistant remembers
  *     about the user (scope `memory:read`, default OFF — distilled personal
- *     facts, same sensitivity tier as `rag:twin`).
+ *     facts, the same sensitivity tier as `runtime:twins`).
  *   • `memory_store` / `memory_update` / `memory_forget` — write tools
  *     (scope `memory:write`, default OFF). Writes go through the shared
  *     external-write helpers: provenance `external` + `sourceChannel: "mcp"`,

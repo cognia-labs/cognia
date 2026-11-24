@@ -22,7 +22,7 @@
  * capability vocabulary does not carry:
  *
  *   - `host-filesystem` — the executor reads/writes the host's own filesystem
- *     (backups, wiki rebuild). True on the desktop and the headless brain;
+ *     (backups). True on the desktop and the headless brain;
  *     false in a browser or the mobile webview.
  *   - `desktop-shell`   — the executor needs the Tauri desktop process itself
  *     (OS scheduler, tray, native windows). Never satisfied off-desktop.
@@ -69,8 +69,6 @@ export const DEPRECATED_TASK_TYPES: readonly ScheduledTaskType[] = Object.freeze
  */
 export const CARD_AUTHORED_TASK_TYPES: readonly ScheduledTaskType[] = Object.freeze([
   "twin",
-  "wiki-rebuild",
-  "wiki-lint",
   "radar-report",
   // Authored by the /issues project console when a GitHub repo resource is
   // bound (`lib/issues/github-sync-schedule.ts`), never from the task form.
@@ -120,7 +118,7 @@ export function isCardAuthoredTaskType(type: string): type is ScheduledTaskType 
  * Keep this in sync with what each executor actually touches:
  *   sidecar          → drives a Claude turn (`agent_send`) or an ACP agent
  *   shell            → spawns processes through the jobs supervisor / shell
- *   host-filesystem  → writes backups / walks the wiki root
+ *   host-filesystem  → writes backups
  */
 export const TASK_TYPE_HOST_REQUIREMENTS: Readonly<
   Partial<Record<ScheduledTaskType, readonly SchedulerHostRequirement[]>>
@@ -136,7 +134,6 @@ export const TASK_TYPE_HOST_REQUIREMENTS: Readonly<
   "background-command": ["shell"],
   monitor: ["shell"],
   backup: ["host-filesystem"],
-  "wiki-rebuild": ["host-filesystem"],
   workflow: [],
   "im-push": ["connector-runtime"],
   test: [],

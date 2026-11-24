@@ -8,7 +8,6 @@ import {
   assertRetrievalOperationAllowed,
   cancelStoredRetrievalJob,
   claimNextRetrievalJob,
-  checkpointRetrievalMigration,
   deleteRetrievalEntity,
   enqueueRetrievalJob,
   failRetrievalGeneration,
@@ -16,15 +15,12 @@ import {
   heartbeatStoredRetrievalJob,
   listRetrievalControlSnapshot,
   markRetrievalGenerationValidating,
-  finishRetrievalMigrationPhase,
   pruneRetrievalControlData,
   reconcileRetrievalCorpus,
   retryStoredRetrievalJob,
   setRetrievalKillSwitch,
   saveRetrievalProfile,
   stageRetrievalGeneration,
-  startRetrievalMigrationPhase,
-  storeRetrievalEncryptedContent,
 } from "./retrieval-control"
 
 const dbFixture = createDbTestFixture()
@@ -242,7 +238,7 @@ describe("retrieval control repository", () => {
       keyId: "dek",
       additionalData: "memory:m1:canonical",
     })
-    await storeRetrievalEncryptedContent({
+    await getDb().retrievalEncryptedContent.put({
       id: "memory:m1:canonical",
       entityType: "memory",
       entityId: "m1",
@@ -268,34 +264,6 @@ describe("retrieval control repository", () => {
     expect((await acknowledgeRetrievalTombstone(tombstone.id, "desktop", 30)).eligiblePurgeAt).toBe(
       30 + 30 * 24 * 60 * 60 * 1000
     )
-  })
-
-  it("resumes migration phases from a durable watermark", async () => {
-    await startRetrievalMigrationPhase({
-      id: "migration:encrypt",
-      phase: "encrypt_content",
-      now: 1,
-    })
-    await checkpointRetrievalMigration({
-      id: "migration:encrypt",
-      watermark: "memory:100",
-      processedDelta: 100,
-      now: 2,
-    })
-    await startRetrievalMigrationPhase({
-      id: "migration:encrypt",
-      phase: "encrypt_content",
-      now: 3,
-    })
-    expect(await getDb().retrievalMigrationJournal.get("migration:encrypt")).toMatchObject({
-      watermark: "memory:100",
-      processedCount: 100,
-      status: "running",
-    })
-    await finishRetrievalMigrationPhase({ id: "migration:encrypt", status: "succeeded", now: 4 })
-    await expect(
-      startRetrievalMigrationPhase({ id: "migration:encrypt", phase: "encrypt_content", now: 5 })
-    ).resolves.toMatchObject({ status: "succeeded", watermark: "memory:100" })
   })
 
   it("repairs a missing active pointer and reports both reconciliation directions", async () => {

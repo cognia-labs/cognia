@@ -1,7 +1,7 @@
 //! Wire-shape types for the MCP HTTP server subsystem.
 //!
 //! Field names use camelCase so serde matches the TypeScript-side definitions
-//! in `types/wiki/index.ts` verbatim.
+//! in `types/external-bridge/index.ts` verbatim.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -98,7 +98,7 @@ mod tests {
         let settings = ExternalBridgeSettings {
             enabled: true,
             bearer_token: Some("abc123".to_string()),
-            enabled_scopes: vec!["wiki".to_string()],
+            enabled_scopes: vec!["memory:read".to_string()],
             http_port: Some(47920),
             token_rotated_at: None,
         };

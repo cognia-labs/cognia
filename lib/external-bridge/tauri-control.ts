@@ -16,7 +16,7 @@ import { isTauri, transport } from "@/lib/tauri"
 import { isHeadlessHost } from "@/lib/platform/detect"
 import { isRemoteHostActive } from "@/lib/tauri/transport-routing"
 import { activeHostSupportsFeature } from "@/stores/remote-host/remote-host-store"
-import type { ExternalBridgeSettings } from "@/types/wiki"
+import type { ExternalBridgeSettings } from "@/types/external-bridge"
 
 export interface McpServerStatus {
   running: boolean

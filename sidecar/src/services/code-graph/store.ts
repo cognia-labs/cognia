@@ -1,17 +1,121 @@
-// Store facade — selects the SQLite backend when `better-sqlite3` is available,
-// otherwise the pure-JS in-memory backend. Mirrors the node-pty contract: a
-// lazy require with a clean fallback, so a missing/ABI-mismatched native binary
-// degrades the subsystem (no FTS ranking, no on-disk persistence) instead of
-// crashing the session.
+// Store facade — the code graph's one backend is SQLite (FTS5 ranking and
+// on-disk persistence), through Bun's built-in binding or better-sqlite3.
+// There is no other backend (ADR-0115 §12, D17): a missing binding, or an
+// index that cannot be opened even after one rebuild, makes the code domain
+// unavailable with a reason instead of degrading to a weaker store.
 
+import fs from "node:fs"
 import { createRequire } from "node:module"
 
-import { createMemoryStore } from "./store-memory.ts"
-import type { CodeGraphStore } from "./store-memory.ts"
 import { createSqliteStore } from "./store-sqlite.ts"
 import type { SqliteDatabase, SqliteDatabaseCtor } from "./store-sqlite.ts"
 
 const require = createRequire(import.meta.url)
+
+// The graph model the store persists (the columns of ./schema.sql).
+
+export interface GraphNode {
+  id: string
+  kind: string
+  name: string
+  qualified_name: string
+  file_path: string
+  language: string
+  start_line: number
+  start_col: number
+  end_line: number
+  end_col: number
+  docstring: string | null
+  signature: string | null
+  visibility: string | null
+  is_exported: number
+  is_async: number
+  is_static: number
+  return_type: string | null
+  updated_at: number
+}
+
+export interface GraphEdge {
+  source: string
+  target: string
+  kind: string
+  metadata: string | null
+  line: number | null
+  col: number | null
+  provenance: string
+}
+
+export interface UnresolvedRef {
+  /** Assigned by the store on insert. */
+  id?: number
+  from_node_id: string
+  reference_name: string
+  reference_kind: string
+  line: number | null
+  col: number | null
+  candidates: string | null
+  file_path: string
+  language: string
+}
+
+export interface FileRecord {
+  path: string
+  content_hash: string
+  /** Null only for a file no extractor claims (the column is nullable). */
+  language: string | null
+  size: number
+  modified_at: number
+  indexed_at: number
+  node_count: number
+  errors: string | null
+}
+
+/** One file's extracted graph, replaced as a unit. */
+export interface FileGraph {
+  nodes?: GraphNode[]
+  edges?: GraphEdge[]
+  unresolved?: UnresolvedRef[]
+  file?: FileRecord
+}
+
+export interface StoreStats {
+  fileCount: number
+  nodeCount: number
+  edgeCount: number
+  unresolvedCount: number
+  languages: Record<string, number>
+  binding: "sqlite"
+}
+
+/** The store contract `store.test.ts` runs against the SQLite store. */
+export interface CodeGraphStore {
+  binding: "sqlite"
+  upsertFile(rec: FileRecord): void
+  getFile(path: string): FileRecord | null
+  allFiles(): FileRecord[]
+  deleteFile(path: string): void
+  insertNodes(list: readonly GraphNode[] | null | undefined): void
+  insertEdges(list: readonly GraphEdge[] | null | undefined): void
+  insertUnresolved(list: readonly UnresolvedRef[] | null | undefined): void
+  /**
+   * Transactional per-file replace: drop the file's existing graph, then
+   * insert the new nodes/edges/unresolved and upsert the file record.
+   */
+  replaceFileGraph(filePath: string, graph?: FileGraph): void
+  getNode(idOrQname: string): GraphNode | null
+  nodesByName(name: string): GraphNode[]
+  allNodes(): GraphNode[]
+  searchNodes(query: unknown, opts?: { kind?: string | undefined; limit?: number }): GraphNode[]
+  edgesFrom(id: string, kind?: string): GraphEdge[]
+  edgesTo(id: string, kind?: string): GraphEdge[]
+  allEdges(): GraphEdge[]
+  referenceCandidates(): UnresolvedRef[]
+  replaceResolvedReferences(edges: GraphEdge[], ids: number[]): void
+  unresolvedAll(): UnresolvedRef[]
+  deleteUnresolved(ids: Iterable<number | undefined>): void
+  stats(): StoreStats
+  close(): void
+}
 
 /** Prefer Bun's built-in SQLite, then retain the Node fallback for source hosts. */
 export function loadSqliteBinding({
@@ -47,23 +151,59 @@ export function loadSqliteBinding({
   }
 }
 
+/** Why the code graph cannot run here. */
+export type CodeGraphUnavailableReason = "no-sqlite-binding" | "index-unopenable"
+
+/** The code domain is unavailable; `message` says why, for the tool result. */
+export class CodeGraphUnavailableError extends Error {
+  readonly reason: CodeGraphUnavailableReason
+
+  constructor(reason: CodeGraphUnavailableReason, detail: string) {
+    super(
+      reason === "no-sqlite-binding"
+        ? `code graph unavailable: no SQLite binding (bun:sqlite or better-sqlite3) loads in this runtime`
+        : `code graph unavailable: the index could not be opened even after a rebuild (${detail})`
+    )
+    this.name = "CodeGraphUnavailableError"
+    this.reason = reason
+  }
+}
+
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** The on-disk files one SQLite database occupies in WAL mode. */
+function removeIndexFiles(dbPath: string): void {
+  for (const suffix of ["", "-wal", "-shm"]) fs.rmSync(dbPath + suffix, { force: true })
+}
+
 /**
- * Create a code-graph store. `dbPath` is an on-disk path (or ":memory:");
- * omitting it, or `forceMemory`, gives the in-memory JS store.
+ * Open the code-graph store at `dbPath` (a filesystem path, or ":memory:" for
+ * a store that lives only as long as the process). A corrupt or locked index
+ * file is the cache of a rebuildable graph, so it is deleted and opened once
+ * more; a second failure, or no binding at all, throws
+ * {@link CodeGraphUnavailableError}.
  */
 export function createStore({
   dbPath,
-  forceMemory = false,
-}: { dbPath?: string | undefined; forceMemory?: boolean } = {}): CodeGraphStore {
-  if (!forceMemory && dbPath) {
-    const Database = loadSqliteBinding()
-    if (Database) {
-      try {
-        return createSqliteStore(dbPath, Database)
-      } catch {
-        // Corrupt DB / locked / disk issue → fall through to memory.
-      }
+  loadBinding = loadSqliteBinding,
+}: {
+  dbPath: string
+  loadBinding?: () => SqliteDatabaseCtor | null
+}): CodeGraphStore {
+  const Database = loadBinding()
+  if (!Database) throw new CodeGraphUnavailableError("no-sqlite-binding", "")
+  try {
+    return createSqliteStore(dbPath, Database)
+  } catch (first) {
+    if (dbPath === ":memory:")
+      throw new CodeGraphUnavailableError("index-unopenable", describe(first))
+    try {
+      removeIndexFiles(dbPath)
+      return createSqliteStore(dbPath, Database)
+    } catch (second) {
+      throw new CodeGraphUnavailableError("index-unopenable", describe(second))
     }
   }
-  return createMemoryStore()
 }

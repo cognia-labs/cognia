@@ -51,7 +51,7 @@ describe("MCP persisted operations snapshot", () => {
       {
         id: "inbound",
         ts: 300,
-        tool: "wiki_search",
+        tool: "memory_search",
         scope: "n/a",
         allowed: false,
         latencyMs: 1,

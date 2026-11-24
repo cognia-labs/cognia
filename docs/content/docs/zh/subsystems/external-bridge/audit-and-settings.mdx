@@ -1,25 +1,25 @@
 ---
 title: 审计、存储与设置
-description: audit-log 包装器与 5000 上限的 mcpAuditLog、四张 Dexie v17 表、bearer token 工具，以及驱动整个子系统的设置 UI。
+description: audit-log 包装器与 10,000 行上限的 mcpAuditLog、桥拥有的唯一一张 Dexie 表、bearer token 工具，以及驱动整个子系统的六面板设置 UI。
 ---
 
 # 审计、存储与设置
 
-<Status variant="stable">稳定 · `audit-log.ts` · `lib/db/*` · `components/settings/external-bridge/`</Status>
+<Status variant="stable">稳定 · `audit-log.ts` · `lib/db/mcp-audit-log.ts` · `components/settings/external-bridge/`</Status>
 
 <TLDR>
-  每个权限决策——允许或拒绝——都由 `recordCall`（`audit-log.ts:38`）记入 `mcpAuditLog` 表，该表在同一次写事务内
-  仅保留最新 **5000** 行。bearer token 是 `token.ts:generateToken` 生成的 32 字节十六进制，以常量时间比较。
-  本子系统拥有**四张 Dexie v17 表**（`wikiArticles`、`wikiSections`、`wikiManifest`、`mcpAuditLog`）。设置 UI
-  （`external-bridge-section.tsx`）是含五张卡片的界面——服务器状态 + token、scope 开关（遍历全部 13 个 scope）、wiki 重建卡、
-  IDE 设置片段，以及实时审计日志查看器——由 `settings.externalBridge` 下约 138 个 i18n 键支撑。
+  每个权限决策——允许或拒绝——都由 `recordCall`（`audit-log.ts:44`）记入 `mcpAuditLog` 表，该表让行在 30 天后过期，并在同一次写事务内
+  仅保留最新 **10,000** 行。bearer token 是 `token.ts:generateToken` 生成的 32 字节十六进制，以常量时间比较。
+  本子系统拥有**一张 Dexie 表**，即 `mcpAuditLog`（声明于冻结的 `SCHEMA_V240` 基线，并沿用到 schema v263）。设置 UI
+  （`external-bridge-section.tsx`）是主从结构，含六个面板——服务器与 token、权限 scope（全部 23 个，按命名空间分组）、工作区访问、
+  入站审核、客户端设置，以及可过滤的审计日志——文案位于 `settings.externalBridge` i18n 命名空间。
 </TLDR>
 
 ## 审计日志
 
 `recordCall` 是每个 tool/resource 路径都调用的轻量策略包装器。它打时间戳、把门结果映射成行，且**绝不抛出**——Dexie 失败被记录并吞掉，使审计无法弄坏一次正常调用：
 
-```ts title="lib/external-bridge/audit-log.ts:40"
+```ts title="lib/external-bridge/audit-log.ts:46"
 const row = await appendMcpAuditLog({
   ts: Date.now(),
   tool: input.tool,
@@ -27,19 +27,23 @@ const row = await appendMcpAuditLog({
   allowed: input.check.allowed,
   latencyMs: input.latencyMs,
   reason: input.check.allowed ? undefined : input.check.reason,
-  errorMessage: input.errorMessage,                    // 允许但 handler 抛出时设置
+  errorCode: input.errorCode,                          // handler 抛出时的有界错误码
+  direction: "inbound", phase: "call", executionSurface: "bridge",
+  decision: input.check.allowed ? "allow" : "deny",
+  durationMs: input.latencyMs,
 })
 ```
 
-`appendMcpAuditLog`（`lib/db/mcp-audit-log.ts:27`）把插入**和**剪枝包进单次事务：
+`appendMcpAuditLog`（`lib/db/mcp-audit-log.ts:28`）把插入**和**剪枝包进单次事务：
 
 ```ts title="lib/db/mcp-audit-log.ts"
-const AUDIT_CAP = 5000
-// 在一次 rw 事务内：add(row) → pruneOldest(AUDIT_CAP)
+const AUDIT_CAP = 10_000
+const AUDIT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+// 在一次 rw 事务内：add(row) → 删除超出保留期的行 → pruneOldest(AUDIT_CAP)
 // pruneOldest 按 ts 删除（total − keep）个最旧行
 ```
 
-`McpAuditLogRow` = `{ id, ts, tool, scope, allowed, latencyMs, reason?, errorMessage? }`。`listMcpAuditLog` 按最新优先返回，可选 `{ tool, deniedOnly, limit }` 过滤；`clearMcpAuditLog` 清空它。`scope` 对协议级方法为 `"n/a"`。
+`McpAuditLogRow`（`packages/plugin-contract/src/types/external-bridge/index.ts:252`）携带 `{ id, ts, tool, scope, allowed, latencyMs, reason? }`，外加出站/入站共用的字段（`direction`、`phase`、`serverId`、`decision`、有界的 `errorCode`、可选的审计 `projection`）。新行不再持久化原始异常文本。`listMcpAuditLog` 按最新优先返回，可选 `{ tool, deniedOnly, limit }` 过滤；`clearMcpAuditLog` 清空它。`scope` 对协议级方法为 `"n/a"`。
 
 ## bearer token 工具
 
@@ -54,57 +58,54 @@ const AUDIT_CAP = 5000
 
 token 在前端用 `crypto.getRandomValues` 生成，以明文存于 IndexedDB（可接受，因为 IndexedDB 已是用户本地隔离；待桥支持远程访问时再议）。轮换会整体覆盖它并打上 `tokenRotatedAt`。
 
-## Dexie v17 表
+## `mcpAuditLog` 表
 
-四张表，全在 `lib/db/schema.ts` 的 `version(17)` 声明（数据库今日在 v70；这些表是纯新增，自此未变）：
+桥唯一的持久化表，声明于冻结的 `SCHEMA_V240` 基线（`lib/db/schema.ts:499`），`CURRENT_SCHEMA`（schema v263）在其之上构建：
 
-```ts title="lib/db/schema.ts:861 (v17.stores)"
-wikiArticles: "&id, &slug, scope, module, pageRank, generatedAt, [scope+module]",
-wikiSections: "&id, articleId, [articleId+sectionIndex]",
-wikiManifest: "&scope, lastBuildAt",
-mcpAuditLog:  "&id, ts, tool, allowed, [tool+ts]",
+```ts title="lib/db/schema.ts:499"
+mcpAuditLog: "&id, ts, tool, allowed, [tool+ts]",
 ```
 
 | 表 | 键 / 索引 | 用途 | CRUD |
 | --- | --- | --- | --- |
-| `wikiArticles` | `&id` · `&slug` · `[scope+module]` · `pageRank` | 每模块一行：Markdown + embedding + sourceRefs + fileHashes | `lib/db/wiki-articles.ts` |
-| `wikiSections` | `&id` · `articleId` · `[articleId+sectionIndex]` | 供 `rag_search` 的以标题为根的段落 | `lib/db/wiki-sections.ts` |
-| `wikiManifest` | `&scope` · `lastBuildAt` | 每 scope 的 Merkle 映射 + 构建元数据 | `lib/db/wiki-manifest.ts` |
-| `mcpAuditLog` | `&id` · `ts` · `tool` · `[tool+ts]` | 每次 MCP 调用一行，上限 5000 | `lib/db/mcp-audit-log.ts` |
+| `mcpAuditLog` | `&id` · `ts` · `tool` · `allowed` · `[tool+ts]` | 每次 MCP 调用一行，上限 10,000 行 / 30 天 | `lib/db/mcp-audit-log.ts` |
 
-`wikiArticles` 拥有**级联删除**：`deleteWikiArticle`（`wiki-articles.ts:103`）和 `deleteAllWikiArticlesForScope` 都在事务内清掉文章的 `wikiSections`，以唯一 `&slug` 为键，使重建干净地替换旧行。
+Code Wiki 的几张表（`wikiArticles`、`wikiSections`、`wikiManifest`）已在 schema v263 随 Code Wiki 一起删除
+（[ADR-0115 §12](../../adr/0115-unified-memory-rag-infrastructure)）。入站提交位于另一张 `inboundDrafts` 表，由入站审核流程拥有。
 
 ## 设置 UI
 
-`components/settings/external-bridge/external-bridge-section.tsx`（约 598 行）挂载五张卡：
+`components/settings/external-bridge/external-bridge-section.tsx` 是主从结构。导航（`nav-config.ts:BRIDGE_NAV_GROUPS`）有三个分组、六个面板，由 `bridgePanel` 查询参数选择：
 
 ```mermaid
 flowchart TB
-  Sec["ExternalBridgeSection"] --> SS["ServerStatusCard<br/>主开关 · token 显示/复制/轮换 · 状态徽标"]
-  Sec --> SC["ScopeTogglesCard<br/>遍历 ALL_BRIDGE_SCOPES（13）· user-repo 禁用"]
-  Sec --> WR["WikiRebuildCard<br/>manifest 状态 · 重建 · 排期"]
-  Sec --> SI["SetupInstructionsCard<br/>IDE 配置片段（Claude Desktop · Cursor · Goose）"]
-  Sec --> AL["AuditLogCard<br/>最新 50 行 mcpAuditLog · 清空"]
+  Sec["ExternalBridgeSection"] --> G1["serviceGroup"]
+  Sec --> G2["contentGroup"]
+  Sec --> G3["accessGroup"]
+  G1 --> SV["server<br/>主开关 · token 显示/复制/轮换 · 端口 · 状态"]
+  G1 --> SC["scopes<br/>ALL_BRIDGE_SCOPES（23），按命名空间分组"]
+  G1 --> WS["workspace<br/>每个客户端可访问哪些工作区根目录"]
+  G2 --> IN["inbound<br/>inboundDrafts 审核队列"]
+  G3 --> SU["setup<br/>IDE 配置片段（Claude Desktop · Cursor · Goose）"]
+  G3 --> AU["audit<br/>mcpAuditLog 查看器 · 过滤 · 清空"]
 
   classDef n fill:#1e293b,stroke:#475569,color:#e2e8f0
-  class Sec,SS,SC,WR,SI,AL n
+  class Sec,G1,G2,G3,SV,SC,WS,IN,SU,AU n
 ```
 
-- **ServerStatusCard** —— 切换 `externalBridge.enabled`；启用时解析 sidecar 路径（`~/.cognia/cognia-mcp.js`）并调用 `startMcpServer(...)`，禁用时 `stopMcpServer()`。显示 / 复制 / 轮换 bearer token（`generateToken` +`tokenRotatedAt`）并渲染 live/idle/web 徽标。
-- **ScopeTogglesCard** —— 遍历 `ALL_BRIDGE_SCOPES`，为每个 scope 渲染一个带 i18n 描述（`scopeDescriptions.<scope>`）的开关；两个 `user-repo` scope 被禁用（`PHASE_1_DISABLED_SCOPES`，`external-bridge-section.tsx:72`）。变更时持久化 `enabledScopes`。
-- **AuditLogCard** —— `useLiveQuery(listMcpAuditLog({ limit: 50 }))` 渲染最新 50 次调用，带一个接到 `clearMcpAuditLog` 的清空确认对话框。
+- **服务器与 token** —— 切换 `externalBridge.enabled`；启用时解析 sidecar 路径并调用 `startMcpServer(...)`，禁用时 `stopMcpServer()`。显示 / 复制 / 轮换 bearer token（`generateToken` + `tokenRotatedAt`）、编辑 HTTP 端口，并渲染 live/idle/web 徽标。
+- **权限 scope** —— `groupBridgeScopes` 按命名空间前缀把 `ALL_BRIDGE_SCOPES` 分为 13 组（`runtime`、`memory`、`agent`、`workflow`、`browser`、`workspace`、`git`、`shell`、`inbox`、`plugin`、`mcp`、`inbound`、`usage`），每个 scope 一个带 i18n 描述的开关。即使某个 scope 只加进了类型而没加进分组，它也会渲染在已知分组之后。变更时持久化 `enabledScopes`。
+- **工作区访问**（ADR-0203）—— `workspace:*`、`git:read` 与 `shell:run` 这几个 scope 决定客户端能做什么；本面板决定在哪里做，即为每个客户端授予稳定的工作区根目录 id。
+- **入站审核** —— `inboundDrafts` 的运维审核队列；外部文本作为纯文本围栏展示，绝不渲染为 Markdown。
+- **客户端设置** —— 可直接粘贴的 MCP 配置，经与启动路径相同的 Rust 解析器得出。
+- **审计日志** —— `useLiveQuery(listMcpAuditLog(...))`，带工具过滤、仅看被拒绝开关、50 / 100 / 250 的行数上限，以及接到 `clearMcpAuditLog` 的清空确认对话框。
 
-### wiki 重建卡
-
-`wiki-rebuild-card.tsx`（约 361 行）显示当前 `wikiManifest`（scope、lastBuild、articleCount、generator）、一个 force-rebuild 开关、排期子表单（off / daily / weekly / custom cron + force），以及结果框（added / changed /removed / unchanged / errors）。`onRebuild` 调用 `runWikiRebuild({ force })`；`onSaveSchedule` 把 `wikiSchedule` 合并进设置后调用 `syncWikiCronToScheduler(schedule)`（见 [Wiki 生成器 → 排期重建](./wiki-generator#排期重建)）。
-
-所有面向用户的字符串位于 `settings.externalBridge` i18n 命名空间下（约 138 个键，跨 `wikiIndex`、`server`、`scopes`/`scopeDescriptions`、`setup`、`audit`），en.json 与 zh-CN.json 各一份。
+「Wiki 维护」面板（manifest 状态、重建、排期）和 `user-repo` scope 上的「规划中」徽标已随 Code Wiki 移除。所有面向用户的字符串位于 `settings.externalBridge` i18n 命名空间下，`en` 与 `zh-CN` 各一份。
 
 ## 相关
 
 <Cards>
   <Card title="权限模型" href="./permission-model" description="这些开关编辑的 scope 白名单，以及产出每条审计行的门。" />
-  <Card title="Wiki 生成器" href="./wiki-generator" description="重建卡驱动的流水线及其写入的表。" />
-  <Card title="传输" href="./transports" description="服务器状态卡调用的 startMcpServer / 生命周期。" />
-  <Card title="存储" href="../../data/storage" description="四张桥表所在的完整 Dexie schema。" />
+  <Card title="传输" href="./transports" description="服务器面板调用的 startMcpServer / 生命周期。" />
+  <Card title="存储" href="../../data/storage" description="承载 mcpAuditLog 表的 Dexie schema。" />
 </Cards>

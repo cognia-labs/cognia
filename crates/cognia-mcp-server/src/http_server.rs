@@ -554,7 +554,7 @@ mod tests {
         let store = ClientVerifierStore::from_clients(&[ClientVerifier {
             client_id: "expired-client".into(),
             verifier: hex::encode(Sha256::digest(token.as_bytes())),
-            scopes: vec!["wiki:cognia".into()],
+            scopes: vec!["memory:read".into()],
             expires_at: Some(unix_time_ms().saturating_sub(1)),
         }])
         .unwrap();
@@ -566,7 +566,7 @@ mod tests {
     fn server_stamps_client_identity_and_overwrites_untrusted_scopes() {
         let authorization = ClientAuthorization {
             client_id: "client-a".into(),
-            scopes: Some(vec!["wiki:cognia".into()]),
+            scopes: Some(vec!["memory:read".into()]),
         };
         let stamped = stamp_client_authorization(
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"cogniaBridgeScopes":["memory:write"]}}}"#,
@@ -577,7 +577,7 @@ mod tests {
         assert_eq!(value["params"]["_meta"]["cogniaBridgeClientId"], "client-a");
         assert_eq!(
             value["params"]["_meta"]["cogniaBridgeScopes"],
-            json!(["wiki:cognia"])
+            json!(["memory:read"])
         );
     }
 

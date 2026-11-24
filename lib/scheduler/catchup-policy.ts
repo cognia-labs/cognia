@@ -14,7 +14,7 @@
  * - A daily digest the operator expects in a chat window IS the deliverable. A
  *   brain restarted at 09:00:30 must still post the 09:00 digest — but posting
  *   yesterday's at noon is noise, hence a bounded grace window.
- * - A state-rebuilding job (backup, wiki index, radar report) loses real work when
+ * - A state-rebuilding job (backup, radar report) loses real work when
  *   a slot is dropped, so missed slots are replayed.
  *
  * ## The semantics these values have to work around
@@ -105,8 +105,6 @@ const TIER_BY_TYPE: Partial<Record<ScheduledTaskType, CatchupTier>> = {
 
   // State-rebuilding work: a dropped slot is lost work.
   backup: "all",
-  "wiki-rebuild": "all",
-  "wiki-lint": "all",
   "radar-report": "all",
   twin: "all",
 }

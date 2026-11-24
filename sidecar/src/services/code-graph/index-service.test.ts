@@ -19,8 +19,8 @@ test("explicit indexing workers are lazy, shared across sessions and preserve qu
     "run.ts": "import {format} from './format'; export function run() { return format('x'); }",
   })
   const secondRoot = await tmpRepo({ "other.py": "def other():\n    return 1\n" })
-  const first = createIndexService({ root: firstRoot, forceMemory: true, extractionWorkers: 2 })
-  const second = createIndexService({ root: secondRoot, forceMemory: true, extractionWorkers: 2 })
+  const first = createIndexService({ root: firstRoot, dbPath: ":memory:", extractionWorkers: 2 })
+  const second = createIndexService({ root: secondRoot, dbPath: ":memory:", extractionWorkers: 2 })
   try {
     assert.equal(workers.length, 0)
     await Promise.all([first.ensureIndexed(), second.ensureIndexed()])
@@ -59,8 +59,8 @@ for (const [runtime, executable] of [
       const normalize=value=>JSON.parse(JSON.stringify(value),(key,v)=>["updated_at","indexed_at","modified_at","root"].includes(key)?undefined:v);
       let clock=10000,created=0;
       const observe=()=>created++;process.on("worker",observe);
-      const serial=createIndexService({root,forceMemory:true,extractionWorkers:0,now:()=>clock});
-      const parallel=createIndexService({root,forceMemory:true,extractionWorkers:2,now:()=>clock});
+      const serial=createIndexService({root,dbPath:":memory:",extractionWorkers:0,now:()=>clock});
+      const parallel=createIndexService({root,dbPath:":memory:",extractionWorkers:2,now:()=>clock});
       const snapshot=svc=>({status:normalize(svc.status()),files:normalize(svc.files()),queries:["first","second","View","rust_fn","python_fn","changed"].map(q=>svc.search(q).map(n=>({node:normalize(n),snippet:svc.snippetFor(n),calls:normalize(svc.callees(n.id)),callers:normalize(svc.callers(n.id))})))});
       try {
         await serial.ensureIndexed();assert.equal(created,0);
@@ -70,7 +70,7 @@ for (const [runtime, executable] of [
       } finally {serial.dispose();parallel.dispose();process.off("worker",observe)}
       let attempted=0;
       const crash=w=>{attempted++;if(attempted===1)void w.terminate()};process.on("worker",crash);
-      const fallback=createIndexService({root,forceMemory:true,extractionWorkers:2,now:()=>clock});
+      const fallback=createIndexService({root,dbPath:":memory:",extractionWorkers:2,now:()=>clock});
       try {
         await fallback.ensureIndexed();assert.ok(fallback.search("changed").length);assert.equal(attempted,2);
         clock+=5000;await fs.writeFile(path.join(root,"a.ts"),"export function afterCrash(){}");await fallback.syncStale();
@@ -179,7 +179,7 @@ test("watcher updates preserve ignore and symlink admission and react to ignore 
     "visible.ts": "export function visibleBefore() {}",
   })
   const outside = await tmpRepo({ "external.ts": "export function externalSymbol() {}" })
-  const index = createIndexService({ root, watch: true, forceMemory: true, now: () => 1000 })
+  const index = createIndexService({ root, watch: true, dbPath: ":memory:", now: () => 1000 })
   async function waitForSync(predicate: () => boolean) {
     for (let attempt = 0; attempt < 100; attempt++) {
       await delay(25)
@@ -217,7 +217,7 @@ test("watcher updates preserve ignore and symlink admission and react to ignore 
 
 test("snippets never combine indexed locations with a different file generation", async () => {
   const root = await tmpRepo({ "a.ts": "export function oldSymbol() {}\n" })
-  const index = createIndexService({ root, forceMemory: true, now: () => 1000 })
+  const index = createIndexService({ root, dbPath: ":memory:", now: () => 1000 })
   try {
     await index.ensureIndexed()
     const old = index.search("oldSymbol")[0]!
@@ -236,7 +236,7 @@ test("snippets never combine indexed locations with a different file generation"
 test("files that grow past the index limit no longer expose stale symbols", async () => {
   const root = await tmpRepo({ "a.ts": "export function before() {}" })
   let now = 0
-  const index = createIndexService({ root, forceMemory: true, now: () => now })
+  const index = createIndexService({ root, dbPath: ":memory:", now: () => now })
   try {
     await index.ensureIndexed()
     await fsp.writeFile(path.join(root, "a.ts"), "x".repeat(5 * 1024 * 1024 + 1))
@@ -256,7 +256,7 @@ test("ensureIndexed builds the graph; status/search/context/callers work", async
     "src/app.ts": `import { format } from "./fmt";\nexport function run(x: string) { return format(x); }\n`,
     "README.md": "# ignored\n",
   })
-  const svc = createIndexService({ root, forceMemory: true })
+  const svc = createIndexService({ root, dbPath: ":memory:" })
   try {
     await svc.ensureIndexed()
     const st = svc.status()
@@ -317,7 +317,7 @@ test("Bun.file and Bun.CryptoHasher drive source hashing when available", async 
       }
     },
   }
-  const svc = createIndexService({ root, forceMemory: true, bunRuntime })
+  const svc = createIndexService({ root, dbPath: ":memory:", bunRuntime })
   try {
     await svc.ensureIndexed()
     assert.ok(svc.search("nativeHash").length >= 1)
@@ -341,7 +341,7 @@ test("partial Bun hashing capabilities fall back to Node file IO and crypto", as
       throw new Error("partial Bun.file must not be selected")
     },
   }
-  const svc = createIndexService({ root, forceMemory: true, bunRuntime: partialBun })
+  const svc = createIndexService({ root, dbPath: ":memory:", bunRuntime: partialBun })
   try {
     await svc.ensureIndexed()
     assert.ok(svc.search("portableHash").length >= 1)
@@ -354,7 +354,7 @@ test("syncStale picks up a content change and re-resolves", async () => {
   const root = await tmpRepo({
     "a.ts": `export function alpha() { return 1; }\n`,
   })
-  const svc = createIndexService({ root, forceMemory: true, now: makeClock() })
+  const svc = createIndexService({ root, dbPath: ":memory:", now: makeClock() })
   try {
     await svc.ensureIndexed()
     assert.equal(svc.search("beta").length, 0)
@@ -374,7 +374,7 @@ test("a deleted file is dropped from the index", async () => {
     "keep.ts": `export function keep() {}\n`,
     "gone.ts": `export function gone() {}\n`,
   })
-  const svc = createIndexService({ root, forceMemory: true, now: makeClock() })
+  const svc = createIndexService({ root, dbPath: ":memory:", now: makeClock() })
   try {
     await svc.ensureIndexed()
     assert.equal(svc.status().fileCount, 2)
@@ -391,21 +391,69 @@ test("persists to a real .cognia/codegraph.db across service instances (sqlite)"
   const root = await tmpRepo({ "x.ts": `export function persisted() {}\n` })
   const svc1 = createIndexService({ root })
   await svc1.ensureIndexed()
-  const binding = svc1.status().binding
+  assert.equal(svc1.status().binding, "sqlite")
   svc1.dispose()
-  // The db file should exist when sqlite is the backend.
-  if (binding === "sqlite") {
-    assert.ok(fs.existsSync(path.join(root, ".cognia", "codegraph.db")))
-    const svc2 = createIndexService({ root })
-    await svc2.ensureIndexed()
-    assert.ok(svc2.search("persisted").length >= 1)
-    svc2.dispose()
+  assert.ok(fs.existsSync(path.join(root, ".cognia", "codegraph.db")))
+  const svc2 = createIndexService({ root })
+  await svc2.ensureIndexed()
+  assert.ok(svc2.search("persisted").length >= 1)
+  svc2.dispose()
+})
+
+test("a corrupt index file is deleted and rebuilt once (D17)", async () => {
+  const root = await tmpRepo({
+    "x.ts": `export function rebuilt() {}\n`,
+    ".cognia/codegraph.db": "this is not a sqlite database, it is a corrupt cache file",
+  })
+  const svc = createIndexService({ root })
+  try {
+    await svc.ensureIndexed()
+    assert.equal(svc.status().binding, "sqlite")
+    assert.equal(svc.status().unavailable, undefined)
+    assert.ok(svc.search("rebuilt").length >= 1)
+  } finally {
+    svc.dispose()
+  }
+  const reopened = createIndexService({ root })
+  try {
+    await reopened.ensureIndexed()
+    assert.ok(reopened.search("rebuilt").length >= 1, "the rebuilt index persists")
+  } finally {
+    reopened.dispose()
+  }
+})
+
+test("an index that cannot open after the rebuild makes the code domain unavailable (D17)", async () => {
+  const root = await tmpRepo({ "x.ts": `export function unreachable() {}\n` })
+  // A directory where the index file belongs: SQLite cannot open it, and the
+  // rebuild cannot delete it, so the second attempt fails too.
+  const dbPath = path.join(root, ".cognia", "codegraph.db")
+  await fsp.mkdir(dbPath, { recursive: true })
+  const svc = createIndexService({ root, dbPath })
+  try {
+    const first = await svc.ensureIndexed().then(
+      () => null,
+      (error: unknown) => error
+    )
+    assert.ok(first instanceof Error)
+    assert.match(first.message, /code graph unavailable: the index could not be opened/)
+    assert.equal((first as { reason?: string }).reason, "index-unopenable")
+    assert.match(svc.status().unavailable ?? "", /code graph unavailable/)
+    // Later queries report the same reason without another rebuild.
+    const second = await svc.ensureIndexed().then(
+      () => null,
+      (error: unknown) => error
+    )
+    assert.equal(second, first)
+    assert.ok(fs.statSync(dbPath).isDirectory())
+  } finally {
+    svc.dispose()
   }
 })
 
 test("stalenessBanner is empty when current", async () => {
   const root = await tmpRepo({ "a.ts": `export function a() {}\n` })
-  const svc = createIndexService({ root, forceMemory: true })
+  const svc = createIndexService({ root, dbPath: ":memory:" })
   try {
     await svc.ensureIndexed()
     assert.equal(svc.stalenessBanner(), "")

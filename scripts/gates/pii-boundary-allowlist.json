@@ -163,34 +163,10 @@
     "protection": "Owning feature gates derived local data before calling the package."
   },
   {
-    "file": "packages/rag/src/contextual-retrieval.ts",
-    "boundaries": ["ai"],
-    "reason": "Reusable RAG primitive receives caller-prepared text.",
-    "protection": "Owning feature gates derived local data before calling the package."
-  },
-  {
-    "file": "packages/rag/src/find-relevant.ts",
-    "boundaries": ["ai", "@cognia/provider-embedding/embedding"],
-    "reason": "Reusable RAG primitive receives caller-prepared text.",
-    "protection": "Owning feature gates derived local data before calling the package."
-  },
-  {
     "file": "packages/rag/src/query-expansion.ts",
     "boundaries": ["ai"],
     "reason": "Query expansion operates on an intentional search query.",
     "protection": "User-authored query; derived query sources require caller-side gating."
-  },
-  {
-    "file": "packages/rag/src/rag-evaluator.ts",
-    "boundaries": ["ai"],
-    "reason": "Offline/evaluation primitive receives explicit evaluation data.",
-    "protection": "Not an application-derived automatic send path."
-  },
-  {
-    "file": "packages/rag/src/rag-pipeline.ts",
-    "boundaries": ["@cognia/provider-embedding/embedding"],
-    "reason": "Reusable RAG pipeline receives caller-prepared text.",
-    "protection": "Owning feature gates derived local data before calling the package."
   },
   {
     "file": "packages/rag/src/reranker.ts",
@@ -203,12 +179,6 @@
     "boundaries": ["ai"],
     "reason": "Reusable grader receives caller-prepared documents.",
     "protection": "Owning feature gates derived local data before calling the package."
-  },
-  {
-    "file": "packages/rag/src/tool-utils.ts",
-    "boundaries": ["ai"],
-    "reason": "Imports AI SDK tool helpers, not a model send.",
-    "protection": "No outbound model payload is emitted here."
   },
   {
     "file": "packages/vector/src/embedding.ts",

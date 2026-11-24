@@ -99,7 +99,7 @@ test("usage and tracker wrappers forward their arguments to the host", async () 
 // The host bridge plugin points every import of these modules at this shim
 // (scripts/build/lib/mcp-host-bridge.mjs), so a value import the shim does not
 // export breaks the sidecar and CLI bundles at build time.
-const BRIDGED_DB_MODULES = ["@/lib/db/skills", "@/lib/db/characters", "@/lib/db/wiki-articles"]
+const BRIDGED_DB_MODULES = ["@/lib/db/skills", "@/lib/db/characters"]
 
 function valueImports(source, specifier) {
   const names = []

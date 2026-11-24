@@ -33,10 +33,10 @@ export const WithAuditLog: Story = {
   beforeEach: async () => {
     await seedDb(async (db) => {
       await db.mcpAuditLog.bulkPut([
-        makeMcpAuditRow({ tool: "wiki_search", allowed: true, latencyMs: 28 }),
+        makeMcpAuditRow({ tool: "memory_search", allowed: true, latencyMs: 28 }),
         makeMcpAuditRow({ tool: "tools/list", scope: "n/a", allowed: true, latencyMs: 9 }),
         makeMcpAuditRow({
-          tool: "wiki_write",
+          tool: "memory_store",
           allowed: false,
           latencyMs: 4,
           reason: "scope OFF",

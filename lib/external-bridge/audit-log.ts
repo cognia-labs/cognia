@@ -10,13 +10,13 @@
  * failure can't ever break a successful MCP response.
  */
 
-import type { BridgeScope, McpAuditLogRow } from "@/types/wiki"
+import type { BridgeScope, McpAuditLogRow } from "@/types/external-bridge"
 import { appendMcpAuditLog } from "@/lib/db/mcp-audit-log"
 import type { AuditProjection } from "./audit-projection"
 import type { ScopeCheckResult } from "./types"
 
 export interface RecordCallInput {
-  /** Tool / method name, e.g. "wiki_search" / "tools/list". */
+  /** Tool / method name, e.g. "memory_search" / "tools/list". */
   tool: string
   /**
    * Scope checked for this call, or "n/a" for protocol-level methods that

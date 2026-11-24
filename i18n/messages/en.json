@@ -10122,12 +10122,6 @@
       "plan": {
         "title": "Plan"
       },
-      "ragSearch": {
-        "hitCount": "{count, plural, one {# chunk} other {# chunks}}",
-        "noMatches": "No matching knowledge found",
-        "scoreLabel": "Similarity score {score}",
-        "title": "Knowledge search"
-      },
       "read": {
         "title": "Read"
       },
@@ -10148,14 +10142,6 @@
         "empty": "No content returned"
       },
       "webSearch": {
-        "noResults": "No results"
-      },
-      "wikiRead": {
-        "hideBody": "Hide body",
-        "noContent": "No content",
-        "showBody": "Show body"
-      },
-      "wikiSearch": {
         "noResults": "No results"
       },
       "write": {
@@ -11243,12 +11229,10 @@
         "plan": "Plan",
         "query": "Query",
         "read": "Read",
-        "recall": "Recall",
         "search": "Search",
         "task": "Task",
         "think": "Think",
         "video": "Video",
-        "wiki": "Wiki",
         "workflow": "Workflow",
         "write": "Write"
       }
@@ -28137,7 +28121,7 @@
       "auditEmpty": "No MCP calls recorded yet.",
       "auditSubtitle": "Every request that flows through the External Bridge is logged here.",
       "auditTitle": "Recent MCP calls",
-      "bridgeSubtitle": "Cognia's own MCP server that exposes your wiki and runtime to external agents.",
+      "bridgeSubtitle": "Cognia's own MCP server that lets external agents reach the parts of Cognia you grant, one scope at a time.",
       "bridgeTitle": "External Bridge server",
       "clearLog": "Clear log",
       "cleared": "Audit log cleared.",
@@ -45144,8 +45128,6 @@
       "sync": "Data Sync",
       "test": "Test / Health Check",
       "twin": "Employee Twin",
-      "wiki-lint": "Wiki Lint",
-      "wiki-rebuild": "Wiki Rebuild",
       "workflow": "Workflow"
     },
     "tasks": "Tasks",
@@ -53446,7 +53428,7 @@
       "desktop": "Tauri-only window, autostart and tray behavior.",
       "diagnostics": "Crash logs, recent errors, and native logging diagnostics with export bundles.",
       "discover": "Pin, reorder, or hide the Discover categories.",
-      "externalBridge": "MCP server that exposes Cognia's wiki, RAG, and runtime entities to external coding agents (Claude Code, Cursor, Cline). Opt-in per scope.",
+      "externalBridge": "MCP server that exposes Cognia's memory, issues, workspace files and runtime entities to external coding agents (Claude Code, Cursor, Cline). Opt-in per scope.",
       "externalServices": "Connect SaaS, websites, APIs, MCP servers, and local apps through one governed service catalog.",
       "fleet": "Monitor and control coding agents launched anywhere on this machine (Claude Code, Codex, OpenCode), the Dynamic-Island overlay, and recent-session history.",
       "gateway": "Local OpenAI- and Anthropic-compatible endpoint that lets external tools (Claude Code, any OpenAI client) borrow your providers, routing, and credentials.",
@@ -53877,10 +53859,6 @@
             "description": "Config snippets for MCP clients",
             "label": "Client setup"
           },
-          "wiki": {
-            "description": "Rebuild and lint schedules",
-            "label": "Wiki maintenance"
-          },
           "workspace": {
             "description": "Which roots each client may reach",
             "label": "Workspace access"
@@ -53903,9 +53881,6 @@
         "memory:read": "⚠ Lets external agents search and list what the assistant remembers about you — distilled personal facts, same sensitivity tier as twin retrieval. Default OFF.",
         "memory:write": "⚠ Lets external agents store, update, and forget long-term memories. Writes are PII-screened, tagged as external, and can never change the assistant's working instructions. Default OFF.",
         "plugin:tools": "⚠ Lets external agents invoke your plugin-registered tools. The plugin's own consent gate + ownership check still apply per call. Default OFF.",
-        "rag:cognia": "Code-level retrieval over Cognia source.",
-        "rag:twin": "⚠ Retrieval over your digital twin's chunks (personal documents / chat / code). Default OFF.",
-        "rag:user-repo": "Retrieval over user-supplied repos. Phase 3 — disabled.",
         "runtime:agent-teams": "Exposes agent-team definitions.",
         "runtime:characters": "⚠ Exposes character configs (may contain personal prompts).",
         "runtime:plugins": "Exposes the list and metadata of installed plugins.",
@@ -53913,14 +53888,12 @@
         "runtime:twins": "⚠ Exposes Twin profiles. PII redaction has run, but review before enabling.",
         "shell:run": "Lets external agents run shell commands in granted roots as background jobs they can read and stop. Dangerous commands are refused; risky ones, and ones naming a credential file, ask you every time. Commands run with your own account's permissions, so grant this only to agents you trust. Default OFF.",
         "usage:read": "Lets external agents read your own spend, session efficiency metrics, and the local optimizer's findings. Read-only: it cannot change a setting or apply a fix, and session ids are pseudonymized. Default OFF.",
-        "wiki:cognia": "Public Cognia code wiki — safe to expose.",
-        "wiki:user-repo": "Wiki for user-supplied repos. Phase 3 — disabled in Phase 1.",
         "workflow:run": "⚠ Lists and runs active immutable workflow deployments, reads their durable events, and can cancel runs. Default OFF.",
         "workspace:read": "Lets external agents list, read and search files in the workspace roots you grant them under Workspace access. Credential files (.env, keys, .ssh, …) and .git internals are always refused, and personal data in file content is redacted. Default OFF.",
         "workspace:write": "Lets external agents write, edit, move and delete files in the workspace roots you grant them. Credential paths are refused, and you approve every delete in the app. Default OFF."
       },
       "scopes": {
-        "description": "Each scope is opt-in. Default install ships with only the public-code wiki scopes enabled.",
+        "description": "Each scope is opt-in. A default install grants none.",
         "grantedCount": "{granted}/{total} granted",
         "groups": {
           "agent": "Agents",
@@ -53931,16 +53904,12 @@
           "mcp": "Computer use",
           "memory": "Memory",
           "plugin": "Plugins",
-          "rag": "Retrieval",
           "runtime": "Runtime",
           "shell": "Shell",
           "usage": "Usage",
-          "wiki": "Wiki",
           "workflow": "Workflows",
           "workspace": "Workspace files"
         },
-        "plannedBadge": "Planned",
-        "plannedReason": "Deferred past Phase 1: user-repository access needs per-repository consent, which does not exist yet. The scope stays in the API so handlers keep compiling, but it cannot be granted.",
         "title": "Permission scopes",
         "toggleAria": "Toggle {scope}"
       },
@@ -54005,98 +53974,6 @@
         }
       },
       "title": "External Bridge",
-      "wikiIndex": {
-        "articleCount": "Articles",
-        "description": "Index the Cognia codebase so external agents can query it via MCP.",
-        "descriptionWeb": "Wiki rebuild requires the Tauri desktop app.",
-        "errorListSummary": "{count, plural, one {# error} other {# errors}}",
-        "forceRebuild": "Full rebuild",
-        "forceRebuildAria": "Toggle full rebuild",
-        "forceRebuildDesc": "Ignore cached hashes — re-process every file.",
-        "generator": "Generator",
-        "lastBuild": "Last build",
-        "never": "Never",
-        "noApiKeyError": "No LLM API key configured. Add one in Settings → Providers.",
-        "rebuildAria": "Rebuild the Cognia wiki",
-        "rebuildCancel": "Cancel",
-        "rebuildConfirmCommonHint": "This may take several minutes and consume LLM API quota.",
-        "rebuildConfirmDesc": "This will index changed files since the last build. Only modified modules will be re-processed.",
-        "rebuildConfirmDescForce": "This will re-index the entire codebase from scratch. All existing articles will be replaced.",
-        "rebuildConfirmTitle": "Rebuild Wiki?",
-        "rebuildResult": "Last result ({duration})",
-        "rebuildWiki": "Rebuild",
-        "rebuilding": "Indexing…",
-        "resultAdded": "added",
-        "resultChanged": "changed",
-        "resultErrors": "errors",
-        "resultRemoved": "removed",
-        "resultUnchanged": "unchanged",
-        "scheduleAction": {
-          "created": "Wiki rebuild schedule created.",
-          "updated": "Wiki rebuild schedule updated."
-        },
-        "scheduleCleared": "Wiki rebuild schedule cleared.",
-        "scheduleCustomCronLabel": "Cron expression",
-        "scheduleForceAria": "Toggle full-rebuild flag on scheduled fires",
-        "scheduleForceLabel": "Full rebuild on each fire",
-        "scheduleHelp": "Automatic rebuilds run via the desktop scheduler. Daily runs at 03:00 local; Weekly runs Sunday 03:00. Custom takes a 5-field cron expression.",
-        "scheduleInvalidCron": "Invalid cron expression: {expression}",
-        "scheduleMode": {
-          "custom": "Custom",
-          "daily": "Daily",
-          "off": "Off",
-          "weekly": "Weekly"
-        },
-        "scheduleModeLabel": "Frequency",
-        "scheduleSave": "Save",
-        "scheduleSaveAria": "Save wiki rebuild schedule",
-        "scheduleTitle": "Schedule",
-        "scope": "Scope",
-        "scopeValue": "cognia-self",
-        "summaryAdded": "{count} added",
-        "summaryChanged": "{count} changed",
-        "summaryErrors": "{count} failed",
-        "summaryNoChanges": "no changes",
-        "summaryRemoved": "{count} removed",
-        "title": "Wiki Index",
-        "toastRebuildFailed": "Rebuild failed: {message}",
-        "toastRebuilt": "Wiki rebuilt: {summary} ({duration})",
-        "webModeWarning": "Wiki rebuild requires the Tauri desktop app."
-      },
-      "wikiLint": {
-        "articleCount": "Articles",
-        "brokenCount": "Broken links",
-        "brokenListSummary": "{count, plural, one {# article with broken links} other {# articles with broken links}}",
-        "description": "Check the compiled wiki for orphan pages and broken [[links]]. Runs locally, no LLM.",
-        "lastRun": "Last run",
-        "never": "Never",
-        "orphanCount": "Orphans",
-        "orphanListSummary": "{count, plural, one {# orphan page} other {# orphan pages}}",
-        "run": "Run lint",
-        "runAria": "Run the wiki lint check",
-        "scheduleAction": {
-          "created": "Wiki lint schedule created.",
-          "updated": "Wiki lint schedule updated."
-        },
-        "scheduleCleared": "Wiki lint schedule cleared.",
-        "scheduleCustomCronLabel": "Cron expression",
-        "scheduleHelp": "Automatic lint runs via the scheduler. Daily runs at 03:00 local; Weekly runs Sunday 03:00. Custom takes a 5-field cron expression.",
-        "scheduleInvalidCron": "Invalid cron expression: {expression}",
-        "scheduleMode": {
-          "custom": "Custom",
-          "daily": "Daily",
-          "off": "Off",
-          "weekly": "Weekly"
-        },
-        "scheduleModeLabel": "Frequency",
-        "scheduleSave": "Save",
-        "scheduleSaveAria": "Save wiki lint schedule",
-        "scheduleTitle": "Schedule",
-        "title": "Wiki Lint",
-        "toastClean": "Wiki is clean — {count, plural, one {# article} other {# articles}}, no issues.",
-        "toastLintFailed": "Lint failed: {message}",
-        "toastLinted": "Lint done: {orphans} orphans, {broken} broken."
-      },
       "workspace": {
         "description": "Choose which workspace roots each MCP client may reach with the workspace, git and shell tools. A client with no root granted reaches nothing, whatever scopes it holds.",
         "grantedCount": "{count, plural, one {# root} other {# roots}}",
@@ -58165,10 +58042,6 @@
       "knowledge__web__reader-distill": {
         "description": "The default question the web reader uses to summarize a page's key facts when distilling it.",
         "title": "Web reader summary"
-      },
-      "knowledge__wiki__voice": {
-        "description": "Sets how the code wiki writes articles and index pages: concise, grounded, and aimed at coding agents.",
-        "title": "Code wiki writing voice"
       },
       "permissions__command-judge": {
         "description": "Decides whether a shell command is safe to run without asking you first.",
@@ -66376,9 +66249,6 @@
       "webClone": "Snapshot a live web page — download its HTML plus all CSS/JS/image/font assets into a self-contained single file or a directory bundle, with optional component extraction + framework codegen. Writes into the workspace.",
       "webCloneConvert": "Run component extraction + framework codegen on an existing local snapshot (bundle directory or single HTML) without re-fetching. Generates Vue/React/Angular/Svelte/jQuery components."
     },
-    "vectorToolDesc": "Let the agent store and recall documents in the current project's vector memory. Collections are scoped to the linked project; a session without one cannot use these tools.",
-    "vectorToolDesktopOnly": "Requires the desktop app — vector memory runs on the local native vector store.",
-    "vectorToolTitle": "Vector memory tools",
     "webAllowPrivateDesc": "Let web_fetch reach localhost and private-network hosts (10.x, 192.168.x, 169.254.x cloud metadata). Off by default to block SSRF — enable only for trusted local development.",
     "webAllowPrivateTitle": "Allow private / local addresses",
     "webAlwaysDistillDesc": "Run every fetched page through the utility model before the agent sees it, even without a question — the agent never reads raw page text, narrowing the prompt-injection surface. Needs a configured model; slightly more cost per fetch.",
@@ -71229,7 +71099,6 @@
             "sync": "Sync",
             "test": "Test",
             "twin": "Twin",
-            "wiki-rebuild": "Wiki rebuild",
             "workflow": "Workflow"
           }
         }

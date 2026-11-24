@@ -4380,43 +4380,6 @@
       "evidence": "6ae65d7dc73ce76e"
     },
     {
-      "key": "dexie:CogniaDB@lib/db/schema.ts/retrievalMigrationJournal",
-      "owner": "lib/db",
-      "database": "CogniaDB@lib/db/schema.ts",
-      "file": "lib/db/schema.ts",
-      "table": "retrievalMigrationJournal",
-      "rowType": "RetrievalMigrationJournalRow",
-      "rowFields": [
-        "createdAt",
-        "failureCode",
-        "id",
-        "phase",
-        "processedCount",
-        "status",
-        "updatedAt",
-        "watermark"
-      ],
-      "rowStatuses": [
-        "failed",
-        "pending",
-        "running",
-        "succeeded"
-      ],
-      "signals": [
-        "status"
-      ],
-      "reason": "startRetrievalMigrationPhase at lib/db/retrieval-control.ts:392 records phase/watermark/processedCount for a retrieval migration; the migration owner resumes its checkpoint rather than draining ordinary jobs.",
-      "writerFunctions": [
-        "lib/db/retrieval-control.ts#checkpointRetrievalMigration",
-        "lib/db/retrieval-control.ts#finishRetrievalMigrationPhase",
-        "lib/db/retrieval-control.ts#startRetrievalMigrationPhase"
-      ],
-      "consumerFunctions": [
-        "lib/db/retrieval-control.ts#listRetrievalControlSnapshot"
-      ],
-      "evidence": "6f925082aa060460"
-    },
-    {
       "key": "dexie:CogniaDB@lib/db/schema.ts/runLearningProposals",
       "owner": "lib/db",
       "database": "CogniaDB@lib/db/schema.ts",
@@ -4851,54 +4814,6 @@
         "lib/twin/ingest/persist.ts#persistChunks::result::commit"
       ],
       "evidence": "38cc0b7965666f36"
-    },
-    {
-      "key": "dexie:CogniaDB@lib/db/schema.ts/wikiBuildJobs",
-      "owner": "lib/db",
-      "database": "CogniaDB@lib/db/schema.ts",
-      "file": "lib/db/schema.ts",
-      "table": "wikiBuildJobs",
-      "rowType": "WikiBuildJob",
-      "rowFields": [
-        "corpusId",
-        "cursor",
-        "error",
-        "estimate",
-        "finishedAt",
-        "id",
-        "mode",
-        "queuedAt",
-        "startedAt",
-        "status"
-      ],
-      "rowStatuses": [
-        "cancelled",
-        "cancelling",
-        "completed",
-        "failed",
-        "paused",
-        "queued",
-        "running"
-      ],
-      "signals": [
-        "name",
-        "status"
-      ],
-      "reason": "wikiBuildJobs is dormant: createWikiBuildJob at lib/db/wiki-build-jobs.ts:81, transitionWikiBuildJob at lib/db/wiki-build-jobs.ts:130, saveWikiBuildCursor at lib/db/wiki-build-jobs.ts:161 and promoteBuild at lib/db/wiki-build-jobs.ts:217 have no production callers or consumers. lib/wiki/orchestrator.ts and rebuild-runner.ts do not read this table or resume its cursor; accessors alone do not establish a running queue or execution owner.",
-      "writerFunctions": [
-        "lib/db/wiki-build-jobs.ts#createWikiBuildJob",
-        "lib/db/wiki-build-jobs.ts#promoteBuild",
-        "lib/db/wiki-build-jobs.ts#saveWikiBuildCursor",
-        "lib/db/wiki-build-jobs.ts#transitionWikiBuildJob"
-      ],
-      "consumerFunctions": [
-        "lib/db/wiki-build-jobs.ts#findActiveWikiBuildJob",
-        "lib/db/wiki-build-jobs.ts#getWikiBuildJob",
-        "lib/db/wiki-build-jobs.ts#isCancellationRequested",
-        "lib/db/wiki-build-jobs.ts#listWikiBuildJobs",
-        "lib/db/wiki-corpora.ts#purgeWikiCorpusContent"
-      ],
-      "evidence": "72b9954ce89dd483"
     },
     {
       "key": "dexie:CogniaDB@lib/db/schema.ts/workflowApps",

@@ -182,7 +182,6 @@
     "lib/tts/speech-settings.ts",
     "lib/twin/distill/index.ts",
     "lib/webdav/types.ts",
-    "lib/wiki/types.ts",
     "lib/workflow/copilot-templates/cron-report.ts",
     "lib/workflow/copilot-templates/webhook-ai-connector.ts",
     "lib/workflow/definition/templates/auto-team-objective.ts",

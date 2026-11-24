@@ -209,7 +209,7 @@
     "auditEmpty": "No MCP calls recorded yet.",
     "auditSubtitle": "Every request that flows through the External Bridge is logged here.",
     "auditTitle": "Recent MCP calls",
-    "bridgeSubtitle": "Cognia's own MCP server that exposes your wiki and runtime to external agents.",
+    "bridgeSubtitle": "Cognia's own MCP server that lets external agents reach the parts of Cognia you grant, one scope at a time.",
     "bridgeTitle": "External Bridge server",
     "clearLog": "Clear log",
     "cleared": "Audit log cleared.",

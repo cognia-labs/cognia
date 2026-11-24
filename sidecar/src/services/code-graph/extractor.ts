@@ -25,7 +25,7 @@ import {
   type TreeNode,
 } from "./languages/index.ts"
 import { getParser, type ParsedTree } from "./parser.ts"
-import type { GraphEdge, GraphNode, UnresolvedRef } from "./store-memory.ts"
+import type { GraphEdge, GraphNode, UnresolvedRef } from "./store.ts"
 
 /** A graph node as extracted; the file node also carries its symbol count. */
 export type ExtractedNode = GraphNode & { node_count?: number }

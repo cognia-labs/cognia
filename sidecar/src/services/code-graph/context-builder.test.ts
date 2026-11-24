@@ -1,9 +1,9 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
-import { createMemoryStore } from "./store-memory.ts"
-import type { GraphEdge, GraphNode } from "./store-memory.ts"
-import { buildContext, extractSymbolsFromQuery } from "./context-builder.ts"
+import { createStore } from "./store.ts"
+import type { GraphEdge, GraphNode } from "./store.ts"
+import { buildContext, extractSymbolsFromQuery, splitIdentifier } from "./context-builder.ts"
 
 function n(over: Pick<GraphNode, "id" | "name" | "file_path"> & Partial<GraphNode>): GraphNode {
   return {
@@ -49,7 +49,7 @@ test("extractSymbolsFromQuery handles non-strings", () => {
 })
 
 function sampleStore() {
-  const s = createMemoryStore()
+  const s = createStore({ dbPath: ":memory:" })
   s.upsertFile({
     path: "config.ts",
     content_hash: "h",
@@ -142,4 +142,12 @@ test("buildContext drops oversized snippets and reports them", () => {
   assert.equal(ctx.snippets.length, 0)
   assert.ok(ctx.dropped.length >= 1)
   assert.equal(ctx.dropped[0]!.reason, "too-large")
+})
+
+test("splitIdentifier breaks camelCase and snake_case", () => {
+  const toks = splitIdentifier("getUserName_v2")
+  assert.ok(toks.includes("getUserName"))
+  assert.ok(toks.includes("get"))
+  assert.ok(toks.includes("User"))
+  assert.ok(toks.includes("Name"))
 })

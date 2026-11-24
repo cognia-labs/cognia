@@ -1,4 +1,4 @@
-import { ALL_BRIDGE_SCOPES } from "@/types/wiki"
+import { ALL_BRIDGE_SCOPES } from "@/types/external-bridge"
 import { isWorkspaceToolName, WORKSPACE_TOOL_NAMES, WORKSPACE_TOOL_SCOPES } from "./tool-names"
 
 describe("workspace tool names", () => {

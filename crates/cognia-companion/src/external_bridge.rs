@@ -16,11 +16,6 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 const VALID_SCOPES: &[&str] = &[
-    "wiki:cognia",
-    "wiki:user-repo",
-    "rag:cognia",
-    "rag:user-repo",
-    "rag:twin",
     "runtime:skills",
     "runtime:characters",
     "runtime:twins",
@@ -61,7 +56,7 @@ impl Default for ExternalBridgeConfig {
     fn default() -> Self {
         Self {
             revision: 1,
-            enabled_scopes: vec!["wiki:cognia".into(), "rag:cognia".into()],
+            enabled_scopes: Vec::new(),
             port: 47890,
             bind_mode: "loopback".into(),
             auto_start: false,
@@ -161,7 +156,21 @@ fn load(data_dir: &Path) -> Result<PersistedBridge, String> {
     }
     let bytes =
         std::fs::read(&path).map_err(|error| format!("read bridge configuration: {error}"))?;
-    serde_json::from_slice(&bytes).map_err(|error| format!("parse bridge configuration: {error}"))
+    let mut value: PersistedBridge = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("parse bridge configuration: {error}"))?;
+    retain_known_scopes(&mut value);
+    Ok(value)
+}
+
+/// Drop scopes this build no longer serves (the `wiki:` and `rag:` scopes went
+/// with Code Wiki, ADR-0115 §12). A stale entry would grant nothing, but it
+/// would make every later config update fail `validate_scopes`.
+fn retain_known_scopes(value: &mut PersistedBridge) {
+    let known = |scope: &String| VALID_SCOPES.contains(&scope.as_str());
+    value.config.enabled_scopes.retain(known);
+    for client in &mut value.clients {
+        client.public.scopes.retain(known);
+    }
 }
 
 fn save(data_dir: &Path, value: &PersistedBridge) -> Result<(), String> {
@@ -421,7 +430,7 @@ mod tests {
         let created = client_create(
             temp.path(),
             "Cursor".into(),
-            vec!["wiki:cognia".into()],
+            vec!["memory:read".into()],
             None,
         )
         .unwrap();
@@ -440,7 +449,7 @@ mod tests {
             temp.path(),
             ExternalBridgeConfigUpdate {
                 expected_revision: 1,
-                enabled_scopes: vec!["wiki:cognia".into()],
+                enabled_scopes: vec!["memory:read".into()],
                 port: 49000,
                 bind_mode: "loopback".into(),
                 auto_start: false,
@@ -511,13 +520,50 @@ mod tests {
     }
 
     #[test]
+    fn default_config_grants_no_scope() {
+        assert!(ExternalBridgeConfig::default().enabled_scopes.is_empty());
+    }
+
+    #[test]
+    fn load_drops_scopes_this_build_no_longer_serves() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root(temp.path())).unwrap();
+        let stored = serde_json::json!({
+            "config": {
+                "revision": 3,
+                "enabledScopes": ["wiki:cognia", "memory:read", "rag:twin"],
+                "port": 47890,
+                "bindMode": "loopback",
+                "autoStart": false
+            },
+            "clients": [{
+                "id": "client-a",
+                "name": "Cursor",
+                "scopes": ["rag:cognia", "issues:read"],
+                "createdAt": 1,
+                "expiresAt": null,
+                "revokedAt": null,
+                "verifier": "00"
+            }]
+        });
+        std::fs::write(state_path(temp.path()), serde_json::to_vec(&stored).unwrap()).unwrap();
+
+        let loaded = load(temp.path()).unwrap();
+
+        assert_eq!(loaded.config.enabled_scopes, vec!["memory:read".to_string()]);
+        assert_eq!(loaded.clients[0].public.scopes, vec!["issues:read".to_string()]);
+        // The surviving list is one a later update accepts again.
+        assert!(validate_scopes(&loaded.config.enabled_scopes).is_ok());
+    }
+
+    #[test]
     fn revoke_immediately_removes_the_client_verifier() {
         let temp = tempfile::tempdir().unwrap();
         let created =
-            client_create(temp.path(), "CLI".into(), vec!["rag:cognia".into()], None).unwrap();
+            client_create(temp.path(), "CLI".into(), vec!["issues:read".into()], None).unwrap();
         let active = active_clients(temp.path()).unwrap();
         assert_eq!(active.len(), 1);
-        assert_eq!(active[0].scopes, vec!["rag:cognia"]);
+        assert_eq!(active[0].scopes, vec!["issues:read"]);
         client_revoke(temp.path(), &created.client.id).unwrap();
         assert!(active_clients(temp.path()).unwrap().is_empty());
     }
@@ -580,7 +626,7 @@ mod tests {
                     client_create(
                         &root,
                         format!("client-{index}"),
-                        vec!["wiki:cognia".into()],
+                        vec!["memory:read".into()],
                         None,
                     )
                     .unwrap();

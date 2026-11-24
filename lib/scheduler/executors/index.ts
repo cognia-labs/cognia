@@ -27,7 +27,7 @@ import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
  *   - custom          → user/plugin-supplied executor registered at runtime
  *                       under the "custom" type; fails with EXECUTOR_NOT_FOUND
  *                       when nothing is registered (never a silent no-op).
- *   - twin / wiki-rebuild / wiki-lint / radar-report / agent-team / goal / plan
+ *   - twin / radar-report / agent-team / goal / plan
  *                     → subsystem executors registered here as well.
  *
  * `initSchedulerSystem` calls `registerBuiltInExecutors()` at boot. A scheduler
@@ -79,8 +79,6 @@ import { BUILT_IN_EXECUTOR_TASK_TYPES, type BuiltInExecutorTaskType } from "../e
 import { executePluginTask } from "./plugin-executor"
 import { executeBackupTask } from "./backup-executor"
 import { executeTwinTask } from "./twin-executor"
-import { executeWikiRebuildTask } from "./wiki-rebuild-executor"
-import { executeWikiLintTask } from "./wiki-lint-executor"
 import { executeExternalSyncRenewalTask } from "@/lib/external-services/sync/renewal"
 import { executeGithubIssueSyncTask } from "./github-issue-sync-executor"
 import { executeRadarReportTask } from "./radar-report-executor"
@@ -1590,8 +1588,6 @@ const BUILT_IN_EXECUTORS = {
   custom: executeCustomTask,
   "external-agent": executeExternalAgentTask,
   twin: executeTwinTask,
-  "wiki-rebuild": executeWikiRebuildTask,
-  "wiki-lint": executeWikiLintTask,
   "github-issue-sync": executeGithubIssueSyncTask,
   "external-sync-renewal": executeExternalSyncRenewalTask,
   "radar-report": executeRadarReportTask,
@@ -1652,8 +1648,6 @@ export {
   executeExternalAgentTask,
   executePluginTask,
   executeBackupTask,
-  executeWikiRebuildTask,
-  executeWikiLintTask,
   executeRadarReportTask,
   executeCustomTask,
   executeAgentTeamTask,

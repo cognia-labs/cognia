@@ -44,8 +44,8 @@ jest.mock("sonner", () => ({ toast: { error: jest.fn(), success: jest.fn() } }))
 const row = (over: Partial<Row> = {}): Row => ({
   id: 1,
   ts: Date.UTC(2026, 6, 28, 9, 0),
-  tool: "wiki_search",
-  scope: "wiki:cognia",
+  tool: "memory_search",
+  scope: "memory:read",
   allowed: true,
   latencyMs: 12,
   ...over,
@@ -68,9 +68,9 @@ describe("BridgeAuditPanel", () => {
     const user = userEvent.setup()
     render(<BridgeAuditPanel />)
 
-    await user.type(screen.getByLabelText("audit.tool"), "wiki_search")
+    await user.type(screen.getByLabelText("audit.tool"), "memory_search")
 
-    await waitFor(() => expect(lastFilter).toEqual({ limit: 50, tool: "wiki_search" }))
+    await waitFor(() => expect(lastFilter).toEqual({ limit: 50, tool: "memory_search" }))
   })
 
   it("passes the denied-only filter", () => {
@@ -104,7 +104,7 @@ describe("BridgeAuditPanel", () => {
     liveRows = [row(), row({ id: 2, allowed: false, tool: "rag_query" })]
     render(<BridgeAuditPanel />)
 
-    expect(screen.getByText("wiki_search")).toBeInTheDocument()
+    expect(screen.getByText("memory_search")).toBeInTheDocument()
     expect(screen.getByText("rag_query")).toBeInTheDocument()
     expect(screen.getByText("audit.statusOk")).toBeInTheDocument()
     expect(screen.getByText("audit.statusDeny")).toBeInTheDocument()
@@ -114,13 +114,13 @@ describe("BridgeAuditPanel", () => {
     // Invisible on touch, to screen readers, and to anyone who did not think to
     // hover that exact cell.
     const user = userEvent.setup()
-    liveRows = [row({ allowed: false, reason: "scope rag:user-repo is not granted" })]
+    liveRows = [row({ allowed: false, reason: "scope issues:write is not granted" })]
     render(<BridgeAuditPanel />)
 
-    await user.click(screen.getByRole("button", { name: "audit.detailAria:wiki_search" }))
+    await user.click(screen.getByRole("button", { name: "audit.detailAria:memory_search" }))
 
     expect(await screen.findByTestId("bridge-audit-detail-1")).toHaveTextContent(
-      "scope rag:user-repo is not granted"
+      "scope issues:write is not granted"
     )
   })
 
@@ -129,7 +129,7 @@ describe("BridgeAuditPanel", () => {
     liveRows = [row({ allowed: true, projection: { root: "root-a", path: "src/a.ts" } })]
     render(<BridgeAuditPanel />)
 
-    await user.click(screen.getByRole("button", { name: "audit.detailAria:wiki_search" }))
+    await user.click(screen.getByRole("button", { name: "audit.detailAria:memory_search" }))
 
     expect(await screen.findByTestId("bridge-audit-target-path")).toHaveTextContent("src/a.ts")
     expect(screen.getByTestId("bridge-audit-target-root")).toHaveTextContent("root-a")
@@ -140,7 +140,7 @@ describe("BridgeAuditPanel", () => {
     liveRows = [row({ allowed: true, reason: undefined })]
     render(<BridgeAuditPanel />)
 
-    await user.click(screen.getByRole("button", { name: "audit.detailAria:wiki_search" }))
+    await user.click(screen.getByRole("button", { name: "audit.detailAria:memory_search" }))
 
     const detail = await screen.findByTestId("bridge-audit-detail-1")
     expect(detail).not.toHaveTextContent("audit.reason")

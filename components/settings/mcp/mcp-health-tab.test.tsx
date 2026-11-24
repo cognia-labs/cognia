@@ -107,22 +107,22 @@ import { isTauri } from "@/lib/tauri"
 
 const mockIsTauri = isTauri as jest.Mock
 import { McpHealthTab } from "./mcp-health-tab"
-import type { McpAuditLogRow } from "@/types/wiki"
+import type { McpAuditLogRow } from "@/types/external-bridge"
 
 const rows: McpAuditLogRow[] = [
   {
     id: "1",
     ts: 1_700_000_000_000,
-    tool: "wiki_search",
-    scope: "wiki:cognia",
+    tool: "memory_search",
+    scope: "memory:read",
     allowed: true,
     latencyMs: 12,
   },
   {
     id: "2",
     ts: 1_700_000_001_000,
-    tool: "rag_search",
-    scope: "rag:cognia",
+    tool: "issues_list",
+    scope: "issues:read",
     allowed: false,
     latencyMs: 4,
     reason: "scope OFF",
@@ -173,8 +173,8 @@ describe("McpHealthTab", () => {
     render(<McpHealthTab />)
     await waitFor(() => expect(screen.getByText("running")).toBeInTheDocument())
     expect(screen.getByText('port:{"port":8765}')).toBeInTheDocument()
-    await waitFor(() => expect(screen.getByText("wiki_search")).toBeInTheDocument())
-    expect(screen.getByText("rag_search")).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByText("memory_search")).toBeInTheDocument())
+    expect(screen.getByText("issues_list")).toBeInTheDocument()
   })
 
   it("summarizes outbound MCP-client log activity (distinct servers + errors)", async () => {
@@ -225,7 +225,7 @@ describe("McpHealthTab", () => {
 
   it("wraps the audit table in a horizontal-scroll container for narrow screens", async () => {
     render(<McpHealthTab />)
-    await waitFor(() => expect(screen.getByText("wiki_search")).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText("memory_search")).toBeInTheDocument())
     const scroll = screen.getByTestId("mcp-health-audit-scroll")
     expect(scroll).toHaveClass("overflow-x-auto")
     expect(scroll.querySelector("table")).toBeInTheDocument()
@@ -244,19 +244,19 @@ describe("McpHealthTab", () => {
 
   it("clears the log", async () => {
     render(<McpHealthTab />)
-    await waitFor(() => expect(screen.getByText("wiki_search")).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText("memory_search")).toBeInTheDocument())
     fireEvent.click(screen.getByText("clearLog"))
     await waitFor(() => expect(clearMcpAuditLog).toHaveBeenCalled())
   })
 
   it("exports the complete redacted audit view", async () => {
     render(<McpHealthTab />)
-    await waitFor(() => expect(screen.getByText("wiki_search")).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText("memory_search")).toBeInTheDocument())
     fireEvent.click(screen.getByText("exportLog"))
     await waitFor(() => expect(listMcpAuditLog).toHaveBeenCalledWith({ deniedOnly: false }))
     expect(downloadFile).toHaveBeenCalledWith(
       expect.stringMatching(/^cognia-mcp-audit-\d{4}-\d{2}-\d{2}\.json$/),
-      expect.stringContaining('"wiki_search"'),
+      expect.stringContaining('"memory_search"'),
       "application/json"
     )
   })

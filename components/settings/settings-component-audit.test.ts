@@ -217,8 +217,6 @@ describe("settings responsive layout", () => {
       "components/settings/a2ui/overview-tab.tsx:91",
       "components/settings/connections/adapters/tabs/config-detail.tsx:79",
       "components/settings/discover/discover-preferences.tsx:40",
-      "components/settings/external-bridge/wiki-lint-card.tsx:112",
-      "components/settings/external-bridge/wiki-rebuild-card.tsx:155",
       "components/settings/mcp/mcp-health-tab.tsx:379",
       "components/settings/mcp/mcp-health-tab.tsx:440",
       "components/settings/mcp/mcp-server-detail.tsx:385",

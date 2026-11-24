@@ -29,7 +29,7 @@ import {
   useActiveHostSupportsFeature,
   useRemoteHostStore,
 } from "@/stores/remote-host/remote-host-store"
-import type { ExternalBridgeSettings } from "@/types/wiki"
+import type { ExternalBridgeSettings } from "@/types/external-bridge"
 
 /** The scopes a root grant is useful for. */
 export const WORKSPACE_SCOPES = [...new Set(Object.values(WORKSPACE_TOOL_SCOPES))]

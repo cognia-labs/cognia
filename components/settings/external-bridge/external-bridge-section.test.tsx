@@ -55,7 +55,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event"
 import enMessages from "@/i18n/messages/en.json"
 import zhMessages from "@/i18n/messages/zh-CN.json"
-import { ALL_BRIDGE_SCOPES } from "@/types/wiki"
+import { ALL_BRIDGE_SCOPES } from "@/types/external-bridge"
 import { ExternalBridgeSection } from "./external-bridge-section"
 import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { getSettings, saveSettings } from "@/lib/db/settings"
@@ -82,16 +82,16 @@ beforeEach(async () => {
 })
 
 describe("ExternalBridgeSection shell", () => {
-  it("lands on the server panel and offers the other four in the nav", async () => {
+  it("lands on the server panel and offers the others in the nav", async () => {
     renderAt("")
 
     expect(await screen.findByText(/MCP server/i)).toBeInTheDocument()
-    for (const panel of ["server", "scopes", "wiki", "setup", "audit"]) {
+    for (const panel of ["server", "scopes", "workspace", "inbound", "setup", "audit"]) {
       expect(screen.getByTestId(`bridge-nav-item-${panel}`)).toBeInTheDocument()
     }
   })
 
-  it("shows only the active panel, not all five stacked", async () => {
+  it("shows only the active panel, not all of them stacked", async () => {
     // The point of the refactor: this used to be one ~2000px scroll.
     renderAt("")
     await screen.findByText(/MCP server/i)
@@ -131,13 +131,13 @@ describe("ExternalBridgeSection shell", () => {
     expect(url).toContain("bridgePanel=scopes")
   })
 
-  it("deep-links into the wiki maintenance panel", async () => {
-    // Rebuild and lint share one panel rather than each owning a nav entry.
+  it("has no wiki panel since Code Wiki was removed (ADR-0115 §12)", async () => {
     renderAt("wiki")
-    expect(await screen.findByTestId("bridge-nav-item-wiki")).toHaveAttribute(
+    expect(await screen.findByTestId("bridge-nav-item-server")).toHaveAttribute(
       "aria-current",
       "true"
     )
+    expect(screen.queryByTestId("bridge-nav-item-wiki")).not.toBeInTheDocument()
   })
 
   it("navigating writes the panel into the URL", async () => {
@@ -152,7 +152,7 @@ describe("ExternalBridgeSection shell", () => {
 
   it("badges the scopes panel with the granted count", async () => {
     await saveSettings({
-      externalBridge: { enabled: false, enabledScopes: ["wiki:cognia", "rag:cognia"] },
+      externalBridge: { enabled: false, enabledScopes: ["memory:read", "issues:read"] },
     })
     renderAt("")
 
@@ -200,7 +200,7 @@ describe("ExternalBridgeSection server panel", () => {
     await saveSettings({
       externalBridge: {
         enabled: true,
-        enabledScopes: ["wiki:cognia", "rag:cognia"],
+        enabledScopes: ["memory:read"],
         bearerToken: "test-token-abc",
       },
     })
@@ -232,24 +232,12 @@ describe("ExternalBridgeSection server panel", () => {
 })
 
 describe("ExternalBridgeSection scopes panel", () => {
-  it("default-enabled scopes are wiki:cognia + rag:cognia", async () => {
+  it("grants no scope by default", async () => {
     renderAt("scopes")
-    await waitFor(async () => {
-      const settings = await getSettings()
-      // Persisted only on first save; the section may not have written yet.
-      const scopes = settings.externalBridge?.enabledScopes ?? ["wiki:cognia", "rag:cognia"]
-      expect(scopes).toEqual(expect.arrayContaining(["wiki:cognia", "rag:cognia"]))
-    })
-  })
-
-  it("user-repo scopes are disabled AND labelled, not silently inert", async () => {
-    renderAt("scopes")
-
-    expect(await screen.findByLabelText(/Toggle wiki:user-repo/i)).toBeDisabled()
-    expect(screen.getByLabelText(/Toggle rag:user-repo/i)).toBeDisabled()
-    // The half that was missing: the UI now says why.
-    expect(screen.getByTestId("bridge-scope-planned-wiki:user-repo")).toBeInTheDocument()
-    expect(screen.getByTestId("bridge-scope-planned-rag:user-repo")).toBeInTheDocument()
+    expect(await screen.findByLabelText(/Toggle runtime:skills/i)).not.toBeChecked()
+    const settings = await getSettings()
+    // Persisted only on first save; the section may not have written yet.
+    expect(settings.externalBridge?.enabledScopes ?? []).toEqual([])
   })
 
   it("toggling a runtime scope persists via the gate", async () => {
@@ -273,7 +261,7 @@ describe("ExternalBridgeSection setup panel", () => {
     await saveSettings({
       externalBridge: {
         enabled: true,
-        enabledScopes: ["wiki:cognia", "rag:cognia"],
+        enabledScopes: ["memory:read"],
         bearerToken: "test-token-abc",
       },
     })
@@ -298,7 +286,7 @@ describe("ExternalBridgeSection setup panel", () => {
     await saveSettings({
       externalBridge: {
         enabled: true,
-        enabledScopes: ["wiki:cognia"],
+        enabledScopes: ["memory:read"],
         bearerToken: "test-token-abc",
       },
     })
@@ -321,22 +309,22 @@ describe("ExternalBridgeSection audit panel", () => {
   it("renders audit log rows when entries exist", async () => {
     await appendMcpAuditLog({
       ts: Date.now(),
-      tool: "wiki_search",
-      scope: "wiki:cognia",
+      tool: "memory_search",
+      scope: "memory:read",
       allowed: true,
       latencyMs: 4,
     })
     renderAt("audit")
 
-    expect(await screen.findByText("wiki_search")).toBeInTheDocument()
+    expect(await screen.findByText("memory_search")).toBeInTheDocument()
     expect(screen.getByText(/4ms/)).toBeInTheDocument()
   })
 
   it("clearing the audit log requires confirmation and wires to clearMcpAuditLog", async () => {
     await appendMcpAuditLog({
       ts: Date.now(),
-      tool: "wiki_search",
-      scope: "wiki:cognia",
+      tool: "memory_search",
+      scope: "memory:read",
       allowed: true,
       latencyMs: 4,
     })
@@ -345,7 +333,7 @@ describe("ExternalBridgeSection audit panel", () => {
     // Wait for the ROW, not the button: the button renders immediately but is
     // disabled until the live query reports a non-empty log, so clicking as
     // soon as it appears is a no-op and the dialog never opens.
-    await screen.findByText("wiki_search")
+    await screen.findByText("memory_search")
     fireEvent.click(screen.getByRole("button", { name: /Clear audit log/i }))
     const dialog = await screen.findByRole("alertdialog")
     expect(within(dialog).getByText(/Clear MCP audit log/i)).toBeInTheDocument()

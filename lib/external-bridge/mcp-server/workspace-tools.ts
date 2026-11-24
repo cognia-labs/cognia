@@ -18,7 +18,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { z } from "zod"
 
-import type { ExternalBridgeSettings } from "@/types/wiki"
+import type { ExternalBridgeSettings } from "@/types/external-bridge"
 import { checkToolCall } from "../permission-gate"
 import { wrapUntrusted } from "../untrusted"
 import { workspaceTool, type WorkspaceToolOutput } from "../handlers/workspace"

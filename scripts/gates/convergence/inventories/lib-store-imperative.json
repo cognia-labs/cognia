@@ -7,7 +7,7 @@
   },
   "metrics": {
     "static": 284,
-    "all": 400
+    "all": 399
   },
   "members": [
     {
@@ -4382,18 +4382,6 @@
       ],
       "stores": [
         "stores/agent/external-agent-store/index.ts"
-      ]
-    },
-    {
-      "key": "lib/vector/agent-tools.ts",
-      "owner": "lib/vector",
-      "note": "",
-      "imports": [
-        "dynamic"
-      ],
-      "stores": [
-        "stores/project/project-store.ts",
-        "stores/vector/vector-store.ts"
       ]
     },
     {

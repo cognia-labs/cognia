@@ -523,7 +523,7 @@ describe("TaskForm", () => {
   it("never offers card-authored types in the picker", () => {
     render(<TaskForm onSubmit={jest.fn(async () => undefined)} onCancel={jest.fn()} />)
     expect(screen.queryByTestId("task-type-twin")).not.toBeInTheDocument()
-    expect(screen.queryByTestId("task-type-wiki-lint")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("task-type-radar-report")).not.toBeInTheDocument()
     expect(screen.queryByTestId("task-type-connection:presence:refresh")).not.toBeInTheDocument()
     expect(screen.getByTestId("task-type-plugin")).toBeInTheDocument()
   })

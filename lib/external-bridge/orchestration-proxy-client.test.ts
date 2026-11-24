@@ -114,7 +114,9 @@ describe("proxyToHost", () => {
     process.env.COGNIA_ORCH_PROXY = srv.addr
     process.env.COGNIA_ORCH_PROXY_TOKEN = "tok"
     try {
-      await expect(proxyToHost("wikiSearch", { arguments: [] })).rejects.toThrow("host unavailable")
+      await expect(proxyToHost("memorySearch", { arguments: [] })).rejects.toThrow(
+        "host unavailable"
+      )
     } finally {
       srv.close()
     }

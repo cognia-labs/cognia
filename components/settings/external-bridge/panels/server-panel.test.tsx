@@ -6,7 +6,7 @@ import type { CompanionConfig } from "@/lib/tauri/companion-storage"
 import { __resetRoutingForTests, setActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import type { Transport } from "@/lib/tauri/transport-types"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
-import type { ExternalBridgeSettings } from "@/types/wiki"
+import type { ExternalBridgeSettings } from "@/types/external-bridge"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, values?: Record<string, unknown>) =>
@@ -169,7 +169,7 @@ beforeEach(() => {
   })
   mockHostConfig.mockReset().mockResolvedValue({
     revision: 1,
-    enabledScopes: ["wiki:cognia"],
+    enabledScopes: ["memory:read"],
     port: 47890,
     bindMode: "loopback",
     autoStart: false,
@@ -218,7 +218,7 @@ describe("BridgeServerPanel", () => {
     mockRemoteActive = true
     const { onChange } = setup({
       enabled: false,
-      enabledScopes: ["wiki:cognia"],
+      enabledScopes: ["memory:read"],
       httpPort: 47890,
     })
 
@@ -228,7 +228,7 @@ describe("BridgeServerPanel", () => {
     expect(mockHostClientCreate).toHaveBeenCalledWith(
       {
         name: "server.defaultClientName",
-        scopes: ["wiki:cognia"],
+        scopes: ["memory:read"],
       },
       "lease-1"
     )
@@ -242,7 +242,7 @@ describe("BridgeServerPanel", () => {
   it("follows a host switch without any other re-render", async () => {
     // Local desktop without the MCP runtime: nothing to drive, so "web".
     capability = false
-    setup({ enabled: true, enabledScopes: ["wiki:cognia"] })
+    setup({ enabled: true, enabledScopes: ["memory:read"] })
     expect(await screen.findByText("badgeWeb")).toBeInTheDocument()
     expect(mockHostStatus).not.toHaveBeenCalled()
 
@@ -452,7 +452,7 @@ describe("BridgeServerPanel", () => {
       { id: "client-old", name: "Retired laptop", scopes: [], createdAt: 1, revokedAt: 2 },
       { id: "client-1", name: "Cognia controller", scopes: [], createdAt: 3 },
     ])
-    setup({ enabled: true, enabledScopes: ["wiki:cognia"] })
+    setup({ enabled: true, enabledScopes: ["memory:read"] })
     await settleInitialStatus()
 
     fireEvent.click(screen.getByTestId("bridge-revoke-client"))
@@ -479,7 +479,7 @@ describe("BridgeServerPanel", () => {
       .mockResolvedValue([{ id: "client-1", name: "Ctl", scopes: [], createdAt: 3 }])
     // Port must match the host config, or enabling takes the update-config
     // branch instead of the client-create one.
-    setup({ enabled: false, enabledScopes: ["wiki:cognia"], httpPort: 47890 })
+    setup({ enabled: false, enabledScopes: ["memory:read"], httpPort: 47890 })
     await settleInitialStatus()
 
     // Enabling mints a credential and shows it.
@@ -503,7 +503,7 @@ describe("BridgeServerPanel", () => {
     mockHostClients.mockResolvedValue([
       { id: "client-old", name: "Retired", scopes: [], createdAt: 1, revokedAt: 2 },
     ])
-    setup({ enabled: true, enabledScopes: ["wiki:cognia"] })
+    setup({ enabled: true, enabledScopes: ["memory:read"] })
     await settleInitialStatus()
 
     fireEvent.click(screen.getByTestId("bridge-revoke-client"))

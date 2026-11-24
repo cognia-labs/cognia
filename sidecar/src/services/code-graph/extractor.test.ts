@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 
 import { extractFile, nodeId, fileNodeId } from "./extractor.ts"
-import type { GraphNode, UnresolvedRef } from "./store-memory.ts"
+import type { GraphNode, UnresolvedRef } from "./store.ts"
 
 /** qualified name → node; a missing name fails the lookup. */
 function byQname(nodes: readonly GraphNode[]): { get(qname: string): GraphNode } {

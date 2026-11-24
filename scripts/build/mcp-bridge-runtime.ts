@@ -12,9 +12,6 @@ function rendererCall(command: string, input: unknown): Promise<unknown> {
   return proxyToRenderer(command, input as Record<string, unknown>)
 }
 
-export const wikiSearch = (...args: unknown[]) => hostCall("wikiSearch", ...args)
-export const wikiRead = (...args: unknown[]) => hostCall("wikiRead", ...args)
-export const ragSearch = (...args: unknown[]) => hostCall("ragSearch", ...args)
 export const runtimeQuery = (...args: unknown[]) => hostCall("runtimeQuery", ...args)
 export const agentDispatch = (...args: unknown[]) => hostCall("agentDispatch", ...args)
 export const teamRun = (...args: unknown[]) => hostCall("teamRun", ...args)
@@ -70,18 +67,6 @@ export const proxiedWorkflowMcpHost = {
   cancelRun: (input: unknown) => hostCall("workflowRunCancel", input),
 }
 
-export const listAllWikiArticles = (...args: unknown[]) =>
-  hostCall("listAllWikiArticles", ...args)
-export const bulkCreateWikiArticles = (...args: unknown[]) =>
-  hostCall("bulkCreateWikiArticles", ...args)
-export const deleteAllWikiArticlesForScope = (...args: unknown[]) =>
-  hostCall("deleteAllWikiArticlesForScope", ...args)
-export const deleteStaleWikiArticles = (...args: unknown[]) =>
-  hostCall("deleteStaleWikiArticles", ...args)
-export const listWikiArticlesByScope = (...args: unknown[]) =>
-  hostCall("listWikiArticlesByScope", ...args)
-export const getWikiArticleBySlug = (...args: unknown[]) =>
-  hostCall("getWikiArticleBySlug", ...args)
 export const listSkills = (...args: unknown[]) => hostCall("listSkills", ...args)
 export const getSkill = (...args: unknown[]) => hostCall("getSkill", ...args)
 export const createSkill = (...args: unknown[]) => hostCall("createSkill", ...args)

@@ -201,7 +201,6 @@ Where it surfaces: the chat composer renders a quiet suggestion row under the in
 | `workflow`                                               | Run a published visual workflow with `triggeredBy.source = "schedule"`                                         | `executeDeployedWorkflow` (ADR-0011)                                                    |
 | `im-push`                                                | Push a message into a bound IM conversation through the governed outbound queue                                | `enqueueGoverned` + `hasNoLeakingPii` + per-conversation `proactivePush` opt-in         |
 | `backup`                                                 | Build + encrypt a snapshot and fan it out to every configured destination (local, WebDAV / S3, GitHub, Drive)  | `lib/data/destinations/`, `lib/data/backup-host-filesystem.ts`                          |
-| `wiki-rebuild` / `wiki-lint`                             | Rebuild / lint the wiki (needs a host filesystem)                                                              | `lib/wiki/rebuild-runner.ts`                                                            |
 | `plugin`                                                 | Fire a plugin-registered scheduled job (see [Plugin system](./plugin-system))                                  | `executors/plugin-executor.ts`                                                          |
 | `twin`, `connection:*`, `github-issue-sync`              | Card-authored types (created by their own subsystem, not by the form)                                          | their subsystem                                                                         |
 | `test`                                                   | Diagnostic: echoes its payload to validate the trigger chain end-to-end on any host                            | `executors/test-executor.ts`                                                            |
@@ -245,7 +244,7 @@ The gate is applied **twice**: each executor calls `assertTaskTypeSupportedOnHos
 | -------------------------------------------------------- | ------------------- | ------- | -------------- | ----------------------- |
 | `chat` `agent` `skill` `goal` `plan` `agent-team`        | `sidecar`           | ✓       | ✓              | ✗                       |
 | `external-agent` `script` `background-command` `monitor` | `shell`             | ✓       | ✓              | ✗                       |
-| `backup` `wiki-rebuild`                                  | `host-filesystem`   | ✓       | ✓              | ✗                       |
+| `backup`                                                 | `host-filesystem`   | ✓       | ✓              | ✗                       |
 | `im-push`                                                | `connector-runtime` | ✓       | ✓              | ✗                       |
 | `workflow` `test` `plugin` `custom` (with handler)       | —                   | ✓       | ✓              | ✓                       |
 | `system` (native OS tasks)                               | `desktop-shell`     | ✓       | ✗              | ✗                       |

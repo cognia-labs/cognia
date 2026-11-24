@@ -39,7 +39,7 @@ export type MachineBoundReason =
       reason: TaskTypeHostSupportReason
       missing: readonly string[]
     }
-  /** Maintains this machine's own data (backups, archive, Trash, wiki, twin…). */
+  /** Maintains this machine's own data (backups, archive, Trash, twin…). */
   | { kind: "machine-maintenance"; taskType: string }
   /** Watches a process that runs on this machine. */
   | { kind: "local-process"; taskType: string }
@@ -92,8 +92,6 @@ const MACHINE_MAINTENANCE_TASK_TYPES: ReadonlySet<ScheduledTaskType> = new Set([
   "conversation-auto-archive",
   "files-trash-purge",
   "harness-evolution-sweep",
-  "wiki-rebuild",
-  "wiki-lint",
   "twin",
   "radar-report",
   "provider-diagnostics-refresh",

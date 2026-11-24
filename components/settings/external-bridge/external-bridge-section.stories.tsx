@@ -3,7 +3,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { ExternalBridgeSection } from "./external-bridge-section"
 
 // External Bridge (MCP server) settings as a master/detail shell: server &
-// token, permission scopes, wiki maintenance, client setup, and the Dexie-backed
+// token, permission scopes, workspace grants, inbound review, client setup, and the Dexie-backed
 // audit log. The server control is Tauri-gated, so the browser preview renders
 // the web branch — scopes, setup snippets, and the (empty) audit log are still
 // fully interactive here.

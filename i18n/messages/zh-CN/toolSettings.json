@@ -145,9 +145,6 @@
     "webClone": "对在线网页做快照——下载其 HTML 以及全部 CSS/JS/图片/字体资源，打包成自包含单文件或目录 bundle，可选做组件提取与框架代码生成。产物写入工作区。",
     "webCloneConvert": "对已有的本地快照（目录 bundle 或单 HTML 文件）做组件提取 + 框架代码生成，无需重新抓取。生成 Vue/React/Angular/Svelte/jQuery 组件。"
   },
-  "vectorToolDesc": "让 Agent 在当前项目的向量记忆中存取文档。集合按关联项目隔离；未关联项目的会话无法使用这些工具。",
-  "vectorToolDesktopOnly": "需要桌面端——向量记忆运行在本机原生向量库上。",
-  "vectorToolTitle": "向量记忆工具",
   "webAllowPrivateDesc": "允许 web_fetch 访问 localhost 及内网主机（10.x、192.168.x、169.254.x 云元数据）。默认关闭以阻断 SSRF——仅在可信的本地开发时开启。",
   "webAllowPrivateTitle": "允许私有 / 本地地址",
   "webAlwaysDistillDesc": "即使没有问题，也先用工具模型处理每个抓取的网页再交给智能体——智能体不会读到原始网页文本，从而收窄提示注入面。需已配置模型；每次抓取成本略增。",

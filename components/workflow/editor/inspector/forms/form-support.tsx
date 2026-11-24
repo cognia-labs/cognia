@@ -210,7 +210,6 @@ export const SCHEDULER_TASK_TYPES = [
   "twin",
   "connection:scheduled:digest",
   "connection:outbound:send",
-  "wiki-rebuild",
 ] as const
 
 export const SCHEDULER_TRIGGER_TYPES = ["cron", "interval", "once", "event"] as const

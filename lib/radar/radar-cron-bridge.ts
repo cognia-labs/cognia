@@ -1,7 +1,7 @@
 /**
  * Attention Radar cron-bridge — reconciles `AppSettings.attentionRadar.schedule`
- * with the single `radar-report::singleton` scheduler row. Mirrors
- * `lib/wiki/schedule/cron-bridge.ts`; `mode === "off"` deletes the row.
+ * with the single `radar-report::singleton` scheduler row; `mode === "off"`
+ * deletes the row.
  */
 
 import { captureDatabaseScope, type DatabaseScopeSnapshot } from "@/lib/db/schema"

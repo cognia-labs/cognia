@@ -51,7 +51,6 @@ import type {
   RetrievalEncryptedContentRow,
   RetrievalGenerationRow,
   RetrievalJobRow,
-  RetrievalMigrationJournalRow,
   RetrievalProfileRow,
   RetrievalRuntimeStateRow,
   RetrievalTombstoneRow,
@@ -116,17 +115,7 @@ import type {
   CogsetStateRow,
   PluginInstallOriginRecord,
 } from "@/types/plugin/plugin-cogset"
-import type {
-  WikiArticle,
-  WikiSection,
-  WikiManifest,
-  McpAuditLogRow,
-  WikiCorpus,
-  WikiCorpusManifest,
-  WikiBuildJob,
-  WikiStagedArticle,
-  WikiStagedSection,
-} from "@/types/wiki"
+import type { McpAuditLogRow } from "@/types/external-bridge"
 import type {
   ProviderLimitsRow,
   SubscriptionBalanceRow,
@@ -434,7 +423,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 262
+export const CURRENT_SCHEMA_VERSION = 263
 
 /**
  * The immutable cumulative v240 schema baseline.
@@ -1131,6 +1120,20 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
     "&key, kind, originSessionId, folderId, favoritedAt, lastOpenedAt, hiddenAt, trashedAt, projectId, *tags",
   libraryCollections: "&id, updatedAt, createdAt",
   libraryTextSegments: "&id, contentKey, updatedAt",
+  // v263 (ADR-0115 §12) drops the Code Wiki tables: articles, sections, the
+  // scope manifest, lint results, the corpus model and its build staging. It
+  // also drops the retrieval migration journal, whose only writer (the
+  // encrypted-content cutover migration) never had a caller and is deleted.
+  retrievalMigrationJournal: null,
+  wikiArticles: null,
+  wikiSections: null,
+  wikiManifest: null,
+  wikiLintResults: null,
+  wikiCorpora: null,
+  wikiCorpusManifest: null,
+  wikiBuildJobs: null,
+  wikiArticlesStaging: null,
+  wikiSectionsStaging: null,
 }
 
 let databaseConnectionSequence = 0
@@ -1233,27 +1236,9 @@ export class CogniaDB extends Dexie {
   pluginPermissions!: Table<PluginPermissionRow, [string, string]>
   pluginReviews!: Table<PluginReviewRow, [string, string]>
   pluginAnalytics!: Table<PluginAnalyticsRow, [string, string]>
-  // v17 — External Bridge (LLM Wiki) tables. Wiki articles are addressed by
-  // slug (unique within scope); the manifest is keyed by `scope` so each
-  // (scope, build) pair is one row. The audit log is capped at 5000 newest
-  // rows by `lib/db/mcp-audit-log.ts`.
-  wikiArticles!: Table<WikiArticle, string>
-  wikiSections!: Table<WikiSection, string>
-  // LEGACY, scope-keyed. Superseded by `wikiCorpusManifest` in v142 — a scope
-  // primary key cannot express "many user repos", and Dexie cannot repoint a
-  // primary key in place. Kept (not dropped) so a v142 rollback still finds
-  // its rows; nothing writes to it after v142.
-  wikiManifest!: Table<WikiManifest, string>
+  // v17 — External Bridge audit log, capped at 5000 newest rows by
+  // `lib/db/mcp-audit-log.ts`.
   mcpAuditLog!: Table<McpAuditLogRow, string>
-  // v142 — corpus model (ADR-0008 Phase 3). See `lib/db/wiki-corpora.ts`,
-  // `lib/db/wiki-build-jobs.ts`, and `lib/db/wiki-corpus-manifest.ts`.
-  wikiCorpora!: Table<WikiCorpus, string>
-  wikiCorpusManifest!: Table<WikiCorpusManifest, string>
-  wikiBuildJobs!: Table<WikiBuildJob, string>
-  // Staging rows for an in-flight build, keyed by `buildId`. Promoted to the
-  // live tables in one transaction on success; never read by search.
-  wikiArticlesStaging!: Table<WikiStagedArticle, string>
-  wikiSectionsStaging!: Table<WikiStagedSection, string>
   // v18 — Platform Connectors tables. Indexed columns are declared in the v18
   // .stores block below; the per-row types live in `./connector-types.ts`.
   adapterInstances!: Table<AdapterInstanceRow, string>
@@ -1936,7 +1921,6 @@ export class CogniaDB extends Dexie {
   retrievalTraces!: Table<RetrievalTraceRow, string>
   retrievalEncryptedContent!: Table<RetrievalEncryptedContentRow, string>
   retrievalTombstones!: Table<RetrievalTombstoneRow, string>
-  retrievalMigrationJournal!: Table<RetrievalMigrationJournalRow, string>
   retrievalRuntimeState!: Table<RetrievalRuntimeStateRow, "global">
   // v61 — companion sync tombstones (deletions). See `lib/db/tombstones.ts`.
   syncTombstones!: Table<SyncTombstoneRow, [SyncableTable, string]>
@@ -2011,8 +1995,6 @@ export class CogniaDB extends Dexie {
   toolRoutes!: Table<import("@/types/routing/tool-route").ToolRouteRecord, string>
   // v77 — Pet conversation history. See `lib/db/pet-conversation.ts`.
   petConversationV2!: Table<PetConversationRow, string>
-  // v95 — Wiki Lint results (singleton per scope). See `lib/db/wiki-lint-results.ts`.
-  wikiLintResults!: Table<import("@/types/wiki").WikiLintResult, import("@/types/wiki").WikiScope>
   // v96 — Attention Radar reports. See `lib/db/radar-reports.ts`.
   radarReports!: Table<import("@/types/radar").RadarReport, string>
   // v97 — Content capture store. See `lib/db/captured-items.ts`.

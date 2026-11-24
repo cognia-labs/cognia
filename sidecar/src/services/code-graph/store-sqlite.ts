@@ -1,9 +1,8 @@
 // SQLite-backed code-graph store (better-sqlite3 + FTS5).
 //
-// Public interface is identical to store-memory.ts (the parity test suite runs
-// the same assertions against both); this arm adds real FTS5 ranking and
-// on-disk persistence. The caller (store.ts) only constructs this when the
-// better-sqlite3 binding loaded successfully.
+// The code graph's only store: FTS5 ranking and on-disk persistence. The
+// caller (store.ts) constructs it once a SQLite binding has loaded, and owns
+// the rebuild-once recovery when the index file cannot be opened.
 
 import fs from "node:fs"
 import path from "node:path"
@@ -16,7 +15,7 @@ import type {
   GraphEdge,
   GraphNode,
   UnresolvedRef,
-} from "./store-memory.ts"
+} from "./store.ts"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const SCHEMA_SQL = fs.readFileSync(path.join(HERE, "schema.sql"), "utf-8")
@@ -64,17 +63,30 @@ const NODE_COLUMNS: readonly (keyof GraphNode)[] = [
 /** A store over `dbPath` (":memory:" or a filesystem path). */
 export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor): CodeGraphStore {
   const db = new Database(dbPath)
-  db.exec(SCHEMA_SQL)
-  // v0 discarded source references after resolution. The missing references
-  // cannot be reconstructed from all edge kinds. Rebuild this derived cache.
-  db.transaction(() => {
-    const { user_version } = db.prepare("PRAGMA user_version").get() as { user_version: number }
-    if (user_version === 0) {
-      db.exec(
-        "DELETE FROM resolved_ref_ids; DELETE FROM unresolved_refs; DELETE FROM edges; DELETE FROM nodes; DELETE FROM files; PRAGMA user_version = 1;"
-      )
+  try {
+    db.exec(SCHEMA_SQL)
+    // v0 discarded source references after resolution. The missing references
+    // cannot be reconstructed from all edge kinds. Rebuild this derived cache.
+    db.transaction(() => {
+      const { user_version } = db.prepare("PRAGMA user_version").get() as {
+        user_version: number
+      }
+      if (user_version === 0) {
+        db.exec(
+          "DELETE FROM resolved_ref_ids; DELETE FROM unresolved_refs; DELETE FROM edges; DELETE FROM nodes; DELETE FROM files; PRAGMA user_version = 1;"
+        )
+      }
+    })()
+  } catch (error) {
+    // A corrupt or locked file: release the handle so the caller can delete
+    // the file and open it again.
+    try {
+      db.close()
+    } catch {
+      // The handle may already be unusable.
     }
-  })()
+    throw error
+  }
 
   const stmt = {
     upsertFile: db.prepare(`

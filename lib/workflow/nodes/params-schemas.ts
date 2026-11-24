@@ -738,7 +738,6 @@ const SchedulerTaskType = z.enum([
   "twin",
   "connection:scheduled:digest",
   "connection:outbound:send",
-  "wiki-rebuild",
 ])
 
 const SchedulerTaskStatus = z.enum(["active", "paused", "disabled", "expired"])

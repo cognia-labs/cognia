@@ -2,8 +2,7 @@
  * MCP `resources/*` handlers.
  *
  * Resources are URI-keyed read-only data the external agent can pull on
- * demand (vs. tools, which are RPC-style). Cognia exposes three families:
- *   • `cognia://wiki/<slug>`      — full wiki article body
+ * demand (vs. tools, which are RPC-style). Cognia exposes two families:
  *   • `cognia://skill/<id>`       — Skill row (lib/claude/types#Skill)
  *   • `cognia://character/<id>`   — Character row
  *
@@ -11,11 +10,9 @@
  * Dexie and shapes the responses.
  */
 
-import { listAllWikiArticles, getWikiArticleBySlug } from "@/lib/db/wiki-articles"
 import { listSkills, getSkill } from "@/lib/db/skills"
 import { listCharacters, getCharacter } from "@/lib/db/characters"
-import type { BridgeScope } from "@/types/wiki"
-import { SELF_CORPUS_ID } from "@/types/wiki"
+import type { BridgeScope } from "@/types/external-bridge"
 import { parseResourceUri } from "../mcp-server/resource-uri"
 
 export { parseResourceUri } from "../mcp-server/resource-uri"
@@ -51,21 +48,6 @@ export async function listResources(
 ): Promise<ResourceDescriptor[]> {
   const allowed = new Set(enabledScopes)
   const out: ResourceDescriptor[] = []
-
-  if (allowed.has("wiki:cognia") || allowed.has("wiki:user-repo")) {
-    const articles = await listAllWikiArticles()
-    for (const a of articles) {
-      const scope: BridgeScope = a.scope === "cognia-self" ? "wiki:cognia" : "wiki:user-repo"
-      if (!allowed.has(scope)) continue
-      out.push({
-        uri: `${SCHEME}wiki/${a.slug}`,
-        name: a.title,
-        description: a.summary,
-        mimeType: "text/markdown",
-        scope,
-      })
-    }
-  }
 
   if (allowed.has("runtime:skills")) {
     const skills = await listSkills()
@@ -109,11 +91,6 @@ export async function scopeForResourceUri(uri: string): Promise<BridgeScope | un
   const parts = parseResourceUri(uri)
   if (!parts) return undefined
   switch (parts.kind) {
-    case "wiki": {
-      const article = await getWikiArticleBySlug(SELF_CORPUS_ID, parts.id)
-      if (!article) return undefined
-      return article.scope === "cognia-self" ? "wiki:cognia" : "wiki:user-repo"
-    }
     case "skill":
       return "runtime:skills"
     case "character":
@@ -132,11 +109,6 @@ export async function readResource(uri: string): Promise<ResourceContent | undef
   const parts = parseResourceUri(uri)
   if (!parts) return undefined
   switch (parts.kind) {
-    case "wiki": {
-      const article = await getWikiArticleBySlug(SELF_CORPUS_ID, parts.id)
-      if (!article) return undefined
-      return { uri, mimeType: "text/markdown", text: article.contentMd }
-    }
     case "skill": {
       const skill = await getSkill(parts.id)
       if (!skill) return undefined

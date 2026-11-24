@@ -9,7 +9,6 @@
  */
 
 import {
-  BookOpenIcon,
   BotIcon,
   BrainIcon,
   FolderGit2Icon,
@@ -21,7 +20,6 @@ import {
   MonitorIcon,
   PuzzleIcon,
   ScrollTextIcon,
-  SearchIcon,
   ServerIcon,
   ShieldIcon,
   SquareTerminalIcon,
@@ -37,10 +35,9 @@ import type {
   SettingsNavGroup,
   SettingsNavItem,
 } from "@/components/settings/common/settings-panel-nav"
-import { ALL_BRIDGE_SCOPES, type BridgeScope } from "@/types/wiki"
+import { ALL_BRIDGE_SCOPES, type BridgeScope } from "@/types/external-bridge"
 
-export type BridgePanelId =
-  "server" | "scopes" | "workspace" | "wiki" | "inbound" | "setup" | "audit"
+export type BridgePanelId = "server" | "scopes" | "workspace" | "inbound" | "setup" | "audit"
 
 export type BridgeNavGroupId = "serviceGroup" | "contentGroup" | "accessGroup"
 
@@ -60,10 +57,7 @@ export const BRIDGE_NAV_GROUPS: readonly BridgeNavGroup[] = [
   },
   {
     id: "contentGroup",
-    items: [
-      { id: "wiki", icon: BookOpenIcon },
-      { id: "inbound", icon: InboxIcon },
-    ],
+    items: [{ id: "inbound", icon: InboxIcon }],
   },
   {
     id: "accessGroup",
@@ -92,8 +86,6 @@ export function resolveBridgePanel(raw: string | null | undefined): BridgePanelI
 // ---- Scope grouping ---------------------------------------------------------
 
 export type ScopeGroupId =
-  | "wiki"
-  | "rag"
   | "runtime"
   | "mcp"
   | "inbox"
@@ -117,8 +109,6 @@ export interface ScopeGroup {
 }
 
 const GROUP_ICONS: Record<ScopeGroupId, LucideIcon> = {
-  wiki: BookOpenIcon,
-  rag: SearchIcon,
   runtime: WrenchIcon,
   mcp: MonitorIcon,
   inbox: InboxIcon,
@@ -135,8 +125,6 @@ const GROUP_ICONS: Record<ScopeGroupId, LucideIcon> = {
 }
 
 const GROUP_ORDER: ScopeGroupId[] = [
-  "wiki",
-  "rag",
   "runtime",
   "memory",
   "agent",

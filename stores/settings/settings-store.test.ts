@@ -1085,19 +1085,6 @@ describe("self-invocation tool toggles", () => {
     })
   })
 
-  it("persists the vector tool flag, preserving other toggles", async () => {
-    useSettingsStore.setState({
-      settings: baseSettings({ selfInvokeTools: { skill: true } }),
-      loaded: true,
-    })
-    await act(async () => {
-      await useSettingsStore.getState().setVectorToolEnabled(true)
-    })
-    expect(dbSettings.saveSettings).toHaveBeenCalledWith({
-      selfInvokeTools: { skill: true, vector: true },
-    })
-  })
-
   it("persists the spawn-task tool flag, preserving other toggles", async () => {
     useSettingsStore.setState({
       settings: baseSettings({ selfInvokeTools: { skill: true } }),
@@ -1147,19 +1134,6 @@ describe("self-invocation tool toggles", () => {
     })
     expect(dbSettings.saveSettings).toHaveBeenCalledWith({
       selfInvokeTools: { skill: true, templates: true },
-    })
-  })
-
-  it("turns the vector tool flag back off", async () => {
-    useSettingsStore.setState({
-      settings: baseSettings({ selfInvokeTools: { vector: true } }),
-      loaded: true,
-    })
-    await act(async () => {
-      await useSettingsStore.getState().setVectorToolEnabled(false)
-    })
-    expect(dbSettings.saveSettings).toHaveBeenCalledWith({
-      selfInvokeTools: { vector: false },
     })
   })
 })

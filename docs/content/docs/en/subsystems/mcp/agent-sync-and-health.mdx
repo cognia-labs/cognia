@@ -123,7 +123,7 @@ bridge's own settings, and [the audit log](#the-audit-log).
 ## The audit log
 
 `lib/db/mcp-audit-log.ts` records content-free **outbound and inbound** MCP operations into the `mcpAuditLog` Dexie
-table (row type `McpAuditLogRow`, `types/wiki/index.ts:264`): timestamp, phase, server, surface,
+table (row type `McpAuditLogRow`, `packages/plugin-contract/src/types/external-bridge/index.ts:252`): timestamp, phase, server, surface,
 decision, duration, and bounded error code. It is capped at 10,000 rows or 30 days, pruned in the same transaction as each
 append:
 

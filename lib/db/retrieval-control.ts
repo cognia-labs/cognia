@@ -14,10 +14,8 @@ import {
 
 import { getDb } from "./schema"
 import type {
-  RetrievalEncryptedContentRow,
   RetrievalGenerationRow,
   RetrievalJobRow,
-  RetrievalMigrationJournalRow,
   RetrievalProfileRow,
   RetrievalTombstoneRow,
   RetrievalTraceRow,
@@ -200,7 +198,6 @@ export interface RetrievalControlSnapshot {
   jobs: RetrievalJobRow[]
   traces: RetrievalTraceRow[]
   tombstones: RetrievalTombstoneRow[]
-  migrations: RetrievalMigrationJournalRow[]
   runtime: {
     killSwitchEngaged: boolean
     changedAt?: number
@@ -228,12 +225,11 @@ export async function listRetrievalControlSnapshot(
   } = {}
 ): Promise<RetrievalControlSnapshot> {
   const db = getDb()
-  const [generations, jobs, traces, tombstones, migrations, runtime] = await Promise.all([
+  const [generations, jobs, traces, tombstones, runtime] = await Promise.all([
     db.retrievalGenerations.toArray(),
     db.retrievalJobs.toArray(),
     db.retrievalTraces.toArray(),
     db.retrievalTombstones.toArray(),
-    db.retrievalMigrationJournal.toArray(),
     db.retrievalRuntimeState.get("global"),
   ])
   return {
@@ -249,7 +245,6 @@ export async function listRetrievalControlSnapshot(
     tombstones: tombstones
       .filter((row) => matchesCorpusScope(row.corpusId, input))
       .sort((left, right) => right.createdAt - left.createdAt),
-    migrations: migrations.sort((left, right) => right.updatedAt - left.updatedAt),
     runtime: runtime
       ? {
           killSwitchEngaged: runtime.killSwitchEngaged,
@@ -318,13 +313,6 @@ export async function finishRetrievalJob(
   })
 }
 
-export async function storeRetrievalEncryptedContent(
-  row: RetrievalEncryptedContentRow
-): Promise<void> {
-  if (row.envelope.ciphertext.length === 0) throw new Error("Encrypted content is required")
-  await getDb().retrievalEncryptedContent.put(row)
-}
-
 export async function appendRetrievalTrace(row: RetrievalTraceRow): Promise<void> {
   const serialized = JSON.stringify(row)
   if (/"(?:query|content|text|path|userId)"\s*:/.test(serialized)) {
@@ -385,76 +373,6 @@ export async function acknowledgeRetrievalTombstone(
         : {}),
     }
     await db.retrievalTombstones.put(next)
-    return next
-  })
-}
-
-export async function startRetrievalMigrationPhase(
-  input: Pick<RetrievalMigrationJournalRow, "id" | "phase"> & { now?: number }
-): Promise<RetrievalMigrationJournalRow> {
-  const db = getDb()
-  const now = input.now ?? Date.now()
-  return db.transaction("rw", db.retrievalMigrationJournal, async () => {
-    const existing = await db.retrievalMigrationJournal.get(input.id)
-    if (existing?.status === "succeeded") return existing
-    const row: RetrievalMigrationJournalRow = {
-      id: input.id,
-      phase: input.phase,
-      status: "running",
-      watermark: existing?.watermark,
-      processedCount: existing?.processedCount ?? 0,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-    }
-    await db.retrievalMigrationJournal.put(row)
-    return row
-  })
-}
-
-export async function checkpointRetrievalMigration(input: {
-  id: string
-  watermark: string
-  processedDelta: number
-  now?: number
-}): Promise<RetrievalMigrationJournalRow> {
-  if (!input.watermark || !Number.isInteger(input.processedDelta) || input.processedDelta < 0) {
-    throw new Error("A migration watermark and non-negative processed delta are required")
-  }
-  const db = getDb()
-  return db.transaction("rw", db.retrievalMigrationJournal, async () => {
-    const row = await db.retrievalMigrationJournal.get(input.id)
-    if (!row || row.status !== "running") throw new Error("Migration phase is not running")
-    const next: RetrievalMigrationJournalRow = {
-      ...row,
-      watermark: input.watermark,
-      processedCount: row.processedCount + input.processedDelta,
-      updatedAt: input.now ?? Date.now(),
-    }
-    await db.retrievalMigrationJournal.put(next)
-    return next
-  })
-}
-
-export async function finishRetrievalMigrationPhase(input: {
-  id: string
-  status: "succeeded" | "failed"
-  failureCode?: string
-  now?: number
-}): Promise<RetrievalMigrationJournalRow> {
-  const db = getDb()
-  return db.transaction("rw", db.retrievalMigrationJournal, async () => {
-    const row = await db.retrievalMigrationJournal.get(input.id)
-    if (!row || row.status !== "running") throw new Error("Migration phase is not running")
-    if (input.status === "failed" && !input.failureCode) {
-      throw new Error("Failed migration phases require a bounded failure code")
-    }
-    const next: RetrievalMigrationJournalRow = {
-      ...row,
-      status: input.status,
-      failureCode: input.status === "failed" ? input.failureCode : undefined,
-      updatedAt: input.now ?? Date.now(),
-    }
-    await db.retrievalMigrationJournal.put(next)
     return next
   })
 }

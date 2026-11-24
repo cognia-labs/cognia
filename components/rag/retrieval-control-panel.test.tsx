@@ -43,7 +43,6 @@ function controlSnapshot(
     jobs: [],
     traces: [],
     tombstones: [],
-    migrations: [],
     runtime: { killSwitchEngaged: false },
     ...overrides,
   }

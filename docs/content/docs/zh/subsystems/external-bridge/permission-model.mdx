@@ -1,6 +1,6 @@
 ---
 title: 权限模型
-description: 13 个 scope 的默认拒绝白名单——它是桥接服务可访问内容的唯一依据。checkScope、四个按入口的包装器，以及资源的软/硬鉴权切分。
+description: 23 个 scope 的默认拒绝白名单——它是桥接服务可访问内容的唯一依据。checkScope、两个按入口的包装器，以及资源的软/硬鉴权切分。
 ---
 
 # 权限模型
@@ -8,38 +8,55 @@ description: 13 个 scope 的默认拒绝白名单——它是桥接服务可访
 <Status variant="stable">稳定 · `lib/external-bridge/permission-gate.ts`</Status>
 
 <TLDR>
-  每次 MCP 调用在做任何工作前都先经过 `checkScope`（`permission-gate.ts:25`）。它的输入只有所请求的
+  每次 MCP 调用在做任何工作前都先经过 `checkScope`（`permission-gate.ts:23`）。它的输入只有所请求的
   `BridgeScope` 和来自 `AppSettings.externalBridge` 的 `enabledScopes` 白名单。白名单是**唯一**权限依据：
-  没有任何隐式的「首次使用即启用」，且 `undefined` 设置会按默认拒绝原则处理。四个轻包装器把不同入口规整到同一个
-  `checkScope`——`checkToolCall`（查表）、`checkRuntimeCall`（按 `entityType`）、`checkRagCall`（按 `scope` 参数）。
+  没有任何隐式的「首次使用即启用」，且 `undefined` 设置会按默认拒绝原则处理。两个轻包装器把不同入口规整到同一个
+  `checkScope`——`checkToolCall`（查表）和 `checkRuntimeCall`（按 `entityType`）。
   资源使用两层门：`list` 用**软门**（不在 scope 内的条目被隐藏），`read` 用**硬门**（即便 URI 已知也重新校验 scope）。
 </TLDR>
 
-## 13 个 scope
+## 23 个 scope
 
-每个 *(能力 × 内容)* 组合一个开关（`types/wiki/index.ts:37-90`）。设置 UI 遍历 `ALL_BRIDGE_SCOPES`，为每个值渲染一个开关。
+每个 *(能力 × 内容)* 组合一个开关（`BridgeScope`，`packages/plugin-contract/src/types/external-bridge/index.ts:14`）。设置 UI 遍历 `ALL_BRIDGE_SCOPES`（`:147`），按命名空间分组，为每个值渲染一个开关。**默认一个都不开。**
 
-| Scope | 默认 | 面 | 解锁内容 |
-| --- | :---: | --- | --- |
-| `wiki:cognia` | ✅ | 知识 | 对 Cognia 自身生成 wiki 的 `wiki_search` / `wiki_read` |
-| `wiki:user-repo` | ❌ | 知识 | 用户外部仓库的 wiki（Phase 3；**UI 中禁用**） |
-| `rag:cognia` | ✅ | 知识 | 对 wiki 段落的段落级 `rag_search` |
-| `rag:user-repo` | ❌ | 知识 | 对用户外部仓库的 `rag_search`（Phase 3；**UI 中禁用**） |
-| `rag:twin` | ❌ | 知识 | 对数字孪生块的 `rag_search` —— **私密数据** |
-| `runtime:skills` | ❌ | 知识 | `runtime_query` + `cognia://skill/<id>` 资源 |
-| `runtime:characters` | ❌ | 知识 | `runtime_query` + `cognia://character/<id>` 资源 |
-| `runtime:twins` | ❌ | 知识 | `runtime_query entityType=twin`（id 列表） |
-| `runtime:plugins` | ❌ | 知识 | `runtime_query entityType=plugin` |
-| `runtime:agent-teams` | ❌ | 知识 | `runtime_query entityType=agent-team` |
-| `mcp:computer-use` | ❌ | **动作** | `computer_use` 桌面驱动（截屏/点击/输入/…） |
-| `inbox:connectors:read` | ❌ | **动作** | 5 个只读连接器工具（适配器 / 会话 / 审计 / 草稿） |
-| `inbox:connectors:send` | ❌ | **动作** | `connectors_send_message` —— 入队一条 AI 回复 |
+| Scope | 面 | 解锁内容 |
+| --- | --- | --- |
+| `runtime:skills` | 知识 | `runtime_query entityType=skill` + `cognia://skill/<id>` 资源 |
+| `runtime:characters` | 知识 | `runtime_query entityType=character` + `cognia://character/<id>` 资源 + `cognia-character` prompt |
+| `runtime:twins` | 知识 | `runtime_query entityType=twin`（id 列表） |
+| `runtime:plugins` | 知识 | `runtime_query entityType=plugin` |
+| `runtime:agent-teams` | 知识 | `runtime_query entityType=agent-team` |
+| `memory:read` | 知识 | `memory_search` / `memory_list` —— 提炼出的个人事实 |
+| `issues:read` | 知识 | `issues_list` / `issues_get` |
+| `usage:read` | 知识 | `usage_query` / `session_health` / `optimization_findings` |
+| `memory:write` | **动作** | `memory_store` / `memory_update` / `memory_forget`（绝不产生 `procedural` 规则） |
+| `issues:write` | **动作** | `issues_create` / `issues_update` / `issues_comment` |
+| `mcp:computer-use` | **动作** | `computer_use` 桌面驱动（截屏/点击/输入/…） |
+| `inbox:connectors:read` | **动作** | 5 个只读连接器工具（适配器 / 会话 / 审计 / 草稿） |
+| `inbox:connectors:send` | **动作** | `connectors_send_message` —— 入队一条 AI 回复 |
+| `agent:dispatch` | **动作** | `agent_dispatch`、`spawn_task`、`plan_list`/`plan_run`、调度类工具 |
+| `agent:team` | **动作** | `team_run` / `team_list` |
+| `plugin:tools` | **动作** | `plugin_tool_invoke` |
+| `inbound:write` | **动作** | `record_lesson` / `save_skill_draft` / `ingest_note` —— 进入 `inboundDrafts` 审核队列 |
+| `workflow:run` | **动作** | `workflow_*` 生命周期工具与每个已部署工作流的工具 |
+| `browser:control` | **动作** | 23 个 `browser_*` 工具 |
+| `workspace:read` | **动作** | 对授权根目录的 `workspace_roots` / `_list` / `_read` / `_search` |
+| `workspace:write` | **动作** | 对授权根目录的 `workspace_write` / `_edit` / `_move` / `_delete` |
+| `git:read` | **动作** | `git_status` / `git_diff` / `git_log` / `git_show` |
+| `shell:run` | **动作** | `shell_run` + `job_output` / `job_list` / `job_kill` |
 
-`DEFAULT_ENABLED_SCOPES = ["wiki:cognia", "rag:cognia"]`（`types/wiki/index.ts:93`）。连接器上的 `read`/`send` 切分沿用 `rag:twin` 的敏感度先例：运维者可在不启用自动回复的前提下授予可观测性。
+`DEFAULT_ENABLED_SCOPES = []`（`external-bridge/index.ts:181`）。连接器的 `read`/`send` 切分，以及记忆与议题的 `read`/`write` 切分，让运维者可在不启用自动副作用的前提下授予可观测性。工作区、git 与 shell 这几个 scope 还需要一份根目录授权（`workspaceGrants`）：只有 scope 而没有授权，什么也访问不到。
+
+<Callout type="info" title="已停用的 scope">
+  `wiki:cognia`、`wiki:user-repo`、`rag:cognia`、`rag:user-repo` 和 `rag:twin` 这几个 scope 随 Code Wiki 一同移除
+  （[ADR-0115 §12](../../adr/0115-unified-memory-rag-infrastructure)）。已存的授权会在设置加载时被丢弃
+  （`withKnownBridgeScopes`，Rust 侧为 `retain_known_scopes`），因此它既不会授予任何权限，也不会让 Host 的 scope 校验失败。
+  面向统一 `retrieval_*` 的检索 scope 是规划中的，尚未交付。
+</Callout>
 
 ## `checkScope` —— 门
 
-```ts title="lib/external-bridge/permission-gate.ts:25"
+```ts title="lib/external-bridge/permission-gate.ts:23"
 export function checkScope(
   settings: ExternalBridgeSettings | undefined,
   scope: BridgeScope
@@ -55,7 +72,7 @@ export function checkScope(
 
 三个按序的失败到关闭条件：无设置 → 无主开关 → scope 不在白名单。`reason` 字符串既是外部代理看到的内容（作为 MCP error），也是落入审计行的内容。
 
-## 四个入口包装器
+## 入口包装器
 
 每个对外表面都通过一个解析正确 scope 的包装器抵达 `checkScope`，因此门本身从不需要知道工具名或参数形状。
 
@@ -63,44 +80,45 @@ export function checkScope(
 flowchart LR
   T["tool 调用"] --> CT["checkToolCall<br/>TOOL_TO_SCOPE[name]"]
   RQ["runtime_query"] --> CR["checkRuntimeCall<br/>RUNTIME_ENTITY_TO_SCOPE[entityType]"]
-  RS["rag_search"] --> CRA["checkRagCall<br/>scope→rag:twin | rag:cognia"]
   RES["resource read"] --> CS["checkScope (直接)"]
   CT --> G["checkScope"]
   CR --> G
-  CRA --> G
   CS --> G
   G --> A{"allowed?"}
   A -->|否| Deny["isError + reason → 审计"]
   A -->|是| Run["handler"]
 
   classDef n fill:#1e293b,stroke:#475569,color:#e2e8f0
-  class T,RQ,RS,RES,CT,CR,CRA,CS,G,A,Deny,Run n
+  class T,RQ,RES,CT,CR,CS,G,A,Deny,Run n
 ```
 
-- **`checkToolCall(settings, name)`**（`:66`）—— 查 `TOOL_TO_SCOPE[name]`；未注册的名字被以 `unknown tool '<name>'` 拒绝，所以拼写错误不会意外通过。
-- **`checkRuntimeCall(settings, entityType)`**（`:78`）—— 查 `RUNTIME_ENTITY_TO_SCOPE[entityType]`；未知实体 → `unknown runtime entity`。`runtime_query` 需要它，因为 scope 取决于参数而非工具名。
-- **`checkRagCall(settings, ragScope)`**（`:96`）—— 把请求的 rag scope 映射到 `BridgeScope`：
-  `"twin" → rag:twin`，`"user-repo" → rag:user-repo`，而 `"cognia-self" | "all" | "" | undefined →
-  rag:cognia`。其它值 → `unknown rag scope`。
+- **`checkToolCall(settings, name)`**（`:64`）—— 查 `TOOL_TO_SCOPE[name]`；未注册的名字被以 `unknown tool '<name>'` 拒绝，所以拼写错误不会意外通过。
+- **`checkRuntimeCall(settings, entityType)`**（`:76`）—— 查 `RUNTIME_ENTITY_TO_SCOPE[entityType]`；未知实体 → `unknown runtime entity`。`runtime_query` 需要它，因为 scope 取决于参数而非工具名。
 
 ### scope 映射表
 
-```ts title="lib/external-bridge/types.ts:34"
+```ts title="lib/external-bridge/types.ts:36（节选）"
 export const TOOL_TO_SCOPE: Record<string, BridgeScope> = {
-  wiki_search: "wiki:cognia",
-  wiki_read: "wiki:cognia",
-  rag_search: "rag:cognia",
   computer_use: "mcp:computer-use",
   connectors_list_adapters: "inbox:connectors:read",
-  connectors_list_conversations: "inbox:connectors:read",
-  connectors_get_audit: "inbox:connectors:read",
-  connectors_export_audit: "inbox:connectors:read",
-  connectors_list_drafts: "inbox:connectors:read",
   connectors_send_message: "inbox:connectors:send",
+  agent_dispatch: "agent:dispatch",
+  team_run: "agent:team",
+  plugin_tool_invoke: "plugin:tools",
+  record_lesson: "inbound:write",
+  memory_search: "memory:read",
+  memory_store: "memory:write",
+  issues_list: "issues:read",
+  issues_create: "issues:write",
+  workflow_list: "workflow:run",
+  usage_query: "usage:read",
+  // … 其余的核心工具（共 38 个），然后是：
+  ...Object.fromEntries(BROWSER_TOOL_NAMES.map((name) => [name, "browser:control" as const])),
+  ...WORKSPACE_TOOL_SCOPES,   // 16 个 workspace / git / shell 工具
 }
 ```
 
-`runtime_query` 故意缺席 —— 它带一个 `entityType` 参数，故 `RUNTIME_ENTITY_TO_SCOPE`（`types.ts:55`）把 `skill → runtime:skills`、`character → runtime:characters`、`twin → runtime:twins`、`plugin → runtime:plugins`、`agent-team → runtime:agent-teams`。
+`runtime_query` 故意缺席 —— 它带一个 `entityType` 参数，故 `RUNTIME_ENTITY_TO_SCOPE`（`types.ts:105`）把 `skill → runtime:skills`、`character → runtime:characters`、`twin → runtime:twins`、`plugin → runtime:plugins`、`agent-team → runtime:agent-teams`。
 
 ## 资源的软/硬鉴权
 
@@ -111,7 +129,7 @@ export const TOOL_TO_SCOPE: Record<string, BridgeScope> = {
 | `resources/list` | **软** | 该条目被静默地从列举中省略——无错误，代理只是永远看不到读不到的 URI。 |
 | `resources/read` | **硬** | 即便 URI 已知也重新跑 `checkScope`；拒绝会抛出，SDK 将其转成 JSON-RPC error。 |
 
-对 wiki 资源，所需 scope 按 `article.scope` 逐篇推导（`cognia-self → wiki:cognia`，否则 `wiki:user-repo`），因此同一个 URI 族横跨两个 scope。
+每个资源族只校验一个固定 scope（`cognia://skill` → `runtime:skills`，`cognia://character` → `runtime:characters`）。
 
 ## `computer_use` 的两层防御
 

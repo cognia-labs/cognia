@@ -1,7 +1,7 @@
 import type { AgentId, McpCapabilityCacheRow, McpSyncJobStatus } from "@cognia/agent-config-types"
 
 import { getDb } from "@/lib/db/schema"
-import type { McpAuditLogRow } from "@/types/wiki"
+import type { McpAuditLogRow } from "@/types/external-bridge"
 
 export interface McpServerOperations {
   serverId: string

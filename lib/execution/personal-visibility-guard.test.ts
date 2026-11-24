@@ -334,8 +334,6 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/voice/live/persist-turns.ts": "listMessages:1",
   "lib/voice/live/runtime-bindings.ts": "listMessages:2;prepareOwnerHistory:1",
   "lib/web/web-tools-core.ts": "complete:1",
-  "lib/wiki/agents/index-page-agent.ts": "complete:1",
-  "lib/wiki/agents/module-article-agent.ts": "complete:1",
   "lib/work-submission/paired-turn-adapter.ts":
     "listMessages:1;preparePersonalHistory:1;resume:forkFromSessionId:1;resume:resumeSessionId:4;resume:sdkSessionId:1;stored-message-read:2",
   "lib/workflow/nodes/actions/memory-recall.ts": "withPersonalMemoryVisibility:1",
@@ -359,9 +357,7 @@ const REVIEWED_SITES: Record<string, string> = {
   "packages/memory/src/retrieve/llm-rerank.ts": "complete:1",
   "packages/provider-embedding/src/chunking.ts": "generateText:1",
   "packages/rag/src/answer-grounding.ts": "generateText:1",
-  "packages/rag/src/contextual-retrieval.ts": "generateText:2",
   "packages/rag/src/query-expansion.ts": "generateText:5",
-  "packages/rag/src/rag-evaluator.ts": "generateText:1",
   "packages/rag/src/reranker.ts": "generateText:1",
   "packages/rag/src/retrieval-grader.ts": "generateText:1",
   "plugins/config-governance/src/runtime/adherence.ts": "complete:1",

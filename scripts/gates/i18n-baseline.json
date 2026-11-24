@@ -177,11 +177,6 @@
       "text": "NotebookEdit"
     },
     {
-      "file": "components/chat/message-parts/mcp-renderers/rag-search-card.tsx",
-      "context": "title",
-      "text": "rag_search"
-    },
-    {
       "file": "components/chat/message-parts/mcp-renderers/read-card.tsx",
       "context": "title",
       "text": "Read"
@@ -200,11 +195,6 @@
       "file": "components/chat/message-parts/mcp-renderers/web-search-card.tsx",
       "context": "title",
       "text": "WebSearch"
-    },
-    {
-      "file": "components/chat/message-parts/mcp-renderers/wiki-read-card.tsx",
-      "context": "title",
-      "text": "wiki_read"
     }
   ],
   "knownParityDrift": {

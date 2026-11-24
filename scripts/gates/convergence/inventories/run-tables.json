@@ -4530,62 +4530,6 @@
       "reason": "putDerivedProfiles replaces transport configuration documents at lib/db/provider-profiles.ts:80; these profiles describe provider transport settings, not work to claim or an execution attempt, despite the unresolved imported schema type."
     },
     {
-      "key": "dexie:CogniaDB@lib/db/schema.ts/wikiBuildJobs",
-      "owner": "lib/db",
-      "database": "CogniaDB@lib/db/schema.ts",
-      "file": "lib/db/schema.ts",
-      "table": "wikiBuildJobs",
-      "rowType": "WikiBuildJob",
-      "rowFields": [
-        "corpusId",
-        "cursor",
-        "error",
-        "estimate",
-        "finishedAt",
-        "id",
-        "mode",
-        "queuedAt",
-        "startedAt",
-        "status"
-      ],
-      "rowStatuses": [
-        "cancelled",
-        "cancelling",
-        "completed",
-        "failed",
-        "paused",
-        "queued",
-        "running"
-      ],
-      "reference": "none",
-      "referenceField": null,
-      "writers": [
-        "lib/db/wiki-build-jobs.ts"
-      ],
-      "ledgerWriters": [],
-      "writerFunctions": [
-        "lib/db/wiki-build-jobs.ts#createWikiBuildJob",
-        "lib/db/wiki-build-jobs.ts#promoteBuild",
-        "lib/db/wiki-build-jobs.ts#saveWikiBuildCursor",
-        "lib/db/wiki-build-jobs.ts#transitionWikiBuildJob"
-      ],
-      "consumerFunctions": [
-        "lib/db/wiki-build-jobs.ts#findActiveWikiBuildJob",
-        "lib/db/wiki-build-jobs.ts#getWikiBuildJob",
-        "lib/db/wiki-build-jobs.ts#isCancellationRequested",
-        "lib/db/wiki-build-jobs.ts#listWikiBuildJobs",
-        "lib/db/wiki-corpora.ts#purgeWikiCorpusContent"
-      ],
-      "unlinkedWriters": [
-        "lib/db/wiki-build-jobs.ts#createWikiBuildJob",
-        "lib/db/wiki-build-jobs.ts#promoteBuild",
-        "lib/db/wiki-build-jobs.ts#saveWikiBuildCursor",
-        "lib/db/wiki-build-jobs.ts#transitionWikiBuildJob"
-      ],
-      "evidence": "72b9954ce89dd483",
-      "reason": "wikiBuildJobs is dormant: createWikiBuildJob at lib/db/wiki-build-jobs.ts:81, transitionWikiBuildJob at lib/db/wiki-build-jobs.ts:130, saveWikiBuildCursor at lib/db/wiki-build-jobs.ts:161 and promoteBuild at lib/db/wiki-build-jobs.ts:217 have no production callers or consumers. lib/wiki/orchestrator.ts and rebuild-runner.ts do not read this table or resume its cursor; accessors alone do not establish a running queue or execution owner."
-    },
-    {
       "key": "dexie:CogniaDB@lib/db/schema.ts/workflowHumanInputRequests",
       "owner": "lib/db",
       "database": "CogniaDB@lib/db/schema.ts",

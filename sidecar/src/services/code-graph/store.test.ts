@@ -1,19 +1,16 @@
-// Parity suite: the same assertions run against both store backends. The
-// sqlite arm skips when better-sqlite3 is unavailable (mirrors node-pty gating).
+// The store contract, run against the SQLite store (the code graph's only
+// backend), and the facade's open/rebuild/unavailable behaviour (D17).
 
 import test from "node:test"
 import assert from "node:assert/strict"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 
-import { createMemoryStore } from "./store-memory.ts"
-import { createStore, loadSqliteBinding } from "./store.ts"
+import { CodeGraphUnavailableError, createStore, loadSqliteBinding } from "./store.ts"
 import { createSqliteStore, toFtsQuery } from "./store-sqlite.ts"
-import type {
-  CodeGraphStore,
-  FileRecord,
-  GraphEdge,
-  GraphNode,
-  UnresolvedRef,
-} from "./store-memory.ts"
+import type { SqliteDatabaseCtor } from "./store-sqlite.ts"
+import type { CodeGraphStore, FileRecord, GraphEdge, GraphNode, UnresolvedRef } from "./store.ts"
 
 const Database = loadSqliteBinding()
 
@@ -179,26 +176,82 @@ function contract(makeStore: () => CodeGraphStore) {
   }
 }
 
-test(
-  "memory store satisfies the contract",
-  contract(() => createMemoryStore())
-)
+test("a SQLite binding loads in this runtime", () => {
+  assert.ok(Database, "bun:sqlite or better-sqlite3 must load for the code graph to run")
+})
 
 test(
   "sqlite store satisfies the contract",
-  { skip: !Database },
   contract(() => createSqliteStore(":memory:", Database!))
 )
 
-test("createStore falls back to memory without dbPath or binding", () => {
-  assert.equal(createStore().binding, "memory")
-  assert.equal(createStore({ forceMemory: true, dbPath: ":memory:" }).binding, "memory")
-})
-
-test("createStore uses sqlite when a dbPath + binding are present", { skip: !Database }, () => {
+test("createStore opens the SQLite store", () => {
   const s = createStore({ dbPath: ":memory:" })
   assert.equal(s.binding, "sqlite")
   s.close()
+})
+
+test("createStore reports the code domain unavailable without a SQLite binding", () => {
+  assert.throws(
+    () => createStore({ dbPath: ":memory:", loadBinding: () => null }),
+    (error: unknown) =>
+      error instanceof CodeGraphUnavailableError &&
+      error.reason === "no-sqlite-binding" &&
+      /no SQLite binding/.test(error.message)
+  )
+})
+
+function tempIndexPath(): string {
+  return path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cg-store-")), "codegraph.db")
+}
+
+test("createStore deletes a corrupt index and rebuilds it once", () => {
+  const dbPath = tempIndexPath()
+  fs.writeFileSync(dbPath, "not a sqlite database")
+  fs.writeFileSync(`${dbPath}-wal`, "stale write-ahead log")
+  const s = createStore({ dbPath })
+  try {
+    assert.equal(s.binding, "sqlite")
+    s.upsertFile(fileRec("a.ts"))
+    assert.equal(s.getFile("a.ts")!.path, "a.ts")
+  } finally {
+    s.close()
+  }
+})
+
+test("createStore gives up after one rebuild and says why", () => {
+  const dbPath = tempIndexPath()
+  let opens = 0
+  const Unopenable = class {
+    constructor() {
+      opens += 1
+      throw new Error("database is locked")
+    }
+  } as unknown as SqliteDatabaseCtor
+  assert.throws(
+    () => createStore({ dbPath, loadBinding: () => Unopenable }),
+    (error: unknown) =>
+      error instanceof CodeGraphUnavailableError &&
+      error.reason === "index-unopenable" &&
+      /database is locked/.test(error.message)
+  )
+  assert.equal(opens, 2, "one open, one rebuild, no more")
+})
+
+test("an in-memory index that cannot open is unavailable without a rebuild", () => {
+  let opens = 0
+  const Unopenable = class {
+    constructor() {
+      opens += 1
+      throw new Error("out of memory")
+    }
+  } as unknown as SqliteDatabaseCtor
+  assert.throws(
+    () => createStore({ dbPath: ":memory:", loadBinding: () => Unopenable }),
+    (error: unknown) =>
+      error instanceof CodeGraphUnavailableError && error.reason === "index-unopenable"
+  )
+  assert.equal(opens, 1)
 })
 
 test("toFtsQuery builds OR-of-prefix tokens and rejects empties", () => {

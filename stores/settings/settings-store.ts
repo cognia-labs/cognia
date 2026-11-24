@@ -237,7 +237,6 @@ interface SettingsState {
   setSkillToolEnabled: (enabled: boolean) => Promise<void>
   setSlashCommandToolEnabled: (enabled: boolean) => Promise<void>
   setTeamCollaborationToolEnabled: (enabled: boolean) => Promise<void>
-  setVectorToolEnabled: (enabled: boolean) => Promise<void>
   setSpawnTaskToolEnabled: (enabled: boolean) => Promise<void>
   setSessionMessagingToolEnabled: (enabled: boolean) => Promise<void>
   setTemplateToolsEnabled: (enabled: boolean) => Promise<void>
@@ -1215,12 +1214,6 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       const next = await saveSettings({
         selfInvokeTools: { ...current, teamCollaboration: enabled },
       })
-      set({ settings: next })
-    },
-
-    setVectorToolEnabled: async (enabled) => {
-      const current = get().settings?.selfInvokeTools
-      const next = await saveSettings({ selfInvokeTools: { ...current, vector: enabled } })
       set({ settings: next })
     },
 

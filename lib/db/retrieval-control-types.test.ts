@@ -6,8 +6,6 @@ import type {
   RetrievalActivePointerRow,
   RetrievalEncryptedContentKind,
   RetrievalEncryptedContentRow,
-  RetrievalMigrationJournalRow,
-  RetrievalMigrationPhase,
   RetrievalProfileRow,
   RetrievalRuntimeStateRow,
   RetrievalTombstoneRow,
@@ -84,35 +82,6 @@ describe("RetrievalTombstoneRow", () => {
     // No purge deadline until nothing is pending.
     expect(tombstone.eligiblePurgeAt).toBeUndefined()
     expect(tombstone.pendingDeviceIds).toEqual(["dev_b"])
-  })
-})
-
-describe("RetrievalMigrationJournalRow", () => {
-  it("enumerates the seven migration phases in cutover order", () => {
-    const phases: RetrievalMigrationPhase[] = [
-      "schema",
-      "dual_read",
-      "encrypt_content",
-      "backfill_governance",
-      "build_generation",
-      "quality_gate",
-      "cutover",
-    ]
-    expect(phases).toHaveLength(7)
-    expect(phases[phases.length - 1]).toBe("cutover")
-  })
-
-  it("records a failure code only on a failed phase", () => {
-    const running: RetrievalMigrationJournalRow = {
-      id: "mj_1",
-      phase: "dual_read",
-      status: "running",
-      processedCount: 12,
-      createdAt: 1,
-      updatedAt: 2,
-    }
-    expect(running.failureCode).toBeUndefined()
-    expect(running.watermark).toBeUndefined()
   })
 })
 

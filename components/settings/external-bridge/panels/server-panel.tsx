@@ -59,7 +59,7 @@ import {
 } from "@/lib/external-bridge/tauri-control"
 import { releaseBridgeClient } from "@/lib/external-bridge/workspace/release-client"
 import { useActiveHostSupportsFeature } from "@/stores/remote-host/remote-host-store"
-import type { ExternalBridgeSettings } from "@/types/wiki"
+import type { ExternalBridgeSettings } from "@/types/external-bridge"
 
 import { NumberRow } from "../../common/number-row"
 import { DEFAULT_BRIDGE_HTTP_PORT, resolveSidecarPath } from "../bridge-runtime"

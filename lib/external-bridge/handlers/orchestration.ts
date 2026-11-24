@@ -612,9 +612,6 @@ const hostOperationLoaders: Record<string, () => Promise<HostOperation>> = {
   issuesCreate: async () => (await import("./issues")).issuesCreate as HostOperation,
   issuesUpdate: async () => (await import("./issues")).issuesUpdate as HostOperation,
   issuesComment: async () => (await import("./issues")).issuesComment as HostOperation,
-  wikiSearch: async () => (await import("./wiki")).wikiSearch as HostOperation,
-  wikiRead: async () => (await import("./wiki")).wikiRead as HostOperation,
-  ragSearch: async () => (await import("./rag")).ragSearch as HostOperation,
   runtimeQuery: async () => (await import("./runtime")).runtimeQuery as HostOperation,
   agentDispatch: async () => agentDispatchCore as HostOperation,
   teamRun: async () => teamRunCore as HostOperation,
@@ -648,10 +645,6 @@ const hostOperationLoaders: Record<string, () => Promise<HostOperation>> = {
   memoryStore: async () => (await import("./memory")).memoryStore as HostOperation,
   memoryUpdate: async () => (await import("./memory")).memoryUpdate as HostOperation,
   memoryForget: async () => (await import("./memory")).memoryForget as HostOperation,
-  listAllWikiArticles: async () =>
-    (await import("@/lib/db/wiki-articles")).listAllWikiArticles as HostOperation,
-  getWikiArticleBySlug: async () =>
-    (await import("@/lib/db/wiki-articles")).getWikiArticleBySlug as HostOperation,
   listSkills: async () => (await import("@/lib/db/skills")).listSkills as HostOperation,
   getSkill: async () => (await import("@/lib/db/skills")).getSkill as HostOperation,
   listCharacters: async () => (await import("@/lib/db/characters")).listCharacters as HostOperation,

@@ -50,7 +50,6 @@ import {
   ISSUE_RELATIONS_PROMPT,
   ISSUE_TITLE_PROMPT,
 } from "@/lib/issues/ai-issue-assist"
-import { WIKI_SYSTEM_VOICE_PROMPT } from "@/lib/wiki/prompts"
 import {
   COMPACT_HANDOFF_PROMPT,
   POST_COMPACTION_RECOVERY_PROMPT,
@@ -204,7 +203,6 @@ export const PROMPT_DEFINITIONS: readonly PromptDefinitionV1[] = [
   ENHANCE_SYSTEM_PROMPT,
   ...Object.values(ENHANCE_STYLE_PROMPTS),
   // knowledge
-  WIKI_SYSTEM_VOICE_PROMPT,
   FETCH_EXTRACT_PROMPT,
   READER_DISTILL_PROMPT,
   STANDALONE_SEARCH_ANSWER_PROMPT,

@@ -12,7 +12,7 @@
  * rows also expire after 30 days.
  */
 
-import type { McpAuditLogRow } from "@/types/wiki"
+import type { McpAuditLogRow } from "@/types/external-bridge"
 import { getDb } from "./schema"
 
 const AUDIT_CAP = 10_000

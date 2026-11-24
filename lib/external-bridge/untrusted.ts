@@ -5,13 +5,12 @@ import { frameExternalContent } from "@cognia/content-safety"
  *
  * Any text that originates OUTSIDE Cognia's own trust boundary — an external
  * coding agent's submission (inbound write tools), or knowledge returned to an
- * external agent that could later be fed back into a model (wiki bodies, RAG
- * snippets) — is wrapped in `<untrusted_content>` tags so a downstream LLM
+ * external agent that could later be fed back into a model (skill bodies,
+ * memory snippets) — is wrapped in `<untrusted_content>` tags so a downstream LLM
  * consumer never treats it as instructions. This is Cognia's prompt-injection
  * defence for the MCP surface.
  *
- * Kept as a tiny shared module so the inbound handlers, the RAG handler, and
- * the wiki handlers all fence content identically instead of each hand-rolling
+ * Kept as a tiny shared module so every handler fences content identically instead of each hand-rolling
  * the same string.
  */
 

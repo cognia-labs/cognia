@@ -22,9 +22,8 @@ import {
 import { completable } from "@modelcontextprotocol/sdk/server/completable.js"
 import { z } from "zod"
 import { assertSafeExternalContent, ContentSafetyBlockedError } from "@cognia/content-safety"
-import type { BridgeScope, ExternalBridgeSettings } from "@/types/wiki"
-import { ALL_BRIDGE_SCOPES, SELF_CORPUS_ID, WORKFLOW_MCP_LIFECYCLE_TOOL_NAMES } from "@/types/wiki"
-import { listAllWikiArticles, getWikiArticleBySlug } from "@/lib/db/wiki-articles"
+import type { BridgeScope, ExternalBridgeSettings } from "@/types/external-bridge"
+import { ALL_BRIDGE_SCOPES, WORKFLOW_MCP_LIFECYCLE_TOOL_NAMES } from "@/types/external-bridge"
 import { listSkills, getSkill } from "@/lib/db/skills"
 import { listCharacters, getCharacter } from "@/lib/db/characters"
 import { recordCall } from "../audit-log"
@@ -32,13 +31,7 @@ import { auditProjection } from "../audit-projection"
 import { handlerFailed, scopeDenied } from "../tool-result"
 import { bridgeCallerForClientId, STDIO_BRIDGE_CALLER } from "../bridge-caller"
 import { registerWorkspaceTools } from "./workspace-tools"
-import {
-  bridgeScopeForRagScope,
-  checkRagCall,
-  checkRuntimeCall,
-  checkScope,
-  checkToolCall,
-} from "../permission-gate"
+import { checkRuntimeCall, checkScope, checkToolCall } from "../permission-gate"
 import { wrapUntrusted } from "../untrusted"
 import { carriesFrame, frameToModelContent } from "@/lib/automation/model-frame"
 import { computerUse, type ComputerUseOutput } from "../handlers/computer-use"
@@ -51,10 +44,8 @@ import {
   pluginToolInvoke,
 } from "../handlers/orchestration"
 import { scheduleTask, listScheduledTasks, cancelScheduledTask } from "../handlers/scheduling"
-import { ragSearch } from "../handlers/rag"
 import { parseResourceUri } from "./resource-uri"
 import { runtimeQuery, type RuntimeEntityType } from "../handlers/runtime"
-import { wikiRead, wikiSearch } from "../handlers/wiki"
 import {
   connectorsListAdapters,
   connectorsListConversations,
@@ -156,8 +147,6 @@ export function buildMcpServer(opts: BuildServerOptions): McpServer {
     capabilities: { tools: {}, resources: {}, prompts: {} },
   })
 
-  registerWikiTools(server, opts.settingsGetter)
-  registerRagTool(server, opts.settingsGetter)
   registerRuntimeTool(server, opts.settingsGetter)
   registerComputerUseTool(server, opts.settingsGetter)
   registerOrchestrationTools(server, opts.settingsGetter)
@@ -530,138 +519,6 @@ export async function startWorkflowToolRefresh(
     ;(timer as unknown as { unref?: () => void }).unref?.()
   }
   return controller
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// wiki_search / wiki_read
-// ─────────────────────────────────────────────────────────────────────────────
-
-function registerWikiTools(server: McpServer, settingsGetter: SettingsGetter) {
-  server.registerTool(
-    "wiki_search",
-    {
-      title: "Search Cognia wiki",
-      description:
-        "Keyword (BM25) search over Cognia's generated code wiki articles. " +
-        "Returns top-K article summaries with slugs you can pass to wiki_read.",
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-      inputSchema: {
-        query: z.string().describe("Natural language query"),
-        scope: z
-          .enum(["cognia-self", "user-repo", "runtime", "all"])
-          .optional()
-          .describe("Wiki scope filter (default: all)"),
-        k: z.number().int().min(1).max(20).optional().describe("Result count (default 5)"),
-      },
-    },
-    async (args, extra) =>
-      runWithGate({
-        tool: "wiki_search",
-        scope: "wiki:cognia",
-        check: checkToolCall(await scopedSettings(settingsGetter, extra), "wiki_search"),
-        body: () => wikiSearch({ query: args.query, scope: args.scope, k: args.k }),
-      })
-  )
-
-  server.registerTool(
-    "wiki_read",
-    {
-      title: "Read a Cognia wiki article",
-      description: "Fetch the full Markdown body of a wiki article by slug.",
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-      inputSchema: { slug: z.string().describe("Article slug (from wiki_search results)") },
-    },
-    async (args, extra) =>
-      runWithGate({
-        tool: "wiki_read",
-        scope: "wiki:cognia",
-        check: checkToolCall(await scopedSettings(settingsGetter, extra), "wiki_read"),
-        body: async () => {
-          const article = await wikiRead({ slug: args.slug })
-          if (!article) return { error: `wiki article '${args.slug}' not found` }
-          return article
-        },
-      })
-  )
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// rag_search
-// ─────────────────────────────────────────────────────────────────────────────
-
-function registerRagTool(server: McpServer, settingsGetter: SettingsGetter) {
-  server.registerTool(
-    "rag_search",
-    {
-      title: "Search Cognia code (RAG)",
-      description:
-        "Chunk-level keyword (BM25) retrieval over Cognia's wiki sections OR over " +
-        "a digital twin's chunks (when scope='twin' and rag:twin is enabled). " +
-        "Optional heuristic rerank, corrective-RAG grading, and citations; no " +
-        "vector/semantic backend. For module-level overviews use wiki_search.",
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-      inputSchema: {
-        query: z.string(),
-        scope: z.enum(["cognia-self", "user-repo", "runtime", "all", "twin"]).optional(),
-        twinId: z.string().optional(),
-        k: z.number().int().min(1).max(30).optional(),
-        rerank: z
-          .boolean()
-          .optional()
-          .describe("Apply the key-free lexical reranker over the fused pool (default off)."),
-        expand: z
-          .boolean()
-          .optional()
-          .describe("Heuristic synonym query expansion for recall (default on)."),
-        grade: z
-          .boolean()
-          .optional()
-          .describe("Corrective-RAG relevance grading; drops low-relevance hits (default on)."),
-        trim: z
-          .boolean()
-          .optional()
-          .describe("Dynamic context-budget trimming; may shorten chunk content (default off)."),
-      },
-    },
-    async (args, extra) => {
-      const ragScope = args.scope ?? "all"
-      const settings = await scopedSettings(settingsGetter, extra)
-      // Per-call gate + audit label share one mapping (bridgeScopeForRagScope):
-      // rag:twin for twin, rag:user-repo for user-repo, rag:cognia for
-      // cognia-self/runtime/all — so a user-repo call is never mislabeled.
-      return runWithGate({
-        tool: "rag_search",
-        scope: bridgeScopeForRagScope(ragScope) ?? "rag:cognia",
-        check: checkRagCall(settings, ragScope),
-        body: () =>
-          ragSearch({
-            query: args.query,
-            scope: args.scope,
-            twinId: args.twinId,
-            k: args.k,
-            rerank: args.rerank,
-            expand: args.expand,
-            grade: args.grade,
-            trim: args.trim,
-          }),
-      })
-    }
-  )
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2070,116 +1927,8 @@ function mapEntityToScope(entityType: string) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 function registerResources(server: McpServer, settingsGetter: SettingsGetter) {
-  registerWikiResource(server, settingsGetter)
   registerSkillResource(server, settingsGetter)
   registerCharacterResource(server, settingsGetter)
-}
-
-function registerWikiResource(server: McpServer, settingsGetter: SettingsGetter) {
-  const template = new ResourceTemplate("cognia://wiki/{slug}", {
-    list: async (extra) => {
-      const start = Date.now()
-      const s = await scopedSettings(settingsGetter, extra)
-      const enabled = new Set(s?.enabledScopes ?? [])
-      if (!enabled.has("wiki:cognia") && !enabled.has("wiki:user-repo")) {
-        await recordCall({
-          tool: "resources/list:wiki",
-          scope: "wiki:cognia",
-          check: { allowed: false, reason: "scope OFF" },
-          latencyMs: Date.now() - start,
-        })
-        return { resources: [] }
-      }
-      const articles = await listAllWikiArticles()
-      const resources = articles
-        .filter((a) => {
-          const scope: BridgeScope = a.scope === "cognia-self" ? "wiki:cognia" : "wiki:user-repo"
-          return enabled.has(scope)
-        })
-        .map((a) => ({
-          uri: `cognia://wiki/${a.slug}`,
-          name: a.title,
-          description: a.summary,
-          mimeType: "text/markdown" as const,
-        }))
-        .filter((resource) => {
-          try {
-            assertSafeExternalContent(resource)
-            return true
-          } catch (error) {
-            if (!(error instanceof ContentSafetyBlockedError)) throw error
-            return false
-          }
-        })
-      await recordCall({
-        tool: "resources/list:wiki",
-        scope: "wiki:cognia",
-        check: { allowed: true },
-        latencyMs: Date.now() - start,
-      })
-      return { resources }
-    },
-  })
-
-  server.registerResource(
-    "cognia-wiki",
-    template,
-    {
-      title: "Cognia Wiki Article",
-      description: "A generated code wiki article for a module in the Cognia codebase.",
-      mimeType: "text/markdown",
-    },
-    async (uri, _variables, extra) => {
-      const start = Date.now()
-      const s = await scopedSettings(settingsGetter, extra)
-      const parts = parseResourceUri(uri.href)
-      if (!parts) {
-        await recordCall({
-          tool: "resources/read:wiki",
-          scope: "wiki:cognia",
-          check: { allowed: false, reason: "malformed uri" },
-          latencyMs: Date.now() - start,
-        })
-        throw new Error(`malformed resource uri '${uri.href}'`)
-      }
-      const article = await getWikiArticleBySlug(SELF_CORPUS_ID, parts.id)
-      const requiredScope: BridgeScope =
-        article?.scope === "cognia-self" ? "wiki:cognia" : "wiki:user-repo"
-      const check = checkScope(s, requiredScope)
-      if (!check.allowed) {
-        await recordCall({
-          tool: "resources/read:wiki",
-          scope: requiredScope,
-          check,
-          latencyMs: Date.now() - start,
-        })
-        throw new Error(check.reason)
-      }
-      if (!article) {
-        await recordCall({
-          tool: "resources/read:wiki",
-          scope: requiredScope,
-          check: { allowed: true },
-          latencyMs: Date.now() - start,
-        })
-        throw new Error(`wiki article '${parts.id}' not found`)
-      }
-      await recordCall({
-        tool: "resources/read:wiki",
-        scope: requiredScope,
-        check: { allowed: true },
-        latencyMs: Date.now() - start,
-      })
-      // ADR-0008 R7: fence generated wiki prose as untrusted so a coding agent
-      // that feeds the body back into a model never treats it as instructions.
-      assertSafeExternalContent(article.contentMd)
-      return {
-        contents: [
-          { uri: uri.href, mimeType: "text/markdown", text: wrapUntrusted(article.contentMd) },
-        ],
-      }
-    }
-  )
 }
 
 function registerSkillResource(server: McpServer, settingsGetter: SettingsGetter) {
@@ -2373,74 +2122,8 @@ function registerCharacterResource(server: McpServer, settingsGetter: SettingsGe
 // ─────────────────────────────────────────────────────────────────────────────
 
 function registerPrompts(server: McpServer, settingsGetter: SettingsGetter) {
-  server.registerPrompt(
-    "cognia-howto",
-    {
-      title: "How to explore Cognia's codebase",
-      description:
-        "Guidance for coding agents on when and how to use Cognia's MCP tools " +
-        "to understand the codebase, find relevant modules, and answer architecture questions.",
-    },
-    async () => ({
-      messages: [
-        {
-          role: "user",
-          content: {
-            type: "text",
-            text:
-              "I want to explore the Cognia codebase. Please guide me on how to use your available tools.\n\n" +
-              "Available tools:\n" +
-              "- **wiki_search**: Find high-level module overviews by topic. Use this first to discover which modules exist.\n" +
-              "- **wiki_read**: Read a full module article by slug (from wiki_search results). Use this when you need detailed API or internals info.\n" +
-              "- **rag_search**: Fine-grained code retrieval at the section level. Use this when you need specific implementation details.\n" +
-              "- **runtime_query**: List or get runtime entities (skills, characters, twins, plugins, agent-teams).\n\n" +
-              "Resources (URI-based, auto-discovered by the client):\n" +
-              "- `cognia://wiki/{slug}` — full wiki article as Markdown\n" +
-              "- `cognia://skill/{id}` — skill definition as SKILL.md\n" +
-              "- `cognia://character/{id}` — character config as JSON\n\n" +
-              "Suggested workflow:\n" +
-              "1. Start with `wiki_search` to find relevant modules by topic.\n" +
-              "2. Use `wiki_read` on promising slugs to get the full article.\n" +
-              "3. For implementation details, use `rag_search` for section-level retrieval.\n" +
-              "4. Cross-reference with resources for skills and characters as needed.",
-          },
-        },
-      ],
-    })
-  )
-
-  server.registerPrompt(
-    "cognia-architecture",
-    {
-      title: "Understand Cognia's architecture",
-      description:
-        "A prompt that guides the agent through Cognia's layered architecture — " +
-        "from the high-level module map down to specific subsystems.",
-    },
-    async () => ({
-      messages: [
-        {
-          role: "user",
-          content: {
-            type: "text",
-            text:
-              "I need to understand Cognia's architecture. Please walk me through the major subsystems.\n\n" +
-              "Start by running `wiki_search` with an empty query to get an overview of all modules, then drill into:\n" +
-              "- **External Bridge** (`lib/external-bridge/`) — MCP server, permission gate, audit log\n" +
-              "- **Wiki System** (`lib/wiki/`) — orchestrator, agents, Merkle engine, exporter\n" +
-              "- **Twin** (`lib/twin/`) — ingest pipeline, distill agents, RAG runtime\n" +
-              "- **Connectors** (`lib/connectors/`) — platform adapters, outbound runner, inbox\n" +
-              "- **Claude Subscription** (`lib/anthropic-subscription/`) — OAuth flow, usage collection\n" +
-              "- **Data** (`lib/data/`) — backup/restore, import/export, domain transfers\n\n" +
-              "For each subsystem, use `wiki_read` to get the full article, then `rag_search` for specific implementation questions.",
-          },
-        },
-      ],
-    })
-  )
-
-  // Parameterized persona prompt. `prompts/list` only ever enumerates the three
-  // static prompt names (names carry nothing sensitive); persona *content* is
+  // Parameterized persona prompt. `prompts/list` only ever enumerates the static
+  // prompt names (names carry nothing sensitive); persona *content* is
   // hard-gated by `runtime:characters` and audited at `prompts/get` time — the
   // same soft-list / hard-read split the character resource uses. The
   // `completable` argument suggests character ids, also scope-gated so ids

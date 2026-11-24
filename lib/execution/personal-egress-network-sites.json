@@ -4791,8 +4791,7 @@
       "basis": [
         "lib/network/desktop-network-runtime.ts#defaultDeps>proxyFetch",
         "lib/plugin/bridge/agent-tool-dispatch.ts#runPluginToolExec",
-        "lib/network/desktop-network-runtime.ts#installDesktopNetworkRuntime",
-        "packages/rag/src/rag-pipeline.ts#RAGPipeline"
+        "lib/network/desktop-network-runtime.ts#installDesktopNetworkRuntime"
       ],
       "entry": "lib/plugin/bridge/agent-tool-dispatch.ts#runPluginToolExec"
     },
@@ -11015,13 +11014,11 @@
       "line": 174,
       "lexicalGate": null,
       "classification": "host-system",
-      "authority": "packages/rag/src/reranker.ts#rerankWithCohere>response; packages/rag/src/reranker.ts#rerankWithCohere; packages/rag/src/rag-pipeline.ts#RAGPipeline.retrieve; packages/rag/src/rag-runtime.ts#getSharedRAGRuntime; lib/network/desktop-network-runtime.ts#setRAGRuntimeAdapters installation",
+      "authority": "packages/rag/src/reranker.ts#rerankWithCohere>response; packages/rag/src/reranker.ts#rerankWithCohere; lib/network/desktop-network-runtime.ts#setRAGRuntimeAdapters installation",
       "reason": "RAG proxyFetch has only reranker.ts as its package caller. Cohere rerank is used by package RAGPipeline/RAGRuntime; a production-source search found no Host/TUI/plugin caller of their constructors, getSharedRAGRuntime, createRAGTools or runtime rerankWithCohere. Outside-package reranker imports are type-only. Therefore this current wiring is dormant library code; reset callback is testing-only. Future tool wiring requires a real source-aware gate.",
       "basis": [
         "packages/rag/src/reranker.ts#rerankWithCohere>response",
         "packages/rag/src/reranker.ts#rerankWithCohere",
-        "packages/rag/src/rag-pipeline.ts#RAGPipeline.retrieve",
-        "packages/rag/src/rag-runtime.ts#getSharedRAGRuntime",
         "lib/network/desktop-network-runtime.ts#setRAGRuntimeAdapters installation"
       ]
     },
@@ -11034,13 +11031,11 @@
       "line": 132,
       "lexicalGate": null,
       "classification": "host-system",
-      "authority": "packages/rag/src/runtime-adapters.ts#adapters>proxyFetch; packages/rag/src/reranker.ts#rerankWithCohere; packages/rag/src/rag-pipeline.ts#RAGPipeline.retrieve; packages/rag/src/rag-runtime.ts#getSharedRAGRuntime; lib/network/desktop-network-runtime.ts#setRAGRuntimeAdapters installation",
+      "authority": "packages/rag/src/runtime-adapters.ts#adapters>proxyFetch; packages/rag/src/reranker.ts#rerankWithCohere; lib/network/desktop-network-runtime.ts#setRAGRuntimeAdapters installation",
       "reason": "RAG proxyFetch has only reranker.ts as its package caller. Cohere rerank is used by package RAGPipeline/RAGRuntime; a production-source search found no Host/TUI/plugin caller of their constructors, getSharedRAGRuntime, createRAGTools or runtime rerankWithCohere. Outside-package reranker imports are type-only. Therefore this current wiring is dormant library code; reset callback is testing-only. Future tool wiring requires a real source-aware gate.",
       "basis": [
         "packages/rag/src/runtime-adapters.ts#adapters>proxyFetch",
         "packages/rag/src/reranker.ts#rerankWithCohere",
-        "packages/rag/src/rag-pipeline.ts#RAGPipeline.retrieve",
-        "packages/rag/src/rag-runtime.ts#getSharedRAGRuntime",
         "lib/network/desktop-network-runtime.ts#setRAGRuntimeAdapters installation"
       ]
     },
@@ -11053,13 +11048,11 @@
       "line": 152,
       "lexicalGate": null,
       "classification": "host-system",
-      "authority": "packages/rag/src/runtime-adapters.ts#resetRAGRuntimeAdaptersForTesting>proxyFetch; packages/rag/src/reranker.ts#rerankWithCohere; packages/rag/src/rag-pipeline.ts#RAGPipeline.retrieve; packages/rag/src/rag-runtime.ts#getSharedRAGRuntime; lib/network/desktop-network-runtime.ts#setRAGRuntimeAdapters installation",
+      "authority": "packages/rag/src/runtime-adapters.ts#resetRAGRuntimeAdaptersForTesting>proxyFetch; packages/rag/src/reranker.ts#rerankWithCohere; lib/network/desktop-network-runtime.ts#setRAGRuntimeAdapters installation",
       "reason": "RAG proxyFetch has only reranker.ts as its package caller. Cohere rerank is used by package RAGPipeline/RAGRuntime; a production-source search found no Host/TUI/plugin caller of their constructors, getSharedRAGRuntime, createRAGTools or runtime rerankWithCohere. Outside-package reranker imports are type-only. Therefore this current wiring is dormant library code; reset callback is testing-only. Future tool wiring requires a real source-aware gate.",
       "basis": [
         "packages/rag/src/runtime-adapters.ts#resetRAGRuntimeAdaptersForTesting>proxyFetch",
         "packages/rag/src/reranker.ts#rerankWithCohere",
-        "packages/rag/src/rag-pipeline.ts#RAGPipeline.retrieve",
-        "packages/rag/src/rag-runtime.ts#getSharedRAGRuntime",
         "lib/network/desktop-network-runtime.ts#setRAGRuntimeAdapters installation"
       ]
     },
@@ -11072,13 +11065,11 @@
       "line": 176,
       "lexicalGate": null,
       "classification": "host-system",
-      "authority": "packages/rag/src/runtime-adapters.ts#proxyFetch; packages/rag/src/reranker.ts#rerankWithCohere; packages/rag/src/rag-pipeline.ts#RAGPipeline.retrieve; packages/rag/src/rag-runtime.ts#getSharedRAGRuntime; lib/network/desktop-network-runtime.ts#setRAGRuntimeAdapters installation",
+      "authority": "packages/rag/src/runtime-adapters.ts#proxyFetch; packages/rag/src/reranker.ts#rerankWithCohere; lib/network/desktop-network-runtime.ts#setRAGRuntimeAdapters installation",
       "reason": "RAG proxyFetch has only reranker.ts as its package caller. Cohere rerank is used by package RAGPipeline/RAGRuntime; a production-source search found no Host/TUI/plugin caller of their constructors, getSharedRAGRuntime, createRAGTools or runtime rerankWithCohere. Outside-package reranker imports are type-only. Therefore this current wiring is dormant library code; reset callback is testing-only. Future tool wiring requires a real source-aware gate.",
       "basis": [
         "packages/rag/src/runtime-adapters.ts#proxyFetch",
         "packages/rag/src/reranker.ts#rerankWithCohere",
-        "packages/rag/src/rag-pipeline.ts#RAGPipeline.retrieve",
-        "packages/rag/src/rag-runtime.ts#getSharedRAGRuntime",
         "lib/network/desktop-network-runtime.ts#setRAGRuntimeAdapters installation"
       ]
     },

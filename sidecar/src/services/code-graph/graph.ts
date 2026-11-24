@@ -1,6 +1,6 @@
 // Graph traversals over a code-graph store.
 //
-// Pure over the store interface (works against store-memory or store-sqlite):
+// Pure over the store interface (`CodeGraphStore`):
 //   - callers(id)  : transitive incoming `calls`/`references` edges
 //   - callees(id)  : transitive outgoing `calls`/`references` edges
 //   - impact(id)   : blast radius — reverse closure over calls/imports/extends/
@@ -9,7 +9,7 @@
 //
 // All BFS traversals carry a visited-set so cycles terminate, and a depth cap.
 
-import type { CodeGraphStore, GraphNode } from "./store-memory.ts"
+import type { CodeGraphStore, GraphNode } from "./store.ts"
 
 /** The store reads a traversal needs. */
 export type GraphReader = Pick<CodeGraphStore, "edgesFrom" | "edgesTo" | "getNode" | "allEdges">

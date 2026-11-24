@@ -1,8 +1,8 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
-import { createMemoryStore } from "./store-memory.ts"
-import type { GraphNode, UnresolvedRef } from "./store-memory.ts"
+import { createStore } from "./store.ts"
+import type { GraphNode, UnresolvedRef } from "./store.ts"
 import { resolveAll, resolveImportTarget } from "./resolver-pass.ts"
 
 function n(over: Pick<GraphNode, "id" | "name" | "file_path"> & Partial<GraphNode>): GraphNode {
@@ -39,12 +39,12 @@ function ref(
 }
 
 test("resolveAll is a no-op on an empty store", () => {
-  const s = createMemoryStore()
+  const s = createStore({ dbPath: ":memory:" })
   assert.deepEqual(resolveAll(s), { resolved: 0, edgesAdded: 0, remaining: 0 })
 })
 
 test("resolves a cross-file call and retains the reference for future re-resolution", () => {
-  const s = createMemoryStore()
+  const s = createStore({ dbPath: ":memory:" })
   s.insertNodes([
     n({ id: "caller.ts::useFmt::1", name: "useFmt", file_path: "caller.ts" }),
     n({ id: "fmt.ts::format::1", name: "format", file_path: "fmt.ts", is_exported: 1 }),
@@ -89,7 +89,7 @@ test("resolves a cross-file call and retains the reference for future re-resolut
 })
 
 test("unknown reference stays unresolved for a later pass", () => {
-  const s = createMemoryStore()
+  const s = createStore({ dbPath: ":memory:" })
   s.insertNodes([n({ id: "a.ts::x::1", name: "x", file_path: "a.ts" })])
   s.insertUnresolved([
     ref({
@@ -107,7 +107,7 @@ test("unknown reference stays unresolved for a later pass", () => {
 })
 
 test("ambiguous targets pick a best candidate and record the alternatives", () => {
-  const s = createMemoryStore()
+  const s = createStore({ dbPath: ":memory:" })
   s.insertNodes([
     n({ id: "caller.ts::c::1", name: "c", file_path: "caller.ts" }),
     n({ id: "a.ts::run::1", name: "run", file_path: "a.ts", is_exported: 0 }),
@@ -130,7 +130,7 @@ test("ambiguous targets pick a best candidate and record the alternatives", () =
 })
 
 test("self-referential calls are not linked", () => {
-  const s = createMemoryStore()
+  const s = createStore({ dbPath: ":memory:" })
   s.insertNodes([n({ id: "a.ts::recur::1", name: "recur", file_path: "a.ts" })])
   s.insertUnresolved([
     ref({
@@ -146,7 +146,7 @@ test("self-referential calls are not linked", () => {
 })
 
 test("resolves an inheritance ref to a class node", () => {
-  const s = createMemoryStore()
+  const s = createStore({ dbPath: ":memory:" })
   s.insertNodes([
     n({ id: "a.ts::Child::1", name: "Child", kind: "class", file_path: "a.ts" }),
     n({
@@ -201,7 +201,7 @@ test("resolveImportTarget: python dotted + rust crate path suffix match", () => 
 })
 
 test("resolveAll links a resolvable import edge between file nodes", () => {
-  const s = createMemoryStore()
+  const s = createStore({ dbPath: ":memory:" })
   s.insertNodes([
     {
       id: "app.ts",

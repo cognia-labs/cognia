@@ -1,8 +1,8 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
-import { createMemoryStore } from "./store-memory.ts"
-import type { GraphEdge, GraphNode } from "./store-memory.ts"
+import { createStore } from "./store.ts"
+import type { GraphEdge, GraphNode } from "./store.ts"
 import { callers, callees, impact, randomWalkWithRestart } from "./graph.ts"
 
 function n(id: string): GraphNode {
@@ -35,7 +35,7 @@ function edge(e: Pick<GraphEdge, "source" | "target" | "kind" | "provenance">): 
 
 /** a → b → c → a  (cycle); plus d → b */
 function cyclicStore() {
-  const s = createMemoryStore()
+  const s = createStore({ dbPath: ":memory:" })
   s.insertNodes(["a", "b", "c", "d"].map(n))
   s.insertEdges([
     edge({ source: "a", target: "b", kind: "calls", provenance: "t" }),
@@ -71,7 +71,7 @@ test("depth cap limits distance", () => {
 })
 
 test("impact closes over multiple dependency kinds", () => {
-  const s = createMemoryStore()
+  const s = createStore({ dbPath: ":memory:" })
   s.insertNodes(["base", "child", "user"].map(n))
   s.insertEdges([
     edge({ source: "child", target: "base", kind: "extends", provenance: "t" }),
@@ -100,7 +100,7 @@ test("randomWalkWithRestart returns empty for no valid seeds", () => {
 })
 
 test("randomWalkWithRestart handles a dangling seed (no edges)", () => {
-  const s = createMemoryStore()
+  const s = createStore({ dbPath: ":memory:" })
   s.insertNodes([n("lonely")])
   const scores = randomWalkWithRestart(s, ["lonely"])
   assert.ok((scores.get("lonely") ?? 0) > 0)

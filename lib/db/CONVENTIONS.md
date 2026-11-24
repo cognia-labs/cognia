@@ -40,7 +40,7 @@ Decision tree (top match wins):
 
 1. **A full domain type already exists** (in `@/types/*`, the owning subsystem
    module, or as a Rust mirror) → **reuse it.** Import it directly as the row
-   type (e.g. `Goal`, `WikiArticle`), or `extends` it when the row is that type
+   type (e.g. `Goal`, `McpAuditLogRow`), or `extends` it when the row is that type
    plus a couple of persistence fields (e.g.
    `AutomationAuditLogRow extends AuditEntry { conversationKey? }` in
    `lib/automation/audit.ts`). Never re-declare an interface that already

@@ -23,7 +23,7 @@ import {
   updateExternalBridgeConfig,
 } from "./tauri-control"
 import { transport } from "@/lib/tauri"
-import type { ExternalBridgeSettings } from "@/types/wiki"
+import type { ExternalBridgeSettings } from "@/types/external-bridge"
 import { setActiveRemoteTransport, __resetRoutingForTests } from "@/lib/tauri/transport-routing"
 
 const TAURI_KEY = "__TAURI_INTERNALS__"
@@ -47,7 +47,7 @@ afterEach(() => {
 
 const SAMPLE_SETTINGS: ExternalBridgeSettings = {
   enabled: true,
-  enabledScopes: ["wiki:cognia", "rag:cognia"],
+  enabledScopes: ["memory:read", "issues:read"],
   bearerToken: "abc",
 }
 
@@ -139,7 +139,7 @@ describe("host-managed External Bridge", () => {
     callSpy
       .mockResolvedValueOnce({
         revision: 1,
-        enabledScopes: ["wiki:cognia"],
+        enabledScopes: ["memory:read"],
         port: 47890,
         bindMode: "loopback",
         autoStart: false,
@@ -153,14 +153,14 @@ describe("host-managed External Bridge", () => {
     await updateExternalBridgeConfig(
       {
         expectedRevision: 1,
-        enabledScopes: ["wiki:cognia"],
+        enabledScopes: ["memory:read"],
         port: 47890,
         bindMode: "loopback",
         autoStart: false,
       },
       "lease-1"
     )
-    await createExternalBridgeClient({ name: "Cursor", scopes: ["wiki:cognia"] }, "lease-1")
+    await createExternalBridgeClient({ name: "Cursor", scopes: ["memory:read"] }, "lease-1")
     await listExternalBridgeClients()
     await rotateExternalBridgeClient("client-1", "lease-1")
 
@@ -171,7 +171,7 @@ describe("host-managed External Bridge", () => {
         {
           update: {
             expectedRevision: 1,
-            enabledScopes: ["wiki:cognia"],
+            enabledScopes: ["memory:read"],
             port: 47890,
             bindMode: "loopback",
             autoStart: false,
@@ -181,7 +181,7 @@ describe("host-managed External Bridge", () => {
       ],
       [
         "external_bridge_client_create",
-        { name: "Cursor", scopes: ["wiki:cognia"], adminLease: "lease-1" },
+        { name: "Cursor", scopes: ["memory:read"], adminLease: "lease-1" },
       ],
       ["external_bridge_client_list"],
       ["external_bridge_client_rotate", { clientId: "client-1", adminLease: "lease-1" }],

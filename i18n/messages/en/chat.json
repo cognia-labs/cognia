@@ -1953,12 +1953,6 @@
     "plan": {
       "title": "Plan"
     },
-    "ragSearch": {
-      "hitCount": "{count, plural, one {# chunk} other {# chunks}}",
-      "noMatches": "No matching knowledge found",
-      "scoreLabel": "Similarity score {score}",
-      "title": "Knowledge search"
-    },
     "read": {
       "title": "Read"
     },
@@ -1979,14 +1973,6 @@
       "empty": "No content returned"
     },
     "webSearch": {
-      "noResults": "No results"
-    },
-    "wikiRead": {
-      "hideBody": "Hide body",
-      "showBody": "Show body",
-      "noContent": "No content"
-    },
-    "wikiSearch": {
       "noResults": "No results"
     },
     "write": {
@@ -2975,8 +2961,6 @@
       "search": "Search",
       "plan": "Plan",
       "task": "Task",
-      "wiki": "Wiki",
-      "recall": "Recall",
       "query": "Query",
       "computer": "Computer",
       "workflow": "Workflow",

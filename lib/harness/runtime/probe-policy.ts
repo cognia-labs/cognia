@@ -171,7 +171,6 @@ export const PROBE_ALLOWED_PLUGIN_TOOLS: ReadonlySet<string> = new Set([
   "knowledge_read_outline",
   "knowledge_read_original",
   "knowledge_locate",
-  "vector_search",
 ])
 
 /**

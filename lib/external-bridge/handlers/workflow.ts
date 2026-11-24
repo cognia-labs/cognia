@@ -12,7 +12,7 @@ import type {
   WorkflowApiRunAccepted,
   WorkflowApiRunView,
 } from "@/lib/workflow/api/workflow-api-service"
-import { WORKFLOW_MCP_LIFECYCLE_TOOL_NAMES } from "@/types/wiki"
+import { WORKFLOW_MCP_LIFECYCLE_TOOL_NAMES } from "@/types/external-bridge"
 
 const WORKFLOW_MCP_AUTHORITY_SCOPES = ["workflow:run", "workflow:read"] as const
 const WORKFLOW_MCP_LIFECYCLE_TOOL_NAME_SET = new Set<string>(WORKFLOW_MCP_LIFECYCLE_TOOL_NAMES)

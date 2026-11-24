@@ -1033,8 +1033,6 @@
     "sync": "Data Sync",
     "test": "Test / Health Check",
     "twin": "Employee Twin",
-    "wiki-lint": "Wiki Lint",
-    "wiki-rebuild": "Wiki Rebuild",
     "workflow": "Workflow"
   },
   "tasks": "Tasks",

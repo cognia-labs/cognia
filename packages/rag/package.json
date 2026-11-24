@@ -2,7 +2,7 @@
   "name": "@cognia/rag",
   "version": "0.0.0",
   "private": true,
-  "description": "Cognia RAG toolkit: hybrid search (BM25 + vector), reranking, contextual retrieval, query expansion, CJK tokenization, context management, and the unified RAG runtime.",
+  "description": "Cognia retrieval toolkit: the retrieval kernel, hybrid search (BM25 + vector), reranking, query expansion, CJK tokenization and context management.",
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",

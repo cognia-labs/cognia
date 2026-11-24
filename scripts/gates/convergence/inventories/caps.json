@@ -6,8 +6,8 @@
     "date": "2026-11-01"
   },
   "metrics": {
-    "members": 97,
-    "business": 52,
+    "members": 95,
+    "business": 50,
     "native": 45,
     "unclassified": 0
   },
@@ -1046,30 +1046,6 @@
       "language": "typescript",
       "segment": "business",
       "evidence": "c1a6660355cd0e39"
-    },
-    {
-      "key": "packages/rag/src/embedding-batcher.ts#DEFAULT_CONFIG/maxParallelBatches",
-      "owner": "packages/rag",
-      "note": "EmbeddingBatcher enforces activeBatches < config.maxParallelBatches in packages/rag/src/embedding-batcher.ts:151, default three from :48. The bound applies to model embedding batches concurrently drained from this batcher instance; batchSize fifty controls payload size separately.",
-      "file": "packages/rag/src/embedding-batcher.ts",
-      "symbol": "DEFAULT_CONFIG/maxParallelBatches",
-      "value": 3,
-      "line": 48,
-      "language": "typescript",
-      "segment": "business",
-      "evidence": "ebda4bb93e92d180"
-    },
-    {
-      "key": "packages/rag/src/rag-pipeline.ts#RAGPipeline::indexDocument::embeddingResult/maxParallelBatches",
-      "owner": "packages/rag",
-      "note": "RAGPipeline.indexDocument at packages/rag/src/rag-pipeline.ts:604 asks the embedding helper for three parallel batches for one document. The helper waits once its promise list reaches maxParallelBatches at packages/rag/src/embedding-batcher.ts:381; this is a per-indexing-operation model-call width, not the persistent batcher instance cap.",
-      "file": "packages/rag/src/rag-pipeline.ts",
-      "symbol": "RAGPipeline::indexDocument::embeddingResult/maxParallelBatches",
-      "value": 3,
-      "line": 604,
-      "language": "typescript",
-      "segment": "business",
-      "evidence": "8f363faa7c963a1f"
     },
     {
       "key": "plugins/cognia-scheduler-tools/src/bot.ts#scheduleDigestBotDef::policy/maxConcurrentRuns",

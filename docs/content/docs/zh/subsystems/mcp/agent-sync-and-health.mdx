@@ -102,7 +102,7 @@ const onResync = async (agentId: AgentId) => {
 
 ## 审计日志
 
-`lib/db/mcp-audit-log.ts` 将**出站与入站** MCP 操作的无内容审计记录到 `mcpAuditLog` Dexie 表中（行类型 `McpAuditLogRow`，`types/wiki/index.ts:264`）：timestamp、phase、server、surface、decision、duration 与有界 error code。它按 10,000 行或 30 天（先到者）设定上限，并在每次追加的同一事务中进行修剪：
+`lib/db/mcp-audit-log.ts` 将**出站与入站** MCP 操作的无内容审计记录到 `mcpAuditLog` Dexie 表中（行类型 `McpAuditLogRow`，`packages/plugin-contract/src/types/external-bridge/index.ts:252`）：timestamp、phase、server、surface、decision、duration 与有界 error code。它按 10,000 行或 30 天（先到者）设定上限，并在每次追加的同一事务中进行修剪：
 
 ```typescript title="lib/db/mcp-audit-log.ts:27"
 export async function appendMcpAuditLog(draft: McpAuditDraft): Promise<McpAuditLogRow> {

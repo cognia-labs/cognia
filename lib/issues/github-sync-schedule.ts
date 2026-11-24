@@ -14,9 +14,8 @@
  * their first repo does not have to discover a settings toggle to make the
  * board stay fresh.
  *
- * Shape and reconcile semantics are lifted from
- * `lib/wiki/lint/lint-cron-bridge.ts` — same singleton-row pattern, same
- * create/update/delete verdicts.
+ * Same singleton-row pattern and create/update/delete verdicts as
+ * `lib/radar/radar-cron-bridge.ts`.
  */
 
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"

@@ -79,13 +79,6 @@ export type ScheduledTaskType =
   // Usage-presence refresh (token-usage status on IM platforms) — registered
   // in `lib/connectors/presence/usage-status-runner.ts`.
   | "connection:presence:refresh"
-  // External Bridge subsystem registers `"wiki-rebuild"` via
-  // `registerTaskExecutor` in `lib/scheduler/executors/wiki-rebuild-executor.ts`.
-  // Listed here so cron-driven Wiki rebuild rows are typed properly.
-  | "wiki-rebuild"
-  // Wiki-lint (orphan / broken-link check) — registered in
-  // `lib/scheduler/executors/wiki-lint-executor.ts`.
-  | "wiki-lint"
   // GitHub issue mirror refresh for the `/issues` board — registered in
   // `lib/scheduler/executors/github-issue-sync-executor.ts`.
   | "github-issue-sync"
@@ -284,24 +277,6 @@ export interface BackupTaskPayload extends Record<string, unknown> {
 }
 
 /**
- * Payload for `wiki-rebuild` scheduled tasks. The schedule UI in
- * `components/settings/external-bridge/wiki-rebuild-card.tsx` creates one
- * task with this payload; the executor in
- * `lib/scheduler/executors/wiki-rebuild-executor.ts` calls
- * `runWikiRebuild({ force })` on each fire.
- */
-export interface WikiRebuildTaskPayload extends Record<string, unknown> {
-  /** When true, ignore cached hashes and re-process every file. */
-  force?: boolean
-  /**
-   * Root directory to walk. Defaults to `.` (the process cwd) on the desktop.
-   * On the headless brain the host's workspace-root policy applies, so this
-   * must be an absolute path under the configured workspaces root.
-   */
-  rootDir?: string
-}
-
-/**
  * Payload for `workflow` tasks — runs a published visual workflow through the
  * canonical admission ingress (`executeDeployedWorkflow`,
  * `lib/workflow/runtime/execution-authority.ts`) with
@@ -377,7 +352,6 @@ export interface TaskExecutorResult {
 export type ScheduledTaskPayload =
   | Record<string, unknown>
   | BackupTaskPayload
-  | WikiRebuildTaskPayload
   | TestTaskPayload
   | WorkflowTaskPayload
   | ImPushTaskPayload

@@ -105,8 +105,6 @@
     "components/settings/connections/tabs/tunnel-tab.tsx",
     "components/settings/data/tabs/data-overview-tab.tsx",
     "components/settings/eval/eval-settings-section.tsx",
-    "components/settings/external-bridge/wiki-lint-card.tsx",
-    "components/settings/external-bridge/wiki-rebuild-card.tsx",
     "components/settings/gateway/panels/listener-panel.tsx",
     "components/settings/gateway/panels/overview-panel.tsx",
     "components/settings/gateway/panels/route-tickets-panel.tsx",

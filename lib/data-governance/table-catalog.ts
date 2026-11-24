@@ -355,7 +355,6 @@ export const CORE_TABLE_NAMES = [
   "retrievalEncryptedContent",
   "retrievalGenerations",
   "retrievalJobs",
-  "retrievalMigrationJournal",
   "retrievalProfiles",
   "retrievalRuntimeState",
   "retrievalTombstones",
@@ -423,15 +422,6 @@ export const CORE_TABLE_NAMES = [
   "usageWriteOutbox",
   "vscodeExtensionRuntime",
   "wasmGrantLedger",
-  "wikiArticles",
-  "wikiArticlesStaging",
-  "wikiBuildJobs",
-  "wikiCorpora",
-  "wikiCorpusManifest",
-  "wikiLintResults",
-  "wikiManifest",
-  "wikiSections",
-  "wikiSectionsStaging",
   "workflowDeployments",
   "workflowAnnotationSetRevisions",
   "workflowAnnotationSets",
@@ -1068,8 +1058,6 @@ const CACHE_TABLES = new Set<CoreTableName>([
   "syncTombstones",
   "twinChunks",
   "vscodeExtensionRuntime",
-  "wikiArticlesStaging",
-  "wikiSectionsStaging",
 ])
 
 const PROJECTION_TABLES = new Set<CoreTableName>([
@@ -1147,8 +1135,6 @@ const QUICK_CLEANUP_TABLES = new Set<CoreTableName>([
   "remoteControlRunStatus",
   "twinChunks",
   "vscodeExtensionRuntime",
-  "wikiArticlesStaging",
-  "wikiSectionsStaging",
 ])
 
 const DEEP_CLEANUP_TABLES = new Set<CoreTableName>([
@@ -1337,11 +1323,6 @@ const USER_CONTENT_TABLES = new Set<CoreTableName>([
   "outboundQueue",
   "ocrResults",
   "agentTraces",
-  "wikiArticles",
-  "wikiArticlesStaging",
-  "wikiCorpora",
-  "wikiSections",
-  "wikiSectionsStaging",
   "workflows",
   "workflowVersions",
   "workflowRuns",
@@ -1467,8 +1448,6 @@ const LARGE_TABLES = new Set<CoreTableName>([
   "messageMedia",
   "sessionUsage",
   "terminalHistory",
-  "wikiArticles",
-  "wikiSections",
 ])
 
 const STORAGE_CATEGORY_OVERRIDES: Partial<Record<CoreTableName, StorageCategory>> = {
@@ -1565,7 +1544,7 @@ function legacyOwnerFor(name: CoreTableName): string {
 
 function prefixOwnerFor(name: CoreTableName): string {
   const prefix = name.match(
-    /^(agentTeam|agent|artifact|workflow|provider|plugin|connector|integration|twin|wiki|eval|site|pet|browser|canvas|memory|retrieval|session|chat|template|knowledgeBase)/
+    /^(agentTeam|agent|artifact|workflow|provider|plugin|connector|integration|twin|eval|site|pet|browser|canvas|memory|retrieval|session|chat|template|knowledgeBase)/
   )?.[1]
   return prefix ?? "core"
 }
@@ -2233,7 +2212,7 @@ function contentProtectionFor(
   if (
     USER_CONTENT_TABLES.has(name) ||
     sensitivity === "confidential" ||
-    /Content|Artifact|Canvas|Wiki|Trace|Log/.test(name)
+    /Content|Artifact|Canvas|Trace|Log/.test(name)
   ) {
     return "encrypted-content"
   }

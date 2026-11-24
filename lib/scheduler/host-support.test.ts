@@ -43,9 +43,14 @@ describe("host-support matrix", () => {
   })
 
   it("keeps card-authored types out of the generic form list but not out of the matrix", () => {
-    expect(CARD_AUTHORED_TASK_TYPES).toContain("wiki-rebuild")
+    expect(CARD_AUTHORED_TASK_TYPES).toContain("radar-report")
     expect(CARD_AUTHORED_TASK_TYPES).not.toContain("chat")
-    expect(getTaskTypeHostSupport("wiki-lint", web).supported).toBe(true)
+    expect(getTaskTypeHostSupport("radar-report", web).supported).toBe(true)
+  })
+
+  it("knows no Code Wiki task type (ADR-0115 §12)", () => {
+    expect(CARD_AUTHORED_TASK_TYPES).not.toContain("wiki-rebuild" as ScheduledTaskType)
+    expect(CARD_AUTHORED_TASK_TYPES).not.toContain("wiki-lint" as ScheduledTaskType)
   })
 
   it.each<[ScheduledTaskType, boolean, boolean, boolean]>([
@@ -61,7 +66,6 @@ describe("host-support matrix", () => {
     ["background-command", true, true, false],
     ["monitor", true, true, false],
     ["backup", true, true, false],
-    ["wiki-rebuild", true, true, false],
     ["workflow", true, true, true],
     ["test", true, true, true],
     ["plugin", true, true, true],

@@ -10122,12 +10122,6 @@
       "plan": {
         "title": "计划"
       },
-      "ragSearch": {
-        "hitCount": "{count} 个分块",
-        "noMatches": "未找到匹配的知识",
-        "scoreLabel": "相似度分数 {score}",
-        "title": "知识检索"
-      },
       "read": {
         "title": "读取"
       },
@@ -10148,14 +10142,6 @@
         "empty": "无返回内容"
       },
       "webSearch": {
-        "noResults": "无结果"
-      },
-      "wikiRead": {
-        "hideBody": "收起正文",
-        "noContent": "无内容",
-        "showBody": "展开正文"
-      },
-      "wikiSearch": {
         "noResults": "无结果"
       },
       "write": {
@@ -11243,12 +11229,10 @@
         "plan": "计划",
         "query": "查询",
         "read": "读取",
-        "recall": "检索",
         "search": "搜索",
         "task": "子任务",
         "think": "思考",
         "video": "视频",
-        "wiki": "百科",
         "workflow": "工作流",
         "write": "写入"
       }
@@ -28137,7 +28121,7 @@
       "auditEmpty": "暂无 MCP 调用记录。",
       "auditSubtitle": "所有经过 External Bridge 的请求都会记录在此。",
       "auditTitle": "近期 MCP 调用",
-      "bridgeSubtitle": "Cognia 自身的 MCP 服务器，向外部 Agent 暴露你的 wiki 与运行时。",
+      "bridgeSubtitle": "Cognia 自身的 MCP 服务器，外部 Agent 只能按范围访问你授权的 Cognia 能力。",
       "bridgeTitle": "External Bridge 服务器",
       "clearLog": "清空日志",
       "cleared": "审计日志已清空。",
@@ -45144,8 +45128,6 @@
       "sync": "数据同步",
       "test": "测试/健康检查",
       "twin": "员工数字分身",
-      "wiki-lint": "Wiki 检查",
-      "wiki-rebuild": "Wiki 重建",
       "workflow": "工作流"
     },
     "tasks": "任务",
@@ -53446,7 +53428,7 @@
       "desktop": "Tauri 专属的窗口、自启与托盘行为。",
       "diagnostics": "崩溃日志、最近错误，以及带可导出诊断包的原生日志状态。",
       "discover": "置顶、排序或隐藏发现页的分类。",
-      "externalBridge": "把 Cognia 的 wiki / RAG / 运行时实体通过 MCP 暴露给外部 Agent（Claude Code、Cursor、Cline）。每个 scope 默认 OFF，需手动启用。",
+      "externalBridge": "把 Cognia 的记忆、Issue、工作区文件与运行时实体通过 MCP 暴露给外部编码 Agent（Claude Code、Cursor、Cline）。每个范围需手动启用。",
       "externalServices": "通过统一且受控的服务目录连接 SaaS、网站、API、MCP 服务和本地应用。",
       "fleet": "监控并控制本机任意位置启动的编码 Agent（Claude Code、Codex、OpenCode）、灵动岛悬浮层，以及最近会话历史。",
       "gateway": "本地 OpenAI / Anthropic 兼容端点，让外部工具（Claude Code、任意 OpenAI 客户端）借用你的服务商、路由和凭据。",
@@ -53877,10 +53859,6 @@
             "description": "MCP 客户端的配置片段",
             "label": "客户端接入"
           },
-          "wiki": {
-            "description": "重建与检查计划",
-            "label": "Wiki 维护"
-          },
           "workspace": {
             "description": "每个客户端可访问的根目录",
             "label": "工作区访问"
@@ -53903,9 +53881,6 @@
         "memory:read": "⚠ 允许外部代理搜索、列出助手对你的长期记忆 —— 蒸馏后的个人事实，敏感级别与孪生检索相同。默认关闭。",
         "memory:write": "⚠ 允许外部代理存储、更新、遗忘长期记忆。写入经 PII 筛查、标记为外部来源，且永远无法更改助手的工作指令。默认关闭。",
         "plugin:tools": "⚠ 允许外部代理调用你的插件注册工具。插件自身的同意门与归属校验仍逐次生效。默认关闭。",
-        "rag:cognia": "Cognia 源码级代码检索。",
-        "rag:twin": "⚠ 对数字孪生分块（个人文档 / 聊天 / 代码）进行检索。默认关闭。",
-        "rag:user-repo": "用户仓库检索。Phase 3 — 暂不可用。",
         "runtime:agent-teams": "暴露 Agent 团队定义。",
         "runtime:characters": "⚠ 暴露角色配置（可能包含个人 prompt）。",
         "runtime:plugins": "暴露已安装插件的列表与元数据。",
@@ -53913,14 +53888,12 @@
         "runtime:twins": "⚠ 暴露孪生档案。已执行 PII 脱敏，但启用前请审核。",
         "shell:run": "允许外部 Agent 在已授权根目录中以后台任务形式运行 Shell 命令，并可读取输出和停止任务。危险命令会被拒绝；有风险的命令以及涉及凭据文件的命令每次都会询问你。命令以你自己账户的权限运行，请只授予你信任的 Agent。默认关闭。",
         "usage:read": "允许外部 Agent 读取你的花费、会话效率指标与本地优化建议。只读：无法修改任何设置或应用修复，会话 ID 会做假名化处理。默认关闭。",
-        "wiki:cognia": "Cognia 公开代码 Wiki — 安全可暴露。",
-        "wiki:user-repo": "用户仓库 Wiki。Phase 3 — Phase 1 暂不可用。",
         "workflow:run": "⚠ 列出并运行当前生效的不可变工作流部署、读取持久事件并可取消运行。默认关闭。",
         "workspace:read": "允许外部 Agent 列出、读取和搜索你在“工作区访问”中授予它的工作区根目录中的文件。凭据文件（.env、密钥、.ssh 等）和 .git 内部文件始终被拒绝，文件内容中的个人数据会被脱敏。默认关闭。",
         "workspace:write": "允许外部 Agent 在授予它的工作区根目录中写入、编辑、移动和删除文件。凭据路径会被拒绝，每次删除都需要你在应用内确认。默认关闭。"
       },
       "scopes": {
-        "description": "每个范围默认关闭，需手动启用。默认安装仅开启公开代码 Wiki 相关范围。",
+        "description": "每个范围默认关闭，需手动启用。默认安装不授予任何范围。",
         "grantedCount": "已授予 {granted}/{total}",
         "groups": {
           "agent": "Agent",
@@ -53931,16 +53904,12 @@
           "mcp": "计算机操作",
           "memory": "记忆",
           "plugin": "插件",
-          "rag": "检索",
           "runtime": "运行时",
           "shell": "Shell",
           "usage": "用量",
-          "wiki": "Wiki",
           "workflow": "工作流",
           "workspace": "工作区文件"
         },
-        "plannedBadge": "规划中",
-        "plannedReason": "已推迟到 Phase 1 之后：访问用户仓库需要逐仓库授权，该机制尚未实现。此范围保留在 API 中以便处理器继续编译，但无法被授予。",
         "title": "权限范围",
         "toggleAria": "切换 {scope}"
       },
@@ -54005,98 +53974,6 @@
         }
       },
       "title": "外部桥接",
-      "wikiIndex": {
-        "articleCount": "文章数",
-        "description": "为外部 Agent 索引 Cognia 代码库，使其可通过 MCP 查询。",
-        "descriptionWeb": "Wiki 重建需要 Tauri 桌面应用。",
-        "errorListSummary": "{count} 条错误",
-        "forceRebuild": "全量重建",
-        "forceRebuildAria": "切换全量重建",
-        "forceRebuildDesc": "忽略缓存哈希——重新处理所有文件。",
-        "generator": "生成器",
-        "lastBuild": "上次构建",
-        "never": "从未",
-        "noApiKeyError": "未配置 LLM API 密钥，请在 设置 → 提供商 中添加。",
-        "rebuildAria": "重建 Cognia Wiki",
-        "rebuildCancel": "取消",
-        "rebuildConfirmCommonHint": "可能需要数分钟并消耗 LLM API 配额。",
-        "rebuildConfirmDesc": "将仅索引上次构建之后改动的文件，只重新处理修改过的模块。",
-        "rebuildConfirmDescForce": "将从头开始重新索引整个代码库，所有现有文章将被替换。",
-        "rebuildConfirmTitle": "确认重建 Wiki？",
-        "rebuildResult": "上次结果（耗时 {duration}）",
-        "rebuildWiki": "重建",
-        "rebuilding": "索引中…",
-        "resultAdded": "新增",
-        "resultChanged": "更新",
-        "resultErrors": "失败",
-        "resultRemoved": "移除",
-        "resultUnchanged": "未变",
-        "scheduleAction": {
-          "created": "已创建 Wiki 重建计划。",
-          "updated": "已更新 Wiki 重建计划。"
-        },
-        "scheduleCleared": "已清除 Wiki 重建计划。",
-        "scheduleCustomCronLabel": "Cron 表达式",
-        "scheduleForceAria": "切换定时执行的全量重建标记",
-        "scheduleForceLabel": "每次定时执行都进行全量重建",
-        "scheduleHelp": "自动重建由桌面端调度器触发。每日：本地 03:00 / 每周：周日 03:00 / 自定义：使用 5 段位 cron 表达式。",
-        "scheduleInvalidCron": "Cron 表达式无效：{expression}",
-        "scheduleMode": {
-          "custom": "自定义",
-          "daily": "每日",
-          "off": "关闭",
-          "weekly": "每周"
-        },
-        "scheduleModeLabel": "频率",
-        "scheduleSave": "保存",
-        "scheduleSaveAria": "保存 Wiki 重建计划",
-        "scheduleTitle": "定时调度",
-        "scope": "范围",
-        "scopeValue": "cognia-self",
-        "summaryAdded": "新增 {count}",
-        "summaryChanged": "更新 {count}",
-        "summaryErrors": "失败 {count}",
-        "summaryNoChanges": "无变化",
-        "summaryRemoved": "移除 {count}",
-        "title": "Wiki 索引",
-        "toastRebuildFailed": "重建失败：{message}",
-        "toastRebuilt": "Wiki 重建完成：{summary}（耗时 {duration}）",
-        "webModeWarning": "Wiki 重建需要 Tauri 桌面应用。"
-      },
-      "wikiLint": {
-        "articleCount": "文章数",
-        "brokenCount": "失效链接",
-        "brokenListSummary": "{count} 篇文章存在失效链接",
-        "description": "检查已编译的 wiki 中的孤儿页面和失效的 [[链接]]。本地运行，不调用 LLM。",
-        "lastRun": "上次运行",
-        "never": "从未",
-        "orphanCount": "孤儿页",
-        "orphanListSummary": "{count} 个孤儿页面",
-        "run": "运行检查",
-        "runAria": "运行 wiki 检查",
-        "scheduleAction": {
-          "created": "已创建 wiki 检查排期。",
-          "updated": "已更新 wiki 检查排期。"
-        },
-        "scheduleCleared": "已清除 wiki 检查排期。",
-        "scheduleCustomCronLabel": "Cron 表达式",
-        "scheduleHelp": "自动检查通过调度器运行。每日在本地时间 03:00；每周日 03:00。自定义使用 5 字段 cron 表达式。",
-        "scheduleInvalidCron": "无效的 cron 表达式：{expression}",
-        "scheduleMode": {
-          "custom": "自定义",
-          "daily": "每日",
-          "off": "关闭",
-          "weekly": "每周"
-        },
-        "scheduleModeLabel": "频率",
-        "scheduleSave": "保存",
-        "scheduleSaveAria": "保存 wiki 检查排期",
-        "scheduleTitle": "排期",
-        "title": "Wiki 检查",
-        "toastClean": "Wiki 无问题 —— 共 {count} 篇文章。",
-        "toastLintFailed": "检查失败：{message}",
-        "toastLinted": "检查完成：{orphans} 个孤儿页，{broken} 处失效链接。"
-      },
       "workspace": {
         "description": "选择每个 MCP 客户端可以通过工作区、Git 和 Shell 工具访问哪些工作区根目录。没有被授予任何根目录的客户端无法访问任何内容，无论它拥有哪些权限范围。",
         "grantedCount": "{count} 个根目录",
@@ -58165,10 +58042,6 @@
       "knowledge__web__reader-distill": {
         "description": "网页阅读器提炼页面时默认使用的问题，用于总结关键事实。",
         "title": "网页阅读器摘要"
-      },
-      "knowledge__wiki__voice": {
-        "description": "规定代码 Wiki 撰写文章和索引页的方式：简洁、有据可查，面向编码 Agent。",
-        "title": "代码 Wiki 写作风格"
       },
       "permissions__command-judge": {
         "description": "判断一条 Shell 命令能否不经你确认直接执行。",
@@ -66376,9 +66249,6 @@
       "webClone": "对在线网页做快照——下载其 HTML 以及全部 CSS/JS/图片/字体资源，打包成自包含单文件或目录 bundle，可选做组件提取与框架代码生成。产物写入工作区。",
       "webCloneConvert": "对已有的本地快照（目录 bundle 或单 HTML 文件）做组件提取 + 框架代码生成，无需重新抓取。生成 Vue/React/Angular/Svelte/jQuery 组件。"
     },
-    "vectorToolDesc": "让 Agent 在当前项目的向量记忆中存取文档。集合按关联项目隔离；未关联项目的会话无法使用这些工具。",
-    "vectorToolDesktopOnly": "需要桌面端——向量记忆运行在本机原生向量库上。",
-    "vectorToolTitle": "向量记忆工具",
     "webAllowPrivateDesc": "允许 web_fetch 访问 localhost 及内网主机（10.x、192.168.x、169.254.x 云元数据）。默认关闭以阻断 SSRF——仅在可信的本地开发时开启。",
     "webAllowPrivateTitle": "允许私有 / 本地地址",
     "webAlwaysDistillDesc": "即使没有问题，也先用工具模型处理每个抓取的网页再交给智能体——智能体不会读到原始网页文本，从而收窄提示注入面。需已配置模型；每次抓取成本略增。",
@@ -71229,7 +71099,6 @@
             "sync": "同步",
             "test": "测试",
             "twin": "数字孪生",
-            "wiki-rebuild": "Wiki 重建",
             "workflow": "工作流"
           }
         }

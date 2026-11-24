@@ -59,10 +59,13 @@ describe("isStructuredMcpToolPart", () => {
     ).toBe(true)
   })
 
+  it("no longer routes the removed Code Wiki tools (ADR-0115 §12)", () => {
+    for (const name of ["wiki_search", "wiki_read", "rag_search"]) {
+      expect(isStructuredMcpToolPart(part(`tool-${name}`))).toBe(false)
+    }
+  })
+
   it("recognises cognia tools", () => {
-    expect(isStructuredMcpToolPart(part("tool-wiki_search"))).toBe(true)
-    expect(isStructuredMcpToolPart(part("tool-wiki_read"))).toBe(true)
-    expect(isStructuredMcpToolPart(part("tool-rag_search"))).toBe(true)
     expect(isStructuredMcpToolPart(part("tool-runtime_query"))).toBe(true)
     expect(isStructuredMcpToolPart(part("tool-spawn_task"))).toBe(true)
     expect(isStructuredMcpToolPart(part("tool-mcp__cognia-tools__spawn_task"))).toBe(true)
@@ -184,7 +187,7 @@ describe("MCPToolCard — fallback semantics", () => {
   })
 
   it("falls back to ToolBody when the structured payload is unparseable", () => {
-    render(<MCPToolCard part={part("tool-wiki_search", "not json")} />)
+    render(<MCPToolCard part={part("tool-runtime_query", "not json")} />)
     expect(screen.getByTestId("generic-tool-body")).toBeInTheDocument()
   })
 
@@ -249,42 +252,6 @@ describe("MCPToolCard — dynamic-tool parts", () => {
   })
 })
 
-describe("MCPToolCard — wiki_search", () => {
-  it("renders a row per hit with slug + score", () => {
-    const output = JSON.stringify({
-      hits: [
-        { slug: "intro", title: "Intro", score: 0.91, excerpt: "Welcome" },
-        { slug: "deep-dive", title: "Deep Dive", score: 0.72 },
-      ],
-    })
-    render(<MCPToolCard part={part("tool-wiki_search", output)} />)
-    const rows = screen.getAllByTestId("mcp-wiki-search-row")
-    expect(rows).toHaveLength(2)
-    expect(rows[0]).toHaveAttribute("data-slug", "intro")
-  })
-
-  it("renders an empty message for zero hits", () => {
-    render(<MCPToolCard part={part("tool-wiki_search", JSON.stringify({ hits: [] }))} />)
-    expect(screen.queryAllByTestId("mcp-wiki-search-row")).toHaveLength(0)
-    expect(screen.getByTestId("mcp-wiki-search-card")).toHaveTextContent("No results")
-  })
-})
-
-describe("MCPToolCard — rag_search", () => {
-  it("renders chunk hits with source title + score", () => {
-    const output = JSON.stringify({
-      hits: [
-        { id: "v1", sourceTitle: "doc-a", content: "alpha", score: 0.81, scope: "knowledge" },
-        { id: "v2", sourceTitle: "doc-b", content: "beta", score: 0.6 },
-      ],
-    })
-    render(<MCPToolCard part={part("tool-rag_search", output)} />)
-    const rows = screen.getAllByTestId("mcp-rag-search-row")
-    expect(rows).toHaveLength(2)
-    expect(rows[0]).toHaveAttribute("data-id", "v1")
-  })
-})
-
 describe("MCPToolCard — runtime_query", () => {
   it("renders entity rows tagged with kind", () => {
     const output = JSON.stringify({
@@ -298,23 +265,6 @@ describe("MCPToolCard — runtime_query", () => {
     const rows = screen.getAllByTestId("mcp-runtime-query-row")
     expect(rows).toHaveLength(2)
     expect(rows[0]).toHaveAttribute("data-kind", "skill")
-  })
-})
-
-describe("MCPToolCard — wiki_read", () => {
-  it("renders the title + sections list", () => {
-    const output = JSON.stringify({
-      slug: "intro",
-      title: "Introduction",
-      sections: [
-        { heading: "Overview", body: "Welcome." },
-        { heading: "Details", body: "Deeper text." },
-      ],
-    })
-    render(<MCPToolCard part={part("tool-wiki_read", output)} />)
-    // The article title rides on the row's meta; the body carries sections.
-    expect(screen.getAllByTestId("mcp-wiki-read-section")).toHaveLength(2)
-    expect(screen.getByText("Deeper text.")).toBeInTheDocument()
   })
 })
 

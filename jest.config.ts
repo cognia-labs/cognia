@@ -664,7 +664,6 @@ const globalConfig: Config = {
     // Pure type/interface modules — TS strips them at runtime, so V8 always
     // reports 0%. Same exemption pattern as the four entries above.
     "!lib/storage/persistence/types.ts",
-    "!lib/wiki/types.ts",
     "!lib/tauri/transport-types.ts",
     "!hooks/a2ui/app-builder/types.ts",
     "!lib/data-hooks/types.ts",

@@ -7,7 +7,7 @@
  * (message-renderer) then falls back to the generic `<Tool>` block.
  *
  * The recognised set covers:
- *  - cognia's MCP server: `wiki_search`, `wiki_read`, `rag_search`, `runtime_query`
+ *  - cognia's MCP server: `runtime_query`
  *  - Claude built-ins: `Read`, `Glob`, `Grep`, `WebFetch`, … and the plan-mode
  *    signal tools `exit_plan_mode` / `ExitPlanMode`
  *
@@ -29,9 +29,6 @@ import {
 import { PluginSurface } from "@/components/plugins/plugin-surface"
 import { isFileToolPart } from "@/components/chat/message-parts/file-tool-part"
 import { McpContentBlocksCard } from "./mcp-renderers/mcp-content-blocks-card"
-import { WikiSearchCard } from "./mcp-renderers/wiki-search-card"
-import { WikiReadCard } from "./mcp-renderers/wiki-read-card"
-import { RagSearchCard } from "./mcp-renderers/rag-search-card"
 import { RuntimeQueryCard } from "./mcp-renderers/runtime-query-card"
 import { PlanCard } from "./mcp-renderers/plan-card"
 import { WebFetchCard } from "./mcp-renderers/web-fetch-card"
@@ -55,9 +52,6 @@ const REGISTRY: Record<string, CardComponent> = {
   propose_acceptance: AcceptanceProposalCard,
   "mcp__cognia-plugin-tools__propose_acceptance": AcceptanceProposalCard,
   // cognia external bridge
-  wiki_search: WikiSearchCard,
-  wiki_read: WikiReadCard,
-  rag_search: RagSearchCard,
   runtime_query: RuntimeQueryCard,
   spawn_task: SpawnTaskCard,
   "mcp__cognia-plugin-tools__spawn_task": SpawnTaskCard,

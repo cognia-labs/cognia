@@ -57,8 +57,6 @@ export const BUILT_IN_EXECUTOR_TASK_TYPES = Object.freeze([
   "custom",
   "external-agent",
   "twin",
-  "wiki-rebuild",
-  "wiki-lint",
   "github-issue-sync",
   "external-sync-renewal",
   "radar-report",

@@ -6,7 +6,7 @@ import { findTool, firstText, firstJson } from "../../../../test-support/tool-re
 import type { CallableTool } from "../../../../test-support/tool-result.ts"
 import type { CodeGraphIndex } from "../../../services/code-graph/index-service.ts"
 import type { Reached } from "../../../services/code-graph/graph.ts"
-import type { GraphNode } from "../../../services/code-graph/store-memory.ts"
+import type { GraphNode } from "../../../services/code-graph/store.ts"
 
 /** A compact node row as the tools emit it. */
 interface Row {
@@ -68,7 +68,7 @@ function fakeResolver(over: Partial<CodeGraphIndex> = {}): FakeResolver {
       nodeCount: 1,
       edgeCount: 0,
       languages: { typescript: 1 },
-      binding: "memory",
+      binding: "sqlite",
     }),
     search: () => [node],
     getNode: (t: string) => (t === node.id || t === node.qualified_name ? node : null),

@@ -815,10 +815,6 @@
     "title": "网页阅读器摘要",
     "description": "网页阅读器提炼页面时默认使用的问题，用于总结关键事实。"
   },
-  "knowledge__wiki__voice": {
-    "title": "代码 Wiki 写作风格",
-    "description": "规定代码 Wiki 撰写文章和索引页的方式：简洁、有据可查，面向编码 Agent。"
-  },
   "permissions__command-judge": {
     "title": "Shell 命令安全判断",
     "description": "判断一条 Shell 命令能否不经你确认直接执行。"

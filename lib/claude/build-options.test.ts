@@ -332,7 +332,7 @@ jest.mock("@/lib/ai/agent/execution/host-environment", () => {
 
 // Desktop probe. Defaults to `false` — the same value the real `isTauri()`
 // returns under Jest — so every pre-existing expectation is unchanged; the
-// desktop-only vector tools flip it per-test.
+// desktop-only tools flip it per-test.
 jest.mock("@/lib/tauri", () => ({
   ...jest.requireActual("@/lib/tauri"),
   isTauri: jest.fn(() => false),
@@ -8284,71 +8284,6 @@ describe("agent self-invocation tools (Skill / SlashCommand / spawn_task / sessi
     expect(toolNames(enabled)).toEqual(
       expect.arrayContaining(["list_sessions", "send_session_message"])
     )
-  })
-
-  describe("project-scoped vector memory", () => {
-    const VECTOR_TOOLS = ["vector_search", "vector_add_document", "vector_delete_document"]
-    // The vector module's family asks the host (`toolSurfaceHost`), which
-    // reads the platform.
-    const platform = detectPlatform as jest.Mock
-    const onDesktop = (desktop: boolean) =>
-      platform.mockReturnValue(
-        desktop ? "tauri" : jest.requireActual("@/lib/platform/detect").detectPlatform()
-      )
-
-    afterEach(() => {
-      platform.mockImplementation(jest.requireActual("@/lib/platform/detect").detectPlatform)
-    })
-
-    it("does not surface the vector tools by default (opt-in)", async () => {
-      onDesktop(true)
-      const opts = await resolveSendOptions({
-        session: makeSession({ id: "s1", characterId: "c1", projectId: "p1" }),
-        character: makeChar({ id: "c1" }),
-      })
-      for (const tool of VECTOR_TOOLS) expect(toolNames(opts)).not.toContain(tool)
-    })
-
-    it("appends all three tools on desktop with a linked project", async () => {
-      onDesktop(true)
-      const opts = await resolveSendOptions({
-        session: makeSession({ id: "s1", characterId: "c1", projectId: "p1" }),
-        character: makeChar({ id: "c1" }),
-        appSettings: { selfInvokeTools: { vector: true } } as AppSettings,
-      })
-      for (const tool of VECTOR_TOOLS) expect(toolNames(opts)).toContain(tool)
-    })
-
-    it("does NOT append them off the desktop shell — they cannot run there", async () => {
-      onDesktop(false)
-      const opts = await resolveSendOptions({
-        session: makeSession({ id: "s1", characterId: "c1", projectId: "p1" }),
-        character: makeChar({ id: "c1" }),
-        appSettings: { selfInvokeTools: { vector: true } } as AppSettings,
-      })
-      for (const tool of VECTOR_TOOLS) expect(toolNames(opts)).not.toContain(tool)
-    })
-
-    it("does NOT append them without a linked project — collections would be unscoped", async () => {
-      onDesktop(true)
-      const opts = await resolveSendOptions({
-        session: makeSession({ id: "s1", characterId: "c1" }),
-        character: makeChar({ id: "c1" }),
-        appSettings: { selfInvokeTools: { vector: true } } as AppSettings,
-      })
-      for (const tool of VECTOR_TOOLS) expect(toolNames(opts)).not.toContain(tool)
-    })
-
-    it("falls back to the active project when the session has none", async () => {
-      onDesktop(true)
-      const opts = await resolveSendOptions({
-        session: makeSession({ id: "s1", characterId: "c1" }),
-        character: makeChar({ id: "c1" }),
-        appSettings: { selfInvokeTools: { vector: true } } as AppSettings,
-        activeProject: makeProject([{ path: "/tmp/p" }]),
-      })
-      for (const tool of VECTOR_TOOLS) expect(toolNames(opts)).toContain(tool)
-    })
   })
 
   it("appends team-collaboration tools only on a teammate's dispatch session with the flag on", async () => {

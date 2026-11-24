@@ -13,7 +13,7 @@ description: 主设置面板之外读取 MCP 配置的各个界面——agent �
   挑选整个服务器，并区分“使用默认”（`undefined`）与“显式置空”
   （`[]`）。**CCSwitch 标签页**是第二个导入器，把 CCSwitch 托管的 CLI 中的 MCP 配置导入
   进 `mcpServers` store。**聊天工具卡片注册表**把工具名映射到定制的结果卡片
-  （wiki/rag/read/plan/grep…），并带有通用回退。**A2UI bridge 标签页**控制常驻的
+  （runtime/read/plan/grep…），并带有通用回退。**A2UI bridge 标签页**控制常驻的
   a2ui-bridge 行的逐 agent 投影，并展示实时的 bridge 健康状况。
 </TLDR>
 
@@ -72,7 +72,7 @@ const onImport = async () => {
 ```tsx title="components/chat/message-parts/mcp-tool-card.tsx:35"
 const REGISTRY: Record<string, CardComponent> = {
   // cognia external bridge
-  wiki_search: WikiSearchCard, wiki_read: WikiReadCard, rag_search: RagSearchCard, runtime_query: RuntimeQueryCard,
+  runtime_query: RuntimeQueryCard,
   // Claude built-ins
   Plan: PlanCard, Read: ReadCard, Glob: GlobCard, Grep: GrepCard,
   WebFetch: WebFetchCard, WebSearch: WebSearchCard, NotebookEdit: NotebookEditCard,

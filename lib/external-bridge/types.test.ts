@@ -14,6 +14,7 @@ import {
   TOOL_TO_SCOPE,
   WORKFLOW_MCP_LIFECYCLE_TOOL_NAMES,
 } from "./types"
+import { withKnownBridgeScopes, type BridgeScope } from "@/types/external-bridge"
 
 describe("external-bridge types", () => {
   it("ALL_BRIDGE_SCOPES contains every default scope", () => {
@@ -22,8 +23,25 @@ describe("external-bridge types", () => {
     }
   })
 
-  it("DEFAULT_ENABLED_SCOPES is exactly the public-code wiki + RAG pair", () => {
-    expect([...DEFAULT_ENABLED_SCOPES].sort()).toEqual(["rag:cognia", "wiki:cognia"])
+  it("DEFAULT_ENABLED_SCOPES grants nothing", () => {
+    expect(DEFAULT_ENABLED_SCOPES).toEqual([])
+  })
+
+  it("keeps no Code Wiki or RAG scope (ADR-0115 §12)", () => {
+    expect(ALL_BRIDGE_SCOPES.filter((s) => /^(wiki|rag):/.test(s))).toEqual([])
+    for (const name of ["wiki_search", "wiki_read", "rag_search"]) {
+      expect(TOOL_TO_SCOPE).not.toHaveProperty(name)
+    }
+  })
+
+  it("withKnownBridgeScopes drops stored scopes this build no longer serves", () => {
+    const stored = {
+      enabled: true,
+      enabledScopes: ["wiki:cognia", "memory:read", "rag:twin"] as BridgeScope[],
+    }
+    expect(withKnownBridgeScopes(stored).enabledScopes).toEqual(["memory:read"])
+    const clean = { enabled: true, enabledScopes: ["memory:read"] as BridgeScope[] }
+    expect(withKnownBridgeScopes(clean)).toBe(clean)
   })
 
   it("declares workflow execution as an explicit opt-in scope", () => {
@@ -40,10 +58,7 @@ describe("external-bridge types", () => {
   it("DEFAULT_EXTERNAL_BRIDGE_SETTINGS starts disabled with default scopes", () => {
     expect(DEFAULT_EXTERNAL_BRIDGE_SETTINGS.enabled).toBe(false)
     expect(DEFAULT_EXTERNAL_BRIDGE_SETTINGS.bearerToken).toBeUndefined()
-    expect(DEFAULT_EXTERNAL_BRIDGE_SETTINGS.enabledScopes.sort()).toEqual([
-      "rag:cognia",
-      "wiki:cognia",
-    ])
+    expect(DEFAULT_EXTERNAL_BRIDGE_SETTINGS.enabledScopes).toEqual([...DEFAULT_ENABLED_SCOPES])
   })
 
   it("TOOL_TO_SCOPE maps each declared tool to a known scope", () => {

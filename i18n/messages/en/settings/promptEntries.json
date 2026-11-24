@@ -815,10 +815,6 @@
     "title": "Web reader summary",
     "description": "The default question the web reader uses to summarize a page's key facts when distilling it."
   },
-  "knowledge__wiki__voice": {
-    "title": "Code wiki writing voice",
-    "description": "Sets how the code wiki writes articles and index pages: concise, grounded, and aimed at coding agents."
-  },
   "permissions__command-judge": {
     "title": "Shell command safety judge",
     "description": "Decides whether a shell command is safe to run without asking you first."

@@ -27,7 +27,7 @@ describe("AGENT_SCHEDULABLE_TASK_TYPES", () => {
   it("excludes the types a subsystem authors from its own settings card", () => {
     // Their payloads only mean something to the code that registered the
     // executor, so an agent filling one in is guessing.
-    for (const type of ["twin", "wiki-rebuild", "wiki-lint", "radar-report", "github-issue-sync"]) {
+    for (const type of ["twin", "radar-report", "github-issue-sync"]) {
       expect(AGENT_SCHEDULABLE_TASK_TYPES).not.toContain(type)
     }
   })

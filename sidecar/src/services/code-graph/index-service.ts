@@ -22,12 +22,12 @@ import type { ExtractResult } from "./extractor.ts"
 import type { ExtractionPool } from "./extraction-pool.ts"
 import { standaloneResourceDir } from "./parser.ts"
 import { resolveAll } from "./resolver-pass.ts"
-import { createStore } from "./store.ts"
+import { CodeGraphUnavailableError, createStore } from "./store.ts"
 import { startWatcher, type Watcher } from "./watcher.ts"
 import * as graph from "./graph.ts"
 import type { Reached } from "./graph.ts"
 import { buildContext, type CodeContext } from "./context-builder.ts"
-import type { CodeGraphStore, FileRecord, GraphNode, StoreStats } from "./store-memory.ts"
+import type { CodeGraphStore, FileRecord, GraphNode, StoreStats } from "./store.ts"
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024
 const SYNC_THROTTLE_MS = 1500
@@ -45,9 +45,9 @@ export interface BunHashRuntime {
 
 export interface IndexServiceOptions {
   root: string
+  /** The SQLite index file; omitted: `<root>/.cognia/codegraph.db`. ":memory:" keeps it in memory. */
   dbPath?: string
   watch?: boolean
-  forceMemory?: boolean
   now?: () => number
   /** Omitted: `globalThis.Bun`. Null: always node:fs/crypto. */
   bunRuntime?: Partial<BunHashRuntime> | null
@@ -60,8 +60,10 @@ export interface IndexServiceOptions {
 }
 
 export interface IndexStatus extends Omit<StoreStats, "binding"> {
-  /** "sqlite?" before the first query opens a configured on-disk store. */
+  /** "sqlite?" before the first query opens the store. */
   binding: string
+  /** Why the code domain is unavailable (no SQLite binding, or an unopenable index). */
+  unavailable?: string
   indexed: boolean
   root: string
   watching: boolean
@@ -106,11 +108,12 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
       ? (globalThis as { Bun?: Partial<BunHashRuntime> }).Bun
       : opts.bunRuntime
   const bunRuntime = isBunHashRuntime(runtimeCandidate) ? runtimeCandidate : null
-  const dbPath = opts.forceMemory
-    ? undefined
-    : (opts.dbPath ?? path.join(root, ".cognia", "codegraph.db"))
+  const dbPath = opts.dbPath ?? path.join(root, ".cognia", "codegraph.db")
 
   let store: CodeGraphStore | null = null
+  // Set once opening the store has failed for good (D17): every later query
+  // reports the same reason instead of deleting and rebuilding the index again.
+  let unavailable: CodeGraphUnavailableError | null = null
   let initPromise: Promise<void> | null = null
   let watcher: Watcher | null = null
   let lastSyncAt = 0
@@ -202,9 +205,10 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
 
   function ensureStore(): CodeGraphStore {
     assertActive()
+    if (unavailable) throw unavailable
     if (!store) {
       let writableCache = dbPath
-      if (writableCache) {
+      if (writableCache !== ":memory:") {
         try {
           const expected = path.join(fs.realpathSync(root), path.relative(root, writableCache))
           for (const suffix of ["", "-wal", "-shm"]) {
@@ -218,10 +222,16 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
           }
           fs.mkdirSync(path.dirname(writableCache), { recursive: true })
         } catch {
-          writableCache = undefined
+          // No safe place to persist: the index lives in memory for this run.
+          writableCache = ":memory:"
         }
       }
-      store = createStore({ dbPath: writableCache, forceMemory: opts.forceMemory })
+      try {
+        store = createStore({ dbPath: writableCache })
+      } catch (error) {
+        if (error instanceof CodeGraphUnavailableError) unavailable = error
+        throw error
+      }
     }
     return store
   }
@@ -459,7 +469,7 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
   return {
     root,
     get binding() {
-      return store?.binding ?? (dbPath ? "sqlite?" : "memory")
+      return store?.binding ?? "sqlite?"
     },
 
     ensureIndexed,
@@ -512,6 +522,7 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
         root,
         watching: !!watcher?.supported,
         pending: pendingPaths.size,
+        ...(unavailable ? { unavailable: unavailable.message } : {}),
         ...s,
       }
     },

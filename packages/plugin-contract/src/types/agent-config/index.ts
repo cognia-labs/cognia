@@ -4259,14 +4259,6 @@ export interface AppSettings {
      */
     teamCollaboration?: boolean
     /**
-     * Expose the project-scoped vector-memory tools (`vector_search`,
-     * `vector_add_document`, `vector_delete_document`) to the agent. Default
-     * false. Desktop only — they run against the native sqlite-vec store and
-     * are refused off the Tauri shell. Collections are scoped to the session's
-     * linked project; a session with no project cannot use them.
-     */
-    vector?: boolean
-    /**
      * Expose `spawn_task`, which stages a scoped task in a named sidechat for
      * the user to start. Host-routed on desktop and web; unavailable on native
      * mobile where the sidechat host is not mounted. Default false.
@@ -6264,14 +6256,14 @@ export interface AppSettings {
   // ---- External Bridge / MCP server (schema v17, Phase 1) ----
   /**
    * Configuration for the External Bridge MCP server that exposes Cognia's
-   * wiki / RAG / runtime entities to outside coding agents (Claude Code,
+   * runtime entities and tools to outside coding agents (Claude Code,
    * Cursor, Cline, etc.). When `undefined`, the server is OFF.
    *
    * Permission gate semantics: the `enabledScopes` whitelist is checked on
    * every MCP call; scopes not in the list are denied with MCP error -32602.
-   * Default install ships with only `wiki:cognia` + `rag:cognia` enabled.
+   * A default install enables no scope.
    */
-  externalBridge?: import("@cognia/plugin-contract/types/wiki").ExternalBridgeSettings
+  externalBridge?: import("@cognia/plugin-contract/types/external-bridge").ExternalBridgeSettings
 
   // ---- Network Proxy ----
   /**

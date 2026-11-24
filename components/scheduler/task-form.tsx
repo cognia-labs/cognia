@@ -125,7 +125,7 @@ interface TaskFormProps {
 // Display labels are sourced from i18n keys `scheduler.taskTypes.*` and
 // `scheduler.triggerTypes.*` — only the value (and icon for triggers) lives here.
 // Types a user may author from the form. Card-authored types (twin,
-// connection:*, wiki-lint, github-issue-sync, …) are created by their own
+// connection:*, github-issue-sync, …) are created by their own
 // subsystem and must never appear here — pinned by the filter below and by
 // `task-form.test.tsx`.
 /** Channels the scheduler can actually deliver on (`types/scheduler`'s union

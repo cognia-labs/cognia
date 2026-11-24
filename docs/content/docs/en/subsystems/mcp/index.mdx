@@ -53,7 +53,7 @@ flowchart TB
   end
 
   subgraph Outsider["Face 4 · External Bridge (separate subsystem)"]
-    Bridge["wiki / rag / runtime + action surface<br/>stdio + axum HTTP"]
+    Bridge["runtime · memory · issues · workspace + action surface<br/>stdio + axum HTTP"]
   end
 
   Presets --> DB
@@ -173,7 +173,7 @@ connect concurrency is four, capability TTL is five minutes, and tool calls are 
 ## Related subsystems
 
 <Cards>
-  <Card title="External Bridge" href="../external-bridge" description="The fourth face — Cognia AS an MCP server (wiki / rag / runtime + gated actions) over stdio + axum HTTP." />
+  <Card title="External Bridge" href="../external-bridge" description="The fourth face — Cognia AS an MCP server (runtime, memory, issues and workspace reads + gated actions) over stdio + axum HTTP." />
   <Card title="A2UI System" href="../a2ui" description="What the a2ui-bridge tools drive: surface rendering, the renderer store, the Rust bridge, and IM projection." />
   <Card title="Plugin System" href="../plugin-system" description="Plugins contribute MCP server presets and plugin-tools that ride the same sidecar dispatch path." />
   <Card title="Unified Subscription / CCSwitch" href="../../adr/0025-a2ui-im-bridge" description="CCSwitch imports external-CLI MCP configs back into the mcpServers store." />

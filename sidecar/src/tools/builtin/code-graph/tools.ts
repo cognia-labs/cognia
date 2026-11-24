@@ -16,7 +16,7 @@ import { toolError, toolText } from "../../kernel/result.ts"
 import { GRAPH_TRAVERSAL_MAX } from "../../../services/code-graph/graph.ts"
 import type { CodeContext } from "../../../services/code-graph/context-builder.ts"
 import type { CodeGraphIndex } from "../../../services/code-graph/index-service.ts"
-import type { GraphNode } from "../../../services/code-graph/store-memory.ts"
+import type { GraphNode } from "../../../services/code-graph/store.ts"
 
 // Output bounds — mirror the file-ops/process tools' `{total, truncated, note}`
 // contract so a large graph traversal or source body never dumps unbounded

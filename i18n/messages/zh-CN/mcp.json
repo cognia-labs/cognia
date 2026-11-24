@@ -209,7 +209,7 @@
     "auditEmpty": "暂无 MCP 调用记录。",
     "auditSubtitle": "所有经过 External Bridge 的请求都会记录在此。",
     "auditTitle": "近期 MCP 调用",
-    "bridgeSubtitle": "Cognia 自身的 MCP 服务器，向外部 Agent 暴露你的 wiki 与运行时。",
+    "bridgeSubtitle": "Cognia 自身的 MCP 服务器，外部 Agent 只能按范围访问你授权的 Cognia 能力。",
     "bridgeTitle": "External Bridge 服务器",
     "clearLog": "清空日志",
     "cleared": "审计日志已清空。",

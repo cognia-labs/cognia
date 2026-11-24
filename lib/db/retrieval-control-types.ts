@@ -22,26 +22,6 @@ export interface RetrievalTraceRow extends PersistedRetrievalTrace {
   domain: IndexGeneration["domain"]
 }
 
-export type RetrievalMigrationPhase =
-  | "schema"
-  | "dual_read"
-  | "encrypt_content"
-  | "backfill_governance"
-  | "build_generation"
-  | "quality_gate"
-  | "cutover"
-
-export interface RetrievalMigrationJournalRow {
-  id: string
-  phase: RetrievalMigrationPhase
-  status: "pending" | "running" | "succeeded" | "failed"
-  watermark?: string
-  processedCount: number
-  failureCode?: string
-  createdAt: number
-  updatedAt: number
-}
-
 export interface RetrievalRuntimeStateRow {
   id: "global"
   killSwitchEngaged: boolean

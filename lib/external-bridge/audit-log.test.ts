@@ -19,13 +19,13 @@ beforeEach(async () => {
 describe("recordCall", () => {
   it("writes a row when the gate allowed the call", async () => {
     const row = await recordCall({
-      tool: "wiki_search",
-      scope: "wiki:cognia",
+      tool: "memory_search",
+      scope: "memory:read",
       check: { allowed: true },
       latencyMs: 4,
     })
     expect(row?.allowed).toBe(true)
-    expect(row?.tool).toBe("wiki_search")
+    expect(row?.tool).toBe("memory_search")
     const all = await listMcpAuditLog()
     expect(all).toHaveLength(1)
   })
@@ -43,8 +43,8 @@ describe("recordCall", () => {
     expect(stored?.projection).toEqual({ root: "root-a", path: "src/a.ts" })
 
     const bare = await recordCall({
-      tool: "wiki_search",
-      scope: "wiki:cognia",
+      tool: "memory_search",
+      scope: "memory:read",
       check: { allowed: true },
       latencyMs: 1,
     })
@@ -64,8 +64,8 @@ describe("recordCall", () => {
 
   it("captures only a bounded error code when an allowed handler fails", async () => {
     const row = await recordCall({
-      tool: "wiki_read",
-      scope: "wiki:cognia",
+      tool: "memory_list",
+      scope: "memory:read",
       check: { allowed: true },
       latencyMs: 12,
       errorCode: "handler-error",
@@ -93,8 +93,8 @@ describe("recordCall", () => {
     __resetDbForTesting()
     const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => undefined)
     const row = await recordCall({
-      tool: "wiki_search",
-      scope: "wiki:cognia",
+      tool: "memory_search",
+      scope: "memory:read",
       check: { allowed: true },
       latencyMs: 1,
     })

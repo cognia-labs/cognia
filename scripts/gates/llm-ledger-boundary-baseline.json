@@ -128,11 +128,6 @@
       "entries": ["llm-client:createAnthropicLlmClient"],
       "note": "Twin distillation worker: createAnthropicLlmClient wrapped with ledgerUtilityCalls on utilityLedger (`twin-distill-worker`). The orchestrator runs calls on the one client concurrently; each settles with its own usage (`onUsage`), not the shared snapshot."
     },
-    "lib/wiki/rebuild-runner.ts": {
-      "reason": "unwrapped",
-      "entries": ["llm-client:createLlmClient"],
-      "note": "Wiki rebuild: createLlmClient from the active provider row, never wrapped with ledgerUtilityCalls."
-    },
     "lib/workflow/nodes/ai/ai-prompt-routed.ts": {
       "reason": "ledgered-entry",
       "entries": ["llm-client:createLlmClient"],
@@ -182,42 +177,30 @@
       "reason": "ledgered-entry",
       "entries": ["ai:generateText"],
       "seam": "lib/ai/ledgered-generation-seam.ts",
-      "note": "Semantic chunking's split-point call. It takes the host's `generate` seam, threaded from `ChunkingOptions.generate` and `RAGPipelineConfig.generate` (its only caller); the app's ingest paths call the synchronous `chunkDocument`, which never calls a model."
+      "note": "Semantic chunking's split-point call. It takes the host's `generate` seam, threaded from `ChunkingOptions.generate`; the app's ingest paths call the synchronous `chunkDocument`, which never calls a model."
     },
     "packages/rag/src/answer-grounding.ts": {
       "reason": "ledgered-entry",
       "entries": ["ai:generateText"],
       "seam": "lib/ai/ledgered-generation-seam.ts",
-      "note": "Self-reflective RAG grounding judge. The call takes the host's `generate` seam (WP-L2); no app path reaches it today — nothing builds a RAGPipeline and the app's grounding is heuristic — and a host that runs it takes the seam from `lib/ai/ledgered-generation-seam.ts`."
-    },
-    "packages/rag/src/contextual-retrieval.ts": {
-      "reason": "ledgered-entry",
-      "entries": ["ai:generateText"],
-      "seam": "lib/ai/ledgered-generation-seam.ts",
-      "note": "Contextual retrieval's per-chunk context and document summary. Both take the host's `generate` seam, threaded from `RAGPipelineConfig.generate` (their only caller); no app code builds a pipeline yet, and a host that does takes the seam from `lib/ai/ledgered-generation-seam.ts`."
+      "note": "Self-reflective RAG grounding judge. The call takes the host's `generate` seam (WP-L2); no app path reaches it today — the app's grounding is heuristic — and a host that runs it takes the seam from `lib/ai/ledgered-generation-seam.ts`."
     },
     "packages/rag/src/query-expansion.ts": {
       "reason": "unwrapped",
       "entries": ["ai:generateText"],
       "note": "Query expansion, HyDE and step-back. Every stage takes the host's `generate` seam (WP-L2) and the project-knowledge path passes the ledgered one (`lib/project-knowledge/runtime/retrieve.ts` via `lib/ai/ledgered-generation-seam.ts`); the twin path (`lib/twin/runtime/apply-twin-context.ts`) still calls it unledgered and is WP-L1's call site."
     },
-    "packages/rag/src/rag-evaluator.ts": {
-      "reason": "ledgered-entry",
-      "entries": ["ai:generateText"],
-      "seam": "lib/ai/ledgered-generation-seam.ts",
-      "note": "RAG quality metrics with an LLM judge. The judge call takes the host's `generate` seam (WP-L2); no app path reaches it today, and a host that runs it takes the seam from `lib/ai/ledgered-generation-seam.ts`."
-    },
     "packages/rag/src/reranker.ts": {
       "reason": "ledgered-entry",
       "entries": ["ai:generateText"],
       "seam": "lib/ai/ledgered-generation-seam.ts",
-      "note": "LLM cross-encoder rerank. `rerankWithLLM`/`rerank` take the host's `generate` seam, threaded from `RAGPipelineConfig.generate` (their only caller); the app's own reranker is `lib/twin/runtime/reranker.ts`. The Cohere rerank API path is outside D27."
+      "note": "LLM cross-encoder rerank. `rerankWithLLM`/`rerank` take the host's `generate` seam from their caller; the app's own reranker is `lib/twin/runtime/reranker.ts`. The Cohere rerank API path is outside D27."
     },
     "packages/rag/src/retrieval-grader.ts": {
       "reason": "ledgered-entry",
       "entries": ["ai:generateText"],
       "seam": "lib/ai/ledgered-generation-seam.ts",
-      "note": "Corrective-RAG grading. `gradeDocumentLLM`/`gradeRetrievedDocuments` take the host's `generate` seam, threaded from `RAGPipelineConfig.generate`; the app's two graders (`lib/ai/retrieval/corrective-filter.ts`, `lib/external-bridge/handlers/rag.ts`) pass `useLLM: false` and call no model."
+      "note": "Corrective-RAG grading. `gradeDocumentLLM`/`gradeRetrievedDocuments` take the host's `generate` seam from their caller; the app's grader (`lib/ai/retrieval/corrective-filter.ts`) passes `useLLM: false` and calls no model."
     },
     "packages/router-fusion/src/api/chat-compat.ts": {
       "reason": "not-a-provider-call",

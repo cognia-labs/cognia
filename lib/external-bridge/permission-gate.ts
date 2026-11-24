@@ -6,13 +6,11 @@
  * whitelist (sourced from `AppSettings.externalBridge.enabledScopes`).
  *
  * The whitelist is the **only** source of truth for "what the bridge can
- * see". Default-OFF is enforced by `DEFAULT_ENABLED_SCOPES` containing only
- * the public-code wiki + RAG; everything that touches user content
- * (skills / characters / twins / plugins / agent-teams) requires an
- * explicit toggle in Settings.
+ * see". Default-OFF is enforced by `DEFAULT_ENABLED_SCOPES` being empty:
+ * every scope requires an explicit toggle in Settings.
  */
 
-import type { BridgeScope, ExternalBridgeSettings } from "@/types/wiki"
+import type { BridgeScope, ExternalBridgeSettings } from "@/types/external-bridge"
 import { RUNTIME_ENTITY_TO_SCOPE, TOOL_TO_SCOPE, type ScopeCheckResult } from "./types"
 
 /**
@@ -82,54 +80,6 @@ export function checkRuntimeCall(
   const scope = requiredScopeForRuntimeEntity(entityType)
   if (!scope) {
     return { allowed: false, reason: `unknown runtime entity '${entityType}'` }
-  }
-  return checkScope(settings, scope)
-}
-
-/**
- * Resolve the `BridgeScope` a `rag_search` call requires from its `scope` arg.
- * Single source of truth for both the permission check (`checkRagCall`) and the
- * audit-log label (so a `user-repo` call is never mislabeled as `rag:cognia`):
- *   • "twin" → `rag:twin` (default OFF)
- *   • "user-repo" → `rag:user-repo`
- *   • "cognia-self" | "runtime" | "all" | undefined | "" → `rag:cognia`
- *   • anything else → `undefined` (caller denies as "unknown rag scope")
- *
- * `runtime` is a valid `WikiScope` describing Cognia's own runtime knowledge —
- * public code, the same bucket already retrieved via `scope: "all"` under
- * `rag:cognia`. There is no separate `rag:runtime` scope, so folding it into
- * `rag:cognia` keeps the explicit `runtime` path coherent with `all` instead of
- * denying it outright.
- */
-export function bridgeScopeForRagScope(ragScope: string | undefined): BridgeScope | undefined {
-  switch (ragScope) {
-    case "twin":
-      return "rag:twin"
-    case "user-repo":
-      return "rag:user-repo"
-    case "cognia-self":
-    case "runtime":
-    case "all":
-    case undefined:
-    case "":
-      return "rag:cognia"
-    default:
-      return undefined
-  }
-}
-
-/**
- * Convenience wrapper for `rag_search` calls. Resolves the required scope via
- * {@link bridgeScopeForRagScope} and runs the gate; an unmapped scope string is
- * denied with a clear reason rather than silently passing.
- */
-export function checkRagCall(
-  settings: ExternalBridgeSettings | undefined,
-  ragScope: string | undefined
-): ScopeCheckResult {
-  const scope = bridgeScopeForRagScope(ragScope)
-  if (!scope) {
-    return { allowed: false, reason: `unknown rag scope '${ragScope}'` }
   }
   return checkScope(settings, scope)
 }

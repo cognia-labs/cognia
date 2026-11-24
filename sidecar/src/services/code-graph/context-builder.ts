@@ -12,8 +12,7 @@
 
 import { randomWalkWithRestart } from "./graph.ts"
 import { computeBudget, packSnippets } from "./budget.ts"
-import { splitIdentifier } from "./store-memory.ts"
-import type { CodeGraphStore, GraphNode } from "./store-memory.ts"
+import type { CodeGraphStore, GraphNode } from "./store.ts"
 import type { Dropped } from "./budget.ts"
 
 /** A packed snippet of one related symbol. */
@@ -32,6 +31,23 @@ export interface CodeContext {
   relatedFiles: string[]
   dropped: Dropped[]
   summary: string
+}
+
+// Split on any non-alphanumeric (including `_`) so snake_case and dotted names
+// break into constituent words; camelCase boundaries are split below.
+const SPLIT = /[^A-Za-z0-9]+/
+
+/** camelCase / snake_case / dotted → constituent words + the whole token. */
+export function splitIdentifier(text: unknown): string[] {
+  const out: string[] = []
+  for (const raw of String(text).split(SPLIT)) {
+    if (!raw) continue
+    out.push(raw)
+    // camelCase / PascalCase boundaries
+    const camel = raw.replace(/([a-z0-9])([A-Z])/g, "$1 $2").split(" ")
+    for (const c of camel) if (c && c !== raw) out.push(c)
+  }
+  return out
 }
 
 /**

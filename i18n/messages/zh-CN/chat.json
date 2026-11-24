@@ -1953,12 +1953,6 @@
     "plan": {
       "title": "计划"
     },
-    "ragSearch": {
-      "hitCount": "{count} 个分块",
-      "noMatches": "未找到匹配的知识",
-      "scoreLabel": "相似度分数 {score}",
-      "title": "知识检索"
-    },
     "read": {
       "title": "读取"
     },
@@ -1979,14 +1973,6 @@
       "empty": "无返回内容"
     },
     "webSearch": {
-      "noResults": "无结果"
-    },
-    "wikiRead": {
-      "hideBody": "收起正文",
-      "showBody": "展开正文",
-      "noContent": "无内容"
-    },
-    "wikiSearch": {
       "noResults": "无结果"
     },
     "write": {
@@ -2975,8 +2961,6 @@
       "search": "搜索",
       "plan": "计划",
       "task": "子任务",
-      "wiki": "百科",
-      "recall": "检索",
       "query": "查询",
       "computer": "界面操作",
       "workflow": "工作流",

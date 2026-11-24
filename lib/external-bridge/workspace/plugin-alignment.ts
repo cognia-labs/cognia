@@ -14,7 +14,7 @@
  * grant the same decision for the same power, whichever door it comes in by.
  */
 
-import type { BridgeScope } from "@/types/wiki"
+import type { BridgeScope } from "@/types/external-bridge"
 
 /** Manifest permission → the bridge scope that grants the same power. */
 export const PLUGIN_PERMISSION_BRIDGE_SCOPES: Readonly<Record<string, BridgeScope>> = {

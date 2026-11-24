@@ -91,7 +91,6 @@
     "!lib/data/importers/types.ts",
     "!lib/skills/marketplace-types.ts",
     "!lib/storage/persistence/types.ts",
-    "!lib/wiki/types.ts",
     "!lib/tauri/transport-types.ts",
     "!hooks/a2ui/app-builder/types.ts",
     "!lib/data-hooks/types.ts",

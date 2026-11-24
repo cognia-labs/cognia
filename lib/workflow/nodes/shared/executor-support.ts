@@ -161,7 +161,6 @@ export const SCHEDULER_TASK_TYPES = new Set<ScheduledTaskType>([
   "twin",
   "connection:scheduled:digest",
   "connection:outbound:send",
-  "wiki-rebuild",
 ])
 
 export const SCHEDULER_TASK_STATUSES = new Set<ScheduledTaskStatus>([

@@ -20,8 +20,8 @@
 
 import { buildMcpServer, startWorkflowToolRefresh, type SettingsGetter } from "./server"
 import { createStdioTransport } from "./transport-stdio"
-import { DEFAULT_EXTERNAL_BRIDGE_SETTINGS } from "@/types/wiki"
-import type { ExternalBridgeSettings } from "@/types/wiki"
+import { DEFAULT_EXTERNAL_BRIDGE_SETTINGS } from "@/types/external-bridge"
+import type { ExternalBridgeSettings } from "@/types/external-bridge"
 import * as fs from "node:fs/promises"
 import * as path from "node:path"
 // static-export-exempt: Node-only MCP stdio entry bundled as a Tauri sidecar, never imported by UI

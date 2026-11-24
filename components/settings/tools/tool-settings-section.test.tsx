@@ -14,7 +14,6 @@ const setWebToolsAlwaysDistill = jest.fn()
 const setSkillToolEnabled = jest.fn()
 const setSlashCommandToolEnabled = jest.fn()
 const setTeamCollaborationToolEnabled = jest.fn()
-const setVectorToolEnabled = jest.fn()
 const setSpawnTaskToolEnabled = jest.fn()
 const setSessionMessagingToolEnabled = jest.fn()
 const setTemplateToolsEnabled = jest.fn()
@@ -64,7 +63,6 @@ const settingsState = {
   setSkillToolEnabled,
   setSlashCommandToolEnabled,
   setTeamCollaborationToolEnabled,
-  setVectorToolEnabled,
   setSpawnTaskToolEnabled,
   setSessionMessagingToolEnabled,
   setTemplateToolsEnabled,
@@ -88,7 +86,6 @@ describe("ToolSettingsSection", () => {
     setSkillToolEnabled.mockClear()
     setSlashCommandToolEnabled.mockClear()
     setTeamCollaborationToolEnabled.mockClear()
-    setVectorToolEnabled.mockClear()
     setSpawnTaskToolEnabled.mockClear()
     setSessionMessagingToolEnabled.mockClear()
     toggleAlwaysAllow.mockClear()
@@ -183,24 +180,9 @@ describe("ToolSettingsSection", () => {
     expect(screen.getByLabelText("toggleAriaLabel:spawnTaskToolTitle")).not.toBeDisabled()
   })
 
-  it("toggles the vector-memory tools", () => {
+  it("offers no vector-memory toggle (ADR-0115 §12 removed the vector_* tools)", () => {
     render(<ToolSettingsSection />)
-    fireEvent.click(screen.getByLabelText("toggleAriaLabel:vectorToolTitle"))
-    expect(setVectorToolEnabled).toHaveBeenCalledWith(true)
-  })
-
-  it("disables the vector-memory toggle off-desktop and says why", () => {
-    isTauriMock.mockReturnValue(false)
-    render(<ToolSettingsSection />)
-    expect(screen.getByLabelText("toggleAriaLabel:vectorToolTitle")).toBeDisabled()
-    expect(screen.getByText("vectorToolDesktopOnly")).toBeInTheDocument()
-    expect(screen.queryByText("vectorToolDesc")).not.toBeInTheDocument()
-  })
-
-  it("describes the vector-memory tools on desktop", () => {
-    render(<ToolSettingsSection />)
-    expect(screen.getByText("vectorToolDesc")).toBeInTheDocument()
-    expect(screen.getByLabelText("toggleAriaLabel:vectorToolTitle")).not.toBeDisabled()
+    expect(screen.queryByLabelText("toggleAriaLabel:vectorToolTitle")).not.toBeInTheDocument()
   })
 
   it("saves independent operation preferences without rewriting the shared preference", () => {

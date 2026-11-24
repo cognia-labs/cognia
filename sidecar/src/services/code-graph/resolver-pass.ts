@@ -12,7 +12,7 @@
 
 import path from "node:path"
 
-import type { CodeGraphStore, GraphEdge, GraphNode, UnresolvedRef } from "./store-memory.ts"
+import type { CodeGraphStore, GraphEdge, GraphNode, UnresolvedRef } from "./store.ts"
 
 /** What one resolution pass achieved. */
 export interface ResolveSummary {

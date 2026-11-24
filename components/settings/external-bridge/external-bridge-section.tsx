@@ -27,8 +27,9 @@ import { getSettings, saveSettings } from "@/lib/db/settings"
 import {
   ALL_BRIDGE_SCOPES,
   DEFAULT_EXTERNAL_BRIDGE_SETTINGS,
+  withKnownBridgeScopes,
   type ExternalBridgeSettings,
-} from "@/types/wiki"
+} from "@/types/external-bridge"
 
 import { BridgeNav, type BridgeNavBadge } from "./components/bridge-nav"
 import {
@@ -40,7 +41,6 @@ import {
 import { BridgeServerPanel } from "./panels/server-panel"
 import { BridgeScopesPanel } from "./panels/scopes-panel"
 import { BridgeWorkspacePanel } from "./panels/workspace-panel"
-import { BridgeWikiPanel } from "./panels/wiki-panel"
 import { BridgeInboundPanel } from "./panels/inbound-panel"
 import { BridgeSetupPanel } from "./panels/setup-panel"
 import { BridgeAuditPanel } from "./panels/audit-panel"
@@ -59,7 +59,11 @@ export function ExternalBridgeSection() {
     getSettings()
       .then((row) => {
         if (cancelled) return
-        setSettings(row.externalBridge ?? { ...DEFAULT_EXTERNAL_BRIDGE_SETTINGS })
+        setSettings(
+          row.externalBridge
+            ? withKnownBridgeScopes(row.externalBridge)
+            : { ...DEFAULT_EXTERNAL_BRIDGE_SETTINGS }
+        )
         setLoading(false)
       })
       .catch(() => setLoading(false))
@@ -157,8 +161,6 @@ function renderPanel(
       return <BridgeScopesPanel settings={settings} onChange={onChange} />
     case "workspace":
       return <BridgeWorkspacePanel settings={settings} onChange={onChange} />
-    case "wiki":
-      return <BridgeWikiPanel />
     case "inbound":
       return <BridgeInboundPanel />
     case "setup":

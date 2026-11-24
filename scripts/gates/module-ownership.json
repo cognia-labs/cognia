@@ -1071,9 +1071,6 @@
       "class": "module",
       "api": ["lib/webhooks/egress-registry.ts"]
     },
-    "wiki": {
-      "class": "module"
-    },
     "work-migration": {
       "class": "module"
     },

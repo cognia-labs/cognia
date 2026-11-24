@@ -1,25 +1,24 @@
 /**
  * External Bridge — public types.
  *
- * The bridge exposes Cognia's wiki / RAG / runtime knowledge to external
- * coding agents (Claude Code, Cursor, Cline, Codex) over MCP. This module
- * holds the small set of shared types that the handlers, server skeleton,
- * and Settings UI all import — to avoid a cycle between `lib/external-bridge/`
- * and `types/wiki/`.
+ * The bridge exposes Cognia's runtime entities and tools to external coding
+ * agents (Claude Code, Cursor, Cline, Codex) over MCP. This module holds the
+ * small set of shared types that the handlers, server skeleton, and Settings
+ * UI all import.
  *
- * The `BridgeScope` / `ExternalBridgeSettings` types live in `types/wiki/`
- * and are re-exported here for ergonomic imports.
+ * The `BridgeScope` / `ExternalBridgeSettings` types live in
+ * `types/external-bridge/` and are re-exported here for ergonomic imports.
  */
 
-export type { BridgeScope, ExternalBridgeSettings } from "@/types/wiki"
+export type { BridgeScope, ExternalBridgeSettings } from "@/types/external-bridge"
 export {
   ALL_BRIDGE_SCOPES,
   DEFAULT_ENABLED_SCOPES,
   DEFAULT_EXTERNAL_BRIDGE_SETTINGS,
   WORKFLOW_MCP_LIFECYCLE_TOOL_NAMES,
-} from "@/types/wiki"
+} from "@/types/external-bridge"
 
-import type { BridgeScope } from "@/types/wiki"
+import type { BridgeScope } from "@/types/external-bridge"
 import { BROWSER_TOOL_NAMES } from "@cognia/plugin-sdk/api/browser"
 import { WORKSPACE_TOOL_SCOPES } from "./workspace/tool-names"
 
@@ -35,9 +34,6 @@ export type ScopeCheckResult = { allowed: true } | { allowed: false; reason: str
  * are denied with reason "unknown tool" so a typo can't accidentally pass.
  */
 export const TOOL_TO_SCOPE: Record<string, BridgeScope> = {
-  wiki_search: "wiki:cognia",
-  wiki_read: "wiki:cognia",
-  rag_search: "rag:cognia",
   computer_use: "mcp:computer-use",
   // runtime_query takes an entityType arg — handler resolves the scope per call.
   // v49 — Inbox connectors. Read tools group under `:read`; the send tool

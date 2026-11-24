@@ -1414,12 +1414,11 @@ describe("Claude session commands", () => {
     expect(callSpy).toHaveBeenCalledTimes(1)
   })
 
-  it("dispatches the built-in editor and vector manifests through the real PII gate", async () => {
+  it("dispatches the built-in editor manifests through the real PII gate", async () => {
     const { hasNoLeakingPiiDeep } =
       jest.requireActual<typeof import("@cognia/redact")>("@cognia/redact")
     const { buildEditorBuiltinManifestEntries, buildEditorWriteManifestEntries } =
       await import("@/lib/codeserver/agent-tools")
-    const { buildVectorManifestEntries } = await import("@/lib/vector/agent-tools")
     mockHasNoLeakingPiiDeep.mockImplementation((payload) => hasNoLeakingPiiDeep(payload))
     callSpy.mockResolvedValueOnce(undefined)
     // As the kernel carries a module's tools: under `cognia-<module>-builtin`.
@@ -1433,7 +1432,6 @@ describe("Claude session commands", () => {
     const pluginTools = [
       ...buildEditorBuiltinManifestEntries().map(carried("cognia-codeserver-builtin")),
       ...buildEditorWriteManifestEntries().map(carried("cognia-codeserver-builtin")),
-      ...buildVectorManifestEntries().map(carried("cognia-vector-builtin")),
     ]
     await sendPrompt("sess", "Inspect the workspace", { pluginTools })
     expect(callSpy).toHaveBeenCalledWith("agent_send", {

@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react"
 import type { HostFeatureManifest } from "@/lib/platform/host-feature-manifest"
 import type { CompanionConfig } from "@/lib/tauri/companion-storage"
 import { useRemoteHostStore, type RemoteHost } from "@/stores/remote-host/remote-host-store"
-import type { ExternalBridgeSettings } from "@/types/wiki"
+import type { ExternalBridgeSettings } from "@/types/external-bridge"
 import { BridgeWorkspacePanel, toggleWorkspaceGrant } from "./workspace-panel"
 
 jest.mock("next-intl", () => ({
@@ -139,7 +139,7 @@ describe("BridgeWorkspacePanel", () => {
   })
 
   it("labels grants as inert while no workspace scope is enabled", async () => {
-    await renderPanel(base({ enabledScopes: ["wiki:cognia"] }))
+    await renderPanel(base({ enabledScopes: ["memory:read"] }))
     expect(screen.getByTestId("bridge-workspace-scopes-off")).toBeInTheDocument()
   })
 

@@ -23,8 +23,8 @@ afterAll(dbFixture.dispose)
 function draft(overrides: Partial<McpAuditDraft> = {}): McpAuditDraft {
   return {
     ts: overrides.ts ?? Date.now(),
-    tool: overrides.tool ?? "wiki_search",
-    scope: overrides.scope ?? "wiki:cognia",
+    tool: overrides.tool ?? "memory_search",
+    scope: overrides.scope ?? "memory:read",
     allowed: overrides.allowed ?? true,
     latencyMs: overrides.latencyMs ?? 5,
     reason: overrides.reason,
@@ -65,10 +65,10 @@ describe("mcp-audit-log", () => {
   })
 
   it("listMcpAuditLog filters by tool", async () => {
-    await appendMcpAuditLog(draft({ ts: 100, tool: "wiki_search" }))
-    await appendMcpAuditLog(draft({ ts: 200, tool: "rag_search" }))
-    await appendMcpAuditLog(draft({ ts: 300, tool: "wiki_search" }))
-    const rows = await listMcpAuditLog({ tool: "wiki_search" })
+    await appendMcpAuditLog(draft({ ts: 100, tool: "memory_search" }))
+    await appendMcpAuditLog(draft({ ts: 200, tool: "issues_list" }))
+    await appendMcpAuditLog(draft({ ts: 300, tool: "memory_search" }))
+    const rows = await listMcpAuditLog({ tool: "memory_search" })
     expect(rows.map((r) => r.ts)).toEqual([300, 100])
   })
 

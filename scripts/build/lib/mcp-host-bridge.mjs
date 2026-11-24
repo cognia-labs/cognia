@@ -6,14 +6,11 @@ const COMPUTER_USE_PROXY = fileURLToPath(
 )
 
 const HOST_BRIDGED_IMPORTS = new Set([
-  "@/lib/db/wiki-articles",
   "@/lib/db/skills",
   "@/lib/db/characters",
   "../audit-log",
   "../handlers/orchestration",
-  "../handlers/rag",
   "../handlers/runtime",
-  "../handlers/wiki",
   "../handlers/connectors",
   "../handlers/inbound",
   "../handlers/memory",

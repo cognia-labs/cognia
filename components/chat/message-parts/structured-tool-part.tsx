@@ -25,11 +25,9 @@ import { memo, useMemo } from "react"
 import type { ToolUIPart } from "ai"
 import { useTranslations } from "next-intl"
 import {
-  BookOpenIcon,
   BotIcon,
   ClapperboardIcon,
   ClipboardListIcon,
-  FileSearchIcon,
   GlobeIcon,
   ListChecksIcon,
   MonitorSmartphoneIcon,
@@ -168,33 +166,6 @@ const SPEC: Record<string, StructuredSpec> = {
     meta: (_i, parsed, t) =>
       parsed?.ok === true && typeof parsed.status === "string"
         ? t(`chat.videoGeneration.status.${videoStatusKey(parsed.status)}` as never)
-        : null,
-  },
-  wiki_search: {
-    verb: "wiki",
-    verbClass: TEAL,
-    icon: BookOpenIcon,
-    target: (input) => asString(input.query),
-    meta: (_i, parsed, t) =>
-      Array.isArray(parsed?.hits)
-        ? t("chat.agentFlow.result.matches", { count: parsed.hits.length })
-        : null,
-  },
-  wiki_read: {
-    verb: "wiki",
-    verbClass: TEAL,
-    icon: BookOpenIcon,
-    target: (input, parsed) => asString(input.slug) ?? asString(parsed?.slug),
-    meta: (_i, parsed) => asString(parsed?.title) ?? null,
-  },
-  rag_search: {
-    verb: "recall",
-    verbClass: TEAL,
-    icon: FileSearchIcon,
-    target: (input) => asString(input.query),
-    meta: (_i, parsed, t) =>
-      Array.isArray(parsed?.hits)
-        ? t("chat.mcp.ragSearch.hitCount", { count: parsed.hits.length })
         : null,
   },
   runtime_query: {

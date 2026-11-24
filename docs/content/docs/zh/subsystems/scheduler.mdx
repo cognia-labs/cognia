@@ -180,7 +180,6 @@ flowchart TB
 | `workflow`                                               | 以 `triggeredBy.source = "schedule"` 运行已发布的可视化工作流                               | `executeDeployedWorkflow`（ADR-0011）                                          |
 | `im-push`                                                | 经治理出站队列向绑定的 IM 会话推送消息                                                      | `enqueueGoverned` + `hasNoLeakingPii` + 每会话 `proactivePush` 选择加入         |
 | `backup`                                                 | 构建 + 加密快照并扇出到所有已配置目的地（本地、WebDAV / S3、GitHub、Drive）                 | `lib/data/destinations/`、`lib/data/backup-host-filesystem.ts`                 |
-| `wiki-rebuild` / `wiki-lint`                             | 重建 / 检查 wiki（需要主机文件系统）                                                        | `lib/wiki/rebuild-runner.ts`                                                   |
 | `plugin`                                                 | 触发插件注册的定时任务（见[插件系统](./plugin-system)）                                     | `executors/plugin-executor.ts`                                                 |
 | `twin`、`connection:*`、`github-issue-sync`              | 卡片创作类型（由各自子系统创建，不经表单）                                                  | 各自子系统                                                                     |
 | `test`                                                   | 诊断：回显 payload，在任意主机上端到端验证触发链                                            | `executors/test-executor.ts`                                                   |
@@ -224,7 +223,7 @@ interface TaskExecutorResult {
 | -------------------------------------------------------- | ------------------- | ---- | -------- | ------------------ |
 | `chat` `agent` `skill` `goal` `plan` `agent-team`        | `sidecar`           | ✓    | ✓        | ✗                  |
 | `external-agent` `script` `background-command` `monitor` | `shell`             | ✓    | ✓        | ✗                  |
-| `backup` `wiki-rebuild`                                  | `host-filesystem`   | ✓    | ✓        | ✗                  |
+| `backup`                                                 | `host-filesystem`   | ✓    | ✓        | ✗                  |
 | `im-push`                                                | `connector-runtime` | ✓    | ✓        | ✗                  |
 | `workflow` `test` `plugin` `custom`（有处理器）          | —                   | ✓    | ✓        | ✓                  |
 | `system`（原生 OS 任务）                                  | `desktop-shell`     | ✓    | ✗        | ✗                  |

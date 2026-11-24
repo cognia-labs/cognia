@@ -28,7 +28,7 @@ import { clearMcpAuditLog, listMcpAuditLog } from "@/lib/db/mcp-audit-log"
 import { downloadFile } from "@/lib/files/download"
 import { defaultMcpRuntimeGateway, type McpRuntimeMetricsSnapshot } from "@/lib/mcp/runtime-gateway"
 import { loadMcpOperationsSnapshot } from "@/lib/mcp/operations"
-import type { McpAuditLogRow } from "@/types/wiki"
+import type { McpAuditLogRow } from "@/types/external-bridge"
 import { McpLiveSessionCard } from "./mcp-live-session-card"
 
 /** Rolling window for the outbound-log overview stats. */
