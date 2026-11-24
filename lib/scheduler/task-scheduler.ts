@@ -39,6 +39,11 @@ import { schedulerDb, type SchedulerDatabase } from "./scheduler-db"
 import { registerPendingAccountWriteFlusher } from "@/lib/accounts/pending-write-flush"
 import { unlessAborted } from "@/lib/utils/abort"
 import {
+  bootReplayAllowed,
+  reportHeldBootReplays,
+  whenBootReplayAllowed,
+} from "@/lib/runtime/boot-replay"
+import {
   applyJitter,
   isAtMaxRuns,
   isPastEndAt,
@@ -625,6 +630,17 @@ class TaskSchedulerImpl {
   private startedAtMs = 0
   /** Guards the one-shot recovery of pending starts per start-up (`recoverPendingStarts`). */
   private pendingStartsRecovered = false
+  /**
+   * Boot replays are held (ADR-0260 §4). A task with a start accepted before
+   * the restart is neither armed nor caught up until the gate opens, because
+   * its starts must be recovered before it is armed (`scheduleAllActiveTasks`).
+   * A recurring task that would replay missed slots waits the same way. Every
+   * other task is armed and fires as usual.
+   */
+  private heldStartTasks = new Set<string>()
+  private heldCatchUpTasks = new Set<string>()
+  private pendingStartsWaiting = false
+  private catchUpWaiting = false
   /** Guards the one-shot deprecated-type sweep per process (see `pauseDeprecatedTasks`). */
   private deprecatedTasksSwept = false
   /** Guards the one-shot orphaned `connection:*` sweep per process. */
@@ -1048,11 +1064,19 @@ class TaskSchedulerImpl {
     // has `runCount === maxRuns` while its retry is still pending, so running
     // `scheduleTask` first would expire the task and discard the promised retry.
     if (!this.pendingStartsRecovered) {
-      this.pendingStartsRecovered = true
-      try {
-        await this.recoverPendingStarts(version)
-      } catch (err) {
-        log.error("Failed to recover pending scheduled starts on boot:", err)
+      if (!bootReplayAllowed()) {
+        try {
+          await this.holdPendingStarts()
+        } catch (err) {
+          log.error("Failed to hold pending scheduled starts on boot:", err)
+        }
+      } else {
+        this.pendingStartsRecovered = true
+        try {
+          await this.recoverPendingStarts(version)
+        } catch (err) {
+          log.error("Failed to recover pending scheduled starts on boot:", err)
+        }
       }
       if (version !== this.lifecycleVersion) return
     }
@@ -1062,8 +1086,51 @@ class TaskSchedulerImpl {
     log.info(`Found ${tasks.length} active tasks to schedule`)
     for (const task of tasks) {
       if (version !== this.lifecycleVersion) return
+      if (this.heldStartTasks.has(task.id)) continue
       await this.scheduleTask(task, version)
     }
+  }
+
+  /**
+   * Leave every task with a start accepted before the restart unarmed until
+   * boot replays may run, then recover those starts and arm the tasks as a
+   * new authority would.
+   */
+  private async holdPendingStarts(): Promise<void> {
+    const rows = await schedulerDb.listTasksWithPendingStarts()
+    if (rows.length === 0) {
+      this.pendingStartsRecovered = true
+      return
+    }
+    for (const { task } of rows) this.heldStartTasks.add(task.id)
+    if (this.pendingStartsWaiting) return
+    this.pendingStartsWaiting = true
+    const held = rows.reduce((count, row) => count + row.pending.length, 0)
+    log.info(`Holding ${held} pending scheduled start(s) until boot replays may run`)
+    void whenBootReplayAllowed("scheduler-pending-start", () => held).then(() => {
+      this.pendingStartsWaiting = false
+      this.heldStartTasks.clear()
+      if (!this.driverReady) return
+      this.scheduleAllActiveTasks(this.lifecycleVersion).catch((err) =>
+        log.error("Error scheduling held tasks after boot replays resumed:", err)
+      )
+    })
+  }
+
+  /** Hold a recurring task's missed-slot replay until boot replays may run. */
+  private holdCatchUp(taskId: string): void {
+    this.heldCatchUpTasks.add(taskId)
+    reportHeldBootReplays("scheduler-catch-up", this.heldCatchUpTasks.size)
+    if (this.catchUpWaiting) return
+    this.catchUpWaiting = true
+    void whenBootReplayAllowed("scheduler-catch-up", () => this.heldCatchUpTasks.size).then(() => {
+      this.catchUpWaiting = false
+      this.heldCatchUpTasks.clear()
+      if (!this.driverReady) return
+      this.checkMissedTasks().catch((err) =>
+        log.error("Error catching up held tasks after boot replays resumed:", err)
+      )
+    })
   }
 
   /**
@@ -1503,6 +1570,8 @@ class TaskSchedulerImpl {
     for (const task of tasks) {
       if (version !== this.lifecycleVersion || !this.driverReady) return
       if (!task.nextRunAt || task.promotion || !this.isTimingAuthorityFor(task)) continue
+      // Its starts are recovered before it is touched; see `holdPendingStarts`.
+      if (this.heldStartTasks.has(task.id)) continue
       if (task.trigger.type === "once") {
         await this.expireMissedOneTimeTask(task)
       } else if (task.trigger.type === "cron" || task.trigger.type === "interval") {
@@ -1575,6 +1644,12 @@ class TaskSchedulerImpl {
     version: number = this.lifecycleVersion
   ): Promise<void> {
     if (!task.nextRunAt || this.catchupVersions.get(task.id) === version) return
+    // Replaying missed slots is a boot replay (ADR-0260 §4); skipping them is
+    // not, so a task that would only skip goes on to its next slot now.
+    if (task.config.runMissedOnStartup && !bootReplayAllowed()) {
+      this.holdCatchUp(task.id)
+      return
+    }
     this.catchupVersions.set(task.id, version)
     try {
       const taskVersion = this.getTaskLifecycleVersion(task.id)
@@ -1820,6 +1895,8 @@ class TaskSchedulerImpl {
     // A stop → start cycle is a fresh boot; reconcile orphaned executions again.
     this.staleExecutionsReconciled = false
     this.pendingStartsRecovered = false
+    this.heldStartTasks.clear()
+    this.heldCatchUpTasks.clear()
     log.info("Task scheduler stopped")
   }
 

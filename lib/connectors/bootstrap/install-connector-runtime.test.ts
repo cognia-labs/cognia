@@ -418,7 +418,10 @@ describe("installConnectorRuntime", () => {
       expect(mockRegisterAdapter).toHaveBeenCalledWith(fakeAdapter)
     })
     expect(mockInstallRuntime).toHaveBeenCalledTimes(1)
-    expect(mockResumeDurableInboundJobs).toHaveBeenCalledWith({ reclaimRunning: true })
+    expect(mockResumeDurableInboundJobs).toHaveBeenCalledWith({
+      reclaimRunning: true,
+      bootReplay: true,
+    })
     expect(mockStartOutboundRunner).toHaveBeenCalledTimes(1)
   })
 

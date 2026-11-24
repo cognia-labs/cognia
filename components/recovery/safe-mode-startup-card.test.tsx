@@ -152,9 +152,16 @@ describe("SafeModeStartupCard", () => {
     expect(mockApply).toHaveBeenCalledWith({ action: "leaveSafeBoot" }, 7)
   })
 
-  // Dormant until the boot replay gate lands (ledger X7).
-  it("neither says work is paused nor offers to resume it yet", async () => {
+  it("says work is paused and resumes it against the revision shown", async () => {
+    const user = userEvent.setup()
     mockGetStartupStatus.mockResolvedValue(status({ replaysHeld: { since: 1, entry: "cli" } }))
+    renderCard()
+    expect(await screen.findByText(m.replaysHeld)).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: m.actions.resumeTasks }))
+    expect(mockApply).toHaveBeenCalledWith({ action: "resumeReplays" }, 7)
+  })
+
+  it("does not mention paused work while nothing is held", async () => {
     renderCard()
     await screen.findByText(m.audit.title)
     expect(screen.queryByText(m.replaysHeld)).not.toBeInTheDocument()

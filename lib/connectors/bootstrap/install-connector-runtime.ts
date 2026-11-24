@@ -773,15 +773,18 @@ export function installConnectorRuntime(
       // This runs only after every enabled adapter is registered so recovered
       // jobs resolve the same capabilities and delivery paths as live traffic.
       // Stale running leases are surfaced as recovery-required and are never
-      // replayed automatically by the bus.
-      await bus.resumeDurableInboundJobs({ reclaimRunning: true }).catch((error) => {
-        log(
-          "error",
-          `[connector-bus] durable inbound recovery failed: ${
-            error instanceof Error ? error.message : String(error)
-          }`
-        )
-      })
+      // replayed automatically by the bus. While boot replays are held
+      // (ADR-0260 §4) the jobs wait for the gate and this start goes on.
+      await bus
+        .resumeDurableInboundJobs({ reclaimRunning: true, bootReplay: true })
+        .catch((error) => {
+          log(
+            "error",
+            `[connector-bus] durable inbound recovery failed: ${
+              error instanceof Error ? error.message : String(error)
+            }`
+          )
+        })
 
       if (cancelled) return
       await bus.recoverActiveConversationHistory().catch((error) => {

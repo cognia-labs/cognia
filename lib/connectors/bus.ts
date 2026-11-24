@@ -1,6 +1,7 @@
 import type { AdapterSendOptions } from "@/types/connectors/adapter"
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { connectorRequester, recordAbsorbedRequester } from "@/lib/execution/acting-authority"
+import { bootReplayAllowed, heldAsLeftOver, whenBootReplayAllowed } from "@/lib/runtime/boot-replay"
 import { publishTopic } from "@/lib/runtime/topics"
 import { conversationAutomationState, waitForConversationAutomation } from "./automation-control"
 import {
@@ -537,7 +538,15 @@ export class ConnectorBus {
    * and are not replayed because model/tool side effects may already exist.
    */
   async resumeDurableInboundJobs(
-    options: { reclaimRunning?: boolean } = {}
+    options: {
+      reclaimRunning?: boolean
+      /**
+       * The start's own recovery (ADR-0260 §4): while boot replays are held,
+       * repairs still run but the jobs wait for the gate, so the start that
+       * calls this is never held. A person's explicit retry omits it.
+       */
+      bootReplay?: boolean
+    } = {}
   ): Promise<{ resumed: number; recoveryRequired: number }> {
     // Mutation intents commit before native runtime invalidation. Repair them
     // before resuming any turn, including intents on terminal source jobs.
@@ -561,6 +570,22 @@ export class ConnectorBus {
     const recoveryRequired = options.reclaimRunning
       ? await recoverStaleConnectorInboundJobs({ reclaimAllRunning: true })
       : 0
+    if (options.bootReplay && !bootReplayAllowed()) {
+      void whenBootReplayAllowed(
+        "connector-inbound",
+        async () =>
+          (await listRecoverableConnectorInboundJobs()).length +
+          (await listPendingConnectorAutomationFanOuts()).length
+      )
+        .then(() => this.replayRecoverableInboundJobs())
+        .catch((err) => console.error("[connector-bus] held inbound recovery failed", err))
+      return { resumed: 0, recoveryRequired }
+    }
+    return { resumed: await this.replayRecoverableInboundJobs(), recoveryRequired }
+  }
+
+  /** Run every job accepted but never started, then the observers left pending. */
+  private async replayRecoverableInboundJobs(): Promise<number> {
     const jobs = await listRecoverableConnectorInboundJobs()
     for (const job of jobs) {
       try {
@@ -578,7 +603,7 @@ export class ConnectorBus {
       }
     }
     await this.resumeAutomationFanOuts()
-    return { resumed: jobs.length, recoveryRequired }
+    return jobs.length
   }
 
   /** Replay only observers; a completed responder must never be run again. */
@@ -598,6 +623,9 @@ export class ConnectorBus {
         this.automationFanOutInFlight,
         (job) => {
           if (!owned.has(job.adapterId)) return false
+          // An observer left pending by an earlier run waits for the boot
+          // replay gate; observers of new messages keep flowing.
+          if (heldAsLeftOver(job.automationFanOut!.acceptedAt)) return false
           const depth =
             reserved.get(job.conversationKey) ??
             this.fanOutQueues.get(job.conversationKey)?.depth ??

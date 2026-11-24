@@ -110,11 +110,47 @@ const completedSteps = async (runId: string) =>
     .filter((event) => event.type === "step_completed")
     .map((event) => event.stepId)
 
+async function waitForHolds(done: () => boolean) {
+  for (let i = 0; i < 50 && !done(); i += 1) await new Promise((resolve) => setTimeout(resolve, 5))
+  expect(done()).toBe(true)
+}
+
 describe("resumeInFlightRuns", () => {
   it("returns an all-zero summary when there is nothing to continue", async () => {
     const { settled, ...summary } = await resumeInFlightRuns()
-    expect(summary).toEqual({ attempted: 0, started: 0, deferred: 0, skipped: 0, delegated: 0 })
+    expect(summary).toEqual({
+      attempted: 0,
+      started: 0,
+      deferred: 0,
+      skipped: 0,
+      delegated: 0,
+      held: false,
+    })
     await expect(settled).resolves.toEqual({ succeeded: 0, failed: 0, waiting: 0, elsewhere: 0 })
+  })
+
+  it("holds left-over runs while boot replays are held, then continues them (ADR-0260 §4)", async () => {
+    const { __resetTopicsForTesting, publishTopic, readTopic } =
+      await import("@/lib/runtime/topics")
+    __resetTopicsForTesting()
+    publishTopic("recovery.boot", { allowed: false, reason: "safeBoot" })
+    await getDb().workflowRuns.put(interruptedRow({ id: "run_held" }))
+    mockedReload.mockResolvedValue([
+      { runId: "run_held", workflowId: twoRoots.id, startedAt: 0, snapshot: twoRoots },
+    ])
+    try {
+      const r = await resumeInFlightRuns()
+      expect(r).toMatchObject({ held: true, attempted: 0, started: 0 })
+      await waitForHolds(() => readTopic("recovery.bootReplayHolds")?.["workflow-resume"] === 1)
+      expect((await getDb().workflowRuns.get("run_held"))?.status).toBe("running")
+
+      publishTopic("recovery.boot", { allowed: true })
+      await expect(r.settled).resolves.toMatchObject({ succeeded: 1 })
+      expect((await getDb().workflowRuns.get("run_held"))?.status).toBe("succeeded")
+      expect(readTopic("recovery.bootReplayHolds")).toEqual({})
+    } finally {
+      __resetTopicsForTesting()
+    }
   })
 
   it("skips mirror rows that have no durable run row", async () => {
@@ -403,7 +439,14 @@ describe("resumeInFlightRuns", () => {
         },
       ])
       const { settled, ...r } = await resumeInFlightRuns()
-      expect(r).toEqual({ attempted: 1, started: 0, deferred: 0, skipped: 0, delegated: 1 })
+      expect(r).toEqual({
+        attempted: 1,
+        started: 0,
+        deferred: 0,
+        skipped: 0,
+        delegated: 1,
+        held: false,
+      })
       await settled
       expect(await getDb().workflowRuns.get("run_owned")).toBeUndefined()
     } finally {
@@ -451,7 +494,14 @@ describe("resumeInFlightRuns", () => {
       const controller = new AbortController()
       const { settled, ...r } = await resumeInFlightRuns({ signal: controller.signal })
       controller.abort()
-      expect(r).toEqual({ attempted: 3, started: 1, deferred: 1, skipped: 1, delegated: 0 })
+      expect(r).toEqual({
+        attempted: 3,
+        started: 1,
+        deferred: 1,
+        skipped: 1,
+        delegated: 0,
+        held: false,
+      })
       await expect(settled).resolves.toMatchObject({ succeeded: 1, failed: 0 })
       expect(resume).toHaveBeenCalledTimes(1)
       expect(resume.mock.calls[0]![0].id).toBe("run_owned")

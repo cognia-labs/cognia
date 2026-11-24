@@ -283,6 +283,7 @@ const ROW = {
 }
 
 import { InboxShell } from "./inbox-shell"
+import { __resetTopicsForTesting, publishTopic } from "@/lib/runtime/topics"
 
 beforeEach(() => {
   mockBreakpoint.mockReturnValue("desktop")
@@ -580,5 +581,16 @@ describe("InboxShell", () => {
     render(<InboxShell view="all" touchSelecting />)
     expect(screen.getByTestId("list-stub")).toHaveAttribute("data-touch-selecting", "false")
     expect(screen.queryByTestId("drawer-stub")).not.toBeInTheDocument()
+  })
+})
+
+describe("boot replay gate (ADR-0260 §4)", () => {
+  afterEach(() => __resetTopicsForTesting())
+
+  it("shows the work this start holds back", async () => {
+    publishTopic("recovery.boot", { allowed: false, reason: "safeBoot" })
+    publishTopic("recovery.bootReplayHolds", { "connector-inbound": 2 })
+    render(<InboxShell view="all" />)
+    expect(await screen.findByTestId("boot-replay-paused")).toBeInTheDocument()
   })
 })

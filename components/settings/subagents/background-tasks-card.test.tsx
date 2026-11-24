@@ -16,6 +16,7 @@ import {
   rulesToDenyLines,
   type BackgroundPolicyValues,
 } from "./background-tasks-card"
+import { __resetTopicsForTesting, publishTopic } from "@/lib/runtime/topics"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
@@ -116,5 +117,16 @@ describe("BackgroundTasksCard", () => {
     const box = screen.getByLabelText("denyList")
     await userEvent.type(box, "template:*")
     expect(box).toHaveValue("template:*")
+  })
+})
+
+describe("boot replay gate (ADR-0260 §4)", () => {
+  afterEach(() => __resetTopicsForTesting())
+
+  it("shows the work this start holds back", async () => {
+    publishTopic("recovery.boot", { allowed: false, reason: "safeBoot" })
+    publishTopic("recovery.bootReplayHolds", { "background-task-resume": 2 })
+    render(<Controlled />)
+    expect(await screen.findByTestId("boot-replay-paused")).toBeInTheDocument()
   })
 })

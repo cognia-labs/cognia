@@ -41,6 +41,7 @@ import { useTranslations } from "next-intl"
 import { ActivityIcon, PlusIcon, SettingsIcon, UsersIcon } from "lucide-react"
 
 import { FeaturePageHeader } from "@/components/feature-shell/feature-page-header"
+import { BootReplayPausedNotice } from "@/components/feature-shell/boot-replay-paused-notice"
 import { FeaturePageShell } from "@/components/feature-shell/feature-page-shell"
 import { CreateSquadDialog } from "@/components/squads/create-squad-dialog"
 import { SquadDetailView } from "@/components/squads/squad-detail-view"
@@ -236,7 +237,10 @@ export function SquadFleetConsole({ route }: SquadFleetConsoleProps) {
       }}
       centerClassName="min-h-0"
     >
-      {center}
+      <div className="flex h-full min-h-0 flex-col">
+        <BootReplayPausedNotice entries={["squad-recovery"]} className="mx-3 mt-2 w-auto" />
+        <div className="min-h-0 flex-1">{center}</div>
+      </div>
       <CreateSquadDialog open={createOpen} onOpenChange={setCreateOpen} onCreated={onCreated} />
       {route.selectedId && selected.status === "found" ? (
         <SquadEditSheet

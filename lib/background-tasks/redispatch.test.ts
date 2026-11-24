@@ -426,6 +426,48 @@ describe("background owner recovery maintenance", () => {
     expect(mockReconcileOrphans).toHaveBeenCalledTimes(2)
   })
 
+  it("keeps interrupted runs while boot replays are held, and resumes them once they may (ADR-0260 §4)", async () => {
+    const { __resetTopicsForTesting, publishTopic, readTopic } =
+      await import("@/lib/runtime/topics")
+    __resetTopicsForTesting()
+    publishTopic("recovery.boot", { allowed: false, reason: "safeBoot" })
+    try {
+      const onResumed = jest.fn()
+      mockInterrupt.mockResolvedValueOnce([record({ recovery: await recoverable() })])
+      stop = startBackgroundTaskRecovery({ onResumed })
+      await flush()
+      expect(startDispatchRun).not.toHaveBeenCalled()
+      expect(readTopic("recovery.bootReplayHolds")?.["background-task-resume"]).toBe(1)
+
+      publishTopic("recovery.boot", { allowed: true })
+      await flush()
+      expect(startDispatchRun).toHaveBeenCalledTimes(1)
+      expect(onResumed).toHaveBeenCalledWith(1)
+      expect(readTopic("recovery.bootReplayHolds")).toEqual({})
+    } finally {
+      __resetTopicsForTesting()
+    }
+  })
+
+  it("holds nothing when auto-resume is off", async () => {
+    const { __resetTopicsForTesting, publishTopic, readTopic } =
+      await import("@/lib/runtime/topics")
+    __resetTopicsForTesting()
+    publishTopic("recovery.boot", { allowed: false, reason: "safeBoot" })
+    try {
+      mockSettings.mockResolvedValue({
+        subagentNesting: { tokenBudget: 0 },
+        backgroundTasks: { autoResumeInterrupted: false },
+      })
+      mockInterrupt.mockResolvedValueOnce([record({ recovery: await recoverable() })])
+      stop = startBackgroundTaskRecovery()
+      await flush()
+      expect(readTopic("recovery.bootReplayHolds") ?? {}).toEqual({})
+    } finally {
+      __resetTopicsForTesting()
+    }
+  })
+
   it("keeps recovering when the orphan reconciliation fails", async () => {
     mockReconcileOrphans.mockRejectedValueOnce(new Error("locks unavailable"))
     mockInterrupt.mockResolvedValueOnce([record({ recovery: await recoverable() })])

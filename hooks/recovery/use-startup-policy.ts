@@ -7,6 +7,9 @@ import type {
   StartupPolicyRequest,
   StartupStatus,
 } from "@cognia/logging/startup-policy"
+import { bootReplayGate } from "@/lib/recovery/startup-actions"
+import { publishTopic } from "@/lib/runtime/topics"
+import { isTauri } from "@/lib/tauri"
 import { applyStartupPolicy, getStartupStatus, resetStartupPolicy } from "@/lib/tauri/recovery"
 
 /**
@@ -14,6 +17,11 @@ import { applyStartupPolicy, getStartupStatus, resetStartupPolicy } from "@/lib/
  * `recovery_startup_get` for the diagnostics shell, the safe-boot banner and
  * the plugin page, re-read after every change any of them makes. `status` is
  * `null` off the desktop, where there is no policy.
+ *
+ * Every read also publishes the boot replay gate (`recovery.boot`, ADR-0260
+ * §4) on the desktop, so a change made here, in the CLI or in the tray reaches
+ * the waiting replay entries on the next read. Off the desktop nothing is
+ * published, and replays run.
  */
 interface Snapshot {
   status: StartupStatus | null
@@ -28,7 +36,24 @@ const listeners = new Set<() => void>()
 
 function publish(next: Snapshot) {
   snapshot = next
+  if (isTauri()) publishTopic("recovery.boot", bootReplayGate(next.status, resumeBootReplays))
   for (const listener of listeners) listener()
+}
+
+/**
+ * "Resume automatic tasks" for a reader of the gate (a page's paused notice):
+ * release the held replays against the revision shown, then read again so the
+ * gate opens. Resolves whether the release applied.
+ */
+async function resumeBootReplays(): Promise<boolean> {
+  try {
+    await applyStartupPolicy({ action: "resumeReplays" }, snapshot.status?.policy?.revision)
+    return true
+  } catch {
+    return false
+  } finally {
+    await refreshStartupPolicy()
+  }
 }
 
 /** Read the policy again; concurrent callers share one read. */

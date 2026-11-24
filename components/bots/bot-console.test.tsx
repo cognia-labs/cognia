@@ -35,6 +35,7 @@ jest.mock("./install-bot-sheet", () => ({
 }))
 
 import { BotConsole } from "./bot-console"
+import { __resetTopicsForTesting, publishTopic } from "@/lib/runtime/topics"
 
 function row(over: Partial<BotConsoleRow> = {}): BotConsoleRow {
   return {
@@ -249,4 +250,15 @@ it("shows a host read failure instead of claiming no installations", () => {
   failed = true
   render(<BotConsole onSelect={() => {}} />)
   expect(screen.getByRole("alert")).toBeInTheDocument()
+})
+
+describe("boot replay gate (ADR-0260 §4)", () => {
+  afterEach(() => __resetTopicsForTesting())
+
+  it("shows the work this start holds back", async () => {
+    publishTopic("recovery.boot", { allowed: false, reason: "safeBoot" })
+    publishTopic("recovery.bootReplayHolds", { "bot-stale-delivery": 2 })
+    render(<BotConsole onSelect={jest.fn()} />)
+    expect(await screen.findByTestId("boot-replay-paused")).toBeInTheDocument()
+  })
 })

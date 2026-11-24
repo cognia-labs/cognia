@@ -39,6 +39,7 @@ import { useTranslations } from "next-intl"
 import { motion } from "motion/react"
 import { InboxIcon, Settings2Icon } from "lucide-react"
 import { FeaturePageHeader } from "@/components/feature-shell/feature-page-header"
+import { BootReplayPausedNotice } from "@/components/feature-shell/boot-replay-paused-notice"
 import { SidebarProvider, SidebarInset } from "@/components/ui/sidebar"
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from "@/components/ui/resizable"
 import { useBreakpoint } from "@/hooks/ui"
@@ -384,6 +385,7 @@ function DesktopInboxShell({
           },
         ]}
       />
+      <BootReplayPausedNotice entries={["connector-inbound"]} className="mx-4 mt-2 w-auto" />
       <ResizablePanelGroup
         orientation="horizontal"
         className="min-h-0 flex-1"

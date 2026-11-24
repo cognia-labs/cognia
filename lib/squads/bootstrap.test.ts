@@ -242,6 +242,43 @@ describe("runSquadBootstrap", () => {
     await expect(awaitSquadRuntimeReady()).resolves.toBe(true)
   })
 
+  it("is ready for new runs while boot replays are held, and recovers once they may (ADR-0260 §4)", async () => {
+    const { __resetTopicsForTesting, publishTopic, readTopic } =
+      await import("@/lib/runtime/topics")
+    __resetTopicsForTesting()
+    publishTopic("recovery.boot", { allowed: false, reason: "safeBoot" })
+    try {
+      const h = harness({ countRecoveryCandidates: async () => 2 })
+      const handle = runSquadBootstrap(h.deps)
+      const outcome = await handle.done
+      expect(outcome).toEqual({
+        ok: true,
+        bootReplayHeld: true,
+        parkedDelegations: { restored: 1, withheld: 0, dropped: 0 },
+        durationMs: 0,
+      })
+      expect(h.calls).toEqual([
+        "setResolver",
+        "startBridge",
+        "hydrated",
+        "adapters",
+        "interrupts",
+        "parked",
+      ])
+      expect(getSquadRuntimeState()).toBe("ready")
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(readTopic("recovery.bootReplayHolds")?.["squad-recovery"]).toBe(2)
+
+      publishTopic("recovery.boot", { allowed: true })
+      for (let i = 0; i < 50 && !h.calls.includes("recoveries"); i += 1)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(h.calls.slice(-2)).toEqual(["runs", "recoveries"])
+      handle.dispose()
+    } finally {
+      __resetTopicsForTesting()
+    }
+  })
+
   it("makes an early launch wait for readiness instead of racing it", async () => {
     const hydrated = deferred()
     const h = harness({ whenHydrated: () => hydrated.promise })

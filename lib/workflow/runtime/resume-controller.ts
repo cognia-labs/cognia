@@ -33,6 +33,7 @@
  */
 
 import { getDb } from "@/lib/db/schema"
+import { bootReplayAllowed, whenBootReplayAllowed } from "@/lib/runtime/boot-replay"
 import { runWorkflow } from "./orchestrator"
 import { resumeAdmittedRun } from "./execution-authority"
 import { ackRunCompleted, hasNativeWorkflowPlane, reloadInFlightRuns } from "./tauri-bridge"
@@ -72,7 +73,12 @@ export interface ResumeResult {
   skipped: number
   /** Rows a registered recovery owner recovers itself; not replayed here. */
   delegated: number
-  /** Settles once every replay dispatched NOW has returned. */
+  /**
+   * Boot replays are held (ADR-0260 §4): nothing was scanned or dispatched
+   * now. The scan runs once they may, and `settled` waits for its replays.
+   */
+  held: boolean
+  /** Settles once every replay dispatched by this scan has returned. */
   settled: Promise<ResumeSettlement>
 }
 
@@ -138,24 +144,46 @@ function heldElsewhere(row: WorkflowRunRow, now = Date.now()): boolean {
   return Boolean(row.lease && row.lease.expiresAt > now && row.lease.ownerId !== getExecutorId())
 }
 
-/**
- * Continue every run a dead process left unfinished. Returns a summary as
- * soon as the replays are dispatched; `settled` resolves when they return.
- */
-export async function resumeInFlightRuns(options: ResumeOptions = {}): Promise<ResumeResult> {
+/** The runs the mirror and the run table name as unfinished. */
+async function inFlightCandidates(): Promise<Map<string, InFlightRunRow | undefined>> {
   const mirrorRows = await reloadInFlightRuns()
-  const db = getDb()
   const candidates = new Map<string, InFlightRunRow | undefined>()
   for (const row of mirrorRows) candidates.set(row.runId, row)
   // Only a Host that executes runs scans its own table: a paired client's
   // `workflowRuns` are synced copies of runs another Host is driving.
   if (hasNativeWorkflowPlane()) {
-    const durable = await db.workflowRuns
-      .where("status")
+    const durable = await getDb()
+      .workflowRuns.where("status")
       .anyOf(RESUMABLE_STATUSES as RunStatus[])
       .primaryKeys()
     for (const runId of durable) if (!candidates.has(runId)) candidates.set(runId, undefined)
   }
+  return candidates
+}
+
+const NOTHING_SETTLED: ResumeSettlement = { succeeded: 0, failed: 0, waiting: 0, elsewhere: 0 }
+
+/**
+ * Continue every run a dead process left unfinished. Returns a summary as
+ * soon as the replays are dispatched; `settled` resolves when they return.
+ *
+ * While boot replays are held (ADR-0260 §4) it returns at once with `held`,
+ * reports how many runs wait, and scans once they may run: a held start must
+ * not hold the rest of the runtime's startup either.
+ */
+export async function resumeInFlightRuns(options: ResumeOptions = {}): Promise<ResumeResult> {
+  if (!bootReplayAllowed()) {
+    const settled = whenBootReplayAllowed(
+      "workflow-resume",
+      async () => (await inFlightCandidates()).size
+    ).then(async () => {
+      if (options.signal?.aborted) return NOTHING_SETTLED
+      return (await resumeInFlightRuns(options)).settled
+    })
+    return { attempted: 0, started: 0, deferred: 0, skipped: 0, delegated: 0, held: true, settled }
+  }
+  const candidates = await inFlightCandidates()
+  const db = getDb()
 
   const replays: Promise<RunStatus>[] = []
   const result: Omit<ResumeResult, "settled"> = {
@@ -164,6 +192,7 @@ export async function resumeInFlightRuns(options: ResumeOptions = {}): Promise<R
     deferred: 0,
     skipped: 0,
     delegated: 0,
+    held: false,
   }
   for (const [runId, mirrorRow] of candidates) {
     const row = await db.workflowRuns.get(runId)

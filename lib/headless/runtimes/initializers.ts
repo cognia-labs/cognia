@@ -150,7 +150,9 @@ registerHeadlessRuntime({
         const resumeStop = new AbortController()
         cleanups.push(() => resumeStop.abort())
         const { settled, ...summary } = await resumeInFlightRuns({ signal: resumeStop.signal })
-        if (summary.attempted > 0) {
+        if (summary.held) {
+          ctx.log("info", "workflow resume: held until boot replays may run")
+        } else if (summary.attempted > 0) {
           ctx.log("info", `workflow resume: ${JSON.stringify(summary)}`)
           void settled.then((outcome) =>
             ctx.log("info", `workflow resume settled: ${JSON.stringify(outcome)}`)

@@ -19,6 +19,7 @@ import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
 import { DEFAULT_WORKFLOW_FILTERS, useWorkflowLibraryStore } from "@/stores/workflow"
 import { useSettingsStore } from "@/stores/settings/settings-store"
+import { __resetTopicsForTesting, publishTopic } from "@/lib/runtime/topics"
 
 // The header's icon buttons carry tooltips, which need the app's provider.
 const render = (ui: React.ReactElement) => rtlRender(<TooltipProvider>{ui}</TooltipProvider>)
@@ -218,5 +219,16 @@ describe("WorkflowLibrary", () => {
     await waitFor(() => {
       expect(useWorkflowLibraryStore.getState().currentFolderId).toBe(ROOT_FOLDER_ID)
     })
+  })
+})
+
+describe("boot replay gate (ADR-0260 §4)", () => {
+  afterEach(() => __resetTopicsForTesting())
+
+  it("shows the work this start holds back", async () => {
+    publishTopic("recovery.boot", { allowed: false, reason: "safeBoot" })
+    publishTopic("recovery.bootReplayHolds", { "workflow-resume": 2 })
+    render(<WorkflowLibrary />)
+    expect(await screen.findByTestId("boot-replay-paused")).toBeInTheDocument()
   })
 })

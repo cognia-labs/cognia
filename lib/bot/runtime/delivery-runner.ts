@@ -16,6 +16,7 @@ import { botInputStillMatches } from "@/lib/bot/events/input-binding"
 import {
   claimBotDelivery,
   countActiveBotDeliveriesForKey,
+  countLeftOverBotDeliveries,
   countRunningBotDeliveriesForInstallation,
   deferBotDeliveryUntilReady,
   dismissBotDelivery,
@@ -27,6 +28,7 @@ import {
   renewBotDeliveryLease,
 } from "@/lib/db/bot-event-deliveries"
 import { getBotInstallation } from "@/lib/db/bot-installations"
+import { bootReplayAllowed, whenBootReplayAllowed } from "@/lib/runtime/boot-replay"
 import type { BotEventDeliveryRow } from "@/lib/db/bot-types"
 import { awaitsBotRegistration, isRunnableBot, resolveInstalledBot } from "@/lib/bot/installed-bot"
 import type { PluginBotPolicyV1 } from "@/types/plugin/plugin-bot"
@@ -35,6 +37,7 @@ import { resolveBotInstallationCwd } from "./resolve-cwd"
 import { botRunId, cancelLiveBotRun, runBotDelivery, type BotRunOutcome } from "./run"
 import {
   BOT_RUN_PUBLICATION_FLUSH_INTERVAL_MS,
+  countLeftOverStagedBotRunPublications,
   flushStagedBotRunPublications,
   settleDeadletteredBotRun,
 } from "./run-publication"
@@ -259,12 +262,21 @@ async function effectiveMaxConcurrentRuns(
  * both hosts call before {@link startBotDeliveryRunner}, so neither recovers a
  * delivery and leaves its run reading `running`.
  */
-export function recoverStaleBotAttempts(input: {
+export async function recoverStaleBotAttempts(input: {
   owner: string
   now?: number
   random?: () => number
 }): Promise<number> {
-  return recoverStaleBotDeliveries({ ...input, settle: settleDeadletteredBotRun })
+  const recover = () => recoverStaleBotDeliveries({ ...input, settle: settleDeadletteredBotRun })
+  // While boot replays are held (ADR-0260 §4) the reclaim waits for the gate
+  // and the start goes on, so the runner still serves new deliveries.
+  if (!bootReplayAllowed()) {
+    void whenBootReplayAllowed("bot-stale-delivery", countLeftOverBotDeliveries)
+      .then(recover)
+      .catch(() => 0)
+    return 0
+  }
+  return recover()
 }
 
 export interface BotDeliveryRunnerHandle {
@@ -315,6 +327,13 @@ export function startBotDeliveryRunner(options: BotDeliveryRunnerOptions): BotDe
   }
 
   timer = setTimeout(() => void tick(), intervalMs)
+  // Staged events of runs settled before this start are a boot replay: the
+  // flush leaves them while the gate is closed, and flushes as soon as it opens.
+  if (!bootReplayAllowed()) {
+    void whenBootReplayAllowed("bot-first-flush", countLeftOverStagedBotRunPublications)
+      .then(() => (stopped ? 0 : flushStagedBotRunPublications()))
+      .catch(() => undefined)
+  }
 
   return {
     stop() {

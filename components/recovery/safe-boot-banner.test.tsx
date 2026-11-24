@@ -114,12 +114,24 @@ describe("SafeBootBanner", () => {
     expect(screen.queryByRole("button", { name: m.actions.leaveSafeBoot })).not.toBeInTheDocument()
   })
 
-  // Dormant until the boot replay gate lands (ledger X7).
-  it("does not mention paused work before anything pauses it", async () => {
+  it("says work is paused and resumes it", async () => {
+    const user = userEvent.setup()
+    recordClaimedStartupDecision(SAFE)
+    renderBanner()
+    expect(await screen.findByText(m.replaysHeld)).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: m.actions.resumeTasks }))
+    expect(mockApply).toHaveBeenCalledWith({ action: "resumeReplays" }, 3)
+  })
+
+  it("does not mention paused work once replays were resumed", async () => {
+    mockGetStartupStatus.mockResolvedValue({
+      ...inSafeBoot(),
+      policy: { ...inSafeBoot().policy!, replaysHeld: undefined },
+    })
     recordClaimedStartupDecision(SAFE)
     renderBanner()
     await screen.findByText(m.title.safeBoot)
-    expect(screen.queryByText(m.replaysHeld)).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText(m.replaysHeld)).not.toBeInTheDocument())
     expect(screen.queryByRole("button", { name: m.actions.resumeTasks })).not.toBeInTheDocument()
   })
 

@@ -1,6 +1,7 @@
 "use client"
 
 import { useTranslations } from "next-intl"
+import { BootReplayPausedNotice } from "@/components/feature-shell/boot-replay-paused-notice"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
@@ -107,6 +108,8 @@ export function BackgroundTasksCard({ value, onChange }: BackgroundTasksCardProp
 
   return (
     <div className="space-y-4" data-setting-id="subagent-background-tasks">
+      {/* Interrupted runs this start holds back (ADR-0260 §4). */}
+      <BootReplayPausedNotice entries={["background-task-resume"]} />
       <div className="flex items-center justify-between gap-4">
         <div className="space-y-0.5">
           <Label htmlFor="settings-bg-auto-resume" className="text-sm">

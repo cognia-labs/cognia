@@ -17,6 +17,9 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { useWorkSubmissionStatus } from "@/hooks/work-submission/use-work-submission-status"
+import { useTopic } from "@/hooks/use-topic"
+import { heldAsLeftOver } from "@/lib/runtime/boot-replay"
+import { BootReplayPausedNotice } from "@/components/feature-shell/boot-replay-paused-notice"
 import { interruptedTurnMayRepeatEffects } from "@/lib/chat/interrupted-turn"
 
 interface Props {
@@ -92,6 +95,8 @@ function recoveryBodyKey(errorCode: string | undefined) {
 export function WorkSubmissionNotice({ sessionId, onResume }: Props) {
   const t = useTranslations("chat.workSubmission")
   const { state, submission } = useWorkSubmissionStatus(sessionId)
+  // Re-render when boot replays are held or released (ADR-0260 §4).
+  const bootGate = useTopic("recovery.boot")
   const [confirming, setConfirming] = useState(false)
   const [resuming, setResuming] = useState(false)
 
@@ -157,6 +162,12 @@ export function WorkSubmissionNotice({ sessionId, onResume }: Props) {
         <AlertDescription>{t("blocked.body")}</AlertDescription>
       </Alert>
     )
+  }
+
+  // Accepted before this start and held with the other boot replays: the
+  // queue is not stuck, it waits for automatic tasks to resume.
+  if (submission && bootGate && !bootGate.allowed && heldAsLeftOver(submission.createdAt)) {
+    return <BootReplayPausedNotice entries={["work-submission-outbox"]} />
   }
 
   return (

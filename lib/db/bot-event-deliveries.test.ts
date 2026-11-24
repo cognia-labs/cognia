@@ -12,6 +12,7 @@ import {
   claimBotDelivery,
   completeBotDelivery,
   countActiveBotDeliveriesForKey,
+  countLeftOverBotDeliveries,
   countRunningBotDeliveriesForInstallation,
   dismissBotDelivery,
   enqueueBotDelivery,
@@ -38,6 +39,7 @@ import {
   putBotRunResult,
 } from "./bot-run-steps"
 import { __resetDbForTesting, getDb } from "./schema"
+import { __resetTopicsForTesting, publishTopic } from "@/lib/runtime/topics"
 
 const NOW = 1_700_000_000_000
 
@@ -961,5 +963,40 @@ describe("event waits", () => {
     // And the run, re-entering its step, accepts exactly what it was handed.
     expect((await takeBotEventReply(waiter, wait, NOW + 6))?.deliveryId).toBe("answer")
     expect((await getDb().botEventDeliveries.get("del_w"))?.eventWait).toBeUndefined()
+  })
+})
+
+describe("botEventDeliveries held by the boot replay gate (ADR-0260 §4)", () => {
+  beforeEach(async () => {
+    __resetDbForTesting()
+    await getDb().botEventDeliveries.clear()
+  })
+  afterEach(() => __resetTopicsForTesting())
+
+  it("leaves work received before this start out of the runnable batch and counts it", async () => {
+    const leftOver = await enqueueBotDelivery({ envelope: envelope(), now: NOW })
+    const since = Date.now()
+    const fresh = await enqueueBotDelivery({
+      envelope: envelope({ eventId: "evt_2", deliveryId: "del_2", receivedAt: since }),
+      now: since,
+    })
+    publishTopic("recovery.boot", { allowed: false, reason: "safeBoot" })
+
+    expect((await listDueBotDeliveries(10, since + 1, true)).map((row) => row.id)).toEqual([
+      fresh.id,
+    ])
+    expect(await countLeftOverBotDeliveries()).toBe(1)
+
+    publishTopic("recovery.boot", { allowed: true })
+    expect((await listDueBotDeliveries(10, since + 1, true)).map((row) => row.id).sort()).toEqual(
+      [leftOver.id, fresh.id].sort()
+    )
+    expect(await countLeftOverBotDeliveries()).toBe(0)
+  })
+
+  it("still lists held work for the console, which only shows it", async () => {
+    await enqueueBotDelivery({ envelope: envelope(), now: NOW })
+    publishTopic("recovery.boot", { allowed: false, reason: "safeBoot" })
+    expect(await listDueBotDeliveries(10, NOW + 1)).toHaveLength(1)
   })
 })

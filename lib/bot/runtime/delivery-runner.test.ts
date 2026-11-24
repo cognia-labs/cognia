@@ -15,7 +15,13 @@ import { __resetBotsForTesting, registerBot } from "@/lib/plugin/registries/bot-
 import type { BotEventEnvelopeV1 } from "@/types/bot/event"
 import type { PluginBotDef } from "@/types/plugin/plugin-bot"
 
-import { drainBotDeliveries, startBotDeliveryRunner } from "./delivery-runner"
+import { __resetTopicsForTesting, publishTopic, readTopic } from "@/lib/runtime/topics"
+
+import {
+  drainBotDeliveries,
+  recoverStaleBotAttempts,
+  startBotDeliveryRunner,
+} from "./delivery-runner"
 import { __resetLiveBotRunsForTesting } from "./run"
 
 jest.mock("@/lib/bot/sources/bot-run", () => ({
@@ -789,5 +795,88 @@ describe("startBotDeliveryRunner", () => {
     handle.stop()
     jest.useRealTimers()
     failing.mockRestore()
+  })
+})
+
+describe("boot replay gate (ADR-0260 §4)", () => {
+  // Fixture rows are received at NOW, long before this test process started,
+  // so they are left over; `Date.now()` rows are new work.
+  const HELD = { allowed: false, reason: "safeBoot" as const }
+  afterEach(() => __resetTopicsForTesting())
+
+  it("leaves work received before the start while held, and runs new work", async () => {
+    const handler = jest.fn()
+    await seedInstallation(handler)
+    await enqueueBotDelivery({ envelope: envelope(), now: NOW })
+    const fresh = Date.now()
+    await enqueueBotDelivery({
+      envelope: envelope({ eventId: "fresh", deliveryId: "fresh" }),
+      now: fresh,
+    })
+    publishTopic("recovery.boot", HELD)
+
+    const held = await drainBotDeliveries({ owner: "host", now: Date.now })
+    expect(held.map((attempt) => attempt.deliveryId)).toEqual(["fresh"])
+    expect((await getDb().botEventDeliveries.get("bdl_1"))?.status).toBe("pending")
+
+    publishTopic("recovery.boot", { allowed: true })
+    const released = await drainBotDeliveries({ owner: "host", now: Date.now })
+    expect(released.map((attempt) => attempt.deliveryId)).toEqual(["bdl_1"])
+  })
+
+  it("reclaims this host's abandoned attempts only once the gate opens", async () => {
+    await seedInstallation()
+    await enqueueBotDelivery({ envelope: envelope(), now: NOW })
+    await getDb().botEventDeliveries.update("bdl_1", {
+      status: "running",
+      leaseOwner: "host",
+      leaseExpiresAt: NOW + 60_000,
+      attempts: 1,
+    })
+    publishTopic("recovery.boot", HELD)
+
+    await expect(recoverStaleBotAttempts({ owner: "host", now: NOW })).resolves.toBe(0)
+    await waitFor(() =>
+      expect(readTopic("recovery.bootReplayHolds")?.["bot-stale-delivery"]).toBe(1)
+    )
+    expect((await getDb().botEventDeliveries.get("bdl_1"))?.status).toBe("running")
+
+    publishTopic("recovery.boot", { allowed: true })
+    await waitFor(async () =>
+      expect((await getDb().botEventDeliveries.get("bdl_1"))?.status).not.toBe("running")
+    )
+    expect(readTopic("recovery.bootReplayHolds")).toEqual({})
+  })
+
+  it("flushes an event staged before the start as soon as the gate opens", async () => {
+    const source = await import("@/lib/bot/sources/bot-run")
+    const dispatch = jest.mocked(source.dispatchBotRunToBots)
+    dispatch.mockClear()
+    await enqueueBotDelivery({ envelope: envelope(), now: NOW })
+    await getDb().botEventDeliveries.update("bdl_1", {
+      status: "succeeded",
+      runId: "run_bot_bdl_1",
+      settledAt: NOW,
+      runPublication: { status: "completed", botId: "acme:digest", stagedAt: NOW },
+    })
+    publishTopic("recovery.boot", HELD)
+    const handle = startBotDeliveryRunner({ owner: "host", intervalMs: 5, now })
+    try {
+      await waitFor(() =>
+        expect(readTopic("recovery.bootReplayHolds")?.["bot-first-flush"]).toBe(1)
+      )
+      // Several ticks pass; the held event stays staged.
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(dispatch).not.toHaveBeenCalled()
+
+      publishTopic("recovery.boot", { allowed: true })
+      await waitFor(() =>
+        expect(dispatch).toHaveBeenCalledWith(
+          expect.objectContaining({ runId: "run_bot_bdl_1", status: "completed" })
+        )
+      )
+    } finally {
+      handle.stop()
+    }
   })
 })

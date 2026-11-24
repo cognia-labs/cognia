@@ -26,6 +26,7 @@ import {
   type WorkSubmissionRow,
 } from "@/lib/db/work-submissions"
 
+import { bootReplayAllowed, heldAsLeftOver, whenBootReplayAllowed } from "@/lib/runtime/boot-replay"
 import { planWorkSubmissionRecovery, type WorkRecoveryDeps } from "./recovery"
 import { markWorkSubmissionStarted, settleWorkSubmissionWithoutTranscript } from "./service"
 import { startWorkSubmissionLeaseHeartbeat } from "./lease-heartbeat"
@@ -246,6 +247,9 @@ export async function runWorkOutboxPass(
     { includeDispatched: options.includeDispatched ?? false }
   )
   for (const row of rows) {
+    // Accepted before this start: a boot replay, held while the gate is
+    // closed (ADR-0260 §4). Work accepted since keeps flowing.
+    if (heldAsLeftOver(row.createdAt)) continue
     try {
       await handleOne(row, deps, now, result)
     } catch (error) {
@@ -274,6 +278,17 @@ export function startWorkOutboxRunner(deps: WorkOutboxDeps): Unsubscribe {
   }
   tick()
   const timer = setInterval(tick, WORK_OUTBOX_SWEEP_INTERVAL_MS)
+  // The pass leaves work from before this start while boot replays are held;
+  // sweep again the moment they may run rather than at the next interval.
+  if (!bootReplayAllowed()) {
+    void whenBootReplayAllowed("work-submission-outbox", async () => {
+      const now = deps.now?.() ?? Date.now()
+      const rows = await (deps.listClaimable ?? listClaimableWorkSubmissions)(now, 500, {
+        includeDispatched: true,
+      })
+      return rows.filter((row) => heldAsLeftOver(row.createdAt)).length
+    }).then(tick)
+  }
   return () => {
     stopped = true
     clearInterval(timer)

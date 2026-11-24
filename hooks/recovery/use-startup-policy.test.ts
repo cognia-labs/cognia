@@ -3,11 +3,17 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 
 import type { StartupDecision, StartupStatus } from "@cognia/logging/startup-policy"
 
+import { __resetTopicsForTesting, readTopic } from "@/lib/runtime/topics"
+
 import {
   __resetStartupPolicyForTesting,
   recordClaimedStartupDecision,
+  refreshStartupPolicy,
   useStartupPolicy,
 } from "./use-startup-policy"
+
+jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn(() => false) }))
+const { isTauri } = jest.requireMock("@/lib/tauri") as { isTauri: jest.Mock }
 
 const mockGetStartupStatus = jest.fn()
 const mockApplyStartupPolicy = jest.fn()
@@ -36,7 +42,9 @@ const status = (revision: number): StartupStatus => ({
 describe("useStartupPolicy", () => {
   beforeEach(() => {
     __resetStartupPolicyForTesting()
+    __resetTopicsForTesting()
     jest.clearAllMocks()
+    isTauri.mockReturnValue(false)
     mockGetStartupStatus.mockResolvedValue(status(3))
     mockApplyStartupPolicy.mockResolvedValue(undefined)
     mockResetStartupPolicy.mockResolvedValue(undefined)
@@ -117,5 +125,63 @@ describe("useStartupPolicy", () => {
       await result.current.apply({ action: "leaveSafeBoot" })
     })
     expect(result.current.claimed).toBe(claimed)
+  })
+
+  describe("boot replay gate (ADR-0260 §4)", () => {
+    const held = (revision: number): StartupStatus => ({
+      ...status(revision),
+      decision: { ...DECISION, revision, mode: "safe", replaysHeld: true },
+      policy: {
+        revision,
+        plugins: {},
+        audit: [],
+        safeBoot: { reason: "operator", enteredAt: 1, entry: "cli" },
+        replaysHeld: { since: 1, entry: "cli" },
+      },
+    })
+
+    it("publishes nothing off the desktop, so replays run", async () => {
+      await refreshStartupPolicy()
+      expect(readTopic("recovery.boot")).toBeUndefined()
+    })
+
+    it("publishes the gate from every desktop read", async () => {
+      isTauri.mockReturnValue(true)
+      mockGetStartupStatus.mockResolvedValue(held(3))
+      await refreshStartupPolicy()
+      expect(readTopic("recovery.boot")).toMatchObject({ allowed: false, reason: "safeBoot" })
+
+      mockGetStartupStatus.mockResolvedValue(status(4))
+      await refreshStartupPolicy()
+      expect(readTopic("recovery.boot")).toEqual({ allowed: true })
+    })
+
+    it("holds when the desktop cannot read the policy", async () => {
+      isTauri.mockReturnValue(true)
+      mockGetStartupStatus.mockResolvedValue(null)
+      await refreshStartupPolicy()
+      expect(readTopic("recovery.boot")).toEqual({ allowed: false, reason: "unavailable" })
+    })
+
+    it("resumes held replays from the gate and opens it", async () => {
+      isTauri.mockReturnValue(true)
+      mockGetStartupStatus.mockResolvedValue(held(3))
+      await refreshStartupPolicy()
+      mockGetStartupStatus.mockResolvedValue(status(4))
+
+      await expect(readTopic("recovery.boot")?.resume?.()).resolves.toBe(true)
+      expect(mockApplyStartupPolicy).toHaveBeenCalledWith({ action: "resumeReplays" }, 3)
+      expect(readTopic("recovery.boot")).toEqual({ allowed: true })
+    })
+
+    it("keeps the gate closed when the resume is refused", async () => {
+      isTauri.mockReturnValue(true)
+      mockGetStartupStatus.mockResolvedValue(held(3))
+      await refreshStartupPolicy()
+      mockApplyStartupPolicy.mockRejectedValue("revision conflict")
+
+      await expect(readTopic("recovery.boot")?.resume?.()).resolves.toBe(false)
+      expect(readTopic("recovery.boot")).toMatchObject({ allowed: false })
+    })
   })
 })

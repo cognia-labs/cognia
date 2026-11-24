@@ -10,6 +10,7 @@ import { runEventJournal, semanticRunEvent } from "@/lib/db/execution-runs"
 import { getWorkSubmission, type WorkSubmissionRow } from "@/lib/db/work-submissions"
 
 import { acceptWorkSubmission } from "./service"
+import { __resetTopicsForTesting, publishTopic, readTopic } from "@/lib/runtime/topics"
 import {
   backoffForAttempt,
   runWorkOutboxPass,
@@ -609,4 +610,77 @@ describe("startWorkOutboxRunner", () => {
     expect(() => jest.advanceTimersByTime(60_000)).not.toThrow()
     stop()
   })
+})
+
+describe("boot replay gate (ADR-0260 §4)", () => {
+  const HELD = { allowed: false, reason: "safeBoot" as const }
+  beforeEach(async () => {
+    await getDb().delete()
+    __resetDbForTesting()
+  }, 30_000)
+  afterEach(() => __resetTopicsForTesting())
+
+  // Seeded at NOW, before this test process started: left over.
+  it("leaves work accepted before the start while held, and dispatches it once released", async () => {
+    await seedSubmission()
+    const dispatch = jest.fn(async () => ({ status: "dispatched" }) as WorkDispatchOutcome)
+    publishTopic("recovery.boot", HELD)
+
+    expect(await runWorkOutboxPass(deps(dispatch), { includeDispatched: true })).toMatchObject({
+      claimed: 0,
+      dispatched: 0,
+    })
+    expect(dispatch).not.toHaveBeenCalled()
+
+    publishTopic("recovery.boot", { allowed: true })
+    expect(await runWorkOutboxPass(deps(dispatch), { includeDispatched: true })).toMatchObject({
+      dispatched: 1,
+    })
+  }, 30_000)
+
+  it("dispatches work accepted after the start while held", async () => {
+    const fresh = Date.now()
+    await acceptWorkSubmission(
+      {
+        intent: intent(),
+        runId: "run-fresh",
+        turnId: "turn-fresh",
+        inputBatchId: "batch-fresh",
+        submissionId: "fresh",
+        input: { content: "hello", visibleMessageIds: ["message-1"], attachments: [] },
+        now: fresh,
+      },
+      cryptoDeps
+    )
+    await getDb().workSubmissions.update("fresh", { nextAttemptAt: fresh })
+    const dispatch = jest.fn(async () => ({ status: "dispatched" }) as WorkDispatchOutcome)
+    publishTopic("recovery.boot", HELD)
+
+    const result = await runWorkOutboxPass(deps(dispatch, { now: () => fresh + 1 }))
+    expect(result).toMatchObject({ dispatched: 1 })
+  }, 30_000)
+
+  it("reports the held work and sweeps as soon as the gate opens", async () => {
+    await seedSubmission()
+    const dispatch = jest.fn(async () => ({ status: "dispatched" }) as WorkDispatchOutcome)
+    publishTopic("recovery.boot", HELD)
+    const stop = startWorkOutboxRunner(deps(dispatch))
+    try {
+      for (
+        let i = 0;
+        i < 100 && !readTopic("recovery.bootReplayHolds")?.["work-submission-outbox"];
+        i += 1
+      )
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      expect(readTopic("recovery.bootReplayHolds")?.["work-submission-outbox"]).toBe(1)
+      expect(dispatch).not.toHaveBeenCalled()
+
+      publishTopic("recovery.boot", { allowed: true })
+      for (let i = 0; i < 100 && dispatch.mock.calls.length === 0; i += 1)
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      expect(dispatch).toHaveBeenCalledTimes(1)
+    } finally {
+      stop()
+    }
+  }, 30_000)
 })

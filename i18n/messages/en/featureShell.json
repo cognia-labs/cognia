@@ -2,5 +2,15 @@
   "openLeft": "Open {name}",
   "openRight": "Open {name}",
   "closeLeft": "Hide {name}",
-  "moreActions": "More actions"
+  "moreActions": "More actions",
+  "bootReplayPaused": {
+    "title": "{count, plural, =1 {# interrupted item is paused} other {# interrupted items are paused}}",
+    "reason": {
+      "safeBoot": "Safe boot is on, so work left over from before the restart waits until automatic tasks resume. New work runs as usual.",
+      "minimal": "The startup policy cannot be trusted, so work left over from before the restart waits until the policy file is moved aside.",
+      "unavailable": "The startup policy could not be read, so work left over from before the restart waits. Restart Cognia to try again."
+    },
+    "resume": "Resume automatic tasks",
+    "resumeFailed": "Automatic tasks could not be resumed. Try again from the diagnostics banner."
+  }
 }

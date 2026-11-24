@@ -35,6 +35,7 @@ import {
   type FeatureHeaderAction,
   type FeatureHeaderStatusTone,
 } from "@/components/feature-shell/feature-page-header"
+import { BootReplayPausedNotice } from "@/components/feature-shell/boot-replay-paused-notice"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import type { SchedulerStatus } from "@/stores/scheduler/scheduler-store"
 
@@ -160,48 +161,60 @@ export function SchedulerPageHeader({
   }
 
   return (
-    <FeaturePageHeader
-      variant="management"
-      icon={<CalendarClockIcon />}
-      title={t("title")}
-      description={t("subtitle")}
-      context={hostState}
-      breadcrumb={showListTrigger ? <SidebarTrigger className="size-7 shrink-0" /> : undefined}
-      summary={<SchedulerHostSummaryLine summary={summary} />}
-      status={{
-        label: t(STATUS_KEY[schedulerStatus]),
-        tone: STATUS_TONE[schedulerStatus],
-        testId: "scheduler-status-badge",
-      }}
-      refresh={{
-        label: t("refresh"),
-        onSelect: onRefresh,
-        busy: isRefreshing,
-        testId: "scheduler-refresh-button",
-      }}
-      // The host switch and timing authority are a popover, not a button.
-      actions={<SchedulerHostPopover />}
-      overflowLabel={t("moreOptions")}
-      overflowActions={[
-        {
-          id: "templates",
-          label: t("templateGallery.title"),
-          icon: LayoutGridIcon,
-          onSelect: onOpenTemplates,
-        },
-        { id: "export", label: t("exportTasks"), icon: DownloadIcon, onSelect: onExport },
-        { id: "import", label: t("importTasks"), icon: UploadIcon, onSelect: onImport },
-        { id: "cleanup", label: t("cleanupOldExecutions"), icon: Trash2Icon, onSelect: onCleanup },
-      ]}
-      primaryAction={{
-        id: "create",
-        label: t("createTask"),
-        icon: PlusIcon,
-        onSelect: onCreate,
-        testId: "scheduler-new-task-button",
-        menu: createMenu,
-        menuLabel: t("createTaskKind"),
-      }}
-    />
+    <>
+      <FeaturePageHeader
+        variant="management"
+        icon={<CalendarClockIcon />}
+        title={t("title")}
+        description={t("subtitle")}
+        context={hostState}
+        breadcrumb={showListTrigger ? <SidebarTrigger className="size-7 shrink-0" /> : undefined}
+        summary={<SchedulerHostSummaryLine summary={summary} />}
+        status={{
+          label: t(STATUS_KEY[schedulerStatus]),
+          tone: STATUS_TONE[schedulerStatus],
+          testId: "scheduler-status-badge",
+        }}
+        refresh={{
+          label: t("refresh"),
+          onSelect: onRefresh,
+          busy: isRefreshing,
+          testId: "scheduler-refresh-button",
+        }}
+        // The host switch and timing authority are a popover, not a button.
+        actions={<SchedulerHostPopover />}
+        overflowLabel={t("moreOptions")}
+        overflowActions={[
+          {
+            id: "templates",
+            label: t("templateGallery.title"),
+            icon: LayoutGridIcon,
+            onSelect: onOpenTemplates,
+          },
+          { id: "export", label: t("exportTasks"), icon: DownloadIcon, onSelect: onExport },
+          { id: "import", label: t("importTasks"), icon: UploadIcon, onSelect: onImport },
+          {
+            id: "cleanup",
+            label: t("cleanupOldExecutions"),
+            icon: Trash2Icon,
+            onSelect: onCleanup,
+          },
+        ]}
+        primaryAction={{
+          id: "create",
+          label: t("createTask"),
+          icon: PlusIcon,
+          onSelect: onCreate,
+          testId: "scheduler-new-task-button",
+          menu: createMenu,
+          menuLabel: t("createTaskKind"),
+        }}
+      />
+      {/* Starts and missed slots left from before the restart (ADR-0260 §4). */}
+      <BootReplayPausedNotice
+        entries={["scheduler-pending-start", "scheduler-catch-up"]}
+        className="mx-4 mt-2 w-auto"
+      />
+    </>
   )
 }

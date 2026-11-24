@@ -19,6 +19,11 @@ import type { ResolvedCaller } from "@/lib/ai/agent/execution/delegation/dispatc
 import type { PluginSubagentDef } from "@/types/plugin/plugin-subagent"
 import { computeStableDigest } from "@/lib/ai/agent/execution/fingerprint"
 import { getDb } from "@/lib/db/schema"
+import {
+  bootReplayAllowed,
+  reportHeldBootReplays,
+  whenBootReplayAllowed,
+} from "@/lib/runtime/boot-replay"
 import { BACKGROUND_TASK_LEASE_TTL_MS } from "@/lib/db/background-tasks"
 
 export type RedispatchOutcome =
@@ -294,6 +299,39 @@ export function startBackgroundTaskRecovery(
     stopped = true
     if (timer !== undefined) clearTimeout(timer)
   }
+  const resumeInterrupted = async (records: readonly BackgroundTaskJournalRecord[]) => {
+    const { getSettings } = await import("@/lib/db/settings")
+    const settings = await getSettings()
+    if (!isCurrent() || !settings?.backgroundTasks?.autoResumeInterrupted) return
+    const cap = settings.backgroundTasks.maxAutoResumeAttempts ?? DEFAULT_MAX_AUTO_RESUME_ATTEMPTS
+    let resumed = 0
+    for (const record of records) {
+      if (!isCurrent()) return
+      const outcome = await redispatchBackgroundRun(record, {
+        kind: "auto",
+        maxAutoResumeAttempts: cap,
+        isCurrent,
+      })
+      if (outcome.ok) resumed += 1
+    }
+    if (isCurrent() && resumed > 0) await options.onResumed?.(resumed)
+  }
+  let held: BackgroundTaskJournalRecord[] = []
+  let waitingForGate = false
+  const holdForBootReplay = (records: readonly BackgroundTaskJournalRecord[]) => {
+    held = [...held, ...records]
+    reportHeldBootReplays("background-task-resume", held.length)
+    if (waitingForGate) return
+    waitingForGate = true
+    void whenBootReplayAllowed("background-task-resume", () => held.length)
+      .then(async () => {
+        waitingForGate = false
+        const records = held
+        held = []
+        if (isCurrent()) await resumeInterrupted(records)
+      })
+      .catch(() => undefined)
+  }
   const tick = async (boot: boolean) => {
     try {
       if (!isCurrent()) return
@@ -335,19 +373,17 @@ export function startBackgroundTaskRecovery(
       if (interrupted.length === 0) return
       const settings = await getSettings()
       if (!isCurrent() || !settings?.backgroundTasks?.autoResumeInterrupted) return
-      const cap = settings.backgroundTasks.maxAutoResumeAttempts ?? DEFAULT_MAX_AUTO_RESUME_ATTEMPTS
-      let resumed = 0
-      for (const record of interrupted) {
-        if (!isCurrent()) return
-        if (record.kind !== "subagent" || record.mode !== "background") continue
-        const outcome = await redispatchBackgroundRun(record, {
-          kind: "auto",
-          maxAutoResumeAttempts: cap,
-          isCurrent,
-        })
-        if (outcome.ok) resumed += 1
+      const resumable = interrupted.filter(
+        (record) => record.kind === "subagent" && record.mode === "background"
+      )
+      if (resumable.length === 0) return
+      // Redispatching a run another start interrupted is a boot replay
+      // (ADR-0260 §4): kept until the gate opens, then resumed as usual.
+      if (!bootReplayAllowed()) {
+        holdForBootReplay(resumable)
+        return
       }
-      if (isCurrent() && resumed > 0) await options.onResumed?.(resumed)
+      await resumeInterrupted(resumable)
     } catch {
       // A failed check is retried on the next tick; boot and shutdown stay available.
     } finally {

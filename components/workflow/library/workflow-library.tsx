@@ -18,6 +18,7 @@ import {
 } from "@dnd-kit/core"
 import { Skeleton } from "@/components/ui/skeleton"
 import { FeaturePageHeader } from "@/components/feature-shell/feature-page-header"
+import { BootReplayPausedNotice } from "@/components/feature-shell/boot-replay-paused-notice"
 import { listChildFolders, getFolderPath } from "@/lib/db/workflow-folders"
 import {
   getLastRunStatuses,
@@ -263,6 +264,7 @@ export function WorkflowLibrary() {
           controls={<WorkflowLibraryControls />}
         />
         <WorkflowImportInput inputRef={importInputRef} onImportFiles={handleImportFiles} />
+        <BootReplayPausedNotice entries={["workflow-resume"]} className="mx-4 mt-2 w-auto" />
         <LibraryStatBar />
         <WorkflowBulkActionBar />
         {currentFolderId === ROOT_FOLDER_ID ? (

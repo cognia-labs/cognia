@@ -4,6 +4,8 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 import { RECOVERY_ORDER, type RecoveryStateV1 } from "@cognia/logging"
 
 import { useRecoveryGate } from "./use-recovery-gate"
+import { __resetStartupPolicyForTesting } from "./use-startup-policy"
+import { __resetTopicsForTesting, readTopic } from "@/lib/runtime/topics"
 import type { RecoveryProbeSet } from "@/lib/recovery/probes"
 import {
   __resetSecretStoreReadinessForTesting,
@@ -112,6 +114,8 @@ describe("useRecoveryGate", () => {
   beforeEach(() => {
     jest.clearAllMocks()
     __resetSecretStoreReadinessForTesting()
+    __resetStartupPolicyForTesting()
+    __resetTopicsForTesting()
     isTauri.mockReturnValue(true)
     recovery.getRecoveryBoot.mockResolvedValue({
       requiresSafeShell: false,
@@ -191,6 +195,23 @@ describe("useRecoveryGate", () => {
       useRecoveryGate({ createProbes: async () => healthyProbes() })
     )
     await waitFor(() => expect(result.current.status).toBe("safe"))
+  })
+
+  it("publishes the boot replay gate before it mounts the app (ADR-0260 §4)", async () => {
+    recovery.getStartupStatus.mockResolvedValue({
+      ...HELD_SUSPECT,
+      decision: { ...HELD_SUSPECT.decision, mode: "safe", replaysHeld: true },
+    })
+    let gateWhenMounted: unknown = "unread"
+    const { result } = renderHook(() => {
+      const gate = useRecoveryGate({ createProbes: async () => healthyProbes() })
+      if (gate.status === "normal" && gateWhenMounted === "unread") {
+        gateWhenMounted = readTopic("recovery.boot")
+      }
+      return gate
+    })
+    await waitFor(() => expect(result.current.status).toBe("normal"))
+    expect(gateWhenMounted).toMatchObject({ allowed: false, reason: "safeBoot" })
   })
 
   describe("a safe start with an unknown cause (ADR-0260 §3)", () => {

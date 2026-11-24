@@ -7,6 +7,7 @@ import type { WorkSubmissionStatus } from "@/hooks/work-submission/use-work-subm
 import type { WorkSubmissionRow } from "@/lib/db/work-submissions"
 
 import { WorkSubmissionNotice } from "./work-submission-notice"
+import { __resetTopicsForTesting, publishTopic } from "@/lib/runtime/topics"
 
 let status: WorkSubmissionStatus = { state: "idle" }
 
@@ -162,5 +163,30 @@ describe("WorkSubmissionNotice", () => {
       render(<WorkSubmissionNotice sessionId="session-1" onResume={jest.fn()} />)
       expect(screen.queryByRole("button")).not.toBeInTheDocument()
     })
+  })
+})
+
+describe("boot replay gate (ADR-0260 §4)", () => {
+  afterEach(() => __resetTopicsForTesting())
+  const queued = (createdAt: number): WorkSubmissionStatus => ({
+    state: "queued",
+    submission: { createdAt } as WorkSubmissionRow,
+  })
+
+  it("says a turn accepted before the start is paused, not stuck", () => {
+    publishTopic("recovery.boot", { allowed: false, reason: "safeBoot" })
+    publishTopic("recovery.bootReplayHolds", { "work-submission-outbox": 1 })
+    status = queued(performance.timeOrigin - 60_000)
+    render(<WorkSubmissionNotice sessionId="session-1" />)
+    expect(screen.getByTestId("boot-replay-paused")).toBeInTheDocument()
+    expect(screen.queryByTestId("work-submission-queued")).not.toBeInTheDocument()
+  })
+
+  it("keeps a turn accepted since the start queued as usual", () => {
+    publishTopic("recovery.boot", { allowed: false, reason: "safeBoot" })
+    publishTopic("recovery.bootReplayHolds", { "work-submission-outbox": 1 })
+    status = queued(Date.now() + 1_000)
+    render(<WorkSubmissionNotice sessionId="session-1" />)
+    expect(screen.getByTestId("work-submission-queued")).toBeInTheDocument()
   })
 })

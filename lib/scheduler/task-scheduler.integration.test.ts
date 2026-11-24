@@ -10,6 +10,7 @@ import type {
   TaskExecutorResult,
 } from "@/types/scheduler"
 import { registerTaskPrewarmer, unregisterTaskPrewarmer } from "./prewarm"
+import { __resetTopicsForTesting, publishTopic, readTopic } from "@/lib/runtime/topics"
 
 // The real account database over this file's own fake IndexedDB. Mocking
 // `@/lib/db/schema` with `requireActual` re-enters the mock factory through the
@@ -1515,5 +1516,77 @@ it("F16: a one-shot task with maxRuns: 1 keeps its scheduled retry armed in the 
     triggerSource: "retry",
     originExecutionId: before[0]!.id,
     scheduledFor: slot,
+  })
+})
+
+describe("boot replay gate (ADR-0260 §4)", () => {
+  const HELD = { allowed: false, reason: "safeBoot" as const }
+  afterEach(() => __resetTopicsForTesting())
+
+  it("holds a recurring task's missed slots, and replays them once replays may run", async () => {
+    const task = draft()
+    task.config.maxMissedRuns = 1
+    await seed(task)
+    const executor = jest.fn(async () => ({ success: true }))
+    registerTaskExecutor("test", executor)
+    publishTopic("recovery.boot", HELD)
+
+    await sweep()
+    await settle(30)
+    expect(executor).not.toHaveBeenCalled()
+    expect(readTopic("recovery.bootReplayHolds")?.["scheduler-catch-up"]).toBe(1)
+
+    publishTopic("recovery.boot", { allowed: true })
+    await until(() => executor.mock.calls.length === 1, "the held slot replays")
+    expect(readTopic("recovery.bootReplayHolds")).toEqual({})
+  })
+
+  it("moves a task that only skips missed slots on to its next slot while held", async () => {
+    const task = draft()
+    task.config.runMissedOnStartup = false
+    await seed(task)
+    const executor = jest.fn(async () => ({ success: true }))
+    registerTaskExecutor("test", executor)
+    publishTopic("recovery.boot", HELD)
+
+    await sweep()
+    await until(
+      async () => ((await schedulerDb.getTask(task.id))?.nextRunAt?.getTime() ?? 0) > Date.now(),
+      "the task moves on to a future slot"
+    )
+    expect(executor).not.toHaveBeenCalled()
+    expect(readTopic("recovery.bootReplayHolds") ?? {}).toEqual({})
+  })
+
+  it("holds a scheduled retry across a restart, then runs it once, under its own id", async () => {
+    const task = liveDraft()
+    task.config.maxRetries = 1
+    task.config.retryDelay = 60
+    task.config.maxRetryDelay = 60
+    await schedulerDb.createTask(task)
+    const executor = jest
+      .fn(async () => ({ success: true }))
+      .mockImplementationOnce(async () => ({ success: false, error: "transient" }))
+    registerTaskExecutor("test", executor)
+    expect((await scheduler.runTaskNow(task.id))?.terminalReason).toBe("retry-scheduled")
+    const pending = JSON.parse((await rawPendingStarts(task.id)) ?? "[]") as Array<{
+      executionId: string
+    }>
+
+    publishTopic("recovery.boot", HELD)
+    await restartScheduler()
+    await settle(150)
+    expect(executor).toHaveBeenCalledTimes(1)
+    expect(readTopic("recovery.bootReplayHolds")?.["scheduler-pending-start"]).toBe(1)
+    expect(await rawPendingStarts(task.id)).toBeDefined()
+
+    publishTopic("recovery.boot", { allowed: true })
+    await until(() => executor.mock.calls.length === 2, "the held retry runs")
+    await until(
+      async () => (await schedulerDb.getExecution(pending[0].executionId))?.status === "completed",
+      "the retry's row completes"
+    )
+    await settle(150)
+    expect(executor).toHaveBeenCalledTimes(2)
   })
 })

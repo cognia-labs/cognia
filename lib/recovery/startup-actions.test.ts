@@ -1,12 +1,10 @@
 import type { StartupDecision, StartupStatus } from "@cognia/logging/startup-policy"
 import {
-  BOOT_REPLAY_GATE_WIRED,
   SHELL_AUDIT_LIMIT,
+  bootReplayGate,
   safeBootBannerModel,
   startupShellModel,
 } from "./startup-actions"
-
-const GATED = { replayGate: true }
 
 const DECISION: StartupDecision = {
   bootId: "boot-1",
@@ -37,14 +35,11 @@ describe("startup shell model", () => {
 
   it("offers only the repair for a policy that cannot be trusted", () => {
     expect(
-      startupShellModel(
-        {
-          decision: DECISION,
-          unreadable: { kind: "parse", message: "bad" },
-          path: "/p",
-        },
-        GATED
-      )
+      startupShellModel({
+        decision: DECISION,
+        unreadable: { kind: "parse", message: "bad" },
+        path: "/p",
+      })
     ).toEqual({ untrusted: true, safeBoot: false, replaysHeld: true, suspects: [], audit: [] })
   })
 
@@ -81,8 +76,7 @@ describe("startup shell model", () => {
         safeBoot: { reason: "restartBudget", enteredAt: 1, entry: "automatic" },
         replaysHeld: { since: 1, entry: "automatic" },
         audit,
-      }),
-      GATED
+      })
     )
     expect(model?.safeBoot).toBe(true)
     expect(model?.replaysHeld).toBe(true)
@@ -114,7 +108,7 @@ describe("safe boot banner model", () => {
   })
 
   it("explains safe boot and offers what the policy still holds", () => {
-    expect(safeBootBannerModel(safeDecision, inSafeBoot(), NOT_KEPT_OFF, GATED)).toEqual({
+    expect(safeBootBannerModel(safeDecision, inSafeBoot(), NOT_KEPT_OFF)).toEqual({
       reason: "safeBoot",
       heldNextStart: true,
       replaysHeld: true,
@@ -160,8 +154,7 @@ describe("safe boot banner model", () => {
       safeBootBannerModel(
         decision,
         { decision, unreadable: { kind: "wrongOwner", fileUid: 0, expectedUid: 501 }, path: "/p" },
-        NOT_KEPT_OFF,
-        GATED
+        NOT_KEPT_OFF
       )
     ).toEqual({
       reason: "minimal",
@@ -172,35 +165,35 @@ describe("safe boot banner model", () => {
   })
 })
 
-describe("boot replays before the replay gate is wired (ledger X7)", () => {
-  // Dormant on purpose: nothing waits on `replaysHeld` until S5. Neither
-  // surface may say work is paused or offer to resume it before then.
-  it("is not wired yet", () => {
-    expect(BOOT_REPLAY_GATE_WIRED).toBe(false)
+describe("boot replay gate from the startup policy", () => {
+  const resume = async () => true
+
+  it("opens when nothing holds replays", () => {
+    expect(bootReplayGate(status(), resume)).toEqual({ allowed: true })
   })
 
-  it("neither reports held replays nor offers to resume them", () => {
-    const decision: StartupDecision = {
-      ...DECISION,
-      mode: "safe",
-      skipUserPlugins: true,
-      skipUserPluginsReason: "safeBoot",
-      replaysHeld: true,
-    }
-    const held: StartupStatus = {
-      decision,
-      policy: {
-        revision: 4,
-        plugins: {},
-        audit: [],
-        safeBoot: { reason: "operator", enteredAt: 1, entry: "cli" },
-        replaysHeld: { since: 1, entry: "cli" },
-      },
-      path: "/p",
-    }
-    expect(startupShellModel(held)?.replaysHeld).toBe(false)
-    const banner = safeBootBannerModel(decision, held, { pluginsKeptOff: false })
-    expect(banner?.replaysHeld).toBe(false)
-    expect(banner?.actions).toEqual(["leaveSafeBoot"])
+  it("holds for safe boot and offers the resume", () => {
+    const gate = bootReplayGate(
+      { ...status(), decision: { ...DECISION, mode: "safe", replaysHeld: true } },
+      resume
+    )
+    expect(gate).toEqual({ allowed: false, reason: "safeBoot", resume })
+  })
+
+  it("holds an untrusted policy without a resume", () => {
+    expect(
+      bootReplayGate(
+        {
+          decision: { ...DECISION, mode: "minimal", replaysHeld: true },
+          unreadable: { kind: "parse", message: "bad" },
+          path: "/p",
+        },
+        resume
+      )
+    ).toEqual({ allowed: false, reason: "minimal" })
+  })
+
+  it("holds when the policy could not be read", () => {
+    expect(bootReplayGate(null, resume)).toEqual({ allowed: false, reason: "unavailable" })
   })
 })

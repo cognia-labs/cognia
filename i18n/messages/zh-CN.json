@@ -20874,6 +20874,16 @@
     }
   },
   "featureShell": {
+    "bootReplayPaused": {
+      "reason": {
+        "minimal": "启动策略不可信，重启前遗留的工作会等到移开策略文件后再继续。",
+        "safeBoot": "安全启动已开启，重启前遗留的工作会等到恢复自动任务后再继续。新的工作照常运行。",
+        "unavailable": "无法读取启动策略，重启前遗留的工作暂不继续。请重启 Cognia 后再试。"
+      },
+      "resume": "恢复自动任务",
+      "resumeFailed": "未能恢复自动任务。请在诊断横幅中重试。",
+      "title": "{count} 项被中断的工作已暂停"
+    },
     "closeLeft": "收起{name}",
     "moreActions": "更多操作",
     "openLeft": "打开{name}",

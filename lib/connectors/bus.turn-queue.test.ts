@@ -39,6 +39,7 @@ import { upsertByConversationKey } from "@/lib/db/conversation-overrides"
 import { listRecent } from "@/lib/db/connector-audit"
 import { markConnectorInboundJobRecoveryRequired } from "@/lib/db/connector-inbound-jobs"
 import { getBus, __resetBusForTesting } from "./bus"
+import { __resetTopicsForTesting, publishTopic, readTopic } from "@/lib/runtime/topics"
 import { __resetPruneCounterForTesting } from "./dedup"
 import { recordCallbackBinding } from "./adapters/_shared/a2ui-mapper"
 import {
@@ -209,6 +210,59 @@ describe("ConnectorBus turn queue — parallelism and ordering", () => {
 
     gate.resolve()
     await bus.flushInboundTurns()
+  })
+
+  describe("boot replay gate (ADR-0260 §4)", () => {
+    afterEach(() => __resetTopicsForTesting())
+
+    it("holds jobs a crashed start left until the gate opens, and serves new messages meanwhile", async () => {
+      const adapterId = await seedAdapter()
+      const bus = getBus()
+      const handled: string[] = []
+      bus.routeHandler = async (event) => {
+        handled.push(event.messageId)
+      }
+      const leftOver = await enqueueConnectorInboundJob(
+        privateEvent(adapterId, "msg_left_over"),
+        "queue"
+      )
+      publishTopic("recovery.boot", { allowed: false, reason: "safeBoot" })
+
+      await expect(bus.resumeDurableInboundJobs({ bootReplay: true })).resolves.toEqual({
+        resumed: 0,
+        recoveryRequired: 0,
+      })
+      await waitFor(() =>
+        expect(readTopic("recovery.bootReplayHolds")?.["connector-inbound"]).toBe(1)
+      )
+      await bus.dispatchInboundFull(privateEvent(adapterId, "msg_new"))
+      await bus.flushInboundTurns()
+      expect(handled).toEqual(["msg_new"])
+      expect((await getDb().connectorInboundJobs.get(leftOver.id))?.status).not.toBe("completed")
+
+      publishTopic("recovery.boot", { allowed: true })
+      await waitFor(() => expect(handled).toEqual(["msg_new", "msg_left_over"]))
+      await bus.flushInboundTurns()
+      await waitFor(async () =>
+        expect((await getDb().connectorInboundJobs.get(leftOver.id))?.status).toBe("completed")
+      )
+      expect(readTopic("recovery.bootReplayHolds")).toEqual({})
+    })
+
+    it("lets a person's explicit retry run while held", async () => {
+      const adapterId = await seedAdapter()
+      const bus = getBus()
+      const handled: string[] = []
+      bus.routeHandler = async (event) => {
+        handled.push(event.messageId)
+      }
+      await enqueueConnectorInboundJob(privateEvent(adapterId, "msg_retry"), "queue")
+      publishTopic("recovery.boot", { allowed: false, reason: "safeBoot" })
+
+      await expect(bus.resumeDurableInboundJobs()).resolves.toMatchObject({ resumed: 1 })
+      await bus.flushInboundTurns()
+      expect(handled).toEqual(["msg_retry"])
+    })
   })
 
   it("preserves a recovery-required outcome returned by the route handler", async () => {

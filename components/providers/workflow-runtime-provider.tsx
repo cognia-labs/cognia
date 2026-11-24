@@ -225,7 +225,9 @@ export function WorkflowRuntimeProvider({ children }: { children?: React.ReactNo
           const { settled, ...summary } = await resumeInFlightRuns({
             signal: startupController.signal,
           })
-          if (summary.attempted > 0) {
+          if (summary.held) {
+            log.info?.("workflow runtime: in-flight runs wait until boot replays may run")
+          } else if (summary.attempted > 0) {
             log.info?.("workflow runtime: resuming in-flight runs", { ...summary })
             void settled.then((outcome) =>
               log.info?.("workflow runtime: resumed runs settled", { ...outcome })

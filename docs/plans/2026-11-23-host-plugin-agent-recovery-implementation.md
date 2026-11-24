@@ -183,6 +183,8 @@ StartupPolicy
 
 ### S5 开机重放门
 
+进度：S5 已完成。门放在基础层 `lib/runtime/boot-replay.ts`（`whenBootReplayAllowed`、`heldAsLeftOver`、挡住条数上报），topic `recovery.boot` 和 `recovery.bootReplayHolds` 在 `types/recovery/events.ts` 声明。这样拥有重放入口的内核与模块都不用导入 recovery 模块，也就不需要登记 `api`（ledger D13）。桌面端在挂载应用之前由恢复读取发布门：读不到策略时挡住（`unavailable`），策略不可信时按 `minimal` 挡住且不提供恢复（D14）。Web、移动端和 S6 之前的 Brain 不发布门，重放照常运行（X5）。九个入口都改为等待门（O17，枚举测试 V5）。只做修复、不重放的启动工作照常运行（O18）。同时服务新工作的排空路径（连接器自动化分发、Bot 到期批次和首轮冲刷、发件箱）只跳过本次启动之前接受的条目，新消息、新投递和新轮次照常流转（D15）。各页面显示「暂停中」及原因，策略允许时提供「恢复自动任务」；本次启动之前排队的轮次显示为暂停而不是排队（D16）。安全壳和横幅去掉 `BOOT_REPLAY_GATE_WIRED`，显示并恢复被挡住的任务（D12 反转，V15）。Brain 退出的工作流写法已复现：`data.code@1` 在 Host 自身进程里运行，`process.exit(70)` 会结束 Brain；发布会拒绝这个节点，所以只有草稿运行和规则出现前发布的版本会运行它（O19，夹具 `tests/e2e/fixtures/recovery/exit-workflow.json`，剩余风险 X8）。`pnpm audit:modules` 仍失败，但所有条目都来自其他会话，没有一条落在 S5 的文件上；`lib/connectors/bus.test.ts` 的两个 steer 用例在 HEAD 上同样失败（O20）。
+
 - **内容**：
   - 在 `types/recovery/` 中声明 topic；在 recovery 模块里实现 `whenBootReplayAllowed()` 和挡住条数的上报，并按 ADR-0250 §14 登记为 `api`。
   - 两端的重放入口都改为等待这道门：工作流续跑、连接器入站任务续跑（Headless 和 `connector-bus-provider`）、Bot 过期回收和首轮冲刷、调度补跑和未开始运行的恢复、Work Submission 发件箱首轮（`lib/work-submission/bootstrap.ts`）、Squad 恢复，以及后台任务自动续跑（Headless 和 `background-task-initializer`）。

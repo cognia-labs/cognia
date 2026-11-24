@@ -20,6 +20,7 @@ import { useTranslations } from "next-intl"
 import { BotMessageSquareIcon, PlusIcon, TriangleAlertIcon } from "lucide-react"
 
 import { FeaturePageHeader } from "@/components/feature-shell/feature-page-header"
+import { BootReplayPausedNotice } from "@/components/feature-shell/boot-replay-paused-notice"
 import { FeaturePageShell } from "@/components/feature-shell/feature-page-shell"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { useBotInstallations } from "@/hooks/bots/use-bot-installations"
@@ -181,6 +182,10 @@ export function BotConsole({
     >
       <div className="flex h-full min-h-0 flex-col">
         <BotRuntimeNotice hasBots={rows.length > 0} />
+        <BootReplayPausedNotice
+          entries={["bot-stale-delivery", "bot-first-flush"]}
+          className="mx-3 mt-2 w-auto"
+        />
         {failed ? (
           // A persistent read failure, not an event — a toast would fire once
           // and leave the stale rows unmarked. Kept inline but compact, in

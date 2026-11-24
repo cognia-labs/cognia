@@ -18,6 +18,7 @@ import { usePendingGatesStore } from "@/stores/agent/pending-gates-store"
 import { useProjectStore } from "@/stores/project/project-store"
 import type { AgentTeam, AgentTeammate, TeamStatus } from "@/types/agent/agent-team"
 import type { SquadRouteState } from "@/hooks/squads/use-squad-route-state"
+import { __resetTopicsForTesting, publishTopic } from "@/lib/runtime/topics"
 
 // Both are surfaces of their own with live Dexie queries. This suite is about
 // the fleet frame around them.
@@ -472,5 +473,16 @@ describe("SquadFleetConsole creation", () => {
     expect(screen.queryByTestId("squad-fleet-overview")).not.toBeInTheDocument()
     await userEvent.click(screen.getByTestId("squad-fleet-create"))
     expect(screen.getByTestId("create-dialog-stub")).toBeInTheDocument()
+  })
+})
+
+describe("boot replay gate (ADR-0260 §4)", () => {
+  afterEach(() => __resetTopicsForTesting())
+
+  it("shows the work this start holds back", async () => {
+    publishTopic("recovery.boot", { allowed: false, reason: "safeBoot" })
+    publishTopic("recovery.bootReplayHolds", { "squad-recovery": 2 })
+    renderConsole(route())
+    expect(await screen.findByTestId("boot-replay-paused")).toBeInTheDocument()
   })
 })

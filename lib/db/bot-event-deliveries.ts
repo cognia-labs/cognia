@@ -12,6 +12,7 @@
  */
 
 import { getDb } from "@/lib/db/schema"
+import { heldAsLeftOver } from "@/lib/runtime/boot-replay"
 import { isBotTriggerArmed } from "./bot-installations"
 import { deleteBotRunStepsForRuns } from "./bot-run-steps"
 import { recordTombstones } from "./tombstones"
@@ -394,6 +395,9 @@ export async function listDueBotDeliveries(
         pausedConversations.has(row.envelope.binding?.conversationKey ?? "")
       )
         return false
+      // Work received before this start waits for the boot replay gate
+      // (ADR-0260 §4), abandoned attempts included; new deliveries flow.
+      if (runnableOnly && heldAsLeftOver(row.receivedAt)) return false
       // A parked row is due on its own clock. It can never strand: whichever
       // host reaches it next re-enters the handler, which replays its completed
       // steps and asks the same question again.
@@ -828,6 +832,19 @@ export async function recoverAbandonedBotDelivery(
     await db.botEventDeliveries.put(next)
     return next.status === "deadletter" ? "deadlettered" : "recovered"
   })
+}
+
+/**
+ * Deliveries a start must not run while boot replays are held: received before
+ * it and not settled. What the bot page reports as paused.
+ */
+export async function countLeftOverBotDeliveries(): Promise<number> {
+  return getDb()
+    .botEventDeliveries.filter(
+      (row) =>
+        isLocallyOwned(row) && !isTerminalBotDelivery(row.status) && heldAsLeftOver(row.receivedAt)
+    )
+    .count()
 }
 
 /**

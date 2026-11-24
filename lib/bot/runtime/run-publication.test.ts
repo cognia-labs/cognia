@@ -6,9 +6,11 @@ import { enqueueBotDelivery } from "@/lib/db/bot-event-deliveries"
 import { installBot } from "@/lib/db/bot-installations"
 import { getExecutionRun, runEventJournal } from "@/lib/db/execution-runs"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { __resetTopicsForTesting, publishTopic } from "@/lib/runtime/topics"
 import type { BotEventEnvelopeV1 } from "@/types/bot/event"
 
 import {
+  countLeftOverStagedBotRunPublications,
   flushStagedBotRunPublications,
   publishStagedBotRunEvent,
   settleDeadletteredBotRun,
@@ -192,5 +194,33 @@ describe("flushStagedBotRunPublications", () => {
     expect(await flushStagedBotRunPublications({ dispatch })).toBe(1)
     expect((await getDb().botEventDeliveries.get(first))?.runPublication).toBeDefined()
     expect((await getDb().botEventDeliveries.get(second))?.runPublication).toBeUndefined()
+  })
+})
+
+describe("staged events held by the boot replay gate (ADR-0260 §4)", () => {
+  afterEach(() => __resetTopicsForTesting())
+
+  it("flushes only what was staged since this start, then the rest once the gate opens", async () => {
+    const leftOver = await staged("1")
+    const fresh = await staged("2")
+    await getDb().botEventDeliveries.update(fresh, {
+      runPublication: {
+        status: "completed",
+        botId: "acme:digest",
+        summary: "done",
+        stagedAt: Date.now(),
+      },
+    })
+    const dispatch = jest.fn(async () => {})
+    publishTopic("recovery.boot", { allowed: false, reason: "safeBoot" })
+
+    expect(await countLeftOverStagedBotRunPublications()).toBe(1)
+    expect(await flushStagedBotRunPublications({ dispatch })).toBe(1)
+    expect((await getDb().botEventDeliveries.get(leftOver))?.runPublication).toBeDefined()
+
+    publishTopic("recovery.boot", { allowed: true })
+    expect(await countLeftOverStagedBotRunPublications()).toBe(0)
+    expect(await flushStagedBotRunPublications({ dispatch })).toBe(1)
+    expect((await getDb().botEventDeliveries.get(leftOver))?.runPublication).toBeUndefined()
   })
 })

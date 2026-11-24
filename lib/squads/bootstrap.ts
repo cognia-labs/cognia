@@ -30,6 +30,7 @@ import {
   whenAgentTeamDexieBridgeHydrated,
 } from "@/stores/squads/agent-team-store/dexie-bridge"
 import type { SquadBindingCandidates } from "./definition-contract"
+import { bootReplayAllowed, whenBootReplayAllowed } from "@/lib/runtime/boot-replay"
 import type { RecoveryOutcome } from "@cognia/agent-orchestration/coordinator"
 import type { RestoreParkedDelegationsResult } from "./delegation-orchestrator"
 
@@ -50,6 +51,11 @@ export interface SquadBootstrapOutcome {
    * without them, and the rows stay for the next start.
    */
   parkedDelegationsFailed?: boolean
+  /**
+   * Boot replays were held (ADR-0260 §4): the runtime is ready for new runs,
+   * and the durable-run recovery and recovery arming run once they may.
+   */
+  bootReplayHeld?: boolean
   durationMs: number
 }
 
@@ -68,6 +74,8 @@ export interface SquadBootstrapDeps {
   recoverRuns?: (signal: AbortSignal) => Promise<RecoveryOutcome[]>
   /** Re-raise the `team_recovery` interrupt of every parked run that lacks one. */
   armRecoveries?: () => Promise<{ armed: number; alreadyPending: number }>
+  /** How many runs a held recovery would consider, for the paused count. */
+  countRecoveryCandidates?: () => Promise<number>
   /** Put the delegations parked for an approval back (`restoreParkedDelegations`). */
   restoreParkedDelegations?: () => Promise<RestoreParkedDelegationsResult>
   onStage?: (stage: SquadBootstrapStage) => void
@@ -183,6 +191,11 @@ async function defaultArmRecoveries() {
   return armPendingTeamRecoveries()
 }
 
+async function defaultCountRecoveryCandidates(): Promise<number> {
+  const { listAgentTeamRecoveryCandidates } = await import("@/lib/db/agent-team-runtime")
+  return (await listAgentTeamRecoveryCandidates()).length
+}
+
 async function defaultRestoreParkedDelegations() {
   const { restoreParkedDelegations } = await import("./delegation-orchestrator")
   return restoreParkedDelegations()
@@ -238,13 +251,29 @@ export function runSquadBootstrap(deps: SquadBootstrapDeps = {}): SquadBootstrap
 
       current = "recover"
       stage("recover")
+      // Settling approvals replays nothing, so it runs even while held.
       await (deps.recoverInterrupts ?? defaultRecoverInterrupts)(now())
       if (stale()) return finish({ ok: false, failedStage: current })
-      const recovered = await (deps.recoverRuns ?? defaultRecoverRuns)(recoveryController.signal)
-      if (stale()) return finish({ ok: false, failedStage: current, recovered })
-      // After the coordinator's own pass, so a run it just parked is included.
-      const recoveries = await (deps.armRecoveries ?? defaultArmRecoveries)()
-      if (stale()) return finish({ ok: false, failedStage: current, recovered })
+      const replay = async () => {
+        const recovered = await (deps.recoverRuns ?? defaultRecoverRuns)(recoveryController.signal)
+        if (stale()) return { recovered }
+        // After the coordinator's own pass, so a run it just parked is included.
+        const recoveries = await (deps.armRecoveries ?? defaultArmRecoveries)()
+        return { recovered, recoveries }
+      }
+      const bootReplayHeld = !bootReplayAllowed()
+      let replayed: Pick<SquadBootstrapOutcome, "recovered" | "recoveries"> = {}
+      if (bootReplayHeld) {
+        void whenBootReplayAllowed(
+          "squad-recovery",
+          deps.countRecoveryCandidates ?? defaultCountRecoveryCandidates
+        )
+          .then(() => (stale() || recoveryController.signal.aborted ? undefined : replay()))
+          .catch(() => undefined)
+      } else {
+        replayed = await replay()
+        if (stale()) return finish({ ok: false, failedStage: current, ...replayed })
+      }
       // After hydration, so a parked delegation whose Squad is gone is told
       // apart, and after the adapters, so approving one can dispatch it.
       let parkedDelegations: RestoreParkedDelegationsResult | undefined
@@ -255,13 +284,13 @@ export function runSquadBootstrap(deps: SquadBootstrapDeps = {}): SquadBootstrap
       } catch {
         parkedDelegations = undefined
       }
-      if (stale()) return finish({ ok: false, failedStage: current, recovered })
+      if (stale()) return finish({ ok: false, failedStage: current, ...replayed })
 
       stage("ready")
       return finish({
         ok: true,
-        recovered,
-        recoveries,
+        ...replayed,
+        ...(bootReplayHeld ? { bootReplayHeld } : {}),
         ...(parkedDelegations ? { parkedDelegations } : { parkedDelegationsFailed: true }),
       })
     } catch {

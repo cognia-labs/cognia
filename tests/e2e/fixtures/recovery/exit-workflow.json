@@ -1,0 +1,55 @@
+{
+  "id": "wf_recovery_exit",
+  "schemaVersion": 2,
+  "name": "Recovery fault: exit the host process",
+  "description": "Test-only (ADR-0260 S5). A data.code@1 node that calls process.exit(70). In the headless Brain the executor runs it in-process and the Brain exits; on the desktop WebView there is no process and the node fails. Never import it into a real workspace.",
+  "createdAt": 1764000000000,
+  "updatedAt": 1764000000000,
+  "nodes": [
+    {
+      "id": "trigger",
+      "type": "trigger.manual",
+      "typeVersion": 1,
+      "position": {
+        "x": 0,
+        "y": 0
+      },
+      "data": {
+        "label": "Start",
+        "params": {}
+      }
+    },
+    {
+      "id": "exit",
+      "type": "data.code",
+      "typeVersion": 1,
+      "position": {
+        "x": 240,
+        "y": 0
+      },
+      "data": {
+        "label": "Exit the host",
+        "params": {
+          "code": "if (typeof process === \"object\" && process && typeof process.exit === \"function\") {\n  console.log(\"[recovery-fault] workflow exit code=70\")\n  process.exit(70)\n}\nthrow new Error(\"recovery-fault: no host process to exit here\")"
+        }
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "trigger-exit",
+      "source": "trigger",
+      "target": "exit"
+    }
+  ],
+  "settings": {
+    "errorPolicy": "stop",
+    "timeoutMs": 60000,
+    "concurrency": 1,
+    "retryDefaults": {
+      "attempts": 1,
+      "backoff": "fixed",
+      "baseMs": 0
+    }
+  }
+}

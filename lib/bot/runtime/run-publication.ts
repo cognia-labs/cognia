@@ -18,6 +18,7 @@ import type { BotDeadletterSettler } from "@/lib/db/bot-event-deliveries"
 import type { BotEventDeliveryRow, BotRunPublication } from "@/lib/db/bot-types"
 import { appendRunEventInsideTransaction, semanticRunEvent } from "@/lib/db/execution-runs"
 import { getDb } from "@/lib/db/schema"
+import { heldAsLeftOver } from "@/lib/runtime/boot-replay"
 import { isTerminalRunStatus } from "@/types/execution/run"
 
 /** How often a runner re-dispatches events a failed or interrupted dispatch left staged. */
@@ -80,13 +81,29 @@ export async function publishStagedBotRunEvent(
   return true
 }
 
+function isStaged(row: BotEventDeliveryRow): boolean {
+  return row.runPublication !== undefined && !row.syncedFromHost
+}
+
+/** Staged events a start holds while boot replays are held (ADR-0260 §4). */
+export function countLeftOverStagedBotRunPublications(): Promise<number> {
+  return getDb()
+    .botEventDeliveries.filter(
+      (row) => isStaged(row) && heldAsLeftOver(row.runPublication!.stagedAt)
+    )
+    .count()
+}
+
 /**
  * Publish every event still staged. Each failure is isolated so one broken
  * subscriber route cannot hold back the rest; it stays staged for next time.
  */
 export async function flushStagedBotRunPublications(deps: PublishBotRunDeps = {}): Promise<number> {
+  // An event staged before this start waits for the boot replay gate.
   const staged = await getDb()
-    .botEventDeliveries.filter((row) => row.runPublication !== undefined && !row.syncedFromHost)
+    .botEventDeliveries.filter(
+      (row) => isStaged(row) && !heldAsLeftOver(row.runPublication!.stagedAt)
+    )
     .toArray()
   let published = 0
   for (const row of staged) {

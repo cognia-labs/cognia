@@ -25,6 +25,7 @@ jest.mock("./scheduler-host-popover", () => ({
 }))
 
 import { SchedulerPageHeader, type SchedulerPageHeaderProps } from "./scheduler-page-header"
+import { __resetTopicsForTesting, publishTopic } from "@/lib/runtime/topics"
 
 function props(over: Partial<SchedulerPageHeaderProps> = {}): SchedulerPageHeaderProps {
   return {
@@ -141,5 +142,16 @@ describe("SchedulerPageHeader", () => {
     await user.click(screen.getByRole("button", { name: "More options" }))
     await user.click(await screen.findByRole("menuitem", { name: /Export Tasks/ }))
     expect(p.onExport).toHaveBeenCalled()
+  })
+})
+
+describe("boot replay gate (ADR-0260 §4)", () => {
+  afterEach(() => __resetTopicsForTesting())
+
+  it("shows the work this start holds back", async () => {
+    publishTopic("recovery.boot", { allowed: false, reason: "safeBoot" })
+    publishTopic("recovery.bootReplayHolds", { "scheduler-catch-up": 2 })
+    renderHeader(props())
+    expect(await screen.findByTestId("boot-replay-paused")).toBeInTheDocument()
   })
 })

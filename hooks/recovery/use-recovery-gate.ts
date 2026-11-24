@@ -27,6 +27,7 @@ import {
   type SecretStoreReadiness,
 } from "@/lib/credentials/secret-store-readiness"
 import { createDefaultRecoveryProbes } from "@/lib/recovery/default-probes"
+import { refreshStartupPolicy } from "@/hooks/recovery/use-startup-policy"
 import {
   runRecoverySequence,
   type RecoveryProbeResult,
@@ -292,7 +293,9 @@ export function useRecoveryGate(options: UseRecoveryGateOptions = {}): RecoveryG
     let cancelled = false
 
     void (async () => {
-      const decision = await getRecoveryBoot()
+      // The boot replay gate is published from this read (ADR-0260 §4). It
+      // lands before the app mounts, so no replay entry below runs ahead of it.
+      const [decision] = await Promise.all([getRecoveryBoot(), refreshStartupPolicy()])
       if (cancelled) return
       if (!decision) {
         // The controller is unreachable. Safe mode is unavailable, which is a
