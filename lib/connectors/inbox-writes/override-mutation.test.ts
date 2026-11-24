@@ -8,7 +8,11 @@ import "fake-indexeddb/auto"
 jest.setTimeout(30_000)
 
 import { getDb } from "@/lib/db/schema"
-import { readForResolution, upsertByConversationKey } from "@/lib/db/conversation-overrides"
+import {
+  readForResolution,
+  setStatus,
+  upsertByConversationKey,
+} from "@/lib/db/conversation-overrides"
 
 import {
   CONVERSATION_OVERRIDE_MUTATION_KINDS,
@@ -71,6 +75,14 @@ describe("isConversationOverrideMutation — wire validation", () => {
       },
       { kind: "setStatus", conversationKey: KEY, status: "resolved" },
       { kind: "setStatus", conversationKey: KEY, status: "open", expectedStatus: "resolved" },
+      { kind: "setStatus", conversationKey: KEY, status: "resolved", operationId: "op-1" },
+      {
+        kind: "setStatus",
+        conversationKey: KEY,
+        status: "open",
+        expectedStatus: "resolved",
+        expectedOperationId: "op-1",
+      },
       { kind: "setAssignee", conversationKey: KEY, assignee: { kind: "human" } },
       { kind: "setAssignee", conversationKey: KEY, assignee: { kind: "human", id: "u1" } },
       { kind: "setAssignee", conversationKey: KEY, assignee: { kind: "character", id: "c1" } },
@@ -105,6 +117,8 @@ describe("isConversationOverrideMutation — wire validation", () => {
       { kind: "setStatus", conversationKey: KEY, status: "archived" },
       { kind: "setStatus", conversationKey: KEY, status: "open", expectedStatus: "archived" },
       { kind: "setStatus", conversationKey: KEY, status: "snoozed", snoozeUntil: "soon" },
+      { kind: "setStatus", conversationKey: KEY, status: "resolved", operationId: 7 },
+      { kind: "setStatus", conversationKey: KEY, status: "open", expectedOperationId: {} },
       { kind: "configSection", conversationKey: KEY, patch: {}, section: "behavior" }, // no adapterId
       { kind: "configSection", adapterId: "a", conversationKey: KEY, patch: {}, section: "nope" },
       { kind: "setAssignee", conversationKey: KEY, assignee: { kind: "robot", id: "x" } },
@@ -241,6 +255,58 @@ describe("applyConversationOverrideMutation — host semantics", () => {
     await applyConversationOverrideMutation({ kind: "delete", conversationKey: KEY })
     expect(await readForResolution(KEY)).toBeUndefined()
   })
+
+  it("refuses a stale Undo once a reopen and a second Resolve replaced its operation (F10)", async () => {
+    await upsertByConversationKey({
+      conversationKey: KEY,
+      sessionId: SESSION,
+      status: "snoozed",
+      snoozeUntil: 10_000,
+    })
+    await applyConversationOverrideMutation({
+      kind: "setStatus",
+      conversationKey: KEY,
+      status: "resolved",
+      operationId: "op-first",
+    })
+    expect((await readForResolution(KEY))?.statusOperationId).toBe("op-first")
+    // Fresh inbound reopens through the bare primitive, naming no operation.
+    await setStatus(KEY, "open")
+    expect((await readForResolution(KEY))?.statusOperationId).toBeUndefined()
+    await applyConversationOverrideMutation({
+      kind: "setStatus",
+      conversationKey: KEY,
+      status: "resolved",
+      operationId: "op-second",
+    })
+
+    // The status value matches again; only the operation tells them apart.
+    await expect(
+      applyConversationOverrideMutation({
+        kind: "setStatus",
+        conversationKey: KEY,
+        status: "snoozed",
+        snoozeUntil: 10_000,
+        expectedStatus: "resolved",
+        expectedOperationId: "op-first",
+      })
+    ).rejects.toMatchObject({ code: "conversation_state_conflict" })
+    let row = await readForResolution(KEY)
+    expect(row?.status).toBe("resolved")
+    expect(row?.statusOperationId).toBe("op-second")
+
+    // The second Resolve's own Undo still applies.
+    await applyConversationOverrideMutation({
+      kind: "setStatus",
+      conversationKey: KEY,
+      status: "open",
+      expectedStatus: "resolved",
+      expectedOperationId: "op-second",
+    })
+    row = await readForResolution(KEY)
+    expect(row?.status).toBe("open")
+    expect(row?.statusOperationId).toBeUndefined()
+  })
 })
 
 describe("applyOptimisticOverrideMutation — thin-client mirror", () => {
@@ -320,6 +386,51 @@ describe("applyOptimisticOverrideMutation — thin-client mirror", () => {
   it("deletes the mirror row", async () => {
     await seedRow()
     await applyOptimisticOverrideMutation({ kind: "delete", conversationKey: KEY })
+    expect(await readForResolution(KEY)).toBeUndefined()
+  })
+
+  it("fences a stale Undo on the mirror after a status patch and a second Resolve (F10)", async () => {
+    await seedRow()
+    await applyOptimisticOverrideMutation({
+      kind: "setStatus",
+      conversationKey: KEY,
+      status: "resolved",
+      operationId: "op-first",
+    })
+    // A patch that writes `status` without an operation ends op-first's claim.
+    await applyOptimisticOverrideMutation({
+      kind: "patch",
+      conversationKey: KEY,
+      patch: { status: "open" },
+    })
+    expect((await readForResolution(KEY))?.statusOperationId).toBeUndefined()
+    await applyOptimisticOverrideMutation({
+      kind: "setStatus",
+      conversationKey: KEY,
+      status: "resolved",
+      operationId: "op-second",
+    })
+
+    await expect(
+      applyOptimisticOverrideMutation({
+        kind: "setStatus",
+        conversationKey: KEY,
+        status: "open",
+        expectedStatus: "resolved",
+        expectedOperationId: "op-first",
+      })
+    ).rejects.toMatchObject({ code: "conversation_state_conflict" })
+    expect((await readForResolution(KEY))?.statusOperationId).toBe("op-second")
+  })
+
+  it("never creates a mirror row for a fenced write (F10)", async () => {
+    await applyOptimisticOverrideMutation({
+      kind: "setStatus",
+      conversationKey: KEY,
+      status: "pending",
+      sessionId: SESSION,
+      expectedStatus: "open",
+    })
     expect(await readForResolution(KEY)).toBeUndefined()
   })
 })

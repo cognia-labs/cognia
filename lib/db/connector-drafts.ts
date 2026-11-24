@@ -151,22 +151,35 @@ async function transition(
 ): Promise<boolean> {
   const db = getDb()
   let conversationKey: string | undefined
+  let expiredInstead = false
   const transitioned = await db.transaction("rw", db.connectorDrafts, async () => {
     const row = await db.connectorDrafts.get(id)
     if (!row || row.status !== "pending") return false
     conversationKey = row.conversationKey
+    // The decision's clock is read here, inside the transaction (F02): a draft
+    // whose TTL elapsed after the caller's own checks is expired, not approved.
+    const now = Date.now()
+    if (status === "approved" && isDraftExpired(row, now)) {
+      await db.connectorDrafts.update(id, { status: "expired", updatedAt: now })
+      expiredInstead = true
+      return false
+    }
     await db.connectorDrafts.update(id, {
       status,
       ...(patch?.approvedJobId ? { approvedJobId: patch.approvedJobId } : {}),
-      updatedAt: Date.now(),
+      updatedAt: now,
     })
     return true
   })
-  if (transitioned) invalidate(conversationKey)
+  if (transitioned || expiredInstead) invalidate(conversationKey)
   return transitioned
 }
 
-/** Approve a pending draft — transitions status to "approved" iff still pending. */
+/**
+ * Approve a pending draft — transitions status to "approved" iff still pending
+ * and unexpired. An expired one is moved to "expired" instead and `false` is
+ * returned; the caller reads the row back to tell the two apart.
+ */
 export async function approveDraft(
   id: string,
   patch?: { approvedJobId?: string }

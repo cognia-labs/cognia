@@ -231,6 +231,24 @@ describe("bulkTriage", () => {
     expect(bulk.setAssignee).toHaveBeenCalledTimes(2)
     expect(bulk.notifyAssignment).not.toHaveBeenCalled()
   })
+
+  it("writes a status change as one identified operation and reports it (F10)", async () => {
+    const w = writers()
+    const result = await bulkTriage(
+      { kind: "setStatus", status: "resolved" },
+      [target("a"), target("b")],
+      w
+    )
+    const operationId = (result.action as { operationId?: string }).operationId
+    expect(operationId).toEqual(expect.any(String))
+    expect(w.setStatus.mock.calls.map(([input]) => input.operationId)).toEqual([
+      operationId,
+      operationId,
+    ])
+    // Each run is its own operation, so a second Resolve never shares the id.
+    const again = await bulkTriage({ kind: "setStatus", status: "resolved" }, [target("c")], w)
+    expect((again.action as { operationId?: string }).operationId).not.toBe(operationId)
+  })
 })
 
 describe("toggleTriageAction", () => {
@@ -301,6 +319,23 @@ describe("inverseTriageActions", () => {
     for (const { action, target: after } of inverse) {
       expect(isTriageNoop(action, after)).toBe(false)
     }
+  })
+
+  it("fences a resolve's undo on the operation that resolved it (F10)", () => {
+    const inverse = inverseTriageActions(
+      { kind: "setStatus", status: "resolved", operationId: "op-1" },
+      [target("a", { status: "pending" })],
+      NOW
+    )
+    expect(inverse.map(({ action }) => action)).toEqual([
+      {
+        kind: "setStatus",
+        status: "pending",
+        snoozeUntil: undefined,
+        expectedStatus: "resolved",
+        expectedOperationId: "op-1",
+      },
+    ])
   })
 
   it("restores the archive flag", () => {

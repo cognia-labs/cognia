@@ -560,12 +560,26 @@ async function persistDraftApprovalLocally(
   return { draftId, jobId: job.id, deliveryStatus: job.status, alreadyApproved: false }
 }
 
-/** Reject a pending draft. Idempotent — a non-pending draft is left as is. */
+/**
+ * Reject a pending draft. Idempotent for a draft that is already rejected.
+ *
+ * A draft an approval or its TTL settled first is NOT rejected, and saying so
+ * would be false (F12): an approved draft's outbound job stays claimable, so
+ * the operator must learn the rejection lost. That surfaces as
+ * {@link DraftApprovalConflictError} (`draft_not_pending`, carrying the job)
+ * or {@link DraftExpiredError}, the same errors a losing approval throws.
+ */
 export async function rejectDraftLocally(draftId: string): Promise<{ draftId: string }> {
   const draft = await getDraft(draftId)
   if (!draft) throw new DraftNotFoundError(draftId)
-  if (draft.status === "pending") await rejectDraft(draftId)
-  return { draftId }
+  if (draft.status === "pending" && (await rejectDraft(draftId))) return { draftId }
+  // Not pending, or another decision committed between the read and the
+  // transition: report what actually holds now.
+  const settled = draft.status === "pending" ? await getDraft(draftId) : draft
+  if (!settled) throw new DraftNotFoundError(draftId)
+  if (settled.status === "rejected") return { draftId }
+  if (settled.status === "expired") throw new DraftExpiredError(draftId)
+  throw new DraftApprovalConflictError(draftId, settled.status, settled.approvedJobId)
 }
 
 /** Adapter id for a conversation key, or `undefined` when unparsable. */

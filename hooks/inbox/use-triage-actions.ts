@@ -82,7 +82,8 @@ export function useTriageActions(): UseTriageActionsResult {
         status,
         snoozeUntil,
         expectedStatus,
-        expectedUpdatedAt,
+        operationId,
+        expectedOperationId,
       }) => {
         await mutateConversationOverride({
           kind: "setStatus",
@@ -91,7 +92,8 @@ export function useTriageActions(): UseTriageActionsResult {
           status,
           snoozeUntil,
           ...(expectedStatus !== undefined ? { expectedStatus } : {}),
-          ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}),
+          ...(operationId !== undefined ? { operationId } : {}),
+          ...(expectedOperationId !== undefined ? { expectedOperationId } : {}),
         })
       },
       setAssignee: async ({ conversationKey, sessionId, adapterId, assignee }) => {

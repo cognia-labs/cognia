@@ -55,10 +55,33 @@ describe("syncConnectorDrafts", () => {
     })
   })
 
-  it("does not regress an optimistic local approve to pending on a stale delta", async () => {
-    await getDb().connectorDrafts.put(draft("d2", { status: "approved", updatedAt: 10 }))
-    await applyConnectorDraftRows([draft("d2", { status: "pending", updatedAt: 5 })])
-    expect((await getDb().connectorDrafts.get("d2"))?.status).toBe("approved")
+  it.each(["approved", "rejected"] as const)(
+    "restores the Host's pending draft over an untracked local %s, however recent (F04)",
+    async (status) => {
+      // A decision no relay tracks (an optimistic flip from before relay
+      // tracking) has nothing that will ever deliver it to the Host.
+      await getDb().connectorDrafts.put(draft("d2", { status, updatedAt: 10 }))
+      await applyConnectorDraftRows([draft("d2", { status: "pending", updatedAt: 5 })])
+      expect((await getDb().connectorDrafts.get("d2"))?.status).toBe("pending")
+    }
+  )
+
+  it("keeps a local expiry while the pulled row's own TTL has elapsed", async () => {
+    const expiresAt = Date.now() - 1_000
+    await getDb().connectorDrafts.put(
+      draft("d-exp", { status: "expired", expiresAt, updatedAt: 9 })
+    )
+    await applyConnectorDraftRows([draft("d-exp", { status: "pending", expiresAt, updatedAt: 5 })])
+    expect((await getDb().connectorDrafts.get("d-exp"))?.status).toBe("expired")
+  })
+
+  it("lets the Host's pending row replace a local expiry its TTL does not support", async () => {
+    await getDb().connectorDrafts.put(
+      draft("d-live", { status: "expired", expiresAt: Date.now() - 1_000, updatedAt: 9 })
+    )
+    const hostRow = draft("d-live", { status: "pending", expiresAt: Date.now() + 60_000 })
+    await applyConnectorDraftRows([hostRow])
+    expect((await getDb().connectorDrafts.get("d-live"))?.status).toBe("pending")
   })
 
   it("restores the Host's pending draft when the optimistic relay deadlettered or was withdrawn, while keeping accepted relays (F04)", async () => {
@@ -127,8 +150,19 @@ describe("syncConnectorDrafts", () => {
   it("merges inside a single rw transaction so local decisions are not clobbered (F14)", async () => {
     await getDb().connectorDrafts.put(draft("d5", { status: "pending", updatedAt: 1 }))
     const applyPromise = applyConnectorDraftRows([draft("d5", { status: "pending", updatedAt: 5 })])
+    // A thin client's rejection is always relay-tracked (`rejectDraftRemotely`);
+    // this one the Host has already accepted.
     const localReject = getDb().connectorDrafts.put(
-      draft("d5", { status: "rejected", updatedAt: 10 })
+      draft("d5", {
+        status: "rejected",
+        updatedAt: 10,
+        relayDecision: {
+          queueId: "q-d5",
+          action: "reject",
+          state: "accepted",
+          previousUpdatedAt: 1,
+        },
+      })
     )
     await Promise.all([applyPromise, localReject])
     // Whichever transaction ran second saw the other's committed state: if localReject

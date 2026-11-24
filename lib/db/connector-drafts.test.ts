@@ -80,6 +80,27 @@ describe("connector-drafts", () => {
     expect(updated?.status).toBe("approved")
   })
 
+  it("approveDraft expires a draft whose TTL elapsed by the time it commits (F02)", async () => {
+    const draft = await createDraft({ ...baseInput(), expiresAt: Date.now() + 60_000 })
+    const later = Date.now() + 120_000
+    const nowSpy = jest.spyOn(Date, "now").mockReturnValue(later)
+    try {
+      expect(await approveDraft(draft.id, { approvedJobId: "job-1" })).toBe(false)
+    } finally {
+      nowSpy.mockRestore()
+    }
+    const updated = await getDb().connectorDrafts.get(draft.id)
+    expect(updated?.status).toBe("expired")
+    expect(updated?.approvedJobId).toBeUndefined()
+    expect(updated?.updatedAt).toBe(later)
+  })
+
+  it("rejectDraft rejects a pending draft even past its TTL", async () => {
+    const draft = await createDraft({ ...baseInput(), expiresAt: Date.now() - 1 })
+    expect(await rejectDraft(draft.id)).toBe(true)
+    expect((await getDb().connectorDrafts.get(draft.id))?.status).toBe("rejected")
+  })
+
   it("rejectDraft sets status to rejected", async () => {
     const draft = await createDraft(baseInput())
     await rejectDraft(draft.id)
@@ -110,10 +131,11 @@ describe("connector-drafts", () => {
   })
 
   it("sweepExpired does not expire already-approved drafts", async () => {
-    const pastAt = Date.now() - 1000
-    const draft = await createDraft({ ...baseInput(), expiresAt: pastAt })
+    const expiresAt = Date.now() + 1_000
+    const draft = await createDraft({ ...baseInput(), expiresAt })
+    // Approved while live; the sweep runs after the TTL would have elapsed.
     await approveDraft(draft.id)
-    const count = await sweepExpired()
+    const count = await sweepExpired(expiresAt + 5_000)
     expect(count).toBe(0)
     const updated = await getDb().connectorDrafts.get(draft.id)
     expect(updated?.status).toBe("approved")
@@ -134,11 +156,13 @@ describe("connector-drafts", () => {
   })
 
   it("sweepExpired never overwrites a draft approved concurrently (F14)", async () => {
-    const pastAt = Date.now() - 5_000
-    const draft = await createDraft({ ...baseInput(), expiresAt: pastAt })
+    const expiresAt = Date.now() + 60_000
+    const draft = await createDraft({ ...baseInput(), expiresAt })
+    // The approval decides on the real (pre-TTL) clock, the sweep on a later
+    // one; whichever commits first wins and the other leaves it alone.
     const [approved, swept] = await Promise.all([
       approveDraft(draft.id, { approvedJobId: "job-1" }),
-      sweepExpired(),
+      sweepExpired(expiresAt + 5_000),
     ])
     const stored = await getDb().connectorDrafts.get(draft.id)
     if (approved) {

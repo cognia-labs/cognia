@@ -244,6 +244,62 @@ describe("mutateOverrideRemotely", () => {
     // A leaked marker would permanently freeze this conversation's sync.
     expect(hasPendingOverrideMutation(KEY)).toBe(false)
   })
+
+  it("rolls the mirror back when a fenced Undo cannot be queued (F10)", async () => {
+    await upsertByConversationKey({
+      conversationKey: KEY,
+      sessionId: SESSION,
+      status: "resolved",
+      statusOperationId: "op-resolve",
+    })
+    clearActiveRuntimeTargetContext() // makes `enqueue` reject after the mirror check passes
+    await expect(
+      mutateOverrideRemotely({
+        kind: "setStatus",
+        conversationKey: KEY,
+        status: "snoozed",
+        snoozeUntil: 99_999,
+        expectedStatus: "resolved",
+        expectedOperationId: "op-resolve",
+      })
+    ).rejects.toThrow("Outbound queue requires an active account and runtime target")
+
+    const row = await readForResolution(KEY)
+    expect(row?.status).toBe("resolved")
+    expect(row?.snoozeUntil).toBeUndefined()
+    expect(row?.statusOperationId).toBe("op-resolve")
+    expect(await getDb().mobileOutboundQueue.count()).toBe(0)
+  })
+
+  it("queues nothing for a stale fenced Undo and ships the fence to the Host (F10)", async () => {
+    await upsertByConversationKey({
+      conversationKey: KEY,
+      sessionId: SESSION,
+      status: "resolved",
+      statusOperationId: "op-newer",
+    })
+    await expect(
+      mutateOverrideRemotely({
+        kind: "setStatus",
+        conversationKey: KEY,
+        status: "open",
+        expectedStatus: "resolved",
+        expectedOperationId: "op-older",
+      })
+    ).rejects.toMatchObject({ code: "conversation_state_conflict" })
+    expect(await getDb().mobileOutboundQueue.count()).toBe(0)
+
+    const fenced = {
+      kind: "setStatus",
+      conversationKey: KEY,
+      status: "open",
+      expectedStatus: "resolved",
+      expectedOperationId: "op-newer",
+    } as const
+    const queued = await mutateOverrideRemotely(fenced)
+    expect(queued.payload).toEqual({ mutation: fenced })
+    expect((await readForResolution(KEY))?.status).toBe("open")
+  })
 })
 
 it("rolls back the durable relay when its optimistic message cannot be stored", async () => {

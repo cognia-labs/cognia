@@ -550,6 +550,68 @@ describe("rejectDraftLocally", () => {
   it("throws a typed error for an unknown draft", async () => {
     await expect(rejectDraftLocally("nope")).rejects.toBeInstanceOf(DraftNotFoundError)
   })
+
+  it("reports a conflict, not success, when an approval already committed (F12)", async () => {
+    const draft = await createDraft({
+      sessionId: SESSION,
+      conversationKey: KEY,
+      segments: [{ type: "text", text: "already approved" }],
+    })
+    const approved = await approveDraftLocally(draft.id, {
+      binding: { adapterId: ADAPTER, conversationKey: KEY, conversationRef: REF },
+    })
+
+    const rejection = rejectDraftLocally(draft.id)
+    await expect(rejection).rejects.toBeInstanceOf(DraftApprovalConflictError)
+    await expect(rejection).rejects.toMatchObject({
+      code: "draft_not_pending",
+      currentStatus: "approved",
+      approvedJobId: approved.jobId,
+    })
+    // Nothing was rejected: the approval and its job stand.
+    expect((await getDb().connectorDrafts.get(draft.id))?.status).toBe("approved")
+    expect((await getDb().outboundQueue.get(approved.jobId))?.status).toBe("pending")
+  })
+
+  it("reports a conflict when the approval commits between its read and its write (F12)", async () => {
+    const draft = await createDraft({
+      sessionId: SESSION,
+      conversationKey: KEY,
+      segments: [{ type: "text", text: "race" }],
+    })
+    const drafts = getDb().connectorDrafts
+    const get = drafts.get.bind(drafts)
+    let first = true
+    const getSpy = jest.spyOn(drafts, "get").mockImplementation((async (key: string) => {
+      const row = await get(key)
+      if (first && key === draft.id) {
+        first = false
+        // The approval commits right after the rejection read `pending`.
+        await drafts.update(draft.id, { status: "approved", approvedJobId: "job-won" })
+      }
+      return row
+    }) as unknown as typeof drafts.get)
+    try {
+      await expect(rejectDraftLocally(draft.id)).rejects.toMatchObject({
+        code: "draft_not_pending",
+        currentStatus: "approved",
+        approvedJobId: "job-won",
+      })
+    } finally {
+      getSpy.mockRestore()
+    }
+    expect((await getDb().connectorDrafts.get(draft.id))?.status).toBe("approved")
+  })
+
+  it("reports expiry when the draft's TTL settled it first", async () => {
+    const draft = await createDraft({
+      sessionId: SESSION,
+      conversationKey: KEY,
+      segments: [{ type: "text", text: "expired" }],
+    })
+    await getDb().connectorDrafts.update(draft.id, { status: "expired" })
+    await expect(rejectDraftLocally(draft.id)).rejects.toBeInstanceOf(DraftExpiredError)
+  })
 })
 
 describe("draftApprovalIdempotencyKey", () => {

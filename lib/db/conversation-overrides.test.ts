@@ -332,51 +332,70 @@ describe("conversation-overrides — CRM (v83)", () => {
     expect(row?.snoozeUntil).toBeUndefined()
   })
 
-  it("wakeSnoozedConversations preserves a newer Resolve or extended Snooze interleaved before update (F07)", async () => {
-    const seeded = await upsertByConversationKey({
-      conversationKey: KEY,
-      sessionId: "s1",
-      status: "snoozed",
-      snoozeUntil: 1000,
-    })
-    const table = getDb().conversationOverrides
-    type OverrideWhereClause = import("dexie").WhereClause<
-      import("./connector-types").ConversationOverrideRow,
-      string,
-      import("./connector-types").ConversationOverrideRow
-    >
-    const origWhere = table.where.bind(table) as unknown as (index: string) => OverrideWhereClause
-    let injected = false
-    jest
-      .spyOn(table as unknown as { where: (index: string) => OverrideWhereClause }, "where")
-      .mockImplementation((indexName: string) => {
-        const clause = origWhere(indexName)
-        if (indexName === "status" && !injected) {
-          injected = true
-          const origEquals = clause.equals.bind(clause)
-          clause.equals = (val: import("dexie").IndexableType) => {
-            const coll = origEquals(val)
-            const origToArray = () => coll.toArray()
-            const mutable = coll as unknown as { toArray: typeof origToArray }
-            mutable.toArray = () =>
-              origToArray().then((rows) =>
-                table
-                  .update(seeded.id, { status: "resolved", snoozeUntil: undefined })
-                  .then(() => rows)
-              ) as ReturnType<typeof origToArray>
-            return coll
-          }
-        }
-        return clause
+  it.each([
+    {
+      name: "a newer Resolve",
+      interleaved: { status: "resolved" as const, snoozeUntil: undefined },
+      expected: { status: "resolved", snoozeUntil: undefined },
+    },
+    {
+      name: "an extended Snooze",
+      interleaved: { status: "snoozed" as const, snoozeUntil: 5000 },
+      expected: { status: "snoozed", snoozeUntil: 5000 },
+    },
+  ])(
+    "wakeSnoozedConversations preserves $name written between its scan and its update (F07)",
+    async ({ interleaved, expected }) => {
+      const seeded = await upsertByConversationKey({
+        conversationKey: KEY,
+        sessionId: "s1",
+        status: "snoozed",
+        snoozeUntil: 1000,
       })
-    try {
-      const woke = await wakeSnoozedConversations(2000)
-      expect(woke).toBe(0)
-      expect((await readForResolution(KEY))?.status).toBe("resolved")
-    } finally {
-      jest.restoreAllMocks()
+      const table = getDb().conversationOverrides
+      type OverrideWhereClause = import("dexie").WhereClause<
+        import("./connector-types").ConversationOverrideRow,
+        string,
+        import("./connector-types").ConversationOverrideRow
+      >
+      const origWhere = table.where.bind(table) as unknown as (index: string) => OverrideWhereClause
+      let injected = false
+      jest
+        .spyOn(table as unknown as { where: (index: string) => OverrideWhereClause }, "where")
+        .mockImplementation((indexName: string) => {
+          const clause = origWhere(indexName)
+          if (indexName === "status" && !injected) {
+            injected = true
+            const origEquals = clause.equals.bind(clause)
+            clause.equals = (val: import("dexie").IndexableType) => {
+              const coll = origEquals(val)
+              // Bind the collection's own method BEFORE replacing it; a closure
+              // over `coll.toArray` would call the replacement and recurse.
+              const origToArray = coll.toArray.bind(coll)
+              const mutable = coll as unknown as { toArray: typeof origToArray }
+              // The scan returns the expired snapshot; the competing write lands
+              // inside the sweep's transaction before the compare-and-swap.
+              mutable.toArray = (() =>
+                origToArray().then((rows) =>
+                  table.update(seeded.id, interleaved).then(() => rows)
+                )) as typeof origToArray
+              return coll
+            }
+          }
+          return clause
+        })
+      try {
+        const woke = await wakeSnoozedConversations(2000)
+        expect(injected).toBe(true)
+        expect(woke).toBe(0)
+        const row = await readForResolution(KEY)
+        expect(row?.status).toBe(expected.status)
+        expect(row?.snoozeUntil).toBe(expected.snoozeUntil)
+      } finally {
+        jest.restoreAllMocks()
+      }
     }
-  })
+  )
 
   it("setStatus enforces expectedStatus so a stale Undo cannot overwrite a reopened conversation (F10)", async () => {
     await upsertByConversationKey({
@@ -392,6 +411,55 @@ describe("conversation-overrides — CRM (v83)", () => {
       setStatus(KEY, "snoozed", { snoozeUntil: 10_000, expectedStatus: "resolved" })
     ).rejects.toMatchObject({ code: "conversation_state_conflict" })
     expect((await readForResolution(KEY))?.status).toBe("open")
+  })
+
+  it("setStatus refuses an Undo whose Resolve was followed by a reopen and a second Resolve (F10)", async () => {
+    await upsertByConversationKey({
+      conversationKey: KEY,
+      sessionId: "s1",
+      status: "snoozed",
+      snoozeUntil: 10_000,
+    })
+    await setStatus(KEY, "resolved", { operationId: "op-first" })
+    await setStatus(KEY, "open") // fresh inbound reopens, naming no operation
+    await setStatus(KEY, "resolved", { operationId: "op-second" })
+
+    // `expectedStatus` alone would pass: the value is `resolved` again.
+    await expect(
+      setStatus(KEY, "snoozed", {
+        snoozeUntil: 10_000,
+        expectedStatus: "resolved",
+        expectedOperationId: "op-first",
+      })
+    ).rejects.toMatchObject({ code: "conversation_state_conflict" })
+    const row = await readForResolution(KEY)
+    expect(row?.status).toBe("resolved")
+    expect(row?.statusOperationId).toBe("op-second")
+  })
+
+  it("every status write that names no operation ends the previous one's claim (F10)", async () => {
+    await upsertByConversationKey({
+      conversationKey: KEY,
+      sessionId: "s1",
+      status: "snoozed",
+      snoozeUntil: 1000,
+      statusOperationId: "op-snooze",
+    })
+    expect(await wakeSnoozedConversations(2000)).toBe(1)
+    expect((await readForResolution(KEY))?.statusOperationId).toBeUndefined()
+
+    await setStatus(KEY, "resolved", { operationId: "op-resolve" })
+    await patchConversationOverride(KEY, { status: "open" })
+    expect((await readForResolution(KEY))?.statusOperationId).toBeUndefined()
+
+    await setStatus(KEY, "resolved", { operationId: "op-resolve-2" })
+    await upsertByConversationKey({ conversationKey: KEY, sessionId: "s1", status: "pending" })
+    expect((await readForResolution(KEY))?.statusOperationId).toBeUndefined()
+
+    // A write that does not touch `status` keeps the operation's claim.
+    await setStatus(KEY, "resolved", { operationId: "op-resolve-3" })
+    await patchConversationOverride(KEY, { pinned: true })
+    expect((await readForResolution(KEY))?.statusOperationId).toBe("op-resolve-3")
   })
 
   it("setAssignee emits assigned → reassigned → unassigned and mirrors assigneeKind", async () => {

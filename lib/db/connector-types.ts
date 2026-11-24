@@ -532,6 +532,18 @@ export interface ConversationOverrideRow {
   /** Epoch ms a "snoozed" conversation automatically wakes back to "open". */
   snoozeUntil?: number
   /**
+   * The triage operation that last set `status` (F10). A triage write mints
+   * one id per operation and stores it here; every other status write (fresh
+   * inbound reopening, the snooze sweep, a second Resolve, a plain patch)
+   * clears or replaces it. An Undo names the id its operation wrote
+   * (`expectedOperationId`), so it applies only while that operation is still
+   * the row's latest status change, even when the status value happens to
+   * match again. Minted on the client and carried on the relayed mutation, so
+   * the Host's row and a paired client's mirror hold the same id. Non-indexed
+   * additive, no Dexie bump.
+   */
+  statusOperationId?: string
+  /**
    * Current assignee (schema v83). The local app is single-user, so "human"
    * carries no id; "character" / "team" reference the bound Character / Agent
    * Team that should own replies. The full object is a non-indexed blob —

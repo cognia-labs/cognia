@@ -37,6 +37,19 @@ export function effectiveStatus(row: ConversationOverrideRow | undefined): Conve
 }
 
 /**
+ * A write that sets `status` without naming the operation behind it ends the
+ * previous triage operation's claim on the row (F10): an Undo fenced on that
+ * operation must then conflict instead of reverting the newer status.
+ */
+function statusOwnershipOf(
+  patch: object
+): Partial<Pick<ConversationOverrideRow, "statusOperationId">> {
+  return "status" in patch && !("statusOperationId" in patch)
+    ? { statusOperationId: undefined }
+    : {}
+}
+
+/**
  * Get the override row for a conversation, creating it when missing. A new row
  * needs the `sessionId` link (the schema requires it); callers that only have
  * the conversationKey must pass `sessionId` so a first-customization can
@@ -78,6 +91,7 @@ export async function upsertByConversationKey(
     const updated: ConversationOverrideRow = {
       ...existing,
       ...input,
+      ...statusOwnershipOf(input),
       id: existing.id,
       createdAt: existing.createdAt,
       updatedAt: now,
@@ -147,7 +161,12 @@ export async function patchConversationOverride(
 ): Promise<ConversationOverrideRow> {
   const db = getDb()
   const row = await ensureRow(conversationKey, sessionId)
-  const updated: ConversationOverrideRow = { ...row, ...patch, updatedAt: Date.now() }
+  const updated: ConversationOverrideRow = {
+    ...row,
+    ...patch,
+    ...statusOwnershipOf(patch),
+    updatedAt: Date.now(),
+  }
   await db.conversationOverrides.put(updated)
   invalidate(conversationKey)
   return updated
@@ -302,8 +321,17 @@ export interface SetStatusOptions {
   snoozeUntil?: number
   /** Precondition fence (F10 Undo): reject if current effective status differs. */
   expectedStatus?: ConversationStatus
-  /** Optional timestamp fence: reject if `row.updatedAt` differs. */
-  expectedUpdatedAt?: number
+  /**
+   * The triage operation this write is (F10). Stored as the row's
+   * `statusOperationId`; omitted, the row's previous operation id is cleared.
+   */
+  operationId?: string
+  /**
+   * Operation fence (F10 Undo): reject unless the row's latest status change
+   * is still this operation. Catches a newer change back to the same status
+   * (Resolve → reopen → Resolve), which `expectedStatus` alone cannot see.
+   */
+  expectedOperationId?: string
 }
 
 /** Set the lifecycle status; emits a `status.*` trail entry on an actual change. */
@@ -335,13 +363,13 @@ export async function setStatus(
         throw new ConversationStateConflictError(conversationKey, opts.expectedStatus, fromStatus)
       }
       if (
-        opts.expectedUpdatedAt !== undefined &&
-        (existing?.updatedAt ?? undefined) !== opts.expectedUpdatedAt
+        opts.expectedOperationId !== undefined &&
+        existing?.statusOperationId !== opts.expectedOperationId
       ) {
         throw new ConversationStateConflictError(
           conversationKey,
-          `${opts.expectedStatus ?? fromStatus}@${opts.expectedUpdatedAt}`,
-          `${fromStatus}@${existing?.updatedAt ?? "none"}`
+          `${opts.expectedStatus ?? fromStatus}@${opts.expectedOperationId}`,
+          `${fromStatus}@${existing?.statusOperationId ?? "none"}`
         )
       }
       if (!existing) {
@@ -358,6 +386,7 @@ export async function setStatus(
           projectId: fallbackProjectId,
           status,
           snoozeUntil: status === "snoozed" ? opts.snoozeUntil : undefined,
+          statusOperationId: opts.operationId,
           createdAt: now,
           updatedAt: now,
         })
@@ -365,6 +394,7 @@ export async function setStatus(
         await db.conversationOverrides.update(existing.id, {
           status,
           snoozeUntil: status === "snoozed" ? opts.snoozeUntil : undefined,
+          statusOperationId: opts.operationId,
           // Resolving closes the SLA breach window: the escalation chain restarts
           // from step 0 if the conversation later reopens and goes overdue again.
           ...(status === "resolved" ? { escalatedStep: undefined, escalatedAt: undefined } : {}),
@@ -414,6 +444,7 @@ export async function wakeSnoozedConversations(now: number = Date.now()): Promis
           .modify({
             status: "open",
             snoozeUntil: undefined,
+            statusOperationId: undefined,
             updatedAt: now,
           })
         if (modified > 0) {

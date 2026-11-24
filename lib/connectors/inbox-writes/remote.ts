@@ -28,6 +28,7 @@ import {
   applyOptimisticOverrideMutation,
   conversationKeyOfMutation,
   encodeOverrideMutationClears,
+  hasOverridePrecondition,
   type ConversationOverrideMutation,
 } from "./override-mutation"
 import { markPendingOverrideMutation } from "./pending-overrides"
@@ -143,12 +144,13 @@ export async function approveDraftRemotely(
 ): Promise<MobileOutboundJobRow> {
   const idempotencyKey = await draftApprovalRelayIdempotencyKey(draftId, segments)
   const db = getDb()
-  const now = Date.now()
   const outcome = await db.transaction(
     "rw",
     db.mobileOutboundQueue,
     db.connectorDrafts,
     async (): Promise<{ expired: true } | { expired: false; queueRow: MobileOutboundJobRow }> => {
+      // The expiry decision reads the clock inside the transaction (F02).
+      const now = Date.now()
       const draft = await db.connectorDrafts.get(draftId)
       if (
         draft?.status === "expired" ||
@@ -191,8 +193,8 @@ export async function rejectDraftRemotely(
 ): Promise<MobileOutboundJobRow> {
   const idempotencyKey = await draftRejectionRelayIdempotencyKey(draftId)
   const db = getDb()
-  const now = Date.now()
   return db.transaction("rw", db.mobileOutboundQueue, db.connectorDrafts, async () => {
+    const now = Date.now()
     const draft = await db.connectorDrafts.get(draftId)
     const queued = await enqueue({
       command: INBOX_WRITE_COMMANDS.reject,
@@ -230,30 +232,31 @@ export async function mutateOverrideRemotely(
   const key = conversationKeyOfMutation(mutation)
   const release = key ? markPendingOverrideMutation(key) : () => undefined
   try {
-    // Apply the optimistic mirror (and any precondition check such as F10 Undo
-    // `expectedStatus`) BEFORE persisting the durable relay row so a stale undo
-    // conflict rejects cleanly without queueing a doomed mutation. If `enqueue`
-    // itself fails (e.g. no active runtime target), enqueue first when there is
-    // no precondition so no unbacked optimistic mirror is written.
-    const wireMutation = encodeOverrideMutationClears(mutation)
-    const hasPrecondition =
-      mutation.kind === "setStatus" &&
-      (mutation.expectedStatus !== undefined || mutation.expectedUpdatedAt !== undefined)
-    if (hasPrecondition) {
-      await applyOptimisticOverrideMutation(mutation)
-      return await enqueue({
-        command: INBOX_WRITE_COMMANDS.override,
-        idempotencyKey: crypto.randomUUID(),
-        label: options.label,
-        payload: { mutation: wireMutation },
-      })
-    }
-    const queueRow = await enqueue({
+    const queueInput = {
       command: INBOX_WRITE_COMMANDS.override,
       idempotencyKey: crypto.randomUUID(),
       label: options.label,
-      payload: { mutation: wireMutation },
-    })
+      payload: { mutation: encodeOverrideMutationClears(mutation) },
+    }
+    if (hasOverridePrecondition(mutation)) {
+      // F10: a fenced write (Undo) checks the mirror, writes it and persists
+      // the relay row in ONE transaction. A stale Undo conflicts before
+      // anything is queued, and a relay that cannot be queued (no active
+      // runtime target) rolls the optimistic write back with it.
+      const db = getDb()
+      return await db.transaction(
+        "rw",
+        db.mobileOutboundQueue,
+        db.conversationOverrides,
+        async () => {
+          await applyOptimisticOverrideMutation(mutation)
+          return enqueue(queueInput)
+        }
+      )
+    }
+    // Unfenced writes queue first, so no optimistic mirror exists without the
+    // durable relay that backs it; the Host's row replaces the mirror.
+    const queueRow = await enqueue(queueInput)
     await applyOptimisticOverrideMutation(mutation)
     return queueRow
   } finally {

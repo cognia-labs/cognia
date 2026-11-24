@@ -2053,3 +2053,60 @@ it("atomically couples draftApproval to outboundQueue insert so rejected or expi
     approvedJobId: job.id,
   })
 })
+
+it("decides a draft approval on the clock at commit, not before the scope reads (F02)", async () => {
+  const { createDraft, DraftExpiredError } = await import("./connector-drafts")
+  await getDb().executionRuns.add({
+    id: "draft-clock-parent",
+    ...recordedRunMetadata("local", { runId: "draft-clock-parent" }),
+    kind: "agent-turn",
+    sourceId: "draft-clock-parent",
+    sessionId: "draft-session",
+    title: "Parent",
+    status: "running",
+    currentRevision: 0,
+    startedAt: 1,
+    updatedAt: 1,
+  })
+  const createdAt = Date.now()
+  const draft = await createDraft({
+    personalExecutionRunId: "draft-clock-parent",
+    conversationKey: "lark:a:ttl-race",
+    sessionId: "draft-session",
+    segments: [{ type: "text", text: "expires mid-approval" }],
+    expiresAt: createdAt + 60_000,
+  })
+  // The TTL elapses while the enqueue awaits its scope reads (the override
+  // lookup runs before the write transaction opens).
+  let clock = createdAt
+  const nowSpy = jest.spyOn(Date, "now").mockImplementation(() => clock)
+  const overrides = getDb().conversationOverrides
+  const where = overrides.where.bind(overrides)
+  const whereSpy = jest.spyOn(overrides, "where").mockImplementation(((index: string) => {
+    clock = createdAt + 120_000
+    return where(index)
+  }) as typeof overrides.where)
+  try {
+    await expect(
+      enqueueOutbound(
+        {
+          adapterId: "a",
+          conversationKey: "lark:a:ttl-race",
+          source: "draft-approved",
+          request: makeRequest(),
+        },
+        {
+          executionContext: { executionRunId: "draft-clock-parent" },
+          draftApproval: { draftId: draft.id },
+        }
+      )
+    ).rejects.toBeInstanceOf(DraftExpiredError)
+  } finally {
+    whereSpy.mockRestore()
+    nowSpy.mockRestore()
+  }
+  expect((await getDb().connectorDrafts.get(draft.id))?.status).toBe("expired")
+  expect(
+    await getDb().outboundQueue.where("conversationKey").equals("lark:a:ttl-race").count()
+  ).toBe(0)
+})

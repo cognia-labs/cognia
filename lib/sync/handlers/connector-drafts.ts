@@ -6,15 +6,20 @@
  * as `connector_approve_draft` / `connector_reject_draft` RPCs
  * (`lib/connectors/inbox-writes/remote.ts`) after an optimistic local flip.
  *
- * Optimistic status wins over a stale pull: a row the client already moved
- * out of `pending` is not regressed to `pending` by a delta that predates the
- * host applying the client's own RPC — the next host-side write (which stamps
- * a newer `updatedAt`) replaces it.
+ * A pending pull does not regress a decision this client can still vouch for:
+ *  - a relayed approval / rejection (`relayDecision`) that is in flight or the
+ *    Host accepted, until the Host's own newer write replaces it;
+ *  - a local expiry, while the pulled row's own TTL has elapsed too (the
+ *    mobile panel sweeps and a remote approval refuses expired drafts here).
+ * Any other non-pending mirror has nothing behind it (F04): a decision whose
+ * relay failed, was withdrawn, or was never tracked. The Host's `pending` row
+ * is authoritative and restores the work.
  */
 
 import { getDb } from "@/lib/db/schema"
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { ConnectorDraftRow } from "@/lib/db/connector-types"
+import { isDraftExpired } from "@/lib/db/connector-drafts"
 import type { SyncCursor, SyncOutcome } from "../types"
 import { runSyncHandler } from "./base"
 
@@ -35,12 +40,11 @@ export async function applyConnectorDraftRows(
     const relayRows = relayIds.length > 0 ? await queue.bulkGet(relayIds) : []
     const relayById = new Map(relayIds.map((id, index) => [id, relayRows[index]]))
     assertCurrent()
+    const now = Date.now()
     const toWrite: ConnectorDraftRow[] = []
     rows.forEach((row, index) => {
       const local = existing[index]
       if (local && local.status !== "pending" && row.status === "pending") {
-        const localAt = local.updatedAt ?? local.createdAt
-        const remoteAt = row.updatedAt ?? row.createdAt
         const relay = local.relayDecision
         if (relay) {
           // F04: only an in-flight or Host-accepted relay suppresses a stale
@@ -55,11 +59,16 @@ export async function applyConnectorDraftRows(
                 queueRow.status === "sending" ||
                 queueRow.status === "failed" ||
                 queueRow.status === "sent"))
+          const localAt = local.updatedAt ?? local.createdAt
+          const remoteAt = row.updatedAt ?? row.createdAt
           if (relayStillHolds && localAt >= remoteAt) return
-        } else if (localAt >= remoteAt) {
-          // Local-host decision newer than what the host has told us so far.
+        } else if (local.status === "expired" && isDraftExpired(row, now)) {
+          // Expiry is a fact of the row's own TTL, not a decision to relay.
           return
         }
+        // F04: an untracked approval / rejection (no relay ever recorded it,
+        // as an optimistic flip from before relay tracking was) cannot hide
+        // the Host's pending draft, however recent its timestamp.
       }
       toWrite.push(row)
     })

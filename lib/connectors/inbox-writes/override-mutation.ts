@@ -71,7 +71,10 @@ export type ConversationOverrideMutation =
       sessionId?: string
       snoozeUntil?: number
       expectedStatus?: ConversationStatus
-      expectedUpdatedAt?: number
+      /** The triage operation this write is; stored as `statusOperationId` (F10). */
+      operationId?: string
+      /** Apply only while the row's latest status change is this operation (F10 Undo). */
+      expectedOperationId?: string
     }
   | {
       kind: "setAssignee"
@@ -111,6 +114,19 @@ export function conversationKeyOfMutation(mutation: unknown): string | undefined
     return typeof input?.conversationKey === "string" ? input.conversationKey : undefined
   }
   return typeof value.conversationKey === "string" ? value.conversationKey : undefined
+}
+
+/**
+ * Whether `mutation` only applies while the row is still in a state the
+ * operator saw (F10 Undo). A relayed precondition is checked on the mirror and
+ * queued in one transaction, so a refused or unqueueable write leaves no
+ * optimistic trace.
+ */
+export function hasOverridePrecondition(mutation: ConversationOverrideMutation): boolean {
+  return (
+    mutation.kind === "setStatus" &&
+    (mutation.expectedStatus !== undefined || mutation.expectedOperationId !== undefined)
+  )
 }
 
 /**
@@ -238,7 +254,8 @@ export function isConversationOverrideMutation(
         (m.snoozeUntil === undefined || typeof m.snoozeUntil === "number") &&
         (m.expectedStatus === undefined ||
           ["open", "pending", "snoozed", "resolved"].includes(m.expectedStatus as string)) &&
-        (m.expectedUpdatedAt === undefined || typeof m.expectedUpdatedAt === "number")
+        optionalString(m.operationId) &&
+        optionalString(m.expectedOperationId)
       )
     case "setAssignee": {
       const assignee = m.assignee
@@ -323,7 +340,8 @@ async function applyOverrideMutation(
         sessionId: mutation.sessionId,
         snoozeUntil: mutation.snoozeUntil,
         expectedStatus: mutation.expectedStatus,
-        expectedUpdatedAt: mutation.expectedUpdatedAt,
+        operationId: mutation.operationId,
+        expectedOperationId: mutation.expectedOperationId,
       })
       return readForResolution(mutation.conversationKey)
     case "setAssignee":
@@ -402,35 +420,40 @@ async function applyOptimisticMutation(relayed: ConversationOverrideMutation): P
       await patchLocal(mutation.conversationKey, mutation.patch, mutation.sessionId)
       return
     case "setStatus": {
-      if (mutation.expectedStatus !== undefined || mutation.expectedUpdatedAt !== undefined) {
-        const existing = await readForResolution(mutation.conversationKey)
-        const currentStatus = effectiveStatus(existing)
-        if (mutation.expectedStatus !== undefined && currentStatus !== mutation.expectedStatus) {
-          throw new ConversationStateConflictError(
-            mutation.conversationKey,
-            mutation.expectedStatus,
-            currentStatus
-          )
-        }
-        if (
-          mutation.expectedUpdatedAt !== undefined &&
-          (existing?.updatedAt ?? undefined) !== mutation.expectedUpdatedAt
-        ) {
-          throw new ConversationStateConflictError(
-            mutation.conversationKey,
-            `${mutation.expectedStatus ?? currentStatus}@${mutation.expectedUpdatedAt}`,
-            `${currentStatus}@${existing?.updatedAt ?? "none"}`
-          )
-        }
+      const statusPatch = {
+        status: mutation.status,
+        snoozeUntil: mutation.status === "snoozed" ? mutation.snoozeUntil : undefined,
+        statusOperationId: mutation.operationId,
       }
-      await patchLocal(
-        mutation.conversationKey,
-        {
-          status: mutation.status,
-          snoozeUntil: mutation.status === "snoozed" ? mutation.snoozeUntil : undefined,
-        },
-        mutation.sessionId
-      )
+      if (!hasOverridePrecondition(mutation)) {
+        await patchLocal(mutation.conversationKey, statusPatch, mutation.sessionId)
+        return
+      }
+      // A fenced write (F10 Undo) checks the mirror the operator is looking
+      // at; the Host re-checks its own row. It only ever patches a row this
+      // client already holds: the relay runs it inside the queue transaction,
+      // which cannot reach the settings a new row's workspace lookup reads,
+      // and the Host's row materialises the missing mirror through sync.
+      const existing = await readForResolution(mutation.conversationKey)
+      const currentStatus = effectiveStatus(existing)
+      if (mutation.expectedStatus !== undefined && currentStatus !== mutation.expectedStatus) {
+        throw new ConversationStateConflictError(
+          mutation.conversationKey,
+          mutation.expectedStatus,
+          currentStatus
+        )
+      }
+      if (
+        mutation.expectedOperationId !== undefined &&
+        existing?.statusOperationId !== mutation.expectedOperationId
+      ) {
+        throw new ConversationStateConflictError(
+          mutation.conversationKey,
+          `${mutation.expectedStatus ?? currentStatus}@${mutation.expectedOperationId}`,
+          `${currentStatus}@${existing?.statusOperationId ?? "none"}`
+        )
+      }
+      if (existing) await patchConversationOverride(mutation.conversationKey, statusPatch)
       return
     }
     case "setAssignee":

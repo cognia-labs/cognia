@@ -265,7 +265,6 @@ export async function enqueueOutboundMany(
   return Dexie.ignoreTransaction(async () => {
     const { startJobExecutionRun } = await import("@/lib/execution/acting-authority")
     await import("./execution-runs")
-    const now = options.now ?? Date.now()
     const db = getDb()
     const conversationKeys = Array.from(new Set(inputs.map((input) => input.conversationKey)))
     const overrides = await db.conversationOverrides
@@ -303,6 +302,9 @@ export async function enqueueOutboundMany(
         abortTransaction = () => transaction.abort()
         options.signal?.addEventListener("abort", abortTransaction, { once: true })
         options.signal?.throwIfAborted()
+        // Read the clock at commit, not before the scope reads above (F02): a
+        // draft whose TTL elapses while they await must not be approved.
+        const now = options.now ?? Date.now()
         let draftConversationKey: string | undefined
         if (options.draftApproval) {
           const draft = await db.connectorDrafts.get(options.draftApproval.draftId)
@@ -441,7 +443,7 @@ export async function enqueueOutboundMany(
     for (const input of inputs) {
       if (input.receipt) await recordActionReviewReceiptGovernance(input.receipt)
     }
-    await enforceQueueSoftCap(now)
+    await enforceQueueSoftCap(options.now ?? Date.now())
     emitOutboundEnqueued()
     for (const conversationKey of conversationKeys) invalidate(conversationKey)
     return rows

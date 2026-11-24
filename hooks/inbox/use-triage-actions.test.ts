@@ -114,6 +114,7 @@ describe("useTriageActions", () => {
       sessionId: "a",
       status: "snoozed",
       snoozeUntil: 9,
+      operationId: expect.any(String),
     })
   })
 
@@ -171,6 +172,10 @@ describe("useTriageActions", () => {
     const { action } = mockToast.success.mock.calls[0]![1] as {
       action: { onClick: () => void }
     }
+    // The Resolve is written as one operation; its Undo is fenced on it (F10).
+    const resolveWrite = mockMutate.mock.calls[0]![0] as { operationId?: string }
+    expect(resolveWrite).toMatchObject({ kind: "setStatus", status: "resolved" })
+    expect(resolveWrite.operationId).toEqual(expect.any(String))
     mockMutate.mockClear()
     await act(async () => {
       action.onClick()
@@ -184,6 +189,7 @@ describe("useTriageActions", () => {
       status: "pending",
       snoozeUntil: undefined,
       expectedStatus: "resolved",
+      expectedOperationId: resolveWrite.operationId,
     })
     expect(mockToast.success).toHaveBeenLastCalledWith("Change undone")
   })

@@ -35,7 +35,13 @@ export type TriageAction =
       status: ConversationStatus
       snoozeUntil?: number
       expectedStatus?: ConversationStatus
-      expectedUpdatedAt?: number
+      /**
+       * The operation this status write is (F10). {@link bulkTriage} mints one
+       * per run, so its Undo can tell its own Resolve from a newer one.
+       */
+      operationId?: string
+      /** Undo fence: apply only while this operation is the row's latest status change. */
+      expectedOperationId?: string
     }
   | { kind: "setAssignee"; assignee: ConversationAssignee | null }
   | { kind: "addLabel"; labelId: string }
@@ -91,7 +97,8 @@ export interface TriageWriters {
     status: ConversationStatus
     snoozeUntil?: number
     expectedStatus?: ConversationStatus
-    expectedUpdatedAt?: number
+    operationId?: string
+    expectedOperationId?: string
   }) => Promise<void>
   setAssignee: (input: {
     conversationKey: string
@@ -181,8 +188,9 @@ export async function applyTriageAction(
         status: action.status,
         snoozeUntil: action.status === "snoozed" ? action.snoozeUntil : undefined,
         ...(action.expectedStatus !== undefined ? { expectedStatus: action.expectedStatus } : {}),
-        ...(action.expectedUpdatedAt !== undefined
-          ? { expectedUpdatedAt: action.expectedUpdatedAt }
+        ...(action.operationId !== undefined ? { operationId: action.operationId } : {}),
+        ...(action.expectedOperationId !== undefined
+          ? { expectedOperationId: action.expectedOperationId }
           : {}),
       })
     case "setAssignee": {
@@ -214,6 +222,7 @@ export interface BulkTriageFailure {
 }
 
 export interface BulkTriageResult {
+  /** The action as written, including the operation id a status write was given. */
   action: TriageAction
   /** Targets the action was written to (no-ops excluded). */
   succeeded: TriageTarget[]
@@ -232,13 +241,24 @@ export interface BulkTriageOptions {
   notifyAssignment?: boolean
 }
 
+/**
+ * The action with an operation identity (F10): a status write without one gets
+ * a fresh id, shared by every conversation the run writes, which each row
+ * keeps as `statusOperationId` until any other status write replaces it.
+ */
+function withOperationIdentity(action: TriageAction): TriageAction {
+  if (action.kind !== "setStatus" || action.operationId !== undefined) return action
+  return { ...action, operationId: crypto.randomUUID() }
+}
+
 /** Run `action` over every target independently; never throws. */
 export async function bulkTriage(
-  action: TriageAction,
+  requested: TriageAction,
   targets: readonly TriageTarget[],
   writers: TriageWriters,
   options: BulkTriageOptions = {}
 ): Promise<BulkTriageResult> {
+  const action = withOperationIdentity(requested)
   // Deduplicate by session: a target listed twice must not be written twice.
   const unique = Array.from(new Map(targets.map((target) => [target.sessionId, target])).values())
   const skipped = unique.filter((target) => isTriageNoop(action, target))
@@ -307,6 +327,11 @@ export function labelToggleAction(labelId: string, state: LabelCheckState): Tria
  * undo (resolve and archive); the rest are visible in place and one more
  * keystroke away from reversal. A snooze whose wake-up has passed in the
  * meantime comes back as open rather than as a snooze that already ended.
+ *
+ * A Resolve's undo is fenced twice (F10): the row must still be `resolved`,
+ * and that Resolve must still be its latest status change. A reopen followed
+ * by a second Resolve leaves the status equal but the operation different, so
+ * the stale undo conflicts instead of restoring the old snooze.
  */
 export function inverseTriageActions(
   action: TriageAction,
@@ -337,6 +362,7 @@ export function inverseTriageActions(
           status,
           snoozeUntil: status === "snoozed" ? target.snoozeUntil : undefined,
           expectedStatus: "resolved",
+          ...(action.operationId !== undefined ? { expectedOperationId: action.operationId } : {}),
         },
         target: { ...target, status: "resolved", snoozeUntil: undefined },
       }

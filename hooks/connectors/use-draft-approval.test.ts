@@ -366,6 +366,26 @@ describe("useDraftApproval", () => {
     expect(result.current.busy).toBe(false)
   })
 
+  it("reject that lost to a committed approval reports the conflict, never success (F12)", async () => {
+    const draft = makeDraft()
+    const { DraftApprovalConflictError } = jest.requireActual<
+      typeof import("@/lib/db/connector-drafts")
+    >("@/lib/db/connector-drafts")
+    mockReject.mockRejectedValueOnce(new DraftApprovalConflictError("cdr_1", "approved", "job-1"))
+    const onComplete = jest.fn()
+    const { result } = renderHook(() => useDraftApproval(draft, { onComplete }))
+    let outcome: { ok: boolean } | undefined
+    await act(async () => {
+      outcome = await result.current.reject()
+    })
+    expect(outcome?.ok).toBe(false)
+    expect(onComplete).not.toHaveBeenCalled()
+    expect(mockToastSuccess).not.toHaveBeenCalled()
+    expect(mockToastError).toHaveBeenCalledWith("Couldn't reject the draft", {
+      description: "This draft was already handled.",
+    })
+  })
+
   it("reject toasts success per route", async () => {
     const draft = makeDraft()
     const { result } = renderHook(() => useDraftApproval(draft))
