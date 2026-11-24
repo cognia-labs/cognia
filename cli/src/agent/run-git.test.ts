@@ -24,6 +24,21 @@ describe("runExec", () => {
     expect(res.code).toBe(3)
   })
 
+  it("writes input to the child's stdin and closes it", async () => {
+    const res = await runExec(process.execPath, ["-e", "process.stdin.pipe(process.stdout)"], {
+      input: "line one\nline two\n",
+    })
+    expect(res.code).toBe(0)
+    expect(res.stdout).toBe("line one\nline two\n")
+  })
+
+  it("keeps the exit code when the child exits without reading its input", async () => {
+    const res = await runExec(process.execPath, ["-e", "process.exit(4)"], {
+      input: "x".repeat(1024 * 1024),
+    })
+    expect(res.code).toBe(4)
+  })
+
   it("reports 127 when the executable is not found", async () => {
     const res = await runExec("definitely-not-a-real-binary-xyz", ["--version"])
     expect(res.code).toBe(127)
@@ -43,6 +58,17 @@ describe("runGit", () => {
       args: ["-c", "core.quotepath=false", "--no-optional-locks", "status", "--porcelain"],
       cwd: "/repo",
     })
+  })
+
+  it("passes stdin input through the exec seam only when given", async () => {
+    const opts: (Parameters<ExecFn>[2] | undefined)[] = []
+    const fake: ExecFn = (_file, _args, o) => {
+      opts.push(o)
+      return Promise.resolve({ stdout: "", stderr: "", code: 0 })
+    }
+    await runGit(["status"], "/repo", fake)
+    await runGit(["interpret-trailers"], "/repo", fake, "feat: x\n")
+    expect(opts).toEqual([{ cwd: "/repo" }, { cwd: "/repo", input: "feat: x\n" }])
   })
 })
 

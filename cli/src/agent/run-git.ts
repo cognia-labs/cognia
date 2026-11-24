@@ -26,6 +26,8 @@ export interface ExecResult {
 export interface ExecOpts {
   cwd?: string
   timeoutMs?: number
+  /** Written to the child's stdin, which is then closed. */
+  input?: string
 }
 
 export type ExecFn = (file: string, args: string[], opts?: ExecOpts) => Promise<ExecResult>
@@ -47,7 +49,7 @@ export const runExec: ExecFn = (file, args, opts = {}) =>
       // streams connected explicitly instead of relying on runtime defaults.
       stdio: ["pipe", "pipe", "pipe"],
     }
-    execFile(file, args, execOptions, (err, stdout, stderr) => {
+    const child = execFile(file, args, execOptions, (err, stdout, stderr) => {
       const e = err as (NodeJS.ErrnoException & { code?: number | string }) | null
       let code = 0
       if (e) {
@@ -62,10 +64,23 @@ export const runExec: ExecFn = (file, args, opts = {}) =>
         ...(e && typeof e.code !== "number" ? { error: e.message } : {}),
       })
     })
+    if (opts.input !== undefined && child.stdin) {
+      // A child that exits before reading its stdin raises EPIPE here. The exit
+      // code above already reports the failure, so the write error is not a
+      // second result.
+      child.stdin.on("error", () => {})
+      child.stdin.end(opts.input)
+    }
   })
 
-/** Run `git` with an argv list against `cwd`. Injectable exec seam for tests. */
-export function runGit(args: string[], cwd: string, exec: ExecFn = runExec): Promise<ExecResult> {
+/** Run `git` with an argv list against `cwd`, optionally feeding `input` on
+ * stdin. Injectable exec seam for tests. */
+export function runGit(
+  args: string[],
+  cwd: string,
+  exec: ExecFn = runExec,
+  input?: string
+): Promise<ExecResult> {
   const full = ["-c", "core.quotepath=false", "--no-optional-locks", ...args]
-  return exec("git", full, { cwd })
+  return exec("git", full, input === undefined ? { cwd } : { cwd, input })
 }

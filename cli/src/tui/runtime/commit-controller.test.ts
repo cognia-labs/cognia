@@ -8,7 +8,8 @@ import {
   COAUTHOR_TRAILER,
   type CommitDeps,
 } from "./commit-controller"
-import type { ExecResult } from "../../agent/run-git"
+import { tmpdir } from "node:os"
+import { runGit, type ExecResult } from "../../agent/run-git"
 import type { TuiAction } from "../state/types"
 import type { ResolvedConfig } from "../../config/schema"
 import {
@@ -27,11 +28,18 @@ interface GitState {
   stagedQuietCode?: number // 0 = nothing staged, 1 = staged
   addCode?: number
   commit?: ExecResult
+  /** Replaces the real `git interpret-trailers` run. */
+  interpretTrailers?: ExecResult
 }
 
+/** The real git trailer engine, run outside any repository. */
+const realGit = (args: string[], _cwd: string, input?: string) =>
+  runGit(args, tmpdir(), undefined, input)
+
 function makeGit(st: GitState) {
-  return jest.fn(async (args: string[]): Promise<ExecResult> => {
+  return jest.fn(async (args: string[], cwd: string, input?: string): Promise<ExecResult> => {
     const s = args.join(" ")
+    if (args[0] === "interpret-trailers") return st.interpretTrailers ?? realGit(args, cwd, input)
     if (s === "rev-parse --abbrev-ref HEAD")
       return { stdout: st.branch ?? "feature/x", stderr: "", code: st.branchCode ?? 0 }
     if (s === "diff --cached --quiet") return { ...OK, code: st.stagedQuietCode ?? 1 }
@@ -71,15 +79,60 @@ describe("buildCommitMessagePrompt", () => {
 })
 
 describe("formatCommitMessage", () => {
-  it("appends the Co-Authored-By trailer as its own paragraph", () => {
-    const out = formatCommitMessage("feat: x\n\nbody")
-    expect(out).toContain(COAUTHOR_TRAILER)
-    expect(out).toMatch(/body\n\nCo-Authored-By/)
+  const BOT = "Co-Authored-By: Bot <bot@example.com>"
+  const format = async (raw: string, trailer: string | null) => {
+    const out = await formatCommitMessage(raw, trailer, realGit, "/repo")
+    if ("error" in out) throw new Error(out.error)
+    return out.message
+  }
+
+  it("appends the Co-Authored-By trailer as its own paragraph", async () => {
+    const out = await format("feat: x\n\nbody", COAUTHOR_TRAILER)
+    expect(out).toBe(`feat: x\n\nbody\n\n${COAUTHOR_TRAILER}\n`)
   })
-  it("does not double the trailer when already present", () => {
-    const raw = `feat: x\n\n${COAUTHOR_TRAILER}`
-    const out = formatCommitMessage(raw)
+
+  it("does not double the default trailer when already present", async () => {
+    const out = await format(`feat: x\n\n${COAUTHOR_TRAILER}`, COAUTHOR_TRAILER)
     expect(out.match(/Co-Authored-By/g)).toHaveLength(1)
+  })
+
+  // G01: the old check only recognised a Claude trailer, so a custom trailer the
+  // model had already written came out twice.
+  it("does not double a custom trailer already in the message", async () => {
+    const out = await format(`feat: x\n\nbody\n\n${BOT}`, BOT)
+    expect(out).toBe(`feat: x\n\nbody\n\n${BOT}\n`)
+  })
+
+  it("treats a trailer key that differs only in case as the same trailer", async () => {
+    const out = await format("feat: x\n\nbody\n\nco-authored-by: Bot <bot@example.com>", BOT)
+    expect(out.match(/co-authored-by/gi)).toHaveLength(1)
+  })
+
+  // G01: the old check skipped the configured trailer whenever any Claude
+  // trailer was present, dropping the configured co-author.
+  it("keeps a different co-author and adds the configured one after it", async () => {
+    const other = "Co-Authored-By: Claude Sonnet <noreply@anthropic.com>"
+    const out = await format(`feat: x\n\nbody\n\n${other}`, BOT)
+    expect(out).toBe(`feat: x\n\nbody\n\n${other}\n${BOT}\n`)
+  })
+
+  it("adds the trailer to a subject-only message", async () => {
+    expect(await format("feat: x", BOT)).toBe(`feat: x\n\n${BOT}\n`)
+  })
+
+  it("leaves the message and its existing trailers unchanged when disabled", async () => {
+    const raw = `feat: x\n\nbody\n\n${BOT}\n`
+    const git = jest.fn(realGit)
+    const out = await formatCommitMessage(raw, null, git, "/repo")
+    expect(out).toEqual({ message: raw })
+    expect(git).not.toHaveBeenCalled()
+  })
+
+  it("reports a git failure instead of returning a message", async () => {
+    const git = jest.fn(async () => ({ stdout: "", stderr: "fatal: bad trailer", code: 128 }))
+    expect(await formatCommitMessage("feat: x", BOT, git, "/repo")).toEqual({
+      error: "fatal: bad trailer",
+    })
   })
 })
 
@@ -252,6 +305,31 @@ describe("runCommit with config.git overrides", () => {
     expect(draft && "message" in draft && draft.message).not.toContain("Co-Authored-By")
   })
 
+  it("does not duplicate a custom trailer the model already wrote", async () => {
+    const trailer = "Co-Authored-By: Bot <bot@example.com>"
+    const h = harness({
+      config: { cwd: "/repo", git: { coauthorTrailer: trailer } } as ResolvedConfig,
+      generate: jest.fn(async () => `feat(cli): add the thing\n\n${trailer}`),
+    })
+    await runCommit(h.deps)
+    const draft = h.actions.find((a) => a.type === "SET_COMMIT_DRAFT")
+    expect(draft && "message" in draft && draft.message).toBe(
+      `feat(cli): add the thing\n\n${trailer}\n`
+    )
+  })
+
+  it("stops with a notice when git cannot add the trailer", async () => {
+    const h = harness({
+      git: { interpretTrailers: { stdout: "", stderr: "fatal: boom", code: 128 } },
+    })
+    await runCommit(h.deps)
+    expect(h.actions.some((a) => a.type === "SET_COMMIT_DRAFT")).toBe(false)
+    expect(h.actions).toContainEqual({
+      type: "NOTICE",
+      message: "Adding the co-author trailer failed: fatal: boom",
+    })
+  })
+
   it("uses a custom trailer string when configured", async () => {
     const h = harness({
       config: {
@@ -268,14 +346,16 @@ describe("runCommit with config.git overrides", () => {
 })
 
 describe("formatCommitMessage with a configured trailer", () => {
-  it("appends nothing when trailer is null", () => {
-    expect(formatCommitMessage("feat: x", null)).toBe("feat: x\n")
+  it("appends nothing when trailer is null", async () => {
+    expect(await formatCommitMessage("feat: x", null, realGit, "/repo")).toEqual({
+      message: "feat: x\n",
+    })
   })
 
-  it("appends a custom trailer", () => {
-    expect(formatCommitMessage("feat: x", "Signed-off-by: A <a@b.c>")).toBe(
-      "feat: x\n\nSigned-off-by: A <a@b.c>\n"
-    )
+  it("appends a custom trailer", async () => {
+    expect(
+      await formatCommitMessage("feat: x", "Signed-off-by: A <a@b.c>", realGit, "/repo")
+    ).toEqual({ message: "feat: x\n\nSigned-off-by: A <a@b.c>\n" })
   })
 })
 

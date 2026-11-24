@@ -36,6 +36,8 @@ export const COAUTHOR_TRAILER = DEFAULT_COAUTHOR_TRAILER
 /** Cap the diff fed to the model — the message only needs the shape of the change. */
 const MAX_DIFF_CHARS = 12_000
 
+export type CommitGit = (args: string[], cwd: string, input?: string) => Promise<ExecResult>
+
 export interface CommitDeps {
   dispatch: (action: TuiAction) => void
   cwd: string
@@ -47,8 +49,9 @@ export interface CommitDeps {
   home?: string
   /** Pending staged commit message (read by `apply`). */
   commitDraft?: { message: string }
-  /** Argv git runner (defaults to the real one; faked in tests). */
-  runGit?: (args: string[], cwd: string) => Promise<ExecResult>
+  /** Argv git runner (defaults to the real one; faked in tests). `input` is
+   * written to git's stdin. */
+  runGit?: CommitGit
   /** Text generator (defaults to a locked-down headless turn; faked in tests). */
   generate?: (input: {
     prompt: string
@@ -88,21 +91,47 @@ export function buildCommitMessagePrompt(
 }
 
 /**
- * Append the configured co-author trailer as its own paragraph (idempotent).
- * `trailer: null` (config `coauthorTrailer: false`) appends nothing.
+ * Append the configured co-author trailer with `git interpret-trailers`, so git's
+ * own trailer rules decide. A trailer already in the message (key compared
+ * case-insensitively) is not repeated; a different co-author the model wrote
+ * stays, and the configured one follows it. The placement flags are explicit so
+ * a user's `trailer.*` git config cannot change them. `trailer: null` (config
+ * `coauthorTrailer: false`) returns the message unchanged, trailers included.
  */
-export function formatCommitMessage(
+export async function formatCommitMessage(
   raw: string,
-  trailer: string | null = DEFAULT_COAUTHOR_TRAILER
-): string {
-  const body = raw.trim()
-  if (trailer === null) return `${body}\n`
-  if (/Co-Authored-By:\s*Claude/i.test(body)) return `${body}\n`
-  return `${body}\n\n${trailer}\n`
+  trailer: string | null,
+  git: CommitGit,
+  cwd: string
+): Promise<{ message: string } | { error: string }> {
+  const body = `${raw.trim()}\n`
+  if (trailer === null) return { message: body }
+  const res = await git(
+    [
+      "interpret-trailers",
+      "--where",
+      "end",
+      "--if-exists",
+      "addIfDifferent",
+      "--if-missing",
+      "add",
+      "--trailer",
+      trailer,
+    ],
+    cwd,
+    body
+  )
+  if (res.code !== 0) {
+    return {
+      error: res.stderr.trim() || res.error || `git interpret-trailers exited with ${res.code}`,
+    }
+  }
+  return { message: `${res.stdout.trimEnd()}\n` }
 }
 
-const gitOf = (deps: CommitDeps) =>
-  deps.runGit ?? ((args: string[], cwd: string) => defaultRunGit(args, cwd))
+const gitOf = (deps: CommitDeps): CommitGit =>
+  deps.runGit ??
+  ((args: string[], cwd: string, input?: string) => defaultRunGit(args, cwd, undefined, input))
 const generateOf = (deps: CommitDeps) => deps.generate ?? generateText
 
 async function currentBranch(deps: CommitDeps): Promise<{ branch: string } | { error: string }> {
@@ -156,10 +185,20 @@ async function generateAndStage(deps: CommitDeps, branch: string): Promise<void>
     deps.dispatch({ type: "NOTICE", message: "Model returned an empty commit message." })
     return
   }
-  const message = formatCommitMessage(
+  const formatted = await formatCommitMessage(
     raw,
-    resolveGitWorkflowConfig(deps.config?.git).coauthorTrailer
+    resolveGitWorkflowConfig(deps.config?.git).coauthorTrailer,
+    git,
+    deps.cwd
   )
+  if ("error" in formatted) {
+    deps.dispatch({
+      type: "NOTICE",
+      message: `Adding the co-author trailer failed: ${formatted.error}`,
+    })
+    return
+  }
+  const { message } = formatted
   deps.dispatch({ type: "SET_COMMIT_DRAFT", message })
   deps.dispatch({
     type: "OVERLAY_OPEN",
