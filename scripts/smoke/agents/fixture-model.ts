@@ -1,7 +1,10 @@
 /**
- * A deterministic OpenAI-compatible model on loopback. Smokes point a real
- * agent at it so a run needs no provider account and every reply, tool call
- * and model choice is scripted and observable.
+ * A deterministic model on loopback that speaks both OpenAI chat completions
+ * (`/chat/completions`) and Anthropic Messages (`/messages`). Smokes point a
+ * real agent at it so a run needs no provider account and every reply, tool
+ * call and model choice is scripted and observable; the load profile's
+ * provider stub (`scripts/load/provider-stub.ts`) serves a Host's chat turns
+ * from it.
  *
  * With a `latencyProfile` it answers at a provider's pace, and with `faults`
  * it fails as one does, the same draws and faults as the gateway bench's
@@ -33,6 +36,8 @@ export interface FixtureTurn {
 }
 
 export interface FixtureRequest {
+  /** Which wire the request came in on. */
+  api: "openai" | "anthropic"
   path: string
   model: string
   /** Every message the agent sent, in order. */
@@ -71,6 +76,10 @@ export interface FixtureModelOptions {
   seed?: number
   /** Waits between deltas; tests pass a fake clock. */
   sleep?: (ms: number) => Promise<void>
+  /** The address to listen on (default 127.0.0.1); a container's stub listens on 0.0.0.0. */
+  host?: string
+  /** The port to listen on (default 0: any free port). */
+  port?: number
 }
 
 export interface FixtureModel {
@@ -143,6 +152,32 @@ export function completionBody(model: string, turn: FixtureTurn): Record<string,
   }
 }
 
+/** The non-streaming Anthropic message for `turn`. */
+export function anthropicMessageBody(model: string, turn: FixtureTurn): Record<string, unknown> {
+  const toolCalls = turn.toolCalls ?? []
+  return {
+    id: "msg_fixture",
+    type: "message",
+    role: "assistant",
+    model,
+    content: toolCalls.length
+      ? toolCalls.map((call) => ({
+          type: "tool_use",
+          id: call.id,
+          name: call.name,
+          input: JSON.parse(call.arguments || "{}"),
+        }))
+      : [{ type: "text", text: turn.text ?? "" }],
+    stop_reason: toolCalls.length ? "tool_use" : "end_turn",
+    stop_sequence: null,
+    usage: { input_tokens: 10, output_tokens: 5 },
+  }
+}
+
+function anthropicError(type: string, message: string): string {
+  return JSON.stringify({ type: "error", error: { type, message } })
+}
+
 /** Splits `text` into `parts` pieces (fewer when the text is shorter) whose
  * concatenation is `text`; empty text is one empty piece. */
 export function splitText(text: string, parts: number): string[] {
@@ -175,6 +210,18 @@ function planFor(options: FixtureModelOptions, request: number): RequestPlan {
   return { answer: plan.answer, firstTokenUs: 0, gapsUs: [] }
 }
 
+/** The text pieces a timed answer streams, and the gaps before each after the first. */
+function timedPieces(
+  turn: FixtureTurn,
+  plan: RequestPlan
+): { pieces: string[] | null; gaps: number[] } {
+  const timed = plan.firstTokenUs > 0 || plan.gapsUs.length > 0
+  // Tool calls arrive in one delta; text is split into the plan's deltas.
+  const pieces =
+    timed && !turn.toolCalls?.length ? splitText(turn.text ?? "", planTokens(plan)) : null
+  return { pieces, gaps: pieces ? plan.gapsUs.slice(0, pieces.length - 1) : [] }
+}
+
 function errorBody(type: string, message: string): string {
   return JSON.stringify({ error: { message, type } })
 }
@@ -199,28 +246,57 @@ export async function startFixtureModel(options: FixtureModelOptions): Promise<F
     try {
       const url = new URL(request.url ?? "/", "http://127.0.0.1")
       if (request.method === "GET" && url.pathname.endsWith("/models")) {
+        const ids = options.models ?? ["fixture"]
         response.writeHead(200, { "Content-Type": "application/json" })
         response.end(
-          JSON.stringify({
-            object: "list",
-            data: (options.models ?? ["fixture"]).map((id) => ({
-              id,
-              object: "model",
-              owned_by: "fixture",
-            })),
-          })
+          JSON.stringify(
+            // Anthropic's clients always send anthropic-version.
+            request.headers["anthropic-version"]
+              ? {
+                  data: ids.map((id) => ({
+                    type: "model",
+                    id,
+                    display_name: id,
+                    created_at: "2025-01-01T00:00:00Z",
+                  })),
+                  has_more: false,
+                  first_id: ids[0] ?? null,
+                  last_id: ids.at(-1) ?? null,
+                }
+              : {
+                  object: "list",
+                  data: ids.map((id) => ({ id, object: "model", owned_by: "fixture" })),
+                }
+          )
         )
         return
       }
-      if (request.method === "POST" && url.pathname.endsWith("/chat/completions")) {
+      if (request.method === "POST" && url.pathname.endsWith("/messages/count_tokens")) {
+        const body = await readJson(request)
+        response.writeHead(200, { "Content-Type": "application/json" })
+        response.end(
+          JSON.stringify({ input_tokens: Math.max(1, Math.ceil(JSON.stringify(body).length / 4)) })
+        )
+        return
+      }
+      const api =
+        request.method !== "POST"
+          ? null
+          : url.pathname.endsWith("/chat/completions")
+            ? "openai"
+            : url.pathname.endsWith("/messages")
+              ? "anthropic"
+              : null
+      if (api) {
         const body = await readJson(request)
         const fixtureRequest: FixtureRequest = {
+          api,
           path: url.pathname,
           model: String(body.model ?? ""),
           messages: (body.messages as FixtureRequest["messages"]) ?? [],
-          tools: ((body.tools as Array<{ function?: { name?: string } }>) ?? []).flatMap((tool) =>
-            tool.function?.name ? [tool.function.name] : []
-          ),
+          tools: ((body.tools as Array<{ name?: string; function?: { name?: string } }>) ?? [])
+            .map((tool) => (api === "anthropic" ? tool.name : tool.function?.name))
+            .filter((name): name is string => typeof name === "string"),
           stream: body.stream === true,
           body,
         }
@@ -232,12 +308,20 @@ export async function startFixtureModel(options: FixtureModelOptions): Promise<F
             "Content-Type": "application/json",
             "Retry-After": String((options.faults ?? NO_FAULTS).retryAfterSeconds),
           })
-          response.end(errorBody("rate_limit_error", "fixture model is rate limited"))
+          response.end(
+            api === "anthropic"
+              ? anthropicError("rate_limit_error", "fixture model is rate limited")
+              : errorBody("rate_limit_error", "fixture model is rate limited")
+          )
           return
         }
         if (plan.answer === "server-error") {
           response.writeHead(500, { "Content-Type": "application/json" })
-          response.end(errorBody("server_error", "fixture model failed"))
+          response.end(
+            api === "anthropic"
+              ? anthropicError("api_error", "fixture model failed")
+              : errorBody("server_error", "fixture model failed")
+          )
           return
         }
         const turn = await options.reply(fixtureRequest)
@@ -256,10 +340,20 @@ export async function startFixtureModel(options: FixtureModelOptions): Promise<F
           }
           if (!(await wait(totalUs))) return
           response.writeHead(200, { "Content-Type": "application/json" })
-          response.end(JSON.stringify(completionBody(fixtureRequest.model, turn)))
+          response.end(
+            JSON.stringify(
+              api === "anthropic"
+                ? anthropicMessageBody(fixtureRequest.model, turn)
+                : completionBody(fixtureRequest.model, turn)
+            )
+          )
           return
         }
-        await streamTurn(response, fixtureRequest.model, turn, plan, wait, closed)
+        if (api === "anthropic") {
+          await streamAnthropicTurn(response, fixtureRequest.model, turn, plan, wait, closed)
+        } else {
+          await streamTurn(response, fixtureRequest.model, turn, plan, wait, closed)
+        }
         return
       }
       if (await options.route?.(request, response)) return
@@ -269,10 +363,13 @@ export async function startFixtureModel(options: FixtureModelOptions): Promise<F
       response.end(error instanceof Error ? error.message : String(error))
     }
   })
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const host = options.host ?? "127.0.0.1"
+  await new Promise<void>((resolve) => server.listen(options.port ?? 0, host, resolve))
   const { port } = server.address() as AddressInfo
+  // Every interface includes loopback, which is where a caller on this machine reaches it.
+  const reachable = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host
   return {
-    baseUrl: `http://127.0.0.1:${port}/v1`,
+    baseUrl: `http://${reachable.includes(":") ? `[${reachable}]` : reachable}:${port}/v1`,
     requests,
     close: async () => {
       releaseStalls()
@@ -297,10 +394,7 @@ async function streamTurn(
   closed: Promise<void>
 ): Promise<void> {
   const [first, finish] = completionChunks(model, turn)
-  const timed = plan.firstTokenUs > 0 || plan.gapsUs.length > 0
-  // Tool calls arrive in one delta; text is split into the plan's deltas.
-  const pieces =
-    timed && !turn.toolCalls?.length ? splitText(turn.text ?? "", planTokens(plan)) : null
+  const { pieces, gaps } = timedPieces(turn, plan)
   const deltas: Record<string, unknown>[] = pieces
     ? pieces.map((content, index) => ({
         ...first,
@@ -313,7 +407,6 @@ async function streamTurn(
         ],
       }))
     : [first]
-  const gaps = pieces ? plan.gapsUs.slice(0, pieces.length - 1) : []
   response.writeHead(200, { "Content-Type": "text/event-stream" })
   if (!(await wait(plan.firstTokenUs))) return
   const cutAt = pieces ? cutAfter({ ...plan, gapsUs: gaps }) : 1
@@ -341,4 +434,94 @@ async function streamTurn(
   if (plan.answer === "cut") return cut()
   response.write(`data: ${JSON.stringify(finish)}\n\n`)
   response.end("data: [DONE]\n\n")
+}
+
+/** One Anthropic server-sent event. */
+function anthropicEvent(name: string, body: Record<string, unknown>): string {
+  return `event: ${name}\ndata: ${JSON.stringify({ type: name, ...body })}\n\n`
+}
+
+/**
+ * Streams `turn` as Anthropic Messages events on `plan`'s timing: the message
+ * and its first block open at once, the first text delta comes after the
+ * first-token wait and each further piece after its gap, then the block, the
+ * stop reason and the message close. A cut answer breaks the connection after
+ * half its deltas, a stalled one after its first, as `streamTurn`.
+ */
+async function streamAnthropicTurn(
+  response: ServerResponse,
+  model: string,
+  turn: FixtureTurn,
+  plan: RequestPlan,
+  wait: (us: number) => Promise<boolean>,
+  closed: Promise<void>
+): Promise<void> {
+  const toolCalls = turn.toolCalls ?? []
+  const { pieces, gaps } = timedPieces(turn, plan)
+  response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" })
+  const opening = anthropicEvent("message_start", {
+    message: {
+      id: "msg_fixture",
+      type: "message",
+      role: "assistant",
+      model,
+      content: [],
+      stop_reason: null,
+      stop_sequence: null,
+      usage: { input_tokens: 10, output_tokens: 0 },
+    },
+  })
+  // What follows the first-token wait: each event one write, in order.
+  const deltas: string[] = toolCalls.length
+    ? toolCalls.flatMap((call, index) => [
+        anthropicEvent("content_block_start", {
+          index,
+          content_block: { type: "tool_use", id: call.id, name: call.name, input: {} },
+        }) +
+          anthropicEvent("content_block_delta", {
+            index,
+            delta: { type: "input_json_delta", partial_json: call.arguments },
+          }) +
+          anthropicEvent("content_block_stop", { index }),
+      ])
+    : (pieces ?? [turn.text ?? ""]).map((text) =>
+        anthropicEvent("content_block_delta", { index: 0, delta: { type: "text_delta", text } })
+      )
+  response.write(
+    toolCalls.length
+      ? opening
+      : opening +
+          anthropicEvent("content_block_start", {
+            index: 0,
+            content_block: { type: "text", text: "" },
+          })
+  )
+  if (!(await wait(plan.firstTokenUs))) return
+  const cutAt = pieces ? cutAfter({ ...plan, gapsUs: gaps }) : 1
+  let flushed = Promise.resolve()
+  const cut = async () => {
+    await flushed
+    response.destroy()
+  }
+  for (const [index, event] of deltas.entries()) {
+    if (index > 0) {
+      if (plan.answer === "cut" && index >= cutAt) return cut()
+      if (!(await wait(gaps[index - 1] ?? 0))) return
+    }
+    flushed = new Promise((resolve) => response.write(event, () => resolve()))
+    if (plan.answer === "stall") {
+      await closed
+      response.destroy()
+      return
+    }
+  }
+  if (plan.answer === "cut") return cut()
+  response.end(
+    (toolCalls.length ? "" : anthropicEvent("content_block_stop", { index: 0 })) +
+      anthropicEvent("message_delta", {
+        delta: { stop_reason: toolCalls.length ? "tool_use" : "end_turn", stop_sequence: null },
+        usage: { output_tokens: Math.max(1, deltas.length) },
+      }) +
+      anthropicEvent("message_stop", {})
+  )
 }

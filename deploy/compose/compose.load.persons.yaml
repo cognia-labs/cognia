@@ -1,0 +1,30 @@
+# Load profile, persons runs (ADR-0259 §11): the multi-tenant Host of the
+# web-headless e2e lane, with its org model served by the load profile's
+# provider stub instead of the e2e fixture. Layer it last:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.web-headless-e2e.yml \
+#     -f compose.load.yaml -f compose.load.persons.yaml \
+#     --profile server --profile collab --profile web-headless-e2e \
+#     --profile observability --profile load up -d --wait
+#
+# Then import the stub's provider profile and restart the Host (a running Host
+# projects only changes made through its own store):
+#
+#   docker compose … exec -T cognia-server-cloud \
+#     cognia-server profiles import /fixture/load-provider-profiles.json
+#   docker compose … restart cognia-server-cloud
+#
+# The import replaces the Host's provider profiles; import
+# /fixture/persons-provider-profiles.json again before the compose smoke's
+# persons tier. Seed the org and its people as for that tier (README.md
+# § "Smoke test"), then run with --persons, --org-owner and any
+# $COGNIA_LOAD_ORG_KEY (the stub takes every key), and through Toxiproxy
+# with --proxy-upstream cognia-server-cloud:27890.
+services:
+  cognia-server-cloud:
+    depends_on:
+      load-provider-stub:
+        condition: service_healthy
+        required: false
+    volumes:
+      - ./load/persons-provider-profiles.json:/fixture/load-provider-profiles.json:ro

@@ -49,6 +49,29 @@ test("counts agree within 1% of the larger count, or the window's absolute slack
   ])
 })
 
+test("a lost answer lets the Host count that many more refusals, never fewer, and no more turns", () => {
+  const lost = (runner: HostCounts, host: HostCounts) =>
+    crossCheckWindow({
+      name: "run",
+      fromMs: 0,
+      toMs: 1,
+      runner,
+      host,
+      toleranceShare: 0.01,
+      toleranceAbsolute: 0,
+      unanswered: 3,
+    })
+  const more = lost(counts(10, { rateLimited: 5 }), counts(10, { rateLimited: 8 }))
+  assert.equal(more.agrees, true)
+  assert.equal(more.unansweredSends, 3)
+  const tooMany = lost(counts(10, { capacity: 1 }), counts(10, { capacity: 5 }))
+  assert.match(tooMany.problems[0], /allowed difference 0\.05, plus 3 unanswered sends/)
+  // The runner never sees a refusal the Host did not count.
+  assert.equal(lost(counts(10, { rateLimited: 8 }), counts(10, { rateLimited: 5 })).agrees, false)
+  // A lost answer's turn is still counted by the runner when it ends.
+  assert.equal(lost(counts(10), counts(13)).agrees, false)
+})
+
 test("a window the Host's metrics could not cover, or whose counters reset, does not agree", () => {
   const unread = window(counts(5), null)
   assert.equal(unread.agrees, false)

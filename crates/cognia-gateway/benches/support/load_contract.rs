@@ -160,6 +160,84 @@ pub enum Workload {
     },
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToxicStream {
+    Upstream,
+    Downstream,
+}
+
+/// One Toxiproxy toxic on the Host runner's link (ADR-0259 §11). The gateway
+/// bench runs in process and refuses a scenario that has any.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Toxic {
+    #[serde(rename_all = "camelCase")]
+    Latency {
+        name: String,
+        stream: ToxicStream,
+        toxicity: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stages: Option<Vec<String>>,
+        latency_ms: u32,
+        jitter_ms: u32,
+    },
+    #[serde(rename_all = "camelCase")]
+    Bandwidth {
+        name: String,
+        stream: ToxicStream,
+        toxicity: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stages: Option<Vec<String>>,
+        #[serde(rename = "rateKBps")]
+        rate_kbps: u32,
+    },
+    #[serde(rename_all = "camelCase")]
+    Reset {
+        name: String,
+        stream: ToxicStream,
+        toxicity: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stages: Option<Vec<String>>,
+        after_ms: u32,
+    },
+    #[serde(rename_all = "camelCase")]
+    Timeout {
+        name: String,
+        stream: ToxicStream,
+        toxicity: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stages: Option<Vec<String>>,
+        after_ms: u32,
+    },
+}
+
+impl Toxic {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Latency { name, .. }
+            | Self::Bandwidth { name, .. }
+            | Self::Reset { name, .. }
+            | Self::Timeout { name, .. } => name,
+        }
+    }
+
+    pub fn stages(&self) -> &[String] {
+        match self {
+            Self::Latency { stages, .. }
+            | Self::Bandwidth { stages, .. }
+            | Self::Reset { stages, .. }
+            | Self::Timeout { stages, .. } => stages.as_deref().unwrap_or(&[]),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkProfile {
+    pub toxics: Vec<Toxic>,
+}
+
 impl Workload {
     pub fn kind(&self) -> &'static str {
         match self {
@@ -185,6 +263,9 @@ pub struct Scenario {
     pub provider: Provider,
     pub workload: Workload,
     pub stages: Vec<Stage>,
+    /// Host scenarios only (the Node runner applies it through Toxiproxy).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<NetworkProfile>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -275,6 +356,28 @@ pub fn scenario_problems(scenario: &Scenario) -> Vec<String> {
         for sender in senders {
             if !groups.insert(sender.group.as_str()) {
                 problems.push(format!("sender group \"{}\" is named twice", sender.group));
+            }
+        }
+    }
+    if let Some(network) = &scenario.network {
+        if matches!(scenario.workload, Workload::GatewayRequest { .. }) {
+            problems.push(
+                "a gateway-request scenario has no network to shape: the bench runs in process"
+                    .into(),
+            );
+        }
+        let mut toxics = std::collections::BTreeSet::new();
+        for toxic in &network.toxics {
+            if !toxics.insert(toxic.name()) {
+                problems.push(format!("toxic \"{}\" is named twice", toxic.name()));
+            }
+            for stage in toxic.stages() {
+                if !seen.contains(stage.as_str()) {
+                    problems.push(format!(
+                        "toxic \"{}\" names no stage \"{stage}\"",
+                        toxic.name()
+                    ));
+                }
             }
         }
     }

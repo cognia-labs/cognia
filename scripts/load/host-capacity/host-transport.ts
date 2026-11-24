@@ -419,6 +419,8 @@ export interface EventStreamOptions {
   /** The Host could not replay from the last frame; the stream starts over. */
   onResync: () => void
   onReconnect: () => void
+  /** A reconnect resumed: ms from the socket closing to the Host confirming the subscription again. */
+  onResumed?: (ms: number) => void
   WebSocketImpl?: typeof WebSocket
   fetchImpl?: typeof fetch
 }
@@ -432,6 +434,8 @@ export class EventStream {
   private lastSeq: number | null = null
   private closed = false
   private failures = 0
+  /** When the subscribed socket closed, until a new one subscribes. */
+  private droppedAt: number | null = null
 
   private readonly options: EventStreamOptions
 
@@ -491,6 +495,10 @@ export class EventStream {
           case "subscribed":
             subscribed = true
             this.failures = 0
+            if (this.droppedAt !== null) {
+              this.options.onResumed?.(performance.now() - this.droppedAt)
+              this.droppedAt = null
+            }
             resolve()
             return
           case "subscribe_error":
@@ -515,6 +523,7 @@ export class EventStream {
           return
         }
         if (this.closed) return
+        this.droppedAt = performance.now()
         this.options.onReconnect()
         this.retry()
       })
@@ -567,6 +576,7 @@ export class HostTransport implements CapacityTransport {
   readonly tracker: TurnTracker
   private reconnects = 0
   private resyncs = 0
+  private readonly resumes: number[] = []
   private readonly streams: EventStream[] = []
   /** Which partition (audience) each conversation the run sent to belongs to. */
   private readonly channelAccounts = new Map<string, string>()
@@ -609,6 +619,9 @@ export class HostTransport implements CapacityTransport {
         onReconnect: () => {
           this.reconnects += 1
         },
+        onResumed: (ms) => {
+          this.resumes.push(ms)
+        },
         onResync: () => {
           this.resyncs += 1
           void this.readBack(device.state.scope.accountId)
@@ -625,7 +638,7 @@ export class HostTransport implements CapacityTransport {
     if (!device) return
     const channels = new Set(
       this.tracker
-        .open()
+        .pending()
         .filter((turn) => this.channelAccounts.get(turn.channel) === accountId)
         .map((turn) => turn.channel)
     )
@@ -646,7 +659,7 @@ export class HostTransport implements CapacityTransport {
   }
 
   openTurns(): number {
-    return this.tracker.open().length
+    return this.tracker.pending().length
   }
 
   settlement(): Settlement {
@@ -656,6 +669,9 @@ export class HostTransport implements CapacityTransport {
       lateSettles: this.tracker.stats.lateSettles,
       eventStreamReconnects: this.reconnects,
       resyncs: this.resyncs,
+      unansweredSends: this.tally.unanswered(),
+      unansweredEnded: this.tracker.stats.answerLostEnded,
+      resumeMs: [...this.resumes],
     }
   }
 
@@ -714,9 +730,16 @@ export class HostTransport implements CapacityTransport {
       sessionId,
       channel,
     })
+    let adminLease: string | undefined
+    try {
+      adminLease = device.lease ? await device.lease() : undefined
+    } catch {
+      // Nothing reached the Host.
+      this.tracker.untrack(enqueue.actionId)
+      return failed("transport-error", null)
+    }
     let answer: RpcAnswer
     try {
-      const adminLease = device.lease ? await device.lease() : undefined
       answer = await rpc(
         device.session,
         "host_state_submit",
@@ -724,7 +747,10 @@ export class HostTransport implements CapacityTransport {
         this.rpcOptions()
       )
     } catch {
-      this.tracker.untrack(enqueue.actionId)
+      // The connection broke: the Host may have taken the send. Its turn,
+      // if any, still counts toward the cross-check.
+      this.tracker.answerLost(enqueue.actionId)
+      this.tally.answerLost()
       return failed("transport-error", null)
     }
     const answeredMs = clock.now() - sentAtMs

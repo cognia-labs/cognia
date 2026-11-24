@@ -348,3 +348,33 @@ test("turn ends map to the Host's outcomes", () => {
     capacity: 2,
   })
 })
+
+test("in one conversation, a send whose answer was lost takes no turn until the Host names it", () => {
+  const { instance } = tracker()
+  const ch = "c-shared"
+  const first = instance.track({ actionId: "l1", messageId: "m", sessionId: "s", channel: ch })
+  const second = instance.track({ actionId: "l2", messageId: "m", sessionId: "s", channel: ch })
+  instance.answerLost("l1")
+  // The Host never had l1: the conversation's next turn is l2's.
+  instance.applyHostState(
+    applied({ kind: "turn.started", turnId: "t", startedAt: 1, revision: 2 }, ch)
+  )
+  instance.applyHostState(applied({ kind: "turn.settled", turn: "completed", revision: 3 }, ch))
+  assert.equal(second.turn.end, "completed")
+  assert.equal(first.turn.end, undefined)
+  assert.deepEqual(
+    instance.open().map((turn) => turn.actionId),
+    []
+  )
+  assert.deepEqual(
+    instance.pending().map((turn) => turn.actionId),
+    ["l1"]
+  )
+  // A late queue change names it after all: it rejoins the conversation and ends.
+  instance.applyHostState(applied({ kind: "message.dequeued", actionId: "l1", revision: 4 }, ch))
+  instance.applyHostState(
+    applied({ kind: "turn.settled", turn: "fatal-error", errorCode: "x", revision: 5 }, ch)
+  )
+  assert.equal(first.turn.end, "failed")
+  assert.equal(instance.stats.answerLostEnded, 1)
+})

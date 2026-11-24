@@ -177,11 +177,19 @@ export interface TrackedTurn {
   endedBy?: "turn" | "drop" | "operation" | "snapshot"
   /** The runner stopped waiting for it (the scenario's request timeout). */
   timedOut: boolean
+  /** Tracking order, which is send order within a conversation. */
+  seq: number
+  /** The submit's answer never arrived (the connection broke), so whether the Host took it is unknown. */
+  answerLost: boolean
+  /** A Host event named this send's action: the Host has it. */
+  confirmed: boolean
 }
 
 export interface TrackerStats {
   duplicateSettles: number
   lateSettles: number
+  /** Sends whose answer was lost that the Host went on to end. */
+  answerLostEnded: number
 }
 
 interface ChannelTurns {
@@ -209,8 +217,20 @@ export class Tally {
     else this.counts.capacity += 1
   }
 
+  private lost = 0
+
+  /** A submit whose answer never arrived: the Host may have refused it without the runner seeing. */
+  answerLost(): void {
+    this.lost += 1
+  }
+
   snapshot(): HostCounts {
     return { ...this.counts }
+  }
+
+  /** Sends so far whose answer was lost. */
+  unanswered(): number {
+    return this.lost
   }
 }
 
@@ -222,7 +242,8 @@ export interface TurnTrackerOptions {
 
 /** Matches `host-state://action`, `agent://message` and `transcript://live` frames to sends. */
 export class TurnTracker {
-  readonly stats: TrackerStats = { duplicateSettles: 0, lateSettles: 0 }
+  readonly stats: TrackerStats = { duplicateSettles: 0, lateSettles: 0, answerLostEnded: 0 }
+  private tracked = 0
   private readonly byAction = new Map<string, TrackedTurn>()
   private readonly channels = new Map<string, ChannelTurns>()
   private readonly sessions = new Map<string, string>()
@@ -243,7 +264,14 @@ export class TurnTracker {
     turn: TrackedTurn
     ended: Promise<void>
   } {
-    const tracked: TrackedTurn = { ...turn, textAtMs: [], timedOut: false }
+    const tracked: TrackedTurn = {
+      ...turn,
+      textAtMs: [],
+      timedOut: false,
+      seq: this.tracked++,
+      answerLost: false,
+      confirmed: false,
+    }
     this.byAction.set(turn.actionId, tracked)
     this.sessions.set(turn.sessionId, turn.channel)
     const channel = this.channels.get(turn.channel) ?? { open: [], running: null }
@@ -273,8 +301,39 @@ export class TurnTracker {
     if (turn && !turn.end) turn.timedOut = true
   }
 
+  /**
+   * The submit's answer was lost. The send stays tracked, because the Host
+   * may have taken it and will count its turn; until an event names its
+   * action it is kept out of its conversation's order, so a send the Host
+   * never saw cannot take another's turn.
+   */
+  answerLost(actionId: string): void {
+    const turn = this.byAction.get(actionId)
+    if (!turn || turn.end) return
+    turn.answerLost = true
+    if (turn.confirmed) return
+    const channel = this.channels.get(turn.channel)
+    if (!channel) return
+    channel.open = channel.open.filter((item) => item !== turn)
+    if (channel.running === turn) channel.running = null
+  }
+
+  private confirm(turn: TrackedTurn): void {
+    if (turn.confirmed) return
+    turn.confirmed = true
+    const channel = this.channels.get(turn.channel)
+    if (!turn.answerLost || turn.end || !channel || channel.open.includes(turn)) return
+    const at = channel.open.findIndex((item) => item.seq > turn.seq)
+    channel.open.splice(at === -1 ? channel.open.length : at, 0, turn)
+  }
+
   /** Admitted sends without an end. */
   open(): TrackedTurn[] {
+    return [...this.byAction.values()].filter((turn) => !turn.end && !turn.answerLost)
+  }
+
+  /** Every send still awaited, a lost answer's included: what the drain waits for. */
+  pending(): TrackedTurn[] {
     return [...this.byAction.values()].filter((turn) => !turn.end)
   }
 
@@ -294,6 +353,7 @@ export class TurnTracker {
       if (channel.running === turn) channel.running = null
     }
     if (turn.timedOut) this.stats.lateSettles += 1
+    if (turn.answerLost) this.stats.answerLostEnded += 1
     this.options.onEnd?.(turn, turn.timedOut)
     this.waiters.get(turn.actionId)?.()
     this.waiters.delete(turn.actionId)
@@ -313,6 +373,17 @@ export class TurnTracker {
     const channelName = typeof event.channel === "string" ? event.channel : ""
     const channel = this.channels.get(channelName)
     if (!mutation || !channel) return
+    // The action's own commit names it as its origin; queue and operation
+    // changes name it in the mutation.
+    for (const actionId of [
+      record(event.origin)?.actionId,
+      mutation.actionId,
+      record(mutation.message)?.actionId,
+      record(mutation.operation)?.actionId,
+    ]) {
+      const named = typeof actionId === "string" ? this.byAction.get(actionId) : undefined
+      if (named && named.channel === channelName) this.confirm(named)
+    }
     const byAction = () =>
       typeof mutation.actionId === "string" ? this.byAction.get(mutation.actionId) : undefined
     switch (mutation.kind) {
@@ -422,6 +493,10 @@ export class TurnTracker {
     const channel = this.channels.get(channelName)
     if (!value || !channel) return
     const operations = Array.isArray(value.operations) ? value.operations.map(record) : []
+    for (const turn of this.pending()) {
+      if (turn.channel !== channelName) continue
+      if (operations.some((item) => item?.actionId === turn.actionId)) this.confirm(turn)
+    }
     for (const turn of [...channel.open]) {
       const operation = operations.find((item) => item?.actionId === turn.actionId)
       if (!operation) continue

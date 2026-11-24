@@ -32,7 +32,7 @@
     "conversation": "per-turn",
     "promptBytes": 1024,
     "model": {
-      "provider": "openai",
+      "provider": "anthropic",
       "model": "load-stub"
     },
     "senders": [

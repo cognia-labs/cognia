@@ -41,6 +41,12 @@ export interface Settlement {
   lateSettles: number
   eventStreamReconnects: number
   resyncs: number
+  /** Sends whose answer never arrived (the connection broke). */
+  unansweredSends: number
+  /** Of those, the ones the Host went on to end. */
+  unansweredEnded: number
+  /** Each reconnect's time from the socket closing to the Host confirming the subscription again, ms. */
+  resumeMs: number[]
 }
 
 export interface CapacityTransport {
@@ -50,7 +56,7 @@ export interface CapacityTransport {
    * they arrive, late ones included.
    */
   send(sender: Sender, arrival: PlannedArrival, sentAtMs: number): Promise<SentTurn>
-  /** Admitted sends that have not ended yet. */
+  /** Sends that have not ended yet, a lost answer's included: what the drain waits for. */
   openTurns(): number
   /** Settlement facts so far; read once the drain is over. */
   settlement(): Settlement
@@ -107,12 +113,19 @@ export interface RunCapacityOptions {
   drainGraceMs: number
   toleranceShare: number
   toleranceAbsolute: number
+  /**
+   * The weak network: `enter(i)` shapes the link for stage `i` (stage 0's
+   * before the baseline reading, the others at their start), `leave()`
+   * clears it when the stages end, before the drain. Neither throws.
+   */
+  network?: { enter(stageIndex: number): Promise<void>; leave(): Promise<void> }
 }
 
 interface Reading {
   atMs: number
   host: HostReading
   runner: HostCounts
+  unanswered: number
 }
 
 /** The run-clock times at which each stage ends, from the first stage's start. */
@@ -170,9 +183,15 @@ export async function runCapacity(options: RunCapacityOptions): Promise<Capacity
   const pick = createSenderPicker(options.senders, scenario.seed)
   const read = async (): Promise<Reading> => {
     const host = await probe.read()
-    return { atMs: clock.now(), host, runner: transport.tally.snapshot() }
+    return {
+      atMs: clock.now(),
+      host,
+      runner: transport.tally.snapshot(),
+      unanswered: transport.tally.unanswered(),
+    }
   }
 
+  await options.network?.enter(0)
   const baseline = await read()
   const originMs = clock.now()
   const ends = stageEnds(scenario, originMs)
@@ -207,6 +226,20 @@ export async function runCapacity(options: RunCapacityOptions): Promise<Capacity
     }
   })()
 
+  const shaping = (async () => {
+    if (!options.network) return
+    let start = originMs
+    for (const [index, stage] of scenario.stages.entries()) {
+      if (index > 0) {
+        await clock.sleepUntil(start)
+        await options.network.enter(index)
+      }
+      start += stage.durationMs
+    }
+    await clock.sleepUntil(start)
+    await options.network.leave()
+  })()
+
   const stages = await runArrivals<SentTurn>({
     arrivals: arrivals(),
     stageCount: scenario.stages.length,
@@ -225,7 +258,7 @@ export async function runCapacity(options: RunCapacityOptions): Promise<Capacity
       }
     },
   })
-  await sampling
+  await Promise.all([sampling, shaping])
 
   // The drain: admitted turns past their timeout may still end, late.
   if (transport.openTurns() > 0 && options.drainGraceMs > 0) {
@@ -246,6 +279,7 @@ export async function runCapacity(options: RunCapacityOptions): Promise<Capacity
       toMs: Math.max(0, to.atMs - originMs),
       runner: countsDelta(to.runner, from.runner),
       host: from.host.ok && to.host.ok ? countsDelta(to.host.counts, from.host.counts) : null,
+      unanswered: to.unanswered - from.unanswered,
       ...(hostError === undefined ? {} : { hostError }),
       toleranceShare: options.toleranceShare,
       toleranceAbsolute,

@@ -251,6 +251,75 @@ the browser test. None are part of the production topology. The test
 configuration is isolated in `playwright.web-headless.config.ts`; it is not
 part of the mock-backed default Playwright suite.
 
+## Load runs (`compose.load.yaml`)
+
+The `load` profile is the local rig of the Host capacity runner
+(`scripts/load/host-capacity/run.ts`, ADR-0259 §11). Its services are not part
+of the production topology and publish only on loopback:
+
+| Service              | Host port                 | What it is                                                                                      |
+| -------------------- | ------------------------- | ----------------------------------------------------------------------------------------------- |
+| `toxiproxy`          | 8474 (API), 27990 (proxy) | the weak network between the runner's devices and the Host                                      |
+| `cadvisor`           | 8088                      | each container's CPU and memory, scraped by Prometheus                                          |
+| `load-provider-stub` | none                      | the Host's model provider: the fixture model at the scenario's latency profile, faults and seed |
+
+The stub runs `scripts/load/provider-stub.ts` in the cognia-server image, which
+already carries Node, with this checkout mounted read-only at `/repo`; it has no
+image of its own. `LOAD_SCENARIO` names the scenario it serves and must be the
+runner's `--scenario`: restart `load-provider-stub` after changing it. The
+owner Host's built-in chat reaches the stub through `ANTHROPIC_BASE_URL`, and
+the overlay replaces any `ANTHROPIC_API_KEY` from `.env` with a dummy, so a load
+run never spends a real key.
+
+Prometheus loads every `prometheus/scrape.d/*.yml`. The overlay mounts
+`load.yml` there, which adds the `toxiproxy` and `cadvisor` jobs; without the
+overlay the glob matches nothing and Prometheus scrapes only the Host.
+
+An owner run (a single-user Host):
+
+```bash
+./metrics-operator-token.sh
+LOAD_SCENARIO=host-weak-network docker compose -f docker-compose.yml -f compose.load.yaml \
+  --profile server --profile observability --profile load up -d --wait
+cd ../..
+node scripts/load/host-capacity/run.ts --scenario host-weak-network --build-profile release \
+  --insecure --provider-stub scenario \
+  --exec "docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/compose.load.yaml --profile server exec -T cognia-server" \
+  --metrics-token-file deploy/compose/secrets/metrics-operator-token \
+  --toxiproxy http://127.0.0.1:8474 \
+  --prometheus-url http://127.0.0.1:9090 --container '.*cognia-server-1'
+```
+
+A scenario with a `network` block, such as `host-weak-network`, needs
+`--toxiproxy`. The runner creates the proxy (`--proxy-name`, `--proxy-listen`,
+`--proxy-upstream`) and sends pairing, device RPC and event streams through
+`--proxy-url`, while it reads `/healthz` and `/metrics` directly. Each stage's
+toxics go on when the stage starts (the first stage's before the baseline
+reading). They all come off when the stages end, so the drain measures
+recovery, and again when the run stops early. Toxiproxy refusing a toxic makes
+the run invalid and is recorded under `host.network.problems`. A toxic acting on
+a share of connections picks them from `LOAD_TOXIPROXY_SEED`. Only the HTTPS RPC
+and WebSocket paths are shaped; the WebRTC path is the residual risk ADR-0259
+§11 records.
+
+A persons run (the multi-tenant Host of the web-headless e2e overlay) layers
+`compose.load.persons.yaml` last. It mounts the stub's provider profile at
+`/fixture/load-provider-profiles.json`. Import it with
+`cognia-server profiles import` and restart `cognia-server-cloud`. The import
+replaces the Host's provider profiles, so import
+`/fixture/persons-provider-profiles.json` again before the compose smoke's
+persons tier. Seed the org and its people as for that tier, then run with
+`--persons`, `--org-owner` and any `$COGNIA_LOAD_ORG_KEY` (the stub takes every
+key), and with `--proxy-upstream cognia-server-cloud:27890`.
+
+`TOXIPROXY_API_PORT`, `LOAD_PROXY_PORT` and `CADVISOR_PORT` move the host
+ports. `TOXIPROXY_IMAGE` and `CADVISOR_IMAGE` are pinned by digest, because a
+load run is compared with earlier runs and what proxies and measures it must
+not move under it. cAdvisor runs privileged and reads the Docker daemon's
+state, so keep it on a load rig. `pnpm scripts:test:load` checks what
+`docker compose config` resolves the overlays to, when the Docker CLI is
+installed.
+
 ## T2 — split execution plane (`docker-compose.t2.yml`)
 
 The T2 override moves external agents out of the main container into

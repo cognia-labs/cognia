@@ -25,6 +25,13 @@
  * Against anything else, say `--provider-stub other` and read the numbers as
  * that provider's.
  *
+ * A scenario with a `network` profile runs through Toxiproxy (`--toxiproxy`,
+ * the load compose profile's): the devices' RPC and event sockets go to the
+ * proxy's listener (`--proxy-url`), which forwards to the Host
+ * (`--proxy-upstream`), and each stage's toxics are set at its start and
+ * cleared when the stages end. `/healthz` and `/metrics` are always read from
+ * `--url`, past the proxy, so the cross-check never sees the weak network.
+ *
  * Exit status: 0 for a valid run, 2 for an invalid one, 1 when the run could
  * not be made.
  */
@@ -59,6 +66,7 @@ import {
   type LoadDevice,
 } from "./host-transport.ts"
 import { containerUsage, hostCountsOf, hostGaugesOf, scrapeMetrics } from "./metrics.ts"
+import { NetworkController, ToxiproxyClient } from "./network.ts"
 import type { HostProbe } from "./orchestrate.ts"
 import { runCapacity } from "./orchestrate.ts"
 import { expandSenders } from "./senders.ts"
@@ -86,6 +94,12 @@ const USAGE = `usage: node scripts/load/host-capacity/run.ts --scenario <name|fi
   --sample-ms <ms>            gauge sampling period (default 5000)
   --drain-ms <ms>             how long the drain waits for late ends (default 30000)
   --tolerance-absolute <n>    cross-check slack in a stage window (default 3)
+  --toxiproxy <url>           route the devices through Toxiproxy's API at <url> (required by a network profile)
+  --toxiproxy-token-file <p>  TOXIPROXY_AUTH_TOKEN, when the server requires one
+  --proxy-name <name>         the proxy (default cognia-host)
+  --proxy-listen <host:port>  where Toxiproxy listens, in its container (default 0.0.0.0:27990)
+  --proxy-upstream <h:port>   the Host as Toxiproxy reaches it (default cognia-server:27890)
+  --proxy-url <url>           the proxy's listener as the runner reaches it (default https://localhost:27990)
   --out <dir>                 output directory (default .cache/load/<run-id>)`
 
 function fail(message: string): never {
@@ -130,8 +144,8 @@ async function serverIdentity(
   }
 }
 
-async function main(): Promise<number> {
-  const { values } = parseArgs({
+function parseCli() {
+  return parseArgs({
     options: {
       scenario: { type: "string" },
       url: { type: "string" },
@@ -154,9 +168,19 @@ async function main(): Promise<number> {
       "drain-ms": { type: "string", default: "30000" },
       "tolerance-absolute": { type: "string", default: "3" },
       out: { type: "string" },
+      toxiproxy: { type: "string" },
+      "toxiproxy-token-file": { type: "string" },
+      "proxy-name": { type: "string", default: "cognia-host" },
+      "proxy-listen": { type: "string", default: "0.0.0.0:27990" },
+      "proxy-upstream": { type: "string", default: "cognia-server:27890" },
+      "proxy-url": { type: "string", default: "https://localhost:27990" },
       help: { type: "boolean", default: false },
     },
   })
+}
+
+async function main(): Promise<number> {
+  const { values } = parseCli()
   if (values.help) {
     console.log(USAGE)
     return 0
@@ -179,9 +203,9 @@ async function main(): Promise<number> {
     if (!Number.isInteger(value) || value < 0) fail(`--${name} must be a whole number ≥ 0`)
     return value
   }
-  const sampleEveryMs = numberOf("sample-ms")
-  const drainGraceMs = numberOf("drain-ms")
-  const toleranceAbsolute = numberOf("tolerance-absolute")
+  numberOf("sample-ms")
+  numberOf("drain-ms")
+  numberOf("tolerance-absolute")
 
   const loaded = loadScenario(scenarioFile(values.scenario))
   const workload = loaded.scenario.workload
@@ -191,19 +215,81 @@ async function main(): Promise<number> {
     )
   }
   const scenario = loaded.scenario as Scenario & { workload: HostChatTurnWorkload }
+  if (scenario.network && !values.toxiproxy) {
+    fail(`${scenario.name} shapes the network: run it through Toxiproxy (--toxiproxy)`)
+  }
   if (values.insecure) process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"
   const url = (values.url ?? process.env.COGNIA_LOAD_HOST_URL ?? "https://localhost:27890").replace(
     /\/+$/,
     ""
   )
   const server = await serverIdentity(url)
+  // Where the devices talk to the Host: through the proxy when there is one.
+  const trafficUrl = values.toxiproxy ? values["proxy-url"].replace(/\/+$/, "") : url
+  const clock = realClock()
+  const network = values.toxiproxy
+    ? new NetworkController({
+        client: new ToxiproxyClient({
+          apiUrl: values.toxiproxy,
+          ...(values["toxiproxy-token-file"]
+            ? { token: readFileSync(values["toxiproxy-token-file"], "utf8").trim() }
+            : {}),
+        }),
+        proxy: {
+          name: values["proxy-name"],
+          listen: values["proxy-listen"],
+          upstream: values["proxy-upstream"],
+        },
+        network: scenario.network ?? { toxics: [] },
+        stages: scenario.stages,
+        now: () => clock.now(),
+      })
+    : null
+  if (network) {
+    try {
+      await network.prepare()
+    } catch (error) {
+      fail(
+        `Toxiproxy at ${values.toxiproxy} could not set up the proxy: ${(error as Error).message}`
+      )
+    }
+  }
+  try {
+    return await runWith({ values, scenario, loaded, url, trafficUrl, server, clock, network })
+  } finally {
+    // Never leave a toxic on the link, whatever stage the run stopped in.
+    await network?.clear().catch((error: Error) => {
+      console.error(`[host-capacity] clearing the proxy's toxics failed: ${error.message}`)
+    })
+  }
+}
+
+interface RunInputs {
+  values: ReturnType<typeof parseCli>["values"]
+  scenario: Scenario & { workload: HostChatTurnWorkload }
+  loaded: ReturnType<typeof loadScenario>
+  url: string
+  trafficUrl: string
+  server: { version: string | null; catalogHash: string | null }
+  clock: ReturnType<typeof realClock>
+  network: NetworkController | null
+}
+
+async function runWith(inputs: RunInputs): Promise<number> {
+  const { values, scenario, loaded, url, trafficUrl, server, clock, network } = inputs
+  const workload = scenario.workload
+  const buildProfile = values["build-profile"] as "dev" | "release"
+  const providerStub = values["provider-stub"] as "scenario" | "other"
+  const sampleEveryMs = Number(values["sample-ms"])
+  const drainGraceMs = Number(values["drain-ms"])
+  const toleranceAbsolute = Number(values["tolerance-absolute"])
   const senders = expandSenders(workload)
   const startedAt = new Date()
   const runId = runIdOf(scenario, startedAt)
   const clientId = `load-${runId}`
 
   console.log(
-    `[host-capacity] ${scenario.name}: pairing ${senders.length} ${workload.mode} senders on ${url}`
+    `[host-capacity] ${scenario.name}: pairing ${senders.length} ${workload.mode} senders on ${trafficUrl}`
   )
   const devices: LoadDevice[] = []
   if (workload.mode === "owner") {
@@ -212,7 +298,7 @@ async function main(): Promise<number> {
     )
     const respondToConsent = consentResponder(exec, values["internal-url"])
     for (const sender of senders) {
-      const session = await pairOwnerDevice({ url, exec, name: `load-${sender.name}` })
+      const session = await pairOwnerDevice({ url: trafficUrl, exec, name: `load-${sender.name}` })
       const lease = createLeaseKeeper({ session, respondToConsent })
       await lease()
       devices.push({
@@ -234,7 +320,7 @@ async function main(): Promise<number> {
     for (const [index, sender] of senders.entries()) {
       const person = people[index]
       const session = await pairPersonDevice({
-        url,
+        url: trafficUrl,
         tokenUrl: values["token-url"],
         logtoOrg: values["logto-org"],
         person,
@@ -253,7 +339,7 @@ async function main(): Promise<number> {
       const ownerDevice =
         devices.find((device) => people[device.sender.index] === owner)?.session ??
         (await pairPersonDevice({
-          url,
+          url: trafficUrl,
           tokenUrl: values["token-url"],
           logtoOrg: values["logto-org"],
           person: owner,
@@ -269,9 +355,8 @@ async function main(): Promise<number> {
   }
   if (workload.conversation === "per-sender") await createConversations(devices, runId, workload)
 
-  const clock = realClock()
   const transport = new HostTransport({ scenario, devices, clock, runId })
-  await transport.openStreams(url)
+  await transport.openStreams(trafficUrl)
 
   const metricsUrl = values["metrics-url"] ?? `${url}/metrics`
   const token = values["metrics-token-file"]
@@ -311,6 +396,9 @@ async function main(): Promise<number> {
     drainGraceMs,
     toleranceShare: CROSS_CHECK_TOLERANCE_SHARE,
     toleranceAbsolute,
+    ...(network
+      ? { network: { enter: (index) => network.enter(index), leave: () => network.leave() } }
+      : {}),
   })
   transport.close()
 
@@ -327,6 +415,7 @@ async function main(): Promise<number> {
     server,
     toleranceShare: CROSS_CHECK_TOLERANCE_SHARE,
     toleranceAbsolute,
+    network: network?.report() ?? null,
   })
   if (!validateReportShape(report)) {
     fail(

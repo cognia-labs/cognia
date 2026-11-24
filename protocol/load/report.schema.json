@@ -116,7 +116,8 @@
         "crossCheck",
         "refusals",
         "stages",
-        "settlement"
+        "settlement",
+        "network"
       ],
       "properties": {
         "url": { "type": "string" },
@@ -194,7 +195,16 @@
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["name", "fromMs", "toMs", "runner", "host", "agrees", "problems"],
+                "required": [
+                  "name",
+                  "fromMs",
+                  "toMs",
+                  "runner",
+                  "host",
+                  "unansweredSends",
+                  "agrees",
+                  "problems"
+                ],
                 "properties": {
                   "name": { "type": "string" },
                   "fromMs": { "type": "number", "minimum": 0 },
@@ -203,6 +213,10 @@
                   "host": {
                     "description": "null when the Host's metrics could not be read for the window.",
                     "oneOf": [{ "$ref": "#/$defs/hostCounts" }, { "type": "null" }]
+                  },
+                  "unansweredSends": {
+                    "description": "Sends in the window whose answer never arrived. Each may be a refusal only the Host saw, so the Host may count that many more refusals.",
+                    "$ref": "#/$defs/count"
                   },
                   "agrees": { "type": "boolean" },
                   "problems": { "type": "array", "items": { "type": "string" } }
@@ -286,7 +300,10 @@
             "lostAfterAdmission",
             "lateSettles",
             "eventStreamReconnects",
-            "resyncs"
+            "resyncs",
+            "unansweredSends",
+            "unansweredEnded",
+            "resumeUs"
           ],
           "properties": {
             "duplicateSettles": {
@@ -305,8 +322,70 @@
             "resyncs": {
               "description": "Reconnects the Host could not replay from the last frame; the pending turns were read back from snapshots.",
               "$ref": "#/$defs/count"
+            },
+            "unansweredSends": {
+              "description": "Sends whose answer never arrived because the connection broke. Each stays tracked: the Host may have taken it.",
+              "$ref": "#/$defs/count"
+            },
+            "unansweredEnded": {
+              "description": "Of those, the ones the Host went on to end, counted with the runner's ends.",
+              "$ref": "#/$defs/count"
+            },
+            "resumeUs": {
+              "description": "Each event-stream reconnect: the socket closing to the Host confirming the subscription again (§12, time to resume).",
+              "$ref": "#/$defs/latencyOrNull"
             }
           }
+        },
+        "network": {
+          "description": "The weak network the scenario asked for and what the runner did to the proxy; null when the run went to the Host directly.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["toxiproxy", "proxy", "stages", "problems"],
+              "properties": {
+                "toxiproxy": { "description": "The Toxiproxy API.", "type": "string" },
+                "proxy": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["name", "listen", "upstream"],
+                  "properties": {
+                    "name": { "type": "string" },
+                    "listen": { "type": "string" },
+                    "upstream": { "type": "string" }
+                  }
+                },
+                "stages": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "toxics", "appliedLagMs"],
+                    "properties": {
+                      "name": { "type": "string" },
+                      "toxics": {
+                        "description": "The toxics meant to act in the stage.",
+                        "type": "array",
+                        "items": { "type": "string" }
+                      },
+                      "appliedLagMs": {
+                        "description": "How long after the stage began its changes were done; null when one failed.",
+                        "type": ["number", "null"],
+                        "minimum": 0
+                      }
+                    }
+                  }
+                },
+                "problems": {
+                  "description": "Each change to the proxy that failed. Any makes the run invalid.",
+                  "type": "array",
+                  "items": { "type": "string" }
+                }
+              }
+            }
+          ]
         }
       }
     },

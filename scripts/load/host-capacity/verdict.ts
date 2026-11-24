@@ -14,6 +14,8 @@ export interface CrossCheckWindow {
   toMs: number
   runner: HostCounts
   host: HostCounts | null
+  /** Sends in the window whose answer never arrived; each may be a refusal only the Host saw. */
+  unansweredSends: number
   agrees: boolean
   problems: string[]
 }
@@ -30,6 +32,8 @@ export interface CrossCheckInput {
   toleranceShare: number
   /** The slack a stage window allows for turns that settled at its boundary; 0 for the drain and the run. */
   toleranceAbsolute: number
+  /** Sends whose answer was lost in the window (default 0). */
+  unanswered?: number
 }
 
 const LABELS: Record<keyof HostCounts, string> = {
@@ -62,9 +66,13 @@ export function crossCheckWindow(input: CrossCheckInput): CrossCheckWindow {
         input.toleranceShare * Math.max(runner, host),
         input.toleranceAbsolute
       )
-      if (Math.abs(runner - host) > allowed) {
+      // A refusal whose answer was lost is counted by the Host alone, so the
+      // Host may count that many more, never fewer.
+      const unseen = field === "rateLimited" || field === "capacity" ? (input.unanswered ?? 0) : 0
+      if (host - runner > allowed + unseen || runner - host > allowed) {
+        const extra = unseen > 0 && host > runner ? `, plus ${unseen} unanswered sends` : ""
         problems.push(
-          `${LABELS[field]}: the runner saw ${runner}, the Host counted ${host} (allowed difference ${Number(allowed.toFixed(2))})`
+          `${LABELS[field]}: the runner saw ${runner}, the Host counted ${host} (allowed difference ${Number(allowed.toFixed(2))}${extra})`
         )
       }
     }
@@ -75,6 +83,7 @@ export function crossCheckWindow(input: CrossCheckInput): CrossCheckWindow {
     toMs: input.toMs,
     runner: input.runner,
     host: input.host,
+    unansweredSends: input.unanswered ?? 0,
     agrees: problems.length === 0,
     problems,
   }

@@ -143,7 +143,7 @@ fn write_scenario(dir: &Path, value: &Value) -> PathBuf {
 fn unknown_fields_duplicate_stages_and_missing_profiles_are_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut extra = quick_scenario();
-    extra["network"] = json!({});
+    extra["burst"] = json!({});
     let error = load_scenario(&write_scenario(dir.path(), &extra), &protocol_load_dir())
         .err()
         .expect("unknown field refused");
@@ -173,6 +173,52 @@ fn unknown_fields_duplicate_stages_and_missing_profiles_are_refused() {
         error.contains("provider profile \"not-there\" does not exist"),
         "{error}"
     );
+}
+
+#[test]
+fn a_network_profile_names_unique_toxics_and_real_stages_and_only_on_a_host() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let weak = || -> serde_json::Value {
+        serde_json::from_str(
+            &std::fs::read_to_string(protocol_load_dir().join("scenarios/host-weak-network.json"))
+                .expect("read host-weak-network"),
+        )
+        .expect("parse host-weak-network")
+    };
+    let loaded = load_scenario(&write_scenario(dir.path(), &weak()), &protocol_load_dir())
+        .expect("host-weak-network loads");
+    let network = loaded.scenario.network.expect("a network profile");
+    assert_eq!(network.toxics.len(), 5);
+    assert_eq!(network.toxics[2].stages(), ["slow-link".to_string()]);
+
+    let mut twice = weak();
+    twice["network"]["toxics"][1]["name"] = twice["network"]["toxics"][0]["name"].clone();
+    twice["network"]["toxics"][2]["stages"] = json!(["nowhere"]);
+    let error = load_scenario(&write_scenario(dir.path(), &twice), &protocol_load_dir())
+        .err()
+        .expect("duplicate toxic refused");
+    assert!(
+        error.contains("toxic \"slow-up\" is named twice"),
+        "{error}"
+    );
+    assert!(
+        error.contains("toxic \"narrow\" names no stage \"nowhere\""),
+        "{error}"
+    );
+
+    let mut crossed = weak();
+    crossed["network"]["toxics"][2]["latencyMs"] = json!(5);
+    let error = load_scenario(&write_scenario(dir.path(), &crossed), &protocol_load_dir())
+        .err()
+        .expect("another kind's attribute refused");
+    assert!(error.contains("unknown field"), "{error}");
+
+    let mut gateway = quick_scenario();
+    gateway["network"] = weak()["network"].clone();
+    let error = load_scenario(&write_scenario(dir.path(), &gateway), &protocol_load_dir())
+        .err()
+        .expect("a gateway scenario with a network refused");
+    assert!(error.contains("no network to shape"), "{error}");
 }
 
 // ---- arrival math --------------------------------------------------------------

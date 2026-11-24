@@ -1,0 +1,13 @@
+# The load profile's scrape jobs (compose.load.yaml mounts this file). Every
+# 5 s: the runner reads cAdvisor's CPU as a rate over 30 s, which needs
+# several samples in the window.
+scrape_configs:
+  - job_name: toxiproxy
+    scrape_interval: 5s
+    static_configs:
+      - targets: ["toxiproxy:8474"]
+
+  - job_name: cadvisor
+    scrape_interval: 5s
+    static_configs:
+      - targets: ["cadvisor:8080"]

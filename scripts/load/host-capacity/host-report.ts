@@ -25,7 +25,8 @@ import {
   type Window,
 } from "../lib/report.ts"
 import type { HostChatTurnWorkload, ProviderProfile, Scenario } from "../lib/scenario.ts"
-import type { ArrivalResult, CapacityRun, Settlement } from "./orchestrate.ts"
+import type { NetworkReport, ProxySpec } from "./network.ts"
+import type { ArrivalResult, CapacityRun } from "./orchestrate.ts"
 import {
   crossCheckInvalidReasons,
   fairnessOf,
@@ -73,7 +74,22 @@ export interface HostSection {
     latencyUs: Latency | null
   }
   stages: HostStageGauges[]
-  settlement: Settlement
+  settlement: {
+    duplicateSettles: number
+    lostAfterAdmission: number
+    lateSettles: number
+    eventStreamReconnects: number
+    resyncs: number
+    unansweredSends: number
+    unansweredEnded: number
+    resumeUs: Latency | null
+  }
+  network: {
+    toxiproxy: string
+    proxy: ProxySpec
+    stages: Array<{ name: string; toxics: string[]; appliedLagMs: number | null }>
+    problems: string[]
+  } | null
 }
 
 export interface HostCapacityReport {
@@ -111,6 +127,8 @@ export interface ReportMeta {
   server: { version: string | null; catalogHash: string | null }
   toleranceShare: number
   toleranceAbsolute: number
+  /** What the network controller did, when the run went through Toxiproxy. */
+  network?: NetworkReport | null
   /** Injected by tests; the machine's own identity otherwise. */
   environment?: Environment
 }
@@ -263,9 +281,11 @@ export function buildHostReport(
     })),
     scenario.workload.senders.map((group) => group.group)
   )
+  const network = networkOf(run, scenario, meta.network ?? null)
   const invalidReasons = [
     ...generatorInvalidReasons(scenario, total),
     ...crossCheckInvalidReasons(run.windows),
+    ...(network?.problems ?? []).map((problem) => `network profile: ${problem}`),
   ]
   return {
     scenario,
@@ -299,9 +319,37 @@ export function buildHostReport(
       },
       refusals: refusalsOf(run),
       stages: gaugesOf(run, scenario),
-      settlement: run.settlement,
+      settlement: settlementOf(run),
+      network,
     },
   }
+}
+
+function settlementOf(run: CapacityRun): HostSection["settlement"] {
+  const { resumeMs, ...counts } = run.settlement
+  const resume = new LatencyRecorder()
+  for (const ms of resumeMs) resume.recordMs(ms)
+  return { ...counts, resumeUs: resume.summaryOrNull() }
+}
+
+/** The network section, with each stage's lag from its planned start on the run clock. */
+function networkOf(
+  run: CapacityRun,
+  scenario: Scenario,
+  report: NetworkReport | null
+): HostSection["network"] {
+  if (!report) return null
+  let start = run.originMs
+  const stages = report.stages.map((stage, index) => {
+    const at = start
+    start += scenario.stages[index]?.durationMs ?? 0
+    return {
+      name: stage.name,
+      toxics: stage.toxics,
+      appliedLagMs: stage.appliedAtMs === null ? null : Math.max(0, stage.appliedAtMs - at),
+    }
+  })
+  return { toxiproxy: report.toxiproxy, proxy: report.proxy, stages, problems: report.problems }
 }
 
 function ms(latency: Latency | null, key: "p50" | "p95" | "p99"): string {
@@ -386,9 +434,28 @@ export function renderSummary(report: HostCapacityReport): string {
         .map(([status, count]) => `${status} × ${count}`)
         .join(", ") || "none"
     }.`,
-    `- Settlement: ${host.settlement.duplicateSettles} duplicate ends, ${host.settlement.lostAfterAdmission} admitted turns that never ended, ${host.settlement.lateSettles} late ends, ${host.settlement.eventStreamReconnects} event-stream reconnects (${host.settlement.resyncs} needed a resync).`,
+    `- Settlement: ${host.settlement.duplicateSettles} duplicate ends, ${host.settlement.lostAfterAdmission} admitted turns that never ended, ${host.settlement.lateSettles} late ends, ${host.settlement.eventStreamReconnects} event-stream reconnects (${host.settlement.resyncs} needed a resync), resumed in p95 ${ms(host.settlement.resumeUs, "p95")}.`,
+    `- Unanswered sends (the connection broke before the answer): ${host.settlement.unansweredSends}, of which the Host went on to end ${host.settlement.unansweredEnded}.`,
     ""
   )
+
+  if (host.network) {
+    lines.push(
+      "## Network",
+      "",
+      `Toxiproxy ${host.network.toxiproxy}, proxy ${host.network.proxy.name} (${host.network.proxy.listen} → ${host.network.proxy.upstream}).`,
+      "",
+      "| Stage | Toxics | Applied after |",
+      "| --- | --- | ---: |"
+    )
+    for (const stage of host.network.stages) {
+      lines.push(
+        `| ${stage.name} | ${stage.toxics.join(", ") || "none"} | ${stage.appliedLagMs === null ? "failed" : `${stage.appliedLagMs.toFixed(0)} ms`} |`
+      )
+    }
+    for (const problem of host.network.problems) lines.push("", `- ${problem}`)
+    lines.push("")
+  }
 
   lines.push(
     "## Fairness (judged stages)",

@@ -1,0 +1,126 @@
+# Load profile (ADR-0259 §11): what the Host capacity runner
+# (scripts/load/host-capacity/) needs around a Host on the local rig.
+#
+#   toxiproxy           the weak network: the runner's devices reach the Host
+#                       through it (127.0.0.1:27990 → cognia-server:27890), and
+#                       the runner sets each stage's toxics through its API
+#                       (127.0.0.1:8474). /healthz and /metrics are read past it.
+#   cadvisor            each container's CPU and memory, for Prometheus.
+#   load-provider-stub  the Host's provider: the fixture model answering at the
+#                       scenario's provider profile, with its faults and seed
+#                       (scripts/load/provider-stub.ts). It runs in the
+#                       cognia-server image, which already carries Node, with
+#                       this checkout mounted read-only.
+#
+# Owner runs (a single-user Host):
+#
+#   ./metrics-operator-token.sh          # once: the /metrics bearer
+#   LOAD_SCENARIO=host-quick docker compose -f docker-compose.yml -f compose.load.yaml \
+#     --profile server --profile observability --profile load up -d --wait
+#   node scripts/load/host-capacity/run.ts --scenario host-quick --build-profile release \
+#     --insecure --provider-stub scenario \
+#     --exec "docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/compose.load.yaml --profile server exec -T cognia-server" \
+#     --metrics-token-file deploy/compose/secrets/metrics-operator-token \
+#     --toxiproxy http://127.0.0.1:8474 \
+#     --prometheus-url http://127.0.0.1:9090 --container '.*cognia-server-1'
+#
+# LOAD_SCENARIO must name the scenario the runner runs: the stub draws its
+# latencies and faults from it. Restart load-provider-stub after changing it.
+# Persons runs (a multi-tenant Host) add compose.load.persons.yaml; see
+# README.md § "Load runs".
+#
+# The images are pinned by digest: a load run is compared with earlier runs,
+# so what proxies and measures it must not move under it. cAdvisor reads the
+# Docker daemon's state and runs privileged; it belongs on a load rig only.
+services:
+  toxiproxy:
+    profiles: [load]
+    image: ${TOXIPROXY_IMAGE:-ghcr.io/shopify/toxiproxy:2.13.0@sha256:5d3dae09bc185dcc5ff6cf43abf6062a4a720aff0c4306a471e773acdcd107aa}
+    # A fixed seed: a toxic acting on a share of connections picks the same
+    # ones again for the same order of connections.
+    command:
+      [
+        "-host=0.0.0.0",
+        "-port=8474",
+        "-proxy-metrics",
+        "-runtime-metrics",
+        "-seed=${LOAD_TOXIPROXY_SEED:-1}",
+      ]
+    ports:
+      # The API creates proxies to arbitrary upstreams: loopback only.
+      - "127.0.0.1:${TOXIPROXY_API_PORT:-8474}:8474"
+      - "127.0.0.1:${LOAD_PROXY_PORT:-27990}:27990"
+    healthcheck:
+      test: ["CMD", "/toxiproxy-cli", "list"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 2s
+    restart: unless-stopped
+
+  cadvisor:
+    profiles: [load]
+    image: ${CADVISOR_IMAGE:-ghcr.io/google/cadvisor:v0.61.1@sha256:4929b70e82079d001d0028b85d6a4dd25ad4666b719455c9542b983489963916}
+    command:
+      [
+        "-docker_only=true",
+        "-housekeeping_interval=5s",
+        "-store_container_labels=false",
+        "-whitelisted_container_labels=com.docker.compose.project,com.docker.compose.service",
+      ]
+    privileged: true
+    devices:
+      - /dev/kmsg
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    ports:
+      - "127.0.0.1:${CADVISOR_PORT:-8088}:8080"
+    restart: unless-stopped
+
+  load-provider-stub:
+    profiles: [load]
+    image: ${COGNIA_SERVER_IMAGE:-ghcr.io/cognia-labs/cognia-server:latest-full}
+    entrypoint:
+      [
+        "node",
+        "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON",
+        "/repo/scripts/load/provider-stub.ts",
+      ]
+    command: ["--port", "4030"]
+    environment:
+      LOAD_SCENARIO: ${LOAD_SCENARIO:-host-quick}
+    volumes:
+      - ../../:/repo:ro
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4030/healthz').then(r=>process.exit(r.status===204?0:1),()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped
+
+  # The owner Host's built-in chat runs through the Claude Agent SDK, which
+  # reads its provider from these.
+  cognia-server:
+    depends_on:
+      load-provider-stub:
+        condition: service_healthy
+        required: false
+    environment:
+      ANTHROPIC_BASE_URL: http://load-provider-stub:4030
+      ANTHROPIC_API_KEY: load-stub-key
+
+  prometheus:
+    volumes:
+      # prometheus.yml reads every file in scrape.d/ (scrape_config_files).
+      - ./prometheus/scrape.d/load.yml:/etc/prometheus/scrape.d/load.yml:ro

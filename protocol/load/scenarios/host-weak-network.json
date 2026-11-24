@@ -1,0 +1,130 @@
+{
+  "$schema": "../scenario.schema.json",
+  "name": "host-weak-network",
+  "description": "Owner turns at a steady rate while the link to the Host is slowed, reset and stalled in turn, then recovers: every device must reconnect and resume with no turn lost or counted twice (ADR-0259 §12), and the report gives the time to resume. Needs the load compose profile's Toxiproxy.",
+  "seed": 24,
+  "arrival": {
+    "process": "poisson"
+  },
+  "maxInFlight": 512,
+  "requestTimeoutMs": 120000,
+  "validity": {
+    "maxDroppedShare": 0.01,
+    "maxSendLagP99Ms": 50
+  },
+  "goodput": {
+    "maxFirstTextMs": 4000,
+    "maxCompletionMs": 40000
+  },
+  "provider": {
+    "profile": "synthetic-chat",
+    "faults": {
+      "rateLimitShare": 0,
+      "serverErrorShare": 0,
+      "cutShare": 0,
+      "stallShare": 0,
+      "retryAfterSeconds": 1
+    }
+  },
+  "workload": {
+    "kind": "host-chat-turn",
+    "mode": "owner",
+    "conversation": "per-turn",
+    "promptBytes": 512,
+    "model": {
+      "provider": "anthropic",
+      "model": "load-stub"
+    },
+    "senders": [
+      {
+        "group": "devices",
+        "count": 4,
+        "weight": 1
+      }
+    ]
+  },
+  "network": {
+    "toxics": [
+      {
+        "name": "slow-up",
+        "kind": "latency",
+        "stream": "upstream",
+        "toxicity": 1,
+        "stages": ["slow-link"],
+        "latencyMs": 250,
+        "jitterMs": 50
+      },
+      {
+        "name": "slow-down",
+        "kind": "latency",
+        "stream": "downstream",
+        "toxicity": 1,
+        "stages": ["slow-link"],
+        "latencyMs": 250,
+        "jitterMs": 50
+      },
+      {
+        "name": "narrow",
+        "kind": "bandwidth",
+        "stream": "downstream",
+        "toxicity": 1,
+        "stages": ["slow-link"],
+        "rateKBps": 128
+      },
+      {
+        "name": "resets",
+        "kind": "reset",
+        "stream": "downstream",
+        "toxicity": 0.3,
+        "stages": ["resets"],
+        "afterMs": 10000
+      },
+      {
+        "name": "stalls",
+        "kind": "timeout",
+        "stream": "downstream",
+        "toxicity": 0.1,
+        "stages": ["stalls"],
+        "afterMs": 15000
+      }
+    ]
+  },
+  "stages": [
+    {
+      "name": "warmup",
+      "durationMs": 120000,
+      "ratePerSecond": 0.5,
+      "judged": false
+    },
+    {
+      "name": "baseline",
+      "durationMs": 180000,
+      "ratePerSecond": 1,
+      "judged": true
+    },
+    {
+      "name": "slow-link",
+      "durationMs": 300000,
+      "ratePerSecond": 1,
+      "judged": true
+    },
+    {
+      "name": "resets",
+      "durationMs": 300000,
+      "ratePerSecond": 1,
+      "judged": true
+    },
+    {
+      "name": "stalls",
+      "durationMs": 300000,
+      "ratePerSecond": 1,
+      "judged": true
+    },
+    {
+      "name": "recovery",
+      "durationMs": 300000,
+      "ratePerSecond": 1,
+      "judged": true
+    }
+  ]
+}

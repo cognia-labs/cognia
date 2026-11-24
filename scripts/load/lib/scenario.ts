@@ -3,9 +3,9 @@
  *
  * The JSON Schemas under `protocol/load/` are the contract. This module
  * validates against them with ajv, then makes the checks a schema cannot
- * express: unique stage names and sender groups, fault shares that sum to at
- * most 1, ascending non-overlapping profile buckets, and a provider profile
- * that exists. The
+ * express: unique stage, sender group and toxic names, toxics that name
+ * existing stages, fault shares that sum to at most 1, ascending
+ * non-overlapping profile buckets, and a provider profile that exists. The
  * gateway bench's reader (`crates/cognia-gateway/benches/support/load_contract.rs`)
  * makes the same checks.
  */
@@ -68,6 +68,27 @@ export interface HostChatTurnWorkload {
 
 export type Workload = GatewayRequestWorkload | HostChatTurnWorkload
 
+interface ToxicBase {
+  name: string
+  /** upstream: runner to Host; downstream: Host to runner. */
+  stream: "upstream" | "downstream"
+  /** The share of connections it acts on, (0, 1]. */
+  toxicity: number
+  /** Stage names it acts in; absent means every stage. */
+  stages?: string[]
+}
+
+/** One Toxiproxy toxic on the runner's link to the Host (ADR-0259 §11). */
+export type Toxic =
+  | (ToxicBase & { kind: "latency"; latencyMs: number; jitterMs: number })
+  | (ToxicBase & { kind: "bandwidth"; rateKBps: number })
+  | (ToxicBase & { kind: "reset"; afterMs: number })
+  | (ToxicBase & { kind: "timeout"; afterMs: number })
+
+export interface NetworkProfile {
+  toxics: Toxic[]
+}
+
 export interface Scenario {
   name: string
   description: string
@@ -80,6 +101,8 @@ export interface Scenario {
   provider: { profile: string; faults: ProviderFaults }
   workload: Workload
   stages: Stage[]
+  /** Host scenarios only: the weak network between the runner and the Host. */
+  network?: NetworkProfile
 }
 
 export interface DistributionBucket {
@@ -150,6 +173,16 @@ export function scenarioProblems(scenario: Scenario): string[] {
     for (const sender of scenario.workload.senders) {
       if (groups.has(sender.group)) problems.push(`sender group "${sender.group}" is named twice`)
       groups.add(sender.group)
+    }
+  }
+  if (scenario.network) {
+    const toxics = new Set<string>()
+    for (const toxic of scenario.network.toxics) {
+      if (toxics.has(toxic.name)) problems.push(`toxic "${toxic.name}" is named twice`)
+      toxics.add(toxic.name)
+      for (const stage of toxic.stages ?? []) {
+        if (!seen.has(stage)) problems.push(`toxic "${toxic.name}" names no stage "${stage}"`)
+      }
     }
   }
   return problems

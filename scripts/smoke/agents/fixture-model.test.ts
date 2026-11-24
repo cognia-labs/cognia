@@ -4,7 +4,13 @@ import path from "node:path"
 
 import { NO_FAULTS, cutAfter, planRequest, planTokens } from "../../load/lib/profile.ts"
 import type { ProviderFaults, ProviderProfile } from "../../load/lib/scenario.ts"
-import { completionBody, completionChunks, splitText, startFixtureModel } from "./fixture-model"
+import {
+  anthropicMessageBody,
+  completionBody,
+  completionChunks,
+  splitText,
+  startFixtureModel,
+} from "./fixture-model"
 
 const profileNamed = (name: string): ProviderProfile =>
   JSON.parse(
@@ -55,6 +61,39 @@ const post = (baseUrl: string, body: Record<string, unknown>) =>
     method: "POST",
     body: JSON.stringify({ model: "fixture", messages: [], ...body }),
   })
+
+const postAnthropic = (baseUrl: string, body: Record<string, unknown>) =>
+  fetch(`${baseUrl}/messages`, {
+    method: "POST",
+    headers: { "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    body: JSON.stringify({ model: "load-stub", max_tokens: 64, messages: [], ...body }),
+  })
+
+/** What these tests read off an Anthropic stream event's data. */
+interface AnthropicEventData {
+  type?: string
+  delta?: { type?: string; text?: string; partial_json?: string; stop_reason?: string }
+  content_block?: Record<string, unknown>
+}
+type AnthropicEvent = [string, AnthropicEventData]
+
+/** The `event:`/`data:` pairs of an Anthropic SSE body read so far. */
+function eventsOf(text: string): AnthropicEvent[] {
+  return text
+    .split("\n\n")
+    .map((block) => block.trim())
+    .filter(Boolean)
+    .map((block) => {
+      const name = /^event: (.+)$/m.exec(block)?.[1] ?? ""
+      const data = /^data: (.+)$/m.exec(block)?.[1] ?? "{}"
+      return [name, JSON.parse(data)] as AnthropicEvent
+    })
+}
+
+const textDeltas = (events: AnthropicEvent[]) =>
+  events
+    .filter(([name, data]) => name === "content_block_delta" && data.delta?.type === "text_delta")
+    .map(([, data]) => data.delta?.text ?? "")
 
 describe("fixture model", () => {
   it("renders text and tool-call turns in both wire shapes", () => {
@@ -303,5 +342,178 @@ describe("fixture model", () => {
     expect(await outcome).toBe("still waiting")
     await model.close()
     await expect(buffered).rejects.toThrow()
+  })
+
+  it("speaks Anthropic Messages: models, token counts, buffered and streamed replies", async () => {
+    const tool = { id: "toolu_1", name: "read", arguments: '{"path":"a"}' }
+    const model = await startFixtureModel({
+      models: ["load-stub"],
+      reply: (request) =>
+        request.messages.length > 1
+          ? { toolCalls: [tool] }
+          : { text: `echo:${request.api}:${request.model}:${request.tools.join(",")}` },
+    })
+    try {
+      const anthropicModels = await (
+        await fetch(`${model.baseUrl}/models`, { headers: { "anthropic-version": "2023-06-01" } })
+      ).json()
+      expect(anthropicModels).toMatchObject({
+        data: [{ type: "model", id: "load-stub", display_name: "load-stub" }],
+        has_more: false,
+      })
+      expect((await (await fetch(`${model.baseUrl}/models`)).json()).object).toBe("list")
+      const counted = await (
+        await fetch(`${model.baseUrl}/messages/count_tokens`, {
+          method: "POST",
+          body: JSON.stringify({ messages: [{ role: "user", content: "hello there" }] }),
+        })
+      ).json()
+      expect(counted.input_tokens).toBeGreaterThan(0)
+
+      const buffered = await (
+        await postAnthropic(model.baseUrl, {
+          messages: [{ role: "user", content: "x" }],
+          tools: [{ name: "read", input_schema: { type: "object" } }],
+        })
+      ).json()
+      expect(buffered).toMatchObject({
+        type: "message",
+        role: "assistant",
+        content: [{ type: "text", text: "echo:anthropic:load-stub:read" }],
+        stop_reason: "end_turn",
+      })
+
+      const streamed = await postAnthropic(model.baseUrl, {
+        messages: [{ role: "user", content: "x" }],
+        stream: true,
+      })
+      expect(streamed.headers.get("content-type")).toBe("text/event-stream")
+      const events = eventsOf(await streamed.text())
+      expect(events.map(([name]) => name)).toEqual([
+        "message_start",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_stop",
+        "message_delta",
+        "message_stop",
+      ])
+      expect(events.every(([name, data]) => data.type === name)).toBe(true)
+      expect(textDeltas(events)).toEqual(["echo:anthropic:load-stub:"])
+      expect(events[4][1].delta?.stop_reason).toBe("end_turn")
+
+      const toolTurn = eventsOf(
+        await (
+          await postAnthropic(model.baseUrl, {
+            messages: [
+              { role: "user", content: "x" },
+              { role: "assistant", content: "y" },
+            ],
+            stream: true,
+          })
+        ).text()
+      )
+      expect(toolTurn.map(([name]) => name)).toEqual([
+        "message_start",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_stop",
+        "message_delta",
+        "message_stop",
+      ])
+      expect(toolTurn[1][1].content_block).toMatchObject({
+        type: "tool_use",
+        id: "toolu_1",
+        name: "read",
+      })
+      expect(toolTurn[2][1].delta).toEqual({
+        type: "input_json_delta",
+        partial_json: '{"path":"a"}',
+      })
+      expect(toolTurn[4][1].delta?.stop_reason).toBe("tool_use")
+      expect(anthropicMessageBody("m", { toolCalls: [tool] })).toMatchObject({
+        content: [{ type: "tool_use", input: { path: "a" } }],
+        stop_reason: "tool_use",
+      })
+      expect(model.requests.map((request) => request.api)).toEqual([
+        "anthropic",
+        "anthropic",
+        "anthropic",
+      ])
+    } finally {
+      await model.close()
+    }
+  })
+
+  it("times and faults Anthropic answers as it does chat completions", async () => {
+    const profile = profileNamed("synthetic-chat")
+    const sleeps: number[] = []
+    const text = "y".repeat(400)
+    const model = await startFixtureModel({
+      latencyProfile: profile,
+      seed: 5,
+      reply: () => ({ text }),
+      sleep: async (ms) => {
+        sleeps.push(ms)
+      },
+    })
+    try {
+      for (let request = 0; request < 3; request += 1) {
+        sleeps.length = 0
+        const plan = planRequest(profile, NO_FAULTS, 5, request)
+        const events = eventsOf(await (await postAnthropic(model.baseUrl, { stream: true })).text())
+        expect(textDeltas(events)).toHaveLength(planTokens(plan))
+        expect(textDeltas(events).join("")).toBe(text)
+        expect(events.at(-1)?.[0]).toBe("message_stop")
+        expect(sleeps).toEqual([plan.firstTokenUs, ...plan.gapsUs].map((us) => us / 1000))
+      }
+    } finally {
+      await model.close()
+    }
+
+    for (const [faults, status, type] of [
+      [faultsWith({ rateLimitShare: 1 }), 429, "rate_limit_error"],
+      [faultsWith({ serverErrorShare: 1 }), 500, "api_error"],
+    ] as const) {
+      const faulty = await startFixtureModel({ faults, reply: () => ({ text: "unused" }) })
+      try {
+        const response = await postAnthropic(faulty.baseUrl, { stream: true })
+        expect(response.status).toBe(status)
+        if (status === 429) expect(response.headers.get("retry-after")).toBe("3")
+        expect(await response.json()).toEqual({
+          type: "error",
+          error: { type, message: expect.any(String) },
+        })
+      } finally {
+        await faulty.close()
+      }
+    }
+
+    const fast = profileNamed("synthetic-fast")
+    const cutting = await startFixtureModel({
+      latencyProfile: fast,
+      faults: faultsWith({ cutShare: 1 }),
+      seed: 2,
+      reply: () => ({ text: "a reply long enough to split into sixteen pieces or so" }),
+    })
+    try {
+      const plan = planRequest(fast, faultsWith({ cutShare: 1 }), 2, 0)
+      const streamed = await readUntilBroken(await postAnthropic(cutting.baseUrl, { stream: true }))
+      expect(streamed.broke).toBe(true)
+      const events = eventsOf(streamed.text)
+      expect(textDeltas(events)).toHaveLength(cutAfter(plan))
+      expect(events.map(([name]) => name)).not.toContain("message_stop")
+    } finally {
+      await cutting.close()
+    }
+  })
+
+  it("listens where it is told and gives a loopback base URL", async () => {
+    const model = await startFixtureModel({ host: "0.0.0.0", reply: () => ({ text: "hi" }) })
+    try {
+      expect(model.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/v1$/)
+      expect((await fetch(`${model.baseUrl}/models`)).status).toBe(200)
+    } finally {
+      await model.close()
+    }
   })
 })

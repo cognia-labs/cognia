@@ -119,6 +119,9 @@ function fakeHost(
       lateSettles: late,
       eventStreamReconnects: 0,
       resyncs: 0,
+      unansweredSends: 0,
+      unansweredEnded: 0,
+      resumeMs: [40, 60],
     }),
     async send(sender: Sender, arrival: PlannedArrival, sentAtMs: number): Promise<SentTurn> {
       sent.push({ sender: sender.name, atMs: sentAtMs })
@@ -466,4 +469,74 @@ test("a sender the Host serves late shows in fairness, and the drain waits for i
   const groupB = built.host.fairness.groups.find((group) => group.group === "b")!
   assert.equal(groupB.servedShareMin, 1)
   assert.ok(built.host.fairness.jainIndex! < 1)
+})
+
+test("the network is shaped for each stage at its start and cleared before the drain", async () => {
+  const { clock, run } = discreteClock()
+  const value = scenario()
+  const { transport } = fakeHost(clock)
+  const probe = probeOf(transport)
+  const calls: Array<[string, number]> = []
+  const result = await run(
+    runCapacity({
+      scenario: value,
+      senders: expandSenders(value.workload),
+      clock,
+      transport,
+      probe,
+      ...options,
+      network: {
+        async enter(index) {
+          // Stage 0 is shaped before the baseline reading.
+          calls.push([`enter ${index}`, clock.now()])
+        },
+        async leave() {
+          calls.push(["leave", clock.now()])
+        },
+      },
+    })
+  )
+  assert.deepEqual(calls, [
+    ["enter 0", 0],
+    ["enter 1", 1000],
+    ["leave", 3000],
+  ])
+  const built = buildHostReport(result, value, expandSenders(value.workload), {
+    scenarioBytes: Buffer.from("{}"),
+    profile,
+    commit: null,
+    colocated: false,
+    buildProfile: "release",
+    startedAt: new Date(0),
+    finishedAt: new Date(4000),
+    url: "https://host.test",
+    providerStub: "scenario",
+    server: { version: null, catalogHash: null },
+    toleranceShare: 0.01,
+    toleranceAbsolute: 3,
+    environment,
+    network: {
+      toxiproxy: "http://toxiproxy:8474",
+      proxy: { name: "cognia-host", listen: "0.0.0.0:27990", upstream: "cognia-server:27890" },
+      stages: [
+        { name: "warmup", toxics: [], appliedAtMs: 0 },
+        { name: "steady", toxics: ["slow"], appliedAtMs: 1012 },
+      ],
+      problems: ["stage steady: adding slow failed (POST /proxies/cognia-host/toxics → 400: no)"],
+    },
+  })
+  assert.ok(validateReportShape(built), JSON.stringify(validateReportShape.errors))
+  assert.deepEqual(
+    built.host.network?.stages.map((stage) => stage.appliedLagMs),
+    [0, 12]
+  )
+  assert.equal(built.valid, false)
+  assert.deepEqual(built.invalidReasons, [
+    "network profile: stage steady: adding slow failed (POST /proxies/cognia-host/toxics → 400: no)",
+  ])
+  // The fake transport resumed twice, after 40 and 60 ms.
+  assert.equal(built.host.settlement.resumeUs?.count, 2)
+  const summary = renderSummary(built)
+  assert.match(summary, /## Network/)
+  assert.match(summary, /\| steady \| slow \| 12 ms \|/)
 })

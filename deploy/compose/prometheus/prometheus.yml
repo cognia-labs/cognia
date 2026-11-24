@@ -6,6 +6,11 @@ global:
   scrape_interval: 30s
   evaluation_interval: 30s
 
+# More jobs a profile mounts here (the load profile's toxiproxy and cadvisor,
+# compose.load.yaml). A pattern that matches no file adds none.
+scrape_config_files:
+  - /etc/prometheus/scrape.d/*.yml
+
 scrape_configs:
   - job_name: signaling
     static_configs:

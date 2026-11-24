@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "profileVersion": 1,
+  "providerProfiles": [
+    {
+      "id": "anthropic",
+      "displayName": "Anthropic (load provider stub)",
+      "deploymentRefs": ["anthropic"]
+    }
+  ],
+  "deploymentProfiles": [
+    {
+      "id": "anthropic",
+      "providerRef": "anthropic",
+      "endpoint": "http://load-provider-stub:4030/v1",
+      "transportProfileRef": "tp-anthropic-x-api-key",
+      "models": [
+        {
+          "id": "load-stub"
+        }
+      ],
+      "modelRoles": {
+        "primary": "load-stub",
+        "fast": "load-stub",
+        "powerful": "load-stub"
+      },
+      "enabled": true
+    }
+  ],
+  "transportProfiles": [
+    {
+      "id": "tp-anthropic-x-api-key",
+      "protocol": "anthropic",
+      "auth": {
+        "scheme": "x-api-key"
+      }
+    }
+  ],
+  "legacyAliases": {}
+}

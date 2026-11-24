@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://cognia.dev/protocol/load/scenario.schema.json",
   "title": "Open-arrival load scenario",
-  "description": "One load run planned by arrival time (ADR-0259 §9). Read by the gateway bench (crates/cognia-gateway/benches/support/load_contract.rs) and the Node runner (scripts/load/lib/scenario.ts). Checks the schema cannot express (unique stage names and sender groups, fault shares summing to at most 1, a provider profile that exists) are made by both readers. The gateway bench runs gateway-request workloads and the Host capacity runner (scripts/load/host-capacity/) host-chat-turn workloads; each refuses the other's.",
+  "description": "One load run planned by arrival time (ADR-0259 §9). Read by the gateway bench (crates/cognia-gateway/benches/support/load_contract.rs) and the Node runner (scripts/load/lib/scenario.ts). Checks the schema cannot express (unique stage, sender group and toxic names, toxics naming existing stages, fault shares summing to at most 1, a provider profile that exists) are made by both readers. The gateway bench runs gateway-request workloads and the Host capacity runner (scripts/load/host-capacity/) host-chat-turn workloads; each refuses the other's.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -128,7 +128,22 @@
       "type": "array",
       "minItems": 1,
       "items": { "$ref": "#/$defs/stage" }
+    },
+    "network": { "$ref": "#/$defs/network" }
+  },
+  "if": {
+    "type": "object",
+    "properties": {
+      "workload": {
+        "type": "object",
+        "properties": { "kind": { "const": "gateway-request" } }
+      }
     }
+  },
+  "then": {
+    "description": "The gateway bench runs in process, with no network to shape.",
+    "type": "object",
+    "properties": { "network": false }
   },
   "$defs": {
     "slug": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" },
@@ -206,6 +221,97 @@
           }
         }
       }
+    },
+    "network": {
+      "description": "The weak network between the runner and the Host (ADR-0259 §11): Toxiproxy toxics on the TCP link that carries the devices' HTTPS RPC and event WebSocket. Each toxic acts during the stages it names, or every stage when it names none, and none act during the drain, so the drain measures recovery. The WebRTC relay path runs over UDP, which Toxiproxy does not carry.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["toxics"],
+      "properties": {
+        "toxics": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/toxic" }
+        }
+      }
+    },
+    "toxic": {
+      "oneOf": [
+        {
+          "description": "Delays data by latencyMs ± jitterMs.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "kind", "stream", "toxicity", "latencyMs", "jitterMs"],
+          "properties": {
+            "name": { "$ref": "#/$defs/slug" },
+            "kind": { "const": "latency" },
+            "stream": { "$ref": "#/$defs/toxicStream" },
+            "toxicity": { "$ref": "#/$defs/toxicity" },
+            "stages": { "$ref": "#/$defs/toxicStages" },
+            "latencyMs": { "type": "integer", "minimum": 0, "maximum": 60000 },
+            "jitterMs": { "type": "integer", "minimum": 0, "maximum": 60000 }
+          }
+        },
+        {
+          "description": "Limits a connection to rateKBps kilobytes per second.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "kind", "stream", "toxicity", "rateKBps"],
+          "properties": {
+            "name": { "$ref": "#/$defs/slug" },
+            "kind": { "const": "bandwidth" },
+            "stream": { "$ref": "#/$defs/toxicStream" },
+            "toxicity": { "$ref": "#/$defs/toxicity" },
+            "stages": { "$ref": "#/$defs/toxicStages" },
+            "rateKBps": { "type": "integer", "minimum": 1, "maximum": 1000000 }
+          }
+        },
+        {
+          "description": "Resets a connection (TCP RST) afterMs after it is opened, or at once.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "kind", "stream", "toxicity", "afterMs"],
+          "properties": {
+            "name": { "$ref": "#/$defs/slug" },
+            "kind": { "const": "reset" },
+            "stream": { "$ref": "#/$defs/toxicStream" },
+            "toxicity": { "$ref": "#/$defs/toxicity" },
+            "stages": { "$ref": "#/$defs/toxicStages" },
+            "afterMs": { "type": "integer", "minimum": 0, "maximum": 600000 }
+          }
+        },
+        {
+          "description": "Lets no data through and closes the connection after afterMs; 0 keeps it open, silent, until the toxic is removed.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "kind", "stream", "toxicity", "afterMs"],
+          "properties": {
+            "name": { "$ref": "#/$defs/slug" },
+            "kind": { "const": "timeout" },
+            "stream": { "$ref": "#/$defs/toxicStream" },
+            "toxicity": { "$ref": "#/$defs/toxicity" },
+            "stages": { "$ref": "#/$defs/toxicStages" },
+            "afterMs": { "type": "integer", "minimum": 0, "maximum": 600000 }
+          }
+        }
+      ]
+    },
+    "toxicStream": {
+      "description": "upstream: runner to Host. downstream: Host to runner. A symmetric delay is two toxics.",
+      "enum": ["upstream", "downstream"]
+    },
+    "toxicity": {
+      "description": "The share of connections the toxic acts on.",
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 1
+    },
+    "toxicStages": {
+      "description": "The names of the stages the toxic acts in; absent means every stage.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/slug" }
     },
     "gatewayRequest": {
       "description": "Requests to the in-process gateway (crates/cognia-gateway/benches/gateway_arrival.rs).",

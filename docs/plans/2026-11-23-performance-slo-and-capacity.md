@@ -279,6 +279,25 @@ S2 的追问选项写的是“Rust 从它转发的 HostState 帧派生 turn 指�
 - 运行器按场景的网络配置通过 Toxiproxy API 设置毒性（延迟、带宽、重置、超时）。
 - 测试：`docker compose ... --profile load config` 可解析；网络配置到 Toxiproxy 请求的映射有单测。
 
+**状态（2026-11-24）：完成，尚未实跑。** 与上文的出入与实现说明：
+
+- 桩：不另做镜像。`scripts/load/provider-stub.ts` 在 cognia-server 镜像（自带 Node）里运行，仓库只读挂载到 `/repo`；它按 `LOAD_SCENARIO` 读取场景，用其 provider 配置、故障与种子启动 fixture-model，`/healthz` 回 204。本机访问不到 Docker Hub，Toxiproxy 与 cAdvisor 用 ghcr.io 的多架构镜像，按 digest 固定（`.env.example` 可覆盖）。
+- Anthropic 线路：owner Host 的内置对话走 sidecar 的 Claude Agent SDK，provider 只能由 `ANTHROPIC_BASE_URL`/`ANTHROPIC_API_KEY` 指定。fixture-model 因此新增 Anthropic Messages：`/v1/messages` 流式与非流式、`count_tokens`、带 `anthropic-version` 时的 `/models`、Anthropic 形状的 429/500 错误体。流式时机与 OpenAI 线路共用一套计划（首段等待、段间隔、截断与卡住）。overlay 把 cognia-server 的 `ANTHROPIC_BASE_URL` 指向桩，并用假 key 覆盖 `.env` 里的真实 key。persons Host 叠加 `compose.load.persons.yaml`，挂载 `deploy/compose/load/persons-provider-profiles.json`（anthropic 传输，端点为桩），经 `cognia-server profiles import` 导入后重启。三个 Host 场景的模型改为 `anthropic/load-stub`。
+- Prometheus：`prometheus.yml` 新增 `scrape_config_files: /etc/prometheus/scrape.d/*.yml`，overlay 挂载 `scrape.d/load.yml`（toxiproxy、cadvisor 两个 job，间隔 5 秒）。不叠加 overlay 时 glob 不匹配任何文件，行为不变。
+- 网络契约：场景新增 `network.toxics`（`latency`/`bandwidth`/`reset`/`timeout`，带 `stream`、`toxicity`、可选 `stages`）。名称须唯一、所列阶段须存在；gateway 场景禁止带网络配置（bench 在进程内运行，没有网络可整形）。TS 与 Rust 读取端同步。新增场景 `host-weak-network`，评判阶段为基线、慢链路、重置、卡住、恢复。
+- 运行器：`network.ts` 把毒性映射为 Toxiproxy 请求。给出 `--toxiproxy` 时，先 `populate` 代理并清掉残留毒性；配对、设备 RPC 与事件流走 `--proxy-url`，`/healthz` 与 `/metrics` 直连。第一阶段的毒性在基线读数前加上，之后每个阶段开始时只增删有变化的毒性，阶段结束时全部撤掉，所以 drain 测的是恢复；运行出错时同样清除。Toxiproxy 拒绝的变化记入 `host.network.problems`，并判运行无效。报告的 `host.network` 记录每个阶段生效的毒性，以及相对阶段开始的生效延迟。
+- 弱网下的正确性（ADR §12）：应答丢失（传输错误）的发送仍被跟踪，但在 Host 事件指出其 action id 之前，不参与会话内的结束归属，之后的结束照常计数。交叉核对中，Host 的拒绝数最多可比运行器多出未应答的发送数（只放宽这一方向）。结算新增 `unansweredSends`、`unansweredEnded`，以及事件流重连后恢复订阅的耗时 `resumeUs`；摘要显示恢复耗时 p95。
+- 测试：
+  - `pnpm scripts:test:load` 122 项。新增的覆盖毒性映射、阶段切换、对假 Toxiproxy 的控制器与失败路径、应答丢失的归属与核对放宽、恢复耗时，另有桩 2 项与 compose 4 项。compose 测试在有 Docker CLI 时检查 `docker compose config` 的解析结果：镜像 digest、端口只发布在 loopback、桩的入口与挂载、Host 的 provider 环境变量、Prometheus 挂载、persons 叠加；并检查 Prometheus 配置、persons provider 配置与场景三者一致。
+  - fixture-model Jest 13 项（新增 Anthropic 3 项）。
+  - `cargo test -p cognia-gateway --test arrival_contract` 17 项。
+  - `pnpm audit:deploy-suite` 通过。
+- 未做：
+  - 实跑：colima 未启动，也没有 `cognia-server` 构建。
+  - `promtool check config`：本机未安装。glob 不匹配任何文件时 Prometheus v3.5 照常加载，这一点只按其源码确认。
+  - WebRTC/UDP 路径不整形，按 ADR §11 记为残余风险。
+- 内部改动，不带 changeset。
+
 ### LD6 · 本地矩阵
 
 - 在 colima 上跑完整矩阵，验证运行器、交叉核对与报告；报告标 `colocated`，数字不对外宣称。

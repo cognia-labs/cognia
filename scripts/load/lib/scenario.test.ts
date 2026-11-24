@@ -39,7 +39,7 @@ test("a committed scenario loads with the profile it names", () => {
 })
 
 test("an unknown field is refused", () => {
-  const problems = problemsOf(() => parseScenario({ ...quick(), network: {} }))
+  const problems = problemsOf(() => parseScenario({ ...quick(), burst: {} }))
   assert.ok(
     problems.some((problem) => problem.includes("additional properties")),
     problems.join()
@@ -219,4 +219,36 @@ test("a Host workload needs unique sender groups", () => {
   )
   scenario.workload.senders = []
   assert.ok(problemsOf(() => parseScenario(scenario)).some((problem) => /senders/.test(problem)))
+})
+
+test("a network profile names unique toxics, real stages, and only on a Host scenario", () => {
+  const weak = () =>
+    JSON.parse(
+      readFileSync(path.join(PROTOCOL_LOAD_DIR, "scenarios/host-weak-network.json"), "utf8")
+    )
+  const parsed = parseScenario(weak())
+  assert.deepEqual(
+    parsed.network?.toxics.map((toxic) => toxic.kind),
+    ["latency", "latency", "bandwidth", "reset", "timeout"]
+  )
+  const twice = weak()
+  twice.network.toxics[1].name = twice.network.toxics[0].name
+  twice.network.toxics[2].stages = ["nowhere"]
+  assert.deepEqual(
+    problemsOf(() => parseScenario(twice)),
+    ['toxic "slow-up" is named twice', 'toxic "narrow" names no stage "nowhere"']
+  )
+  // Each kind carries its own attributes and no other's.
+  const crossed = weak()
+  crossed.network.toxics[2].latencyMs = 5
+  assert.ok(problemsOf(() => parseScenario(crossed)).length > 0)
+  const unbounded = weak()
+  unbounded.network.toxics[3].toxicity = 0
+  assert.ok(problemsOf(() => parseScenario(unbounded)).length > 0)
+  // The gateway bench runs in process: there is no network to shape.
+  const gateway = { ...quick(), network: weak().network }
+  assert.ok(
+    problemsOf(() => parseScenario(gateway)).includes("/network boolean schema is false"),
+    problemsOf(() => parseScenario(gateway)).join()
+  )
 })

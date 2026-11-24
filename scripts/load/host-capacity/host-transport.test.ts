@@ -193,6 +193,7 @@ test("the event stream answers pings, unpacks batches, skips repeats and resumes
   const frames: Array<[string, unknown]> = []
   let reconnects = 0
   let resyncs = 0
+  const resumes: number[] = []
   const stream = new EventStream({
     session,
     url: "https://host.test",
@@ -200,6 +201,7 @@ test("the event stream answers pings, unpacks batches, skips repeats and resumes
     onFrame: (type, payload) => frames.push([type, payload]),
     onReconnect: () => (reconnects += 1),
     onResync: () => (resyncs += 1),
+    onResumed: (ms) => resumes.push(ms),
     WebSocketImpl: FakeSocket as unknown as typeof WebSocket,
     fetchImpl,
   })
@@ -230,6 +232,9 @@ test("the event stream answers pings, unpacks batches, skips repeats and resumes
   await new Promise((resolve) => setTimeout(resolve, 600))
   const second = FakeSocket.sockets[1]
   assert.match(second.url, /&since=2$/)
+  // The first backoff is 500 ms: the time to resume covers it and the resubscribe.
+  assert.equal(resumes.length, 1)
+  assert.ok(resumes[0] >= 450 && resumes[0] < 600, `resumed after ${resumes[0]} ms`)
   second.receive({ type: "resync_required", cursor: 90 })
   assert.equal(resyncs, 1)
   stream.close()
@@ -329,6 +334,9 @@ test("a send creates its conversation and enqueues in one submit, and its events
     lateSettles: 0,
     eventStreamReconnects: 0,
     resyncs: 0,
+    unansweredSends: 0,
+    unansweredEnded: 0,
+    resumeMs: [],
   })
 })
 
@@ -395,4 +403,59 @@ test("prompts are the scenario's size and person lists read as the smoke's", () 
     { subject: "bob", userId: "usr_b" },
   ])
   assert.throws(() => parsePersonList("ada"), /is not subject:userId/)
+})
+
+test("a send whose answer is lost stays tracked, and its turn counts if the Host had it", async () => {
+  const { transport, clock, sender } = await transportWith(() => {
+    throw new TypeError("fetch failed: other side closed")
+  })
+  const lost = await transport.send(
+    sender,
+    { index: 3, stageIndex: 0, atMs: clock.now() },
+    clock.now()
+  )
+  assert.equal(lost.observation.outcome, "transport-error")
+  assert.equal(lost.observation.admitted, false)
+  assert.equal(transport.tally.unanswered(), 1)
+  // Not an admitted turn, but the drain waits for it.
+  assert.equal(transport.settlement().lostAfterAdmission, 0)
+  assert.equal(transport.openTurns(), 1)
+  const channel = "cognia://target/target/sessions/load-run-3"
+  const event = (hostSeq: number, extra: object) => ({
+    channel,
+    hostId: "h",
+    hostGeneration: 4,
+    hostSeq,
+    outcome: "applied",
+    ...extra,
+  })
+  // Before anything names the send, a turn on its conversation is not taken as its.
+  transport.tracker.applyHostState(
+    event(1, { mutation: { kind: "turn.settled", turn: "completed", revision: 2 } })
+  )
+  assert.equal(transport.tally.snapshot().completed, 0)
+  assert.equal(transport.tracker.stats.duplicateSettles, 1)
+  // The Host's commit of the enqueue names it as its origin: the Host has it.
+  const actionId = transport.tracker.pending()[0].actionId
+  transport.tracker.applyHostState(
+    event(2, {
+      origin: { clientId: "load-run", clientSeq: 2, actionId },
+      mutation: { kind: "message.queued", revision: 3 },
+    })
+  )
+  transport.tracker.applyHostState(
+    event(3, { mutation: { kind: "turn.started", turnId: "t", startedAt: 1, revision: 4 } })
+  )
+  transport.tracker.applyHostState(
+    event(4, { mutation: { kind: "turn.settled", turn: "completed", revision: 5 } })
+  )
+  assert.equal(transport.tally.snapshot().completed, 1)
+  assert.deepEqual(
+    {
+      unansweredSends: transport.settlement().unansweredSends,
+      unansweredEnded: transport.settlement().unansweredEnded,
+      open: transport.openTurns(),
+    },
+    { unansweredSends: 1, unansweredEnded: 1, open: 0 }
+  )
 })
