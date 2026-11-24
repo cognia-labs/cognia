@@ -25,6 +25,8 @@ description: "记录四阶段交付，将 OpenWiki 的已有设计用于 Cognia�
 
 ### 第二阶段 — Wiki Lint（`lib/wiki/lint/`）
 
+> **2026-11-24 由 [ADR-0115 §12](./0115-unified-memory-rag-infrastructure) 删除。** Wiki Lint 随它检查的 Code Wiki 一起删除，`wikiLintResults` 表、`wiki-lint` 定时任务和 `ExternalBridgeSettings.wikiLintSchedule` 也一并删除。第一、三、四阶段不受影响。
+
 没有人审计`[[slug]]`链接CrossRefAgent插入。纯粹的no-AI通行重用`findDeadLinks`（`cross-ref-agent.ts`）用于断链，`collectReferencedSlugs`用于孤立链接（无入站链接的条目;自引用和非持久索引页不计入）。通过设置卡+定时`wiki-lint`执行者浮现。仅在Dexie上运行（网页模式可运行）。
 
 ### 第三阶段 — 注意力雷达（`lib/radar/`）

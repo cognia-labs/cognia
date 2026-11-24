@@ -9,6 +9,8 @@ description: 为 Memory、Twin、Project Knowledge、Knowledge Base 和 External
 
 已接受（2026-08-13）。这是 Heavy ADR。采用分阶段上线；每阶段都必须具备独立开关、兼容边界、质量门禁和回滚演练。
 
+2026-11-09 修订（§11，恢复语义）；2026-11-24 修订（§12，统一检索入口，代码成为一个域；取代 §3 的兼容段落和 External RAG 域）。
+
 ## 背景
 
 Cognia 有五个检索域：长期 Memory、Digital Twin、Project Knowledge、Knowledge Base 和 External RAG。它们的所有权、授权、保留、审阅与展示语义不同，不能合并成同一业务实体。但它们重复实现了 query embedding、词法检索、向量融合、重试、索引生命周期与诊断。
@@ -41,6 +43,8 @@ Query expansion、云 rerank 和最终完整 prompt 也执行相同 locality/PII
 词法检索始终可用。向量未配置、embedding 失败、超时或维度不匹配时返回明确的 BM25 partial/degraded 结果及机器可读原因，禁止伪装成正常空结果。
 
 旧 `RAGRuntime`、`RAGPipeline`、Workflow、Plugin、MCP、RPC 和 Companion 接口在兼容周期内保持签名，只作为新服务的 façade。
+
+> **2026-11-24 由 §12 取代。** 不再设兼容周期。`RAGRuntime`、`RAGPipeline` 以及其他没有调用方的模块直接删除；旧的工作流节点、MCP 工具和 Agent 工具由 `retrieval_*` 入口替换。
 
 ### 4. 无正文 trace
 
@@ -105,6 +109,72 @@ Compaction 复用 working set、boundary、undo 与 Optical Archive。`Compactio
 - **规范写入由其来源围栏保护。** 持久提取在写入记忆的事务内重新确认：领取 epoch 仍是当前的、任务未被取消、会话以及提取器实际读取的消息仍然存在。模型调用期间删除来源不会留下任何记忆、证据或向量。证据与审计随变更一起提交。
 - **向量带有回执。** `Memory.vectorTextHash` 是生成向量所用文本的哈希，只在 upsert 成功后写入，任何文本变化都会清除它。对账会重新嵌入回执缺失或过期的行（每次最多 500 条，沿用现有可见性与 PII 门禁），因此失败的 upsert 不会让旧向量为新文本作证。该回执只证明本设备的索引：账户同步将其归类为 `local`，配对同步会从明文元数据中剥离它。
 - **相关性有绝对下限。** 余弦 ≤ 0 的向量命中在融合前丢弃，只由向量路命中的结果相关性不得超过其原始余弦；单纯的排名归一化不再把无关的唯一结果抬到相关性 1。查询扩展按扩展后查询的有效词进行门控，仍拒绝只匹配停用词的结果。
+
+### 12. 统一检索入口，代码成为一个域（2026-11-24 修订）
+
+2026-11-24 对所有检索链路做了一次梳理，发现 §3 并没有落地。实施计划见 `docs/plans/2026-11-24-unified-retrieval-implementation.md`。
+
+- **只有一条路径用了内核。** `createRetrievalKernel` 只服务于 Knowledge Base 的关键词路径。Project Knowledge、Twin、Knowledge Base 的向量路径和 External Bridge 各自实现了一套检索流程，合计用了五种融合权重和三份 LLM 重排。
+- **兼容 façade 实际上什么也没保护。** `@cognia/rag` 里有 14 个模块（约 5700 行）没有任何调用方，其中包括 `RAGRuntime` 和 `RAGPipeline`。
+- **知识类入库依赖 Twin。** Project Knowledge 和 Knowledge Base 的向量依赖都从 Twin 运行时设置构建，并以 `workerEnabled` 为门槛，而它默认是 `false`。所以在默认设置下，工作区文件会被静默跳过，Knowledge Base 导入会报「后端不可用」。
+- **Code Wiki（`lib/wiki/`）只能索引本仓库。** 它的文件过滤写死成 Cognia 自己的目录；写入的 `embedding` 字段没有任何读取方；5 张表没有调用方；它还用正则重新构建了 Code Graph 已经抽取出来的 import 关系。给人读的仓库 Wiki，内置的 RepoWiki 插件（ADR-0146）已经提供。
+- **`vector_search` 只能搜自己写进去的内容。** 它只返回 Agent 用 `vector_add_document` 写入的内容，而且默认关闭。它的 embedding 配置读自插件用的向量存储（`stores/vector/vector-store.ts`），保存 Twin 运行时设置时会同步写入这份配置。
+- **Code Graph 自成一体。** sidecar 里基于 tree-sitter 和 SQLite FTS5 的代码索引既没有 ADR，也没有和文档类域共用的入口。
+
+本修订取代 §3 的兼容段落和 External RAG 域：
+
+1. **域。** 检索域为 `project`、`kb`、`twin`、`code` 和 `memory`，删除 `external`。External Bridge 是对外提供这些域的一个出口，不再是独立的语料。
+2. **唯一流程。** 所有域都通过 `createRetrievalKernel` 检索。Adapter 只负责授权、本域的关键词与向量候选、正文解析和 UI 映射。其余都由内核负责，而且每一项只有一份实现：
+   - 一套 RRF 权重；
+   - 预算；
+   - 重排；
+   - 纠错评分；
+   - trace 和降级原因；
+   - 一种命中与引用结构（`RetrievalHit`、`RetrievalCitation`）。
+3. **代码是一个域。** 它的关键词路就是 Code Graph 的 FTS5 检索，在索引所在的地方执行：桌面端在 sidecar 里，通过一个 `feature_call` 操作调用；CLI 和 Host 在进程内调用。
+   - **Markdown。** Code Graph 还会把仓库里的 Markdown 按标题分节，写入同一个 FTS5 索引。代码域不生成 embedding，也不生成 LLM 文章。
+   - **导航工具保留。** `codegraph_status`、`codegraph_node`、`codegraph_callers`、`codegraph_callees`、`codegraph_impact` 和 `codegraph_files` 保留为专用工具，因为沿图导航不是排序问题。
+   - **默认开启。** 所有宿主上 Code Graph 都默认开启。
+   - **只用 SQLite。** 存储只有 SQLite 一种。索引损坏或被锁时，先删除并重建一次；仍然失败就把代码域标为不可用，并给出原因，不再改用另一种排序。
+4. **关键词优先入库。** 不管有没有配置 embedding，每个域在入库时都写入关键词行；配置了 embedding 再补向量。profile 变化仍然生成新的 generation（§1）。关键词索引按 generation 缓存，不再每次请求重建。
+5. **唯一配置。** 新的 `retrieval` 模块持有共用设置，并在自己的设置页展示：
+   - embedding provider 与模型、向量后端，以及它们的凭据；
+   - 重排：词面打分、配合重排模型的 AI SDK `rerank()`，或 LLM 打分；
+   - 查询扩展；
+   - 共用的 topK 和 token 预算。
+
+   Twin、Project Knowledge、Knowledge Base 和 Memory 都读这一份配置。单个 Twin 的 embedding 覆盖、Memory 的自定义后端，以及各域的检索策略选择都删除。Twin worker 开关只管 Twin 自己的蒸馏。各域的开关仍由各自的模块持有。
+6. **何时检索。**
+   - **Project 和 Knowledge Base** 每轮自动检索，写入同一个提示区，共用一个预算。
+   - **Twin** 仍在 identity 区，改为通过内核检索。
+   - **Code** 只在 Agent 主动调用时检索。
+   - **Memory** 保留自己的提示区。
+7. **唯一的 Agent 入口。**
+   - **搜索。** `retrieval_search` 接受 `query`、`domains` 和 `topK`，可选域为 `project`、`kb`、`twin` 和 `code`。
+   - **阅读。** `retrieval_list_sources`、`retrieval_read_outline`、`retrieval_read` 和 `retrieval_locate` 可以读取任何文档类命中。
+   - **替换的工具。** 它们替换 `knowledge_*` 阅读工具，以及 `codegraph_search`、`codegraph_context` 和 `codegraph_explore`。
+   - **Twin 文本。** Twin 的命中在应用内和 MCP 上都只返回脱敏投影（ADR-0003 §3）。
+8. **到处都是同一个入口。** 这个入口在以下位置都可用：
+   - 桌面端的各个 runtime；
+   - CLI；
+   - 经 tool host 的 `cognia-plugin-tools` 服务接入的引擎；
+   - External Bridge MCP 服务，按域授权 `retrieval:code`、`retrieval:project`、`retrieval:kb` 和 `retrieval:twin`。启用 Bridge 时默认只授予 code 和 project；
+   - 工作流节点 `retrieval.search`。
+9. **直接删除，不保留兼容层。**
+   - Code Wiki：`lib/wiki/`（包括 Wiki Lint，即 ADR-0060 第二阶段）、它的表、`wiki-rebuild` 和 `wiki-lint` 定时任务、`wiki_search`、`wiki_read`、`rag_search`，以及 `wiki:` 和 `rag:` 授权。
+   - `vector_*` Agent 工具。它们读取的向量存储配置保留，因为插件的 `ctx.vector` 也在用；这份配置改为跟随检索设置，不再跟随 Twin 设置。
+   - `@cognia/rag` 里 14 个没有调用方的模块。
+   - 重复的原语：Twin 重排器、corrective filter、手写的 Cohere 重排、MMR 和 adaptive reranker。
+   - Code Graph 的内存存储。
+   - 工作流节点 `knowledge.retrieve` 和 `action.twin.rag`。
+
+   索引和配置从已存的原文重建，不做任何迁移。插件的 `ctx.vector`、RepoWiki、编辑器 LSP、项目文本搜索和全局搜索保持不变。
+
+影响：
+
+- 从删除阶段到上线 `retrieval_*` 的阶段之间，External Bridge 没有任何检索工具。这段空窗期已经确认接受。
+- Memory 最后迁到内核。它的治理规则不变：保留期不参与排序（ADR-0202），命名空间隔离和审核也照旧。
+- 真实 embedding provider 和默认的关键词路径分开验证。
 
 ## 存储、迁移与回滚
 

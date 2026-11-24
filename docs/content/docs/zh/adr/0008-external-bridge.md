@@ -7,6 +7,8 @@ description: "Cognia 通过可选启用的 MCP 服务器向外部编码 agent �
 
 **状态：** 已实现（Phase 1 MVP——2026-05-04）**实现者：** External-Bridge MVP，分支 `feat/external-bridge-phase1`
 
+> **2026-11-24 由 [ADR-0115 §12](./0115-unified-memory-rag-infrastructure) 修订。** LLM Wiki 已删除，包括 `lib/wiki/`、它的表、`wiki_search`、`wiki_read`、`rag_search`，以及 `wiki:` 和 `rag:` 授权。Bridge 改为对外提供应用自己的检索入口（`retrieval_search` 和 `retrieval_*` 阅读工具），按域授权：`retrieval:code`、`retrieval:project`、`retrieval:kb` 和 `retrieval:twin`。启用 Bridge 时默认只授予 code 和 project。MCP 服务本身以及工作区、git、shell 工具（ADR-0203）不变。
+
 ## 背景
 
 cognia-next 与 LLM 编码 agent 生态有三个不对称的集成表面：

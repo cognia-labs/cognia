@@ -26,6 +26,8 @@ Wiring: `lib/claude/plugin-tool-ipc.ts:resolveWebToolDeps` now sets `deps.fetchI
 
 ### Phase 2 — Wiki Lint (`lib/wiki/lint/`)
 
+> **Removed 2026-11-24 by [ADR-0115 §12](./0115-unified-memory-rag-infrastructure).** Wiki Lint goes with the Code Wiki it audited, together with the `wikiLintResults` table, the `wiki-lint` task and `ExternalBridgeSettings.wikiLintSchedule`. Phases 1, 3 and 4 are unaffected.
+
 Nothing audited the `[[slug]]` links the CrossRefAgent inserts. A pure, no-AI pass reuses `findDeadLinks` (`cross-ref-agent.ts`) for broken links and `collectReferencedSlugs` for orphans (an article with zero inbound links; self-refs and the non-persisted index page don't count). Surfaced via a settings card + a scheduled `wiki-lint` executor. Runs on Dexie only (works in web mode).
 
 ### Phase 3 — Attention Radar (`lib/radar/`)

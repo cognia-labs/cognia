@@ -8,6 +8,8 @@ description: "Cognia exposes its own knowledge to external coding agents via an 
 **Status:** Implemented (Phase 1 MVP — 2026-05-04)
 **Implementer:** External-Bridge MVP, branch `feat/external-bridge-phase1`
 
+> **Amended 2026-11-24 by [ADR-0115 §12](./0115-unified-memory-rag-infrastructure).** The LLM Wiki is removed: `lib/wiki/`, its tables, `wiki_search`, `wiki_read`, `rag_search`, and the `wiki:` and `rag:` scopes. The bridge now serves the app's own retrieval entry (`retrieval_search` and the `retrieval_*` readers), authorized per domain with `retrieval:code`, `retrieval:project`, `retrieval:kb` and `retrieval:twin`. Enabling the bridge grants code and project only. The MCP server, workspace, git and shell tools (ADR-0203) are unchanged.
+
 ## Context
 
 cognia-next had three asymmetric integration surfaces with the

@@ -9,6 +9,8 @@ description: One safe retrieval kernel and recoverable control plane shared by M
 
 Accepted (2026-08-13). This is a Heavy ADR. Rollout is phased and each phase has an independent kill switch, compatibility boundary, validation gate, and rollback exercise.
 
+Amended 2026-11-09 (§11, recovery semantics) and 2026-11-24 (§12, one retrieval entry with code as a domain; it replaces the compatibility paragraph of §3 and the External RAG domain).
+
 ## Context
 
 Cognia has five retrieval domains: learned Memory, Digital Twin, Project Knowledge, Knowledge Base, and External RAG. They intentionally have different ownership, authorization, retention, review, and presentation semantics. They nevertheless duplicated query embedding, lexical search, vector fusion, retry behavior, indexing lifecycle, and diagnostics.
@@ -52,6 +54,8 @@ Query expansion, provider reranking, and the final assembled provider prompt mus
 The kernel runs lexical retrieval regardless of vector availability. Vector absence, embedding failure, timeout, or dimension mismatch returns an explicit BM25 partial/degraded result with a machine-readable reason. It cannot masquerade as a normal empty result.
 
 The old `RAGRuntime`, `RAGPipeline`, workflow node, plugin API, MCP, RPC, and companion contracts remain compatibility façades. They delegate into the profile/gateway/kernel/control-plane services without changing their public signature during the compatibility window.
+
+> **Superseded 2026-11-24 by §12.** There is no compatibility window. `RAGRuntime`, `RAGPipeline` and the other uncalled modules are removed, and the old workflow, MCP and agent entries are replaced by the `retrieval_*` entry.
 
 ### 4. Content-free traces
 
@@ -150,6 +154,131 @@ budget, or wrote after their source was gone. §6 and §7 now mean:
   above its raw cosine; rank normalization alone no longer lifts an
   unrelated singleton to relevance 1. Query expansion gates on the expanded
   query's meaningful terms, still rejecting stopword-only matches.
+
+### 12. One retrieval entry, with code as a domain (2026-11-24 amendment)
+
+A review of every retrieval path on 2026-11-24 found that §3 had not
+happened. The plan is `docs/plans/2026-11-24-unified-retrieval-implementation.md`.
+
+- **Only one path used the kernel.** `createRetrievalKernel` served the
+  Knowledge Base lexical path and nothing else. Project Knowledge, Twin, the
+  Knowledge Base vector path and External Bridge each ran their own loop.
+  Between them they used five fusion weightings and three LLM rerankers.
+- **The compatibility façades protected nothing.** Fourteen `@cognia/rag`
+  modules (about 5,700 lines) had no caller, `RAGRuntime` and `RAGPipeline`
+  among them.
+- **Knowledge ingest depended on the Twin.** Project Knowledge and the
+  Knowledge Base built their vector dependencies from the Twin runtime
+  settings, gated on `workerEnabled`, which defaults to `false`. With default
+  settings, workspace files were silently not ingested and Knowledge Base
+  imports failed with "backend unavailable".
+- **Code Wiki (`lib/wiki/`) indexed only this repository.** Its file filter
+  was hard-wired to Cognia's own directories, it wrote an `embedding` field
+  that nothing read, and five of its tables had no caller. It also rebuilt
+  with regexes the import edges that Code Graph already extracts. The bundled
+  RepoWiki plugin (ADR-0146) already covers human-readable repository wikis.
+- **`vector_search` searched only its own writes.** It returned only what the
+  agent had stored with `vector_add_document`, and it was off by default. It
+  read its embedding settings from the plugin vector store
+  (`stores/vector/vector-store.ts`), which saving the Twin runtime settings
+  keeps in step.
+- **Code Graph stood apart.** The sidecar's tree-sitter + SQLite FTS5 code
+  index had no ADR and no shared entry with the document domains.
+
+This amendment replaces the compatibility paragraph of §3 and the External
+RAG domain:
+
+1. **Domains.** The domains are `project`, `kb`, `twin`, `code` and `memory`.
+   `external` is removed. External Bridge is a surface that serves the
+   domains, not a corpus of its own.
+2. **One pipeline.** Every domain retrieves through `createRetrievalKernel`.
+   An adapter owns authorization, its lexical and vector candidates, content
+   resolution and UI mapping. The kernel owns everything else, and each of
+   these has exactly one implementation:
+   - one RRF weighting;
+   - the budget;
+   - rerank;
+   - corrective grading;
+   - the trace and degrade reasons;
+   - one hit and citation shape (`RetrievalHit`, `RetrievalCitation`).
+3. **Code is a domain.** Its lexical leg is Code Graph's FTS5 search, run
+   where the index lives: in the sidecar on the desktop, reached through a
+   `feature_call` operation, and in-process in the CLI and Host.
+   - **Markdown.** Code Graph also indexes the repository's Markdown, split by
+     heading, into the same FTS5 index. The domain builds no embeddings and
+     no LLM-written articles.
+   - **Navigation tools stay.** `codegraph_status`, `codegraph_node`,
+     `codegraph_callers`, `codegraph_callees`, `codegraph_impact` and
+     `codegraph_files` are dedicated tools, because walking the graph is not
+     a ranking question.
+   - **On by default.** Code Graph is enabled on every host.
+   - **SQLite only.** SQLite is the only store. A corrupt or locked index is
+     deleted and rebuilt once. If that also fails, the domain reports itself
+     unavailable with the reason; it never switches to another ranking.
+4. **Keyword-first ingest.** Every domain writes its lexical rows at ingest
+   whether or not an embedding provider is configured. Vectors are added
+   when one is. A profile change still starts a new generation (§1). The
+   lexical index is cached per generation, not rebuilt per request.
+5. **One configuration.** A `retrieval` module owns the shared settings and
+   shows them on its own settings page:
+   - embedding provider and model, vector backend, and their credentials;
+   - rerank: lexical, AI SDK `rerank()` with a rerank model, or an LLM judge;
+   - query expansion;
+   - a shared topK and token budget.
+
+   Twin, Project Knowledge, Knowledge Base and Memory all read it. Neither
+   the Twin's own embedding override nor Memory's custom backend remains, and
+   neither do the per-domain strategy selectors. The Twin worker toggle gates
+   only Twin distillation. Each domain's on/off switch stays with its owner.
+6. **When retrieval runs.**
+   - **Project and Knowledge Base** are retrieved every turn into one prompt
+     slot that shares one budget.
+   - **Twin** stays in the identity slot, retrieved through the kernel.
+   - **Code** is retrieved only when the agent asks.
+   - **Memory** keeps its own slot.
+7. **One agent entry.**
+   - **Search.** `retrieval_search` takes `query`, `domains` and `topK`.
+     Its domains are `project`, `kb`, `twin` and `code`.
+   - **Reading.** `retrieval_list_sources`, `retrieval_read_outline`,
+     `retrieval_read` and `retrieval_locate` read any document hit.
+   - **Replaced tools.** These replace the `knowledge_*` readers and
+     `codegraph_search`, `codegraph_context` and `codegraph_explore`.
+   - **Twin text.** A Twin hit is always the redacted projection (ADR-0003
+     §3), in the app and over MCP.
+8. **The same entry everywhere.** It is available in:
+   - the desktop runtimes;
+   - the CLI;
+   - engines reached through the tool host's `cognia-plugin-tools` server;
+   - the External Bridge MCP server, which authorizes the domains with
+     `retrieval:code`, `retrieval:project`, `retrieval:kb` and
+     `retrieval:twin`. Enabling the bridge grants only code and project;
+   - a workflow node, `retrieval.search`.
+9. **Removed, with no compatibility layer.**
+   - Code Wiki: `lib/wiki/` including Wiki Lint (ADR-0060 Phase 2), its
+     tables, the `wiki-rebuild` and `wiki-lint` tasks, `wiki_search`,
+     `wiki_read`, `rag_search`, and the `wiki:` and `rag:` scopes.
+   - The `vector_*` agent tools. The vector store settings they read stay,
+     because plugin `ctx.vector` uses them; they now follow the retrieval
+     settings instead of the Twin settings.
+   - The fourteen dead `@cognia/rag` modules.
+   - The duplicated primitives: the Twin reranker, the corrective filter, the
+     hand-written Cohere rerank, MMR and the adaptive reranker.
+   - The Code Graph in-memory store.
+   - The workflow nodes `knowledge.retrieve` and `action.twin.rag`.
+
+   Indexes and configuration are rebuilt from the originals already stored.
+   Nothing is migrated. The plugin `ctx.vector` namespace, RepoWiki, editor
+   LSP, project text search and global search are unchanged.
+
+Consequences:
+
+- External Bridge has no retrieval tools between the removal phase and the
+  phase that adds `retrieval_*`. This window was accepted.
+- Memory moves onto the kernel last. It keeps its governance rules: retention
+  never enters ranking (ADR-0202), and namespace isolation and review stay
+  as they are.
+- Real embedding providers are verified separately from the default keyword
+  path.
 
 ## Storage and migration
 
