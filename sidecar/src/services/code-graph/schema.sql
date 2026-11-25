@@ -74,6 +74,12 @@ CREATE INDEX IF NOT EXISTS idx_unresolved_file ON unresolved_refs(file_path);
 
 CREATE TABLE IF NOT EXISTS resolved_ref_ids (id INTEGER PRIMARY KEY);
 
+-- One row per graph-wide fact. `resolution = 'current'` while the synthesized
+-- edges match the graph: every graph write deletes it, and a completed
+-- resolution pass writes it in the same transaction as its edges, so a pass
+-- that is interrupted leaves the index marked for another.
+CREATE TABLE IF NOT EXISTS graph_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
 -- Full-text search over symbol identity + docs, kept in sync by triggers.
 CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
   name,

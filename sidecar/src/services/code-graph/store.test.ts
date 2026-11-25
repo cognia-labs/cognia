@@ -186,6 +186,150 @@ test(
   contract(() => createSqliteStore(":memory:", Database!))
 )
 
+test("references page by distinct name and read back resolved or not", () => {
+  const s = createSqliteStore(":memory:", Database!)
+  try {
+    const call = (name: string) =>
+      ref({
+        from_node_id: "a.ts::foo::1",
+        reference_name: name,
+        reference_kind: "calls",
+        file_path: "a.ts",
+        language: "typescript",
+      })
+    s.insertUnresolved(["delta", "alpha", "charlie", "alpha", "bravo"].map(call))
+    assert.deepEqual(s.referenceNamesAfter(null, 2), ["alpha", "bravo"])
+    assert.deepEqual(s.referenceNamesAfter("bravo", 2), ["charlie", "delta"])
+    assert.deepEqual(s.referenceNamesAfter("delta", 2), [])
+    assert.deepEqual(s.referencesNamed([]), [])
+
+    const alphas = s.referencesNamed(["charlie", "alpha"])
+    assert.deepEqual(
+      alphas.map((r) => r.reference_name),
+      ["alpha", "alpha", "charlie"]
+    )
+    assert.ok(alphas[0]!.id! < alphas[1]!.id!, "same-named references come in id order")
+
+    // A reference marked resolved is still read back for the next pass.
+    s.rebuildResolvedReferences((write) => write([], [alphas[0]!.id!]))
+    assert.equal(s.unresolvedAll().length, 4)
+    assert.equal(s.referencesNamed(["alpha"]).length, 2)
+  } finally {
+    s.close()
+  }
+})
+
+test("rebuilding resolved references keeps extracted edges and is all-or-nothing", () => {
+  const s = createSqliteStore(":memory:", Database!)
+  try {
+    s.insertNodes([node({ id: "a.ts::foo::1" }), node({ id: "b.ts::bar::1", name: "bar" })])
+    s.insertUnresolved([
+      ref({
+        from_node_id: "a.ts::foo::1",
+        reference_name: "bar",
+        reference_kind: "calls",
+        file_path: "a.ts",
+        language: "typescript",
+      }),
+    ])
+    const [bar] = s.referencesNamed(["bar"])
+    s.insertEdges([
+      edge({
+        source: "a.ts::foo::1",
+        target: "b.ts::bar::1",
+        kind: "contains",
+        provenance: "extracted",
+      }),
+    ])
+    const resolved = edge({
+      source: "a.ts::foo::1",
+      target: "b.ts::bar::1",
+      kind: "calls",
+      provenance: "resolved",
+    })
+    s.rebuildResolvedReferences((write) => {
+      write([resolved], [])
+      write([{ ...resolved, kind: "references", provenance: "resolved-ambiguous" }], [bar!.id!])
+    })
+    assert.deepEqual(
+      s
+        .edgesFrom("a.ts::foo::1")
+        .map((e) => e.provenance)
+        .sort(),
+      ["extracted", "resolved", "resolved-ambiguous"]
+    )
+    assert.equal(s.unresolvedAll().length, 0)
+
+    // A pass that fails halfway leaves the previous pass's graph in place.
+    assert.throws(
+      () =>
+        s.rebuildResolvedReferences((write) => {
+          write([], [])
+          throw new Error("interrupted")
+        }),
+      /interrupted/
+    )
+    assert.equal(s.edgesFrom("a.ts::foo::1").length, 3)
+    assert.equal(s.unresolvedAll().length, 0)
+
+    // An empty pass clears every synthesized edge and mark, nothing else.
+    s.rebuildResolvedReferences(() => {})
+    assert.deepEqual(
+      s.edgesFrom("a.ts::foo::1").map((e) => e.provenance),
+      ["extracted"]
+    )
+    assert.equal(s.unresolvedAll().length, 1)
+  } finally {
+    s.close()
+  }
+})
+
+test("the resolution is current only between a finished pass and the next graph write", () => {
+  const s = createSqliteStore(":memory:", Database!)
+  try {
+    assert.equal(s.resolutionCurrent(), false, "a new index has never been resolved")
+    s.rebuildResolvedReferences(() => {})
+    assert.equal(s.resolutionCurrent(), true)
+
+    const graph = { nodes: [node()], file: fileRec("a.ts") }
+    const writes: [string, () => void][] = [
+      ["replaceFileGraph", () => s.replaceFileGraph("a.ts", graph)],
+      ["deleteFile", () => s.deleteFile("a.ts")],
+      ["insertNodes", () => s.insertNodes([node({ id: "b.ts::bar::1", name: "bar" })])],
+      ["insertEdges", () => s.insertEdges([])],
+      [
+        "insertUnresolved",
+        () =>
+          s.insertUnresolved([
+            ref({
+              from_node_id: "b.ts::bar::1",
+              reference_name: "foo",
+              reference_kind: "calls",
+              file_path: "b.ts",
+              language: "typescript",
+            }),
+          ]),
+      ],
+      ["deleteUnresolved", () => s.deleteUnresolved([s.unresolvedAll()[0]!.id])],
+    ]
+    for (const [name, write] of writes) {
+      s.rebuildResolvedReferences(() => {})
+      write()
+      assert.equal(s.resolutionCurrent(), false, `${name} marks the resolution stale`)
+    }
+
+    // An interrupted pass leaves it stale.
+    assert.throws(() =>
+      s.rebuildResolvedReferences(() => {
+        throw new Error("interrupted")
+      })
+    )
+    assert.equal(s.resolutionCurrent(), false)
+  } finally {
+    s.close()
+  }
+})
+
 test("createStore opens the SQLite store", () => {
   const s = createStore({ dbPath: ":memory:" })
   assert.equal(s.binding, "sqlite")

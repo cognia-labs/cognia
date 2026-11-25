@@ -120,7 +120,6 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
   let lastSyncAt = 0
   let disposed = false
   let syncing: Promise<number> | null = null
-  let resolutionPending = false
   let pool: ExtractionPool | null = null
   let workerFailed = false
   let serialTail: Promise<unknown> = Promise.resolve()
@@ -341,11 +340,9 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
         changed++
       }
     }
-    if (changed > 0 || resolutionPending) {
-      resolutionPending = true
-      resolveAll(current)
-      resolutionPending = false
-    }
+    // Every write in this build marked the resolution stale; so did one that a
+    // previous process wrote and then died before resolving.
+    if (changed > 0 || !current.resolutionCurrent()) resolveAll(current)
     lastSyncAt = now()
   }
 
@@ -406,16 +403,12 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
         for (const rel of oversizedPaths) if (!onDiskSet.has(rel)) oversizedPaths.delete(rel)
         if (fullScan) lastSyncAt = now()
       } catch (error) {
-        resolutionPending = true
         for (const rel of pending) pendingPaths.add(rel)
         throw error
       }
     }
-    resolutionPending ||= changed > 0
-    if (resolutionPending) {
-      resolveAll(openStore())
-      resolutionPending = false
-    }
+    const current = openStore()
+    if (changed > 0 || !current.resolutionCurrent()) resolveAll(current)
     return changed
   }
 

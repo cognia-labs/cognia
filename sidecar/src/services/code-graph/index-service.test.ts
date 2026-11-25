@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process"
 import { setTimeout as delay } from "node:timers/promises"
 
 import { createIndexService } from "./index-service.ts"
+import { createStore } from "./store.ts"
 
 test("explicit indexing workers are lazy, shared across sessions and preserve queries", async () => {
   const workers: Worker[] = []
@@ -180,6 +181,47 @@ test("unchanged callers rebind after an indexed definition moves", async () => {
       index.callers(current.id).map((row) => row.node?.name),
       ["caller"]
     )
+  } finally {
+    index.dispose()
+    await fsp.rm(root, { recursive: true, force: true })
+  }
+})
+
+test("a resolution pass a previous process did not finish runs on the next open", async () => {
+  const root = await tmpRepo({
+    "a.ts": "export function target() { return 1 }\n",
+    "b.ts": "import { target } from './a'\nexport function caller() { return target() }\n",
+  })
+  const callerNames = (index: ReturnType<typeof createIndexService>) => {
+    const target = index
+      .search("target")
+      .map((h) => h.node)
+      .find((node) => node.name === "target")!
+    return index.callers(target.id).map((row) => row.node?.name)
+  }
+  let index = createIndexService({ root, now: () => 1000 })
+  try {
+    await index.ensureIndexed()
+    assert.deepEqual(callerNames(index), ["caller"])
+    index.dispose()
+
+    // What a process leaves when it dies between writing the graph and
+    // finishing the pass: the files are indexed, the pass's edges are not.
+    const store = createStore({ dbPath: path.join(root, ".cognia", "codegraph.db") })
+    store.rebuildResolvedReferences(() => {})
+    store.insertEdges([])
+    assert.equal(store.resolutionCurrent(), false)
+    store.close()
+
+    const extractions: string[] = []
+    index = createIndexService({
+      root,
+      now: () => 1000,
+      onExtraction: (event) => extractions.push(event),
+    })
+    await index.ensureIndexed()
+    assert.deepEqual(extractions, [], "no file changed, so none is extracted again")
+    assert.deepEqual(callerNames(index), ["caller"], "the unfinished pass ran again")
   } finally {
     index.dispose()
     await fsp.rm(root, { recursive: true, force: true })

@@ -115,8 +115,27 @@ export interface CodeGraphStore {
   searchNodes(query: unknown, opts?: { kind?: string | undefined; limit?: number }): SearchHit[]
   edgesFrom(id: string, kind?: string): GraphEdge[]
   edgesTo(id: string, kind?: string): GraphEdge[]
-  referenceCandidates(): UnresolvedRef[]
-  replaceResolvedReferences(edges: GraphEdge[], ids: number[]): void
+  /**
+   * Up to `limit` distinct reference names after `after` (from the first when
+   * null), in name order: how a resolution pass pages through the references.
+   */
+  referenceNamesAfter(after: string | null, limit: number): string[]
+  /** Every stored reference (resolved or not) with one of `names`, by name then id. */
+  referencesNamed(names: readonly string[]): UnresolvedRef[]
+  /**
+   * Replace every synthesized edge in one transaction: drop the resolved edges
+   * and marks, then let `fill` write the new ones a page at a time, so a
+   * reader never sees a half-resolved graph and no pass holds them all at once.
+   */
+  rebuildResolvedReferences(
+    fill: (write: (edges: readonly GraphEdge[], resolvedIds: readonly number[]) => void) => void
+  ): void
+  /**
+   * Whether the last resolution pass finished after the graph last changed. A
+   * pass that was interrupted (a crash, a quit) leaves this false, so the next
+   * sync resolves again even when no file changed.
+   */
+  resolutionCurrent(): boolean
   unresolvedAll(): UnresolvedRef[]
   deleteUnresolved(ids: Iterable<number | undefined>): void
   stats(): StoreStats

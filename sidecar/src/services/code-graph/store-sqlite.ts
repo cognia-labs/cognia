@@ -73,7 +73,7 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
       }
       if (user_version === 0) {
         db.exec(
-          "DELETE FROM resolved_ref_ids; DELETE FROM unresolved_refs; DELETE FROM edges; DELETE FROM nodes; DELETE FROM files; PRAGMA user_version = 1;"
+          "DELETE FROM graph_state; DELETE FROM resolved_ref_ids; DELETE FROM unresolved_refs; DELETE FROM edges; DELETE FROM nodes; DELETE FROM files; PRAGMA user_version = 1;"
         )
       }
     })()
@@ -119,7 +119,12 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
     edgesFromKind: db.prepare("SELECT * FROM edges WHERE source = ? AND kind = ?"),
     edgesTo: db.prepare("SELECT * FROM edges WHERE target = ?"),
     edgesToKind: db.prepare("SELECT * FROM edges WHERE target = ? AND kind = ?"),
-    referenceCandidates: db.prepare("SELECT * FROM unresolved_refs"),
+    firstReferenceNames: db.prepare(
+      "SELECT DISTINCT reference_name AS name FROM unresolved_refs ORDER BY reference_name LIMIT ?"
+    ),
+    referenceNamesAfter: db.prepare(
+      "SELECT DISTINCT reference_name AS name FROM unresolved_refs WHERE reference_name > ? ORDER BY reference_name LIMIT ?"
+    ),
     unresolvedAll: db.prepare(
       "SELECT * FROM unresolved_refs WHERE id NOT IN (SELECT id FROM resolved_ref_ids)"
     ),
@@ -130,6 +135,11 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
       "DELETE FROM resolved_ref_ids WHERE id IN (SELECT id FROM unresolved_refs WHERE file_path = ?)"
     ),
     markResolved: db.prepare("INSERT INTO resolved_ref_ids (id) VALUES (?)"),
+    markResolutionStale: db.prepare("DELETE FROM graph_state WHERE key = 'resolution'"),
+    markResolutionCurrent: db.prepare(
+      "INSERT OR REPLACE INTO graph_state (key, value) VALUES ('resolution', 'current')"
+    ),
+    resolution: db.prepare("SELECT value FROM graph_state WHERE key = 'resolution'"),
     deleteUnresolvedForFile: db.prepare("DELETE FROM unresolved_refs WHERE file_path = ?"),
     deleteNodesForFile: db.prepare("DELETE FROM nodes WHERE file_path = ?"),
     deleteFileRow: db.prepare("DELETE FROM files WHERE path = ?"),
@@ -147,17 +157,24 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
     `),
   }
 
+  const referencesNamedStatements = new Map<number, SqliteStatement>()
+
+  // Every graph write marks the resolution stale in its own transaction.
   const insertNodesTx = db.transaction((list: readonly GraphNode[]) => {
+    stmt.markResolutionStale.run()
     for (const n of list) stmt.insertNode.run(normaliseNode(n))
   })
   const insertEdgesTx = db.transaction((list: readonly GraphEdge[]) => {
+    stmt.markResolutionStale.run()
     for (const e of list) stmt.insertEdge.run(normaliseEdge(e))
   })
   const insertUnresolvedTx = db.transaction((list: readonly UnresolvedRef[]) => {
+    stmt.markResolutionStale.run()
     for (const u of list) stmt.insertUnresolved.run(normaliseUnresolved(u))
   })
 
   const removeFileGraph = (filePath: string) => {
+    stmt.markResolutionStale.run()
     stmt.deleteEdgesForFile.run(filePath, filePath)
     stmt.deleteResolvedForFile.run(filePath)
     stmt.deleteUnresolvedForFile.run(filePath)
@@ -170,6 +187,10 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
     insertEdgesTx(payload.edges ?? [])
     insertUnresolvedTx(payload.unresolved ?? [])
     if (payload.file) stmt.upsertFile.run(normaliseFile(payload.file))
+  })
+  const deleteFileTx = db.transaction((filePath: string) => {
+    removeFileGraph(filePath)
+    stmt.deleteFileRow.run(filePath)
   })
 
   return {
@@ -185,8 +206,7 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
       return stmt.allFiles.all() as FileRecord[]
     },
     deleteFile(p) {
-      removeFileGraph(p)
-      stmt.deleteFileRow.run(p)
+      deleteFileTx(p)
     },
 
     insertNodes(list) {
@@ -250,16 +270,44 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
       return (kind ? stmt.edgesToKind.all(id, kind) : stmt.edgesTo.all(id)) as GraphEdge[]
     },
 
-    referenceCandidates() {
-      return stmt.referenceCandidates.all() as UnresolvedRef[]
+    referenceNamesAfter(after, limit) {
+      const rows = (
+        after === null
+          ? stmt.firstReferenceNames.all(limit)
+          : stmt.referenceNamesAfter.all(after, limit)
+      ) as { name: string }[]
+      return rows.map((row) => row.name)
     },
-    replaceResolvedReferences: db.transaction((edges: GraphEdge[], ids: number[]) => {
-      db.exec(
-        "DELETE FROM edges WHERE provenance IN ('resolved', 'resolved-ambiguous'); DELETE FROM resolved_ref_ids;"
-      )
-      insertEdgesTx(edges)
-      for (const id of ids) stmt.markResolved.run(id)
-    }),
+    referencesNamed(names) {
+      if (names.length === 0) return []
+      // One statement per page size; a pass reuses the same few.
+      let query = referencesNamedStatements.get(names.length)
+      if (!query) {
+        query = db.prepare(
+          `SELECT * FROM unresolved_refs WHERE reference_name IN (${names.map(() => "?").join(",")}) ORDER BY reference_name, id`
+        )
+        referencesNamedStatements.set(names.length, query)
+      }
+      return query.all(...names) as UnresolvedRef[]
+    },
+    rebuildResolvedReferences: db.transaction(
+      (
+        fill: (write: (edges: readonly GraphEdge[], resolvedIds: readonly number[]) => void) => void
+      ) => {
+        db.exec(
+          "DELETE FROM edges WHERE provenance IN ('resolved', 'resolved-ambiguous'); DELETE FROM resolved_ref_ids;"
+        )
+        fill((edges, resolvedIds) => {
+          for (const edge of edges) stmt.insertEdge.run(normaliseEdge(edge))
+          for (const id of resolvedIds) stmt.markResolved.run(id)
+        })
+        stmt.markResolutionCurrent.run()
+      }
+    ),
+    resolutionCurrent() {
+      const row = stmt.resolution.get() as { value: string } | undefined
+      return row?.value === "current"
+    },
     unresolvedAll() {
       return stmt.unresolvedAll.all() as UnresolvedRef[]
     },
@@ -269,10 +317,13 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
       const del = db.prepare(
         `DELETE FROM unresolved_refs WHERE id IN (${ids.map(() => "?").join(",")})`
       )
-      db.prepare(`DELETE FROM resolved_ref_ids WHERE id IN (${ids.map(() => "?").join(",")})`).run(
-        ...ids
-      )
-      del.run(...ids)
+      db.transaction(() => {
+        stmt.markResolutionStale.run()
+        db.prepare(
+          `DELETE FROM resolved_ref_ids WHERE id IN (${ids.map(() => "?").join(",")})`
+        ).run(...ids)
+        del.run(...ids)
+      })()
     },
 
     stats() {
