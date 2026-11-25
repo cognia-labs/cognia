@@ -58092,6 +58092,14 @@
         "description": "Decides whether a shell command is safe to run without asking you first.",
         "title": "Shell command safety judge"
       },
+      "retrieval__rerank": {
+        "description": "Scores how well each retrieved document answers a question, for workspace knowledge, knowledge bases and the digital twin.",
+        "title": "Retrieval reranker"
+      },
+      "retrieval__rerank-request": {
+        "description": "Protocol text read by the parser: the request carrying the query and documents to the retrieval reranker.",
+        "title": "Retrieval rerank request"
+      },
       "routing__difficulty-judge": {
         "description": "Rates how capable a model a request needs, to pick a fast, balanced, or powerful model.",
         "title": "Request difficulty judge"
@@ -58311,14 +58319,6 @@
       "twin__distill__synthesizer": {
         "description": "Turns the distilled profile into one Agent draft and several Skill drafts for the digital twin.",
         "title": "Twin distill: synthesizer"
-      },
-      "twin__runtime__rerank": {
-        "description": "Scores how well each retrieved document answers a question when the twin searches its material.",
-        "title": "Twin search reranker"
-      },
-      "twin__runtime__rerank-request": {
-        "description": "Protocol text read by the parser: the request carrying the query and documents to the twin reranker.",
-        "title": "Twin rerank request"
       },
       "twin__runtime__system-template__decisions": {
         "description": "Adds the decisions the person has made to the digital twin's system prompt.",

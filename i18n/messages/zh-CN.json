@@ -58092,6 +58092,14 @@
         "description": "判断一条 Shell 命令能否不经你确认直接执行。",
         "title": "Shell 命令安全判断"
       },
+      "retrieval__rerank": {
+        "description": "为工作区资料、知识库和数字分身的检索结果，逐篇给出与问题的相关度分数。",
+        "title": "检索重排"
+      },
+      "retrieval__rerank-request": {
+        "description": "由解析器读取的协议文本：把查询和文档交给检索重排的请求。",
+        "title": "检索重排请求"
+      },
       "routing__difficulty-judge": {
         "description": "评估请求需要多强的模型，以便选择快速、均衡或强力档位。",
         "title": "请求难度判断"
@@ -58311,14 +58319,6 @@
       "twin__distill__synthesizer": {
         "description": "把提炼出的画像整理成一个 Agent 草稿和若干 Skill 草稿。",
         "title": "分身提炼：汇总生成"
-      },
-      "twin__runtime__rerank": {
-        "description": "数字分身检索资料时，为每篇结果与问题的相关度打分。",
-        "title": "分身检索重排"
-      },
-      "twin__runtime__rerank-request": {
-        "description": "由解析器读取的协议文本：把查询和文档交给分身重排的请求。",
-        "title": "分身重排请求"
       },
       "twin__runtime__system-template__decisions": {
         "description": "把此人做过的决策加入数字分身的系统提示词。",

@@ -1031,13 +1031,13 @@
     "title": "分身提炼：汇总生成",
     "description": "把提炼出的画像整理成一个 Agent 草稿和若干 Skill 草稿。"
   },
-  "twin__runtime__rerank": {
-    "title": "分身检索重排",
-    "description": "数字分身检索资料时，为每篇结果与问题的相关度打分。"
+  "retrieval__rerank": {
+    "title": "检索重排",
+    "description": "为工作区资料、知识库和数字分身的检索结果，逐篇给出与问题的相关度分数。"
   },
-  "twin__runtime__rerank-request": {
-    "title": "分身重排请求",
-    "description": "由解析器读取的协议文本：把查询和文档交给分身重排的请求。"
+  "retrieval__rerank-request": {
+    "title": "检索重排请求",
+    "description": "由解析器读取的协议文本：把查询和文档交给检索重排的请求。"
   },
   "twin__runtime__system-template__decisions": {
     "title": "分身提示词：过往决策",
