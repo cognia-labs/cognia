@@ -4,7 +4,6 @@
 import { render, screen, fireEvent, within } from "@testing-library/react"
 import {
   SkillInvokeConfig,
-  TwinRagConfig,
   SkillUpsertConfig,
   TwinIngestConfig,
   MemoryRecallConfig,
@@ -35,7 +34,6 @@ describe("integration-forms export surface", () => {
     expect(
       [
         SkillInvokeConfig,
-        TwinRagConfig,
         SkillUpsertConfig,
         TwinIngestConfig,
         MemoryRecallConfig,

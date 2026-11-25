@@ -133,8 +133,7 @@ export interface AgentKnowledgeFailure {
 
 /**
  * What the knowledge-base domain reports for the UI, under
- * `SendOptions.contextSources["retrieval.search"].kb` (and as the workflow
- * `knowledge.retrieve` node's output): the chunks the prompt holds, their
+ * `SendOptions.contextSources["retrieval.search"].kb`: the chunks the prompt holds, their
  * citations, and the libraries whose vectors could not be searched.
  */
 export interface AgentKnowledgeRetrievalSources {

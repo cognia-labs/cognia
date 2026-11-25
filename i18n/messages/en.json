@@ -68113,6 +68113,7 @@
       "flowOutsideLoop": "{kind} must live inside a loop body.",
       "graphCycle": "Part of a cycle ({nodes}). Back-edges never re-execute — move the nodes that should repeat inside a Loop container instead.",
       "joinPolicyInLoop": "Join policy \"{policy}\" is ignored inside a loop body — loop subgraphs always wait for ALL branches. Move the join to the top level for any/race semantics.",
+      "kindReplaced": "This node ({kind}) was removed in {removedIn} and can no longer run. Re-author this step with {replacedBy}.",
       "kindRetired": "This node ({kind}) was removed in {removedIn} and can no longer run. Re-author this step, or install the compatibility plugin that provides it.",
       "missingParent": "Belongs to a container ({parentId}) that no longer exists.",
       "missingTrigger": "No trigger node — this workflow can only be started manually.",
@@ -70914,6 +70915,44 @@
           "placeholder": "Select a tool"
         }
       },
+      "retrievalSearch": {
+        "domains": {
+          "hint": "Where to search. Workspace knowledge and code are the run's own workspace.",
+          "label": "Domains",
+          "options": {
+            "code": "Code",
+            "kb": "Knowledge bases",
+            "project": "Workspace knowledge",
+            "twin": "Twin (redacted)"
+          }
+        },
+        "knowledgeBaseIds": {
+          "hint": "Each source is checked by the run's entrypoint and trigger; pinned revisions apply.",
+          "label": "Knowledge bases"
+        },
+        "query": {
+          "hint": "The text to search for. Supports expressions.",
+          "label": "Query",
+          "placeholder": "'{{ $trigger.payload.text }}'"
+        },
+        "rootId": {
+          "hint": "Needed only when the run's workspace has several folders.",
+          "label": "Workspace folder ID",
+          "placeholder": "root_main"
+        },
+        "tokenBudget": {
+          "hint": "The most tokens the hits may take together. Default 4000.",
+          "label": "Token budget"
+        },
+        "topK": {
+          "hint": "The most hits returned, 1–50. Default 8.",
+          "label": "Top K"
+        },
+        "twinId": {
+          "hint": "Results are always the twin's redacted text.",
+          "label": "Twin"
+        }
+      },
       "schedulerEventTrigger": {
         "eventSource": {
           "hint": "Optional scheduler event source.",
@@ -71872,21 +71911,6 @@
           "hint": "Supports '{{ }}' expressions.",
           "label": "URL",
           "placeholder": "https://..."
-        }
-      },
-      "twinRag": {
-        "query": {
-          "hint": "The text used for vector search. Supports expressions.",
-          "label": "Query",
-          "placeholder": "'{{ $trigger.payload.text }}'"
-        },
-        "topK": {
-          "hint": "Number of chunks to return. Default 6.",
-          "label": "Top K"
-        },
-        "twinId": {
-          "label": "Twin id",
-          "placeholder": "twin_alex"
         }
       },
       "wait": {
@@ -73977,10 +74001,6 @@
           "ingest": {
             "description": "Queues a new source for the twin's ingest pipeline.",
             "label": "Twin ingest"
-          },
-          "rag": {
-            "description": "Runs RAG over a twin's vector store and returns the top-K chunks.",
-            "label": "Twin RAG"
           }
         }
       },
@@ -74168,30 +74188,6 @@
           },
           "label": "Publish knowledge revision"
         },
-        "retrieve": {
-          "description": "Retrieve ACL-filtered chunks from frozen Knowledge Base revisions.",
-          "fields": {
-            "knowledgeBaseIds": {
-              "label": "Knowledge Base IDs"
-            },
-            "query": {
-              "label": "Query"
-            },
-            "revisionBindings": {
-              "label": "Frozen revision bindings"
-            },
-            "scoreThreshold": {
-              "label": "Minimum score"
-            },
-            "tokenBudget": {
-              "label": "Token budget"
-            },
-            "topKPerBase": {
-              "label": "Top K per Knowledge Base"
-            }
-          },
-          "label": "Retrieve knowledge"
-        },
         "source": {
           "description": "Create or incrementally update a stable Knowledge Base source.",
           "fields": {
@@ -74267,6 +74263,38 @@
         "synthesize": {
           "description": "Folds the surviving findings into one answer. The last phase of an ultracode composition.",
           "label": "Synthesize"
+        }
+      },
+      "retrieval": {
+        "search": {
+          "description": "Searches workspace knowledge, knowledge bases, a twin (redacted) and code in one ranking.",
+          "fields": {
+            "domains": {
+              "label": "Domains"
+            },
+            "knowledgeBaseIds": {
+              "label": "Knowledge Base IDs"
+            },
+            "query": {
+              "label": "Query"
+            },
+            "revisionBindings": {
+              "label": "Frozen revision bindings"
+            },
+            "rootId": {
+              "label": "Workspace folder ID"
+            },
+            "tokenBudget": {
+              "label": "Token budget"
+            },
+            "topK": {
+              "label": "Top K"
+            },
+            "twinId": {
+              "label": "Twin ID"
+            }
+          },
+          "label": "Search knowledge"
         }
       },
       "trigger": {

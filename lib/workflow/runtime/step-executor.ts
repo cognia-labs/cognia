@@ -192,7 +192,7 @@ const OPAQUE_WORKFLOW_NODES = new Set([
   "knowledge.source",
   "knowledge.embed",
   "knowledge.index",
-  "knowledge.retrieve",
+  "retrieval.search",
   "action.twin.ingest",
   "action.image.info",
   "action.image.transform",
@@ -292,7 +292,9 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
     const err = new Error(
       retired
         ? `Node kind ${node.type} was removed in ${retired.removedIn} and has no executor. ` +
-            `Re-author this step, or install the compatibility plugin that provides it.`
+            (retired.replacedBy
+              ? `Re-author this step with ${retired.replacedBy}.`
+              : `Re-author this step, or install the compatibility plugin that provides it.`)
         : `No executor registered for ${node.type}@${node.typeVersion}. ` +
             `Install the plugin that provides it, or change the node type.`
     )

@@ -636,15 +636,26 @@ async function mapNode(
         )
       )
     }
-    const node = nodeBase(raw, data, "knowledge.retrieve")
+    // One ranked search over the knowledge bases (ADR-0115 §12): Dify's
+    // `top_k` bounds the whole ranking, as it does in Dify.
+    const node = nodeBase(raw, data, "retrieval.search")
     node.data.params = {
-      knowledgeBaseIds: resolvedDatasetIds.filter((id): id is string => !!id),
       query,
-      topKPerBase: retrievalMode === "multiple" ? Math.max(1, Number(multiple?.top_k ?? 4)) : 4,
+      domains: ["kb"],
+      knowledgeBaseIds: resolvedDatasetIds.filter((id): id is string => !!id),
+      topK:
+        retrievalMode === "multiple"
+          ? Math.min(50, Math.max(1, Math.floor(Number(multiple?.top_k ?? 4)) || 4))
+          : 4,
       tokenBudget: 4000,
-      ...(retrievalMode === "multiple" && typeof multiple?.score_threshold === "number"
-        ? { scoreThreshold: multiple.score_threshold }
-        : {}),
+    }
+    if (retrievalMode === "multiple" && typeof multiple?.score_threshold === "number") {
+      context.warnings.push({
+        code: "feature_not_ported",
+        path: `${path}.data.multiple_retrieval_config.score_threshold`,
+        message:
+          "Dify's score threshold is not carried over: Cognia ranks hits by a fused score on another scale; topK bounds the results instead",
+      })
     }
     return [node]
   }

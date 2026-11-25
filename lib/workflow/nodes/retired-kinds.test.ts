@@ -24,9 +24,14 @@ describe("retiredNodeKind", () => {
 
   it("lists every github-delivery kind that was removed", () => {
     const kinds = retiredNodeKinds()
-    expect(kinds).toHaveLength(14)
+    expect(kinds).toHaveLength(16)
     expect(kinds.filter((k) => k.startsWith("action.github."))).toHaveLength(13)
     expect(kinds).toContain("trigger.github.webhook")
+  })
+
+  it("points the two retired retrieval nodes at retrieval.search", () => {
+    for (const kind of ["knowledge.retrieve", "action.twin.rag"])
+      expect(retiredNodeKind(kind)).toEqual({ removedIn: "1.0.0", replacedBy: "retrieval.search" })
   })
 
   it("exposes a frozen record so a caller cannot register a retirement at runtime", () => {

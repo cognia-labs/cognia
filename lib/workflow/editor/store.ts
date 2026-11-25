@@ -634,7 +634,7 @@ const labelByKind: Partial<Record<WorkflowNodeKind, string>> = {
   "action.character.send": "Send as character",
   "action.team.run": "Run team",
   "action.skill.invoke": "Invoke skill",
-  "action.twin.rag": "Twin RAG",
+  "retrieval.search": "Search knowledge",
   "action.connector.send": "Send via connector",
   "ai.prompt": "AI prompt",
   "flow.branch": "If / else",

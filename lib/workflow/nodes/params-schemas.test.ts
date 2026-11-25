@@ -672,20 +672,24 @@ describe("action: twin / connector / mcp / plugin", () => {
     expect(schema.safeParse({ ...valid, sensitiveRetentionDays: 31 }).success).toBe(false)
   })
 
-  it("action.twin.rag requires twinId + query", () => {
-    expect(PARAMS_SCHEMAS["action.twin.rag"].safeParse({ twinId: "t" }).success).toBe(false)
-    expect(PARAMS_SCHEMAS["action.twin.rag"].safeParse({ twinId: "t", query: "q" }).success).toBe(
-      true
-    )
+  it("retrieval.search needs a query and at least one domain", () => {
+    const schema = PARAMS_SCHEMAS["retrieval.search"]
+    expect(schema.safeParse({ query: "q", domains: ["project"] }).success).toBe(true)
+    expect(schema.safeParse({ query: "q", domains: [] }).success).toBe(false)
+    expect(schema.safeParse({ query: "q", domains: ["project", "project"] }).success).toBe(false)
+    expect(schema.safeParse({ query: "q", domains: ["web"] }).success).toBe(false)
+    expect(schema.safeParse({ domains: ["project"] }).success).toBe(false)
   })
 
-  it("action.twin.rag enforces topK range", () => {
+  it("retrieval.search needs what each named domain reaches", () => {
+    const schema = PARAMS_SCHEMAS["retrieval.search"]
+    expect(schema.safeParse({ query: "q", domains: ["kb"] }).success).toBe(false)
     expect(
-      PARAMS_SCHEMAS["action.twin.rag"].safeParse({ twinId: "t", query: "q", topK: 0 }).success
-    ).toBe(false)
-    expect(
-      PARAMS_SCHEMAS["action.twin.rag"].safeParse({ twinId: "t", query: "q", topK: 51 }).success
-    ).toBe(false)
+      schema.safeParse({ query: "q", domains: ["kb"], knowledgeBaseIds: ["kb-1"] }).success
+    ).toBe(true)
+    expect(schema.safeParse({ query: "q", domains: ["twin"] }).success).toBe(false)
+    expect(schema.safeParse({ query: "q", domains: ["twin"], twinId: "t" }).success).toBe(true)
+    expect(schema.safeParse({ query: "q", domains: ["code"], topK: 51 }).success).toBe(false)
   })
 
   it("action.twin.ingest requires url in fetch mode and content in paste mode", () => {

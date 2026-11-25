@@ -3,14 +3,20 @@ jest.mock("./tools-state", () => ({ captureRetrievalToolsState: jest.fn() }))
 jest.mock("./agent-tools", () => ({
   RETRIEVAL_TOOL_NAMES: jest.requireActual("./agent-tools").RETRIEVAL_TOOL_NAMES,
   runRetrievalTool: jest.fn(),
+  searchCapturedDomains: jest.fn(),
 }))
 
 import { getSettings } from "@/lib/db/settings"
 import type { ContextTurnContext, ToolCallContext } from "@/lib/modules/manifest-types"
 import type { Project } from "@/types"
 import type { RetrievalDomainId } from "@/types/modules/ports/retrieval-domain"
-import { runRetrievalTool } from "./agent-tools"
-import { runExternalRetrievalTool, type ExternalRetrievalSelection } from "./external"
+import { runRetrievalTool, searchCapturedDomains } from "./agent-tools"
+import {
+  captureSelectedRetrieval,
+  runExternalRetrievalTool,
+  searchSelectedRetrieval,
+  type ExternalRetrievalSelection,
+} from "./external"
 import { createReadingBudget } from "./reading/budget"
 import { captureRetrievalToolsState, type RetrievalToolsState } from "./tools-state"
 
@@ -71,7 +77,7 @@ function lastToolCall(): [string, Record<string, unknown>, ToolCallContext] {
 const everything: ExternalRetrievalSelection = {
   code: { cwd: "/repo" },
   project: { project },
-  kb: { knowledgeBaseIds: ["kb-1", "kb-2"] },
+  kb: { knowledgeBaseIds: ["kb-1", "kb-2"], entrypoint: "mcp" },
   twin: { twinId: "twin-1" },
 }
 
@@ -117,7 +123,7 @@ describe("the context an external call is answered in", () => {
       selection: {
         code: { unavailable: "no root" },
         twin: { unavailable: "no such twin" },
-        kb: { knowledgeBaseIds: [] },
+        kb: { knowledgeBaseIds: [], entrypoint: "mcp" },
       },
     })
     const ctx = capturedContext()
@@ -125,6 +131,50 @@ describe("the context an external call is answered in", () => {
     expect(ctx.agent?.knowledgeBaseIds).toEqual([])
     expect(ctx.agent?.twinId).toBeUndefined()
     expect(ctx.hostDeps).toEqual({})
+  })
+})
+
+describe("a capture for a workflow run", () => {
+  it("carries the run's host, its ACL rule and pinned revisions, and its workspace", async () => {
+    const state = await captureSelectedRetrieval({
+      selection: {
+        kb: {
+          knowledgeBaseIds: ["kb-1"],
+          entrypoint: "desktop",
+          triggeredBy: { source: "desktop" },
+          revisionBindings: { "kb-1": ["gen-2"] },
+        },
+        code: { cwd: "/repo" },
+      },
+      host: "brain",
+      workspaceId: "p1",
+    })
+    const ctx = capturedContext()
+    expect(ctx.host).toBe("brain")
+    expect(ctx.hostDeps.knowledgeAccess).toEqual({
+      allowedKnowledgeBaseIds: ["kb-1"],
+      entrypoint: "desktop",
+      triggeredBy: { source: "desktop" },
+      revisionBindings: { "kb-1": ["gen-2"] },
+    })
+    expect(state.promptScope).toEqual({ workspaceId: "p1" })
+    expect(state.domains.map((domain) => domain.domain).sort()).toEqual(["code", "kb"])
+  })
+})
+
+describe("a whole-text search over a selection", () => {
+  it("searches the narrowed capture with the caller's limits", async () => {
+    jest
+      .mocked(searchCapturedDomains)
+      .mockResolvedValue({ hits: [], degraded: [], failedDomains: [] })
+    await searchSelectedRetrieval(
+      { selection: { project: { project }, twin: { unavailable: "no such twin" } } },
+      { query: "q", domains: ["project", "twin"], topK: 5, tokenBudget: 900 }
+    )
+    const [state, input] = jest.mocked(searchCapturedDomains).mock.calls.at(-1)!
+    expect(state.domains.map((domain) => domain.domain)).toEqual(["project"])
+    expect(state.unavailable).toEqual({ twin: "no such twin" })
+    expect(input).toEqual({ query: "q", domains: ["project", "twin"], topK: 5, tokenBudget: 900 })
   })
 })
 
@@ -182,7 +232,7 @@ describe("an external search", () => {
     const answer = await runExternalRetrievalTool({
       tool: "retrieval_search",
       args: { query: "q" },
-      selection: { kb: { knowledgeBaseIds: ["kb-1"] }, project: { project } },
+      selection: { kb: { knowledgeBaseIds: ["kb-1"], entrypoint: "mcp" }, project: { project } },
     })
     expect(answer.degraded).toEqual([])
     jest

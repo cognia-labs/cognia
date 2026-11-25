@@ -38,6 +38,14 @@ export interface RetiredNodeKind {
  */
 const GITHUB_DELIVERY_REMOVAL = "0.2.0"
 
+/**
+ * `knowledge.retrieve` and `action.twin.rag` gave way to `retrieval.search`
+ * (ADR-0115 §12, D15): one ranked search over workspace knowledge, knowledge
+ * bases, a twin (redacted) and code. Its params differ — it names domains —
+ * so a workflow is re-authored with it rather than rewritten.
+ */
+const UNIFIED_RETRIEVAL_REMOVAL = "1.0.0"
+
 // `Object.freeze` is shallow, so each record is frozen on the way in — a
 // caller that reaches an entry must not be able to rewrite its `removedIn`.
 const freezeAll = (
@@ -62,6 +70,11 @@ const RETIRED = freezeAll({
   "action.github.createRelease": { removedIn: GITHUB_DELIVERY_REMOVAL },
   "action.github.generateChangelog": { removedIn: GITHUB_DELIVERY_REMOVAL },
   "action.github.pushTag": { removedIn: GITHUB_DELIVERY_REMOVAL },
+  "knowledge.retrieve": {
+    removedIn: UNIFIED_RETRIEVAL_REMOVAL,
+    replacedBy: "retrieval.search",
+  },
+  "action.twin.rag": { removedIn: UNIFIED_RETRIEVAL_REMOVAL, replacedBy: "retrieval.search" },
 })
 
 /**

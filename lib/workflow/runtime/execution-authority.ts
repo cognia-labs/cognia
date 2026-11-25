@@ -219,7 +219,7 @@ export async function createWorkflowDependencyLockForVersion(
   }
   for (const node of version.definition.nodes) {
     if (
-      node.type !== "knowledge.retrieve" &&
+      node.type !== "retrieval.search" &&
       node.type !== "action.agent.turn" &&
       node.type !== "action.team.run"
     )

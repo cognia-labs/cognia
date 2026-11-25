@@ -254,38 +254,69 @@ function snippet(text: string): string {
   return text.length <= MAX_SNIPPET_CHARS ? text : `${text.slice(0, MAX_SNIPPET_CHARS)}…`
 }
 
-async function search(state: RetrievalToolsState, args: Args, call: ToolCallContext) {
-  const query = (args.query as string).trim()
-  if (!query) return { ok: false, code: "invalid_arguments" }
-  const requested = (args.domains as RetrievalDomainId[] | undefined) ?? searchableDomains(state)
+/** One hit of a search over a run's captured domains, with its whole text. */
+export interface CapturedSearchHit {
+  id: string
+  domain: RetrievalDomainId
+  source: string
+  title?: string
+  /** The row's text: a twin's is always the redacted fragment. */
+  content: string
+  score: number
+  citation: { revision: string; startOffset: number; endOffset: number; [key: string]: unknown }
+}
+
+export interface CapturedSearchResult {
+  hits: CapturedSearchHit[]
+  degraded: Array<{ domain?: RetrievalDomainId; reason: string }>
+  /** Searched domains whose rows could not be read (not merely unavailable here). */
+  failedDomains: RetrievalDomainId[]
+  budget?: { limit: number; used: number; truncated: boolean }
+}
+
+/**
+ * Search a captured run's domains in one ranking: the core of
+ * `retrieval_search`, and of the workflow `retrieval.search` node, which keeps
+ * each hit's whole text where the tool cuts it to a snippet.
+ */
+export async function searchCapturedDomains(
+  state: RetrievalToolsState,
+  input: {
+    query: string
+    /** Only these domains; every searchable one when absent. */
+    domains?: readonly RetrievalDomainId[]
+    topK?: number
+    tokenBudget?: number
+    signal?: AbortSignal
+  }
+): Promise<CapturedSearchResult> {
+  const requested = input.domains ?? searchableDomains(state)
   const domains = state.domains.filter((domain) => requested.includes(domain.domain))
-  const degraded: Array<{ domain?: RetrievalDomainId; reason: string }> = []
+  const degraded: CapturedSearchResult["degraded"] = []
   for (const [domain, reason] of Object.entries(state.unavailable) as Array<
     [RetrievalDomainId, string]
   >)
-    if (!args.domains || requested.includes(domain)) degraded.push({ domain, reason })
-  if (domains.length === 0) return { ok: true, hits: [], degraded }
+    if (!input.domains || requested.includes(domain)) degraded.push({ domain, reason })
+  if (domains.length === 0) return { hits: [], degraded, failedDomains: [] }
 
   let runtime = await buildRetrievalRuntime()
   // A domain whose rows need a guarded reranker (the twin) gets it for the whole search.
   for (const domain of domains)
     if (domain.rerankerGuard && runtime.reranker)
       runtime = { ...runtime, reranker: domain.rerankerGuard(runtime.reranker) }
-  const topK = (args.topK as number | undefined) ?? DEFAULT_SEARCH_HITS
   const result = await searchRetrieval({
-    query,
+    query: input.query,
     scopes: Object.fromEntries(
       domains.map((domain) => [domain.domain, domain.scope])
     ) as RetrievalSearchScopes,
-    // Hits are bounded by topK and their snippets by MAX_SNIPPET_CHARS; the
-    // prompt section's token budget is the automatic retrieval's, not a tool's.
-    topK,
+    topK: input.topK ?? DEFAULT_SEARCH_HITS,
+    ...(input.tokenBudget !== undefined ? { tokenBudget: input.tokenBudget } : {}),
     promptScope: state.promptScope,
     runtime,
-    ...(call.signal ? { signal: call.signal } : {}),
+    ...(input.signal ? { signal: input.signal } : {}),
   })
 
-  const hits: object[] = []
+  const hits: CapturedSearchHit[] = []
   const described = new Map<RetrievalDomainId, ReadonlyMap<string, RetrievalToolHitSource>>()
   for (const domain of domains) {
     const own = result.hits
@@ -302,7 +333,7 @@ async function search(state: RetrievalToolsState, args: Args, call: ToolCallCont
       domain: hit.domain,
       source: source.source,
       ...(source.title ? { title: source.title } : {}),
-      snippet: snippet(hit.row.content),
+      content: hit.row.content,
       score: Number(hit.score.toFixed(4)),
       citation: {
         revision: hit.row.citation.sourceRevision,
@@ -317,7 +348,33 @@ async function search(state: RetrievalToolsState, args: Args, call: ToolCallCont
   for (const failure of result.vectorFailures)
     degraded.push({ domain: failure.domain, reason: `vector collection ${failure.reason}` })
   if (result.expansion === "failed") degraded.push({ reason: "query expansion failed" })
-  return { ok: true, hits, degraded }
+  return { hits, degraded, failedDomains: result.failedDomains, budget: result.budget }
+}
+
+async function search(state: RetrievalToolsState, args: Args, call: ToolCallContext) {
+  const query = (args.query as string).trim()
+  if (!query) return { ok: false, code: "invalid_arguments" }
+  // Hits are bounded by topK and their snippets by MAX_SNIPPET_CHARS; the
+  // prompt section's token budget is the automatic retrieval's, not a tool's.
+  const result = await searchCapturedDomains(state, {
+    query,
+    ...(args.domains ? { domains: args.domains as RetrievalDomainId[] } : {}),
+    ...(args.topK !== undefined ? { topK: args.topK as number } : {}),
+    ...(call.signal ? { signal: call.signal } : {}),
+  })
+  return {
+    ok: true,
+    hits: result.hits.map(({ content, ...hit }) => ({
+      id: hit.id,
+      domain: hit.domain,
+      source: hit.source,
+      ...(hit.title ? { title: hit.title } : {}),
+      snippet: snippet(content),
+      score: hit.score,
+      citation: hit.citation,
+    })),
+    degraded: result.degraded,
+  }
 }
 
 async function read(state: RetrievalToolsState, name: RetrievalToolName, args: Args) {

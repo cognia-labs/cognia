@@ -1,7 +1,6 @@
 /**
  * Knowledge-base retrieval outside the turn's automatic injection: the
- * workflow `knowledge.retrieve` node (and the structured-reading evaluation)
- * name a set of bases explicitly. It runs the shared kernel search
+ * structured-reading evaluation names a set of bases explicitly. It runs the shared kernel search
  * (`@/lib/retrieval/search`) over the knowledge-base domain alone, then
  * labels, cites and formats the hits the way the turn injection does.
  */

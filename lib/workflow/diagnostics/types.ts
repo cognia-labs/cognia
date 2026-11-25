@@ -36,6 +36,7 @@ export type DiagnosticCode =
   | "credentialMissing"
   | "pluginUnavailable"
   | "kindRetired"
+  | "kindReplaced"
   | "desktopOnlyInWeb"
   | "joinPolicyInLoop"
   | "synthesizerOnly"

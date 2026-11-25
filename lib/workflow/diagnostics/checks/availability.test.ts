@@ -79,6 +79,23 @@ describe("checkKindAvailability", () => {
     })
   })
 
+  it("names the replacement of a retired kind that a built-in kind replaces", () => {
+    const retired = node("a")
+    retired.type = "knowledge.retrieve" as WorkflowNode["type"]
+    const diags = checkKindAvailability(wf([retired]), () => false)
+    expect(diags).toHaveLength(1)
+    expect(diags[0]).toMatchObject({
+      severity: "error",
+      code: "kindReplaced",
+      nodeId: "a",
+      messageParams: {
+        kind: "knowledge.retrieve",
+        removedIn: "1.0.0",
+        replacedBy: "retrieval.search",
+      },
+    })
+  })
+
   it("stays silent for a retired kind whose compatibility plugin is installed", () => {
     // The compat plugin re-registers the same kind strings, so availability
     // must win — this workflow is not broken and must not be reported as such.

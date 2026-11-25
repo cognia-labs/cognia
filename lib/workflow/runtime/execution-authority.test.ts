@@ -385,7 +385,7 @@ describe("ExecutionAuthority", () => {
   })
 
   it.each([
-    { type: "knowledge.retrieve" as const, characterBound: false },
+    { type: "retrieval.search" as const, characterBound: false },
     { type: "action.agent.turn" as const, characterBound: false },
     { type: "action.agent.turn" as const, characterBound: true },
   ])(
@@ -411,8 +411,8 @@ describe("ExecutionAuthority", () => {
                 ...(characterBound
                   ? { characterId: "knowledge-agent" }
                   : { knowledgeBaseIds: ["kb-1"] }),
-                ...(type === "knowledge.retrieve"
-                  ? { query: "{{ $trigger.payload.query }}" }
+                ...(type === "retrieval.search"
+                  ? { query: "{{ $trigger.payload.query }}", domains: ["kb"] }
                   : { prompt: "Read library" }),
               },
             },

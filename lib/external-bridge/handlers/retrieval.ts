@@ -186,7 +186,8 @@ export async function retrievalToolCore(
       : known
     selection.kb =
       knowledgeBaseIds.length > 0
-        ? { knowledgeBaseIds }
+        ? // Only sources public to MCP clients are readable (D29).
+          { knowledgeBaseIds, entrypoint: "mcp" }
         : {
             unavailable: selectors.knowledgeBaseIds
               ? "none of the named knowledge bases exists"

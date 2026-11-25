@@ -227,6 +227,13 @@ describe("knowledge base search rows", () => {
     })
     expect(rows.map((row) => row.sourceId)).toEqual(["s3"])
   })
+
+  it("fails on a pinned revision that no longer exists, rather than reading nothing", async () => {
+    await seedIndexed()
+    await expect(
+      port.searchRows({ knowledgeBaseIds: ["kb-a"], revisionBindings: { "kb-a": ["gen-gone"] } })
+    ).rejects.toThrow(/Frozen Knowledge Base revisions are unavailable: gen-gone/)
+  })
 })
 
 describe("knowledge base turn injection", () => {

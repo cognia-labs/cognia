@@ -128,7 +128,7 @@ Each card is a documentation page with line-accurate internals. Read the per-mod
 | ---------------------------------- | ------------------------------------------------------------------------------------- |
 | Scheduled data sync                | `trigger.cron` → `io.http` → `data.transform` → `flow.set`                            |
 | Inbound auto-reply                 | `trigger.connector.inbound` → `ai.classify` → `flow.switch` → `action.connector.send` |
-| RAG-backed FAQ reply               | `trigger.chat.message` → `action.twin.rag` → `ai.prompt` → `action.character.send`    |
+| RAG-backed FAQ reply               | `trigger.chat.message` → `retrieval.search` → `ai.prompt` → `action.character.send`   |
 | Webhook bridge                     | `trigger.webhook` → `ai.extract` → `io.webhook.respond`                               |
 | Complex aggregation                | `flow.split` → N× `ai.prompt` → `flow.join` → `data.template`                         |
 | GitHub PR auto-review              | `trigger.github.webhook` → `ai.prompt` → `action.github.reviewPr`                     |
@@ -155,7 +155,7 @@ See [Triggers & Rust backend](./triggers-rust) for the full plumbing.
   <Card title="Scheduler" href="../scheduler" description="The in-process cron daemon mirrors the scheduler's absolute-timestamp clock" />
   <Card title="Skills Subsystem" href="../skills/consumption-surfaces" description="Target of action.skill.invoke / action.skill.upsert" />
   <Card title="Agent Teams" href="../../chat/agent-teams" description="action.team.run drives runTeamLifecycle; pattern.* nodes are higher-order team dispatches" />
-  <Card title="Employee Twin" href="../employee-twin" description="Entry point for action.twin.rag / action.twin.ingest" />
+  <Card title="Employee Twin" href="../employee-twin" description="Entry point for action.twin.ingest; retrieval.search reads a twin redacted" />
   <Card title="Plugin System" href="../plugin-system" description="workflow.node / workflow.trigger / workflow.task extension points" />
 </Cards>
 

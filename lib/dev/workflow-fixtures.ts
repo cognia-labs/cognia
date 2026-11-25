@@ -1007,12 +1007,12 @@ const FIXTURES = {
     }),
 
   // Twin and memory actions.
-  "action-twin-rag": () =>
-    single("E2E Twin RAG", {
-      id: "n_rag",
-      type: "action.twin.rag",
-      label: "RAG",
-      params: { twinId: "twin_fixture", query: "what is x" },
+  "retrieval-search": () =>
+    single("E2E Retrieval Search", {
+      id: "n_search",
+      type: "retrieval.search",
+      label: "Search",
+      params: { query: "what is x", domains: ["twin"], twinId: "twin_fixture" },
     }),
   "action-twin-ingest": () =>
     single("E2E Twin Ingest", {
@@ -1471,9 +1471,10 @@ const NODE_FIXTURE_PARAMS = {
   "knowledge.parse": {
     sourceId: "source_fixture",
   },
-  "knowledge.retrieve": {
-    knowledgeBaseIds: ["kb_fixture"],
+  "retrieval.search": {
     query: "What does the fixture describe?",
+    domains: ["kb"],
+    knowledgeBaseIds: ["kb_fixture"],
   },
   "action.humanInput.request": {
     title: "Review fixture",

@@ -97,7 +97,9 @@ describe("code and project follow the workspace grants (D26)", () => {
     const loadProjects = jest.fn(async () => [])
     await retrievalToolCore(input({ granted: ["kb"] }), deps({ loadProjects }))
     expect(loadProjects).not.toHaveBeenCalled()
-    expect(forwarded().selection).toEqual({ kb: { knowledgeBaseIds: ["kb-1", "kb-2"] } })
+    expect(forwarded().selection).toEqual({
+      kb: { knowledgeBaseIds: ["kb-1", "kb-2"], entrypoint: "mcp" },
+    })
   })
 
   it("only project open: code is not selected", async () => {
@@ -110,12 +112,15 @@ describe("code and project follow the workspace grants (D26)", () => {
 describe("knowledge bases (D29)", () => {
   it("reach every base, or only the ones named", async () => {
     await retrievalToolCore(input({ granted: ["kb"] }), deps())
-    expect(forwarded().selection.kb).toEqual({ knowledgeBaseIds: ["kb-1", "kb-2"] })
+    expect(forwarded().selection.kb).toEqual({
+      knowledgeBaseIds: ["kb-1", "kb-2"],
+      entrypoint: "mcp",
+    })
     await retrievalToolCore(
       input({ granted: ["kb"], args: { query: "q", knowledgeBaseIds: ["kb-2", "gone"] } }),
       deps()
     )
-    expect(forwarded().selection.kb).toEqual({ knowledgeBaseIds: ["kb-2"] })
+    expect(forwarded().selection.kb).toEqual({ knowledgeBaseIds: ["kb-2"], entrypoint: "mcp" })
   })
 
   it("say why when none is there", async () => {

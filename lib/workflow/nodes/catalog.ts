@@ -787,12 +787,6 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
     iconName: "Sparkles",
     keywords: ["skill", "edit", "save"],
   },
-  "action.twin.rag": {
-    label: "Twin RAG",
-    description: "Runs RAG over a twin's vector store and returns the top-K chunks.",
-    iconName: "Brain",
-    keywords: ["twin", "rag", "search", "retrieve", "knowledge", "vector"],
-  },
   "action.twin.ingest": {
     label: "Twin ingest",
     description: "Queues a new source for the twin's ingest pipeline.",
@@ -885,24 +879,33 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
       properties: { artifactId: { type: "string", title: "Validated index artifact ID" } },
     },
   },
-  "knowledge.retrieve": {
-    label: "Retrieve knowledge",
-    description: "Retrieve ACL-filtered chunks from frozen Knowledge Base revisions.",
+  "retrieval.search": {
+    label: "Search knowledge",
+    description:
+      "Searches workspace knowledge, knowledge bases, a twin (redacted) and code in one ranking.",
     iconName: "SearchCheck",
-    keywords: ["knowledge", "retrieve", "rag", "acl", "citation"],
+    keywords: ["retrieval", "search", "rag", "knowledge", "twin", "code", "citation", "acl"],
     paramsSchema: {
       type: "object",
-      required: ["knowledgeBaseIds", "query"],
+      required: ["query", "domains"],
       properties: {
+        query: { type: "string", title: "Query" },
+        domains: {
+          type: "array",
+          title: "Domains",
+          items: { type: "string", enum: ["project", "kb", "twin", "code"] },
+          minItems: 1,
+          default: ["project"],
+        },
         knowledgeBaseIds: {
           type: "array",
           title: "Knowledge Base IDs",
           items: { type: "string" },
           minItems: 1,
         },
-        query: { type: "string", title: "Query" },
-        topKPerBase: { type: "number", title: "Top K per Knowledge Base", default: 4 },
-        scoreThreshold: { type: "number", title: "Minimum score", minimum: 0, maximum: 1 },
+        twinId: { type: "string", title: "Twin ID" },
+        rootId: { type: "string", title: "Workspace folder ID" },
+        topK: { type: "number", title: "Top K", default: 8, minimum: 1, maximum: 50 },
         tokenBudget: { type: "number", title: "Token budget", default: 4000 },
         revisionBindings: {
           type: "object",

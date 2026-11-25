@@ -131,18 +131,27 @@ describe("Dify 1.16 DSL import", () => {
 
     expect(result.ok).toBe(true)
     expect(result.workflow?.nodes.find((node) => node.id === "retrieve")).toMatchObject({
-      type: "knowledge.retrieve",
+      type: "retrieval.search",
       typeVersion: 1,
       data: {
         params: {
-          knowledgeBaseIds: ["kb_dataset-product", "kb_dataset-support"],
           query: '{{ $trigger.payload["query"] }}',
-          topKPerBase: 6,
-          scoreThreshold: 0.72,
+          domains: ["kb"],
+          knowledgeBaseIds: ["kb_dataset-product", "kb_dataset-support"],
+          topK: 6,
           tokenBudget: 4000,
         },
       },
     })
+    const params = result.workflow?.nodes.find((node) => node.id === "retrieve")?.data.params
+    expect(params).not.toHaveProperty("scoreThreshold")
+    // The threshold is named, not dropped silently.
+    expect(result.warnings).toContainEqual(
+      expect.objectContaining({
+        code: "feature_not_ported",
+        path: expect.stringMatching(/score_threshold$/),
+      })
+    )
   })
 
   it("blocks the entire Knowledge Retrieval import when one dataset is unresolved", async () => {

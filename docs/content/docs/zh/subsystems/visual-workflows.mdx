@@ -19,7 +19,7 @@ cognia-next 借这层把已经成熟的运行时实体 —— [角色](../chat/c
 | ----------------- | ------------------------------------------------------------------------------------- |
 | 定时数据同步      | `trigger.cron` → `io.http` → `data.transform` → `flow.set`                            |
 | 入站自动回复      | `trigger.connector.inbound` → `ai.classify` → `flow.branch` → `action.connector.send` |
-| RAG-back FAQ 回复 | `trigger.chat.message` → `action.twin.rag` → `ai.prompt` → 落到聊天回复               |
+| RAG-back FAQ 回复 | `trigger.chat.message` → `retrieval.search`（孪生）→ `ai.prompt` → 落到聊天回复     |
 | Webhook 桥接      | `trigger.webhook` → `ai.extract` → `io.webhook.respond`                               |
 | 复杂聚合          | `flow.loop` + `flow.subworkflow` + `data.template` + `flow.join`                      |
 | 多角色任务编排    | `action.team.run` 驱动 agent-team 生命周期                                            |
@@ -303,7 +303,7 @@ stateDiagram-v2
   <Card
     title="员工孪生"
     href="./employee-twin"
-    description="action.twin.rag / action.twin.ingest 的接入点"
+    description="action.twin.ingest 的接入点；retrieval.search 读取脱敏后的孪生"
   />
   <Card
     title="插件系统"

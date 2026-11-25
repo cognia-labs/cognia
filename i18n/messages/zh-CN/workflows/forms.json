@@ -3346,19 +3346,42 @@
       "placeholder": "https://..."
     }
   },
-  "twinRag": {
+  "retrievalSearch": {
     "query": {
-      "hint": "用于向量检索的文本，支持表达式。",
       "label": "查询",
+      "hint": "要检索的文本，支持表达式。",
       "placeholder": "'{{ $trigger.payload.text }}'"
     },
-    "topK": {
-      "hint": "返回的片段数量，默认 6。",
-      "label": "Top K"
+    "domains": {
+      "label": "检索域",
+      "hint": "在哪里检索。工作区知识和代码取本次运行所属的工作区。",
+      "options": {
+        "project": "工作区知识",
+        "kb": "知识库",
+        "twin": "孪生（脱敏）",
+        "code": "代码"
+      }
+    },
+    "knowledgeBaseIds": {
+      "label": "知识库",
+      "hint": "每个来源都按本次运行的入口和触发者检查权限；冻结的版本照样生效。"
     },
     "twinId": {
-      "label": "数字分身 ID",
-      "placeholder": "twin_alex"
+      "label": "孪生",
+      "hint": "返回的始终是孪生的脱敏文本。"
+    },
+    "rootId": {
+      "label": "工作区文件夹 ID",
+      "hint": "只在运行所属工作区有多个文件夹时需要。",
+      "placeholder": "root_main"
+    },
+    "topK": {
+      "label": "Top K",
+      "hint": "最多返回的命中数，1–50，默认 8。"
+    },
+    "tokenBudget": {
+      "label": "Token 预算",
+      "hint": "所有命中合计最多占用的 token 数，默认 4000。"
     }
   },
   "wait": {

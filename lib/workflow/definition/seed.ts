@@ -7,7 +7,7 @@
  * Every template is composed entirely from executors that are registered
  * (see `lib/workflow/nodes/built-ins.ts`) so the user can run them
  * immediately. Templates that depend on Phase 6+ executors (character.send,
- * team.run, twin.rag, connector.send) ship later as those executors land.
+ * team.run, connector.send) ship later as those executors land.
  */
 
 import { seedBuiltInWorkflows } from "@/lib/db/workflows"
@@ -474,7 +474,7 @@ function ragFaqTemplate(): VisualWorkflow {
     id: "wf_builtin_rag_faq",
     name: "RAG-backed FAQ reply",
     description:
-      "Chat message → vector-search the bound twin → grounded AI reply. Drop in any twin id + character to deploy a personal knowledge bot.",
+      "Chat message → search the twin (redacted) → grounded AI reply. Drop in any twin id + character to deploy a personal knowledge bot.",
     icon: "Brain",
     tags: ["chat", "twin", "rag", "ai"],
     nodes: [
@@ -487,14 +487,15 @@ function ragFaqTemplate(): VisualWorkflow {
       },
       {
         id: "n_rag",
-        type: "action.twin.rag",
+        type: "retrieval.search",
         typeVersion: 1,
         position: { x: 240, y: 80 },
         data: {
           label: "Retrieve context",
           params: {
-            twinId: "twin_demo",
             query: "{{ $trigger.payload.text }}",
+            domains: ["twin"],
+            twinId: "twin_demo",
             topK: 6,
           },
         },
@@ -508,7 +509,7 @@ function ragFaqTemplate(): VisualWorkflow {
           label: "Grounded answer",
           params: {
             systemPrompt:
-              "Answer using ONLY the context below. If you don't know, say so.\n\nCONTEXT:\n{{ $node['n_rag'].out.chunks }}",
+              "Answer using ONLY the context below. If you don't know, say so.\n\nCONTEXT:\n{{ $node['n_rag'].out.context }}",
             userPrompt: "{{ $trigger.payload.text }}",
             temperature: 0.2,
           },

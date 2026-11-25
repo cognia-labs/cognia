@@ -47,6 +47,10 @@ import "../browser"
 // Search nodes. A registry nobody registers into is this repo's most recurrent
 // defect; `executor-coverage.test.ts` fails without this line.
 import "../search"
+// One ranked search over workspace knowledge, knowledge bases, a twin and code
+// (`retrieval.search`). A registry nobody registers into is this repo's most
+// recurrent defect; `executor-coverage.test.ts` fails without this line.
+import "../retrieval"
 // Conversation nodes. A registry nobody registers into is this repo's most
 // recurrent defect; `executor-coverage.test.ts` fails without this line.
 import "../sessions"

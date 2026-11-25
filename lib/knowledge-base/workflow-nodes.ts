@@ -1,14 +1,8 @@
 import type { ModuleWorkflowNodesModule } from "@/lib/modules/manifest-types"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
-import {
-  createKnowledgeBaseSource,
-  getKnowledgeBasesByIds,
-  getKnowledgeBaseSourcesByIds,
-} from "@/lib/db/knowledge-bases"
+import { createKnowledgeBaseSource, getKnowledgeBaseSourcesByIds } from "@/lib/db/knowledge-bases"
 import { getDb } from "@/lib/db/schema"
 import { persistKnowledgeBaseChunks } from "@/lib/knowledge-base/ingest/persist"
-import { assertKnowledgeBaseRevisionBindings } from "@/lib/knowledge-base/revisions"
-import { retrieveAgentKnowledge } from "@/lib/knowledge-base/runtime/retrieve"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { prepareChunks } from "@/lib/retrieval/ingest/chunk"
 import { buildRetrievalIngestDeps, ingestStoreOf } from "@/lib/retrieval/ingest/deps"
@@ -28,7 +22,6 @@ import {
   openWorkflowKnowledgeArtifact,
   storeWorkflowKnowledgeArtifact,
 } from "@/lib/workflow/knowledge/artifacts"
-import { authorizeKnowledgeSource } from "@/lib/workflow/knowledge/access"
 import { registerNodeExecutor } from "@/lib/workflow/nodes/registry"
 import { nonRetryable, sha256Hex } from "@/lib/workflow/nodes/shared/executor-support"
 
@@ -452,131 +445,6 @@ export async function runKnowledgePublish(ctx: StepExecutionContext): Promise<St
   }
 }
 
-export async function runKnowledgeRetrieve(
-  ctx: StepExecutionContext
-): Promise<StepExecutionResult> {
-  const params = ctx.params as {
-    knowledgeBaseIds?: string[]
-    query?: string
-    topKPerBase?: number
-    scoreThreshold?: number
-    tokenBudget?: number
-    revisionBindings?: Record<string, string | string[]>
-  }
-  const knowledgeBaseIds = [...new Set((params.knowledgeBaseIds ?? []).map((id) => id.trim()))]
-  if (knowledgeBaseIds.length === 0 || knowledgeBaseIds.some((id) => !id)) {
-    throw nonRetryable("knowledgeBaseIds must contain at least one Knowledge Base ID")
-  }
-  const query = required(params.query, "query")
-  const libraries = await getKnowledgeBasesByIds(knowledgeBaseIds)
-  const foundIds = new Set(libraries.map((library) => library.id))
-  const missing = knowledgeBaseIds.filter((id) => !foundIds.has(id))
-  if (missing.length > 0) {
-    throw nonRetryable(`Knowledge Bases were not found: ${missing.join(", ")}`)
-  }
-  const run = await getDb().workflowRuns.get(ctx.runId)
-  const accessBySourceId = new Map<string, ReturnType<typeof authorizeKnowledgeSource>>()
-  const lockedIndexes = ctx.executionBinding?.dependencyLock?.indexes ?? {}
-  const revisionBindings = Object.fromEntries(
-    knowledgeBaseIds.flatMap((knowledgeBaseId) => {
-      const authored = params.revisionBindings?.[knowledgeBaseId]
-      const locked = authored
-        ? []
-        : Object.entries(lockedIndexes)
-            .filter(
-              ([key]) =>
-                key === knowledgeBaseId ||
-                key === `knowledge:${knowledgeBaseId}` ||
-                key.startsWith(`knowledge:${knowledgeBaseId}:`)
-            )
-            .map(([, generationId]) => generationId)
-      const values = [
-        ...new Set([
-          ...(Array.isArray(authored) ? authored : authored ? [authored] : []),
-          ...locked,
-        ]),
-      ]
-      return values.length > 0 ? [[knowledgeBaseId, values] as const] : []
-    })
-  )
-  await Promise.all(
-    Object.entries(revisionBindings).map(([knowledgeBaseId, generationIds]) =>
-      assertKnowledgeBaseRevisionBindings(knowledgeBaseId, generationIds)
-    )
-  )
-  // One ranked pool across the bases; the node's per-base count sizes it.
-  const topKPerBase = Math.floor(params.topKPerBase ?? 4)
-  const result = await retrieveAgentKnowledge({
-    knowledgeBaseIds,
-    userMessage: query,
-    topK: topKPerBase * knowledgeBaseIds.length,
-    ...(params.scoreThreshold !== undefined ? { minScore: params.scoreThreshold } : {}),
-    tokenBudget: Math.floor(params.tokenBudget ?? 4000),
-    // Pinned revisions were checked above; the search reads only their chunks.
-    revisionBindings,
-    authorizeSource: (source) => {
-      const decision = authorizeKnowledgeSource({
-        source,
-        entrypoint: ctx.executionBinding?.entrypoint,
-        triggeredBy: run?.triggeredBy,
-      })
-      accessBySourceId.set(source.id, decision)
-      return decision.allowed
-    },
-  })
-
-  const citationByChunkId = new Map(
-    result.citations.map((citation) => [citation.chunkId, citation])
-  )
-  return {
-    output: {
-      context: result.systemPromptSection,
-      results: result.retrievedChunks.map(({ chunk, score }) => {
-        const citation = citationByChunkId.get(chunk.id)
-        const access = accessBySourceId.get(chunk.sourceId)
-        return {
-          knowledgeBaseId: chunk.knowledgeBaseId,
-          sourceId: chunk.sourceId,
-          documentId: chunk.sourceId,
-          revisionId: chunk.generationId ?? chunk.contentHash,
-          chunkId: chunk.id,
-          content: chunk.content,
-          score,
-          position: {
-            charStart: chunk.charStart,
-            charEnd: chunk.charEnd,
-            ...(citation?.pageNumber !== undefined ? { pageNumber: citation.pageNumber } : {}),
-            ...(citation?.filePath ? { filePath: citation.filePath } : {}),
-          },
-          acl: {
-            allowed: true,
-            visibility: access?.visibility ?? "private",
-            reason: access?.reason ?? "trusted-local",
-          },
-        }
-      }),
-      citations: result.citations.map((citation) => ({
-        sourceId: citation.sourceId,
-        documentId: citation.sourceId,
-        revisionId:
-          result.retrievedChunks.find((item) => item.chunk.id === citation.chunkId)?.chunk
-            .generationId ??
-          result.retrievedChunks.find((item) => item.chunk.id === citation.chunkId)?.chunk
-            .contentHash ??
-          citation.chunkId,
-        chunkId: citation.chunkId,
-        label: `${citation.knowledgeBaseName} / ${citation.sourceTitle}`,
-        location:
-          citation.filePath ??
-          (citation.pageNumber !== undefined ? `page:${citation.pageNumber}` : undefined),
-      })),
-      failures: result.failures,
-      degraded: result.degraded,
-      budget: result.budget,
-    },
-  }
-}
-
 for (const registration of [
   { kind: "knowledge.source" as const, execute: runKnowledgeSource, retryable: false },
   { kind: "knowledge.parse" as const, execute: runKnowledgeParse, retryable: true },
@@ -585,7 +453,6 @@ for (const registration of [
   { kind: "knowledge.embed" as const, execute: runKnowledgeEmbed, retryable: true },
   { kind: "knowledge.index" as const, execute: runKnowledgeIndex, retryable: true },
   { kind: "knowledge.publish" as const, execute: runKnowledgePublish, retryable: false },
-  { kind: "knowledge.retrieve" as const, execute: runKnowledgeRetrieve, retryable: true },
 ]) {
   registerNodeExecutor({ ...registration, typeVersion: 1 })
 }
@@ -603,5 +470,4 @@ export const workflowNodeKinds: ModuleWorkflowNodesModule["workflowNodeKinds"] =
   "knowledge.embed",
   "knowledge.index",
   "knowledge.publish",
-  "knowledge.retrieve",
 ]

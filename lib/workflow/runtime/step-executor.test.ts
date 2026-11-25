@@ -735,6 +735,12 @@ describe("runStep with no registered executor", () => {
     return { ...base, node: missing, workflow: { ...base.workflow, nodes: [missing] } }
   }
 
+  it("names the replacement of a retired kind a built-in kind replaces", async () => {
+    await expect(runStep(await inputForKind("action.twin.rag"))).rejects.toThrow(
+      /action\.twin\.rag was removed in 1\.0\.0 .*Re-author this step with retrieval\.search\./
+    )
+  })
+
   it("tells the user a retired kind was removed instead of naming a plugin to install", async () => {
     const input = await inputForKind("action.github.runIssueLoop")
     await expect(runStep(input)).rejects.toThrow(

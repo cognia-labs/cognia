@@ -3346,19 +3346,42 @@
       "placeholder": "https://..."
     }
   },
-  "twinRag": {
+  "retrievalSearch": {
     "query": {
-      "hint": "The text used for vector search. Supports expressions.",
       "label": "Query",
+      "hint": "The text to search for. Supports expressions.",
       "placeholder": "'{{ $trigger.payload.text }}'"
     },
-    "topK": {
-      "hint": "Number of chunks to return. Default 6.",
-      "label": "Top K"
+    "domains": {
+      "label": "Domains",
+      "hint": "Where to search. Workspace knowledge and code are the run's own workspace.",
+      "options": {
+        "project": "Workspace knowledge",
+        "kb": "Knowledge bases",
+        "twin": "Twin (redacted)",
+        "code": "Code"
+      }
+    },
+    "knowledgeBaseIds": {
+      "label": "Knowledge bases",
+      "hint": "Each source is checked by the run's entrypoint and trigger; pinned revisions apply."
     },
     "twinId": {
-      "label": "Twin id",
-      "placeholder": "twin_alex"
+      "label": "Twin",
+      "hint": "Results are always the twin's redacted text."
+    },
+    "rootId": {
+      "label": "Workspace folder ID",
+      "hint": "Needed only when the run's workspace has several folders.",
+      "placeholder": "root_main"
+    },
+    "topK": {
+      "label": "Top K",
+      "hint": "The most hits returned, 1–50. Default 8."
+    },
+    "tokenBudget": {
+      "label": "Token budget",
+      "hint": "The most tokens the hits may take together. Default 4000."
     }
   },
   "wait": {

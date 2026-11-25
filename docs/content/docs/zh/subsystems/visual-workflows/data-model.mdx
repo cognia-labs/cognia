@@ -81,7 +81,7 @@ export function workflowNodeCategory(kind: WorkflowNodeKind): WorkflowNodeCatego
 | 类别 | 数量 | 种类 |
 | --- | --- | --- |
 | trigger | 9 | `trigger.manual`, `trigger.cron`, `trigger.connector.inbound`, `trigger.chat.message`, `trigger.webhook`, `trigger.github.webhook`, `trigger.team`, `trigger.goal.completed`, `trigger.desktop.event` |
-| action | 40 | `character.send/create/update`; `team.run/create/update/task.dispatch`; `skill.invoke/upsert`; `twin.rag/ingest`; `connector.send/draft`; `mcp.invokeTool`; `plugin.invoke`; `github.openPr/closePr/mergePr/reviewPr/reviewPrInline/commentPr/commentIssue/labelIssue/closeIssue/createRelease/generateChangelog/pushTag/runIssueLoop`; `desktop.screenshot/findElement/readTree/click/type/keys/invokePattern/windowFocus/windowClose/windowResize/wait`; `system.terminal` |
+| action | 39 | `character.send/create/update`; `team.run/create/update/task.dispatch`; `skill.invoke/upsert`; `twin.ingest`; `connector.send/draft`; `mcp.invokeTool`; `plugin.invoke`; `github.openPr/closePr/mergePr/reviewPr/reviewPrInline/commentPr/commentIssue/labelIssue/closeIssue/createRelease/generateChangelog/pushTag/runIssueLoop`; `desktop.screenshot/findElement/readTree/click/type/keys/invokePattern/windowFocus/windowClose/windowResize/wait`; `system.terminal` |
 | ai | 4 | `ai.prompt`, `ai.classify`, `ai.extract`, `ai.embed` |
 | flow | 8 | `flow.branch`, `flow.switch`, `flow.split`, `flow.join`, `flow.loop`, `flow.wait`, `flow.set`, `flow.subworkflow` |
 | data | 3 | `data.transform`, `data.code`, `data.template` |
@@ -265,7 +265,7 @@ function template(partial): VisualWorkflow {
 | --- | --- | --- | --- |
 | `githubIssueToPrTemplate` | github-issue-to-pr.ts:20-210 | `wf_builtin_github_issue_to_pr` | 11 节点（最长链）：`github.webhook(issues.labeled)` -> `ai.extract` -> `openPr(draft)` -> `desktop.screenshot` -> `mcp.invokeTool(test-runner)` -> `flow.branch` -> pass: `commentPr` -> `mergePr(squash)` -> `closeIssue` / fail: `commentPr` -> `flow.set` |
 | `httpRetryFallbackTemplate` | http-retry-fallback.ts:17-146 | `wf_builtin_http_retry_fallback` | 8 节点线性：`manual` -> `io.http` -> `flow.branch(status>=500)` -> `flow.wait(2000)` -> `io.http(retry)` -> `flow.branch` -> `ai.prompt` -> `connector.send` |
-| `inboxTriageTwinTemplate` | inbox-triage-twin.ts:18-191 | `wf_builtin_inbox_triage_twin` | 10 节点：`connector.inbound` -> `data.code(PII redaction, timeoutMs 2000)` -> `twin.rag(topK 5)` -> `ai.classify` -> `flow.switch(4 cases)` -> 3x `character.send` + 1x `team.task.dispatch` -> `flow.set` |
+| `inboxTriageTwinTemplate` | inbox-triage-twin.ts:18-191 | `wf_builtin_inbox_triage_twin` | 10 节点：`connector.inbound` -> `data.code(PII redaction, timeoutMs 2000)` -> `retrieval.search(twin, topK 5)` -> `ai.classify` -> `flow.switch(4 cases)` -> 3x `character.send` + 1x `team.task.dispatch` -> `flow.set` |
 | `parallelAnalystsTemplate` | parallel-analysts.ts:18-210 | `wf_builtin_parallel_analysts` | 12 节点：`manual` -> `data.transform` -> `flow.split` -> 4x `ai.prompt(correctness/security/performance/ux)` -> `flow.join(all)` -> `ai.classify(vote)` -> `data.template` -> `character.send` -> `flow.set` |
 
 `buildGithubDeliveryTemplates()`（`lib/workflow/definition/seed-github.ts:453-464`）通过 `tmpl()` 工厂（`lib/workflow/definition/seed-github.ts:17-35`）构建其 8 个条目。

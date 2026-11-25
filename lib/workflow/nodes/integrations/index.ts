@@ -13,7 +13,6 @@ import { resolveSkillMarkdown } from "@/lib/skills/markdown-io"
 import { invokeMcpTool } from "@/lib/mcp/invoke"
 import { guardWorkflowEgress } from "@/lib/workflow/runtime/egress-guard"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
-import { generateSafeEmbedding } from "@/lib/retrieval/safe-embedding"
 import { nonRetryable, sha256Hex } from "../shared/executor-support"
 
 // ── action.skill.invoke ───────────────────────────────────────────────────
@@ -123,105 +122,6 @@ registerNodeExecutor({
   typeVersion: 1,
   retryable: false,
   execute: async (ctx) => (await import("../actions/memory-store")).runMemoryStore(ctx),
-})
-
-// ── action.twin.rag ───────────────────────────────────────────────────────
-// Vector-search the twin's chunks. Returns the top-K chunks with score and
-// source metadata. Degrades gracefully when the vector store / embedding
-// config is incomplete — surfaces the reason in the output rather than
-// throwing, so workflows can decide whether to fail fast or carry on.
-registerNodeExecutor({
-  kind: "action.twin.rag",
-  typeVersion: 1,
-  execute: async (ctx) => {
-    const params = ctx.params as { twinId?: string; query?: string; topK?: number }
-    const twinId = params.twinId?.trim()
-    const query = params.query ?? ""
-    if (!twinId) throw nonRetryable("action.twin.rag requires 'twinId'")
-    if (!query.trim()) throw nonRetryable("action.twin.rag requires non-empty 'query'")
-    const topK = Math.max(1, Math.min(50, Math.floor(Number(params.topK ?? 6))))
-
-    const [
-      { tryBuildRetrievalVectorDeps },
-      { vectorCollectionName },
-      { getTwinChunksByVectorDocIds },
-      { getTwinSource },
-    ] = await Promise.all([
-      import("@/lib/retrieval/runtime"),
-      import("@/lib/twin/ingest/persist"),
-      import("@/lib/db/twin-chunks"),
-      import("@/lib/db/twin-sources"),
-    ])
-
-    const deps = await tryBuildRetrievalVectorDeps()
-    if (!deps) {
-      return {
-        output: {
-          chunks: [],
-          degraded: true,
-          reason: "twin runtime not configured (embedding / vector store missing)",
-        },
-      }
-    }
-
-    let queryEmbedding: number[]
-    try {
-      const embedded = await generateSafeEmbedding(query, {
-        profileId: `workflow-twin:${twinId}`,
-        purpose: "query",
-        embedding: deps.embedding,
-        vectorBackend: deps.vectorBackend ?? "native",
-      })
-      queryEmbedding = embedded.embedding
-    } catch (err) {
-      return {
-        output: {
-          chunks: [],
-          degraded: true,
-          reason: err instanceof Error ? `embed-failed: ${err.message}` : "embed-failed",
-        },
-      }
-    }
-
-    const collection = vectorCollectionName(twinId)
-    const search = deps.store.searchByEmbedding
-    if (!search) {
-      return {
-        output: { chunks: [], degraded: true, reason: "store.searchByEmbedding unavailable" },
-      }
-    }
-
-    const hits = await search(collection, queryEmbedding, { limit: topK })
-    const docIds = hits.map((h) => h.id)
-    const dbChunks = await getTwinChunksByVectorDocIds(docIds)
-    const chunkById = new Map(dbChunks.map((c) => [c.vectorDocId, c]))
-    const titleCache = new Map<string, string | undefined>()
-    const enriched: Array<{
-      id: string
-      score: number
-      content: string
-      sourceId: string
-      sourceTitle?: string
-    }> = []
-    for (const h of hits) {
-      const chunk = chunkById.get(h.id)
-      if (!chunk) continue
-      let title = titleCache.get(chunk.sourceId)
-      if (title === undefined) {
-        const src = await getTwinSource(chunk.sourceId)
-        title = src?.title
-        titleCache.set(chunk.sourceId, title)
-      }
-      enriched.push({
-        id: h.id,
-        score: h.score,
-        content: chunk.content,
-        sourceId: chunk.sourceId,
-        sourceTitle: title,
-      })
-    }
-    return { output: { chunks: enriched, count: enriched.length, degraded: false } }
-  },
 })
 
 // ── action.twin.ingest ────────────────────────────────────────────────────

@@ -205,7 +205,7 @@ execute: async (ctx) => {
 | `action.team.update` | L820 | 变更团队。 |
 | `action.team.run` | L1379 | `runTeamLifecycle`，配实时 Zustand 读写器 + IM 来源传播。 |
 | `action.team.task.dispatch` | L1472 | `retryable: true`（每次重试重新认领一名 teammate）。 |
-| `action.twin.rag` | `integrations/index.ts` L133 | `tryBuildRetrievalVectorDeps`（共享的检索向量通路）→ 经 PII 闸门嵌入查询（`generateSafeEmbedding`）→ `store.searchByEmbedding` → 富化；未配置嵌入模型 / 向量库时优雅降级（`degraded: true`，从不抛错）。 |
+| `retrieval.search` | `retrieval/index.ts` | `searchSelectedRetrieval`，即检索模块自己的排序检索（[ADR-0115 §12](../../adr/0115-unified-memory-rag-infrastructure)），在节点指定的检索域上进行：运行所属工作区的知识与代码、指定的知识库（每个来源按运行入口和触发者检查权限，读取固定或依赖锁冻结的版本；固定版本的检索失败会让步骤失败）以及指定的孪生（脱敏）。返回完整命中和一段可直接放进提示词的 `context`；无法作答的检索域列在 `degraded` 里。取代 `knowledge.retrieve` 和 `action.twin.rag`。 |
 | `action.twin.ingest` | `integrations/index.ts` L232 | 把素材排入 twin ingest 流水线。 |
 | `action.connector.send` | L896 | `enqueueOutbound` source `"workflow"`，幂等键 `${runId}:${stepId}`。 |
 | `action.connector.draft` | L950 | 暂存一条出站草稿。 |
@@ -268,7 +268,7 @@ flowchart TD
 
 - **`typeVersion` 为精确匹配**——版本号上调却没有对应注册，会变成可恢复的「No executor registered」运行失败。
 - **幂等**：`ctx` / `runStep` 维护逐 run 的输出缓存；存在 pin 时 `honorPinData` 短路（跳过执行器）。
-- **Fail-open**：`ai.prompt` 桩、`ai.embed` hash 回退、`twin.rag` 降级、twin-injector base、`io.webhook.respond` 延迟。
+- **Fail-open**：`ai.prompt` 桩、`ai.embed` hash 回退、`retrieval.search` 的降级检索域、twin-injector base、`io.webhook.respond` 延迟。
 - **Fail-closed / 不可重试**：缺失必填项时 `nonRetryable()`、`data.code`、terminal、subworkflow 深度上限（10）。`io.http` 有显式重试分支；`action.team.task.dispatch` 可重试，故每次重试会重新认领一名 teammate。
 - **已解析参数**：`params` 在 `execute` 之前已经过 `resolveDeep` 展开。`flow.loop` 的内部节点在每次迭代中都能访问 `$item` / `$loop`；容器的 `output` 表达式把每次迭代映射为 `items[]` 中的一项。长执行器尊重 abort。
 

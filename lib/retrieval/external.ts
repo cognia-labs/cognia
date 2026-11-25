@@ -1,6 +1,7 @@
 /**
- * The `retrieval_*` tools for a caller outside any conversation: the External
- * Bridge's MCP clients (ADR-0115 §12, D13, D26–D29).
+ * Retrieval for a caller outside any conversation: the External Bridge's MCP
+ * clients (ADR-0115 §12, D13, D26–D29) and the workflow `retrieval.search`
+ * node (D30–D32).
  *
  * In a conversation the tools answer from what the `reader` contribution
  * captured for the run (`./tools-state.ts`): its workspace, its agent's
@@ -10,8 +11,9 @@
  *
  * - **code**: the Code Graph index of a workspace root granted to the client;
  * - **project**: the knowledge files of the project that root belongs to;
- * - **kb**: knowledge bases, every source checked by the `mcp` entrypoint's
- *   ACL rule, so only public sources are readable (D29);
+ * - **kb**: knowledge bases, every source checked by the caller's ACL rule:
+ *   the `mcp` entrypoint for a client, so only public sources are readable
+ *   (D29); a workflow run's own entrypoint, trigger and pinned revisions;
  * - **twin**: a twin the client names; hits are its redacted text (D20). No
  *   session proves who reads the results, so a search that includes the twin
  *   is not reranked by a model (the twin's guard drops the reranker).
@@ -29,9 +31,19 @@
 import { getSettings } from "@/lib/db/settings"
 import type { ContextTurnContext, ToolCallContext } from "@/lib/modules/manifest-types"
 import type { Character } from "@cognia/agent-config-types"
+import type { KnowledgeReadingAccess } from "@cognia/plugin-contract/lib/knowledge-base/runtime/progressive-reading"
+import type { ToolSurfaceHost } from "@/lib/modules/manifest-types"
 import type { Project } from "@/types"
 import type { RetrievalDomainId } from "@/types/modules/ports/retrieval-domain"
-import { RETRIEVAL_TOOL_NAMES, runRetrievalTool } from "./agent-tools"
+import {
+  RETRIEVAL_TOOL_NAMES,
+  runRetrievalTool,
+  searchCapturedDomains,
+  type CapturedSearchHit,
+  type CapturedSearchResult,
+} from "./agent-tools"
+
+export type { CapturedSearchHit, CapturedSearchResult }
 import { captureRetrievalToolsState, type RetrievalToolsState } from "./tools-state"
 
 /** Why a selected domain cannot answer this call; reported under `degraded`. */
@@ -43,7 +55,15 @@ export interface ExternalRetrievalUnavailable {
 export interface ExternalRetrievalSelection {
   code?: { cwd: string } | ExternalRetrievalUnavailable
   project?: { project: Readonly<Project> } | ExternalRetrievalUnavailable
-  kb?: { knowledgeBaseIds: readonly string[] } | ExternalRetrievalUnavailable
+  kb?:
+    | {
+        knowledgeBaseIds: readonly string[]
+        /** Whose ACL rule each source passes; a trusted local run has none. */
+        entrypoint: KnowledgeReadingAccess["entrypoint"]
+        triggeredBy?: KnowledgeReadingAccess["triggeredBy"]
+        revisionBindings?: KnowledgeReadingAccess["revisionBindings"]
+      }
+    | ExternalRetrievalUnavailable
   twin?: { twinId: string } | ExternalRetrievalUnavailable
 }
 
@@ -55,8 +75,18 @@ export interface ExternalRetrievalCall {
   selection: ExternalRetrievalSelection
   /** Domains the caller asked for that its grants do not open, with why (D27). */
   refused?: Partial<Record<RetrievalDomainId, string>>
+  /** Where the call runs; the desktop (the bridge's renderer) when absent. */
+  host?: ToolSurfaceHost
+  /** The workspace Prompt Center overrides and billing follow. */
+  workspaceId?: string
   signal?: AbortSignal
 }
+
+/** What a capture is made of: the selection, and where and for whom it runs. */
+export type ExternalRetrievalCapture = Pick<
+  ExternalRetrievalCall,
+  "selection" | "refused" | "host" | "workspaceId"
+>
 
 type Answer = { ok: boolean; [key: string]: unknown }
 
@@ -77,8 +107,8 @@ function reachOf(selection: ExternalRetrievalSelection) {
 }
 
 /** The run context a conversation would have had, made of the selection alone. */
-async function contextFor(selection: ExternalRetrievalSelection): Promise<ContextTurnContext> {
-  const reach = reachOf(selection)
+async function contextFor(capture: ExternalRetrievalCapture): Promise<ContextTurnContext> {
+  const reach = reachOf(capture.selection)
   // Only the fields the retrieval domain members read: knowledge bases and the
   // twin hang off the agent in a conversation.
   const agent = {
@@ -87,7 +117,7 @@ async function contextFor(selection: ExternalRetrievalSelection): Promise<Contex
   } as unknown as Character
   return {
     // The bridge answers on the desktop, whose sidecar holds the code index.
-    host: "desktop",
+    host: capture.host ?? "desktop",
     activeProject: reach.project?.project ?? null,
     agent,
     session: null,
@@ -101,7 +131,9 @@ async function contextFor(selection: ExternalRetrievalSelection): Promise<Contex
         ? {
             knowledgeAccess: {
               allowedKnowledgeBaseIds: [...reach.kb.knowledgeBaseIds],
-              entrypoint: "mcp" as const,
+              ...(reach.kb.entrypoint ? { entrypoint: reach.kb.entrypoint } : {}),
+              ...(reach.kb.triggeredBy ? { triggeredBy: reach.kb.triggeredBy } : {}),
+              ...(reach.kb.revisionBindings ? { revisionBindings: reach.kb.revisionBindings } : {}),
             },
           }
         : {}),
@@ -115,8 +147,10 @@ async function contextFor(selection: ExternalRetrievalSelection): Promise<Contex
 }
 
 /** The capture, narrowed to the selection, with every reason a selected domain cannot answer. */
-async function stateFor(call: ExternalRetrievalCall): Promise<RetrievalToolsState> {
-  const captured = await captureRetrievalToolsState(await contextFor(call.selection))
+export async function captureSelectedRetrieval(
+  call: ExternalRetrievalCapture
+): Promise<RetrievalToolsState> {
+  const captured = await captureRetrievalToolsState(await contextFor(call))
   const reach = reachOf(call.selection)
   const reached = new Set(DOMAINS.filter((domain) => reach[domain]))
   const unavailable: Partial<Record<RetrievalDomainId, string>> = {}
@@ -136,7 +170,14 @@ async function stateFor(call: ExternalRetrievalCall): Promise<RetrievalToolsStat
   for (const domain of reached)
     if (!domains.some((entry) => entry.domain === domain) && !unavailable[domain])
       unavailable[domain] = "nothing to search here"
-  return { ...captured, domains, unavailable }
+  return {
+    ...captured,
+    domains,
+    unavailable,
+    ...(call.workspaceId
+      ? { promptScope: { ...captured.promptScope, workspaceId: call.workspaceId } }
+      : {}),
+  }
 }
 
 /** A call made by no conversation: nothing to fence, no session state but this capture. */
@@ -198,10 +239,27 @@ async function read(call: ExternalRetrievalCall, state: RetrievalToolsState): Pr
   return (await runRetrievalTool(call.tool, call.args, callContext(state, call.signal))) as Answer
 }
 
+/**
+ * One search over a selection, keeping each hit's whole text: the workflow
+ * `retrieval.search` node's core. A twin hit is always the redacted fragment.
+ */
+export async function searchSelectedRetrieval(
+  capture: ExternalRetrievalCapture,
+  input: {
+    query: string
+    domains: readonly RetrievalDomainId[]
+    topK: number
+    tokenBudget?: number
+    signal?: AbortSignal
+  }
+): Promise<CapturedSearchResult> {
+  return searchCapturedDomains(await captureSelectedRetrieval(capture), input)
+}
+
 /** One `retrieval_*` call for an external caller, answered as a conversation's tool would. */
 export async function runExternalRetrievalTool(call: ExternalRetrievalCall): Promise<Answer> {
   if (!(RETRIEVAL_TOOL_NAMES as readonly string[]).includes(call.tool))
     return { ok: false, code: "invalid_arguments" }
-  const state = await stateFor(call)
+  const state = await captureSelectedRetrieval(call)
   return call.tool === "retrieval_search" ? search(call, state) : read(call, state)
 }

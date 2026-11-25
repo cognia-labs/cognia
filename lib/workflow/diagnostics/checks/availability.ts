@@ -12,6 +12,8 @@
  *     provide and no longer does. Split out from `pluginUnavailable` because
  *     that message tells the user to install a plugin, which for a retired
  *     kind is advice they cannot act on.
+ *   • `kindReplaced` (error) — a retired kind that a built-in kind replaces;
+ *     the message names it, since re-authoring with it is the fix.
  */
 
 import type { VisualWorkflow } from "@/types/workflow/visual"
@@ -63,9 +65,20 @@ export function checkKindAvailability(
             // the workflow. A retired kind has no such remedy in the product,
             // so the run would fail at this step — report it before it starts.
             severity: "error",
-            code: "kindRetired",
             nodeId: node.id,
-            messageParams: { kind: node.type, removedIn: retired.removedIn },
+            ...(retired.replacedBy
+              ? {
+                  code: "kindReplaced" as const,
+                  messageParams: {
+                    kind: node.type,
+                    removedIn: retired.removedIn,
+                    replacedBy: retired.replacedBy,
+                  },
+                }
+              : {
+                  code: "kindRetired" as const,
+                  messageParams: { kind: node.type, removedIn: retired.removedIn },
+                }),
           })
         : makeDiagnostic({
             severity: "warning",

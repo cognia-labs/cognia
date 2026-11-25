@@ -167,7 +167,7 @@ import {
   TransformConfig,
   AggregateConfig,
   TwinIngestConfig,
-  TwinRagConfig,
+  RetrievalSearchConfig,
   WaitConfig,
   WebhookRespondConfig,
   WebhookTriggerConfig,
@@ -299,8 +299,9 @@ const REGISTRY: Partial<Record<WorkflowNodeKind, NodeConfigComponent>> = {
   "action.skill.invoke": SkillInvokeConfig,
   "action.skill.upsert": SkillUpsertConfig,
   // Actions: twins
-  "action.twin.rag": TwinRagConfig,
   "action.twin.ingest": TwinIngestConfig,
+  // One ranked search over workspace knowledge, knowledge bases, a twin and code
+  "retrieval.search": RetrievalSearchConfig,
   // Actions: memory
   "action.memory.recall": MemoryRecallConfig,
   "action.memory.store": MemoryStoreConfig,

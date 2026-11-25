@@ -1549,10 +1549,6 @@
       "ingest": {
         "description": "Queues a new source for the twin's ingest pipeline.",
         "label": "Twin ingest"
-      },
-      "rag": {
-        "description": "Runs RAG over a twin's vector store and returns the top-K chunks.",
-        "label": "Twin RAG"
       }
     },
     "issue": {
@@ -1770,30 +1766,6 @@
         }
       }
     },
-    "retrieve": {
-      "description": "Retrieve ACL-filtered chunks from frozen Knowledge Base revisions.",
-      "label": "Retrieve knowledge",
-      "fields": {
-        "knowledgeBaseIds": {
-          "label": "Knowledge Base IDs"
-        },
-        "query": {
-          "label": "Query"
-        },
-        "topKPerBase": {
-          "label": "Top K per Knowledge Base"
-        },
-        "scoreThreshold": {
-          "label": "Minimum score"
-        },
-        "tokenBudget": {
-          "label": "Token budget"
-        },
-        "revisionBindings": {
-          "label": "Frozen revision bindings"
-        }
-      }
-    },
     "source": {
       "description": "Create or incrementally update a stable Knowledge Base source.",
       "label": "Knowledge source",
@@ -1835,6 +1807,38 @@
       "fields": {
         "artifactId": {
           "label": "Parsed artifact ID"
+        }
+      }
+    }
+  },
+  "retrieval": {
+    "search": {
+      "description": "Searches workspace knowledge, knowledge bases, a twin (redacted) and code in one ranking.",
+      "label": "Search knowledge",
+      "fields": {
+        "query": {
+          "label": "Query"
+        },
+        "domains": {
+          "label": "Domains"
+        },
+        "knowledgeBaseIds": {
+          "label": "Knowledge Base IDs"
+        },
+        "twinId": {
+          "label": "Twin ID"
+        },
+        "rootId": {
+          "label": "Workspace folder ID"
+        },
+        "topK": {
+          "label": "Top K"
+        },
+        "tokenBudget": {
+          "label": "Token budget"
+        },
+        "revisionBindings": {
+          "label": "Frozen revision bindings"
         }
       }
     }

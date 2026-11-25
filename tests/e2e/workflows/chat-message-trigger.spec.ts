@@ -7,10 +7,10 @@
  * trigger registry initialises (provider mounts), and the audit tab is
  * accessible.
  *
- * Full coverage (chat send → workflow run → action.twin.rag) requires:
+ * Full coverage (chat send → workflow run → retrieval.search) requires:
  *   - The Tauri sidecar (the AI provider that consumes chat).
  *   - A seeded workflow with `trigger.chat.message`.
- *   - A seeded twin so `action.twin.rag` has data to retrieve.
+ *   - A seeded twin so `retrieval.search` over the twin domain has data to retrieve.
  *
  * Prereqs:
  *   pnpm dev   # :3000 must be running

@@ -2,7 +2,7 @@
  * Built-in template B3 — Inbox triage with Twin RAG.
  *
  * Demonstrates the full-stack pattern: inbound connector message →
- * PII-redacted payload → twin RAG lookup → AI intent classification →
+ * PII-redacted payload → twin lookup (`retrieval.search`, redacted hits) → AI intent classification →
  * 4-way switch into three character replies and one team escalation.
  *
  * Node count: 10. Complexity: advanced. The redaction step calls the
@@ -65,17 +65,18 @@ export function inboxTriageTwinTemplate(): VisualWorkflow {
       },
       {
         id: "n_rag",
-        type: "action.twin.rag",
+        type: "retrieval.search",
         typeVersion: 1,
         position: { x: 600, y: 260 },
         data: {
-          label: "Twin RAG lookup",
+          label: "Twin lookup",
           params: {
             query: "{{ $node['n_redact'].out.redacted }}",
+            domains: ["twin"],
+            twinId: "twin_demo",
             topK: 5,
-            scope: "support",
           },
-          notes: "Returns top-K most-relevant prior tickets + KB chunks for grounding.",
+          notes: "Returns the twin's top-K redacted fragments as a prompt-ready context block.",
         },
       },
       {
@@ -171,7 +172,7 @@ export function inboxTriageTwinTemplate(): VisualWorkflow {
           label: "Billing persona",
           params: {
             characterRef: "billing-assistant",
-            body: "Context:\n{{ $node['n_rag'].out.summary }}\n\nUser:\n{{ $node['n_redact'].out.redacted }}",
+            body: "Context:\n{{ $node['n_rag'].out.context }}\n\nUser:\n{{ $node['n_redact'].out.redacted }}",
           },
         },
       },
@@ -184,7 +185,7 @@ export function inboxTriageTwinTemplate(): VisualWorkflow {
           label: "Technical persona",
           params: {
             characterRef: "tech-assistant",
-            body: "Context:\n{{ $node['n_rag'].out.summary }}\n\nUser:\n{{ $node['n_redact'].out.redacted }}",
+            body: "Context:\n{{ $node['n_rag'].out.context }}\n\nUser:\n{{ $node['n_redact'].out.redacted }}",
           },
         },
       },
@@ -197,7 +198,7 @@ export function inboxTriageTwinTemplate(): VisualWorkflow {
           label: "Account persona",
           params: {
             characterRef: "account-assistant",
-            body: "Context:\n{{ $node['n_rag'].out.summary }}\n\nUser:\n{{ $node['n_redact'].out.redacted }}",
+            body: "Context:\n{{ $node['n_rag'].out.context }}\n\nUser:\n{{ $node['n_redact'].out.redacted }}",
           },
         },
       },

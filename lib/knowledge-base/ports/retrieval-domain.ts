@@ -47,6 +47,7 @@ import type {
   KnowledgeBaseSource,
 } from "@/types/knowledge-base"
 import { ingestKnowledgeBaseSource } from "../ingest/ingest-source"
+import { assertKnowledgeBaseRevisionBindings } from "../revisions"
 import {
   KNOWLEDGE_BASE_CORPUS_PREFIX,
   knowledgeBaseCorpusId,
@@ -142,6 +143,16 @@ export async function presentKnowledgeHits(
 
 async function searchRows(scope: RetrievalScopeMap["kb"]) {
   const knowledgeBaseIds = [...new Set(scope.knowledgeBaseIds.filter(Boolean))]
+  // A pinned revision that no longer exists fails the domain rather than
+  // reading nothing: a frozen run must not go on without its knowledge.
+  await Promise.all(
+    knowledgeBaseIds.map((knowledgeBaseId) =>
+      assertKnowledgeBaseRevisionBindings(
+        knowledgeBaseId,
+        scope.revisionBindings?.[knowledgeBaseId] ?? []
+      )
+    )
+  )
   const perBase = await Promise.all(
     knowledgeBaseIds.map(async (knowledgeBaseId) => ({
       knowledgeBaseId,

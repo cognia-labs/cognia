@@ -68113,6 +68113,7 @@
       "flowOutsideLoop": "{kind} 必须位于循环体内部。",
       "graphCycle": "处于环路中（{nodes}）。回边不会重复执行——请把需要循环的节点放进 Loop 容器内。",
       "joinPolicyInLoop": "循环体内的 Join 策略「{policy}」会被忽略——循环子图始终等待所有分支。需要 any/race 语义请把 Join 移到顶层。",
+      "kindReplaced": "该节点（{kind}）已在 {removedIn} 中移除，无法再运行。请用 {replacedBy} 改写这一步。",
       "kindRetired": "该节点（{kind}）已在 {removedIn} 中移除，无法再运行。请改写这一步，或安装提供它的兼容插件。",
       "missingParent": "所属容器（{parentId}）已不存在。",
       "missingTrigger": "没有触发器节点——该工作流只能手动启动。",
@@ -70914,6 +70915,44 @@
           "placeholder": "选择工具"
         }
       },
+      "retrievalSearch": {
+        "domains": {
+          "hint": "在哪里检索。工作区知识和代码取本次运行所属的工作区。",
+          "label": "检索域",
+          "options": {
+            "code": "代码",
+            "kb": "知识库",
+            "project": "工作区知识",
+            "twin": "孪生（脱敏）"
+          }
+        },
+        "knowledgeBaseIds": {
+          "hint": "每个来源都按本次运行的入口和触发者检查权限；冻结的版本照样生效。",
+          "label": "知识库"
+        },
+        "query": {
+          "hint": "要检索的文本，支持表达式。",
+          "label": "查询",
+          "placeholder": "'{{ $trigger.payload.text }}'"
+        },
+        "rootId": {
+          "hint": "只在运行所属工作区有多个文件夹时需要。",
+          "label": "工作区文件夹 ID",
+          "placeholder": "root_main"
+        },
+        "tokenBudget": {
+          "hint": "所有命中合计最多占用的 token 数，默认 4000。",
+          "label": "Token 预算"
+        },
+        "topK": {
+          "hint": "最多返回的命中数，1–50，默认 8。",
+          "label": "Top K"
+        },
+        "twinId": {
+          "hint": "返回的始终是孪生的脱敏文本。",
+          "label": "孪生"
+        }
+      },
       "schedulerEventTrigger": {
         "eventSource": {
           "hint": "可选调度器事件来源。",
@@ -71872,21 +71911,6 @@
           "hint": "支持 '{{ }}' 表达式。",
           "label": "URL",
           "placeholder": "https://..."
-        }
-      },
-      "twinRag": {
-        "query": {
-          "hint": "用于向量检索的文本，支持表达式。",
-          "label": "查询",
-          "placeholder": "'{{ $trigger.payload.text }}'"
-        },
-        "topK": {
-          "hint": "返回的片段数量，默认 6。",
-          "label": "Top K"
-        },
-        "twinId": {
-          "label": "数字分身 ID",
-          "placeholder": "twin_alex"
         }
       },
       "wait": {
@@ -73977,10 +74001,6 @@
           "ingest": {
             "description": "为数字分身的导入流水线排队新的数据源。",
             "label": "数字分身导入"
-          },
-          "rag": {
-            "description": "在数字分身的向量库上执行 RAG，返回 top-K 片段。",
-            "label": "数字分身 RAG"
           }
         }
       },
@@ -74168,30 +74188,6 @@
           },
           "label": "发布知识修订"
         },
-        "retrieve": {
-          "description": "从冻结的知识库修订中检索经过 ACL 过滤的知识分块。",
-          "fields": {
-            "knowledgeBaseIds": {
-              "label": "知识库 ID 列表"
-            },
-            "query": {
-              "label": "查询"
-            },
-            "revisionBindings": {
-              "label": "冻结的修订绑定"
-            },
-            "scoreThreshold": {
-              "label": "最低分数"
-            },
-            "tokenBudget": {
-              "label": "Token 预算"
-            },
-            "topKPerBase": {
-              "label": "每个知识库的 Top K"
-            }
-          },
-          "label": "检索知识"
-        },
         "source": {
           "description": "创建或增量更新具有稳定标识的知识库来源。",
           "fields": {
@@ -74267,6 +74263,38 @@
         "synthesize": {
           "description": "把存活下来的发现收敛成一个答案。ultracode 编排的最后一个阶段。",
           "label": "汇总成稿"
+        }
+      },
+      "retrieval": {
+        "search": {
+          "description": "在同一排序中检索工作区知识、知识库、孪生（脱敏）和代码。",
+          "fields": {
+            "domains": {
+              "label": "检索域"
+            },
+            "knowledgeBaseIds": {
+              "label": "知识库 ID"
+            },
+            "query": {
+              "label": "查询"
+            },
+            "revisionBindings": {
+              "label": "冻结的版本绑定"
+            },
+            "rootId": {
+              "label": "工作区文件夹 ID"
+            },
+            "tokenBudget": {
+              "label": "Token 预算"
+            },
+            "topK": {
+              "label": "Top K"
+            },
+            "twinId": {
+              "label": "孪生 ID"
+            }
+          },
+          "label": "检索知识"
         }
       },
       "trigger": {

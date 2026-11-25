@@ -47,7 +47,6 @@ describe("integration-nodes registration", () => {
     ["action.skill.invoke", 1],
     ["action.skill.upsert", 1],
     ["action.twin.ingest", 1],
-    ["action.twin.rag", 1],
   ])("registers %s@%s", (kind, version) => {
     expect(getExecutor(kind as never, version)).toBeDefined()
   })

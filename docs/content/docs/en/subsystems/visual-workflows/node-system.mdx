@@ -205,7 +205,7 @@ execute: async (ctx) => {
 | `action.team.update` | L820 | Mutate team. |
 | `action.team.run` | L1379 | `runTeamLifecycle` with live Zustand reader/writer + IM-origin propagation. |
 | `action.team.task.dispatch` | L1472 | `retryable: true` (each retry re-claims a teammate). |
-| `action.twin.rag` | `integrations/index.ts` L133 | `tryBuildRetrievalVectorDeps` (the shared retrieval vector leg) → PII-gated query embed (`generateSafeEmbedding`) → `store.searchByEmbedding` → enrich; degrades (`degraded: true`, never throws) when no embedding model / vector store is configured. |
+| `retrieval.search` | `retrieval/index.ts` | `searchSelectedRetrieval`, the retrieval module's own ranked search ([ADR-0115 §12](../../adr/0115-unified-memory-rag-infrastructure)), over the domains the node names: the run's workspace knowledge and code, the named knowledge bases (each source checked by the run's entrypoint and trigger, reading pinned or lock-frozen revisions; a failed pinned search fails the step) and the named twin (redacted). Returns whole hits plus a prompt-ready `context`; a domain that cannot answer is listed under `degraded`. Replaces `knowledge.retrieve` and `action.twin.rag`. |
 | `action.twin.ingest` | `integrations/index.ts` L232 | Queue a source into the twin ingest pipeline. |
 | `action.connector.send` | L896 | `enqueueOutbound` source `"workflow"`, idempotency `${runId}:${stepId}`. |
 | `action.connector.draft` | L950 | Stage an outbound draft. |
@@ -268,7 +268,7 @@ See ADR-0017 (<a href="../../adr/0017-workflow-plugin-extension-points">workflow
 
 - **`typeVersion` is exact-match** — a version bump without a matching registration becomes a recoverable "No executor registered" run failure.
 - **Idempotency**: `ctx` / `runStep` keep a per-run output cache; `honorPinData` short-circuits (skips the executor) when a pin is present.
-- **Fail-open**: `ai.prompt` stub, `ai.embed` hash fallback, `twin.rag` degraded, twin-injector base, `io.webhook.respond` deferred.
+- **Fail-open**: `ai.prompt` stub, `ai.embed` hash fallback, `retrieval.search` degraded domains, twin-injector base, `io.webhook.respond` deferred.
 - **Fail-closed / non-retryable**: `nonRetryable()` on missing required, `data.code`, terminal, subworkflow depth cap (10). `io.http` has an explicit retry case; `action.team.task.dispatch` is `retryable` so each retry re-claims a teammate.
 - **Resolved params**: `params` arrive already `resolveDeep`-expanded before `execute`. `flow.loop` body nodes see `$item` / `$loop` in scope on every iteration; the container's `output` expression maps each iteration to one entry of `items[]`. Long executors honor abort.
 

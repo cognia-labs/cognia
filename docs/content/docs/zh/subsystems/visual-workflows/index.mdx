@@ -127,7 +127,7 @@ flowchart TB
 | --------------------- | ------------------------------------------------------------------------------------- |
 | 定时数据同步          | `trigger.cron` → `io.http` → `data.transform` → `flow.set`                            |
 | 入站自动回复          | `trigger.connector.inbound` → `ai.classify` → `flow.switch` → `action.connector.send` |
-| RAG 支撑的 FAQ 回复   | `trigger.chat.message` → `action.twin.rag` → `ai.prompt` → `action.character.send`    |
+| RAG 支撑的 FAQ 回复   | `trigger.chat.message` → `retrieval.search` → `ai.prompt` → `action.character.send`   |
 | Webhook 桥接          | `trigger.webhook` → `ai.extract` → `io.webhook.respond`                               |
 | 复杂聚合              | `flow.split` → N× `ai.prompt` → `flow.join` → `data.template`                         |
 | GitHub PR 自动评审    | `trigger.github.webhook` → `ai.prompt` → `action.github.reviewPr`                     |
@@ -154,7 +154,7 @@ flowchart TB
   <Card title="调度器" href="../scheduler" description="进程内 cron 守护进程复用调度器的绝对时间戳时钟" />
   <Card title="技能子系统" href="../skills/consumption-surfaces" description="action.skill.invoke / action.skill.upsert 的目标" />
   <Card title="智能体团队" href="../../chat/agent-teams" description="action.team.run 驱动 runTeamLifecycle；pattern.* 节点是高阶团队派发" />
-  <Card title="员工数字分身" href="../employee-twin" description="action.twin.rag / action.twin.ingest 的入口" />
+  <Card title="员工数字分身" href="../employee-twin" description="action.twin.ingest 的入口；retrieval.search 读取脱敏后的孪生" />
   <Card title="插件系统" href="../plugin-system" description="workflow.node / workflow.trigger / workflow.task 扩展点" />
 </Cards>
 

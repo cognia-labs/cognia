@@ -1549,10 +1549,6 @@
       "ingest": {
         "description": "为数字分身的导入流水线排队新的数据源。",
         "label": "数字分身导入"
-      },
-      "rag": {
-        "description": "在数字分身的向量库上执行 RAG，返回 top-K 片段。",
-        "label": "数字分身 RAG"
       }
     },
     "issue": {
@@ -1770,30 +1766,6 @@
         }
       }
     },
-    "retrieve": {
-      "description": "从冻结的知识库修订中检索经过 ACL 过滤的知识分块。",
-      "label": "检索知识",
-      "fields": {
-        "knowledgeBaseIds": {
-          "label": "知识库 ID 列表"
-        },
-        "query": {
-          "label": "查询"
-        },
-        "topKPerBase": {
-          "label": "每个知识库的 Top K"
-        },
-        "scoreThreshold": {
-          "label": "最低分数"
-        },
-        "tokenBudget": {
-          "label": "Token 预算"
-        },
-        "revisionBindings": {
-          "label": "冻结的修订绑定"
-        }
-      }
-    },
     "source": {
       "description": "创建或增量更新具有稳定标识的知识库来源。",
       "label": "知识来源",
@@ -1835,6 +1807,38 @@
       "fields": {
         "artifactId": {
           "label": "解析产物 ID"
+        }
+      }
+    }
+  },
+  "retrieval": {
+    "search": {
+      "description": "在同一排序中检索工作区知识、知识库、孪生（脱敏）和代码。",
+      "label": "检索知识",
+      "fields": {
+        "query": {
+          "label": "查询"
+        },
+        "domains": {
+          "label": "检索域"
+        },
+        "knowledgeBaseIds": {
+          "label": "知识库 ID"
+        },
+        "twinId": {
+          "label": "孪生 ID"
+        },
+        "rootId": {
+          "label": "工作区文件夹 ID"
+        },
+        "topK": {
+          "label": "Top K"
+        },
+        "tokenBudget": {
+          "label": "Token 预算"
+        },
+        "revisionBindings": {
+          "label": "冻结的版本绑定"
         }
       }
     }

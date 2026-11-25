@@ -72,50 +72,6 @@ export function SkillInvokeConfig({ params, onChange }: ConfigProps) {
   )
 }
 
-// ── action.twin.rag ───────────────────────────────────────────────────────
-export function TwinRagConfig({ params, onChange }: ConfigProps) {
-  const t = useTranslations("workflows.forms.twinRag")
-  const twinId = readString(params, "twinId")
-  const query = readString(params, "query")
-  const topK = readNumber(params, "topK", 6)
-  return (
-    <FieldGroup>
-      <Field label={t("twinId.label")} htmlFor="tr-twin" name="twinId" required>
-        <TwinPicker
-          id="tr-twin"
-          value={twinId}
-          onChange={(v) => onChange(patchParam(params, "twinId", v))}
-        />
-      </Field>
-      <Field
-        label={t("query.label")}
-        htmlFor="tr-query"
-        hint={t("query.hint")}
-        name="query"
-        required
-      >
-        <Textarea
-          id="tr-query"
-          value={query}
-          onChange={(e) => onChange(patchParam(params, "query", e.target.value))}
-          rows={3}
-          placeholder={t("query.placeholder")}
-        />
-      </Field>
-      <Field label={t("topK.label")} htmlFor="tr-topk" hint={t("topK.hint")} name="topK">
-        <Input
-          id="tr-topk"
-          type="number"
-          min={1}
-          max={50}
-          value={topK}
-          onChange={(e) => onChange(patchParam(params, "topK", Number(e.target.value) || 1))}
-        />
-      </Field>
-    </FieldGroup>
-  )
-}
-
 // ── action.skill.upsert ───────────────────────────────────────────────────
 export function SkillUpsertConfig({ params, onChange }: ConfigProps) {
   const t = useTranslations("workflows.forms.skillUpsert")

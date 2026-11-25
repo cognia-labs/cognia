@@ -45,7 +45,7 @@ cognia-next uses this layer to compose its mature runtime entities — [characte
 | ---------------------------------- | ------------------------------------------------------------------------------------- |
 | Scheduled data sync                | `trigger.cron` → `io.http` → `data.transform` → `flow.set`                            |
 | Inbound auto-reply                 | `trigger.connector.inbound` → `ai.classify` → `flow.branch` → `action.connector.send` |
-| RAG-backed FAQ reply               | `trigger.chat.message` → `action.twin.rag` → `ai.prompt` → chat reply                 |
+| RAG-backed FAQ reply               | `trigger.chat.message` → `retrieval.search` (twin) → `ai.prompt` → chat reply        |
 | Webhook bridge                     | `trigger.webhook` → `ai.extract` → `io.webhook.respond`                               |
 | Complex aggregation                | `flow.loop` + `flow.subworkflow` + `data.template` + `flow.join`                      |
 | Multi-character task orchestration | `action.team.run` drives the agent-team lifecycle                                     |
@@ -333,7 +333,7 @@ Permission gate: `extension:workflow`. Auditing via `auditPluginPointContracts`.
   <Card
     title="Employee Twin"
     href="./employee-twin"
-    description="Entry point for action.twin.rag / action.twin.ingest"
+    description="Entry point for action.twin.ingest; retrieval.search reads a twin redacted"
   />
   <Card
     title="Plugin System"

@@ -142,7 +142,6 @@ export type WorkflowNodeKind =
   | "action.plan.step.dispatch"
   | "action.skill.invoke"
   | "action.skill.upsert"
-  | "action.twin.rag"
   | "action.twin.ingest"
   // Workflow-native knowledge production stages. Content-bearing handoffs
   // use encrypted run-scoped artifacts rather than workflow event payloads.
@@ -153,7 +152,9 @@ export type WorkflowNodeKind =
   | "knowledge.embed"
   | "knowledge.index"
   | "knowledge.publish"
-  | "knowledge.retrieve"
+  // One ranked search over workspace knowledge, knowledge bases, a twin and
+  // code (ADR-0115 §12): the retrieval module's own search.
+  | "retrieval.search"
   // Autonomous long-term memory (lib/memory): hybrid recall + explicit store.
   | "action.memory.recall"
   | "action.memory.store"
@@ -416,6 +417,7 @@ export function workflowNodeCategory(kind: WorkflowNodeKind): WorkflowNodeCatego
   if (head === "flow") return "flow"
   if (head === "data") return "data"
   if (head === "knowledge") return "data"
+  if (head === "retrieval") return "data"
   if (head === "io") return "io"
   // OCR extraction is a data-producing node (ADR-0024).
   if (head === "ocr") return "data"
@@ -516,7 +518,6 @@ export const WORKFLOW_NODE_KINDS: readonly WorkflowNodeKind[] = [
   "action.plan.step.dispatch",
   "action.skill.invoke",
   "action.skill.upsert",
-  "action.twin.rag",
   "action.twin.ingest",
   "knowledge.source",
   "knowledge.parse",
@@ -525,7 +526,7 @@ export const WORKFLOW_NODE_KINDS: readonly WorkflowNodeKind[] = [
   "knowledge.embed",
   "knowledge.index",
   "knowledge.publish",
-  "knowledge.retrieve",
+  "retrieval.search",
   "action.memory.recall",
   "action.memory.store",
   "action.connector.send",

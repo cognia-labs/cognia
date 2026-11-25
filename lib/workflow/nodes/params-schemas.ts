@@ -928,12 +928,6 @@ const SkillUpsertParams = z.object({
 
 // ── Actions: twins / connectors / extensibility ─────────────────────────────
 
-const TwinRagParams = z.object({
-  twinId: requiredString("required"),
-  query: requiredString("required"),
-  topK: numberRange(1, 50).optional(),
-})
-
 const TwinIngestParams = z
   .object({
     twinId: requiredString("required"),
@@ -977,19 +971,38 @@ const KnowledgeSourceParams = z
 
 const KnowledgeArtifactParams = z.object({ artifactId: requiredString("required") })
 const KnowledgeParseParams = z.object({ sourceId: requiredString("required") })
-const KnowledgeRetrieveParams = z.object({
-  knowledgeBaseIds: z.array(requiredString("required")).min(1).max(32),
-  query: requiredString("required"),
-  topKPerBase: numberRange(1, 50).optional(),
-  scoreThreshold: z.number().min(0).max(1).optional(),
-  tokenBudget: numberRange(1, 100_000).optional(),
-  revisionBindings: z
-    .record(
-      z.string(),
-      z.union([requiredString("required"), z.array(requiredString("required")).min(1)])
-    )
-    .optional(),
-})
+/**
+ * `retrieval.search` (D30): each domain it names needs what reaches it —
+ * knowledge base ids for `kb`, a twin for `twin`. The workspace (project,
+ * code) is the run's own.
+ */
+const RetrievalSearchParams = z
+  .object({
+    query: requiredString("required"),
+    domains: z
+      .array(z.enum(["project", "kb", "twin", "code"]))
+      .min(1, "required")
+      .refine((domains) => new Set(domains).size === domains.length, "duplicate"),
+    knowledgeBaseIds: z.array(requiredString("required")).max(32).optional(),
+    twinId: optionalString,
+    rootId: optionalString,
+    topK: numberRange(1, 50).optional(),
+    tokenBudget: numberRange(1, 100_000).optional(),
+    revisionBindings: z
+      .record(
+        z.string(),
+        z.union([requiredString("required"), z.array(requiredString("required")).min(1)])
+      )
+      .optional(),
+  })
+  .superRefine((value, context) => {
+    if (value.domains.includes("kb") && !(value.knowledgeBaseIds?.length ?? 0)) {
+      context.addIssue({ code: "custom", message: "required", path: ["knowledgeBaseIds"] })
+    }
+    if (value.domains.includes("twin") && !value.twinId?.trim()) {
+      context.addIssue({ code: "custom", message: "required", path: ["twinId"] })
+    }
+  })
 
 const ConnectorSendParams = z.object({
   adapterId: requiredString("required"),
@@ -2091,7 +2104,6 @@ export const PARAMS_SCHEMAS = {
   "action.skill.invoke": SkillInvokeParams,
   "action.skill.upsert": SkillUpsertParams,
   // Actions: twins
-  "action.twin.rag": TwinRagParams,
   "action.twin.ingest": TwinIngestParams,
   "knowledge.source": KnowledgeSourceParams,
   "knowledge.parse": KnowledgeParseParams,
@@ -2100,7 +2112,7 @@ export const PARAMS_SCHEMAS = {
   "knowledge.embed": KnowledgeArtifactParams,
   "knowledge.index": KnowledgeArtifactParams,
   "knowledge.publish": KnowledgeArtifactParams,
-  "knowledge.retrieve": KnowledgeRetrieveParams,
+  "retrieval.search": RetrievalSearchParams,
   // Actions: memory
   "action.memory.recall": MemoryRecallParams,
   "action.memory.store": MemoryStoreParams,
