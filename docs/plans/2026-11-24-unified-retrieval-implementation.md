@@ -244,7 +244,7 @@ Agent 只用一个入口就能同时查代码、项目资料、知识库和 Twin
 
    Dify 导入改为映射到 `retrieval.search`。
 
-   实现（D30–D32）：节点放在工作流模块（`lib/workflow/nodes/retrieval/`），没有作为 `retrieval` 模块的 `workflowNodes` 贡献，因为工作流已经依赖检索，反过来注册会形成模块环；它只通过检索的 api 文件 `lib/retrieval/external.ts`（`searchSelectedRetrieval`）检索，和 `retrieval_search` 共用 `searchCapturedDomains`。kb 域成员在搜索前检查固定版本是否还在，固定版本的检索失败会让步骤失败。Dify 的 `score_threshold` 不再映射，导入时给出 `feature_not_ported` 警告。`lib/knowledge-base/runtime/retrieve.ts` 在生产中已无调用方，只剩结构化阅读评测的 fixture 测试在用，留待改写该测试后删除。
+   实现（D30–D32）：节点放在工作流模块（`lib/workflow/nodes/retrieval/`），没有作为 `retrieval` 模块的 `workflowNodes` 贡献，因为工作流已经依赖检索，反过来注册会形成模块环；它只通过检索的 api 文件 `lib/retrieval/external.ts`（`searchSelectedRetrieval`）检索，和 `retrieval_search` 共用 `searchCapturedDomains`。kb 域成员在搜索前检查固定版本是否还在，固定版本的检索失败会让步骤失败。Dify 的 `score_threshold` 不再映射，导入时给出 `feature_not_ported` 警告。`lib/knowledge-base/runtime/retrieve.ts` 在生产中已无调用方；结构化阅读评测的 fixture 测试改为直接调用 `searchRetrieval` 后，它和它的测试一并删除。
 
 ### P6 Memory（minor）
 

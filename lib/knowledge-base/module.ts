@@ -13,14 +13,12 @@ export default defineHostModule({
   dependsOn: ["retrieval", "workflow"],
   // Ingest and revisions for the settings manager and workflow apps; the
   // reader, its settings and the captured scope for nested dispatch and the
-  // plugin project API; explicit retrieval for the structured-reading
-  // evaluation.
+  // plugin project API.
   api: [
     "lib/knowledge-base/ingest/ingest-source.ts",
     "lib/knowledge-base/ingest/persist.ts",
     "lib/knowledge-base/revisions.ts",
     "lib/knowledge-base/runtime/progressive-reading.ts",
-    "lib/knowledge-base/runtime/retrieve.ts",
     "lib/knowledge-base/runtime/session-reader.ts",
   ],
   // The reading scope (session state, no text).

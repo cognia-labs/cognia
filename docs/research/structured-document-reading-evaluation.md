@@ -25,7 +25,7 @@ The co-located integration test exercises these real implementations:
 - `processDocument` preserves original Markdown and builds the canonical structure.
 - `prepareChunks` uses the existing format-aware chunker over canonical original text, matching the updated ingest contract. A separate compatibility case seeds the legacy embedding-only projection.
 - The normal Dexie schema and persistence functions store sources, revision snapshots, generations, pointers, and chunks, using the existing `createDbTestFixture` over fake IndexedDB.
-- `retrieveKnowledgeBaseChunks` executes vector, keyword, and hybrid strategies. Keyword search and hybrid fusion use the existing retrieval kernel and BM25 implementation.
+- `searchRetrieval`, the one retrieval search, runs over the knowledge-base domain alone in keyword-only and hybrid modes: BM25 keyword search, plus the vector leg fused with RRF in hybrid mode.
 - `createKnowledgeReader` uses its default database adapter, lists documents, returns the outline, and reads original sections through stable section IDs.
 - The existing database source deletion removes chunks, generation snapshots, generations, and pointers before the source is rebuilt.
 
@@ -55,7 +55,7 @@ The integration suite additionally proves:
 
 ### Workflow and nested Agent authority
 
-Workflow Agent turns and team runs derive source authority from the durable invocation's entrypoint, verified initiator, and dependency lock through the shared `resolveWorkflowKnowledgeAccess` helper. The admitted index bindings form the knowledge base ceiling. Static `action.agent.turn` knowledge base bindings and static character-bound knowledge are frozen at admission alongside existing `knowledge.retrieve` dependencies. A binding introduced after admission cannot widen the run.
+Workflow Agent turns and team runs derive source authority from the durable invocation's entrypoint, verified initiator, and dependency lock through the shared `resolveWorkflowKnowledgeAccess` helper. The admitted index bindings form the knowledge base ceiling. Static `action.agent.turn` knowledge base bindings and static character-bound knowledge are frozen at admission alongside the knowledge bases `retrieval.search` steps name. A binding introduced after admission cannot widen the run.
 
 Nested `dispatch_agent` calls read the parent's host-registered authority and pass it into child execution. Unknown caller sessions receive an empty knowledge ceiling. Public plugin dispatch arguments have the internal authority field removed before execution. Team runtime contexts retain a defensive copy of the same authority and forward it through sidecar and text-only dispatch. Chat teardown and teammate completion remove registered readers and authority.
 
@@ -65,6 +65,6 @@ Teams selected through expressions or composed after admission still require the
 
 These authority contracts have dedicated dispatch, team, workflow access, and admission regression tests. The long-document fixture itself remains a service-layer test.
 
-This Markdown fixture does not exercise PDF rendering, OCR engines, UI clicking/closing/back navigation, actual Agent tool-host dispatch, or plugin bridge dispatch. These require their corresponding parser, ingest, reader, citation, Agent integration, and plugin contract suites. The focused suites include `packages/document/src/document-structure.test.ts`, `packages/document/src/parsers/pdf-parser.test.ts`, `lib/twin/ingest/parse.test.ts`, `lib/knowledge-base/ingest/ingest-source.test.ts`, `lib/knowledge-base/ingest/persist.test.ts`, `lib/knowledge-base/runtime/retrieve.test.ts`, and `components/chat/message-parts/sources-part.test.tsx`. Their results must be reported separately; this fixture does not imply they passed.
+This Markdown fixture does not exercise PDF rendering, OCR engines, UI clicking/closing/back navigation, actual Agent tool-host dispatch, or plugin bridge dispatch. These require their corresponding parser, ingest, reader, citation, Agent integration, and plugin contract suites. The focused suites include `packages/document/src/document-structure.test.ts`, `packages/document/src/parsers/pdf-parser.test.ts`, `lib/twin/ingest/parse.test.ts`, `lib/knowledge-base/ingest/ingest-source.test.ts`, `lib/knowledge-base/ingest/persist.test.ts`, `lib/knowledge-base/ports/retrieval-domain.test.ts`, and `components/chat/message-parts/sources-part.test.tsx`. Their results must be reported separately; this fixture does not imply they passed.
 
 No browser E2E was added for the fixture itself: it introduces synthetic data and service-layer assertions without a new user interaction. The changed citation-navigation user journey still needs its own UI validation. Real model evaluation and native OCR/PDF platform behavior are not established by deterministic fake IndexedDB tests.

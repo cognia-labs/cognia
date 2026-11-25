@@ -9,8 +9,8 @@ import {
   deleteKnowledgeBaseSource,
   putKnowledgeBaseChunks,
 } from "@/lib/db/knowledge-bases"
-import { retrieveAgentKnowledge } from "@/lib/knowledge-base/runtime/retrieve"
 import type { RetrievalRuntime } from "@/lib/retrieval/runtime"
+import { searchRetrieval } from "@/lib/retrieval/search"
 import { createKnowledgeReader } from "@/lib/knowledge-base/runtime/progressive-reading"
 import type { KnowledgeBaseChunk, KnowledgeBaseDocumentSnapshot } from "@/types/knowledge-base"
 import { DEFAULT_RETRIEVAL_SETTINGS } from "@/types/retrieval/settings"
@@ -144,20 +144,21 @@ function runtimeFor(
   return mode === "hybrid" ? { settings, vector } : { settings }
 }
 
+/** The fast path: the one retrieval search, over the fixture's knowledge base alone. */
 async function retrieveFixture(
-  userMessage: string,
+  query: string,
   options: {
     mode: "keyword" | "hybrid"
     vector: NonNullable<RetrievalRuntime["vector"]>
     tokenBudget?: number
   }
 ) {
-  return retrieveAgentKnowledge({
-    knowledgeBaseIds: [kb],
-    userMessage,
+  return searchRetrieval({
+    query,
+    scopes: { kb: { knowledgeBaseIds: [kb] } },
     topK: 3,
     tokenBudget: options.tokenBudget ?? 1000,
-    ...(options.mode === "hybrid" ? { precomputedQueryEmbedding: [1, 0, 0] } : {}),
+    ...(options.mode === "hybrid" ? { precomputedEmbedding: [1, 0, 0] } : {}),
     runtime: runtimeFor(options.mode, options.vector),
   })
 }
@@ -176,11 +177,7 @@ describe("structured reading deterministic evaluation", () => {
         retrieveFast: async (query) => {
           const result = await retrieveFixture(query, { mode, vector })
           expect(result.degraded).toBe(false)
-          return result.retrievedChunks.map(({ chunk, score }) => ({
-            id: chunk.id,
-            text: chunk.content,
-            score,
-          }))
+          return result.hits.map(({ row, score }) => ({ id: row.id, text: row.content, score }))
         },
         readOriginal: async (sectionTitle) => {
           const section = outline.nodes.find((node) => node.title === sectionTitle)!
@@ -250,7 +247,7 @@ describe("structured reading deterministic evaluation", () => {
     const results = await runStructuredReadingEvaluation(input, {
       retrieveFast: async (userMessage) => {
         const result = await retrieveFixture(userMessage, { mode: "keyword", vector })
-        return result.retrievedChunks.map(({ chunk }) => ({ id: chunk.id, text: chunk.content }))
+        return result.hits.map(({ row }) => ({ id: row.id, text: row.content }))
       },
       readOriginal: async (title) => {
         const section = outline.nodes.find((node) => node.title === title)!
@@ -295,7 +292,7 @@ describe("structured reading deterministic evaluation", () => {
           vector,
           tokenBudget: 0,
         })
-        return result.retrievedChunks.map(({ chunk }) => ({ text: chunk.content }))
+        return result.hits.map(({ row }) => ({ text: row.content }))
       },
       readOriginal: async () => [{ text: read.text }],
     })
@@ -383,11 +380,9 @@ describe("structured reading deterministic evaluation", () => {
     expect(document.embeddableContent).not.toContain("recovery_delay_seconds = 47")
     const result = await retrieveFixture("recovery approval owner", { mode: "keyword", vector })
     expect(result.degraded).toBe(false)
+    expect(result.hits.some(({ row }) => row.content.includes("Cedar operations"))).toBe(true)
     expect(
-      result.retrievedChunks.some(({ chunk }) => chunk.content.includes("Cedar operations"))
-    ).toBe(true)
-    expect(
-      result.retrievedChunks.every(({ chunk }) => chunk.generationId === "fixture-generation-1")
+      result.hits.every(({ row }) => row.citation.sourceRevision === "fixture-generation-1")
     ).toBe(true)
   })
 
