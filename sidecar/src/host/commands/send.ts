@@ -2,7 +2,7 @@ import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import {
   assertSafeModelInput,
   assertSafeModelHistory,
-  assertSafeExternalContent,
+  assertSafeToolDefinitions,
   ContentSafetyBlockedError,
 } from "@cognia/content-safety"
 import type { SendOptions } from "../../shared/wire/inbound.ts"
@@ -25,7 +25,7 @@ export function assertProviderVisibleContentSafety({
     throw new ContentSafetyBlockedError(["unverified_native_resume"])
   assertSafeModelInput(prompt)
   if (options.initialConversation) assertSafeModelHistory(options.initialConversation)
-  if (options.pluginTools) assertSafeExternalContent(options.pluginTools)
+  if (options.pluginTools) assertSafeToolDefinitions(options.pluginTools)
 }
 
 /** A retained-context probe is only a hint until admission checks its identity. */

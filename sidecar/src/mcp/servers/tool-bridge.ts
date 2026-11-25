@@ -51,7 +51,7 @@ import { createToolSessionContext } from "../../tools/session.ts"
 // meant a second schema source and a second set of handlers.
 
 import { prepareModelToolOutput as assertModelSafeToolOutput } from "../../policy/content-safety.ts"
-import { assertSafeExternalContent } from "@cognia/content-safety"
+import { assertSafeToolDefinitions } from "@cognia/content-safety"
 
 import { collectCogniaToolDefs } from "../../tools/builtin/registry.ts"
 import { READ_ONLY_TOOL_NAMES } from "../../policy/tool-catalog/catalog.ts"
@@ -108,7 +108,8 @@ export function buildToolSurface(
   broker: Pick<BrokerConnection, "call">
 ): BridgeTool[] {
   if (serverName === COGNIA_PLUGIN_TOOLS_SERVER) {
-    assertSafeExternalContent(session.hostTools, session.contentSafety?.injectionProtection)
+    // Each tool is inspected as the model reads it, on its own budget.
+    assertSafeToolDefinitions(session.hostTools, session.contentSafety?.injectionProtection)
     return session.hostTools!.map((tool) => ({
       name: tool.name,
       description: tool.description,

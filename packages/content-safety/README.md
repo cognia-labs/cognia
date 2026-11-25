@@ -12,6 +12,10 @@ and PII redaction has independent round-trip and offset contracts.
 - `assertSafeExternalContent` inspects structured model-visible tool output
   with bounded text/decode/node/depth budgets; opaque binary transport fields
   are excluded while textual siblings and text resources are inspected.
+- `assertSafeToolDefinitions` inspects a tool list as a model reads it: each
+  tool's name, description and argument schema, each with its own budget, so a
+  full manifest is not cut short by one shared budget. Host-only fields are not
+  read; the first blocked tool withholds the list.
 - `frameExternalContent` fences external data and neutralizes embedded fences.
 - `assessStructuredContentSafety` aggregates findings across text, keys,
   textual bytes, data URLs and tagged file data with one traversal budget.

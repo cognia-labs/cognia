@@ -232,8 +232,13 @@ export function frameExternalContent(text: string): string {
 export class ContentSafetyBlockedError extends Error {
   readonly code = "content_safety_blocked"
   readonly reasonCodes: string[]
-  constructor(reasonCodes: string[]) {
-    super(`Content withheld by content safety: ${reasonCodes.join(", ")}`)
+  /** What was withheld, when the caller can name it without quoting it. */
+  readonly subject: string | undefined
+  constructor(reasonCodes: string[], subject?: string) {
+    super(
+      `Content withheld by content safety${subject ? ` (${subject})` : ""}: ${reasonCodes.join(", ")}`
+    )
+    this.subject = subject
     this.name = "ContentSafetyBlockedError"
     this.reasonCodes = reasonCodes
   }
@@ -492,6 +497,58 @@ function assertStructured(value: unknown, source: ContentSource, stage: ContentS
 /** Inspect model-visible tool evidence without scanning binary transport bytes. */
 export function assertSafeExternalContent(value: unknown, injectionProtection = true): void {
   if (injectionProtection) assertStructured(value, "external", "tool-result")
+}
+
+/** The parts of a tool definition a model reads. */
+export interface ToolDefinitionView {
+  name?: unknown
+  description?: unknown
+  /** The argument schema, under whichever name the runtime carries it. */
+  jsonSchema?: unknown
+  inputSchema?: unknown
+}
+
+const MAX_TOOL_DEFINITIONS = 10_000
+const PLAIN_TOOL_NAME = /^[A-Za-z0-9_.:-]{1,64}$/
+
+/**
+ * Inspect a tool list the way a model reads it: each tool's name, description
+ * and argument schema, each tool with its own traversal budget. One budget for
+ * the whole list ran out on a real manifest (a CLI session lists 138 tools,
+ * 149k characters, about 12k nodes; the largest tool has under 2k) although
+ * each tool passed on its own. Fields only the host reads (plugin id, manifest
+ * path, timeouts, approval and access flags) never reach the model and are not
+ * inspected. The first
+ * blocked tool withholds the whole list; the error names it only when its name
+ * is a plain identifier, so withheld text is never echoed.
+ */
+export function assertSafeToolDefinitions(
+  tools: readonly ToolDefinitionView[] | null | undefined,
+  injectionProtection = true
+): void {
+  if (!injectionProtection || !tools) return
+  if (tools.length > MAX_TOOL_DEFINITIONS)
+    throw new ContentSafetyBlockedError(["inspection_incomplete"], "tool list")
+  tools.forEach((tool, index) => {
+    const view = tool && typeof tool === "object" ? tool : {}
+    const decision = decideContentSafety(
+      assessStructuredContentSafety({
+        value: {
+          name: view.name,
+          description: view.description,
+          inputSchema: view.jsonSchema ?? view.inputSchema,
+        },
+        source: "external",
+        stage: "model-input",
+        inspectPrivacy: false,
+      }),
+      { injectionProtection: true }
+    )
+    if (decision.action === "allow") return
+    const name =
+      typeof view.name === "string" && PLAIN_TOOL_NAME.test(view.name) ? ` ${view.name}` : ""
+    throw new ContentSafetyBlockedError(decision.reasonCodes, `tool ${index + 1}${name}`)
+  })
 }
 
 /** Authored text can quote examples; attachments remain external evidence. */

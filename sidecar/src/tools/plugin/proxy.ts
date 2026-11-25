@@ -26,7 +26,7 @@ import {
 
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js"
-import { assertSafeExternalContent } from "@cognia/content-safety"
+import { assertSafeExternalContent, assertSafeToolDefinitions } from "@cognia/content-safety"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 
 import { permissionDecisionHasUnprovenRewrite } from "../../policy/permission/delegated-approval.ts"
@@ -204,7 +204,7 @@ export function buildPluginToolDefinitions({
 }: PluginToolsServerOptions): ToolDefinition[] | null {
   if (!Array.isArray(tools) || tools.length === 0) return null
   if (!hasNoLeakingPiiDeep(tools)) throw new Error("Plugin tool metadata blocked by the PII gate")
-  assertSafeExternalContent(tools, contentSafety?.injectionProtection)
+  assertSafeToolDefinitions(tools, contentSafety?.injectionProtection)
 
   const perToolAlways: ReadonlySet<string> =
     alwaysLoadToolNames instanceof Set ? alwaysLoadToolNames : new Set(alwaysLoadToolNames ?? [])

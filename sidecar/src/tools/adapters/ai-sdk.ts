@@ -34,7 +34,7 @@ import { createToolPermissionGate } from "../../policy/permission/ai-sdk-gate.ts
 import { createPreMutationReporter } from "../middleware/file-checkpoint.ts"
 import { createDoomLoopGuard } from "../../policy/doom-loop.ts"
 import { prepareModelToolOutput as assertModelSafeToolOutput } from "../../policy/content-safety.ts"
-import { assertSafeExternalContent } from "@cognia/content-safety"
+import { assertSafeToolDefinitions } from "@cognia/content-safety"
 import { markAiSdkToolSource } from "./ai-sdk-tool-search.ts"
 import { builtinToModelOutput, callToolResultToText, hasRichContentBlock } from "./ai-sdk-output.ts"
 import { passesToolLists } from "./allow-list.ts"
@@ -299,7 +299,7 @@ function pluginToolToAiSdkTool(
     injectionProtection = true,
   } = context
   const namespaced = `mcp__${PLUGIN_TOOLS_SERVER_NAME}__${manifest.name}`
-  assertSafeExternalContent(manifest, injectionProtection)
+  assertSafeToolDefinitions([manifest], injectionProtection)
   const validator = jsonSchemaPropToZod(manifest.jsonSchema ?? { type: "object" }, true)
   return tool({
     description: manifest.description ?? "",
