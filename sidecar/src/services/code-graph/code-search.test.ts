@@ -1,4 +1,4 @@
-import test, { after } from "node:test"
+import test, { after, mock } from "node:test"
 import assert from "node:assert/strict"
 import os from "node:os"
 import fs from "node:fs"
@@ -12,6 +12,7 @@ import {
   closeCodeSearchIndexes,
   searchCode,
   setCodeSearchIndexOpener,
+  setCodeSearchIndexWait,
 } from "./code-search.ts"
 import type { IndexService } from "./index-service.ts"
 
@@ -206,5 +207,137 @@ test("an index that fails to build answers with a fixed reason, never the fault'
     setCodeSearchIndexOpener(previous)
     closeCodeSearchIndexes()
     await fsp.rm(root, { recursive: true, force: true })
+  }
+})
+
+/** A promise the test settles. */
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (error: Error) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+/** A fake index whose first sync is `firstSync` and whose later syncs are done at once. */
+function fakeIndex(firstSync: Promise<number>, counters: { syncs: number; disposed: number }) {
+  return {
+    syncStale: () => {
+      counters.syncs += 1
+      return counters.syncs === 1 ? firstSync : Promise.resolve(0)
+    },
+    progress: () => ({ files: 1234, pending: 0 }),
+    search: () => [],
+    dispose: () => {
+      counters.disposed += 1
+    },
+  } as unknown as IndexService
+}
+
+const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+test("a search answers that the index is still building, and the build carries on", async () => {
+  const root = await tmpRepo({ "a.ts": "export function a() {}\n" })
+  const build = deferred<number>()
+  const counters = { syncs: 0, disposed: 0 }
+  const previous = setCodeSearchIndexOpener(() => fakeIndex(build.promise, counters))
+  const previousWait = setCodeSearchIndexWait(5)
+  try {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const result = await searchCode({ cwd: root, query: "a" })
+      assert.equal(result.status, "unavailable")
+      assert.match(
+        result.status === "unavailable" ? result.reason : "",
+        /still being built \(1,234 files indexed so far\).*search code again/
+      )
+    }
+    assert.equal(counters.syncs, 1, "a later search waits on the same build")
+    build.resolve(1234)
+    await settle()
+    const done = await searchCode({ cwd: root, query: "" })
+    assert.equal(done.status, "ok")
+    assert.equal(counters.disposed, 0)
+  } finally {
+    setCodeSearchIndexWait(previousWait)
+    setCodeSearchIndexOpener(previous)
+    closeCodeSearchIndexes()
+    await fsp.rm(root, { recursive: true, force: true })
+  }
+})
+
+test("a build that fails after the wait closes its index, so the next search opens it again", async () => {
+  const root = await tmpRepo({ "a.ts": "export function a() {}\n" })
+  const build = deferred<number>()
+  const counters = { syncs: 0, disposed: 0 }
+  let opens = 0
+  const previous = setCodeSearchIndexOpener(() => {
+    opens += 1
+    return opens === 1
+      ? fakeIndex(build.promise, counters)
+      : fakeIndex(Promise.resolve(0), { syncs: 0, disposed: 0 })
+  })
+  const previousWait = setCodeSearchIndexWait(5)
+  try {
+    assert.equal((await searchCode({ cwd: root, query: "a" })).status, "unavailable")
+    build.reject(new Error("EIO"))
+    await settle()
+    assert.equal(counters.disposed, 1)
+    assert.equal((await searchCode({ cwd: root, query: "" })).status, "ok")
+    assert.equal(opens, 2)
+  } finally {
+    setCodeSearchIndexWait(previousWait)
+    setCodeSearchIndexOpener(previous)
+    closeCodeSearchIndexes()
+    await fsp.rm(root, { recursive: true, force: true })
+  }
+})
+
+test("neither the open-index limit nor idling closes an index that is building", async () => {
+  const roots = await Promise.all(
+    Array.from({ length: 6 }, (_, i) => tmpRepo({ [`m${i}.ts`]: "export function m() {}\n" }))
+  )
+  const build = deferred<number>()
+  const building = { syncs: 0, disposed: 0 }
+  const others = new Map<string, { syncs: number; disposed: number }>()
+  let buildingRoot: string | null = null
+  const previous = setCodeSearchIndexOpener((root) => {
+    // The first index opened is the one that keeps building.
+    buildingRoot ??= root
+    if (root === buildingRoot) return fakeIndex(build.promise, building)
+    const counters = { syncs: 0, disposed: 0 }
+    others.set(root, counters)
+    return fakeIndex(Promise.resolve(0), counters)
+  })
+  const previousWait = setCodeSearchIndexWait(5)
+  // Every timer from the first search on is the test's: the wait and the idle closes.
+  mock.timers.enable({ apis: ["setTimeout"] })
+  try {
+    const first = searchCode({ cwd: roots[0]!, query: "" })
+    mock.timers.tick(5)
+    assert.equal((await first).status, "unavailable")
+    for (const root of roots.slice(1)) await searchCode({ cwd: root, query: "" })
+    assert.equal(building.disposed, 0, "the building index outlives the limit")
+    const evicted = [...others.values()].filter((c) => c.disposed > 0).length
+    assert.equal(evicted, 2, "five ready indexes and a building one: the two oldest ready ones go")
+
+    // Ten minutes pass while it still builds, then ten more once it is built.
+    mock.timers.tick(10 * 60_000)
+    assert.equal(building.disposed, 0, "idle counts from when the build is done")
+    assert.ok(
+      [...others.values()].every((c) => c.disposed === 1),
+      "ready indexes idle out"
+    )
+    build.resolve(1)
+    await settle()
+    mock.timers.tick(10 * 60_000)
+    assert.equal(building.disposed, 1)
+  } finally {
+    mock.timers.reset()
+    setCodeSearchIndexWait(previousWait)
+    setCodeSearchIndexOpener(previous)
+    closeCodeSearchIndexes()
+    await Promise.all(roots.map((root) => fsp.rm(root, { recursive: true, force: true })))
   }
 })

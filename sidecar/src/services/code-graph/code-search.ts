@@ -11,7 +11,14 @@
 //
 // Indexes stay open per root between searches, so a later search only
 // re-indexes what changed (the watcher's pending set). An idle one closes
-// after `IDLE_CLOSE_MS`; at most `MAX_OPEN_INDEXES` stay open.
+// after `IDLE_CLOSE_MS`; at most `MAX_OPEN_INDEXES` stay open. Neither closes
+// an index while it is building.
+//
+// A first build takes minutes on a large repository (this one: about
+// seven), longer than a tool call may wait. A search waits for the
+// index up to `INDEX_WAIT_MS`, then answers that it is still building and
+// leaves the build running, so the agent can go on with its other sources
+// and search code again later.
 //
 // A hit carries what the retrieval kernel needs: the text the index matched
 // (for the kernel's own keyword scoring across domains), a snippet of the
@@ -32,6 +39,8 @@ export const CODE_SEARCH_MAX_LIMIT = 50
 /** The longest snippet a hit carries; `codegraph_node` reads the whole node. */
 export const CODE_SNIPPET_MAX_CHARS = 1_500
 const IDLE_CLOSE_MS = 10 * 60_000
+/** How long a search waits for its index before answering that it is building. */
+export const INDEX_WAIT_MS = 20_000
 const MAX_OPEN_INDEXES = 4
 const MAX_FILE_BYTES = 5 * 1024 * 1024
 
@@ -85,6 +94,8 @@ export type CodeSearchResult =
 interface OpenIndex {
   service: IndexService
   timer: ReturnType<typeof setTimeout> | null
+  /** The build or re-index in flight, which neither idling nor eviction interrupts. */
+  busy: Promise<unknown> | null
 }
 
 const open = new Map<string, OpenIndex>()
@@ -101,14 +112,32 @@ function close(root: string): void {
   }
 }
 
-function touch(root: string, entry: OpenIndex): void {
+function armIdleClose(root: string, entry: OpenIndex): void {
   if (entry.timer) clearTimeout(entry.timer)
-  entry.timer = setTimeout(() => close(root), IDLE_CLOSE_MS)
+  entry.timer = setTimeout(() => {
+    if (open.get(root) !== entry) return
+    // Still building: idle only counts from when the build is done.
+    if (entry.busy) armIdleClose(root, entry)
+    else close(root)
+  }, IDLE_CLOSE_MS)
   // An idle index never keeps the process alive.
   entry.timer.unref?.()
+}
+
+function touch(root: string, entry: OpenIndex): void {
+  armIdleClose(root, entry)
   // Most recently used last.
   open.delete(root)
   open.set(root, entry)
+}
+
+let indexWaitMs = INDEX_WAIT_MS
+
+/** Replace how long a search waits for its index (tests only); returns the previous wait. */
+export function setCodeSearchIndexWait(ms: number): number {
+  const previous = indexWaitMs
+  indexWaitMs = ms
+  return previous
 }
 
 /** How an index for a root is opened; tests swap it to reach the failure paths. */
@@ -123,19 +152,60 @@ export function setCodeSearchIndexOpener(
   return previous
 }
 
-function indexFor(root: string): IndexService {
+function indexFor(root: string): OpenIndex {
   let entry = open.get(root)
   if (!entry) {
-    entry = { service: openIndex(root), timer: null }
+    entry = { service: openIndex(root), timer: null, busy: null }
     open.set(root, entry)
-    while (open.size > MAX_OPEN_INDEXES) {
-      const oldest = open.keys().next().value
-      if (oldest === undefined || oldest === root) break
-      close(oldest)
+    // Least recently used first; a building index stays open over the limit.
+    for (const [other, candidate] of open) {
+      if (open.size <= MAX_OPEN_INDEXES) break
+      if (other !== root && !candidate.busy) close(other)
     }
   }
   touch(root, entry)
-  return entry.service
+  return entry
+}
+
+/**
+ * Bring the index up to date, waiting at most `indexWaitMs`: true once it is,
+ * false while it is still building. A build that outlives the wait carries on,
+ * and if it fails, the index is closed so the next search opens it again.
+ */
+async function syncWithin(root: string, entry: OpenIndex): Promise<boolean> {
+  const sync = entry.busy ?? entry.service.syncStale()
+  if (entry.busy !== sync) {
+    entry.busy = sync
+    sync.then(
+      () => {
+        if (entry.busy === sync) entry.busy = null
+      },
+      () => {
+        if (entry.busy === sync) entry.busy = null
+        if (open.get(root) === entry) close(root)
+      }
+    )
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const waited = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), indexWaitMs)
+  })
+  try {
+    return await Promise.race([sync.then(() => true as const), waited])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** The answer while an index is still building: how far it is, and what to do meanwhile. */
+function buildingReason(service: IndexService): string {
+  let files = 0
+  try {
+    files = service.progress().files
+  } catch {
+    /* the count is only a progress hint */
+  }
+  return `the code index of this repository is still being built (${files.toLocaleString("en-US")} files indexed so far); use the other sources or read files directly, and search code again in a few minutes`
 }
 
 /** Close every open index (process shutdown, tests). */
@@ -206,9 +276,12 @@ export async function searchCode(request: CodeSearchRequest): Promise<CodeSearch
   )
   let service: IndexService
   try {
-    service = indexFor(root)
+    const entry = indexFor(root)
+    service = entry.service
     // Builds the index on the first search; later ones re-index what changed.
-    await service.syncStale()
+    if (!(await syncWithin(root, entry))) {
+      return { status: "unavailable", reason: buildingReason(service) }
+    }
   } catch (error) {
     close(root)
     // The reason reaches the model: Code Graph's own unavailable reason says
@@ -218,10 +291,11 @@ export async function searchCode(request: CodeSearchRequest): Promise<CodeSearch
       reason: error instanceof CodeGraphUnavailableError ? error.message : INDEX_BUILD_FAILED,
     }
   }
-  const status = service.status()
-  if (status.unavailable) return { status: "unavailable", reason: status.unavailable }
+  // Not `status()`: its counts read the whole graph on every search.
+  const progress = service.progress()
+  if (progress.unavailable) return { status: "unavailable", reason: progress.unavailable }
   if (!query) {
-    return { status: "ok", root, hits: [], generation: "", pending: status.pending }
+    return { status: "ok", root, hits: [], generation: "", pending: progress.pending }
   }
 
   const files = new Map<string, FileLines | null>()
@@ -262,5 +336,5 @@ export async function searchCode(request: CodeSearchRequest): Promise<CodeSearch
     .update("\0")
     .update(hits.map((hit) => `${hit.id}@${hit.contentHash}`).join("\n"))
     .digest("hex")
-  return { status: "ok", root, hits, generation, pending: status.pending }
+  return { status: "ok", root, hits, generation, pending: progress.pending }
 }

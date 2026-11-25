@@ -1,5 +1,7 @@
 -- Code-graph SQLite schema (ported from colbymchenry/codegraph).
--- Executed once at store init; PRAGMA user_version gates future migrations.
+-- Executed at store init. The index is a derived cache: a file whose
+-- PRAGMA user_version is not the store's SCHEMA_VERSION (store-sqlite.ts) is
+-- dropped and rebuilt from the repository, never migrated.
 
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
@@ -50,12 +52,15 @@ CREATE TABLE IF NOT EXISTS edges (
   metadata    TEXT,
   line        INTEGER,
   col         INTEGER,
-  provenance  TEXT
+  provenance  TEXT,
+  -- The reference a resolved edge links (unresolved_refs.id); null when extracted.
+  ref_id      INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_edges_source ON edges(source);
 CREATE INDEX IF NOT EXISTS idx_edges_target ON edges(target);
 CREATE INDEX IF NOT EXISTS idx_edges_kind ON edges(kind);
+CREATE INDEX IF NOT EXISTS idx_edges_ref ON edges(ref_id) WHERE ref_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS unresolved_refs (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -69,15 +74,29 @@ CREATE TABLE IF NOT EXISTS unresolved_refs (
   language        TEXT
 );
 
+-- (reference_name, id): a name's references in id order, from any id.
 CREATE INDEX IF NOT EXISTS idx_unresolved_name ON unresolved_refs(reference_name);
 CREATE INDEX IF NOT EXISTS idx_unresolved_file ON unresolved_refs(file_path);
+CREATE INDEX IF NOT EXISTS idx_unresolved_imports ON unresolved_refs(reference_name)
+  WHERE reference_kind = 'imports';
 
 CREATE TABLE IF NOT EXISTS resolved_ref_ids (id INTEGER PRIMARY KEY);
 
--- One row per graph-wide fact. `resolution = 'current'` while the synthesized
--- edges match the graph: every graph write deletes it, and a completed
--- resolution pass writes it in the same transaction as its edges, so a pass
--- that is interrupted leaves the index marked for another.
+-- Names whose references need linking again, written by the graph write that
+-- changed them, in its transaction: every reference with the name from
+-- `from_id` on. A symbol's name or qualified name is dirty from 0 (each
+-- reference with it may link elsewhere now); a new reference's name from the
+-- new reference's id (reference ids only grow, so that names just the new
+-- ones). A resolution pass relinks a name's references a bounded batch at a
+-- time and clears the name with its last batch, so a pass that is interrupted
+-- leaves the rest for the next one.
+CREATE TABLE IF NOT EXISTS dirty_names (
+  name    TEXT PRIMARY KEY,
+  from_id INTEGER NOT NULL
+) WITHOUT ROWID;
+
+-- One row per graph-wide fact. `imports = 'stale'`: a file was added since
+-- the import references were last linked, so any of them may link elsewhere.
 CREATE TABLE IF NOT EXISTS graph_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 -- Full-text search over symbol identity + docs, kept in sync by triggers.

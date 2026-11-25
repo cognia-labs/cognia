@@ -21,7 +21,7 @@ import { extractFile } from "./extractor.ts"
 import type { ExtractResult } from "./extractor.ts"
 import type { ExtractionPool } from "./extraction-pool.ts"
 import { standaloneResourceDir } from "./parser.ts"
-import { resolveAll } from "./resolver-pass.ts"
+import { resolvePending } from "./resolver-pass.ts"
 import { CodeGraphUnavailableError, createStore } from "./store.ts"
 import { startWatcher, type Watcher } from "./watcher.ts"
 import * as graph from "./graph.ts"
@@ -89,9 +89,21 @@ export interface CodeGraphIndex {
   stalenessBanner(): string
 }
 
+/** What a search needs to know about an index, without counting the whole graph. */
+export interface IndexProgress {
+  /** Files indexed so far. */
+  files: number
+  /** Files changed on disk and not yet re-indexed. */
+  pending: number
+  /** Why the code domain is unavailable, when it is. */
+  unavailable?: string
+}
+
 export interface IndexService extends CodeGraphIndex {
   root: string
   readonly binding: string
+  /** Cheap, unlike `status()`, whose counts read every edge and reference. */
+  progress(): IndexProgress
   dispose(): void
 }
 
@@ -332,17 +344,14 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
     const current = ensureStore()
     const onDisk = await listSourceFiles()
     const onDiskSet = new Set(onDisk)
-    let changed = (await indexFiles(onDisk)).length
+    await indexFiles(onDisk)
     // Drop files removed from disk since the last index.
     for (const f of current.allFiles()) {
-      if (!onDiskSet.has(f.path)) {
-        current.deleteFile(f.path)
-        changed++
-      }
+      if (!onDiskSet.has(f.path)) current.deleteFile(f.path)
     }
-    // Every write in this build marked the resolution stale; so did one that a
-    // previous process wrote and then died before resolving.
-    if (changed > 0 || !current.resolutionCurrent()) resolveAll(current)
+    // Relink what this build changed, and what a previous process changed
+    // and did not finish relinking (the dirty names outlive it).
+    await resolvePending(current, { stopped: () => disposed })
     lastSyncAt = now()
   }
 
@@ -407,8 +416,7 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
         throw error
       }
     }
-    const current = openStore()
-    if (changed > 0 || !current.resolutionCurrent()) resolveAll(current)
+    await resolvePending(openStore(), { stopped: () => disposed })
     return changed
   }
 
@@ -512,6 +520,14 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
         pending: pendingPaths.size,
         ...(unavailable ? { unavailable: unavailable.message } : {}),
         ...s,
+      }
+    },
+
+    progress() {
+      return {
+        files: store ? store.fileCount() : 0,
+        pending: pendingPaths.size,
+        ...(unavailable ? { unavailable: unavailable.message } : {}),
       }
     },
 

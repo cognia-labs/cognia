@@ -205,11 +205,23 @@ test("a resolution pass a previous process did not finish runs on the next open"
     assert.deepEqual(callerNames(index), ["caller"])
     index.dispose()
 
-    // What a process leaves when it dies between writing the graph and
-    // finishing the pass: the files are indexed, the pass's edges are not.
+    // What a process leaves when it re-indexes a file and dies before the
+    // pass: a.ts written again (dropping the call linked into it), unlinked.
     const store = createStore({ dbPath: path.join(root, ".cognia", "codegraph.db") })
-    store.rebuildResolvedReferences(() => {})
-    store.insertEdges([])
+    const nodes = [
+      store.getNode("a.ts")!,
+      ...store.allNodes().filter((node) => node.file_path === "a.ts"),
+    ]
+    const target = nodes.find((node) => node.name === "target")!
+    store.replaceFileGraph("a.ts", {
+      nodes,
+      edges: nodes
+        .flatMap((node) => store.edgesFrom(node.id))
+        .filter((edge) => edge.ref_id === null),
+      unresolved: [],
+      file: store.getFile("a.ts")!,
+    })
+    assert.deepEqual(store.edgesTo(target.id, "calls"), [])
     assert.equal(store.resolutionCurrent(), false)
     store.close()
 

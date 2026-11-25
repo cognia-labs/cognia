@@ -186,147 +186,286 @@ test(
   contract(() => createSqliteStore(":memory:", Database!))
 )
 
-test("references page by distinct name and read back resolved or not", () => {
+const callRef = (from: string, file: string, name: string) =>
+  ref({
+    from_node_id: from,
+    reference_name: name,
+    reference_kind: "calls",
+    file_path: file,
+    language: "typescript",
+  })
+
+/** Clear the dirty set the way a finished pass would, linking nothing. */
+function clean(s: CodeGraphStore) {
+  s.expandStaleImports()
+  for (let page = s.dirtyNames(100); page.length; page = s.dirtyNames(100))
+    s.relinkReferences({
+      refIds: [],
+      edges: [],
+      resolvedIds: [],
+      finishedNames: page.map((d) => d.name),
+    })
+}
+
+const dirty = (s: CodeGraphStore) => s.dirtyNames(100).map((d) => `${d.name}@${d.fromId}`)
+
+test("graph writes record what needs linking again, and from which reference on", () => {
   const s = createSqliteStore(":memory:", Database!)
   try {
-    const call = (name: string) =>
-      ref({
-        from_node_id: "a.ts::foo::1",
-        reference_name: name,
-        reference_kind: "calls",
-        file_path: "a.ts",
-        language: "typescript",
-      })
-    s.insertUnresolved(["delta", "alpha", "charlie", "alpha", "bravo"].map(call))
-    assert.deepEqual(s.referenceNamesAfter(null, 2), ["alpha", "bravo"])
-    assert.deepEqual(s.referenceNamesAfter("bravo", 2), ["charlie", "delta"])
-    assert.deepEqual(s.referenceNamesAfter("delta", 2), [])
-    assert.deepEqual(s.referencesNamed([]), [])
+    assert.equal(s.resolutionCurrent(), true, "an empty index has nothing to link")
+    s.replaceFileGraph("a.ts", {
+      nodes: [
+        node({ id: "a.ts", name: "a.ts", kind: "file" }),
+        node({ id: "a.ts::foo::1", name: "foo", qualified_name: "A.foo" }),
+      ],
+      unresolved: [callRef("a.ts::foo::1", "a.ts", "bar"), callRef("a.ts::foo::1", "a.ts", "bar")],
+      file: fileRec("a.ts"),
+    })
+    const [firstBar] = s.referencesNamed("bar", { limit: 1 })
+    // Symbols from 0 (never a file node), a new reference's name from its first id.
+    assert.deepEqual(dirty(s), ["A.foo@0", "bar@" + firstBar!.id, "foo@0"])
+    assert.equal(s.resolutionCurrent(), false)
+    assert.equal(s.fileCount(), 1)
 
-    const alphas = s.referencesNamed(["charlie", "alpha"])
-    assert.deepEqual(
-      alphas.map((r) => r.reference_name),
-      ["alpha", "alpha", "charlie"]
-    )
-    assert.ok(alphas[0]!.id! < alphas[1]!.id!, "same-named references come in id order")
+    clean(s)
+    assert.equal(s.resolutionCurrent(), true)
+    s.insertEdges([
+      edge({ source: "a.ts::foo::1", target: "a.ts", kind: "contains", provenance: "tree-sitter" }),
+    ])
+    assert.equal(s.resolutionCurrent(), true, "an edge is an output, not something to relink")
 
-    // A reference marked resolved is still read back for the next pass.
-    s.rebuildResolvedReferences((write) => write([], [alphas[0]!.id!]))
-    assert.equal(s.unresolvedAll().length, 4)
-    assert.equal(s.referencesNamed(["alpha"]).length, 2)
+    // Re-indexing the file: its old and new symbols; its new references from their ids.
+    s.replaceFileGraph("a.ts", {
+      nodes: [node({ id: "a.ts::qux::1", name: "qux" })],
+      unresolved: [callRef("a.ts::qux::1", "a.ts", "bar")],
+      file: fileRec("a.ts"),
+    })
+    const [newBar] = s.referencesNamed("bar", { limit: 1 })
+    assert.ok(newBar!.id! > firstBar!.id!, "a re-indexed file's references get new ids")
+    assert.deepEqual(dirty(s), ["A.foo@0", "bar@" + newBar!.id, "foo@0", "qux@0"])
+    clean(s)
+
+    // A symbol name dirtied after a reference name keeps the lower bound: 0.
+    s.insertUnresolved([callRef("a.ts::qux::1", "a.ts", "zed")])
+    s.insertNodes([node({ id: "z.ts::zed::1", name: "zed", file_path: "z.ts" })])
+    assert.deepEqual(dirty(s), ["zed@0"])
+    clean(s)
+
+    // A deleted file: its symbols.
+    s.deleteFile("a.ts")
+    assert.deepEqual(dirty(s), ["qux@0"])
+    clean(s)
   } finally {
     s.close()
   }
 })
 
-test("rebuilding resolved references keeps extracted edges and is all-or-nothing", () => {
+test("an import linked to a file that goes away is dirtied from its own id", () => {
   const s = createSqliteStore(":memory:", Database!)
   try {
-    s.insertNodes([node({ id: "a.ts::foo::1" }), node({ id: "b.ts::bar::1", name: "bar" })])
-    s.insertUnresolved([
-      ref({
-        from_node_id: "a.ts::foo::1",
-        reference_name: "bar",
-        reference_kind: "calls",
-        file_path: "a.ts",
-        language: "typescript",
-      }),
+    s.replaceFileGraph("lib.ts", {
+      nodes: [node({ id: "lib.ts", name: "lib.ts", kind: "file", file_path: "lib.ts" })],
+      file: fileRec("lib.ts"),
+    })
+    s.replaceFileGraph("main.ts", {
+      nodes: [node({ id: "main.ts", name: "main.ts", kind: "file", file_path: "main.ts" })],
+      unresolved: [
+        ref({
+          from_node_id: "main.ts",
+          reference_name: "./lib",
+          reference_kind: "imports",
+          file_path: "main.ts",
+          language: "typescript",
+        }),
+      ],
+      file: fileRec("main.ts"),
+    })
+    const [lib] = s.referencesNamed("./lib", { limit: 1 })
+    const linked = {
+      ...edge({ source: "main.ts", target: "lib.ts", kind: "imports", provenance: "resolved" }),
+      ref_id: lib!.id!,
+    }
+    clean(s)
+    s.relinkReferences({
+      refIds: [lib!.id!],
+      edges: [linked],
+      resolvedIds: [lib!.id!],
+      finishedNames: [],
+    })
+    assert.equal(s.resolutionCurrent(), true)
+
+    s.deleteFile("lib.ts")
+    assert.deepEqual(dirty(s), [`./lib@${lib!.id}`])
+    assert.deepEqual(s.edgesFrom("main.ts", "imports"), [])
+  } finally {
+    s.close()
+  }
+})
+
+test("an added file stales every import until the imports are expanded", () => {
+  const s = createSqliteStore(":memory:", Database!)
+  try {
+    s.replaceFileGraph("main.ts", {
+      nodes: [node({ id: "main.ts", name: "main.ts", kind: "file", file_path: "main.ts" })],
+      unresolved: [
+        ref({
+          from_node_id: "main.ts",
+          reference_name: "./later",
+          reference_kind: "imports",
+          file_path: "main.ts",
+          language: "typescript",
+        }),
+      ],
+      file: fileRec("main.ts"),
+    })
+    clean(s)
+    s.replaceFileGraph("later.ts", { nodes: [], file: fileRec("later.ts") })
+    assert.equal(s.resolutionCurrent(), false)
+    assert.deepEqual(dirty(s), [], "the flag, not the names, until a pass expands it")
+    s.expandStaleImports()
+    assert.deepEqual(dirty(s), ["./later@0"])
+    clean(s)
+    assert.equal(s.resolutionCurrent(), true)
+    // Re-indexing a file the index has is not an addition.
+    s.replaceFileGraph("later.ts", { nodes: [], file: fileRec("later.ts") })
+    assert.equal(s.resolutionCurrent(), true)
+  } finally {
+    s.close()
+  }
+})
+
+test("relinking a batch replaces only its references' edges, all or nothing", () => {
+  const s = createSqliteStore(":memory:", Database!)
+  try {
+    s.insertNodes([
+      node({ id: "a.ts::foo::1" }),
+      node({ id: "b.ts::bar::1", name: "bar", file_path: "b.ts" }),
+      node({ id: "b.ts::baz::1", name: "baz", file_path: "b.ts" }),
     ])
-    const [bar] = s.referencesNamed(["bar"])
+    s.insertUnresolved([
+      callRef("a.ts::foo::1", "a.ts", "bar"),
+      callRef("a.ts::foo::1", "a.ts", "baz"),
+    ])
+    const [bar] = s.referencesNamed("bar", { limit: 5 })
+    const [baz] = s.referencesNamed("baz", { limit: 5 })
+    const link = (target: string, refId: number) => ({
+      ...edge({ source: "a.ts::foo::1", target, kind: "calls", provenance: "resolved" }),
+      ref_id: refId,
+    })
     s.insertEdges([
       edge({
         source: "a.ts::foo::1",
         target: "b.ts::bar::1",
         kind: "contains",
-        provenance: "extracted",
+        provenance: "tree-sitter",
       }),
     ])
-    const resolved = edge({
-      source: "a.ts::foo::1",
-      target: "b.ts::bar::1",
-      kind: "calls",
-      provenance: "resolved",
+    s.relinkReferences({
+      refIds: [bar!.id!, baz!.id!],
+      edges: [link("b.ts::bar::1", bar!.id!), link("b.ts::baz::1", baz!.id!)],
+      resolvedIds: [bar!.id!, baz!.id!],
+      finishedNames: ["bar", "baz", "foo"],
     })
-    s.rebuildResolvedReferences((write) => {
-      write([resolved], [])
-      write([{ ...resolved, kind: "references", provenance: "resolved-ambiguous" }], [bar!.id!])
-    })
-    assert.deepEqual(
-      s
-        .edgesFrom("a.ts::foo::1")
-        .map((e) => e.provenance)
-        .sort(),
-      ["extracted", "resolved", "resolved-ambiguous"]
-    )
-    assert.equal(s.unresolvedAll().length, 0)
-
-    // A pass that fails halfway leaves the previous pass's graph in place.
-    assert.throws(
-      () =>
-        s.rebuildResolvedReferences((write) => {
-          write([], [])
-          throw new Error("interrupted")
-        }),
-      /interrupted/
-    )
     assert.equal(s.edgesFrom("a.ts::foo::1").length, 3)
     assert.equal(s.unresolvedAll().length, 0)
+    assert.equal(s.resolutionCurrent(), true)
 
-    // An empty pass clears every synthesized edge and mark, nothing else.
-    s.rebuildResolvedReferences(() => {})
+    // Relinking bar to nothing replaces bar's edge and mark only.
+    s.relinkReferences({ refIds: [bar!.id!], edges: [], resolvedIds: [], finishedNames: [] })
+    const shown = () =>
+      s
+        .edgesFrom("a.ts::foo::1")
+        .map((e) => `${e.kind} ${e.target}`)
+        .sort()
+    assert.deepEqual(shown(), ["calls b.ts::baz::1", "contains b.ts::bar::1"])
     assert.deepEqual(
-      s.edgesFrom("a.ts::foo::1").map((e) => e.provenance),
-      ["extracted"]
+      s.unresolvedAll().map((r) => r.reference_name),
+      ["bar"]
     )
-    assert.equal(s.unresolvedAll().length, 1)
+
+    // A batch that fails writes nothing and keeps its names dirty.
+    s.insertNodes([node({ id: "c.ts::bar::1", name: "bar", file_path: "c.ts" })])
+    assert.throws(() =>
+      s.relinkReferences({
+        refIds: [bar!.id!],
+        edges: [link("c.ts::bar::1", bar!.id!)],
+        resolvedIds: [bar!.id!, bar!.id!],
+        finishedNames: ["bar"],
+      })
+    )
+    assert.equal(s.edgesFrom("a.ts::foo::1").length, 2)
+    assert.deepEqual(dirty(s), ["bar@0"])
+
+    // More ids than one IN batch holds.
+    const many = Array.from({ length: 1_203 }, (_, i) => i + 10_000)
+    s.relinkReferences({ refIds: many, edges: [], resolvedIds: [], finishedNames: ["bar"] })
+    assert.deepEqual(dirty(s), [])
+
+    // Deleting a reference drops its edge and changes nothing else to resolve.
+    s.relinkReferences({
+      refIds: [bar!.id!],
+      edges: [link("c.ts::bar::1", bar!.id!)],
+      resolvedIds: [bar!.id!],
+      finishedNames: [],
+    })
+    s.deleteUnresolved([bar!.id])
+    assert.deepEqual(shown(), ["calls b.ts::baz::1", "contains b.ts::bar::1"])
+    assert.deepEqual(dirty(s), [])
+    assert.deepEqual(s.referencesNamed("bar", { limit: 5 }), [])
   } finally {
     s.close()
   }
 })
 
-test("the resolution is current only between a finished pass and the next graph write", () => {
+test("references read back by name in id order, from and after an id", () => {
   const s = createSqliteStore(":memory:", Database!)
   try {
-    assert.equal(s.resolutionCurrent(), false, "a new index has never been resolved")
-    s.rebuildResolvedReferences(() => {})
-    assert.equal(s.resolutionCurrent(), true)
-
-    const graph = { nodes: [node()], file: fileRec("a.ts") }
-    const writes: [string, () => void][] = [
-      ["replaceFileGraph", () => s.replaceFileGraph("a.ts", graph)],
-      ["deleteFile", () => s.deleteFile("a.ts")],
-      ["insertNodes", () => s.insertNodes([node({ id: "b.ts::bar::1", name: "bar" })])],
-      ["insertEdges", () => s.insertEdges([])],
-      [
-        "insertUnresolved",
-        () =>
-          s.insertUnresolved([
-            ref({
-              from_node_id: "b.ts::bar::1",
-              reference_name: "foo",
-              reference_kind: "calls",
-              file_path: "b.ts",
-              language: "typescript",
-            }),
-          ]),
-      ],
-      ["deleteUnresolved", () => s.deleteUnresolved([s.unresolvedAll()[0]!.id])],
-    ]
-    for (const [name, write] of writes) {
-      s.rebuildResolvedReferences(() => {})
-      write()
-      assert.equal(s.resolutionCurrent(), false, `${name} marks the resolution stale`)
-    }
-
-    // An interrupted pass leaves it stale.
-    assert.throws(() =>
-      s.rebuildResolvedReferences(() => {
-        throw new Error("interrupted")
-      })
+    s.insertUnresolved(
+      ["x", "y", "x", "x", "y", "x"].map((name) => callRef("a.ts::foo::1", "a.ts", name))
     )
-    assert.equal(s.resolutionCurrent(), false)
+    const ids = (page: { fromId?: number; afterId?: number; limit: number }) =>
+      s.referencesNamed("x", page).map((r) => r.id)
+    const all = ids({ limit: 10 })
+    assert.equal(all.length, 4)
+    assert.deepEqual(
+      all,
+      [...all].sort((a, b) => a! - b!)
+    )
+    assert.deepEqual(ids({ limit: 2 }), all.slice(0, 2))
+    assert.deepEqual(ids({ afterId: all[1]!, limit: 10 }), all.slice(2))
+    assert.deepEqual(ids({ fromId: all[2]!, limit: 10 }), all.slice(2))
   } finally {
     s.close()
+  }
+})
+
+test("an index file from an older layout is deleted and built again", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cg-layout-"))
+  const dbPath = path.join(dir, "codegraph.db")
+  try {
+    // v1: edges without the reference they link.
+    const old = new Database!(dbPath)
+    old.exec(
+      "CREATE TABLE edges (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, target TEXT NOT NULL, kind TEXT NOT NULL, metadata TEXT, line INTEGER, col INTEGER, provenance TEXT); INSERT INTO edges (source, target, kind) VALUES ('a', 'b', 'calls'); PRAGMA user_version = 1;"
+    )
+    old.close()
+    fs.writeFileSync(`${dbPath}-wal`, "stale")
+    const s = createSqliteStore(dbPath, Database!)
+    try {
+      assert.equal(s.stats().edgeCount, 0)
+      s.insertNodes([node()])
+      assert.deepEqual(dirty(s), ["foo@0"])
+    } finally {
+      s.close()
+    }
+    const reopened = createSqliteStore(dbPath, Database!)
+    try {
+      assert.deepEqual(dirty(reopened), ["foo@0"], "the current layout is kept")
+    } finally {
+      reopened.close()
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 

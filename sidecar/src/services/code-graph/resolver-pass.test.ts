@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 
 import { createStore } from "./store.ts"
 import type { GraphNode, UnresolvedRef } from "./store.ts"
-import { createImportResolver, resolveAll, resolveImportTarget } from "./resolver-pass.ts"
+import { createImportResolver, resolvePending, resolveImportTarget } from "./resolver-pass.ts"
 
 function n(over: Pick<GraphNode, "id" | "name" | "file_path"> & Partial<GraphNode>): GraphNode {
   return {
@@ -38,12 +38,12 @@ function ref(
   return { line: null, col: null, candidates: null, ...r }
 }
 
-test("resolveAll is a no-op on an empty store", () => {
+test("a pass is a no-op on an empty store", async () => {
   const s = createStore({ dbPath: ":memory:" })
-  assert.deepEqual(resolveAll(s), { resolved: 0, edgesAdded: 0, remaining: 0 })
+  assert.deepEqual(await resolvePending(s), { resolved: 0, edgesAdded: 0, remaining: 0 })
 })
 
-test("resolves a cross-file call and retains the reference for future re-resolution", () => {
+test("resolves a cross-file call and retains the reference for future re-resolution", async () => {
   const s = createStore({ dbPath: ":memory:" })
   s.insertNodes([
     n({ id: "caller.ts::useFmt::1", name: "useFmt", file_path: "caller.ts" }),
@@ -78,17 +78,17 @@ test("resolves a cross-file call and retains the reference for future re-resolut
       language: "typescript",
     }),
   ])
-  const res = resolveAll(s)
+  const res = await resolvePending(s)
   assert.equal(res.resolved, 1)
   assert.equal(res.remaining, 0)
   const edge = s.edgesFrom("caller.ts::useFmt::1", "calls")[0]!
   assert.equal(edge.target, "fmt.ts::format::1")
   assert.equal(edge.provenance, "resolved")
   assert.equal(s.unresolvedAll().length, 0)
-  assert.equal(s.referencesNamed(["format"]).length, 1)
+  assert.equal(s.referencesNamed("format", { limit: 10 }).length, 1)
 })
 
-test("unknown reference stays unresolved for a later pass", () => {
+test("unknown reference stays unresolved for a later pass", async () => {
   const s = createStore({ dbPath: ":memory:" })
   s.insertNodes([n({ id: "a.ts::x::1", name: "x", file_path: "a.ts" })])
   s.insertUnresolved([
@@ -100,13 +100,13 @@ test("unknown reference stays unresolved for a later pass", () => {
       language: "typescript",
     }),
   ])
-  const res = resolveAll(s)
+  const res = await resolvePending(s)
   assert.equal(res.resolved, 0)
   assert.equal(res.remaining, 1)
   assert.equal(s.unresolvedAll().length, 1)
 })
 
-test("ambiguous targets pick a best candidate and record the alternatives", () => {
+test("ambiguous targets pick a best candidate and record the alternatives", async () => {
   const s = createStore({ dbPath: ":memory:" })
   s.insertNodes([
     n({ id: "caller.ts::c::1", name: "c", file_path: "caller.ts" }),
@@ -122,7 +122,7 @@ test("ambiguous targets pick a best candidate and record the alternatives", () =
       language: "typescript",
     }),
   ])
-  resolveAll(s)
+  await resolvePending(s)
   const edge = s.edgesFrom("caller.ts::c::1", "calls")[0]!
   assert.equal(edge.target, "caller.ts::run::5") // same file wins
   assert.equal(edge.provenance, "resolved-ambiguous")
@@ -130,7 +130,7 @@ test("ambiguous targets pick a best candidate and record the alternatives", () =
   assert.deepEqual(JSON.parse(edge.metadata ?? "null"), { alternatives: 1 })
 })
 
-test("self-referential calls are not linked", () => {
+test("self-referential calls are not linked", async () => {
   const s = createStore({ dbPath: ":memory:" })
   s.insertNodes([n({ id: "a.ts::recur::1", name: "recur", file_path: "a.ts" })])
   s.insertUnresolved([
@@ -142,11 +142,11 @@ test("self-referential calls are not linked", () => {
       language: "typescript",
     }),
   ])
-  const res = resolveAll(s)
+  const res = await resolvePending(s)
   assert.equal(res.resolved, 0)
 })
 
-test("resolves an inheritance ref to a class node", () => {
+test("resolves an inheritance ref to a class node", async () => {
   const s = createStore({ dbPath: ":memory:" })
   s.insertNodes([
     n({ id: "a.ts::Child::1", name: "Child", kind: "class", file_path: "a.ts" }),
@@ -167,7 +167,7 @@ test("resolves an inheritance ref to a class node", () => {
       language: "typescript",
     }),
   ])
-  resolveAll(s)
+  await resolvePending(s)
   const edge = s.edgesFrom("a.ts::Child::1", "extends")[0]!
   assert.equal(edge.target, "base.ts::Base::1")
 })
@@ -201,7 +201,7 @@ test("resolveImportTarget: python dotted + rust crate path suffix match", () => 
   )
 })
 
-test("resolveAll links a resolvable import edge between file nodes", () => {
+test("a pass links a resolvable import edge between file nodes", async () => {
   const s = createStore({ dbPath: ":memory:" })
   s.insertNodes([
     {
@@ -274,7 +274,7 @@ test("resolveAll links a resolvable import edge between file nodes", () => {
       language: "typescript",
     }),
   ])
-  resolveAll(s)
+  await resolvePending(s)
   const edge = s.edgesFrom("app.ts", "imports")[0]!
   assert.equal(edge.target, "fmt.ts")
 })
@@ -288,7 +288,7 @@ function resolvedEdges(s: ReturnType<typeof createStore>, sources: readonly stri
     .sort()
 }
 
-test("a pass paged one name at a time links exactly what one page links", () => {
+test("a pass paged one name at a time links exactly what one page links", async () => {
   const build = () => {
     const s = createStore({ dbPath: ":memory:" })
     s.insertNodes([
@@ -313,8 +313,8 @@ test("a pass paged one name at a time links exactly what one page links", () => 
   }
   const whole = build()
   const paged = build()
-  assert.deepEqual(resolveAll(whole), { resolved: 5, edgesAdded: 5, remaining: 1 })
-  assert.deepEqual(resolveAll(paged, { pageNames: 1 }), {
+  assert.deepEqual(await resolvePending(whole), { resolved: 5, edgesAdded: 5, remaining: 1 })
+  assert.deepEqual(await resolvePending(paged, { pageNames: 1 }), {
     resolved: 5,
     edgesAdded: 5,
     remaining: 1,
@@ -323,7 +323,7 @@ test("a pass paged one name at a time links exactly what one page links", () => 
   assert.equal(paged.unresolvedAll().length, 1)
 })
 
-test("a second pass replaces the synthesized edges instead of adding to them", () => {
+test("a second pass with nothing changed leaves the edges as they are", async () => {
   const s = createStore({ dbPath: ":memory:" })
   s.insertNodes([
     n({ id: "a.ts::main::1", name: "main", file_path: "a.ts" }),
@@ -349,9 +349,9 @@ test("a second pass replaces the synthesized edges instead of adding to them", (
       language: "typescript",
     }),
   ])
-  resolveAll(s, { pageNames: 1 })
+  await resolvePending(s, { pageNames: 1 })
   const first = s.edgesFrom("a.ts::main::1")
-  resolveAll(s, { pageNames: 1 })
+  await resolvePending(s, { pageNames: 1 })
   const second = s.edgesFrom("a.ts::main::1")
   assert.equal(second.length, 2)
   assert.deepEqual(
@@ -365,7 +365,7 @@ test("a second pass replaces the synthesized edges instead of adding to them", (
   assert.deepEqual(columns(second), columns(first))
 })
 
-test("one name's ranking serves each referring file and each reference kind", () => {
+test("one name's ranking serves each referring file and each reference kind", async () => {
   const s = createStore({ dbPath: ":memory:" })
   s.insertNodes([
     n({ id: "a.ts::callA::1", name: "callA", file_path: "a.ts" }),
@@ -394,7 +394,7 @@ test("one name's ranking serves each referring file and each reference kind", ()
       language: "typescript",
     }),
   ])
-  resolveAll(s)
+  await resolvePending(s)
   // Each caller's own file wins; with none in the file, a class wins for `extends`.
   assert.equal(s.edgesFrom("a.ts::callA::1", "calls")[0]!.target, "a.ts::Widget::5")
   assert.equal(s.edgesFrom("b.ts::callB::1", "calls")[0]!.target, "b.ts::Widget::5")
@@ -403,7 +403,7 @@ test("one name's ranking serves each referring file and each reference kind", ()
   assert.deepEqual(JSON.parse(inherits.metadata ?? "null"), { alternatives: 2 })
 })
 
-test("without a same-file candidate, calls prefer exported functions, then the first name", () => {
+test("without a same-file candidate, calls prefer exported functions, then the first name", async () => {
   const s = createStore({ dbPath: ":memory:" })
   s.insertNodes([
     n({ id: "z.ts::caller::1", name: "caller", file_path: "z.ts" }),
@@ -427,7 +427,7 @@ test("without a same-file candidate, calls prefer exported functions, then the f
       language: "typescript",
     }),
   ])
-  resolveAll(s)
+  await resolvePending(s)
   assert.equal(s.edgesFrom("z.ts::caller::1", "calls")[0]!.target, "c.ts::load::1")
 })
 
@@ -461,42 +461,253 @@ test("one resolver answers many imports from its index", () => {
   assert.equal(resolve({ reference_name: "./leaf", file_path: "pkg/m7/x.py" }), null)
 })
 
-test("a pass reads references a page of names at a time, never the whole table", () => {
+test("a pass writes a bounded batch per transaction, splitting a heavy name", async () => {
   const s = createStore({ dbPath: ":memory:" })
-  const names = Array.from({ length: 7 }, (_, i) => `fn${i}`)
   s.insertNodes([
     n({ id: "main.ts::main::1", name: "main", file_path: "main.ts" }),
-    ...names.map((name) => n({ id: `lib.ts::${name}::1`, name, file_path: "lib.ts" })),
+    n({ id: "lib.ts::load::1", name: "load", file_path: "lib.ts" }),
   ])
   s.insertUnresolved(
-    names.map((name) =>
+    Array.from({ length: 7 }, () =>
       ref({
         from_node_id: "main.ts::main::1",
-        reference_name: name,
+        reference_name: "load",
         reference_kind: "calls",
         file_path: "main.ts",
         language: "typescript",
       })
     )
   )
-  const pages: number[] = []
+  const limits: number[] = []
+  const batches: { refs: number; finished: readonly string[] }[] = []
   const watched = new Proxy(s, {
     get(target, prop, receiver) {
       if (prop === "unresolvedAll" || prop === "allNodes")
         throw new Error(`a pass must not read ${String(prop)}`)
       if (prop === "referencesNamed")
-        return (page: readonly string[]) => {
-          pages.push(page.length)
-          return target.referencesNamed(page)
+        return (name: string, page: { fromId?: number; afterId?: number; limit: number }) => {
+          limits.push(page.limit)
+          return target.referencesNamed(name, page)
+        }
+      if (prop === "relinkReferences")
+        return (change: Parameters<typeof target.relinkReferences>[0]) => {
+          batches.push({ refs: change.refIds.length, finished: change.finishedNames })
+          return target.relinkReferences(change)
         }
       return Reflect.get(target, prop, receiver)
     },
   })
-  assert.deepEqual(resolveAll(watched, { pageNames: 3 }), {
-    resolved: 7,
-    edgesAdded: 7,
-    remaining: 0,
-  })
-  assert.deepEqual(pages, [3, 3, 1])
+  let yields = 0
+  assert.deepEqual(
+    await resolvePending(watched, {
+      pageReferences: 3,
+      yieldBetweenPages: async () => {
+        yields += 1
+      },
+    }),
+    { resolved: 7, edgesAdded: 7, remaining: 0 }
+  )
+  // `load` spans three transactions and is cleared with its last; `main` has none.
+  assert.deepEqual(batches, [
+    { refs: 3, finished: [] },
+    { refs: 3, finished: [] },
+    { refs: 1, finished: ["load", "main"] },
+  ])
+  assert.ok(limits.every((limit) => limit >= 1 && limit <= 3))
+  assert.equal(yields, 3, "the pass yields after every transaction")
   assert.equal(s.resolutionCurrent(), true)
+})
+
+/** Index `path` the way a sync does: its file node, symbols and references in one write. */
+function put(
+  s: ReturnType<typeof createStore>,
+  path: string,
+  symbols: GraphNode[],
+  refs: UnresolvedRef[] = []
+) {
+  s.replaceFileGraph(path, {
+    nodes: [n({ id: path, name: path, kind: "file", file_path: path }), ...symbols],
+    edges: [],
+    unresolved: refs,
+    file: {
+      path,
+      content_hash: "h",
+      language: "typescript",
+      size: 1,
+      modified_at: 1,
+      indexed_at: 1,
+      node_count: symbols.length,
+      errors: null,
+    },
+  })
+}
+
+const calls = (from: string, file: string, name: string) =>
+  ref({
+    from_node_id: from,
+    reference_name: name,
+    reference_kind: "calls",
+    file_path: file,
+    language: "typescript",
+  })
+const imports = (file: string, spec: string) =>
+  ref({
+    from_node_id: file,
+    reference_name: spec,
+    reference_kind: "imports",
+    file_path: file,
+    language: "typescript",
+  })
+
+function repo() {
+  const s = createStore({ dbPath: ":memory:" })
+  put(s, "lib.ts", [
+    n({ id: "lib.ts::alpha::1", name: "alpha", file_path: "lib.ts" }),
+    n({ id: "lib.ts::beta::2", name: "beta", file_path: "lib.ts", start_line: 2 }),
+  ])
+  put(s, "other.ts", [n({ id: "other.ts::gamma::1", name: "gamma", file_path: "other.ts" })])
+  put(
+    s,
+    "main.ts",
+    [n({ id: "main.ts::main::1", name: "main", file_path: "main.ts" })],
+    [
+      calls("main.ts::main::1", "main.ts", "alpha"),
+      calls("main.ts::main::1", "main.ts", "beta"),
+      calls("main.ts::main::1", "main.ts", "gamma"),
+      imports("main.ts", "./lib"),
+    ]
+  )
+  return s
+}
+
+const targets = (s: ReturnType<typeof createStore>, from: string, kind: string) =>
+  s
+    .edgesFrom(from, kind)
+    .map((e) => e.target)
+    .sort()
+
+test("after a file changes, a pass relinks only the names that file touched", async () => {
+  const s = repo()
+  await resolvePending(s)
+  assert.equal(s.resolutionCurrent(), true)
+  const gammaEdge = s
+    .edgesFrom("main.ts::main::1", "calls")
+    .find((e) => e.target.includes("gamma"))!
+
+  // beta moves down a line, so its node id changes.
+  put(s, "lib.ts", [
+    n({ id: "lib.ts::alpha::1", name: "alpha", file_path: "lib.ts" }),
+    n({ id: "lib.ts::beta::3", name: "beta", file_path: "lib.ts", start_line: 3 }),
+  ])
+  assert.equal(s.resolutionCurrent(), false)
+  // alpha and beta (lib.ts's symbols) and ./lib (linked into lib.ts); not gamma.
+  assert.deepEqual(await resolvePending(s), { resolved: 3, edgesAdded: 3, remaining: 0 })
+  assert.equal(s.resolutionCurrent(), true)
+  assert.deepEqual(targets(s, "main.ts::main::1", "calls"), [
+    "lib.ts::alpha::1",
+    "lib.ts::beta::3",
+    "other.ts::gamma::1",
+  ])
+  assert.deepEqual(targets(s, "main.ts", "imports"), ["lib.ts"])
+  const gammaAfter = s
+    .edgesFrom("main.ts::main::1", "calls")
+    .find((e) => e.target.includes("gamma"))!
+  assert.equal(
+    (gammaAfter as { id?: number }).id,
+    (gammaEdge as { id?: number }).id,
+    "an untouched name keeps its edge row"
+  )
+})
+
+test("a new definition elsewhere rebinds the callers of its name", async () => {
+  const s = repo()
+  await resolvePending(s)
+  // A same-file alpha now wins over lib.ts's for main's call.
+  put(
+    s,
+    "main.ts",
+    [
+      n({ id: "main.ts::main::1", name: "main", file_path: "main.ts" }),
+      n({ id: "main.ts::alpha::9", name: "alpha", file_path: "main.ts", start_line: 9 }),
+    ],
+    [calls("main.ts::main::1", "main.ts", "alpha")]
+  )
+  await resolvePending(s)
+  assert.deepEqual(targets(s, "main.ts::main::1", "calls"), ["main.ts::alpha::9"])
+  const edge = s.edgesFrom("main.ts::main::1", "calls")[0]!
+  assert.equal(edge.provenance, "resolved-ambiguous")
+  assert.ok(edge.ref_id, "a resolved edge names the reference it links")
+})
+
+test("an added file links the import that was missing it", async () => {
+  const s = repo()
+  put(s, "app.ts", [], [imports("app.ts", "./later")])
+  await resolvePending(s)
+  assert.deepEqual(targets(s, "app.ts", "imports"), [])
+  put(s, "later.ts", [])
+  assert.equal(s.resolutionCurrent(), false, "an added file makes the imports stale")
+  await resolvePending(s)
+  assert.deepEqual(targets(s, "app.ts", "imports"), ["later.ts"])
+  assert.equal(s.resolutionCurrent(), true)
+})
+
+test("a deleted file unlinks the references into it", async () => {
+  const s = repo()
+  await resolvePending(s)
+  s.deleteFile("lib.ts")
+  await resolvePending(s)
+  assert.deepEqual(targets(s, "main.ts::main::1", "calls"), ["other.ts::gamma::1"])
+  assert.deepEqual(targets(s, "main.ts", "imports"), [])
+  assert.deepEqual(
+    s
+      .unresolvedAll()
+      .map((r) => r.reference_name)
+      .sort(),
+    ["./lib", "alpha", "beta"]
+  )
+})
+
+test("a pass that stops partway leaves the rest for the next one", async () => {
+  const s = repo()
+  let pages = 0
+  const first = await resolvePending(s, {
+    pageNames: 2,
+    yieldBetweenPages: async () => {
+      pages += 1
+    },
+    stopped: () => pages >= 1,
+  })
+  assert.equal(pages, 1, "the pass yields after each page and checks before the next")
+  assert.ok(first.resolved < 4)
+  assert.equal(s.resolutionCurrent(), false)
+  await resolvePending(s)
+  assert.equal(s.resolutionCurrent(), true)
+  assert.deepEqual(targets(s, "main.ts::main::1", "calls"), [
+    "lib.ts::alpha::1",
+    "lib.ts::beta::2",
+    "other.ts::gamma::1",
+  ])
+  assert.deepEqual(targets(s, "main.ts", "imports"), ["lib.ts"])
+})
+
+test("a new reference relinks itself, not every reference with its name", async () => {
+  const s = repo()
+  await resolvePending(s)
+  const before = s.edgesFrom("main.ts::main::1", "calls").find((e) => e.target.includes("alpha"))!
+  // other.ts gains a call to alpha; lib.ts (alpha's file) is untouched.
+  put(
+    s,
+    "other.ts",
+    [n({ id: "other.ts::gamma::1", name: "gamma", file_path: "other.ts" })],
+    [calls("other.ts::gamma::1", "other.ts", "alpha")]
+  )
+  assert.deepEqual(await resolvePending(s), { resolved: 2, edgesAdded: 2, remaining: 0 })
+  // The two relinked: other.ts's new call, and main's call to gamma (other.ts's symbol).
+  assert.deepEqual(targets(s, "other.ts::gamma::1", "calls"), ["lib.ts::alpha::1"])
+  const after = s.edgesFrom("main.ts::main::1", "calls").find((e) => e.target.includes("alpha"))!
+  assert.equal(
+    (after as { id?: number }).id,
+    (before as { id?: number }).id,
+    "main's call to alpha keeps its edge"
+  )
 })

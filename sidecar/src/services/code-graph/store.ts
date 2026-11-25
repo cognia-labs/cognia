@@ -43,6 +43,26 @@ export interface GraphEdge {
   line: number | null
   col: number | null
   provenance: string
+  /** The reference a resolved edge links (`UnresolvedRef.id`); absent or null when extracted. */
+  ref_id?: number | null
+}
+
+/** A name whose references need linking again, from `fromId` on. */
+export interface DirtyName {
+  name: string
+  fromId: number
+}
+
+/**
+ * One batch of a resolution pass: drop the edges and marks of `refIds`, write
+ * their new `edges` (each with its `ref_id`) and `resolvedIds`, and clear the
+ * `finishedNames` whose references are all relinked.
+ */
+export interface RelinkChange {
+  refIds: readonly number[]
+  edges: readonly GraphEdge[]
+  resolvedIds: readonly number[]
+  finishedNames: readonly string[]
 }
 
 export interface UnresolvedRef {
@@ -116,26 +136,38 @@ export interface CodeGraphStore {
   edgesFrom(id: string, kind?: string): GraphEdge[]
   edgesTo(id: string, kind?: string): GraphEdge[]
   /**
-   * Up to `limit` distinct reference names after `after` (from the first when
-   * null), in name order: how a resolution pass pages through the references.
+   * Up to `limit` names whose references need linking again, in name order,
+   * each from the reference id on that needs it. Every graph write records
+   * what it changed in its own transaction: a symbol's name and qualified
+   * name from 0, a new reference's name from its id, an import linked to a
+   * file that went away from that import's id.
    */
-  referenceNamesAfter(after: string | null, limit: number): string[]
-  /** Every stored reference (resolved or not) with one of `names`, by name then id. */
-  referencesNamed(names: readonly string[]): UnresolvedRef[]
+  dirtyNames(limit: number): DirtyName[]
   /**
-   * Replace every synthesized edge in one transaction: drop the resolved edges
-   * and marks, then let `fill` write the new ones a page at a time, so a
-   * reader never sees a half-resolved graph and no pass holds them all at once.
+   * When a file was added since the import references were last linked, mark
+   * every import reference's name dirty (an added file can be any of their
+   * targets) and clear that flag, in one transaction.
    */
-  rebuildResolvedReferences(
-    fill: (write: (edges: readonly GraphEdge[], resolvedIds: readonly number[]) => void) => void
-  ): void
+  expandStaleImports(): void
   /**
-   * Whether the last resolution pass finished after the graph last changed. A
-   * pass that was interrupted (a crash, a quit) leaves this false, so the next
-   * sync resolves again even when no file changed.
+   * Up to `limit` stored references (resolved or not) named `name`, in id
+   * order: from `fromId` on, after `afterId`.
+   */
+  referencesNamed(
+    name: string,
+    page: { fromId?: number; afterId?: number; limit: number }
+  ): UnresolvedRef[]
+  /** One batch of a resolution pass, written in one transaction. */
+  relinkReferences(change: RelinkChange): void
+  /**
+   * Whether every resolved edge is up to date: no dirty name and no added
+   * file the imports have not been relinked for. A pass that was interrupted
+   * (a crash, a quit) leaves this false, so the next sync resolves the rest
+   * even when no file changed.
    */
   resolutionCurrent(): boolean
+  /** How many files the index holds (cheap, unlike `stats`). */
+  fileCount(): number
   unresolvedAll(): UnresolvedRef[]
   deleteUnresolved(ids: Iterable<number | undefined>): void
   stats(): StoreStats

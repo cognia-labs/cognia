@@ -10,15 +10,27 @@ import { fileURLToPath } from "node:url"
 
 import type {
   CodeGraphStore,
+  DirtyName,
   FileGraph,
   FileRecord,
   GraphEdge,
   GraphNode,
+  RelinkChange,
   UnresolvedRef,
 } from "./store.ts"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const SCHEMA_SQL = fs.readFileSync(path.join(HERE, "schema.sql"), "utf-8")
+
+/**
+ * The index layout `schema.sql` creates. A file at any other version (v0 kept
+ * no references, v1 resolved edges without their reference) is deleted and
+ * built again from the repository: the index is a derived cache.
+ */
+export const SCHEMA_VERSION = 2
+
+/** Host parameters per batched IN list; a short batch is padded with nulls, which match nothing. */
+const IN_BATCH = 500
 
 /** The statement surface both better-sqlite3 and bun:sqlite provide. */
 export interface SqliteStatement {
@@ -60,23 +72,34 @@ const NODE_COLUMNS: readonly (keyof GraphNode)[] = [
   "updated_at",
 ]
 
-/** A store over `dbPath` (":memory:" or a filesystem path). */
-export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor): CodeGraphStore {
-  const db = new Database(dbPath)
+function schemaVersion(db: SqliteDatabase): number {
+  return (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version
+}
+
+/**
+ * Open `dbPath` at the current layout. A file with tables at another version
+ * is deleted and created again: deleting is instant, while dropping a large
+ * index's tables reads every page of them (about 15 s for this repository's
+ * 2.6 GB), on the thread every other session's work runs on.
+ */
+function openCurrentLayout(dbPath: string, Database: SqliteDatabaseCtor): SqliteDatabase {
+  let db = new Database(dbPath)
   try {
+    if (schemaVersion(db) !== SCHEMA_VERSION) {
+      const { c } = db
+        .prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table'")
+        .get() as CountRow
+      // An in-memory database is always new, so only a file can hold an old layout.
+      if (c > 0 && dbPath !== ":memory:") {
+        db.close()
+        for (const suffix of ["", "-wal", "-shm"]) fs.rmSync(`${dbPath}${suffix}`, { force: true })
+        db = new Database(dbPath)
+      }
+    }
+    // Outside a transaction: the schema switches the journal to WAL.
     db.exec(SCHEMA_SQL)
-    // v0 discarded source references after resolution. The missing references
-    // cannot be reconstructed from all edge kinds. Rebuild this derived cache.
-    db.transaction(() => {
-      const { user_version } = db.prepare("PRAGMA user_version").get() as {
-        user_version: number
-      }
-      if (user_version === 0) {
-        db.exec(
-          "DELETE FROM graph_state; DELETE FROM resolved_ref_ids; DELETE FROM unresolved_refs; DELETE FROM edges; DELETE FROM nodes; DELETE FROM files; PRAGMA user_version = 1;"
-        )
-      }
-    })()
+    if (schemaVersion(db) !== SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
+    return db
   } catch (error) {
     // A corrupt or locked file: release the handle so the caller can delete
     // the file and open it again.
@@ -87,6 +110,11 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
     }
     throw error
   }
+}
+
+/** A store over `dbPath` (":memory:" or a filesystem path). */
+export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor): CodeGraphStore {
+  const db = openCurrentLayout(dbPath, Database)
 
   const stmt = {
     upsertFile: db.prepare(`
@@ -104,8 +132,8 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
       VALUES (${NODE_COLUMNS.map((c) => "@" + c).join(", ")})
     `),
     insertEdge: db.prepare(`
-      INSERT INTO edges (source, target, kind, metadata, line, col, provenance)
-      VALUES (@source, @target, @kind, @metadata, @line, @col, @provenance)
+      INSERT INTO edges (source, target, kind, metadata, line, col, provenance, ref_id)
+      VALUES (@source, @target, @kind, @metadata, @line, @col, @provenance, @ref_id)
     `),
     insertUnresolved: db.prepare(`
       INSERT INTO unresolved_refs (from_node_id, reference_name, reference_kind, line, col, candidates, file_path, language)
@@ -119,12 +147,63 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
     edgesFromKind: db.prepare("SELECT * FROM edges WHERE source = ? AND kind = ?"),
     edgesTo: db.prepare("SELECT * FROM edges WHERE target = ?"),
     edgesToKind: db.prepare("SELECT * FROM edges WHERE target = ? AND kind = ?"),
-    firstReferenceNames: db.prepare(
-      "SELECT DISTINCT reference_name AS name FROM unresolved_refs ORDER BY reference_name LIMIT ?"
+    dirtyNames: db.prepare("SELECT name, from_id AS fromId FROM dirty_names ORDER BY name LIMIT ?"),
+    // A symbol's name or qualified name: every reference with it may link elsewhere.
+    markSymbolDirty: db.prepare(
+      "INSERT INTO dirty_names (name, from_id) VALUES (?, 0) ON CONFLICT(name) DO UPDATE SET from_id = 0"
     ),
-    referenceNamesAfter: db.prepare(
-      "SELECT DISTINCT reference_name AS name FROM unresolved_refs WHERE reference_name > ? ORDER BY reference_name LIMIT ?"
+    markFileSymbolsDirty: db.prepare(`
+      INSERT INTO dirty_names (name, from_id)
+      SELECT name, 0 FROM nodes WHERE file_path = @file AND kind != 'file'
+      UNION SELECT qualified_name, 0 FROM nodes
+        WHERE file_path = @file AND kind != 'file' AND qualified_name IS NOT NULL
+      ON CONFLICT(name) DO UPDATE SET from_id = 0
+    `),
+    // A new reference: only it, and any newer one with its name, needs linking.
+    // Ids only grow, so "from the first new id on" names exactly those.
+    markReferenceDirty: db.prepare(`
+      INSERT INTO dirty_names (name, from_id) VALUES (?, ?)
+      ON CONFLICT(name) DO UPDATE SET from_id = MIN(from_id, excluded.from_id)
+    `),
+    markFileReferencesDirty: db.prepare(`
+      INSERT INTO dirty_names (name, from_id)
+      SELECT reference_name, MIN(id) FROM unresolved_refs WHERE file_path = @file
+      GROUP BY reference_name
+      ON CONFLICT(name) DO UPDATE SET from_id = MIN(from_id, excluded.from_id)
+    `),
+    // Imports linked to a file that is going away (or being replaced) from other files.
+    markLinkedImportsDirty: db.prepare(`
+      INSERT INTO dirty_names (name, from_id)
+      SELECT u.reference_name, MIN(u.id) FROM edges e JOIN unresolved_refs u ON u.id = e.ref_id
+      WHERE e.target = @file AND e.kind = 'imports' AND e.ref_id IS NOT NULL
+      GROUP BY u.reference_name
+      ON CONFLICT(name) DO UPDATE SET from_id = MIN(from_id, excluded.from_id)
+    `),
+    lastInsertId: db.prepare("SELECT last_insert_rowid() AS id"),
+    markImportsStale: db.prepare(
+      "INSERT OR REPLACE INTO graph_state (key, value) VALUES ('imports', 'stale')"
     ),
+    importsStale: db.prepare("SELECT 1 AS stale FROM graph_state WHERE key = 'imports'"),
+    clearImportsStale: db.prepare("DELETE FROM graph_state WHERE key = 'imports'"),
+    markImportNamesDirty: db.prepare(`
+      INSERT INTO dirty_names (name, from_id)
+      SELECT reference_name, 0 FROM unresolved_refs WHERE reference_kind = 'imports'
+      GROUP BY reference_name
+      ON CONFLICT(name) DO UPDATE SET from_id = 0
+    `),
+    anyDirty: db.prepare(
+      "SELECT EXISTS (SELECT 1 FROM dirty_names) OR EXISTS (SELECT 1 FROM graph_state WHERE key = 'imports') AS dirty"
+    ),
+    referencesNamed: db.prepare(`
+      SELECT * FROM unresolved_refs
+      WHERE reference_name = @name AND id >= @from AND id > @after
+      ORDER BY id LIMIT @limit
+    `),
+    unlinkBatch: db.prepare(
+      `DELETE FROM edges WHERE ref_id IS NOT NULL AND ref_id IN (${placeholders(IN_BATCH)})`
+    ),
+    unmarkBatch: db.prepare(`DELETE FROM resolved_ref_ids WHERE id IN (${placeholders(IN_BATCH)})`),
+    cleanBatch: db.prepare(`DELETE FROM dirty_names WHERE name IN (${placeholders(IN_BATCH)})`),
     unresolvedAll: db.prepare(
       "SELECT * FROM unresolved_refs WHERE id NOT IN (SELECT id FROM resolved_ref_ids)"
     ),
@@ -135,12 +214,10 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
       "DELETE FROM resolved_ref_ids WHERE id IN (SELECT id FROM unresolved_refs WHERE file_path = ?)"
     ),
     markResolved: db.prepare("INSERT INTO resolved_ref_ids (id) VALUES (?)"),
-    markResolutionStale: db.prepare("DELETE FROM graph_state WHERE key = 'resolution'"),
-    markResolutionCurrent: db.prepare(
-      "INSERT OR REPLACE INTO graph_state (key, value) VALUES ('resolution', 'current')"
-    ),
-    resolution: db.prepare("SELECT value FROM graph_state WHERE key = 'resolution'"),
     deleteUnresolvedForFile: db.prepare("DELETE FROM unresolved_refs WHERE file_path = ?"),
+    deleteUnresolvedBatch: db.prepare(
+      `DELETE FROM unresolved_refs WHERE id IN (${placeholders(IN_BATCH)})`
+    ),
     deleteNodesForFile: db.prepare("DELETE FROM nodes WHERE file_path = ?"),
     deleteFileRow: db.prepare("DELETE FROM files WHERE path = ?"),
     countFiles: db.prepare("SELECT COUNT(*) AS c FROM files"),
@@ -157,24 +234,45 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
     `),
   }
 
-  const referencesNamedStatements = new Map<number, SqliteStatement>()
+  /** Run `statement` over `values` in IN batches. */
+  const inBatches = (statement: SqliteStatement, values: readonly unknown[]) => {
+    for (let i = 0; i < values.length; i += IN_BATCH) {
+      const batch = values.slice(i, i + IN_BATCH)
+      while (batch.length < IN_BATCH) batch.push(null)
+      statement.run(...batch)
+    }
+  }
 
-  // Every graph write marks the resolution stale in its own transaction.
-  const insertNodesTx = db.transaction((list: readonly GraphNode[]) => {
-    stmt.markResolutionStale.run()
+  // Every graph write records the names whose resolved edges it changed, in
+  // its own transaction. Resolution inputs are symbols and references; an
+  // edge is an output, so writing one changes nothing to resolve.
+  const insertNodeRows = (list: readonly GraphNode[]) => {
     for (const n of list) stmt.insertNode.run(normaliseNode(n))
-  })
-  const insertEdgesTx = db.transaction((list: readonly GraphEdge[]) => {
-    stmt.markResolutionStale.run()
+  }
+  const insertEdgeRows = (list: readonly GraphEdge[]) => {
     for (const e of list) stmt.insertEdge.run(normaliseEdge(e))
+  }
+  const insertNodesTx = db.transaction((list: readonly GraphNode[]) => {
+    insertNodeRows(list)
+    for (const n of list) {
+      if (n.kind === "file") continue
+      stmt.markSymbolDirty.run(n.name)
+      if (n.qualified_name && n.qualified_name !== n.name)
+        stmt.markSymbolDirty.run(n.qualified_name)
+    }
   })
+  const insertEdgesTx = db.transaction(insertEdgeRows)
   const insertUnresolvedTx = db.transaction((list: readonly UnresolvedRef[]) => {
-    stmt.markResolutionStale.run()
-    for (const u of list) stmt.insertUnresolved.run(normaliseUnresolved(u))
+    for (const u of list) {
+      stmt.insertUnresolved.run(normaliseUnresolved(u))
+      stmt.markReferenceDirty.run(u.reference_name, (stmt.lastInsertId.get() as { id: number }).id)
+    }
   })
 
   const removeFileGraph = (filePath: string) => {
-    stmt.markResolutionStale.run()
+    // Its symbols, and the imports linked to it; its own references go with it.
+    stmt.markFileSymbolsDirty.run({ file: filePath })
+    stmt.markLinkedImportsDirty.run({ file: filePath })
     stmt.deleteEdgesForFile.run(filePath, filePath)
     stmt.deleteResolvedForFile.run(filePath)
     stmt.deleteUnresolvedForFile.run(filePath)
@@ -182,15 +280,31 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
   }
 
   const replaceFileGraphTx = db.transaction((filePath: string, payload: FileGraph) => {
+    // A file the index did not have may be the target an import was missing.
+    if (!stmt.getFile.get(filePath)) stmt.markImportsStale.run()
     removeFileGraph(filePath)
-    insertNodesTx(payload.nodes ?? [])
-    insertEdgesTx(payload.edges ?? [])
-    insertUnresolvedTx(payload.unresolved ?? [])
+    insertNodeRows(payload.nodes ?? [])
+    insertEdgeRows(payload.edges ?? [])
+    for (const u of payload.unresolved ?? []) stmt.insertUnresolved.run(normaliseUnresolved(u))
+    stmt.markFileSymbolsDirty.run({ file: filePath })
+    stmt.markFileReferencesDirty.run({ file: filePath })
     if (payload.file) stmt.upsertFile.run(normaliseFile(payload.file))
   })
   const deleteFileTx = db.transaction((filePath: string) => {
     removeFileGraph(filePath)
     stmt.deleteFileRow.run(filePath)
+  })
+  const expandStaleImportsTx = db.transaction(() => {
+    if (!stmt.importsStale.get()) return
+    stmt.markImportNamesDirty.run()
+    stmt.clearImportsStale.run()
+  })
+  const relinkTx = db.transaction((change: RelinkChange) => {
+    inBatches(stmt.unlinkBatch, change.refIds)
+    inBatches(stmt.unmarkBatch, change.refIds)
+    for (const edge of change.edges) stmt.insertEdge.run(normaliseEdge(edge))
+    for (const id of change.resolvedIds) stmt.markResolved.run(id)
+    inBatches(stmt.cleanBatch, change.finishedNames)
   })
 
   return {
@@ -270,59 +384,41 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
       return (kind ? stmt.edgesToKind.all(id, kind) : stmt.edgesTo.all(id)) as GraphEdge[]
     },
 
-    referenceNamesAfter(after, limit) {
-      const rows = (
-        after === null
-          ? stmt.firstReferenceNames.all(limit)
-          : stmt.referenceNamesAfter.all(after, limit)
-      ) as { name: string }[]
-      return rows.map((row) => row.name)
+    dirtyNames(limit) {
+      return stmt.dirtyNames.all(limit) as DirtyName[]
     },
-    referencesNamed(names) {
-      if (names.length === 0) return []
-      // One statement per page size; a pass reuses the same few.
-      let query = referencesNamedStatements.get(names.length)
-      if (!query) {
-        query = db.prepare(
-          `SELECT * FROM unresolved_refs WHERE reference_name IN (${names.map(() => "?").join(",")}) ORDER BY reference_name, id`
-        )
-        referencesNamedStatements.set(names.length, query)
-      }
-      return query.all(...names) as UnresolvedRef[]
+    expandStaleImports() {
+      expandStaleImportsTx()
     },
-    rebuildResolvedReferences: db.transaction(
-      (
-        fill: (write: (edges: readonly GraphEdge[], resolvedIds: readonly number[]) => void) => void
-      ) => {
-        db.exec(
-          "DELETE FROM edges WHERE provenance IN ('resolved', 'resolved-ambiguous'); DELETE FROM resolved_ref_ids;"
-        )
-        fill((edges, resolvedIds) => {
-          for (const edge of edges) stmt.insertEdge.run(normaliseEdge(edge))
-          for (const id of resolvedIds) stmt.markResolved.run(id)
-        })
-        stmt.markResolutionCurrent.run()
-      }
-    ),
+    referencesNamed(name, { fromId = 0, afterId = 0, limit }) {
+      return stmt.referencesNamed.all({
+        name,
+        from: fromId,
+        after: afterId,
+        limit,
+      }) as UnresolvedRef[]
+    },
+    relinkReferences(change) {
+      relinkTx(change)
+    },
     resolutionCurrent() {
-      const row = stmt.resolution.get() as { value: string } | undefined
-      return row?.value === "current"
+      return !(stmt.anyDirty.get() as { dirty: number }).dirty
+    },
+    fileCount() {
+      return (stmt.countFiles.get() as CountRow).c
     },
     unresolvedAll() {
       return stmt.unresolvedAll.all() as UnresolvedRef[]
     },
     deleteUnresolved(idList) {
-      const ids = idList ? [...idList] : []
+      const ids = (idList ? [...idList] : []).filter((id): id is number => id !== undefined)
       if (ids.length === 0) return
-      const del = db.prepare(
-        `DELETE FROM unresolved_refs WHERE id IN (${ids.map(() => "?").join(",")})`
-      )
+      // A reference is no other reference's candidate: dropping one (with its
+      // edge and mark) changes nothing else to resolve.
       db.transaction(() => {
-        stmt.markResolutionStale.run()
-        db.prepare(
-          `DELETE FROM resolved_ref_ids WHERE id IN (${ids.map(() => "?").join(",")})`
-        ).run(...ids)
-        del.run(...ids)
+        inBatches(stmt.unlinkBatch, ids)
+        inBatches(stmt.unmarkBatch, ids)
+        inBatches(stmt.deleteUnresolvedBatch, ids)
       })()
     },
 
@@ -344,6 +440,10 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
       db.close()
     },
   }
+}
+
+function placeholders(count: number): string {
+  return Array.from({ length: count }, () => "?").join(", ")
 }
 
 // ---- FTS query building ---------------------------------------------------
@@ -384,6 +484,7 @@ function normaliseEdge(e: GraphEdge): Record<string, unknown> {
     line: e.line ?? null,
     col: e.col ?? null,
     provenance: e.provenance ?? null,
+    ref_id: e.ref_id ?? null,
   }
 }
 function normaliseUnresolved(u: UnresolvedRef): Record<string, unknown> {

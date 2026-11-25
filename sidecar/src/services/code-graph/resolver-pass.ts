@@ -1,9 +1,10 @@
 // Reference resolution pass.
 //
 // The extractor can only see one file, so cross-file calls/imports/inheritance
-// land in `unresolved_refs`. `resolveAll(store)` links what it can into concrete
-// `edges` and retains candidates so unchanged callers can rebind when a target
-// moves, disappears, or becomes ambiguous. Each pass replaces synthesized edges.
+// land in `unresolved_refs`. `resolvePending(store)` links what it can into
+// concrete `edges`, each naming the reference it links (`ref_id`), and keeps
+// the references so unchanged callers can rebind when a target moves,
+// disappears, or becomes ambiguous.
 //
 // Resolution is best-effort name matching — an augmentation of, not a
 // replacement for, the LSP tools. Every synthesized edge stamps `provenance`
@@ -12,18 +13,25 @@
 // remain auditable; the alternatives themselves are the target name's other
 // nodes, one `nodesByName` away.
 //
+// A pass relinks only what changed. Every graph write records what it touched
+// (`dirtyNames`): a changed symbol's name, whose references may all link
+// elsewhere now, and a new reference's name from that reference's id on. A
+// name's references resolve against the same candidates, so a pass ranks
+// each dirty name's candidates once and relinks its references in id order.
+// A first build is the case where every name is dirty.
+//
 // A repository holds millions of references (this one: 3.4 million at 34k
-// files) and common names have thousands of same-named nodes. So a pass reads
-// the references a page of names at a time, ranks each name's candidates once
-// for all its references, and writes each page's edges before reading the
-// next, inside the store's one replacing transaction: memory stays bounded by
-// a page, not by the repository.
+// files) and a common name tens of thousands (`t`: 45,445, against 7,567
+// same-named nodes). So a pass writes at most `pageReferences` references per
+// transaction, splitting a name across several when it has to and clearing it
+// with its last, and yields the event loop between transactions: the memory
+// it holds and the longest it blocks are a batch's, not the repository's.
 
 import path from "node:path"
 
 import type { CodeGraphStore, GraphEdge, GraphNode, UnresolvedRef } from "./store.ts"
 
-/** What one resolution pass achieved. */
+/** What one resolution pass achieved, over the references it relinked. */
 export interface ResolveSummary {
   resolved: number
   edgesAdded: number
@@ -36,57 +44,100 @@ export type ImportRef = Pick<UnresolvedRef, "reference_name" | "file_path">
 /** Resolves an import ref to the file it names (its file node id), or null. */
 export type ImportResolver = (ref: ImportRef) => string | null
 
-/** Reference names resolved per page; bounds the references a pass holds at once. */
+export interface ResolveOptions {
+  /** Dirty names read per page. */
+  pageNames?: number
+  /** References relinked per transaction; bounds a batch's memory and how long it blocks. */
+  pageReferences?: number
+  /** Awaited after each transaction; defaults to one turn of the event loop. */
+  yieldBetweenPages?: () => Promise<void>
+  /** Checked after each transaction; true stops the pass, leaving the rest dirty. */
+  stopped?: () => boolean
+}
+
+/** Dirty names read per page. */
 export const RESOLVE_PAGE_NAMES = 256
+/** References relinked per transaction. */
+export const RESOLVE_PAGE_REFERENCES = 10_000
+
+const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve))
 
 const JS_IMPORT_EXTS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
 const JS_INDEX_FILES = JS_IMPORT_EXTS.map((e) => `index${e}`)
 
-export function resolveAll(
+/** Relink every reference a graph write left dirty, a bounded batch at a time. */
+export async function resolvePending(
   store: CodeGraphStore,
-  options: { pageNames?: number } = {}
-): ResolveSummary {
+  options: ResolveOptions = {}
+): Promise<ResolveSummary> {
   const pageNames = Math.max(1, Math.floor(options.pageNames ?? RESOLVE_PAGE_NAMES))
-  let total = 0
-  let resolved = 0
-  let edgesAdded = 0
+  const budget = Math.max(1, Math.floor(options.pageReferences ?? RESOLVE_PAGE_REFERENCES))
+  const yieldBetweenPages = options.yieldBetweenPages ?? nextTurn
+  const stopped = options.stopped ?? (() => false)
+  const summary: ResolveSummary = { resolved: 0, edgesAdded: 0, remaining: 0 }
+  // Files do not change during a pass (a sync runs one pass at a time).
   let importResolver: ImportResolver | null = null
   const imports = () =>
     (importResolver ??= createImportResolver(store.allFiles().map((f) => f.path)))
 
-  store.rebuildResolvedReferences((write) => {
-    let after: string | null = null
-    // A name's references are contiguous (pages are cut at name boundaries),
-    // so one candidate group serves them all.
-    let group: CandidateGroup | null = null
-    for (;;) {
-      const names = store.referenceNamesAfter(after, pageNames)
-      if (names.length === 0) break
-      after = names[names.length - 1]!
-      const refs = store.referencesNamed(names)
-      total += refs.length
-      const edges: GraphEdge[] = []
-      const resolvedIds: number[] = []
-      for (const ref of refs) {
-        let edge: GraphEdge | null
-        if (ref.reference_kind === "imports") {
-          edge = importEdge(ref, imports())
-        } else {
-          if (group?.name !== ref.reference_name) group = candidateGroup(store, ref.reference_name)
-          edge = symbolEdge(group, ref)
-        }
-        if (edge) {
-          edges.push(edge)
-          if (ref.id !== undefined) resolvedIds.push(ref.id)
-        }
-      }
-      write(edges, resolvedIds)
-      resolved += resolvedIds.length
-      edgesAdded += edges.length
+  let batch = { refIds: [] as number[], edges: [] as GraphEdge[], resolvedIds: [] as number[] }
+  let finishedNames: string[] = []
+  /** Write the batch; false when the pass should stop. */
+  const flush = async (): Promise<boolean> => {
+    if (batch.refIds.length > 0 || finishedNames.length > 0) {
+      store.relinkReferences({ ...batch, finishedNames })
+      summary.resolved += batch.resolvedIds.length
+      summary.edgesAdded += batch.edges.length
+      summary.remaining += batch.refIds.length - batch.resolvedIds.length
+      batch = { refIds: [], edges: [], resolvedIds: [] }
+      finishedNames = []
+      await yieldBetweenPages()
     }
-  })
+    return !stopped()
+  }
 
-  return { resolved, edgesAdded, remaining: total - resolved }
+  store.expandStaleImports()
+  let previousFirst: string | null = null
+  while (!stopped()) {
+    const page = store.dirtyNames(pageNames)
+    if (page.length === 0) break
+    // Each page clears its names, so a page never starts where the last did.
+    if (page[0]!.name === previousFirst) throw new Error("code graph: dirty names did not clear")
+    previousFirst = page[0]!.name
+    for (const { name, fromId } of page) {
+      let group: CandidateGroup | null = null
+      let afterId = 0
+      for (;;) {
+        const limit = budget - batch.refIds.length
+        const refs = store.referencesNamed(name, { fromId, afterId, limit })
+        for (const ref of refs) {
+          if (ref.id === undefined) continue
+          let edge: GraphEdge | null
+          if (ref.reference_kind === "imports") {
+            edge = importEdge(ref, imports())
+          } else {
+            group ??= candidateGroup(store, name)
+            edge = symbolEdge(group, ref)
+          }
+          batch.refIds.push(ref.id)
+          if (edge) {
+            batch.edges.push({ ...edge, ref_id: ref.id })
+            batch.resolvedIds.push(ref.id)
+          }
+        }
+        if (refs.length < limit) break
+        // The batch is full and the name may have more: write it and go on
+        // after it. The name stays dirty until its last batch, so a stop here
+        // relinks it again next time.
+        afterId = refs[refs.length - 1]!.id!
+        if (!(await flush())) return summary
+      }
+      finishedNames.push(name)
+      if (batch.refIds.length >= budget && !(await flush())) return summary
+    }
+    if (!(await flush())) return summary
+  }
+  return summary
 }
 
 /** One reference name's candidate nodes, ranked once per kind preference. */
