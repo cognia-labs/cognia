@@ -139,8 +139,13 @@ describe("BridgeWorkspacePanel", () => {
   })
 
   it("labels grants as inert while no workspace scope is enabled", async () => {
-    await renderPanel(base({ enabledScopes: ["memory:read"] }))
+    await renderPanel(base({ enabledScopes: ["memory:read", "retrieval:kb"] }))
     expect(screen.getByTestId("bridge-workspace-scopes-off")).toBeInTheDocument()
+  })
+
+  it("counts code and project retrieval as scopes a root grant serves", async () => {
+    await renderPanel(base({ enabledScopes: ["retrieval:project"] }))
+    expect(screen.queryByTestId("bridge-workspace-scopes-off")).not.toBeInTheDocument()
   })
 
   it("explains when no workspace has a folder", async () => {

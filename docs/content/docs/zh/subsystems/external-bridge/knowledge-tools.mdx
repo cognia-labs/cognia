@@ -1,18 +1,19 @@
 ---
 title: 知识工具
-description: 只读知识面 —— runtime_query 的 list/get 与字段裁剪、cognia://skill 与 cognia://character 资源处理器，以及记忆、议题、用量读取工具所在位置。
+description: 只读知识面 —— runtime_query 的 list/get 与字段裁剪、按检索域鉴权的 retrieval_* 工具、cognia://skill 与 cognia://character 资源处理器，以及记忆、议题、用量读取工具所在位置。
 ---
 
 # 知识工具
 
-<Status variant="stable">稳定 · `lib/external-bridge/handlers/{runtime,resources,memory,issues,usage}.ts`</Status>
+<Status variant="stable">稳定 · `lib/external-bridge/handlers/{runtime,resources,memory,issues,usage,retrieval}.ts`</Status>
 
 <TLDR>
   `runtime_query`（`runtime.ts:50`）list 或 get 五个实体族之一，在 `list` 模式裁剪重字段。`resources.ts` 为两个资源族
   （技能与角色）解析 `cognia://kind/id` URI。记忆（`memory_search`、`memory_list`）、议题（`issues_list`、`issues_get`）和用量
   （`usage_query`、`session_health`、`optimization_findings`）读取工具与它们并列，各自受独立的 scope 约束。
-  桥上目前没有文档检索工具：Code Wiki 及其 `wiki_search`、`wiki_read`、`rag_search` 工具已被移除
-  （[ADR-0115 §12](../../adr/0115-unified-memory-rag-infrastructure)），桥上的检索计划以统一形态回归。
+  文档与代码检索由五个 `retrieval_*` 工具提供，与应用内 Agent 用的是同一组工具，每个检索域（code、project、kb、twin）
+  一个 scope；它们取代了 Code Wiki 的 `wiki_search`、`wiki_read`、`rag_search`
+  （[ADR-0115 §12](../../adr/0115-unified-memory-rag-infrastructure)）。
 </TLDR>
 
 ## `runtime_query` —— 实体清单
@@ -60,10 +61,36 @@ export function parseResourceUri(uri: string): { kind: string; id: string } | un
 
 支持的 kind 是 `skill` 和 `character`。`resources.ts` 还导出 `listResources`、`scopeForResourceUri`、`readResource`，但生产中由 [MCP 服务器](./mcp-server#资源--高级-resourcetemplate) 经 SDK `ResourceTemplate` API 直接注册资源，并复用 `parseResourceUri`（现位于 `mcp-server/resource-uri.ts`）做 URI 切分。
 
+## `retrieval_*` —— 统一检索
+
+`retrieval_search`、`retrieval_list_sources`、`retrieval_read_outline`、`retrieval_read` 和 `retrieval_locate` 由
+`mcp-server/retrieval-tools.ts` 注册，由检索模块自己的工具代码（`lib/retrieval/external.ts`）作答，因此客户端得到的排序、命中和引用与应用内
+Agent 相同。客户端没有对话可以确定范围，所以每个检索域能访问什么由桥根据客户端的授权决定（`handlers/retrieval.ts`），而不是根据它请求什么：
+
+| 检索域 | Scope | 默认 | 访问范围 |
+| --- | --- | --- | --- |
+| `code` | `retrieval:code` | 开 | 授予客户端的工作区根目录的 Code Graph 索引（符号与 Markdown 小节） |
+| `project` | `retrieval:project` | 开 | 该授权根目录所属工作区的知识文件 |
+| `kb` | `retrieval:kb` | 关 | 用户的知识库，或 `knowledgeBaseIds` 指定的那些；每个来源都按 `mcp` 入口的 ACL 规则检查，只有公开来源可读，没有 ACL 的来源不可读 |
+| `twin` | `retrieval:twin` | 关 | `twinId` 指定的孪生；命中始终是脱敏文本，包含孪生的检索从不经过模型重排 |
+
+- **选择参数。** 除应用内的参数外，调用还可以传 `root`（已授权根目录的 id；只在授权了多个时需要）、`twinId` 和
+  `knowledgeBaseIds`（最多 100 个）。没有授权根目录时，code 与 project 访问不到任何内容，并说明原因。`retrieval_list_sources`
+  在 domain 为 `twin` 且未传 `twinId` 时列出客户端可以指定的孪生：给出 id，名称只在不含个人数据时给出。
+- **部分授权。** `checkRetrievalCall` 把调用触及的域分成已授权与未授权两组。检索只在已授权的域上进行，其余的以
+  `not granted to this client (retrieval:<domain>)` 列入 `degraded`；只有一个域都没授权时才拒绝调用。审计投影记录实际检索的域、
+  根目录和孪生 id，从不记录查询内容。
+- **代码读取。** 读取类工具接受 `project`、`kb` 和 `twin`。代码命中会给出文件与行号，客户端用 `workspace_read`（scope
+  `workspace:read`）读取文件。
+- **每次调用重新取范围。** 每次调用都重新获取各检索域，并有自己的读取预算，所以客户端后续的调用能看到当前的文件，长时间运行的客户端也不会因为预算耗尽而被拒之门外。
+- **封装。** 与工作区工具一样，`structuredContent` 只含 `ok` 和 `code`；命中与读取的正文放在 `<untrusted_content>` 包裹的文本块里。
+  Node sidecar 通过编排代理把每次调用以 `retrieval_tool` 转发给渲染进程。
+
 ## 相关
 
 <Cards>
   <Card title="员工数字孪生" href="../employee-twin" description="runtime_query entityType=twin 通过绑定了孪生的角色列出的孪生。" />
+  <Card title="ADR-0115 §12" href="../../adr/0115-unified-memory-rag-infrastructure" description="retrieval_* 工具所属的统一检索：检索域、排序、读取与引用。" />
   <Card title="MCP 服务器" href="./mcp-server" description="每个 handler 如何被鉴权并封装进 MCP envelope。" />
   <Card title="动作工具" href="./action-tools" description="表面的另一半——桌面驱动与收件箱连接器。" />
 </Cards>

@@ -20,6 +20,7 @@ import {
   MonitorIcon,
   PuzzleIcon,
   ScrollTextIcon,
+  SearchIcon,
   ServerIcon,
   ShieldIcon,
   SquareTerminalIcon,
@@ -93,6 +94,8 @@ export type ScopeGroupId =
   | "plugin"
   | "inbound"
   | "memory"
+  /** ADR-0115 §12 — the `retrieval_*` tools, one scope per domain. */
+  | "retrieval"
   | "workflow"
   | "usage"
   /** ADR-0201 — `browser:control`, the dedicated `browser_*` tools. */
@@ -116,6 +119,7 @@ const GROUP_ICONS: Record<ScopeGroupId, LucideIcon> = {
   plugin: PuzzleIcon,
   inbound: WebhookIcon,
   memory: BrainIcon,
+  retrieval: SearchIcon,
   workflow: WorkflowIcon,
   usage: GaugeIcon,
   browser: GlobeIcon,
@@ -127,6 +131,7 @@ const GROUP_ICONS: Record<ScopeGroupId, LucideIcon> = {
 const GROUP_ORDER: ScopeGroupId[] = [
   "runtime",
   "memory",
+  "retrieval",
   "agent",
   "workflow",
   "browser",

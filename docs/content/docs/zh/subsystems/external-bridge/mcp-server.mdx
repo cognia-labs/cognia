@@ -1,6 +1,6 @@
 ---
 title: MCP 服务器
-description: buildMcpServer —— 与传输无关的 SDK 骨架，注册 77 个工具（外加按部署生成的工作流工具）、2 个资源族、1 个 prompt，每个都经过门控→记录→执行→封装流程（runWithGate）。
+description: buildMcpServer —— 与传输无关的 SDK 骨架，注册 82 个工具（外加按部署生成的工作流工具）、2 个资源族、1 个 prompt，每个都经过门控→记录→执行→封装流程（runWithGate）。
 ---
 
 # MCP 服务器
@@ -8,7 +8,7 @@ description: buildMcpServer —— 与传输无关的 SDK 骨架，注册 77 个
 <Status variant="stable">稳定 · `lib/external-bridge/mcp-server/server.ts`（约 2300 行）</Status>
 
 <TLDR>
-  `buildMcpServer(opts)`（`server.ts:149`）构造一个 `@modelcontextprotocol/sdk` 的 `McpServer`，把 Cognia 的
+  `buildMcpServer(opts)`（`server.ts:146`）构造一个 `@modelcontextprotocol/sdk` 的 `McpServer`，把 Cognia 的
   所有工具、资源和 prompt 通过权限门 + 审计日志预先接好。它**与传输无关**——调用方经 `server.connect(transport)`
   提供 stdio / HTTP / 内存传输。每个 tool 回调都汇入同一个 helper `runWithGate`（`server.ts:2257`）：取最新设置 →
   权限校验 → 派发到 handler → 记录延迟 + 结果 → 把结果封装进 MCP `{ content }`。注入一个 `SettingsGetter` 使服务器
@@ -17,7 +17,7 @@ description: buildMcpServer —— 与传输无关的 SDK 骨架，注册 77 个
 
 ## 工厂
 
-```ts title="lib/external-bridge/mcp-server/server.ts:149"
+```ts title="lib/external-bridge/mcp-server/server.ts:146"
 export function buildMcpServer(opts: BuildServerOptions): McpServer {
   const server = new McpServer(opts.serverInfo ?? DEFAULT_SERVER_INFO, {
     capabilities: { tools: {}, resources: {}, prompts: {} },
@@ -31,7 +31,8 @@ export function buildMcpServer(opts: BuildServerOptions): McpServer {
   registerIssuesTools(server, opts.settingsGetter)
   registerUsageTools(server, opts.settingsGetter)
   registerBrowserTools(server, opts.settingsGetter)
-  registerWorkspaceTools(server, { run: runWithGate, /* … */ })
+  registerWorkspaceTools(server, gatedRuntime) // { run: runWithGate, settingsFor, caller }
+  registerRetrievalTools(server, gatedRuntime)
   registerWorkflowLifecycleTools(server, opts.settingsGetter, /* workflowHost */)
   registerResources(server, opts.settingsGetter)
   registerPrompts(server, opts.settingsGetter)
@@ -45,7 +46,7 @@ sidecar 如何从 `COGNIA_BRIDGE_SETTINGS` 解析它见 [传输](./transports)�
 
 ## 注册的表面
 
-静态注册 77 个工具；每个已部署的工作流再按其输入 schema 增加一个带类型的工具（`registerDynamicWorkflowTool`）。拥有多个工具的注册器合并为一行。
+静态注册 82 个工具；每个已部署的工作流再按其输入 schema 增加一个带类型的工具（`registerDynamicWorkflowTool`）。拥有多个工具的注册器合并为一行。
 
 | 类型 | 名称 | 所需 scope | 注册器 |
 | --- | --- | --- | --- |
@@ -69,11 +70,12 @@ sidecar 如何从 `COGNIA_BRIDGE_SETTINGS` 解析它见 [传输](./transports)�
 | tool ×4 | `workspace_write` · `workspace_edit` · `workspace_move` · `workspace_delete` | `workspace:write` | `registerWorkspaceTools` |
 | tool ×4 | `git_status` · `git_diff` · `git_log` · `git_show` | `git:read` | `registerWorkspaceTools` |
 | tool ×4 | `shell_run` · `job_output` · `job_list` · `job_kill` | `shell:run` | `registerWorkspaceTools` |
+| tool ×5 | `retrieval_search` · `retrieval_list_sources` · `retrieval_read_outline` · `retrieval_read` · `retrieval_locate` | 每个触及的域各需 `retrieval:<domain>` | `registerRetrievalTools` |
 | resource | `cognia://skill/{id}` | `runtime:skills` | `registerSkillResource` |
 | resource | `cognia://character/{id}` | `runtime:characters` | `registerCharacterResource` |
 | prompt | `cognia-character` | `runtime:characters`（在 `prompts/get` 时） | `registerPrompts` |
 
-数量合计：38 个核心工具（`types.ts` 里的 `TOOL_TO_SCOPE`，不含浏览器与工作区展开项）+ 23 个浏览器工具 + 16 个工作区工具 = 77。
+数量合计：38 个核心工具（`types.ts` 里的 `TOOL_TO_SCOPE`，不含浏览器与工作区展开项）+ 23 个浏览器工具 + 16 个工作区工具 + 5 个检索工具 = 82。检索工具不在 `TOOL_TO_SCOPE` 里：每次调用对其触及的每个域各需一个 `retrieval:<domain>` scope（`checkRetrievalCall`）。
 
 ### 工具注解编码了"面"
 

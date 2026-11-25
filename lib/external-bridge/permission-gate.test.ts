@@ -5,6 +5,7 @@
 
 import type { ExternalBridgeSettings } from "@/types/external-bridge"
 import {
+  checkRetrievalCall,
   checkRuntimeCall,
   checkScope,
   checkToolCall,
@@ -108,5 +109,38 @@ describe("requiredScopeForRuntimeEntity / checkRuntimeCall", () => {
   it("checkRuntimeCall allows when entity scope is enabled", () => {
     const result = checkRuntimeCall(settings({ enabledScopes: ["runtime:skills"] }), "skill")
     expect(result.allowed).toBe(true)
+  })
+})
+
+describe("checkRetrievalCall", () => {
+  it("proceeds with the granted domains and reports the rest", () => {
+    const result = checkRetrievalCall(
+      settings({ enabledScopes: ["retrieval:code", "retrieval:kb"] }),
+      ["project", "code", "kb", "twin"]
+    )
+    expect(result.granted).toEqual(["code", "kb"])
+    expect(result.notGranted).toEqual(["project", "twin"])
+    expect(result.check).toEqual({ allowed: true })
+    expect(result.scope).toBe("retrieval:code")
+  })
+
+  it("is refused only when no requested domain is granted", () => {
+    const result = checkRetrievalCall(settings({ enabledScopes: ["retrieval:code"] }), [
+      "twin",
+      "kb",
+    ])
+    expect(result.granted).toEqual([])
+    expect(result.check.allowed).toBe(false)
+    if (!result.check.allowed) expect(result.check.reason).toMatch(/retrieval:twin/)
+    expect(result.scope).toBe("retrieval:twin")
+  })
+
+  it("follows the master switch like every scope", () => {
+    const result = checkRetrievalCall(
+      settings({ enabled: false, enabledScopes: ["retrieval:code"] }),
+      ["code"]
+    )
+    expect(result.check.allowed).toBe(false)
+    if (!result.check.allowed) expect(result.check.reason).toMatch(/disabled/)
   })
 })

@@ -1,6 +1,6 @@
 ---
 title: 权限模型
-description: 23 个 scope 的默认拒绝白名单——它是桥接服务可访问内容的唯一依据。checkScope、两个按入口的包装器，以及资源的软/硬鉴权切分。
+description: 27 个 scope 的白名单（默认只开代码检索和项目检索）——它是桥接服务可访问内容的唯一依据。checkScope、三个按入口的包装器，以及资源的软/硬鉴权切分。
 ---
 
 # 权限模型
@@ -8,16 +8,16 @@ description: 23 个 scope 的默认拒绝白名单——它是桥接服务可访
 <Status variant="stable">稳定 · `lib/external-bridge/permission-gate.ts`</Status>
 
 <TLDR>
-  每次 MCP 调用在做任何工作前都先经过 `checkScope`（`permission-gate.ts:23`）。它的输入只有所请求的
+  每次 MCP 调用在做任何工作前都先经过 `checkScope`（`permission-gate.ts:33`）。它的输入只有所请求的
   `BridgeScope` 和来自 `AppSettings.externalBridge` 的 `enabledScopes` 白名单。白名单是**唯一**权限依据：
-  没有任何隐式的「首次使用即启用」，且 `undefined` 设置会按默认拒绝原则处理。两个轻包装器把不同入口规整到同一个
-  `checkScope`——`checkToolCall`（查表）和 `checkRuntimeCall`（按 `entityType`）。
+  没有任何隐式的「首次使用即启用」，且 `undefined` 设置会按默认拒绝原则处理。三个轻包装器把不同入口规整到同一个
+  `checkScope`——`checkToolCall`（查表）、`checkRuntimeCall`（按 `entityType`）和 `checkRetrievalCall`（按检索域）。
   资源使用两层门：`list` 用**软门**（不在 scope 内的条目被隐藏），`read` 用**硬门**（即便 URI 已知也重新校验 scope）。
 </TLDR>
 
-## 23 个 scope
+## 27 个 scope
 
-每个 *(能力 × 内容)* 组合一个开关（`BridgeScope`，`packages/plugin-contract/src/types/external-bridge/index.ts:14`）。设置 UI 遍历 `ALL_BRIDGE_SCOPES`（`:147`），按命名空间分组，为每个值渲染一个开关。**默认一个都不开。**
+每个 *(能力 × 内容)* 组合一个开关（`BridgeScope`，`packages/plugin-contract/src/types/external-bridge/index.ts:15`）。设置 UI 遍历 `ALL_BRIDGE_SCOPES`（`:172`），按命名空间分组，为每个值渲染一个开关。**默认只开 `retrieval:code` 和 `retrieval:project`**，在授予工作区根目录之前它们访问不到任何内容。
 
 | Scope | 面 | 解锁内容 |
 | --- | --- | --- |
@@ -29,6 +29,10 @@ description: 23 个 scope 的默认拒绝白名单——它是桥接服务可访
 | `memory:read` | 知识 | `memory_search` / `memory_list` —— 提炼出的个人事实 |
 | `issues:read` | 知识 | `issues_list` / `issues_get` |
 | `usage:read` | 知识 | `usage_query` / `session_health` / `optimization_findings` |
+| `retrieval:code` | 知识 | `retrieval_search` 的 `code` 域：已授权根目录的 Code Graph 符号与 Markdown 小节。**默认开启** |
+| `retrieval:project` | 知识 | `retrieval_*` 工具的 `project` 域：已授权根目录所属工作区的知识文件。**默认开启** |
+| `retrieval:kb` | 知识 | `kb` 域：知识库，只有对 `mcp` 入口公开的来源可读 |
+| `retrieval:twin` | 知识 | `twin` 域：调用指定的孪生，只返回脱敏文本 |
 | `memory:write` | **动作** | `memory_store` / `memory_update` / `memory_forget`（绝不产生 `procedural` 规则） |
 | `issues:write` | **动作** | `issues_create` / `issues_update` / `issues_comment` |
 | `mcp:computer-use` | **动作** | `computer_use` 桌面驱动（截屏/点击/输入/…） |
@@ -45,13 +49,13 @@ description: 23 个 scope 的默认拒绝白名单——它是桥接服务可访
 | `git:read` | **动作** | `git_status` / `git_diff` / `git_log` / `git_show` |
 | `shell:run` | **动作** | `shell_run` + `job_output` / `job_list` / `job_kill` |
 
-`DEFAULT_ENABLED_SCOPES = []`（`external-bridge/index.ts:181`）。连接器的 `read`/`send` 切分，以及记忆与议题的 `read`/`write` 切分，让运维者可在不启用自动副作用的前提下授予可观测性。工作区、git 与 shell 这几个 scope 还需要一份根目录授权（`workspaceGrants`）：只有 scope 而没有授权，什么也访问不到。
+`DEFAULT_ENABLED_SCOPES = ["retrieval:code", "retrieval:project"]`（`external-bridge/index.ts:215`；Rust 侧 `crates/cognia-companion/src/external_bridge.rs` 的默认值与之一致）。连接器的 `read`/`send` 切分，以及记忆与议题的 `read`/`write` 切分，让运维者可在不启用自动副作用的前提下授予可观测性。工作区、git 与 shell 这几个 scope，以及代码与项目检索域，还需要一份根目录授权（`workspaceGrants`）：只有 scope 而没有授权，什么也访问不到。
 
 <Callout type="info" title="已停用的 scope">
   `wiki:cognia`、`wiki:user-repo`、`rag:cognia`、`rag:user-repo` 和 `rag:twin` 这几个 scope 随 Code Wiki 一同移除
   （[ADR-0115 §12](../../adr/0115-unified-memory-rag-infrastructure)）。已存的授权会在设置加载时被丢弃
   （`withKnownBridgeScopes`，Rust 侧为 `retain_known_scopes`），因此它既不会授予任何权限，也不会让 Host 的 scope 校验失败。
-  面向统一 `retrieval_*` 的检索 scope 是规划中的，尚未交付。
+  四个 `retrieval:*` scope 取代了它们，每个对应统一 `retrieval_*` 工具的一个检索域。
 </Callout>
 
 ## `checkScope` —— 门
@@ -80,20 +84,23 @@ export function checkScope(
 flowchart LR
   T["tool 调用"] --> CT["checkToolCall<br/>TOOL_TO_SCOPE[name]"]
   RQ["runtime_query"] --> CR["checkRuntimeCall<br/>RUNTIME_ENTITY_TO_SCOPE[entityType]"]
+  RET["retrieval_*"] --> CQ["checkRetrievalCall<br/>RETRIEVAL_SCOPE_BY_DOMAIN[domain]"]
   RES["resource read"] --> CS["checkScope (直接)"]
   CT --> G["checkScope"]
   CR --> G
+  CQ --> G
   CS --> G
   G --> A{"allowed?"}
   A -->|否| Deny["isError + reason → 审计"]
   A -->|是| Run["handler"]
 
   classDef n fill:#1e293b,stroke:#475569,color:#e2e8f0
-  class T,RQ,RES,CT,CR,CS,G,A,Deny,Run n
+  class T,RQ,RET,RES,CT,CR,CQ,CS,G,A,Deny,Run n
 ```
 
-- **`checkToolCall(settings, name)`**（`:64`）—— 查 `TOOL_TO_SCOPE[name]`；未注册的名字被以 `unknown tool '<name>'` 拒绝，所以拼写错误不会意外通过。
-- **`checkRuntimeCall(settings, entityType)`**（`:76`）—— 查 `RUNTIME_ENTITY_TO_SCOPE[entityType]`；未知实体 → `unknown runtime entity`。`runtime_query` 需要它，因为 scope 取决于参数而非工具名。
+- **`checkToolCall(settings, name)`**（`:74`）—— 查 `TOOL_TO_SCOPE[name]`；未注册的名字被以 `unknown tool '<name>'` 拒绝，所以拼写错误不会意外通过。
+- **`checkRuntimeCall(settings, entityType)`**（`:86`）—— 查 `RUNTIME_ENTITY_TO_SCOPE[entityType]`；未知实体 → `unknown runtime entity`。`runtime_query` 需要它，因为 scope 取决于参数而非工具名。
+- **`checkRetrievalCall(settings, domains)`**（`:112`）—— 对 `retrieval_*` 调用触及的每个域检查 `retrieval:<domain>`（检索取其 `domains`，未指定时取全部域；读取取其 `domain`），并把它们分成已授权与未授权两组。调用只在已授权的域上进行，其余的作为未授权列入 `degraded`；只有一个域都没授权时才拒绝。审计记录实际检索的域。
 
 ### scope 映射表
 

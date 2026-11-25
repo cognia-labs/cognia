@@ -7,8 +7,10 @@
 
 /**
  * Permission scope for the MCP bridge — one knob per (capability × content)
- * combination, all default OFF. The Settings UI renders one toggle per value
- * here.
+ * combination. All default OFF except `retrieval:code` and
+ * `retrieval:project` (`DEFAULT_ENABLED_SCOPES`), which reach nothing until a
+ * workspace root is granted to the client. The Settings UI renders one toggle
+ * per value here.
  */
 export type BridgeScope =
   | "runtime:skills"
@@ -76,6 +78,30 @@ export type BridgeScope =
    * agent may not rewrite the assistant's working instructions — ADR-0069).
    */
   | "memory:write"
+  /**
+   * Search and read code through the `retrieval_*` tools (ADR-0115 §12, D13):
+   * the Code Graph index of a workspace root granted to the client
+   * (`workspaceGrants`), symbols and Markdown sections. Default ON; without a
+   * granted root it reaches nothing.
+   */
+  | "retrieval:code"
+  /**
+   * Search and read the knowledge files of the project a granted workspace
+   * root belongs to, through the `retrieval_*` tools. Default ON; without a
+   * granted root it reaches nothing.
+   */
+  | "retrieval:project"
+  /**
+   * Search and read knowledge bases through the `retrieval_*` tools. Default
+   * OFF. Every source passes the knowledge base's `mcp` entrypoint rule: only
+   * sources whose ACL makes them public are readable.
+   */
+  | "retrieval:kb"
+  /**
+   * Search a twin the client names through the `retrieval_*` tools. Default
+   * OFF; hits are always the redacted text (ADR-0115 §12, D20).
+   */
+  | "retrieval:twin"
   /**
    * Read the issue tracker (`issues_list` / `issues_get`): issues, their
    * activity trail, projects and cycles of the active workspace. Default OFF.
@@ -158,6 +184,10 @@ export const ALL_BRIDGE_SCOPES: readonly BridgeScope[] = [
   "inbound:write",
   "memory:read",
   "memory:write",
+  "retrieval:code",
+  "retrieval:project",
+  "retrieval:kb",
+  "retrieval:twin",
   "issues:read",
   "issues:write",
   "workflow:run",
@@ -176,8 +206,32 @@ export const WORKFLOW_MCP_LIFECYCLE_TOOL_NAMES = [
   "workflow_cancel",
 ] as const
 
-/** Scopes enabled by default for a fresh install: none. */
-export const DEFAULT_ENABLED_SCOPES: readonly BridgeScope[] = [] as const
+/**
+ * Scopes enabled by default for a fresh install (ADR-0115 §12, D13): code and
+ * project retrieval. Both reach only the workspace roots the user grants a
+ * client, so a fresh install still exposes nothing; the master switch is off
+ * too.
+ */
+export const DEFAULT_ENABLED_SCOPES: readonly BridgeScope[] = [
+  "retrieval:code",
+  "retrieval:project",
+] as const
+
+/** The retrieval domain each `retrieval:*` scope opens. */
+export const RETRIEVAL_SCOPE_BY_DOMAIN = {
+  code: "retrieval:code",
+  project: "retrieval:project",
+  kb: "retrieval:kb",
+  twin: "retrieval:twin",
+} as const satisfies Record<string, BridgeScope>
+
+/** A retrieval domain the bridge's `retrieval_*` tools can reach. */
+export type RetrievalBridgeDomain = keyof typeof RETRIEVAL_SCOPE_BY_DOMAIN
+
+/** Every retrieval domain, in the order the tools list them. */
+export const RETRIEVAL_BRIDGE_DOMAINS = Object.keys(
+  RETRIEVAL_SCOPE_BY_DOMAIN
+) as readonly RetrievalBridgeDomain[]
 
 // ─────────────────────────────────────────────────────────────────────────────
 // External Bridge settings — persisted on AppSettings.externalBridge.

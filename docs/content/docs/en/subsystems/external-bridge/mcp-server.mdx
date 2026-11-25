@@ -1,6 +1,6 @@
 ---
 title: MCP server
-description: buildMcpServer — the transport-agnostic SDK skeleton that registers 77 tools (plus per-deployment workflow tools), 2 resource families, and 1 prompt, each wrapped in the gate→record→run→envelope pipeline (runWithGate).
+description: buildMcpServer — the transport-agnostic SDK skeleton that registers 82 tools (plus per-deployment workflow tools), 2 resource families, and 1 prompt, each wrapped in the gate→record→run→envelope pipeline (runWithGate).
 ---
 
 # MCP server
@@ -8,7 +8,7 @@ description: buildMcpServer — the transport-agnostic SDK skeleton that registe
 <Status variant="stable">Stable · `lib/external-bridge/mcp-server/server.ts` (~2300 lines)</Status>
 
 <TLDR>
-  `buildMcpServer(opts)` (`server.ts:149`) builds a `@modelcontextprotocol/sdk` `McpServer` with all of
+  `buildMcpServer(opts)` (`server.ts:146`) builds a `@modelcontextprotocol/sdk` `McpServer` with all of
   Cognia's tools, resources, and prompts pre-wired through the permission gate and audit log. It is
   **transport-agnostic** — the caller supplies stdio / HTTP / in-memory via `server.connect(transport)`.
   Every tool callback uses one helper, `runWithGate` (`server.ts:2257`): get fresh settings →
@@ -19,7 +19,7 @@ description: buildMcpServer — the transport-agnostic SDK skeleton that registe
 
 ## The factory
 
-```ts title="lib/external-bridge/mcp-server/server.ts:149"
+```ts title="lib/external-bridge/mcp-server/server.ts:146"
 export function buildMcpServer(opts: BuildServerOptions): McpServer {
   const server = new McpServer(opts.serverInfo ?? DEFAULT_SERVER_INFO, {
     capabilities: { tools: {}, resources: {}, prompts: {} },
@@ -33,7 +33,8 @@ export function buildMcpServer(opts: BuildServerOptions): McpServer {
   registerIssuesTools(server, opts.settingsGetter)
   registerUsageTools(server, opts.settingsGetter)
   registerBrowserTools(server, opts.settingsGetter)
-  registerWorkspaceTools(server, { run: runWithGate, /* … */ })
+  registerWorkspaceTools(server, gatedRuntime) // { run: runWithGate, settingsFor, caller }
+  registerRetrievalTools(server, gatedRuntime)
   registerWorkflowLifecycleTools(server, opts.settingsGetter, /* workflowHost */)
   registerResources(server, opts.settingsGetter)
   registerPrompts(server, opts.settingsGetter)
@@ -48,7 +49,7 @@ low-level `resources/*` handlers. `SettingsGetter` is `() => Promise<ExternalBri
 
 ## The registered surface
 
-77 tools are registered statically; every deployed workflow adds one more, typed from its input schema
+82 tools are registered statically; every deployed workflow adds one more, typed from its input schema
 (`registerDynamicWorkflowTool`). Registrars that own several tools are grouped in one row.
 
 | Kind | Name | Required scope | Registrar |
@@ -73,12 +74,15 @@ low-level `resources/*` handlers. `SettingsGetter` is `() => Promise<ExternalBri
 | tool ×4 | `workspace_write` · `workspace_edit` · `workspace_move` · `workspace_delete` | `workspace:write` | `registerWorkspaceTools` |
 | tool ×4 | `git_status` · `git_diff` · `git_log` · `git_show` | `git:read` | `registerWorkspaceTools` |
 | tool ×4 | `shell_run` · `job_output` · `job_list` · `job_kill` | `shell:run` | `registerWorkspaceTools` |
+| tool ×5 | `retrieval_search` · `retrieval_list_sources` · `retrieval_read_outline` · `retrieval_read` · `retrieval_locate` | `retrieval:<domain>` per domain reached | `registerRetrievalTools` |
 | resource | `cognia://skill/{id}` | `runtime:skills` | `registerSkillResource` |
 | resource | `cognia://character/{id}` | `runtime:characters` | `registerCharacterResource` |
 | prompt | `cognia-character` | `runtime:characters` (at `prompts/get`) | `registerPrompts` |
 
 The counts add up to 38 core tools (`TOOL_TO_SCOPE` in `types.ts`, minus the browser and workspace spreads) +
-23 browser tools + 16 workspace tools = 77.
+23 browser tools + 16 workspace tools + 5 retrieval tools = 82. The retrieval tools are not in
+`TOOL_TO_SCOPE`: each call needs one `retrieval:<domain>` scope per domain it reaches
+(`checkRetrievalCall`).
 
 ### Tool annotations encode the plane
 

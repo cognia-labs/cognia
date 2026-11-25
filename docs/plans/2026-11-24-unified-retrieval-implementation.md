@@ -62,6 +62,10 @@ Agent 只用一个入口就能同时查代码、项目资料、知识库和 Twin
 | D23 | 先删后建：P1 删除 → P2 底座 → P3 文档域 → P4 代码域与工具 → P5 对外 → P6 Memory，每个阶段单独提交。P1 到 P5 之间 External Bridge 没有检索工具，已确认接受。                                                                                                                           |
 | D24 | 向量路径先用固定的假 embedding 验证，真实 embedding 实测等用户提供 key。                                                                                                                                                                                                              |
 | D25 | changeset：P1、P4、P5 用 major，P2、P3、P6 用 minor。                                                                                                                                                                                                                                 |
+| D26 | P5 开工前定（2026-11-25）：External Bridge 的 code 和 project 域跟随工作区授权（`workspaceGrants`）。code 查授权给这个客户端的根目录的 Code Graph，project 查这些根目录所属项目的知识文件；没有授权根目录时两个域都查不到东西，和 `workspace:*` 一样。                                |
+| D27 | 同上：`retrieval_search` 请求的域只有一部分授权时，只查已授权的域，其余在 `degraded` 里报告为未授权，审计记下实际查询的域；请求的域一个都没授权才拒绝。                                                                                                                               |
+| D28 | 同上：`retrieval:twin` 授权后由客户端指定 `twinId`，可以查用户的任意 Twin，`retrieval_list_sources` 列出可查的 Twin；结果一律是脱敏文本（D20），不指定就不查 twin 域。                                                                                                                |
+| D29 | 同上：`retrieval:kb` 按知识库现有的 `mcp` 公开入口规则检查每个来源，没有 ACL 的旧来源不可读；范围是用户的全部知识库，客户端可以指定 id 缩小范围。                                                                                                                                     |
 
 以下几项由实施方按默认值处理，评审时没有单独讨论。如有异议，在对应阶段开工前提出：
 
@@ -226,6 +230,9 @@ Agent 只用一个入口就能同时查代码、项目资料、知识库和 Twin
 ### P5 对外（major）
 
 1. External Bridge 注册 `retrieval_*`，按域授权 `retrieval:*`，默认授权为 code 和 project。同步修改授权面板、`permission-gate`、审计，以及 Rust 侧的默认值和类型。
+
+   实现（D26–D29）：`lib/retrieval/external.ts` 用授权拼出的选择构造对话上下文，复用 `retrieval_*` 的工具代码；`lib/external-bridge/handlers/retrieval.ts` 把授权换成选择，客户端用 `root`、`twinId`、`knowledgeBaseIds` 指定范围；`checkRetrievalCall` 按域拆分授权。每次调用重新取范围，有自己的阅读预算。桥上没有 `codegraph_*`，代码命中用 `workspace_read` 读。
+
 2. 按 `workflow-node` skill 新增 `retrieval.search` 节点。删除 `knowledge.retrieve` 和 `action.twin.rag`：
    - 节点目录、参数 schema、执行器、step-executor 和 execution-authority；
    - 插件契约里的节点类型；

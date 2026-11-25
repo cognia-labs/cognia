@@ -141,10 +141,14 @@
     "workspace:read": "Lets external agents list, read and search files in the workspace roots you grant them under Workspace access. Credential files (.env, keys, .ssh, …) and .git internals are always refused, and personal data in file content is redacted. Default OFF.",
     "workspace:write": "Lets external agents write, edit, move and delete files in the workspace roots you grant them. Credential paths are refused, and you approve every delete in the app. Default OFF.",
     "git:read": "Lets external agents read git status, diffs and history of granted roots. Read-only: no commit, checkout or push. Credential paths are left out. Default OFF.",
-    "shell:run": "Lets external agents run shell commands in granted roots as background jobs they can read and stop. Dangerous commands are refused; risky ones, and ones naming a credential file, ask you every time. Commands run with your own account's permissions, so grant this only to agents you trust. Default OFF."
+    "shell:run": "Lets external agents run shell commands in granted roots as background jobs they can read and stop. Dangerous commands are refused; risky ones, and ones naming a credential file, ask you every time. Commands run with your own account's permissions, so grant this only to agents you trust. Default OFF.",
+    "retrieval:code": "Lets external agents search the code of a workspace root you grant them under Workspace access: symbols and Markdown sections from the local Code Graph index, built on first use. A hit cites its file and lines; reading the file needs workspace:read. Without a granted root it reaches nothing. Default ON.",
+    "retrieval:project": "Lets external agents search and read the knowledge files of the workspace a granted root belongs to, in the same ranking as code. Without a granted root it reaches nothing. Default ON.",
+    "retrieval:kb": "⚠ Lets external agents search and read your knowledge bases, or the ones they name. Only sources whose access rule makes them public to MCP clients are readable; sources without an access rule are not. Default OFF.",
+    "retrieval:twin": "⚠ Lets external agents search and read the twin they name. Results are always the redacted text, and are never reranked by a model. Default OFF."
   },
   "scopes": {
-    "description": "Each scope is opt-in. A default install grants none.",
+    "description": "Each scope is opt-in. A default install grants only code and project retrieval, which reach nothing until you grant a workspace root.",
     "grantedCount": "{granted}/{total} granted",
     "groups": {
       "agent": "Agents",
@@ -152,6 +156,7 @@
       "inbox": "Inbox",
       "mcp": "Computer use",
       "memory": "Memory",
+      "retrieval": "Retrieval",
       "plugin": "Plugins",
       "runtime": "Runtime",
       "usage": "Usage",
@@ -231,8 +236,8 @@
   },
   "workspace": {
     "title": "Workspace access",
-    "description": "Choose which workspace roots each MCP client may reach with the workspace, git and shell tools. A client with no root granted reaches nothing, whatever scopes it holds.",
-    "scopesOff": "None of the workspace, git or shell scopes is enabled, so these grants have no effect until you enable one under Permission scopes.",
+    "description": "Choose which workspace roots each MCP client may reach with the workspace, git and shell tools and with code and project retrieval. A client with no root granted reaches nothing, whatever scopes it holds.",
+    "scopesOff": "None of the workspace, git, shell or code and project retrieval scopes is enabled, so these grants have no effect until you enable one under Permission scopes.",
     "noRoots": "No workspace has a folder yet. Add a folder to a workspace to grant it here.",
     "stdioClient": "Local stdio client",
     "grantedCount": "{count, plural, one {# root} other {# roots}}",

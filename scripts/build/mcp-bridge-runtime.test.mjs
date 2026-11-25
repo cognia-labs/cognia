@@ -58,6 +58,11 @@ test("renderer-owned task wrappers preserve command, payload, and failure envelo
     [runtime.spawnTask, "spawn_task", { parentSessionId: "s1", title: "Investigate" }],
     [runtime.browserTool, "browser_tool", { clientId: "c1", toolName: "browser_snapshot" }],
     [runtime.workspaceTool, "workspace_tool", { clientId: "c1", tool: "workspace_roots", args: {} }],
+    [
+      runtime.retrievalTool,
+      "retrieval_tool",
+      { caller: "mcp:c1", tool: "retrieval_search", args: { query: "q" }, granted: ["code"], notGranted: [] },
+    ],
   ]
 
   for (const [wrapper, command, input] of calls) {

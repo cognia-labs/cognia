@@ -1,19 +1,19 @@
 ---
 title: 概览
-description: 一个默认拒绝的 MCP 服务器，把 Cognia 的运行时实体、记忆、议题以及一个受控动作面（桌面驱动、收件箱连接器、浏览器、工作区文件、shell 任务）暴露给外部编码代理——通过 stdio 与 Rust/axum HTTP 双传输，每次调用都按 scope 鉴权并审计。
+description: 一个默认拒绝的 MCP 服务器，把 Cognia 的运行时实体、记忆、议题、统一检索以及一个受控动作面（桌面驱动、收件箱连接器、浏览器、工作区文件、shell 任务）暴露给外部编码代理——通过 stdio 与 Rust/axum HTTP 双传输，每次调用都按 scope 鉴权并审计。
 ---
 
 # External Bridge
 
-<Status variant="stable">稳定 · 23 个 scope · stdio + HTTP · Dexie v263</Status>
+<Status variant="stable">稳定 · 27 个 scope · stdio + HTTP · Dexie v263</Status>
 
 <TLDR>
   External Bridge 反转了 Cognia 的集成方向：不再由 Cognia 把 Claude Code / Cursor 当子代理来驱动，而是让
   *那些*代理通过 **Model Context Protocol** 访问 Cognia。其表面分两层——一个**只读知识面**
-  （`runtime_query` 实体清单、记忆 / 议题 / 用量读取工具、`cognia://` 技能与角色资源）和一个**受控动作面**
+  （`runtime_query` 实体清单、记忆 / 议题 / 用量读取工具、覆盖代码、工作区知识、知识库与孪生的 `retrieval_*` 工具、`cognia://` 技能与角色资源）和一个**受控动作面**
   （`computer_use`、收件箱连接器、编排、浏览器、工作区文件、git 读取、shell 任务）。每次 tool/resource 调用都先经过
-  `permission-gate.ts:checkScope`，对照一张按 scope 划分的白名单做校验，且**默认拒绝**——全新安装**不授予任何 scope**
-  （`DEFAULT_ENABLED_SCOPES = []`）——并向 `mcpAuditLog`（上限 10,000 行或 30 天）写入一行。
+  `permission-gate.ts:checkScope`，对照一张按 scope 划分的白名单做校验，且**默认拒绝**——全新安装只授予
+  `retrieval:code` 和 `retrieval:project`，在授予工作区根目录之前它们访问不到任何内容——并向 `mcpAuditLog`（上限 10,000 行或 30 天）写入一行。
   MCP 服务器骨架（`mcp-server/server.ts:buildMcpServer`）与传输无关：一个 Node sidecar 通过 **stdio** 运行它，
   而 Tauri Rust 侧（`src-tauri/src/mcp_server/`，axum）以 **HTTP** + bearer 鉴权对外提供同一个 sidecar。
   `computer_use` 走一条专用的 `automation_proxy` 旁路，因此它会被与应用内 Computer Use 相同的自动化权限门
@@ -21,18 +21,18 @@ description: 一个默认拒绝的 MCP 服务器，把 Cognia 的运行时实体
 </TLDR>
 
 <StatGrid>
-  <Stat label="权限 scope" value="23" hint="默认开启 0 个（DEFAULT_ENABLED_SCOPES = []）" />
-  <Stat label="MCP 工具" value="77" hint="38 核心 · 23 浏览器 · 16 工作区/git/shell，另有按部署生成的工作流工具" />
+  <Stat label="权限 scope" value="27" hint="默认开启 2 个：retrieval:code、retrieval:project" />
+  <Stat label="MCP 工具" value="82" hint="38 核心 · 23 浏览器 · 16 工作区/git/shell · 5 检索，另有按部署生成的工作流工具" />
   <Stat label="URI 资源" value="2" hint="cognia://skill|character" />
   <Stat label="Prompt" value="1" hint="cognia-character" />
   <Stat label="传输方式" value="2" hint="stdio sidecar · axum HTTP（1 MiB）" />
   <Stat label="Dexie 表" value="1" hint="mcpAuditLog（schema v263）" />
 </StatGrid>
 
-<Callout type="info" title="Code Wiki 与 RAG 工具已移除">
+<Callout type="info" title="Code Wiki 与 RAG 工具已被取代">
   生成式 Code Wiki 及其 `wiki_search`、`wiki_read`、`rag_search` 工具、`cognia://wiki/...` 资源、`wiki:*` / `rag:*` scope
   以及两个引导 prompt 都已删除（[ADR-0115 §12](../../adr/0115-unified-memory-rag-infrastructure)）。旧版本存下的 scope 会在设置加载时被丢弃。
-  通过桥的检索将在之后以统一的 `retrieval_*` 形态回归；目前只是规划，尚未交付。
+  通过桥的检索现在是统一的 `retrieval_*` 工具（见[知识工具](./knowledge-tools)），每个检索域一个 scope。
 </Callout>
 
 ## 它弥合的不对称
@@ -101,16 +101,18 @@ flowchart TB
 ```
 lib/external-bridge/
   types.ts              # BridgeScope 再导出 + TOOL_TO_SCOPE + RUNTIME_ENTITY_TO_SCOPE
-  permission-gate.ts    # checkScope + 2 个按入口的包装器（唯一真相源）
+  permission-gate.ts    # checkScope + 3 个按入口的包装器（唯一真相源）
   audit-log.ts          # recordCall → mcpAuditLog（吞掉 Dexie 失败）
   token.ts              # 32 字节十六进制 bearer + 常量时间比较 + Bearer 头解析
   tauri-control.ts      # Rust HTTP 生命周期的 4 个 IPC 包装器
   mcp-server/
-    server.ts           # buildMcpServer —— 注册 77 工具 + 2 资源 + 1 prompt
+    server.ts           # buildMcpServer —— 注册 82 工具 + 2 资源 + 1 prompt
+    retrieval-tools.ts  # 5 个 retrieval_* 工具，按检索域鉴权
     transport-stdio.ts  # createStdioTransport（SDK StdioServerTransport）
     standalone-entry.ts # node CLI；COGNIA_BRIDGED 选择 bridged vs standalone 设置源
   handlers/
     runtime.ts resources.ts memory.ts issues.ts usage.ts    # 知识面
+    retrieval.ts                                            # 授权 → 检索范围
     computer-use.ts connectors.ts orchestration.ts          # 动作面
     scheduling.ts spawn-task.ts inbound.ts workflow.ts
     browser.ts workspace.ts
@@ -125,8 +127,8 @@ components/settings/external-bridge/   # 设置面
 ## 模块地图
 
 <Cards>
-  <Card title="权限模型" href="./permission-model" description="23 个 scope、默认拒绝白名单（默认一个都不开）、checkScope + 两个按入口的包装器、资源的软/硬鉴权。" />
-  <Card title="MCP 服务器" href="./mcp-server" description="buildMcpServer：runWithGate 封装、77 工具 / 2 资源 / 1 prompt 如何注册、SDK capabilities。" />
+  <Card title="权限模型" href="./permission-model" description="27 个 scope、默认拒绝白名单（默认只开代码检索和项目检索）、checkScope + 三个按入口的包装器、资源的软/硬鉴权。" />
+  <Card title="MCP 服务器" href="./mcp-server" description="buildMcpServer：runWithGate 封装、82 工具 / 2 资源 / 1 prompt 如何注册、SDK capabilities。" />
   <Card title="知识工具" href="./knowledge-tools" description="runtime_query list/get 与字段省略、cognia://skill 与 cognia://character 资源，以及其余读取工具所在位置。" />
   <Card title="动作工具" href="./action-tools" description="computer_use 经 automation_proxy 旁路，以及六个收件箱连接器工具（read + send_message）。" />
   <Card title="传输" href="./transports" description="stdio sidecar + standalone-entry、Rust/axum HTTP 服务器、长驻串行 sidecar、automation_proxy、tauri-control。" />

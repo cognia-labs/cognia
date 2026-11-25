@@ -53965,6 +53965,10 @@
         "memory:read": "⚠ Lets external agents search and list what the assistant remembers about you — distilled personal facts, same sensitivity tier as twin retrieval. Default OFF.",
         "memory:write": "⚠ Lets external agents store, update, and forget long-term memories. Writes are PII-screened, tagged as external, and can never change the assistant's working instructions. Default OFF.",
         "plugin:tools": "⚠ Lets external agents invoke your plugin-registered tools. The plugin's own consent gate + ownership check still apply per call. Default OFF.",
+        "retrieval:code": "Lets external agents search the code of a workspace root you grant them under Workspace access: symbols and Markdown sections from the local Code Graph index, built on first use. A hit cites its file and lines; reading the file needs workspace:read. Without a granted root it reaches nothing. Default ON.",
+        "retrieval:kb": "⚠ Lets external agents search and read your knowledge bases, or the ones they name. Only sources whose access rule makes them public to MCP clients are readable; sources without an access rule are not. Default OFF.",
+        "retrieval:project": "Lets external agents search and read the knowledge files of the workspace a granted root belongs to, in the same ranking as code. Without a granted root it reaches nothing. Default ON.",
+        "retrieval:twin": "⚠ Lets external agents search and read the twin they name. Results are always the redacted text, and are never reranked by a model. Default OFF.",
         "runtime:agent-teams": "Exposes agent-team definitions.",
         "runtime:characters": "⚠ Exposes character configs (may contain personal prompts).",
         "runtime:plugins": "Exposes the list and metadata of installed plugins.",
@@ -53977,7 +53981,7 @@
         "workspace:write": "Lets external agents write, edit, move and delete files in the workspace roots you grant them. Credential paths are refused, and you approve every delete in the app. Default OFF."
       },
       "scopes": {
-        "description": "Each scope is opt-in. A default install grants none.",
+        "description": "Each scope is opt-in. A default install grants only code and project retrieval, which reach nothing until you grant a workspace root.",
         "grantedCount": "{granted}/{total} granted",
         "groups": {
           "agent": "Agents",
@@ -53988,6 +53992,7 @@
           "mcp": "Computer use",
           "memory": "Memory",
           "plugin": "Plugins",
+          "retrieval": "Retrieval",
           "runtime": "Runtime",
           "shell": "Shell",
           "usage": "Usage",
@@ -54059,11 +54064,11 @@
       },
       "title": "External Bridge",
       "workspace": {
-        "description": "Choose which workspace roots each MCP client may reach with the workspace, git and shell tools. A client with no root granted reaches nothing, whatever scopes it holds.",
+        "description": "Choose which workspace roots each MCP client may reach with the workspace, git and shell tools and with code and project retrieval. A client with no root granted reaches nothing, whatever scopes it holds.",
         "grantedCount": "{count, plural, one {# root} other {# roots}}",
         "noRoots": "No workspace has a folder yet. Add a folder to a workspace to grant it here.",
         "noneGranted": "No access",
-        "scopesOff": "None of the workspace, git or shell scopes is enabled, so these grants have no effect until you enable one under Permission scopes.",
+        "scopesOff": "None of the workspace, git, shell or code and project retrieval scopes is enabled, so these grants have no effect until you enable one under Permission scopes.",
         "stdioClient": "Local stdio client",
         "title": "Workspace access",
         "toggleAria": "Let {client} reach {root}"

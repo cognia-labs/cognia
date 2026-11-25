@@ -1,6 +1,6 @@
 ---
 title: Permission model
-description: The 23-scope deny-by-default whitelist that is the only source of truth for what the bridge can see — checkScope, the two per-entrypoint wrappers, and the soft-vs-hard gating split for resources.
+description: The 27-scope whitelist (only code and project retrieval on by default) that is the only source of truth for what the bridge can see — checkScope, the two per-entrypoint wrappers, and the soft-vs-hard gating split for resources.
 ---
 
 # Permission model
@@ -8,21 +8,22 @@ description: The 23-scope deny-by-default whitelist that is the only source of t
 <Status variant="stable">Stable · `lib/external-bridge/permission-gate.ts`</Status>
 
 <TLDR>
-  Every MCP call routes through `checkScope` (`permission-gate.ts:23`) before doing any work. Its only
+  Every MCP call routes through `checkScope` (`permission-gate.ts:33`) before doing any work. Its only
   inputs are the requested `BridgeScope` and the user's `enabledScopes` whitelist from
   `AppSettings.externalBridge`. The whitelist is the **sole** source of truth: there is no implicit
   "enable on first use", and `undefined` settings fail closed. Two thin wrappers normalise the
-  different entry points — `checkToolCall` (table lookup) and `checkRuntimeCall` (per-`entityType`) —
-  onto the same `checkScope`. Resources use a two-tier gate: a
+  different entry points — `checkToolCall` (table lookup), `checkRuntimeCall` (per-`entityType`) and
+  `checkRetrievalCall` (per retrieval domain) — onto the same `checkScope`. Resources use a two-tier gate: a
   **soft gate** on `list` (out-of-scope items are hidden) and a **hard gate** on `read` (the scope is
   re-checked even for a known URI).
 </TLDR>
 
-## The 23 scopes
+## The 27 scopes
 
-One knob per *(capability × content)* pair (`BridgeScope`, `packages/plugin-contract/src/types/external-bridge/index.ts:14`).
-The Settings UI renders one toggle per value, iterating `ALL_BRIDGE_SCOPES` (`:147`) and bucketing them by
-namespace. **None is on by default.**
+One knob per *(capability × content)* pair (`BridgeScope`, `packages/plugin-contract/src/types/external-bridge/index.ts:15`).
+The Settings UI renders one toggle per value, iterating `ALL_BRIDGE_SCOPES` (`:172`) and bucketing them by
+namespace. **Only `retrieval:code` and `retrieval:project` are on by default**, and they reach nothing
+until a workspace root is granted.
 
 | Scope | Plane | What it unlocks |
 | --- | --- | --- |
@@ -34,6 +35,10 @@ namespace. **None is on by default.**
 | `memory:read` | knowledge | `memory_search` / `memory_list` — distilled personal facts |
 | `issues:read` | knowledge | `issues_list` / `issues_get` |
 | `usage:read` | knowledge | `usage_query` / `session_health` / `optimization_findings` |
+| `retrieval:code` | knowledge | the `code` domain of `retrieval_search`: Code Graph symbols and Markdown sections of a granted root. **On by default** |
+| `retrieval:project` | knowledge | the `project` domain of the `retrieval_*` tools: knowledge files of the workspace a granted root belongs to. **On by default** |
+| `retrieval:kb` | knowledge | the `kb` domain: knowledge bases, only sources public to the `mcp` entrypoint |
+| `retrieval:twin` | knowledge | the `twin` domain: the twin a call names, redacted text only |
 | `memory:write` | **action** | `memory_store` / `memory_update` / `memory_forget` (never `procedural` rules) |
 | `issues:write` | **action** | `issues_create` / `issues_update` / `issues_comment` |
 | `mcp:computer-use` | **action** | `computer_use` desktop driving (screenshot/click/type/…) |
@@ -50,17 +55,18 @@ namespace. **None is on by default.**
 | `git:read` | **action** | `git_status` / `git_diff` / `git_log` / `git_show` |
 | `shell:run` | **action** | `shell_run` + `job_output` / `job_list` / `job_kill` |
 
-`DEFAULT_ENABLED_SCOPES = []` (`external-bridge/index.ts:181`). The `read`/`send` split on connectors and
-the `read`/`write` splits on memory and issues let an operator grant observability without enabling
-automated side effects. The workspace, git and shell scopes also need a root grant (`workspaceGrants`): a
-scope alone reaches nothing.
+`DEFAULT_ENABLED_SCOPES = ["retrieval:code", "retrieval:project"]` (`external-bridge/index.ts:215`; the
+Rust default in `crates/cognia-companion/src/external_bridge.rs` matches). The `read`/`send` split on
+connectors and the `read`/`write` splits on memory and issues let an operator grant observability without
+enabling automated side effects. The workspace, git and shell scopes, and the code and project retrieval
+domains, also need a root grant (`workspaceGrants`): a scope alone reaches nothing.
 
 <Callout type="info" title="Retired scopes">
   The `wiki:cognia`, `wiki:user-repo`, `rag:cognia`, `rag:user-repo` and `rag:twin` scopes went with Code
   Wiki ([ADR-0115 §12](../../adr/0115-unified-memory-rag-infrastructure)). A stored grant of one is dropped
   when settings load (`withKnownBridgeScopes`, and `retain_known_scopes` on the Rust side), so it can
-  neither grant anything nor fail the Host's scope validation. Retrieval scopes for a unified
-  `retrieval_*` surface are planned, not shipped.
+  neither grant anything nor fail the Host's scope validation. The four `retrieval:*` scopes replace them,
+  one per domain of the unified `retrieval_*` tools.
 </Callout>
 
 ## `checkScope` — the gate
@@ -91,23 +97,30 @@ never has to know about tool names or argument shapes.
 flowchart LR
   T["tool call"] --> CT["checkToolCall<br/>TOOL_TO_SCOPE[name]"]
   RQ["runtime_query"] --> CR["checkRuntimeCall<br/>RUNTIME_ENTITY_TO_SCOPE[entityType]"]
+  RET["retrieval_*"] --> CQ["checkRetrievalCall<br/>RETRIEVAL_SCOPE_BY_DOMAIN[domain]"]
   RES["resource read"] --> CS["checkScope (direct)"]
   CT --> G["checkScope"]
   CR --> G
+  CQ --> G
   CS --> G
   G --> A{"allowed?"}
   A -->|no| Deny["isError + reason → audit"]
   A -->|yes| Run["handler"]
 
   classDef n fill:#1e293b,stroke:#475569,color:#e2e8f0
-  class T,RQ,RES,CT,CR,CS,G,A,Deny,Run n
+  class T,RQ,RET,RES,CT,CR,CQ,CS,G,A,Deny,Run n
 ```
 
-- **`checkToolCall(settings, name)`** (`:64`) — looks up `TOOL_TO_SCOPE[name]`; an unregistered name is
+- **`checkToolCall(settings, name)`** (`:74`) — looks up `TOOL_TO_SCOPE[name]`; an unregistered name is
   denied with `unknown tool '<name>'` so a typo cannot accidentally pass.
-- **`checkRuntimeCall(settings, entityType)`** (`:76`) — looks up `RUNTIME_ENTITY_TO_SCOPE[entityType]`;
+- **`checkRuntimeCall(settings, entityType)`** (`:86`) — looks up `RUNTIME_ENTITY_TO_SCOPE[entityType]`;
   unknown entity → `unknown runtime entity`. `runtime_query` needs this because the scope depends on the
   argument, not the tool name.
+- **`checkRetrievalCall(settings, domains)`** (`:112`) — checks `retrieval:<domain>` for each domain a
+  `retrieval_*` call reaches (the `domains` of a search, every domain when it names none; the `domain` of a
+  read) and splits them into granted and not granted. The call proceeds with the granted ones and reports
+  the rest under `degraded` as not granted; it is refused only when none is granted. The audit records the
+  domains actually searched.
 
 ### The scope tables
 

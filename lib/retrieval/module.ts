@@ -28,6 +28,8 @@ export default defineHostModule({
     "lib/retrieval/code-search.ts",
     "lib/retrieval/domain-errors.ts",
     "lib/retrieval/embedding-readiness.ts",
+    // The retrieval_* tools for the External Bridge's MCP clients (D26–D29).
+    "lib/retrieval/external.ts",
     "lib/retrieval/fingerprint.ts",
     "lib/retrieval/ingest/chunk.ts",
     "lib/retrieval/ingest/deps.ts",

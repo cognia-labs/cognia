@@ -17,13 +17,18 @@ import type { WorkflowMcpDeploymentDescriptor, WorkflowMcpHost } from "../handle
 import { buildMcpServer, startWorkflowToolRefresh, __TESTING__ } from "./server"
 import { pluginToolInvoke } from "../handlers/orchestration"
 import { workspaceTool } from "../handlers/workspace"
+import { retrievalTool } from "../handlers/retrieval"
 import { WORKSPACE_TOOL_NAMES } from "../workspace/tool-names"
+import { BRIDGE_RETRIEVAL_TOOL_NAMES } from "./retrieval-tools"
 
 // Pass-through spies: let a test see what the server stamps onto the input.
 jest.mock("../handlers/workspace", () => {
   const actual = jest.requireActual("../handlers/workspace")
   return { ...actual, workspaceTool: jest.fn(actual.workspaceTool) }
 })
+jest.mock("../handlers/retrieval", () => ({
+  retrievalTool: jest.fn(async () => ({ ok: true, hits: [], degraded: [] })),
+}))
 jest.mock("../handlers/orchestration", () => {
   const actual = jest.requireActual("../handlers/orchestration")
   return { ...actual, pluginToolInvoke: jest.fn(actual.pluginToolInvoke) }
@@ -813,6 +818,50 @@ describe("buildMcpServer — prompts (cognia-character)", () => {
     const rows = await listMcpAuditLog()
     const promptRows = rows.filter((r) => r.tool === "prompts/get:character")
     expect(promptRows.length).toBeGreaterThanOrEqual(2)
+  })
+})
+
+describe("buildMcpServer — retrieval tools (ADR-0115 §12)", () => {
+  it("publishes the five retrieval tools, read-only", async () => {
+    const { client } = await makeWiredPair(settings({ enabledScopes: [] }))
+    const { tools } = await client.listTools()
+    for (const name of BRIDGE_RETRIEVAL_TOOL_NAMES) {
+      const tool = tools.find((candidate) => candidate.name === name)
+      expect(tool?.annotations?.readOnlyHint).toBe(true)
+      expect(tool?.description).toMatch(/retrieval:twin/)
+    }
+    await client.close()
+  })
+
+  it("refuses a search until one of its domains is granted, naming the scope", async () => {
+    const { client } = await makeWiredPair(settings({ enabledScopes: ["runtime:skills"] }))
+    const denied = await client.callTool({ name: "retrieval_search", arguments: { query: "q" } })
+    expect(denied.isError).toBe(true)
+    expect(JSON.stringify(denied.content)).toMatch(/retrieval:code/)
+    expect(retrievalTool).not.toHaveBeenCalled()
+    await client.close()
+  })
+
+  it("hands the handler the granted domains, after the client's scope projection", async () => {
+    const { client } = await makeWiredPair(
+      settings({ enabledScopes: ["retrieval:code", "retrieval:project", "retrieval:twin"] })
+    )
+    const result = await client.callTool({
+      name: "retrieval_search",
+      arguments: { query: "q", domains: ["code", "twin"] },
+      _meta: { cogniaBridgeScopes: ["retrieval:code"], cogniaBridgeClientId: "cursor" },
+    })
+    expect(result.isError).not.toBe(true)
+    expect(JSON.stringify(result.content)).toMatch(/untrusted_content/)
+    expect(result.structuredContent).toEqual({ ok: true })
+    expect(retrievalTool).toHaveBeenLastCalledWith({
+      caller: "mcp:cursor",
+      tool: "retrieval_search",
+      args: { query: "q", domains: ["code", "twin"] },
+      granted: ["code"],
+      notGranted: ["twin"],
+    })
+    await client.close()
   })
 })
 

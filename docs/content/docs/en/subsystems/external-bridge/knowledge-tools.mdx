@@ -1,20 +1,20 @@
 ---
 title: Knowledge tools
-description: The read-only knowledge plane — runtime_query list/get with field omission, the cognia://skill and cognia://character resource handlers, and where the memory, issue and usage read tools live.
+description: The read-only knowledge plane — runtime_query list/get with field omission, the retrieval_* tools gated per domain, the cognia://skill and cognia://character resource handlers, and where the memory, issue and usage read tools live.
 ---
 
 # Knowledge tools
 
-<Status variant="stable">Stable · `lib/external-bridge/handlers/{runtime,resources,memory,issues,usage}.ts`</Status>
+<Status variant="stable">Stable · `lib/external-bridge/handlers/{runtime,resources,memory,issues,usage,retrieval}.ts`</Status>
 
 <TLDR>
   `runtime_query` (`runtime.ts:50`) lists or gets one of five entity families, omitting heavy fields in
   `list` mode. `resources.ts` parses `cognia://kind/id` URIs for the two resource families (skills and
   characters). The memory (`memory_search`, `memory_list`), issue (`issues_list`, `issues_get`) and usage
   (`usage_query`, `session_health`, `optimization_findings`) read tools sit beside them, each behind its
-  own scope. There is no document-retrieval tool on the bridge today: the Code Wiki and its `wiki_search`,
-  `wiki_read` and `rag_search` tools were removed ([ADR-0115 §12](../../adr/0115-unified-memory-rag-infrastructure)),
-  and retrieval over the bridge is planned as a unified surface.
+  own scope. Document and code retrieval is the five `retrieval_*` tools, the same ones an in-app agent
+  has, with one scope per domain (code, project, kb, twin); they replace the Code Wiki's `wiki_search`,
+  `wiki_read` and `rag_search` ([ADR-0115 §12](../../adr/0115-unified-memory-rag-infrastructure)).
 </TLDR>
 
 ## `runtime_query` — entity inventory
@@ -69,10 +69,42 @@ Supported kinds are `skill` and `character`. `resources.ts` also exports `listRe
 registers resources directly via the SDK `ResourceTemplate` API and reuses `parseResourceUri` (now in
 `mcp-server/resource-uri.ts`) for URI splitting.
 
+## `retrieval_*` — unified retrieval
+
+`retrieval_search`, `retrieval_list_sources`, `retrieval_read_outline`, `retrieval_read` and
+`retrieval_locate` are registered by `mcp-server/retrieval-tools.ts` and answered by the retrieval module's
+own tool code (`lib/retrieval/external.ts`), so a client gets the same ranking, hits and citations an
+in-app agent does. A client has no conversation to take its scope from, so the bridge decides what each
+domain reaches from the client's grants (`handlers/retrieval.ts`), never from what it asks for:
+
+| Domain | Scope | Default | Reaches |
+| --- | --- | --- | --- |
+| `code` | `retrieval:code` | on | the Code Graph index of a workspace root granted to the client (symbols and Markdown sections) |
+| `project` | `retrieval:project` | on | the knowledge files of the workspace that granted root belongs to |
+| `kb` | `retrieval:kb` | off | the user's knowledge bases, or the ones `knowledgeBaseIds` names; every source checked by the `mcp` entrypoint's ACL rule, so only public sources are readable and a source with no ACL is not |
+| `twin` | `retrieval:twin` | off | the twin `twinId` names; hits are always the redacted text, and a search that includes the twin is never reranked by a model |
+
+- **Selectors.** Besides the in-app arguments a call may pass `root` (a granted root's id; needed only
+  when several are granted), `twinId` and `knowledgeBaseIds` (at most 100). With no granted root, code
+  and project reach nothing and say so. `retrieval_list_sources` with domain `twin` and no `twinId` lists
+  the twins a client may name, by id, and by name only when the name carries no personal data.
+- **Partial grants.** `checkRetrievalCall` splits the domains a call reaches into granted and not
+  granted. A search runs over the granted ones and lists the others under `degraded` with
+  `not granted to this client (retrieval:<domain>)`; the call is refused only when none is granted. The
+  audit projection records the domains actually searched, the root and the twin id — never the query.
+- **Code reads.** The reading tools take `project`, `kb` and `twin`. A code hit cites its file and lines;
+  the client reads the file with `workspace_read` (scope `workspace:read`).
+- **Fresh per call.** Each call captures its domains afresh, with its own reading budget, so a client's
+  later calls see the current files and a long-running client is never locked out by a spent budget.
+- **Envelope.** As for the workspace tools, `structuredContent` holds only `ok` and `code`; hits and read
+  text travel in the `<untrusted_content>`-fenced text block. The Node sidecar forwards each call to the
+  renderer as `retrieval_tool` over the orchestration proxy.
+
 ## Related
 
 <Cards>
   <Card title="Employee Twin" href="../employee-twin" description="The twins that runtime_query entityType=twin lists, through the characters bound to them." />
+  <Card title="ADR-0115 §12" href="../../adr/0115-unified-memory-rag-infrastructure" description="The unified retrieval the retrieval_* tools come from: domains, ranking, reading and citations." />
   <Card title="MCP server" href="./mcp-server" description="How each handler is gated and wrapped into the MCP envelope." />
   <Card title="Action tools" href="./action-tools" description="The other half of the surface — desktop driving and inbox connectors." />
 </Cards>

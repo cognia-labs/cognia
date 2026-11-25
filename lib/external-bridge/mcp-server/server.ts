@@ -31,6 +31,7 @@ import { auditProjection } from "../audit-projection"
 import { handlerFailed, scopeDenied } from "../tool-result"
 import { bridgeCallerForClientId, STDIO_BRIDGE_CALLER } from "../bridge-caller"
 import { registerWorkspaceTools } from "./workspace-tools"
+import { registerRetrievalTools } from "./retrieval-tools"
 import { checkRuntimeCall, checkScope, checkToolCall } from "../permission-gate"
 import { wrapUntrusted } from "../untrusted"
 import { carriesFrame, frameToModelContent } from "@/lib/automation/model-frame"
@@ -156,11 +157,13 @@ export function buildMcpServer(opts: BuildServerOptions): McpServer {
   registerIssuesTools(server, opts.settingsGetter)
   registerUsageTools(server, opts.settingsGetter)
   registerBrowserTools(server, opts.settingsGetter)
-  registerWorkspaceTools(server, {
+  const gatedRuntime = {
     run: runWithGate,
-    settingsFor: (extra) => scopedSettings(opts.settingsGetter, extra),
+    settingsFor: (extra: BridgeRequestExtra) => scopedSettings(opts.settingsGetter, extra),
     caller: opts.trustClientMeta === false ? () => STDIO_BRIDGE_CALLER : bridgeCaller,
-  })
+  }
+  registerWorkspaceTools(server, gatedRuntime)
+  registerRetrievalTools(server, gatedRuntime)
   registerWorkflowLifecycleTools(
     server,
     opts.settingsGetter,

@@ -30,6 +30,11 @@ const VALID_SCOPES: &[&str] = &[
     "inbound:write",
     "memory:read",
     "memory:write",
+    // ADR-0115 §12 (D13) — the retrieval_* tools, one scope per domain.
+    "retrieval:code",
+    "retrieval:project",
+    "retrieval:kb",
+    "retrieval:twin",
     "issues:read",
     "issues:write",
     "workflow:run",
@@ -41,6 +46,11 @@ const VALID_SCOPES: &[&str] = &[
     "git:read",
     "shell:run",
 ];
+
+/// Scopes a fresh install starts with, matching the app's
+/// `DEFAULT_ENABLED_SCOPES` (ADR-0115 §12, D13): code and project retrieval,
+/// which reach only workspace roots the user grants a client.
+const DEFAULT_ENABLED_SCOPES: &[&str] = &["retrieval:code", "retrieval:project"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,7 +66,10 @@ impl Default for ExternalBridgeConfig {
     fn default() -> Self {
         Self {
             revision: 1,
-            enabled_scopes: Vec::new(),
+            enabled_scopes: DEFAULT_ENABLED_SCOPES
+                .iter()
+                .map(|scope| scope.to_string())
+                .collect(),
             port: 47890,
             bind_mode: "loopback".into(),
             auto_start: false,
@@ -520,8 +533,30 @@ mod tests {
     }
 
     #[test]
-    fn default_config_grants_no_scope() {
-        assert!(ExternalBridgeConfig::default().enabled_scopes.is_empty());
+    fn default_config_grants_only_code_and_project_retrieval() {
+        assert_eq!(
+            ExternalBridgeConfig::default().enabled_scopes,
+            vec!["retrieval:code".to_string(), "retrieval:project".to_string()]
+        );
+        // Every default is a scope an update accepts.
+        assert!(validate_scopes(&ExternalBridgeConfig::default().enabled_scopes).is_ok());
+    }
+
+    #[test]
+    fn retrieval_scopes_are_accepted_and_only_code_and_project_are_on_by_default() {
+        let scopes: Vec<String> = [
+            "retrieval:code",
+            "retrieval:project",
+            "retrieval:kb",
+            "retrieval:twin",
+        ]
+        .iter()
+        .map(|scope| scope.to_string())
+        .collect();
+        assert_eq!(validate_scopes(&scopes).unwrap(), scopes);
+        let defaults = ExternalBridgeConfig::default().enabled_scopes;
+        assert!(!defaults.contains(&"retrieval:kb".to_string()));
+        assert!(!defaults.contains(&"retrieval:twin".to_string()));
     }
 
     #[test]

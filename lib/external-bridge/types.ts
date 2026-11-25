@@ -15,8 +15,11 @@ export {
   ALL_BRIDGE_SCOPES,
   DEFAULT_ENABLED_SCOPES,
   DEFAULT_EXTERNAL_BRIDGE_SETTINGS,
+  RETRIEVAL_BRIDGE_DOMAINS,
+  RETRIEVAL_SCOPE_BY_DOMAIN,
   WORKFLOW_MCP_LIFECYCLE_TOOL_NAMES,
 } from "@/types/external-bridge"
+export type { RetrievalBridgeDomain } from "@/types/external-bridge"
 
 import type { BridgeScope } from "@/types/external-bridge"
 import { BROWSER_TOOL_NAMES } from "@cognia/plugin-sdk/api/browser"
@@ -28,6 +31,9 @@ import { WORKSPACE_TOOL_SCOPES } from "./workspace/tool-names"
  */
 export type ScopeCheckResult = { allowed: true } | { allowed: false; reason: string }
 
+/** The most knowledge bases one `retrieval_*` call may name in `knowledgeBaseIds`. */
+export const MAX_RETRIEVAL_KNOWLEDGE_BASE_IDS = 100
+
 /**
  * Map from MCP tool name → required scope. Handlers consult this via
  * `requiredScopeForTool` when invoking the permission gate. Unknown tools
@@ -36,6 +42,7 @@ export type ScopeCheckResult = { allowed: true } | { allowed: false; reason: str
 export const TOOL_TO_SCOPE: Record<string, BridgeScope> = {
   computer_use: "mcp:computer-use",
   // runtime_query takes an entityType arg — handler resolves the scope per call.
+  // retrieval_* reach domains, each with its own scope (`checkRetrievalCall`).
   // v49 — Inbox connectors. Read tools group under `:read`; the send tool
   // is split off so an operator can grant observability without enabling
   // automated replies.

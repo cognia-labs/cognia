@@ -1,21 +1,22 @@
 ---
 title: Overview
-description: A deny-by-default MCP server that exposes Cognia's runtime entities, memory, issues and a gated action surface (desktop driving, inbox connectors, browser, workspace files, shell jobs) to external coding agents — over stdio and a Rust/axum HTTP transport, every call scope-gated and audited.
+description: A deny-by-default MCP server that exposes Cognia's runtime entities, memory, issues, unified retrieval and a gated action surface (desktop driving, inbox connectors, browser, workspace files, shell jobs) to external coding agents — over stdio and a Rust/axum HTTP transport, every call scope-gated and audited.
 ---
 
 # External Bridge
 
-<Status variant="stable">Stable · 23 scopes · stdio + HTTP · Dexie v263</Status>
+<Status variant="stable">Stable · 27 scopes · stdio + HTTP · Dexie v263</Status>
 
 <TLDR>
   External Bridge reverses Cognia's integration flow: instead of Cognia driving Claude Code / Cursor
   as subagents, it lets *those* agents reach Cognia over the **Model Context Protocol**.
   The surface is two-tiered — a **read-only knowledge plane** (`runtime_query` entity inventory, the
-  memory, issue and usage read tools, `cognia://` skill and character resources) and a **gated action
+  memory, issue and usage read tools, the `retrieval_*` tools over code, workspace knowledge, knowledge
+  bases and a twin, `cognia://` skill and character resources) and a **gated action
   plane** (`computer_use`, inbox connectors, orchestration, browser, workspace files, git reads, shell
   jobs). Every tool/resource call passes through `permission-gate.ts:checkScope`
-  against a per-scope whitelist that is **deny-by-default** — a fresh install grants **no** scope
-  (`DEFAULT_ENABLED_SCOPES = []`) — and writes one row to `mcpAuditLog` (capped 10,000 rows or 30 days).
+  against a per-scope whitelist that is **deny-by-default** — a fresh install grants only
+  `retrieval:code` and `retrieval:project`, which reach nothing until a workspace root is granted — and writes one row to `mcpAuditLog` (capped 10,000 rows or 30 days).
   The MCP server skeleton (`mcp-server/server.ts:buildMcpServer`) is transport-agnostic: a Node sidecar
   runs it over **stdio**, and the Tauri Rust side (`src-tauri/src/mcp_server/`, axum) serves the same
   sidecar over **HTTP** with bearer auth. `computer_use` is routed through a dedicated
@@ -24,20 +25,20 @@ description: A deny-by-default MCP server that exposes Cognia's runtime entities
 </TLDR>
 
 <StatGrid>
-  <Stat label="Permission scopes" value="23" hint="0 ON by default (DEFAULT_ENABLED_SCOPES = [])" />
-  <Stat label="MCP tools" value="77" hint="38 core · 23 browser · 16 workspace/git/shell, plus per-deployment workflow tools" />
+  <Stat label="Permission scopes" value="27" hint="2 ON by default: retrieval:code, retrieval:project" />
+  <Stat label="MCP tools" value="82" hint="38 core · 23 browser · 16 workspace/git/shell · 5 retrieval, plus per-deployment workflow tools" />
   <Stat label="URI resources" value="2" hint="cognia://skill|character" />
   <Stat label="Prompts" value="1" hint="cognia-character" />
   <Stat label="Transports" value="2" hint="stdio sidecar · axum HTTP (1 MiB)" />
   <Stat label="Dexie tables" value="1" hint="mcpAuditLog (schema v263)" />
 </StatGrid>
 
-<Callout type="info" title="Code Wiki and RAG tools were removed">
+<Callout type="info" title="Code Wiki and RAG tools were replaced">
   The generated Code Wiki and its `wiki_search`, `wiki_read` and `rag_search` tools, the
   `cognia://wiki/...` resources, the `wiki:*` / `rag:*` scopes and the two guidance prompts are gone
   ([ADR-0115 §12](../../adr/0115-unified-memory-rag-infrastructure)). Scopes stored by an older build are
-  dropped when the settings load. Retrieval over the bridge returns later as a unified `retrieval_*`
-  surface; it is planned, not shipped.
+  dropped when the settings load. Retrieval over the bridge is the unified `retrieval_*` surface
+  ([Knowledge tools](./knowledge-tools)), one scope per domain.
 </Callout>
 
 ## The asymmetry it closes
@@ -113,16 +114,18 @@ at the scope level so an operator can grant introspection without ever enabling 
 ```
 lib/external-bridge/
   types.ts              # BridgeScope re-exports + TOOL_TO_SCOPE + RUNTIME_ENTITY_TO_SCOPE
-  permission-gate.ts    # checkScope + 2 per-entrypoint wrappers (the only source of truth)
+  permission-gate.ts    # checkScope + 3 per-entrypoint wrappers (the only source of truth)
   audit-log.ts          # recordCall → mcpAuditLog (swallows Dexie failures)
   token.ts              # 32-byte hex bearer + constant-time compare + Bearer header parse
   tauri-control.ts      # 4 IPC wrappers for the Rust HTTP lifecycle
   mcp-server/
-    server.ts           # buildMcpServer — registers 77 tools + 2 resources + 1 prompt
+    server.ts           # buildMcpServer — registers 82 tools + 2 resources + 1 prompt
+    retrieval-tools.ts  # the 5 retrieval_* tools, gated per domain
     transport-stdio.ts  # createStdioTransport (SDK StdioServerTransport)
     standalone-entry.ts # node CLI; COGNIA_BRIDGED selects bridged vs standalone settings
   handlers/
     runtime.ts resources.ts memory.ts issues.ts usage.ts    # knowledge plane
+    retrieval.ts                                            # grants → retrieval selection
     computer-use.ts connectors.ts orchestration.ts          # action plane
     scheduling.ts spawn-task.ts inbound.ts workflow.ts
     browser.ts workspace.ts
@@ -137,8 +140,8 @@ components/settings/external-bridge/   # the Settings surface
 ## Module map
 
 <Cards>
-  <Card title="Permission model" href="./permission-model" description="The 23 scopes, deny-by-default whitelist (none on by default), checkScope + the two per-entrypoint wrappers, soft vs hard resource gating." />
-  <Card title="MCP server" href="./mcp-server" description="buildMcpServer: the runWithGate envelope, how 77 tools / 2 resources / 1 prompt are registered, the SDK capabilities." />
+  <Card title="Permission model" href="./permission-model" description="The 27 scopes, deny-by-default whitelist (only code and project retrieval on by default), checkScope + the three per-entrypoint wrappers, soft vs hard resource gating." />
+  <Card title="MCP server" href="./mcp-server" description="buildMcpServer: the runWithGate envelope, how 82 tools / 2 resources / 1 prompt are registered, the SDK capabilities." />
   <Card title="Knowledge tools" href="./knowledge-tools" description="runtime_query list/get with field omission, the cognia://skill and cognia://character resources, and where the other read tools live." />
   <Card title="Action tools" href="./action-tools" description="computer_use over the automation_proxy side-channel, and the six inbox connector tools (read + send_message)." />
   <Card title="Transports" href="./transports" description="stdio sidecar + standalone-entry, the Rust/axum HTTP server, the long-lived serial sidecar, automation_proxy, tauri-control." />

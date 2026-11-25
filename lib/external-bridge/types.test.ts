@@ -10,6 +10,8 @@ import {
   ALL_BRIDGE_SCOPES,
   DEFAULT_ENABLED_SCOPES,
   DEFAULT_EXTERNAL_BRIDGE_SETTINGS,
+  RETRIEVAL_BRIDGE_DOMAINS,
+  RETRIEVAL_SCOPE_BY_DOMAIN,
   RUNTIME_ENTITY_TO_SCOPE,
   TOOL_TO_SCOPE,
   WORKFLOW_MCP_LIFECYCLE_TOOL_NAMES,
@@ -23,8 +25,16 @@ describe("external-bridge types", () => {
     }
   })
 
-  it("DEFAULT_ENABLED_SCOPES grants nothing", () => {
-    expect(DEFAULT_ENABLED_SCOPES).toEqual([])
+  it("DEFAULT_ENABLED_SCOPES opens only code and project retrieval (ADR-0115 §12, D13)", () => {
+    expect(DEFAULT_ENABLED_SCOPES).toEqual(["retrieval:code", "retrieval:project"])
+  })
+
+  it("names one scope per retrieval domain, each a known scope", () => {
+    expect(RETRIEVAL_BRIDGE_DOMAINS).toEqual(["code", "project", "kb", "twin"])
+    for (const domain of RETRIEVAL_BRIDGE_DOMAINS) {
+      expect(RETRIEVAL_SCOPE_BY_DOMAIN[domain]).toBe(`retrieval:${domain}`)
+      expect(ALL_BRIDGE_SCOPES).toContain(RETRIEVAL_SCOPE_BY_DOMAIN[domain])
+    }
   })
 
   it("keeps no Code Wiki or RAG scope (ADR-0115 §12)", () => {

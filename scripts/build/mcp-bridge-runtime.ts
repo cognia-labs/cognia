@@ -27,6 +27,8 @@ export const spawnTask = (input: unknown) => rendererCall("spawn_task", input)
 export const browserTool = (input: unknown) => rendererCall("browser_tool", input)
 // ADR-0203: workspace / git / shell tools run in the renderer (grants, consent, host fs/git/jobs).
 export const workspaceTool = (input: unknown) => rendererCall("workspace_tool", input)
+// ADR-0115 §12: retrieval_* run in the renderer (grants, knowledge ACLs, the Code Graph sidecar).
+export const retrievalTool = (input: unknown) => rendererCall("retrieval_tool", input)
 
 export const usageQuery = (...args: unknown[]) => hostCall("usageQuery", ...args)
 export const sessionHealth = (...args: unknown[]) => hostCall("sessionHealth", ...args)

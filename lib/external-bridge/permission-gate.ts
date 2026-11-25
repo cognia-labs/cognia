@@ -6,12 +6,22 @@
  * whitelist (sourced from `AppSettings.externalBridge.enabledScopes`).
  *
  * The whitelist is the **only** source of truth for "what the bridge can
- * see". Default-OFF is enforced by `DEFAULT_ENABLED_SCOPES` being empty:
- * every scope requires an explicit toggle in Settings.
+ * see". `DEFAULT_ENABLED_SCOPES` holds only `retrieval:code` and
+ * `retrieval:project`, which reach nothing until the user grants a workspace
+ * root to a client; every other scope requires an explicit toggle in Settings.
  */
 
-import type { BridgeScope, ExternalBridgeSettings } from "@/types/external-bridge"
-import { RUNTIME_ENTITY_TO_SCOPE, TOOL_TO_SCOPE, type ScopeCheckResult } from "./types"
+import type {
+  BridgeScope,
+  ExternalBridgeSettings,
+  RetrievalBridgeDomain,
+} from "@/types/external-bridge"
+import {
+  RETRIEVAL_SCOPE_BY_DOMAIN,
+  RUNTIME_ENTITY_TO_SCOPE,
+  TOOL_TO_SCOPE,
+  type ScopeCheckResult,
+} from "./types"
 
 /**
  * Check whether the caller is allowed to invoke a scope right now.
@@ -82,4 +92,46 @@ export function checkRuntimeCall(
     return { allowed: false, reason: `unknown runtime entity '${entityType}'` }
   }
   return checkScope(settings, scope)
+}
+
+/** The domains a `retrieval_*` call asked for, split by this caller's scopes. */
+export interface RetrievalScopeCheck {
+  granted: RetrievalBridgeDomain[]
+  notGranted: RetrievalBridgeDomain[]
+  /** Allowed when at least one requested domain is granted; otherwise the first refusal. */
+  check: ScopeCheckResult
+  /** The scope the audit row records: the first granted domain's, else the first requested one's. */
+  scope: BridgeScope
+}
+
+/**
+ * Check a `retrieval_*` call by the domains it reaches (ADR-0115 §12, D27): a
+ * call proceeds with the domains its scopes open and reports the rest; it is
+ * refused only when none of them is open. `domains` must not be empty.
+ */
+export function checkRetrievalCall(
+  settings: ExternalBridgeSettings | undefined,
+  domains: readonly RetrievalBridgeDomain[]
+): RetrievalScopeCheck {
+  const granted: RetrievalBridgeDomain[] = []
+  const notGranted: RetrievalBridgeDomain[] = []
+  let refusal: ScopeCheckResult | undefined
+  for (const domain of domains) {
+    const check = checkScope(settings, RETRIEVAL_SCOPE_BY_DOMAIN[domain])
+    if (check.allowed) granted.push(domain)
+    else {
+      notGranted.push(domain)
+      refusal ??= check
+    }
+  }
+  const first = granted[0] ?? domains[0]!
+  return {
+    granted,
+    notGranted,
+    check:
+      granted.length > 0
+        ? { allowed: true }
+        : (refusal ?? { allowed: false, reason: "no retrieval domain requested" }),
+    scope: RETRIEVAL_SCOPE_BY_DOMAIN[first],
+  }
 }

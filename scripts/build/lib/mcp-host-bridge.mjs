@@ -21,6 +21,7 @@ const HOST_BRIDGED_IMPORTS = new Set([
   "../handlers/issues",
   "../handlers/browser",
   "../handlers/workspace",
+  "../handlers/retrieval",
 ])
 
 const FORBIDDEN_OUTPUT_INPUTS = [

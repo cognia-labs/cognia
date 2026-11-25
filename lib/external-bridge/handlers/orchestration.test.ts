@@ -63,6 +63,11 @@ jest.mock("./workspace", () => ({
   workspaceToolCore: (...a: unknown[]) => workspaceToolCoreMock(...a),
 }))
 
+const retrievalToolCoreMock = jest.fn()
+jest.mock("./retrieval", () => ({
+  retrievalToolCore: (...a: unknown[]) => retrievalToolCoreMock(...a),
+}))
+
 const workflowListDeploymentsCoreMock = jest.fn()
 const usageHandlerMock = jest.fn()
 const issueHandlerMock = jest.fn()
@@ -833,5 +838,24 @@ describe("runOrchestrationExec — workspace_tool", () => {
       roots: [],
     })
     expect(workspaceToolCoreMock).toHaveBeenCalledWith(input)
+  })
+})
+
+describe("runOrchestrationExec — retrieval_tool", () => {
+  it("dispatches to the renderer retrieval core", async () => {
+    retrievalToolCoreMock.mockResolvedValueOnce({ ok: true, hits: [], degraded: [] })
+    const input = {
+      caller: "mcp:c",
+      tool: "retrieval_search",
+      args: { query: "q" },
+      granted: ["code"],
+      notGranted: ["twin"],
+    }
+    await expect(runOrchestrationExec("retrieval_tool", input)).resolves.toEqual({
+      ok: true,
+      hits: [],
+      degraded: [],
+    })
+    expect(retrievalToolCoreMock).toHaveBeenCalledWith(input)
   })
 })

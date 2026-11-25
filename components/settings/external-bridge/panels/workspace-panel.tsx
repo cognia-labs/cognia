@@ -3,8 +3,9 @@
 /**
  * Settings → External Bridge → Workspace access (ADR-0203).
  *
- * The `workspace:*`, `git:read` and `shell:run` scopes say WHAT an external
- * client may do; this panel says WHERE — which workspace roots each client may
+ * The `workspace:*`, `git:read`, `shell:run`, `retrieval:code` and
+ * `retrieval:project` scopes say WHAT an external client may do; this panel
+ * says WHERE — which workspace roots each client may
  * address. Grants are per caller (the stdio transport, and each HTTP client
  * credential) and name roots by their stable id, so renaming or moving a
  * workspace never silently widens a grant. With no grant a client reaches
@@ -29,10 +30,18 @@ import {
   useActiveHostSupportsFeature,
   useRemoteHostStore,
 } from "@/stores/remote-host/remote-host-store"
-import type { ExternalBridgeSettings } from "@/types/external-bridge"
+import {
+  RETRIEVAL_SCOPE_BY_DOMAIN,
+  type BridgeScope,
+  type ExternalBridgeSettings,
+} from "@/types/external-bridge"
 
-/** The scopes a root grant is useful for. */
-export const WORKSPACE_SCOPES = [...new Set(Object.values(WORKSPACE_TOOL_SCOPES))]
+/** The scopes a root grant is useful for: the code and project retrieval domains follow it too. */
+export const WORKSPACE_SCOPES: BridgeScope[] = [
+  ...new Set(Object.values(WORKSPACE_TOOL_SCOPES)),
+  RETRIEVAL_SCOPE_BY_DOMAIN.code,
+  RETRIEVAL_SCOPE_BY_DOMAIN.project,
+]
 
 export interface BridgeCaller {
   id: string

@@ -23,7 +23,7 @@ describe("BridgeScopesPanel", () => {
   it("renders every declared scope", () => {
     setup()
 
-    expect(ALL_BRIDGE_SCOPES.length).toBe(23)
+    expect(ALL_BRIDGE_SCOPES.length).toBe(27)
     for (const scope of ALL_BRIDGE_SCOPES) {
       expect(screen.getByTestId(`bridge-scope-row-${scope}`)).toBeInTheDocument()
     }
@@ -35,6 +35,7 @@ describe("BridgeScopesPanel", () => {
     expect(screen.getByTestId("bridge-scope-group-runtime")).toBeInTheDocument()
     expect(screen.getByTestId("bridge-scope-group-memory")).toBeInTheDocument()
     expect(screen.getByTestId("bridge-scope-group-workflow")).toBeInTheDocument()
+    expect(screen.getByTestId("bridge-scope-group-retrieval")).toBeInTheDocument()
   })
 
   it("grants a scope", () => {

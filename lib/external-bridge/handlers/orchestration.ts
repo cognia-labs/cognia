@@ -708,6 +708,10 @@ export async function runOrchestrationExec(
       return (await import("./workspace")).workspaceToolCore(
         args as unknown as import("./workspace").WorkspaceToolInput
       )
+    case "retrieval_tool":
+      return (await import("./retrieval")).retrievalToolCore(
+        args as unknown as import("./retrieval").RetrievalToolInput
+      )
     case "schedule_task":
       return (await import("./scheduling")).scheduleTaskCore(
         args as unknown as import("./scheduling").ScheduleTaskInput
