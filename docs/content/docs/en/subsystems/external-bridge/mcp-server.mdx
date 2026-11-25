@@ -1,6 +1,6 @@
 ---
 title: MCP server
-description: buildMcpServer — the transport-agnostic SDK skeleton that registers 82 tools (plus per-deployment workflow tools), 2 resource families, and 1 prompt, each wrapped in the gate→record→run→envelope pipeline (runWithGate).
+description: buildMcpServer — the transport-agnostic SDK skeleton that registers 104 tools (plus per-deployment workflow tools), 2 resource families, and 1 prompt, each wrapped in the gate→record→run→envelope pipeline (runWithGate).
 ---
 
 # MCP server
@@ -49,7 +49,7 @@ low-level `resources/*` handlers. `SettingsGetter` is `() => Promise<ExternalBri
 
 ## The registered surface
 
-82 tools are registered statically; every deployed workflow adds one more, typed from its input schema
+104 tools are registered statically; every deployed workflow adds one more, typed from its input schema
 (`registerDynamicWorkflowTool`). Registrars that own several tools are grouped in one row.
 
 | Kind | Name | Required scope | Registrar |
@@ -69,7 +69,7 @@ low-level `resources/*` handlers. `SettingsGetter` is `() => Promise<ExternalBri
 | tool ×3 | `issues_create` · `issues_update` · `issues_comment` | `issues:write` | `registerIssuesTools` |
 | tool ×3 | `usage_query` · `session_health` · `optimization_findings` | `usage:read` | `registerUsageTools` |
 | tool ×4 | `workflow_list` · `workflow_status` · `workflow_events` · `workflow_cancel` | `workflow:run` | `registerWorkflowLifecycleTools` |
-| tool ×23 | `browser_*` (one per `BROWSER_TOOL_NAMES` entry) | `browser:control` | `registerBrowserTools` |
+| tool ×45 | `browser_*` (one per `BROWSER_TOOL_NAMES` entry) | `browser:control` | `registerBrowserTools` |
 | tool ×4 | `workspace_roots` · `workspace_list` · `workspace_read` · `workspace_search` | `workspace:read` | `registerWorkspaceTools` |
 | tool ×4 | `workspace_write` · `workspace_edit` · `workspace_move` · `workspace_delete` | `workspace:write` | `registerWorkspaceTools` |
 | tool ×4 | `git_status` · `git_diff` · `git_log` · `git_show` | `git:read` | `registerWorkspaceTools` |
@@ -80,7 +80,7 @@ low-level `resources/*` handlers. `SettingsGetter` is `() => Promise<ExternalBri
 | prompt | `cognia-character` | `runtime:characters` (at `prompts/get`) | `registerPrompts` |
 
 The counts add up to 38 core tools (`TOOL_TO_SCOPE` in `types.ts`, minus the browser and workspace spreads) +
-23 browser tools + 16 workspace tools + 5 retrieval tools = 82. The retrieval tools are not in
+45 browser tools + 16 workspace tools + 5 retrieval tools = 104. The retrieval tools are not in
 `TOOL_TO_SCOPE`: each call needs one `retrieval:<domain>` scope per domain it reaches
 (`checkRetrievalCall`).
 

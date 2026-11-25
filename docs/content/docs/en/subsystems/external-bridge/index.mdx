@@ -26,7 +26,7 @@ description: A deny-by-default MCP server that exposes Cognia's runtime entities
 
 <StatGrid>
   <Stat label="Permission scopes" value="27" hint="2 ON by default: retrieval:code, retrieval:project" />
-  <Stat label="MCP tools" value="82" hint="38 core · 23 browser · 16 workspace/git/shell · 5 retrieval, plus per-deployment workflow tools" />
+  <Stat label="MCP tools" value="104" hint="38 core · 45 browser · 16 workspace/git/shell · 5 retrieval, plus per-deployment workflow tools" />
   <Stat label="URI resources" value="2" hint="cognia://skill|character" />
   <Stat label="Prompts" value="1" hint="cognia-character" />
   <Stat label="Transports" value="2" hint="stdio sidecar · axum HTTP (1 MiB)" />
@@ -82,7 +82,7 @@ flowchart TB
   subgraph Action["Action plane (opt-in)"]
     CU["computer_use<br/>→ automation_proxy"]
     Conn["connectors_* (6)<br/>→ runConnectorDigestTurn"]
-    Other["orchestration · browser_* (23)<br/>workspace / git / shell (16)"]
+    Other["orchestration · browser_* (45)<br/>workspace / git / shell (16)"]
   end
 
   subgraph Store["Dexie v263 + sources"]
@@ -119,7 +119,7 @@ lib/external-bridge/
   token.ts              # 32-byte hex bearer + constant-time compare + Bearer header parse
   tauri-control.ts      # 4 IPC wrappers for the Rust HTTP lifecycle
   mcp-server/
-    server.ts           # buildMcpServer — registers 82 tools + 2 resources + 1 prompt
+    server.ts           # buildMcpServer — registers 104 tools + 2 resources + 1 prompt
     retrieval-tools.ts  # the 5 retrieval_* tools, gated per domain
     transport-stdio.ts  # createStdioTransport (SDK StdioServerTransport)
     standalone-entry.ts # node CLI; COGNIA_BRIDGED selects bridged vs standalone settings
@@ -141,7 +141,7 @@ components/settings/external-bridge/   # the Settings surface
 
 <Cards>
   <Card title="Permission model" href="./permission-model" description="The 27 scopes, deny-by-default whitelist (only code and project retrieval on by default), checkScope + the three per-entrypoint wrappers, soft vs hard resource gating." />
-  <Card title="MCP server" href="./mcp-server" description="buildMcpServer: the runWithGate envelope, how 82 tools / 2 resources / 1 prompt are registered, the SDK capabilities." />
+  <Card title="MCP server" href="./mcp-server" description="buildMcpServer: the runWithGate envelope, how 104 tools / 2 resources / 1 prompt are registered, the SDK capabilities." />
   <Card title="Knowledge tools" href="./knowledge-tools" description="runtime_query list/get with field omission, the cognia://skill and cognia://character resources, and where the other read tools live." />
   <Card title="Action tools" href="./action-tools" description="computer_use over the automation_proxy side-channel, and the six inbox connector tools (read + send_message)." />
   <Card title="Transports" href="./transports" description="stdio sidecar + standalone-entry, the Rust/axum HTTP server, the long-lived serial sidecar, automation_proxy, tauri-control." />

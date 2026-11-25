@@ -1,6 +1,6 @@
 ---
 title: MCP 服务器
-description: buildMcpServer —— 与传输无关的 SDK 骨架，注册 82 个工具（外加按部署生成的工作流工具）、2 个资源族、1 个 prompt，每个都经过门控→记录→执行→封装流程（runWithGate）。
+description: buildMcpServer —— 与传输无关的 SDK 骨架，注册 104 个工具（外加按部署生成的工作流工具）、2 个资源族、1 个 prompt，每个都经过门控→记录→执行→封装流程（runWithGate）。
 ---
 
 # MCP 服务器
@@ -46,7 +46,7 @@ sidecar 如何从 `COGNIA_BRIDGE_SETTINGS` 解析它见 [传输](./transports)�
 
 ## 注册的表面
 
-静态注册 82 个工具；每个已部署的工作流再按其输入 schema 增加一个带类型的工具（`registerDynamicWorkflowTool`）。拥有多个工具的注册器合并为一行。
+静态注册 104 个工具；每个已部署的工作流再按其输入 schema 增加一个带类型的工具（`registerDynamicWorkflowTool`）。拥有多个工具的注册器合并为一行。
 
 | 类型 | 名称 | 所需 scope | 注册器 |
 | --- | --- | --- | --- |
@@ -65,7 +65,7 @@ sidecar 如何从 `COGNIA_BRIDGE_SETTINGS` 解析它见 [传输](./transports)�
 | tool ×3 | `issues_create` · `issues_update` · `issues_comment` | `issues:write` | `registerIssuesTools` |
 | tool ×3 | `usage_query` · `session_health` · `optimization_findings` | `usage:read` | `registerUsageTools` |
 | tool ×4 | `workflow_list` · `workflow_status` · `workflow_events` · `workflow_cancel` | `workflow:run` | `registerWorkflowLifecycleTools` |
-| tool ×23 | `browser_*`（`BROWSER_TOOL_NAMES` 的每一项） | `browser:control` | `registerBrowserTools` |
+| tool ×45 | `browser_*`（`BROWSER_TOOL_NAMES` 的每一项） | `browser:control` | `registerBrowserTools` |
 | tool ×4 | `workspace_roots` · `workspace_list` · `workspace_read` · `workspace_search` | `workspace:read` | `registerWorkspaceTools` |
 | tool ×4 | `workspace_write` · `workspace_edit` · `workspace_move` · `workspace_delete` | `workspace:write` | `registerWorkspaceTools` |
 | tool ×4 | `git_status` · `git_diff` · `git_log` · `git_show` | `git:read` | `registerWorkspaceTools` |
@@ -75,7 +75,7 @@ sidecar 如何从 `COGNIA_BRIDGE_SETTINGS` 解析它见 [传输](./transports)�
 | resource | `cognia://character/{id}` | `runtime:characters` | `registerCharacterResource` |
 | prompt | `cognia-character` | `runtime:characters`（在 `prompts/get` 时） | `registerPrompts` |
 
-数量合计：38 个核心工具（`types.ts` 里的 `TOOL_TO_SCOPE`，不含浏览器与工作区展开项）+ 23 个浏览器工具 + 16 个工作区工具 + 5 个检索工具 = 82。检索工具不在 `TOOL_TO_SCOPE` 里：每次调用对其触及的每个域各需一个 `retrieval:<domain>` scope（`checkRetrievalCall`）。
+数量合计：38 个核心工具（`types.ts` 里的 `TOOL_TO_SCOPE`，不含浏览器与工作区展开项）+ 45 个浏览器工具 + 16 个工作区工具 + 5 个检索工具 = 104。检索工具不在 `TOOL_TO_SCOPE` 里：每次调用对其触及的每个域各需一个 `retrieval:<domain>` scope（`checkRetrievalCall`）。
 
 ### 工具注解编码了"面"
 

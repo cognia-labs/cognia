@@ -22,7 +22,7 @@ description: 一个默认拒绝的 MCP 服务器，把 Cognia 的运行时实体
 
 <StatGrid>
   <Stat label="权限 scope" value="27" hint="默认开启 2 个：retrieval:code、retrieval:project" />
-  <Stat label="MCP 工具" value="82" hint="38 核心 · 23 浏览器 · 16 工作区/git/shell · 5 检索，另有按部署生成的工作流工具" />
+  <Stat label="MCP 工具" value="104" hint="38 核心 · 45 浏览器 · 16 工作区/git/shell · 5 检索，另有按部署生成的工作流工具" />
   <Stat label="URI 资源" value="2" hint="cognia://skill|character" />
   <Stat label="Prompt" value="1" hint="cognia-character" />
   <Stat label="传输方式" value="2" hint="stdio sidecar · axum HTTP（1 MiB）" />
@@ -72,7 +72,7 @@ flowchart TB
   subgraph Action["动作面（按需启用）"]
     CU["computer_use<br/>→ automation_proxy"]
     Conn["connectors_* (6)<br/>→ runConnectorDigestTurn"]
-    Other["编排 · browser_* (23)<br/>workspace / git / shell (16)"]
+    Other["编排 · browser_* (45)<br/>workspace / git / shell (16)"]
   end
 
   subgraph Store["Dexie v263 + 数据源"]
@@ -106,7 +106,7 @@ lib/external-bridge/
   token.ts              # 32 字节十六进制 bearer + 常量时间比较 + Bearer 头解析
   tauri-control.ts      # Rust HTTP 生命周期的 4 个 IPC 包装器
   mcp-server/
-    server.ts           # buildMcpServer —— 注册 82 工具 + 2 资源 + 1 prompt
+    server.ts           # buildMcpServer —— 注册 104 工具 + 2 资源 + 1 prompt
     retrieval-tools.ts  # 5 个 retrieval_* 工具，按检索域鉴权
     transport-stdio.ts  # createStdioTransport（SDK StdioServerTransport）
     standalone-entry.ts # node CLI；COGNIA_BRIDGED 选择 bridged vs standalone 设置源
@@ -128,7 +128,7 @@ components/settings/external-bridge/   # 设置面
 
 <Cards>
   <Card title="权限模型" href="./permission-model" description="27 个 scope、默认拒绝白名单（默认只开代码检索和项目检索）、checkScope + 三个按入口的包装器、资源的软/硬鉴权。" />
-  <Card title="MCP 服务器" href="./mcp-server" description="buildMcpServer：runWithGate 封装、82 工具 / 2 资源 / 1 prompt 如何注册、SDK capabilities。" />
+  <Card title="MCP 服务器" href="./mcp-server" description="buildMcpServer：runWithGate 封装、104 工具 / 2 资源 / 1 prompt 如何注册、SDK capabilities。" />
   <Card title="知识工具" href="./knowledge-tools" description="runtime_query list/get 与字段省略、cognia://skill 与 cognia://character 资源，以及其余读取工具所在位置。" />
   <Card title="动作工具" href="./action-tools" description="computer_use 经 automation_proxy 旁路，以及六个收件箱连接器工具（read + send_message）。" />
   <Card title="传输" href="./transports" description="stdio sidecar + standalone-entry、Rust/axum HTTP 服务器、长驻串行 sidecar、automation_proxy、tauri-control。" />
