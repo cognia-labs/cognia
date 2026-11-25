@@ -18,9 +18,9 @@ import type { KnowledgeReadingSettings } from "@cognia/agent-config-types"
 import { PROJECT_KNOWLEDGE_SOURCE_FORMATS } from "@/lib/project-knowledge/ingest/ingest-file"
 import {
   createKnowledgeReader,
-  KnowledgeReadingError,
   type KnowledgeReader,
 } from "@/lib/knowledge-base/runtime/progressive-reading"
+import { RetrievalReadingError } from "@cognia/rag/reading-errors"
 import {
   getKnowledgeReaderForSession,
   getKnowledgeAccessForSession,
@@ -46,15 +46,15 @@ export function createProjectAPI(
   const projectReaders = new Map<string, { reader: KnowledgeReader; settingsKey: string }>()
   const knowledgeReader = (scope: PluginKnowledgeScope): KnowledgeReader => {
     if (options.isInvocationActive && !options.isInvocationActive()) {
-      throw new KnowledgeReadingError("session_scope_unavailable")
+      throw new RetrievalReadingError("session_scope_unavailable")
     }
     if (!hasApiOrGuardPermission(pluginId, "project:read")) {
-      throw new KnowledgeReadingError("permission_denied")
+      throw new RetrievalReadingError("permission_denied")
     }
-    if (!scope || typeof scope !== "object") throw new KnowledgeReadingError("invalid_arguments")
+    if (!scope || typeof scope !== "object") throw new RetrievalReadingError("invalid_arguments")
     if (scope.kind === "agent") {
       if (!hasApiOrGuardPermission(pluginId, "knowledge:read")) {
-        throw new KnowledgeReadingError("permission_denied")
+        throw new RetrievalReadingError("permission_denied")
       }
       // The host binds scope, ACL identity, revisions and budget during a real
       // run. A session id is an address, never authority to select libraries.
@@ -63,22 +63,22 @@ export function createProjectAPI(
         !options.knowledgeSessionId ||
         scope.sessionId !== options.knowledgeSessionId
       ) {
-        throw new KnowledgeReadingError("session_scope_unavailable")
+        throw new RetrievalReadingError("session_scope_unavailable")
       }
       const reader = options.knowledgeReader
       if (!reader || getKnowledgeReaderForSession(options.knowledgeSessionId) !== reader) {
-        throw new KnowledgeReadingError("session_reader_unavailable")
+        throw new RetrievalReadingError("session_reader_unavailable")
       }
       return reader
     }
     if (scope.kind !== "project" || typeof scope.projectId !== "string" || !scope.projectId) {
-      throw new KnowledgeReadingError("invalid_arguments")
+      throw new RetrievalReadingError("invalid_arguments")
     }
     const projectId = scope.projectId
-    if (options.allowProjectReading === false) throw new KnowledgeReadingError("source_unavailable")
+    if (options.allowProjectReading === false) throw new RetrievalReadingError("source_unavailable")
     const knowledgeBaseId = `project:${projectId}`
     if (!useProjectStore.getState().projects.some((project) => project.id === projectId)) {
-      throw new KnowledgeReadingError("source_unavailable")
+      throw new RetrievalReadingError("source_unavailable")
     }
     const settings = { enabled: true, ...options.getReadingSettings?.() }
     const settingsKey = JSON.stringify(settings)
@@ -246,7 +246,7 @@ export function createProjectAPI(
         typeof file.content !== "string" ||
         (file.embeddableContent !== undefined && typeof file.embeddableContent !== "string")
       ) {
-        throw new KnowledgeReadingError("invalid_arguments")
+        throw new RetrievalReadingError("invalid_arguments")
       }
 
       // Infer type from extension if not provided
@@ -294,13 +294,13 @@ export function createProjectAPI(
 
     updateKnowledgeFile: async (projectId: string, fileId: string, content: string) => {
       const store = useProjectStore.getState()
-      if (typeof content !== "string") throw new KnowledgeReadingError("invalid_arguments")
+      if (typeof content !== "string") throw new RetrievalReadingError("invalid_arguments")
       if (
         !store.projects
           .find((project) => project.id === projectId)
           ?.knowledgeBase.some((file) => file.id === fileId)
       ) {
-        throw new KnowledgeReadingError("source_unavailable")
+        throw new RetrievalReadingError("source_unavailable")
       }
       store.updateKnowledgeFile(projectId, fileId, content)
       logger.info(`Updated knowledge file ${fileId} in project ${projectId}`)
@@ -444,9 +444,9 @@ export function createInvocationProjectAPI(
         if (typeof member !== "function") return member
         return (...args: unknown[]) => {
           const error = !invocationActive()
-            ? new KnowledgeReadingError("session_scope_unavailable")
+            ? new RetrievalReadingError("session_scope_unavailable")
             : !local && !documentReads.has(String(property))
-              ? new KnowledgeReadingError("source_unavailable")
+              ? new RetrievalReadingError("source_unavailable")
               : null
           if (error) {
             if (documentReads.has(String(property))) return Promise.reject(error)

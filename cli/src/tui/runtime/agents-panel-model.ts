@@ -277,7 +277,7 @@ const ACTIVITY_BUCKETS: Array<{
   phrase: (n: number) => string
 }> = [
   {
-    names: new Set(["grep", "search", "content_search", "glob", "find", "codegraph_search"]),
+    names: new Set(["grep", "search", "content_search", "glob", "find", "retrieval_search"]),
     phrase: (n) => `searching for ${n} pattern${n === 1 ? "" : "s"}`,
   },
   {

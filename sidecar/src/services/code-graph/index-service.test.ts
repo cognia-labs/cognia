@@ -25,9 +25,17 @@ test("explicit indexing workers are lazy, shared across sessions and preserve qu
     assert.equal(workers.length, 0)
     await Promise.all([first.ensureIndexed(), second.ensureIndexed()])
     assert.equal(workers.length, 2, "sessions share the same two threads")
-    const format = first.search("format").find((n) => n.name === "format")!
+    const format = first
+      .search("format")
+      .map((h) => h.node)
+      .find((n) => n.name === "format")!
     assert.ok(first.callers(format.id).some((row) => row.node?.name === "run"))
-    assert.ok(second.search("other").some((n) => n.name === "other"))
+    assert.ok(
+      second
+        .search("other")
+        .map((h) => h.node)
+        .some((n) => n.name === "other")
+    )
     first.dispose()
     assert.ok(second.search("other").length)
   } finally {
@@ -61,7 +69,7 @@ for (const [runtime, executable] of [
       const observe=()=>created++;process.on("worker",observe);
       const serial=createIndexService({root,dbPath:":memory:",extractionWorkers:0,now:()=>clock});
       const parallel=createIndexService({root,dbPath:":memory:",extractionWorkers:2,now:()=>clock});
-      const snapshot=svc=>({status:normalize(svc.status()),files:normalize(svc.files()),queries:["first","second","View","rust_fn","python_fn","changed"].map(q=>svc.search(q).map(n=>({node:normalize(n),snippet:svc.snippetFor(n),calls:normalize(svc.callees(n.id)),callers:normalize(svc.callers(n.id))})))});
+      const snapshot=svc=>({status:normalize(svc.status()),files:normalize(svc.files()),queries:["first","second","View","rust_fn","python_fn","changed"].map(q=>svc.search(q).map((h) => h.node).map(n=>({node:normalize(n),snippet:svc.snippetFor(n),calls:normalize(svc.callees(n.id)),callers:normalize(svc.callers(n.id))})))});
       try {
         await serial.ensureIndexed();assert.equal(created,0);
         await parallel.ensureIndexed();assert.equal(created,2);assert.deepEqual(snapshot(parallel),snapshot(serial));
@@ -141,7 +149,10 @@ test("unchanged callers rebind after an indexed definition moves", async () => {
   let index = createIndexService({ root, now: () => now })
   try {
     await index.ensureIndexed()
-    const old = index.search("target").find((node) => node.name === "target")!
+    const old = index
+      .search("target")
+      .map((h) => h.node)
+      .find((node) => node.name === "target")!
     assert.deepEqual(
       index.callers(old.id).map((row) => row.node?.name),
       ["caller"]
@@ -160,7 +171,10 @@ test("unchanged callers rebind after an indexed definition moves", async () => {
     await fsp.writeFile(path.join(root, "a.ts"), "// move\nexport function target() { return 1 }\n")
     now += 2000
     await index.syncStale()
-    const current = index.search("target").find((node) => node.name === "target")!
+    const current = index
+      .search("target")
+      .map((h) => h.node)
+      .find((node) => node.name === "target")!
     assert.notEqual(current.id, old.id)
     assert.deepEqual(
       index.callers(current.id).map((row) => row.node?.name),
@@ -197,7 +211,10 @@ test("watcher updates preserve ignore and symlink admission and react to ignore 
     await waitForSync(
       () =>
         index.files().some((file) => file.path === "visible.ts") &&
-        index.search("visibleAfter").some((node) => node.name === "visibleAfter")
+        index
+          .search("visibleAfter")
+          .map((h) => h.node)
+          .some((node) => node.name === "visibleAfter")
     )
     assert.deepEqual(
       index.files().map((file) => file.path),
@@ -220,13 +237,13 @@ test("snippets never combine indexed locations with a different file generation"
   const index = createIndexService({ root, dbPath: ":memory:", now: () => 1000 })
   try {
     await index.ensureIndexed()
-    const old = index.search("oldSymbol")[0]!
+    const old = index.search("oldSymbol")[0]!.node
     await fsp.writeFile(path.join(root, "a.ts"), "export function replacement() {}\n")
     assert.equal(index.snippetFor(old), "")
     assert.match(index.stalenessBanner(), /pending/)
     await index.syncStale()
     assert.equal(index.search("oldSymbol").length, 0)
-    assert.match(index.snippetFor(index.search("replacement")[0]), /replacement/)
+    assert.match(index.snippetFor(index.search("replacement")[0]!.node), /replacement/)
   } finally {
     index.dispose()
     await fsp.rm(root, { recursive: true, force: true })
@@ -250,23 +267,24 @@ test("files that grow past the index limit no longer expose stale symbols", asyn
   }
 })
 
-test("ensureIndexed builds the graph; status/search/context/callers work", async () => {
+test("ensureIndexed builds the graph; status/search/callers work", async () => {
   const root = await tmpRepo({
     "src/fmt.ts": `export function format(s: string): string { return s.trim(); }\n`,
     "src/app.ts": `import { format } from "./fmt";\nexport function run(x: string) { return format(x); }\n`,
-    "README.md": "# ignored\n",
+    "README.md": "# Formatting\n\nHow run formats its input.\n",
   })
   const svc = createIndexService({ root, dbPath: ":memory:" })
   try {
     await svc.ensureIndexed()
     const st = svc.status()
     assert.equal(st.indexed, true)
-    assert.equal(st.fileCount, 2) // only .ts files, not README.md
-    assert.ok(st.nodeCount >= 2)
+    assert.equal(st.fileCount, 3) // the .ts files and README.md
+    assert.ok(st.nodeCount >= 3)
     assert.equal(st.languages.typescript, 2)
+    assert.equal(st.languages.markdown, 1)
 
     // search finds format
-    const hits = svc.search("format")
+    const hits = svc.search("format").map((h) => h.node)
     const fmt = hits.find((h) => h.name === "format")
     assert.ok(fmt)
 
@@ -278,13 +296,18 @@ test("ensureIndexed builds the graph; status/search/context/callers work", async
     const node = svc.getNode(fmt.id)
     assert.match(svc.snippetFor(node), /return s\.trim/)
 
-    // context composite
-    const ctx = svc.context("how does run format input")
-    assert.ok(ctx.entryPoints.length >= 1)
-    assert.ok(ctx.relatedFiles.length >= 1)
+    // one search ranks symbols and Markdown sections together, best first
+    const ranked = svc.search("format")
+    assert.ok(ranked.some((h) => h.node.kind === "section" && h.node.name === "Formatting"))
+    assert.ok(ranked.some((h) => h.node.kind === "function"))
+    for (let i = 1; i < ranked.length; i++) assert.ok(ranked[i - 1]!.score >= ranked[i]!.score)
+    assert.ok(ranked.every((h) => h.node.kind !== "file"))
+    const section = ranked.find((h) => h.node.kind === "section")!.node
+    assert.match(svc.snippetFor(section), /How run formats its input/)
+    assert.equal(svc.getFile("README.md")?.language, "markdown")
 
     // files listing
-    assert.equal(svc.files().length, 2)
+    assert.equal(svc.files().length, 3)
   } finally {
     svc.dispose()
   }

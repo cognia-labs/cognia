@@ -15,17 +15,23 @@
 //   member hands it the searchable rows of a scope, already authorized; the
 //   kernel scores them by keyword (one BM25 index over every requested
 //   domain), adds the vector leg when an embedding is configured, reranks and
-//   budgets them.
+//   budgets them. A domain too large to hand over whole (the code index) hands
+//   over the candidates its own index finds for the query instead.
 // - **Turn injection.** A member that joins the turn's automatic retrieval
 //   (the `retrieval` prompt slot) says which scope the turn reads and how its
 //   hits are labelled in the prompt and reported for the UI.
+// - **Tools.** The retrieval module's `retrieval_*` tools (D12) ask each
+//   member which scope a run's tools may search, how a hit is named and cited
+//   in a tool result, and, for a domain whose sources can be read
+//   progressively, for a reader over that scope.
 
 import type { RetrievalCitation } from "@cognia/rag/retrieval-kernel"
+import type { CodeGraphSearchRequest } from "@cognia/agent-config-types"
 import type { ContextTurnContext } from "@/lib/modules/manifest-types"
 import type { AgentKnowledgeRetrievalSources, KnowledgeBaseSource } from "@/types/knowledge-base"
 import type { ProjectKnowledgeRetrievalSources } from "@/types/project-knowledge"
 
-export type RetrievalDomainId = "project" | "kb" | "twin"
+export type RetrievalDomainId = "project" | "kb" | "twin" | "code"
 
 /** One rebuildable corpus: a workspace, a knowledge base, a twin. */
 export interface RetrievalDomainCorpus {
@@ -60,6 +66,28 @@ export interface RetrievalScopeMap {
   }
   /** One twin's corpus; hits carry the redacted text only. */
   twin: { twinId: string }
+  /**
+   * A session's repository, through its Code Graph index: symbols and
+   * Markdown sections. Searched only when an agent calls a tool (D16).
+   */
+  code: {
+    /** The session's working directory; the index is its repository's. */
+    cwd: string
+    /** The session's process sandbox, when it has one: the index stays inside it. */
+    sandbox: CodeGraphSearchRequest["sandbox"] | null
+  }
+}
+
+/** What a search asks a domain for, beyond its scope. */
+export interface RetrievalSearchRowsRequest {
+  /** The search's query, as the caller wrote it. */
+  query: string
+  /**
+   * The most candidates a domain that searches its own index should hand
+   * over. A domain that hands over its whole scope ignores the request; one
+   * that searches its own index hands over nothing without it.
+   */
+  candidates: number
 }
 
 /** One searchable chunk, in the shape every domain hands the kernel. */
@@ -116,6 +144,103 @@ export interface RetrievalDomainPresentation<D extends RetrievalInjectedDomainId
   sources: RetrievalDomainSourcesMap[D]
 }
 
+/** Where a tool hit came from, as a tool result names it. */
+export interface RetrievalToolHitSource {
+  /**
+   * The source a reading tool takes (`retrieval_read_outline`, `retrieval_read`,
+   * `retrieval_locate`): a knowledge-base document, a workspace file, a twin
+   * source, a repository file.
+   */
+  source: string
+  /** A human-readable name; left out when it would leak PII. */
+  title?: string
+  /** Domain details a model needs to cite or follow the hit (lines, node kind, …). */
+  details?: Readonly<Record<string, unknown>>
+}
+
+/** The run's reading budget, shared by every domain's reader (calls and characters). */
+export interface RetrievalReadingBudget {
+  /** Count one call; throws `RetrievalReadingError("call_budget_exhausted")` past the limit. */
+  consumeCall(): void
+  /** Characters still readable this run. */
+  remainingChars(): number
+  /** Debit characters read. */
+  debitChars(count: number): void
+  /** The per-call cap on characters returned. */
+  readonly maxReadChars: number
+  /** The most outline nodes one call returns. */
+  readonly maxOutlineNodes: number
+  /** What a result reports of the budget. */
+  report(): { calls: number; maxCalls: number; readChars: number; totalReadChars: number }
+}
+
+/** A range a reading tool asks for: a hit, a section, pages or characters. */
+export interface RetrievalReadRequest {
+  source: string
+  /** A hit id from `retrieval_search`: reads (or locates) that excerpt. */
+  hit?: string
+  /** Pin the revision a previous answer named. */
+  generationId?: string
+  documentVersion?: string
+  sectionId?: string
+  pageStart?: number
+  pageEnd?: number
+  charStart?: number
+  charEnd?: number
+  maxChars?: number
+}
+
+/**
+ * Progressive reads over what one run's scope may read. Every call goes
+ * through the run's budget; a refused read throws a `RetrievalReadingError`
+ * (`@cognia/rag/reading-errors`) whose code the tool reports.
+ */
+export interface RetrievalDomainReader {
+  listSources(request: { query?: string; offset?: number; limit?: number }): Promise<object>
+  readOutline(request: {
+    source: string
+    generationId?: string
+    offset?: number
+    limit?: number
+  }): Promise<object>
+  read(request: RetrievalReadRequest): Promise<object>
+  locate(request: RetrievalReadRequest): Promise<object>
+}
+
+/**
+ * Wraps the rerank pass a search runs when a domain's rows are among those
+ * scored, returning the same shape (a personal-visibility guard, say).
+ */
+export type RetrievalRerankerGuard = <R>(reranker: R) => R
+
+/** A domain's part in the `retrieval_*` tools. */
+export interface RetrievalDomainTools<D extends RetrievalDomainId> {
+  /**
+   * The scope this run's tools search and read; `null` when the domain sits
+   * the run out (nothing bound, switched off), or the reason it cannot answer
+   * here (no working directory, say).
+   */
+  scope(ctx: ContextTurnContext): RetrievalScopeMap[D] | { unavailable: string } | null
+  /** Name and cite each kept hit for a tool result, by row id; a hit left out is not returned. */
+  describe(
+    hits: readonly RetrievalDomainHit[],
+    scope: RetrievalScopeMap[D]
+  ): Promise<ReadonlyMap<string, RetrievalToolHitSource>>
+  /**
+   * A reader over `scope` for one run, sharing its budget; absent (or `null`)
+   * when the domain is searched only, or reading is off for this run.
+   */
+  reader?(
+    scope: RetrievalScopeMap[D],
+    ctx: ContextTurnContext,
+    budget: RetrievalReadingBudget
+  ): RetrievalDomainReader | null
+  /** Session-stable guidance for this domain's hits, added to the tools' instructions. */
+  guidance?: string
+  /** How a search that scores this domain's rows must wrap its reranker this run. */
+  rerankerGuard?(ctx: ContextTurnContext): RetrievalRerankerGuard | undefined
+}
+
 export interface RetrievalDomainPortBase<D extends RetrievalDomainId> {
   domain: D
   /** The prefix every corpus id of this domain starts with, `"<domain>:"`. */
@@ -127,8 +252,19 @@ export interface RetrievalDomainPortBase<D extends RetrievalDomainId> {
    * settings: keyword rows always, vectors when an embedding is configured.
    */
   rebuildCorpus(corpusId: string, signal: AbortSignal): Promise<RetrievalRebuildOutcome>
-  /** The rows a search over `scope` may score: the active generation, authorized. */
-  searchRows(scope: RetrievalScopeMap[D], signal?: AbortSignal): Promise<RetrievalDomainRows>
+  /**
+   * The rows a search over `scope` may score: the active generation,
+   * authorized. A domain that cannot answer throws; a
+   * `RetrievalDomainUnavailableError` (`lib/retrieval/domain-errors.ts`) says
+   * why, and the search reports that reason.
+   */
+  searchRows(
+    scope: RetrievalScopeMap[D],
+    signal?: AbortSignal,
+    request?: RetrievalSearchRowsRequest
+  ): Promise<RetrievalDomainRows>
+  /** Its part in the `retrieval_*` tools; absent: the tools never search it. */
+  tools?: RetrievalDomainTools<D>
 }
 
 /** A domain that joins the turn's automatic retrieval (the `retrieval` slot). */
@@ -154,6 +290,7 @@ export type RetrievalDomainPort =
   | RetrievalInjectedDomainPort<"project">
   | RetrievalInjectedDomainPort<"kb">
   | RetrievalDomainPortBase<"twin">
+  | RetrievalDomainPortBase<"code">
 
 declare module "@/lib/modules/ports" {
   interface PortCollectionMap {

@@ -10,7 +10,7 @@ import type { ContextTurnContext } from "@/lib/modules/manifest-types"
 import { authorizeKnowledgeSource } from "@/lib/workflow/knowledge/access"
 import type { KnowledgeBaseSource } from "@/types/knowledge-base"
 import type { KnowledgeReadingAccess } from "./progressive-reading"
-import { resolveKnowledgeReadingSettings } from "./reading-settings"
+import { resolveReadingSettings } from "@/lib/retrieval/reading/settings"
 
 // The caller's knowledge ceiling: allowed bases, revisions, entrypoint.
 declare module "@/lib/modules/manifest-types" {
@@ -25,7 +25,7 @@ export function resolveKnowledgeScope(ctx: ContextTurnContext) {
     ctx.agent?.knowledgeBaseIds ?? [],
     ctx.grant?.knowledgeBases
   ).filter((id) => !access?.allowedKnowledgeBaseIds || access.allowedKnowledgeBaseIds.includes(id))
-  const settings = resolveKnowledgeReadingSettings(
+  const settings = resolveReadingSettings(
     ctx.settings?.knowledgeReading,
     ctx.agent?.knowledgeReading,
     ctx.session?.knowledgeReading

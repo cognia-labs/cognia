@@ -10712,13 +10712,13 @@
       "line": 216,
       "lexicalGate": null,
       "classification": "tool-gated",
-      "authority": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/knowledge-base/agent-tools.ts#rankKnowledgeDocuments; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress",
-      "reason": "Run vector/embedding callbacks gate through the live vector capability; declared READ knowledge query ranking has its own Host run gate; workflow knowledge/embed nodes enter the canonical attempt gate. Provider settings/model transports are separate Host channels.",
+      "authority": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/retrieval/agent-tools.ts#gatedSearch; lib/retrieval/agent-tools.ts#rankedRead; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress",
+      "reason": "Run vector/embedding callbacks gate through the live vector capability; query-bearing retrieval_* tool calls have their own Host run gate; workflow knowledge/embed nodes enter the canonical attempt gate. Provider settings/model transports are separate Host channels.",
       "basis": [
         "packages/provider-core/src/providers/ollama.ts#postOllamaEmbed",
-        "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/knowledge-base/agent-tools.ts#rankKnowledgeDocuments; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress"
+        "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/retrieval/agent-tools.ts#gatedSearch; lib/retrieval/agent-tools.ts#rankedRead; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress"
       ],
-      "entry": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/knowledge-base/agent-tools.ts#rankKnowledgeDocuments; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress"
+      "entry": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/retrieval/agent-tools.ts#gatedSearch; lib/retrieval/agent-tools.ts#rankedRead; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress"
     },
     {
       "key": "packages/provider-core/src/providers/ollama.ts::stopOllamaModel>response::network::783953b83f6b:1",
@@ -10898,13 +10898,13 @@
       "line": 38,
       "lexicalGate": null,
       "classification": "tool-gated",
-      "authority": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/knowledge-base/agent-tools.ts#rankKnowledgeDocuments; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress",
-      "reason": "Run vector/embedding callbacks gate through the live vector capability; declared READ knowledge query ranking has its own Host run gate; workflow knowledge/embed nodes enter the canonical attempt gate. Provider settings/model transports are separate Host channels.",
+      "authority": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/retrieval/agent-tools.ts#gatedSearch; lib/retrieval/agent-tools.ts#rankedRead; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress",
+      "reason": "Run vector/embedding callbacks gate through the live vector capability; query-bearing retrieval_* tool calls have their own Host run gate; workflow knowledge/embed nodes enter the canonical attempt gate. Provider settings/model transports are separate Host channels.",
       "basis": [
         "packages/provider-core/src/providers/runtime-adapters.ts#defaultProxyFetch",
-        "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/knowledge-base/agent-tools.ts#rankKnowledgeDocuments; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress"
+        "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/retrieval/agent-tools.ts#gatedSearch; lib/retrieval/agent-tools.ts#rankedRead; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress"
       ],
-      "entry": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/knowledge-base/agent-tools.ts#rankKnowledgeDocuments; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress"
+      "entry": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/retrieval/agent-tools.ts#gatedSearch; lib/retrieval/agent-tools.ts#rankedRead; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress"
     },
     {
       "key": "packages/provider-core/src/providers/runtime-adapters.ts::defaultProxyFetch::network::e14fa86d18c6:1",
@@ -10915,13 +10915,13 @@
       "line": 43,
       "lexicalGate": null,
       "classification": "tool-gated",
-      "authority": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/knowledge-base/agent-tools.ts#rankKnowledgeDocuments; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress",
-      "reason": "Run vector/embedding callbacks gate through the live vector capability; declared READ knowledge query ranking has its own Host run gate; workflow knowledge/embed nodes enter the canonical attempt gate. Provider settings/model transports are separate Host channels.",
+      "authority": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/retrieval/agent-tools.ts#gatedSearch; lib/retrieval/agent-tools.ts#rankedRead; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress",
+      "reason": "Run vector/embedding callbacks gate through the live vector capability; query-bearing retrieval_* tool calls have their own Host run gate; workflow knowledge/embed nodes enter the canonical attempt gate. Provider settings/model transports are separate Host channels.",
       "basis": [
         "packages/provider-core/src/providers/runtime-adapters.ts#defaultProxyFetch",
-        "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/knowledge-base/agent-tools.ts#rankKnowledgeDocuments; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress"
+        "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/retrieval/agent-tools.ts#gatedSearch; lib/retrieval/agent-tools.ts#rankedRead; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress"
       ],
-      "entry": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/knowledge-base/agent-tools.ts#rankKnowledgeDocuments; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress"
+      "entry": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/retrieval/agent-tools.ts#gatedSearch; lib/retrieval/agent-tools.ts#rankedRead; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress"
     },
     {
       "key": "packages/provider-core/src/providers/runtime-adapters.ts::proxyFetch::network::47c0bb098f81:1",
@@ -10932,13 +10932,13 @@
       "line": 87,
       "lexicalGate": null,
       "classification": "tool-gated",
-      "authority": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/knowledge-base/agent-tools.ts#rankKnowledgeDocuments; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress",
-      "reason": "Run vector/embedding callbacks gate through the live vector capability; declared READ knowledge query ranking has its own Host run gate; workflow knowledge/embed nodes enter the canonical attempt gate. Provider settings/model transports are separate Host channels.",
+      "authority": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/retrieval/agent-tools.ts#gatedSearch; lib/retrieval/agent-tools.ts#rankedRead; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress",
+      "reason": "Run vector/embedding callbacks gate through the live vector capability; query-bearing retrieval_* tool calls have their own Host run gate; workflow knowledge/embed nodes enter the canonical attempt gate. Provider settings/model transports are separate Host channels.",
       "basis": [
         "packages/provider-core/src/providers/runtime-adapters.ts#proxyFetch",
-        "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/knowledge-base/agent-tools.ts#rankKnowledgeDocuments; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress"
+        "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/retrieval/agent-tools.ts#gatedSearch; lib/retrieval/agent-tools.ts#rankedRead; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress"
       ],
-      "entry": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/knowledge-base/agent-tools.ts#rankKnowledgeDocuments; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress"
+      "entry": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/retrieval/agent-tools.ts#gatedSearch; lib/retrieval/agent-tools.ts#rankedRead; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress"
     },
     {
       "key": "packages/provider-types/src/perplexity-agent.ts::withPerplexityAgentFetch::network::deaf868c490d:1",

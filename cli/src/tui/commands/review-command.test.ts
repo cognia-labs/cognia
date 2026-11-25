@@ -27,6 +27,14 @@ describe("buildReviewPrompt", () => {
     expect(p).not.toContain("versus")
   })
 
+  it("names codegraph_impact only while the Code Graph tools are on", () => {
+    const on = buildReviewPrompt("", {}, { codeGraph: true })
+    expect(on).toContain("2. For non-trivial changes, call codegraph_impact")
+    const off = buildReviewPrompt("", {}, { codeGraph: false })
+    expect(off).not.toContain("codegraph")
+    expect(off).toContain("Do not ask me to paste it.\n\nReport findings")
+  })
+
   it("frames a vs-base review when a base branch is given", () => {
     const p = buildReviewPrompt("master")
     expect(p).toContain("versus `master`")

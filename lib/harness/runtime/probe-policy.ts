@@ -167,10 +167,11 @@ export const PROBE_ALLOWED_PLUGIN_TOOLS: ReadonlySet<string> = new Set([
   "load_skill_resource",
   "web_search",
   "web_fetch",
-  "knowledge_list_documents",
-  "knowledge_read_outline",
-  "knowledge_read_original",
-  "knowledge_locate",
+  "retrieval_search",
+  "retrieval_list_sources",
+  "retrieval_read_outline",
+  "retrieval_read",
+  "retrieval_locate",
 ])
 
 /**

@@ -775,6 +775,7 @@ pub fn build_feature_call_payload(mut request: Value) -> Result<Value, String> {
             | "tool-host-start"
             | "tool-host-stop"
             | "tool-host-reply"
+            | "code-graph-search"
     ) {
         return Err(format!("unsupported feature call operation: {operation}"));
     }
@@ -1975,6 +1976,15 @@ mod tests {
             "operation": "opencode-v2-discover"
         }))
         .is_ok());
+        // The renderer's code search (ADR-0115 §12): the Code Graph index of the
+        // session's repository, read-only.
+        let code = build_feature_call_payload(json!({
+            "requestId": "request-code",
+            "operation": "code-graph-search",
+            "codeGraphSearch": { "cwd": "/repo", "query": "format" }
+        }))
+        .expect("code search uses the feature transport");
+        assert_eq!(code["codeGraphSearch"]["query"], "format");
         assert!(build_feature_call_payload(json!({
             "requestId": "request-4",
             "operation": "mcp-discover"

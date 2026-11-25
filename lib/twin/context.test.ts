@@ -168,16 +168,28 @@ it("lets a runtime failure through for the kernel to report", async () => {
   await expect(identity.produce(turn())).rejects.toThrow("boom")
 })
 
-it("does not run without a twin-bound agent, twin deps or a query", async () => {
+it("does not run without a twin-bound agent or a query", async () => {
   expect(
     await identity.produce(turn({ agent: { id: "agent-1" } as ContextTurnContext["agent"] }))
   ).toBeNull()
-  expect(await identity.produce(turn({ hostDeps: { twinQuery: "q" } }))).toBeNull()
   expect(
     await identity.produce(turn({ hostDeps: { twin: {} as never, twinQuery: "  " } }))
   ).toBeNull()
   expect(mockApplyTwin).not.toHaveBeenCalled()
   expect(mockRecord).not.toHaveBeenCalled()
+})
+
+it("still runs without the caller's twin deps, on the retrieval settings' search", async () => {
+  mockApplyTwin.mockResolvedValue({
+    applied,
+    retrievedChunks: [chunk],
+    selectedStyleSamples: [],
+    degraded: false,
+  })
+  const section = await identity.produce(turn({ hostDeps: { twinQuery: "what would Ada do?" } }))
+  expect(section?.text).toBe(applied.systemPrompt)
+  expect(mockApplyTwin).toHaveBeenCalledTimes(1)
+  expect(mockApplyTwin.mock.calls[0][0]).toMatchObject({ userMessage: "what would Ada do?" })
 })
 
 it("names the caller chat when the source is not given", async () => {

@@ -10,6 +10,13 @@
  * `contextSources["retrieval.search"]`. A row whose text leaks PII is left
  * out before it is scored, so the other rows still reach the prompt; the
  * kernel's PII gate then checks the section as a whole.
+ *
+ * `reader` adds no text. It captures what this run's `retrieval_*` tools may
+ * search and read (`./tools-state.ts`): every domain in the run's scope, code
+ * included, with its reader and the run's one reading budget. The kernel
+ * keeps it as the conversation's session state, which the tools
+ * (`./agent-tools.ts`) read back. It always answers, so a run that reaches
+ * nothing still replaces a wider capture a previous run left.
  */
 
 import { hasNoLeakingPii } from "@cognia/redact"
@@ -25,6 +32,7 @@ import type {
 import type { RetrievalSearchSources } from "@/types/retrieval/context-sources"
 import { buildRetrievalRuntime } from "./runtime"
 import { searchRetrieval, type RetrievalSearchScopes } from "./search"
+import { captureRetrievalToolsState } from "./tools-state"
 
 const HEADING = "## Retrieved knowledge"
 const PREAMBLE =
@@ -58,6 +66,11 @@ async function turnDomains(ctx: ContextTurnContext): Promise<TurnDomain[]> {
 }
 
 export const contributions: readonly ContextContribution[] = [
+  {
+    id: "reader",
+    cache: "turn",
+    produce: async (ctx) => ({ text: "", sessionState: await captureRetrievalToolsState(ctx) }),
+  },
   {
     id: "search",
     cache: "turn",

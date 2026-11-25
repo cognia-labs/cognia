@@ -286,3 +286,78 @@ describe("knowledge base turn injection", () => {
     expect(sources.citations.map((citation) => citation.sourceId)).toEqual(["s3"])
   })
 })
+
+describe("knowledge base retrieval tools", () => {
+  const tools = port.tools!
+
+  it("search the same scope the turn reads", () => {
+    expect(tools.scope(turn())).toMatchObject({ knowledgeBaseIds: ["kb-a"] })
+    expect(tools.scope(turn({ agent: null }))).toBeNull()
+  })
+
+  it("name a hit by its document's source id and cite it", async () => {
+    await seedIndexed()
+    const { rows } = await port.searchRows({ knowledgeBaseIds: ["kb-a"] })
+    const described = await tools.describe(
+      rows.map((row) => ({ row, score: 1 })),
+      { knowledgeBaseIds: ["kb-a"] }
+    )
+    expect(described.get("doc-s1")).toEqual({
+      source: "s1",
+      title: "A / s1",
+      details: expect.objectContaining({
+        knowledgeBaseId: "kb-a",
+        chunkId: "chunk-s1",
+        generationId: "gen-s1",
+        pageNumber: 2,
+        charStart: 0,
+      }),
+    })
+    await getDb().knowledgeBaseSources.update("s3", { title: "jane.doe@example.com notes" })
+    const again = await tools.describe(
+      (await port.searchRows({ knowledgeBaseIds: ["kb-a"] })).rows.map((row) => ({
+        row,
+        score: 1,
+      })),
+      { knowledgeBaseIds: ["kb-a"] }
+    )
+    // A title that leaks PII is left out; the hit still names its source.
+    expect(again.get("doc-s3")).toMatchObject({ source: "s3" })
+    expect(again.get("doc-s3")).not.toHaveProperty("title")
+  })
+
+  it("read only while progressive reading is on", () => {
+    const budget = {
+      consumeCall: jest.fn(),
+      remainingChars: () => 100,
+      debitChars: jest.fn(),
+      maxReadChars: 100,
+      maxOutlineNodes: 10,
+      report: () => ({ calls: 0, maxCalls: 1, readChars: 0, totalReadChars: 100 }),
+    }
+    const scope = { knowledgeBaseIds: ["kb-a"] }
+    expect(tools.reader!(scope, turn(), budget)).toBeNull()
+    const on = turn({ settings: { knowledgeReading: { enabled: true } } as never })
+    expect(tools.reader!(scope, on, budget)).not.toBeNull()
+  })
+
+  it("read a document by its source id, refusing one outside the scope", async () => {
+    await seedIndexed()
+    const budget = {
+      consumeCall: jest.fn(),
+      remainingChars: () => 1_000,
+      debitChars: jest.fn(),
+      maxReadChars: 1_000,
+      maxOutlineNodes: 10,
+      report: () => ({ calls: 0, maxCalls: 9, readChars: 0, totalReadChars: 1_000 }),
+    }
+    const on = turn({ settings: { knowledgeReading: { enabled: true } } as never })
+    const reader = tools.reader!({ knowledgeBaseIds: ["kb-a"] }, on, budget)!
+    await expect(reader.read({ source: "s2" })).rejects.toThrow("source_unavailable")
+    await expect(reader.read({ source: "missing" })).rejects.toThrow("source_unavailable")
+    await expect(reader.read({ source: "s1", hit: "doc-nope" })).rejects.toThrow(
+      "chunk_unavailable"
+    )
+    expect(budget.consumeCall).not.toHaveBeenCalled()
+  })
+})

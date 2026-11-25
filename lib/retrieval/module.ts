@@ -23,8 +23,10 @@ export default defineHostModule({
   // Scanned PDFs fall back to OCR; without a provider the text layer stands.
   // A rebuild walks the retrieval domains; with none there is nothing to
   // rebuild.
-  requires: ["ocr?", "retrieval-domain?"],
+  requires: ["ocr?"],
   api: [
+    "lib/retrieval/code-search.ts",
+    "lib/retrieval/domain-errors.ts",
     "lib/retrieval/embedding-readiness.ts",
     "lib/retrieval/fingerprint.ts",
     "lib/retrieval/ingest/chunk.ts",
@@ -44,6 +46,9 @@ export default defineHostModule({
     "lib/retrieval/ingest/importers/email/mbox.ts",
     "lib/retrieval/ingest/ocr-fallback.ts",
     "lib/retrieval/ingest/parse.ts",
+    "lib/retrieval/reading/budget.ts",
+    "lib/retrieval/reading/range.ts",
+    "lib/retrieval/reading/settings.ts",
     "lib/retrieval/rerank.ts",
     "lib/retrieval/runtime.ts",
     "lib/retrieval/safe-embedding.ts",
@@ -55,10 +60,28 @@ export default defineHostModule({
   prompts: () => import("./prompts"),
   // The turn's automatic retrieval: workspace knowledge and the agent's
   // knowledge bases, one ranking under one budget, in the `retrieval` slot.
+  // Its `reader` captures what the run's `retrieval_*` tools may reach.
   context: { load: () => import("./context") },
+  // One search and four progressive reads over every domain the run reaches
+  // (D12). Reads only; no rule of their own, so they keep the default
+  // permission path.
+  tools: {
+    declare: {
+      retrieval_search: { consent: "default", effect: "read" },
+      retrieval_list_sources: { consent: "default", effect: "read" },
+      retrieval_read_outline: { consent: "default", effect: "read" },
+      retrieval_read: { consent: "default", effect: "read" },
+      retrieval_locate: { consent: "default", effect: "read" },
+    },
+    load: () => import("./agent-tools"),
+  },
   // The shared vector adapters and query embedding, for the kernel's send
-  // paths.
-  provides: [{ port: "retrieval-runtime", load: () => import("./runtime-port") }],
+  // paths. The code domain is its own member: a session's repository through
+  // its Code Graph index, searched only by tool calls (D16).
+  provides: [
+    { port: "retrieval-runtime", load: () => import("./runtime-port") },
+    { port: "retrieval-domain", load: () => import("./code-domain") },
+  ],
   // The rebuild drain: `reindex` jobs a profile change queues.
   runtimes: [
     {

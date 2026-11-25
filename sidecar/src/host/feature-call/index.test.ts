@@ -400,6 +400,54 @@ test("discovers OpenCode V2 without persisting or logging authentication headers
   ])
 })
 
+test("code-graph-search answers with the code search result for the session's directory", async () => {
+  const events: FixtureEvent[] = []
+  const received: unknown[] = []
+  const handler = createFeatureCallHandler({
+    emit: (event) => events.push(event as FixtureEvent),
+    searchCode: async (request) => {
+      received.push(request)
+      return { status: "unavailable", reason: "no SQLite binding" }
+    },
+  })
+  const sandbox = { writableRoots: ["/repo"], readableRoots: [] }
+  await handler.call({
+    type: "feature_call",
+    requestId: "code-1",
+    operation: "code-graph-search",
+    codeGraphSearch: { cwd: "/repo/src", query: "format", limit: 12, sandbox },
+  })
+  assert.deepEqual(received, [{ cwd: "/repo/src", query: "format", limit: 12, sandbox }])
+  assert.deepEqual(events, [
+    {
+      type: "feature_call_result",
+      requestId: "code-1",
+      result: { status: "unavailable", reason: "no SQLite binding" },
+    },
+  ])
+})
+
+test("code-graph-search refuses a malformed request without searching", async () => {
+  const events: FixtureEvent[] = []
+  let searched = false
+  const handler = createFeatureCallHandler({
+    emit: (event) => events.push(event as FixtureEvent),
+    searchCode: async () => {
+      searched = true
+      return { status: "unavailable", reason: "unreachable" }
+    },
+  })
+  await handler.call({
+    type: "feature_call",
+    requestId: "code-2",
+    operation: "code-graph-search",
+    codeGraphSearch: { cwd: 42 as unknown as string, query: "x" },
+  })
+  assert.equal(searched, false)
+  assert.equal(events[0]!.type, "feature_call_error")
+  assert.match(String(events[0]!.error), /code-graph-search needs/)
+})
+
 test("discovers MCP capabilities through the client-managed runtime gateway", async () => {
   const events: FixtureEvent[] = []
   let received!: { server: { id?: string }; signal?: AbortSignal }

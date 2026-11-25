@@ -45,6 +45,7 @@ import { setExtensionHostFileReader } from "@/lib/browser/extension-engine"
 import { CompanionTransport, type CompanionConfig } from "@/lib/tauri/transport-companion"
 
 import { brainAccountSyncHost, brainBackup } from "../account-sync/headless-sync"
+import { installCodeSearchBackend } from "../runtime/code-search-backend"
 import type { ParsedArgs } from "../cli/args"
 import { stringFlag } from "../cli/args"
 import type { OutputSink } from "../cli/output"
@@ -275,6 +276,7 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
   })
   setTransport(transport)
   setExtensionHostFileReader(async (file) => new Uint8Array(await readFile(file)))
+  installCodeSearchBackend()
 
   // ── 5. Data plane: the bridge WS ───────────────────────────────────────────
   const bridgeRef: { current: BridgeClient | null } = { current: null }

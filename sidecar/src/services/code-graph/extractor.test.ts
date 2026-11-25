@@ -26,10 +26,23 @@ test("nodeId / fileNodeId are deterministic", () => {
 })
 
 test("unsupported language returns empty graph with error", async () => {
-  const r = await extractFile("notes.md", "# hi")
+  const r = await extractFile("notes.txt", "# hi")
   assert.equal(r.language, null)
   assert.deepEqual(r.nodes, [])
   assert.ok(r.errors.includes("unsupported language"))
+})
+
+test("Markdown routes to the heading splitter, not a grammar", async () => {
+  const r = await extractFile("docs/guide.md", "# Guide\n\nIntro.\n")
+  assert.equal(r.language, "markdown")
+  assert.deepEqual(r.errors, [])
+  assert.deepEqual(
+    r.nodes.map((n) => [n.kind, n.name]),
+    [
+      ["file", "guide.md"],
+      ["section", "Guide"],
+    ]
+  )
 })
 
 test("TypeScript: symbols, kinds, contains edges, calls/imports/inheritance", async () => {

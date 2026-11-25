@@ -229,9 +229,11 @@ export type BuiltinToolsConfig = {
    */
   lsp?: boolean
   /**
-   * Tree-sitter code-graph tools (codegraph_search / node / callers / callees /
-   * impact / context / explore / files / status). Read-only; desktop only;
-   * per-session index built lazily. See `sidecar/builtin-tools/code/`.
+   * The session repository's Code Graph index (symbols and Markdown sections)
+   * and its tools (codegraph_status / node / callers / callees / impact /
+   * files). `retrieval_search` searches the same index as its code domain.
+   * Read-only; on by default; the index is built lazily on first use, in
+   * `<repo>/.cognia/codegraph.db`. See `sidecar/src/services/code-graph/`.
    */
   codeGraph?: boolean
   /**
@@ -266,7 +268,7 @@ export const DEFAULT_BUILTIN_TOOLS: BuiltinToolsConfig = {
   shellAdvanced: false,
   terminalRepl: false,
   lsp: false,
-  codeGraph: false,
+  codeGraph: true,
   astGrep: false,
   dependencyResearch: false,
   webclone: false,
@@ -1785,6 +1787,21 @@ export type FeatureCallOperation =
   | "tool-host-start"
   | "tool-host-stop"
   | "tool-host-reply"
+  | "code-graph-search"
+
+/**
+ * `code-graph-search` (ADR-0115 §12): one full-text search of a session's
+ * Code Graph index, symbols and Markdown sections together. The sidecar
+ * answers with `sidecar/src/services/code-graph/code-search.ts`'s result.
+ */
+export interface CodeGraphSearchRequest {
+  /** The session's working directory; the index is its repository's. */
+  cwd: string
+  /** The session's process sandbox, when it has one: the index stays inside it. */
+  sandbox?: SendOptions["builtinProcessSandbox"] | null
+  query: string
+  limit?: number
+}
 
 /** Trusted renderer-to-sidecar lease control; never exposed through MCP. */
 export interface ToolHostControl {
@@ -1864,6 +1881,7 @@ export interface FeatureCallRequest {
   /** Same protocol-adapter descriptor used by ordinary provider execution. */
   protocolAdapterSpec?: SendOptions["protocolAdapterSpec"]
   options?: Record<string, unknown>
+  codeGraphSearch?: CodeGraphSearchRequest
 }
 
 export type FeatureCallEvent =

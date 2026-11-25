@@ -119,7 +119,6 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
     edgesFromKind: db.prepare("SELECT * FROM edges WHERE source = ? AND kind = ?"),
     edgesTo: db.prepare("SELECT * FROM edges WHERE target = ?"),
     edgesToKind: db.prepare("SELECT * FROM edges WHERE target = ? AND kind = ?"),
-    allEdges: db.prepare("SELECT * FROM edges"),
     referenceCandidates: db.prepare("SELECT * FROM unresolved_refs"),
     unresolvedAll: db.prepare(
       "SELECT * FROM unresolved_refs WHERE id NOT IN (SELECT id FROM resolved_ref_ids)"
@@ -217,25 +216,31 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
       return stmt.allNodes.all() as GraphNode[]
     },
 
-    searchNodes(query, { kind, limit = 20 } = {}) {
+    searchNodes(query, { kind, limit = 20 }: { kind?: string; limit?: number } = {}) {
       const match = toFtsQuery(query)
       if (!match) return []
-      let rows: GraphNode[]
+      let rows: Array<GraphNode & { rank: number }>
       try {
-        // External-content FTS5: join back to nodes via rowid, rank by bm25.
+        // External-content FTS5: join back to nodes via rowid, rank by bm25
+        // (lower is better). A name match weighs most, then the qualified
+        // name, the signature (a section's heading line) and the docstring
+        // (a section's body).
+        const rank = "bm25(nodes_fts, 4.0, 2.0, 1.0, 1.0)"
         const sql = kind
-          ? `SELECT n.* FROM nodes_fts f JOIN nodes n ON n.rowid = f.rowid
-             WHERE nodes_fts MATCH @m AND n.kind = @kind ORDER BY bm25(nodes_fts) LIMIT @limit`
-          : `SELECT n.* FROM nodes_fts f JOIN nodes n ON n.rowid = f.rowid
-             WHERE nodes_fts MATCH @m ORDER BY bm25(nodes_fts) LIMIT @limit`
-        rows = db.prepare(sql).all({ m: match, kind, limit }) as GraphNode[]
+          ? `SELECT n.*, ${rank} AS rank FROM nodes_fts f JOIN nodes n ON n.rowid = f.rowid
+             WHERE nodes_fts MATCH @m AND n.kind = @kind ORDER BY rank LIMIT @limit`
+          : `SELECT n.*, ${rank} AS rank FROM nodes_fts f JOIN nodes n ON n.rowid = f.rowid
+             WHERE nodes_fts MATCH @m AND n.kind != 'file' ORDER BY rank LIMIT @limit`
+        rows = db.prepare(sql).all({ m: match, kind, limit }) as Array<GraphNode & { rank: number }>
       } catch {
-        // FTS parse failure → LIKE fallback.
-        rows = (stmt.searchLike.all({ like: `%${String(query)}%`, limit }) as GraphNode[]).filter(
-          (n) => !kind || n.kind === kind
-        )
+        // FTS parse failure → LIKE fallback, unranked.
+        rows = (stmt.searchLike.all({ like: `%${String(query)}%`, limit }) as GraphNode[])
+          .filter((n) => !kind || n.kind === kind)
+          .map((n) => ({ ...n, rank: 0 }))
       }
-      return rows.filter((n) => n.kind !== "file")
+      return rows
+        .filter((n) => n.kind !== "file")
+        .map(({ rank, ...node }) => ({ node: node as GraphNode, score: -rank }))
     },
 
     edgesFrom(id, kind) {
@@ -243,9 +248,6 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
     },
     edgesTo(id, kind) {
       return (kind ? stmt.edgesToKind.all(id, kind) : stmt.edgesTo.all(id)) as GraphEdge[]
-    },
-    allEdges() {
-      return stmt.allEdges.all() as GraphEdge[]
     },
 
     referenceCandidates() {
@@ -296,12 +298,14 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
 // ---- FTS query building ---------------------------------------------------
 
 /**
- * Build a safe FTS5 MATCH expression from a free-text query: split into tokens,
- * quote each, OR them with a prefix wildcard. Returns null for empty input.
+ * Build a safe FTS5 MATCH expression from a free-text query: split into tokens
+ * (runs of letters and digits), quote each, OR them with a prefix wildcard.
+ * Returns null for empty input.
  */
 export function toFtsQuery(query: unknown): string | null {
   if (typeof query !== "string") return null
-  const tokens = query.match(/[A-Za-z0-9]+/g)
+  // Letters and digits of any script, so a Chinese heading is searchable too.
+  const tokens = query.match(/[\p{L}\p{N}]+/gu)
   if (!tokens || tokens.length === 0) return null
   return tokens.map((t) => `"${t}"*`).join(" OR ")
 }

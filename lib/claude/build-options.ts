@@ -2838,6 +2838,15 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
             ? { targetAgentId: ctx.targetAgentId, branch: ctx.memoryBranch, path: ctx.memoryPath }
             : undefined,
           knowledgeAccess: ctx.knowledgeAccess,
+          // The code domain searches the repository at the run's directory,
+          // inside its process sandbox.
+          codeScope:
+            cwd || ctx.builtinProcessSandbox
+              ? {
+                  ...(cwd ? { cwd } : {}),
+                  ...(ctx.builtinProcessSandbox ? { sandbox: ctx.builtinProcessSandbox } : {}),
+                }
+              : undefined,
         }).filter(([, value]) => value !== undefined)
       ) as ContextTurnContext["hostDeps"],
       grant: grant ?? null,

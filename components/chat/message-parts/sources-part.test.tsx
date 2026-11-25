@@ -16,11 +16,6 @@ const mockCreateReader = jest.fn((_input: unknown) => ({
 }))
 jest.mock("@/lib/knowledge-base/runtime/progressive-reading", () => ({
   createKnowledgeReader: (input: unknown) => mockCreateReader(input),
-  KnowledgeReadingError: class extends Error {
-    constructor(public code: string) {
-      super(code)
-    }
-  },
 }))
 const mockJump = jest.fn()
 jest.mock("@/lib/chat/cross-session-jump", () => ({

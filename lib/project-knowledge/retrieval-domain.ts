@@ -9,6 +9,9 @@
  *   files and the workspace has Project Knowledge on. Its hits are labelled by
  *   file name and character range, and reported as
  *   `contextSources["retrieval.search"].project`.
+ * - **Tools.** The `retrieval_*` tools search the same scope; a hit names its
+ *   file (`source` is the file id) and its character range, and the files are
+ *   read progressively (`./reading.ts`) on the run's shared budget.
  */
 
 import { hasNoLeakingPii } from "@cognia/redact"
@@ -16,10 +19,63 @@ import { getProjectChunksByVectorDocIds, listProjectChunksByProject } from "@/li
 import { getDb } from "@/lib/db/schema"
 import { buildRetrievalIngestDeps } from "@/lib/retrieval/ingest/deps"
 import { rowsGenerationKey, vectorCollectionResolver } from "@/lib/retrieval/search-rows"
-import type { RetrievalInjectedDomainPort } from "@/types/modules/ports/retrieval-domain"
-import { resolveProjectKnowledgeSettings, type ProjectKnowledgeExcerpt } from "@/types/project-knowledge"
+import type {
+  RetrievalDomainTools,
+  RetrievalInjectedDomainPort,
+  RetrievalToolHitSource,
+} from "@/types/modules/ports/retrieval-domain"
+import {
+  resolveProjectKnowledgeSettings,
+  type ProjectKnowledgeExcerpt,
+} from "@/types/project-knowledge"
 import { ingestKnowledgeFile } from "./ingest/ingest-file"
 import { PROJECT_CORPUS_PREFIX, parseProjectCorpusId, projectCorpusId } from "./ingest/persist"
+import { createProjectFileReader } from "./reading"
+
+type ProjectTurnContext = Parameters<RetrievalInjectedDomainPort<"project">["turnScope"]>[0]
+
+/** The run's workspace files, while it has some and Project Knowledge is on. */
+function runScope(ctx: ProjectTurnContext) {
+  const project = ctx.activeProject
+  const files = project?.knowledgeBase ?? []
+  if (!project || files.length === 0) return null
+  if (!resolveProjectKnowledgeSettings(project.knowledgeSettings).enableProjectRag) return null
+  return {
+    projectId: project.id,
+    fileIds: files.map((file) => file.id),
+    fileNames: Object.fromEntries(files.map((file) => [file.id, file.name])),
+  }
+}
+
+const projectTools: RetrievalDomainTools<"project"> = {
+  scope: (ctx) => runScope(ctx),
+  async describe(hits, scope) {
+    const chunks = await getProjectChunksByVectorDocIds(hits.map(({ row }) => row.id))
+    const chunkByDocId = new Map(chunks.map((chunk) => [chunk.vectorDocId, chunk]))
+    const described = new Map<string, RetrievalToolHitSource>()
+    for (const { row } of hits) {
+      const chunk = chunkByDocId.get(row.id)
+      if (!chunk || chunk.projectId !== scope.projectId) continue
+      const fileName = scope.fileNames[chunk.fileId]
+      described.set(row.id, {
+        source: chunk.fileId,
+        // A file name that leaks PII is left out; the hit still cites its file id.
+        ...(fileName && hasNoLeakingPii(fileName) ? { title: fileName } : {}),
+        details: {
+          charStart: chunk.charStart,
+          charEnd: chunk.charEnd,
+          contentHash: chunk.contentHash,
+          ...(chunk.generationId ? { generationId: chunk.generationId } : {}),
+        },
+      })
+    }
+    return described
+  },
+  reader: (scope, ctx, budget) =>
+    createProjectFileReader(scope, budget, ctx.agent?.id ? { agentId: ctx.agent.id } : {}),
+  guidance:
+    "Workspace-file hits name a file by its id: read the hit with retrieval_read({ domain, source, hit }), or its outline and sections.",
+}
 
 export const port: RetrievalInjectedDomainPort<"project"> = {
   domain: "project",
@@ -76,17 +132,7 @@ export const port: RetrievalInjectedDomainPort<"project"> = {
     }
   },
 
-  turnScope(ctx) {
-    const project = ctx.activeProject
-    const files = project?.knowledgeBase ?? []
-    if (!project || files.length === 0) return null
-    if (!resolveProjectKnowledgeSettings(project.knowledgeSettings).enableProjectRag) return null
-    return {
-      projectId: project.id,
-      fileIds: files.map((file) => file.id),
-      fileNames: Object.fromEntries(files.map((file) => [file.id, file.name])),
-    }
-  },
+  turnScope: (ctx) => runScope(ctx),
 
   async present(hits, scope, { degraded }) {
     const chunks = await getProjectChunksByVectorDocIds(hits.map(({ row }) => row.id))
@@ -137,4 +183,6 @@ export const port: RetrievalInjectedDomainPort<"project"> = {
       sources: { retrievedChunks: excerpts.map(({ excerpt }) => excerpt), degraded },
     }
   },
+
+  tools: projectTools,
 }

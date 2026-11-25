@@ -58,6 +58,7 @@ function result(fields: Partial<RetrievalSearchResult> = {}): RetrievalSearchRes
     reasons: [],
     vectorFailures: [],
     failedDomains: [],
+    domainFailures: [],
     budget: { limit: 4000, used: 0, truncated: false },
     ...fields,
   }
@@ -88,9 +89,36 @@ beforeEach(() => {
   }))
 })
 
+describe("the retrieval module's reader", () => {
+  const reader = contributions.find((contribution) => contribution.id === "reader")!
+
+  it("adds no text and leaves the tools' reach as session state", async () => {
+    const codeTools = {
+      scope: jest.fn(() => ({ cwd: "/repo", sandbox: null })),
+      describe: jest.fn(),
+    }
+    jest.mocked(loadPortCollection).mockResolvedValue({
+      members: [
+        { module: "project-knowledge", port: projectPort },
+        { module: "retrieval", port: { domain: "code", tools: codeTools } },
+      ],
+      failures: [],
+    } as never)
+    expect(reader.cache).toBe("turn")
+    const section = (await reader.produce(turn())) as { text: string; sessionState: unknown }
+    expect(section.text).toBe("")
+    expect(section.sessionState).toMatchObject({
+      domains: [{ domain: "code", scope: { cwd: "/repo", sandbox: null }, reader: null }],
+      unavailable: {},
+      promptScope: { workspaceId: "ws-1", agentId: "agent-1" },
+    })
+    expect(codeTools.scope).toHaveBeenCalled()
+  })
+})
+
 describe("the retrieval module's turn search", () => {
   it("is a turn section in the retrieval slot with a longer deadline", () => {
-    expect(contributions.map((contribution) => contribution.id)).toEqual(["search"])
+    expect(contributions.map((contribution) => contribution.id)).toEqual(["reader", "search"])
     expect(search).toMatchObject({ cache: "turn", slot: "retrieval", deadlineMs: 15_000 })
   })
 

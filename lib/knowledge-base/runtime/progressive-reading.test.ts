@@ -221,7 +221,7 @@ it("supports heading directory search and injected existing retrieval candidates
   expect(
     (await candidate.reader.listDocuments({ query: "retry_limit" })).documents[0]
   ).toMatchObject({ score: 0.8 })
-  expect(retrieveCandidates).toHaveBeenCalledWith("retry_limit", "hybrid")
+  expect(retrieveCandidates).toHaveBeenCalledWith("retry_limit")
 })
 it("calls replaceable summary providers only for navigation, with bounded text and errors", async () => {
   const summarize = jest.fn(

@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 
 import { createStore } from "./store.ts"
 import type { GraphEdge, GraphNode } from "./store.ts"
-import { callers, callees, impact, randomWalkWithRestart } from "./graph.ts"
+import { callers, callees, impact } from "./graph.ts"
 
 function n(id: string): GraphNode {
   return {
@@ -81,27 +81,4 @@ test("impact closes over multiple dependency kinds", () => {
     .map((r) => r.id)
     .sort()
   assert.deepEqual(blast, ["child", "user"])
-})
-
-test("randomWalkWithRestart concentrates mass near seeds", () => {
-  const s = cyclicStore()
-  const scores = randomWalkWithRestart(s, ["a"])
-  assert.ok((scores.get("a") ?? 0) > 0)
-  // b is adjacent to a (both directions) → should score above the far node.
-  assert.ok((scores.get("b") ?? 0) > 0)
-  // every reached score is finite and positive
-  for (const v of scores.values()) assert.ok(v > 0 && Number.isFinite(v))
-})
-
-test("randomWalkWithRestart returns empty for no valid seeds", () => {
-  const s = cyclicStore()
-  assert.equal(randomWalkWithRestart(s, []).size, 0)
-  assert.equal(randomWalkWithRestart(s, ["missing"]).size, 0)
-})
-
-test("randomWalkWithRestart handles a dangling seed (no edges)", () => {
-  const s = createStore({ dbPath: ":memory:" })
-  s.insertNodes([n("lonely")])
-  const scores = randomWalkWithRestart(s, ["lonely"])
-  assert.ok((scores.get("lonely") ?? 0) > 0)
 })

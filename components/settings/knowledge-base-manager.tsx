@@ -14,10 +14,10 @@ import { ClampedNumberInput } from "@/components/settings/common/clamped-number-
 import { useSettingDraft } from "@/hooks/settings/use-setting-draft"
 import { useSettingsStore } from "@/stores/settings"
 import {
-  KNOWLEDGE_READING_BOUNDS,
-  resolveKnowledgeReadingSettings,
+  READING_BOUNDS,
+  resolveReadingSettings,
   type KnowledgeReadingSettings,
-} from "@/lib/knowledge-base/runtime/reading-settings"
+} from "@/lib/retrieval/reading/settings"
 import {
   Select,
   SelectContent,
@@ -72,17 +72,14 @@ function encodeBase64(buffer: ArrayBuffer): string {
 export function KnowledgeBaseManager({ knowledgeBases }: { knowledgeBases: KnowledgeBase[] }) {
   const t = useTranslations("settings.characters.knowledgeBases.sources")
   const readingSettings = useSettingsStore((state) => state.settings?.knowledgeReading)
-  const reading = resolveKnowledgeReadingSettings(readingSettings)
+  const reading = resolveReadingSettings(readingSettings)
   const readingSaves = useRef<Promise<void>>(Promise.resolve())
   const saveReading = (patch: Partial<KnowledgeReadingSettings>): Promise<void> => {
     const task = readingSaves.current
       .then(async () => {
         const state = useSettingsStore.getState()
         await state.save({
-          knowledgeReading: resolveKnowledgeReadingSettings(
-            state.settings?.knowledgeReading,
-            patch
-          ),
+          knowledgeReading: resolveReadingSettings(state.settings?.knowledgeReading, patch),
         })
       })
       .catch(() => {
@@ -270,8 +267,8 @@ export function KnowledgeBaseManager({ knowledgeBases }: { knowledgeBases: Knowl
           />
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
-          {Object.entries(KNOWLEDGE_READING_BOUNDS).map(([key, [min, max]]) => {
-            const field = key as keyof typeof KNOWLEDGE_READING_BOUNDS
+          {Object.entries(READING_BOUNDS).map(([key, [min, max]]) => {
+            const field = key as keyof typeof READING_BOUNDS
             const id = `knowledge-reading-${field}`
             return (
               <div key={field} className="space-y-1">

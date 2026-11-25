@@ -761,7 +761,12 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           // Prime first: `/review` can be the session's first turn, before the
           // option build loaded the Prompt Center overrides its wording uses.
           void primeCliPromptContext(state.config.cwd, home).then((promptContext) =>
-            agent.send(buildReviewPrompt(effect.base, promptContext))
+            agent.send(
+              buildReviewPrompt(effect.base, promptContext, {
+                // On unless the config turned the Code Graph tools off.
+                codeGraph: state.config.builtinTools?.codeGraph !== false,
+              })
+            )
           )
           break
         case "statusBar":

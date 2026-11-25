@@ -5,7 +5,11 @@ import fs from "node:fs"
 import fsp from "node:fs/promises"
 import path from "node:path"
 
-import { makeLazyCodeGraphResolver, resolveCodeGraphRoot } from "./lazy-resolver.ts"
+import {
+  makeLazyCodeGraphResolver,
+  resolveCodeGraphIndexRoot,
+  resolveCodeGraphRoot,
+} from "./lazy-resolver.ts"
 
 const log = () => {}
 
@@ -33,10 +37,10 @@ test("enabled with codeGraph + cwd, resolver exposes the query surface", () => {
     "syncStale",
     "search",
     "getNode",
+    "getFile",
     "callers",
     "callees",
     "impact",
-    "context",
     "files",
     "status",
     "stalenessBanner",
@@ -186,5 +190,28 @@ test("an explicitly readable repository can use its authorized writable cache", 
   } finally {
     resolver.dispose()
     await fsp.rm(root, { recursive: true, force: true })
+  }
+})
+
+test("resolveCodeGraphIndexRoot: repo root unsandboxed, the session directory under a nested scope", async () => {
+  const parent = await fsp.mkdtemp(path.join(os.tmpdir(), "cg-index-root-"))
+  const cwd = path.join(parent, "workspace")
+  await fsp.mkdir(cwd)
+  await fsp.writeFile(path.join(parent, "package.json"), "{}")
+  try {
+    assert.equal(fs.realpathSync(resolveCodeGraphIndexRoot(cwd)), fs.realpathSync(parent))
+    assert.equal(resolveCodeGraphIndexRoot(cwd, null), resolveCodeGraphIndexRoot(cwd))
+    assert.equal(resolveCodeGraphIndexRoot(cwd, { writableRoots: [cwd] }), cwd)
+    const elsewhere = await fsp.mkdtemp(path.join(os.tmpdir(), "cg-index-elsewhere-"))
+    try {
+      assert.throws(
+        () => resolveCodeGraphIndexRoot(cwd, { writableRoots: [elsewhere] }),
+        /outside authorized writable roots/
+      )
+    } finally {
+      await fsp.rm(elsewhere, { recursive: true, force: true })
+    }
+  } finally {
+    await fsp.rm(parent, { recursive: true, force: true })
   }
 })

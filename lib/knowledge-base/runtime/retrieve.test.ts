@@ -31,6 +31,7 @@ beforeEach(() => {
     reasons: [],
     vectorFailures: [],
     failedDomains: [],
+    domainFailures: [],
     budget: { limit: 500, used: 13, truncated: false },
   })
   jest.mocked(presentKnowledgeHits).mockImplementation(async (hits, context) => ({

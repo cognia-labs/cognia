@@ -8,6 +8,7 @@ import { BUILTIN_TOOL_CATEGORIES, namespaced } from "@/lib/settings/builtin-tool
 import { createMessageResolver } from "@/lib/headless/i18n"
 import enToolSettings from "@/i18n/messages/en/toolSettings.json"
 import zhToolSettings from "@/i18n/messages/zh-CN/toolSettings.json"
+import { CODE_GRAPH_TOOL_NAMES } from "../../../../sidecar/src/tools/builtin/code-graph/names.ts"
 import { createCliTranslator, type CliLocale } from "../i18n"
 
 import { backendIdentity } from "../runtime/backend-identity"
@@ -124,18 +125,8 @@ export const BUILTIN_TOOL_CATALOG: BuiltinToolCategory[] = [
     key: "codeGraph",
     label: "code graph",
     description:
-      "Structural code intelligence over a tree-sitter symbol graph — where a symbol is defined, who calls it, blast radius. Read-only, desktop only.",
-    tools: [
-      "codegraph_status",
-      "codegraph_search",
-      "codegraph_node",
-      "codegraph_callers",
-      "codegraph_callees",
-      "codegraph_impact",
-      "codegraph_context",
-      "codegraph_explore",
-      "codegraph_files",
-    ],
+      "Structural code intelligence over the repository's Code Graph index — a symbol's source, who calls it, blast radius. Find code with retrieval_search. Read-only.",
+    tools: [...CODE_GRAPH_TOOL_NAMES],
   },
   {
     key: "astGrep",

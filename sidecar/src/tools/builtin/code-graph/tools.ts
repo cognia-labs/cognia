@@ -5,6 +5,12 @@
 // index service from `src/services/code-graph/lazy-resolver.ts`), so the agent
 // only ever queries its own session cwd. All tools are read-only.
 //
+// Finding code is `retrieval_search` with the `code` domain (ADR-0115 §12,
+// D12): it searches the same index, symbols and Markdown sections, and its
+// hit ids are the node ids these tools take. These tools answer the
+// structural questions after that: one node's source, its callers, callees
+// and blast radius.
+//
 // Each handler first `syncStale()`s the index (lazily building it on the first
 // call) and prepends the ⚠️ staleness banner when files changed on disk are
 // pending re-index — mirroring codegraph's connect-time reconciliation.
@@ -14,7 +20,6 @@ import { z } from "zod"
 
 import { toolError, toolText } from "../../kernel/result.ts"
 import { GRAPH_TRAVERSAL_MAX } from "../../../services/code-graph/graph.ts"
-import type { CodeContext } from "../../../services/code-graph/context-builder.ts"
 import type { CodeGraphIndex } from "../../../services/code-graph/index-service.ts"
 import type { GraphNode } from "../../../services/code-graph/store.ts"
 
@@ -88,7 +93,8 @@ function withBanner<P extends object>(resolver: CodeGraphIndex, payload: P) {
 /** Resolve `target` (a node id or qualified name) to a node, or throw. */
 function resolveTarget(resolver: CodeGraphIndex, target: string): GraphNode {
   const node = resolver.getNode(target)
-  if (!node) throw new Error(`no indexed symbol matches "${target}" (try codegraph_search first)`)
+  if (!node)
+    throw new Error(`no indexed symbol matches "${target}" (find it with retrieval_search first)`)
   return node
 }
 
@@ -112,33 +118,8 @@ export function createCodeGraphTools(resolver: CodeGraphIndex) {
         run(resolver, "codegraph_status", async () => withBanner(resolver, resolver.status()))
     ),
     tool(
-      "codegraph_search",
-      "Full-text search the code graph for symbols (functions, classes, methods, …) by name/doc. Returns ranked symbol rows with ids you can pass to codegraph_node / callers / callees / impact.",
-      {
-        query: z.string().min(1).describe("Search text — a symbol name or keywords."),
-        kind: z
-          .string()
-          .optional()
-          .describe("Restrict to a symbol kind (function/class/method/interface/struct/enum/…)."),
-        limit: z.number().int().min(1).max(100).default(20).describe("Max rows."),
-      },
-      async (args) =>
-        run(resolver, "codegraph_search", async () => {
-          const results = resolver
-            .search(args.query, { kind: args.kind, limit: args.limit })
-            .map(row)
-          // The resolver applies `limit` internally, so we can't see the true
-          // total; a full page is the signal that more may exist.
-          const note =
-            results.length >= args.limit
-              ? `${results.length} results (capped at limit=${args.limit}; raise limit or refine the query for more).`
-              : undefined
-          return withBanner(resolver, { results, ...(note ? { note } : {}) })
-        })
-    ),
-    tool(
       "codegraph_node",
-      "Fetch one symbol by id or qualified name: its kind, signature, docstring, location, and verbatim source.",
+      "Fetch one indexed node (a symbol or a Markdown section) by id or qualified name: its kind, signature, docstring, location, and verbatim source. Ids come from retrieval_search code hits.",
       {
         target: z.string().min(1).describe("A node id (from search) or a qualified name."),
       },
@@ -228,37 +209,8 @@ export function createCodeGraphTools(resolver: CodeGraphIndex) {
         })
     ),
     tool(
-      "codegraph_context",
-      "Get task-relevant context for a natural-language query in ONE call: entry-point symbols, the related subgraph, verbatim snippets, and related files — ranked by graph connectivity, under an adaptive output budget.",
-      {
-        query: z.string().min(1).describe("Natural-language description of the task/feature/area."),
-      },
-      async (args) =>
-        run(resolver, "codegraph_context", async () =>
-          formatContext(resolver, resolver.context(args.query))
-        )
-    ),
-    tool(
-      "codegraph_explore",
-      "Like codegraph_context but seeded by explicitly named symbols — surveys the neighbourhood around the symbols you name. Use when you already know one or two symbol names.",
-      {
-        seeds: z.array(z.string().min(1)).min(1).describe("Symbol names to anchor the survey on."),
-        query: z.string().optional().describe("Optional extra natural-language context."),
-      },
-      async (args) =>
-        run(resolver, "codegraph_explore", async () =>
-          formatContext(
-            resolver,
-            resolver.context(args.query ?? args.seeds.join(" "), {
-              maxNodes: 16,
-              namedSeeds: args.seeds,
-            })
-          )
-        )
-    ),
-    tool(
       "codegraph_files",
-      "List the indexed source files with their per-file symbol counts, language, and any extraction errors.",
+      "List the indexed files (source and Markdown) with their per-file node counts, language, and any extraction errors.",
       {},
       async () =>
         run(resolver, "codegraph_files", async () => {
@@ -269,26 +221,11 @@ export function createCodeGraphTools(resolver: CodeGraphIndex) {
             errors: f.errors ? JSON.parse(f.errors) : undefined,
           }))
           return withCappedRows(resolver, {}, "files", files, {
-            hint: "use codegraph_search to find symbols instead of listing all files",
+            hint: "use retrieval_search to find symbols and sections instead of listing all files",
           })
         })
     ),
   ]
-}
-
-function formatContext(resolver: CodeGraphIndex, ctx: CodeContext) {
-  return withBanner(resolver, {
-    summary: ctx.summary,
-    entryPoints: ctx.entryPoints.map(row),
-    related: ctx.related.map((r) => ({ ...row(r.node), score: Math.round(r.score) })),
-    snippets: ctx.snippets.map((s) => ({
-      qualified_name: s.qualified_name,
-      file: s.file,
-      source: capSource(s.text),
-    })),
-    relatedFiles: ctx.relatedFiles,
-    dropped: ctx.dropped.length ? ctx.dropped : undefined,
-  })
 }
 
 export { CODE_GRAPH_TOOL_NAMES } from "./names.ts"

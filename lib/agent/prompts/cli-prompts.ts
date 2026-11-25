@@ -300,16 +300,16 @@ export const CLI_REVIEW_PROMPT = definePrompt({
   hosts: ["cli"],
   maxChars: 8_000,
   // `scope` names what is reviewed (working tree, or the branch versus a base);
-  // `gitLogStep` is empty or ", git_log <base>..HEAD".
-  variables: vars({ scope: { required: true }, gitLogStep: {} }),
+  // `gitLogStep` is empty or ", git_log <base>..HEAD"; `impactStep` is the
+  // blast-radius step while Code Graph is on, else empty.
+  variables: vars({ scope: { required: true }, gitLogStep: {}, impactStep: {} }),
   outputContract: "Sent as the user turn `/review` starts; the review streams into the transcript.",
   consumers: ["cli/src/tui/commands/review-command.ts"],
   defaultBody: [
     "Perform a thorough code review of {{scope}}.",
     "",
     "Steps:",
-    "1. Gather the diff yourself with the git tools (git_status, git_diff{{gitLogStep}}). Do not ask me to paste it.",
-    "2. For non-trivial changes, call codegraph_impact on the touched symbols to understand the blast radius before judging them.",
+    "1. Gather the diff yourself with the git tools (git_status, git_diff{{gitLogStep}}). Do not ask me to paste it.{{impactStep}}",
     "",
     "Report findings grouped under these headings, most severe first, and omit a heading if it has nothing:",
     "- Correctness — bugs, broken edge cases, race conditions, wrong logic.",

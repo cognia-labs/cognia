@@ -23,8 +23,14 @@ test("languageFor maps extensions to language ids", () => {
   assert.equal(languageFor("stub.pyi"), "python")
 })
 
+test("languageFor maps Markdown extensions to markdown", () => {
+  assert.equal(languageFor("README.md"), "markdown")
+  assert.equal(languageFor("docs/a.MDX"), "markdown")
+  assert.equal(languageFor("notes.markdown"), "markdown")
+})
+
 test("languageFor returns null for unsupported / empty", () => {
-  assert.equal(languageFor("README.md"), null)
+  assert.equal(languageFor("notes.txt"), null)
   assert.equal(languageFor("noext"), null)
   assert.equal(languageFor(""), null)
   assert.equal(languageFor(null), null)
@@ -43,7 +49,8 @@ test("grammarKeyFor splits tsx vs typescript and routes js to tsx", () => {
 
 test("isSupportedFile reflects languageFor", () => {
   assert.equal(isSupportedFile("a.ts"), true)
-  assert.equal(isSupportedFile("a.md"), false)
+  assert.equal(isSupportedFile("a.md"), true)
+  assert.equal(isSupportedFile("a.txt"), false)
 })
 
 test("queriesFor returns a bundle and throws for unknown", () => {

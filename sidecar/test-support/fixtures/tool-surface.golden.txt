@@ -59,14 +59,11 @@ lsp_hover desc=bcf61082b111 schema=899b8e26b85f meta={"anthropic/alwaysLoad":tru
 lsp_document_symbols desc=da54a16f7a70 schema=c72d92c433d9 meta={"anthropic/alwaysLoad":true}
 lsp_diagnostics desc=1da28ac3d5ed schema=c72d92c433d9 meta={"anthropic/alwaysLoad":true}
 codegraph_status desc=e7f2b4ac4098 schema=7a014b717a77 meta={"anthropic/alwaysLoad":true}
-codegraph_search desc=533d0c148eae schema=b3efd44b033b meta={"anthropic/alwaysLoad":true}
-codegraph_node desc=8108e68c986c schema=5b9259cdff64 meta={"anthropic/alwaysLoad":true}
+codegraph_node desc=d4041c7968c4 schema=5b9259cdff64 meta={"anthropic/alwaysLoad":true}
 codegraph_callers desc=4e6f150db2c5 schema=129d821ac95d meta={"anthropic/alwaysLoad":true}
 codegraph_callees desc=b4be63e7f53a schema=129d821ac95d meta={"anthropic/alwaysLoad":true}
 codegraph_impact desc=2e65001b8227 schema=d18b9b5e0eb2 meta={"anthropic/alwaysLoad":true}
-codegraph_context desc=65aebe4cf0b3 schema=5487aa2bd503 meta={"anthropic/alwaysLoad":true}
-codegraph_explore desc=cc33ede1e2c5 schema=0e24c7cb554d meta={"anthropic/alwaysLoad":true}
-codegraph_files desc=c1fecdf5848c schema=7a014b717a77 meta={"anthropic/alwaysLoad":true}
+codegraph_files desc=d1a9559e1728 schema=7a014b717a77 meta={"anthropic/alwaysLoad":true}
 bash_output desc=5d68e3b7a98b schema=1efe6a729bff meta={"anthropic/alwaysLoad":true}
 kill_shell desc=91b20de9af7c schema=6a99dbc04636 meta={"anthropic/alwaysLoad":true}
 list_shells desc=78b6cecc09ba schema=7a014b717a77 meta={"anthropic/alwaysLoad":true}
@@ -131,14 +128,11 @@ lsp_hover desc=bcf61082b111 schema=899b8e26b85f
 lsp_document_symbols desc=da54a16f7a70 schema=c72d92c433d9
 lsp_diagnostics desc=1da28ac3d5ed schema=c72d92c433d9
 codegraph_status desc=e7f2b4ac4098 schema=7a014b717a77
-codegraph_search desc=533d0c148eae schema=b3efd44b033b
-codegraph_node desc=8108e68c986c schema=5b9259cdff64
+codegraph_node desc=d4041c7968c4 schema=5b9259cdff64
 codegraph_callers desc=4e6f150db2c5 schema=129d821ac95d
 codegraph_callees desc=b4be63e7f53a schema=129d821ac95d
 codegraph_impact desc=2e65001b8227 schema=d18b9b5e0eb2
-codegraph_context desc=65aebe4cf0b3 schema=5487aa2bd503
-codegraph_explore desc=cc33ede1e2c5 schema=0e24c7cb554d
-codegraph_files desc=c1fecdf5848c schema=7a014b717a77
+codegraph_files desc=d1a9559e1728 schema=7a014b717a77
 grep desc=721aded0ff7e schema=27abe2e37880 meta={"anthropic/alwaysLoad":true}
 glob desc=eef0c30d76fa schema=ae58400eb697 meta={"anthropic/alwaysLoad":true}
 read desc=c733e94f40be schema=daac3d6c21ae meta={"anthropic/alwaysLoad":true}
@@ -207,12 +201,9 @@ check_program_allowed desc=a2145341fc27 schema=50546b7c59a6
 clone_dep_source desc=51e037d8287b schema=8fad9804d318
 codegraph_callees desc=b4be63e7f53a schema=dc4a29596e02
 codegraph_callers desc=4e6f150db2c5 schema=dc4a29596e02
-codegraph_context desc=65aebe4cf0b3 schema=3a453e466717
-codegraph_explore desc=cc33ede1e2c5 schema=269c939e43a7
-codegraph_files desc=c1fecdf5848c schema=f973399805c1
+codegraph_files desc=d1a9559e1728 schema=f973399805c1
 codegraph_impact desc=2e65001b8227 schema=d7359cfe30c8
-codegraph_node desc=8108e68c986c schema=fc054a930847
-codegraph_search desc=533d0c148eae schema=41ca495ac47b
+codegraph_node desc=d4041c7968c4 schema=fc054a930847
 codegraph_status desc=e7f2b4ac4098 schema=f973399805c1
 content_search desc=89afbfbad5bd schema=b5cc3e441cb5
 create_plan desc=de9ab0837410 schema=0c2618858c39
@@ -299,12 +290,9 @@ check_program_allowed desc=a2145341fc27 schema=50546b7c59a6
 clone_dep_source desc=51e037d8287b schema=8fad9804d318
 codegraph_callees desc=b4be63e7f53a schema=dc4a29596e02
 codegraph_callers desc=4e6f150db2c5 schema=dc4a29596e02
-codegraph_context desc=65aebe4cf0b3 schema=3a453e466717
-codegraph_explore desc=cc33ede1e2c5 schema=269c939e43a7
-codegraph_files desc=c1fecdf5848c schema=f973399805c1
+codegraph_files desc=d1a9559e1728 schema=f973399805c1
 codegraph_impact desc=2e65001b8227 schema=d7359cfe30c8
-codegraph_node desc=8108e68c986c schema=fc054a930847
-codegraph_search desc=533d0c148eae schema=41ca495ac47b
+codegraph_node desc=d4041c7968c4 schema=fc054a930847
 codegraph_status desc=e7f2b4ac4098 schema=f973399805c1
 content_search desc=89afbfbad5bd schema=b5cc3e441cb5
 current_time desc=c5081a95d22b schema=bb0d0a9695a6
@@ -431,14 +419,11 @@ list_cloned_deps desc=dc1653ef5d17 schema=b9c184fec389
 web_clone desc=4cf34fab165e schema=450a83dec7d4
 web_clone_convert desc=c82fb94f175e schema=7981e1699abc
 codegraph_status desc=e7f2b4ac4098 schema=93ab7499dc3c
-codegraph_search desc=533d0c148eae schema=708816576946
-codegraph_node desc=8108e68c986c schema=38b51397eccf
+codegraph_node desc=d4041c7968c4 schema=38b51397eccf
 codegraph_callers desc=4e6f150db2c5 schema=5f81b7d81666
 codegraph_callees desc=b4be63e7f53a schema=5f81b7d81666
 codegraph_impact desc=2e65001b8227 schema=7b6065b04db0
-codegraph_context desc=65aebe4cf0b3 schema=85c2e3abbea1
-codegraph_explore desc=cc33ede1e2c5 schema=3d0f4a0f6955
-codegraph_files desc=c1fecdf5848c schema=93ab7499dc3c
+codegraph_files desc=d1a9559e1728 schema=93ab7499dc3c
 grep desc=721aded0ff7e schema=a241447e8299
 glob desc=eef0c30d76fa schema=059ea1e9f851
 read desc=c733e94f40be schema=816f3ea71261

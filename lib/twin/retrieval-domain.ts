@@ -10,8 +10,14 @@
  *   keyword index, the prompt and every consumer see the scrubbed version,
  *   never the original. The twin is not injected by the retrieval module's
  *   turn search; its identity section searches it (`./runtime/apply-twin-context.ts`).
+ * - **Tools.** The `retrieval_*` tools search the agent's twin while the run
+ *   may read personal history (the send resolver hands over the reranker
+ *   guard only then), with that guard on the reranker. A hit names its
+ *   source; reading it returns the redacted fragment and its neighbours
+ *   (`./reading.ts`), never an outline or the original.
  */
 
+import { hasNoLeakingPii } from "@cognia/redact"
 import { listTwinChunksByTwin } from "@/lib/db/twin-chunks"
 import { getDb } from "@/lib/db/schema"
 import { getTwinSourcesByIds } from "@/lib/db/twin-sources"
@@ -19,10 +25,14 @@ import { rowsGenerationKey, vectorCollectionResolver } from "@/lib/retrieval/sea
 import type {
   RetrievalDomainHit,
   RetrievalDomainPortBase,
+  RetrievalDomainTools,
+  RetrievalRerankerGuard,
   RetrievalSearchRow,
+  RetrievalToolHitSource,
 } from "@/types/modules/ports/retrieval-domain"
 import type { RetrievedTwinChunk, TwinChunk } from "@/types/twin"
 import { rebuildTwinIndex } from "./lifecycle"
+import { createTwinFragmentReader } from "./reading"
 
 /** The chunk behind each row this member handed out. */
 const rowChunks = new WeakMap<RetrievalSearchRow, TwinChunk>()
@@ -61,6 +71,41 @@ export function twinIdOfCorpus(corpusId: string): string | undefined {
   if (!corpusId.startsWith(TWIN_CORPUS_PREFIX)) return undefined
   const twinId = corpusId.slice(TWIN_CORPUS_PREFIX.length).split(":source:")[0]
   return twinId || undefined
+}
+
+const twinTools: RetrievalDomainTools<"twin"> = {
+  // The guard is handed over only while the run may read personal history.
+  scope: (ctx) =>
+    ctx.agent?.twinId && ctx.hostDeps.twinRerankerGuard ? { twinId: ctx.agent.twinId } : null,
+  async describe(hits) {
+    const chunks = hits.flatMap((hit) => {
+      const chunk = rowChunks.get(hit.row)
+      return chunk ? [{ chunk, hit }] : []
+    })
+    const sources = await getTwinSourcesByIds([
+      ...new Set(chunks.map(({ chunk }) => chunk.sourceId)),
+    ])
+    const titleById = new Map(sources.map((source) => [source.id, source.title]))
+    const described = new Map<string, RetrievalToolHitSource>()
+    for (const { chunk, hit } of chunks) {
+      const title = titleById.get(chunk.sourceId)
+      described.set(hit.row.id, {
+        source: chunk.sourceId,
+        // A title that leaks PII is left out; the hit still cites its source id.
+        ...(title && hasNoLeakingPii(title) ? { title } : {}),
+        details: {
+          redacted: true,
+          ...(chunk.generationId ? { generationId: chunk.generationId } : {}),
+        },
+      })
+    }
+    return described
+  },
+  reader: (scope, _ctx, budget) => createTwinFragmentReader(scope, budget),
+  // The guard keeps whatever reranker shape it is given.
+  rerankerGuard: (ctx) => ctx.hostDeps.twinRerankerGuard as RetrievalRerankerGuard | undefined,
+  guidance:
+    'Twin hits are redacted personal material: retrieval_read({ domain: "twin", source, hit }) returns that fragment and its neighbours, nothing more.',
 }
 
 export const port: RetrievalDomainPortBase<"twin"> = {
@@ -110,4 +155,6 @@ export const port: RetrievalDomainPortBase<"twin"> = {
       generationKey: rowsGenerationKey(twinId, chunks),
     }
   },
+
+  tools: twinTools,
 }

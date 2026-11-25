@@ -457,8 +457,10 @@ const KnowledgeSourceButton = memo(function KnowledgeSourceButton({
     const current = ++request.current
     setLoading(true)
     try {
-      const { createKnowledgeReader, KnowledgeReadingError } =
-        await import("@/lib/knowledge-base/runtime/progressive-reading")
+      const [{ createKnowledgeReader }, { RetrievalReadingError }] = await Promise.all([
+        import("@/lib/knowledge-base/runtime/progressive-reading"),
+        import("@cognia/rag/reading-errors"),
+      ])
       const reader = createKnowledgeReader({
         knowledgeBaseIds: [reference.knowledgeBaseId],
         settings: {
@@ -487,7 +489,7 @@ const KnowledgeSourceButton = memo(function KnowledgeSourceButton({
         pageEnd: reference.pageEnd,
       })
       if (reference.documentVersion && reference.documentVersion !== location.documentVersion) {
-        throw new KnowledgeReadingError("revision_unavailable")
+        throw new RetrievalReadingError("revision_unavailable")
       }
       const start = Math.max(0, location.charStart - 1_000)
       const result = await reader.readRange({

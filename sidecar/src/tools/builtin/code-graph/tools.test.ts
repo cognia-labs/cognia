@@ -17,16 +17,12 @@ interface Row {
 
 /** Every field the code-graph tools answer with; each test reads its own. */
 interface GraphOutput {
-  results: Row[]
   files: { symbols: number }[]
   callers: Row[]
   callees: Row[]
   impacted: Row[]
   impactCount: number
-  entryPoints: Row[]
-  snippets: { source: string }[]
   source: string
-  summary: string
   warning: string
   is_exported: boolean
   truncated?: boolean
@@ -70,20 +66,13 @@ function fakeResolver(over: Partial<CodeGraphIndex> = {}): FakeResolver {
       languages: { typescript: 1 },
       binding: "sqlite",
     }),
-    search: () => [node],
+    search: () => [{ node, score: 1 }],
     getNode: (t: string) => (t === node.id || t === node.qualified_name ? node : null),
     snippetFor: () => "function foo() { return 1; }",
     callers: () => [{ node, distance: 1 }],
     callees: () => [{ node, distance: 1 }],
     impact: () => [{ node, distance: 1 }],
-    context: () => ({
-      summary: "1 relevant symbol",
-      entryPoints: [node],
-      related: [{ node, score: 42 }],
-      snippets: [{ qualified_name: "foo", file: "a.ts", text: "function foo()" }],
-      relatedFiles: ["a.ts"],
-      dropped: [],
-    }),
+    getFile: () => null,
     files: () => [{ path: "a.ts", language: "typescript", node_count: 1, errors: null }],
     stalenessBanner: () => "",
     ...over,
@@ -111,13 +100,6 @@ test("every tool syncs the index before answering", async () => {
   assert.equal(resolver.syncCount, 1)
 })
 
-test("codegraph_search returns compact rows", async () => {
-  const tools = byName(createCodeGraphTools(fakeResolver()))
-  const out = parse(await tools.get("codegraph_search").handler({ query: "foo", limit: 20 }))
-  assert.equal(out.results[0]!.qualified_name, "foo")
-  assert.equal(out.results[0]!.id, "a.ts::foo::1")
-})
-
 test("codegraph_node returns source + metadata", async () => {
   const tools = byName(createCodeGraphTools(fakeResolver()))
   const out = parse(await tools.get("codegraph_node").handler({ target: "foo" }))
@@ -130,6 +112,46 @@ test("codegraph_node errors clearly when the symbol is unknown", async () => {
   const res = await tools.get("codegraph_node").handler({ target: "missing" })
   assert.equal(res.isError, true)
   assert.match(firstText(res), /no indexed symbol matches/)
+  assert.match(firstText(res), /retrieval_search/)
+})
+
+test("finding code is retrieval_search's job: no search, context or explore tool", () => {
+  const names = createCodeGraphTools(fakeResolver()).map((t) => t.name)
+  for (const gone of ["codegraph_search", "codegraph_context", "codegraph_explore"]) {
+    assert.equal(names.includes(gone), false, gone)
+  }
+  assert.deepEqual(
+    [...CODE_GRAPH_TOOL_NAMES],
+    [
+      "codegraph_status",
+      "codegraph_node",
+      "codegraph_callers",
+      "codegraph_callees",
+      "codegraph_impact",
+      "codegraph_files",
+    ]
+  )
+})
+
+test("codegraph_node reads a Markdown section like a symbol", async () => {
+  const resolver = fakeResolver()
+  const section = {
+    ...resolver._node,
+    id: "docs/a.md::docs/a.md#Setup::3",
+    kind: "section",
+    name: "Setup",
+    qualified_name: "docs/a.md#Setup",
+    file_path: "docs/a.md",
+    start_line: 3,
+    end_line: 6,
+    signature: "## Setup",
+    docstring: "Run pnpm install.",
+  }
+  resolver.getNode = (t: string) => (t === section.id ? section : null)
+  resolver.snippetFor = () => "## Setup\n\nRun pnpm install."
+  const tools = byName(createCodeGraphTools(resolver))
+  const out = parse(await tools.get("codegraph_node").handler({ target: section.id }))
+  assert.match(out.source, /Run pnpm install/)
 })
 
 test("callers / callees / impact carry distance", async () => {
@@ -138,15 +160,6 @@ test("callers / callees / impact carry distance", async () => {
   assert.equal(callers.callers[0]!.distance, 1)
   const impact = parse(await tools.get("codegraph_impact").handler({ target: "foo", depth: 4 }))
   assert.equal(impact.impactCount, 1)
-})
-
-test("codegraph_context / explore format the composite result", async () => {
-  const tools = byName(createCodeGraphTools(fakeResolver()))
-  const ctx = parse(await tools.get("codegraph_context").handler({ query: "foo" }))
-  assert.equal(ctx.entryPoints[0]!.qualified_name, "foo")
-  assert.equal(ctx.snippets[0]!.source, "function foo()")
-  const exp = parse(await tools.get("codegraph_explore").handler({ seeds: ["foo"] }))
-  assert.match(exp.summary, /relevant symbol/)
 })
 
 test("the staleness banner is prepended as a warning field", async () => {
@@ -211,13 +224,4 @@ test("codegraph_node byte-caps a huge source body", async () => {
   const out = parse(await tools.get("codegraph_node").handler({ target: "foo" }))
   assert.ok(out.source.length < MAX_SOURCE_CHARS + 200)
   assert.match(out.source, /source truncated/)
-})
-
-test("codegraph_search flags a full page as possibly-more", async () => {
-  const resolver = fakeResolver()
-  resolver.search = () => Array.from({ length: 20 }, (_, i) => ({ ...resolver._node, id: `n${i}` }))
-  const tools = byName(createCodeGraphTools(resolver))
-  const out = parse(await tools.get("codegraph_search").handler({ query: "foo", limit: 20 }))
-  assert.equal(out.results.length, 20)
-  assert.match(out.note ?? "", /capped at limit=20/)
 })

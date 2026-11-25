@@ -28,6 +28,7 @@ import {
   type WorkerToolAdmitter,
   type SidecarHandle,
 } from "./stdio-transport"
+import { installCodeSearchBackend } from "./code-search-backend"
 import { resolveWorkspacePortEnv } from "./workspace-port-env"
 
 /** Minimal spawned-child surface the bootstrap consumes. */
@@ -471,6 +472,7 @@ export async function bootstrapSidecar(opts: BootstrapOptions = {}): Promise<Sid
   })
   setTransport(transport)
   setExtensionHostFileReader(async (file) => new Uint8Array(await fs.promises.readFile(file)))
+  installCodeSearchBackend()
 
   try {
     await transport.whenReady(opts.readyTimeoutMs)

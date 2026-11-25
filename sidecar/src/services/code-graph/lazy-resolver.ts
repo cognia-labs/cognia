@@ -21,7 +21,7 @@ export interface CodeGraphSendOptions {
   builtinTools?: { codeGraph?: boolean } | null
   /** The renderer turns the watcher off with `watch: false`. */
   codeGraph?: { watch?: boolean } | null
-  builtinProcessSandbox?: (ProcessSandboxScope & { writableRoots: readonly string[] }) | null
+  builtinProcessSandbox?: CodeGraphSandboxScope | null
 }
 
 /** Resolve the index root: the nearest VCS/manifest ancestor of cwd, else cwd. */
@@ -29,6 +29,53 @@ export function resolveCodeGraphRoot(cwd: string): string {
   const finder = nearestRoot(ROOT_MARKERS)
   const found = finder(path.join(cwd, "__codegraph_anchor__"), {})
   return found ?? cwd
+}
+
+/** The process sandbox a code-graph index must stay inside. */
+export type CodeGraphSandboxScope = ProcessSandboxScope & { writableRoots: readonly string[] }
+
+/**
+ * The directory to index for a session at `cwd`: its repository root (see
+ * {@link resolveCodeGraphRoot}). Under a process sandbox the root must be
+ * readable and its `.cognia/codegraph.db` cache writable, so a nested
+ * workspace never indexes, or writes into, its parent repository: the
+ * session's own directory is used instead, and a sandbox that allows neither
+ * refuses the index.
+ */
+export function resolveCodeGraphIndexRoot(
+  cwd: string,
+  scope?: CodeGraphSandboxScope | null
+): string {
+  let root = resolveCodeGraphRoot(cwd)
+  if (!scope) return root
+  const writableRoots = scope.writableRoots.map((entry) => fs.realpathSync(entry))
+  const readableRoots = [
+    ...writableRoots,
+    ...(scope.readableRoots ?? []).map((entry) => fs.realpathSync(entry)),
+  ]
+  const insideScope = (roots: readonly string[], target: string) =>
+    roots.some((allowed) => {
+      const relative = path.relative(allowed, target)
+      return (
+        relative === "" ||
+        (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+      )
+    })
+  const cacheAllowed = (candidate: string): boolean => {
+    if (!insideScope(readableRoots, fs.realpathSync(candidate))) return false
+    const database = path.join(candidate, ".cognia", "codegraph.db")
+    const target = fs.realpathSync(
+      fs.existsSync(database)
+        ? database
+        : fs.existsSync(path.dirname(database))
+          ? path.dirname(database)
+          : candidate
+    )
+    return insideScope(writableRoots, target)
+  }
+  if (!cacheAllowed(root)) root = cwd
+  if (!cacheAllowed(root)) throw new Error("CodeGraph cache is outside authorized writable roots")
+  return root
 }
 
 export function makeLazyCodeGraphResolver({
@@ -44,42 +91,10 @@ export function makeLazyCodeGraphResolver({
   const ensureService = (): IndexService => {
     if (!service) {
       // The proxy below exists only when cwd is set.
-      const cwd = sendOptions.cwd as string
-      let root = resolveCodeGraphRoot(cwd)
-      const scope = sendOptions.builtinProcessSandbox
-      if (scope) {
-        const writableRoots = scope.writableRoots.map((entry) => fs.realpathSync(entry))
-        const readableRoots = [
-          ...writableRoots,
-          ...(scope.readableRoots ?? []).map((entry) => fs.realpathSync(entry)),
-        ]
-        const insideScope = (roots: readonly string[], target: string) =>
-          roots.some((allowed) => {
-            const relative = path.relative(allowed, target)
-            return (
-              relative === "" ||
-              (relative !== ".." &&
-                !relative.startsWith(`..${path.sep}`) &&
-                !path.isAbsolute(relative))
-            )
-          })
-        const cacheAllowed = (candidate: string): boolean => {
-          if (!insideScope(readableRoots, fs.realpathSync(candidate))) return false
-          const database = path.join(candidate, ".cognia", "codegraph.db")
-          const target = fs.realpathSync(
-            fs.existsSync(database)
-              ? database
-              : fs.existsSync(path.dirname(database))
-                ? path.dirname(database)
-                : candidate
-          )
-          return insideScope(writableRoots, target)
-        }
-        // A nested workspace must not create an index in its parent repository.
-        if (!cacheAllowed(root)) root = cwd
-        if (!cacheAllowed(root))
-          throw new Error("CodeGraph cache is outside authorized writable roots")
-      }
+      const root = resolveCodeGraphIndexRoot(
+        sendOptions.cwd as string,
+        sendOptions.builtinProcessSandbox
+      )
       // watch defaults on; the renderer can disable it via sendOptions.codeGraph.watch.
       const watch = sendOptions.codeGraph?.watch !== false
       service = createIndexService({ root, watch })
@@ -97,11 +112,11 @@ export function makeLazyCodeGraphResolver({
         syncStale: () => ensureService().syncStale(),
         search: (...a) => ensureService().search(...a),
         getNode: (...a) => ensureService().getNode(...a),
+        getFile: (...a) => ensureService().getFile(...a),
         snippetFor: (...a) => ensureService().snippetFor(...a),
         callers: (...a) => ensureService().callers(...a),
         callees: (...a) => ensureService().callees(...a),
         impact: (...a) => ensureService().impact(...a),
-        context: (...a) => ensureService().context(...a),
         files: () => ensureService().files(),
         status: () => ensureService().status(),
         stalenessBanner: () => ensureService().stalenessBanner(),

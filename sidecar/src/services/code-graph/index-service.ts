@@ -26,8 +26,7 @@ import { CodeGraphUnavailableError, createStore } from "./store.ts"
 import { startWatcher, type Watcher } from "./watcher.ts"
 import * as graph from "./graph.ts"
 import type { Reached } from "./graph.ts"
-import { buildContext, type CodeContext } from "./context-builder.ts"
-import type { CodeGraphStore, FileRecord, GraphNode, StoreStats } from "./store.ts"
+import type { CodeGraphStore, FileRecord, GraphNode, SearchHit, StoreStats } from "./store.ts"
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024
 const SYNC_THROTTLE_MS = 1500
@@ -75,13 +74,15 @@ export interface CodeGraphIndex {
   ensureIndexed(): Promise<void>
   /** Re-index what changed since the last sync; resolves to the changed-file count. */
   syncStale(): Promise<number>
-  search(query: unknown, opts?: { kind?: string; limit?: number }): GraphNode[]
+  /** Full-text hits over symbols and Markdown sections, best first. */
+  search(query: unknown, opts?: { kind?: string; limit?: number }): SearchHit[]
   getNode(idOrQname: string): GraphNode | null
+  /** The indexed file record (content hash, language), or null. */
+  getFile(path: string): FileRecord | null
   snippetFor(node: GraphNode | null | undefined): string
   callers(id: string, depth?: number): Reached[]
   callees(id: string, depth?: number): Reached[]
   impact(id: string, depth?: number): Reached[]
-  context(query: string, opts?: { maxNodes?: number; namedSeeds?: readonly string[] }): CodeContext
   files(): FileRecord[]
   status(): IndexStatus
   /** ⚠️ banner text for files pending re-index, or "" when current. */
@@ -475,11 +476,14 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
     ensureIndexed,
     syncStale,
 
-    search(query, { kind, limit } = {}) {
+    search(query, { kind, limit }: { kind?: string; limit?: number } = {}) {
       return openStore().searchNodes(query, { kind, limit })
     },
     getNode(idOrQname) {
       return openStore().getNode(idOrQname)
+    },
+    getFile(rel) {
+      return openStore().getFile(rel)
     },
     snippetFor(node) {
       return getSnippet(node)
@@ -492,15 +496,6 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
     },
     impact(id, depth) {
       return graph.impact(openStore(), id, depth)
-    },
-    context(query, { maxNodes, namedSeeds } = {}) {
-      const current = openStore()
-      return buildContext(current, query, {
-        getSnippet,
-        fileCount: current.stats().fileCount,
-        maxNodes,
-        namedSeeds,
-      })
     },
     files() {
       return openStore().allFiles()

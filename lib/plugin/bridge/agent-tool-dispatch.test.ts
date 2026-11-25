@@ -75,11 +75,9 @@ import {
 } from "@/lib/ai/agent/execution/delegation/dispatch-context-registry"
 import { createSkillLoadContext, releaseSkillLoadContext } from "@/lib/skills/runtime-loader"
 import type { Skill } from "@cognia/agent-config-types"
-import {
-  registerKnowledgeReaderForSession,
-  clearKnowledgeReaderForSession,
-} from "@/lib/knowledge-base/runtime/session-reader"
-import { toolFamily as knowledgeToolFamily } from "@/lib/knowledge-base/agent-tools"
+import { replaceContextSessionState } from "@/lib/ai/agent/execution/contributions/context-session-state"
+import { createReadingBudget } from "@/lib/retrieval/reading/budget"
+import { toolFamily as retrievalToolFamily } from "@/lib/retrieval/agent-tools"
 import { toolFamily as terminalDockToolFamily } from "@/lib/terminal/agent-tools"
 import { runTerminalDockAction } from "@/lib/terminal/dock-tool-handler"
 
@@ -121,32 +119,57 @@ jest.mock("@/lib/connectors/im-permission-ceiling", () => ({
 // so the default-resolver path can be exercised deterministically; existing
 // tests use `__setWebToolDepsForTesting` and bypass these.
 let mockSettings: Record<string, unknown> = {}
-it("routes knowledge reads to their module, through the captured session authority, and fails closed unbound", async () => {
-  useModuleTools("knowledge-base", knowledgeToolFamily)
+it("routes retrieval reads to their module, through the captured session authority, and fails closed unbound", async () => {
+  useModuleTools("retrieval", retrievalToolFamily)
   const request = {
     type: "plugin_tool_exec" as const,
-    sessionId: "knowledge-session",
+    sessionId: "retrieval-session",
     toolUseId: "read",
-    name: "knowledge_list_documents",
-    args: {},
+    name: "retrieval_list_sources",
+    args: { domain: "kb" },
   }
   try {
     expect((await handlePluginToolExec(request)).result).toMatchObject({
       ok: false,
-      code: "knowledge_scope_unavailable",
+      code: "retrieval_scope_unavailable",
     })
-    registerKnowledgeReaderForSession(request.sessionId, {
-      knowledgeBaseIds: [],
-      settings: { enabled: true },
-      deps: {
-        listSources: async () => [],
-        getSources: async () => [],
-        getSnapshot: async () => undefined,
-      },
-    })
+    const listSources = jest.fn(async () => ({ documents: [] }))
+    replaceContextSessionState(
+      request.sessionId,
+      new Map([
+        [
+          "retrieval.reader",
+          {
+            domains: [
+              {
+                domain: "kb",
+                scope: { knowledgeBaseIds: [] },
+                tools: { scope: () => null, describe: async () => new Map() },
+                reader: {
+                  listSources,
+                  readOutline: jest.fn(),
+                  read: jest.fn(),
+                  locate: jest.fn(),
+                },
+              },
+            ],
+            unavailable: {},
+            budget: createReadingBudget({
+              maxCalls: 4,
+              maxReadChars: 100,
+              totalReadChars: 100,
+              maxOutlineNodes: 10,
+            }),
+            promptScope: {},
+            lastUsedAt: Date.now(),
+          },
+        ],
+      ])
+    )
     expect((await handlePluginToolExec(request)).result).toMatchObject({ ok: true, documents: [] })
+    expect(listSources).toHaveBeenCalledWith({})
   } finally {
-    clearKnowledgeReaderForSession(request.sessionId)
+    replaceContextSessionState(request.sessionId, new Map())
     ;(MODULE_TOOLS as ModuleToolsEntry[]).length = 0
   }
 })

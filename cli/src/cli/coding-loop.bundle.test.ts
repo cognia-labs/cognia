@@ -323,7 +323,7 @@ socket.setTimeout(3000, () => { socket.destroy(); process.exitCode = 1; });
       )
       commands.push(
         { name: "bash", input: { command: "node --test boundary.test.cjs" } },
-        { name: "codegraph_search", input: { query: "fixtureDouble" } },
+        { name: "retrieval_search", input: { query: "fixtureDouble", domains: ["code"] } },
         {
           name: "ast_grep_search",
           input: {
@@ -605,7 +605,7 @@ socket.setTimeout(3000, () => { socket.destroy(); process.exitCode = 1; });
           "read",
           "sandbox_write",
           protocol === "anthropic" ? "sandbox_bash" : "bash",
-          "codegraph_search",
+          "retrieval_search",
           "ast_grep_search",
           "lsp_hover",
           "terminal_repl_spawn",
@@ -620,7 +620,7 @@ socket.setTimeout(3000, () => { socket.destroy(); process.exitCode = 1; });
             "read",
             "sandbox_write",
             protocol === "anthropic" ? "sandbox_bash" : "bash",
-            "codegraph_search",
+            "retrieval_search",
             "ast_grep_search",
             "lsp_hover",
             "terminal_repl_spawn",

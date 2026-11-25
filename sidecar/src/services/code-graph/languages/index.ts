@@ -19,6 +19,15 @@ import * as python from "./python.ts"
 
 export type LanguageId = "typescript" | "javascript" | "rust" | "python"
 
+/**
+ * What a file is indexed as: a source language with a grammar, or Markdown,
+ * which is split by heading instead of parsed by tree-sitter (`../markdown.ts`).
+ */
+export type IndexedLanguage = LanguageId | "markdown"
+
+/** Markdown extensions (lower-case, with leading dot); MDX's prose indexes the same way. */
+export const MARKDOWN_EXTENSIONS: ReadonlySet<string> = new Set([".md", ".markdown", ".mdx"])
+
 export interface TreePoint {
   row: number
   column: number
@@ -130,16 +139,17 @@ export const EXT_TO_GRAMMAR: Readonly<Record<string, string>> = Object.freeze({
 })
 
 /**
- * Resolve a file path to a supported language id, or `null` when the extension
+ * Resolve a file path to what it is indexed as, or `null` when the extension
  * is not one we extract.
  */
-export function languageFor(filePath: unknown): LanguageId | null {
+export function languageFor(filePath: unknown): IndexedLanguage | null {
   if (typeof filePath !== "string" || filePath.length === 0) return null
   const ext = path.extname(filePath).toLowerCase()
+  if (MARKDOWN_EXTENSIONS.has(ext)) return "markdown"
   return EXT_TO_LANGUAGE[ext] ?? null
 }
 
-/** True when the path is a source file we know how to extract. */
+/** True when the path is a source or Markdown file we know how to extract. */
 export function isSupportedFile(filePath: unknown): boolean {
   return languageFor(filePath) !== null
 }

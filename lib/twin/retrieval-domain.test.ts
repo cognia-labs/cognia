@@ -171,3 +171,59 @@ describe("twin search rows", () => {
     expect(retrieved[1]!.chunk).not.toHaveProperty("content")
   })
 })
+
+describe("twin retrieval tools", () => {
+  const tools = port.tools!
+  const turn = (fields: Record<string, unknown>) =>
+    ({
+      agent: { id: "a", twinId: "twin_a" },
+      hostDeps: {},
+      ...fields,
+    }) as never
+
+  it("search the agent's twin only while the run may read personal history", () => {
+    const guard = (reranker: unknown) => reranker
+    expect(tools.scope(turn({}))).toBeNull()
+    expect(tools.scope(turn({ hostDeps: { twinRerankerGuard: guard } }))).toEqual({
+      twinId: "twin_a",
+    })
+    expect(
+      tools.scope(turn({ agent: { id: "a" }, hostDeps: { twinRerankerGuard: guard } }))
+    ).toBeNull()
+    expect(tools.rerankerGuard!(turn({ hostDeps: { twinRerankerGuard: guard } }))).toBe(guard)
+  })
+
+  it("name a hit by its source, marked redacted", async () => {
+    const { source } = await seedTwinChunks()
+    const { rows } = await port.searchRows({ twinId: "twin_a" })
+    const described = await tools.describe(
+      rows.map((row) => ({ row, score: 1 })),
+      { twinId: "twin_a" }
+    )
+    expect(described.get("v2")).toEqual({
+      source: source.id,
+      title: "Notes",
+      details: { redacted: true, generationId: "gen-kw" },
+    })
+    expect(described.get("v1")).toMatchObject({ source: source.id, details: { redacted: true } })
+  })
+
+  it("read a hit as its redacted fragment only", async () => {
+    const { source } = await seedTwinChunks()
+    const budget = {
+      consumeCall: jest.fn(),
+      remainingChars: () => 100,
+      debitChars: jest.fn(),
+      maxReadChars: 100,
+      maxOutlineNodes: 10,
+      report: () => ({ calls: 0, maxCalls: 5, readChars: 0, totalReadChars: 100 }),
+    }
+    const reader = tools.reader!({ twinId: "twin_a" }, turn({}), budget)!
+    const read = (await reader.read({ source: source.id, hit: "v1" })) as {
+      fragments: Array<{ text: string }>
+    }
+    expect(JSON.stringify(read)).not.toContain("555-0100")
+    expect(read.fragments.some((fragment) => fragment.text === "Call [PHONE]")).toBe(true)
+    await expect(reader.readOutline({ source: source.id })).rejects.toThrow("not_readable")
+  })
+})

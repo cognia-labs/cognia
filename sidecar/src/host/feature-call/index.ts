@@ -12,6 +12,7 @@ import type {
 } from "../../providers/protocol-adapters/types.ts"
 import type { ProtocolExecChannel } from "../../providers/protocol-adapters/code-adapter.ts"
 import type { ToolHostInput, ToolHostOptions } from "../../mcp/servers/tool-host.ts"
+import type { CodeSearchRequest, CodeSearchResult } from "../../services/code-graph/code-search.ts"
 
 type ModelCallOptions =
   LanguageModelV2CallOptions | LanguageModelV3CallOptions | LanguageModelV4CallOptions
@@ -27,6 +28,8 @@ export interface FeatureCallMessage {
   toolHost?: ToolHostInput
   mcpServer?: Parameters<typeof defaultDiscoverMcpServer>[0] & { id?: string; name?: string }
   protocolAdapterSpec?: unknown
+  /** `code-graph-search`: the session's directory, sandbox and query. */
+  codeGraphSearch?: CodeSearchRequest
 }
 export interface FeatureModel {
   doGenerate?(options: Partial<ModelCallOptions>): PromiseLike<unknown>
@@ -55,6 +58,8 @@ export interface FeatureCallOptions {
   discoverOpenCodeV2?: (options: { signal?: AbortSignal }) => Promise<unknown>
   discoverMcpServer?: typeof defaultDiscoverMcpServer
   resolveProtocolAdapter?: typeof defaultResolveProtocolAdapter
+  /** Omitted: the Code Graph search, loaded on the first `code-graph-search`. */
+  searchCode?: (request: CodeSearchRequest) => Promise<CodeSearchResult>
 }
 import { buildModel as defaultBuildModel } from "../../providers/protocol-adapters/ai-sdk-adapter.ts"
 import { resolveAdapter as defaultResolveProtocolAdapter } from "../../providers/protocol-adapters/registry.ts"
@@ -277,6 +282,8 @@ export function createFeatureCallHandler({
   discoverOpenCodeV2 = discoverOpenCodeV2Service,
   discoverMcpServer = defaultDiscoverMcpServer,
   resolveProtocolAdapter = defaultResolveProtocolAdapter,
+  searchCode = async (request) =>
+    (await import("../../services/code-graph/code-search.ts")).searchCode(request),
 }: FeatureCallOptions) {
   const active = new Map<
     string,
@@ -346,6 +353,27 @@ export function createFeatureCallHandler({
         const result = await discoverMcpServer(message.mcpServer!, {
           signal: controller.signal,
         })
+        emit({ type: "feature_call_result", requestId, result })
+        return
+      }
+
+      if (operation === "code-graph-search") {
+        const request = message.codeGraphSearch
+        if (
+          !request ||
+          typeof request.cwd !== "string" ||
+          typeof request.query !== "string" ||
+          (request.limit !== undefined && typeof request.limit !== "number")
+        ) {
+          throw new Error("code-graph-search needs { cwd, query, limit? }")
+        }
+        const result = await searchCode({
+          cwd: request.cwd,
+          query: request.query,
+          ...(request.limit !== undefined ? { limit: request.limit } : {}),
+          ...(request.sandbox ? { sandbox: request.sandbox } : {}),
+        })
+        controller.signal.throwIfAborted()
         emit({ type: "feature_call_result", requestId, result })
         return
       }

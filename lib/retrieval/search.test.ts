@@ -11,6 +11,7 @@ import type {
   RetrievalSearchRow,
 } from "@/types/modules/ports/retrieval-domain"
 import { DEFAULT_RETRIEVAL_SETTINGS } from "@/types/retrieval/settings"
+import { RetrievalDomainUnavailableError } from "./domain-errors"
 import type { RetrievalRuntime } from "./runtime"
 import { __resetRetrievalSearchCache, searchRetrieval } from "./search"
 
@@ -29,6 +30,7 @@ function row(id: string, content: string, extra: Partial<RetrievalSearchRow> = {
 const rowsByDomain: Partial<Record<RetrievalDomainId, RetrievalSearchRow[]>> = {}
 const generationKeys: Partial<Record<RetrievalDomainId, string>> = {}
 const failing = new Set<RetrievalDomainId>()
+const unavailable = new Map<RetrievalDomainId, string>()
 
 function member(domain: RetrievalDomainId): { module: string; port: RetrievalDomainPort } {
   return {
@@ -40,6 +42,8 @@ function member(domain: RetrievalDomainId): { module: string; port: RetrievalDom
       rebuildCorpus: async () => ({ status: "gone" }),
       searchRows: jest.fn(async () => {
         if (failing.has(domain)) throw new Error(`${domain} rows unreadable`)
+        if (unavailable.has(domain))
+          throw new RetrievalDomainUnavailableError(unavailable.get(domain)!)
         return {
           rows: rowsByDomain[domain] ?? [],
           generationKey: generationKeys[domain] ?? `${domain}-g1`,
@@ -76,9 +80,10 @@ beforeEach(() => {
   for (const key of Object.keys(rowsByDomain)) delete rowsByDomain[key as RetrievalDomainId]
   for (const key of Object.keys(generationKeys)) delete generationKeys[key as RetrievalDomainId]
   failing.clear()
+  unavailable.clear()
   jest.mocked(isRetrievalKillSwitchEngaged).mockResolvedValue(false)
   jest.mocked(loadPortCollection).mockResolvedValue({
-    members: [member("project"), member("kb"), member("twin")],
+    members: [member("project"), member("kb"), member("twin"), member("code")],
     failures: [],
   } as never)
 })
@@ -154,7 +159,57 @@ describe("searchRetrieval — keyword", () => {
     })
     expect(result.hits.map((hit) => hit.row.id)).toEqual(["k1"])
     expect(result.failedDomains).toEqual(["project"])
+    // A member's own error message never reaches the result.
+    expect(result.domainFailures).toEqual([{ domain: "project", reason: "unreadable" }])
     expect(result.degraded).toBe(true)
+  })
+
+  it("reports the reason a domain gave for being unavailable", async () => {
+    rowsByDomain.project = [row("p1", "pnpm")]
+    unavailable.set("code", "the session has no working directory")
+    const result = await searchRetrieval({
+      query: "pnpm",
+      scopes: { project: {} as never, code: { cwd: "", sandbox: null } },
+      topK: 5,
+      runtime: keywordRuntime,
+    })
+    expect(result.hits.map((hit) => hit.row.id)).toEqual(["p1"])
+    expect(result.failedDomains).toEqual(["code"])
+    expect(result.domainFailures).toEqual([
+      { domain: "code", reason: "the session has no working directory" },
+    ])
+    expect(result.degraded).toBe(true)
+  })
+
+  it("hands every domain the query and a candidate budget sized to top-K", async () => {
+    rowsByDomain.code = [row("c1", "formatInput trims")]
+    const result = await searchRetrieval({
+      query: "formatInput",
+      scopes: { code: { cwd: "/repo", sandbox: null } },
+      topK: 8,
+      runtime: keywordRuntime,
+    })
+    expect(result.hits.map((hit) => `${hit.domain}:${hit.row.id}`)).toEqual(["code:c1"])
+    const { members } = await jest.mocked(loadPortCollection).mock.results[0]!.value
+    const code = members.find((m: { module: string }) => m.module === "code").port
+    expect(code.searchRows).toHaveBeenCalledWith({ cwd: "/repo", sandbox: null }, undefined, {
+      query: "formatInput",
+      candidates: 32,
+    })
+  })
+
+  it("reports a domain no module provides as not installed", async () => {
+    jest.mocked(loadPortCollection).mockResolvedValue({
+      members: [member("project")],
+      failures: [],
+    } as never)
+    const result = await searchRetrieval({
+      query: "pnpm",
+      scopes: { code: { cwd: "/repo", sandbox: null } },
+      topK: 5,
+      runtime: keywordRuntime,
+    })
+    expect(result.domainFailures).toEqual([{ domain: "code", reason: "not-installed" }])
   })
 
   it("returns nothing for a blank query, a zero top-K or a zero budget", async () => {

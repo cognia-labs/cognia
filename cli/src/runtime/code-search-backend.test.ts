@@ -1,0 +1,48 @@
+jest.mock("@/lib/retrieval/code-search", () => ({ setCodeSearchBackend: jest.fn() }))
+
+import { setCodeSearchBackend, type CodeSearchResult } from "@/lib/retrieval/code-search"
+import { inProcessCodeSearch, installCodeSearchBackend } from "./code-search-backend"
+
+const ok: CodeSearchResult = { status: "ok", root: "/repo", hits: [], generation: "g", pending: 0 }
+
+describe("in-process code search", () => {
+  it("searches the Code Graph index with the session's directory and sandbox", async () => {
+    const searchCode = jest.fn(async () => ok)
+    const backend = inProcessCodeSearch(async () => ({ searchCode }))
+    const sandbox = {
+      launcher: "bwrap",
+      writableRoots: ["/repo"],
+      readableRoots: [],
+      network: false,
+    }
+    await expect(backend({ cwd: "/repo/src", query: "format", limit: 9, sandbox })).resolves.toBe(
+      ok
+    )
+    expect(searchCode).toHaveBeenCalledWith({
+      cwd: "/repo/src",
+      query: "format",
+      limit: 9,
+      sandbox,
+    })
+    await backend({ cwd: "/repo", query: "x" })
+    expect(searchCode).toHaveBeenLastCalledWith({ cwd: "/repo", query: "x", sandbox: null })
+  })
+
+  it("does not load the index for an aborted call", async () => {
+    const load = jest.fn()
+    const controller = new AbortController()
+    controller.abort()
+    await expect(
+      inProcessCodeSearch(load)({ cwd: "/repo", query: "x" }, controller.signal)
+    ).rejects.toBeDefined()
+    expect(load).not.toHaveBeenCalled()
+  })
+
+  it("installs itself as the process's code search backend", () => {
+    const backend = jest.fn()
+    installCodeSearchBackend(backend)
+    expect(setCodeSearchBackend).toHaveBeenCalledWith(backend)
+    installCodeSearchBackend()
+    expect(jest.mocked(setCodeSearchBackend).mock.calls[1]![0]).toEqual(expect.any(Function))
+  })
+})

@@ -196,3 +196,59 @@ describe("workspace knowledge turn injection", () => {
     expect(sources.degraded).toBe(false)
   })
 })
+
+describe("workspace knowledge retrieval tools", () => {
+  const tools = port.tools!
+
+  it("search the same scope the turn reads", () => {
+    expect(tools.scope(turn({ id: "p1", knowledgeBase: [file("f1")] }))).toMatchObject({
+      projectId: "p1",
+      fileIds: ["f1"],
+    })
+    expect(tools.scope(turn(null))).toBeNull()
+  })
+
+  it("name a hit by its file and cite its range, leaving out a leaky name", async () => {
+    await bulkCreateProjectChunks([chunk("f1", "d1", "First"), chunk("f3", "d3", "Third")] as never)
+    const scope = {
+      projectId: "p1",
+      fileIds: ["f1", "f3"],
+      fileNames: { f1: "guide.md", f3: "jane.doe@example.com.md" },
+    }
+    const { rows } = await port.searchRows(scope)
+    const described = await tools.describe(
+      rows.map((row) => ({ row, score: 1 })),
+      scope
+    )
+    expect(described.get("d1")).toEqual({
+      source: "f1",
+      title: "guide.md",
+      details: { charStart: 0, charEnd: 5, contentHash: "hash-f1" },
+    })
+    expect(described.get("d3")).toEqual({
+      source: "f3",
+      details: { charStart: 0, charEnd: 5, contentHash: "hash-f3" },
+    })
+  })
+
+  it("read the workspace's files on the run's budget", async () => {
+    await seed()
+    const budget = {
+      consumeCall: jest.fn(),
+      remainingChars: () => 100,
+      debitChars: jest.fn(),
+      maxReadChars: 100,
+      maxOutlineNodes: 10,
+      report: () => ({ calls: 0, maxCalls: 5, readChars: 0, totalReadChars: 100 }),
+    }
+    const reader = tools.reader!(
+      { projectId: "p1", fileIds: ["f1"], fileNames: { f1: "f1.md" } },
+      turn({ id: "p1" }),
+      budget
+    )!
+    expect(await reader.read({ source: "f1" })).toMatchObject({ source: "f1", text: "body of f1" })
+    expect(budget.consumeCall).toHaveBeenCalledTimes(1)
+    expect(budget.debitChars).toHaveBeenCalledWith("body of f1".length)
+    await expect(reader.read({ source: "f2" })).rejects.toThrow("source_unavailable")
+  })
+})

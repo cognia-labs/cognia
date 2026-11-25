@@ -140,15 +140,15 @@ describe("AgentRunPage", () => {
             timeline: [
               {
                 kind: "tool",
-                name: "mcp__codegraph__codegraph_search",
+                name: "mcp__codegraph__codegraph_node",
                 summary: "",
                 status: "done",
               },
             ],
           }),
       }).container.textContent ?? ""
-    expect(text).toContain("codegraph:codegraph_search")
-    expect(text).not.toContain("codegraph_search(")
+    expect(text).toContain("codegraph:codegraph_node")
+    expect(text).not.toContain("codegraph_node(")
   })
 
   it("shows tool-use and token stats in the header (tilde while estimated)", () => {

@@ -60,6 +60,7 @@ import type {
   RetrievalVectorFailure,
 } from "@/types/modules/ports/retrieval-domain"
 import { filterByGrade } from "./corrective"
+import { domainFailureReason } from "./domain-errors"
 import { RETRIEVAL_EXPANSION_FEATURE } from "./models"
 import { rerank } from "./rerank"
 import { buildRetrievalRuntime, type RetrievalRuntime } from "./runtime"
@@ -109,6 +110,8 @@ export interface RetrievalSearchResult {
   vectorFailures: RetrievalVectorFailure[]
   /** Domains whose rows could not be read; the others still answered. */
   failedDomains: RetrievalDomainId[]
+  /** Why each failed domain could not answer, in `failedDomains` order. */
+  domainFailures: Array<{ domain: RetrievalDomainId; reason: string }>
   budget: { limit: number; used: number; truncated: boolean }
   /** What happened to the LLM expansion leg, when it was asked for. */
   expansion?: "applied" | "pii-skip" | "failed"
@@ -120,6 +123,7 @@ const EMPTY_RESULT = (limit: number): RetrievalSearchResult => ({
   reasons: [],
   vectorFailures: [],
   failedDomains: [],
+  domainFailures: [],
   budget: { limit, used: 0, truncated: false },
 })
 
@@ -167,10 +171,18 @@ export function __resetRetrievalSearchCache(): void {
   indexCache.clear()
 }
 
+/** How many candidates a domain that searches its own index hands over per hit kept. */
+const CANDIDATES_PER_HIT = 4
+const MIN_CANDIDATES = 20
+
 async function loadDomainRows(
   scopes: RetrievalSearchScopes,
-  signal: AbortSignal | undefined
-): Promise<{ sets: DomainRows[]; failed: RetrievalDomainId[] }> {
+  signal: AbortSignal | undefined,
+  request: { query: string; candidates: number }
+): Promise<{
+  sets: DomainRows[]
+  failed: Array<{ domain: RetrievalDomainId; reason: string }>
+}> {
   const requested = (Object.keys(scopes) as RetrievalDomainId[]).filter((d) => scopes[d])
   if (requested.length === 0) return { sets: [], failed: [] }
   const { members } = await loadPortCollection("retrieval-domain")
@@ -178,26 +190,26 @@ async function loadDomainRows(
     members.map(({ port }) => [port.domain, port])
   )
   const sets: DomainRows[] = []
-  const failed: RetrievalDomainId[] = []
+  const failed: Array<{ domain: RetrievalDomainId; reason: string }> = []
   await Promise.all(
     requested.map(async (domain) => {
       const member = byDomain.get(domain)
       if (!member) {
-        failed.push(domain)
+        failed.push({ domain, reason: "not-installed" })
         return
       }
       try {
         const scope = scopes[domain] as never
-        const { rows, generationKey } = await member.searchRows(scope, signal)
+        const { rows, generationKey } = await member.searchRows(scope, signal, request)
         sets.push({ domain, rows, generationKey })
-      } catch {
-        failed.push(domain)
+      } catch (error) {
+        failed.push({ domain, reason: domainFailureReason(error) })
       }
     })
   )
   // A stable order keeps the cache key and the tie-breaks deterministic.
   sets.sort((a, b) => a.domain.localeCompare(b.domain))
-  return { sets, failed: failed.sort() }
+  return { sets, failed: failed.sort((a, b) => a.domain.localeCompare(b.domain)) }
 }
 
 /** The ledgered seam for the expansion call, or `undefined` while `utilityLedger` is off. */
@@ -238,13 +250,17 @@ export async function searchRetrieval(input: SearchRetrievalInput): Promise<Retr
 
   const [runtime, loaded] = await Promise.all([
     input.runtime ?? buildRetrievalRuntime(),
-    loadDomainRows(input.scopes, input.signal),
+    loadDomainRows(input.scopes, input.signal, {
+      query,
+      candidates: Math.max(MIN_CANDIDATES, topK * CANDIDATES_PER_HIT),
+    }),
   ])
+  const failedDomains = loaded.failed.map((failure) => failure.domain)
   const sets = loaded.sets.filter((set) => set.rows.length > 0)
   const empty = EMPTY_RESULT(tokenLimit)
   if (sets.length === 0) {
     return loaded.failed.length > 0
-      ? { ...empty, degraded: true, failedDomains: loaded.failed }
+      ? { ...empty, degraded: true, failedDomains, domainFailures: loaded.failed }
       : empty
   }
 
@@ -466,7 +482,8 @@ export async function searchRetrieval(input: SearchRetrievalInput): Promise<Retr
       expansion === "failed",
     reasons,
     vectorFailures,
-    failedDomains: loaded.failed,
+    failedDomains,
+    domainFailures: loaded.failed,
     budget: {
       limit: tokenLimit,
       used,

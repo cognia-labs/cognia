@@ -8964,13 +8964,7 @@ describe("resolveSendOptions — the turn's retrieval", () => {
 })
 
 describe("resolveSendOptions — reusable Agent Knowledge Bases", () => {
-  const deps = {
-    store: {},
-    embedding: {},
-    vectorBackend: "native",
-  } as never
-
-  it("registers opt-in source tools with session settings and immutable workflow authority", async () => {
+  it("offers the retrieval tools with session settings and immutable workflow authority", async () => {
     const { getKnowledgeReaderForSession, clearKnowledgeReaderForSession } =
       await import("@/lib/knowledge-base/runtime/session-reader")
     const character = makeChar({
@@ -8990,10 +8984,11 @@ describe("resolveSendOptions — reusable Agent Knowledge Bases", () => {
     })
     expect(opts.pluginTools?.map((tool) => tool.name)).toEqual(
       expect.arrayContaining([
-        "knowledge_list_documents",
-        "knowledge_read_outline",
-        "knowledge_read_original",
-        "knowledge_locate",
+        "retrieval_search",
+        "retrieval_list_sources",
+        "retrieval_read_outline",
+        "retrieval_read",
+        "retrieval_locate",
       ])
     )
     expect(getKnowledgeReaderForSession("reading-session")?.settings).toMatchObject({
@@ -9004,7 +8999,10 @@ describe("resolveSendOptions — reusable Agent Knowledge Bases", () => {
       character,
       appSettings: { knowledgeReading: { enabled: true } } as never,
     })
-    expect(disabled.pluginTools?.map((tool) => tool.name)).not.toContain("knowledge_read_original")
+    // The bases are still searched; with reading off nothing else reads them.
+    const disabledTools = disabled.pluginTools?.map((tool) => tool.name)
+    expect(disabledTools).toContain("retrieval_search")
+    expect(disabledTools).not.toContain("retrieval_read")
     expect(getKnowledgeReaderForSession("reading-session")).toBeUndefined()
     clearKnowledgeReaderForSession("reading-session")
   })

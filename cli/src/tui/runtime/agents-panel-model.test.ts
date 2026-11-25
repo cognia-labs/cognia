@@ -302,9 +302,9 @@ describe("liveAgentActivity", () => {
 
   it("strips tool namespaces before bucketing and names unknown tools", () => {
     const entry = liveEntry({
-      tools: [tool("mcp__cognia-tools__read"), tool("mcp__codegraph__codegraph_context")],
+      tools: [tool("mcp__cognia-tools__read"), tool("mcp__codegraph__codegraph_node")],
     })
-    expect(liveAgentActivity(entry)).toBe("Reading 1 file, using codegraph:codegraph_context…")
+    expect(liveAgentActivity(entry)).toBe("Reading 1 file, using codegraph:codegraph_node…")
   })
 
   it("falls back to the timeline tail when no tool is running", () => {

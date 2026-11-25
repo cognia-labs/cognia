@@ -605,14 +605,6 @@
           "programmaticReadOnly": true
         },
         {
-          "name": "codegraph_search",
-          "descriptionKey": "tools.codegraphSearch",
-          "riskLevel": "low",
-          "requiresApproval": false,
-          "alwaysLoad": false,
-          "programmaticReadOnly": true
-        },
-        {
           "name": "codegraph_node",
           "descriptionKey": "tools.codegraphNode",
           "riskLevel": "low",
@@ -639,22 +631,6 @@
         {
           "name": "codegraph_impact",
           "descriptionKey": "tools.codegraphImpact",
-          "riskLevel": "low",
-          "requiresApproval": false,
-          "alwaysLoad": false,
-          "programmaticReadOnly": true
-        },
-        {
-          "name": "codegraph_context",
-          "descriptionKey": "tools.codegraphContext",
-          "riskLevel": "low",
-          "requiresApproval": false,
-          "alwaysLoad": false,
-          "programmaticReadOnly": true
-        },
-        {
-          "name": "codegraph_explore",
-          "descriptionKey": "tools.codegraphExplore",
           "riskLevel": "low",
           "requiresApproval": false,
           "alwaysLoad": false,

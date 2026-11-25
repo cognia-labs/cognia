@@ -135,18 +135,19 @@ function contract(makeStore: () => CodeGraphStore) {
       // search ranks exact-ish first, excludes the file node
       const hits = s.searchNodes("parse", { limit: 5 })
       assert.ok(hits.length >= 1)
-      assert.equal(hits[0]!.name, "parseConfig")
-      assert.ok(hits.every((h) => h.kind !== "file"))
+      assert.equal(hits[0]!.node.name, "parseConfig")
+      assert.ok(hits.every((h) => h.node.kind !== "file"))
+      // The negated BM25 rank: higher is better, best first.
+      assert.ok(hits.every((h, i) => i === 0 || hits[i - 1]!.score >= h.score))
       assert.equal(s.searchNodes("", {}).length, 0)
       const onlyClass = s.searchNodes("Helper", { kind: "class" })
-      assert.ok(onlyClass.every((h) => h.kind === "class"))
+      assert.ok(onlyClass.every((h) => h.node.kind === "class"))
 
       // edges
       assert.equal(s.edgesFrom("a.ts::parseConfig::1").length, 1)
       assert.equal(s.edgesFrom("a.ts::parseConfig::1", "calls").length, 1)
       assert.equal(s.edgesFrom("a.ts::parseConfig::1", "imports").length, 0)
       assert.equal(s.edgesTo("a.ts::Helper::9").length, 1)
-      assert.equal(s.allEdges().length, 1)
 
       // unresolved + delete
       const refs = s.unresolvedAll()
@@ -256,6 +257,8 @@ test("an in-memory index that cannot open is unavailable without a rebuild", () 
 
 test("toFtsQuery builds OR-of-prefix tokens and rejects empties", () => {
   assert.equal(toFtsQuery("getUser name"), '"getUser"* OR "name"*')
+  // Any script's letters, so a Chinese heading is searchable.
+  assert.equal(toFtsQuery("检索 设置!"), '"检索"* OR "设置"*')
   assert.equal(toFtsQuery("   "), null)
   assert.equal(toFtsQuery(null), null)
 })

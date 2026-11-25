@@ -70,6 +70,12 @@ export interface FileRecord {
   errors: string | null
 }
 
+/** One full-text hit: the node and its relevance (higher is better). */
+export interface SearchHit {
+  node: GraphNode
+  score: number
+}
+
 /** One file's extracted graph, replaced as a unit. */
 export interface FileGraph {
   nodes?: GraphNode[]
@@ -105,10 +111,10 @@ export interface CodeGraphStore {
   getNode(idOrQname: string): GraphNode | null
   nodesByName(name: string): GraphNode[]
   allNodes(): GraphNode[]
-  searchNodes(query: unknown, opts?: { kind?: string | undefined; limit?: number }): GraphNode[]
+  /** Full-text hits, best first; `score` is the negated BM25 rank (higher is better). */
+  searchNodes(query: unknown, opts?: { kind?: string | undefined; limit?: number }): SearchHit[]
   edgesFrom(id: string, kind?: string): GraphEdge[]
   edgesTo(id: string, kind?: string): GraphEdge[]
-  allEdges(): GraphEdge[]
   referenceCandidates(): UnresolvedRef[]
   replaceResolvedReferences(edges: GraphEdge[], ids: number[]): void
   unresolvedAll(): UnresolvedRef[]

@@ -11,10 +11,15 @@
  *   capability grant and the caller's ceiling). Its hits are labelled
  *   `library / document` and reported with their citations as
  *   `contextSources["retrieval.search"].kb`.
+ * - **Tools.** The `retrieval_*` tools search the same scope. A hit names its
+ *   document (`source` is the document's source id) and cites it; while
+ *   progressive reading is on, the tools read documents through the run's
+ *   knowledge reader (`../runtime/run-reader.ts`) on the run's shared budget.
  */
 
 import { hasNoLeakingPii } from "@cognia/redact"
 import {
+  getKnowledgeBaseChunksByVectorDocIds,
   getKnowledgeBasesByIds,
   getKnowledgeBaseSourcesByIds,
   listKnowledgeBaseRevisionChunks,
@@ -22,11 +27,16 @@ import {
 import { getDb } from "@/lib/db/schema"
 import { buildRetrievalIngestDeps } from "@/lib/retrieval/ingest/deps"
 import { rowsGenerationKey, vectorCollectionResolver } from "@/lib/retrieval/search-rows"
+import { failReading } from "@cognia/rag/reading-errors"
 import type {
   RetrievalDomainHit,
+  RetrievalDomainReader,
+  RetrievalDomainTools,
   RetrievalInjectedDomainPort,
+  RetrievalReadRequest,
   RetrievalScopeMap,
   RetrievalSearchRow,
+  RetrievalToolHitSource,
 } from "@/types/modules/ports/retrieval-domain"
 import type {
   AgentKnowledgeCitation,
@@ -43,6 +53,8 @@ import {
   parseKnowledgeBaseCorpusId,
 } from "../ingest/persist"
 import { resolveKnowledgeScope } from "../runtime/knowledge-scope"
+import type { KnowledgeReader } from "../runtime/progressive-reading"
+import { createRunKnowledgeReader } from "../runtime/run-reader"
 
 /** The chunk and source behind each row this member handed out. */
 const rowOrigins = new WeakMap<
@@ -185,6 +197,132 @@ async function searchRows(scope: RetrievalScopeMap["kb"]) {
   }
 }
 
+/** The knowledge-base scope a run's turn and tools read, or `null` with no bases. */
+function runScope(ctx: Parameters<RetrievalInjectedDomainPort<"kb">["turnScope"]>[0]) {
+  const scope = resolveKnowledgeScope(ctx)
+  if (scope.knowledgeBaseIds.length === 0) return null
+  return {
+    knowledgeBaseIds: scope.knowledgeBaseIds,
+    ...(scope.access?.revisionBindings ? { revisionBindings: scope.access.revisionBindings } : {}),
+    authorizeSource: scope.authorize,
+  }
+}
+
+/** Name and cite the kept hits for a tool result: `source` is the document's source id. */
+async function describeKnowledgeHits(
+  hits: readonly RetrievalDomainHit[]
+): Promise<ReadonlyMap<string, RetrievalToolHitSource>> {
+  const origins = hits.flatMap((hit) => {
+    const origin = rowOrigins.get(hit.row)
+    return origin ? [{ ...origin, hit }] : []
+  })
+  const libraries = await getKnowledgeBasesByIds([
+    ...new Set(origins.map(({ chunk }) => chunk.knowledgeBaseId)),
+  ])
+  const libraryById = new Map(libraries.map((library) => [library.id, library]))
+  const described = new Map<string, RetrievalToolHitSource>()
+  for (const { chunk, source, hit } of origins) {
+    const citation = citationFor(chunk, libraryById.get(chunk.knowledgeBaseId), source, hit.score)
+    const title = `${citation.knowledgeBaseName} / ${citation.sourceTitle}`
+    const { scope: _scope, score: _score, ...details } = citation
+    described.set(hit.row.id, {
+      source: chunk.sourceId,
+      // A title that leaks PII is left out; the hit still cites its source id.
+      ...(hasNoLeakingPii(title) ? { title } : {}),
+      details: Object.fromEntries(
+        Object.entries(details).filter(
+          ([key, value]) =>
+            value !== undefined && key !== "knowledgeBaseName" && key !== "sourceTitle"
+        )
+      ),
+    })
+  }
+  return described
+}
+
+/** The bound base a document belongs to, while the run's scope still covers it. */
+async function knowledgeBaseOf(scope: RetrievalScopeMap["kb"], sourceId: string): Promise<string> {
+  if (typeof sourceId !== "string" || !sourceId.trim() || sourceId.length > 512)
+    failReading("invalid_arguments")
+  const [source] = await getKnowledgeBaseSourcesByIds([sourceId])
+  if (
+    !source ||
+    !scope.knowledgeBaseIds.includes(source.knowledgeBaseId) ||
+    (scope.authorizeSource && !scope.authorizeSource(source))
+  )
+    failReading("source_unavailable")
+  return source.knowledgeBaseId
+}
+
+/** The chunk a `retrieval_search` hit names (its row id is the chunk's vector document id). */
+async function chunkIdOf(knowledgeBaseId: string, hit: string): Promise<string> {
+  const [chunk] = await getKnowledgeBaseChunksByVectorDocIds(knowledgeBaseId, [hit])
+  if (!chunk) failReading("chunk_unavailable")
+  return chunk.id
+}
+
+/** The knowledge reader behind the `retrieval_*` reading tools, addressed by source id. */
+function knowledgeToolReader(
+  scope: RetrievalScopeMap["kb"],
+  reader: KnowledgeReader
+): RetrievalDomainReader {
+  const range = async (request: RetrievalReadRequest) => {
+    const knowledgeBaseId = await knowledgeBaseOf(scope, request.source)
+    const { source, hit, ...rest } = request
+    return {
+      ...rest,
+      knowledgeBaseId,
+      sourceId: source,
+      ...(hit !== undefined ? { chunkId: await chunkIdOf(knowledgeBaseId, hit) } : {}),
+    }
+  }
+  const withSource = <T extends object>(result: T, source: string) => ({ source, ...result })
+  return {
+    async listSources(request) {
+      const listed = (await reader.listDocuments(request)) as {
+        documents: Array<{ sourceId: string }>
+      }
+      return {
+        ...listed,
+        documents: listed.documents.map((document) => ({
+          source: document.sourceId,
+          ...document,
+        })),
+      }
+    },
+    async readOutline({ source, generationId, offset, limit }) {
+      const knowledgeBaseId = await knowledgeBaseOf(scope, source)
+      return withSource(
+        await reader.readOutline({
+          knowledgeBaseId,
+          sourceId: source,
+          ...(generationId !== undefined ? { generationId } : {}),
+          ...(offset !== undefined ? { offset } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        }),
+        source
+      )
+    },
+    read: async (request) =>
+      withSource(await reader.readRange(await range(request)), request.source),
+    locate: async (request) =>
+      withSource(await reader.locate(await range(request)), request.source),
+  }
+}
+
+const knowledgeTools: RetrievalDomainTools<"kb"> = {
+  scope: (ctx) => runScope(ctx),
+  describe: (hits) => describeKnowledgeHits(hits),
+  reader(scope, ctx, budget) {
+    const knowledge = resolveKnowledgeScope(ctx)
+    // Progressive reading is the knowledge bases' own switch.
+    if (!knowledge.settings.enabled || knowledge.knowledgeBaseIds.length === 0) return null
+    return knowledgeToolReader(scope, createRunKnowledgeReader(ctx, knowledge, budget))
+  },
+  guidance:
+    "Knowledge-base hits name a document by its source id: read its outline, then original sections, and pin the returned generationId when you continue or cite. Summaries are navigation only.",
+}
+
 export const port: RetrievalInjectedDomainPort<"kb"> = {
   domain: "kb",
   corpusPrefix: KNOWLEDGE_BASE_CORPUS_PREFIX,
@@ -218,15 +356,9 @@ export const port: RetrievalInjectedDomainPort<"kb"> = {
 
   searchRows,
 
-  turnScope(ctx) {
-    const scope = resolveKnowledgeScope(ctx)
-    if (scope.knowledgeBaseIds.length === 0) return null
-    return {
-      knowledgeBaseIds: scope.knowledgeBaseIds,
-      ...(scope.access?.revisionBindings ? { revisionBindings: scope.access.revisionBindings } : {}),
-      authorizeSource: scope.authorize,
-    }
-  },
+  turnScope: (ctx) => runScope(ctx),
 
   present: (hits, _scope, context) => presentKnowledgeHits(hits, context),
+
+  tools: knowledgeTools,
 }

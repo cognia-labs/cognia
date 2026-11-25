@@ -1,0 +1,266 @@
+// The code domain's search (ADR-0115 §12, D6/D18): one full-text query over a
+// repository's Code Graph index, symbols and Markdown sections together.
+//
+// `retrieval_search` reaches it through the `retrieval` module's code member:
+// on the desktop as the sidecar feature call `code-graph-search`, in the CLI
+// and on the headless Host in-process (the CLI registers it as the code search
+// backend). Either way the index is the same `.cognia/codegraph.db` the
+// `codegraph_*` tools read, rooted by the same rule (`resolveCodeGraphIndexRoot`):
+// the repository root, or the session's directory when a process sandbox does
+// not cover the repository.
+//
+// Indexes stay open per root between searches, so a later search only
+// re-indexes what changed (the watcher's pending set). An idle one closes
+// after `IDLE_CLOSE_MS`; at most `MAX_OPEN_INDEXES` stay open.
+//
+// A hit carries what the retrieval kernel needs: the text the index matched
+// (for the kernel's own keyword scoring across domains), a snippet of the
+// node's lines, and a citation pinned to the file's content hash. A hit whose
+// file changed since it was indexed is dropped and the file re-indexed on the
+// next search, so a snippet never mixes two versions of a file.
+
+import crypto from "node:crypto"
+import fs from "node:fs"
+import path from "node:path"
+
+import { createIndexService, type IndexService } from "./index-service.ts"
+import { CodeGraphUnavailableError } from "./store.ts"
+import { resolveCodeGraphIndexRoot, type CodeGraphSandboxScope } from "./lazy-resolver.ts"
+
+/** The most hits one search returns. */
+export const CODE_SEARCH_MAX_LIMIT = 50
+/** The longest snippet a hit carries; `codegraph_node` reads the whole node. */
+export const CODE_SNIPPET_MAX_CHARS = 1_500
+const IDLE_CLOSE_MS = 10 * 60_000
+const MAX_OPEN_INDEXES = 4
+const MAX_FILE_BYTES = 5 * 1024 * 1024
+
+export interface CodeSearchRequest {
+  /** The session's working directory. */
+  cwd: string
+  /** The session's process sandbox; the index root must stay inside it. */
+  sandbox?: CodeGraphSandboxScope | null
+  query: string
+  limit?: number
+}
+
+export interface CodeSearchHit {
+  /** The node id `codegraph_node` / `callers` / `impact` take. */
+  id: string
+  /** A symbol kind (`function`, `class`, …) or `section` for a Markdown heading. */
+  kind: string
+  name: string
+  qualifiedName: string
+  /** Root-relative, `/`-separated. */
+  file: string
+  language: string | null
+  startLine: number
+  endLine: number
+  signature: string | null
+  docstring: string | null
+  /** The node's first lines, capped at {@link CODE_SNIPPET_MAX_CHARS}. */
+  snippet: string
+  /** Full-text rank, higher is better. */
+  score: number
+  /** The indexed file's content hash: the revision the citation refers to. */
+  contentHash: string
+  /** Character offsets of the node's lines in that revision. */
+  startOffset: number
+  endOffset: number
+}
+
+export type CodeSearchResult =
+  | {
+      status: "ok"
+      /** The indexed directory. */
+      root: string
+      hits: CodeSearchHit[]
+      /** Changes whenever the hits or their files do. */
+      generation: string
+      /** Files changed on disk and not yet re-indexed. */
+      pending: number
+    }
+  | { status: "unavailable"; reason: string }
+
+interface OpenIndex {
+  service: IndexService
+  timer: ReturnType<typeof setTimeout> | null
+}
+
+const open = new Map<string, OpenIndex>()
+
+function close(root: string): void {
+  const entry = open.get(root)
+  if (!entry) return
+  open.delete(root)
+  if (entry.timer) clearTimeout(entry.timer)
+  try {
+    entry.service.dispose()
+  } catch {
+    /* a failed close leaves nothing to retry */
+  }
+}
+
+function touch(root: string, entry: OpenIndex): void {
+  if (entry.timer) clearTimeout(entry.timer)
+  entry.timer = setTimeout(() => close(root), IDLE_CLOSE_MS)
+  // An idle index never keeps the process alive.
+  entry.timer.unref?.()
+  // Most recently used last.
+  open.delete(root)
+  open.set(root, entry)
+}
+
+/** How an index for a root is opened; tests swap it to reach the failure paths. */
+let openIndex = (root: string): IndexService => createIndexService({ root, watch: true })
+
+/** Replace how indexes are opened (tests only); returns the previous opener. */
+export function setCodeSearchIndexOpener(
+  opener: (root: string) => IndexService
+): (root: string) => IndexService {
+  const previous = openIndex
+  openIndex = opener
+  return previous
+}
+
+function indexFor(root: string): IndexService {
+  let entry = open.get(root)
+  if (!entry) {
+    entry = { service: openIndex(root), timer: null }
+    open.set(root, entry)
+    while (open.size > MAX_OPEN_INDEXES) {
+      const oldest = open.keys().next().value
+      if (oldest === undefined || oldest === root) break
+      close(oldest)
+    }
+  }
+  touch(root, entry)
+  return entry.service
+}
+
+/** Close every open index (process shutdown, tests). */
+export function closeCodeSearchIndexes(): void {
+  for (const root of [...open.keys()]) close(root)
+}
+
+/** The reason given when building or refreshing an index fails for any other cause. */
+export const INDEX_BUILD_FAILED = "the code index could not be built"
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+interface FileLines {
+  hash: string
+  lines: string[]
+  /** Character offset where each line starts. */
+  starts: number[]
+}
+
+/** A file's lines, when the bytes on disk are the indexed revision. */
+function readIndexedLines(root: string, rel: string, indexedHash: string): FileLines | null {
+  try {
+    const abs = path.join(root, ...rel.split("/"))
+    if (fs.statSync(abs).size > MAX_FILE_BYTES) return null
+    const bytes = fs.readFileSync(abs)
+    const hash = crypto.createHash("sha1").update(bytes).digest("hex")
+    if (hash !== indexedHash) return null
+    const text = bytes.toString("utf-8")
+    const lines: string[] = []
+    const starts: number[] = []
+    const breaks = /\r?\n/g
+    let from = 0
+    for (let match = breaks.exec(text); match; match = breaks.exec(text)) {
+      starts.push(from)
+      lines.push(text.slice(from, match.index))
+      from = match.index + match[0].length
+    }
+    starts.push(from)
+    lines.push(text.slice(from))
+    return { hash, lines, starts }
+  } catch {
+    // Replaced or removed between the index and the read.
+    return null
+  }
+}
+
+function capSnippet(text: string): string {
+  return text.length <= CODE_SNIPPET_MAX_CHARS
+    ? text
+    : `${text.slice(0, CODE_SNIPPET_MAX_CHARS)}\n…`
+}
+
+/** Search the code index for `cwd`'s repository. Never throws: a failure is `unavailable`. */
+export async function searchCode(request: CodeSearchRequest): Promise<CodeSearchResult> {
+  const query = typeof request.query === "string" ? request.query.trim() : ""
+  if (!request.cwd) return { status: "unavailable", reason: "the session has no working directory" }
+  let root: string
+  try {
+    root = resolveCodeGraphIndexRoot(request.cwd, request.sandbox ?? null)
+  } catch (error) {
+    return { status: "unavailable", reason: message(error) }
+  }
+  const limit = Math.min(
+    CODE_SEARCH_MAX_LIMIT,
+    Math.max(1, Math.floor(Number.isFinite(request.limit) ? request.limit! : 20))
+  )
+  let service: IndexService
+  try {
+    service = indexFor(root)
+    // Builds the index on the first search; later ones re-index what changed.
+    await service.syncStale()
+  } catch (error) {
+    close(root)
+    // The reason reaches the model: Code Graph's own unavailable reason says
+    // what to fix, anything else is an internal fault whose text stays here.
+    return {
+      status: "unavailable",
+      reason: error instanceof CodeGraphUnavailableError ? error.message : INDEX_BUILD_FAILED,
+    }
+  }
+  const status = service.status()
+  if (status.unavailable) return { status: "unavailable", reason: status.unavailable }
+  if (!query) {
+    return { status: "ok", root, hits: [], generation: "", pending: status.pending }
+  }
+
+  const files = new Map<string, FileLines | null>()
+  const hits: CodeSearchHit[] = []
+  for (const { node, score } of service.search(query, { limit })) {
+    const record = service.getFile(node.file_path)
+    if (!record) continue
+    if (!files.has(node.file_path))
+      files.set(node.file_path, readIndexedLines(root, node.file_path, record.content_hash))
+    const file = files.get(node.file_path)
+    if (!file) continue
+    const first = Math.max(1, Math.min(node.start_line, file.lines.length))
+    const last = Math.max(first, Math.min(node.end_line || first, file.lines.length))
+    const body = file.lines.slice(first - 1, last).join("\n")
+    hits.push({
+      id: node.id,
+      kind: node.kind,
+      name: node.name,
+      qualifiedName: node.qualified_name,
+      file: node.file_path,
+      language: node.language,
+      startLine: first,
+      endLine: last,
+      signature: node.signature,
+      docstring: node.docstring,
+      snippet: capSnippet(body),
+      score,
+      contentHash: file.hash,
+      startOffset: file.starts[first - 1]!,
+      endOffset: file.starts[last - 1]! + file.lines[last - 1]!.length,
+    })
+  }
+  const generation = crypto
+    .createHash("sha1")
+    .update(root)
+    .update("\0")
+    .update(query)
+    .update("\0")
+    .update(hits.map((hit) => `${hit.id}@${hit.contentHash}`).join("\n"))
+    .digest("hex")
+  return { status: "ok", root, hits, generation, pending: status.pending }
+}

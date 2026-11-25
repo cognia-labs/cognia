@@ -26,28 +26,10 @@ import {
 } from "./languages/index.ts"
 import { getParser, type ParsedTree } from "./parser.ts"
 import type { GraphEdge, GraphNode, UnresolvedRef } from "./store.ts"
+import { fileNodeId, nodeId, type ExtractResult, type ExtractedNode } from "./extract-result.ts"
+import { extractMarkdown } from "./markdown.ts"
 
-/** A graph node as extracted; the file node also carries its symbol count. */
-export type ExtractedNode = GraphNode & { node_count?: number }
-
-/** One file's extraction: the graph pieces plus what went wrong. */
-export interface ExtractResult {
-  nodes: ExtractedNode[]
-  edges: GraphEdge[]
-  unresolved: UnresolvedRef[]
-  language: string | null
-  errors: string[]
-}
-
-/** Build the deterministic node id for a symbol. */
-export function nodeId(filePath: string, qualifiedName: string, startLine: number): string {
-  return `${filePath}::${qualifiedName}::${startLine}`
-}
-
-/** The file node id is just its path. */
-export function fileNodeId(filePath: string): string {
-  return filePath
-}
+export { fileNodeId, nodeId, type ExtractResult, type ExtractedNode } from "./extract-result.ts"
 
 /**
  * `filePath` is used as-is for ids (the caller normalises it to
@@ -59,6 +41,8 @@ export async function extractFile(
   langHint?: string
 ): Promise<ExtractResult> {
   const language = langHint ?? languageFor(filePath)
+  // Markdown has no grammar: it is split by heading instead (D18).
+  if (language === "markdown") return extractMarkdown(filePath, source)
   const grammarKey = grammarKeyFor(filePath)
   const errors: string[] = []
   const nodes: ExtractedNode[] = []

@@ -3,9 +3,8 @@ import { defineHostModule } from "@/lib/modules/define"
 // Reusable knowledge bases an agent binds (independent of any project or
 // Twin): ingest, revisions, retrieval, and progressive reading. The
 // conversation's reading scope is its context contribution; the turn's
-// retrieved excerpts come from the retrieval module's search over its
-// `retrieval-domain` member; the `knowledge_*` reads are its tool
-// contribution.
+// retrieved excerpts and the agent's `retrieval_*` searches and reads come
+// from the retrieval module through its `retrieval-domain` member.
 export default defineHostModule({
   id: "knowledge-base",
   kind: "module",
@@ -22,21 +21,8 @@ export default defineHostModule({
     "lib/knowledge-base/revisions.ts",
     "lib/knowledge-base/runtime/progressive-reading.ts",
     "lib/knowledge-base/runtime/retrieve.ts",
-    "lib/knowledge-base/runtime/reading-settings.ts",
     "lib/knowledge-base/runtime/session-reader.ts",
   ],
-  // Reads only, offered only to a run whose `reader` contribution built a
-  // reader. No rule of their own: they keep the default permission path the
-  // plugin-manifest entries had.
-  tools: {
-    declare: {
-      knowledge_list_documents: { consent: "default", effect: "read" },
-      knowledge_read_outline: { consent: "default", effect: "read" },
-      knowledge_read_original: { consent: "default", effect: "read" },
-      knowledge_locate: { consent: "default", effect: "read" },
-    },
-    load: () => import("./agent-tools"),
-  },
   // The reading scope (session state, no text).
   context: { load: () => import("./context") },
   // Pinning a workflow deployment to index generations, which the workflow

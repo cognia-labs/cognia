@@ -2,7 +2,7 @@ import { reciprocalRankFusion } from "./hybrid-search"
 import { sha256Hex, type RetrievalProfileV1 } from "./retrieval-profile"
 import { assessRetrievedContentTrust } from "./rag-guardrails"
 
-export type RetrievalDomain = "memory" | "twin" | "project" | "kb" | "external"
+export type RetrievalDomain = "memory" | "twin" | "project" | "kb" | "code" | "external"
 export type RetrievalTrust = "trusted" | "untrusted" | "quarantined"
 
 export interface RetrievalReaderScope {
