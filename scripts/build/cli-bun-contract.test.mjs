@@ -4,6 +4,7 @@ import fs from "node:fs"
 import path from "node:path"
 
 import {
+  CLI_WORKER_ENTRYPOINTS,
   cliArchiveName,
   cliLayoutName,
   cliTarget,
@@ -134,4 +135,17 @@ test("tagged macOS host publishing fails closed before Developer ID signing", ()
   assert.match(workflow, /gh release upload.*-slim/s)
   assert.match(workflow, /notarytool submit.*cognia-agent-full\.zip.*--wait/s)
   assert.match(workflow, /notarytool submit.*cognia-agent-slim\.zip.*--wait/s)
+})
+
+test("each worker entrypoint exists and names itself by the path the executable embeds it at", () => {
+  const root = path.resolve(import.meta.dirname, "../..")
+  assert.ok(CLI_WORKER_ENTRYPOINTS.length > 0)
+  for (const file of CLI_WORKER_ENTRYPOINTS) {
+    const source = fs.readFileSync(path.join(root, file), "utf8")
+    assert.match(
+      source,
+      new RegExp(`COMPILED_WORKER_ENTRY = "\\./${file.replaceAll(".", "\\.")}"`),
+      `${file} must start its worker by its own path from the repository root`
+    )
+  }
 })

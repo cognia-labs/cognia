@@ -7,8 +7,8 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-import { CodeGraphUnavailableError, createStore, loadSqliteBinding } from "./store.ts"
-import { createSqliteStore, toFtsQuery } from "./store-sqlite.ts"
+import { CodeGraphUnavailableError, createStore, isSqliteBusy, loadSqliteBinding } from "./store.ts"
+import { createSqliteStore, IndexLayoutNotReadyError, toFtsQuery } from "./store-sqlite.ts"
 import type { SqliteDatabaseCtor } from "./store-sqlite.ts"
 import type { CodeGraphStore, FileRecord, GraphEdge, GraphNode, UnresolvedRef } from "./store.ts"
 
@@ -463,6 +463,112 @@ test("an index file from an older layout is deleted and built again", () => {
       assert.deepEqual(dirty(reopened), ["foo@0"], "the current layout is kept")
     } finally {
       reopened.close()
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("the write lease has one owner at a time, until it expires or is released", () => {
+  const s = createSqliteStore(":memory:", Database!)
+  try {
+    assert.equal(s.writeLease(), null)
+    assert.equal(s.acquireWriteLease("a", 1_000, 60_000), true)
+    assert.deepEqual(s.writeLease(), { owner: "a", expiresAt: 61_000 })
+    assert.equal(s.acquireWriteLease("b", 2_000, 60_000), false, "a live lease is a's")
+    assert.equal(s.acquireWriteLease("a", 30_000, 60_000), true, "its owner renews it")
+    assert.deepEqual(s.writeLease(), { owner: "a", expiresAt: 90_000 })
+    assert.equal(s.acquireWriteLease("b", 89_999, 60_000), false)
+    assert.equal(s.acquireWriteLease("b", 90_000, 60_000), true, "an expired lease is taken over")
+    s.releaseWriteLease("a")
+    assert.equal(s.writeLease()?.owner, "b", "only the owner releases it")
+    s.releaseWriteLease("b")
+    assert.equal(s.writeLease(), null)
+  } finally {
+    s.close()
+  }
+})
+
+test("a reader opens only an index already at the current layout, and writes nothing", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cg-reader-"))
+  const dbPath = path.join(dir, "codegraph.db")
+  try {
+    assert.throws(() => createStore({ dbPath, reader: true }), "no file: nothing to read")
+    assert.equal(fs.existsSync(dbPath), false, "a reader creates no file")
+
+    const old = new Database!(dbPath)
+    old.exec("CREATE TABLE edges (id INTEGER); PRAGMA user_version = 1;")
+    old.close()
+    assert.throws(() => createStore({ dbPath, reader: true }), IndexLayoutNotReadyError)
+    const untouched = new Database!(dbPath)
+    assert.deepEqual(untouched.prepare("PRAGMA user_version").get(), { user_version: 1 })
+    untouched.close()
+
+    const writer = createStore({ dbPath })
+    writer.insertNodes([node()])
+    const reader = createStore({ dbPath, reader: true })
+    try {
+      assert.equal(reader.getNode("a.ts::foo::1")?.name, "foo")
+      writer.insertNodes([node({ id: "a.ts::bar::2", name: "bar" })])
+      assert.equal(reader.getNode("a.ts::bar::2")?.name, "bar", "a reader sees committed writes")
+    } finally {
+      reader.close()
+      writer.close()
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a file another connection holds is never deleted to be rebuilt", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cg-busy-"))
+  const dbPath = path.join(dir, "codegraph.db")
+  fs.writeFileSync(dbPath, "another process's index")
+  try {
+    const busy = Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" })
+    assert.equal(isSqliteBusy(busy), true)
+    assert.equal(
+      isSqliteBusy(Object.assign(new Error("x"), { code: "SQLITE_LOCKED_SHAREDCACHE" })),
+      true
+    )
+    assert.equal(isSqliteBusy(Object.assign(new Error("x"), { code: "SQLITE_CORRUPT" })), false)
+    assert.equal(isSqliteBusy(null), false)
+    class Locked {
+      constructor() {
+        throw busy
+      }
+    }
+    assert.throws(
+      () => createStore({ dbPath, loadBinding: () => Locked as unknown as SqliteDatabaseCtor }),
+      (error: unknown) => error === busy
+    )
+    assert.equal(fs.readFileSync(dbPath, "utf8"), "another process's index")
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a file mid-layout by another connection is waited for, then found current", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cg-layout-race-"))
+  const dbPath = path.join(dir, "codegraph.db")
+  try {
+    const first = createSqliteStore(dbPath, Database!)
+    first.insertNodes([node()])
+    // A second open finds the current layout and keeps what the first wrote,
+    // instead of taking the file for an old one.
+    const second = createSqliteStore(dbPath, Database!)
+    try {
+      assert.equal(second.getNode("a.ts::foo::1")?.name, "foo")
+    } finally {
+      second.close()
+      first.close()
+    }
+    const raw = new Database!(dbPath)
+    try {
+      assert.deepEqual(raw.prepare("PRAGMA journal_mode").get(), { journal_mode: "wal" })
+      assert.deepEqual(raw.prepare("PRAGMA user_version").get(), { user_version: 2 })
+    } finally {
+      raw.close()
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })

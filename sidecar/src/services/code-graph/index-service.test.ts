@@ -110,7 +110,8 @@ test("dispose fences queued extraction and never recreates an index store", asyn
 
 test("dispose during actual worker startup refuses late index publication", async () => {
   const root = await tmpRepo({ "a.ts": "export function cancelledDuringStartup() {}" })
-  const service = createIndexService({ root, extractionWorkers: 2 })
+  // The extraction threads of an in-thread writer, which this thread sees start.
+  const service = createIndexService({ root, extractionWorkers: 2, writer: "thread" })
   const workers: Worker[] = []
   const observe = (worker: Worker) => {
     workers.push(worker)
@@ -127,6 +128,75 @@ test("dispose during actual worker startup refuses late index publication", asyn
     process.off("worker", observe)
     service.dispose()
     await Promise.all(workers.map((worker) => worker.terminate()))
+    await fsp.rm(root, { recursive: true, force: true })
+  }
+})
+
+test("a file-backed index is written on its own thread, and queries here see its writes", async () => {
+  const root = await tmpRepo({
+    "a.ts": "export function target() { return 1 }\n",
+    "b.ts": "import { target } from './a'\nexport function caller() { return target() }\n",
+  })
+  const placements: string[] = []
+  const service = createIndexService({ root, onWriter: (placement) => placements.push(placement) })
+  try {
+    await service.ensureIndexed()
+    assert.deepEqual(placements, ["worker"])
+    const target = service.search("target").find((hit) => hit.node.name === "target")!.node
+    assert.deepEqual(
+      service.callers(target.id).map((row) => row.node?.name),
+      ["caller"]
+    )
+    assert.equal(service.progress().files, 2)
+    // A change goes through the thread too.
+    await fsp.writeFile(path.join(root, "c.ts"), "export function third() { return target() }\n")
+    await delay(1600)
+    assert.equal(await service.syncStale(), 1)
+    assert.ok(service.search("third").some((hit) => hit.node.name === "third"))
+  } finally {
+    service.dispose()
+    await fsp.rm(root, { recursive: true, force: true })
+  }
+})
+
+test("dispose while the writer thread starts refuses late index publication", async () => {
+  const root = await tmpRepo({ "a.ts": "export function cancelledDuringStartup() {}" })
+  const service = createIndexService({ root })
+  const workers: Worker[] = []
+  const observe = (worker: Worker) => {
+    workers.push(worker)
+    service.dispose()
+  }
+  process.on("worker", observe)
+  try {
+    await assert.rejects(service.ensureIndexed(), /disposed/)
+    assert.equal(workers.length, 1, "the writer thread")
+    assert.equal(service.status().indexed, false)
+    assert.equal(service.progress().files, 0)
+    await assert.rejects(service.syncStale(), /disposed/)
+  } finally {
+    process.off("worker", observe)
+    service.dispose()
+    await Promise.all(workers.map((worker) => worker.terminate()))
+    await fsp.rm(root, { recursive: true, force: true })
+  }
+})
+
+test("a writer thread that cannot start leaves the index written in this thread", async () => {
+  const root = await tmpRepo({ "a.ts": "export function stillIndexed() {}\n" })
+  const placements: string[] = []
+  const { setWriterWorkerFactory } = await import("./index-writer-worker.ts")
+  const previous = setWriterWorkerFactory(() => {
+    throw new Error("threads are not available here")
+  })
+  const service = createIndexService({ root, onWriter: (placement) => placements.push(placement) })
+  try {
+    await service.ensureIndexed()
+    assert.deepEqual(placements, ["fallback"])
+    assert.ok(service.search("stillIndexed").length >= 1)
+  } finally {
+    setWriterWorkerFactory(previous)
+    service.dispose()
     await fsp.rm(root, { recursive: true, force: true })
   }
 })

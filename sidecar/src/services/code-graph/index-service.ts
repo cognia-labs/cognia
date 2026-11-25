@@ -1,46 +1,47 @@
-// Session code-graph index handle.
+// A repository's code-graph index, as one process sees it.
 //
-// Owns the store + parser lifecycle for one agent session rooted at `root`.
 // Lazy: nothing is parsed until the first query (`ensureIndexed`). The on-disk
 // `.cognia/codegraph.db` persists across sessions, so a warm start is a
 // content-hash delta rather than a full re-parse. `syncStale` keeps the graph
 // current between tool calls (and is driven by the optional watcher), surfacing
 // a ⚠️ banner for files pending re-index.
+//
+// Writing is the writer's (`index-writer.ts`): for a file-backed index it runs
+// on its own thread, so walking, parsing and committing never hold up the
+// thread that serves agent sessions. This side keeps the watcher, the pending
+// set and a read-only connection for queries, which SQLite's WAL lets run
+// while the writer commits. An in-memory index is invisible to another
+// thread, so its writer runs here, on the same store; so does every writer
+// where a thread cannot start.
 
 import fs from "node:fs"
-import fsp from "node:fs/promises"
 import path from "node:path"
 import crypto from "node:crypto"
-import fastGlob from "fast-glob"
 
-import { loadIgnoreGlobs } from "../../platform/fs/gitignore.ts"
 import { isSecretPath } from "../../platform/fs/secret-paths.ts"
 import { canonicalisePartial } from "../../platform/fs/paths.ts"
-import { isSupportedFile, languageFor } from "./languages/index.ts"
-import { extractFile } from "./extractor.ts"
-import type { ExtractResult } from "./extractor.ts"
-import type { ExtractionPool } from "./extraction-pool.ts"
-import { standaloneResourceDir } from "./parser.ts"
-import { resolvePending } from "./resolver-pass.ts"
+import { isSupportedFile } from "./languages/index.ts"
+import { createIndexWriter, isBunHashRuntime, MAX_FILE_BYTES } from "./index-writer.ts"
+import type {
+  BunHashRuntime,
+  ExtractionEvent,
+  IndexWriter,
+  WriterFiles,
+  WriterSyncReport,
+} from "./index-writer.ts"
+import { IndexLayoutNotReadyError } from "./store-sqlite.ts"
 import { CodeGraphUnavailableError, createStore } from "./store.ts"
 import { startWatcher, type Watcher } from "./watcher.ts"
 import * as graph from "./graph.ts"
 import type { Reached } from "./graph.ts"
 import type { CodeGraphStore, FileRecord, GraphNode, SearchHit, StoreStats } from "./store.ts"
 
-const MAX_FILE_BYTES = 5 * 1024 * 1024
+export type { BunHashRuntime } from "./index-writer.ts"
+
 const SYNC_THROTTLE_MS = 1500
 
-interface BunCryptoHasher {
-  update(bytes: Uint8Array): BunCryptoHasher
-  digest(encoding: "hex"): string
-}
-
-/** Bun's file and hashing primitives, preferred over node:fs/crypto when whole. */
-export interface BunHashRuntime {
-  file(path: string): { bytes(): Promise<Uint8Array> }
-  CryptoHasher: new (algorithm: string) => BunCryptoHasher
-}
+/** Where a file-backed index's writer runs. */
+export type WriterPlacement = "worker" | "thread"
 
 export interface IndexServiceOptions {
   root: string
@@ -55,7 +56,15 @@ export interface IndexServiceOptions {
   /** Pin discovery order for reproducible comparisons; omitted preserves glob order. */
   fileOrder?: "lexical"
   /** Bounded, content-free diagnostics for controlled extraction experiments. */
-  onExtraction?: (event: "worker" | "serial" | "fallback") => void
+  onExtraction?: (event: ExtractionEvent) => void
+  /**
+   * Where a file-backed index is written. Omitted: on a worker thread, unless
+   * a test seam (`now`, `bunRuntime`) that cannot cross threads is set. An
+   * in-memory index is always written in this thread.
+   */
+  writer?: WriterPlacement
+  /** Where the writer ended up, once it starts: "fallback" when its thread could not. */
+  onWriter?: (placement: WriterPlacement | "fallback") => void
 }
 
 export interface IndexStatus extends Omit<StoreStats, "binding"> {
@@ -85,13 +94,15 @@ export interface CodeGraphIndex {
   impact(id: string, depth?: number): Reached[]
   files(): FileRecord[]
   status(): IndexStatus
+  /** Cheap, unlike `status()`, whose counts read every edge and reference. */
+  progress(): IndexProgress
   /** ⚠️ banner text for files pending re-index, or "" when current. */
   stalenessBanner(): string
 }
 
 /** What a search needs to know about an index, without counting the whole graph. */
 export interface IndexProgress {
-  /** Files indexed so far. */
+  /** Files indexed so far (by this process or another one writing the same file). */
   files: number
   /** Files changed on disk and not yet re-indexed. */
   pending: number
@@ -102,15 +113,37 @@ export interface IndexProgress {
 export interface IndexService extends CodeGraphIndex {
   root: string
   readonly binding: string
-  /** Cheap, unlike `status()`, whose counts read every edge and reference. */
-  progress(): IndexProgress
+  /** Start the watcher (once indexed) for a holder that wants one. */
+  watch(): void
   dispose(): void
 }
 
-function isBunHashRuntime(
-  candidate: Partial<BunHashRuntime> | null | undefined
-): candidate is BunHashRuntime {
-  return typeof candidate?.file === "function" && typeof candidate?.CryptoHasher === "function"
+/** How long a caller waits for an index before answering that it is still being built. */
+export const INDEX_WAIT_MS = 20_000
+
+/**
+ * Bring `index` up to date, waiting at most `waitMs`: true once it is, false
+ * while it is still being built. A sync that outlives the wait carries on;
+ * its failure, if any, is the next caller's to see.
+ */
+export async function syncWithin(index: CodeGraphIndex, waitMs: number): Promise<boolean> {
+  const sync = index.syncStale().then(() => true as const)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const waited = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), waitMs)
+  })
+  try {
+    return await Promise.race([sync, waited])
+  } finally {
+    clearTimeout(timer)
+    // A rejection after the wait is not this caller's; keep it from going unhandled.
+    sync.catch(() => undefined)
+  }
+}
+
+/** The answer while an index is still being built: how far it is, and what to do meanwhile. */
+export function stillBuildingReason(files: number): string {
+  return `the code index of this repository is still being built (${files.toLocaleString("en-US")} files indexed so far); use the other sources or read files directly, and try again in a few minutes`
 }
 
 export function createIndexService(opts: IndexServiceOptions): IndexService {
@@ -122,30 +155,32 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
       : opts.bunRuntime
   const bunRuntime = isBunHashRuntime(runtimeCandidate) ? runtimeCandidate : null
   const dbPath = opts.dbPath ?? path.join(root, ".cognia", "codegraph.db")
+  const testSeams = opts.now !== undefined || opts.bunRuntime !== undefined
+  let wantsWatch = opts.watch === true
 
-  let store: CodeGraphStore | null = null
+  /** The connection queries read; for an in-memory index, the writer's own store. */
+  let reader: CodeGraphStore | null = null
+  let readerIno: number | null = null
+  let writer: IndexWriter | null = null
+  let writerStarting: Promise<IndexWriter> | null = null
+  /** Where the index lives, once decided: the file, or ":memory:" when it cannot be kept safely. */
+  let cachePath: string | null = null
   // Set once opening the store has failed for good (D17): every later query
   // reports the same reason instead of deleting and rebuilding the index again.
   let unavailable: CodeGraphUnavailableError | null = null
   let initPromise: Promise<void> | null = null
+  let indexed = false
   let watcher: Watcher | null = null
   let lastSyncAt = 0
   let disposed = false
   let syncing: Promise<number> | null = null
-  let pool: ExtractionPool | null = null
-  let workerFailed = false
-  let serialTail: Promise<unknown> = Promise.resolve()
-  const workersEnabled =
-    (opts.extractionWorkers ?? (process.env.COGNIA_CODE_INDEX_WORKERS === "2" ? 2 : 0)) === 2 &&
-    // A compiled /$bunfs URL may identify the whole host, not a worker entry.
-    !standaloneResourceDir()
   /** files known-changed (from the watcher) awaiting re-index → drives the banner */
   const pendingPaths = new Set<string>()
-  const oversizedPaths = new Set<string>()
+  let oversizedPaths = new Set<string>()
   let canonicalRoot: string | undefined
 
-  // Discovery and direct snippet reads must never follow a file or directory
-  // symlink below the selected root, including a path from a persisted graph.
+  // Direct snippet reads must never follow a file or directory symlink below
+  // the selected root, including a path from a persisted graph.
   function sourcePath(rel: string): string | null {
     if (path.isAbsolute(rel) || rel.split(/[\\/]/).some((part) => !part || part.startsWith(".")))
       return null
@@ -164,200 +199,195 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
     if (disposed) throw new Error("code graph index is disposed")
   }
 
-  function observeExtraction(event: "worker" | "serial" | "fallback"): void {
+  /** The index file, or ":memory:" when the cache path is not safe to write. */
+  function resolveCachePath(): string {
+    if (cachePath) return cachePath
+    let target = dbPath
+    if (target !== ":memory:") {
+      try {
+        const expected = path.join(fs.realpathSync(root), path.relative(root, target))
+        for (const suffix of ["", "-wal", "-shm"]) {
+          const candidate = target + suffix
+          if (
+            canonicalisePartial(candidate) !== expected + suffix ||
+            fs.lstatSync(candidate, { throwIfNoEntry: false })?.isSymbolicLink()
+          ) {
+            throw new Error("CodeGraph cache must not follow symlinks")
+          }
+        }
+        fs.mkdirSync(path.dirname(target), { recursive: true })
+      } catch {
+        // No safe place to persist: the index lives in memory for this run.
+        target = ":memory:"
+      }
+    }
+    cachePath = target
+    return target
+  }
+
+  function noteUnavailable(error: unknown): void {
+    if (error instanceof CodeGraphUnavailableError) unavailable = error
+  }
+
+  /** A writer in this thread, over `store` when the caller already holds it. */
+  function threadWriter(store?: CodeGraphStore): IndexWriter {
+    return createIndexWriter({
+      root,
+      dbPath: resolveCachePath(),
+      now,
+      bunRuntime,
+      ...(opts.extractionWorkers !== undefined
+        ? { extractionWorkers: opts.extractionWorkers }
+        : {}),
+      ...(opts.fileOrder ? { fileOrder: opts.fileOrder } : {}),
+      ...(opts.onExtraction ? { onExtraction: opts.onExtraction } : {}),
+      ...(store ? { store } : {}),
+    })
+  }
+
+  function observeWriter(placement: WriterPlacement | "fallback"): void {
     try {
-      opts.onExtraction?.(event)
+      opts.onWriter?.(placement)
     } catch {
       /* Diagnostics cannot affect indexing. */
     }
   }
 
-  async function extract(rel: string, source: string): Promise<ExtractResult> {
-    assertActive()
-    if (workersEnabled && !workerFailed) {
+  async function startWriter(): Promise<IndexWriter> {
+    const target = resolveCachePath()
+    if (target === ":memory:") {
+      // One store for both sides: nothing else could see an in-memory index.
+      let store: CodeGraphStore
       try {
-        if (!pool) {
-          const { acquireExtractionPool } = await import("./extraction-pool.ts")
-          assertActive()
-          pool ??= acquireExtractionPool()
-        }
-        const result = await pool.extract(rel, source)
-        assertActive()
-        observeExtraction("worker")
-        return result
+        store = createStore({ dbPath: target })
+      } catch (error) {
+        noteUnavailable(error)
+        throw error
+      }
+      reader = store
+      observeWriter("thread")
+      return threadWriter(store)
+    }
+    const placement = opts.writer ?? (testSeams ? "thread" : "worker")
+    if (placement === "worker") {
+      try {
+        const { spawnIndexWriterWorker } = await import("./index-writer-worker.ts")
+        const spawned = await spawnIndexWriterWorker({
+          root,
+          dbPath: target,
+          ...(opts.extractionWorkers !== undefined
+            ? { extractionWorkers: opts.extractionWorkers }
+            : {}),
+          ...(opts.fileOrder ? { fileOrder: opts.fileOrder } : {}),
+          ...(opts.onExtraction ? { onExtraction: opts.onExtraction } : {}),
+        })
+        observeWriter("worker")
+        return spawned
       } catch {
-        assertActive()
-        // Only pure extraction is replayed. Stores and resolution never run
-        // in workers, and a failed pool stays disabled for this session.
-        workerFailed = true
-        observeExtraction("fallback")
-        pool?.dispose()
-        pool = null
+        // A host where the thread cannot start writes in this one instead.
+        observeWriter("fallback")
+        return threadWriter()
       }
     }
-    if (!workerFailed) {
-      observeExtraction("serial")
-      return extractFile(rel, source)
+    observeWriter("thread")
+    return threadWriter()
+  }
+
+  async function writerFor(): Promise<IndexWriter> {
+    assertActive()
+    if (writer) return writer
+    writerStarting ??= startWriter().then(
+      (started) => {
+        writerStarting = null
+        if (disposed) {
+          started.dispose()
+          throw new Error("code graph index is disposed")
+        }
+        writer = started
+        return started
+      },
+      (error: unknown) => {
+        writerStarting = null
+        throw error
+      }
+    )
+    return writerStarting
+  }
+
+  /**
+   * The read connection, opened once a writer has laid the file out (this
+   * process's or another's). Null until then. Reopened when the file was
+   * replaced (a layout reset or a corrupt-file rebuild).
+   */
+  function readStore(): CodeGraphStore | null {
+    if (unavailable) return null
+    const target = cachePath ?? resolveCachePath()
+    if (target === ":memory:") return reader
+    let ino: number | null
+    try {
+      ino = fs.statSync(target).ino
+    } catch {
+      ino = null
     }
-    const result = serialTail.then(() => {
-      assertActive()
-      observeExtraction("serial")
-      return extractFile(rel, source)
-    })
-    serialTail = result.catch(() => undefined)
-    return result
+    if (reader && readerIno === ino) return reader
+    if (reader) {
+      try {
+        reader.close()
+      } catch {
+        /* the old file is gone */
+      }
+      reader = null
+    }
+    if (ino === null) return null
+    try {
+      reader = createStore({ dbPath: target, reader: true })
+      readerIno = ino
+    } catch (error) {
+      noteUnavailable(error)
+      if (!(error instanceof IndexLayoutNotReadyError)) {
+        // A file another writer holds mid-reset, or a binding problem the
+        // writer reports; queries wait for the next sync either way.
+      }
+      reader = null
+    }
+    return reader
   }
 
   /** The open store; the query methods run only after `ensureIndexed()`. */
   function openStore(): CodeGraphStore {
     assertActive()
+    const store = indexed ? readStore() : null
     if (!store) throw new Error("code graph is not indexed; await ensureIndexed() first")
     return store
   }
 
-  function ensureStore(): CodeGraphStore {
-    assertActive()
-    if (unavailable) throw unavailable
-    if (!store) {
-      let writableCache = dbPath
-      if (writableCache !== ":memory:") {
-        try {
-          const expected = path.join(fs.realpathSync(root), path.relative(root, writableCache))
-          for (const suffix of ["", "-wal", "-shm"]) {
-            const candidate = writableCache + suffix
-            if (
-              canonicalisePartial(candidate) !== expected + suffix ||
-              fs.lstatSync(candidate, { throwIfNoEntry: false })?.isSymbolicLink()
-            ) {
-              throw new Error("CodeGraph cache must not follow symlinks")
-            }
-          }
-          fs.mkdirSync(path.dirname(writableCache), { recursive: true })
-        } catch {
-          // No safe place to persist: the index lives in memory for this run.
-          writableCache = ":memory:"
-        }
-      }
-      try {
-        store = createStore({ dbPath: writableCache })
-      } catch (error) {
-        if (error instanceof CodeGraphUnavailableError) unavailable = error
-        throw error
-      }
-    }
-    return store
+  function applyReport(report: WriterSyncReport): void {
+    oversizedPaths = new Set(report.oversized)
   }
 
-  /** Walk the tree → repo-relative source paths we can extract. */
-  async function listSourceFiles(): Promise<string[]> {
-    const ignore = await loadIgnoreGlobs(root)
-    const all = await fastGlob("**/*", {
-      cwd: root,
-      onlyFiles: true,
-      dot: false,
-      followSymbolicLinks: false,
-      suppressErrors: true,
-      ignore,
-    })
-    const supported = all.filter((rel) => isSupportedFile(rel))
-    return opts.fileOrder === "lexical" ? supported.sort() : supported
-  }
-
-  async function hashFile(abs: string): Promise<{ hash: string; size: number; buf: Uint8Array }> {
-    if (bunRuntime) {
-      const buf = await bunRuntime.file(abs).bytes()
-      const hash = new bunRuntime.CryptoHasher("sha1").update(buf).digest("hex")
-      return { hash, size: buf.byteLength, buf }
-    }
-    const buf = await fsp.readFile(abs)
-    return { hash: crypto.createHash("sha1").update(buf).digest("hex"), size: buf.length, buf }
-  }
-
-  /** Re-extract a single file into the store (or delete it when gone). */
-  async function prepareOne(rel: string): Promise<() => boolean> {
-    assertActive()
-    const abs = sourcePath(rel)
-    const existing = ensureStore().getFile(rel)
-    const remove = () => {
-      if (!existing) return false
-      ensureStore().deleteFile(rel)
-      return true
-    }
-    if (!abs) return remove
-    let stat: fs.Stats
+  async function runWriter(files: WriterFiles): Promise<WriterSyncReport> {
+    const active = await writerFor()
     try {
-      stat = await fsp.stat(abs)
-    } catch {
-      return remove
-    }
-    if (stat.size > MAX_FILE_BYTES) {
-      oversizedPaths.add(rel)
-      return remove
-    }
-    const { hash, size, buf } = await hashFile(abs)
-    assertActive()
-    if (size > MAX_FILE_BYTES) {
-      oversizedPaths.add(rel)
-      return remove
-    }
-    oversizedPaths.delete(rel)
-    if (existing && existing.content_hash === hash) return () => false
-    const source = new TextDecoder().decode(buf)
-    const result = await extract(rel, source)
-    return () => {
-      ensureStore().replaceFileGraph(rel, {
-        nodes: result.nodes,
-        edges: result.edges,
-        unresolved: result.unresolved,
-        file: {
-          path: rel,
-          content_hash: hash,
-          language: result.language ?? languageFor(rel),
-          size,
-          modified_at: Math.floor(stat.mtimeMs),
-          indexed_at: now(),
-          node_count: result.nodes.length - 1,
-          errors: result.errors.length ? JSON.stringify(result.errors) : null,
-        },
-      })
-      return true
-    }
-  }
-
-  async function indexFiles(paths: readonly string[]): Promise<string[]> {
-    const changed: string[] = []
-    const width = workersEnabled && !workerFailed ? 2 : 1
-    for (let i = 0; i < paths.length; i += width) {
+      const report = await active.sync(files)
       assertActive()
-      const batch = paths.slice(i, i + width)
-      const prepared = await Promise.all(batch.map(prepareOne))
-      assertActive()
-      // Worker completion order cannot change store insertion, ranking or
-      // ambiguous-reference tie breaks. Commit in the original path order.
-      for (const [offset, commit] of prepared.entries()) if (commit()) changed.push(batch[offset]!)
+      applyReport(report)
+      return report
+    } catch (error) {
+      noteUnavailable(error)
+      throw error
     }
-    return changed
   }
 
   /** Full build (or warm delta): index every changed/new file, drop the gone. */
   async function buildAll(): Promise<void> {
-    const current = ensureStore()
-    const onDisk = await listSourceFiles()
-    const onDiskSet = new Set(onDisk)
-    await indexFiles(onDisk)
-    // Drop files removed from disk since the last index.
-    for (const f of current.allFiles()) {
-      if (!onDiskSet.has(f.path)) current.deleteFile(f.path)
-    }
-    // Relink what this build changed, and what a previous process changed
-    // and did not finish relinking (the dirty names outlive it).
-    await resolvePending(current, { stopped: () => disposed })
+    await runWriter("all")
+    indexed = true
     lastSyncAt = now()
   }
 
   function maybeStartWatcher(): void {
     assertActive()
-    if (!opts.watch || watcher) return
+    if (!wantsWatch || watcher || !indexed) return
     watcher = startWatcher(root, {
       accept: (abs) => isSupportedFile(abs) || path.basename(abs) === ".gitignore",
       onChange: (absPaths) => {
@@ -371,6 +401,7 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
 
   async function ensureIndexed(): Promise<void> {
     assertActive()
+    if (unavailable) throw unavailable
     if (!initPromise) {
       initPromise = buildAll()
         .then(() => maybeStartWatcher())
@@ -385,39 +416,28 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
   /**
    * Re-index files known/likely changed since the last sync. When the watcher
    * is active this processes only its pending set; otherwise it throttled-walks
-   * for content-hash deltas.
+   * for content-hash deltas. With nothing to re-index it still relinks what
+   * an earlier writer left dirty.
    */
   async function performSync(): Promise<number> {
     await ensureIndexed()
-    let changed = 0
     if (pendingPaths.size > 0 || now() - lastSyncAt >= SYNC_THROTTLE_MS) {
       const pending = [...pendingPaths]
       const fullScan =
         pending.length === 0 || pending.some((rel) => path.basename(rel) === ".gitignore")
       pendingPaths.clear()
       try {
-        const onDisk = await listSourceFiles()
-        const onDiskSet = new Set(onDisk)
-        const updates = await indexFiles(
-          fullScan ? onDisk : pending.filter((rel) => onDiskSet.has(rel))
-        )
-        changed += updates.length
-        const current = openStore()
-        for (const f of current.allFiles()) {
-          if (!onDiskSet.has(f.path)) {
-            current.deleteFile(f.path)
-            changed++
-          }
-        }
-        for (const rel of oversizedPaths) if (!onDiskSet.has(rel)) oversizedPaths.delete(rel)
+        const report = await runWriter(fullScan ? "all" : pending)
         if (fullScan) lastSyncAt = now()
+        return report.changed
       } catch (error) {
         for (const rel of pending) pendingPaths.add(rel)
         throw error
       }
     }
-    await resolvePending(openStore(), { stopped: () => disposed })
-    return changed
+    // Reading first is free; the writer, and its lease, only when there is work.
+    if (!readStore()?.resolutionCurrent()) await runWriter("none")
+    return 0
   }
 
   async function syncStale(): Promise<number> {
@@ -440,7 +460,7 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
   }
 
   function readLines(rel: string): string[] | null {
-    const fileRec = store?.getFile(rel)
+    const fileRec = indexed ? readStore()?.getFile(rel) : null
     if (!fileRec) return null
     try {
       const abs = sourcePath(rel)
@@ -471,7 +491,7 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
   return {
     root,
     get binding() {
-      return store?.binding ?? "sqlite?"
+      return reader?.binding ?? "sqlite?"
     },
 
     ensureIndexed,
@@ -503,6 +523,7 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
     },
 
     status() {
+      const store = indexed ? readStore() : null
       const s: Omit<IndexStatus, "indexed" | "root" | "watching" | "pending"> = store
         ? store.stats()
         : {
@@ -514,7 +535,7 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
             binding: this.binding,
           }
       return {
-        indexed: !!initPromise,
+        indexed,
         root,
         watching: !!watcher?.supported,
         pending: pendingPaths.size,
@@ -524,8 +545,15 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
     },
 
     progress() {
+      // Not only once indexed: while another writer builds, its files show here.
+      let files = 0
+      try {
+        files = readStore()?.fileCount() ?? 0
+      } catch {
+        /* the count is only a progress hint */
+      }
       return {
-        files: store ? store.fileCount() : 0,
+        files,
         pending: pendingPaths.size,
         ...(unavailable ? { unavailable: unavailable.message } : {}),
       }
@@ -545,24 +573,31 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
       )
     },
 
+    watch() {
+      wantsWatch = true
+      if (!disposed) maybeStartWatcher()
+    },
+
     dispose() {
       if (disposed) return
       disposed = true
-      pool?.dispose()
-      pool = null
       try {
         watcher?.dispose()
       } catch {
         /* ignore */
       }
       watcher = null
+      // The writer releases its lease and closes its own connection.
+      writer?.dispose()
+      writer = null
       try {
-        store?.close()
+        reader?.close()
       } catch {
         /* ignore */
       }
-      store = null
+      reader = null
       initPromise = null
+      indexed = false
       oversizedPaths.clear()
       pendingPaths.clear()
     },

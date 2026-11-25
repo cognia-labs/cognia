@@ -1,15 +1,18 @@
 // Shared lazy code-graph resolver construction for both dispatch paths.
 //
-// Mirrors `src/services/lsp/lazy-resolver.ts`: the index service (and thus the
-// better-sqlite3 / web-tree-sitter loads) is constructed only on first tool
-// use, scoped to the session cwd, and degrades cleanly when unavailable.
-// Callers MUST invoke `dispose()` at session end to close the store + watcher.
+// Mirrors `src/services/lsp/lazy-resolver.ts`: the index (and thus the
+// better-sqlite3 / web-tree-sitter loads) is held only from the first tool
+// use, scoped to the session cwd, and degrades cleanly when unavailable. The
+// index itself is the process's one for that repository (`index-registry.ts`),
+// shared with code search and other sessions. Callers MUST invoke `dispose()`
+// at session end to let go of it.
 
 import path from "node:path"
 import fs from "node:fs"
 
 import type { ProcessSandboxScope } from "../../platform/process/exec.ts"
-import { createIndexService } from "./index-service.ts"
+import { holdIndex } from "./index-registry.ts"
+import type { IndexHold } from "./index-registry.ts"
 import type { CodeGraphIndex, IndexService } from "./index-service.ts"
 import { nearestRoot } from "../lsp/servers.ts"
 
@@ -86,10 +89,10 @@ export function makeLazyCodeGraphResolver({
   log?: (level: "info" | "warn" | "error", message: string) => void
 }): { codeGraphEnabled: boolean; codeGraphResolver: CodeGraphIndex | null; dispose(): void } {
   const codeGraphEnabled = !!(sendOptions.builtinTools?.codeGraph && sendOptions.cwd)
-  let service: IndexService | null = null
+  let hold: IndexHold | null = null
 
   const ensureService = (): IndexService => {
-    if (!service) {
+    if (!hold) {
       // The proxy below exists only when cwd is set.
       const root = resolveCodeGraphIndexRoot(
         sendOptions.cwd as string,
@@ -97,10 +100,10 @@ export function makeLazyCodeGraphResolver({
       )
       // watch defaults on; the renderer can disable it via sendOptions.codeGraph.watch.
       const watch = sendOptions.codeGraph?.watch !== false
-      service = createIndexService({ root, watch })
+      hold = holdIndex(root, { watch })
       log?.("info", `[codegraph] indexing rooted at ${root}`)
     }
-    return service
+    return hold.service
   }
 
   // A proxy that lazily builds the service on the first call. Every tool calls
@@ -119,6 +122,7 @@ export function makeLazyCodeGraphResolver({
         impact: (...a) => ensureService().impact(...a),
         files: () => ensureService().files(),
         status: () => ensureService().status(),
+        progress: () => ensureService().progress(),
         stalenessBanner: () => ensureService().stalenessBanner(),
       }
     : null
@@ -127,12 +131,8 @@ export function makeLazyCodeGraphResolver({
     codeGraphEnabled,
     codeGraphResolver,
     dispose() {
-      try {
-        service?.dispose()
-      } catch {
-        /* ignore */
-      }
-      service = null
+      hold?.release()
+      hold = null
     },
   }
 }

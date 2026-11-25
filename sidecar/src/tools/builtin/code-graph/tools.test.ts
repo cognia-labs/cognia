@@ -75,6 +75,7 @@ function fakeResolver(over: Partial<CodeGraphIndex> = {}): FakeResolver {
     getFile: () => null,
     files: () => [{ path: "a.ts", language: "typescript", node_count: 1, errors: null }],
     stalenessBanner: () => "",
+    progress: () => ({ files: 1, pending: 0 }),
     ...over,
   } as unknown as FakeResolver
 }
@@ -224,4 +225,48 @@ test("codegraph_node byte-caps a huge source body", async () => {
   const out = parse(await tools.get("codegraph_node").handler({ target: "foo" }))
   assert.ok(out.source.length < MAX_SOURCE_CHARS + 200)
   assert.match(out.source, /source truncated/)
+})
+
+test("a tool answers that the index is still being built once the wait is up, and the build carries on", async () => {
+  let finish!: () => void
+  let syncs = 0
+  const building = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const resolver = fakeResolver({
+    syncStale: async () => {
+      syncs++
+      await building
+      return 0
+    },
+    progress: () => ({ files: 4321, pending: 0 }),
+  })
+  const tools = byName(createCodeGraphTools(resolver, { waitMs: 5 }))
+  const result = await tools.get("codegraph_callers").handler({ target: "foo" })
+  assert.match(firstText(result), /still being built \(4,321 files indexed so far\)/)
+  assert.equal(syncs, 1)
+  finish()
+  const fast = createCodeGraphTools(fakeResolver(), { waitMs: 5 })
+  const out = parse(await byName(fast).get("codegraph_callers").handler({ target: "foo" }))
+  assert.equal(out.callers.length, 1)
+})
+
+test("a build that fails after the wait is reported to the next call, never unhandled", async () => {
+  let fail!: (error: Error) => void
+  let calls = 0
+  const resolver = fakeResolver({
+    syncStale: () => {
+      calls++
+      if (calls === 1)
+        return new Promise<number>((_, reject) => {
+          fail = reject
+        })
+      return Promise.reject(new Error("EIO while indexing"))
+    },
+  })
+  const tools = byName(createCodeGraphTools(resolver, { waitMs: 5 }))
+  assert.match(firstText(await tools.get("codegraph_status").handler({})), /still being built/)
+  fail(new Error("late failure"))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.match(firstText(await tools.get("codegraph_status").handler({})), /EIO while indexing/)
 })

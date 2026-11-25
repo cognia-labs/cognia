@@ -14,6 +14,7 @@ import {
 } from "./cli-artifact-integrity.mjs"
 import { assertCliArtifactSizes } from "./cli-artifact-size.mjs"
 import {
+  CLI_WORKER_ENTRYPOINTS,
   cliArchiveName,
   cliLayoutName,
   cliTarget,
@@ -267,7 +268,8 @@ const stageResult = Bun.spawnSync([
 if (stageResult.exitCode !== 0) throw new Error(`build-cli-bun: verified Node bridge staging failed (${stageResult.exitCode})`)
 
 const result = await Bun.build({
-  entrypoints: [entry],
+  // Worker modules ride along as entrypoints of their own (CLI_WORKER_ENTRYPOINTS).
+  entrypoints: [entry, ...CLI_WORKER_ENTRYPOINTS.map((file) => path.join(root, file))],
   target: "bun",
   format: "esm",
   sourcemap: "none",

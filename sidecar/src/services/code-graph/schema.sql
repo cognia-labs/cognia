@@ -1,11 +1,8 @@
 -- Code-graph SQLite schema (ported from colbymchenry/codegraph).
--- Executed at store init. The index is a derived cache: a file whose
--- PRAGMA user_version is not the store's SCHEMA_VERSION (store-sqlite.ts) is
--- dropped and rebuilt from the repository, never migrated.
-
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-PRAGMA foreign_keys = OFF;
+-- Laid out at store init, in one transaction with the PRAGMA user_version that
+-- marks it done (store-sqlite.ts sets the connection's journal mode first). The
+-- index is a derived cache: a file at another SCHEMA_VERSION is deleted and
+-- built again from the repository, never migrated.
 
 CREATE TABLE IF NOT EXISTS files (
   path          TEXT PRIMARY KEY,
@@ -98,6 +95,17 @@ CREATE TABLE IF NOT EXISTS dirty_names (
 -- One row per graph-wide fact. `imports = 'stale'`: a file was added since
 -- the import references were last linked, so any of them may link elsewhere.
 CREATE TABLE IF NOT EXISTS graph_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+-- Who may write the index. Several processes open the same file (the desktop
+-- sidecar, a CLI, the tool bridge each agent engine starts), and only one of
+-- them indexes at a time: the writer takes this one row before it writes, renews
+-- it while it works and deletes it when it is done. A row past `expires_at`
+-- belongs to a writer that died, and the next one takes it over.
+CREATE TABLE IF NOT EXISTS write_lease (
+  id         INTEGER PRIMARY KEY CHECK (id = 1),
+  owner      TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
 
 -- Full-text search over symbol identity + docs, kept in sync by triggers.
 CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(

@@ -9,10 +9,11 @@
 // the repository root, or the session's directory when a process sandbox does
 // not cover the repository.
 //
-// Indexes stay open per root between searches, so a later search only
-// re-indexes what changed (the watcher's pending set). An idle one closes
-// after `IDLE_CLOSE_MS`; at most `MAX_OPEN_INDEXES` stay open. Neither closes
-// an index while it is building.
+// The index is the process's one for that repository (`index-registry.ts`),
+// shared with every session's `codegraph_*` tools. Search holds it between
+// searches, so a later search only re-indexes what changed (the watcher's
+// pending set), and lets go after `IDLE_CLOSE_MS` idle; it holds at most
+// `MAX_OPEN_INDEXES`. Neither lets go of an index while it is building.
 //
 // A first build takes minutes on a large repository (this one: about
 // seven), longer than a tool call may wait. A search waits for the
@@ -30,7 +31,8 @@ import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 
-import { createIndexService, type IndexService } from "./index-service.ts"
+import { holdIndex, type IndexHold } from "./index-registry.ts"
+import { INDEX_WAIT_MS, stillBuildingReason, type IndexService } from "./index-service.ts"
 import { CodeGraphUnavailableError } from "./store.ts"
 import { resolveCodeGraphIndexRoot, type CodeGraphSandboxScope } from "./lazy-resolver.ts"
 
@@ -39,8 +41,6 @@ export const CODE_SEARCH_MAX_LIMIT = 50
 /** The longest snippet a hit carries; `codegraph_node` reads the whole node. */
 export const CODE_SNIPPET_MAX_CHARS = 1_500
 const IDLE_CLOSE_MS = 10 * 60_000
-/** How long a search waits for its index before answering that it is building. */
-export const INDEX_WAIT_MS = 20_000
 const MAX_OPEN_INDEXES = 4
 const MAX_FILE_BYTES = 5 * 1024 * 1024
 
@@ -92,6 +92,7 @@ export type CodeSearchResult =
   | { status: "unavailable"; reason: string }
 
 interface OpenIndex {
+  hold: IndexHold
   service: IndexService
   timer: ReturnType<typeof setTimeout> | null
   /** The build or re-index in flight, which neither idling nor eviction interrupts. */
@@ -105,11 +106,8 @@ function close(root: string): void {
   if (!entry) return
   open.delete(root)
   if (entry.timer) clearTimeout(entry.timer)
-  try {
-    entry.service.dispose()
-  } catch {
-    /* a failed close leaves nothing to retry */
-  }
+  // The index closes when no session holds it either.
+  entry.hold.release()
 }
 
 function armIdleClose(root: string, entry: OpenIndex): void {
@@ -140,22 +138,11 @@ export function setCodeSearchIndexWait(ms: number): number {
   return previous
 }
 
-/** How an index for a root is opened; tests swap it to reach the failure paths. */
-let openIndex = (root: string): IndexService => createIndexService({ root, watch: true })
-
-/** Replace how indexes are opened (tests only); returns the previous opener. */
-export function setCodeSearchIndexOpener(
-  opener: (root: string) => IndexService
-): (root: string) => IndexService {
-  const previous = openIndex
-  openIndex = opener
-  return previous
-}
-
 function indexFor(root: string): OpenIndex {
   let entry = open.get(root)
   if (!entry) {
-    entry = { service: openIndex(root), timer: null, busy: null }
+    const hold = holdIndex(root, { watch: true })
+    entry = { hold, service: hold.service, timer: null, busy: null }
     open.set(root, entry)
     // Least recently used first; a building index stays open over the limit.
     for (const [other, candidate] of open) {
@@ -205,7 +192,7 @@ function buildingReason(service: IndexService): string {
   } catch {
     /* the count is only a progress hint */
   }
-  return `the code index of this repository is still being built (${files.toLocaleString("en-US")} files indexed so far); use the other sources or read files directly, and search code again in a few minutes`
+  return stillBuildingReason(files)
 }
 
 /** Close every open index (process shutdown, tests). */

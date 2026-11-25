@@ -47,6 +47,12 @@ export interface GraphEdge {
   ref_id?: number | null
 }
 
+/** Who holds the index's write lease, and until when (epoch ms). */
+export interface WriteLease {
+  owner: string
+  expiresAt: number
+}
+
 /** A name whose references need linking again, from `fromId` on. */
 export interface DirtyName {
   name: string
@@ -168,6 +174,15 @@ export interface CodeGraphStore {
   resolutionCurrent(): boolean
   /** How many files the index holds (cheap, unlike `stats`). */
   fileCount(): number
+  /**
+   * Take the write lease for `owner` until `now + ttlMs`, or renew it when
+   * `owner` holds it: true then. False while another owner's lease is live.
+   */
+  acquireWriteLease(owner: string, now: number, ttlMs: number): boolean
+  /** Give the lease up, if `owner` holds it. */
+  releaseWriteLease(owner: string): void
+  /** The lease as it stands (live or expired), or null when no one holds it. */
+  writeLease(): WriteLease | null
   unresolvedAll(): UnresolvedRef[]
   deleteUnresolved(ids: Iterable<number | undefined>): void
   stats(): StoreStats
@@ -236,24 +251,41 @@ function removeIndexFiles(dbPath: string): void {
 }
 
 /**
+ * Another connection holds the file: a writer in another process or thread.
+ * Waiting is the answer, never deleting the file it is writing.
+ */
+export function isSqliteBusy(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code
+  return typeof code === "string" && /^SQLITE_(BUSY|LOCKED)/.test(code)
+}
+
+/**
  * Open the code-graph store at `dbPath` (a filesystem path, or ":memory:" for
- * a store that lives only as long as the process). A corrupt or locked index
- * file is the cache of a rebuildable graph, so it is deleted and opened once
- * more; a second failure, or no binding at all, throws
- * {@link CodeGraphUnavailableError}.
+ * a store that lives only as long as the process). A corrupt index file is the
+ * cache of a rebuildable graph, so it is deleted and opened once more; a
+ * second failure, or no binding at all, throws {@link CodeGraphUnavailableError}.
+ * A file another connection holds is never deleted: that error is rethrown.
+ *
+ * `reader` opens an index a writer has already laid out, for queries only:
+ * nothing is created, reset or deleted, and a file not at the current layout
+ * throws `IndexLayoutNotReadyError`.
  */
 export function createStore({
   dbPath,
+  reader = false,
   loadBinding = loadSqliteBinding,
 }: {
   dbPath: string
+  reader?: boolean
   loadBinding?: () => SqliteDatabaseCtor | null
 }): CodeGraphStore {
   const Database = loadBinding()
   if (!Database) throw new CodeGraphUnavailableError("no-sqlite-binding", "")
+  if (reader) return createSqliteStore(dbPath, Database, { reader: true })
   try {
     return createSqliteStore(dbPath, Database)
   } catch (first) {
+    if (isSqliteBusy(first)) throw first
     if (dbPath === ":memory:")
       throw new CodeGraphUnavailableError("index-unopenable", describe(first))
     try {

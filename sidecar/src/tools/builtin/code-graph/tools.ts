@@ -13,13 +13,21 @@
 //
 // Each handler first `syncStale()`s the index (lazily building it on the first
 // call) and prepends the ⚠️ staleness banner when files changed on disk are
-// pending re-index — mirroring codegraph's connect-time reconciliation.
+// pending re-index — mirroring codegraph's connect-time reconciliation. A
+// first build takes minutes on a large repository, so a handler waits for it
+// at most `INDEX_WAIT_MS` and then answers that the index is still being
+// built, while the build carries on.
 
 import { tool } from "../../kernel/define.ts"
 import { z } from "zod"
 
 import { toolError, toolText } from "../../kernel/result.ts"
 import { GRAPH_TRAVERSAL_MAX } from "../../../services/code-graph/graph.ts"
+import {
+  INDEX_WAIT_MS,
+  stillBuildingReason,
+  syncWithin,
+} from "../../../services/code-graph/index-service.ts"
 import type { CodeGraphIndex } from "../../../services/code-graph/index-service.ts"
 import type { GraphNode } from "../../../services/code-graph/store.ts"
 
@@ -98,9 +106,22 @@ function resolveTarget(resolver: CodeGraphIndex, target: string): GraphNode {
   return node
 }
 
-async function run(resolver: CodeGraphIndex, name: string, fn: () => Promise<unknown>) {
+async function run(
+  resolver: CodeGraphIndex,
+  name: string,
+  waitMs: number,
+  fn: () => Promise<unknown>
+) {
   try {
-    await resolver.syncStale()
+    if (!(await syncWithin(resolver, waitMs))) {
+      let files = 0
+      try {
+        files = resolver.progress().files
+      } catch {
+        /* the count is only a progress hint */
+      }
+      return toolError(new Error(stillBuildingReason(files)), name)
+    }
     return toolText(await fn())
   } catch (err) {
     return toolError(err, name)
@@ -108,14 +129,19 @@ async function run(resolver: CodeGraphIndex, name: string, fn: () => Promise<unk
 }
 
 /** Build the code-graph tool set bound to a session resolver. */
-export function createCodeGraphTools(resolver: CodeGraphIndex) {
+export function createCodeGraphTools(
+  resolver: CodeGraphIndex,
+  { waitMs = INDEX_WAIT_MS }: { waitMs?: number } = {}
+) {
   return [
     tool(
       "codegraph_status",
-      "Report code-graph index health: indexed file/node/edge counts, language histogram, storage backend, and pending (changed-on-disk) files. Call first to confirm the graph is ready — note this syncs stale files, so the FIRST call on a cold or heavily-changed repo builds the index and can take a while; later calls are fast.",
+      "Report code-graph index health: indexed file/node/edge counts, language histogram, storage backend, and pending (changed-on-disk) files. Call first to confirm the graph is ready. The first call on a cold repository starts building the index; until it is built (minutes on a large repository), this and every codegraph tool answers that it is still being built, and later calls are fast.",
       {},
       async () =>
-        run(resolver, "codegraph_status", async () => withBanner(resolver, resolver.status()))
+        run(resolver, "codegraph_status", waitMs, async () =>
+          withBanner(resolver, resolver.status())
+        )
     ),
     tool(
       "codegraph_node",
@@ -124,7 +150,7 @@ export function createCodeGraphTools(resolver: CodeGraphIndex) {
         target: z.string().min(1).describe("A node id (from search) or a qualified name."),
       },
       async (args) =>
-        run(resolver, "codegraph_node", async () => {
+        run(resolver, "codegraph_node", waitMs, async () => {
           const node = resolveTarget(resolver, args.target)
           return withBanner(resolver, {
             ...row(node),
@@ -146,7 +172,7 @@ export function createCodeGraphTools(resolver: CodeGraphIndex) {
         depth: z.number().int().min(1).max(8).default(3).describe("Traversal depth."),
       },
       async (args) =>
-        run(resolver, "codegraph_callers", async () => {
+        run(resolver, "codegraph_callers", waitMs, async () => {
           const node = resolveTarget(resolver, args.target)
           const callers = resolver
             .callers(node.id, args.depth)
@@ -164,7 +190,7 @@ export function createCodeGraphTools(resolver: CodeGraphIndex) {
         depth: z.number().int().min(1).max(8).default(3).describe("Traversal depth."),
       },
       async (args) =>
-        run(resolver, "codegraph_callees", async () => {
+        run(resolver, "codegraph_callees", waitMs, async () => {
           const node = resolveTarget(resolver, args.target)
           const callees = resolver
             .callees(node.id, args.depth)
@@ -182,7 +208,7 @@ export function createCodeGraphTools(resolver: CodeGraphIndex) {
         depth: z.number().int().min(1).max(8).default(4).describe("Traversal depth."),
       },
       async (args) =>
-        run(resolver, "codegraph_impact", async () => {
+        run(resolver, "codegraph_impact", waitMs, async () => {
           const node = resolveTarget(resolver, args.target)
           const reached = resolver.impact(node.id, args.depth)
           const impacted = reached.map((r) => ({ ...row(r.node), distance: r.distance }))
@@ -213,7 +239,7 @@ export function createCodeGraphTools(resolver: CodeGraphIndex) {
       "List the indexed files (source and Markdown) with their per-file node counts, language, and any extraction errors.",
       {},
       async () =>
-        run(resolver, "codegraph_files", async () => {
+        run(resolver, "codegraph_files", waitMs, async () => {
           const files = resolver.files().map((f) => ({
             path: f.path,
             language: f.language,

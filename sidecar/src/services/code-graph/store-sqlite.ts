@@ -17,6 +17,7 @@ import type {
   GraphNode,
   RelinkChange,
   UnresolvedRef,
+  WriteLease,
 } from "./store.ts"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -31,6 +32,38 @@ export const SCHEMA_VERSION = 2
 
 /** Host parameters per batched IN list; a short batch is padded with nulls, which match nothing. */
 const IN_BATCH = 500
+
+/**
+ * How long a statement waits for another connection's write to finish before
+ * failing with SQLITE_BUSY. Bun's binding waits not at all by default and
+ * better-sqlite3 five seconds; the writer runs off the thread that serves
+ * sessions, and readers never wait in WAL mode, so this bounds only writes.
+ */
+const BUSY_TIMEOUT_MS = 10_000
+/** A reader's wait: in WAL mode readers do not wait on writers, so this is rare. */
+const READER_BUSY_TIMEOUT_MS = 200
+
+/** How a store opens its file. */
+export interface SqliteStoreOptions {
+  /**
+   * Open for reading only: no layout reset, no schema statements, nothing
+   * written. A file not yet at the current layout fails to open, and the
+   * caller waits for the writer to bring it there.
+   */
+  reader?: boolean
+}
+
+/** No writer has brought the file to the current layout yet (or created it). */
+export class IndexLayoutNotReadyError extends Error {
+  constructor(found: number | null) {
+    super(
+      found === null
+        ? "the code index has not been written yet"
+        : `code index layout ${found} is not the current ${SCHEMA_VERSION}`
+    )
+    this.name = "IndexLayoutNotReadyError"
+  }
+}
 
 /** The statement surface both better-sqlite3 and bun:sqlite provide. */
 export interface SqliteStatement {
@@ -82,27 +115,98 @@ function schemaVersion(db: SqliteDatabase): number {
  * index's tables reads every page of them (about 15 s for this repository's
  * 2.6 GB), on the thread every other session's work runs on.
  */
-function openCurrentLayout(dbPath: string, Database: SqliteDatabaseCtor): SqliteDatabase {
-  let db = new Database(dbPath)
+/** Per-connection settings; the journal mode is the file's, and persists. */
+const CONNECTION_PRAGMAS = "PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = OFF;"
+
+function closeQuietly(db: SqliteDatabase): void {
   try {
-    if (schemaVersion(db) !== SCHEMA_VERSION) {
-      const { c } = db
-        .prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table'")
-        .get() as CountRow
-      // An in-memory database is always new, so only a file can hold an old layout.
-      if (c > 0 && dbPath !== ":memory:") {
-        db.close()
-        for (const suffix of ["", "-wal", "-shm"]) fs.rmSync(`${dbPath}${suffix}`, { force: true })
-        db = new Database(dbPath)
-      }
+    db.close()
+  } catch {
+    // The handle may already be unusable.
+  }
+}
+
+/**
+ * Lay the file out at the current version, or say it holds another one.
+ * The check and the layout are one IMMEDIATE transaction, which takes the
+ * write lock first: a second connection laying out the same new file waits
+ * for this one to finish and then finds the current version, never the
+ * half-made tables it might take for an old layout and delete.
+ */
+function layOut(db: SqliteDatabase, inMemory: boolean): "current" | "other-layout" {
+  db.exec("BEGIN IMMEDIATE")
+  try {
+    if (schemaVersion(db) === SCHEMA_VERSION) {
+      db.exec("COMMIT")
+      return "current"
     }
-    // Outside a transaction: the schema switches the journal to WAL.
+    const { c } = db
+      .prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table'")
+      .get() as CountRow
+    // An in-memory database is always new, so only a file can hold an old layout.
+    if (c > 0 && !inMemory) {
+      db.exec("ROLLBACK")
+      return "other-layout"
+    }
     db.exec(SCHEMA_SQL)
-    if (schemaVersion(db) !== SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
+    db.exec("COMMIT")
+    return "current"
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK")
+    } catch {
+      // A failed BEGIN leaves nothing to roll back.
+    }
+    throw error
+  }
+}
+
+/**
+ * Open `dbPath` at the current layout. A file with tables at another version
+ * is deleted and created again: deleting is instant, while dropping a large
+ * index's tables reads every page of them (about 15 s for this repository's
+ * 2.6 GB).
+ *
+ * Switching a new file to WAL can fail with SQLITE_BUSY at once, without
+ * waiting, while another connection is switching it too; the caller retries
+ * an open that failed busy (`isSqliteBusy`), and never deletes the file.
+ */
+function openCurrentLayout(dbPath: string, Database: SqliteDatabaseCtor): SqliteDatabase {
+  const inMemory = dbPath === ":memory:"
+  for (let attempt = 0; ; attempt += 1) {
+    const db = new Database(dbPath)
+    try {
+      db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`)
+      // Outside a transaction, which cannot change the journal mode.
+      db.exec("PRAGMA journal_mode = WAL")
+      db.exec(CONNECTION_PRAGMAS)
+      if (layOut(db, inMemory) === "current") return db
+      closeQuietly(db)
+      if (attempt > 0) throw new Error("the code index file kept another layout after a reset")
+      for (const suffix of ["", "-wal", "-shm"]) fs.rmSync(`${dbPath}${suffix}`, { force: true })
+    } catch (error) {
+      // A corrupt or locked file: release the handle so the caller can delete
+      // the file (corrupt) or open it again later (locked).
+      closeQuietly(db)
+      throw error
+    }
+  }
+}
+
+/** Open an index another connection has already brought to the current layout. */
+function openForReading(dbPath: string, Database: SqliteDatabaseCtor): SqliteDatabase {
+  // Opening a path SQLite has no file for would create one.
+  if (dbPath !== ":memory:" && !fs.existsSync(dbPath)) throw new IndexLayoutNotReadyError(null)
+  const db = new Database(dbPath)
+  try {
+    // A reader serves queries on the thread agent sessions run on: it fails
+    // fast rather than wait, and the query is retried on the next call.
+    db.exec(`PRAGMA busy_timeout = ${READER_BUSY_TIMEOUT_MS}`)
+    const found = schemaVersion(db)
+    if (found !== SCHEMA_VERSION) throw new IndexLayoutNotReadyError(found)
     return db
   } catch (error) {
-    // A corrupt or locked file: release the handle so the caller can delete
-    // the file and open it again.
     try {
       db.close()
     } catch {
@@ -113,8 +217,12 @@ function openCurrentLayout(dbPath: string, Database: SqliteDatabaseCtor): Sqlite
 }
 
 /** A store over `dbPath` (":memory:" or a filesystem path). */
-export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor): CodeGraphStore {
-  const db = openCurrentLayout(dbPath, Database)
+export function createSqliteStore(
+  dbPath: string,
+  Database: SqliteDatabaseCtor,
+  { reader = false }: SqliteStoreOptions = {}
+): CodeGraphStore {
+  const db = reader ? openForReading(dbPath, Database) : openCurrentLayout(dbPath, Database)
 
   const stmt = {
     upsertFile: db.prepare(`
@@ -191,6 +299,14 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
       GROUP BY reference_name
       ON CONFLICT(name) DO UPDATE SET from_id = 0
     `),
+    acquireLease: db.prepare(`
+      INSERT INTO write_lease (id, owner, expires_at) VALUES (1, @owner, @expires)
+      ON CONFLICT(id) DO UPDATE SET owner = excluded.owner, expires_at = excluded.expires_at
+        WHERE write_lease.owner = excluded.owner OR write_lease.expires_at <= @now
+      RETURNING owner
+    `),
+    releaseLease: db.prepare("DELETE FROM write_lease WHERE id = 1 AND owner = ?"),
+    lease: db.prepare("SELECT owner, expires_at AS expiresAt FROM write_lease WHERE id = 1"),
     anyDirty: db.prepare(
       "SELECT EXISTS (SELECT 1 FROM dirty_names) OR EXISTS (SELECT 1 FROM graph_state WHERE key = 'imports') AS dirty"
     ),
@@ -406,6 +522,17 @@ export function createSqliteStore(dbPath: string, Database: SqliteDatabaseCtor):
     },
     fileCount() {
       return (stmt.countFiles.get() as CountRow).c
+    },
+    acquireWriteLease(owner, now, ttlMs) {
+      const row = stmt.acquireLease.get({ owner, expires: now + ttlMs, now }) as
+        { owner: string } | undefined | null
+      return row?.owner === owner
+    },
+    releaseWriteLease(owner) {
+      stmt.releaseLease.run(owner)
+    },
+    writeLease() {
+      return (stmt.lease.get() as WriteLease | undefined | null) ?? null
     },
     unresolvedAll() {
       return stmt.unresolvedAll.all() as UnresolvedRef[]
