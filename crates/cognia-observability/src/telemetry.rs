@@ -105,6 +105,9 @@ pub struct PostHogDestinationConfig {
 struct SidecarTelemetryConfig {
     otlp_enabled: bool,
     endpoint: String,
+    /// The native exporter's metrics endpoint, kept so a credential change can
+    /// rebuild the exporters this configuration describes.
+    metrics_endpoint: Option<String>,
     headers: HashMap<String, String>,
     service_name: String,
     environment: String,
@@ -113,14 +116,42 @@ struct SidecarTelemetryConfig {
     installation_id: String,
 }
 
-static SIDECAR_CONFIG: Lazy<RwLock<Option<SidecarTelemetryConfig>>> =
-    Lazy::new(|| RwLock::new(None));
+/// Who decides where the sidecar's telemetry goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SidecarTelemetryAuthority {
+    /// No client has configured telemetry in this process (a headless Host
+    /// never does): the process's standard `OTEL_EXPORTER_OTLP_*` variables
+    /// apply.
+    Inherit,
+    /// A client configured it. From then on its choice is the whole truth for
+    /// this process, "everything off" included: an explicit disable used to be
+    /// stored as "nothing configured" and so fell back to whatever collector
+    /// the Host's environment named (audit A04).
+    Configured(SidecarTelemetryConfig),
+}
+
+static SIDECAR_CONFIG: Lazy<RwLock<SidecarTelemetryAuthority>> =
+    Lazy::new(|| RwLock::new(SidecarTelemetryAuthority::Inherit));
 
 /// Called after [`telemetry_configure_sidecar`] stored a changed config. The
 /// desktop shell registers one that pushes the new config to the running
 /// sidecar (`cognia_sidecar::supervisor::push_telemetry`); this crate cannot
 /// name the shell's sidecar host, so it is handed in rather than looked up.
 type SidecarTelemetryListener = Box<dyn Fn() + Send + Sync>;
+/// Held while a configuration or a stored credential is applied: the exporter
+/// is (re)built and the configuration stored as one step. Without it a token
+/// change that read the previous configuration could rebuild the exporter
+/// after a concurrent configure had built the new one, leaving the old
+/// endpoint live. Never held across an `.await`; both holders are synchronous
+/// while they hold it.
+static TELEMETRY_APPLY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn telemetry_apply_guard() -> std::sync::MutexGuard<'static, ()> {
+    TELEMETRY_APPLY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 static SIDECAR_TELEMETRY_LISTENER: std::sync::OnceLock<SidecarTelemetryListener> =
     std::sync::OnceLock::new();
 
@@ -211,16 +242,41 @@ fn validate_endpoint(endpoint: &str) -> Result<url::Url, String> {
     Ok(parsed)
 }
 
+/// The OTLP signal an endpoint carries. A credential is bound to the path of
+/// the signal it is used for: one validator for every endpoint refused a
+/// legitimate Grafana `/otlp/v1/metrics` endpoint, because only the trace and
+/// log paths were on its list (audit A04).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OtlpSignal {
+    Traces,
+    Logs,
+    Metrics,
+}
+
+impl OtlpSignal {
+    fn grafana_path(self) -> &'static str {
+        match self {
+            Self::Traces => "/otlp/v1/traces",
+            Self::Logs => "/otlp/v1/logs",
+            Self::Metrics => "/otlp/v1/metrics",
+        }
+    }
+}
+
+/// `signals` are the signals the endpoint may carry: the renderer's export
+/// command sends traces or logs, the sidecar's trace endpoint only traces,
+/// the native metrics endpoint only metrics.
 fn validate_credential_destination(
     endpoint: &url::Url,
     credential: &TelemetryCredential,
+    signals: &[OtlpSignal],
 ) -> Result<(), String> {
     if matches!(credential, TelemetryCredential::GrafanaCloud { .. }) {
         let host = endpoint.host_str().unwrap_or_default().to_ascii_lowercase();
         let path = endpoint.path().trim_end_matches('/');
         if endpoint.scheme() != "https"
             || !host.ends_with(".grafana.net")
-            || !matches!(path, "/otlp/v1/traces" | "/otlp/v1/logs")
+            || !signals.iter().any(|signal| signal.grafana_path() == path)
         {
             return Err(
                 "Grafana Cloud credentials require an approved grafana.net OTLP endpoint"
@@ -364,7 +420,8 @@ pub async fn telemetry_secret_set(kind: TelemetrySecretKind, value: String) -> R
     if value.is_empty() {
         return Err("telemetry secret must not be empty".to_string());
     }
-    cognia_secrets::secret_store::set(TELEMETRY_SECRET_NAMESPACE, kind.key(), &value)
+    cognia_secrets::secret_store::set(TELEMETRY_SECRET_NAMESPACE, kind.key(), &value)?;
+    apply_secret_change(kind)
 }
 
 #[cfg_attr(feature = "desktop-host", tauri::command)]
@@ -374,7 +431,58 @@ pub async fn telemetry_secret_has(kind: TelemetrySecretKind) -> Result<bool, Str
 
 #[cfg_attr(feature = "desktop-host", tauri::command)]
 pub async fn telemetry_secret_clear(kind: TelemetrySecretKind) -> Result<(), String> {
-    cognia_secrets::secret_store::delete(TELEMETRY_SECRET_NAMESPACE, kind.key())
+    cognia_secrets::secret_store::delete(TELEMETRY_SECRET_NAMESPACE, kind.key())?;
+    apply_secret_change(kind)
+}
+
+/// A stored credential changed under a live configuration. The exporters
+/// still carry the auth they were built with, and the configuration itself
+/// did not change, so [`telemetry_configure_sidecar`]'s change check never
+/// fires: a rotated Grafana token kept the old one in use, and a cleared one
+/// kept sending with it (audit A04). Rebuild what the current configuration
+/// describes from the secret store as it is now, and tell the sidecar.
+///
+/// Only the Grafana token is read from here; the Langfuse key belongs to the
+/// account-scoped Host destination (`cognia_sidecar::langfuse`).
+fn apply_secret_change(kind: TelemetrySecretKind) -> Result<(), String> {
+    if !matches!(kind, TelemetrySecretKind::GrafanaCloudApiToken) {
+        return Ok(());
+    }
+    let apply = telemetry_apply_guard();
+    let config = match &*SIDECAR_CONFIG
+        .read()
+        .map_err(|_| "telemetry sidecar config lock poisoned".to_string())?
+    {
+        SidecarTelemetryAuthority::Configured(config)
+            if config.otlp_enabled
+                && matches!(config.credential, TelemetryCredential::GrafanaCloud { .. }) =>
+        {
+            config.clone()
+        }
+        _ => return Ok(()),
+    };
+    let resolved = build_headers(config.headers.clone(), config.credential.clone());
+    #[cfg(feature = "otel-export")]
+    match &resolved {
+        Ok(headers) => configure_exporter(
+            &config.endpoint,
+            config.metrics_endpoint.as_deref(),
+            headers.clone(),
+        )?,
+        // No usable token: nothing may keep sending with the old one.
+        Err(_) => disable_exporter()?,
+    }
+    #[cfg(not(feature = "otel-export"))]
+    let _ = &resolved;
+    drop(apply);
+    notify_sidecar_telemetry_listener();
+    Ok(())
+}
+
+fn notify_sidecar_telemetry_listener() {
+    if let Some(listener) = SIDECAR_TELEMETRY_LISTENER.get() {
+        listener();
+    }
 }
 
 /// Read the pre-v4 Langfuse secret only for the account-scoped Host migration.
@@ -418,7 +526,11 @@ pub async fn telemetry_otlp_export(
         return Err("telemetry payload rejected by outbound PII gate".to_string());
     }
     let endpoint = validate_endpoint(&endpoint)?;
-    validate_credential_destination(&endpoint, &credential)?;
+    validate_credential_destination(
+        &endpoint,
+        &credential,
+        &[OtlpSignal::Traces, OtlpSignal::Logs],
+    )?;
     if matches!(&credential, TelemetryCredential::Posthog { .. })
         && endpoint.path().trim_end_matches('/') != "/i/v0/ai/otel"
     {
@@ -868,10 +980,18 @@ pub async fn telemetry_configure_sidecar(
         HashMap::new()
     };
     let posthog_destinations = posthog_destinations.unwrap_or_default();
-    for destination in &posthog_destinations {
+    for (index, destination) in posthog_destinations.iter().enumerate() {
         validate_endpoint(&destination.host)?;
         if destination.id != "managed" && destination.id != "byo" {
             return Err("PostHog destination id must be managed or byo".to_string());
+        }
+        // One destination per id: a repeated entry made the sidecar build two
+        // exporters and send every span twice (audit A07).
+        if posthog_destinations[..index]
+            .iter()
+            .any(|earlier| earlier.id == destination.id)
+        {
+            return Err(format!("PostHog destination {} is listed twice", destination.id));
         }
         if !destination.project_token.trim().starts_with("phc_")
             || destination.project_token.len() > 512
@@ -879,40 +999,52 @@ pub async fn telemetry_configure_sidecar(
             return Err("PostHog project token is invalid".to_string());
         }
     }
-    let any_enabled = enabled || !posthog_destinations.is_empty();
-    let next = if any_enabled {
-        if enabled {
-            let parsed_endpoint = validate_endpoint(&endpoint)?;
-            validate_credential_destination(&parsed_endpoint, &credential)?;
-            if let Some(metrics_endpoint) = metrics_endpoint.as_deref() {
-                validate_credential_destination(&validate_endpoint(metrics_endpoint)?, &credential)?;
-            }
-            // Validate both non-sensitive headers and the referenced keyring
-            // credential before replacing the active sidecar configuration.
-            let resolved_headers = build_headers(headers.clone(), credential.clone())?;
-            #[cfg(feature = "otel-export")]
-            configure_exporter(&endpoint, metrics_endpoint.as_deref(), resolved_headers)?;
-            #[cfg(not(feature = "otel-export"))]
-            let _ = (resolved_headers, &metrics_endpoint);
-        } else {
-            #[cfg(feature = "otel-export")]
-            disable_exporter()?;
+    // A credential the store cannot resolve (a Grafana token not saved yet,
+    // or just cleared) is not a reason to keep the previous destination: the
+    // configuration is taken, nothing is sent until the credential exists,
+    // and the caller hears why. `telemetry_secret_set` brings it live.
+    let mut credential_error = None;
+    let apply = telemetry_apply_guard();
+    if enabled {
+        let parsed_endpoint = validate_endpoint(&endpoint)?;
+        validate_credential_destination(&parsed_endpoint, &credential, &[OtlpSignal::Traces])?;
+        if let Some(metrics_endpoint) = metrics_endpoint.as_deref() {
+            validate_credential_destination(
+                &validate_endpoint(metrics_endpoint)?,
+                &credential,
+                &[OtlpSignal::Metrics],
+            )?;
         }
-        Some(SidecarTelemetryConfig {
-            otlp_enabled: enabled,
-            endpoint,
-            headers,
-            service_name,
-            environment,
-            credential,
-            posthog_destinations,
-            installation_id: installation_id.unwrap_or_default(),
-        })
+        match build_headers(headers.clone(), credential.clone()) {
+            Ok(resolved_headers) => {
+                #[cfg(feature = "otel-export")]
+                configure_exporter(&endpoint, metrics_endpoint.as_deref(), resolved_headers)?;
+                #[cfg(not(feature = "otel-export"))]
+                let _ = resolved_headers;
+            }
+            Err(error) => {
+                #[cfg(feature = "otel-export")]
+                disable_exporter()?;
+                credential_error = Some(error);
+            }
+        }
     } else {
         #[cfg(feature = "otel-export")]
         disable_exporter()?;
-        None
-    };
+    }
+    // Always `Configured`, "everything off" included: see
+    // `SidecarTelemetryAuthority`.
+    let next = SidecarTelemetryAuthority::Configured(SidecarTelemetryConfig {
+        otlp_enabled: enabled,
+        endpoint,
+        metrics_endpoint,
+        headers,
+        service_name,
+        environment,
+        credential,
+        posthog_destinations,
+        installation_id: installation_id.unwrap_or_default(),
+    });
     let changed = {
         let mut current = SIDECAR_CONFIG
             .write()
@@ -921,12 +1053,14 @@ pub async fn telemetry_configure_sidecar(
         *current = next;
         changed
     };
+    drop(apply);
     if changed {
-        if let Some(listener) = SIDECAR_TELEMETRY_LISTENER.get() {
-            listener();
-        }
+        notify_sidecar_telemetry_listener();
     }
-    Ok(changed)
+    match credential_error {
+        Some(error) => Err(error),
+        None => Ok(changed),
+    }
 }
 
 /// The `config` of the sidecar's process-level `telemetry` message
@@ -942,10 +1076,7 @@ pub async fn sidecar_telemetry_config() -> Result<serde_json::Value, String> {
         .read()
         .map_err(|_| "telemetry sidecar config lock poisoned".to_string())?
         .clone();
-    let mut config = match configured {
-        Some(config) => configured_sidecar_telemetry(config)?,
-        None => environment_sidecar_telemetry(&|name| std::env::var(name).ok()),
-    };
+    let mut config = generic_sidecar_telemetry(configured, &|name| std::env::var(name).ok());
     if let Some(langfuse) =
         cognia_sidecar::langfuse::sidecar_destination_for_current_account_async().await?
     {
@@ -954,23 +1085,41 @@ pub async fn sidecar_telemetry_config() -> Result<serde_json::Value, String> {
     Ok(config)
 }
 
-fn configured_sidecar_telemetry(
-    config: SidecarTelemetryConfig,
-) -> Result<serde_json::Value, String> {
+/// The generic (OTLP + PostHog) half of the sidecar's message: what a client
+/// configured, else, only while none has, the process environment.
+fn generic_sidecar_telemetry(
+    authority: SidecarTelemetryAuthority,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> serde_json::Value {
+    match authority {
+        SidecarTelemetryAuthority::Configured(config) => configured_sidecar_telemetry(config),
+        SidecarTelemetryAuthority::Inherit => environment_sidecar_telemetry(env),
+    }
+}
+
+fn configured_sidecar_telemetry(config: SidecarTelemetryConfig) -> serde_json::Value {
     let otlp = if config.otlp_enabled {
         // Grafana Basic auth is resolved from the keyring here, at send time.
-        let headers = build_headers(config.headers, config.credential)?;
-        serde_json::json!({ "endpoint": config.endpoint, "headers": headers })
+        // Without a usable credential the generic destination is off. Failing
+        // the whole message instead left the sidecar on its previous config,
+        // still sending with a token that had been cleared (audit A04).
+        match build_headers(config.headers, config.credential) {
+            Ok(headers) => serde_json::json!({ "endpoint": config.endpoint, "headers": headers }),
+            Err(error) => {
+                log::warn!("sidecar OTLP export off until its credential resolves: {error}");
+                serde_json::Value::Null
+            }
+        }
     } else {
         serde_json::Value::Null
     };
-    Ok(serde_json::json!({
+    serde_json::json!({
         "serviceName": config.service_name,
         "environment": config.environment.trim(),
         "installationId": config.installation_id.trim(),
         "otlp": otlp,
         "posthog": config.posthog_destinations,
-    }))
+    })
 }
 
 /// The generic destination a process environment names, per the OTel spec's
@@ -1056,8 +1205,9 @@ mod tests {
         let attacker =
             validate_endpoint("https://attacker.example/otlp/v1/logs").expect("valid URL");
 
-        assert!(validate_credential_destination(&approved, &credential).is_ok());
-        assert!(validate_credential_destination(&attacker, &credential).is_err());
+        let export = [OtlpSignal::Traces, OtlpSignal::Logs];
+        assert!(validate_credential_destination(&approved, &credential, &export).is_ok());
+        assert!(validate_credential_destination(&attacker, &credential, &export).is_err());
     }
 
     #[test]
@@ -1301,6 +1451,7 @@ mod tests {
         let config = configured_sidecar_telemetry(SidecarTelemetryConfig {
             otlp_enabled: true,
             endpoint: "https://collector.example/v1/traces".to_string(),
+            metrics_endpoint: None,
             headers: HashMap::new(),
             service_name: "cognia-sidecar".to_string(),
             environment: " production ".to_string(),
@@ -1311,8 +1462,7 @@ mod tests {
                 project_token: "phc_project".to_string(),
             }],
             installation_id: "installation-1".to_string(),
-        })
-        .expect("config");
+        });
         assert_eq!(
             config,
             serde_json::json!({
@@ -1326,14 +1476,14 @@ mod tests {
         let off = configured_sidecar_telemetry(SidecarTelemetryConfig {
             otlp_enabled: false,
             endpoint: "http://localhost".to_string(),
+            metrics_endpoint: None,
             headers: HashMap::new(),
             service_name: "cognia-sidecar".to_string(),
             environment: String::new(),
             credential: TelemetryCredential::None,
             posthog_destinations: Vec::new(),
             installation_id: String::new(),
-        })
-        .expect("config");
+        });
         assert!(off["otlp"].is_null());
     }
 
@@ -1551,17 +1701,67 @@ mod tests {
         assert!(error.contains("approved grafana.net"));
     }
 
-    #[tokio::test]
-    async fn disabling_sidecar_ignores_legacy_renderer_headers() {
+    /// Tests that write the process-wide sidecar config (and the secret store
+    /// entry it resolves) run one at a time.
+    static SIDECAR_CONFIG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static SIDECAR_NOTIFICATIONS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+
+    /// Run `body` with the sidecar config to itself, on a fresh runtime (so no
+    /// lock guard is ever held across an `.await`).
+    fn with_sidecar_config<T>(body: impl std::future::Future<Output = T>) -> T {
+        let _guard = SIDECAR_CONFIG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        static LISTENER: std::sync::Once = std::sync::Once::new();
+        LISTENER.call_once(|| {
+            set_sidecar_telemetry_listener(|| {
+                SIDECAR_NOTIFICATIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            })
+            .expect("test listener");
+        });
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime")
+            .block_on(body)
+    }
+
+    fn sidecar_notifications() -> usize {
+        SIDECAR_NOTIFICATIONS.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn current_generic_config(env: &dyn Fn(&str) -> Option<String>) -> serde_json::Value {
+        generic_sidecar_telemetry(SIDECAR_CONFIG.read().expect("config").clone(), env)
+    }
+
+    const GRAFANA_TRACES: &str = "https://otlp-gateway-prod-us-east-0.grafana.net/otlp/v1/traces";
+    const GRAFANA_METRICS: &str =
+        "https://otlp-gateway-prod-us-east-0.grafana.net/otlp/v1/metrics";
+
+    async fn configure_grafana(metrics_endpoint: Option<&str>) -> Result<bool, String> {
+        telemetry_configure_sidecar(
+            true,
+            GRAFANA_TRACES.to_string(),
+            HashMap::new(),
+            "cognia-sidecar".to_string(),
+            "test".to_string(),
+            TelemetryCredential::GrafanaCloud {
+                instance_id: "1234567".to_string(),
+            },
+            None,
+            None,
+            metrics_endpoint.map(str::to_string),
+        )
+        .await
+    }
+
+    async fn disable_all() {
         telemetry_configure_sidecar(
             false,
             "http://localhost".to_string(),
-            HashMap::from([(
-                "Authorization".to_string(),
-                "Bearer legacy-renderer-secret".to_string(),
-            )]),
+            HashMap::new(),
             "cognia-sidecar".to_string(),
-            "".to_string(),
+            String::new(),
             TelemetryCredential::None,
             None,
             None,
@@ -1569,22 +1769,212 @@ mod tests {
         )
         .await
         .expect("disable telemetry");
-        let config = configured_sidecar_telemetry(
-            SIDECAR_CONFIG.read().expect("config").clone().unwrap_or_else(|| {
-                SidecarTelemetryConfig {
-                    otlp_enabled: false,
-                    endpoint: String::new(),
-                    headers: HashMap::new(),
-                    service_name: String::new(),
-                    environment: String::new(),
-                    credential: TelemetryCredential::None,
-                    posthog_destinations: Vec::new(),
-                    installation_id: String::new(),
-                }
-            }),
+    }
+
+    #[test]
+    fn disabling_sidecar_ignores_legacy_renderer_headers() {
+        with_sidecar_config(async {
+            telemetry_configure_sidecar(
+                false,
+                "http://localhost".to_string(),
+                HashMap::from([(
+                    "Authorization".to_string(),
+                    "Bearer legacy-renderer-secret".to_string(),
+                )]),
+                "cognia-sidecar".to_string(),
+                "".to_string(),
+                TelemetryCredential::None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("disable telemetry");
+            assert!(current_generic_config(&|_| None)["otlp"].is_null());
+        });
+    }
+
+    // Audit A04: "everything off" was stored as "nothing configured", which is
+    // also what a headless Host looks like, so the sidecar fell back to the
+    // collector the Host's `OTEL_*` environment named.
+    #[test]
+    fn an_explicit_disable_never_falls_back_to_the_inherited_environment() {
+        let env = HashMap::from([(
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+            "http://inherited-collector:4318/v1/traces",
+        )]);
+        let env = |name: &str| env.get(name).map(|value| value.to_string());
+        // Contrast: with no client choice, the environment applies.
+        assert_eq!(
+            generic_sidecar_telemetry(SidecarTelemetryAuthority::Inherit, &env)["otlp"]["endpoint"],
+            "http://inherited-collector:4318/v1/traces"
+        );
+        with_sidecar_config(async {
+            disable_all().await;
+            assert!(matches!(
+                *SIDECAR_CONFIG.read().expect("config"),
+                SidecarTelemetryAuthority::Configured(_)
+            ));
+            let config = current_generic_config(&env);
+            assert!(config["otlp"].is_null(), "{config}");
+            assert_eq!(config["posthog"], serde_json::json!([]));
+        });
+    }
+
+    // Audit A04: a token set or cleared under an unchanged configuration
+    // reached neither exporter, so a rotated token was never used and a
+    // cleared one kept sending.
+    #[test]
+    fn a_grafana_token_change_reaches_the_sidecar_without_a_config_change() {
+        use base64::Engine as _;
+        with_sidecar_config(async {
+            let basic = |token: &str| format!("Basic {}", BASE64.encode(format!("1234567:{token}")));
+            telemetry_secret_set(TelemetrySecretKind::GrafanaCloudApiToken, "glc_old".to_string())
+                .await
+                .expect("seed token");
+            configure_grafana(None).await.expect("configure grafana");
+            assert_eq!(
+                current_generic_config(&|_| None)["otlp"]["headers"]["authorization"],
+                basic("glc_old")
+            );
+
+            let before = sidecar_notifications();
+            telemetry_secret_set(TelemetrySecretKind::GrafanaCloudApiToken, "glc_new".to_string())
+                .await
+                .expect("rotate token");
+            assert_eq!(sidecar_notifications(), before + 1);
+            assert_eq!(
+                current_generic_config(&|_| None)["otlp"]["headers"]["authorization"],
+                basic("glc_new")
+            );
+
+            telemetry_secret_clear(TelemetrySecretKind::GrafanaCloudApiToken)
+                .await
+                .expect("clear token");
+            assert_eq!(sidecar_notifications(), before + 2);
+            // The message must still be built, with the destination off,
+            // rather than fail and leave the sidecar on the old Basic auth.
+            assert!(current_generic_config(&|_| None)["otlp"].is_null());
+
+            disable_all().await;
+        });
+    }
+
+    #[test]
+    fn a_token_change_with_no_grafana_destination_configured_is_silent() {
+        with_sidecar_config(async {
+            disable_all().await;
+            let before = sidecar_notifications();
+            telemetry_secret_set(TelemetrySecretKind::GrafanaCloudApiToken, "glc_x".to_string())
+                .await
+                .expect("set token");
+            telemetry_secret_clear(TelemetrySecretKind::GrafanaCloudApiToken)
+                .await
+                .expect("clear token");
+            assert_eq!(sidecar_notifications(), before);
+        });
+    }
+
+    // Audit A04: choosing Grafana before saving its token used to fail the
+    // whole configure, which left the PREVIOUS destination live.
+    #[test]
+    fn a_grafana_destination_without_a_token_replaces_the_previous_one_and_sends_nothing() {
+        with_sidecar_config(async {
+            telemetry_configure_sidecar(
+                true,
+                "https://collector.example/v1/traces".to_string(),
+                HashMap::new(),
+                "cognia-sidecar".to_string(),
+                "test".to_string(),
+                TelemetryCredential::None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("plain collector");
+            let _ = telemetry_secret_clear(TelemetrySecretKind::GrafanaCloudApiToken).await;
+
+            let error = configure_grafana(None).await.expect_err("token missing");
+            assert!(error.contains("Grafana Cloud API token"), "{error}");
+            assert!(current_generic_config(&|_| None)["otlp"].is_null());
+
+            telemetry_secret_set(TelemetrySecretKind::GrafanaCloudApiToken, "glc_late".to_string())
+                .await
+                .expect("late token");
+            assert_eq!(
+                current_generic_config(&|_| None)["otlp"]["endpoint"],
+                GRAFANA_TRACES
+            );
+            let _ = telemetry_secret_clear(TelemetrySecretKind::GrafanaCloudApiToken).await;
+            disable_all().await;
+        });
+    }
+
+    // Audit A04: one validator for every endpoint accepted only the trace and
+    // log paths, so a legitimate Grafana metrics endpoint failed the whole
+    // configure.
+    #[test]
+    fn each_grafana_endpoint_is_checked_against_its_own_signal() {
+        let credential = TelemetryCredential::GrafanaCloud {
+            instance_id: "1234567".to_string(),
+        };
+        let metrics = validate_endpoint(GRAFANA_METRICS).expect("metrics URL");
+        let traces = validate_endpoint(GRAFANA_TRACES).expect("traces URL");
+        assert!(validate_credential_destination(&metrics, &credential, &[OtlpSignal::Metrics]).is_ok());
+        assert!(validate_credential_destination(&traces, &credential, &[OtlpSignal::Metrics]).is_err());
+        assert!(validate_credential_destination(&metrics, &credential, &[OtlpSignal::Traces]).is_err());
+        assert!(validate_credential_destination(
+            &metrics,
+            &credential,
+            &[OtlpSignal::Traces, OtlpSignal::Logs]
         )
-        .expect("config");
-        assert!(config["otlp"].is_null());
+        .is_err());
+        // A credentialless destination is not path-bound.
+        assert!(validate_credential_destination(
+            &metrics,
+            &TelemetryCredential::None,
+            &[OtlpSignal::Traces]
+        )
+        .is_ok());
+
+        with_sidecar_config(async {
+            telemetry_secret_set(TelemetrySecretKind::GrafanaCloudApiToken, "glc_m".to_string())
+                .await
+                .expect("token");
+            configure_grafana(Some(GRAFANA_METRICS))
+                .await
+                .expect("metrics endpoint accepted");
+            let _ = telemetry_secret_clear(TelemetrySecretKind::GrafanaCloudApiToken).await;
+            disable_all().await;
+        });
+    }
+
+    // Audit A07 (Rust sibling): a repeated PostHog destination made the sidecar
+    // build two exporters for one project.
+    #[test]
+    fn a_posthog_destination_listed_twice_is_refused() {
+        with_sidecar_config(async {
+            let destination = PostHogDestinationConfig {
+                id: "byo".to_string(),
+                host: "https://us.i.posthog.com".to_string(),
+                project_token: "phc_project".to_string(),
+            };
+            let error = telemetry_configure_sidecar(
+                false,
+                "http://localhost".to_string(),
+                HashMap::new(),
+                "cognia-sidecar".to_string(),
+                String::new(),
+                TelemetryCredential::None,
+                Some(vec![destination.clone(), destination]),
+                None,
+                None,
+            )
+            .await
+            .expect_err("duplicate destination");
+            assert!(error.contains("listed twice"), "{error}");
+        });
     }
 
     #[tokio::test]

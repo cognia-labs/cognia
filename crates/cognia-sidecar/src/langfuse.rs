@@ -65,6 +65,20 @@ pub struct LangfuseConnectionStatus {
 pub struct AgentTraceBatchV1 {
     pub schema_version: u8,
     pub spans: Vec<AgentTraceSpanV1>,
+    /// The destination the renderer collected this batch for. The Host reads
+    /// its credentials when the batch ARRIVES, so without this a batch queued
+    /// under one Langfuse project reached whichever project was configured by
+    /// the time it was sent (audit A03). Optional so an older paired client
+    /// that predates the field still delivers to the current destination.
+    #[serde(default)]
+    pub destination: Option<AgentTraceBatchDestination>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTraceBatchDestination {
+    pub base_url: String,
+    pub public_key: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -114,9 +128,15 @@ pub struct LangfuseTraceIngestResult {
     pub status: u16,
 }
 
+/// Span keys Langfuse has confirmed (`keys`, bounded by `order`) and keys a
+/// request is still delivering (`in_flight`). The two are kept apart because a
+/// reservation is not a delivery: answering a concurrent duplicate "already
+/// accepted" while the first request could still fail told the renderer to
+/// drop spans that never arrived (audit A06).
 struct DedupeState {
     order: VecDeque<String>,
     keys: HashSet<String>,
+    in_flight: HashSet<String>,
     last_seen: Instant,
 }
 
@@ -125,10 +145,33 @@ impl Default for DedupeState {
         Self {
             order: VecDeque::new(),
             keys: HashSet::new(),
+            in_flight: HashSet::new(),
             last_seen: Instant::now(),
         }
     }
 }
+
+/// What reserving a batch's spans found.
+enum Reservation {
+    /// `unique` spans to deliver (their keys now in flight), `duplicates`
+    /// already confirmed by Langfuse.
+    Ready {
+        unique: Vec<AgentTraceSpanV1>,
+        reserved: Vec<String>,
+        duplicates: usize,
+    },
+    /// Another request is delivering at least one of these spans; nothing was
+    /// reserved. The caller answers with a retryable status so the batch comes
+    /// back once that request has confirmed or released them.
+    Busy,
+}
+
+/// Status answered for a batch collected for a destination that is no longer
+/// the configured one. Not retryable: the renderer drops it.
+pub const STALE_DESTINATION_STATUS: u16 = 409;
+/// Status answered while another request is delivering the same spans.
+/// Retryable in OTLP terms.
+pub const SPANS_IN_FLIGHT_STATUS: u16 = 503;
 
 struct RateWindow {
     started_at: Instant,
@@ -483,10 +526,41 @@ fn client_for(endpoint: &url::Url, addresses: &[SocketAddr]) -> Result<reqwest::
         .map_err(|error| format!("Langfuse client build failed: {error}"))
 }
 
+/// What Langfuse said about a delivered request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OtlpDelivery {
+    status: u16,
+    /// `partialSuccess.rejectedSpans` from a 2xx body. A 2xx is not "every span
+    /// accepted" when the receiver says otherwise (audit A06).
+    rejected_spans: usize,
+}
+
+/// `ExportTraceServiceResponse.partialSuccess.rejectedSpans` in the proto3
+/// JSON mapping (int64 as a string or a number, either field spelling).
+fn rejected_spans_in(body: &str) -> usize {
+    let Ok(parsed) = serde_json::from_str::<Value>(body) else {
+        return 0;
+    };
+    let partial = parsed
+        .get("partialSuccess")
+        .or_else(|| parsed.get("partial_success"));
+    let Some(partial) = partial else {
+        return 0;
+    };
+    let raw = partial
+        .get("rejectedSpans")
+        .or_else(|| partial.get("rejected_spans"));
+    match raw {
+        Some(Value::Number(number)) => number.as_u64().unwrap_or(0) as usize,
+        Some(Value::String(text)) => text.trim().parse::<u64>().unwrap_or(0) as usize,
+        _ => 0,
+    }
+}
+
 async fn post_otlp(
     credentials: &StoredLangfuseCredentials,
     payload: &Value,
-) -> Result<u16, String> {
+) -> Result<OtlpDelivery, String> {
     let endpoint = otlp_endpoint(&credentials.base_url)?;
     let addresses = enforce_ssrf_policy(&endpoint).await?;
     let client = client_for(&endpoint, &addresses)?;
@@ -510,7 +584,11 @@ async fn post_otlp(
             .map_err(|error| format!("Langfuse trace export failed: {error}"))?;
         last_status = response.status().as_u16();
         if response.status().is_success() {
-            return Ok(last_status);
+            let body = response.text().await.unwrap_or_default();
+            return Ok(OtlpDelivery {
+                status: last_status,
+                rejected_spans: rejected_spans_in(&body),
+            });
         }
         if !matches!(last_status, 429 | 502 | 503 | 504) || attempt == 3 {
             break;
@@ -526,10 +604,10 @@ pub async fn connection_test_for_account(
     let credentials = load_credentials_for_account_async(account)
         .await?
         .ok_or_else(|| "Langfuse credentials are not configured".to_string())?;
-    let status = post_otlp(&credentials, &json!({ "resourceSpans": [] })).await?;
+    let delivery = post_otlp(&credentials, &json!({ "resourceSpans": [] })).await?;
     Ok(LangfuseConnectionStatus {
         connected: true,
-        status,
+        status: delivery.status,
     })
 }
 
@@ -856,44 +934,74 @@ fn enforce_rate_limit(account: &str, count: usize) -> Result<(), String> {
     Ok(())
 }
 
-fn reserve_unique_spans(
-    account: &str,
-    spans: &[AgentTraceSpanV1],
-) -> Result<(Vec<AgentTraceSpanV1>, Vec<String>, usize), String> {
+fn reserve_unique_spans(account: &str, spans: &[AgentTraceSpanV1]) -> Result<Reservation, String> {
     let mut all = DEDUPE
         .lock()
         .map_err(|_| "Langfuse dedupe lock poisoned".to_string())?;
     let now = Instant::now();
-    all.retain(|_, state| now.duration_since(state.last_seen) < ACCOUNT_STATE_TTL);
+    all.retain(|_, state| {
+        !state.in_flight.is_empty() || now.duration_since(state.last_seen) < ACCOUNT_STATE_TTL
+    });
     if !all.contains_key(account) && all.len() >= MAX_TRACKED_ACCOUNTS {
-        if let Some(evicted) = all.keys().next().cloned() {
+        if let Some(evicted) = all
+            .iter()
+            .find(|(_, state)| state.in_flight.is_empty())
+            .map(|(key, _)| key.clone())
+        {
             all.remove(&evicted);
         }
     }
     let state = all.entry(account.to_string()).or_default();
     state.last_seen = now;
+    let keys: Vec<String> = spans
+        .iter()
+        .map(|span| format!("{}:{}", span.trace_id, span.span_id))
+        .collect();
+    if keys.iter().any(|key| state.in_flight.contains(key)) {
+        return Ok(Reservation::Busy);
+    }
     let mut unique = Vec::new();
     let mut reserved = Vec::new();
     let mut duplicates = 0;
-    for span in spans {
-        let key = format!("{}:{}", span.trace_id, span.span_id);
-        if state.keys.contains(&key) {
+    let mut seen_in_batch = HashSet::new();
+    for (span, key) in spans.iter().zip(keys) {
+        if state.keys.contains(&key) || !seen_in_batch.insert(key.clone()) {
             duplicates += 1;
             continue;
         }
-        state.keys.insert(key.clone());
-        state.order.push_back(key.clone());
+        state.in_flight.insert(key.clone());
         reserved.push(key);
         unique.push(span.clone());
+    }
+    Ok(Reservation::Ready {
+        unique,
+        reserved,
+        duplicates,
+    })
+}
+
+/// Langfuse took the request: the reserved keys become confirmed deliveries.
+fn confirm_reserved(account: &str, reserved: &[String]) {
+    let Ok(mut all) = DEDUPE.lock() else {
+        return;
+    };
+    let Some(state) = all.get_mut(account) else {
+        return;
+    };
+    for key in reserved {
+        state.in_flight.remove(key);
+        if state.keys.insert(key.clone()) {
+            state.order.push_back(key.clone());
+        }
     }
     while state.order.len() > MAX_DEDUPE_KEYS {
         if let Some(oldest) = state.order.pop_front() {
             state.keys.remove(&oldest);
         }
     }
-    Ok((unique, reserved, duplicates))
 }
 
+/// The request failed: the reserved keys are free for a retry.
 fn release_reserved(account: &str, reserved: &[String]) {
     let Ok(mut all) = DEDUPE.lock() else {
         return;
@@ -901,15 +1009,48 @@ fn release_reserved(account: &str, reserved: &[String]) {
     let Some(state) = all.get_mut(account) else {
         return;
     };
-    // Set membership, not `slice::contains`. The retain below visits up to
-    // MAX_DEDUPE_KEYS entries and a linear scan of `reserved` on each one is
-    // O(50_000 * 128) string comparisons — all of it inside the process-global
-    // DEDUPE lock that every account's ingest contends on.
-    let released: HashSet<&str> = reserved.iter().map(String::as_str).collect();
-    for key in &released {
-        state.keys.remove(*key);
+    for key in reserved {
+        state.in_flight.remove(key);
     }
-    state.order.retain(|key| !released.contains(key.as_str()));
+}
+
+/// Whether a batch was collected for the destination configured now.
+fn batch_matches_destination(
+    destination: Option<&AgentTraceBatchDestination>,
+    credentials: &StoredLangfuseCredentials,
+) -> bool {
+    let Some(destination) = destination else {
+        return true;
+    };
+    normalize_base_url(&destination.base_url)
+        .map(|base_url| base_url == credentials.base_url)
+        .unwrap_or(false)
+        && destination.public_key.trim() == credentials.public_key
+}
+
+/// A batch's span keys while its request is out. Dropped without
+/// [`InFlightReservation::confirm`], it releases them: the ingest future is
+/// dropped mid-request when the paired client disconnects or the call is
+/// cancelled, and keys left in flight made every resend of those spans busy
+/// for the life of the process.
+struct InFlightReservation<'a> {
+    account: &'a str,
+    keys: Vec<String>,
+}
+
+impl InFlightReservation<'_> {
+    fn confirm(mut self) {
+        confirm_reserved(self.account, &self.keys);
+        self.keys.clear();
+    }
+}
+
+impl Drop for InFlightReservation<'_> {
+    fn drop(&mut self) {
+        if !self.keys.is_empty() {
+            release_reserved(self.account, &self.keys);
+        }
+    }
 }
 
 pub async fn trace_ingest_for_account(
@@ -918,14 +1059,40 @@ pub async fn trace_ingest_for_account(
 ) -> Result<LangfuseTraceIngestResult, String> {
     validate_account_key(account)?;
     validate_batch(&batch)?;
-    enforce_rate_limit(account, batch.spans.len())?;
     let credentials = load_credentials_for_account_async(account)
         .await?
         .ok_or_else(|| "Langfuse credentials are not configured".to_string())?;
     if !credentials.enabled {
         return Err("Langfuse tracing is disabled for this account".to_string());
     }
-    let (unique, reserved, duplicate_spans) = reserve_unique_spans(account, &batch.spans)?;
+    if !batch_matches_destination(batch.destination.as_ref(), &credentials) {
+        return Ok(LangfuseTraceIngestResult {
+            accepted_spans: 0,
+            duplicate_spans: 0,
+            status: STALE_DESTINATION_STATUS,
+        });
+    }
+    let (unique, reservation, duplicate_spans) = match reserve_unique_spans(account, &batch.spans)? {
+        Reservation::Busy => {
+            return Ok(LangfuseTraceIngestResult {
+                accepted_spans: 0,
+                duplicate_spans: 0,
+                status: SPANS_IN_FLIGHT_STATUS,
+            })
+        }
+        Reservation::Ready {
+            unique,
+            reserved,
+            duplicates,
+        } => (
+            unique,
+            InFlightReservation {
+                account,
+                keys: reserved,
+            },
+            duplicates,
+        ),
+    };
     if unique.is_empty() {
         return Ok(LangfuseTraceIngestResult {
             accepted_spans: 0,
@@ -933,18 +1100,20 @@ pub async fn trace_ingest_for_account(
             status: 202,
         });
     }
+    // Counted after the reservation, in spans actually sent: a busy answer or
+    // an already-delivered duplicate is resent by the renderer and must not
+    // spend the account's budget.
+    enforce_rate_limit(account, unique.len())?;
     let payload = build_payload(&unique, &credentials)?;
-    match post_otlp(&credentials, &payload).await {
-        Ok(status) => Ok(LangfuseTraceIngestResult {
-            accepted_spans: unique.len(),
-            duplicate_spans,
-            status,
-        }),
-        Err(error) => {
-            release_reserved(account, &reserved);
-            Err(error)
-        }
-    }
+    let delivery = post_otlp(&credentials, &payload).await?;
+    // Rejected spans are not retried (OTLP partial success), so their keys
+    // are confirmed with the rest: a resend would be refused again.
+    reservation.confirm();
+    Ok(LangfuseTraceIngestResult {
+        accepted_spans: unique.len().saturating_sub(delivery.rejected_spans),
+        duplicate_spans,
+        status: delivery.status,
+    })
 }
 
 #[cfg(test)]
@@ -952,6 +1121,17 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    /// `credentials_set_for_account` clears the process-global legacy secret on
+    /// success, which raced the test that asserts the legacy secret survives a
+    /// refused rebind. Every test that calls it holds this lock.
+    static LEGACY_SECRET_LOCK: Mutex<()> = Mutex::new(());
+
+    fn legacy_secret_guard() -> std::sync::MutexGuard<'static, ()> {
+        LEGACY_SECRET_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 
     fn credentials(base_url: String) -> StoredLangfuseCredentials {
         StoredLangfuseCredentials {
@@ -1054,6 +1234,7 @@ mod tests {
         let valid = AgentTraceBatchV1 {
             schema_version: 1,
             spans: vec![span("chat")],
+            destination: None,
         };
         assert!(validate_batch(&valid).is_ok());
         let mut invalid = valid;
@@ -1106,6 +1287,7 @@ mod tests {
             AgentTraceBatchV1 {
                 schema_version: 1,
                 spans: vec![span("chat")],
+                destination: None,
             },
         )
         .await
@@ -1117,6 +1299,7 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_host_secret_cannot_be_bound_to_a_renderer_destination() {
+        let _guard = legacy_secret_guard();
         let account = "legacy-migration-account";
         cognia_secrets::secret_store::set(
             cognia_secrets::telemetry::TELEMETRY_SECRET_NAMESPACE,
@@ -1167,6 +1350,7 @@ mod tests {
 
     #[test]
     fn destination_change_requires_a_fresh_secret() {
+        let _guard = legacy_secret_guard();
         let account = "destination-repoint-account";
         save_credentials_for_account(
             account,
@@ -1197,6 +1381,7 @@ mod tests {
 
     #[test]
     fn unchanged_destination_can_reuse_the_stored_secret() {
+        let _guard = legacy_secret_guard();
         let account = "same-destination-account";
         save_credentials_for_account(
             account,
@@ -1241,7 +1426,7 @@ mod tests {
                 .expect("response");
             String::from_utf8_lossy(&bytes[..count]).to_string()
         });
-        let status = post_otlp(
+        let delivery = post_otlp(
             &credentials(format!("http://{address}")),
             &json!({ "resourceSpans": [] }),
         )
@@ -1249,7 +1434,8 @@ mod tests {
         .expect("export");
         let request = server.await.expect("server");
 
-        assert_eq!(status, 202);
+        assert_eq!(delivery.status, 202);
+        assert_eq!(delivery.rejected_spans, 0);
         assert!(request.contains("POST /api/public/otel/v1/traces"));
         assert!(request
             .to_ascii_lowercase()
@@ -1266,5 +1452,187 @@ mod tests {
         assert!(!request.contains("/api/public/ingestion"));
         assert!(!request.contains("/v1/logs"));
         assert!(!request.contains("/v1/metrics"));
+    }
+
+    // Audit A06: a 2xx is not "every span accepted" when the body says
+    // otherwise.
+    #[test]
+    fn reads_partial_success_rejections_from_a_2xx_body() {
+        assert_eq!(rejected_spans_in(r#"{"partialSuccess":{"rejectedSpans":"2"}}"#), 2);
+        assert_eq!(rejected_spans_in(r#"{"partial_success":{"rejected_spans":3}}"#), 3);
+        assert_eq!(rejected_spans_in(r#"{"partialSuccess":{}}"#), 0);
+        assert_eq!(rejected_spans_in(""), 0);
+        assert_eq!(rejected_spans_in("<html>"), 0);
+    }
+
+    #[tokio::test]
+    async fn post_otlp_reports_rejections_from_a_partial_success() {
+        cognia_net::proxy_config::apply_current(cognia_net::proxy_config::ProxyConfig::default())
+            .expect("proxy policy");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let address = listener.local_addr().expect("address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("connection");
+            let mut bytes = vec![0; 16 * 1024];
+            let _ = stream.read(&mut bytes).await.expect("request");
+            let body = r#"{"partialSuccess":{"rejectedSpans":"1","errorMessage":"bad"}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(response.as_bytes()).await.expect("response");
+        });
+        let delivery = post_otlp(
+            &credentials(format!("http://{address}")),
+            &json!({ "resourceSpans": [] }),
+        )
+        .await
+        .expect("export");
+        server.await.expect("server");
+        assert_eq!(delivery, OtlpDelivery { status: 200, rejected_spans: 1 });
+    }
+
+    // Audit A06: a concurrent duplicate used to be answered "already accepted"
+    // while the first request could still fail and release its reservation.
+    #[test]
+    fn a_reservation_is_not_a_delivery() {
+        let account = "dedupe-in-flight-account";
+        let batch = vec![span("chat")];
+        let Reservation::Ready { reserved, unique, duplicates } =
+            reserve_unique_spans(account, &batch).expect("reserve")
+        else {
+            panic!("first reservation must be ready");
+        };
+        assert_eq!((unique.len(), duplicates), (1, 0));
+        assert!(matches!(
+            reserve_unique_spans(account, &batch).expect("reserve"),
+            Reservation::Busy
+        ));
+        release_reserved(account, &reserved);
+        let Reservation::Ready { reserved, .. } =
+            reserve_unique_spans(account, &batch).expect("reserve")
+        else {
+            panic!("a released reservation is free again");
+        };
+        confirm_reserved(account, &reserved);
+        let Reservation::Ready { unique, duplicates, .. } =
+            reserve_unique_spans(account, &batch).expect("reserve")
+        else {
+            panic!("a confirmed delivery is a duplicate, not busy");
+        };
+        assert_eq!((unique.len(), duplicates), (0, 1));
+    }
+
+    #[test]
+    fn counts_a_repeated_span_inside_one_batch_once() {
+        let account = "dedupe-same-batch-account";
+        let batch = vec![span("chat"), span("chat")];
+        let Reservation::Ready { unique, duplicates, reserved } =
+            reserve_unique_spans(account, &batch).expect("reserve")
+        else {
+            panic!("reservation must be ready");
+        };
+        assert_eq!((unique.len(), duplicates), (1, 1));
+        release_reserved(account, &reserved);
+    }
+
+    // Audit A03: the Host read its credentials when a batch arrived, so a batch
+    // queued for one Langfuse project went to whichever was configured by then.
+    #[tokio::test]
+    async fn refuses_a_batch_collected_for_another_destination() {
+        let account = "stale-destination-account";
+        save_credentials_for_account(account, &credentials("https://langfuse.example".to_string()))
+            .expect("save credentials");
+
+        let stale = trace_ingest_for_account(
+            account,
+            AgentTraceBatchV1 {
+                schema_version: 1,
+                spans: vec![span("chat")],
+                destination: Some(AgentTraceBatchDestination {
+                    base_url: "https://old-langfuse.example".to_string(),
+                    public_key: "pk-project".to_string(),
+                }),
+            },
+        )
+        .await
+        .expect("stale batch is answered, not errored");
+        assert_eq!(
+            stale,
+            LangfuseTraceIngestResult {
+                accepted_spans: 0,
+                duplicate_spans: 0,
+                status: STALE_DESTINATION_STATUS,
+            }
+        );
+        let other_key = trace_ingest_for_account(
+            account,
+            AgentTraceBatchV1 {
+                schema_version: 1,
+                spans: vec![span("chat")],
+                destination: Some(AgentTraceBatchDestination {
+                    base_url: "https://langfuse.example/".to_string(),
+                    public_key: "pk-other".to_string(),
+                }),
+            },
+        )
+        .await
+        .expect("stale batch is answered, not errored");
+        assert_eq!(other_key.status, STALE_DESTINATION_STATUS);
+        assert!(batch_matches_destination(
+            Some(&AgentTraceBatchDestination {
+                base_url: "https://langfuse.example/".to_string(),
+                public_key: " pk-project ".to_string(),
+            }),
+            &credentials("https://langfuse.example".to_string()),
+        ));
+        credentials_clear_for_account(account).expect("clear credentials");
+    }
+
+    // Review finding: the in-flight keys were released only after
+    // `post_otlp` returned, so an ingest dropped mid-request (client gone,
+    // call cancelled) left them in flight and every resend answered busy.
+    #[tokio::test]
+    async fn a_cancelled_ingest_releases_its_reservation() {
+        cognia_net::proxy_config::apply_current(cognia_net::proxy_config::ProxyConfig::default())
+            .expect("proxy policy");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let address = listener.local_addr().expect("address");
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("connection");
+            let mut bytes = vec![0; 16 * 1024];
+            let _ = stream.read(&mut bytes).await;
+            let _ = seen_tx.send(());
+            // Hold the request open without answering it.
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            drop(stream);
+        });
+        let account = "cancelled-ingest-account";
+        save_credentials_for_account(account, &credentials(format!("http://{address}")))
+            .expect("save credentials");
+
+        let ingest = tokio::spawn(trace_ingest_for_account(
+            account,
+            AgentTraceBatchV1 {
+                schema_version: 1,
+                spans: vec![span("chat")],
+                destination: None,
+            },
+        ));
+        seen_rx.await.expect("the request reached the receiver");
+        ingest.abort();
+        let _ = ingest.await;
+
+        let Reservation::Ready { reserved, unique, .. } =
+            reserve_unique_spans(account, &[span("chat")]).expect("reserve")
+        else {
+            panic!("a cancelled ingest must not leave its spans in flight");
+        };
+        assert_eq!(unique.len(), 1);
+        release_reserved(account, &reserved);
+        server.abort();
+        credentials_clear_for_account(account).expect("clear credentials");
     }
 }
