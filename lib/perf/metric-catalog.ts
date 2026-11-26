@@ -98,6 +98,16 @@ export interface PerfMetricDefinition {
    * all events, never a percentile of per-frame percentiles.
    */
   distribution?: string
+  /**
+   * For a metric that has a value only when an event happened (the longest
+   * long task, a latency percentile): the `PerfFrame.observations` key whose
+   * presence says the interval measured those events. An interval measured
+   * without an event has no value yet still counts toward coverage; it just
+   * adds no sample. Without the key, no value means "not measured", which
+   * made two quiet, healthy captures fall below 90% coverage on every such
+   * metric (audit X12).
+   */
+  measuredBy?: string
 }
 
 function mainProcess(frame: PerfFrame) {
@@ -114,14 +124,22 @@ export function frameDistribution(frame: PerfFrame, key: string): PerfHistogram 
   return frame.distributions?.[key] ?? null
 }
 
-/** A per-frame latency percentile read from the frame's own histogram. */
-function percentileOf(key: string, quantile: number) {
+/**
+ * A per-frame latency percentile read from the frame's own histogram.
+ * `measuredBy` names the observation that is present in every interval that
+ * measured these events, with or without one (see `measuredBy`).
+ */
+function percentileOf(key: string, quantile: number, measuredBy?: string) {
   return {
     distribution: key,
+    ...(measuredBy ? { measuredBy } : {}),
     extract: (frame: PerfFrame) =>
       histogramQuantile(frameDistribution(frame, key), quantile)?.valueMs ?? null,
   }
 }
+
+/** Chat phases come from user timing, which every Renderer frame counts. */
+const CHAT_PHASES_MEASURED_BY = "renderer.user-timing.count"
 
 export const PERF_METRICS: readonly PerfMetricDefinition[] = [
   {
@@ -266,6 +284,8 @@ export const PERF_METRICS: readonly PerfMetricDefinition[] = [
     unit: "ms",
     direction: "lower",
     requires: ["renderer.long-task"],
+    // No long task in the interval: measured, no sample.
+    measuredBy: "renderer.long-task.count",
     extract: (frame) => observation(frame, "renderer.long-task.max.ms"),
   },
   {
@@ -327,7 +347,7 @@ export const PERF_METRICS: readonly PerfMetricDefinition[] = [
     unit: "ms",
     direction: "lower",
     requires: ["renderer.resource"],
-    ...percentileOf("renderer.resource.duration.ms", 0.95),
+    ...percentileOf("renderer.resource.duration.ms", 0.95, "renderer.resource.count"),
   },
   {
     id: "renderer.resource.transfer-bytes",
@@ -357,7 +377,7 @@ export const PERF_METRICS: readonly PerfMetricDefinition[] = [
     unit: "ms",
     direction: "lower",
     requires: ["renderer.event-timing"],
-    ...percentileOf("renderer.event.input-delay.ms", 0.95),
+    ...percentileOf("renderer.event.input-delay.ms", 0.95, "renderer.event.count"),
   },
   {
     id: "renderer.event.processing-p95-ms",
@@ -367,7 +387,7 @@ export const PERF_METRICS: readonly PerfMetricDefinition[] = [
     unit: "ms",
     direction: "lower",
     requires: ["renderer.event-timing"],
-    ...percentileOf("renderer.event.processing.ms", 0.95),
+    ...percentileOf("renderer.event.processing.ms", 0.95, "renderer.event.count"),
   },
   {
     id: "renderer.operation.count",
@@ -387,7 +407,7 @@ export const PERF_METRICS: readonly PerfMetricDefinition[] = [
     unit: "ms",
     direction: "lower",
     requires: ["renderer.app-operations"],
-    ...percentileOf("renderer.operation.duration.ms", 0.95),
+    ...percentileOf("renderer.operation.duration.ms", 0.95, "renderer.operation.count"),
   },
   {
     id: "renderer.operation.error.count",
@@ -428,7 +448,7 @@ export const PERF_METRICS: readonly PerfMetricDefinition[] = [
     unit: "ms",
     direction: "lower",
     requires: ["renderer.chat-latency"],
-    ...percentileOf(CHAT_TURN_PHASES.admission.distribution, 0.95),
+    ...percentileOf(CHAT_TURN_PHASES.admission.distribution, 0.95, CHAT_PHASES_MEASURED_BY),
   },
   {
     id: "renderer.chat.dispatch-p95-ms",
@@ -438,7 +458,7 @@ export const PERF_METRICS: readonly PerfMetricDefinition[] = [
     unit: "ms",
     direction: "lower",
     requires: ["renderer.chat-latency"],
-    ...percentileOf(CHAT_TURN_PHASES.dispatch.distribution, 0.95),
+    ...percentileOf(CHAT_TURN_PHASES.dispatch.distribution, 0.95, CHAT_PHASES_MEASURED_BY),
   },
   {
     id: "renderer.chat.first-chunk-p95-ms",
@@ -448,7 +468,7 @@ export const PERF_METRICS: readonly PerfMetricDefinition[] = [
     unit: "ms",
     direction: "lower",
     requires: ["renderer.chat-latency"],
-    ...percentileOf(CHAT_TURN_PHASES.firstChunk.distribution, 0.95),
+    ...percentileOf(CHAT_TURN_PHASES.firstChunk.distribution, 0.95, CHAT_PHASES_MEASURED_BY),
   },
   {
     id: "renderer.chat.first-visible-text-p95-ms",
@@ -458,7 +478,7 @@ export const PERF_METRICS: readonly PerfMetricDefinition[] = [
     unit: "ms",
     direction: "lower",
     requires: ["renderer.chat-latency"],
-    ...percentileOf(CHAT_TURN_PHASES.firstVisibleText.distribution, 0.95),
+    ...percentileOf(CHAT_TURN_PHASES.firstVisibleText.distribution, 0.95, CHAT_PHASES_MEASURED_BY),
   },
   {
     id: "renderer.chat.response-stream-p95-ms",
@@ -468,7 +488,7 @@ export const PERF_METRICS: readonly PerfMetricDefinition[] = [
     unit: "ms",
     direction: "lower",
     requires: ["renderer.chat-latency"],
-    ...percentileOf(CHAT_TURN_PHASES.responseStream.distribution, 0.95),
+    ...percentileOf(CHAT_TURN_PHASES.responseStream.distribution, 0.95, CHAT_PHASES_MEASURED_BY),
   },
   {
     id: "renderer.chat.persistence-p95-ms",
@@ -478,7 +498,7 @@ export const PERF_METRICS: readonly PerfMetricDefinition[] = [
     unit: "ms",
     direction: "lower",
     requires: ["renderer.chat-latency"],
-    ...percentileOf(CHAT_TURN_PHASES.persistence.distribution, 0.95),
+    ...percentileOf(CHAT_TURN_PHASES.persistence.distribution, 0.95, CHAT_PHASES_MEASURED_BY),
   },
   {
     id: "renderer.chat.turn-p95-ms",
@@ -488,7 +508,7 @@ export const PERF_METRICS: readonly PerfMetricDefinition[] = [
     unit: "ms",
     direction: "lower",
     requires: ["renderer.chat-latency"],
-    ...percentileOf(CHAT_TURN_PHASES.turn.distribution, 0.95),
+    ...percentileOf(CHAT_TURN_PHASES.turn.distribution, 0.95, CHAT_PHASES_MEASURED_BY),
   },
 ]
 
@@ -544,13 +564,22 @@ export function isValidInterval(frame: PerfFrame): boolean {
   )
 }
 
+/**
+ * One interval per frame. It is valid when the frame is trustworthy and
+ * measured the metric: it has a value, or, for an event metric, the
+ * `measuredBy` observation says it watched for events and none happened. Such
+ * an interval counts toward coverage with `value: null`, so it adds no sample.
+ */
 export function metricIntervals(
   frames: readonly PerfFrame[],
   metric: PerfMetricDefinition
 ): MetricInterval[] {
   return frames.map((frame) => {
     const value = metric.extract(frame)
-    return { value, valid: isValidInterval(frame) && value !== null }
+    const measured =
+      value !== null ||
+      (metric.measuredBy !== undefined && observation(frame, metric.measuredBy) !== null)
+    return { value, valid: isValidInterval(frame) && measured }
   })
 }
 

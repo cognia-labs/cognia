@@ -153,6 +153,47 @@ describe("PerfCaptureCompare", () => {
     expect(rows.some((text) => text?.startsWith("MAD"))).toBe(false)
   })
 
+  it("covers quiet long-task intervals and names too few samples as the reason (audit X12)", async () => {
+    // A long task in 6 of 20 intervals, as in the 2026-11-27 browser run.
+    const sparse = (ms: number) =>
+      frames(60).map((frame, index) => ({
+        ...frame,
+        observations: {
+          ...frame.observations,
+          "renderer.long-task.count": index % 3 === 0 && index < 18 ? 1 : 0,
+          "renderer.long-task.max.ms": index % 3 === 0 && index < 18 ? ms : null,
+        },
+      }))
+    const user = userEvent.setup()
+    render(
+      <PerfCaptureCompare
+        captures={[older, newer]}
+        loadCapture={loader({
+          older: { row: older, frames: sparse(300), metadata: null },
+          newer: { row: newer, frames: sparse(400), metadata: null },
+        })}
+        describeError={String}
+      />
+    )
+    await user.click(screen.getByRole("combobox", { name: "Metric" }))
+    await user.click(screen.getByRole("option", { name: "Longest task" }))
+    fireEvent.click(screen.getByTestId("perf-compare-run"))
+    const result = await screen.findByTestId("perf-compare-result")
+    expect(screen.getByTestId("perf-compare-reason-minimum-samples")).toHaveTextContent(
+      "At least 10 samples are needed in each capture (baseline 6, candidate 6)."
+    )
+    expect(screen.queryByTestId("perf-compare-reason-minimum-coverage")).not.toBeInTheDocument()
+    const rows = within(result)
+      .getAllByRole("row")
+      .map((row) => row.textContent)
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("Valid / expected intervals20 / 2020 / 20"),
+        expect.stringContaining("Intervals with an event66"),
+      ])
+    )
+  })
+
   it("lists why a pair is not comparable", async () => {
     const short = row("newer", 5_000_000, 5)
     const loadCapture = loader({

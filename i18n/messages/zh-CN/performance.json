@@ -11,6 +11,7 @@
       "compare": "比较",
       "mad": "MAD",
       "events": "事件数",
+      "eventIntervals": "有事件的区间",
       "eventMedian": "全部事件的中位数",
       "eventP95": "全部事件的 p95",
       "atLeast": "≥ {value}",
@@ -31,6 +32,7 @@
         "minimum-valid-intervals": "每个捕获至少需要 10 个有效区间。",
         "minimum-coverage": "有效区间至少需占 90%（基线 {baseline}%，对照 {candidate}%）。",
         "coverage-unknown": "该录制早于可靠的覆盖率记录，覆盖率未知。",
+        "minimum-samples": "每个捕获至少需要 10 个样本（基线 {baseline}，对照 {candidate}）。样本是一个事件；对于按区间取值的指标，是一个发生过事件的区间。没有事件的区间仍计入覆盖率。",
         "metric-definition-mismatch": "指标定义不同。",
         "unit-mismatch": "单位不同。",
         "source-kind-mismatch": "两个捕获来自不同类型的数据源。",
@@ -661,6 +663,7 @@
       "minimum-valid-intervals": "至少需要 10 个有效区间。",
       "minimum-coverage": "有效区间至少需占 90%。",
       "coverage-unknown": "该录制早于可靠的覆盖率记录，覆盖率未知。",
+      "minimum-samples": "至少需要 10 个样本，此捕获只有 {samples} 个。没有事件的区间计入覆盖率，但不产生样本。",
       "discontinuous-incarnation": "捕获跨越了重启或重新加载。",
       "metadata-mismatch": "捕获的指标、数据源、schema 或采样间隔与预算不符。",
       "environment-mismatch": "捕获录制时的运行环境或构建不在预算适用范围内。"

@@ -308,6 +308,66 @@ describe("metric catalog", () => {
     ])
   })
 
+  it("counts a measured interval without an event as covered, with no sample (audit X12)", () => {
+    // Each event metric names the observation every measuring interval carries.
+    const eventMetrics = [
+      ["renderer.long-task.max-ms", "renderer.long-task.count"],
+      ["renderer.resource.duration-p95-ms", "renderer.resource.count"],
+      ["renderer.event.input-delay-p95-ms", "renderer.event.count"],
+      ["renderer.event.processing-p95-ms", "renderer.event.count"],
+      ["renderer.operation.duration-p95-ms", "renderer.operation.count"],
+      ...Object.values(CHAT_TURN_PHASES).map(
+        (phase) =>
+          [
+            PERF_METRICS.find((candidate) => candidate.distribution === phase.distribution)!.id,
+            "renderer.user-timing.count",
+          ] as const
+      ),
+    ] as const
+    for (const [id, measuredBy] of eventMetrics) {
+      const metric = getPerfMetric(id)!
+      expect(metric.measuredBy).toBe(measuredBy)
+      expect(
+        metricIntervals(
+          [
+            // Watched for events, none happened: covered, no value.
+            frame({ observations: { [measuredBy]: 0 } }),
+            // The source did not measure this interval at all.
+            frame({ observations: { [measuredBy]: null } }),
+            frame(),
+          ],
+          metric
+        )
+      ).toEqual([
+        { value: null, valid: true },
+        { value: null, valid: false },
+        { value: null, valid: false },
+      ])
+      // A quiet interval inside a reset is still not trustworthy.
+      expect(
+        metricIntervals(
+          [
+            frame({
+              observations: { [measuredBy]: 0 },
+              flags: {
+                reset: true,
+                discontinuity: false,
+                counterReset: false,
+                sourceRestarted: false,
+              },
+            }),
+          ],
+          metric
+        )
+      ).toEqual([{ value: null, valid: false }])
+    }
+    // Every other metric still reads "no value" as "not measured".
+    expect(PERF_METRICS.filter((metric) => metric.measuredBy).map((metric) => metric.id)).toEqual(
+      expect.arrayContaining(eventMetrics.map(([id]) => id))
+    )
+    expect(PERF_METRICS.filter((metric) => metric.measuredBy)).toHaveLength(eventMetrics.length)
+  })
+
   it("summarizes a series ignoring gaps", () => {
     expect(summarizeSeries([1, null, 5, 3])).toEqual({ latest: 3, peak: 5, average: 3, samples: 3 })
     expect(summarizeSeries([null, null])).toEqual({

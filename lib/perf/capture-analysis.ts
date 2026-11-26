@@ -134,9 +134,10 @@ export function describeCaptureForComparison(
   statistics: MetricStatistics
 } {
   const intervals = metricIntervals(capture.frames, metric)
+  const statistics = captureStatistics(capture, metric, intervals)
   return {
     intervals,
-    statistics: captureStatistics(capture, metric, intervals),
+    statistics,
     descriptor: {
       metricId: metric.id,
       metricDefinitionVersion: metric.definitionVersion,
@@ -146,6 +147,7 @@ export function describeCaptureForComparison(
       requestedCadenceMs: captureCadenceMs(capture) ?? 0,
       validIntervals: intervals.filter((interval) => interval.valid).length,
       expectedIntervals: expectedIntervals(capture),
+      samples: statistics.count,
       samplingSessionIds: unique(capture.frames.map((frame) => frame.samplingSessionId)),
       incarnationIds: incarnationIds(capture),
       environmentFingerprint: capture.row.environmentDigest ?? null,
@@ -192,6 +194,7 @@ export type BudgetEvaluationReason =
   | "minimum-valid-intervals"
   | "minimum-coverage"
   | "coverage-unknown"
+  | "minimum-samples"
   | "discontinuous-incarnation"
   | "metadata-mismatch"
   | "environment-mismatch"
@@ -201,6 +204,8 @@ export interface CaptureBudgetEvaluation {
   reason: BudgetEvaluationReason | null
   /** The aggregated value the thresholds were applied to. */
   value: number | null
+  /** Samples behind `value` (see `MetricStatistics.count`). */
+  samples: number
   validIntervals: number
   expectedIntervals: number | null
   environmentMatches: boolean
@@ -231,6 +236,7 @@ export function evaluateCaptureAgainstBudget(
       verdict: "incomparable",
       reason: "unknown-metric",
       value: null,
+      samples: 0,
       validIntervals: 0,
       expectedIntervals: expected,
       environmentMatches: envMatches,
@@ -248,15 +254,14 @@ export function evaluateCaptureAgainstBudget(
     descriptor.requestedCadenceMs === budget.requestedCadenceMs
   const base = {
     value,
+    samples: descriptor.samples,
     validIntervals: descriptor.validIntervals,
     expectedIntervals: descriptor.expectedIntervals,
     environmentMatches: envMatches,
   }
-  if (value === null) {
-    return { ...base, verdict: "insufficient-data", reason: "minimum-valid-intervals" }
-  }
   const result = evaluateBudget({
     value,
+    samples: descriptor.samples,
     validIntervals: descriptor.validIntervals,
     expectedIntervals: descriptor.expectedIntervals,
     continuousIncarnation: continuous,

@@ -233,10 +233,18 @@ export function PerfCaptureCompare({
                 <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
                   {result.eligibility.reasons.map((reason) => (
                     <li key={reason} data-testid={`perf-compare-reason-${reason}`}>
-                      {t(`reasons.${reason}`, {
-                        baseline: Math.round(result.eligibility.baselineCoverage * 100),
-                        candidate: Math.round(result.eligibility.candidateCoverage * 100),
-                      })}
+                      {t(
+                        `reasons.${reason}`,
+                        reason === "minimum-samples"
+                          ? {
+                              baseline: result.baseline.samples,
+                              candidate: result.candidate.samples,
+                            }
+                          : {
+                              baseline: Math.round(result.eligibility.baselineCoverage * 100),
+                              candidate: Math.round(result.eligibility.candidateCoverage * 100),
+                            }
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -263,9 +271,13 @@ export function PerfCaptureCompare({
                   {result.candidate.expectedIntervals ?? t("coverageUnknown")}
                 </TableCell>
               </TableRow>
-              {result.metric.distribution ? (
+              {/* An event metric's valid intervals are not its samples: a quiet
+                  interval is covered but adds none (audit X12). */}
+              {result.metric.distribution || result.metric.measuredBy ? (
                 <TableRow>
-                  <TableCell>{t("events")}</TableCell>
+                  <TableCell>
+                    {result.metric.distribution ? t("events") : t("eventIntervals")}
+                  </TableCell>
                   <TableCell className="text-right font-mono tabular-nums">
                     {result.comparison.baseline.count}
                   </TableCell>

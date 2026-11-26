@@ -168,6 +168,42 @@ describe("PerfBudgetPanel", () => {
     expect(screen.getByTestId("perf-budget-verdict")).toHaveTextContent("40 fps over 20 of 20")
   })
 
+  it("gives a covered capture with too few long tasks no verdict and says how many (audit X12)", async () => {
+    const longTaskBudget = {
+      ...BUDGET,
+      metricId: "renderer.long-task.max-ms",
+      unit: "ms",
+      direction: "lower" as const,
+      warningThreshold: 200,
+      failureThreshold: 400,
+    }
+    // A long task in 3 of 20 intervals; the other 17 measured none.
+    const quiet = frames(60).map((frame, index) => ({
+      ...frame,
+      observations: {
+        ...frame.observations,
+        "renderer.long-task.count": index < 3 ? 1 : 0,
+        "renderer.long-task.max.ms": index < 3 ? 500 : null,
+      },
+    }))
+    const loadCapture = jest.fn(async () => ({ row: CAPTURE, frames: quiet, metadata: null }))
+    render(
+      <PerfBudgetPanel
+        store={makeStore([longTaskBudget])}
+        captures={[CAPTURE]}
+        loadCapture={loadCapture}
+        describeError={String}
+      />
+    )
+    await screen.findByTestId("perf-budget-b1")
+    fireEvent.click(screen.getByRole("checkbox", { name: /Accept a different environment/ }))
+    fireEvent.click(screen.getByTestId("perf-budget-check-run"))
+    const verdict = await screen.findByTestId("perf-budget-verdict")
+    expect(verdict).toHaveAttribute("data-verdict", "insufficient-data")
+    expect(verdict).toHaveTextContent("over 20 of 20 intervals")
+    expect(verdict).toHaveTextContent("At least 10 samples are needed; this capture has 3.")
+  })
+
   it("gives an older-schema capture no verdict and says its coverage is unknown", async () => {
     const legacy = { ...CAPTURE, metricSchemaVersion: PERF_METRIC_SCHEMA_VERSION - 1 }
     const store = makeStore([{ ...BUDGET, metricSchemaVersion: PERF_METRIC_SCHEMA_VERSION - 1 }])

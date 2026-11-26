@@ -336,7 +336,7 @@ export function PerfBudgetPanel({
                 </p>
                 {evaluation.reason ? (
                   <p className="mt-1 text-xs text-foreground/80">
-                    {t(`reason.${evaluation.reason}`)}
+                    {t(`reason.${evaluation.reason}`, { samples: evaluation.samples })}
                   </p>
                 ) : null}
                 {!evaluation.environmentMatches && acceptEnvironment ? (

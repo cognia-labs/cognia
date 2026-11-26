@@ -33464,6 +33464,7 @@
         "environment-mismatch": "The capture was recorded on a runtime or build the budget does not apply to.",
         "metadata-mismatch": "The capture's metric, source, schema or cadence does not match the budget.",
         "minimum-coverage": "At least 90% of intervals must be valid.",
+        "minimum-samples": "At least 10 samples are needed; this capture has {samples}. Quiet intervals count toward coverage but add no sample.",
         "minimum-valid-intervals": "At least 10 valid intervals are needed.",
         "mutable-budget": "The budget is not immutable.",
         "unknown-metric": "This budget's metric is no longer in the catalog."
@@ -33520,6 +33521,7 @@
         "coverageUnknown": "unknown",
         "deltaLine": "Median change: {absolute} ({percent})",
         "eligible": "Comparable — like-for-like captures.",
+        "eventIntervals": "Intervals with an event",
         "eventMedian": "Median of all events",
         "eventP95": "p95 of all events",
         "events": "Events",
@@ -33537,6 +33539,7 @@
           "metric-definition-mismatch": "The metric definitions differ.",
           "metric-schema-mismatch": "The metric schema versions differ.",
           "minimum-coverage": "At least 90% of intervals must be valid (baseline {baseline}%, candidate {candidate}%).",
+          "minimum-samples": "At least 10 samples are needed in each capture (baseline {baseline}, candidate {candidate}). A sample is an event, or for a per-interval value an interval that had one; quiet intervals still count toward coverage.",
           "minimum-valid-intervals": "At least 10 valid intervals are needed in each capture.",
           "requested-cadence-mismatch": "The captures were recorded at different cadences.",
           "source-kind-mismatch": "The captures come from different source kinds.",

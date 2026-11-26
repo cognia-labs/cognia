@@ -76,6 +76,7 @@ describe("performance comparison", () => {
     expect(
       evaluateBudget({
         value: 55,
+        samples: 9,
         validIntervals: 9,
         expectedIntervals: 10,
         continuousIncarnation: true,
@@ -89,6 +90,7 @@ describe("performance comparison", () => {
     expect(
       evaluateBudget({
         value: 55,
+        samples: 18,
         validIntervals: 18,
         expectedIntervals: 20,
         continuousIncarnation: true,
@@ -98,6 +100,26 @@ describe("performance comparison", () => {
         budget,
       })
     ).toEqual({ verdict: "fail", reason: null })
+
+    // Audit X12: a fully covered quiet capture whose value rests on 3 events.
+    const quiet = {
+      validIntervals: 20,
+      expectedIntervals: 20,
+      continuousIncarnation: true,
+      metadataMatches: true,
+      environmentMatches: true,
+      environmentMismatchAccepted: false,
+      budget,
+    }
+    expect(evaluateBudget({ ...quiet, value: 55, samples: 3 })).toEqual({
+      verdict: "insufficient-data",
+      reason: "minimum-samples",
+    })
+    expect(evaluateBudget({ ...quiet, value: null, samples: 0 })).toEqual({
+      verdict: "insufficient-data",
+      reason: "minimum-samples",
+    })
+    expect(evaluateBudget({ ...quiet, value: 55, samples: 10 }).verdict).toBe("fail")
   })
 })
 
@@ -111,6 +133,7 @@ describe("capture comparison eligibility", () => {
     requestedCadenceMs: 1000,
     validIntervals: 10,
     expectedIntervals: 11,
+    samples: 10,
     samplingSessionIds: ["session-a"],
     incarnationIds: ["process-a"],
     environmentFingerprint: "environment-a",
@@ -136,6 +159,16 @@ describe("capture comparison eligibility", () => {
         "discontinuous-incarnation",
       ])
     )
+  })
+
+  it("refuses a fully covered pair whose statistics rest on fewer than 10 samples (audit X12)", () => {
+    const quiet = { ...descriptor, validIntervals: 13, expectedIntervals: 13, samples: 6 }
+    const result = assessCaptureComparisonEligibility(quiet, { ...quiet, samples: 12 })
+    expect(result).toMatchObject({ eligible: false, reasons: ["minimum-samples"] })
+    expect(result.baselineCoverage).toBe(1)
+    expect(
+      assessCaptureComparisonEligibility({ ...quiet, samples: 10 }, { ...quiet, samples: 12 })
+    ).toMatchObject({ eligible: true, reasons: [] })
   })
 
   it("records an explicit environment override without bypassing other requirements", () => {

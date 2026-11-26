@@ -6,8 +6,20 @@ export interface MetricInterval {
   valid: boolean
 }
 
+/**
+ * ADR-0035's data floor: at least this many valid intervals in a capture, and
+ * at least this many samples (values, or events for a distribution) behind
+ * its statistics.
+ */
+export const MINIMUM_VALID_INTERVALS = 10
+export const MINIMUM_SAMPLES = 10
+
 export interface MetricStatistics {
-  /** Valid intervals, or events for a distribution metric. */
+  /**
+   * Samples behind the statistics: valid intervals with a value, or events
+   * for a distribution metric. An event metric's valid interval without an
+   * event adds none (audit X12).
+   */
   count: number
   median: number | null
   p95: number | null
@@ -37,6 +49,8 @@ export interface CaptureComparisonDescriptor {
    * predates a trustworthy denominator (schema < 2), so coverage is unknown.
    */
   expectedIntervals: number | null
+  /** `MetricStatistics.count`: the samples the statistics rest on. */
+  samples: number
   samplingSessionIds: readonly string[]
   incarnationIds: readonly string[]
   environmentFingerprint: string | null
@@ -46,6 +60,7 @@ export type CaptureComparisonIneligibilityReason =
   | "minimum-valid-intervals"
   | "minimum-coverage"
   | "coverage-unknown"
+  | "minimum-samples"
   | "metric-definition-mismatch"
   | "unit-mismatch"
   | "source-kind-mismatch"
@@ -172,12 +187,19 @@ export function assessCaptureComparisonEligibility(
       : 0
   const baselineCoverage = coverage(baseline)
   const candidateCoverage = coverage(candidate)
-  if (baseline.validIntervals < 10 || candidate.validIntervals < 10) {
+  if (
+    baseline.validIntervals < MINIMUM_VALID_INTERVALS ||
+    candidate.validIntervals < MINIMUM_VALID_INTERVALS
+  ) {
     reasons.add("minimum-valid-intervals")
   }
   if (baseline.expectedIntervals === null || candidate.expectedIntervals === null) {
     reasons.add("coverage-unknown")
   } else if (baselineCoverage < 0.9 || candidateCoverage < 0.9) reasons.add("minimum-coverage")
+  // A quiet capture is fully covered yet may hold only a few events.
+  if (baseline.samples < MINIMUM_SAMPLES || candidate.samples < MINIMUM_SAMPLES) {
+    reasons.add("minimum-samples")
+  }
   if (
     baseline.metricId !== candidate.metricId ||
     baseline.metricDefinitionVersion !== candidate.metricDefinitionVersion
@@ -217,7 +239,10 @@ export function assessCaptureComparisonEligibility(
 }
 
 export interface BudgetEvaluationInput {
-  value: number
+  /** The aggregated value; `null` when no sample produced one. */
+  value: number | null
+  /** `MetricStatistics.count` behind `value`. */
+  samples: number
   validIntervals: number
   /** `null` when the capture's coverage is unknown (see `CaptureComparisonDescriptor`). */
   expectedIntervals: number | null
@@ -235,12 +260,15 @@ export function evaluateBudget(input: BudgetEvaluationInput): {
   reason: string | null
 } {
   if (!input.budget.immutable) return { verdict: "incomparable", reason: "mutable-budget" }
-  if (input.validIntervals < 10)
+  if (input.validIntervals < MINIMUM_VALID_INTERVALS)
     return { verdict: "insufficient-data", reason: "minimum-valid-intervals" }
   if (input.expectedIntervals === null)
     return { verdict: "insufficient-data", reason: "coverage-unknown" }
   if (input.expectedIntervals <= 0 || input.validIntervals / input.expectedIntervals < 0.9)
     return { verdict: "insufficient-data", reason: "minimum-coverage" }
+  if (input.value === null || input.samples < MINIMUM_SAMPLES)
+    return { verdict: "insufficient-data", reason: "minimum-samples" }
+  const value = input.value
   if (!input.continuousIncarnation)
     return { verdict: "incomparable", reason: "discontinuous-incarnation" }
   if (!input.metadataMatches) return { verdict: "incomparable", reason: "metadata-mismatch" }
@@ -248,7 +276,7 @@ export function evaluateBudget(input: BudgetEvaluationInput): {
     return { verdict: "incomparable", reason: "environment-mismatch" }
 
   const worse = (threshold: number) =>
-    input.budget.direction === "lower" ? input.value >= threshold : input.value <= threshold
+    input.budget.direction === "lower" ? value >= threshold : value <= threshold
   if (worse(input.budget.failureThreshold)) return { verdict: "fail", reason: null }
   if (worse(input.budget.warningThreshold)) return { verdict: "warn", reason: null }
   return { verdict: "pass", reason: null }

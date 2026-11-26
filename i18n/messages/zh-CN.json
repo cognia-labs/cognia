@@ -33464,6 +33464,7 @@
         "environment-mismatch": "捕获录制时的运行环境或构建不在预算适用范围内。",
         "metadata-mismatch": "捕获的指标、数据源、schema 或采样间隔与预算不符。",
         "minimum-coverage": "有效区间至少需占 90%。",
+        "minimum-samples": "至少需要 10 个样本，此捕获只有 {samples} 个。没有事件的区间计入覆盖率，但不产生样本。",
         "minimum-valid-intervals": "至少需要 10 个有效区间。",
         "mutable-budget": "该预算不是不可变的。",
         "unknown-metric": "此预算的指标已不在目录中。"
@@ -33520,6 +33521,7 @@
         "coverageUnknown": "未知",
         "deltaLine": "中位数变化：{absolute}（{percent}）",
         "eligible": "可比较——两次捕获条件一致。",
+        "eventIntervals": "有事件的区间",
         "eventMedian": "全部事件的中位数",
         "eventP95": "全部事件的 p95",
         "events": "事件数",
@@ -33537,6 +33539,7 @@
           "metric-definition-mismatch": "指标定义不同。",
           "metric-schema-mismatch": "指标 schema 版本不同。",
           "minimum-coverage": "有效区间至少需占 90%（基线 {baseline}%，对照 {candidate}%）。",
+          "minimum-samples": "每个捕获至少需要 10 个样本（基线 {baseline}，对照 {candidate}）。样本是一个事件；对于按区间取值的指标，是一个发生过事件的区间。没有事件的区间仍计入覆盖率。",
           "minimum-valid-intervals": "每个捕获至少需要 10 个有效区间。",
           "requested-cadence-mismatch": "两个捕获的采样间隔不同。",
           "source-kind-mismatch": "两个捕获来自不同类型的数据源。",

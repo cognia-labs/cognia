@@ -11,6 +11,7 @@
       "compare": "Compare",
       "mad": "MAD",
       "events": "Events",
+      "eventIntervals": "Intervals with an event",
       "eventMedian": "Median of all events",
       "eventP95": "p95 of all events",
       "atLeast": "≥ {value}",
@@ -31,6 +32,7 @@
         "minimum-valid-intervals": "At least 10 valid intervals are needed in each capture.",
         "minimum-coverage": "At least 90% of intervals must be valid (baseline {baseline}%, candidate {candidate}%).",
         "coverage-unknown": "The capture was recorded before coverage was tracked reliably; its coverage is unknown.",
+        "minimum-samples": "At least 10 samples are needed in each capture (baseline {baseline}, candidate {candidate}). A sample is an event, or for a per-interval value an interval that had one; quiet intervals still count toward coverage.",
         "metric-definition-mismatch": "The metric definitions differ.",
         "unit-mismatch": "The units differ.",
         "source-kind-mismatch": "The captures come from different source kinds.",
@@ -661,6 +663,7 @@
       "minimum-valid-intervals": "At least 10 valid intervals are needed.",
       "minimum-coverage": "At least 90% of intervals must be valid.",
       "coverage-unknown": "This capture predates reliable coverage tracking, so its coverage is unknown.",
+      "minimum-samples": "At least 10 samples are needed; this capture has {samples}. Quiet intervals count toward coverage but add no sample.",
       "discontinuous-incarnation": "The capture spans a restart or reload.",
       "metadata-mismatch": "The capture's metric, source, schema or cadence does not match the budget.",
       "environment-mismatch": "The capture was recorded on a runtime or build the budget does not apply to."

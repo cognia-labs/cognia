@@ -204,4 +204,14 @@ A performance and observability audit (`docs/evidence/2026-11-23-performance-obs
 - **Chat turns are phases.** The Renderer collector drains the `workflow-ai:chat:*` measures it ingests and records each chat-turn phase as a per-frame distribution (ADR-0127, 2026-11-23 amendment). Re-subscribing reads only measures that ended after its cursor.
 - **Schema 2.** `metricSchemaVersion` is 2. Older captures show coverage as unknown and are not compared with new ones; nothing is migrated.
 
-The desktop Rust sampler's half of "every frame to every lease" lands separately: `src-tauri` could not be verified while this amendment was written.
+The desktop Rust sampler's half of "every frame to every lease" landed separately in 4640585481, after `src-tauri` compiled again.
+
+## 2026-11-27 measured without an event
+
+A real browser run of the rules above (ledger V9, X12) showed that a capture with a long task in 6 of its 13 intervals read 6 valid intervals out of 13 on "Longest task". The other 7 intervals were measured; they had no long task. Every metric that has a value only when an event happens behaved the same way: the longest task, and the resource, interaction, operation and chat-phase latencies. Two quiet, healthy captures could never reach 90% coverage on them.
+
+- **Not measured and no event are different.** Such a metric names, in the catalog (`measuredBy`), the observation every interval carries when it watched for those events: the long-task count, the resource, event and operation counts, and the user-timing count for chat phases. An interval with that observation and no event is a valid interval: it counts toward coverage and adds no sample. An interval without it was not measured.
+- **Statistics rest on samples.** A sample is an event for a distribution metric, or an interval that had a value for a per-interval metric. Statistics are read over samples only; a quiet interval is never a zero. The longest task is the longest long task in the intervals that had one: how often long tasks happen is the long-task count.
+- **A second floor: 10 samples.** Coverage alone no longer says there is enough data, so a comparison or budget also needs at least 10 samples in each capture (`minimum-samples`, in addition to `minimum-valid-intervals` and `minimum-coverage`). The compare table shows the samples of an event metric beside its valid intervals.
+
+Metric definition versions do not change: what `extract` reads is the same, only which intervals count as measured.

@@ -14,7 +14,8 @@ import {
   readDecodedCapture,
   type DecodedCapture,
 } from "./capture-analysis"
-import { getPerfMetric, PERF_METRIC_SCHEMA_VERSION } from "./metric-catalog"
+import { CHAT_TURN_PHASES } from "./chat-turn-performance"
+import { getPerfMetric, PERF_METRIC_SCHEMA_VERSION, PERF_METRICS } from "./metric-catalog"
 import { LatencyHistogramBuilder } from "./histogram"
 
 const readFramesMock = jest.fn()
@@ -200,6 +201,106 @@ describe("capture analysis", () => {
     expect(result.candidate.validIntervals).toBe(15)
     expect(result.comparison.candidate.median).toBe(45)
     expect(result.eligibility.reasons).toContain("minimum-coverage")
+  })
+
+  describe("event metrics in quiet intervals (audit X12)", () => {
+    const longTaskMax = getPerfMetric("renderer.long-task.max-ms")!
+    // The 2026-11-27 browser run: 13 intervals, a long task in 6 of them.
+    const browserRun: Record<number, number> = { 0: 320, 2: 760, 4: 410, 7: 980, 9: 260, 12: 540 }
+    const longTasks = (id: string, count: number, maxByInterval: Record<number, number>) => {
+      const decoded = capture(id, steady(60, count))
+      decoded.frames = decoded.frames.map((item, index) => ({
+        ...item,
+        observations: {
+          ...item.observations,
+          "renderer.long-task.count": index in maxByInterval ? 1 : 0,
+          "renderer.long-task.max.ms": maxByInterval[index] ?? null,
+        },
+      }))
+      return decoded
+    }
+
+    it("covers every measured interval and reports the few samples as the reason", () => {
+      const run = longTasks("a", 13, browserRun)
+      const result = compareCaptures(run, longTasks("b", 13, browserRun), longTaskMax)
+      // It used to read 6/13 valid (46%) and fail the coverage rule.
+      expect(result.baseline).toMatchObject({
+        validIntervals: 13,
+        expectedIntervals: 13,
+        samples: 6,
+      })
+      expect(result.eligibility).toMatchObject({
+        eligible: false,
+        reasons: ["minimum-samples"],
+        baselineCoverage: 1,
+      })
+      // The statistics are over the intervals that had a long task.
+      expect(result.comparison.baseline).toMatchObject({ count: 6, median: 475, p95: 925 })
+      const verdict = evaluateCaptureAgainstBudget(
+        run,
+        budget({
+          metricId: longTaskMax.id,
+          metricDefinitionVersion: longTaskMax.definitionVersion,
+          unit: "ms",
+          requestedCadenceMs: 1000,
+          direction: "lower",
+          warningThreshold: 200,
+          failureThreshold: 400,
+        })
+      )
+      expect(verdict).toMatchObject({
+        verdict: "insufficient-data",
+        reason: "minimum-samples",
+        samples: 6,
+        validIntervals: 13,
+      })
+    })
+
+    it("compares two quiet captures once each holds 10 samples", () => {
+      const every = (count: number, step: number, ms: number) =>
+        Object.fromEntries(
+          Array.from({ length: count }, (_, index) => index)
+            .filter((index) => index % step === 0)
+            .map((index) => [index, ms])
+        )
+      // A long task in every other interval of 20: 10 samples, full coverage.
+      const result = compareCaptures(
+        longTasks("a", 20, every(20, 2, 80)),
+        longTasks("b", 20, every(20, 2, 120)),
+        longTaskMax
+      )
+      expect(result.eligibility).toMatchObject({ eligible: true, reasons: [] })
+      expect(result.comparison.absoluteDelta).toBe(40)
+    })
+
+    it("counts chat-phase intervals without a turn as covered and merges only real turns", () => {
+      const turn = PERF_METRICS.find(
+        (metric) => metric.distribution === CHAT_TURN_PHASES.turn.distribution
+      )!
+      const histogram = (samples: number[]) => {
+        const builder = new LatencyHistogramBuilder()
+        for (const ms of samples) builder.record(ms)
+        return builder.build()!
+      }
+      const chat = (id: string) => {
+        const decoded = capture(id, steady(60))
+        decoded.frames = decoded.frames.map((item, index) => ({
+          ...item,
+          observations: { ...item.observations, "renderer.user-timing.count": index < 4 ? 3 : 0 },
+          // Four turns of 3 s in the first four intervals; the rest are quiet.
+          ...(index < 4
+            ? {
+                distributions: { [CHAT_TURN_PHASES.turn.distribution]: histogram(steady(3000, 3)) },
+              }
+            : {}),
+        }))
+        return decoded
+      }
+      const result = compareCaptures(chat("a"), chat("b"), turn)
+      expect(result.baseline).toMatchObject({ validIntervals: 20, samples: 12 })
+      expect(result.eligibility).toMatchObject({ eligible: true, reasons: [] })
+      expect(result.comparison.baseline.median).toBeGreaterThan(2500)
+    })
   })
 
   it("merges interval histograms before reading a latency percentile (audit F06)", () => {
