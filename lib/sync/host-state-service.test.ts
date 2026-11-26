@@ -1422,7 +1422,7 @@ describe("HostStateService", () => {
       "reports the interrupted turn and the message dropped behind it once each, stopped: %s (ADR-0259 §7)",
       async (stopped) => {
         await interruptedConversation({ stopped })
-        const reports: HostTurnReport[] = []
+        const reports: Omit<HostTurnReport, "reportId">[] = []
         const second = createHostStateService({
           ...scope,
           hostId,
@@ -1431,7 +1431,9 @@ describe("HostStateService", () => {
           dispatchRuntime: jest.fn(),
           publish: jest.fn(async () => undefined),
           hostRestart: recovery(),
-          turnObserver: createHostTurnObserver({ report: (report) => reports.push(report) }),
+          turnObserver: createHostTurnObserver({
+            report: ({ reportId: _reportId, ...report }) => reports.push(report),
+          }),
         })
         await second.start({ now: HOST_STATE_LEASE_TTL_MS + 1, heartbeat: false })
         await second.restartSettled()
@@ -4546,13 +4548,18 @@ describe("HostStateService", () => {
   describe("turn metrics (ADR-0259 §7)", () => {
     function metered() {
       let clock = 0
-      const reports: HostTurnReport[] = []
+      const reports: Omit<HostTurnReport, "reportId">[] = []
+      const reportIds: string[] = []
       const turnObserver = createHostTurnObserver({
         now: () => clock,
-        report: (report) => reports.push(report),
+        report: ({ reportId, ...report }) => {
+          reportIds.push(reportId)
+          reports.push(report)
+        },
       })
       return {
         reports,
+        reportIds,
         turnObserver,
         at(ms: number) {
           clock = ms
@@ -4631,7 +4638,8 @@ describe("HostStateService", () => {
       const dispatchRuntime = jest
         .fn()
         .mockImplementationOnce(async (sent: HostStateAction) => {
-          turnObserver.dispatching(sent.actionId, { rail: "member-chat" })
+          // Handed to the runtime with no turn id: matched by order.
+          turnObserver.sending(sent.actionId, { rail: "member-chat" })
           return { correlationId: sent.actionId }
         })
         .mockImplementationOnce(async (sent: HostStateAction) => {
@@ -4716,6 +4724,476 @@ describe("HostStateService", () => {
       expect(after.reports).toEqual([
         { rail: "other", outcome: "failed", failureClass: "app", phases: {} },
       ])
+    })
+
+    /** A runtime event of one named turn on `session-1`. */
+    const turnEnvelope = (
+      turnId: string,
+      sequence: number,
+      event: AgentEventEnvelope["event"]
+    ): AgentEventEnvelope => ({
+      ...runtimeEnvelope(event, `session-1:${turnId}:attempt-${turnId}:${sequence}`),
+      runId: `run-${turnId}`,
+      attemptId: `attempt-${turnId}`,
+      turnId,
+      sequence,
+    })
+
+    /** A service whose dispatcher hands each send off under its own turn id. */
+    async function meteredService(
+      dispatch?: (
+        service: ReturnType<typeof createHostStateService>,
+        sent: HostStateAction
+      ) => Promise<void>,
+      overrides: Partial<Parameters<typeof createHostStateService>[0]> = {}
+    ) {
+      const metering = metered()
+      const service: ReturnType<typeof createHostStateService> = createHostStateService({
+        ...scope,
+        hostId,
+        ownerId: "brain-a",
+        now: () => 100,
+        publish: jest.fn(async () => undefined),
+        turnObserver: metering.turnObserver,
+        dispatchRuntime: async (sent) => {
+          metering.turnObserver.sending(sent.actionId, { rail: "builtin", turnId: sent.actionId })
+          if (dispatch) await dispatch(service, sent)
+          return { correlationId: sent.actionId }
+        },
+        ...overrides,
+      })
+      await service.start({ now: 0, heartbeat: false })
+      return {
+        ...metering,
+        service,
+        async send(actionId: string, clientSeq = 1) {
+          const result = await service.submit(
+            { ...scope, actions: [enqueue(actionId, clientSeq)] },
+            owner
+          )
+          expect(result.results[0].outcome).toBe("applied")
+        },
+      }
+    }
+
+    it("counts a turn refused before it started on its send's rail, and forgets the send", async () => {
+      const m = await meteredService()
+      try {
+        await m.send("refused")
+        m.at(200)
+        await m.service.projectRuntimeEnvelope(
+          turnEnvelope("refused", 0, {
+            kind: "failure",
+            code: "member_usage_cap_reached",
+            message: "remaining quota exhausted",
+          })
+        )
+        expect(m.reports).toEqual([
+          {
+            rail: "builtin",
+            outcome: "failed",
+            failureClass: "quota",
+            phases: { acceptedToAdmittedMs: 0, acceptedToSettledMs: 200 },
+          },
+        ])
+        expect(m.turnObserver.tracked()).toBe(0)
+        // The send ends with the runtime's reason instead of staying queued.
+        const state = (await m.service.snapshot({ ...scope, channel })).state as Extract<
+          HostStateChannelState,
+          { kind: "session" }
+        >
+        expect(state.queue).toEqual([])
+        expect(state.turn).toBe("idle")
+        expect(state.operations.find((item) => item.actionId === "refused")).toMatchObject({
+          status: "failed",
+          errorCode: "member_usage_cap_reached",
+        })
+      } finally {
+        await m.service.stop()
+      }
+    })
+
+    it("counts the turn's real end, not a dispatcher error after it started", async () => {
+      const m = await meteredService(async (service, sent) => {
+        await service.projectRuntimeEnvelope(
+          turnEnvelope(sent.actionId, 0, { kind: "lifecycle", phase: "started" })
+        )
+        throw new HostStateDispatchAbandonedError("runtime_dispatch_failed")
+      })
+      try {
+        await m.send("admitted")
+        await flush()
+        const settle = await m.service.projectRuntimeEnvelope(
+          turnEnvelope("admitted", 1, { kind: "lifecycle", phase: "ended" })
+        )
+        expect(settle?.mutation).toMatchObject({ kind: "turn.settled", turn: "completed" })
+        expect(m.reports).toHaveLength(1)
+        expect(m.reports[0]).toMatchObject({ rail: "builtin", outcome: "completed" })
+        expect(m.turnObserver.tracked()).toBe(0)
+      } finally {
+        await m.service.stop()
+      }
+    })
+
+    it("keeps the first text that arrived before the start; its replay is not a slower first text", async () => {
+      const m = await meteredService()
+      try {
+        await m.send("one")
+        m.at(10)
+        await m.service.projectRuntimeEnvelope(
+          turnEnvelope("one", 1, { kind: "text-delta", delta: "first" })
+        )
+        m.at(100)
+        await m.service.projectRuntimeEnvelope(
+          turnEnvelope("one", 0, { kind: "lifecycle", phase: "started" })
+        )
+        m.at(300)
+        await m.service.projectRuntimeEnvelope(
+          turnEnvelope("one", 1, { kind: "text-delta", delta: "first" })
+        )
+        m.at(500)
+        await m.service.projectRuntimeEnvelope(
+          turnEnvelope("one", 2, { kind: "lifecycle", phase: "ended" })
+        )
+        expect(m.reports[0].phases.acceptedToFirstTextMs).toBe(10)
+        expect(m.reports[0].phases.acceptedToDispatchedMs).toBe(10)
+      } finally {
+        await m.service.stop()
+      }
+    })
+
+    it("names every terminal by its durable change, so the Host counts a resent report once", async () => {
+      const m = await meteredService()
+      try {
+        await m.send("first")
+        await m.service.projectRuntimeEnvelope(
+          turnEnvelope("first", 0, { kind: "lifecycle", phase: "started" })
+        )
+        await m.service.projectRuntimeEnvelope(
+          turnEnvelope("first", 1, { kind: "lifecycle", phase: "ended" })
+        )
+        await m.send("second", 2)
+        await m.service.projectRuntimeEnvelope(
+          turnEnvelope("second", 0, { kind: "lifecycle", phase: "started" })
+        )
+        await m.service.projectRuntimeEnvelope(
+          turnEnvelope("second", 1, { kind: "lifecycle", phase: "ended" })
+        )
+        expect(m.reports).toHaveLength(2)
+        expect(new Set(m.reportIds).size).toBe(2)
+        for (const id of m.reportIds) expect(id).toMatch(/^[0-9a-f-]{36}$/)
+      } finally {
+        await m.service.stop()
+      }
+    })
+
+    it.each<[string, AgentEventEnvelope["event"]]>([
+      ["a member's agent (lifecycle start)", { kind: "lifecycle", phase: "started" }],
+      ["the built-in rail (running state)", { kind: "session-state", state: "running" }],
+    ])(
+      "counts a turn sent again after a restart under the orphan's turn id: %s",
+      async (_rail, start) => {
+        const before = await meteredService()
+        await before.send("resume")
+        await before.service.projectRuntimeEnvelope(turnEnvelope("resume", 0, start))
+        await before.service.stop()
+
+        const after = metered()
+        const interrupted: InterruptedHostStateTurn = {
+          actionId: "resume",
+          sessionId: "session-1",
+          submissionId: "work:resume",
+          messageId: "m-resume",
+          text: "hi",
+          attachments: [],
+          attachmentsLost: false,
+          createdAt: 10,
+        }
+        const restart: HostRestartRecovery = {
+          bootedAt: Date.parse("2026-08-15T00:00:00.000Z"),
+          interruptedTurns: async () => [interrupted],
+          resumeEnabled: async () => true,
+          permit: jest.fn(),
+          revoke: jest.fn(),
+          fail: jest.fn(async () => undefined),
+          cancel: jest.fn(async () => undefined),
+          markRetry: jest.fn(async () => undefined),
+        }
+        const resumed: ReturnType<typeof createHostStateService> = createHostStateService({
+          ...scope,
+          hostId,
+          ownerId: "brain-b",
+          now: () => 200,
+          publish: async () => {},
+          hostRestart: restart,
+          turnObserver: after.turnObserver,
+          dispatchRuntime: async (sent) => {
+            after.turnObserver.sending(sent.actionId, {
+              rail: "member-agent",
+              turnId: sent.actionId,
+            })
+            // A new runtime, a new event id: the recovery settle did not make
+            // this turn one its runtime ended.
+            await resumed.projectRuntimeEnvelope({
+              ...turnEnvelope(sent.actionId, 0, start),
+              eventId: `resent:${sent.actionId}`,
+            })
+          },
+        })
+        try {
+          await resumed.start({ now: HOST_STATE_LEASE_TTL_MS + 1, heartbeat: false })
+          await resumed.restartSettled()
+          const running = (await resumed.snapshot({ ...scope, channel })).state as Extract<
+            HostStateChannelState,
+            { kind: "session" }
+          >
+          expect(running.activeTurn?.turnId).toBe("resume")
+          const settle = await resumed.projectRuntimeEnvelope(
+            turnEnvelope("resume", 1, { kind: "lifecycle", phase: "ended" })
+          )
+          expect(settle?.mutation).toMatchObject({ kind: "turn.settled", turn: "completed" })
+          expect(after.reports).toEqual([
+            { rail: "other", outcome: "failed", failureClass: "app", phases: {} },
+            {
+              rail: "member-agent",
+              outcome: "completed",
+              phases: expect.objectContaining({}),
+            },
+          ])
+          expect(new Set(after.reportIds).size).toBe(2)
+          expect(after.turnObserver.tracked()).toBe(0)
+        } finally {
+          await resumed.stop()
+        }
+      }
+    )
+
+    it("counts an orphaned turn on its commit, though publishing it failed", async () => {
+      const before = await meteredService()
+      await before.send("orphan")
+      await before.service.projectRuntimeEnvelope(
+        turnEnvelope("orphan", 0, { kind: "lifecycle", phase: "started" })
+      )
+      await before.service.stop()
+
+      const after = metered()
+      let breakPublication = true
+      const resumed = createHostStateService({
+        ...scope,
+        hostId,
+        ownerId: "brain-b",
+        now: () => 200,
+        publish: async (_topic, event) => {
+          if (breakPublication && event.mutation?.kind === "runtime.changed") {
+            throw new Error("publisher offline")
+          }
+        },
+        turnObserver: after.turnObserver,
+      })
+      try {
+        const status = await resumed.start({ now: HOST_STATE_LEASE_TTL_MS + 1, heartbeat: false })
+        expect(status.recovery).toBe("degraded")
+        breakPublication = false
+        await resumed.recover()
+        expect(after.reports).toEqual([
+          { rail: "other", outcome: "failed", failureClass: "app", phases: {} },
+        ])
+      } finally {
+        await resumed.stop()
+      }
+    })
+
+    describe("late and repeated runtime events (audit A16)", () => {
+      const sessionState = async (service: ReturnType<typeof createHostStateService>) =>
+        (await service.snapshot({ ...scope, channel })).state as Extract<
+          HostStateChannelState,
+          { kind: "session" }
+        >
+      /** One event of `turnId`, made `ms` into the runtime's clock. */
+      const at = (
+        ms: number,
+        turnId: string,
+        sequence: number,
+        event: AgentEventEnvelope["event"]
+      ): AgentEventEnvelope => ({
+        ...turnEnvelope(turnId, sequence, event),
+        timestamp: new Date(Date.UTC(2026, 7, 14) + ms).toISOString(),
+      })
+      const running = { kind: "session-state", state: "running" } as const
+      const ended = { kind: "lifecycle", phase: "ended" } as const
+
+      it("settles the send a turn refused before it started, after an earlier turn settled", async () => {
+        const m = await meteredService()
+        try {
+          await m.send("first")
+          await m.service.projectRuntimeEnvelope(at(1, "first", 0, running))
+          await m.service.projectRuntimeEnvelope(at(2, "first", 1, ended))
+          await m.send("refused-next", 2)
+          const refusal = await m.service.projectRuntimeEnvelope(
+            at(3, "refused-next", 0, {
+              kind: "failure",
+              code: "member_usage_cap_reached",
+              message: "remaining quota exhausted",
+            })
+          )
+          expect(refusal?.mutation).toMatchObject({
+            kind: "message.dropped",
+            actionId: "refused-next",
+            errorCode: "member_usage_cap_reached",
+          })
+          const state = await sessionState(m.service)
+          expect(state.queue).toEqual([])
+          // The earlier turn's outcome stands.
+          expect(state.turn).toBe("completed")
+          expect(state.operations.find((item) => item.actionId === "refused-next")).toMatchObject({
+            status: "failed",
+            errorCode: "member_usage_cap_reached",
+          })
+          expect(m.reports.map((report) => [report.outcome, report.failureClass])).toEqual([
+            ["completed", undefined],
+            ["failed", "quota"],
+          ])
+          expect(m.turnObserver.tracked()).toBe(0)
+          // A second word about the refused turn changes nothing.
+          await expect(
+            m.service.projectRuntimeEnvelope(
+              at(4, "refused-next", 1, {
+                kind: "failure",
+                code: "member_usage_cap_reached",
+                message: "again",
+              })
+            )
+          ).resolves.toBeNull()
+          expect(m.reports).toHaveLength(2)
+        } finally {
+          await m.service.stop()
+        }
+      })
+
+      it("ignores a second end of a turn that already settled, of any kind", async () => {
+        const m = await meteredService()
+        try {
+          await m.send("first")
+          await m.service.projectRuntimeEnvelope(at(1, "first", 0, running))
+          await m.service.projectRuntimeEnvelope(
+            at(2, "first", 1, { kind: "failure", code: "api_error", message: "HTTP 500" })
+          )
+          for (const [sequence, event] of [
+            [2, ended],
+            [3, { kind: "session-state", state: "idle" }],
+            [4, { kind: "failure", code: "api_error", message: "again" }],
+          ] as const) {
+            await expect(
+              m.service.projectRuntimeEnvelope(at(3 + sequence, "first", sequence, event))
+            ).resolves.toBeNull()
+          }
+          // The failure is not read back as completed.
+          expect((await sessionState(m.service)).turn).toBe("fatal-error")
+          expect(m.reports).toHaveLength(1)
+        } finally {
+          await m.service.stop()
+        }
+      })
+
+      it("never lets a late running state of an earlier turn take the running turn's place", async () => {
+        const m = await meteredService()
+        try {
+          await m.send("first")
+          await m.service.projectRuntimeEnvelope(at(1, "first", 0, running))
+          await m.service.projectRuntimeEnvelope(at(5, "first", 2, ended))
+          await m.send("second", 2)
+          await m.service.projectRuntimeEnvelope(at(6, "second", 0, running))
+          // Made while the first turn ran, delivered now.
+          await expect(
+            m.service.projectRuntimeEnvelope(at(2, "first", 1, running))
+          ).resolves.toBeNull()
+          expect((await sessionState(m.service)).activeTurn?.turnId).toBe("second")
+          const secondEnd = await m.service.projectRuntimeEnvelope(at(7, "second", 1, ended))
+          expect(secondEnd?.mutation).toMatchObject({ kind: "turn.settled", turn: "completed" })
+          expect(m.reports.map((report) => report.outcome)).toEqual(["completed", "completed"])
+          expect(m.turnObserver.tracked()).toBe(0)
+        } finally {
+          await m.service.stop()
+        }
+      })
+
+      it("never re-opens a settled turn from a late start, yet runs a new turn under the same id", async () => {
+        const m = await meteredService()
+        try {
+          await m.send("first")
+          await m.service.projectRuntimeEnvelope(at(1, "first", 0, running))
+          await m.service.projectRuntimeEnvelope(at(5, "first", 3, ended))
+          for (const [ms, sequence, event] of [
+            [2, 1, running],
+            [3, 2, { kind: "lifecycle", phase: "started" }],
+          ] as const) {
+            await expect(
+              m.service.projectRuntimeEnvelope(at(ms, "first", sequence, event))
+            ).resolves.toBeNull()
+          }
+          const settled = await sessionState(m.service)
+          expect(settled.activeTurn).toBeNull()
+          expect(settled.turn).toBe("completed")
+          // A send with no turn id of its own runs as the same id each time:
+          // its next turn, made after the end, starts and settles as usual.
+          const again = await m.service.projectRuntimeEnvelope({
+            ...at(6, "first", 0, running),
+            eventId: "session-1:first:next-turn:0",
+          })
+          expect(again?.mutation).toMatchObject({ kind: "turn.started", turnId: "first" })
+          const againEnd = await m.service.projectRuntimeEnvelope({
+            ...at(7, "first", 1, ended),
+            eventId: "session-1:first:next-turn:1",
+          })
+          expect(againEnd?.mutation).toMatchObject({ kind: "turn.settled", turn: "completed" })
+        } finally {
+          await m.service.stop()
+        }
+      })
+
+      it("keeps a superseded turn superseded: its late running state and its end change nothing", async () => {
+        const m = await meteredService()
+        try {
+          await m.send("first")
+          await m.service.projectRuntimeEnvelope(
+            at(1, "first", 0, { kind: "lifecycle", phase: "started" })
+          )
+          // The runtime starts another turn without ending the first.
+          await m.send("second", 2)
+          await m.service.projectRuntimeEnvelope(
+            at(3, "second", 0, { kind: "lifecycle", phase: "started" })
+          )
+          await m.service.projectRuntimeEnvelope(at(4, "second", 1, ended))
+          for (const [sequence, event] of [
+            [1, running],
+            [2, { kind: "failure", code: "api_error", message: "late" }],
+          ] as const) {
+            await expect(
+              m.service.projectRuntimeEnvelope(at(2, "first", sequence, event))
+            ).resolves.toBeNull()
+          }
+          const state = await sessionState(m.service)
+          expect(state.turn).toBe("completed")
+          expect(state.activeTurn).toBeNull()
+        } finally {
+          await m.service.stop()
+        }
+      })
+
+      it("re-states the running turn from when it started", async () => {
+        const m = await meteredService()
+        try {
+          await m.send("one")
+          await m.service.projectRuntimeEnvelope(at(0, "one", 0, running))
+          await m.service.projectRuntimeEnvelope(at(300_000, "one", 1, running))
+          expect((await sessionState(m.service)).activeTurn).toEqual({
+            turnId: "one",
+            startedAt: Date.UTC(2026, 7, 14),
+          })
+        } finally {
+          await m.service.stop()
+        }
+      })
     })
   })
 })
@@ -4850,20 +5328,46 @@ describe("HostState Agent RPC dispatcher", () => {
   })
 
   it("tells the turn observer which rail a send runs on and its turn id (ADR-0259 §7)", async () => {
-    const dispatching = jest.fn()
-    const turnObserver = { dispatching } as unknown as HostTurnObserver
+    const calls: unknown[][] = []
+    const turnObserver = {
+      dispatching: (...args: unknown[]) => calls.push(["dispatching", ...args]),
+      sending: (...args: unknown[]) => calls.push(["sending", ...args]),
+    } as unknown as HostTurnObserver
     prepareTranscriptRuntimeSendMock.mockImplementationOnce(async (...args: unknown[]) => ({
       ...(args[1] as object),
       turnId: "turn-prepared",
     }))
+    sendPromptMock.mockImplementationOnce(async () => {
+      calls.push(["sendPrompt"])
+    })
     await createAgentRpcHostStateDispatcher({ turnObserver })(
       action({ kind: "message.enqueue", messageId: "m-rail", text: "hello", attachments: [] })
     )
-    expect(dispatching.mock.calls).toEqual([
-      ["action-1", { rail: "builtin" }],
-      ["action-1", { rail: "builtin" }],
-      ["action-1", { rail: "builtin", turnId: "turn-prepared" }],
+    expect(calls).toEqual([
+      ["dispatching", "action-1", { rail: "builtin" }],
+      ["dispatching", "action-1", { rail: "builtin" }],
+      ["dispatching", "action-1", { rail: "builtin", turnId: "turn-prepared" }],
+      // Handed off only as the prompt goes to the runtime: never while the
+      // send is still assembled, when a desktop start could be taken for it.
+      ["sending", "action-1", { rail: "builtin", turnId: "turn-prepared" }],
+      ["sendPrompt"],
     ])
+  })
+
+  it("hands a send with no prepared turn id off by order only as it is sent (ADR-0259 §7)", async () => {
+    const calls: unknown[][] = []
+    const turnObserver = {
+      dispatching: (...args: unknown[]) => calls.push(["dispatching", ...args]),
+      sending: (...args: unknown[]) => calls.push(["sending", ...args]),
+    } as unknown as HostTurnObserver
+    sendPromptMock.mockImplementationOnce(async () => {
+      calls.push(["sendPrompt"])
+    })
+    await createAgentRpcHostStateDispatcher({ turnObserver })(
+      action({ kind: "message.enqueue", messageId: "m-rail", text: "hello", attachments: [] })
+    )
+    expect(calls.slice(-2)).toEqual([["sending", "action-1", { rail: "builtin" }], ["sendPrompt"]])
+    expect(calls.filter(([kind]) => kind === "sending")).toHaveLength(1)
   })
 
   it("reuses the action id for every idempotent runtime command", async () => {
@@ -5484,15 +5988,22 @@ describe("HostState Agent RPC dispatcher", () => {
         COGNIA_PERSON_CHAT: "tool-less",
         COGNIA_PERSON_EXECUTION: "sandboxed",
       })
-      const dispatching = jest.fn()
+      const calls: unknown[][] = []
+      personAgentStartMock.mockImplementationOnce(async () => {
+        calls.push(["startTurn"])
+      })
       await createAgentRpcHostStateDispatcher({
-        turnObserver: { dispatching } as unknown as HostTurnObserver,
+        turnObserver: {
+          dispatching: (...args: unknown[]) => calls.push(["dispatching", ...args]),
+          sending: (...args: unknown[]) => calls.push(["sending", ...args]),
+        } as unknown as HostTurnObserver,
       })(action({ kind: "message.enqueue", messageId: "m-agent", text: "build", attachments: [] }))
-      expect(dispatching.mock.calls).toEqual([
-        ["action-1", { rail: "member-agent" }],
-        ["action-1", { rail: "member-agent", turnId: "action-1" }],
+      expect(calls).toEqual([
+        ["dispatching", "action-1", { rail: "member-agent" }],
+        ["dispatching", "action-1", { rail: "member-agent", turnId: "action-1" }],
+        ["sending", "action-1", { rail: "member-agent", turnId: "action-1" }],
+        ["startTurn"],
       ])
-      expect(personAgentStartMock).toHaveBeenCalled()
     })
 
     it("g25 hands a member's agent the files of the turn and holds them until it settles", async () => {

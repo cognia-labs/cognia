@@ -1162,6 +1162,10 @@
       "reason": "P6e person-only member-safe org agent coverage and Host execution availability; fresh live org standing."
     },
     {
+      "arm": "host_turn_observe",
+      "reason": "ADR-0259 §7: the member brain reports the member-chat and member-agent turns it runs. A closed, label-free report that only adds to the Host's turn counters and phase histograms, each counted once by its durable report id; it reads nothing and reaches no partition data."
+    },
+    {
       "arm": "person_agent_usage_get",
       "reason": "ADR-0253 §10 person-only token totals of one of the caller's own agent tickets, to book what an agent did not report; any other ticket is not found."
     },

@@ -166,7 +166,8 @@ mod tests {
         let policy = POLICY.as_ref().unwrap();
         assert_eq!(policy.person_brain_commands.iter().map(|entry| entry.arm.as_str()).collect::<BTreeSet<_>>(),
             BTreeSet::from(["person_model_ticket_mint", "agent_send", "agent_interrupt", "agent_close_session",
-                "person_agent_lease_prepare", "person_agent_policy_get", "person_agent_usage_get", "spawn_external_agent", "send_to_external_agent", "get_external_agent_status", "kill_external_agent"]));
+                "person_agent_lease_prepare", "person_agent_policy_get", "person_agent_usage_get", "spawn_external_agent", "send_to_external_agent", "get_external_agent_status", "kill_external_agent",
+                "host_turn_observe"]));
         assert!(policy.person_brain_commands.iter().all(|entry| !entry.reason.is_empty()));
         assert_eq!(policy.command_overrides.len(), 8);
         assert!(policy.command_overrides.values().all(|entry| entry.action.as_deref() == Some("host.global-surfaces")));
@@ -180,6 +181,9 @@ mod tests {
             assert!(policy.person_brain_admits(arm));
         }
         assert!(!policy.person_brain_admits("agent_approve"));
+        // ADR-0259 §7: a member brain reports the turns it runs; only that report.
+        assert!(policy.person_brain_admits("host_turn_observe"));
+        assert!(!policy.person_brain_admits("host_state_status"));
     }
 
     #[test]

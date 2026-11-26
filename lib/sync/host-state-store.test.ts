@@ -19,10 +19,12 @@ import { computeSequenceDigest } from "@cognia/agent-config-types/canonical-sess
 import {
   createEmptyHostStateSession,
   hostStateDigest,
+  isHostStateSnapshot,
   sessionIndexChannel,
   sessionStateChannel,
   type AllowedHostStateIntent,
   type HostStateAction,
+  type HostStateMutation,
 } from "@cognia/agent-config-types/host-state"
 import { activateAccountDatabase, __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { composeTurnText } from "@/lib/chat/prompt-preamble"
@@ -34,9 +36,11 @@ import {
   getHostStateAction,
   getHostStateMeta,
   getHostStateSnapshot,
+  HOST_STATE_ENDED_TURN_MEMORY,
   markHostStateBroadcast,
   markHostStateDispatch,
   markHostStateSummary,
+  nextEndedTurns,
   ownedSessionSeed,
   renewHostStateLease,
   validateHostStateBusinessAction,
@@ -458,6 +462,89 @@ describe("HostState durable store", () => {
       state: before.state,
     })
     expect((await getHostStateMeta()).hostSeq).toBe(seqBefore)
+  })
+
+  it("keeps the runtime's ended turns on the Host only, across a client action", async () => {
+    await acquireWritableLease()
+    const project = (
+      envelopeId: string,
+      mutation: HostStateMutation,
+      ended?: { turnId: string; at: number }[]
+    ) =>
+      commitHostStateRuntimeProjection({
+        hostId: scope.hostId,
+        hostGeneration: 1,
+        ownerId: "brain-a",
+        channel,
+        envelopeId,
+        envelopeDigest: envelopeId,
+        mutation: () => mutation,
+        ...(ended ? { turnMemory: () => ({ ended }) } : {}),
+        now: 2,
+      })
+    const seen: unknown[] = []
+    await project("start-1", { kind: "turn.started", turnId: "turn-1", startedAt: 2, revision: 1 })
+    await project("end-1", { kind: "turn.settled", turn: "completed", revision: 2 }, [
+      { turnId: "turn-1", at: 9 },
+    ])
+    await commitHostStateAction({
+      action: draftAction({ baseRevision: 2 }),
+      mutation: {
+        kind: "draft.replaced",
+        text: "next",
+        attachments: [],
+        draftRevision: 1,
+        revision: 3,
+      },
+      now: 3,
+    })
+    await commitHostStateRuntimeProjection({
+      hostId: scope.hostId,
+      hostGeneration: 1,
+      ownerId: "brain-a",
+      channel,
+      envelopeId: "probe",
+      envelopeDigest: "probe",
+      mutation: (_state, memory) => {
+        seen.push(memory)
+        return null
+      },
+      now: 4,
+    })
+    expect(seen).toEqual([{ endedTurns: [{ turnId: "turn-1", at: 9 }] }])
+    // Never part of the published snapshot or its digest.
+    const snapshot = await getHostStateSnapshot(channel)
+    expect(JSON.stringify(snapshot)).not.toContain("endedTurns")
+    expect(isHostStateSnapshot(snapshot)).toBe(true)
+  })
+
+  it("bounds the ended-turn memory, newest last, and forgets a turn that runs again", () => {
+    const many = Array.from({ length: HOST_STATE_ENDED_TURN_MEMORY + 3 }, (_, index) => ({
+      turnId: `t${index}`,
+      at: index,
+    }))
+    const kept = nextEndedTurns([], { ended: many })
+    expect(kept).toHaveLength(HOST_STATE_ENDED_TURN_MEMORY)
+    expect(kept.at(-1)).toEqual({
+      turnId: `t${HOST_STATE_ENDED_TURN_MEMORY + 2}`,
+      at: HOST_STATE_ENDED_TURN_MEMORY + 2,
+    })
+    expect(kept[0].turnId).toBe("t3")
+    // Ending one again moves it to the newest end, with its newer time.
+    expect(
+      nextEndedTurns(
+        [
+          { turnId: "a", at: 1 },
+          { turnId: "b", at: 2 },
+        ],
+        { ended: [{ turnId: "a", at: 5 }] }
+      )
+    ).toEqual([
+      { turnId: "b", at: 2 },
+      { turnId: "a", at: 5 },
+    ])
+    expect(nextEndedTurns([{ turnId: "a", at: 1 }], { resumed: "a" })).toEqual([])
+    expect(nextEndedTurns(undefined, null)).toEqual([])
   })
 
   it("refreshes restarted projections from session rows while retaining live channel state", async () => {

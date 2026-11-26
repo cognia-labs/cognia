@@ -97,6 +97,8 @@ Host brain 通过一条仅限服务平面的命令 `host_turn_observe`，把每�
 
 不加 person 或 session 标签。每人公平由压测运行器测量（§11），现有的 `cognia_person_brain_*` 仪表保持不变。Host SLO 使用同样的失败类别，时延 SLI 为 accepted → dispatched ≤ 500 ms。渲染发生在客户端，Host 看不到。
 
+每个 turn 只计一次。报告携带 `reportId`：brain 从结束该 turn 的持久 HostState 变更（Host、channel、generation、序号）派生的 UUID，调用时同时作为幂等键发送。Rust 记住最近的报告 ID，重复的报告只确认、不再计数，因此重试的调用、经 RPC 与 IPC 各发一次的报告或重放的提交都不会多计。各阶段不可能出自同一时钟的报告会被拒收：排队等待加派发等待须等于 accepted → dispatched，各阶段须保持先后顺序。记录与输出共用一把锁，每次抓取中每个直方图的 `+Inf` 桶都等于其 `_count`。桌面 brain 即使正在跟随远端 Host，也通过 IPC 向本机 Host 报告。成员的 brain（`person-brain`）可以发送这一报告，不能发送服务平面的其他命令。
+
 compose 的 observability profile 增加由契约生成的 recording rules 和多窗口燃烧率告警规则（`--check` 保持一致），并增加 Alertmanager 服务。接收方由运营者选择。工单级规则路由到它。寻呼级规则随附发布，默认路由到空接收方，在规则文件头部标为关闭，并由测试固定。
 
 ### 8. 告警发给维护者，目前只开工单级

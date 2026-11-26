@@ -97,6 +97,8 @@ The Host brain reports every settled turn to its Rust front door through one ser
 
 There is no person or session label. Per-person fairness is measured by the load runner (§11), and the existing `cognia_person_brain_*` gauges stay. The Host SLO uses the same failure classes. Its latency SLI is accepted → dispatched ≤ 500 ms. Rendering happens on a client, which the Host never sees.
 
+Each turn is counted once. A report carries a `reportId`: a UUID the brain derives from the durable HostState change that ended the turn (Host, channel, generation, sequence), and the call sends it as its idempotency key. Rust remembers recent report ids and acknowledges a repeat without counting it, so a retried call, a report sent over both RPC and IPC, or a replayed commit adds nothing. A report whose phases cannot come from one clock is refused: admitted wait plus dispatch wait must equal accepted → dispatched, and the phases must keep their order. Recording and rendering share one lock, so in every scrape each histogram's `+Inf` bucket equals its `_count`. A desktop brain reports to its own Host over IPC even while it follows a remote Host. A member's brain (`person-brain`) may send this report and no other service-plane command.
+
 The compose observability profile gains recording rules and multi-window burn-rate alert rules generated from the contract (`--check` keeps them in step), and an Alertmanager service. The operator chooses the receiver. Ticket rules route to it. Page rules ship routed to a null receiver, are labeled off in the rule file's header, and are pinned by a test.
 
 ### 8. Alerts go to the maintainer, tickets only for now

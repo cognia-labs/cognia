@@ -74,6 +74,52 @@ export interface HostStateChannelRow {
   digest: string
   state: HostStateChannelState
   updatedAt: number
+  /**
+   * Host-only, never published or part of `digest`: the turns of this
+   * conversation its runtime ended, or another turn's start superseded, with
+   * the runtime's time of that end, newest last
+   * ({@link HOST_STATE_ENDED_TURN_MEMORY} at most). The runtime projection
+   * reads it to tell a late or repeated event of a finished turn from the
+   * first word of a new one. A turn the Host's own recovery settled is not
+   * here: a resend runs it again under the same id.
+   */
+  endedTurns?: HostStateEndedTurn[]
+}
+
+/** One turn the runtime ended, at the runtime's time of that end (epoch ms). */
+export interface HostStateEndedTurn {
+  turnId: string
+  at: number
+}
+
+/** Ended turns a conversation's channel row remembers. */
+export const HOST_STATE_ENDED_TURN_MEMORY = 32
+
+/** The Host-only turn memory a runtime projection decides with. */
+export interface HostStateRuntimeTurnMemory {
+  /** See {@link HostStateChannelRow.endedTurns}. */
+  endedTurns: readonly HostStateEndedTurn[]
+}
+
+/** What one applied runtime projection teaches the turn memory. */
+export interface HostStateRuntimeTurnMemoryChange {
+  /** Turns that ended, or were superseded, with this mutation. */
+  ended?: HostStateEndedTurn[]
+  /** A turn that runs again under an id it ended with before. */
+  resumed?: string
+}
+
+/** The turn memory after one applied change, bounded, newest last. */
+export function nextEndedTurns(
+  current: readonly HostStateEndedTurn[] | undefined,
+  change: HostStateRuntimeTurnMemoryChange | null | undefined
+): HostStateEndedTurn[] {
+  let next = (current ?? []).filter((item) => item.turnId !== change?.resumed)
+  for (const ended of change?.ended ?? []) {
+    next = next.filter((item) => item.turnId !== ended.turnId)
+    next.push({ turnId: ended.turnId, at: ended.at })
+  }
+  return next.slice(-HOST_STATE_ENDED_TURN_MEMORY)
 }
 
 export interface HostStateActionRow {
@@ -345,11 +391,24 @@ export interface CommitHostStateRuntimeProjectionInput {
   envelopeId: string
   envelopeDigest: string
   /**
-   * The mutation to commit, read from the channel inside the transaction.
-   * `null` commits nothing: the projection no longer applies to the state it
-   * found (a conversation someone renamed meanwhile keeps its title).
+   * The mutation to commit, read from the channel inside the transaction,
+   * with the channel's Host-only turn memory. `null` commits nothing: the
+   * projection no longer applies to the state it found (a conversation
+   * someone renamed meanwhile keeps its title).
    */
-  mutation: (state: HostStateChannelState) => HostStateMutation | null
+  mutation: (
+    state: HostStateChannelState,
+    memory: HostStateRuntimeTurnMemory
+  ) => HostStateMutation | null
+  /**
+   * What the applied mutation teaches the turn memory, given the state it
+   * applied to. Only a runtime's own events say a turn ended; the Host's
+   * recovery projections leave this out.
+   */
+  turnMemory?: (
+    before: HostStateChannelState,
+    mutation: HostStateMutation
+  ) => HostStateRuntimeTurnMemoryChange | null
   now?: number
 }
 
@@ -383,9 +442,15 @@ export async function commitHostStateRuntimeProjection(
 
       const current = await getOrCreateChannel(input.channel, meta, db, now)
       const hostSeq = meta.hostSeq + 1
-      const mutation = input.mutation(current.state)
+      const mutation = input.mutation(current.state, {
+        endedTurns: current.endedTurns ?? [],
+      })
       if (!mutation) return { event: null, duplicate: false }
       const state = reduceHostStateMutation(current.state, mutation)
+      const endedTurns = nextEndedTurns(
+        current.endedTurns,
+        input.turnMemory?.(current.state, mutation)
+      )
       const event: HostStateAppliedAction = {
         channel: input.channel,
         hostId: meta.hostId,
@@ -415,6 +480,7 @@ export async function commitHostStateRuntimeProjection(
           digest: hostStateDigest(state),
           state,
           updatedAt: now,
+          ...(endedTurns.length > 0 ? { endedTurns } : {}),
         }),
         db.hostStateActions.put({
           hostGeneration: meta.hostGeneration,
@@ -555,6 +621,8 @@ export async function commitHostStateAction(
         digest: hostStateDigest(state),
         state,
         updatedAt: now,
+        // A client's action ends no turn; the runtime's memory carries over.
+        ...(current.endedTurns?.length ? { endedTurns: current.endedTurns } : {}),
       }
       const nextMeta = { ...meta, hostSeq, updatedAt: now }
       const clearedAsides =

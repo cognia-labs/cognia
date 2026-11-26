@@ -80,6 +80,8 @@ import {
   ownedSessionSeed,
   validateHostStateBusinessAction,
   type HostStateActionRow,
+  type HostStateRuntimeTurnMemory,
+  type HostStateRuntimeTurnMemoryChange,
 } from "./host-state-store"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
 import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
@@ -611,8 +613,11 @@ export function createAgentRpcHostStateDispatcher(
                   prepared.turnId ??= receipt.turnId
                   bindToolCallRun(sessionId, prepared.turnId, receipt.runId)
                 }
-                if (prepared.turnId)
-                  turnObserver.dispatching(action.actionId, { rail, turnId: prepared.turnId })
+                const dispatchedAs = {
+                  rail,
+                  ...(prepared.turnId ? { turnId: prepared.turnId } : {}),
+                }
+                if (prepared.turnId) turnObserver.dispatching(action.actionId, dispatchedAs)
                 // Read from the rows the commit branched, so a dispatch retried
                 // after a restart arms the same stamp.
                 const arming = await import("@/lib/chat/branch-arming")
@@ -630,6 +635,9 @@ export function createAgentRpcHostStateDispatcher(
                   arming.disarmBranchReply(sessionId)
                 }
                 try {
+                  // Handed to the runtime now: from here a start it does not
+                  // name may be this send's turn (never while it assembles).
+                  turnObserver.sending(action.actionId, dispatchedAs)
                   await sendPrompt(sessionId, prompt.content, prepared, {
                     commandId: refreshed ? `${action.actionId}:ticket-refresh` : action.actionId,
                     transcriptRuntime: "prepared",
@@ -647,6 +655,7 @@ export function createAgentRpcHostStateDispatcher(
                 throw Object.assign(new Error("execution_isolation_unavailable"), {
                   code: "execution_isolation_unavailable",
                 })
+              turnObserver.sending(action.actionId, { rail, turnId: action.actionId })
               await runner.startTurn({
                 session,
                 ...personAgent,
@@ -2075,6 +2084,15 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
         turns.text(envelope.sessionId, envelope.turnId)
       }
       if (!isProjectableRuntimeEvent(envelope)) return null
+      // A failure can be the refusal of a turn that never started; the send it
+      // belongs to is the one whose turn id it names (`hoststate:<action>` on
+      // the built-in rail, the action id itself for a member's agent).
+      const runIdOf =
+        envelope.event.kind === "failure"
+          ? (await import("@/lib/work-submission/host-adapter")).hostStateRunId
+          : undefined
+      const sendOfTurn = (actionId: string) =>
+        actionId === envelope.turnId || runIdOf?.(actionId) === envelope.turnId
       const committed = await commitHostStateRuntimeProjection({
         hostId: options.hostId,
         hostGeneration: generation,
@@ -2082,7 +2100,9 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
         channel: sessionStateChannel(options.runtimeTargetId, envelope.sessionId),
         envelopeId: envelope.eventId,
         envelopeDigest: hostStateDigest(envelope),
-        mutation: (state) => mutationForRuntimeEnvelope(state, envelope),
+        mutation: (state, memory) =>
+          mutationForRuntimeEnvelope(state, envelope, memory, sendOfTurn),
+        turnMemory: (before, mutation) => runtimeTurnMemoryChange(before, mutation, envelope),
         now: now(),
       })
       // The late end of a superseded turn: nothing to record or broadcast.
@@ -2707,29 +2727,34 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
       }),
       now: now(),
     })
-    const row = await getHostStateAction(generation, `runtime:${envelopeId}`)
-    if (row) await processRow(row)
     // The turn the previous owner was running ends here, once, on the
     // `other` rail: nothing of it was timed by this process. A turn that was
     // only queued had not started, and its messages are sent or dropped below.
     const ran = turn !== "queued"
     const orphanTurnId = session.activeTurn?.turnId ?? envelopeId
-    const lostApplied = !lost.duplicate && lost.event?.outcome === "applied"
-    const reportOrphan = (outcome: HostTurnOutcome, code: string) =>
-      turns.settled(session.sessionId, orphanTurnId, outcome, { from: "cognia", code })
-    if (!restart) {
-      if (ran && lostApplied) reportOrphan("failed", "host_state_runtime_unavailable")
-      return null
-    }
+    const reportOrphan = (event: HostStateAppliedAction, outcome: HostTurnOutcome, code: string) =>
+      turns.settled(
+        session.sessionId,
+        orphanTurnId,
+        outcome,
+        { from: "cognia", code },
+        appliedTurnIdentity(event)
+      )
     // ADR-0253 §7: a turn the previous Host held is one its restart
     // interrupted, and the member is told so rather than that the runtime
-    // went away. A brain that crashed under a live Host keeps the code above.
-    const interrupted = await restart.interruptedTurns(session.sessionId)
-    const startedBefore = (session.activeTurn?.startedAt ?? Infinity) < restart.bootedAt
-    if (interrupted.length === 0 && !startedBefore) {
-      if (ran && lostApplied) reportOrphan("failed", "host_state_runtime_unavailable")
-      return null
+    // went away. A brain that crashed under a live Host keeps the runtime loss.
+    const interrupted = restart ? await restart.interruptedTurns(session.sessionId) : []
+    const startedBefore =
+      restart !== undefined && (session.activeTurn?.startedAt ?? Infinity) < restart.bootedAt
+    const endsWithRuntimeLoss = !restart || (interrupted.length === 0 && !startedBefore)
+    // Counted on the commit, before its publication can fail: a recovery that
+    // re-publishes the row later does not come back here.
+    if (endsWithRuntimeLoss && ran && !lost.duplicate && lost.event?.outcome === "applied") {
+      reportOrphan(lost.event, "failed", "host_state_runtime_unavailable")
     }
+    const row = await getHostStateAction(generation, `runtime:${envelopeId}`)
+    if (row) await processRow(row)
+    if (!restart || endsWithRuntimeLoss) return null
     // A Stop the previous Host acknowledged is finished by its restart: the
     // turn reads as stopped, not as one the restart broke and may retry.
     const stopped = turn === "stopping"
@@ -2759,7 +2784,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
     if (ran && !ended.duplicate && ended.event?.outcome === "applied") {
       // Mirrors the settle above. A turn sent again after the restart is a
       // turn of its own, timed from its resend.
-      reportOrphan(stopped ? "cancelled" : "failed", HOST_STATE_HOST_RESTARTED)
+      reportOrphan(ended.event, stopped ? "cancelled" : "failed", HOST_STATE_HOST_RESTARTED)
     }
     const restartedRow = await getHostStateAction(generation, `runtime:${restartedId}`)
     if (restartedRow) await processRow(restartedRow)
@@ -2888,11 +2913,18 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
       await options.dispatchRuntime(action)
     } catch (error) {
       restart.revoke(message.actionId)
-      turns.sendEnded(message.actionId, {
-        from: "cognia",
-        code:
-          error instanceof HostStateDispatchAbandonedError ? error.code : HOST_STATE_HOST_RESTARTED,
-      })
+      turns.sendEnded(
+        message.actionId,
+        {
+          from: "cognia",
+          code:
+            error instanceof HostStateDispatchAbandonedError
+              ? error.code
+              : HOST_STATE_HOST_RESTARTED,
+        },
+        // One resend per restart generation.
+        `host-restart-resend\u001f${options.hostId}\u001f${generation}\u001f${message.actionId}`
+      )
       loggers.sync.warn("[host-state] a turn interrupted by a Host restart was not sent again", {
         actionId: message.actionId,
         error: error instanceof Error ? error.message : String(error),
@@ -2955,10 +2987,15 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
         sessionId,
         context.turnId,
         hostTurnOutcome(mutation.turn),
-        context.failure ?? { from: "unknown" }
+        context.failure ?? { from: "unknown" },
+        appliedTurnIdentity(committed.event)
       )
     } else if (mutation.kind === "message.dropped") {
-      turns.sendEnded(mutation.actionId, runtimeFailureSource(mutation.errorCode))
+      turns.sendEnded(
+        mutation.actionId,
+        runtimeFailureSource(mutation.errorCode),
+        appliedTurnIdentity(committed.event)
+      )
     }
   }
 
@@ -3046,16 +3083,45 @@ function decisionOrigin(envelope: AgentEventEnvelope): HostStateDecision["origin
  */
 function mutationForRuntimeEnvelope(
   state: HostStateChannelState,
-  envelope: AgentEventEnvelope
+  envelope: AgentEventEnvelope,
+  memory: HostStateRuntimeTurnMemory = { endedTurns: [] },
+  sendOfTurn: (actionId: string) => boolean = (actionId) => actionId === envelope.turnId
 ): HostStateMutation | null {
   if (state.kind !== "session") throw new Error("host_state_channel_mismatch")
   const revision = state.revision + 1
   const event = envelope.event
   const at = parseRuntimeTimestamp(envelope.timestamp)
-  if (settlesAnotherTurn(state, envelope)) return null
+  const endedAt = memory.endedTurns.find((item) => item.turnId === envelope.turnId)?.at
+  // An event the runtime made before it ended this turn: a late copy, not a
+  // new turn under the same id (an id can repeat: a send without a turn id of
+  // its own runs as the same one each time).
+  const beforeItsEnd = endedAt !== undefined && at < endedAt
+  if (isTerminalRuntimeEvent(event)) {
+    const end = endOfTurn(state, envelope, endedAt !== undefined)
+    if (end === "ignore") return null
+    if (end === "unstarted" && event.kind === "failure") {
+      // A turn refused before it started: the send that asked for it ends
+      // here, with the runtime's reason, instead of staying queued behind a
+      // turn that will never run.
+      const send = state.queue.find((item) => sendOfTurn(item.actionId))
+      if (send) {
+        return {
+          kind: "message.dropped",
+          actionId: send.actionId,
+          errorCode: event.code || "turn_error",
+          at,
+          revision,
+        }
+      }
+      // A refusal no queued send asked for ends nothing more than a settled
+      // conversation already shows.
+      if (TERMINAL_TURN_STATUSES.includes(state.turn)) return null
+    }
+  }
   switch (event.kind) {
     case "lifecycle":
       if (event.phase === "started") {
+        if (beforeItsEnd && state.activeTurn?.turnId !== envelope.turnId) return null
         return { kind: "turn.started", turnId: envelope.turnId, startedAt: at, revision }
       }
       // `ended` AND `interrupted` both close exactly one turn, and neither ends
@@ -3136,9 +3202,23 @@ function mutationForRuntimeEnvelope(
       }
     case "session-state":
       // `requires-action` never reaches here (see `isProjectableRuntimeEvent`).
-      return event.state === "running"
-        ? { kind: "turn.started", turnId: envelope.turnId, startedAt: at, revision }
-        : { kind: "turn.settled", turn: "completed", revision }
+      if (event.state !== "running") return { kind: "turn.settled", turn: "completed", revision }
+      // `running` is a state report, and the built-in rail's only start
+      // signal. Of the running turn it re-states the turn, from when it
+      // started. Of a turn the runtime ended, one made before that end is a
+      // late copy: applied, it re-opened the settled turn or took the place
+      // of the turn running now, whose own end was then thrown away as
+      // another turn's.
+      if (state.activeTurn?.turnId === envelope.turnId) {
+        return {
+          kind: "turn.started",
+          turnId: envelope.turnId,
+          startedAt: state.activeTurn.startedAt,
+          revision,
+        }
+      }
+      if (beforeItsEnd) return null
+      return { kind: "turn.started", turnId: envelope.turnId, startedAt: at, revision }
     case "failure":
       // The runtime already knows whether trying again could work. Collapsing
       // both into one error state made every failure look permanent, so a
@@ -3158,27 +3238,82 @@ function mutationForRuntimeEnvelope(
   }
 }
 
-/**
- * Whether `envelope` would end a turn other than the one this channel is in.
- *
- * Every terminal event names the turn it ends. One for a turn that is no
- * longer active is the late end of a superseded attempt: applied, it aborted
- * the turn that replaced it and interrupted that turn's pending approvals. A
- * terminal event after the turn already settled is a second end of the same
- * turn, and would overwrite its outcome (a failure read back as completed).
- */
-function settlesAnotherTurn(
-  state: Extract<HostStateChannelState, { kind: "session" }>,
-  envelope: AgentEventEnvelope
-): boolean {
-  const event = envelope.event
-  const terminal =
+function isTerminalRuntimeEvent(event: AgentEventEnvelope["event"]): boolean {
+  return (
     event.kind === "failure" ||
     (event.kind === "lifecycle" && event.phase !== "started") ||
     (event.kind === "session-state" && event.state !== "running")
-  if (!terminal) return false
-  if (state.activeTurn) return state.activeTurn.turnId !== envelope.turnId
-  return TERMINAL_TURN_STATUSES.includes(state.turn)
+  )
+}
+
+/**
+ * What a terminal event of `envelope`'s turn ends.
+ *
+ * Every terminal event names the turn it ends. With a turn running, only that
+ * turn's end applies: one for another turn is the late end of a superseded
+ * one, and applied it aborted the turn that replaced it and interrupted that
+ * turn's pending approvals. With none running, an end of a turn the runtime
+ * already ended (`ended`) is a second end of it, and would overwrite its
+ * outcome (a failure read back as completed). An end of any other turn is the
+ * runtime's first word about it: a turn refused before it started.
+ */
+function endOfTurn(
+  state: Extract<HostStateChannelState, { kind: "session" }>,
+  envelope: AgentEventEnvelope,
+  ended: boolean
+): "active" | "unstarted" | "ignore" {
+  if (state.activeTurn) return state.activeTurn.turnId === envelope.turnId ? "active" : "ignore"
+  if (ended) return "ignore"
+  // A refusal says why; any other end of a turn that never started has
+  // nothing to end once the conversation has settled.
+  if (envelope.event.kind === "failure") return "unstarted"
+  return TERMINAL_TURN_STATUSES.includes(state.turn) ? "ignore" : "unstarted"
+}
+
+/**
+ * What an applied runtime projection teaches the Host-only turn memory: the
+ * turn a settle or a refusal ended, the active turn another start superseded,
+ * and a turn that starts again under its old id (a resend after a restart).
+ */
+function runtimeTurnMemoryChange(
+  before: HostStateChannelState,
+  mutation: HostStateMutation,
+  envelope: AgentEventEnvelope
+): HostStateRuntimeTurnMemoryChange | null {
+  if (before.kind !== "session") return null
+  const at = parseRuntimeTimestamp(envelope.timestamp)
+  switch (mutation.kind) {
+    case "turn.started":
+      return {
+        resumed: mutation.turnId,
+        ...(before.activeTurn && before.activeTurn.turnId !== mutation.turnId
+          ? { ended: [{ turnId: before.activeTurn.turnId, at }] }
+          : {}),
+      }
+    case "turn.settled":
+      return { ended: [{ turnId: before.activeTurn?.turnId ?? envelope.turnId, at }] }
+    case "message.dropped":
+      // Only the refusal above ends a turn with a drop; a runtime's own queue
+      // drop is about a message, and its envelope may name the running turn.
+      return envelope.event.kind === "failure" ? { ended: [{ turnId: envelope.turnId, at }] } : null
+    default:
+      return null
+  }
+}
+
+/**
+ * The durable identity of the applied change that ended a turn: its Host,
+ * channel and place in that channel's ledger. A report derived from it is the
+ * same report however often it is sent (ADR-0259 §7).
+ */
+function appliedTurnIdentity(event: HostStateAppliedAction): string {
+  return [
+    "host-state-applied",
+    event.hostId,
+    event.channel,
+    event.hostGeneration,
+    event.hostSeq,
+  ].join("\u001f")
 }
 
 /** A settled turn's outcome for the turn metrics (ADR-0259 §7). */

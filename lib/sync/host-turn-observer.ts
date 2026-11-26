@@ -9,24 +9,42 @@
  *   `message.enqueue` (`host-state-service.ts`, `submit`);
  * - **admitted**: the service began dispatching it to a runtime (the first
  *   attempt; a redrive or a resend after a restart has no accept time);
- * - **dispatched**: the runtime said the turn started (`turn.started`);
+ * - **dispatched**: the runtime said the turn started (`turn.started`), or
+ *   sooner, when the turn's first text arrived before its start did;
  * - **first text**: the turn's first main-loop `text-delta`;
  * - **settled**: its one terminal state (`turn.settled`), or the end of a send
  *   that never became a turn (`message.dropped`, a resend that failed).
  *
  * A send is matched to the turn it started by the turn id the dispatcher
  * announced, else by order: a conversation's turns start in the order of its
- * sends. The rail is the one the dispatcher chose. A turn no send of this
- * process started (a run started on the desktop, or one a previous Host left
- * and recovery settled), and a send that failed before a runtime was chosen,
- * are reported on the `other` rail. A turn and a send are each reported once,
- * whatever repeats.
+ * sends, so a start no send named goes to the oldest send its dispatcher has
+ * already handed to the runtime (`sending`). A send still being assembled is
+ * never matched by order: a turn the desktop starts meanwhile is not its. The
+ * rail is the one the dispatcher chose. A turn no send of this process started
+ * (a run started on the desktop, or one a previous Host left and recovery
+ * settled), and a send that failed before a runtime was chosen, are reported
+ * on the `other` rail.
+ *
+ * Once a send's turn has started, the turn decides its outcome: a dispatcher
+ * error after the start is not a second, contradicting end. A turn and a send
+ * are each reported once, whatever repeats, except that a send which names an
+ * already settled turn id (a member's turn sent again after a Host restart)
+ * starts that turn anew.
+ *
+ * Every report carries a `reportId` derived from the durable identity of the
+ * HostState change that ended it, so the Host counts a report it receives
+ * twice (a retried call, a replayed commit) once.
  */
+import { sha256 } from "@noble/hashes/sha2.js"
+import { utf8ToBytes } from "@noble/hashes/utils.js"
+import { loggers } from "@cognia/logging"
+
 import {
   turnFailureClass,
   type TurnFailureClass,
   type TurnFailureSource,
 } from "@/lib/perf/turn-failure-class"
+import type { Transport } from "@/lib/tauri/transport-types"
 
 /** Which runtime ran the turn. */
 export type HostTurnRail = "builtin" | "member-chat" | "member-agent" | "other"
@@ -43,6 +61,11 @@ export interface HostTurnPhases {
 
 /** The `host_turn_observe` payload; Rust refuses any other shape. */
 export interface HostTurnReport {
+  /**
+   * A UUID derived from the durable identity of the change that ended the
+   * turn; the Host records a report id once.
+   */
+  reportId: string
   rail: HostTurnRail
   outcome: HostTurnOutcome
   /** Exactly when `outcome` is `failed`. */
@@ -50,26 +73,47 @@ export interface HostTurnReport {
   phases: HostTurnPhases
 }
 
+export interface HostTurnDispatch {
+  rail: DispatchedHostTurnRail
+  /** The turn id the send will run as, when the dispatcher knows it. */
+  turnId?: string
+}
+
 export interface HostTurnObserver {
   /** A paired device's send was durably accepted. */
   accepted(actionId: string, sessionId: string): void
   /** The Host began dispatching a send; only the first attempt counts. */
   admitted(actionId: string, sessionId: string): void
-  /** The dispatcher chose the send's runtime, and the turn id it will run as when known. */
-  dispatching(actionId: string, dispatch: { rail: DispatchedHostTurnRail; turnId?: string }): void
+  /**
+   * The dispatcher chose (or revised) the send's runtime while it assembles
+   * the send, and the turn id it will run as when known.
+   */
+  dispatching(actionId: string, dispatch: HostTurnDispatch): void
+  /**
+   * The dispatcher is handing the send to its runtime now. From here a start
+   * no send named may be this send's turn.
+   */
+  sending(actionId: string, dispatch: HostTurnDispatch): void
   /** The runtime started a turn (an applied `turn.started`). */
   started(sessionId: string, turnId: string): void
   /** A main-loop text delta of a turn. */
   text(sessionId: string, turnId: string): void
-  /** A turn's one terminal state (an applied `turn.settled`). */
+  /**
+   * A turn's one terminal state (an applied `turn.settled`). `identity` names
+   * the durable HostState change that settled it.
+   */
   settled(
     sessionId: string,
     turnId: string,
     outcome: HostTurnOutcome,
-    failure?: TurnFailureSource
+    failure: TurnFailureSource | undefined,
+    identity: string
   ): void
-  /** A send that ended without a turn of its own settling: it failed. */
-  sendEnded(actionId: string, failure: TurnFailureSource): void
+  /**
+   * A send that ended without a turn of its own settling: it failed.
+   * `identity` names the durable change (or attempt) that ended it.
+   */
+  sendEnded(actionId: string, failure: TurnFailureSource, identity: string): void
   /** Sends and turns waiting on their end, for tests. */
   tracked(): number
 }
@@ -80,6 +124,8 @@ interface TrackedSend {
   acceptedAt?: number
   admittedAt?: number
   rail?: DispatchedHostTurnRail
+  /** The dispatcher handed the send to its runtime. */
+  sent?: boolean
   expectedTurnId?: string
   turnId?: string
   dispatchedAt?: number
@@ -96,17 +142,83 @@ export interface HostTurnObserverOptions {
 
 export const MAX_TRACKED_HOST_TURNS = 4_096
 
-type CommandCall = <T>(name: string, args?: Record<string, unknown>) => Promise<T>
+/** The one method a report needs; called on its transport, never detached. */
+export type HostTurnReportTransport = Pick<Transport, "call">
 
 /**
- * Fire-and-forget: a metric never blocks or fails a turn. The transport is
- * loaded on first use, as the HostState service loads it.
+ * A deterministic UUID (RFC 9562 version 8) for a report identity: the first
+ * 122 bits of its SHA-256 with the version and variant bits set. The identity
+ * itself never leaves the brain.
  */
-export function reportHostTurn(report: HostTurnReport, call?: CommandCall): void {
-  void Promise.resolve()
-    .then(async () => call ?? (await import("@/lib/tauri")).transport.call)
-    .then((send) => send("host_turn_observe", { report }))
-    .catch(() => undefined)
+export function hostTurnReportId(identity: string): string {
+  const bytes = sha256(utf8ToBytes(`cognia.host-turn-report\u001f${identity}`)).slice(0, 16)
+  bytes[6] = (bytes[6] & 0x0f) | 0x80
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  let hex = ""
+  for (const byte of bytes) hex += byte.toString(16).padStart(2, "0")
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+/**
+ * The transport of the Host this brain runs for. A headless brain's process
+ * transport is its Host's service plane. A desktop brain is its own machine's
+ * Host, but its process transport follows a selected remote Host and refuses
+ * service-only commands while one is selected, so it reports over local IPC.
+ */
+async function brainHostTransport(): Promise<HostTurnReportTransport> {
+  const [{ isTauri }, instance] = await Promise.all([
+    import("@/lib/platform/detect"),
+    import("@/lib/tauri/transport-instance"),
+  ])
+  return isTauri() ? instance.localTransport : instance.transport
+}
+
+const FAILURE_LOG_INTERVAL_MS = 60_000
+const failureLog = new Map<string, { loggedAt: number; suppressed: number }>()
+
+/** A lost report is said, once a minute per reason, and never thrown. */
+function noteReportFailure(error: unknown): void {
+  const code =
+    error && typeof error === "object" && typeof (error as { code?: unknown }).code === "string"
+      ? (error as { code: string }).code
+      : undefined
+  const message = error instanceof Error ? error.message : String(error)
+  const reason = code ?? message
+  const at = Date.now()
+  const seen = failureLog.get(reason)
+  if (seen && at - seen.loggedAt < FAILURE_LOG_INTERVAL_MS) {
+    seen.suppressed += 1
+    return
+  }
+  if (!seen && failureLog.size >= 32) failureLog.delete(failureLog.keys().next().value as string)
+  loggers.sync.warn("[host-turn] a turn report did not reach the Host; its turn is not counted", {
+    reason,
+    ...(seen?.suppressed ? { alsoLostSinceLastLog: seen.suppressed } : {}),
+  })
+  failureLog.set(reason, { loggedAt: at, suppressed: 0 })
+}
+
+/**
+ * Fire-and-forget: a metric never blocks or fails a turn. The report's id is
+ * its idempotency key, so a transport retry is still counted once.
+ */
+export function reportHostTurn(
+  report: HostTurnReport,
+  transport?: HostTurnReportTransport
+): Promise<void> {
+  return Promise.resolve()
+    .then(async () => transport ?? (await brainHostTransport()))
+    .then((target) =>
+      target.call("host_turn_observe", { report }, { idempotencyKey: report.reportId })
+    )
+    .then(
+      () => undefined,
+      (error: unknown) => noteReportFailure(error)
+    )
+}
+
+export function __resetHostTurnReportFailuresForTesting(): void {
+  failureLog.clear()
 }
 
 const turnKey = (sessionId: string, turnId: string) => `${sessionId}\u001f${turnId}`
@@ -117,15 +229,21 @@ function boundedSet(limit: number) {
   return {
     has: (key: string) => entries.has(key),
     add(key: string) {
+      entries.delete(key)
       entries.add(key)
       if (entries.size > limit) entries.delete(entries.values().next().value as string)
     },
+    delete: (key: string) => entries.delete(key),
   }
 }
 
 export function createHostTurnObserver(options: HostTurnObserverOptions = {}): HostTurnObserver {
   const now = options.now ?? (() => performance.now())
-  const report = options.report ?? ((value: HostTurnReport) => reportHostTurn(value))
+  const report =
+    options.report ??
+    ((value: HostTurnReport) => {
+      void reportHostTurn(value)
+    })
   const limit = options.maxTracked ?? MAX_TRACKED_HOST_TURNS
   /** By action id, in the order they were first seen. */
   const sends = new Map<string, TrackedSend>()
@@ -150,28 +268,78 @@ export function createHostTurnObserver(options: HostTurnObserverOptions = {}): H
     return undefined
   }
 
+  /** An unbound send that named `turnId` as the turn it will run as. */
+  const sendExpecting = (sessionId: string, turnId: string): TrackedSend | undefined => {
+    for (const send of sends.values()) {
+      if (send.sessionId === sessionId && send.turnId === undefined) {
+        if (send.expectedTurnId === turnId) return send
+      }
+    }
+    return undefined
+  }
+
+  /** By order: the oldest send already handed to its runtime that named no turn. */
+  const sendByOrder = (sessionId: string): TrackedSend | undefined => {
+    for (const send of sends.values()) {
+      if (
+        send.sessionId === sessionId &&
+        send.turnId === undefined &&
+        send.expectedTurnId === undefined &&
+        send.sent === true &&
+        send.admittedAt !== undefined
+      ) {
+        return send
+      }
+    }
+    return undefined
+  }
+
+  const announce = (actionId: string, dispatch: HostTurnDispatch, sent: boolean) => {
+    const send = sends.get(actionId)
+    if (!send) return
+    send.rail = dispatch.rail
+    if (sent) send.sent = true
+    if (dispatch.turnId && send.turnId === undefined) send.expectedTurnId = dispatch.turnId
+  }
+
   const finish = (
     send: TrackedSend | undefined,
     outcome: HostTurnOutcome,
-    failure: TurnFailureSource | undefined
+    failure: TurnFailureSource | undefined,
+    identity: string
   ) => {
     const settledAt = now()
     const phases: HostTurnPhases = {}
     if (send) {
+      // The instants in their order, none before the one it follows, so the
+      // phases add up and keep that order however the events arrived (the
+      // Host refuses a report whose phases contradict each other).
+      let floor = -Infinity
+      const inOrder = (at: number | undefined) => {
+        if (at === undefined) return undefined
+        floor = Math.max(floor, at)
+        return floor
+      }
+      const accepted = inOrder(send.acceptedAt)
+      const admitted = inOrder(send.admittedAt)
+      const dispatched = inOrder(send.dispatchedAt)
+      const firstText = inOrder(send.firstTextAt)
+      const settled = inOrder(settledAt)
       const span = (from?: number, to?: number) =>
-        from === undefined || to === undefined ? undefined : Math.max(0, to - from)
+        from === undefined || to === undefined ? undefined : to - from
       const entries: Array<[keyof HostTurnPhases, number | undefined]> = [
-        ["acceptedToAdmittedMs", span(send.acceptedAt, send.admittedAt)],
-        ["admittedToDispatchedMs", span(send.admittedAt, send.dispatchedAt)],
-        ["acceptedToDispatchedMs", span(send.acceptedAt, send.dispatchedAt)],
-        ["acceptedToFirstTextMs", span(send.acceptedAt, send.firstTextAt)],
-        ["acceptedToSettledMs", span(send.acceptedAt, settledAt)],
+        ["acceptedToAdmittedMs", span(accepted, admitted)],
+        ["admittedToDispatchedMs", span(admitted, dispatched)],
+        ["acceptedToDispatchedMs", span(accepted, dispatched)],
+        ["acceptedToFirstTextMs", span(accepted, firstText)],
+        ["acceptedToSettledMs", span(accepted, settled)],
       ]
       for (const [name, value] of entries) if (value !== undefined) phases[name] = value
       sends.delete(send.actionId)
       reported.add(send.actionId)
     }
     report({
+      reportId: hostTurnReportId(identity),
       rail: send?.rail ?? "other",
       outcome,
       ...(outcome === "failed"
@@ -193,49 +361,68 @@ export function createHostTurnObserver(options: HostTurnObserverOptions = {}): H
     },
 
     dispatching(actionId, dispatch) {
-      const send = sends.get(actionId)
-      if (!send) return
-      send.rail = dispatch.rail
-      if (dispatch.turnId && send.turnId === undefined) send.expectedTurnId = dispatch.turnId
+      announce(actionId, dispatch, false)
+    },
+
+    sending(actionId, dispatch) {
+      announce(actionId, dispatch, true)
     },
 
     started(sessionId, turnId) {
-      if (reported.has(turnKey(sessionId, turnId)) || sendOfTurn(sessionId, turnId)) return
-      let bound: TrackedSend | undefined
-      for (const send of sends.values()) {
-        if (send.sessionId !== sessionId || send.turnId !== undefined) continue
-        if (send.expectedTurnId === turnId) {
-          bound = send
-          break
-        }
-        // By order: the oldest dispatched send that named no other turn.
-        if (!bound && send.admittedAt !== undefined && send.expectedTurnId === undefined) {
-          bound = send
-        }
+      const key = turnKey(sessionId, turnId)
+      const at = now()
+      const own = sendOfTurn(sessionId, turnId)
+      if (own) {
+        // Its first text arrived first: the turn was running by then.
+        if (own.dispatchedAt === undefined) own.dispatchedAt = Math.min(at, own.firstTextAt ?? at)
+        return
       }
+      const expecting = sendExpecting(sessionId, turnId)
+      if (reported.has(key)) {
+        // A late start of a turn already settled says nothing new, unless a
+        // send names this turn id: then it is that turn started again.
+        if (!expecting) return
+        reported.delete(key)
+      }
+      const bound = expecting ?? sendByOrder(sessionId)
       if (!bound) return
       bound.turnId = turnId
-      bound.dispatchedAt = now()
+      bound.dispatchedAt = at
     },
 
     text(sessionId, turnId) {
-      const send = sendOfTurn(sessionId, turnId)
+      let send = sendOfTurn(sessionId, turnId)
+      if (!send && !reported.has(turnKey(sessionId, turnId))) {
+        // The start may arrive after the text; a send that named the turn
+        // is still its send.
+        send = sendExpecting(sessionId, turnId)
+        if (send) send.turnId = turnId
+      }
       if (send && send.firstTextAt === undefined) send.firstTextAt = now()
     },
 
-    settled(sessionId, turnId, outcome, failure) {
+    settled(sessionId, turnId, outcome, failure, identity) {
       const key = turnKey(sessionId, turnId)
       if (reported.has(key)) return
       reported.add(key)
-      finish(sendOfTurn(sessionId, turnId), outcome, failure)
+      // A turn that settles without a start (refused before it ran) still
+      // ends the send that named it.
+      finish(
+        sendOfTurn(sessionId, turnId) ?? sendExpecting(sessionId, turnId),
+        outcome,
+        failure,
+        identity
+      )
     },
 
-    sendEnded(actionId, failure) {
+    sendEnded(actionId, failure, identity) {
       if (reported.has(actionId)) return
       const send = sends.get(actionId)
-      if (send?.turnId) reported.add(turnKey(send.sessionId, send.turnId))
+      // Its turn started: that turn's own terminal state is the outcome.
+      if (send?.turnId !== undefined) return
+      if (send?.expectedTurnId) reported.add(turnKey(send.sessionId, send.expectedTurnId))
       if (!send) reported.add(actionId)
-      finish(send, "failed", failure)
+      finish(send, "failed", failure, identity)
     },
 
     tracked() {

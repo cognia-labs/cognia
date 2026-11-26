@@ -106979,9 +106979,13 @@ paths:
                 report:
                   type: object
                   required:
+                    - reportId
                     - rail
                     - outcome
                   properties:
+                    reportId:
+                      type: string
+                      format: uuid
                     rail:
                       enum:
                         - builtin

@@ -18,7 +18,7 @@ use super::{
 pub const CONTRACT_VERSION: u32 = 4;
 
 /// The sha256 of the Headless command catalog rendered from this contract.
-pub const CATALOG_HASH: &str = "6a7aaf0d5306ee014e1a4a144cc664c13640ba62907c416b326b4d0635fc3a44";
+pub const CATALOG_HASH: &str = "b1d3c81330ce0de212aadc1f0c9240023ec2d432182d73538c2fb4927ce784bc";
 
 /// Every command in the contract, in contract order.
 #[rustfmt::skip]
