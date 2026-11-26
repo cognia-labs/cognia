@@ -142,11 +142,11 @@ const forwarded = await forwardPlatformLoggingEntries(
 
 ## otlp-http
 
-`otlp-http-transport.ts` —— 一个面向 **agent-trace span**（而非通用日志）的 OTLP/HTTP **JSON** 导出器。`name = "agent-trace-otlp"`，默认关闭。它抽取那些条目携带 `data.kind === AGENT_TRACE_SPAN_KIND` 的 span，批处理（`bufferSize` 32），并经 `spansToOtlp`（见 [agent-trace](./agent-trace)）POST 到一个已配置的 `/v1/traces` 端点。重试分类是 HTTP 感知的 —— 4xx（除 408/429）不可重试；5xx/超时以 `delay = min(30s, retryBaseMs * 2^attempt)` 重试。当没有端点或存在 `lastError` 时健康为 `degraded`，否则为 `healthy`（绝不为 `offline`）。内容捕获经 `hasNoLeakingPii` 做 PII 门控。`grafanaCloudHeaders` 为 Grafana Cloud / Tempo / Honeycomb / Datadog OTLP 构建 `Authorization: Basic …`。
+`otlp-http-transport.ts` —— 一个面向 **agent-trace span**（而非通用日志）的 OTLP/HTTP **JSON** 导出器。`name = "agent-trace-otlp"`，默认关闭。它抽取那些条目携带 `data.kind === AGENT_TRACE_SPAN_KIND` 的 span，批处理（`bufferSize` 32），并经 `spansToOtlp`（见 [agent-trace](./agent-trace)）POST 到一个已配置的 `/v1/traces` 端点。远端 span 只含元数据：错误信息、agent 名称、hand-off 原因以及除 `latencyKnown` 外的全部 metadata 都会丢弃；span 事件中只有路由决策（`routing.plan`、`routing.attempt`、`routing.commit`、`routing.fallback`，各自带白名单内的 ID、代码与计数）会发送。重试分类是 HTTP 感知的 —— 4xx（除 408/429）不可重试；5xx/超时以 `delay = min(30s, retryBaseMs * 2^attempt)` 重试。当没有端点或存在 `lastError` 时健康为 `degraded`，否则为 `healthy`（绝不为 `offline`）。内容捕获经 `hasNoLeakingPii` 做 PII 门控。`grafanaCloudHeaders` 为 Grafana Cloud / Tempo / Honeycomb / Datadog OTLP 构建 `Authorization: Basic …`。
 
 ### PostHog 目的地
 
-同一个 OTLP transport 类可注册为 `agent-trace-posthog-managed` 与 `agent-trace-posthog-byo`。这些实例始终禁用内容采集，固定使用 `/i/v0/ai/otel`，在 Tauri 中通过 Rust 类型化凭据 seam 注入公开项目 token，并为每个 span 打上 `posthog.distinct_id`，使渲染端 span 与 sidecar `enrichSpan` 标注的 span 归属同一个 person。Sidecar 在单一 `NodeSDK` 下，为每个通用 OTLP 或 PostHog 目的地创建独立 `BatchSpanProcessor`。
+同一个 OTLP transport 类可注册为 `agent-trace-posthog-managed` 与 `agent-trace-posthog-byo`。这些实例始终禁用内容采集，固定使用 `/i/v0/ai/otel`，在 Tauri 中通过 Rust 类型化凭据 seam 注入公开项目 token，并为每个 span 打上 `posthog.distinct_id`，使渲染端 span 与 sidecar `enrichSpan` 标注的 span 归属同一个 person。Sidecar 在单一 `NodeSDK` 下，为每个通用 OTLP 或 PostHog 目的地创建独立 `BatchSpanProcessor`。Sidecar 的每个目的地（通用 OTLP、PostHog、Langfuse）都经 `otlp-exporter.ts` 导出：OpenTelemetry 的 `OTLPExporterBase` 与网络导出委托，传输层是可中断的 `fetch`。关闭某个目的地会中断其在途请求和待重试的请求，因此 `telemetry_applied` 回执之后不会再发出任何数据。`2xx` 响应若拒收了部分 span（`partialSuccess`）或返回 HTML，都计为未送达；sidecar 以 `warn` 日志帧把这类问题报告给 Host（首次立即报告，之后按分钟汇总）。
 
 产品分析不进入日志管道：`track-event.ts` 只有在通过行为授权、分类、采样、标量和 PII 闸门后，才把结构化事件 envelope fan-out 到 OTLP Logs 与 `posthog-product.ts`。`posthog-product.ts` 直接使用 PostHog 批量采集 API —— `POST {host}/batch/`，body 为 `{ api_key, sent_at, batch }` ——而不内嵌 `posthog-js`：浏览器 SDK 会从渲染进程自行发起连接，而桌面端 `connect-src` 策略不允许任何此类连接。批量请求在 Tauri 上经 `telemetry_otlp_export` 发出，其他壳走 `fetch`；累积 20 条或 2 秒后发送。配置未变化的目的地在设置保存时复用同一个 exporter，因此重新应用设置不会丢掉待发批次。
 
@@ -154,11 +154,15 @@ const forwarded = await forwardPlatformLoggingEntries(
 
 `langfuse-transport.ts` 只接受已完成的 `AgentTraceSpan` envelope；普通应用日志与 metrics 会被忽略。它清洗并批量提交 `AgentTraceBatchV1` 到窄 Host ingest command。Host 根据认证账户解析只写的 BYO credential，再次校验 schema、PII、授权、速率与大小限制，按 span ID 去重，并固定导出到 `/api/public/otel/v1/traces`，Langfuse ingestion version 为 4。
 
+每个 transport 只对应一个目的地和一套内容策略。修改 base URL、public key、environment 或内容授权时会替换 transport 并丢弃其队列；关闭 Langfuse 同样丢弃队列，不会冲刷。每个批次都标明它采集时的目的地（`destination: { baseUrl, publicKey }`），与 Host 当前凭据不符时 Host 返回 `409`，因此为一个项目积压的队列不会进入下一个项目。Host 把仍在发送中的 span ID 与 Langfuse 已确认的 span ID 分开记录：并发的重复请求得到可重试的 `503`，而不是“已接受”。`2xx` 响应中若 `partialSuccess` 拒收了部分 span，`acceptedSpans` 会相应减少，渲染端将差额计为 `partially-rejected`。请求超时或队列被丢弃时，渲染端会放弃尚未返回的 Host 调用。
+
 Sidecar 的共享 `NodeSDK` 同时挂载官方 Langfuse processor，生成 AI SDK 7 的 generation/tool 子 observation；通用 OTLP 与 PostHog 仍是独立 processor。Renderer 根节点保留稳定的 `chat.turn`、`agent.run`、`workflow.run` 名称；重复的手写 provider/tool 子节点只在远程目的地过滤。模型内容与工具内容分别授权、默认关闭，并都经过有界字段级过滤与 Host PII gate。
 
 ## agent-trace
 
-`agent-trace-transport.ts` —— span 持久化 sink。它检测 span 形状的条目（`data.kind === AGENT_TRACE_SPAN_KIND`），清洗预览，缓冲（32），并经 `bulkInsertSpans` 把内嵌的 `AgentTraceSpan` 行写入 Dexie 的 `agentTraces` 表，带保留裁剪（`pruneOlderThan`，默认 7 天）。健康是二态的：若有 `lastError` 则 `degraded`，否则 `healthy`。这是 [追踪仪表盘](./tracing-dashboard) 和日志面板追踪通道的写入侧。隐私：`captureContent: false` 默认会剥离 `inputPreview`/`outputPreview`；开启时，预览被截断到 `maxPreviewBytes` 并经 `hasNoLeakingPii` 门控。
+`agent-trace-transport.ts` —— span 持久化 sink。它检测 span 形状的条目（`data.kind === AGENT_TRACE_SPAN_KIND`），清洗预览，缓冲（32），并经 `bulkInsertSpans` 把内嵌的 `AgentTraceSpan` 行写入 Dexie 的 `agentTraces` 表，带保留裁剪（`pruneOlderThan`，默认 7 天）。健康是二态的：若有 `lastError` 则 `degraded`，否则 `healthy`。这是 [追踪仪表盘](./tracing-dashboard) 和日志面板追踪通道的写入侧。隐私：每个 span 在进入缓冲前都经过共享的内容契约（`@cognia/agent-trace/content-projection`）。事件属性和 metadata 只保留数字、布尔值和不含空白、路径、URL 或 PII 的短 ASCII token，且限制嵌套深度；错误信息和 hand-off 原因只有通过 `hasNoLeakingPii` 后才保留，并截断到 1024 个字符。`captureContent: false` 默认还会剥离 `inputPreview`/`outputPreview`；开启时，预览被截断到 `maxPreviewBytes` 并经 `hasNoLeakingPii` 门控。CLI 的 `trace/export`、`trace/subscribe` 和渲染端的手动 JSON/OTLP 导出使用同一契约。
+
+span 只会送到 span sink（agent-trace、Agent OTLP / Langfuse / PostHog AI 导出器和在线评估）。普通日志 transport（console、`cognia-logs`、native、breadcrumb、spool、远端日志和 OTLP Logs）不会收到 span：普通日志的同意不等于 trace 的同意，日志面板的 trace 行直接读取 `agentTraces`。
 
 ## 健康模型 —— 一览
 

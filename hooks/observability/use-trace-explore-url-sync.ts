@@ -5,12 +5,13 @@
  *
  *   tspan   the span open in the detail pane   (observability store)
  *   tq      the trace-list search              (observability store)
+ *   tfail   only the failed agent turns        (observability store)
  *   terr    errors-only                        (log workspace store, via props)
  *
  * Same contract as `useObservabilityUrlSync` for the view controls — a link
  * wins at mount and on any in-app navigation that changed these params, every
  * change is mirrored back with `history.replaceState`, and both directions
- * compare a fingerprint of only these three keys so foreign writes (the shell's
+ * compare a fingerprint of only these keys so foreign writes (the shell's
  * `traceId` / `tview`, the Logs panel's params, the controls sync's `trange`)
  * can neither loop nor clobber.
  *
@@ -52,6 +53,7 @@ export function useTraceExploreUrlSync({
 }: UseTraceExploreUrlSyncOptions): void {
   const query = useObservabilityStore((s) => s.exploreQuery)
   const spanId = useObservabilityStore((s) => s.exploreSpanId)
+  const failedTurns = useObservabilityStore((s) => s.exploreFailedTurns)
 
   const searchParams = useSearchParams()
   const navigationKey = searchParams?.toString() ?? null
@@ -74,6 +76,7 @@ export function useTraceExploreUrlSync({
         spanId: s.exploreSpanId,
         query: s.exploreQuery,
         errorsOnly: latest.current.errorsOnly,
+        failedTurns: s.exploreFailedTurns,
       })
     )
     lastSignature.current = ownedParamsSignature(next, TRACE_EXPLORE_PARAMS)
@@ -95,6 +98,7 @@ export function useTraceExploreUrlSync({
     // that, a navigation that removed a key meant to clear it.
     if (decoded.spanId !== null || !first) store.setExploreSpanId(decoded.spanId)
     if (decoded.query !== "" || !first) store.setExploreQuery(decoded.query)
+    if (decoded.failedTurns || !first) store.setExploreFailedTurns(decoded.failedTurns)
     if (decoded.errorsOnly !== null && decoded.errorsOnly !== latest.current.errorsOnly) {
       latest.current = { ...latest.current, errorsOnly: decoded.errorsOnly }
       latest.current.onErrorsOnlyChange(decoded.errorsOnly)
@@ -105,11 +109,11 @@ export function useTraceExploreUrlSync({
     writeUrl.current()
   }, [navigationKey])
 
-  // state → URL (span / errors-only immediately, search debounced).
+  // state → URL (span / errors-only / failed turns immediately, search debounced).
   useEffect(() => {
     if (lastSignature.current === null) return
     writeUrl.current()
-  }, [spanId, errorsOnly])
+  }, [spanId, errorsOnly, failedTurns])
 
   useEffect(() => {
     if (lastSignature.current === null) return

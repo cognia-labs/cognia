@@ -1,5 +1,5 @@
 import type { AgentTraceSpan } from "./types"
-import { accountingContributions } from "./accounting"
+import { accountingContributions, accountingSpans, isAccountingProjection } from "./accounting"
 
 const usage = (inputTokens: number) => ({
   inputTokens,
@@ -135,4 +135,47 @@ it("does not erase cyclic aggregate/mirror bills or unrelated squad roots", () =
       span("b", { costUsdEstimate: 2, metadata: { role: "squad-run" } }),
     ]).cost
   ).toBe(3)
+})
+
+// Audit A10: a projection is only correct over the set it was computed from.
+// Re-attributing a subset of projections — the spans a filter kept — counted a
+// mirror whose owner was cut away, and subtracted a partial aggregate's
+// children a second time.
+describe("accountingSpans is idempotent over its own projections", () => {
+  const root = span("root", { usage: usage(100), costUsdEstimate: 0.5 })
+  const mirror = span("mirror", {
+    parentSpanId: "root",
+    operationName: "chat",
+    usage: usage(100),
+    costUsdEstimate: 0.5,
+    metadata: { accountingParentSpanId: "root" },
+  })
+  const cost = (spans: AgentTraceSpan[]) =>
+    spans.reduce((sum, row) => sum + (row.costUsdEstimate ?? 0), 0)
+
+  it("keeps a projected mirror at zero once its owner is filtered away", () => {
+    const projected = accountingSpans([root, mirror])
+    expect(projected.every(isAccountingProjection)).toBe(true)
+    const mirrorOnly = projected.filter((row) => row.spanId === "mirror")
+    expect(cost(accountingSpans(mirrorOnly))).toBe(0)
+    // Raw, the same subset is an unowned measurement and counts in full.
+    expect(cost(accountingSpans([mirror]))).toBe(0.5)
+  })
+
+  it("passes a partial aggregate's residual through instead of subtracting again", () => {
+    const aggregate = span("agg", {
+      costUsdEstimate: 3,
+      metadata: { role: "squad-run", costKnown: false },
+    })
+    const child = span("child", { parentSpanId: "agg", costUsdEstimate: 1 })
+    const once = accountingSpans([aggregate, child])
+    const twice = accountingSpans(once)
+    expect(twice.map((row) => row.costUsdEstimate)).toEqual(once.map((row) => row.costUsdEstimate))
+    expect(cost(twice)).toBe(cost(once))
+  })
+
+  it("still folds raw duplicates of one span into one row, in first-seen order", () => {
+    const projected = accountingSpans([root, mirror, { ...root }])
+    expect(projected.map((row) => row.spanId)).toEqual(["root", "mirror"])
+  })
 })

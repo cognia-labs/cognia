@@ -96,20 +96,40 @@ export function makeTrajectoryScorer(options: TrajectoryScorerOptions = {}): Sco
       }
 
       let argsMatch = true
+      let argsUnknown = false
       if (argMatch && namesMatch) {
         const expectedArgs = evalCase.reference?.expectedToolArgs ?? {}
         for (const toolName of Object.keys(expectedArgs)) {
           const want = expectedArgs[toolName]
           const wantKeys = Object.keys(want)
-          const ok = sample.toolCalls.some(
-            (c) =>
-              c.name === toolName &&
-              wantKeys.every((k) => stableStringify(want[k]) === stableStringify(c.args[k]))
+          const calls = sample.toolCalls.filter((c) => c.name === toolName)
+          // `EvalToolCall.args` is `{}` when the arguments were not recorded:
+          // unknown, not a mismatch (audit A13). Compare the recorded calls.
+          const known = calls.filter((c) => Object.keys(c.args).length > 0)
+          const ok = known.some((c) =>
+            wantKeys.every((k) => stableStringify(want[k]) === stableStringify(c.args[k]))
           )
-          if (!ok) {
-            argsMatch = false
-            break
+          if (ok) continue
+          if (wantKeys.length > 0 && known.length < calls.length) {
+            argsUnknown = true
+            continue
           }
+          argsMatch = false
+          break
+        }
+      }
+
+      // The names matched, no recorded call contradicts the reference, and the
+      // arguments that would decide it were never recorded: nothing to grade.
+      if (namesMatch && argsMatch && argsUnknown) {
+        return {
+          scorerId: `trajectory-${mode}`,
+          dimension: "tool-use",
+          status: "not-applicable",
+          value: 0,
+          passed: false,
+          error: "not-applicable: tool arguments were not recorded",
+          metadata: { mode, namesMatch, argsUnknown },
         }
       }
 

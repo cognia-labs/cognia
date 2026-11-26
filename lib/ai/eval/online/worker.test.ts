@@ -1,11 +1,14 @@
 import { builtInEvaluatorVersionId, type OnlineEvalPolicyV1 } from "@cognia/eval-core"
 import type { AgentTraceSpan } from "@/types/agent-trace/span"
-import type { EvalOnlineQueueRow } from "@/lib/db/eval-online-types"
-import type { EvalObservationV1, JudgeSamplingDecision } from "@cognia/eval-core"
+import type { EvalOnlineQueueRow, OnlineEvalSkipReason } from "@/lib/db/eval-online-types"
+import type { EvalObservationV1 } from "@cognia/eval-core"
 import type { EvalOnlineBudgetRow } from "@/lib/db/eval-online-types"
 import {
   drainOnlineEvalQueue,
   JUDGE_COST_ESTIMATE_USD,
+  ONLINE_EVAL_READINESS_WAIT_MS,
+  ONLINE_EVAL_RETRY_MS,
+  traceReadiness,
   type OnlineEvalWorkerDependencies,
 } from "./worker"
 
@@ -94,11 +97,12 @@ function harness(overrides: Partial<OnlineEvalWorkerDependencies> = {}) {
     ) => undefined
   )
   const skip = jest.fn(
-    async (_id: string, _reason: JudgeSamplingDecision, _now?: number) => undefined
+    async (_id: string, _reason: OnlineEvalSkipReason, _now?: number) => undefined
   )
+  const defer = jest.fn(async (_id: string, _retryAt: number, _now?: number) => undefined)
   const writeObservations = jest.fn(async (_rows: readonly EvalObservationV1[]) => undefined)
   const reserve = jest.fn(
-    async (_policyId: string, _amount: number, _cap: number, _now?: number) => true
+    async (_policyId: string, _amount: number, _cap: number, _now?: number, _rowId?: string) => true
   )
   const settle = jest.fn(
     async (
@@ -106,7 +110,9 @@ function harness(overrides: Partial<OnlineEvalWorkerDependencies> = {}) {
       _reserved: number,
       _actual: number,
       _judged: boolean,
-      _now?: number
+      _reservedAt: number,
+      _now?: number,
+      _rowId?: string
     ) => undefined
   )
   const budget = jest.fn(async (_policyId: string, _now?: number) => ledger())
@@ -117,6 +123,7 @@ function harness(overrides: Partial<OnlineEvalWorkerDependencies> = {}) {
     loadSpans: async () => [span()],
     writeObservations,
     setState,
+    defer,
     skip,
     reserve,
     settle,
@@ -125,7 +132,7 @@ function harness(overrides: Partial<OnlineEvalWorkerDependencies> = {}) {
     newId: (parts: string) => `obs_${parts}`,
     ...overrides,
   }
-  return { deps, setState, skip, writeObservations, reserve, settle, budget }
+  return { deps, setState, defer, skip, writeObservations, reserve, settle, budget }
 }
 
 describe("drainOnlineEvalQueue", () => {
@@ -186,6 +193,49 @@ describe("drainOnlineEvalQueue", () => {
     expect(setState.mock.calls.some((call) => "attempts" in (call[2] ?? {}))).toBe(false)
   })
 
+  // Audit A12: a row was scored over whatever the table held when the worker
+  // came by — a pending root with no tools, or nothing at all — and settled
+  // `done` for good.
+  describe("trace readiness", () => {
+    it("reads a trace as missing, unsettled or ready", () => {
+      expect(traceReadiness([])).toBe("missing")
+      expect(traceReadiness([span({ parentSpanId: "elsewhere" })])).toBe("missing")
+      expect(traceReadiness([span({ status: "pending" })])).toBe("unsettled")
+      expect(
+        traceReadiness([span(), span({ id: "c", parentSpanId: "root", status: "pending" })])
+      ).toBe("unsettled")
+      expect(
+        traceReadiness([span(), span({ id: "c", parentSpanId: "root", status: "incomplete" })])
+      ).toBe("ready")
+    })
+
+    it("defers a trace that is not evaluable yet instead of settling it", async () => {
+      const { deps, defer, setState, writeObservations } = harness({
+        loadSpans: async () => [span(), span({ id: "c", parentSpanId: "root", status: "pending" })],
+      })
+      const result = await drainOnlineEvalQueue(20, deps)
+      expect(result).toMatchObject({ deferred: 1, evaluated: 0 })
+      expect(defer).toHaveBeenCalledWith("q1", 1_000 + ONLINE_EVAL_RETRY_MS, 1_000)
+      expect(setState).not.toHaveBeenCalled()
+      expect(writeObservations).not.toHaveBeenCalled()
+    })
+
+    it("settles a trace that never became evaluable as skipped, with the reason", async () => {
+      const late = ONLINE_EVAL_READINESS_WAIT_MS + 1
+      const missing = harness({ loadSpans: async () => [], now: () => late })
+      expect(await drainOnlineEvalQueue(20, missing.deps)).toMatchObject({ skipped: 1 })
+      expect(missing.skip).toHaveBeenCalledWith("q1", "skipped-trace-missing", late)
+
+      const unsettled = harness({
+        loadSpans: async () => [span({ status: "pending" })],
+        now: () => late,
+      })
+      await drainOnlineEvalQueue(20, unsettled.deps)
+      expect(unsettled.skip).toHaveBeenCalledWith("q1", "skipped-trace-incomplete", late)
+      expect(unsettled.setState).not.toHaveBeenCalled()
+    })
+  })
+
   describe("judge leg", () => {
     const judging = (overrides: Partial<OnlineEvalPolicyV1> = {}) =>
       policy({ judgeEvaluatorVersionIds: ["rubric@1"], ...overrides })
@@ -201,10 +251,39 @@ describe("drainOnlineEvalQueue", () => {
     it("charges the estimate against the cap before running, and releases it after", async () => {
       const { deps, reserve, settle } = harness({ policies: () => [judging()] })
       await drainOnlineEvalQueue(20, deps)
-      expect(reserve).toHaveBeenCalledWith("p1", JUDGE_COST_ESTIMATE_USD, 5, 1_000)
+      expect(reserve).toHaveBeenCalledWith("p1", JUDGE_COST_ESTIMATE_USD, 5, 1_000, "q1")
       // Released with zero spend — the rubric call itself is not implemented
       // yet, and leaking the reservation would silently shrink the cap.
-      expect(settle).toHaveBeenCalledWith("p1", JUDGE_COST_ESTIMATE_USD, 0, false, 1_000)
+      expect(settle).toHaveBeenCalledWith(
+        "p1",
+        JUDGE_COST_ESTIMATE_USD,
+        0,
+        false,
+        1_000,
+        1_000,
+        "q1"
+      )
+    })
+
+    // Audit A14: the settle read the clock again, so a call that straddled
+    // UTC midnight released the reservation on the next day's row and left
+    // yesterday's reserved for good.
+    it("settles the reservation on the instant it was taken, across midnight", async () => {
+      const beforeMidnight = Date.parse("2026-11-23T23:59:59.999Z")
+      let calls = 0
+      const { deps, reserve, settle } = harness({
+        policies: () => [judging()],
+        // Every read is 1 ms later; the fourth (the reservation) lands on the
+        // last millisecond of the day, so the call ends after midnight.
+        now: () => beforeMidnight - 3 + calls++,
+      })
+      await drainOnlineEvalQueue(20, deps)
+      const reservedAt = reserve.mock.calls[0][3]!
+      const settledAt = settle.mock.calls[0][5]!
+      expect(new Date(reservedAt).toISOString().slice(0, 10)).toBe("2026-11-23")
+      expect(new Date(settledAt).toISOString().slice(0, 10)).toBe("2026-11-24")
+      expect(settle.mock.calls[0][4]).toBe(reservedAt)
+      expect(settle.mock.calls[0][6]).toBe("q1")
     })
 
     it("says the rubric is unimplemented rather than reusing 'no judge'", async () => {

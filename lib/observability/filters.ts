@@ -113,22 +113,26 @@ function matches<T extends string>(selected: T[] | undefined, value: T | undefin
   return selected.includes(value)
 }
 
+/** One span against all active dimensions (AND across dims, OR within a dim). */
+export function spanMatchesFilters(s: AgentTraceSpan, f: TraceFilters): boolean {
+  return (
+    matches(f.model, modelKeyOf(s)) &&
+    matches(f.surface, s.surface) &&
+    matches(f.operation, s.operationName) &&
+    matches(f.tool, s.toolName) &&
+    matches(f.session, s.sessionId) &&
+    // Same resolution as the breakdown dimension: the raw provider id when
+    // the emitter kept one, else the OTel vendor name.
+    matches(
+      f.provider,
+      typeof s.metadata?.providerId === "string" ? s.metadata.providerId : s.providerName
+    ) &&
+    matches(f.project, s.projectId)
+  )
+}
+
 /** Apply all active filter dimensions (AND across dims, OR within a dim). */
 export function applyFilters(spans: AgentTraceSpan[], f: TraceFilters): AgentTraceSpan[] {
   if (isFilterEmpty(f)) return spans
-  return spans.filter(
-    (s) =>
-      matches(f.model, modelKeyOf(s)) &&
-      matches(f.surface, s.surface) &&
-      matches(f.operation, s.operationName) &&
-      matches(f.tool, s.toolName) &&
-      matches(f.session, s.sessionId) &&
-      // Same resolution as the breakdown dimension: the raw provider id when
-      // the emitter kept one, else the OTel vendor name.
-      matches(
-        f.provider,
-        typeof s.metadata?.providerId === "string" ? s.metadata.providerId : s.providerName
-      ) &&
-      matches(f.project, s.projectId)
-  )
+  return spans.filter((s) => spanMatchesFilters(s, f))
 }

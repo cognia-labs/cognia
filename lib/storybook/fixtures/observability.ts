@@ -164,6 +164,7 @@ export function buildSeries(
 ): ObservabilitySeries {
   const bucketMs = pickBucketMs(range)
   return {
+    range,
     bucketMs,
     cost: costSeries(spans, range, bucketMs),
     tokens: tokenSeries(spans, range, bucketMs),

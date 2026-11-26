@@ -305,17 +305,21 @@ describe("LogsTransportsPanel", () => {
     expect(screen.getByText(/require the secure desktop Host/i)).toBeVisible()
   })
 
-  it("edits the agent-trace capture and retention settings", async () => {
+  it("edits the agent-trace capture setting", async () => {
     const user = userEvent.setup()
     render(<Harness />)
 
     await user.click(screen.getByTestId("agent-trace-capture-content-switch"))
     expect(draft.transports.agentTraceConfig.captureContent).toBe(true)
+  })
 
-    const retention = screen.getByTestId("agent-trace-retention-slider")
-    within(retention).getByRole("slider").focus()
-    await userEvent.keyboard("{ArrowRight}")
-    expect(draft.transports.agentTraceConfig.retentionDays).toBe(8)
+  // Audit A15: the trace store has ONE retention rule (Settings → Data). A
+  // second slider here pruned past "keep forever" on its own schedule.
+  it("offers no second retention window for the trace store, only a pointer to Data", () => {
+    render(<Harness />)
+    expect(screen.queryByTestId("agent-trace-retention-slider")).not.toBeInTheDocument()
+    expect(screen.getByTestId("agent-trace-retention-note")).toBeInTheDocument()
+    expect(draft.transports.agentTraceConfig).not.toHaveProperty("retentionDays")
   })
 
   it("labels the native metrics endpoint inert where the Host is built without otel-export", () => {

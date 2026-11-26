@@ -56,6 +56,13 @@ export interface UseTraceListOptions {
   loading?: boolean
   /** Keep only traces with at least one failed span. */
   errorsOnly?: boolean
+  /**
+   * Keep only these traces — the agent turns that failed, when the list was
+   * opened from the error-rate stat. The caller derives the set from the SAME
+   * turns the stat counted (`useObservabilityData().turns`), so the list and
+   * the number agree (audit A11). `null` / omitted keeps every trace.
+   */
+  onlyTraceIds?: ReadonlySet<string> | null
   /** Case-insensitive match on the root span name, trace id, or surface. */
   query?: string
   /** Zero-based page index; `null` follows `selectedTraceId` (see header). */
@@ -99,6 +106,7 @@ export function useTraceList(options: UseTraceListOptions): UseTraceListResult {
     spans,
     loading = false,
     errorsOnly = false,
+    onlyTraceIds = null,
     query = "",
     page = 0,
     selectedTraceId = null,
@@ -110,16 +118,17 @@ export function useTraceList(options: UseTraceListOptions): UseTraceListResult {
 
   const listed = useMemo(() => {
     const needle = normalizeTraceQuery(query)
-    if (!errorsOnly && needle.length === 0) return allTraces
+    if (!errorsOnly && onlyTraceIds === null && needle.length === 0) return allTraces
     return allTraces.filter(
       (row) =>
         (!errorsOnly || row.errorCount > 0) &&
+        (onlyTraceIds === null || onlyTraceIds.has(row.traceId)) &&
         matchesTraceQuery(
           { name: row.rootName, traceId: row.traceId, surface: row.surface },
           needle
         )
     )
-  }, [allTraces, errorsOnly, query])
+  }, [allTraces, errorsOnly, onlyTraceIds, query])
 
   const { filtered, pendingCount } = useMemo(() => {
     if (freezeAfter === null || !Number.isFinite(freezeAfter)) {

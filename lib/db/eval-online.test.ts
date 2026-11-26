@@ -1,7 +1,9 @@
 /** @jest-environment jsdom */
 
 import {
+  ONLINE_EVAL_CLAIM_LEASE_MS,
   claimQueuedOnlineEvals,
+  deferOnlineEval,
   pruneOnlineEvalData,
   deleteOnlinePolicy,
   enqueueOnlineEval,
@@ -163,6 +165,88 @@ describe("queue", () => {
     expect(claimed.map((row) => row.id)).toEqual(["q2"])
     expect(claimed[0]).toMatchObject({ state: "running", attempts: 1 })
     expect(await claimQueuedOnlineEvals(10)).toEqual([])
+  })
+
+  // Audit A14: a row claimed by a process that died stayed `running` across
+  // every restart until the abandonment sweep deleted it unscored.
+  it("re-claims a row whose claim lease expired, and only then", async () => {
+    await enqueueOnlineEval({
+      id: "q1",
+      policyId: "p1",
+      policyVersionId: "p1@1",
+      traceId: "t1",
+      now: 1,
+    })
+    const claimedAt = 1_000
+    expect((await claimQueuedOnlineEvals(10, claimedAt)).map((row) => row.id)).toEqual(["q1"])
+    // Still inside the lease: another drain must not take it.
+    expect(await claimQueuedOnlineEvals(10, claimedAt + ONLINE_EVAL_CLAIM_LEASE_MS - 1)).toEqual([])
+    const reclaimed = await claimQueuedOnlineEvals(10, claimedAt + ONLINE_EVAL_CLAIM_LEASE_MS)
+    expect(reclaimed.map((row) => row.id)).toEqual(["q1"])
+    expect(reclaimed[0]).toMatchObject({ state: "running", attempts: 2 })
+  })
+
+  it("charges a reservation an interrupted claim left behind, on the day it was taken", async () => {
+    await enqueueOnlineEval({
+      id: "q1",
+      policyId: "p1",
+      policyVersionId: "p1@1",
+      traceId: "t1",
+      now: 1,
+    })
+    const reservedAt = Date.parse("2026-08-30T23:59:00Z")
+    await claimQueuedOnlineEvals(10, reservedAt)
+    expect(await reserveOnlineEvalBudget("p1", 2, 5, reservedAt, "q1")).toBe(true)
+    expect(await getDb().evalOnlineQueue.get("q1")).toMatchObject({ reservedUsd: 2, reservedAt })
+    // The process dies here. The next claim, after midnight and the lease:
+    const later = reservedAt + ONLINE_EVAL_CLAIM_LEASE_MS
+    const [row] = await claimQueuedOnlineEvals(10, later)
+    expect(row).toMatchObject({ id: "q1", reservedUsd: 0 })
+    expect(row.reservedAt).toBeUndefined()
+    // The call may have been made: charged in full, on the reservation's day.
+    expect(await readBudget("p1", reservedAt)).toMatchObject({ reservedUsd: 0, spentUsd: 2 })
+  })
+
+  it("clears the row's reservation when it settles", async () => {
+    await enqueueOnlineEval({
+      id: "q1",
+      policyId: "p1",
+      policyVersionId: "p1@1",
+      traceId: "t1",
+      now: 1,
+    })
+    const now = Date.parse("2026-08-30T10:00:00Z")
+    await reserveOnlineEvalBudget("p1", 2, 5, now, "q1")
+    await settleOnlineEvalBudget("p1", 2, 0, false, now, now, "q1")
+    const row = await getDb().evalOnlineQueue.get("q1")
+    expect(row?.reservedUsd).toBe(0)
+    expect(row?.reservedAt).toBeUndefined()
+  })
+
+  // Audit A12: a trace not yet evaluable goes back to the queue — not
+  // claimable before its retry time, so it does not starve the rows behind it.
+  it("holds a deferred row back until its retry time", async () => {
+    await enqueueOnlineEval({
+      id: "q1",
+      policyId: "p1",
+      policyVersionId: "p1@1",
+      traceId: "t1",
+      now: 1,
+    })
+    await enqueueOnlineEval({
+      id: "q2",
+      policyId: "p1",
+      policyVersionId: "p1@1",
+      traceId: "t2",
+      now: 2,
+    })
+    await claimQueuedOnlineEvals(1, 100)
+    await deferOnlineEval("q1", 5_000, 100)
+    expect((await claimQueuedOnlineEvals(1, 200)).map((row) => row.id)).toEqual(["q2"])
+    expect(await claimQueuedOnlineEvals(10, 4_999)).toEqual([])
+    const [row] = await claimQueuedOnlineEvals(10, 5_000)
+    expect(row).toMatchObject({ id: "q1", attempts: 2 })
+    expect(row.retryAt).toBeUndefined()
   })
 
   it("records WHY a trace was skipped instead of dropping or retrying it", async () => {

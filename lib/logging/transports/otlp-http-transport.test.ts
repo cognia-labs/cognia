@@ -483,7 +483,8 @@ describe("OtlpHttpTransport retry & failure handling", () => {
     t.log(makeEntry(makeSpan({ id: "a" })))
     await t.close()
 
-    expect(sleepMock).toHaveBeenCalledWith(2_000)
+    // The second argument is the discard signal that ends the wait early.
+    expect(sleepMock).toHaveBeenCalledWith(2_000, expect.any(AbortSignal))
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
@@ -571,6 +572,95 @@ describe("OtlpHttpTransport content gate", () => {
     expect(JSON.stringify(body)).not.toContain("private exception body")
     expect(JSON.stringify(body)).not.toContain("private metadata")
     expect(JSON.stringify(body)).not.toContain("private event")
+    await t.close()
+  })
+
+  // Audit F07: every span event was deleted, so a remote backend could not see
+  // which provider served a turn or why it fell back. Only the routing
+  // decision events travel, with their allow-listed attributes.
+  it("exports only allow-listed routing events with metadata-grade attributes", async () => {
+    let captured: unknown = null
+    const fetchMock = jest.fn(async (_url, init) => {
+      captured = JSON.parse(init!.body as string)
+      return makeOkResponse()
+    })
+    const t = new OtlpHttpTransport({
+      endpoint: "http://collector.local/v1/traces",
+      bufferSize: 1,
+      flushInterval: 0,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    })
+    t.log(
+      makeEntry(
+        makeSpan({
+          id: "a",
+          events: [
+            {
+              at: 1_700_000_000_100,
+              name: "routing.plan",
+              attributes: {
+                decisionId: "d-1",
+                providerId: "openai",
+                modelId: "openrouter/anthropic/claude",
+                candidateCount: 2,
+                reasonCodes: ["cheap", "free text reason"],
+                judgeUsed: false,
+                signals: { tokens: 12 },
+                prompt: "private prompt text",
+              },
+            },
+            {
+              at: 1_700_000_000_200,
+              name: "routing.fallback",
+              attributes: { decisionId: "d-1", attemptIndex: 1, providerId: "anthropic" },
+            },
+            { at: 1_700_000_000_300, name: "message_delta", attributes: { textLength: 5 } },
+          ],
+        })
+      )
+    )
+    await new Promise((r) => setTimeout(r, 5))
+    const body = captured as {
+      resourceSpans: Array<{
+        scopeSpans: Array<{
+          spans: Array<{
+            events?: Array<{ name: string; attributes: Array<{ key: string; value: unknown }> }>
+          }>
+        }>
+      }>
+    }
+    const events = body.resourceSpans[0].scopeSpans[0].spans[0].events ?? []
+    expect(events.map((event) => event.name)).toEqual(["routing.plan", "routing.fallback"])
+    const planKeys = events[0].attributes.map((attribute) => attribute.key)
+    expect(planKeys).toEqual(
+      expect.arrayContaining(["decisionId", "providerId", "modelId", "candidateCount", "judgeUsed"])
+    )
+    expect(planKeys).not.toContain("signals")
+    expect(planKeys).not.toContain("prompt")
+    expect(JSON.stringify(body)).not.toContain("private prompt text")
+    expect(JSON.stringify(body)).not.toContain("free text reason")
+    expect(JSON.stringify(body)).not.toContain("message_delta")
+    await t.close()
+  })
+
+  // A reaped span's late real end reuses the span id; OTLP cannot update a
+  // span, so remote destinations keep the row they already received.
+  it("does not re-export a span the reaper settled before its real end", async () => {
+    const fetchMock = jest.fn(async () => makeOkResponse())
+    const t = new OtlpHttpTransport({
+      endpoint: "http://collector.local/v1/traces",
+      bufferSize: 1,
+      flushInterval: 0,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    })
+    t.log(makeEntry(makeSpan({ id: "a", status: "incomplete" })))
+    await new Promise((r) => setTimeout(r, 5))
+    t.log(makeEntry(makeSpan({ id: "a", metadata: { settledAfterReap: true } })))
+    await new Promise((r) => setTimeout(r, 5))
+    await t.flush()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(t.getHealth().droppedEntries).toBe(0)
+    expect(t.getHealth().queueDepth).toBe(0)
     await t.close()
   })
 
@@ -948,6 +1038,99 @@ describe("OtlpHttpTransport queue isolation (F09)", () => {
     await t.close()
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(t.getHealth().droppedEntries).toBe(0)
+  })
+
+  // Audit A07: a split batch settles chunk by chunk. A chunk the old receiver
+  // already accepted is delivered, not "discarded" by a later switch.
+  it("counts only the unsent chunk of a split batch as destination-changed", async () => {
+    let releaseSecond: (() => void) | null = null
+    const urls: string[] = []
+    const fetchMock = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      urls.push(String(url))
+      if (urls.length === 1) return makeOkResponse()
+      // The second chunk hangs until the switch aborts it.
+      return new Promise<Response>((resolve, reject) => {
+        releaseSecond = () => resolve(makeOkResponse())
+        init?.signal?.addEventListener("abort", () =>
+          reject(new DOMException("aborted", "AbortError"))
+        )
+      })
+    })
+    const t = new OtlpHttpTransport({
+      endpoint: "http://a.local/v1/traces",
+      bufferSize: 10,
+      flushInterval: 0,
+      maxRetries: 0,
+      maxRequestBytes: 1_600,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    })
+    t.log(
+      makeEntry(makeSpan({ id: "a", spanId: "aaaaaaaaaaaaaaa1", providerName: "a".repeat(300) }))
+    )
+    t.log(
+      makeEntry(makeSpan({ id: "b", spanId: "aaaaaaaaaaaaaaa2", providerName: "b".repeat(300) }))
+    )
+    const flushing = t.flush()
+    while (fetchMock.mock.calls.length < 2) await new Promise((r) => setTimeout(r, 0))
+    expect(t.getPendingCount()).toBe(1)
+
+    t.updateOptions({ endpoint: "http://b.local/v1/traces" })
+    await flushing
+    expect(releaseSecond).not.toBeNull()
+
+    const health = t.getHealth()
+    expect(health.droppedByReason).toEqual({ "destination-changed": 1 })
+    expect(health.droppedEntries).toBe(1)
+    expect(dropCountsSumTo(health)).toBe(true)
+    expect(t.getPendingCount()).toBe(0)
+    await t.close()
+  })
+
+  // Audit A07: the old endpoint's Retry-After wait must not hold the single
+  // drain the new endpoint's first batch needs.
+  it("ends the old destination's retry wait when the destination switches", async () => {
+    const calls: string[] = []
+    const fetchMock = jest.fn(async (url: RequestInfo | URL) => {
+      calls.push(String(url))
+      if (String(url).startsWith("http://a.local")) {
+        return new Response("busy", { status: 503, headers: { "Retry-After": "30" } })
+      }
+      return makeOkResponse()
+    })
+    let sleepStarted: (() => void) | null = null
+    const started = new Promise<void>((resolve) => {
+      sleepStarted = resolve
+    })
+    // An injected sleep that never ends on its own: only the discard ends it.
+    const sleepMock = jest.fn((_ms: number, _signal?: AbortSignal) => {
+      sleepStarted?.()
+      return new Promise<void>(() => {})
+    })
+    const t = new OtlpHttpTransport({
+      endpoint: "http://a.local/v1/traces",
+      bufferSize: 100,
+      flushInterval: 0,
+      maxRetries: 3,
+      retryBaseMs: 1,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      sleepImpl: sleepMock,
+      randomImpl: () => 0,
+    })
+    t.log(makeEntry(makeSpan({ id: "for-a", spanId: "aaaaaaaaaaaaaaa1" })))
+    const first = t.flush()
+    await started
+    expect(sleepMock).toHaveBeenCalledWith(30_000, expect.any(AbortSignal))
+
+    t.updateOptions({ endpoint: "http://b.local/v1/traces" })
+    t.log(makeEntry(makeSpan({ id: "for-b", spanId: "bbbbbbbbbbbbbbb1" })))
+    await first
+    await t.flush()
+
+    expect(calls).toEqual(["http://a.local/v1/traces", "http://b.local/v1/traces"])
+    const health = t.getHealth()
+    expect(health.droppedByReason).toEqual({ "destination-changed": 1 })
+    expect(health.status).toBe("healthy")
+    await t.close()
   })
 })
 

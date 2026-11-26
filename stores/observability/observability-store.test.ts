@@ -220,6 +220,7 @@ describe("observability-store", () => {
       "tspan",
       "tq",
       "terr",
+      "tfail",
     ])
     expect(OBSERVABILITY_URL_PARAMS).not.toContain("tview")
   })

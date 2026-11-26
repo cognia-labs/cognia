@@ -374,6 +374,8 @@ it("rechecks original Host sources on OTLP retry and retains the background log"
     expect(fetchImpl).toHaveBeenCalledTimes(2)
     expect(String(fetchImpl.mock.calls[1][1]?.body)).not.toContain("producer")
     expect(String(fetchImpl.mock.calls[1][1]?.body)).toContain("background")
+    // The fenced entry stayed on the device on purpose: withheld, not lost.
+    expect(transport.getHealth()).toMatchObject({ withheldEntries: 1, droppedEntries: 0 })
   } finally {
     await transport.close()
     restore()
@@ -467,5 +469,193 @@ describe("receiver acknowledgement and destination isolation", () => {
       droppedByReason: { "shutdown-discarded": 1 },
       transientFailures: 0,
     })
+  })
+})
+
+// Audit A07: the egress policy's decisions were invisible. A batch it kept on
+// the device returned without a count, so "withheld by policy" and "delivered"
+// showed the same healthy transport with zero drops.
+describe("egress policy accounting", () => {
+  async function withPolicy(
+    policy: Parameters<(typeof import("@cognia/logging/context"))["configureLogEgressPolicy"]>[0],
+    run: () => Promise<void>
+  ): Promise<void> {
+    const { configureLogEgressPolicy } = await import("@cognia/logging/context")
+    const restore = configureLogEgressPolicy(policy)
+    try {
+      await run()
+    } finally {
+      restore()
+    }
+  }
+
+  it("counts a batch the policy withheld whole as withheld, not as a drop or a delivery", async () => {
+    const fetchImpl = jest.fn(async () => new Response("", { status: 200 }))
+    const transport = new OtlpLogTransport({
+      endpoint: "https://collector.example/v1/logs",
+      bufferSize: 10,
+      flushInterval: 0,
+      fetchImpl,
+    })
+    await withPolicy(
+      async () => undefined,
+      async () => {
+        transport.log(entry({ id: "a" }))
+        transport.log(entry({ id: "b" }))
+        await transport.flush()
+      }
+    )
+    expect(fetchImpl).not.toHaveBeenCalled()
+    const health = transport.getHealth()
+    expect(health).toMatchObject({ withheldEntries: 2, droppedEntries: 0, queueDepth: 0 })
+    expect(health.lastSuccessAt).toBeUndefined()
+    await transport.close()
+  })
+
+  it("counts an admitted subset that fails the privacy gate as rejected and the rest as withheld", async () => {
+    const fetchImpl = jest.fn(async () => new Response("", { status: 200 }))
+    const transport = new OtlpLogTransport({
+      endpoint: "https://collector.example/v1/logs",
+      bufferSize: 10,
+      flushInterval: 0,
+      fetchImpl,
+    })
+    await withPolicy(
+      // Admits one entry, in a form that no longer passes the gate.
+      async (entries, send) => send([{ ...entries[0], message: "alice@example.com" }]),
+      async () => {
+        transport.log(entry({ id: "a" }))
+        transport.log(entry({ id: "b" }))
+        transport.log(entry({ id: "c" }))
+        await transport.flush()
+      }
+    )
+    expect(fetchImpl).not.toHaveBeenCalled()
+    expect(transport.getHealth()).toMatchObject({
+      status: "degraded",
+      withheldEntries: 2,
+      droppedEntries: 1,
+      droppedByReason: { "entry-rejected": 1 },
+      lastError: "OTLP log payload rejected by privacy gate",
+    })
+    await transport.close()
+  })
+
+  it("counts only the admitted entries as ship-failed when every attempt fails", async () => {
+    const fetchImpl = jest.fn(async () => new Response("bad", { status: 400 }))
+    const transport = new OtlpLogTransport({
+      endpoint: "https://collector.example/v1/logs",
+      bufferSize: 10,
+      flushInterval: 0,
+      maxRetries: 0,
+      fetchImpl,
+    })
+    await withPolicy(
+      async (entries, send) => send(entries.slice(0, 1)),
+      async () => {
+        transport.log(entry({ id: "a" }))
+        transport.log(entry({ id: "b" }))
+        await transport.flush()
+      }
+    )
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(transport.getHealth()).toMatchObject({
+      withheldEntries: 1,
+      droppedEntries: 1,
+      droppedByReason: { "ship-failed": 1 },
+    })
+    await transport.close()
+  })
+})
+
+describe("split batches and destination switches", () => {
+  // Audit A07: a chunk the old receiver accepted is delivered, not discarded.
+  it("counts only the unsent chunk of a split batch as destination-changed", async () => {
+    const calls: string[] = []
+    const fetchImpl = jest.fn(
+      (url: Parameters<typeof fetch>[0], init?: RequestInit) =>
+        new Promise<Response>((resolve, reject) => {
+          calls.push(String(url))
+          if (calls.length === 1) {
+            resolve(new Response("", { status: 200 }))
+            return
+          }
+          init?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("aborted", "AbortError"))
+          )
+        })
+    )
+    const one = JSON.stringify(
+      structuredLogEntriesToOtlpLogs([entry({ message: "m".repeat(400) })], {
+        serviceName: "cognia-renderer",
+      })
+    )
+    const transport = new OtlpLogTransport({
+      endpoint: "https://a.example/v1/logs",
+      bufferSize: 10,
+      flushInterval: 0,
+      maxRetries: 0,
+      // Room for one entry per request, not two.
+      maxRequestBytes: new TextEncoder().encode(one).byteLength + 64,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    })
+    transport.log(entry({ id: "a", message: "m".repeat(400) }))
+    transport.log(entry({ id: "b", message: "n".repeat(400) }))
+    const flushing = transport.flush()
+    while (fetchImpl.mock.calls.length < 2) await new Promise((r) => setTimeout(r, 0))
+    expect(transport.getPendingCount()).toBe(1)
+
+    transport.updateOptions({ endpoint: "https://b.example/v1/logs" })
+    await flushing
+    expect(transport.getHealth()).toMatchObject({
+      droppedEntries: 1,
+      droppedByReason: { "destination-changed": 1 },
+      queueDepth: 0,
+    })
+    await transport.close()
+  })
+
+  // Audit A07: the old destination's Retry-After must not hold the drain.
+  it("ends the old destination's retry wait when the destination switches", async () => {
+    const calls: string[] = []
+    const fetchImpl = jest.fn(async (url: Parameters<typeof fetch>[0]) => {
+      calls.push(String(url))
+      return String(url).startsWith("https://a.")
+        ? new Response("busy", { status: 503, headers: { "Retry-After": "30" } })
+        : new Response("", { status: 200 })
+    })
+    let markStarted: () => void = () => {}
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve
+    })
+    const sleepImpl = jest.fn((_ms: number, _signal?: AbortSignal) => {
+      markStarted()
+      return new Promise<void>(() => {})
+    })
+    const transport = new OtlpLogTransport({
+      endpoint: "https://a.example/v1/logs",
+      bufferSize: 10,
+      flushInterval: 0,
+      maxRetries: 3,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      sleepImpl,
+      randomImpl: () => 0,
+    })
+    transport.log(entry({ id: "for-a" }))
+    const first = transport.flush()
+    await started
+    expect(sleepImpl).toHaveBeenCalledWith(30_000, expect.any(AbortSignal))
+
+    transport.updateOptions({ endpoint: "https://b.example/v1/logs" })
+    transport.log(entry({ id: "for-b" }))
+    await first
+    await transport.flush()
+
+    expect(calls).toEqual(["https://a.example/v1/logs", "https://b.example/v1/logs"])
+    expect(transport.getHealth()).toMatchObject({
+      status: "healthy",
+      droppedByReason: { "destination-changed": 1 },
+    })
+    await transport.close()
   })
 })

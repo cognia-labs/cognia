@@ -67,6 +67,15 @@ export interface TransportHealthSnapshot {
    * `lastSuccessAt` means the destination is flaky, not broken.
    */
   transientFailures?: number
+  /**
+   * Entries the egress policy kept on this device on purpose — content a
+   * personal run's fence does not let leave, or a batch the policy refused as
+   * a whole. NOT a loss and never part of {@link droppedEntries}: counting it
+   * as a drop would show a working policy as a failing destination, and
+   * counting it nowhere would make "withheld" and "delivered" look the same
+   * (audit A07). Only exporters that consult the egress policy set it.
+   */
+  withheldEntries?: number
   lastSuccessAt?: string
   lastFailureAt?: string
   lastError?: string

@@ -119,12 +119,12 @@ export function createExternalAgentTraceBridge(
             streamedText = (streamedText + delta.text).slice(0, 4096)
           }
         }
-        const attributes = isPlainObject(event) ? event : { value: event }
         const name = pickEventName(event) ?? "external_event"
+        const attributes = isPlainObject(event) ? summarizeExternalEvent(event) : undefined
         recordEvent(handle.spanId, {
           name,
           at: Date.now(),
-          attributes,
+          ...(attributes ? { attributes } : {}),
         })
       } catch {
         // bridge contract
@@ -163,7 +163,7 @@ export function createExternalAgentTraceBridge(
         if (!handle.spanId || finished) return
         finished = true
         const errMsg = stringifyError(error)
-        const ctxMeta = isPlainObject(context) ? { context } : undefined
+        const ctxMeta = isPlainObject(context) ? summarizeErrorContext(context) : undefined
         endSpan(handle.spanId, {
           ...buildCompletionInput(
             { ...streamedResult, finalResponse: streamedText },
@@ -181,6 +181,107 @@ export function createExternalAgentTraceBridge(
       }
     },
   }
+}
+
+/**
+ * Event fields that carry codes, ids, counts or flags. Everything else an
+ * external event holds — streamed text, thinking, tool input and output, plan
+ * bodies, questions, permission prompts — is content, and a span event is not
+ * the place for it: the content consent governs `outputPreview`, which already
+ * carries the streamed reply. Allow-listed rather than deny-listed so a field a
+ * future adapter adds stays out until someone decides it is metadata.
+ */
+const EXTERNAL_EVENT_SCALAR_KEYS = [
+  "type",
+  "delivery",
+  "messageId",
+  "role",
+  "channel",
+  "toolUseId",
+  "toolCallId",
+  "toolName",
+  "kind",
+  "status",
+  "isError",
+  "reason",
+  "success",
+  "stopReason",
+  "durationMs",
+  "code",
+  "recoverable",
+  "modeId",
+  "progress",
+  "step",
+  "totalSteps",
+  "planId",
+  "removed",
+  "complete",
+  "artifactId",
+  "elicitationId",
+  "requestId",
+  "used",
+  "size",
+  "usageScope",
+  "done",
+  "source",
+  "event",
+  "outcome",
+] as const
+
+const TOKEN_USAGE_KEYS = [
+  "promptTokens",
+  "completionTokens",
+  "totalTokens",
+  "cacheReadInputTokens",
+  "cacheCreationInputTokens",
+  "reasoningTokens",
+  "totalCostUsd",
+] as const
+
+/** The metadata half of an external event: never its text. */
+function summarizeExternalEvent(
+  event: Record<string, unknown>
+): Record<string, unknown> | undefined {
+  const out: Record<string, unknown> = {}
+  for (const key of EXTERNAL_EVENT_SCALAR_KEYS) {
+    const value = event[key]
+    if (typeof value === "boolean" || typeof value === "string") out[key] = value
+    else if (typeof value === "number" && Number.isFinite(value)) out[key] = value
+  }
+  const delta = event.delta
+  if (isPlainObject(delta)) {
+    if (typeof delta.type === "string") out.deltaType = delta.type
+    if (typeof delta.text === "string") out.textLength = delta.text.length
+  } else if (typeof delta === "string") {
+    out.textLength = delta.length
+  }
+  for (const key of ["thinking", "text"] as const) {
+    if (typeof event[key] === "string") out.textLength = (event[key] as string).length
+  }
+  if (isPlainObject(event.tokenUsage)) {
+    const usage: Record<string, number> = {}
+    for (const key of TOKEN_USAGE_KEYS) {
+      const value = event.tokenUsage[key]
+      if (typeof value === "number" && Number.isFinite(value)) usage[key] = value
+    }
+    if (Object.keys(usage).length > 0) out.tokenUsage = usage
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+/** Codes from an error's context object, never its free text. */
+function summarizeErrorContext(
+  context: Record<string, unknown>
+): Record<string, unknown> | undefined {
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(context)) {
+    if (typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))) {
+      out[key] = value
+    } else if (typeof value === "string" && /^[A-Za-z0-9_.:-]{1,64}$/.test(value)) {
+      out[key] = value
+    }
+  }
+  return Object.keys(out).length > 0 ? { context: out } : undefined
 }
 
 function providerFromProtocol(protocol: string | undefined): SpanProviderName {

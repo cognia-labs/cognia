@@ -89,6 +89,14 @@ hooks use it). `generateTraceId()` (16 bytes) / `generateSpanId()` (8 bytes) pro
 `setAgentTraceWriter(fn)` registers the sink — wired in `lib/logging/bootstrap.ts:660` to
 `dispatchSpanToTransports`.
 
+`reapStaleSpans` settles a span whose trace has shown no activity (a start, an event, a child
+finishing, an annotation) for 30 minutes: it is written once with `status: "incomplete"` and no
+`endTime`. `endSpan` also takes `status: "incomplete"` for work that stopped being observed (its turn
+ended, was cancelled or lost its process). If a reaped span's real end arrives later, `endSpan`
+writes it again under the same id, marked `settledAfterReap`: the local store replaces the
+`incomplete` row, while remote destinations keep the one row they already received, because OTLP
+cannot update a span.
+
 ## The Pipeline
 
 ```mermaid

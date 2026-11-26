@@ -330,3 +330,95 @@ describe("IndexedDBTransport periodic retention sweep", () => {
     cleanupSpy.mockRestore()
   })
 })
+
+// Audit A09: the store is keyed by entry id. A replayed id used to fail the
+// request, abort the whole transaction, and re-queue the batch unchanged, so
+// every later flush failed on the same duplicate and no new log was written.
+describe("IndexedDBTransport write failures", () => {
+  it("stores the new entries of a batch that replays an already stored id", async () => {
+    const transport = new IndexedDBTransport({ bufferSize: 100, flushInterval: 60_000 })
+    await awaitInit(transport)
+    transport.log(makeEntry("old", "info", { message: "first write" }))
+    await transport.flush()
+
+    transport.log(makeEntry("old", "info", { message: "replayed copy" }))
+    transport.log(makeEntry("new", "warn"))
+    await transport.flush()
+    await transport.flush()
+
+    const logs = await transport.getLogs()
+    expect(logs.map((entry) => entry.id).sort()).toEqual(["new", "old"])
+    // The first write wins: a replay never rewrites the stored record.
+    expect(logs.find((entry) => entry.id === "old")?.message).toBe("first write")
+    expect(transport.getPendingCount()).toBe(0)
+    expect(transport.getHealth()).toMatchObject({ status: "healthy", droppedEntries: 0 })
+    await transport.close()
+  })
+
+  it("drops only an entry that cannot be stored, not the batch beside it", async () => {
+    const transport = new IndexedDBTransport({ bufferSize: 100, flushInterval: 60_000 })
+    await awaitInit(transport)
+    // No key for the `id` keyPath: `add` throws DataError synchronously.
+    transport.log({ ...makeEntry("bad", "info"), id: undefined as unknown as string })
+    transport.log(makeEntry("good", "info"))
+    await transport.flush()
+
+    expect((await transport.getLogs()).map((entry) => entry.id)).toEqual(["good"])
+    expect(transport.getHealth()).toMatchObject({
+      droppedEntries: 1,
+      droppedByReason: { "entry-rejected": 1 },
+    })
+    await transport.close()
+  })
+
+  it("gives up on a batch the database keeps refusing, then writes the next one", async () => {
+    const transport = new IndexedDBTransport({ bufferSize: 100, flushInterval: 60_000 })
+    await awaitInit(transport)
+    const db = (transport as unknown as { db: IDBDatabase }).db
+    const realTransaction = db.transaction.bind(db)
+    let failing = true
+    const spy = jest.spyOn(db, "transaction").mockImplementation(((
+      ...args: Parameters<IDBDatabase["transaction"]>
+    ) => {
+      if (failing) throw new DOMException("quota", "QuotaExceededError")
+      return realTransaction(...args)
+    }) as IDBDatabase["transaction"])
+    try {
+      transport.log(makeEntry("doomed", "info"))
+      for (let attempt = 1; attempt < 3; attempt += 1) {
+        await transport.flush()
+        expect(transport.getPendingCount()).toBe(1)
+      }
+      await transport.flush()
+      expect(transport.getPendingCount()).toBe(0)
+      expect(transport.getHealth()).toMatchObject({
+        status: "degraded",
+        droppedByReason: { "ship-failed": 1 },
+      })
+
+      failing = false
+      transport.log(makeEntry("next", "info"))
+      await transport.flush()
+      expect((await transport.getLogs()).map((entry) => entry.id)).toEqual(["next"])
+      expect(transport.getHealth().status).toBe("healthy")
+    } finally {
+      spy.mockRestore()
+      await transport.close()
+    }
+  })
+
+  it("bounds the in-memory buffer while the database is unavailable", async () => {
+    ;(window as unknown as { indexedDB?: IDBFactory }).indexedDB = undefined
+    const { MAX_BUFFERED_ENTRIES } = await import("./indexeddb-transport")
+    const transport = new IndexedDBTransport({ bufferSize: Number.MAX_SAFE_INTEGER })
+    for (let index = 0; index < MAX_BUFFERED_ENTRIES + 3; index += 1) {
+      transport.log(makeEntry(`e${index}`, "info"))
+    }
+    expect(transport.getPendingCount()).toBe(MAX_BUFFERED_ENTRIES)
+    expect(transport.getHealth()).toMatchObject({
+      droppedEntries: 3,
+      droppedByReason: { "overflow-evicted": 3 },
+    })
+    await transport.close()
+  })
+})

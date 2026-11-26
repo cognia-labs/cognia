@@ -1,5 +1,8 @@
 import {
+  NOT_AN_OTLP_RECEIVER,
   SingleDrain,
+  abortableSleep,
+  defaultSleep,
   destinationKey,
   isRetryableOtlpStatus,
   jitteredBackoffMs,
@@ -51,10 +54,51 @@ describe("readOtlpExportOutcome", () => {
     ).resolves.toMatchObject({ kind: "accepted" })
   })
 
-  it("treats an unparseable 2xx body as acceptance", async () => {
+  it("treats a non-markup unparseable 2xx body as acceptance (a mislabelled receiver ack)", async () => {
     await expect(
-      readOtlpExportOutcome(new Response("<html>ok</html>", { status: 202 }), "traces")
+      readOtlpExportOutcome(new Response("ok", { status: 202 }), "traces")
     ).resolves.toEqual({ kind: "accepted", status: 202 })
+    await expect(
+      readOtlpExportOutcome(
+        new Response("\u0000\u0001binary", {
+          status: 200,
+          headers: { "content-type": "application/x-protobuf" },
+        }),
+        "logs"
+      )
+    ).resolves.toEqual({ kind: "accepted", status: 200 })
+  })
+
+  // Audit A06: a reverse proxy or SPA fallback answers a mistyped endpoint with
+  // `200` and a web page. That is not delivery, whatever the status says.
+  it("refuses a 2xx HTML page as a delivery acknowledgement", async () => {
+    await expect(
+      readOtlpExportOutcome(
+        new Response("<!doctype html><html><body>App</body></html>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
+        "traces"
+      )
+    ).resolves.toEqual({ kind: "permanent", status: 200, message: NOT_AN_OTLP_RECEIVER })
+    // The desktop shim relabels every Host answer `application/json`, so the
+    // body itself is the deciding signal.
+    await expect(
+      readOtlpExportOutcome(
+        new Response("\n  <html><head></head></html>", {
+          status: 202,
+          headers: { "content-type": "application/json" },
+        }),
+        "logs"
+      )
+    ).resolves.toEqual({ kind: "permanent", status: 202, message: NOT_AN_OTLP_RECEIVER })
+    // A declared HTML type is enough even when the body is not markup.
+    await expect(
+      readOtlpExportOutcome(
+        new Response("", { status: 200, headers: { "content-type": "application/xhtml+xml" } }),
+        "traces"
+      )
+    ).resolves.toMatchObject({ kind: "permanent" })
   })
 
   it("separates retryable statuses and keeps Retry-After", async () => {
@@ -149,5 +193,50 @@ describe("destinationKey", () => {
     expect(destinationKey("https://a/v1/traces", "none")).toBe(base)
     expect(destinationKey("https://b/v1/traces", "none")).not.toBe(base)
     expect(destinationKey("https://a/v1/traces", "grafanaCloud|1")).not.toBe(base)
+  })
+})
+
+describe("retry waits", () => {
+  it("defaultSleep ends early when its signal aborts, and at once when already aborted", async () => {
+    jest.useFakeTimers()
+    try {
+      const controller = new AbortController()
+      let settled = false
+      const wait = defaultSleep(30_000, controller.signal).then(() => {
+        settled = true
+      })
+      await Promise.resolve()
+      expect(settled).toBe(false)
+      controller.abort()
+      await wait
+      expect(settled).toBe(true)
+      expect(jest.getTimerCount()).toBe(0)
+
+      await expect(defaultSleep(30_000, controller.signal)).resolves.toBeUndefined()
+      expect(jest.getTimerCount()).toBe(0)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("abortableSleep settles on abort even when the injected sleep ignores the signal", async () => {
+    const controller = new AbortController()
+    const never = jest.fn(() => new Promise<void>(() => {}))
+    let settled = false
+    const wait = abortableSleep(never, 5_000, controller.signal).then(() => {
+      settled = true
+    })
+    await Promise.resolve()
+    expect(never).toHaveBeenCalledWith(5_000, controller.signal)
+    expect(settled).toBe(false)
+    controller.abort()
+    await wait
+    expect(settled).toBe(true)
+  })
+
+  it("abortableSleep without a signal is the injected sleep", async () => {
+    const sleep = jest.fn(async () => {})
+    await abortableSleep(sleep, 10, undefined)
+    expect(sleep).toHaveBeenCalledWith(10)
   })
 })

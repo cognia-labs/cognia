@@ -72,6 +72,26 @@ describe("useTraceList", () => {
     expect(result.current.windowTotal).toBe(61)
   })
 
+  // Audit A11: the error-rate drill lists the failed turns the stat counted,
+  // not every trace with an error span.
+  it("keeps only the named traces when given a trace-id set", () => {
+    const spans = [
+      span({ traceId: "failed-turn", startTime: 3, errorType: "turn_error" }),
+      span({ traceId: "tool-error-only", startTime: 2, errorType: "ToolError" }),
+      span({ traceId: "fine", startTime: 1 }),
+    ]
+    const { result, rerender } = renderHook(
+      ({ only }: { only: ReadonlySet<string> | null }) =>
+        useTraceList({ spans, onlyTraceIds: only }),
+      { initialProps: { only: new Set(["failed-turn"]) as ReadonlySet<string> | null } }
+    )
+    expect(result.current.traces.map((r) => r.traceId)).toEqual(["failed-turn"])
+    expect(result.current.matchedTotal).toBe(1)
+    expect(result.current.windowTotal).toBe(3)
+    rerender({ only: null })
+    expect(result.current.matchedTotal).toBe(3)
+  })
+
   it("matches the query against root name, trace id, and surface", () => {
     const spans = [
       span({ traceId: "aaa", operationName: "execute_tool", toolName: "Bash", startTime: 3 }),

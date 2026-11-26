@@ -542,24 +542,10 @@ export function LogsTransportsPanel({
                 }
               />
             </div>
-            <SliderField
-              id="agent-trace-retention-slider"
-              label={t("panel.agentTrace.settings.retentionDays")}
-              description={t("panel.agentTrace.settings.retentionDaysHint")}
-              valueLabel={
-                transports.agentTraceConfig.retentionDays === 0
-                  ? "∞"
-                  : `${transports.agentTraceConfig.retentionDays}d`
-              }
-              value={transports.agentTraceConfig.retentionDays}
-              min={0}
-              max={365}
-              onValueChange={(value) =>
-                draft.setTransportDetail("agentTraceConfig", "retentionDays", value)
-              }
-              testid="agent-trace-retention-slider"
-              className="border-b-0 pb-0"
-            />
+            {/* One retention rule for the trace store: Settings → Data. */}
+            <p className="text-xs text-muted-foreground" data-testid="agent-trace-retention-note">
+              {t("panel.agentTrace.settings.retentionNote")}
+            </p>
           </div>
         )
 

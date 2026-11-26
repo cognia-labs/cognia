@@ -38,6 +38,8 @@ export const TRACE_URL_KEYS = {
   span: "tspan",
   query: "tq",
   errorsOnly: "terr",
+  /** The list narrowed to the agent turns that failed (the error-rate drill). */
+  failedTurns: "tfail",
   /**
    * Explore vs Dashboard. Listed for completeness and so every consumer spells
    * it the same way, but NOT synced here: the sub-view lives in the log
@@ -59,6 +61,7 @@ export const TRACE_EXPLORE_PARAMS = [
   TRACE_URL_KEYS.span,
   TRACE_URL_KEYS.query,
   TRACE_URL_KEYS.errorsOnly,
+  TRACE_URL_KEYS.failedTurns,
 ] as const
 
 export interface UrlControls {
@@ -186,6 +189,8 @@ export interface TraceExploreUrlState {
   query: string
   /** `null` = the link says nothing, so the persisted toggle stands. */
   errorsOnly: boolean | null
+  /** Narrowed to the failed agent turns. Transient: absent means off. */
+  failedTurns: boolean
 }
 
 /** Encode Explore state; empty values are omitted. */
@@ -195,6 +200,7 @@ export function encodeExploreState(s: TraceExploreUrlState): URLSearchParams {
   const query = s.query.trim()
   if (query) params.set(TRACE_URL_KEYS.query, query)
   if (s.errorsOnly) params.set(TRACE_URL_KEYS.errorsOnly, "1")
+  if (s.failedTurns) params.set(TRACE_URL_KEYS.failedTurns, "1")
   return params
 }
 
@@ -203,9 +209,11 @@ export function decodeExploreState(search: string | URLSearchParams): TraceExplo
   const params = toParams(search)
   const spanId = params.get(TRACE_URL_KEYS.span)
   const errorsRaw = params.get(TRACE_URL_KEYS.errorsOnly)
+  const failedRaw = params.get(TRACE_URL_KEYS.failedTurns)
   return {
     spanId: spanId && spanId.trim() ? spanId : null,
     query: params.get(TRACE_URL_KEYS.query) ?? "",
     errorsOnly: errorsRaw === null ? null : errorsRaw === "1" || errorsRaw === "true",
+    failedTurns: failedRaw === "1" || failedRaw === "true",
   }
 }

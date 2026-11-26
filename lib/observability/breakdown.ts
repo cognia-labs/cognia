@@ -6,6 +6,7 @@
 import type { AgentTraceSpan } from "@/types/agent-trace/span"
 import { accountingSpans } from "@cognia/agent-trace/accounting"
 import { modelKeyOf } from "./model-key"
+import { isErrorSpan } from "./span-semantics"
 
 export type Dimension =
   | "model"
@@ -84,10 +85,6 @@ function dimValue(span: AgentTraceSpan, dim: Dimension): string | null {
   }
 }
 
-function isError(span: AgentTraceSpan): boolean {
-  return Boolean(span.errorType || span.errorMessage)
-}
-
 /** Group spans by a dimension, sorted by span count descending. */
 export function breakdownBy(spans: AgentTraceSpan[], dim: Dimension): BreakdownRow[] {
   const map = new Map<string, BreakdownRow & { _latencySum: number; _latencyCount: number }>()
@@ -115,7 +112,7 @@ export function breakdownBy(spans: AgentTraceSpan[], dim: Dimension): BreakdownR
       row.inputTokens += s.usage.inputTokens
       row.outputTokens += s.usage.outputTokens
     }
-    if (isError(s)) row.errors += 1
+    if (isErrorSpan(s)) row.errors += 1
     if (
       typeof s.durationMs === "number" &&
       Number.isFinite(s.durationMs) &&

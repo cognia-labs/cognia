@@ -189,4 +189,33 @@ describe("redundancyScorer", () => {
     expect(score.passed).toBe(false)
     expect(score.metadata?.redundantCount).toBe(2)
   })
+
+  // Audit A13: an empty args bag means "unknown" (content capture off, or the
+  // tool span never recorded arguments). Two Reads of different files with
+  // unrecorded arguments used to compare equal and fail the run as a repeat.
+  it("does not call unknown-argument calls repeats of each other", async () => {
+    const s = sample([call("Read", 0, {}), call("Read", 1, {})])
+    const score = await redundancyScorer.score(s, makeCase())
+    expect(score.status).toBe("not-applicable")
+    expect(score.passed).toBe(false)
+    expect(score.metadata).toMatchObject({ totalCalls: 2, argsUnknownCount: 2, redundantCount: 0 })
+  })
+
+  it("compares only the calls whose arguments were recorded", async () => {
+    const s = sample([
+      call("Read", 0, {}),
+      call("Read", 1, { path: "/a" }),
+      call("Read", 2, { path: "/a" }),
+      call("Read", 3, {}),
+    ])
+    const score = await redundancyScorer.score(s, makeCase())
+    expect(score.status).toBe("scored")
+    expect(score.value).toBeCloseTo(1 / 2, 5)
+    expect(score.metadata).toMatchObject({
+      redundantCount: 1,
+      totalCalls: 4,
+      comparedCalls: 2,
+      argsUnknownCount: 2,
+    })
+  })
 })

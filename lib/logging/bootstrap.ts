@@ -20,6 +20,7 @@ import {
 import { DEFAULT_UNIFIED_CONFIG } from "@/types/logging"
 import type {
   LogLevel,
+  Transport,
   UnifiedLoggerConfig,
   RemoteTransportDetailSettings,
   LangfuseTraceSettings,
@@ -46,6 +47,7 @@ import {
   IndexedDBTransport,
   OtlpHttpTransport,
   OtlpLogTransport,
+  type RemoteTransport,
 } from "./transports"
 import { setPlatformLoggingConfig } from "@/lib/native/native-logging"
 import { setAgentTraceWriter, setAgentTracePendingWriter } from "@cognia/agent-trace/emitter"
@@ -61,7 +63,11 @@ import {
   postTauriTelemetryJson,
 } from "./transports/tauri-fetch-shim"
 import { isCredentiallessOtlpEndpoint, resolveOtlpEgressPolicy } from "./otlp-egress-policy"
-import { createEvalOnlineTransport } from "./transports/eval-online-transport"
+import {
+  type EvalOnlineTransport,
+  createEvalOnlineTransport,
+} from "./transports/eval-online-transport"
+import { langfuseTransportBinding, type LangfuseTransport } from "./transports/langfuse-transport"
 import {
   getCachedOnlineEvalPolicies,
   refreshOnlineEvalPolicyCache,
@@ -138,7 +144,6 @@ export const DEFAULT_TRANSPORT_SETTINGS: LoggingTransportSettings = {
   agentTraceConfig: {
     captureContent: false,
     maxPreviewBytes: 4096,
-    retentionDays: 7,
   },
   agentTraceOtlpConfig: {
     preset: "off",
@@ -373,12 +378,6 @@ function readTransportSettings(): LoggingTransportSettings {
         256,
         65_536,
         DEFAULT_TRANSPORT_SETTINGS.agentTraceConfig.maxPreviewBytes
-      ),
-      retentionDays: clampNumber(
-        agentTraceConfig.retentionDays,
-        0,
-        365,
-        DEFAULT_TRANSPORT_SETTINGS.agentTraceConfig.retentionDays
       ),
     },
     agentTraceOtlpConfig: {
@@ -686,6 +685,46 @@ function persistSettings(
   localStorage.setItem(LOGGING_RETENTION_STORAGE_KEY, JSON.stringify(retention))
 }
 
+/**
+ * The options each registered transport was built with, by name. The registry
+ * keeps the first instance under a name and ignores a later one, so building a
+ * fresh transport on every settings apply did two wrong things: a changed
+ * option (a remote log endpoint, the native minimum level) never took effect,
+ * and the discarded instance had already started its flush timer, online
+ * listeners and — for remote logging — a drain of the persisted retry queue.
+ */
+const transportBindings = new Map<string, string>()
+
+/**
+ * Register `name`, building it only when nothing is registered under it or the
+ * options it was built with changed. A changed transport is closed (which
+ * flushes what it holds to its own destination) and replaced.
+ */
+function ensureTransport(
+  name: string,
+  options: unknown,
+  create: () => Transport,
+  beforeReplace?: (existing: Transport) => void
+): void {
+  const binding = JSON.stringify(options ?? null)
+  const existing = getTransport(name)
+  if (existing && transportBindings.get(name) === binding) {
+    addTransport(existing)
+    return
+  }
+  if (existing) {
+    beforeReplace?.(existing)
+    removeTransport(name)
+  }
+  addTransport(create())
+  transportBindings.set(name, binding)
+}
+
+function dropTransport(name: string): void {
+  removeTransport(name)
+  transportBindings.delete(name)
+}
+
 function applyTransportSettings(
   transports: LoggingTransportSettings,
   retention: LoggingRetentionSettings,
@@ -705,9 +744,9 @@ function applyTransportSettings(
   const posthogDestinations = resolvePostHogDestinations(transports.posthogConfig)
 
   if (transports.console) {
-    addTransport(createConsoleTransport())
+    ensureTransport("console", null, () => createConsoleTransport())
   } else {
-    removeTransport("console")
+    dropTransport("console")
   }
 
   if (transports.indexedDB) {
@@ -780,15 +819,14 @@ function applyTransportSettings(
   // to turn on.
   const nativeLeg = transports.native && isTauri()
   if (nativeLeg) {
-    addTransport(
-      createNativeTransport({
-        minLevel: transports.nativeConfig.minLevel,
-        batchSize: transports.nativeConfig.batchSize,
-        flushInterval: transports.nativeConfig.flushInterval,
-      })
-    )
+    const nativeOptions = {
+      minLevel: transports.nativeConfig.minLevel,
+      batchSize: transports.nativeConfig.batchSize,
+      flushInterval: transports.nativeConfig.flushInterval,
+    }
+    ensureTransport("native", nativeOptions, () => createNativeTransport(nativeOptions))
   } else {
-    removeTransport("native")
+    dropTransport("native")
   }
   void setPlatformLoggingConfig({
     enabled: transports.native,
@@ -800,41 +838,68 @@ function applyTransportSettings(
   // first real consumer of `pushCrashBreadcrumb`. No separate setting — when
   // native logging is on we also want crash breadcrumbs.
   if (nativeLeg) {
-    addTransport(createBreadcrumbTransport())
+    ensureTransport("breadcrumb", null, () => createBreadcrumbTransport())
   } else {
-    removeTransport("breadcrumb")
+    dropTransport("breadcrumb")
   }
 
   const remoteEndpoint = transports.remoteConfig.endpoint || config.remoteEndpoint
   if (transports.remote && remoteEndpoint && isCredentiallessOtlpEndpoint(remoteEndpoint)) {
-    addTransport(
-      createRemoteTransport({
-        endpoint: remoteEndpoint,
-        batchSize: transports.remoteConfig.batchSize,
-        flushInterval: transports.remoteConfig.flushInterval,
-        maxRetries: transports.remoteConfig.maxRetries,
-        retryDelay: transports.remoteConfig.retryDelay,
-        maxQueueEntries: config.remoteQueueMaxEntries,
-        maxQueueBytes: config.remoteQueueMaxBytes,
-        diagnosticRateLimitMs: config.diagnosticRateLimitMs,
-        privacyPredicate: hasNoLeakingPii,
-        fetchImpl: isTauri()
-          ? createTauriOtlpFetch({ credential: { kind: "none" } })
-          : globalThis.fetch.bind(globalThis),
-        diagnosticEmitter: (event) => {
-          emitLoggerDiagnostic({
-            code: event.code,
-            message: event.message,
-            level: event.level,
-            data: event.data,
-            sourceTransport: event.sourceTransport || "remote",
-            skipTransports: ["remote"],
-          })
-        },
-      })
+    const remoteOptions = {
+      endpoint: remoteEndpoint,
+      batchSize: transports.remoteConfig.batchSize,
+      flushInterval: transports.remoteConfig.flushInterval,
+      maxRetries: transports.remoteConfig.maxRetries,
+      retryDelay: transports.remoteConfig.retryDelay,
+      maxQueueEntries: config.remoteQueueMaxEntries,
+      maxQueueBytes: config.remoteQueueMaxBytes,
+      diagnosticRateLimitMs: config.diagnosticRateLimitMs,
+      tauri: isTauri(),
+    }
+    ensureTransport(
+      "remote",
+      remoteOptions,
+      () =>
+        createRemoteTransport({
+          endpoint: remoteOptions.endpoint,
+          batchSize: remoteOptions.batchSize,
+          flushInterval: remoteOptions.flushInterval,
+          maxRetries: remoteOptions.maxRetries,
+          retryDelay: remoteOptions.retryDelay,
+          maxQueueEntries: remoteOptions.maxQueueEntries,
+          maxQueueBytes: remoteOptions.maxQueueBytes,
+          diagnosticRateLimitMs: remoteOptions.diagnosticRateLimitMs,
+          privacyPredicate: hasNoLeakingPii,
+          fetchImpl: isTauri()
+            ? createTauriOtlpFetch({ credential: { kind: "none" } })
+            : globalThis.fetch.bind(globalThis),
+          diagnosticEmitter: (event) => {
+            emitLoggerDiagnostic({
+              code: event.code,
+              message: event.message,
+              level: event.level,
+              data: event.data,
+              sourceTransport: event.sourceTransport || "remote",
+              skipTransports: ["remote"],
+            })
+          },
+        }),
+      // Remote logging's endpoint is fixed per transport: a repointed one
+      // must not flush what it collected for the old endpoint to it, or keep
+      // it for the new one (the persisted batches name their endpoint, and the
+      // next transport refuses the others on drain).
+      (existing) => {
+        const remote = existing as RemoteTransport
+        if (remote.endpoint !== remoteOptions.endpoint) {
+          void remote.discardPending("destination-changed")
+        }
+      }
     )
   } else {
-    removeTransport("remote")
+    // Withdrawn consent discards — the buffer, the request on the wire and the
+    // persisted retry queue. `removeTransport` closes, and a close flushes.
+    void getTransport<RemoteTransport>("remote")?.discardPending()
+    dropTransport("remote")
   }
 
   const langfuseRuntimeEnabled =
@@ -842,22 +907,34 @@ function applyTransportSettings(
     transports.langfuseConfig.enabled &&
     process.env.NEXT_PUBLIC_LANGFUSE_TRACING_DISABLED !== "1"
   const hasAiExecutionHost = hasHostRuntime()
+  // A Langfuse transport is built for one destination and content policy. The
+  // registry keeps the first instance under a name, so re-adding a new one
+  // after a settings change left the old instance — old destination, old
+  // capture flags — in place; and `removeTransport` closes, which FLUSHES, and
+  // the Host resolves the destination when a batch arrives, so the old queue
+  // reached the newly configured project (audit A03). Replace on any change and
+  // discard the old queue; withdrawn consent discards too.
+  const existingLangfuse = getTransport<LangfuseTransport>("langfuse")
   if (langfuseRuntimeEnabled && hasAiExecutionHost) {
-    addTransport(
-      createLangfuseTransport({
-        enabled: true,
-        baseUrl: transports.langfuseConfig.baseUrl,
-        publicKey: transports.langfuseConfig.publicKey,
-        secretKeyConfigured: transports.langfuseConfig.secretKeyConfigured,
-        environment: transports.langfuseConfig.environment,
-        release: process.env.NEXT_PUBLIC_APP_VERSION,
-        captureModelContent: transports.langfuseConfig.captureModelContent,
-        captureToolContent: transports.langfuseConfig.captureToolContent,
-        maxPreviewBytes: transports.agentTraceConfig.maxPreviewBytes,
-        hostIngest: ingestLangfuseTraceBatch,
-      })
-    )
+    const langfuseOptions = {
+      enabled: true,
+      baseUrl: transports.langfuseConfig.baseUrl,
+      publicKey: transports.langfuseConfig.publicKey,
+      secretKeyConfigured: transports.langfuseConfig.secretKeyConfigured,
+      environment: transports.langfuseConfig.environment,
+      release: process.env.NEXT_PUBLIC_APP_VERSION,
+      captureModelContent: transports.langfuseConfig.captureModelContent,
+      captureToolContent: transports.langfuseConfig.captureToolContent,
+      maxPreviewBytes: transports.agentTraceConfig.maxPreviewBytes,
+      hostIngest: ingestLangfuseTraceBatch,
+    }
+    if (existingLangfuse?.binding !== langfuseTransportBinding(langfuseOptions)) {
+      existingLangfuse?.discardPending("destination-changed")
+      removeTransport("langfuse")
+      addTransport(createLangfuseTransport(langfuseOptions))
+    }
   } else {
+    existingLangfuse?.discardPending("shutdown-discarded")
     removeTransport("langfuse")
   }
 
@@ -867,7 +944,7 @@ function applyTransportSettings(
       existing.updateOptions({
         captureContent: transports.agentTraceConfig.captureContent,
         maxPreviewBytes: transports.agentTraceConfig.maxPreviewBytes,
-        retentionDays: transports.agentTraceConfig.retentionDays,
+        onPersisted: offerPersistedSpansToOnlineEval,
       })
       addTransport(existing)
     } else {
@@ -876,7 +953,7 @@ function applyTransportSettings(
         createAgentTraceTransport({
           captureContent: transports.agentTraceConfig.captureContent,
           maxPreviewBytes: transports.agentTraceConfig.maxPreviewBytes,
-          retentionDays: transports.agentTraceConfig.retentionDays,
+          onPersisted: offerPersistedSpansToOnlineEval,
         })
       )
     }
@@ -886,22 +963,15 @@ function applyTransportSettings(
     setAgentTraceWriter(transports.agentTraceOtlp ? dispatchSpanToTransports : null)
   }
 
-  // Online evaluation rides the same span fan-out. Registered unconditionally
-  // because it gates itself on POLICY: with none enabled the cache is empty and
-  // `log()` returns after one array check. Putting it behind its own setting
-  // would mean a policy the user just enabled does nothing until a reload.
-  //
-  // It is NOT added to the `setAgentTraceWriter` disjunction below, and that is
-  // deliberate. The worker reads a trace back out of the `agentTraces` table,
-  // so online evaluation depends on the agent-trace transport actually
-  // persisting spans; adding it to that disjunction would keep the feed alive
-  // with the store switched off. Note the disjunction has four terms, so with
-  // `agentTrace` off but OTLP (or Langfuse, or PostHog AI) on, spans still
-  // reach this transport and enqueue traces whose spans were never persisted.
-  // Those rows settle harmlessly — `queryByTrace` returns nothing, the worker
-  // records no observations and marks them done — but they are a wasted cycle,
-  // which is why online evaluation should follow the agent-trace consent
-  // toggle rather than the writer.
+  // Online evaluation is fed by the agent-trace transport's persistence
+  // receipt (`onPersisted` above), not by the span fan-out: its worker reads a
+  // trace back out of `agentTraces`, so a root offered before it committed was
+  // scored as a pending root with no tools (audit A12), and with the store off
+  // the fan-out queued traces that were never persisted at all. Registered
+  // unconditionally because it gates itself on POLICY: with none enabled the
+  // cache is empty and an offer returns after one array check. Putting it
+  // behind its own setting would mean a policy the user just enabled does
+  // nothing until a reload.
   removeTransport("eval-online")
   addTransport(
     createEvalOnlineTransport({
@@ -1158,6 +1228,18 @@ export function resolvePostHogDestinations(
   const byoToken = config.byo.projectToken.trim()
   const normalizedByoHost = normalizePostHogOrigin(byoHost)
   if (normalizedByoHost && isValidPostHogProject(byoHost, byoToken)) {
+    // A BYO project that IS the managed one is one destination, not two: two
+    // entries registered two transports (and two sidecar exporters) for the
+    // same project, so every span and product event arrived twice (audit A07).
+    // The consents merge — either one enabling a stream sends it once.
+    const managed = destinations.find(
+      (item) => item.host === normalizedByoHost && item.projectToken === byoToken
+    )
+    if (managed) {
+      managed.productAnalytics = managed.productAnalytics || config.byo.productAnalytics
+      managed.aiObservability = managed.aiObservability || config.byo.aiObservability
+      return destinations
+    }
     destinations.push({
       id: "byo",
       host: normalizedByoHost,
@@ -1190,15 +1272,32 @@ export function otlpLogsEndpoint(tracesEndpoint: string): string {
   return `${trimmed.replace(/\/$/, "")}/v1/logs`
 }
 
-/** Emit a finished span as a synthetic `StructuredLogEntry` to every
- * registered transport. The trace transport recognises `data.kind ===
- * "agent-trace-span"` and persists the embedded span row; other transports
- * see it as a normal `module="agent.trace"` log line (the panel already has
- * a filter preset for that module). Failures are swallowed so an unwired
- * transport can't break an instrumented call site. */
+/**
+ * The transports that consume Agent Trace spans: the local trace store and
+ * the Agent OTLP / Langfuse / PostHog AI exporters. Each applies the span
+ * content contract and its own destination consent. Online evaluation is not
+ * one: it reads what the store committed (`offerPersistedSpansToOnlineEval`).
+ *
+ * Every other transport is an ordinary log sink — console, the `cognia-logs`
+ * IndexedDB store, native files, crash breadcrumbs, the observability spool,
+ * ordinary remote logging, OTLP Logs. None of them knows the span contract,
+ * and ordinary-log consent is not trace consent, so a span never reaches one
+ * (audit A01: the full span, previews and event text included, used to land in
+ * `cognia-logs` and at a configured remote log endpoint with content capture
+ * and Agent OTLP both off). The log panel's trace rows read the `agentTraces`
+ * store directly (`useAgentTraceAsLogs`), so nothing is lost by it.
+ */
+function isAgentTraceSpanSink(transport: Transport): boolean {
+  return transport instanceof AgentTraceTransport || transport instanceof OtlpHttpTransport
+}
+
+/** Hand a finished span to every span sink as a span-shaped log entry. The
+ * sinks recognise `data.kind === "agent-trace-span"`. Failures are swallowed
+ * so an unwired transport can't break an instrumented call site. */
 function dispatchSpanToTransports(span: AgentTraceSpan): void {
   const entry = spanToLogEntry(span)
   for (const t of getTransports()) {
+    if (!isAgentTraceSpanSink(t)) continue
     try {
       void t.log(entry)
       if (t.name === "agent-trace") void t.flush?.()
@@ -1207,6 +1306,11 @@ function dispatchSpanToTransports(span: AgentTraceSpan): void {
       // forbids throwing back into instrumented code.
     }
   }
+}
+
+/** The agent-trace transport's persistence receipt, handed to online evaluation. */
+function offerPersistedSpansToOnlineEval(spans: readonly AgentTraceSpan[]): void {
+  getTransport<EvalOnlineTransport>("eval-online")?.observePersisted(spans)
 }
 
 function persistPendingSpan(span: AgentTraceSpan): void {

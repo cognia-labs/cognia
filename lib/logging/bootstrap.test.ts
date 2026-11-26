@@ -7,6 +7,7 @@ import { IDBFactory } from "fake-indexeddb"
 import { spanToLogEntry } from "@cognia/agent-trace/span-to-log-entry"
 
 import type { LangfuseTransport } from "./transports/langfuse-transport"
+import type { RemoteTransport } from "./transports"
 
 const mockIsTauri = jest.fn(() => false)
 const mockPostTauriTelemetryJson = jest.fn<Promise<{ ok: boolean }>, unknown[]>(async () => ({
@@ -114,6 +115,88 @@ describe("bootstrapLogger persistence + transport attach/detach", () => {
     await local.flush()
     expect(await queryByTrace(handle.traceId)).toEqual([expect.objectContaining({ status: "ok" })])
     expect(remote.getHealth().queueDepth).toBe(1)
+  })
+  // Audit A12: online evaluation reads the trace back out of `agentTraces`, so
+  // it is offered a trace on the store's commit receipt — never for a span
+  // that was only emitted, and not at all with the store off.
+  it("offers online evaluation a trace only once its root committed to the store", async () => {
+    const settings = (agentTrace: boolean) =>
+      JSON.stringify({
+        console: false,
+        indexedDB: false,
+        native: false,
+        remote: false,
+        agentTrace,
+        agentTraceOtlp: true,
+        agentTraceOtlpConfig: {
+          preset: "custom",
+          endpoint: "http://127.0.0.1:4318/v1/traces",
+          headers: {},
+          serviceName: "test",
+        },
+      })
+    localStorage.setItem("cognia-logging-transports", settings(true))
+    const { bootstrapLogger, applyLoggingSettings } = await import("./bootstrap")
+    bootstrapLogger()
+    const { getTransport } = await import("@cognia/logging")
+    const { __setOnlineEvalPolicyCacheForTests } = await import("@/lib/ai/eval/online/policy-cache")
+    const { getDb } = await import("@/lib/db/schema")
+    const { startSpan, endSpan } = await import("@cognia/agent-trace/emitter")
+    __setOnlineEvalPolicyCacheForTests([
+      {
+        schema: "cognia-online-eval-policy/v1",
+        id: "p1",
+        versionId: "p1@1",
+        name: "n",
+        enabled: true,
+        shadow: false,
+        selector: {},
+        deterministicEvaluatorVersionIds: [],
+        judgeEvaluatorVersionIds: [],
+        sampling: { judgeRate: 0, judgeDailyMax: 1 },
+        budget: { dailyUsdCap: 1 },
+        escalation: {
+          thresholdBand: 0.1,
+          onEvaluatorConflict: false,
+          onJudgeParseFailure: false,
+          onNegativeFeedback: false,
+        },
+        createdAt: 0,
+        updatedAt: 0,
+      },
+    ])
+    const local = getTransport("agent-trace") as { flush(): Promise<void> }
+    const queued = async () => (await getDb().evalOnlineQueue.toArray()).map((row) => row.traceId)
+    const settle = async () => {
+      for (let i = 0; i < 5; i += 1) await Promise.resolve()
+      await local.flush()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+
+    const persisted = startSpan({
+      operationName: "invoke_agent",
+      surface: "chat",
+      providerName: "openai",
+      sessionId: "eval-test",
+    })
+    await settle()
+    // The pending root is in the store, but a running turn is not work.
+    expect(await queued()).toEqual([])
+    endSpan(persisted.spanId)
+    await settle()
+    expect(await queued()).toEqual([persisted.traceId])
+
+    applyLoggingSettings({ transports: JSON.parse(settings(false)), persist: false })
+    const unpersisted = startSpan({
+      operationName: "invoke_agent",
+      surface: "chat",
+      providerName: "openai",
+      sessionId: "eval-test",
+    })
+    endSpan(unpersisted.spanId)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(await queued()).toEqual([persisted.traceId])
+    __setOnlineEvalPolicyCacheForTests([])
   })
   it("exports renderer-owned workflow, MCP and plugin spans even when a Host exists", async () => {
     mockIsTauri.mockReturnValue(true)
@@ -497,6 +580,107 @@ describe("bootstrapLogger persistence + transport attach/detach", () => {
     expect(getTransport("remote")).toBeUndefined()
   })
 
+  // Remote logging used to be removed with `close()`, which flushes: turning
+  // it off still sent what it had buffered, and a repointed endpoint received
+  // what was collected for the old one.
+  describe("remote logging withdrawal and repointing", () => {
+    function remoteSettings(endpoint: string, batchSize = 50) {
+      return {
+        endpoint,
+        batchSize,
+        flushInterval: 60_000,
+        maxRetries: 0,
+        retryDelay: 0,
+      }
+    }
+
+    async function bootRemote(endpoint: string) {
+      localStorage.setItem(
+        "cognia-logging-config",
+        JSON.stringify({ enableConsole: false, enableRemote: true, remoteEndpoint: endpoint })
+      )
+      localStorage.setItem(
+        "cognia-logging-transports",
+        JSON.stringify({
+          console: false,
+          indexedDB: false,
+          remote: true,
+          remoteConfig: remoteSettings(endpoint),
+        })
+      )
+      const mod = await import("./bootstrap")
+      mod.bootstrapLogger()
+      const core = await import("@cognia/logging/core")
+      return { mod, core }
+    }
+
+    it("sends nothing it buffered once remote logging is switched off", async () => {
+      const fetchSpy = jest
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(new Response("", { status: 200 }))
+      try {
+        const { mod, core } = await bootRemote("https://logs.example/ingest")
+        const remote = core.getTransport<RemoteTransport>("remote")
+        core.createLogger("withdraw-test").warn("queued before the switch")
+        mod.applyLoggingSettings({ transports: { remote: false } })
+        await new Promise((resolve) => setTimeout(resolve, 20))
+
+        expect(core.getTransport("remote")).toBeUndefined()
+        expect(fetchSpy).not.toHaveBeenCalled()
+        expect(remote?.getHealth()).toMatchObject({
+          droppedByReason: expect.objectContaining({ "shutdown-discarded": 1 }),
+        })
+      } finally {
+        fetchSpy.mockRestore()
+      }
+    })
+
+    it("never delivers to a repointed endpoint, nor to the old one, what the old one collected", async () => {
+      const fetchSpy = jest
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(new Response("", { status: 200 }))
+      try {
+        const { mod, core } = await bootRemote("https://old-logs.example/ingest")
+        const before = core.getTransport<RemoteTransport>("remote")
+        core.createLogger("repoint-test").warn("collected for the old endpoint")
+        mod.applyLoggingSettings({
+          config: { remoteEndpoint: "https://new-logs.example/ingest" },
+          transports: { remoteConfig: remoteSettings("https://new-logs.example/ingest") },
+        })
+        const after = core.getTransport<RemoteTransport>("remote")
+        expect(after).toBeDefined()
+        expect(after).not.toBe(before)
+        await after?.flush()
+        await new Promise((resolve) => setTimeout(resolve, 20))
+
+        expect(fetchSpy).not.toHaveBeenCalled()
+        expect(before?.getHealth()).toMatchObject({
+          droppedByReason: expect.objectContaining({ "destination-changed": 1 }),
+        })
+      } finally {
+        fetchSpy.mockRestore()
+      }
+    })
+
+    it("still flushes to its own endpoint when only a batching option changes", async () => {
+      const fetchSpy = jest
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(new Response("", { status: 200 }))
+      try {
+        const endpoint = "https://logs.example/ingest"
+        const { mod, core } = await bootRemote(endpoint)
+        core.createLogger("rebatch-test").warn("collected under the same endpoint")
+        mod.applyLoggingSettings({ transports: { remoteConfig: remoteSettings(endpoint, 10) } })
+        await new Promise((resolve) => setTimeout(resolve, 20))
+
+        expect(fetchSpy).toHaveBeenCalledTimes(1)
+        expect(String(fetchSpy.mock.calls[0][0])).toBe(endpoint)
+      } finally {
+        fetchSpy.mockRestore()
+      }
+    })
+  })
+
   it("applies the final-body PII gate to the generic Remote transport", async () => {
     const fetchSpy = jest
       .spyOn(globalThis, "fetch")
@@ -538,6 +722,80 @@ describe("bootstrapLogger persistence + transport attach/detach", () => {
     }
   })
 
+  // Audit A01: the span fan-out walked every transport, so the full span —
+  // previews and event text included — landed in `cognia-logs` and at a
+  // configured remote log endpoint with content capture and Agent OTLP off.
+  it("never hands an Agent Trace span to an ordinary log sink", async () => {
+    const fetchSpy = jest
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response("", { status: 200 }))
+    localStorage.setItem(
+      "cognia-logging-config",
+      JSON.stringify({
+        enableConsole: true,
+        enableRemote: true,
+        remoteEndpoint: "https://logs.example/ingest",
+      })
+    )
+    localStorage.setItem(
+      "cognia-logging-transports",
+      JSON.stringify({
+        console: true,
+        indexedDB: true,
+        remote: true,
+        agentTrace: true,
+        agentTraceOtlp: false,
+        remoteConfig: {
+          endpoint: "https://logs.example/ingest",
+          batchSize: 50,
+          flushInterval: 5000,
+          maxRetries: 0,
+          retryDelay: 0,
+        },
+      })
+    )
+
+    try {
+      const mod = await import("./bootstrap")
+      mod.bootstrapLogger()
+      const core = await import("@cognia/logging/core")
+      const { emitFinishedSpan } = await import("@cognia/agent-trace/emitter")
+      const spy = { name: "spy-ordinary-sink", log: jest.fn() }
+      core.addTransport(spy)
+      const ordinary = ["console", "indexeddb", "remote", "observability-spool"]
+        .map((name) => core.getTransport(name))
+        .filter((t): t is NonNullable<typeof t> => Boolean(t))
+      const spies = ordinary.map((t) => jest.spyOn(t, "log"))
+      const local = core.getTransport("agent-trace") as unknown as {
+        log: (entry: unknown) => void
+        flush: () => Promise<void>
+      }
+      const localLog = jest.spyOn(local, "log")
+
+      emitFinishedSpan({
+        operationName: "invoke_agent",
+        providerName: "cognia.team",
+        surface: "agent-team",
+        sessionId: "a01",
+        outputPreview: "SENTINEL reply",
+        events: [{ name: "message_delta", at: 1, attributes: { text: "SENTINEL" } }],
+      })
+      await local.flush()
+      await (core.getTransport("remote") as { flush: () => Promise<void> }).flush()
+
+      expect(ordinary.map((t) => t.name)).toEqual(
+        expect.arrayContaining(["console", "indexeddb", "remote"])
+      )
+      expect(localLog).toHaveBeenCalledTimes(1)
+      expect(spy.log).not.toHaveBeenCalled()
+      for (const s of spies) expect(s).not.toHaveBeenCalled()
+      const bodies = fetchSpy.mock.calls.map((call) => String(call[1]?.body ?? ""))
+      expect(bodies.join("\n")).not.toContain("SENTINEL")
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
   it("derives the OTLP Logs endpoint from trace and collector base URLs", async () => {
     const { otlpLogsEndpoint, postHogAiEndpoint, resolvePostHogDestinations } =
       await import("./bootstrap")
@@ -570,6 +828,42 @@ describe("bootstrapLogger persistence + transport attach/detach", () => {
         aiObservability: true,
       },
     ])
+  })
+
+  // Audit A07: a BYO project equal to the managed one registered two
+  // transports for one project, so every span arrived twice.
+  it("folds a BYO PostHog project that is the managed one into a single destination", async () => {
+    const previousHost = process.env.NEXT_PUBLIC_POSTHOG_HOST
+    const previousToken = process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN
+    process.env.NEXT_PUBLIC_POSTHOG_HOST = "https://us.i.posthog.com"
+    process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN = "phc_managed"
+    try {
+      const { resolvePostHogDestinations } = await import("./bootstrap")
+      expect(
+        resolvePostHogDestinations({
+          managed: { productAnalytics: true, aiObservability: false },
+          byo: {
+            productAnalytics: false,
+            aiObservability: true,
+            host: "https://us.i.posthog.com/",
+            projectToken: "phc_managed",
+          },
+        })
+      ).toEqual([
+        {
+          id: "managed",
+          host: "https://us.i.posthog.com",
+          projectToken: "phc_managed",
+          productAnalytics: true,
+          aiObservability: true,
+        },
+      ])
+    } finally {
+      if (previousHost === undefined) delete process.env.NEXT_PUBLIC_POSTHOG_HOST
+      else process.env.NEXT_PUBLIC_POSTHOG_HOST = previousHost
+      if (previousToken === undefined) delete process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN
+      else process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN = previousToken
+    }
   })
 
   it("sends PostHog product analytics through the native leg on desktop", async () => {
@@ -787,11 +1081,111 @@ describe("bootstrapLogger persistence + transport attach/detach", () => {
     expect(mockIngestLangfuseTraceBatch).toHaveBeenCalledWith({
       schemaVersion: 1,
       spans: [expect.objectContaining({ operationName: "invoke_agent" })],
+      destination: { baseUrl: "https://langfuse.example/", publicKey: "pk-native" },
     })
     const batch = mockIngestLangfuseTraceBatch.mock.calls[0][0]
     expect(JSON.stringify(batch)).not.toContain("must stay local")
     expect(JSON.stringify(batch)).not.toContain("trace-create")
     expect(JSON.stringify(batch)).not.toContain("event-create")
+  })
+
+  // Audit A03: re-adding a Langfuse transport after a settings change kept the
+  // old instance (old destination, old capture flags), and removing it
+  // flushed its queue — which the Host delivered to whatever destination was
+  // configured by then.
+  describe("Langfuse destination changes (A03)", () => {
+    const queuedSpan = () =>
+      spanToLogEntry({
+        id: "aaaabbbbccccdddd",
+        traceId: "cafebabecafebabecafebabecafebabe",
+        spanId: "aaaabbbbccccdddd",
+        startTime: Date.now(),
+        endTime: Date.now() + 1,
+        operationName: "invoke_agent",
+        providerName: "anthropic",
+        sessionId: "session-a03",
+        surface: "chat",
+      })
+
+    async function boot() {
+      mockIsTauri.mockReturnValue(true)
+      localStorage.setItem(
+        "cognia-logging-transports",
+        JSON.stringify({
+          langfuse: true,
+          langfuseConfig: {
+            enabled: true,
+            publicKey: "pk-old",
+            secretKeyConfigured: true,
+            baseUrl: "https://old-langfuse.example",
+          },
+        })
+      )
+      const mod = await import("./bootstrap")
+      mod.bootstrapLogger()
+      const core = await import("@cognia/logging/core")
+      return { mod, core }
+    }
+
+    it("replaces the transport and discards the old queue when the destination changes", async () => {
+      const { mod, core } = await boot()
+      const before = core.getTransport<InstanceType<typeof LangfuseTransport>>("langfuse")
+      before?.log(queuedSpan())
+      expect(before?.getPendingCount()).toBe(1)
+
+      const state = mod.getLoggingBootstrapState()
+      mod.applyLoggingSettings({
+        transports: {
+          langfuseConfig: {
+            ...state.transports.langfuseConfig,
+            publicKey: "pk-new",
+            baseUrl: "https://new-langfuse.example",
+          },
+        },
+      })
+      const after = core.getTransport<InstanceType<typeof LangfuseTransport>>("langfuse")
+      expect(after).toBeDefined()
+      expect(after).not.toBe(before)
+      await before?.flush()
+      await after?.flush()
+      expect(mockIngestLangfuseTraceBatch).not.toHaveBeenCalled()
+      expect(before?.getHealth().droppedByReason).toMatchObject({ "destination-changed": 1 })
+
+      after?.log(queuedSpan())
+      await after?.flush()
+      expect(mockIngestLangfuseTraceBatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          destination: { baseUrl: "https://new-langfuse.example", publicKey: "pk-new" },
+        })
+      )
+    })
+
+    it("replaces the transport when only the content policy changes", async () => {
+      const { mod, core } = await boot()
+      const before = core.getTransport("langfuse")
+      const state = mod.getLoggingBootstrapState()
+      mod.applyLoggingSettings({
+        transports: {
+          langfuseConfig: { ...state.transports.langfuseConfig, captureModelContent: true },
+        },
+      })
+      expect(core.getTransport("langfuse")).not.toBe(before)
+      mod.applyLoggingSettings({ transports: {} })
+      const same = core.getTransport("langfuse")
+      mod.applyLoggingSettings({ transports: {} })
+      expect(core.getTransport("langfuse")).toBe(same)
+    })
+
+    it("discards, rather than flushes, the queue when Langfuse is turned off", async () => {
+      const { mod, core } = await boot()
+      const before = core.getTransport<InstanceType<typeof LangfuseTransport>>("langfuse")
+      before?.log(queuedSpan())
+      mod.applyLoggingSettings({ transports: { langfuse: false } })
+      await before?.flush()
+      expect(core.getTransport("langfuse")).toBeUndefined()
+      expect(mockIngestLangfuseTraceBatch).not.toHaveBeenCalled()
+      expect(before?.getHealth().droppedByReason).toMatchObject({ "shutdown-discarded": 1 })
+    })
   })
 
   it("does not attach the native exporter when the Rust Langfuse secret is absent", async () => {

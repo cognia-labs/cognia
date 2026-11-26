@@ -12,6 +12,13 @@ export interface RemoteRetryQueueLimits {
 export interface RemoteRetryQueueBatch {
   id: number
   createdAt: string
+  /**
+   * The destination (endpoint) the batch was collected for. A drain delivers a
+   * batch only to that destination: replaying it to whatever endpoint is
+   * configured now would hand one receiver's queued logs to another. A record
+   * that names none is treated as belonging to no current destination.
+   */
+  destination?: string
   entries: StructuredLogEntry[]
   bytes: number
 }
@@ -29,7 +36,10 @@ export interface RemoteRetryQueueEnqueueResult {
 }
 
 export interface RemoteRetryQueueStore {
-  enqueueBatch(entries: StructuredLogEntry[]): Promise<RemoteRetryQueueEnqueueResult>
+  enqueueBatch(
+    entries: StructuredLogEntry[],
+    destination: string
+  ): Promise<RemoteRetryQueueEnqueueResult>
   listBatches(): Promise<RemoteRetryQueueBatch[]>
   deleteBatch(id: number): Promise<void>
   getStats(): Promise<RemoteRetryQueueStats>
@@ -41,6 +51,7 @@ export interface RemoteRetryQueueStore {
 interface PersistedBatchRecord {
   id?: number
   createdAt: string
+  destination?: string
   entries: StructuredLogEntry[]
   bytes: number
 }
@@ -84,7 +95,10 @@ export class IndexedDBRemoteRetryQueueStore implements RemoteRetryQueueStore {
     }
   }
 
-  async enqueueBatch(entries: StructuredLogEntry[]): Promise<RemoteRetryQueueEnqueueResult> {
+  async enqueueBatch(
+    entries: StructuredLogEntry[],
+    destination: string
+  ): Promise<RemoteRetryQueueEnqueueResult> {
     await this.initPromise
 
     if (!entries.length) {
@@ -97,6 +111,7 @@ export class IndexedDBRemoteRetryQueueStore implements RemoteRetryQueueStore {
 
     const record: PersistedBatchRecord = {
       createdAt: new Date().toISOString(),
+      destination,
       entries: [...entries],
       bytes: JSON.stringify(entries).length,
     }
@@ -119,6 +134,7 @@ export class IndexedDBRemoteRetryQueueStore implements RemoteRetryQueueStore {
         .map((record, index) => ({
           id: record.id ?? index + 1,
           createdAt: record.createdAt,
+          destination: record.destination,
           entries: [...record.entries],
           bytes: record.bytes,
         }))
@@ -136,6 +152,7 @@ export class IndexedDBRemoteRetryQueueStore implements RemoteRetryQueueStore {
             .map((row, idx) => ({
               id: row.id ?? idx + 1,
               createdAt: row.createdAt,
+              destination: typeof row.destination === "string" ? row.destination : undefined,
               entries: row.entries,
               bytes: row.bytes,
             }))

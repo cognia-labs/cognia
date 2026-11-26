@@ -81,6 +81,8 @@ export function endSpan(spanId: string, input: EndSpanInput = {}): AgentTraceSpa
 
 `emitFinishedSpan(partial)`（`emitter.ts:206`）是用于自测量工作的一次性形式（插件钩子用它）。`generateTraceId()`（16 字节）/ `generateSpanId()`（8 字节）生成十六进制 id。`setAgentTraceWriter(fn)` 注册接收端 —— 在 `lib/logging/bootstrap.ts:660` 接到 `dispatchSpanToTransports`。
 
+`reapStaleSpans` 会结算其 trace 已 30 分钟没有任何活动（启动、事件、子 span 结束、标注）的 span：以 `status: "incomplete"`、不带 `endTime` 写出一次。`endSpan` 也接受 `status: "incomplete"`，用于不再被观察的工作（所属 turn 已结束、被取消或进程丢失）。如果被结算的 span 之后收到真实结束，`endSpan` 会以同一 id 再写一次，并标记 `settledAfterReap`：本地存储用它替换 `incomplete` 行，远端目的地则保留已收到的那一行，因为 OTLP 无法更新 span。
+
 ## 流水线
 
 ```mermaid

@@ -59,6 +59,37 @@ describe("redactSpan", () => {
     expect(out.errorMessage).toBe("timeout after 30000ms")
   })
 
+  // Audit F01: the export said `redacted: true` while event attributes still
+  // carried an external agent's streamed text and tool input.
+  it("projects nested event text and metadata whatever the subscriber asked for", () => {
+    const leaky = span({
+      events: [
+        {
+          name: "message_delta",
+          at: 1,
+          attributes: { type: "message_delta", delta: { type: "text", text: "SENTINEL reply" } },
+        },
+        { name: "tool_use_end", at: 2, attributes: { toolUseId: "tu_1", input: { cmd: "cat x" } } },
+      ],
+      metadata: { context: { note: "SENTINEL note" }, protocol: "acp" },
+    })
+    for (const includeContent of [false, true]) {
+      const out = redactSpan(leaky, includeContent)
+      expect(JSON.stringify(out)).not.toContain("SENTINEL")
+      expect(JSON.stringify(out)).not.toContain("cat x")
+      expect(out.events).toEqual([
+        {
+          name: "message_delta",
+          at: 1,
+          attributes: { type: "message_delta", delta: { type: "text" } },
+        },
+        { name: "tool_use_end", at: 2, attributes: { toolUseId: "tu_1" } },
+      ])
+      expect(out.metadata).toMatchObject({ protocol: "acp" })
+      expect(out.metadata).not.toHaveProperty("context")
+    }
+  })
+
   it("leaves everything but the previews intact", () => {
     const out = redactSpan(span(), false)
     expect(out).toMatchObject({

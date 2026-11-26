@@ -117,6 +117,60 @@ describe("AgentTraceTransport.log", () => {
 })
 
 describe("AgentTraceTransport content capture gate", () => {
+  // Audit F01: the external-agent bridge recorded whole event objects, and
+  // "content off" here only deleted the two preview fields, so streamed text,
+  // tool input and error echoes still reached the store.
+  it("projects nested event text, metadata and error echoes even with content off", async () => {
+    let captured: AgentTraceSpan[] = []
+    const t = new AgentTraceTransport({
+      bufferSize: 1,
+      flushInterval: 0,
+      writer: async (spans) => {
+        captured = spans
+      },
+    })
+    const sentinel = "SENTINEL private reply text"
+    t.log(
+      makeEntry(
+        makeSpan({
+          id: "nested",
+          errorMessage: "Request failed: contact jane.doe@example.com",
+          events: [
+            {
+              name: "message_delta",
+              at: 5,
+              attributes: { type: "message_delta", delta: { type: "text", text: sentinel } },
+            },
+            {
+              name: "tool_use_end",
+              at: 6,
+              attributes: { toolUseId: "tu_1", input: { file_path: "/Users/me/secret.txt" } },
+            },
+          ],
+          metadata: { context: { note: sentinel }, terminalStatus: "failed", latencyKnown: true },
+        })
+      )
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(captured).toHaveLength(1)
+    const serialized = JSON.stringify(captured[0])
+    expect(serialized).not.toContain("SENTINEL")
+    expect(serialized).not.toContain("secret.txt")
+    expect(serialized).not.toContain("jane.doe")
+    expect(captured[0].events).toEqual([
+      {
+        name: "message_delta",
+        at: 5,
+        attributes: { type: "message_delta", delta: { type: "text" } },
+      },
+      { name: "tool_use_end", at: 6, attributes: { toolUseId: "tu_1" } },
+    ])
+    expect(captured[0].metadata).toEqual({ terminalStatus: "failed", latencyKnown: true })
+    expect(captured[0].errorMessage).toBeUndefined()
+    await t.close()
+  })
+
   it("strips content fields by default", async () => {
     let captured: AgentTraceSpan[] = []
     const t = new AgentTraceTransport({
@@ -267,6 +321,66 @@ describe("AgentTraceTransport health + lifecycle", () => {
     const t = new AgentTraceTransport({ flushInterval: 0, writer: async () => undefined })
     t.updateOptions({ flushInterval: -1 })
     // no error and no timer alive
+    await t.close()
+  })
+})
+
+// Audit A12: online evaluation reads a trace back out of the table, so it is
+// offered work on the persistence RECEIPT — after a batch committed, never for
+// a batch that failed.
+describe("AgentTraceTransport persistence receipt", () => {
+  it("reports each batch only after the writer committed it", async () => {
+    let commit!: () => void
+    const committed = new Promise<void>((resolve) => {
+      commit = resolve
+    })
+    const onPersisted = jest.fn()
+    const t = new AgentTraceTransport({
+      bufferSize: 100,
+      flushInterval: 0,
+      writer: () => committed,
+      onPersisted,
+    })
+    t.log(makeEntry(makeSpan({ id: "root" })))
+    const flushing = t.flush()
+    await Promise.resolve()
+    expect(onPersisted).not.toHaveBeenCalled()
+    commit()
+    await flushing
+    expect(onPersisted).toHaveBeenCalledTimes(1)
+    expect(onPersisted.mock.calls[0][0].map((s: AgentTraceSpan) => s.id)).toEqual(["root"])
+    await t.close()
+  })
+
+  it("never reports a batch the writer refused, and a throwing listener fails nothing", async () => {
+    const onPersisted = jest.fn(() => {
+      throw new Error("listener broke")
+    })
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined)
+    const error = jest.spyOn(console, "error").mockImplementation(() => undefined)
+    let fail = true
+    const t = new AgentTraceTransport({
+      bufferSize: 100,
+      flushInterval: 0,
+      writer: async () => {
+        if (fail) throw new Error("quota")
+      },
+      onPersisted,
+    })
+    t.log(makeEntry(makeSpan({ id: "a" })))
+    await t.flush()
+    expect(onPersisted).not.toHaveBeenCalled()
+    fail = false
+    t.log(makeEntry(makeSpan({ id: "b" })))
+    await t.flush()
+    expect(onPersisted).toHaveBeenCalledTimes(1)
+    expect(t.getHealth().lastError).toBeUndefined()
+    t.updateOptions({ onPersisted: undefined })
+    t.log(makeEntry(makeSpan({ id: "c" })))
+    await t.flush()
+    expect(onPersisted).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+    error.mockRestore()
     await t.close()
   })
 })

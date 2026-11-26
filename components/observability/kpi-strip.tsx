@@ -24,7 +24,7 @@
 
 import { useTranslations } from "next-intl"
 import { StatPanel } from "./stat-panel"
-import { KPI_PANELS } from "./panel-registry"
+import { KPI_PANELS, type ErrorDrillScope } from "./panel-registry"
 import type { WindowKpis } from "@/lib/observability/aggregate-series"
 import type { ThresholdConfig, ThresholdMetric } from "@/lib/observability/thresholds"
 import { cn } from "@/lib/utils"
@@ -34,8 +34,8 @@ export interface KpiStripProps {
   hiddenPanels?: readonly string[]
   /** Resolved thresholds (defaults merged with user overrides). */
   thresholds?: Record<ThresholdMetric, ThresholdConfig>
-  /** Errors-only drill into Explore, offered by the failure-count stats. */
-  onDrillErrors?: () => void
+  /** Drill into the failures a failure-count stat counted (its `drillErrors` scope). */
+  onDrillErrors?: (scope: ErrorDrillScope) => void
   className?: string
 }
 
@@ -70,7 +70,11 @@ export function KpiStrip({
             panel={panel}
             kpis={kpis}
             thresholds={thresholds}
-            onDrill={panel.drillErrors ? onDrillErrors : undefined}
+            onDrill={
+              panel.drillErrors && onDrillErrors
+                ? () => onDrillErrors(panel.drillErrors!)
+                : undefined
+            }
             className="border-t border-l"
           />
         ))}

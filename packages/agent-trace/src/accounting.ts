@@ -222,11 +222,53 @@ export function accountingContributions(
   return [...contributions.values()]
 }
 
-/** Statistical projection only; raw spans remain available for inspection. */
+/**
+ * Spans this module already projected. A projection is only correct over the
+ * COMPLETE set of spans it was computed from: run it again over a subset — the
+ * spans one filter kept, the spans one time window holds — and a mirror whose
+ * owner was cut away reads as an unowned measurement and is counted a second
+ * time, while a partial aggregate subtracts its children twice (audit A10).
+ * Remembering which objects are projections lets a caller attribute over whole
+ * traces first and narrow afterwards, with every fold downstream passing the
+ * projected values through untouched.
+ */
+const projected = new WeakSet<AgentTraceSpan>()
+
+/** True when `span` came out of {@link accountingSpans}. */
+export function isAccountingProjection(span: AgentTraceSpan): boolean {
+  return projected.has(span)
+}
+
+/**
+ * Statistical projection only; raw spans remain available for inspection.
+ *
+ * Idempotent: a span that is already a projection keeps its attributed usage
+ * and cost, and only the raw spans in `spans` are attributed — among
+ * themselves. Raw duplicates of one span identity fold into one row, as
+ * {@link accountingContributions} folds them; order is first occurrence.
+ */
 export function accountingSpans(spans: readonly AgentTraceSpan[]): AgentTraceSpan[] {
-  return accountingContributions(spans).map(({ span, usage, costUsdEstimate }) => ({
-    ...span,
-    usage,
-    costUsdEstimate,
-  }))
+  const raw = spans.filter((span) => !projected.has(span))
+  if (raw.length === 0) return [...spans]
+  const rows = new Map(accountingContributions(raw).map((row) => [identity(row.span), row]))
+  const emitted = new Set<string>()
+  const out: AgentTraceSpan[] = []
+  for (const span of spans) {
+    if (projected.has(span)) {
+      out.push(span)
+      continue
+    }
+    const key = identity(span)
+    if (emitted.has(key)) continue
+    emitted.add(key)
+    const row = rows.get(key)!
+    const projection: AgentTraceSpan = {
+      ...row.span,
+      usage: row.usage,
+      costUsdEstimate: row.costUsdEstimate,
+    }
+    projected.add(projection)
+    out.push(projection)
+  }
+  return out
 }

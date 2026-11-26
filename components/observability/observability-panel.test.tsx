@@ -104,7 +104,7 @@ describe("ObservabilityPanel dispatch", () => {
       />
     )
     fireEvent.click(screen.getByTestId("stat-drill-kpi-tool-failures"))
-    expect(onDrill).toHaveBeenLastCalledWith({ kind: "errors" })
+    expect(onDrill).toHaveBeenLastCalledWith({ kind: "errors", scope: "any-span" })
     unmount()
 
     render(<ObservabilityPanel panel={panelById("bd-model")!} {...baseProps} onDrill={onDrill} />)

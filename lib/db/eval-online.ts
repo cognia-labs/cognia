@@ -17,8 +17,9 @@ import {
   type EvalOnlinePolicyRow,
   type EvalOnlineQueueRow,
   type EvalOnlineQueueState,
+  type OnlineEvalSkipReason,
 } from "./eval-online-types"
-import { validateOnlineEvalPolicy, type JudgeSamplingDecision } from "@cognia/eval-core"
+import { validateOnlineEvalPolicy } from "@cognia/eval-core"
 
 // ── Policies ────────────────────────────────────────────────────────────────
 
@@ -108,24 +109,103 @@ export async function enqueueOnlineEval(
   })
 }
 
-export async function claimQueuedOnlineEvals(limit: number): Promise<EvalOnlineQueueRow[]> {
+/**
+ * How long a claim holds a row. A drain settles its rows within seconds; a row
+ * still `running` past this was claimed by a process that died (a closed
+ * window, a crashed renderer) and is claimable again. Without the lease such a
+ * row stayed `running` across every restart until the abandonment sweep
+ * deleted it unscored (audit A14) — startup recovery only ever covered the
+ * offline experiment table.
+ */
+export const ONLINE_EVAL_CLAIM_LEASE_MS = 10 * 60_000
+
+/**
+ * Claim up to `limit` rows: `queued` rows whose `retryAt` has passed, then
+ * `running` rows whose claim lease expired.
+ *
+ * A reservation an expired claim still holds is charged in full rather than
+ * released: the process died between reserving and settling, so the judge call
+ * may have been made, and a cap that forgets a call it cannot disprove leaks.
+ */
+export async function claimQueuedOnlineEvals(
+  limit: number,
+  now = Date.now(),
+  leaseMs = ONLINE_EVAL_CLAIM_LEASE_MS
+): Promise<EvalOnlineQueueRow[]> {
   const db = getDb()
-  return db.transaction("rw", db.evalOnlineQueue, async () => {
-    const rows = await db.evalOnlineQueue
+  return db.transaction("rw", db.evalOnlineQueue, db.evalOnlineBudget, async () => {
+    const queued = await db.evalOnlineQueue
       .where("[state+enqueuedAt]")
       .between(["queued", 0], ["queued", Infinity])
+      .filter((row) => row.retryAt === undefined || row.retryAt <= now)
       .limit(limit)
       .toArray()
-    const now = Date.now()
-    const claimed = rows.map((row) => ({
-      ...row,
-      state: "running" as const,
-      attempts: row.attempts + 1,
-      updatedAt: now,
-    }))
+    const expired =
+      queued.length < limit
+        ? await db.evalOnlineQueue
+            .where("[state+enqueuedAt]")
+            .between(["running", 0], ["running", Infinity])
+            .filter((row) => row.updatedAt <= now - leaseMs)
+            .limit(limit - queued.length)
+            .toArray()
+        : []
+    for (const row of expired) {
+      if (row.reservedUsd > 0) {
+        await chargeInterruptedReservation(
+          row.policyId,
+          row.reservedUsd,
+          row.reservedAt ?? row.updatedAt,
+          now
+        )
+      }
+    }
+    const claimed = [...queued, ...expired].map((row) => {
+      const next: EvalOnlineQueueRow = {
+        ...row,
+        state: "running",
+        attempts: row.attempts + 1,
+        reservedUsd: 0,
+        updatedAt: now,
+      }
+      delete next.retryAt
+      delete next.reservedAt
+      return next
+    })
     await db.evalOnlineQueue.bulkPut(claimed)
     return claimed
   })
+}
+
+/** Move a reservation an interrupted claim left behind into spend, on its own day. */
+async function chargeInterruptedReservation(
+  policyId: string,
+  reservedUsd: number,
+  reservedAt: number,
+  now: number
+): Promise<void> {
+  const db = getDb()
+  const id = budgetRowId(policyId, budgetDayKey(reservedAt))
+  const row = await db.evalOnlineBudget.get(id)
+  if (!row) return
+  await db.evalOnlineBudget.put({
+    ...row,
+    reservedUsd: Math.max(0, row.reservedUsd - reservedUsd),
+    spentUsd: row.spentUsd + reservedUsd,
+    updatedAt: now,
+  })
+}
+
+/**
+ * The trace was not evaluable yet (its spans still landing). Back to `queued`,
+ * not claimable before `retryAt`, so it neither settles on a partial snapshot
+ * nor starves the rows queued behind it.
+ */
+export async function deferOnlineEval(
+  id: string,
+  retryAt: number,
+  now = Date.now()
+): Promise<void> {
+  await getDb().evalOnlineQueue.update(id, { state: "queued", retryAt, updatedAt: now })
 }
 
 export async function setOnlineEvalState(
@@ -144,7 +224,7 @@ export async function setOnlineEvalState(
  */
 export async function skipOnlineEval(
   id: string,
-  reason: JudgeSamplingDecision,
+  reason: OnlineEvalSkipReason,
   now = Date.now()
 ): Promise<void> {
   await setOnlineEvalState(id, "skipped", { skipReason: reason }, now)
@@ -177,12 +257,18 @@ export async function reserveOnlineEvalBudget(
   policyId: string,
   amountUsd: number,
   dailyCapUsd: number,
-  now = Date.now()
+  now = Date.now(),
+  /**
+   * The queue row the reservation is for. Recorded on it in the same
+   * transaction, so a claim that dies before settling leaves a reservation the
+   * next claim can find and settle (`claimQueuedOnlineEvals`).
+   */
+  queueRowId?: string
 ): Promise<boolean> {
   const db = getDb()
   const day = budgetDayKey(now)
   const id = budgetRowId(policyId, day)
-  return db.transaction("rw", db.evalOnlineBudget, async () => {
+  return db.transaction("rw", db.evalOnlineBudget, db.evalOnlineQueue, async () => {
     const row = (await db.evalOnlineBudget.get(id)) ?? {
       id,
       policyId,
@@ -198,6 +284,9 @@ export async function reserveOnlineEvalBudget(
       reservedUsd: row.reservedUsd + amountUsd,
       updatedAt: now,
     })
+    if (queueRowId) {
+      await db.evalOnlineQueue.update(queueRowId, { reservedUsd: amountUsd, reservedAt: now })
+    }
     return true
   })
 }
@@ -206,6 +295,10 @@ export async function reserveOnlineEvalBudget(
  * Settle a reservation: release it and record what was actually spent. Called
  * on BOTH success and failure — a failed judge call that still cost money must
  * charge the budget, or the cap leaks a little on every error.
+ *
+ * `reservedAt` must be the instant the reservation was TAKEN: it names the day
+ * row the reservation sits on, which is not the day the call ended when the
+ * call straddled UTC midnight (audit A14).
  */
 export async function settleOnlineEvalBudget(
   policyId: string,
@@ -213,12 +306,17 @@ export async function settleOnlineEvalBudget(
   actualUsd: number,
   judged: boolean,
   reservedAt: number,
-  now = Date.now()
+  now = Date.now(),
+  /** The queue row whose recorded reservation this settles. */
+  queueRowId?: string
 ): Promise<void> {
   const db = getDb()
   const day = budgetDayKey(reservedAt)
   const id = budgetRowId(policyId, day)
-  await db.transaction("rw", db.evalOnlineBudget, async () => {
+  await db.transaction("rw", db.evalOnlineBudget, db.evalOnlineQueue, async () => {
+    if (queueRowId) {
+      await db.evalOnlineQueue.update(queueRowId, { reservedUsd: 0, reservedAt: undefined })
+    }
     const row = await db.evalOnlineBudget.get(id)
     if (!row) return
     await db.evalOnlineBudget.put({

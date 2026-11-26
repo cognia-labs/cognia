@@ -281,6 +281,8 @@ export function TraceWorkspace({
   const setQuery = useObservabilityStore((s) => s.setExploreQuery)
   const selectedSpanId = useObservabilityStore((s) => s.exploreSpanId)
   const setSelectedSpanId = useObservabilityStore((s) => s.setExploreSpanId)
+  const failedTurnsOnly = useObservabilityStore((s) => s.exploreFailedTurns)
+  const setFailedTurnsOnly = useObservabilityStore((s) => s.setExploreFailedTurns)
   const timelineScale = useObservabilityStore((s) => s.timelineScale)
   const setTimelineScale = useObservabilityStore((s) => s.setTimelineScale)
   const timelineGrouping = useObservabilityStore((s) => s.timelineGrouping)
@@ -314,6 +316,8 @@ export function TraceWorkspace({
   const range = useResolvedRange(tick)
   const {
     spans,
+    turns,
+    range: readRange,
     windowSpans,
     loading,
     spanCount,
@@ -322,7 +326,19 @@ export function TraceWorkspace({
     error: readError,
     retry: retryRead,
   } = useObservabilityData(range, controls.filters, tick)
-  const series = useObservabilitySeries(spans, range)
+  // Bucket over the window the spans were READ for: while a new window's read
+  // is in flight the previous answer is still on screen, and bucketing it over
+  // the new window drew a KPI above an empty chart (audit A11).
+  const series = useObservabilitySeries(spans, readRange, turns)
+  // The error-rate drill lists the turns the stat counted as failed — the same
+  // `turns`, so the list and the number cannot disagree (audit A11).
+  const failedTurnIds = useMemo(
+    () =>
+      failedTurnsOnly
+        ? new Set(turns.filter((turn) => turn.outcome === "failed").map((turn) => turn.traceId))
+        : null,
+    [failedTurnsOnly, turns]
+  )
   useObservabilityUrlSync()
 
   const handleErrorsOnly = useCallback(
@@ -363,6 +379,7 @@ export function TraceWorkspace({
     spans,
     loading,
     errorsOnly,
+    onlyTraceIds: failedTurnIds,
     query: deferredQuery,
     page,
     selectedTraceId,
@@ -462,13 +479,14 @@ export function TraceWorkspace({
   const setCustomRange = controls.setCustomRange
   const handleDrill = useCallback(
     (drill: DashboardDrill) => {
-      if (drill.kind === "errors") handleErrorsOnly(true)
+      if (drill.kind === "errors" && drill.scope === "failed-turns") setFailedTurnsOnly(true)
+      else if (drill.kind === "errors") handleErrorsOnly(true)
       else if (drill.kind === "window") setCustomRange(drill.since, drill.until)
       else setFilters(ensureFilterValue(filters, drill.dimension, drill.value))
       setPage(null)
       onSubViewChange("explore")
     },
-    [handleErrorsOnly, setCustomRange, setFilters, filters, onSubViewChange]
+    [handleErrorsOnly, setFailedTurnsOnly, setCustomRange, setFilters, filters, onSubViewChange]
   )
 
   const showPending = useCallback(() => {
@@ -703,6 +721,23 @@ export function TraceWorkspace({
           <span className="text-[11px] text-muted-foreground tabular-nums">
             {t("counts", { matched: matchedTotal, total: windowTotal })}
           </span>
+          {failedTurnsOnly && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="h-6 gap-1 px-2 text-[11px]"
+              onClick={() => {
+                setFailedTurnsOnly(false)
+                setPage(null)
+              }}
+              aria-label={t("clearFailedTurnsOnly")}
+              title={t("clearFailedTurnsOnly")}
+              data-testid="trace-failed-turns"
+            >
+              {t("failedTurnsOnly")}
+              <XIcon className="size-3" aria-hidden />
+            </Button>
+          )}
           {pendingCount > 0 && (
             <Button
               variant="secondary"

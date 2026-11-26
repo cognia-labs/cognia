@@ -11,6 +11,7 @@ import type {
   TransportHealthSnapshot,
   LogLevel,
 } from "../types"
+import { recordDrop, type LogDropReason } from "../types/transport"
 import { createRemoteRetryQueueStore, type RemoteRetryQueueStore } from "./remote-retry-queue-store"
 
 /**
@@ -98,9 +99,28 @@ export class RemoteTransport implements Transport {
     queueDepth: 0,
     retryCount: 0,
     droppedEntries: 0,
+    droppedByReason: {},
+    withheldEntries: 0,
     updatedAt: new Date().toISOString(),
   }
   private hasPendingRecovery = false
+  /**
+   * Set by {@link discardPending}. The transport's endpoint is fixed for its
+   * lifetime, so a withdrawn consent or a replaced destination retires it:
+   * nothing it holds may leave afterwards, not even through `close()`.
+   */
+  private retired = false
+  /** Bumped by a discard; an in-flight send or retry wait checks it. */
+  private discardEpoch = 0
+  private discardSignal = new AbortController()
+  private readonly activeControllers = new Set<AbortController>()
+  /** The endpoint this transport was built for; fixed for its lifetime. */
+  get endpoint(): string {
+    return this.options.endpoint
+  }
+
+  /** A withdrawal's queue clear still running; `close()` waits for it. */
+  private pendingQueueClear: Promise<void> | null = null
 
   constructor(options: RemoteTransportOptions) {
     this.options = {
@@ -255,6 +275,10 @@ export class RemoteTransport implements Transport {
    * Log entry to buffer
    */
   log(entry: StructuredLogEntry): void {
+    if (this.retired) {
+      this.recordDropped("shutdown-discarded", 1)
+      return
+    }
     this.buffer.push(entry)
 
     if (this.buffer.length >= this.options.batchSize) {
@@ -267,6 +291,7 @@ export class RemoteTransport implements Transport {
    */
   async flush(): Promise<void> {
     await this.ready
+    if (this.retired) return
 
     await this.flushRetryQueue()
 
@@ -285,11 +310,14 @@ export class RemoteTransport implements Transport {
   private async send(
     entries: StructuredLogEntry[],
     attempt = 0,
-    options: { alreadyPersisted: boolean }
+    options: { alreadyPersisted: boolean },
+    epoch = this.discardEpoch
   ): Promise<boolean> {
     if (!entries.length) {
       return true
     }
+    // Abandoned by a discard, which already accounted for these entries.
+    if (this.retired || epoch !== this.discardEpoch) return true
 
     if (!this.isOnline) {
       if (!options.alreadyPersisted) {
@@ -299,10 +327,17 @@ export class RemoteTransport implements Transport {
     }
 
     try {
+      // What the egress policy let through. The rest stays on the device on
+      // purpose: counted as withheld, never as a drop and never as delivered.
+      let admittedCount = entries.length
+      let policySent = false
       const response = await runLogEgress(entries, async (admitted) => {
+        policySent = true
+        admittedCount = admitted.length
         const serializedBody = this.serializeSafely(stripLogEgressSources(admitted))
         if (serializedBody === null) return undefined
         const controller = new AbortController()
+        this.activeControllers.add(controller)
         const timeoutId = setTimeout(() => controller.abort(), this.options.timeout)
         try {
           return await this.fetchImpl(this.options.endpoint, {
@@ -313,23 +348,32 @@ export class RemoteTransport implements Transport {
           })
         } finally {
           clearTimeout(timeoutId)
+          this.activeControllers.delete(controller)
         }
       })
-      if (!response) return true
+      if (epoch !== this.discardEpoch) return true
+      if (!response) {
+        // Either the policy withheld everything, or the admitted entries all
+        // failed the privacy gate (`serializeSafely` counted those).
+        this.recordWithheld(policySent ? entries.length - admittedCount : entries.length)
+        return true
+      }
 
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}: ${response.statusText}`)
       }
 
+      this.recordWithheld(entries.length - admittedCount)
       this.onSendSuccess()
       return true
     } catch (error) {
+      if (epoch !== this.discardEpoch) return true
       const maxRetries = this.options.maxRetries
 
       if (attempt < maxRetries) {
         const delay = this.options.retryDelay * Math.pow(2, attempt)
-        await new Promise((resolve) => setTimeout(resolve, delay))
-        return this.send(entries, attempt + 1, options)
+        await waitUnlessAborted(delay, this.discardSignal.signal)
+        return this.send(entries, attempt + 1, options, epoch)
       }
 
       this.onSendFailure(error)
@@ -389,9 +433,25 @@ export class RemoteTransport implements Transport {
     return null
   }
 
-  private onPrivacyRejected(entryCount: number): void {
+  /** The only way this transport loses entries, so total and reasons agree. */
+  private recordDropped(reason: LogDropReason, count: number): void {
+    if (!Number.isFinite(count) || count <= 0) return
+    const droppedByReason = { ...(this.health.droppedByReason ?? {}) }
+    recordDrop(droppedByReason, reason, count)
     this.updateHealth({
-      droppedEntries: this.health.droppedEntries + entryCount,
+      droppedEntries: this.health.droppedEntries + count,
+      droppedByReason,
+    })
+  }
+
+  private recordWithheld(count: number): void {
+    if (!Number.isFinite(count) || count <= 0) return
+    this.updateHealth({ withheldEntries: (this.health.withheldEntries ?? 0) + count })
+  }
+
+  private onPrivacyRejected(entryCount: number): void {
+    this.recordDropped("entry-rejected", entryCount)
+    this.updateHealth({
       lastFailureAt: new Date().toISOString(),
       lastError: "Remote log payload rejected by privacy gate",
     })
@@ -429,7 +489,7 @@ export class RemoteTransport implements Transport {
     error?: unknown
   ): Promise<void> {
     try {
-      const result = await this.queueStore.enqueueBatch(entries)
+      const result = await this.queueStore.enqueueBatch(entries, this.options.endpoint)
       this.updateHealth({
         queueDepth: result.stats.entryCount,
       })
@@ -437,9 +497,7 @@ export class RemoteTransport implements Transport {
       this.hasPendingRecovery = true
 
       if (result.droppedEntries > 0) {
-        this.updateHealth({
-          droppedEntries: this.health.droppedEntries + result.droppedEntries,
-        })
+        this.recordDropped("overflow-evicted", result.droppedEntries)
 
         this.emitDiagnostic(
           "logger.remote.queue_overflow",
@@ -493,7 +551,7 @@ export class RemoteTransport implements Transport {
    * Flush retry queue when back online
    */
   private async flushRetryQueue(): Promise<void> {
-    if (!this.isOnline) {
+    if (!this.isOnline || this.retired) {
       return
     }
 
@@ -504,7 +562,29 @@ export class RemoteTransport implements Transport {
     }
 
     for (const batch of batches) {
+      if (this.retired) return
+      // The queue outlives the transport (it is on disk), so a transport built
+      // for a new endpoint finds the old endpoint's batches. Delivering them
+      // here would hand one receiver's logs to another: they are abandoned as
+      // `destination-changed` instead (the OTLP queues' rule, audit A03/A07).
+      if (batch.destination !== this.options.endpoint) {
+        await this.queueStore.deleteBatch(batch.id)
+        this.recordDropped("destination-changed", batch.entries.length)
+        const stats = await this.queueStore.getStats()
+        this.updateHealth({ queueDepth: stats.entryCount })
+        this.emitDiagnostic(
+          "logger.remote.queue_destination_changed",
+          "Discarded queued remote logs collected for a different endpoint.",
+          "warn",
+          { droppedEntries: batch.entries.length }
+        )
+        continue
+      }
       const success = await this.send(batch.entries, 0, { alreadyPersisted: true })
+      // A discard during the send owns this batch now: consent withdrawal
+      // clears the queue and counts it, a destination change leaves it for
+      // the next transport to abandon. Deleting it here would lose it silently.
+      if (this.retired) return
       if (!success) {
         const stats = await this.queueStore.getStats()
         this.updateHealth({ queueDepth: stats.entryCount })
@@ -540,7 +620,66 @@ export class RemoteTransport implements Transport {
   getHealth(): TransportHealthSnapshot {
     return {
       ...this.health,
+      droppedByReason: { ...(this.health.droppedByReason ?? {}) },
       updatedAt: new Date().toISOString(),
+    }
+  }
+
+  /**
+   * Stop sending for good. `close()` alone flushes, which after a withdrawn
+   * consent is exactly the send the user just refused.
+   *
+   * - Consent withdrawn (`shutdown-discarded`, the default): the buffer and the
+   *   persisted retry queue are both dropped, so nothing collected under the
+   *   old consent leaves later — not on close, not on the next launch.
+   * - Destination replaced (`destination-changed`): the buffer is dropped; the
+   *   persisted batches stay for the next transport, which abandons every one
+   *   not collected for its own endpoint when it drains.
+   *
+   * The request on the wire is aborted and a pending retry wait ends at once.
+   */
+  async discardPending(
+    reason: Extract<
+      LogDropReason,
+      "shutdown-discarded" | "destination-changed"
+    > = "shutdown-discarded"
+  ): Promise<void> {
+    this.retired = true
+    this.discardEpoch += 1
+    this.discardSignal.abort()
+    this.discardSignal = new AbortController()
+    for (const controller of this.activeControllers) controller.abort()
+    this.activeControllers.clear()
+    const buffered = this.buffer.length
+    this.buffer = []
+    this.recordDropped(reason, buffered)
+    if (reason !== "shutdown-discarded") return
+    const clearing = this.clearPersistedQueue(reason)
+    this.pendingQueueClear = clearing
+    await clearing
+  }
+
+  /**
+   * The withdrawal's persisted half. `close()` waits for it: the registry
+   * closes a removed transport right after discarding it, and closing the
+   * store first made the clear fail, leaving the queue for the next transport.
+   */
+  private async clearPersistedQueue(
+    reason: Extract<LogDropReason, "shutdown-discarded">
+  ): Promise<void> {
+    try {
+      await this.ready
+      const stats = await this.queueStore.getStats()
+      await this.queueStore.clear()
+      this.recordDropped(reason, stats.entryCount)
+      this.updateHealth({ queueDepth: 0 })
+    } catch (error) {
+      this.emitDiagnostic(
+        "logger.remote.queue_clear_failed",
+        "Failed to clear the remote retry queue after consent was withdrawn.",
+        "error",
+        { error: String(error) }
+      )
     }
   }
 
@@ -564,8 +703,26 @@ export class RemoteTransport implements Transport {
       }
     }
 
+    if (this.pendingQueueClear) await this.pendingQueueClear
     await this.queueStore.close()
   }
+}
+
+/** Sleep `ms`, or less when `signal` aborts (a discard ends a retry wait). */
+function waitUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve()
+      return
+    }
+    const done = () => {
+      clearTimeout(timer)
+      signal.removeEventListener("abort", done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal.addEventListener("abort", done, { once: true })
+  })
 }
 
 /**

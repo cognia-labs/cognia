@@ -92,6 +92,12 @@ interface ObservabilityState {
    */
   exploreQuery: string
   exploreSpanId: string | null
+  /**
+   * Explore lists only the agent turns that FAILED — what the error-rate stat
+   * counted, which its drill opens (audit A11). Transient, rides the URL
+   * (`tfail`) like the search, and clears from its chip.
+   */
+  exploreFailedTurns: boolean
 
   setLayouts: (layouts: PanelLayouts) => void
   resetLayouts: () => void
@@ -111,6 +117,7 @@ interface ObservabilityState {
   setTimelineZoom: (traceId: string, window: TimelineWindow | null) => void
   setExploreQuery: (query: string) => void
   setExploreSpanId: (spanId: string | null) => void
+  setExploreFailedTurns: (failedTurns: boolean) => void
   /** Apply an imported/portable config, replacing the persisted view state. */
   importConfig: (cfg: DashboardConfig) => void
   /**
@@ -143,6 +150,7 @@ const DEFAULTS = {
   timelineZoom: null,
   exploreQuery: "",
   exploreSpanId: null,
+  exploreFailedTurns: false,
 } satisfies Pick<
   ObservabilityState,
   | "layouts"
@@ -160,6 +168,7 @@ const DEFAULTS = {
   | "timelineZoom"
   | "exploreQuery"
   | "exploreSpanId"
+  | "exploreFailedTurns"
 >
 
 /**
@@ -226,6 +235,7 @@ export const useObservabilityStore = create<ObservabilityState>()(
         set({ timelineZoom: window ? { traceId, window } : null }),
       setExploreQuery: (exploreQuery) => set({ exploreQuery }),
       setExploreSpanId: (exploreSpanId) => set({ exploreSpanId }),
+      setExploreFailedTurns: (exploreFailedTurns) => set({ exploreFailedTurns }),
       importConfig: (cfg) =>
         set({
           layouts: cfg.layouts,

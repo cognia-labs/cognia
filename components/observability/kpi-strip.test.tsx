@@ -78,6 +78,7 @@ describe("KpiStrip", () => {
     expect(screen.queryByTestId("stat-drill-kpi-cost")).not.toBeInTheDocument()
     fireEvent.click(screen.getByTestId("stat-drill-kpi-errors"))
     fireEvent.click(screen.getByTestId("stat-drill-kpi-tool-failures"))
-    expect(onDrillErrors).toHaveBeenCalledTimes(2)
+    // Each stat drills into the failures it counted (audit A11).
+    expect(onDrillErrors.mock.calls).toEqual([["failed-turns"], ["any-span"]])
   })
 })

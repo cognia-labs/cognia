@@ -10,6 +10,8 @@ import {
 } from "./remote-retry-queue-store"
 import type { StructuredLogEntry } from "../types"
 
+const DEST = "https://logs.example/ingest"
+
 function makeEntry(id: string): StructuredLogEntry {
   return {
     id,
@@ -34,7 +36,7 @@ describe("IndexedDBRemoteRetryQueueStore (with IndexedDB)", () => {
       maxBytes: 1024 * 1024,
     })
     const entries = [makeEntry("a"), makeEntry("b")]
-    const result = await store.enqueueBatch(entries)
+    const result = await store.enqueueBatch(entries, DEST)
     expect(result.droppedEntries).toBe(0)
     expect(result.droppedBatches).toBe(0)
     expect(result.stats.entryCount).toBe(2)
@@ -48,7 +50,7 @@ describe("IndexedDBRemoteRetryQueueStore (with IndexedDB)", () => {
 
   it("handles empty enqueue without writing a batch", async () => {
     const store = new IndexedDBRemoteRetryQueueStore({ dbName: "test-q-empty" })
-    const result = await store.enqueueBatch([])
+    const result = await store.enqueueBatch([], DEST)
     expect(result.droppedEntries).toBe(0)
     expect(result.stats.batchCount).toBe(0)
     await store.close()
@@ -56,8 +58,8 @@ describe("IndexedDBRemoteRetryQueueStore (with IndexedDB)", () => {
 
   it("getStats aggregates counts across batches", async () => {
     const store = new IndexedDBRemoteRetryQueueStore({ dbName: "test-q-stats" })
-    await store.enqueueBatch([makeEntry("a"), makeEntry("b")])
-    await store.enqueueBatch([makeEntry("c")])
+    await store.enqueueBatch([makeEntry("a"), makeEntry("b")], DEST)
+    await store.enqueueBatch([makeEntry("c")], DEST)
     const stats = await store.getStats()
     expect(stats.batchCount).toBe(2)
     expect(stats.entryCount).toBe(3)
@@ -67,8 +69,8 @@ describe("IndexedDBRemoteRetryQueueStore (with IndexedDB)", () => {
 
   it("deleteBatch removes an entry by id", async () => {
     const store = new IndexedDBRemoteRetryQueueStore({ dbName: "test-q-del" })
-    await store.enqueueBatch([makeEntry("a")])
-    await store.enqueueBatch([makeEntry("b")])
+    await store.enqueueBatch([makeEntry("a")], DEST)
+    await store.enqueueBatch([makeEntry("b")], DEST)
     const before = await store.listBatches()
     expect(before).toHaveLength(2)
     await store.deleteBatch(before[0].id)
@@ -80,8 +82,8 @@ describe("IndexedDBRemoteRetryQueueStore (with IndexedDB)", () => {
 
   it("clear() empties the store", async () => {
     const store = new IndexedDBRemoteRetryQueueStore({ dbName: "test-q-clear" })
-    await store.enqueueBatch([makeEntry("a")])
-    await store.enqueueBatch([makeEntry("b")])
+    await store.enqueueBatch([makeEntry("a")], DEST)
+    await store.enqueueBatch([makeEntry("b")], DEST)
     expect((await store.listBatches()).length).toBeGreaterThan(0)
     await store.clear()
     expect(await store.listBatches()).toEqual([])
@@ -94,11 +96,11 @@ describe("IndexedDBRemoteRetryQueueStore (with IndexedDB)", () => {
       maxEntries: 3,
       maxBytes: 1024 * 1024 * 10,
     })
-    await store.enqueueBatch([makeEntry("a")])
-    await store.enqueueBatch([makeEntry("b")])
+    await store.enqueueBatch([makeEntry("a")], DEST)
+    await store.enqueueBatch([makeEntry("b")], DEST)
     // This third batch (2 entries) pushes total entries to 4, which is over
     // the cap of 3; the oldest batch should be dropped.
-    const result = await store.enqueueBatch([makeEntry("c"), makeEntry("d")])
+    const result = await store.enqueueBatch([makeEntry("c"), makeEntry("d")], DEST)
     expect(result.droppedBatches).toBeGreaterThanOrEqual(1)
     expect(result.droppedEntries).toBeGreaterThanOrEqual(1)
     const remaining = await store.listBatches()
@@ -110,8 +112,8 @@ describe("IndexedDBRemoteRetryQueueStore (with IndexedDB)", () => {
   it("updateLimits adjusts caps dynamically", async () => {
     const store = new IndexedDBRemoteRetryQueueStore({ dbName: "test-q-update-limits" })
     store.updateLimits({ maxEntries: 1 })
-    await store.enqueueBatch([makeEntry("a")])
-    const result = await store.enqueueBatch([makeEntry("b")])
+    await store.enqueueBatch([makeEntry("a")], DEST)
+    const result = await store.enqueueBatch([makeEntry("b")], DEST)
     expect(result.droppedEntries).toBeGreaterThanOrEqual(1)
     await store.close()
   })
@@ -123,7 +125,7 @@ describe("IndexedDBRemoteRetryQueueStore (with IndexedDB)", () => {
       maxBytes: 1024,
     })
     store.updateLimits({}) // partial empty -> values preserved
-    await store.enqueueBatch([makeEntry("a")])
+    await store.enqueueBatch([makeEntry("a")], DEST)
     expect((await store.getStats()).entryCount).toBe(1)
     await store.close()
   })
@@ -145,7 +147,7 @@ describe("IndexedDBRemoteRetryQueueStore (with IndexedDB)", () => {
     // branch inside the listBatches Promise executor.
     const store = new IndexedDBRemoteRetryQueueStore({ dbName: "test-q-list-err" })
     // Wait for init to settle; the store now has `this.db` set.
-    await store.enqueueBatch([makeEntry("a")])
+    await store.enqueueBatch([makeEntry("a")], DEST)
     const internal = store as unknown as { db: IDBDatabase | null }
     if (internal.db) {
       const realTx = internal.db.transaction.bind(internal.db)
@@ -167,7 +169,7 @@ describe("IndexedDBRemoteRetryQueueStore (with IndexedDB)", () => {
 
   it("propagates errors when deleteBatch transaction throws", async () => {
     const store = new IndexedDBRemoteRetryQueueStore({ dbName: "test-q-del-err" })
-    await store.enqueueBatch([makeEntry("a")])
+    await store.enqueueBatch([makeEntry("a")], DEST)
     const internal = store as unknown as { db: IDBDatabase | null }
     if (internal.db) {
       const realTx = internal.db.transaction.bind(internal.db)
@@ -188,7 +190,7 @@ describe("IndexedDBRemoteRetryQueueStore (with IndexedDB)", () => {
 
   it("propagates errors when clear() transaction throws", async () => {
     const store = new IndexedDBRemoteRetryQueueStore({ dbName: "test-q-clear-err" })
-    await store.enqueueBatch([makeEntry("a")])
+    await store.enqueueBatch([makeEntry("a")], DEST)
     const internal = store as unknown as { db: IDBDatabase | null }
     if (internal.db) {
       const realTx = internal.db.transaction.bind(internal.db)
@@ -210,7 +212,7 @@ describe("IndexedDBRemoteRetryQueueStore (with IndexedDB)", () => {
   it("propagates errors when addRecord transaction throws (during enqueueBatch)", async () => {
     const store = new IndexedDBRemoteRetryQueueStore({ dbName: "test-q-add-err" })
     // First enqueue succeeds and creates the db.
-    await store.enqueueBatch([makeEntry("seed")])
+    await store.enqueueBatch([makeEntry("seed")], DEST)
     const internal = store as unknown as { db: IDBDatabase | null }
     if (internal.db) {
       const realTx = internal.db.transaction.bind(internal.db)
@@ -224,7 +226,7 @@ describe("IndexedDBRemoteRetryQueueStore (with IndexedDB)", () => {
         }
         return realTx(...args)
       }) as typeof realTx
-      await expect(store.enqueueBatch([makeEntry("b")])).rejects.toThrow("add-throw")
+      await expect(store.enqueueBatch([makeEntry("b")], DEST)).rejects.toThrow("add-throw")
     }
     await store.close()
   })
@@ -234,7 +236,7 @@ describe("IndexedDBRemoteRetryQueueStore (with IndexedDB)", () => {
     // fallback, leaving addRecord's `!this.db` branch dead under normal
     // flow. Reach it directly to keep coverage honest.
     const store = new IndexedDBRemoteRetryQueueStore({ dbName: "test-q-add-fallback" })
-    await store.enqueueBatch([makeEntry("seed")])
+    await store.enqueueBatch([makeEntry("seed")], DEST)
     const internal = store as unknown as {
       db: IDBDatabase | null
       fallbackRecords: unknown[]
@@ -297,7 +299,7 @@ describe("IndexedDBRemoteRetryQueueStore (with IndexedDB)", () => {
     }
     const store = new IndexedDBRemoteRetryQueueStore({ dbName: "all-fail" })
     // Each call should reject because the inner request fires onerror.
-    await expect(store.enqueueBatch([makeEntry("a")])).rejects.toThrow("add-fail")
+    await expect(store.enqueueBatch([makeEntry("a")], DEST)).rejects.toThrow("add-fail")
     await expect(store.listBatches()).rejects.toThrow("getAll-fail")
     await expect(store.deleteBatch(1)).rejects.toThrow("delete-fail")
     await expect(store.clear()).rejects.toThrow("clear-fail")
@@ -331,7 +333,7 @@ describe("IndexedDBRemoteRetryQueueStore (with IndexedDB)", () => {
     }
     const store = new IndexedDBRemoteRetryQueueStore({ dbName: "open-fail" })
     // Despite the failure, fallback should still let us enqueue.
-    const result = await store.enqueueBatch([makeEntry("a")])
+    const result = await store.enqueueBatch([makeEntry("a")], DEST)
     expect(result.stats.entryCount).toBe(1)
     await store.close()
   })
@@ -354,7 +356,7 @@ describe("IndexedDBRemoteRetryQueueStore fallback when IndexedDB is unavailable"
 
   it("falls back to in-memory storage and returns the same shape", async () => {
     const store = new IndexedDBRemoteRetryQueueStore({ maxEntries: 100 })
-    const result = await store.enqueueBatch([makeEntry("a"), makeEntry("b")])
+    const result = await store.enqueueBatch([makeEntry("a"), makeEntry("b")], DEST)
     expect(result.stats.entryCount).toBe(2)
     const batches = await store.listBatches()
     expect(batches).toHaveLength(1)
@@ -365,7 +367,7 @@ describe("IndexedDBRemoteRetryQueueStore fallback when IndexedDB is unavailable"
 
   it("clears in-memory state via clear()", async () => {
     const store = new IndexedDBRemoteRetryQueueStore()
-    await store.enqueueBatch([makeEntry("a")])
+    await store.enqueueBatch([makeEntry("a")], DEST)
     expect((await store.listBatches()).length).toBeGreaterThan(0)
     await store.clear()
     expect(await store.listBatches()).toEqual([])
@@ -374,8 +376,8 @@ describe("IndexedDBRemoteRetryQueueStore fallback when IndexedDB is unavailable"
 
   it("deletes a batch by id from the in-memory list", async () => {
     const store = new IndexedDBRemoteRetryQueueStore()
-    await store.enqueueBatch([makeEntry("a")])
-    await store.enqueueBatch([makeEntry("b")])
+    await store.enqueueBatch([makeEntry("a")], DEST)
+    await store.enqueueBatch([makeEntry("b")], DEST)
     const all = await store.listBatches()
     expect(all).toHaveLength(2)
     await store.deleteBatch(all[0].id)
@@ -390,8 +392,8 @@ describe("IndexedDBRemoteRetryQueueStore fallback when IndexedDB is unavailable"
       maxEntries: 1,
       maxBytes: 1024 * 1024,
     })
-    await store.enqueueBatch([makeEntry("a")])
-    const result = await store.enqueueBatch([makeEntry("b")])
+    await store.enqueueBatch([makeEntry("a")], DEST)
+    const result = await store.enqueueBatch([makeEntry("b")], DEST)
     expect(result.droppedEntries).toBeGreaterThanOrEqual(1)
     expect(result.droppedBatches).toBeGreaterThanOrEqual(1)
     await store.close()
@@ -402,10 +404,36 @@ describe("IndexedDBRemoteRetryQueueStore fallback when IndexedDB is unavailable"
       maxEntries: 100,
       maxBytes: 5, // tiny cap forces immediate eviction
     })
-    await store.enqueueBatch([makeEntry("a")])
-    const result = await store.enqueueBatch([makeEntry("b")])
+    await store.enqueueBatch([makeEntry("a")], DEST)
+    const result = await store.enqueueBatch([makeEntry("b")], DEST)
     // First batch already exceeds maxBytes alone; eviction kicks in.
     expect(result.droppedBatches + result.stats.batchCount).toBeGreaterThan(0)
     await store.close()
+  })
+})
+
+// Audit A03 class: the retry queue outlives the transport. Each batch carries
+// the destination it was collected for, so a drain can refuse to hand it to a
+// different receiver.
+describe("destination binding", () => {
+  it("stores and lists the destination each batch was collected for (IndexedDB and fallback)", async () => {
+    const persisted = new IndexedDBRemoteRetryQueueStore({ dbName: "test-q-dest" })
+    await persisted.enqueueBatch([makeEntry("a")], "https://a.example/logs")
+    await persisted.enqueueBatch([makeEntry("b")], "https://b.example/logs")
+    expect((await persisted.listBatches()).map((batch) => batch.destination)).toEqual([
+      "https://a.example/logs",
+      "https://b.example/logs",
+    ])
+    await persisted.close()
+
+    const saved = (window as unknown as { indexedDB?: IDBFactory }).indexedDB
+    ;(window as unknown as { indexedDB?: IDBFactory }).indexedDB = undefined
+    try {
+      const memory = new IndexedDBRemoteRetryQueueStore({ dbName: "test-q-dest-mem" })
+      await memory.enqueueBatch([makeEntry("c")], "https://c.example/logs")
+      expect((await memory.listBatches())[0].destination).toBe("https://c.example/logs")
+    } finally {
+      ;(window as unknown as { indexedDB?: IDBFactory }).indexedDB = saved
+    }
   })
 })

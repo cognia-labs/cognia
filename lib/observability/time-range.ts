@@ -162,10 +162,16 @@ export function isValidCustomRange(since: number | null, until: number | null): 
 }
 
 /**
- * The absolute window one time-series point stands for: `[t, t + bucketMs)`,
- * clipped to the range it was bucketed from (the last bucket is usually
- * partial). What a Dashboard chart click drills into — the Explore list then
- * shows exactly the traces that point counted.
+ * The absolute window one time-series point stands for, as the INCLUSIVE
+ * `[since, until]` pair a window read (`queryByWindow`) and a pinned custom
+ * range take — so the Explore list a chart click drills into shows exactly the
+ * traces that point counted.
+ *
+ * A bucket holds `[t, t + bucketMs)` ({@link bucketIndex}), so its inclusive
+ * end is `t + bucketMs - 1`: ending at `t + bucketMs` pulled in the span that
+ * opened the NEXT bucket (audit A11). The last bucket is the exception — it
+ * holds `until` itself — and ends exactly at the range's `until`, never past
+ * it. A caller that omits `range` gets the full bucket.
  */
 export function bucketWindow(
   bucketStart: number,
@@ -174,8 +180,10 @@ export function bucketWindow(
 ): { since: number; until: number } {
   const size = Math.max(1, Math.floor(bucketMs))
   const end = bucketStart + size
-  const until = range ? Math.min(end, Math.max(bucketStart + 1, range.until)) : end
-  return { since: bucketStart, until }
+  if (range && end >= range.until) {
+    return { since: bucketStart, until: Math.max(bucketStart, range.until) }
+  }
+  return { since: bucketStart, until: end - 1 }
 }
 
 /**
@@ -188,8 +196,8 @@ export function bucketWidthMs(
   bucketMs: number,
   range: Pick<TimeRange, "until">
 ): number {
-  const { since, until } = bucketWindow(bucketStart, bucketMs, range)
-  return until - since
+  const size = Math.max(1, Math.floor(bucketMs))
+  return Math.max(1, Math.min(bucketStart + size, range.until) - bucketStart)
 }
 
 /** Above this, a chart's time axis must say WHICH day each tick is on. */

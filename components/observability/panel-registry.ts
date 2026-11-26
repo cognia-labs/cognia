@@ -27,18 +27,30 @@ export type StatMetric =
 export type SeriesKind = "cost" | "requestRate" | "errorRate" | "latency" | "tokens"
 
 /**
+ * Which failures a stat counted, and so which traces its drill must list:
+ *
+ *   failed-turns  agent turns that FAILED (the error-rate stat). Explore lists
+ *                 exactly the turns the stat counted — not every trace that
+ *                 holds some error span, which also takes a failed tool inside
+ *                 a succeeded turn and a failed standalone retrieval (audit A11).
+ *   any-span      traces holding any error span (the tool-failure stat):
+ *                 Explore's errors-only toggle.
+ */
+export type ErrorDrillScope = "failed-turns" | "any-span"
+
+/**
  * A Dashboard → Explore jump. The grid answers "how much"; the trace list
  * answers "which ones" — every chart that can say which traces it counted
  * offers the jump, and the channel (`TraceWorkspace`) applies it to the shared
  * controls before switching sub-view, so the list shows exactly what the panel
  * summarised:
  *
- *   errors   errors-only on (the error-rate and tool-failure stats)
+ *   errors   the failures the stat counted, by {@link ErrorDrillScope}
  *   window   the range pinned to one time-series bucket
  *   filter   one breakdown value made sure-selected (never toggled OFF)
  */
 export type DashboardDrill =
-  | { kind: "errors" }
+  | { kind: "errors"; scope: ErrorDrillScope }
   | { kind: "window"; since: number; until: number }
   | { kind: "filter"; dimension: Dimension; value: string }
 
@@ -52,9 +64,9 @@ export interface PanelDef {
   dimension?: Dimension
   /** Threshold metric for color coding (stat + time-series). */
   threshold?: ThresholdMetric
-  /** A stat whose number is a count of failing traces — clicking it drills
-   * into Explore with errors-only on. */
-  drillErrors?: boolean
+  /** A stat whose number counts failures — clicking it drills into Explore,
+   * listing the failures it counted. */
+  drillErrors?: ErrorDrillScope
 }
 
 export const PANELS: readonly PanelDef[] = [
@@ -73,7 +85,7 @@ export const PANELS: readonly PanelDef[] = [
     titleKey: "errorRate",
     statMetric: "errorRate",
     threshold: "errorRate",
-    drillErrors: true,
+    drillErrors: "failed-turns",
   },
   {
     id: "kpi-cache",
@@ -100,7 +112,7 @@ export const PANELS: readonly PanelDef[] = [
     kind: "stat",
     titleKey: "toolFailures",
     statMetric: "toolFailures",
-    drillErrors: true,
+    drillErrors: "any-span",
   },
   // Time-series group.
   { id: "ts-cost", kind: "timeseries", titleKey: "costOverTime", seriesKind: "cost" },

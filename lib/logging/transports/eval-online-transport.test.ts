@@ -23,7 +23,7 @@ function span(overrides: Partial<AgentTraceSpan> = {}): AgentTraceSpan {
     spanId: "span-1",
     sessionId: "s1",
     surface: "chat",
-    operationName: "chat",
+    operationName: "invoke_agent",
     providerName: "anthropic",
     startTime: 0,
     status: "ok",
@@ -79,6 +79,21 @@ function harness(policies: OnlineEvalPolicyV1[] = [policy()]) {
 }
 
 describe("isScorableRootSpan", () => {
+  // Audit F02: any root used to qualify, so a failed standalone retrieval was
+  // queued and scored as if it were a conversation.
+  it("takes an agent turn by default and another operation only when a policy names it", () => {
+    const retrieval = span({ operationName: "retrieval", surface: "retrieval", status: "error" })
+    expect(isScorableRootSpan(retrieval)).toBe(false)
+    expect(isScorableRootSpan(retrieval, policy())).toBe(false)
+    expect(isScorableRootSpan(retrieval, policy({ selector: { operations: ["retrieval"] } }))).toBe(
+      true
+    )
+    expect(isScorableRootSpan(span(), policy({ selector: { operations: ["retrieval"] } }))).toBe(
+      false
+    )
+    expect(isScorableRootSpan(span({ metadata: { role: "squad-review" } }))).toBe(false)
+  })
+
   it("takes only the ROOT span, so one trace is not queued once per child", () => {
     expect(isScorableRootSpan(span())).toBe(true)
     expect(isScorableRootSpan(span({ parentSpanId: "parent" }))).toBe(false)
@@ -127,7 +142,7 @@ describe("EvalOnlineTransport", () => {
       policy({ id: "a", versionId: "a@1" }),
       policy({ id: "b", versionId: "b@1" }),
     ])
-    transport.log(entry(span()))
+    transport.observePersisted([span()])
     expect(enqueue).toHaveBeenCalledTimes(2)
     expect(enqueue.mock.calls[0][0]).toMatchObject({
       policyId: "a",
@@ -137,25 +152,39 @@ describe("EvalOnlineTransport", () => {
     })
   })
 
-  it("ignores child spans, unsettled spans, and non-span entries", () => {
+  it("ignores child spans, unsettled spans, and non-turn roots", () => {
     const { transport, enqueue } = harness()
-    transport.log(entry(span({ parentSpanId: "p" })))
-    transport.log(entry(span({ status: "pending" })))
+    transport.observePersisted([
+      span({ parentSpanId: "p" }),
+      span({ status: "pending" }),
+      span({ operationName: "retrieval" }),
+    ])
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  // Audit A12: a root offered as it was EMITTED could be scored before the
+  // agent-trace transport committed it. Work is offered on the persistence
+  // receipt only.
+  it("ignores the span fan-out entirely — work arrives with the persistence receipt", () => {
+    const { transport, enqueue } = harness()
+    transport.log(entry(span()))
     transport.log(entry(undefined))
     transport.log(entry(span(), "some-other-kind"))
     expect(enqueue).not.toHaveBeenCalled()
+    transport.observePersisted([span()])
+    expect(enqueue).toHaveBeenCalledTimes(1)
   })
 
   it("does nothing at all when no policy is enabled", () => {
     // An unused feature must cost one lookup per finished trace, not a write.
     const { transport, enqueue } = harness([])
-    transport.log(entry(span()))
+    transport.observePersisted([span()])
     expect(enqueue).not.toHaveBeenCalled()
   })
 
   it("skips a policy whose selector does not match", () => {
     const { transport, enqueue } = harness([policy({ selector: { surfaces: ["workflow"] } })])
-    transport.log(entry(span({ surface: "chat" })))
+    transport.observePersisted([span({ surface: "chat" })])
     expect(enqueue).not.toHaveBeenCalled()
   })
 
@@ -164,7 +193,7 @@ describe("EvalOnlineTransport", () => {
       throw new Error("dexie is closed")
     })
     const transport = createEvalOnlineTransport({ loadPolicies: () => [policy()], enqueue })
-    expect(() => transport.log(entry(span()))).not.toThrow()
+    expect(() => transport.observePersisted([span()])).not.toThrow()
     await Promise.resolve()
     await Promise.resolve()
     const health = transport.getHealth()
@@ -176,7 +205,7 @@ describe("EvalOnlineTransport", () => {
 
   it("reports a healthy snapshot and a running count once traces land", async () => {
     const { transport } = harness()
-    transport.log(entry(span()))
+    transport.observePersisted([span()])
     await Promise.resolve()
     await Promise.resolve()
     expect(transport.getEnqueuedCount()).toBe(1)

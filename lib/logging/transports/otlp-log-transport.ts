@@ -7,6 +7,7 @@ import { recordDrop, type LogDropCounts, type LogDropReason } from "@cognia/logg
 import { hasNoLeakingPiiInOtlp } from "./otlp-http-transport"
 import {
   SingleDrain,
+  abortableSleep,
   defaultSleep,
   destinationKey,
   readOtlpExportOutcome,
@@ -36,7 +37,8 @@ export interface OtlpLogTransportOptions {
   maxRequestBytes?: number
   /** Platform-owned sender selected by the Host/Collector egress policy. */
   fetchImpl: typeof fetch
-  sleepImpl?: (milliseconds: number) => Promise<void>
+  /** Backoff sleep. The signal aborts when the queue is discarded. */
+  sleepImpl?: (milliseconds: number, signal?: AbortSignal) => Promise<void>
   randomImpl?: () => number
 }
 
@@ -58,12 +60,18 @@ export class OtlpLogTransport implements Transport {
     resource: OtlpLogResourceMetadata
   }
   private fetchImpl: typeof fetch
-  private sleepImpl: (milliseconds: number) => Promise<void>
+  private sleepImpl: (milliseconds: number, signal?: AbortSignal) => Promise<void>
   private randomImpl: () => number
   private buffer: StructuredLogEntry[] = []
   private flushTimer: ReturnType<typeof setInterval> | null = null
   private readonly drain = new SingleDrain(() => this.flushQueuedBatches())
   private readonly activeControllers = new Set<AbortController>()
+  /**
+   * Aborted, and replaced, by every discard: a retry wait for the abandoned
+   * destination must not hold the drain the new destination's queue needs.
+   */
+  private discardSignal: AbortController | null = newAbortController()
+  /** Entries of the batch being exported that no outcome has settled yet. */
   private inFlightCount = 0
   private closed = false
   /**
@@ -77,6 +85,8 @@ export class OtlpLogTransport implements Transport {
   private transientFailures = 0
   private droppedEntries = 0
   private droppedByReason: LogDropCounts = {}
+  /** Entries the egress policy kept on the device; see `withheldEntries`. */
+  private withheldEntries = 0
   private lastSuccessAt: string | undefined
   private lastFailureAt: string | undefined
   private lastError: string | undefined
@@ -184,6 +194,8 @@ export class OtlpLogTransport implements Transport {
     this.discardEpoch += 1
     for (const controller of this.activeControllers) controller.abort()
     this.activeControllers.clear()
+    this.discardSignal?.abort()
+    this.discardSignal = newAbortController()
   }
 
   getPendingCount(): number {
@@ -200,6 +212,7 @@ export class OtlpLogTransport implements Transport {
       droppedByReason: { ...this.droppedByReason },
       permanentFailures: this.permanentFailures,
       transientFailures: this.transientFailures,
+      withheldEntries: this.withheldEntries,
       lastSuccessAt: this.lastSuccessAt,
       lastFailureAt: this.lastFailureAt,
       lastError: this.lastError,
@@ -222,9 +235,10 @@ export class OtlpLogTransport implements Transport {
       try {
         await this.exportBatch(batch, batchEpoch)
       } catch (error) {
-        // A serializer bug must not wedge the drain; the batch is lost and said so.
+        // A serializer bug must not wedge the drain. What no outcome settled
+        // yet is lost and said so; chunks already delivered stay delivered.
         if (batchEpoch === this.discardEpoch) {
-          this.recordDropped("entry-rejected", batch.length)
+          this.recordDropped("entry-rejected", this.inFlightCount)
           this.lastFailureAt = new Date().toISOString()
           this.lastError = error instanceof Error ? error.message : String(error)
         }
@@ -248,6 +262,7 @@ export class OtlpLogTransport implements Transport {
     if (!hasNoLeakingPiiInOtlp(payload)) {
       if (batch.length === 1) {
         this.recordDropped("entry-rejected", 1)
+        this.settleInFlight(1, batchEpoch)
         this.lastFailureAt = new Date().toISOString()
         this.lastError = "OTLP log payload rejected by privacy gate"
         return
@@ -263,6 +278,7 @@ export class OtlpLogTransport implements Transport {
         return
       }
       this.recordDropped("entry-rejected", 1)
+      this.settleInFlight(1, batchEpoch)
       this.lastFailureAt = new Date().toISOString()
       this.lastError = `OTLP log payload exceeds ${this.options.maxRequestBytes} byte limit`
       return
@@ -282,6 +298,10 @@ export class OtlpLogTransport implements Transport {
     batchEpoch: number
   ): Promise<void> {
     let lastError: Error | undefined
+    // What the egress policy let through on the latest attempt. The policy is
+    // re-consulted per attempt (a fence can close between retries), so the
+    // final accounting uses the attempt that ended the batch.
+    let admittedCount = batch.length
     for (let attempt = 0; attempt <= this.options.maxRetries; attempt += 1) {
       // Re-checked per attempt: the whole point is that a discard during a
       // multi-second backoff stops the next POST.
@@ -294,14 +314,20 @@ export class OtlpLogTransport implements Transport {
           : undefined
       let retryAfter: string | null = null
       try {
-        let admittedCount = batch.length
+        admittedCount = batch.length
+        let privacyRejected = false
+        let sent = false
         const response = await runLogEgress(batch, async (admitted) => {
           admittedCount = admitted.length
           const nextBody =
             admitted.length === batch.length
               ? body
               : JSON.stringify(structuredLogEntriesToOtlpLogs(admitted, this.options.resource))
-          if (!hasNoLeakingPiiInOtlp(JSON.parse(nextBody))) return undefined
+          if (!hasNoLeakingPiiInOtlp(JSON.parse(nextBody))) {
+            privacyRejected = true
+            return undefined
+          }
+          sent = true
           return this.fetchImpl(this.options.endpoint, {
             method: "POST",
             headers: { "content-type": "application/json" },
@@ -310,15 +336,34 @@ export class OtlpLogTransport implements Transport {
           })
         })
         if (batchEpoch !== this.discardEpoch) return
-        if (!response) return
+        if (!response) {
+          // Nothing went out. Either the policy kept the batch on the device
+          // (withheld — by design, not a loss) or the subset it admitted
+          // failed the privacy gate once re-serialized (a rejection). Both
+          // used to return here uncounted, which read as a healthy delivery.
+          if (privacyRejected) {
+            this.recordWithheld(batch.length - admittedCount)
+            this.recordDropped("entry-rejected", admittedCount)
+            this.lastFailureAt = new Date().toISOString()
+            this.lastError = "OTLP log payload rejected by privacy gate"
+          } else {
+            this.recordWithheld(sent ? batch.length - admittedCount : batch.length)
+          }
+          this.settleInFlight(batch.length, batchEpoch)
+          return
+        }
         const outcome = await readOtlpExportOutcome(response, "logs")
         if (batchEpoch !== this.discardEpoch) return
         if (outcome.kind === "accepted") {
+          this.recordWithheld(batch.length - admittedCount)
+          this.settleInFlight(batch.length, batchEpoch)
           this.lastSuccessAt = new Date().toISOString()
           this.lastError = undefined
           return
         }
         if (outcome.kind === "partial") {
+          this.recordWithheld(batch.length - admittedCount)
+          this.settleInFlight(batch.length, batchEpoch)
           this.recordPartialRejection(admittedCount, outcome.rejected, outcome.message)
           return
         }
@@ -344,16 +389,35 @@ export class OtlpLogTransport implements Transport {
       }
       if (attempt < this.options.maxRetries) {
         this.retryCount += 1
-        await this.sleepImpl(
-          retryDelayMs(retryAfter, attempt, this.options.retryBaseMs, this.randomImpl)
+        await abortableSleep(
+          this.sleepImpl,
+          retryDelayMs(retryAfter, attempt, this.options.retryBaseMs, this.randomImpl),
+          this.discardSignal?.signal
         )
       }
     }
 
     if (batchEpoch !== this.discardEpoch) return
-    this.recordDropped("ship-failed", batch.length)
+    // Only what the policy admitted was attempted; the rest never left.
+    this.recordWithheld(batch.length - admittedCount)
+    this.recordDropped("ship-failed", admittedCount)
+    this.settleInFlight(batch.length, batchEpoch)
     this.lastFailureAt = new Date().toISOString()
     this.lastError = lastError?.message ?? "OTLP Logs export failed"
+  }
+
+  /**
+   * `count` entries of the current batch reached an outcome. A split batch
+   * settles chunk by chunk, so a discard counts as `destination-changed` only
+   * what was still unsettled — not a chunk the old receiver already accepted.
+   */
+  private settleInFlight(count: number, batchEpoch: number): void {
+    if (batchEpoch !== this.discardEpoch) return
+    this.inFlightCount = Math.max(0, this.inFlightCount - count)
+  }
+
+  private recordWithheld(count: number): void {
+    if (Number.isFinite(count) && count > 0) this.withheldEntries += count
   }
 
   /** See `OtlpHttpTransport.recordPartialRejection`; never retried. */
@@ -382,6 +446,10 @@ export class OtlpLogTransport implements Transport {
         ? setInterval(() => void this.flush(), this.options.flushInterval)
         : null
   }
+}
+
+function newAbortController(): AbortController | null {
+  return typeof AbortController !== "undefined" ? new AbortController() : null
 }
 
 function isSyntheticAgentTrace(entry: StructuredLogEntry): boolean {

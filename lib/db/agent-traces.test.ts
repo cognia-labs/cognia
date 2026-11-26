@@ -14,6 +14,7 @@ import {
   pruneOlderThan,
   queryBySession,
   queryByTrace,
+  queryByTraceIds,
   countByWindow,
   queryByWindow,
   queryRecent,
@@ -289,6 +290,19 @@ describe("aggregateBySession", () => {
     expect(summary.eventTypeCounts).toEqual({ invoke_agent: 1, execute_tool: 2 })
   })
 
+  // Audit A11: the same three tools read 1/1 on the dashboard and 3/0 here.
+  it("counts tool calls and failures by the dashboard's rule", async () => {
+    await bulkInsertSpans([
+      span({ id: "running", operationName: "execute_tool", status: "pending" }),
+      span({ id: "reaped", operationName: "execute_tool", status: "incomplete" }),
+      span({ id: "status-error", operationName: "execute_tool", status: "error" }),
+    ])
+    const summary = await aggregateBySession("s1")
+    expect(summary.toolCallCount).toBe(1)
+    expect(summary.toolFailureCount).toBe(1)
+    expect((await aggregateStatsAll()).errorCount).toBe(1)
+  })
+
   it("uses startTime as lastTimestamp when endTime is missing", async () => {
     await insertSpan(span({ id: "live", startTime: 500 }))
     const summary = await aggregateBySession("s1")
@@ -453,20 +467,66 @@ describe("deleteSpansForSession", () => {
 })
 
 describe("pruneOlderThan", () => {
-  it("deletes rows older than the cutoff and returns the count", async () => {
+  it("deletes traces older than the cutoff and returns the span count", async () => {
     await bulkInsertSpans([
-      span({ id: "old", startTime: 100 }),
-      span({ id: "newish", startTime: 1_000 }),
+      span({ id: "old", traceId: "old-trace", startTime: 100 }),
+      span({ id: "old-child", traceId: "old-trace", parentSpanId: "old", startTime: 200 }),
+      span({ id: "newish", traceId: "new-trace", startTime: 1_000 }),
     ])
     const deleted = await pruneOlderThan(500)
-    expect(deleted).toBe(1)
+    expect(deleted).toBe(2)
     const remaining = await getDb().agentTraces.toArray()
     expect(remaining.map((r) => r.id)).toEqual(["newish"])
+  })
+
+  // Audit A15: the span-wise prune deleted a turn's root and kept the mirror
+  // that started after the cutoff — one fewer turn, the same cost, now unowned.
+  it("keeps a trace whole while any of its spans is inside the window", async () => {
+    await bulkInsertSpans([
+      span({ id: "root", traceId: "t", startTime: 400, costUsdEstimate: 0.5 }),
+      span({
+        id: "mirror",
+        traceId: "t",
+        parentSpanId: "root",
+        startTime: 600,
+        costUsdEstimate: 0.5,
+        metadata: { accountingParentSpanId: "root" },
+      }),
+    ])
+    expect(await pruneOlderThan(500)).toBe(0)
+    expect((await queryByTrace("t")).map((r) => r.id)).toEqual(["root", "mirror"])
+    expect(await pruneOlderThan(700)).toBe(2)
   })
 
   it("returns 0 for non-finite or non-positive cutoff", async () => {
     expect(await pruneOlderThan(0)).toBe(0)
     expect(await pruneOlderThan(Number.NaN)).toBe(0)
+  })
+})
+
+describe("filtered window reads and trace completion", () => {
+  // Audit F08: the cap applies to the spans that match, not to all spans.
+  it("applies the match predicate before the newest-N cap", async () => {
+    await bulkInsertSpans([
+      span({ id: "wf", traceId: "a", startTime: 100, surface: "workflow" }),
+      span({ id: "c1", traceId: "b", startTime: 200, surface: "chat" }),
+      span({ id: "c2", traceId: "c", startTime: 300, surface: "chat" }),
+    ])
+    const match = (row: AgentTraceSpan) => row.surface === "workflow"
+    expect(
+      (await queryByWindow({ since: 0, until: 1_000, limit: 2, match })).map((r) => r.id)
+    ).toEqual(["wf"])
+    expect(await countByWindow({ since: 0, until: 1_000, match })).toBe(1)
+  })
+
+  it("reads every span of the named traces, wherever they start", async () => {
+    await bulkInsertSpans([
+      span({ id: "r", traceId: "t", startTime: 1 }),
+      span({ id: "late", traceId: "t", startTime: 9_999 }),
+      span({ id: "other", traceId: "u", startTime: 2 }),
+    ])
+    expect((await queryByTraceIds(["t", "t", ""])).map((r) => r.id).sort()).toEqual(["late", "r"])
+    expect(await queryByTraceIds([])).toEqual([])
   })
 })
 

@@ -50,12 +50,13 @@ beforeEach(async () => {
   await getDb().ocrResults.clear()
 })
 
-function span(id: string, startTime: number) {
+/** One single-span trace: retention deletes whole traces (audit A15). */
+function span(id: string, startTime: number, traceId = `trace-${id}`) {
   return {
     id,
     spanId: id,
     sessionId: "s1",
-    traceId: "t1",
+    traceId,
     providerName: "test",
     startTime,
     operationName: "noop",
@@ -169,6 +170,28 @@ describe("pruneRetainedTables", () => {
       { id: "syncTombstones", removed: 0, status: "completed-no-work" },
     ])
     expect((await getDb().agentTraces.toArray()).map((r) => r.id)).toEqual(["fresh"])
+  })
+
+  // Audit A15: retention deletes whole traces. A turn root past the cutoff
+  // whose mirror started inside the window stays with it, so a turn never
+  // loses its root while its cost survives.
+  it("never cuts a trace apart at the cutoff", async () => {
+    const now = Date.now()
+    await getDb().agentTraces.bulkPut([
+      span("root", now - 31 * MS_PER_DAY, "turn"),
+      span("mirror", now - 29 * MS_PER_DAY, "turn"),
+      span("gone", now - 40 * MS_PER_DAY),
+    ])
+    const out = await pruneRetainedTables(30)
+    expect(out.find((row) => row.id === "agentTraces")).toEqual({
+      id: "agentTraces",
+      removed: 1,
+      status: "completed",
+    })
+    expect((await getDb().agentTraces.toArray()).map((r) => r.id).sort()).toEqual([
+      "mirror",
+      "root",
+    ])
   })
 
   it("sweeps the video files no job row accounts for after pruning the rows", async () => {

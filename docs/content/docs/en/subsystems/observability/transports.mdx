@@ -168,7 +168,11 @@ omitted by the former transport list; the deleted `otel-transport.ts` is not a c
 `otlp-http-transport.ts` — an OTLP/HTTP **JSON** exporter for **agent-trace spans** (not generic
 logs). `name = "agent-trace-otlp"`, off by default. It extracts spans whose entry carries
 `data.kind === AGENT_TRACE_SPAN_KIND`, batches (`bufferSize` 32), and POSTs to a configured
-`/v1/traces` endpoint via `spansToOtlp` (see [agent-trace](./agent-trace)). Retry classification is
+`/v1/traces` endpoint via `spansToOtlp` (see [agent-trace](./agent-trace)). Remote spans are
+metadata-only: the error message, agent name, a hand-off reason and all metadata but `latencyKnown`
+are dropped, and of the span events only the routing decisions travel (`routing.plan`,
+`routing.attempt`, `routing.commit`, `routing.fallback`, each with an allow-listed set of ids, codes
+and counts). Retry classification is
 HTTP-aware — 4xx (except 408/429) is non-retryable; 5xx/timeout retried with
 `delay = min(30s, retryBaseMs * 2^attempt)`. Health is `degraded` when there's no endpoint or a
 `lastError`, else `healthy` (never `offline`). Content capture is PII-gated via `hasNoLeakingPii`.
@@ -182,7 +186,13 @@ The same OTLP transport class can be registered as `agent-trace-posthog-managed`
 `/i/v0/ai/otel` endpoint, obtain their public project token through the typed Rust credential
 seam on Tauri, and stamp `posthog.distinct_id` on every span so renderer spans resolve to the same
 person the sidecar's `enrichSpan` attributes its spans to. The sidecar independently creates one
-`BatchSpanProcessor` per generic OTLP or PostHog destination under a single `NodeSDK`.
+`BatchSpanProcessor` per generic OTLP or PostHog destination under a single `NodeSDK`. Every
+sidecar destination (generic OTLP, PostHog, Langfuse) exports through `otlp-exporter.ts`:
+OpenTelemetry's `OTLPExporterBase` and network export delegate over an abortable `fetch`
+transport. Turning a destination off aborts its request in flight and any pending retry, so
+nothing is sent after the `telemetry_applied` receipt. A `2xx` that rejects spans
+(`partialSuccess`) or answers HTML counts as not delivered, and the sidecar reports such problems
+to the Host as `warn` log frames (the first at once, later ones summed per minute).
 
 Product analytics does not enter the logging pipeline: `track-event.ts` fans a structured event
 envelope to OTLP Logs and to `posthog-product.ts` after behavior consent, category, sampling,
@@ -201,6 +211,16 @@ Host ingest command. The Host resolves the authenticated account's write-only BY
 revalidates schema, PII, consent, rate and size limits, deduplicates span IDs, and pins export to
 `/api/public/otel/v1/traces` with Langfuse ingestion version 4.
 
+A transport is built for one destination and content policy. Changing the base URL, public key,
+environment or a content opt-in replaces it and discards its queue; turning Langfuse off discards
+too, never flushes. Each batch names the destination it was collected for (`destination: { baseUrl,
+publicKey }`), and the Host answers `409` for one that no longer matches its credentials, so a queue
+built for one project never reaches the next. The Host keeps span IDs it is still delivering apart
+from those Langfuse confirmed: a concurrent duplicate gets a retryable `503` rather than "already
+accepted". A `2xx` whose `partialSuccess` rejects spans reports fewer `acceptedSpans`, which the
+renderer counts as `partially-rejected`. The renderer abandons a Host call its request timeout or a
+discard aborted.
+
 The sidecar's shared `NodeSDK` also owns the official Langfuse processor for AI SDK 7 generation
 and tool children. Generic OTLP and PostHog remain separate processors. Renderer roots keep the
 stable `chat.turn`, `agent.run`, and `workflow.run` names; duplicate manual provider/tool children
@@ -214,8 +234,18 @@ default off, and both pass bounded field-level filtering plus the Host PII gate.
 `AgentTraceSpan` rows to the Dexie `agentTraces` table via `bulkInsertSpans`, with retention pruning
 (`pruneOlderThan`, default 7 days). Health is binary: `degraded` if `lastError`, else `healthy`.
 This is the write side of the [tracing dashboard](./tracing-dashboard) and the Traces channel of the
-log panel. Privacy: `captureContent: false` by default strips `inputPreview`/`outputPreview`; when on,
-previews are truncated to `maxPreviewBytes` and gated through `hasNoLeakingPii`.
+log panel. Privacy: every span passes the shared content contract
+(`@cognia/agent-trace/content-projection`) before it is buffered. Event attributes and metadata keep
+only numbers, booleans and short ASCII tokens (no whitespace, paths, URLs or PII), at bounded depth;
+the error message and a hand-off reason are kept only through `hasNoLeakingPii` and a 1024-character
+cap. `captureContent: false` by default also strips `inputPreview`/`outputPreview`; when on, previews
+are truncated to `maxPreviewBytes` and gated through `hasNoLeakingPii`. The CLI `trace/export` and
+`trace/subscribe` and the renderer's manual JSON/OTLP export apply the same contract.
+
+Spans reach only the span sinks (agent-trace, the Agent OTLP / Langfuse / PostHog AI exporters and
+online evaluation). Ordinary log transports — console, `cognia-logs`, native, breadcrumbs, the spool,
+remote logging and OTLP Logs — never receive one: ordinary-log consent is not trace consent, and the
+log panel reads its trace rows from `agentTraces` directly.
 
 ## Health Model — At a Glance
 

@@ -161,6 +161,6 @@ describe("ObservabilityDashboard", () => {
     const onDrill = jest.fn()
     renderDashboard({ onDrill })
     fireEvent.click(screen.getByTestId("stat-drill-kpi-errors"))
-    expect(onDrill).toHaveBeenCalledWith({ kind: "errors" })
+    expect(onDrill).toHaveBeenCalledWith({ kind: "errors", scope: "failed-turns" })
   })
 })

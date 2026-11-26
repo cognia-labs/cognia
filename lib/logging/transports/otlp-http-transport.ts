@@ -33,6 +33,7 @@ import { hasNoLeakingPii } from "@cognia/redact"
 import { type OtlpResourceMetadata, spansToOtlp } from "@cognia/agent-trace/span-to-otlp"
 import {
   SingleDrain,
+  abortableSleep,
   defaultSleep,
   destinationKey,
   jitteredBackoffMs,
@@ -49,6 +50,37 @@ import {
  * while still counting as a failure.
  */
 const EXPORTED_METADATA_KEYS = ["latencyKnown"] as const
+
+/**
+ * Span events a metadata-only remote destination receives, each with the
+ * attributes it may carry. Every other event — external-agent stream events,
+ * workspace projections, anything a producer adds later — stays local, as all
+ * of them did before; these are the routing decisions a backend needs to
+ * explain which provider served a turn and why it fell back (audit F07).
+ * Values must be numbers, booleans or short ASCII tokens (provider/model ids
+ * and closed vocabularies); any other value drops that attribute.
+ */
+const EXPORTED_EVENT_ATTRIBUTES: Readonly<Record<string, readonly string[]>> = {
+  "routing.plan": [
+    "decisionId",
+    "surface",
+    "strategy",
+    "providerId",
+    "modelId",
+    "candidateCount",
+    "reasonCodes",
+    "category",
+    "complexity",
+    "difficultyTier",
+    "judgeUsed",
+    "judgeTier",
+  ],
+  "routing.attempt": ["decisionId", "attemptIndex", "providerId", "modelId"],
+  "routing.commit": ["decisionId", "attemptIndex", "trigger"],
+  "routing.fallback": ["decisionId", "attemptIndex", "providerId", "modelId"],
+}
+
+const EXPORTED_EVENT_TOKEN = /^[A-Za-z0-9_.:/@+-]{1,128}$/
 
 const OTLP_STRUCTURAL_STRING_FIELDS = new Set([
   "id",
@@ -122,8 +154,11 @@ export interface OtlpHttpTransportOptions {
   maxRequestBytes?: number
   /** Injection seam for tests — swap `fetch` for a mock. */
   fetchImpl?: typeof fetch
-  /** Injection seam for tests — control backoff sleep. */
-  sleepImpl?: (ms: number) => Promise<void>
+  /**
+   * Injection seam for tests — control backoff sleep. The signal aborts when
+   * the queue is discarded; the transport stops waiting then either way.
+   */
+  sleepImpl?: (ms: number, signal?: AbortSignal) => Promise<void>
   /** Injection seam for retry jitter. */
   randomImpl?: () => number
 }
@@ -162,7 +197,7 @@ export class OtlpHttpTransport implements Transport {
   private buffer: AgentTraceSpan[] = []
   private flushTimer: ReturnType<typeof setInterval> | null = null
   private fetchImpl: typeof fetch
-  private sleepImpl: (ms: number) => Promise<void>
+  private sleepImpl: (ms: number, signal?: AbortSignal) => Promise<void>
   private randomImpl: () => number
   private spanContentPolicy: ((span: AgentTraceSpan) => boolean) | undefined
   private spanFilter: ((span: AgentTraceSpan) => boolean) | undefined
@@ -191,6 +226,12 @@ export class OtlpHttpTransport implements Transport {
   private readonly drain = new SingleDrain(() => this.flushQueuedBatches())
   private readonly activeControllers = new Set<AbortController>()
   private discardEpoch = 0
+  /**
+   * Aborted, and replaced, by every discard: a retry wait for the abandoned
+   * destination must not hold the drain the new destination's queue needs.
+   */
+  private discardSignal: AbortController | null = newAbortController()
+  /** Spans of the batch being exported that no answer has settled yet. */
   private inFlightCount = 0
   private closed = false
 
@@ -284,6 +325,13 @@ export class OtlpHttpTransport implements Transport {
       return
     }
     if (!this.options.endpoint) return // exporter unconfigured — silently drop
+    // A span the reaper settled as `incomplete` and whose real end arrived
+    // later is emitted a second time with the same id (`settledAfterReap`).
+    // The local store overwrites the row; OTLP has no update, so a remote
+    // destination would hold two spans with one id (Langfuse already kept only
+    // the first). Every remote destination gets one row per span: the
+    // correction stays local. By design, so not counted as a drop.
+    if (span.metadata?.settledAfterReap === true) return
     if (this.options.deduplicateSpanIds) {
       const dedupeKey = `${span.traceId}:${span.spanId}`
       if (this.seenSpanIds.has(dedupeKey)) {
@@ -326,9 +374,10 @@ export class OtlpHttpTransport implements Transport {
       try {
         await this.exportBatch(batch, batchEpoch)
       } catch (error) {
-        // A serializer bug must not wedge the drain; the batch is lost and said so.
+        // A serializer bug must not wedge the drain. What no answer settled
+        // yet is lost and said so; chunks already delivered stay delivered.
         if (batchEpoch === this.discardEpoch) {
-          this.recordDropped("entry-rejected", batch.length)
+          this.recordDropped("entry-rejected", this.inFlightCount)
           this.lastFailureAt = new Date().toISOString()
           this.lastError = error instanceof Error ? error.message : String(error)
         }
@@ -336,6 +385,17 @@ export class OtlpHttpTransport implements Transport {
         if (batchEpoch === this.discardEpoch) this.inFlightCount = 0
       }
     }
+  }
+
+  /**
+   * `count` spans of the current batch reached an outcome (accepted, rejected
+   * or dropped). A split batch settles chunk by chunk, so a discard counts as
+   * `destination-changed` only the spans that were still unsettled — not a
+   * chunk the old receiver had already accepted (audit A07).
+   */
+  private settleInFlight(count: number, batchEpoch: number): void {
+    if (batchEpoch !== this.discardEpoch) return
+    this.inFlightCount = Math.max(0, this.inFlightCount - count)
   }
 
   getPendingCount(): number {
@@ -359,6 +419,8 @@ export class OtlpHttpTransport implements Transport {
     this.inFlightCount = 0
     for (const controller of this.activeControllers) controller.abort()
     this.activeControllers.clear()
+    this.discardSignal?.abort()
+    this.discardSignal = newAbortController()
   }
 
   getHealth(): TransportHealthSnapshot {
@@ -398,6 +460,7 @@ export class OtlpHttpTransport implements Transport {
     const body = JSON.stringify(payload)
     if (!hasNoLeakingPiiInOtlp(payload)) {
       this.recordDropped("entry-rejected", batch.length)
+      this.settleInFlight(batch.length, batchEpoch)
       this.lastFailureAt = new Date().toISOString()
       this.lastError = "OTLP payload rejected by privacy gate"
       return
@@ -410,6 +473,7 @@ export class OtlpHttpTransport implements Transport {
         return
       }
       this.recordDropped("entry-rejected", 1)
+      this.settleInFlight(1, batchEpoch)
       this.lastFailureAt = new Date().toISOString()
       this.lastError = `OTLP payload exceeds ${this.options.maxRequestBytes} byte limit`
       return
@@ -450,11 +514,13 @@ export class OtlpHttpTransport implements Transport {
         const outcome = await readOtlpExportOutcome(response, "traces")
         if (batchEpoch !== this.discardEpoch) return
         if (outcome.kind === "accepted") {
+          this.settleInFlight(batch.length, batchEpoch)
           this.lastSuccessAt = new Date().toISOString()
           this.lastError = undefined
           return
         }
         if (outcome.kind === "partial") {
+          this.settleInFlight(batch.length, batchEpoch)
           this.recordPartialRejection(batch.length, outcome.rejected, outcome.message)
           return
         }
@@ -471,7 +537,7 @@ export class OtlpHttpTransport implements Transport {
         lastError = new Error(`OTLP transient ${outcome.status}`)
         if (attempt < this.options.maxRetries) {
           this.retryCount += 1
-          await this.sleepImpl(
+          await this.waitBeforeRetry(
             retryDelayMs(outcome.retryAfter, attempt, this.options.retryBaseMs, this.randomImpl)
           )
         }
@@ -481,7 +547,7 @@ export class OtlpHttpTransport implements Transport {
         lastError = err instanceof Error ? err : new Error(String(err))
         if (attempt < this.options.maxRetries) {
           this.retryCount += 1
-          await this.sleepImpl(
+          await this.waitBeforeRetry(
             jitteredBackoffMs(attempt, this.options.retryBaseMs, this.randomImpl)
           )
         }
@@ -493,6 +559,7 @@ export class OtlpHttpTransport implements Transport {
 
     if (batchEpoch !== this.discardEpoch) return
     this.recordDropped("ship-failed", batch.length)
+    this.settleInFlight(batch.length, batchEpoch)
     this.lastFailureAt = new Date().toISOString()
     this.lastError = lastError?.message ?? "OTLP export failed"
     emitLoggerDiagnostic({
@@ -505,6 +572,11 @@ export class OtlpHttpTransport implements Transport {
         droppedSpans: batch.length,
       },
     })
+  }
+
+  /** A retry wait that a discard ends early (see `discardSignal`). */
+  private waitBeforeRetry(ms: number): Promise<void> {
+    return abortableSleep(this.sleepImpl, ms, this.discardSignal?.signal)
   }
 
   /**
@@ -537,7 +609,9 @@ export class OtlpHttpTransport implements Transport {
     const metadata = exportedMetadata(span.metadata)
     if (metadata) out.metadata = metadata
     else delete out.metadata
-    delete out.events
+    const events = exportedEvents(span.events)
+    if (events) out.events = events
+    else delete out.events
     delete out.agentName
     if (out.handoff) {
       out.handoff = { fromAgent: out.handoff.fromAgent, toAgent: out.handoff.toAgent }
@@ -576,6 +650,10 @@ export class OtlpHttpTransport implements Transport {
   }
 }
 
+function newAbortController(): AbortController | null {
+  return typeof AbortController !== "undefined" ? new AbortController() : null
+}
+
 function extractSpanFromEntry(entry: StructuredLogEntry): AgentTraceSpan | null {
   const data = entry.data as Record<string, unknown> | undefined
   if (!data || data.kind !== AGENT_TRACE_SPAN_KIND) return null
@@ -599,6 +677,44 @@ function exportedMetadata(
     if (typeof metadata[key] === "boolean") kept[key] = metadata[key]
   }
   return Object.keys(kept).length > 0 ? kept : undefined
+}
+
+function exportedEventValue(value: unknown): unknown {
+  if (typeof value === "boolean") return value
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined
+  if (typeof value === "string") {
+    return EXPORTED_EVENT_TOKEN.test(value) && !value.includes("://") && hasNoLeakingPii(value)
+      ? value
+      : undefined
+  }
+  if (Array.isArray(value)) {
+    const kept = value
+      .slice(0, 32)
+      .map(exportedEventValue)
+      .filter((item) => item !== undefined && typeof item !== "object")
+    return kept.length > 0 ? kept : undefined
+  }
+  return undefined
+}
+
+function exportedEvents(events: AgentTraceSpan["events"]): AgentTraceSpan["events"] | undefined {
+  if (!events) return undefined
+  const kept: NonNullable<AgentTraceSpan["events"]> = []
+  for (const event of events) {
+    const allowed = EXPORTED_EVENT_ATTRIBUTES[event.name]
+    if (!allowed) continue
+    const attributes: Record<string, unknown> = {}
+    for (const key of allowed) {
+      const value = exportedEventValue(event.attributes?.[key])
+      if (value !== undefined) attributes[key] = value
+    }
+    kept.push(
+      Object.keys(attributes).length > 0
+        ? { name: event.name, at: event.at, attributes }
+        : { name: event.name, at: event.at }
+    )
+  }
+  return kept.length > 0 ? kept : undefined
 }
 
 export function createOtlpHttpTransport(options: OtlpHttpTransportOptions): OtlpHttpTransport {

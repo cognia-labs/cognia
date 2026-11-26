@@ -5,6 +5,12 @@
 
 import type { StructuredLogEntry, Transport, LogFilter, LogStats, LogLevel } from "../types"
 import { LEVEL_PRIORITY } from "../types"
+import {
+  recordDrop,
+  type LogDropCounts,
+  type LogDropReason,
+  type TransportHealthSnapshot,
+} from "../types/transport"
 
 const DB_NAME = "cognia-logs"
 // v2 adds the `spanId` index for span-chain queries.
@@ -40,6 +46,19 @@ const DEFAULT_OPTIONS: IndexedDBTransportOptions = {
 export const CLEANUP_INTERVAL_MS = 30 * 60 * 1000
 
 /**
+ * Consecutive failed write transactions a batch survives before it is dropped
+ * as `ship-failed`. Re-queueing a batch forever (quota exhausted, a broken
+ * store) only grew the buffer and repeated the same failure every flush.
+ */
+export const MAX_FLUSH_ATTEMPTS = 3
+
+/**
+ * Entries the transport holds in memory while the database is not writable
+ * (still opening, unavailable, or failing). Beyond this the oldest make way.
+ */
+export const MAX_BUFFERED_ENTRIES = 5_000
+
+/**
  * IndexedDB transport implementation
  */
 export class IndexedDBTransport implements Transport {
@@ -51,6 +70,12 @@ export class IndexedDBTransport implements Transport {
   private cleanupTimer: ReturnType<typeof setInterval> | null = null
   private initPromise: Promise<void> | null = null
   private broadcastChannel: BroadcastChannel | null = null
+  private consecutiveFailures = 0
+  private droppedEntries = 0
+  private droppedByReason: LogDropCounts = {}
+  private lastSuccessAt: string | undefined
+  private lastFailureAt: string | undefined
+  private lastError: string | undefined
 
   constructor(options?: IndexedDBTransportOptions) {
     this.options = { ...DEFAULT_OPTIONS, ...options }
@@ -154,6 +179,10 @@ export class IndexedDBTransport implements Transport {
    * Log entry to buffer
    */
   log(entry: StructuredLogEntry): void {
+    if (this.buffer.length >= MAX_BUFFERED_ENTRIES) {
+      this.buffer.shift()
+      this.recordDropped("overflow-evicted", 1)
+    }
     this.buffer.push(entry)
 
     if (this.buffer.length >= (this.options.bufferSize || 50)) {
@@ -162,7 +191,16 @@ export class IndexedDBTransport implements Transport {
   }
 
   /**
-   * Flush buffer to IndexedDB
+   * Flush buffer to IndexedDB.
+   *
+   * The store is keyed by entry `id`, and a log entry is immutable, so a write
+   * of an id that is already stored (a replayed span, a re-sent spool row) is
+   * an idempotent no-op: the first write wins. It used to fail the request,
+   * abort the whole transaction, and put the batch back in front of the
+   * buffer, so every later flush failed on the same duplicate and no new log
+   * was ever written again (audit A09). One entry that cannot be stored at all
+   * (not structured-cloneable, no key) is dropped on its own instead of taking
+   * its batch down with it.
    */
   async flush(): Promise<void> {
     if (!this.db || this.buffer.length === 0) {
@@ -171,19 +209,41 @@ export class IndexedDBTransport implements Transport {
 
     const entries = [...this.buffer]
     this.buffer = []
+    let rejected = 0
 
     try {
       const transaction = this.db.transaction(STORE_NAME, "readwrite")
       const store = transaction.objectStore(STORE_NAME)
-
-      for (const entry of entries) {
-        store.add(entry)
-      }
-
-      await new Promise<void>((resolve, reject) => {
+      const settled = new Promise<void>((resolve, reject) => {
         transaction.oncomplete = () => resolve()
         transaction.onerror = () => reject(transaction.error)
+        transaction.onabort = () => reject(transaction.error ?? new Error("log write aborted"))
       })
+
+      for (const entry of entries) {
+        let request: IDBRequest
+        try {
+          request = store.add(entry)
+        } catch {
+          // DataCloneError / DataError: this entry can never be stored.
+          rejected += 1
+          continue
+        }
+        request.onerror = (event) => {
+          if (request.error?.name !== "ConstraintError") return
+          // Already stored under this id: keep the stored record, and stop
+          // the error from aborting the transaction for its neighbours.
+          event.preventDefault()
+          event.stopPropagation()
+        }
+      }
+
+      await settled
+
+      this.recordDropped("entry-rejected", rejected)
+      this.consecutiveFailures = 0
+      this.lastSuccessAt = new Date().toISOString()
+      this.lastError = undefined
 
       // Notify listeners about new logs
       if (this.broadcastChannel) {
@@ -195,9 +255,50 @@ export class IndexedDBTransport implements Transport {
       }
     } catch (error) {
       consoleApi.error("Failed to flush logs:", error)
-      // Re-add to buffer on failure
+      this.consecutiveFailures += 1
+      this.lastFailureAt = new Date().toISOString()
+      this.lastError = error instanceof Error ? error.message : String(error)
+      if (this.consecutiveFailures >= MAX_FLUSH_ATTEMPTS) {
+        // The database keeps refusing the batch; holding it only repeats the
+        // failure and grows memory. It is lost, and said so.
+        this.consecutiveFailures = 0
+        this.recordDropped("ship-failed", entries.length)
+        return
+      }
+      // Re-add to buffer on failure, within the in-memory bound.
       this.buffer.unshift(...entries)
+      const overflow = this.buffer.length - MAX_BUFFERED_ENTRIES
+      if (overflow > 0) {
+        this.buffer.splice(0, overflow)
+        this.recordDropped("overflow-evicted", overflow)
+      }
     }
+  }
+
+  getPendingCount(): number {
+    return this.buffer.length
+  }
+
+  getHealth(): TransportHealthSnapshot {
+    return {
+      transport: this.name,
+      status: this.lastError ? "degraded" : "healthy",
+      queueDepth: this.buffer.length,
+      retryCount: this.consecutiveFailures,
+      droppedEntries: this.droppedEntries,
+      droppedByReason: { ...this.droppedByReason },
+      lastSuccessAt: this.lastSuccessAt,
+      lastFailureAt: this.lastFailureAt,
+      lastError: this.lastError,
+      updatedAt: new Date().toISOString(),
+    }
+  }
+
+  /** The only way this transport loses entries, so total and reasons agree. */
+  private recordDropped(reason: LogDropReason, count: number): void {
+    if (!Number.isFinite(count) || count <= 0) return
+    this.droppedEntries += count
+    recordDrop(this.droppedByReason, reason, count)
   }
 
   /**

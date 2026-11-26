@@ -19,6 +19,7 @@ import { accountingSpans } from "@cognia/agent-trace/accounting"
 import { TURN_INTERRUPTED_REASON } from "@cognia/agent-config-types/turn-outcome"
 import { bucketBoundaries, bucketIndex, bucketWidthMs, type TimeRange } from "./time-range"
 import { percentilesOf } from "./percentiles"
+import { isAgentTurnRoot, isErrorSpan, isSettledToolCall } from "./span-semantics"
 
 /** A single x-axis sample. `t` is the bucket-start epoch ms. */
 export interface SeriesPoint {
@@ -27,15 +28,6 @@ export interface SeriesPoint {
 
 export type TimeSeries<K extends string> = {
   points: (SeriesPoint & Record<K, number | null>)[]
-}
-
-function isError(span: AgentTraceSpan): boolean {
-  return Boolean(span.errorType || span.errorMessage) || span.status === "error"
-}
-
-/** Still running, or reaped unfinished: neither is a settled measurement. */
-function isUnsettled(span: AgentTraceSpan): boolean {
-  return span.status === "pending" || span.status === "incomplete"
 }
 
 /**
@@ -73,20 +65,26 @@ export function turnOutcome(root: AgentTraceSpan): TurnOutcome {
   if (root.status === "pending") return "pending"
   if (root.status === "incomplete") return "incomplete"
   if (root.finishReasons?.includes(TURN_INTERRUPTED_REASON)) return "cancelled"
-  if (isError(root)) return "failed"
+  if (isErrorSpan(root)) return "failed"
   return "succeeded"
 }
 
 /**
- * The logical turns among `spans`: one per trace whose root (a span with no
- * parent) is in the window. A trace whose root started before the window
- * belongs to that earlier window. Mirrored measurements are folded first
- * (`accountingSpans`), so a mirror is never a second root.
+ * The logical turns among `spans`: one per trace whose AGENT-TURN root
+ * (`isAgentTurnRoot`) is among them. A trace whose root started before the
+ * window belongs to that earlier window; a trace with no agent-turn root — a
+ * standalone retrieval, an MCP call, a workflow run — is not a turn at all
+ * (audit F02). Mirrored measurements are folded first (`accountingSpans`), so a
+ * mirror is never a second root.
+ *
+ * Over a FILTERED or windowed subset the root may have been cut away; callers
+ * that narrow spans pass turns computed over the complete traces instead
+ * (`projectWindow`).
  */
-export function logicalTurns(spans: AgentTraceSpan[]): LogicalTurn[] {
+export function logicalTurns(spans: readonly AgentTraceSpan[]): LogicalTurn[] {
   const roots = new Map<string, AgentTraceSpan>()
   for (const span of accountingSpans(spans)) {
-    if (span.parentSpanId) continue
+    if (!isAgentTurnRoot(span)) continue
     const current = roots.get(span.traceId)
     if (!current || span.startTime < current.startTime) roots.set(span.traceId, span)
   }
@@ -203,9 +201,10 @@ export function tokenSeries(
 export function requestRateSeries(
   spans: AgentTraceSpan[],
   range: TimeRange,
-  bucketMs: number
+  bucketMs: number,
+  turns: readonly LogicalTurn[] = logicalTurns(spans)
 ): TimeSeries<"count" | "perSec"> {
-  return build(logicalTurns(spans), range, bucketMs, (bucket, t) => ({
+  return build(turns, range, bucketMs, (bucket, t) => ({
     count: bucket.length,
     perSec: bucket.length / (bucketWidthMs(t, bucketMs, range) / 1000),
   }))
@@ -219,9 +218,10 @@ export function requestRateSeries(
 export function errorRateSeries(
   spans: AgentTraceSpan[],
   range: TimeRange,
-  bucketMs: number
+  bucketMs: number,
+  turns: readonly LogicalTurn[] = logicalTurns(spans)
 ): TimeSeries<"errors" | "total" | "errorRate"> {
-  return build(logicalTurns(spans), range, bucketMs, (bucket) => {
+  return build(turns, range, bucketMs, (bucket) => {
     const counts = countTurnOutcomes(bucket)
     return {
       errors: counts.failed,
@@ -235,9 +235,10 @@ export function errorRateSeries(
 export function latencyPercentileSeries(
   spans: AgentTraceSpan[],
   range: TimeRange,
-  bucketMs: number
+  bucketMs: number,
+  turns: readonly LogicalTurn[] = logicalTurns(spans)
 ): TimeSeries<"p50" | "p95" | "p99"> {
-  return build(logicalTurns(spans), range, bucketMs, (bucket) => {
+  return build(turns, range, bucketMs, (bucket) => {
     const durations = bucket.flatMap((turn) => (turn.latencyMs === null ? [] : [turn.latencyMs]))
     const quantiles = percentilesOf(durations, [0.5, 0.95, 0.99])
     if (!quantiles) return { p50: null, p95: null, p99: null }
@@ -266,7 +267,15 @@ export interface WindowKpis {
   toolFailures: number
 }
 
-export function windowKpis(spans: AgentTraceSpan[], range: TimeRange): WindowKpis {
+/**
+ * `turns` defaults to the turns among `spans`; a caller that narrowed `spans`
+ * to a filter or a window passes the turns of the complete traces.
+ */
+export function windowKpis(
+  spans: AgentTraceSpan[],
+  range: TimeRange,
+  turns: readonly LogicalTurn[] = logicalTurns(spans)
+): WindowKpis {
   let totalCost = 0
   let input = 0
   let cacheRead = 0
@@ -276,16 +285,15 @@ export function windowKpis(spans: AgentTraceSpan[], range: TimeRange): WindowKpi
     totalCost += s.costUsdEstimate ?? 0
     // Same rule as `lib/db/agent-traces.ts:aggregate` — a tool call is an
     // `execute_tool` span, so the two surfaces can never disagree on the count.
-    if (s.operationName === "execute_tool" && !isUnsettled(s)) {
+    if (isSettledToolCall(s)) {
       toolCalls += 1
-      if (isError(s)) toolFailures += 1
+      if (isErrorSpan(s)) toolFailures += 1
     }
     if (s.usage) {
       input += s.usage.inputTokens
       cacheRead += s.usage.cacheReadTokens
     }
   }
-  const turns = logicalTurns(spans)
   const counts = countTurnOutcomes(turns)
   const durations = turns.flatMap((turn) => (turn.latencyMs === null ? [] : [turn.latencyMs]))
   const cacheable = input + cacheRead

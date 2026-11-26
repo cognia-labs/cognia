@@ -187,6 +187,7 @@ describe("LangfuseTransport", () => {
     expect(hostIngest).toHaveBeenCalledWith({
       schemaVersion: 1,
       spans: [expect.objectContaining({ traceId: makeSpan().traceId })],
+      destination: { baseUrl: "https://langfuse.example", publicKey: "pk-native" },
     })
     expect(hostIngest.mock.calls[0][0].spans[0]).not.toHaveProperty("inputPreview")
     const wire = JSON.stringify(hostIngest.mock.calls)
@@ -218,6 +219,107 @@ describe("LangfuseTransport", () => {
 
     expect(hostIngest).not.toHaveBeenCalled()
     expect(transport.getHealth().status).toBe("degraded")
+    await transport.close()
+  })
+
+  // Audit A03: the Host call ignored the transport's abort signal, so neither
+  // the request timeout nor a discarded queue could release the drain.
+  it("abandons a Host call the transport aborted", async () => {
+    let calls = 0
+    const hostIngest = jest.fn(() => {
+      calls += 1
+      return new Promise<{ status: number }>(() => {})
+    })
+    const transport = createLangfuseTransport({
+      enabled: true,
+      baseUrl: "https://langfuse.example",
+      publicKey: "pk-native",
+      secretKeyConfigured: true,
+      environment: "test",
+      captureModelContent: false,
+      captureToolContent: false,
+      bufferSize: 99,
+      flushInterval: 0,
+      maxRetries: 0,
+      requestTimeoutMs: 10,
+      hostIngest,
+    })
+    transport.log(spanToLogEntry(makeSpan()))
+    await transport.flush()
+    expect(calls).toBe(1)
+    const health = transport.getHealth()
+    expect(health.queueDepth).toBe(0)
+    expect(health.droppedEntries).toBe(1)
+    await transport.close()
+  })
+
+  // Audit A06: a 2xx where Langfuse took fewer spans than were sent counted
+  // the whole batch as delivered.
+  it("counts spans the Host reports as not accepted as rejected", async () => {
+    const hostIngest = jest.fn(async () => ({ status: 200, acceptedSpans: 1, duplicateSpans: 0 }))
+    const transport = createLangfuseTransport({
+      enabled: true,
+      baseUrl: "https://langfuse.example",
+      publicKey: "pk-native",
+      secretKeyConfigured: true,
+      environment: "test",
+      captureModelContent: false,
+      captureToolContent: false,
+      bufferSize: 99,
+      flushInterval: 0,
+      hostIngest,
+    })
+    transport.log(spanToLogEntry(makeSpan({ id: "a", spanId: "aaaaaaaaaaaaaaaa" })))
+    transport.log(spanToLogEntry(makeSpan({ id: "b", spanId: "bbbbbbbbbbbbbbbb" })))
+    await transport.flush()
+    const health = transport.getHealth()
+    expect(health.status).toBe("degraded")
+    expect(health.droppedByReason).toMatchObject({ "partially-rejected": 1 })
+    await transport.close()
+  })
+
+  it("does not count Host duplicates as rejections", async () => {
+    const hostIngest = jest.fn(async () => ({ status: 202, acceptedSpans: 0, duplicateSpans: 1 }))
+    const transport = createLangfuseTransport({
+      enabled: true,
+      baseUrl: "https://langfuse.example",
+      publicKey: "pk-native",
+      secretKeyConfigured: true,
+      environment: "test",
+      captureModelContent: false,
+      captureToolContent: false,
+      bufferSize: 99,
+      flushInterval: 0,
+      hostIngest,
+    })
+    transport.log(spanToLogEntry(makeSpan()))
+    await transport.flush()
+    expect(transport.getHealth().droppedEntries).toBe(0)
+    expect(transport.getHealth().status).toBe("healthy")
+    await transport.close()
+  })
+
+  it("drops a batch the Host refused as collected for another destination", async () => {
+    const hostIngest = jest.fn(async () => ({ status: 409, acceptedSpans: 0, duplicateSpans: 0 }))
+    const transport = createLangfuseTransport({
+      enabled: true,
+      baseUrl: "https://langfuse.example",
+      publicKey: "pk-native",
+      secretKeyConfigured: true,
+      environment: "test",
+      captureModelContent: false,
+      captureToolContent: false,
+      bufferSize: 99,
+      flushInterval: 0,
+      maxRetries: 3,
+      retryBaseMs: 0,
+      hostIngest,
+    })
+    transport.log(spanToLogEntry(makeSpan()))
+    await transport.flush()
+    expect(hostIngest).toHaveBeenCalledTimes(1)
+    expect(transport.getHealth().queueDepth).toBe(0)
+    expect(transport.getHealth().droppedEntries).toBe(1)
     await transport.close()
   })
 })

@@ -26677,8 +26677,7 @@
           "description": "每个聊天回合、工具调用、队友派发记一条 span。Span 写入本地 Dexie；可选的内容采集会经过项目 PII 网关。",
           "enabled": "持久化 Agent 追踪 span",
           "enabledHint": "关闭后，span 在 transport 边界被丢弃 —— instrumented 代码仍调用 emitter，但不再落库。",
-          "retentionDays": "保留天数",
-          "retentionDaysHint": "每次 flush 时清除超过此天数的 span。设为 0 关闭清理。",
+          "retentionNote": "追踪的保存时长统一在「设置 → 数据 → 追踪保留」中设置。",
           "title": "Agent 追踪"
         },
         "statsBar": {
@@ -27175,7 +27174,8 @@
         "queueDepth": "队列 {count}",
         "readinessDescription": "原生（Rust）日志桥是否已启动，以及当前正在写入哪些目标。",
         "transportHealthDescription": "各已注册传输通道上报的实时状态，每隔数秒刷新一次。",
-        "transportHealthTitle": "传输通道健康"
+        "transportHealthTitle": "传输通道健康",
+        "withheld": "按策略未外发 {count}"
       },
       "performanceNote": {
         "description": "启用堆栈跟踪和源位置可能会影响生产环境的性能。建议在高流量应用中使用日志采样。",
@@ -27620,6 +27620,7 @@
       },
       "title": "日志与诊断",
       "traces": {
+        "clearFailedTurnsOnly": "显示全部追踪",
         "clearSelection": "清除选择",
         "closeTrace": "关闭追踪",
         "closeTraceHint": "关闭追踪（Esc）",
@@ -27646,6 +27647,7 @@
           "saved": "追踪已导出",
           "spanCount": "{count, plural, other {# 个 span}}"
         },
+        "failedTurnsOnly": "仅失败的轮次",
         "listLabel": "追踪列表",
         "loading": "正在加载追踪…",
         "nextPage": "下一页",

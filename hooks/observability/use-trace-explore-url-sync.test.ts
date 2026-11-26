@@ -47,7 +47,11 @@ let replaceSpy: jest.SpyInstance
 
 beforeEach(() => {
   setUrl("")
-  useObservabilityStore.setState({ exploreQuery: "", exploreSpanId: null })
+  useObservabilityStore.setState({
+    exploreQuery: "",
+    exploreSpanId: null,
+    exploreFailedTurns: false,
+  })
   replaceSpy = jest.spyOn(window.history, "replaceState")
 })
 
@@ -73,6 +77,13 @@ describe("useTraceExploreUrlSync", () => {
       expect(onErrorsOnlyChange).toHaveBeenCalledWith(true)
       expect(params().get("terr")).toBe("1")
       expect(params().get("traceId")).toBe("t1")
+    })
+
+    it("hydrates the failed-turns narrowing from tfail", () => {
+      setUrl("?channel=traces&tfail=1")
+      mount()
+      expect(useObservabilityStore.getState().exploreFailedTurns).toBe(true)
+      expect(params().get("tfail")).toBe("1")
     })
 
     it("lowers errors-only when the link says terr=0", () => {
@@ -127,6 +138,14 @@ describe("useTraceExploreUrlSync", () => {
       expect(p.get("traceId")).toBe("t1")
       act(() => useObservabilityStore.getState().setExploreSpanId(null))
       expect(params().has("tspan")).toBe(false)
+    })
+
+    it("writes the failed-turns narrowing immediately", () => {
+      mount()
+      act(() => useObservabilityStore.getState().setExploreFailedTurns(true))
+      expect(params().get("tfail")).toBe("1")
+      act(() => useObservabilityStore.getState().setExploreFailedTurns(false))
+      expect(params().has("tfail")).toBe(false)
     })
 
     it("writes errors-only immediately when the prop changes", () => {
@@ -189,7 +208,7 @@ describe("useTraceExploreUrlSync", () => {
     })
 
     it("clears keys a later navigation removed", () => {
-      setUrl("?channel=traces&tspan=s1&tq=a&terr=1")
+      setUrl("?channel=traces&tspan=s1&tq=a&terr=1&tfail=1")
       const { rerender, onErrorsOnlyChange } = mount(true)
       expect(onErrorsOnlyChange).not.toHaveBeenCalled()
 
@@ -198,6 +217,7 @@ describe("useTraceExploreUrlSync", () => {
       const s = useObservabilityStore.getState()
       expect(s.exploreSpanId).toBeNull()
       expect(s.exploreQuery).toBe("")
+      expect(s.exploreFailedTurns).toBe(false)
       expect(onErrorsOnlyChange).toHaveBeenCalledTimes(1)
       expect(onErrorsOnlyChange).toHaveBeenCalledWith(false)
       expect(params().toString()).toBe("channel=traces")

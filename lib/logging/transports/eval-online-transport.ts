@@ -2,19 +2,26 @@
  * Online-evaluation transport — the seam that lets a finished production trace
  * become evaluation work.
  *
- * Why a transport and not a hook on the emitter: `setAgentTraceWriter` is a
- * SINGLE slot, not a listener list, so a second subscriber there would displace
- * the one that persists spans. `addTransport` is the registry that already
- * exists for this, and `dispatchSpanToTransports` calls every transport as
- * `void t.log(entry)` — never awaited. That is what keeps this off the user's
- * response path: the work done here is a selector match over cheap fields and
- * one Dexie put, and even that is not awaited by the caller.
+ * Why a transport: it is registered with `addTransport` so its health and drop
+ * counts show beside every other sink. Work stays off the user's response path:
+ * what runs here is a selector match over cheap fields and one Dexie put, after
+ * a batch was already committed, and the put is never awaited.
  *
- * Three rules the shape enforces:
+ * Four rules the shape enforces:
  *
- *  - Only ROOT spans (no `parentSpanId`) in a terminal status are considered. A
- *    trace is finished when its root closes; enqueueing on every child span
- *    would queue the same trace a dozen times.
+ *  - Work is offered on PERSISTENCE, not on emission. The worker reads the
+ *    trace back out of `agentTraces`, so a root enqueued as it was emitted could
+ *    be scored before the transport committed it — the worker found a pending
+ *    root and no tools, wrote `totalCalls: 0` and settled the row `done` (audit
+ *    A12). `log()` therefore ignores the span fan-out; the agent-trace
+ *    transport hands each COMMITTED batch to {@link EvalOnlineTransport.observePersisted}.
+ *    With the agent-trace store off nothing is persisted and nothing is
+ *    queued, which is the consent pairing the bootstrap always intended.
+ *  - Only ROOT spans (no `parentSpanId`) in a terminal status are considered,
+ *    and only roots of the kind a policy evaluates: an agent turn by default,
+ *    another operation only when the policy names it (audit F02). A trace is
+ *    finished when its root closes; enqueueing on every child span would queue
+ *    the same trace a dozen times.
  *  - Selection reads ids, surface and model — never message bodies. Reading
  *    content here would put PII handling on the completion path.
  *  - With no enabled policy the transport returns immediately, so an unused
@@ -24,12 +31,12 @@
 import type { StructuredLogEntry, Transport, TransportHealthSnapshot } from "@/types/logging"
 import { recordDrop, type LogDropCounts, type LogDropReason } from "@cognia/logging/types/transport"
 import type { AgentTraceSpan } from "@/types/agent-trace/span"
-import { AGENT_TRACE_SPAN_KIND } from "@/types/agent-trace/span"
 import {
   matchesOnlineEvalPolicy,
   type OnlineEvalCandidate,
   type OnlineEvalPolicyV1,
 } from "@cognia/eval-core"
+import { isAgentTurnRoot } from "@/lib/observability/span-semantics"
 
 /** What the transport needs, injected so tests never touch Dexie. */
 export interface EvalOnlineTransportDependencies {
@@ -47,13 +54,21 @@ export interface EvalOnlineTransportDependencies {
 }
 
 /**
- * A root span that ended. `pending` is excluded on purpose: a span still open
- * has no verdict to score, and `incomplete` (the stale-span reaper) means the
- * turn was abandoned rather than answered.
+ * A root span that ended, of a kind `policy` evaluates. `pending` is excluded
+ * on purpose: a span still open has no verdict to score, and `incomplete` (the
+ * stale-span reaper) means the turn was abandoned rather than answered.
+ *
+ * The kind: an agent turn (`isAgentTurnRoot`) unless the policy's selector
+ * names operations, in which case exactly those. A standalone retrieval or MCP
+ * call is a root too, and a policy that never asked for one must not score it
+ * as if it were a conversation. Without a policy the default applies.
  */
-export function isScorableRootSpan(span: AgentTraceSpan): boolean {
+export function isScorableRootSpan(span: AgentTraceSpan, policy?: OnlineEvalPolicyV1): boolean {
   if (span.parentSpanId) return false
-  return span.status === "ok" || span.status === "error"
+  if (span.status !== "ok" && span.status !== "error") return false
+  const operations = policy?.selector.operations
+  if (operations && operations.length > 0) return operations.includes(span.operationName)
+  return isAgentTurnRoot(span)
 }
 
 /** Cheap fields only — deliberately no message content. */
@@ -92,16 +107,30 @@ export class EvalOnlineTransport implements Transport {
     recordDrop(this.droppedByReason, reason, count)
   }
 
-  log(entry: StructuredLogEntry): void {
-    const span = extractSpan(entry)
-    if (!span || !isScorableRootSpan(span)) return
+  /**
+   * The span fan-out. Ignored on purpose — see the module header: a span that
+   * was emitted is not yet a span the worker can read back.
+   */
+  log(_entry: StructuredLogEntry): void {}
 
+  /**
+   * Spans the agent-trace transport just COMMITTED to `agentTraces`. Each
+   * terminal root among them is offered to every enabled policy that evaluates
+   * its kind.
+   */
+  observePersisted(spans: readonly AgentTraceSpan[]): void {
+    const roots = spans.filter((span) => !span.parentSpanId)
+    if (roots.length === 0) return
     const policies = this.deps.loadPolicies()
     if (policies.length === 0) return
+    for (const root of roots) this.offer(root, policies)
+  }
 
+  private offer(span: AgentTraceSpan, policies: readonly OnlineEvalPolicyV1[]): void {
     const candidate = candidateFromSpan(span)
     const now = this.deps.now?.() ?? Date.now()
     for (const policy of policies) {
+      if (!isScorableRootSpan(span, policy)) continue
       if (!matchesOnlineEvalPolicy(policy, candidate)) continue
       const id = this.deps.newId
         ? this.deps.newId(policy.versionId, span.traceId)
@@ -148,16 +177,6 @@ export class EvalOnlineTransport implements Transport {
   getEnqueuedCount(): number {
     return this.enqueued
   }
-}
-
-function extractSpan(entry: StructuredLogEntry): AgentTraceSpan | null {
-  const data = entry.data as Record<string, unknown> | undefined
-  if (!data || data.kind !== AGENT_TRACE_SPAN_KIND) return null
-  const span = data.span
-  if (!span || typeof span !== "object") return null
-  const candidate = span as Record<string, unknown>
-  if (typeof candidate.id !== "string" || typeof candidate.traceId !== "string") return null
-  return span as AgentTraceSpan
 }
 
 export function createEvalOnlineTransport(

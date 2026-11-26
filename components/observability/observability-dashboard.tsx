@@ -168,7 +168,7 @@ export function ObservabilityDashboard({
         kpis={series.kpis}
         hiddenPanels={hiddenPanels}
         thresholds={thresholds}
-        onDrillErrors={onDrill ? () => onDrill({ kind: "errors" }) : undefined}
+        onDrillErrors={onDrill ? (scope) => onDrill({ kind: "errors", scope }) : undefined}
       />
       <div className="p-2">
         <PanelGrid

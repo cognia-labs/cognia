@@ -36,13 +36,14 @@ describe("url-state", () => {
         span: "tspan",
         query: "tq",
         errorsOnly: "terr",
+        failedTurns: "tfail",
         subView: "tview",
       })
     })
 
     it("splits the owned keys into control and explore groups, excluding the sub-view", () => {
       expect([...TRACE_CONTROL_PARAMS]).toEqual(["trange", "tfrom", "tto", "tf"])
-      expect([...TRACE_EXPLORE_PARAMS]).toEqual(["tspan", "tq", "terr"])
+      expect([...TRACE_EXPLORE_PARAMS]).toEqual(["tspan", "tq", "terr", "tfail"])
       expect([...TRACE_CONTROL_PARAMS, ...TRACE_EXPLORE_PARAMS]).not.toContain("tview")
     })
   })
@@ -229,28 +230,52 @@ describe("url-state", () => {
 
   describe("explore state", () => {
     it("encodes span, trimmed query and errors-only", () => {
-      const qs = encodeExploreState({ spanId: "s1", query: "  bash  ", errorsOnly: true })
+      const qs = encodeExploreState({
+        spanId: "s1",
+        query: "  bash  ",
+        errorsOnly: true,
+        failedTurns: true,
+      })
       expect(qs.get("tspan")).toBe("s1")
       expect(qs.get("tq")).toBe("bash")
       expect(qs.get("terr")).toBe("1")
+      expect(qs.get("tfail")).toBe("1")
     })
 
     it("omits empty values", () => {
-      expect(encodeExploreState({ spanId: null, query: "   ", errorsOnly: false }).toString()).toBe(
-        ""
-      )
-      expect(encodeExploreState({ spanId: "", query: "", errorsOnly: null }).toString()).toBe("")
+      expect(
+        encodeExploreState({
+          spanId: null,
+          query: "   ",
+          errorsOnly: false,
+          failedTurns: false,
+        }).toString()
+      ).toBe("")
+      expect(
+        encodeExploreState({
+          spanId: "",
+          query: "",
+          errorsOnly: null,
+          failedTurns: false,
+        }).toString()
+      ).toBe("")
     })
 
     it("decodes absent keys as 'not specified'", () => {
-      expect(decodeExploreState("")).toEqual({ spanId: null, query: "", errorsOnly: null })
+      expect(decodeExploreState("")).toEqual({
+        spanId: null,
+        query: "",
+        errorsOnly: null,
+        failedTurns: false,
+      })
     })
 
     it("decodes present keys", () => {
-      expect(decodeExploreState("tspan=s1&tq=bash&terr=1")).toEqual({
+      expect(decodeExploreState("tspan=s1&tq=bash&terr=1&tfail=1")).toEqual({
         spanId: "s1",
         query: "bash",
         errorsOnly: true,
+        failedTurns: true,
       })
       expect(decodeExploreState(new URLSearchParams("terr=true")).errorsOnly).toBe(true)
       expect(decodeExploreState("terr=0").errorsOnly).toBe(false)
@@ -262,7 +287,7 @@ describe("url-state", () => {
     })
 
     it("round-trips", () => {
-      const state = { spanId: "s9", query: "tool", errorsOnly: true }
+      const state = { spanId: "s9", query: "tool", errorsOnly: true, failedTurns: true }
       expect(decodeExploreState(encodeExploreState(state))).toEqual(state)
     })
   })

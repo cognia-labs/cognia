@@ -1,6 +1,7 @@
 import {
   endSpan,
   getAgentTraceWriter,
+  projectSpanContentDetailed,
   setAgentTraceWriter,
   spansToOtlp,
   startSpan,
@@ -36,37 +37,34 @@ export interface TraceBridge {
  * Redacted by default.
  *
  * Spans are the one substrate that would naturally carry prompt and tool text,
- * and `trace/subscribe` hands them to a client process. So previews are dropped
- * unless a subscriber explicitly asked for content, and even then they go
- * through the same PII gate every other outbound path uses — an explicit opt-in
- * buys visibility, not an exemption.
+ * and `trace/subscribe` hands them to a client process. So every span goes
+ * through the shared content contract (`projectSpanContentDetailed`): event
+ * attributes, metadata, the error message and a handoff reason are projected
+ * fail-closed whatever the subscriber asked for, and previews travel only when
+ * a subscriber explicitly opted in — and even then through the same PII gate
+ * every other outbound path uses. An explicit opt-in buys visibility of the
+ * documented content fields, not an exemption for whatever a producer attached.
  */
 export function redactSpan(span: AgentTraceSpan, includeContent: boolean): AgentTraceSpan {
-  const safe: AgentTraceSpan = { ...span }
-
+  const projection = projectSpanContentDetailed(span, {
+    previews: includeContent,
+    maxPreviewChars: Number.POSITIVE_INFINITY,
+    isSafeText: (text) => hasNoLeakingPiiDeep(text),
+  })
+  const safe = projection.span
+  const markers: Record<string, unknown> = {}
   if (!includeContent) {
-    delete safe.inputPreview
-    delete safe.outputPreview
-    safe.metadata = { ...safe.metadata, redacted: true }
+    markers.redacted = true
   } else {
-    if (safe.inputPreview !== undefined && !hasNoLeakingPiiDeep(safe.inputPreview)) {
-      delete safe.inputPreview
-      safe.metadata = { ...safe.metadata, inputPreviewBlocked: "pii-gate" }
-    }
-    if (safe.outputPreview !== undefined && !hasNoLeakingPiiDeep(safe.outputPreview)) {
-      delete safe.outputPreview
-      safe.metadata = { ...safe.metadata, outputPreviewBlocked: "pii-gate" }
-    }
+    if (projection.inputPreviewWithheld) markers.inputPreviewBlocked = "pii-gate"
+    if (projection.outputPreviewWithheld) markers.outputPreviewBlocked = "pii-gate"
   }
-
   // An error message is not a "preview", but a provider routinely echoes the
   // offending input back inside one, so it goes through the same gate — and
   // unconditionally, because a span is redacted by default precisely so that a
   // subscriber who asked for nothing receives nothing.
-  if (safe.errorMessage !== undefined && !hasNoLeakingPiiDeep(safe.errorMessage)) {
-    delete safe.errorMessage
-    safe.metadata = { ...safe.metadata, errorMessageBlocked: "pii-gate" }
-  }
+  if (projection.errorMessageWithheld) markers.errorMessageBlocked = "pii-gate"
+  if (Object.keys(markers).length > 0) safe.metadata = { ...safe.metadata, ...markers }
   return safe
 }
 

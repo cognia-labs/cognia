@@ -26677,8 +26677,7 @@
           "description": "Record one span per chat turn, tool call, and teammate handoff. Spans persist to local Dexie; opt-in content capture passes previews through the project PII gate.",
           "enabled": "Persist agent trace spans",
           "enabledHint": "When off, span emission is dropped at the transport boundary — instrumented code still calls the emitter but no row is written.",
-          "retentionDays": "Retention (days)",
-          "retentionDaysHint": "Spans older than this are pruned on each flush. Set to 0 to disable pruning.",
+          "retentionNote": "How long traces are kept is set once, under Settings → Data → Trace retention.",
           "title": "Agent trace"
         },
         "statsBar": {
@@ -27175,7 +27174,8 @@
         "queueDepth": "queue {count}",
         "readinessDescription": "Whether the native (Rust) logging bridge started, and what it is writing to.",
         "transportHealthDescription": "Live status reported by each registered transport. Refreshes every few seconds.",
-        "transportHealthTitle": "Transport health"
+        "transportHealthTitle": "Transport health",
+        "withheld": "withheld by policy {count}"
       },
       "performanceNote": {
         "description": "Enabling stack traces and source location may impact performance in production. Log sampling is recommended for high-traffic applications.",
@@ -27620,6 +27620,7 @@
       },
       "title": "Logs and diagnostics",
       "traces": {
+        "clearFailedTurnsOnly": "Show every trace again",
         "clearSelection": "Clear selection",
         "closeTrace": "Close trace",
         "closeTraceHint": "Close trace (Esc)",
@@ -27646,6 +27647,7 @@
           "saved": "Trace exported",
           "spanCount": "{count, plural, =1 {1 span} other {# spans}}"
         },
+        "failedTurnsOnly": "Failed turns only",
         "listLabel": "Traces",
         "loading": "Loading traces…",
         "nextPage": "Next",

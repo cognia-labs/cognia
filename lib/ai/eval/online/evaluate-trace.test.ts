@@ -22,7 +22,7 @@ function span(overrides: Partial<AgentTraceSpan> = {}): AgentTraceSpan {
   } as AgentTraceSpan
 }
 
-function toolSpan(name: string, index: number): AgentTraceSpan {
+function toolSpan(name: string, index: number, args?: Record<string, unknown>): AgentTraceSpan {
   return span({
     id: `tool-${index}`,
     spanId: `tool-${index}`,
@@ -30,6 +30,7 @@ function toolSpan(name: string, index: number): AgentTraceSpan {
     operationName: "execute_tool",
     toolName: name,
     startTime: 200 + index,
+    ...(args ? { metadata: { args } } : {}),
   })
 }
 
@@ -175,11 +176,24 @@ describe("evaluateTraceDeterministically", () => {
 
   it("grades when a scorer can actually decide", async () => {
     // `tool-redundancy` needs no reference — it reads the trajectory alone —
-    // so this is the shape of a real online verdict.
+    // so this is the shape of a real online verdict, once the arguments were
+    // recorded.
+    const result = await run(
+      [span(), toolSpan("Read", 0, { path: "a" }), toolSpan("Read", 1, { path: "b" })],
+      [builtInEvaluatorVersionId("tool-redundancy")]
+    )
+    expect(result.observations[0].score).toMatchObject({ status: "scored", value: 1 })
+  })
+
+  // Audit A13: production tool spans keep an id and a name only. Two Reads of
+  // different files then compared as two `{}` bags — a "repeat" that failed
+  // the trace.
+  it("does not grade a repeat out of arguments the trace never recorded", async () => {
     const result = await run(
       [span(), toolSpan("Read", 0), toolSpan("Read", 1)],
       [builtInEvaluatorVersionId("tool-redundancy")]
     )
-    expect(["scored", "measurement"]).toContain(result.observations[0].score.status)
+    expect(result.observations[0].score.status).toBe("not-applicable")
+    expect(result.graded).toBe(false)
   })
 })

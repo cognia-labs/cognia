@@ -162,17 +162,32 @@ describe("time-range", () => {
   })
 
   describe("bucketWindow", () => {
-    it("spans one bucket from its start", () => {
-      expect(bucketWindow(1_000, 500)).toEqual({ since: 1_000, until: 1_500 })
+    // Inclusive bounds, like the window read a drill runs. Audit A11: ending a
+    // bucket at `t + size` pulled in the span that opened the next bucket.
+    it("spans one bucket from its start, ending before the next bucket opens", () => {
+      expect(bucketWindow(1_000, 500)).toEqual({ since: 1_000, until: 1_499 })
+      expect(bucketWindow(1_000, 500, { until: 3_000 })).toEqual({ since: 1_000, until: 1_499 })
     })
 
-    it("clips the trailing partial bucket to the range", () => {
+    it("ends the last bucket exactly at the range, never past it", () => {
       expect(bucketWindow(1_000, 500, { until: 1_200 })).toEqual({ since: 1_000, until: 1_200 })
+      // The range's `until` belongs to the last bucket (`bucketIndex`).
+      expect(bucketWindow(1_000, 500, { until: 1_500 })).toEqual({ since: 1_000, until: 1_500 })
     })
 
-    it("never returns a zero-width window", () => {
-      expect(bucketWindow(1_000, 0)).toEqual({ since: 1_000, until: 1_001 })
-      expect(bucketWindow(1_000, 500, { until: 900 })).toEqual({ since: 1_000, until: 1_001 })
+    it("agrees with bucketIndex on every boundary", () => {
+      const range = customRange(0, 2_000)
+      for (const start of [0, 1_000]) {
+        const window = bucketWindow(start, 1_000, range)
+        for (const time of [window.since, window.until]) {
+          expect(bucketIndex(range, 1_000, time)).toBe(start / 1_000)
+        }
+      }
+    })
+
+    it("never returns a window that starts after it ends", () => {
+      expect(bucketWindow(1_000, 0)).toEqual({ since: 1_000, until: 1_000 })
+      expect(bucketWindow(1_000, 500, { until: 900 })).toEqual({ since: 1_000, until: 1_000 })
     })
   })
 

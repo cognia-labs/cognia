@@ -13,14 +13,20 @@
  * Pure: no DOM, no filesystem, no `Date.now()`. The caller supplies the
  * timestamp for filenames so exports stay deterministic under test.
  *
- * Content previews (`inputPreview` / `outputPreview`) travel as persisted —
- * they only exist at all when the user enabled content capture and the
- * redaction gate passed, so re-filtering here would silently disagree with
- * what the UI already showed them. `redactPreviews` is offered for the case
- * where an export leaves the machine and the user wants them stripped anyway.
+ * Every span leaves through the shared content contract
+ * (`@cognia/agent-trace/content-projection`): event attributes, metadata, the
+ * error message and a handoff reason are projected fail-closed, exactly as the
+ * local store now projects them. Applying it here too is what covers rows
+ * persisted before the store did, when an external agent's streamed text sat
+ * in event attributes. Content previews (`inputPreview` / `outputPreview`)
+ * travel as persisted — they only exist when the user enabled content capture
+ * and the redaction gate passed. `redactPreviews` strips them as well, for an
+ * export that leaves the machine.
  */
 
+import { projectSpanContent } from "@cognia/agent-trace/content-projection"
 import { spansToOtlp } from "@cognia/agent-trace/span-to-otlp"
+import { hasNoLeakingPii } from "@cognia/redact"
 import type { AgentTraceSpan } from "@/types/agent-trace/span"
 import type {
   TraceExportFormat,
@@ -43,12 +49,14 @@ export function traceExportMimeType(format: TraceExportFormat): string {
   return MIME_TYPES[format]
 }
 
-function stripPreviews(spans: AgentTraceSpan[]): AgentTraceSpan[] {
-  return spans.map((span) => {
-    if (span.inputPreview === undefined && span.outputPreview === undefined) return span
-    const { inputPreview: _in, outputPreview: _out, ...rest } = span
-    return rest as AgentTraceSpan
-  })
+function projectForExport(spans: AgentTraceSpan[], redactPreviews: boolean): AgentTraceSpan[] {
+  return spans.map((span) =>
+    projectSpanContent(span, {
+      previews: !redactPreviews,
+      maxPreviewChars: Number.POSITIVE_INFINITY,
+      isSafeText: hasNoLeakingPii,
+    })
+  )
 }
 
 /**
@@ -64,7 +72,7 @@ export function serializeTrace(
   const ordered = [...spans].sort(
     (a, b) => a.startTime - b.startTime || a.spanId.localeCompare(b.spanId)
   )
-  const payload = options.redactPreviews ? stripPreviews(ordered) : ordered
+  const payload = projectForExport(ordered, options.redactPreviews === true)
   return format === "otlp"
     ? JSON.stringify(spansToOtlp(payload), null, 2)
     : JSON.stringify(payload, null, 2)

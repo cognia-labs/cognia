@@ -52,7 +52,15 @@ export async function readOtlpExportOutcome(
 ): Promise<OtlpExportOutcome> {
   const status = response.status
   if (response.ok) {
-    const partial = parsePartialSuccess(await readBodyText(response), signal)
+    const body = await readBodyText(response)
+    // A 2xx is an acknowledgement only when it comes from an OTLP receiver. A
+    // reverse proxy, captive portal or SPA fallback answers a mistyped
+    // endpoint with `200` and an HTML page; counting that as delivered showed
+    // the destination healthy while nothing arrived anywhere (audit A06).
+    if (isMarkupAnswer(response, body)) {
+      return { kind: "permanent", status, message: NOT_AN_OTLP_RECEIVER }
+    }
+    const partial = parsePartialSuccess(body, signal)
     if (partial && partial.rejected > 0) {
       return { kind: "partial", status, rejected: partial.rejected, message: partial.message }
     }
@@ -63,6 +71,24 @@ export async function readOtlpExportOutcome(
   }
   const detail = (await readBodyText(response)).trim().slice(0, MAX_DIAGNOSTIC_CHARS)
   return { kind: "permanent", status, message: detail }
+}
+
+/** Diagnostic for a 2xx whose body is a web page rather than an OTLP response. */
+export const NOT_AN_OTLP_RECEIVER =
+  "the endpoint answered with an HTML page, not an OTLP response; check the endpoint URL"
+
+/**
+ * Whether a 2xx answer is markup. An OTLP receiver answers a JSON export with
+ * an `Export*ServiceResponse` in JSON (the spec requires the response to use
+ * the request's content type), and a non-conforming one with an empty body;
+ * neither starts with `<` nor declares `text/html`. Other unparseable bodies
+ * stay accepted, as in the reference exporters: a receiver that mislabels a
+ * protobuf answer has still taken the request.
+ */
+function isMarkupAnswer(response: Response, body: string): boolean {
+  const contentType = response.headers?.get?.("content-type") ?? ""
+  if (/\btext\/html\b|\bapplication\/xhtml\+xml\b/i.test(contentType)) return true
+  return body.trimStart().startsWith("<")
 }
 
 async function readBodyText(response: Response): Promise<string> {
@@ -176,8 +202,47 @@ export function utf8ByteLength(value: string): number {
   return new TextEncoder().encode(value).byteLength
 }
 
-export function defaultSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
+/**
+ * Wait `ms`, or less when `signal` aborts. An exporter passes the signal of its
+ * current destination, so a discard (consent withdrawn, destination switched)
+ * ends an old destination's `Retry-After` wait at once instead of holding the
+ * single drain — and with it the new destination's queue — for up to 30 s.
+ */
+export function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve()
+      return
+    }
+    const done = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener("abort", done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal?.addEventListener("abort", done, { once: true })
+  })
+}
+
+/**
+ * Run an injected sleep but settle as soon as `signal` aborts, even when the
+ * injected implementation ignores the signal.
+ */
+export function abortableSleep(
+  sleep: (ms: number, signal?: AbortSignal) => Promise<void>,
+  ms: number,
+  signal: AbortSignal | undefined
+): Promise<void> {
+  if (!signal) return sleep(ms)
+  if (signal.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const done = () => {
+      signal.removeEventListener("abort", done)
+      resolve()
+    }
+    signal.addEventListener("abort", done, { once: true })
+    sleep(ms, signal).then(done, done)
+  })
 }
 
 /** Queue identity: an endpoint change is a destination change even with no fingerprint. */

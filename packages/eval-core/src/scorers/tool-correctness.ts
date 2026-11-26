@@ -15,6 +15,12 @@
  * not a pass. It used to return `passed: true` there, which meant a plain
  * question/answer dataset (no tools at all) got a free passing verdict on
  * every case — half of the reason such runs reported 100%.
+ *
+ * It also honours the `EvalToolCall.args` contract: an EMPTY bag means the
+ * arguments are unknown (content capture was off, or the span never recorded
+ * them), not that the call took none. Comparing two unknown bags as equal
+ * turned two `Read`s of different files into a "repeat" and failed the run
+ * (audit A13); unknown calls are left out of the comparison instead.
  */
 
 import type { EvalCase, EvalSample, Score, Scorer } from "../domain/eval"
@@ -181,21 +187,36 @@ export const redundancyScorer: Scorer = {
         metadata: { redundantCount: 0, totalCalls: 0 },
       }
     }
+    // Only a call whose arguments were recorded can be compared; an empty bag
+    // is "unknown" (see the module docblock), and two unknowns are not equal.
+    const known = sample.toolCalls.filter((tc) => Object.keys(tc.args).length > 0)
+    const argsUnknownCount = total - known.length
+    if (known.length === 0) {
+      return {
+        ...notApplicable(this.id, "tool arguments were not recorded"),
+        metadata: { redundantCount: 0, totalCalls: total, argsUnknownCount },
+      }
+    }
     const seen = new Set<string>()
     let redundant = 0
-    for (const tc of sample.toolCalls) {
+    for (const tc of known) {
       const key = `${tc.name}::${stableStringify(tc.args)}`
       if (seen.has(key)) redundant += 1
       else seen.add(key)
     }
-    const value = (total - redundant) / total
+    const value = (known.length - redundant) / known.length
     return {
       scorerId: this.id,
       dimension: "tool-use",
       status: "scored",
       value,
       passed: value >= 1,
-      metadata: { redundantCount: redundant, totalCalls: total },
+      metadata: {
+        redundantCount: redundant,
+        totalCalls: total,
+        comparedCalls: known.length,
+        argsUnknownCount,
+      },
     }
   },
 }

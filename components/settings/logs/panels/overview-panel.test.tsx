@@ -166,6 +166,20 @@ describe("LogsOverviewPanel", () => {
     expect(screen.getByTestId("logs-transport-health-console")).not.toHaveTextContent("dropped")
   })
 
+  // Audit A07: entries the egress policy kept on the device are reported on
+  // their own, never as drops and never hidden behind a healthy row.
+  it("reports entries withheld by the egress policy separately from drops", () => {
+    renderPanel(readiness(), {
+      "otlp-logs": snapshot({ transport: "otlp-logs", withheldEntries: 4 }),
+      console: snapshot({ transport: "console", withheldEntries: 0 }),
+    })
+
+    const row = screen.getByTestId("logs-transport-health-otlp-logs")
+    expect(row).toHaveTextContent("withheld by policy 4")
+    expect(row).not.toHaveTextContent("dropped")
+    expect(screen.getByTestId("logs-transport-health-console")).not.toHaveTextContent("withheld")
+  })
+
   it("says nothing has reported rather than inventing rows", () => {
     renderPanel()
     expect(screen.getByTestId("logs-overview-transport-health")).toHaveTextContent(

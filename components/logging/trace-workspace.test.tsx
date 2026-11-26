@@ -114,8 +114,13 @@ jest.mock("@/hooks/observability/use-refresh-tick", () => ({
 }))
 
 const retryRead = jest.fn()
+/** The window the mocked read answers for — what the series are bucketed over. */
+const READ_RANGE = { since: 0, until: 3_600_000, preset: "custom" as const }
 let observabilityData = {
   spans: [] as unknown[],
+  turns: [] as unknown[],
+  range: READ_RANGE,
+  stale: false,
   windowSpans: [] as unknown[],
   loading: false,
   spanCount: 0,
@@ -225,6 +230,9 @@ beforeEach(() => {
   traceDetail = detailOf([])
   observabilityData = {
     spans: [],
+    turns: [],
+    range: READ_RANGE,
+    stale: false,
     windowSpans: [],
     loading: false,
     spanCount: 0,
@@ -249,6 +257,7 @@ beforeEach(() => {
     timelineZoom: null,
     exploreQuery: "",
     exploreSpanId: null,
+    exploreFailedTurns: false,
   })
   Object.assign(traceListResult, {
     traces: [],
@@ -655,11 +664,44 @@ describe("TraceWorkspace", () => {
       return dashboardProps.mock.calls.at(-1)![0].onDrill as (d: unknown) => void
     }
 
-    it("turns errors-only on and switches to Explore for a failing-count stat", () => {
+    it("turns errors-only on and switches to Explore for the tool-failure stat", () => {
       const { props } = renderWorkspace({ subView: "dashboard" })
-      act(() => drill()({ kind: "errors" }))
+      act(() => drill()({ kind: "errors", scope: "any-span" }))
       expect(props.onErrorsOnlyChange).toHaveBeenCalledWith(true)
+      expect(useObservabilityStore.getState().exploreFailedTurns).toBe(false)
       expect(props.onSubViewChange).toHaveBeenCalledWith("explore")
+    })
+
+    // Audit A11: the error-rate stat counts failed TURNS; errors-only lists
+    // every trace with any error span, which also takes a failed tool inside a
+    // succeeded turn and a failed standalone retrieval.
+    it("lists exactly the turns the error-rate stat counted as failed", () => {
+      const failed = { traceId: "t-failed", outcome: "failed" }
+      const succeeded = { traceId: "t-ok", outcome: "succeeded" }
+      observabilityData = { ...observabilityData, turns: [failed, succeeded] }
+      const { props } = renderWorkspace({ subView: "dashboard" })
+      expect(traceListOptions.mock.calls.at(-1)![0].onlyTraceIds).toBeNull()
+      act(() => drill()({ kind: "errors", scope: "failed-turns" }))
+      expect(props.onErrorsOnlyChange).not.toHaveBeenCalled()
+      expect(useObservabilityStore.getState().exploreFailedTurns).toBe(true)
+      expect(props.onSubViewChange).toHaveBeenCalledWith("explore")
+    })
+
+    it("clears the failed-turns narrowing from its chip", async () => {
+      useObservabilityStore.setState({ exploreFailedTurns: true })
+      observabilityData = {
+        ...observabilityData,
+        turns: [
+          { traceId: "t-failed", outcome: "failed" },
+          { traceId: "t-ok", outcome: "succeeded" },
+        ],
+      }
+      renderWorkspace()
+      const ids = traceListOptions.mock.calls.at(-1)![0].onlyTraceIds as Set<string>
+      expect([...ids]).toEqual(["t-failed"])
+      await userEvent.setup().click(screen.getByTestId("trace-failed-turns"))
+      expect(useObservabilityStore.getState().exploreFailedTurns).toBe(false)
+      expect(traceListOptions.mock.calls.at(-1)![0].onlyTraceIds).toBeNull()
     })
 
     it("pins the range to a chart point's bucket", () => {

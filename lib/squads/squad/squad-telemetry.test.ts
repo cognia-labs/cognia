@@ -4,7 +4,10 @@ import {
   setAgentTraceWriter,
 } from "@cognia/agent-trace/emitter"
 import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import { TURN_INTERRUPTED_REASON } from "@cognia/agent-config-types/turn-outcome"
+import { logicalTurns } from "@/lib/observability/aggregate-series"
 import {
+  SQUAD_RUN_FAILED_ERROR,
   __resetSquadTelemetryForTesting,
   beginSquadReviewSpan,
   endSquadReviewSpan,
@@ -108,6 +111,31 @@ describe("squad telemetry", () => {
     // Closing again is a no-op: the root is gone.
     endSquadRunSpan({ runId: "r1", terminalStatus: "failed" })
     expect(written).toHaveLength(1)
+  })
+
+  // Audit F02: the dashboard reads a root's outcome off the trace vocabulary.
+  // `finishReasons: ["cancelled"]` and a failure without an error code both
+  // classified as a succeeded turn.
+  it("a cancelled run ends the way a stopped turn does, and counts as cancelled", () => {
+    startSquadRunSpan({ runId: "r1", teamId: "t1", now })
+    endSquadRunSpan({ runId: "r1", terminalStatus: "cancelled", terminalReason: "operator_stop" })
+    expect(written[0]?.finishReasons).toEqual([TURN_INTERRUPTED_REASON])
+    expect(written[0]?.errorType).toBeUndefined()
+    expect(written[0]?.metadata).toMatchObject({ terminalStatus: "cancelled" })
+    expect(logicalTurns(written).map((turn) => turn.outcome)).toEqual(["cancelled"])
+  })
+
+  it("a failed run without a reason code still carries an error and counts as failed", () => {
+    startSquadRunSpan({ runId: "r1", teamId: "t1", now })
+    endSquadRunSpan({ runId: "r1", terminalStatus: "failed" })
+    expect(written[0]?.errorType).toBe(SQUAD_RUN_FAILED_ERROR)
+    expect(logicalTurns(written).map((turn) => turn.outcome)).toEqual(["failed"])
+  })
+
+  it("a recovery span recorded without its run's root is not a turn", () => {
+    recordSquadRecoveryOutcome({ runId: "ghost", choice: "terminate", applied: true, now })
+    expect(written).toHaveLength(1)
+    expect(logicalTurns(written)).toEqual([])
   })
 
   it("recovery without a root emits its own span", () => {

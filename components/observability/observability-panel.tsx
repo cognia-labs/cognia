@@ -81,7 +81,11 @@ export function ObservabilityPanel({
             panel={panel}
             kpis={series.kpis}
             thresholds={thresholds}
-            onDrill={onDrill && panel.drillErrors ? () => onDrill({ kind: "errors" }) : undefined}
+            onDrill={
+              onDrill && panel.drillErrors
+                ? () => onDrill({ kind: "errors", scope: panel.drillErrors! })
+                : undefined
+            }
           />
         </dl>
       )

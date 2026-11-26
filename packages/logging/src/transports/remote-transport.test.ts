@@ -13,8 +13,12 @@ import {
 } from "./remote-transport"
 import type { RemoteRetryQueueBatch, RemoteRetryQueueStore } from "./remote-retry-queue-store"
 import type { StructuredLogEntry } from "../types"
+import { dropCountsSumTo } from "../types/transport"
+import { configureLogEgressPolicy } from "../context"
 
 let activeFetch: jest.Mock | undefined
+
+const ENDPOINT = "https://example.com/logs"
 
 function makeEntry(overrides: Partial<StructuredLogEntry> = {}): StructuredLogEntry {
   return {
@@ -33,7 +37,7 @@ class FakeQueueStore implements RemoteRetryQueueStore {
   enqueueShouldThrow = false
   limits = { maxEntries: 100, maxBytes: 1024 * 1024 }
 
-  async enqueueBatch(entries: StructuredLogEntry[]) {
+  async enqueueBatch(entries: StructuredLogEntry[], destination: string) {
     if (this.enqueueShouldThrow) {
       throw new Error("queue full")
     }
@@ -43,6 +47,7 @@ class FakeQueueStore implements RemoteRetryQueueStore {
     this.batches.push({
       id: this.nextId++,
       createdAt: new Date().toISOString(),
+      destination,
       entries: [...entries],
       bytes,
     })
@@ -154,7 +159,7 @@ function badResponse(status = 500, statusText = "boom"): MinimalResponse {
 
 function makeTransport(opts: Partial<RemoteTransportOptions> = {}, store?: FakeQueueStore) {
   return new RemoteTransport({
-    endpoint: "https://example.com/logs",
+    endpoint: opts.endpoint ?? ENDPOINT,
     batchSize: opts.batchSize ?? 100,
     flushInterval: opts.flushInterval ?? 60_000,
     maxRetries: opts.maxRetries ?? 0,
@@ -442,7 +447,7 @@ describe("RemoteTransport recovery", () => {
   it("emits 'recovered' diagnostic after a queued batch is drained", async () => {
     const store = new FakeQueueStore()
     // Pre-queue a batch up-front.
-    await store.enqueueBatch([makeEntry({ id: "stale" })])
+    await store.enqueueBatch([makeEntry({ id: "stale" })], ENDPOINT)
     const fetchMock = withFetch(() => okResponse())
     const diagnosticEmitter = jest.fn()
     const t = makeTransport({ diagnosticEmitter }, store)
@@ -501,7 +506,7 @@ describe("RemoteTransport recovery", () => {
 describe("RemoteTransport retry queue draining", () => {
   it("re-applies the privacy gate and deletes an unsafe persisted replay", async () => {
     const store = new FakeQueueStore()
-    await store.enqueueBatch([makeEntry({ message: "email alice@example.com" })])
+    await store.enqueueBatch([makeEntry({ message: "email alice@example.com" })], ENDPOINT)
     const fetchMock = withFetch(() => okResponse())
     const t = makeTransport({ privacyPredicate: () => false }, store)
 
@@ -515,8 +520,8 @@ describe("RemoteTransport retry queue draining", () => {
 
   it("stops draining the queue if a batch fails mid-drain", async () => {
     const store = new FakeQueueStore()
-    await store.enqueueBatch([makeEntry({ id: "first" })])
-    await store.enqueueBatch([makeEntry({ id: "second" })])
+    await store.enqueueBatch([makeEntry({ id: "first" })], ENDPOINT)
+    await store.enqueueBatch([makeEntry({ id: "second" })], ENDPOINT)
     let callCount = 0
     withFetch(() => {
       callCount += 1
@@ -539,7 +544,7 @@ describe("RemoteTransport retry queue draining", () => {
       writable: true,
     })
     const store = new FakeQueueStore()
-    await store.enqueueBatch([makeEntry({ id: "stale" })])
+    await store.enqueueBatch([makeEntry({ id: "stale" })], ENDPOINT)
     const fetchMock = withFetch(() => okResponse())
     const t = makeTransport({}, store)
     await new Promise((r) => setTimeout(r, 30))
@@ -623,6 +628,7 @@ it("consumes blocked durable log replay and sends the clear survivor without Hos
     {
       id: 1,
       createdAt: "now",
+      destination: ENDPOINT,
       bytes: 1,
       entries: JSON.parse(
         JSON.stringify([
@@ -645,8 +651,201 @@ it("consumes blocked durable log replay and sends the clear survivor without Hos
     expect(body).not.toContain('"private"')
     expect(body).not.toContain("hostEgressSource")
     expect(store.batches).toEqual([])
+    // The blocked entry was consumed on purpose: withheld, not dropped.
+    expect(transport.getHealth()).toMatchObject({ withheldEntries: 1, droppedEntries: 0 })
   } finally {
     await transport.close()
     restore()
   }
+})
+
+describe("RemoteTransport destination binding (A03 class)", () => {
+  it("never drains batches queued for another endpoint to the current one", async () => {
+    const store = new FakeQueueStore()
+    await store.enqueueBatch(
+      [makeEntry({ id: "for-old", message: "old receiver" })],
+      "https://old.example/logs"
+    )
+    await store.enqueueBatch(
+      [makeEntry({ id: "for-current", message: "current receiver" })],
+      ENDPOINT
+    )
+    const emitter = jest.fn()
+    activeFetch = jest.fn(async () => okResponse())
+    const t = makeTransport({ diagnosticEmitter: emitter }, store)
+    await t.flush()
+
+    expect(activeFetch).toHaveBeenCalledTimes(1)
+    const body = String(activeFetch.mock.calls[0][1]?.body)
+    expect(body).toContain("current receiver")
+    expect(body).not.toContain("old receiver")
+    expect(store.batches).toHaveLength(0)
+    const health = t.getHealth()
+    expect(health.droppedByReason).toEqual({ "destination-changed": 1 })
+    expect(dropCountsSumTo(health)).toBe(true)
+    expect(emitter).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "logger.remote.queue_destination_changed" })
+    )
+    await t.close()
+  })
+
+  it("treats a persisted batch that names no destination as another endpoint's", async () => {
+    const store = new FakeQueueStore()
+    store.batches.push({
+      id: 99,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      entries: [makeEntry()],
+      bytes: 2,
+    })
+    activeFetch = jest.fn(async () => okResponse())
+    const t = makeTransport({}, store)
+    await t.flush()
+    expect(activeFetch).not.toHaveBeenCalled()
+    expect(t.getHealth().droppedByReason).toEqual({ "destination-changed": 1 })
+    await t.close()
+  })
+
+  it("queues a failed batch under its own endpoint", async () => {
+    const store = new FakeQueueStore()
+    activeFetch = jest.fn(async () => badResponse(503))
+    const t = makeTransport({ endpoint: "https://first.example/logs" }, store)
+    t.log(makeEntry())
+    await t.flush()
+    expect(store.batches.map((batch) => batch.destination)).toEqual(["https://first.example/logs"])
+    await t.discardPending("destination-changed")
+    await t.close()
+  })
+})
+
+describe("RemoteTransport discardPending", () => {
+  it("drops the buffer and the persisted queue on withdrawn consent, and close() sends nothing", async () => {
+    const store = new FakeQueueStore()
+    activeFetch = jest.fn(async () => okResponse())
+    const t = makeTransport({}, store)
+    await t.flush()
+    // Queued (say, while offline) under the consent being withdrawn now.
+    await store.enqueueBatch(
+      [makeEntry({ id: "queued-1" }), makeEntry({ id: "queued-2" })],
+      ENDPOINT
+    )
+    t.log(makeEntry({ id: "buffered" }))
+    await t.discardPending()
+    t.log(makeEntry({ id: "after" }))
+    await t.close()
+
+    expect(activeFetch).not.toHaveBeenCalled()
+    expect(store.batches).toHaveLength(0)
+    const health = t.getHealth()
+    expect(health.droppedByReason).toEqual({ "shutdown-discarded": 4 })
+    expect(health.queueDepth).toBe(0)
+    expect(dropCountsSumTo(health)).toBe(true)
+  })
+
+  // The registry closes a removed transport right after discarding it
+  // (`void t.discardPending(); removeTransport("remote")`). Closing the store
+  // before the clear ran made the clear fail and left the queue behind.
+  it("clears the persisted queue even when close() follows an unawaited discard", async () => {
+    const store = new FakeQueueStore()
+    let closed = false
+    store.close = async () => {
+      closed = true
+    }
+    // IndexedDB answers on a later task, not a microtask.
+    const realStats = store.getStats.bind(store)
+    store.getStats = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      return realStats()
+    }
+    const realClear = store.clear.bind(store)
+    store.clear = async () => {
+      if (closed) throw new Error("store closed")
+      await realClear()
+    }
+    activeFetch = jest.fn(async () => okResponse())
+    const t = makeTransport({}, store)
+    await t.flush()
+    await store.enqueueBatch([makeEntry({ id: "queued" })], ENDPOINT)
+    void t.discardPending()
+    await t.close()
+
+    expect(activeFetch).not.toHaveBeenCalled()
+    expect(store.batches).toHaveLength(0)
+    expect(t.getHealth().droppedByReason).toEqual({ "shutdown-discarded": 1 })
+  })
+
+  it("leaves persisted batches to the next transport on a destination change", async () => {
+    const store = new FakeQueueStore()
+    activeFetch = jest.fn(async () => okResponse())
+    const t = makeTransport({}, store)
+    await t.flush()
+    await store.enqueueBatch([makeEntry({ id: "kept" })], ENDPOINT)
+    t.log(makeEntry({ id: "buffered" }))
+    await t.discardPending("destination-changed")
+    await t.close()
+
+    expect(activeFetch).not.toHaveBeenCalled()
+    expect(store.batches.map((batch) => batch.entries[0].id)).toEqual(["kept"])
+    expect(t.getHealth().droppedByReason).toEqual({ "destination-changed": 1 })
+  })
+
+  it("ends a pending retry wait and abandons the batch without sending again", async () => {
+    const store = new FakeQueueStore()
+    activeFetch = jest.fn(async () => badResponse(503))
+    const t = makeTransport({ maxRetries: 3, retryDelay: 60_000 }, store)
+    t.log(makeEntry())
+    const flushing = t.flush()
+    while (activeFetch.mock.calls.length < 1) await new Promise((r) => setTimeout(r, 0))
+    await t.discardPending()
+    await flushing
+    await t.close()
+
+    expect(activeFetch).toHaveBeenCalledTimes(1)
+    expect(store.batches).toHaveLength(0)
+  })
+})
+
+describe("RemoteTransport egress policy accounting (A07)", () => {
+  it("counts withheld entries apart from drops and deliveries", async () => {
+    const restore = configureLogEgressPolicy(async (entries, send) => {
+      const admitted = entries.filter((entry) => entry.id !== "fenced")
+      return admitted.length ? send(admitted) : undefined
+    })
+    try {
+      activeFetch = jest.fn(async () => okResponse())
+      const t = makeTransport({}, new FakeQueueStore())
+      t.log(makeEntry({ id: "fenced" }))
+      t.log(makeEntry({ id: "open" }))
+      await t.flush()
+      t.log(makeEntry({ id: "fenced" }))
+      await t.flush()
+
+      expect(activeFetch).toHaveBeenCalledTimes(1)
+      const health = t.getHealth()
+      expect(health.withheldEntries).toBe(2)
+      expect(health.droppedEntries).toBe(0)
+      await t.close()
+    } finally {
+      restore()
+    }
+  })
+
+  it("attributes privacy rejections and queue overflow by reason", async () => {
+    const store = new FakeQueueStore()
+    store.limits.maxEntries = 1
+    activeFetch = jest.fn(async () => badResponse(503))
+    const t = makeTransport(
+      { privacyPredicate: (body) => !body.includes("alice@example.com") },
+      store
+    )
+    t.log(makeEntry({ id: "leak", message: "alice@example.com" }))
+    t.log(makeEntry({ id: "a" }))
+    t.log(makeEntry({ id: "b" }))
+    await t.flush()
+
+    const health = t.getHealth()
+    expect(health.droppedByReason).toMatchObject({ "entry-rejected": 1 })
+    expect(dropCountsSumTo(health)).toBe(true)
+    await t.discardPending()
+    await t.close()
+  })
 })

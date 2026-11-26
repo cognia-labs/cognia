@@ -227,6 +227,48 @@ describe("createExternalAgentTraceBridge", () => {
     expect(events[2]?.name).toBe("external_event")
   })
 
+  // Audit F01: the bridge stored each raw event object as attributes, so the
+  // streamed reply, thinking, tool input/output and error text all reached the
+  // trace sinks even with content capture off.
+  it("records only the metadata half of each external event", async () => {
+    const cap = captureWriter()
+    cap.install()
+    const bridge = createExternalAgentTraceBridge({ sessionId: "s1", agentId: "a1" })
+    await bridge.onStart("p")
+    await bridge.onEvent({
+      type: "message_delta",
+      messageId: "m1",
+      delta: { type: "text", text: "SENTINEL reply" },
+    })
+    await bridge.onEvent({ type: "thinking", thinking: "SENTINEL thought" })
+    await bridge.onEvent({
+      type: "tool_use_end",
+      toolUseId: "tu_1",
+      input: { file_path: "/Users/me/SENTINEL.txt" },
+    })
+    await bridge.onEvent({
+      type: "tool_result",
+      toolUseId: "tu_1",
+      toolName: "Read",
+      isError: true,
+      result: "SENTINEL output",
+      rawOutput: { text: "SENTINEL raw" },
+    })
+    await bridge.onEvent({ type: "error", error: "SENTINEL echoed input", code: "bad_request" })
+    await bridge.onError(new Error("boom"), { note: "SENTINEL context", attempt: 2 })
+    const [span] = cap.spans
+    expect(JSON.stringify(span.events)).not.toContain("SENTINEL")
+    expect(JSON.stringify(span.metadata)).not.toContain("SENTINEL")
+    expect(span.events?.map((event) => event.attributes)).toEqual([
+      { type: "message_delta", messageId: "m1", deltaType: "text", textLength: 14 },
+      { type: "thinking", textLength: 16 },
+      { type: "tool_use_end", toolUseId: "tu_1" },
+      { type: "tool_result", toolUseId: "tu_1", toolName: "Read", isError: true },
+      { type: "error", code: "bad_request" },
+    ])
+    expect(span.metadata?.context).toEqual({ attempt: 2 })
+  })
+
   it("ignores events / completions before onStart", async () => {
     const cap = captureWriter()
     cap.install()

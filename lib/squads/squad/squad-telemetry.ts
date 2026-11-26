@@ -26,6 +26,7 @@
  */
 
 import { endSpan, recordEvent, startSpan } from "@cognia/agent-trace/emitter"
+import { TURN_INTERRUPTED_REASON } from "@cognia/agent-config-types/turn-outcome"
 import type { SpanUsage } from "@/types/agent-trace/span"
 import type { SquadReviewKind, TeamRecoveryChoice } from "@/types/execution/run"
 
@@ -88,7 +89,19 @@ export interface EndSquadRunSpanInput {
   duplicateControls?: number
 }
 
-/** Close the root span. No-op when this process never opened it. */
+/** The error code a failed run's root carries when the lifecycle named no reason. */
+export const SQUAD_RUN_FAILED_ERROR = "squad_run_failed"
+
+/**
+ * Close the root span. No-op when this process never opened it.
+ *
+ * The root speaks the trace vocabulary every view reads, not the run
+ * journal's: a cancelled run ends with {@link TURN_INTERRUPTED_REASON} (the
+ * finish reason a stopped chat turn carries), and a failed run always carries
+ * an error code. `finishReasons: ["cancelled"]` and a failure with no reason
+ * code both read as a SUCCESS on the dashboard (audit F02). The journal status
+ * stays in `metadata.terminalStatus`.
+ */
 export function endSquadRunSpan(input: EndSquadRunSpanInput): void {
   const root = roots.get(input.runId)
   if (!root) return
@@ -96,9 +109,11 @@ export function endSquadRunSpan(input: EndSquadRunSpanInput): void {
   endSpan(root.spanId, {
     ...(input.usage ? { usage: input.usage } : {}),
     ...(input.costUsdEstimate !== undefined ? { costUsdEstimate: input.costUsdEstimate } : {}),
-    finishReasons: [input.terminalStatus],
-    ...(input.terminalStatus === "failed" && input.terminalReason
-      ? { errorType: input.terminalReason }
+    finishReasons: [
+      input.terminalStatus === "cancelled" ? TURN_INTERRUPTED_REASON : input.terminalStatus,
+    ],
+    ...(input.terminalStatus === "failed"
+      ? { errorType: input.terminalReason ?? SQUAD_RUN_FAILED_ERROR }
       : {}),
     metadata: {
       terminalStatus: input.terminalStatus,

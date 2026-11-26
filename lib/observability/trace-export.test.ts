@@ -60,6 +60,33 @@ describe("serializeTrace", () => {
     expect(serializeTrace(spans(), "otlp", { redactPreviews: true })).not.toContain("prompt")
   })
 
+  // Audit F01: rows persisted before the store projected events kept an
+  // external agent's streamed text there, and "strip previews" left it.
+  it("never exports nested event text or metadata prose, in both formats", () => {
+    const leaky = [
+      makeSpan({
+        traceId: "t",
+        spanId: "c",
+        startTime: 3_000,
+        events: [
+          {
+            name: "message_delta",
+            at: 3_001,
+            attributes: { delta: { type: "text", text: "SENTINEL reply" } },
+          },
+        ],
+        metadata: { context: { note: "SENTINEL note" }, protocol: "acp" },
+      }),
+    ]
+    for (const redactPreviews of [false, true]) {
+      for (const format of TRACE_EXPORT_FORMATS) {
+        const out = serializeTrace(leaky, format, { redactPreviews })
+        expect(out).not.toContain("SENTINEL")
+        expect(out).toContain("message_delta")
+      }
+    }
+  })
+
   it("handles an empty trace", () => {
     expect(JSON.parse(serializeTrace([], "json"))).toEqual([])
     expect(() => JSON.parse(serializeTrace([], "otlp"))).not.toThrow()

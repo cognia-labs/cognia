@@ -10,6 +10,7 @@
 
 import type { AgentTraceSpan } from "@/types/agent-trace/span"
 import { accountingSpans } from "@cognia/agent-trace/accounting"
+import { isErrorSpan } from "./span-semantics"
 import type {
   TraceRollupRow,
   Waterfall,
@@ -20,10 +21,6 @@ export type {
   Waterfall,
   WaterfallNode,
 } from "@cognia/plugin-contract/lib/observability/trace-rollup"
-
-function isError(span: AgentTraceSpan): boolean {
-  return Boolean(span.errorType || span.errorMessage)
-}
 
 function spanLabel(span: AgentTraceSpan): string {
   if (span.operationName === "execute_tool" && span.toolName) return span.toolName
@@ -53,7 +50,7 @@ export function rollupTraces(spans: AgentTraceSpan[]): TraceRollupRow[] {
       }
       const end = s.endTime ?? s.startTime + (s.durationMs ?? 0)
       if (end > maxEnd) maxEnd = end
-      if (isError(s)) errorCount += 1
+      if (isErrorSpan(s)) errorCount += 1
       totalCostUsd += s.costUsdEstimate ?? 0
     }
     rows.push({
@@ -123,7 +120,7 @@ export function buildWaterfall(traceSpans: AgentTraceSpan[]): Waterfall {
       depth,
       offsetMs: Math.max(0, span.startTime - traceStart),
       widthMs: Math.max(0, span.durationMs ?? (span.endTime ?? span.startTime) - span.startTime),
-      isError: isError(span),
+      isError: isErrorSpan(span),
       children: kids.map((c) => toNode(c, depth + 1)),
     }
   }

@@ -8,24 +8,31 @@
  * sink.
  *
  * Mirrors the buffer / flushTimer pattern from the IndexedDB transport so
- * the same operational shape (batch size, flush interval, retention) is
- * available without re-inventing the lifecycle.
+ * the same operational shape (batch size, flush interval) is available
+ * without re-inventing the lifecycle. It does NOT prune: the table has one
+ * retention rule, the central sweeper's (`lib/storage/retention.ts`, Settings
+ * → Data), which deletes whole traces. A second, span-wise window here
+ * deleted past "keep forever" and cut traces apart (audit A15).
  *
- * Privacy:
- *  - `captureContent: false` (default) strips `inputPreview` / `outputPreview`
- *    *before* anything is buffered, so opt-in content never lands on disk.
+ * Privacy: every span is projected through the shared content contract
+ * (`@cognia/agent-trace/content-projection`) *before* anything is buffered.
+ *  - Event attributes, metadata, the error message and a handoff reason are
+ *    projected fail-closed whatever the consent: codes, ids, counts and flags
+ *    survive, prose and nested text do not, and free diagnostic text passes
+ *    `packages/redact/src/index.ts:hasNoLeakingPii` and a length cap.
+ *  - `captureContent: false` (default) additionally drops `inputPreview` /
+ *    `outputPreview`, so opt-in content never lands on disk.
  *  - `captureContent: true` truncates each preview to `maxPreviewBytes` and
- *    passes it through `packages/redact/src/index.ts:hasNoLeakingPii`; spans
- *    whose previews leak PII have that single field dropped (the rest of
- *    the span is still persisted).
+ *    PII-gates it; a preview that leaks has that single field dropped.
  */
 
 import type { StructuredLogEntry, Transport, TransportHealthSnapshot } from "@/types/logging"
 import { recordDrop, type LogDropCounts, type LogDropReason } from "@cognia/logging/types/transport"
 import type { AgentTraceSpan } from "@/types/agent-trace/span"
 import { AGENT_TRACE_SPAN_KIND } from "@/types/agent-trace/span"
-import { bulkInsertSpans, pruneOlderThan } from "@/lib/db/agent-traces"
+import { bulkInsertSpans } from "@/lib/db/agent-traces"
 import { hasNoLeakingPii } from "@cognia/redact"
+import { projectSpanContent } from "@cognia/agent-trace/content-projection"
 
 const consoleApi = globalThis.console
 
@@ -38,26 +45,27 @@ export interface AgentTraceTransportOptions {
   captureContent?: boolean
   /** Per-field byte cap when content capture is on. Default 4096. */
   maxPreviewBytes?: number
-  /**
-   * Days of retention. The transport prunes rows older than this on each
-   * flush. Set to <= 0 to disable pruning.
-   */
-  retentionDays?: number
   /** Optional sink override (used in tests to avoid Dexie). */
   writer?: (spans: AgentTraceSpan[]) => Promise<void>
+  /**
+   * Told about every batch AFTER it committed — the persistence receipt online
+   * evaluation waits for, because its worker reads the trace back out of the
+   * table (audit A12). Never awaited; a throwing listener cannot fail a flush.
+   */
+  onPersisted?: (spans: readonly AgentTraceSpan[]) => void
 }
 
-const DEFAULT_OPTIONS: Required<Omit<AgentTraceTransportOptions, "writer">> = {
+const DEFAULT_OPTIONS: Required<Omit<AgentTraceTransportOptions, "writer" | "onPersisted">> = {
   bufferSize: 32,
   flushInterval: 1_000,
   captureContent: false,
   maxPreviewBytes: 4096,
-  retentionDays: 7,
 }
 
 export class AgentTraceTransport implements Transport {
   name = "agent-trace"
-  private options: Required<Omit<AgentTraceTransportOptions, "writer">>
+  private options: Required<Omit<AgentTraceTransportOptions, "writer" | "onPersisted">>
+  private onPersisted: AgentTraceTransportOptions["onPersisted"]
   private buffer: AgentTraceSpan[] = []
   private flushTimer: ReturnType<typeof setInterval> | null = null
   private writer: (spans: AgentTraceSpan[]) => Promise<void>
@@ -79,7 +87,6 @@ export class AgentTraceTransport implements Transport {
     recordDrop(this.droppedByReason, reason, count)
   }
 
-  private writes = 0
   private flushChain: Promise<void> = Promise.resolve()
 
   constructor(options?: AgentTraceTransportOptions) {
@@ -88,9 +95,9 @@ export class AgentTraceTransport implements Transport {
       flushInterval: options?.flushInterval ?? DEFAULT_OPTIONS.flushInterval,
       captureContent: options?.captureContent ?? DEFAULT_OPTIONS.captureContent,
       maxPreviewBytes: options?.maxPreviewBytes ?? DEFAULT_OPTIONS.maxPreviewBytes,
-      retentionDays: options?.retentionDays ?? DEFAULT_OPTIONS.retentionDays,
     }
     this.writer = options?.writer ?? bulkInsertSpans
+    this.onPersisted = options?.onPersisted
     this.startFlushTimer()
   }
 
@@ -105,9 +112,8 @@ export class AgentTraceTransport implements Transport {
       this.options.captureContent = options.captureContent
     if (typeof options.maxPreviewBytes === "number")
       this.options.maxPreviewBytes = options.maxPreviewBytes
-    if (typeof options.retentionDays === "number")
-      this.options.retentionDays = options.retentionDays
     if (options.writer) this.writer = options.writer
+    if ("onPersisted" in options) this.onPersisted = options.onPersisted
   }
 
   log(entry: StructuredLogEntry): void {
@@ -132,10 +138,13 @@ export class AgentTraceTransport implements Transport {
     this.buffer = []
     try {
       await this.writer(batch)
-      this.writes += batch.length
       this.lastSuccessAt = new Date().toISOString()
       this.lastError = undefined
-      await this.maybePrune()
+      try {
+        this.onPersisted?.(batch)
+      } catch (err) {
+        consoleApi.warn("agent-trace persistence listener failed", err)
+      }
     } catch (err) {
       this.lastFailureAt = new Date().toISOString()
       this.lastError = err instanceof Error ? err.message : String(err)
@@ -172,26 +181,13 @@ export class AgentTraceTransport implements Transport {
     await this.flush()
   }
 
-  /** Strip content fields when capture is off; truncate + PII-gate them when on. */
+  /** The shared content contract: previews by consent, everything else fail-closed. */
   private sanitizeSpan(span: AgentTraceSpan): AgentTraceSpan {
-    const out: AgentTraceSpan = { ...span }
-    if (!this.options.captureContent) {
-      delete out.inputPreview
-      delete out.outputPreview
-      return out
-    }
-    out.inputPreview = this.sanitizePreview(out.inputPreview)
-    out.outputPreview = this.sanitizePreview(out.outputPreview)
-    return out
-  }
-
-  private sanitizePreview(preview: string | undefined): string | undefined {
-    if (typeof preview !== "string" || preview.length === 0) return undefined
-    const truncated =
-      preview.length > this.options.maxPreviewBytes
-        ? preview.slice(0, this.options.maxPreviewBytes)
-        : preview
-    return hasNoLeakingPii(truncated) ? truncated : undefined
+    return projectSpanContent(span, {
+      previews: this.options.captureContent,
+      maxPreviewChars: this.options.maxPreviewBytes,
+      isSafeText: hasNoLeakingPii,
+    })
   }
 
   private startFlushTimer(): void {
@@ -203,19 +199,6 @@ export class AgentTraceTransport implements Transport {
     this.flushTimer = setInterval(() => {
       void this.flush()
     }, this.options.flushInterval)
-  }
-
-  private async maybePrune(): Promise<void> {
-    if (this.options.retentionDays <= 0) return
-    if (this.writer !== bulkInsertSpans) return // skip in tests with custom writer
-    if (this.writes < this.options.bufferSize * 4) return
-    this.writes = 0
-    const cutoff = Date.now() - this.options.retentionDays * 24 * 60 * 60 * 1000
-    try {
-      await pruneOlderThan(cutoff)
-    } catch (err) {
-      consoleApi.warn("agent-trace prune failed", err)
-    }
   }
 }
 

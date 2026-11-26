@@ -149,6 +149,19 @@ export interface AgentTraceSpan {
 export interface AgentTraceBatchV1 {
   schemaVersion: 1
   spans: AgentTraceSpan[]
+  /**
+   * The destination the batch was collected for. The Host resolves its
+   * credentials when the batch arrives and refuses one collected for another
+   * destination (409), so a queue built under one Langfuse project never
+   * reaches the next one.
+   */
+  destination?: AgentTraceBatchDestination
+}
+
+/** A Langfuse destination as the renderer configured it (never the secret). */
+export interface AgentTraceBatchDestination {
+  baseUrl: string
+  publicKey: string
 }
 
 /** Runtime-neutral context passed to AI SDK instrumentation at a call boundary. */

@@ -9,6 +9,14 @@
  * Budget is reserved BEFORE a judge runs and settled after, on both the success
  * and failure paths. Deterministic evaluators are free and take no reservation;
  * sampling them would turn a fact into a sample statistic for no saving.
+ *
+ * A row is only scored over a trace that is there and settled. The transport
+ * offers a trace once its root COMMITTED, but a span the root's turn left
+ * running — or one whose terminal write is still in flight — sits in the table
+ * as `pending`; scoring then wrote a verdict over half a trajectory and settled
+ * the row for good (audit A12). Such a row is deferred and retried until the
+ * stale-span reaper has had its chance to close what is left, and settles
+ * `skipped` with the missing-data reason after that — never `done`.
  */
 
 import {
@@ -20,6 +28,7 @@ import type { AgentTraceSpan } from "@/types/agent-trace/span"
 import { queryByTrace } from "@/lib/db/agent-traces"
 import {
   claimQueuedOnlineEvals,
+  deferOnlineEval,
   putObservations,
   readBudget,
   reserveOnlineEvalBudget,
@@ -34,12 +43,35 @@ import { evaluateTraceDeterministically, traceToEvalInput } from "./evaluate-tra
 /** Worst-case USD charged against the cap before a judge call is allowed. */
 export const JUDGE_COST_ESTIMATE_USD = 0.01
 
+/**
+ * How long after enqueue a trace may stay not-yet-evaluable before its row
+ * settles as missing data. Longer than the emitter's 30-minute stale-span
+ * reaper, so a span its turn left open is reaped (`incomplete`) and the trace
+ * scored, rather than skipped while the reaper was still due.
+ */
+export const ONLINE_EVAL_READINESS_WAIT_MS = 35 * 60_000
+
+/** How soon a deferred row is claimable again. */
+export const ONLINE_EVAL_RETRY_MS = 60_000
+
+export type TraceReadiness = "ready" | "missing" | "unsettled"
+
+/**
+ * Whether a trace can be scored as it stands: `missing` with no span or no
+ * root to read, `unsettled` while any span in it is still `pending`.
+ */
+export function traceReadiness(spans: readonly AgentTraceSpan[]): TraceReadiness {
+  if (spans.length === 0 || !spans.some((span) => !span.parentSpanId)) return "missing"
+  return spans.some((span) => span.status === "pending") ? "unsettled" : "ready"
+}
+
 export interface OnlineEvalWorkerDependencies {
-  claim: (limit: number) => Promise<EvalOnlineQueueRow[]>
+  claim: (limit: number, now?: number) => Promise<EvalOnlineQueueRow[]>
   policies: () => readonly OnlineEvalPolicyV1[]
   loadSpans: (traceId: string) => Promise<AgentTraceSpan[]>
   writeObservations: typeof putObservations
   setState: typeof setOnlineEvalState
+  defer: typeof deferOnlineEval
   skip: typeof skipOnlineEval
   reserve: typeof reserveOnlineEvalBudget
   settle: typeof settleOnlineEvalBudget
@@ -54,6 +86,7 @@ const defaultDependencies: OnlineEvalWorkerDependencies = {
   loadSpans: queryByTrace,
   writeObservations: putObservations,
   setState: setOnlineEvalState,
+  defer: deferOnlineEval,
   skip: skipOnlineEval,
   reserve: reserveOnlineEvalBudget,
   settle: settleOnlineEvalBudget,
@@ -65,6 +98,8 @@ const defaultDependencies: OnlineEvalWorkerDependencies = {
 export interface OnlineEvalDrainResult {
   claimed: number
   evaluated: number
+  /** Claimed rows put back because their trace was not evaluable yet. */
+  deferred: number
   skipped: number
   failed: number
   observations: number
@@ -87,13 +122,14 @@ export async function drainOnlineEvalQueue(
   const result: OnlineEvalDrainResult = {
     claimed: 0,
     evaluated: 0,
+    deferred: 0,
     skipped: 0,
     failed: 0,
     observations: 0,
     judgeDecisions: {},
   }
 
-  const rows = await deps.claim(limit)
+  const rows = await deps.claim(limit, deps.now())
   result.claimed = rows.length
   if (rows.length === 0) return result
 
@@ -117,6 +153,22 @@ export async function drainOnlineEvalQueue(
       // every attempt twice.
       const spans = await deps.loadSpans(row.traceId)
       const now = deps.now()
+
+      const readiness = traceReadiness(spans)
+      if (readiness !== "ready") {
+        if (now - row.enqueuedAt < ONLINE_EVAL_READINESS_WAIT_MS) {
+          await deps.defer(row.id, now + ONLINE_EVAL_RETRY_MS, now)
+          result.deferred += 1
+        } else {
+          await deps.skip(
+            row.id,
+            readiness === "missing" ? "skipped-trace-missing" : "skipped-trace-incomplete",
+            now
+          )
+          result.skipped += 1
+        }
+        continue
+      }
 
       const deterministic = await evaluateTraceDeterministically({
         policy,
@@ -184,11 +236,16 @@ async function runJudgeLeg(
   })
   if (decision !== "run") return decision
 
+  // One instant names the reservation: it is the budget day the reservation
+  // sits on, and the settle must release it there even when the call ends
+  // after UTC midnight (audit A14).
+  const reservedAt = deps.now()
   const reserved = await deps.reserve(
     policy.id,
     JUDGE_COST_ESTIMATE_USD,
     policy.budget.dailyUsdCap,
-    deps.now()
+    reservedAt,
+    row.id
   )
   // The ledger is the authority, not the pre-check: two workers can both pass
   // `decideJudgeSampling` and only one fit inside the cap.
@@ -198,6 +255,6 @@ async function runJudgeLeg(
   // nothing is the truth, and the reservation must not be leaked either way.
   // Reported under its own reason so "sampling chose this trace and the rubric
   // never ran" is not indistinguishable from "this policy has no judge".
-  await deps.settle(policy.id, JUDGE_COST_ESTIMATE_USD, 0, false, deps.now())
+  await deps.settle(policy.id, JUDGE_COST_ESTIMATE_USD, 0, false, reservedAt, deps.now(), row.id)
   return "skipped-judge-unimplemented"
 }

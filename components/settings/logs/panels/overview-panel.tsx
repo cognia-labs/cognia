@@ -197,6 +197,11 @@ export function LogsOverviewPanel({
                     {health.droppedEntries > 0
                       ? ` · ${t("settings.overview.dropped", { count: health.droppedEntries })}`
                       : ""}
+                    {/* Kept on the device by the egress policy: not a loss, so
+                        never folded into the dropped count. */}
+                    {(health.withheldEntries ?? 0) > 0
+                      ? ` · ${t("settings.overview.withheld", { count: health.withheldEntries ?? 0 })}`
+                      : ""}
                   </span>
                 </li>
               )

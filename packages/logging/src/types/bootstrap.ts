@@ -44,10 +44,16 @@ export interface AgentTraceTransportDetailSettings {
    * PII before they hit Dexie.
    */
   captureContent: boolean
-  /** Per-field byte cap when content capture is on. */
+  /**
+   * Per-field byte cap when content capture is on.
+   *
+   * There is no retention setting here: the `agentTraces` table has ONE
+   * retention rule, the central sweeper's `storageRetention.traceRetentionDays`
+   * (Settings → Data), applied to whole traces. This record used to carry a
+   * second window the transport pruned by on its own, so "keep forever" in
+   * Data still lost everything past 7 days (audit A15).
+   */
   maxPreviewBytes: number
-  /** Days of retention before the periodic prune drops a span. */
-  retentionDays: number
 }
 
 /**

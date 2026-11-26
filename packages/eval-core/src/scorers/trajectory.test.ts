@@ -101,6 +101,30 @@ describe("makeTrajectoryScorer", () => {
       })
       expect((await scorer.score(sample([call("Read", 0, { path: "/WRONG" })]), c)).value).toBe(0)
     })
+    // Audit A13 sibling: an unrecorded argument bag is unknown, not wrong.
+    it("does not fail a call whose arguments were never recorded", async () => {
+      const c = makeCase({
+        expectedTools: ["Read"],
+        expectedToolArgs: { Read: { path: "/a" } },
+      })
+      const unknown = await scorer.score(sample([call("Read", 0, {})]), c)
+      expect(unknown).toMatchObject({ status: "not-applicable", passed: false })
+      expect(unknown.metadata).toMatchObject({ argsUnknown: true })
+      // A recorded mismatch beside an unrecorded call is still undecidable —
+      // the unrecorded one may have been the matching call. (All calls
+      // recorded and mismatched fails: see the test above.)
+      const contradicted = await scorer.score(
+        sample([call("Read", 0, {}), call("Read", 1, { path: "/WRONG" })]),
+        c
+      )
+      expect(contradicted).toMatchObject({ status: "not-applicable" })
+      const decided = await scorer.score(
+        sample([call("Read", 0, {}), call("Read", 1, { path: "/a" })]),
+        c
+      )
+      expect(decided).toMatchObject({ status: "scored", value: 1 })
+    })
+
     it("accepts when args also match", async () => {
       const c = makeCase({
         expectedTools: ["Read"],

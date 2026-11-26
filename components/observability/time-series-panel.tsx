@@ -225,9 +225,10 @@ export function TimeSeriesPanel({
     ? (state: { activeIndex?: unknown; activeLabel?: unknown } | null) => {
         const start = clickedBucket(state, cfg.data)
         if (start === null) return
-        const last = (cfg.data[cfg.data.length - 1] as { t?: number } | undefined)?.t
-        const until = typeof last === "number" ? last + series.bucketMs : undefined
-        drill(bucketWindow(start, series.bucketMs, until === undefined ? undefined : { until }))
+        // Clip to the window the series was bucketed over. Inferring it from
+        // the last point's start + one bucket widened a partial last bucket
+        // past `until`, into traces the chart never counted (audit A11).
+        drill(bucketWindow(start, series.bucketMs, series.range))
       }
     : undefined
   const table = thresholds ?? DEFAULT_THRESHOLDS

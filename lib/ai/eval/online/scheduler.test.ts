@@ -7,6 +7,7 @@ import {
 const emptyResult = {
   claimed: 0,
   evaluated: 0,
+  deferred: 0,
   skipped: 0,
   failed: 0,
   observations: 0,

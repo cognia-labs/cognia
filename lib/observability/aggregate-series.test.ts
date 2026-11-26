@@ -13,13 +13,23 @@ import {
 import { customRange, pickBucketMs } from "./time-range"
 import { makeSpan } from "./fixtures"
 
+/** The root span of an agent turn — the only kind of root the turn measures count. */
+function agentRoot(partial: Parameters<typeof makeSpan>[0] = {}) {
+  return makeSpan({ operationName: "invoke_agent", ...partial })
+}
+
 /** A turn: a root span and its children, all in one trace. */
 function turn(
   traceId: string,
   root: Parameters<typeof makeSpan>[0],
   children: Parameters<typeof makeSpan>[0][] = []
 ) {
-  const rootSpan = makeSpan({ ...root, traceId, spanId: `${traceId}-root` })
+  const rootSpan = makeSpan({
+    operationName: "invoke_agent",
+    ...root,
+    traceId,
+    spanId: `${traceId}-root`,
+  })
   return [
     rootSpan,
     ...children.map((child, index) =>
@@ -36,7 +46,7 @@ function turn(
 
 describe("aggregate-series", () => {
   it("deduplicates mirrored measurements before bucketing and excludes unknown latency from quantiles", () => {
-    const root = makeSpan({
+    const root = agentRoot({
       spanId: "r",
       traceId: "t",
       startTime: 100,
@@ -65,9 +75,9 @@ describe("aggregate-series", () => {
   const bucketMs = 1000
 
   const spans = [
-    makeSpan({ startTime: 100, durationMs: 50, costUsdEstimate: 0.01 }),
-    makeSpan({ startTime: 200, durationMs: 150, costUsdEstimate: 0.02, errorMessage: "x" }),
-    makeSpan({ startTime: 2500, durationMs: 300, costUsdEstimate: 0.05 }),
+    agentRoot({ startTime: 100, durationMs: 50, costUsdEstimate: 0.01 }),
+    agentRoot({ startTime: 200, durationMs: 150, costUsdEstimate: 0.02, errorMessage: "x" }),
+    agentRoot({ startTime: 2500, durationMs: 300, costUsdEstimate: 0.05 }),
   ]
 
   describe("bucketSpans", () => {
@@ -138,19 +148,75 @@ describe("aggregate-series", () => {
       expect(turnOutcome(makeSpan({ finishReasons: ["end_turn"] }))).toBe("succeeded")
     })
 
+    // Audit F02: any parentless span used to be a turn, so one successful chat
+    // turn beside one failed standalone retrieval read as 2 turns, 50% failed.
+    it("counts only agent-turn roots, not standalone operations", () => {
+      const window = [
+        ...turn("chat", { startTime: 100 }),
+        makeSpan({
+          traceId: "rag",
+          operationName: "retrieval",
+          surface: "retrieval",
+          startTime: 200,
+          errorType: "RetrievalError",
+          status: "error",
+        }),
+        makeSpan({
+          traceId: "mcp",
+          operationName: "execute_tool",
+          surface: "mcp",
+          startTime: 300,
+          status: "error",
+        }),
+        makeSpan({
+          traceId: "wf",
+          operationName: "invoke_workflow",
+          surface: "workflow",
+          startTime: 400,
+        }),
+        makeSpan({ traceId: "title", operationName: "chat", startTime: 500 }),
+      ]
+      expect(logicalTurns(window).map((t) => t.traceId)).toEqual(["chat"])
+      expect(windowKpis(window, range)).toMatchObject({
+        errorRate: 0,
+        turns: { succeeded: 1, failed: 0 },
+      })
+      expect(requestRateSeries(window, range, bucketMs).points[0].count).toBe(1)
+    })
+
+    it("does not count Squad review or recovery bookkeeping as a turn", () => {
+      const bookkeeping = [
+        agentRoot({ traceId: "review", metadata: { role: "squad-review" } }),
+        agentRoot({ traceId: "recovery", metadata: { role: "squad-recovery" } }),
+      ]
+      expect(logicalTurns(bookkeeping)).toEqual([])
+      expect(logicalTurns([agentRoot({ metadata: { role: "squad-run" } })])).toHaveLength(1)
+    })
+
+    it("accepts the turns of the complete traces when the spans were narrowed", () => {
+      const whole = turn("t", { startTime: 100, errorType: "x" }, [
+        { operationName: "execute_tool" },
+      ])
+      const childOnly = whole.slice(1)
+      const turns = logicalTurns(whole)
+      expect(windowKpis(childOnly, range).turns.failed).toBe(0)
+      expect(windowKpis(childOnly, range, turns).turns.failed).toBe(1)
+      expect(errorRateSeries(childOnly, range, bucketMs, turns).points[0].errors).toBe(1)
+    })
+
     it("leaves a trace whose root started before the window to that window", () => {
       const children = [makeSpan({ traceId: "old", parentSpanId: "old-root", startTime: 500 })]
       expect(logicalTurns(children)).toEqual([])
     })
 
     it("keeps unknown latency out of the distribution but in the error denominator (audit A02)", () => {
-      const unknown = makeSpan({
+      const unknown = agentRoot({
         startTime: 100,
         durationMs: 0,
         errorType: "provider_error",
         metadata: { latencyKnown: false },
       })
-      const known = makeSpan({ startTime: 200, durationMs: 800 })
+      const known = agentRoot({ startTime: 200, durationMs: 800 })
       const kpis = windowKpis([unknown, known], range)
       expect(kpis.errorRate).toBe(0.5)
       expect(kpis.p95LatencyMs).toBe(800)
@@ -169,7 +235,7 @@ describe("aggregate-series", () => {
       // bucket covers 60 s.
       const window = customRange(0, 61 * 60_000)
       const perSecond = Array.from({ length: 61 * 60 }, (_, index) =>
-        makeSpan({ startTime: index * 1000 })
+        agentRoot({ startTime: index * 1000 })
       )
       const bucket = pickBucketMs(window)
       expect(bucket).toBe(300_000)
@@ -189,9 +255,9 @@ describe("aggregate-series", () => {
 
     it("has no error rate for a bucket of only running, unfinished or cancelled turns (audit A08)", () => {
       const unsettled = [
-        makeSpan({ startTime: 100, status: "pending" }),
-        makeSpan({ startTime: 200, status: "incomplete" }),
-        makeSpan({ startTime: 300, finishReasons: ["interrupted"] }),
+        agentRoot({ startTime: 100, status: "pending" }),
+        agentRoot({ startTime: 200, status: "incomplete" }),
+        agentRoot({ startTime: 300, finishReasons: ["interrupted"] }),
       ]
       expect(errorRateSeries(unsettled, range, bucketMs).points[0]).toMatchObject({
         errors: 0,
@@ -265,9 +331,9 @@ describe("aggregate-series", () => {
 
   it("counts outcomes for any set of turns", () => {
     const turns = logicalTurns([
-      makeSpan({ startTime: 1 }),
-      makeSpan({ startTime: 2, errorType: "x" }),
-      makeSpan({ startTime: 3, status: "pending" }),
+      agentRoot({ startTime: 1 }),
+      agentRoot({ startTime: 2, errorType: "x" }),
+      agentRoot({ startTime: 3, status: "pending" }),
     ])
     expect(countTurnOutcomes(turns)).toEqual({
       succeeded: 1,

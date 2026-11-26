@@ -11,6 +11,7 @@
 
 import type { AgentTraceSpan } from "@/types/agent-trace/span"
 import { accountingSpans } from "@cognia/agent-trace/accounting"
+import { isErrorSpan, isSettledToolCall } from "@/lib/observability/span-semantics"
 import type { AgentTraceSessionAnalyticsSummary } from "@/types/agent/agent-trace"
 import Dexie from "dexie"
 import { getDb } from "./schema"
@@ -121,11 +122,19 @@ export async function queryByWindow(opts: {
   since: number
   until?: number
   limit?: number
+  /**
+   * Keep only matching spans, applied INSIDE the cursor walk so `limit` caps
+   * the newest MATCHING spans. Filtering the newest N spans afterwards answered
+   * a filter for an older group from whatever happened to survive the cap
+   * (audit F08).
+   */
+  match?: (span: AgentTraceSpan) => boolean
 }): Promise<AgentTraceSpan[]> {
-  const { since, until, limit } = opts
+  const { since, until, limit, match } = opts
   const index = getDb().agentTraces.where("startTime")
-  const collection =
+  const bounded =
     until === undefined ? index.aboveOrEqual(since) : index.between(since, until, true, true)
+  const collection = match ? bounded.filter(match) : bounded
   if (typeof limit !== "number" || !Number.isFinite(limit) || limit <= 0) {
     return collection.toArray()
   }
@@ -138,12 +147,29 @@ export async function queryByWindow(opts: {
 
 /** How many spans the window holds, without materializing them. Lets a capped
  * {@link queryByWindow} report the size of what it left behind. */
-export async function countByWindow(opts: { since: number; until?: number }): Promise<number> {
-  const { since, until } = opts
+export async function countByWindow(opts: {
+  since: number
+  until?: number
+  /** Count only matching spans — the same predicate {@link queryByWindow} took. */
+  match?: (span: AgentTraceSpan) => boolean
+}): Promise<number> {
+  const { since, until, match } = opts
   const index = getDb().agentTraces.where("startTime")
-  return until === undefined
-    ? index.aboveOrEqual(since).count()
-    : index.between(since, until, true, true).count()
+  const bounded =
+    until === undefined ? index.aboveOrEqual(since) : index.between(since, until, true, true)
+  return (match ? bounded.filter(match) : bounded).count()
+}
+
+/**
+ * Every span of the given traces, whatever their start time. A window read
+ * cuts traces at its edges and a filter cuts them by field; accounting and
+ * turn outcomes are only correct over whole traces, so the dashboard completes
+ * the traces it shows before attributing anything (audit A10).
+ */
+export async function queryByTraceIds(traceIds: readonly string[]): Promise<AgentTraceSpan[]> {
+  const ids = [...new Set(traceIds.filter((id) => typeof id === "string" && id.length > 0))]
+  if (ids.length === 0) return []
+  return getDb().agentTraces.where("traceId").anyOf(ids).toArray()
 }
 
 /** Read all spans for one trace, ordered chronologically (oldest-first) so
@@ -226,7 +252,7 @@ export function aggregateStats(spans: AgentTraceSpan[]): AgentTraceStatsSummary 
       totalCacheReadTokens += s.usage.cacheReadTokens
       totalCacheCreationTokens += s.usage.cacheCreationTokens
     }
-    if (s.errorType || s.errorMessage) errorCount += 1
+    if (isErrorSpan(s)) errorCount += 1
     const modelKey = s.responseModel ?? s.requestModel ?? "(unknown)"
     const slot = byModel[modelKey] ?? { spans: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 }
     slot.spans += 1
@@ -260,10 +286,43 @@ export async function deleteSpansForSession(sessionId: string): Promise<void> {
   await getDb().agentTraces.where("sessionId").equals(sessionId).delete()
 }
 
-/** Prune spans older than `olderThanMs` through the v150 time index. */
+/** Trace ids per delete; keeps each `anyOf` and its transaction bounded. */
+const PRUNE_TRACE_CHUNK = 500
+
+/**
+ * Prune whole TRACES whose every span started before `olderThanMs`. Returns
+ * the number of spans removed.
+ *
+ * Retention deletes traces, never parts of one. The span-wise prune this
+ * replaces cut a trace at the cutoff: a turn's root went while the provider
+ * mirror that started a minute later stayed, so the dashboard counted one
+ * fewer succeeded turn and kept the turn's cost, now unowned (audit A15). A
+ * trace still receiving spans inside the window is kept whole.
+ */
 export async function pruneOlderThan(olderThanMs: number): Promise<number> {
   if (!Number.isFinite(olderThanMs) || olderThanMs <= 0) return 0
-  return getDb().agentTraces.where("startTime").below(olderThanMs).delete()
+  const table = getDb().agentTraces
+  const candidates = new Set<string>()
+  await table
+    .where("startTime")
+    .below(olderThanMs)
+    .each((span) => {
+      candidates.add(span.traceId)
+    })
+  const expired: string[] = []
+  for (const traceId of candidates) {
+    const live = await table
+      .where("[traceId+startTime]")
+      .between([traceId, olderThanMs], [traceId, Dexie.maxKey])
+      .count()
+    if (live === 0) expired.push(traceId)
+  }
+  let removed = 0
+  for (let index = 0; index < expired.length; index += PRUNE_TRACE_CHUNK) {
+    const chunk = expired.slice(index, index + PRUNE_TRACE_CHUNK)
+    removed += await table.where("traceId").anyOf(chunk).delete()
+  }
+  return removed
 }
 
 /** Count all persisted spans — drives the observability settings "N traces
@@ -309,9 +368,11 @@ function aggregate(spans: AgentTraceSpan[]): AgentTraceSessionAnalyticsSummary {
   for (const span of accountingSpans(spans)) {
     if (typeof span.costUsdEstimate === "number") totalCost += span.costUsdEstimate
 
-    if (span.operationName === "execute_tool") {
+    // The dashboard's rule (`windowKpis`): a tool still running or reaped is
+    // not a call yet, and an `error` status alone is a failure (audit A11).
+    if (isSettledToolCall(span)) {
       toolCallCount += 1
-      if (span.errorType || span.errorMessage) toolFailureCount += 1
+      if (isErrorSpan(span)) toolFailureCount += 1
     }
 
     if (

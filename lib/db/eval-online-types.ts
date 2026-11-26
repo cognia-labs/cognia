@@ -23,6 +23,18 @@ export interface EvalOnlinePolicyRow extends OnlineEvalPolicyV1 {
   enabledFlag: 0 | 1
 }
 
+/**
+ * Why a row settled `skipped`: one of the judge-sampling decisions, or a trace
+ * that never became evaluable. Kept distinct so a quiet policy says which
+ * control — or which missing data — silenced it (audit A12).
+ */
+export type OnlineEvalSkipReason =
+  | JudgeSamplingDecision
+  /** No span of the trace was ever readable from `agentTraces`. */
+  | "skipped-trace-missing"
+  /** The trace never settled: its root, or a span under it, stayed `pending`. */
+  | "skipped-trace-incomplete"
+
 export type EvalOnlineQueueState =
   | "queued"
   | "running"
@@ -43,9 +55,22 @@ export interface EvalOnlineQueueRow {
   dedupeKey: string
   state: EvalOnlineQueueState
   /** Set when `state` is `skipped`, so a quiet policy says which control silenced it. */
-  skipReason?: JudgeSamplingDecision
+  skipReason?: OnlineEvalSkipReason
   /** USD reserved before dispatch and released on settle. */
   reservedUsd: number
+  /**
+   * When the reservation in {@link reservedUsd} was taken. It names the budget
+   * DAY the reservation sits on: settling against the day the call ended
+   * instead stranded the reservation on the previous day whenever a call
+   * straddled UTC midnight (audit A14).
+   */
+  reservedAt?: number
+  /**
+   * A `queued` row is not claimable before this — set when the trace was not
+   * yet evaluable, so a row waiting for its spans does not starve the rows
+   * behind it.
+   */
+  retryAt?: number
   attempts: number
   error?: string
   enqueuedAt: number
