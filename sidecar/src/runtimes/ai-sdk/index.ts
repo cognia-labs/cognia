@@ -258,6 +258,25 @@ function measuredPromptOverhead(inputTokens: number, sent: ConversationMessage[]
  *   buildMcpTools?: (params: any) => Promise<{ tools: Record<string, any>, close: () => Promise<void> }>,  // injected for tests
  * }} params
  */
+/** The per-turn trace context and execution identity a send carries. */
+interface TurnTelemetry {
+  traceId?: string
+  traceparent?: string
+  runId?: string
+  turnId?: string
+  attemptId?: string
+}
+
+function turnTelemetryOf(options: SendOptions | undefined): TurnTelemetry {
+  return {
+    traceId: options?.traceId,
+    traceparent: options?.traceparent,
+    runId: options?.execution?.identity?.runId,
+    turnId: options?.turnId,
+    attemptId: options?.execution?.identity?.attemptId,
+  }
+}
+
 export function dispatchAiSdk({
   provider,
   sessionId,
@@ -462,6 +481,16 @@ export function dispatchAiSdk({
   // outlives a single send, so each send hands its own stamp in (`setNextTurnLedger`
   // from `handleSend`); a turn without one is never gated.
   let nextTurnLedger = sendOptions.ledger ?? null
+  // The trace context and execution identity of the NEXT turn, handed in per
+  // send like the ledger stamp (`setNextTurnTelemetry`). Reading them off the
+  // session's first `sendOptions` traced every later turn of a retained loop as
+  // a child of the first one.
+  let nextTurnTelemetry = turnTelemetryOf(sendOptions)
+  // The turn the cached tools' calls belong to; they are built once per loop.
+  let currentTurnIdentity: { turnId?: string; attemptId?: string } = {
+    turnId: sendOptions.turnId,
+    attemptId: sendOptions.execution?.identity?.attemptId,
+  }
   validateVerificationBudgetStamp(sendOptions.verificationBudget)
   let nextTurnVerificationBudget = sendOptions.verificationBudget
     ? { ...sendOptions.verificationBudget }
@@ -928,6 +957,9 @@ export function dispatchAiSdk({
     nextTurnLedger = null
     nextTurnRemoteContext = undefined
     turnLedgerGate = ledgerGate
+    const turnTelemetry = nextTurnTelemetry
+    nextTurnTelemetry = turnTelemetryOf(undefined)
+    currentTurnIdentity = { turnId: turnTelemetry.turnId, attemptId: turnTelemetry.attemptId }
     const settleTurnCompaction = async () => {
       const settled = maybeCompact.settle()
       // Release any unanswered background reservation before awaiting it.
@@ -1190,6 +1222,8 @@ export function dispatchAiSdk({
             workerToolAdmission: workerAdmission,
             ...toolSession.toolContext(),
             doomGuard: toolDoomGuard,
+            // Plugin tool calls name the turn they run in, not the first one.
+            turnIdentity: () => currentTurnIdentity,
             // PostToolUse rewrite at the execute layer (opt-in) — see
             // `reviewToolOutput` above.
             ...(toolResultReviewEnabled ? { reviewToolOutput } : {}),
@@ -1484,12 +1518,12 @@ export function dispatchAiSdk({
         const legConversationEstimate = estimateTokens(conversation)
         const result = await protocolAdapter.start({
           sessionId,
-          traceId: sendOptions.traceId,
-          traceparent: sendOptions.traceparent,
+          traceId: turnTelemetry.traceId,
+          traceparent: turnTelemetry.traceparent,
           surface: "chat",
-          runId: sendOptions.execution?.identity?.runId,
-          turnId: sendOptions.turnId,
-          attemptId: sendOptions.execution?.identity?.attemptId,
+          runId: turnTelemetry.runId,
+          turnId: turnTelemetry.turnId,
+          attemptId: turnTelemetry.attemptId,
           projectId: sendOptions.projectId,
           feature: "chat",
           promptComponentIds: sendOptions.execution?.composition?.presetId
@@ -2266,6 +2300,10 @@ export function dispatchAiSdk({
     setNextTurnLedger: (ledger: SendOptions["ledger"], remoteExecutionContext?: unknown) => {
       nextTurnLedger = ledger ?? null
       nextTurnRemoteContext = remoteExecutionContext
+    },
+    /** The trace context and run/turn/attempt of the send pushing the next prompt. */
+    setNextTurnTelemetry: (options: SendOptions | undefined) => {
+      nextTurnTelemetry = turnTelemetryOf(options)
     },
     setNextTurnVerificationBudget: (stamp: SendOptions["verificationBudget"]) => {
       validateVerificationBudgetStamp(stamp)

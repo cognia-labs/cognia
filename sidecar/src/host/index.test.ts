@@ -5,6 +5,8 @@ interface FixtureRequest {
 }
 interface FixtureFrame {
   type: string
+  envelope?: { runId: string; turnId: string; attemptId: string; sequence: number }
+  attemptId?: string
   error?: unknown
   requestId?: string
   name?: string
@@ -466,3 +468,187 @@ test("loadConfiguredEngines rejects an unknown engine list instead of throwing",
   })
   await assert.rejects(pending!, /unknown engines: bogus/)
 })
+
+test(
+  "a turn sent right after a telemetry config is traced, and every later turn of the retained loop under its own trace (A05, F10)",
+  { timeout: 45_000 },
+  async () => {
+    const { spawn } = await import("node:child_process")
+    const { createServer } = await import("node:http")
+    const { once } = await import("node:events")
+    const model = createServer(async (req, res) => {
+      for await (const _chunk of req) {
+        // drain the request body
+      }
+      res.writeHead(200, { "content-type": "text/event-stream" })
+      res.write(
+        `data: ${JSON.stringify({ id: "traced", object: "chat.completion.chunk", created: 1, model: "scripted", choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }] })}\n\n`
+      )
+      res.end("data: [DONE]\n\n")
+    })
+    const exportedTraceIds = new Set<string>()
+    const collector = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(chunk as Buffer)
+      try {
+        const payload = JSON.parse(Buffer.concat(chunks).toString()) as {
+          resourceSpans?: { scopeSpans?: { spans?: { traceId: string }[] }[] }[]
+        }
+        for (const resource of payload.resourceSpans ?? [])
+          for (const scope of resource.scopeSpans ?? [])
+            for (const span of scope.spans ?? []) exportedTraceIds.add(span.traceId)
+      } catch {
+        // Not OTLP JSON; nothing to record.
+      }
+      res.writeHead(200, { "content-type": "application/json" }).end("{}")
+    })
+    await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve))
+    await new Promise<void>((resolve) => collector.listen(0, "127.0.0.1", resolve))
+    const env: Record<string, string | undefined> = {
+      ...process.env,
+      COGNIA_SIDECAR_ENGINES: "ai-sdk",
+    }
+    for (const key of Object.keys(env)) if (/^(OTEL_|LANGFUSE_)/.test(key)) delete env[key]
+    // A slow exporter SDK load (a cold disk, an endpoint scanner): the first
+    // send arrives long before the telemetry config it followed is applied.
+    const { createRequire } = await import("node:module")
+    const { pathToFileURL } = await import("node:url")
+    const sdkNode = pathToFileURL(
+      createRequire(new URL("../../package.json", import.meta.url)).resolve(
+        "@opentelemetry/sdk-node"
+      )
+    ).href
+    const slowSdk = `await new Promise((resolve) => setTimeout(resolve, 1500)); import sdk from ${JSON.stringify(sdkNode)}; export const NodeSDK = sdk.NodeSDK;`
+    const hook = `import { registerHooks } from "node:module"; registerHooks({ resolve(specifier, context, next) { if (specifier === "@opentelemetry/sdk-node") return { url: "data:text/javascript," + encodeURIComponent(${JSON.stringify(slowSdk)}), shortCircuit: true }; return next(specifier, context); } });`
+    const child = spawn(
+      process.execPath,
+      [
+        "--import",
+        `data:text/javascript,${encodeURIComponent(hook)}`,
+        new URL("../../agent-host.mjs", import.meta.url).pathname,
+      ],
+      { stdio: ["pipe", "pipe", "pipe"], env }
+    )
+    const exited = once(child, "exit")
+    const frames: FixtureFrame[] = []
+    let buffer = ""
+    let stderr = ""
+    child.stderr.on("data", (chunk) => (stderr += chunk))
+    child.stdout.on("data", (chunk) => {
+      buffer += chunk
+      for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
+        const line = buffer.slice(0, end)
+        buffer = buffer.slice(end + 1)
+        try {
+          frames.push(JSON.parse(line) as FixtureFrame)
+        } catch {
+          /* ignore non-protocol output */
+        }
+      }
+    })
+    const waitForEnd = async (count: number) => {
+      const deadline = Date.now() + 15_000
+      while (frames.filter((frame) => frame.type === "session_ended").length < count) {
+        if (child.exitCode !== null) throw new Error(`sidecar exited: ${stderr}`)
+        if (Date.now() > deadline)
+          throw new Error(`no session_ended: ${JSON.stringify(frames)} ${stderr}`)
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      const ended = frames.filter((frame) => frame.type === "session_ended")[count - 1]
+      assert.equal(ended?.error, undefined, stderr)
+    }
+    const turn = (n: number) => {
+      const traceId = String(n).repeat(32)
+      return {
+        traceId,
+        options: {
+          provider: "openai",
+          execution: {
+            runtimeAdapter: "ai-sdk",
+            identity: { runId: `run-${n}`, attemptId: `attempt-${n}` },
+          },
+          model: "scripted",
+          turnId: `turn-${n}`,
+          traceId,
+          traceparent: `00-${traceId}-${String(n).repeat(16)}-01`,
+          providerCredentials: {
+            apiKey: "fixture",
+            protocol: "openai",
+            baseURL: `http://127.0.0.1:${(model.address() as AddressInfo).port}/v1`,
+          },
+        },
+      }
+    }
+    try {
+      const first = turn(1)
+      // One write: the send is read in the same tick as the telemetry config,
+      // before the exporter SDK has loaded.
+      child.stdin.write(
+        JSON.stringify({
+          type: "telemetry",
+          revision: 1,
+          config: {
+            otlp: {
+              endpoint: `http://127.0.0.1:${(collector.address() as AddressInfo).port}/v1/traces`,
+            },
+          },
+        }) +
+          "\n" +
+          JSON.stringify({
+            type: "send",
+            sessionId: "traced",
+            prompt: "first",
+            options: first.options,
+          }) +
+          "\n"
+      )
+      await waitForEnd(1)
+      const second = turn(2)
+      child.stdin.write(
+        JSON.stringify({
+          type: "send",
+          sessionId: "traced",
+          prompt: "second",
+          options: second.options,
+        }) + "\n"
+      )
+      await waitForEnd(2)
+      // Closing stdin flushes telemetry before the process exits.
+      child.stdin.end()
+      await exited
+      assert.ok(
+        exportedTraceIds.has(first.traceId),
+        `first turn untraced: ${[...exportedTraceIds]}`
+      )
+      assert.ok(
+        exportedTraceIds.has(second.traceId),
+        `second turn reused the first trace: ${[...exportedTraceIds]}`
+      )
+      // The event path carries the same per-turn identity: each turn's
+      // envelopes name its own run and attempt, numbered from 0.
+      const envelopes = frames
+        .filter((frame) => frame.type === "agent_event")
+        .map((frame) => frame.envelope!)
+      for (const n of [1, 2]) {
+        const own = envelopes.filter((envelope) => envelope.turnId === `turn-${n}`)
+        assert.ok(own.length > 0, `no envelopes for turn-${n}`)
+        assert.deepEqual(
+          [...new Set(own.map((envelope) => `${envelope.runId}/${envelope.attemptId}`))],
+          [`run-${n}/attempt-${n}`]
+        )
+        assert.equal(own[0]!.sequence, 0)
+      }
+      const ended = frames.filter((frame) => frame.type === "session_ended")
+      assert.deepEqual(
+        ended.map((frame) => frame.attemptId),
+        ["attempt-1", "attempt-2"]
+      )
+    } finally {
+      if (child.exitCode === null) child.kill()
+      model.closeAllConnections()
+      collector.closeAllConnections()
+      await new Promise((resolve) => model.close(resolve))
+      await new Promise((resolve) => collector.close(resolve))
+    }
+  }
+)

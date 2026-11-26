@@ -15,6 +15,8 @@ import {
   aiSdkTelemetry,
   configureTelemetry,
   parseTelemetryConfig,
+  pendingTelemetryConfig,
+  setTelemetryDiagnostics,
   shutdownTelemetry,
 } from "./index.ts"
 import { sanitizeLangfuseReadableSpan } from "./langfuse.ts"
@@ -93,7 +95,7 @@ for (const [name, executable] of [
       const applied = await configureTelemetry(parseTelemetryConfig({}).config);
       assert.deepEqual(applied, { active: false, destinations: [] });
       const loaded = Object.keys(createRequire(${JSON.stringify(moduleUrl)}).cache)
-        .filter(file => /node_modules\\/(?:@opentelemetry\\/(?:sdk-node|sdk-trace-base|exporter-trace-otlp-http)|@posthog\\/ai)\\//.test(file));
+        .filter(file => /node_modules\\/(?:@opentelemetry\\/(?:sdk-node|sdk-trace-base|exporter-trace-otlp-http|otlp-exporter-base|otlp-transformer)|@posthog\\/ai|@langfuse\\/otel)\\//.test(file));
       assert.equal(loaded.length, 0, loaded.slice(0, 3).join('\\n'));
     `
     const result = spawnSync(
@@ -285,6 +287,197 @@ test("shutdown wins over a config still queued behind it", async () => {
   assert.equal((await late).active, true)
   await shutdownTelemetry()
   assert.equal(aiSdkTelemetry({ provider: "openai" }), undefined)
+})
+
+/** A loopback receiver that answers every request with `answer` and records when each arrived. */
+async function answering(
+  answer: (index: number) => { status: number; body: string; headers?: Record<string, string> }
+) {
+  const arrivals: { at: number; url?: string; body: string }[] = []
+  let firstArrival!: () => void
+  const first = new Promise<void>((resolve) => (firstArrival = resolve))
+  const server = createServer((request, response) => {
+    let body = ""
+    request.on("data", (chunk) => (body += chunk))
+    request.on("end", () => {
+      arrivals.push({ at: Date.now(), url: request.url, body })
+      const { status, body: text, headers } = answer(arrivals.length - 1)
+      response.writeHead(status, { "content-type": "application/json", ...headers })
+      response.end(text)
+      firstArrival()
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const { port } = server.address() as AddressInfo
+  return {
+    base: `http://127.0.0.1:${port}`,
+    arrivals,
+    first,
+    close: () => {
+      server.closeAllConnections()
+      return new Promise<void>((resolve) => server.close(() => resolve()))
+    },
+  }
+}
+
+test("turning OTLP off cancels a retry the receiver asked for (A02)", async () => {
+  const sink = await answering((index) =>
+    index === 0
+      ? { status: 503, body: "{}", headers: { "retry-after": "1" } }
+      : { status: 200, body: "{}" }
+  )
+  try {
+    await configureTelemetry(otlpAt(`${sink.base}/v1/traces`))
+    endSpan("retried-after-withdrawal")
+    const flushing = flushProvider().catch(() => {})
+    await sink.first
+    assert.equal((await configureTelemetry(SILENT_TELEMETRY)).active, false)
+    const inactiveAt = Date.now()
+    await flushing
+    await new Promise((resolve) => setTimeout(resolve, 1_300))
+    assert.equal(sink.arrivals.length, 1)
+    assert.ok(sink.arrivals.every((arrival) => arrival.at <= inactiveAt))
+  } finally {
+    await configureTelemetry(SILENT_TELEMETRY)
+    await sink.close()
+  }
+})
+
+test("turning Langfuse off right after a span ends sends nothing, even before it loaded (A02)", async () => {
+  const sink = await answering(() => ({ status: 200, body: "{}" }))
+  try {
+    const applied = await configureTelemetry(
+      config({
+        langfuse: {
+          publicKey: "pk-test",
+          secretKey: "sk-test",
+          baseUrl: sink.base,
+          captureModelContent: true,
+          captureToolContent: true,
+        },
+      })
+    )
+    assert.deepEqual(applied, { active: true, destinations: ["langfuse"] })
+    trace
+      .getTracer("ai")
+      .startSpan("queued-before-withdrawal", {
+        attributes: {
+          "gen_ai.operation.name": "chat",
+          "langfuse.observation.input": "synthetic preview",
+        },
+      })
+      .end()
+    assert.equal((await configureTelemetry(SILENT_TELEMETRY)).active, false)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    assert.equal(sink.arrivals.length, 0)
+  } finally {
+    await configureTelemetry(SILENT_TELEMETRY)
+    await sink.close()
+  }
+})
+
+test("a partial rejection is reported to the host instead of only a diagnostic logger (A06)", async () => {
+  const sink = await answering(() => ({
+    status: 200,
+    body: '{"partialSuccess":{"rejectedSpans":"1","errorMessage":"synthetic rejection"}}',
+  }))
+  const messages: string[] = []
+  setTelemetryDiagnostics((message) => messages.push(message))
+  try {
+    await configureTelemetry(otlpAt(`${sink.base}/v1/traces`))
+    endSpan("partially-accepted")
+    await flushProvider()
+    assert.equal(sink.arrivals.length, 1)
+    assert.deepEqual(messages, [
+      "telemetry: otlp refused 1 span(s): receiver rejected 1 span(s): synthetic rejection",
+    ])
+  } finally {
+    setTelemetryDiagnostics(null)
+    await configureTelemetry(SILENT_TELEMETRY)
+    await sink.close()
+  }
+})
+
+test("an identical PostHog destination listed twice sends each span once (A07)", async () => {
+  const sink = await answering(() => ({ status: 200, body: "{}" }))
+  try {
+    const destination = { id: "managed", host: sink.base, projectToken: "phc_test" }
+    const applied = await configureTelemetry(config({ posthog: [destination, destination] }))
+    assert.deepEqual(applied, { active: true, destinations: ["posthog:managed"] })
+    endSpan("sent-once")
+    await flushProvider()
+    assert.equal(sink.arrivals.length, 1)
+    assert.equal(sink.arrivals[0]?.url, "/i/v0/ai/otel")
+  } finally {
+    await configureTelemetry(SILENT_TELEMETRY)
+    await sink.close()
+  }
+})
+
+test("a collector refusing the final flush does not make shutdown reject (A05)", async () => {
+  const sink = await answering(() => ({ status: 401, body: "{}" }))
+  try {
+    await configureTelemetry(otlpAt(`${sink.base}/v1/traces`))
+    endSpan("refused-at-exit")
+    const outcome = await shutdownTelemetry()
+    assert.equal(outcome.ok, false)
+    assert.match(outcome.error ?? "", /401/)
+    assert.equal(sink.arrivals.length, 1)
+    assert.equal(telemetrySession.active, false)
+  } finally {
+    await sink.close()
+  }
+})
+
+test("a send can wait for the telemetry config the host sent before it (A05)", async () => {
+  assert.equal(pendingTelemetryConfig(), null)
+  const applying = configureTelemetry(otlpAt("http://127.0.0.1:9/v1/traces"))
+  const pending = pendingTelemetryConfig()
+  assert.ok(pending)
+  assert.equal(telemetrySession.active, false)
+  await pending
+  assert.equal(telemetrySession.active, true)
+  assert.ok(aiSdkTelemetry({ provider: "openai" }))
+  await applying
+  assert.equal(pendingTelemetryConfig(), null)
+  await configureTelemetry(SILENT_TELEMETRY)
+})
+
+test("a Langfuse dependency that fails to load is reported unavailable, not live (A05)", () => {
+  const source = `
+    import assert from 'node:assert/strict';
+    import { registerHooks } from 'node:module';
+    registerHooks({ resolve(specifier, context, next) {
+      if (specifier === '@langfuse/otel') throw new Error('synthetic Langfuse import failure');
+      return next(specifier, context);
+    } });
+    const rejections = [];
+    process.on('unhandledRejection', (reason) => rejections.push(String(reason)));
+    const { trace } = await import('@opentelemetry/api');
+    const { configureTelemetry, parseTelemetryConfig, shutdownTelemetry } = await import(${JSON.stringify(new URL("./index.ts", import.meta.url).href)});
+    const langfuse = { publicKey: 'pk-test', secretKey: 'sk-test', baseUrl: 'http://127.0.0.1:9' };
+    const only = await configureTelemetry(parseTelemetryConfig({ langfuse }).config);
+    assert.equal(only.active, false);
+    assert.deepEqual(only.destinations, []);
+    assert.equal(only.unavailable?.[0]?.destination, 'langfuse');
+    assert.match(only.unavailable?.[0]?.error ?? '', /synthetic Langfuse import failure/);
+    for (let i = 0; i < 3; i++) trace.getTracer('ai').startSpan('after-failure').end();
+    // The rest of the config still applies.
+    const mixed = await configureTelemetry(parseTelemetryConfig({ langfuse, otlp: { endpoint: 'http://127.0.0.1:9/v1/traces' } }).config);
+    assert.equal(mixed.active, true);
+    assert.deepEqual(mixed.destinations, ['otlp']);
+    assert.equal(mixed.unavailable?.[0]?.destination, 'langfuse');
+    for (let i = 0; i < 3; i++) trace.getTracer('ai').startSpan('after-failure').end();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(rejections, []);
+    await shutdownTelemetry(1000);
+  `
+  const result = spawnSync(process.execPath, ["--input-type=module", "--eval", source], {
+    encoding: "utf8",
+    timeout: 30_000,
+    cwd: fileURLToPath(new URL(".", import.meta.url)),
+  })
+  assert.equal(result.status, 0, result.stderr || String(result.error))
 })
 
 test("the first configured destination waits for AI SDK integration registration", () => {

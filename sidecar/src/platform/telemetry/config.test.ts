@@ -69,6 +69,25 @@ test("drops personal API keys and non-HTTP PostHog hosts instead of refusing the
   assert.deepEqual(config.posthog, [])
 })
 
+test("each PostHog project and id is configured once, so no span is sent twice", () => {
+  const config = parsed({
+    posthog: [
+      { id: "managed", host: "https://us.i.posthog.com", projectToken: "phc_same" },
+      // The identical entry sent twice.
+      { id: "managed", host: "https://us.i.posthog.com", projectToken: "phc_same" },
+      // Bring-your-own pointed at the managed project.
+      { id: "byo", host: "https://us.i.posthog.com/", projectToken: "phc_same" },
+      // A second id reused for another project.
+      { id: "managed", host: "https://eu.i.posthog.com", projectToken: "phc_other" },
+      { id: "byo", host: "https://eu.i.posthog.com", projectToken: "phc_other" },
+    ],
+  })
+  assert.deepEqual(config.posthog, [
+    { id: "managed", host: "https://us.i.posthog.com", projectToken: "phc_same" },
+    { id: "byo", host: "https://eu.i.posthog.com", projectToken: "phc_other" },
+  ])
+})
+
 test("refuses a malformed OTLP or Langfuse destination as a whole", () => {
   for (const otlp of [
     { endpoint: "file:///tmp/collector" },

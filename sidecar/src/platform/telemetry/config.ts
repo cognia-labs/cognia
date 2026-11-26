@@ -104,9 +104,16 @@ function parseOtlp(value: unknown): OtlpDestination | null | undefined {
 /**
  * Only project tokens (`phc_…`) on an http(s) host without credentials pass;
  * anything else, including a personal API key, is dropped.
+ *
+ * Each PostHog project receives a span once: an entry naming a project (host
+ * and token) or an id already listed is dropped, so the managed and the
+ * bring-your-own destinations pointing at the same project, or one entry sent
+ * twice, do not double every event.
  */
 function parsePostHog(value: unknown): PostHogDestination[] {
   if (!Array.isArray(value)) return []
+  const projects = new Set<string>()
+  const ids = new Set<string>()
   return value.flatMap((item: unknown): PostHogDestination[] => {
     if (!item || typeof item !== "object") return []
     const raw = item as { id?: unknown; host?: unknown; projectToken?: unknown }
@@ -120,7 +127,12 @@ function parsePostHog(value: unknown): PostHogDestination[] {
     ) {
       return []
     }
-    return [{ id: text(raw.id, 64) || "posthog", host, projectToken }]
+    const id = text(raw.id, 64) || "posthog"
+    const project = `${new URL(host).origin}|${projectToken}`
+    if (projects.has(project) || ids.has(id)) return []
+    projects.add(project)
+    ids.add(id)
+    return [{ id, host, projectToken }]
   })
 }
 

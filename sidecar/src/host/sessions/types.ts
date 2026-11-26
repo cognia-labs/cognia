@@ -7,6 +7,22 @@ export type Log = (level: "info" | "warn" | "error", message: string) => void
 export type Frame = { type: string; sessionId?: string; turnId?: string; [key: string]: unknown }
 export type Emit = (frame: Frame) => void
 export type Outcome = { ok: true; result: unknown } | { ok: false; error: string }
+/**
+ * The turn a loop is serving, stamped onto every event it emits. One ref per
+ * loop: `routeSendIntoLiveLoop` advances it for each later send pushed into
+ * the same loop, and a replacement loop gets its own, so a superseded loop's
+ * late events keep the identity of the turn that produced them.
+ */
+export interface TurnRef {
+  id?: string
+  /**
+   * The send's `execution.identity` (run, attempt, parent run), copied as it
+   * arrived. Per turn, like `id`: a retained loop that stamped its first send's
+   * identity filed every later turn's events under the first run and attempt.
+   * Absent only on a bare `{ id }` ref, which keeps the emitter's own identity.
+   */
+  identity?: { runId?: string; attemptId?: string; parentRunId?: string }
+}
 /** The host consumes capabilities, while each rail owns its complete session. */
 export interface HostSession {
   fencePersonalEgress?(excludedToolUseIds?: readonly string[]): Promise<void>
@@ -16,7 +32,7 @@ export interface HostSession {
   /** Resolves after the runtime loop and its owned processes are disposed. */
   closed?: Promise<void>
   runtimeAdapterId?: string
-  turnRef?: { id?: string }
+  turnRef?: TurnRef
   /** Prompt admitted but possibly still waiting for the runtime's input consumer. */
   turnPending?: boolean
   sendOptions?: SendOptions
@@ -31,6 +47,8 @@ export interface HostSession {
   }
   pushUserMessage?(prompt: Prompt, priority?: string): unknown
   setNextTurnLedger?(ledger: unknown, remoteExecutionContext?: unknown): void
+  /** The trace and execution identity (trace, parent, run, turn, attempt) of the next turn. */
+  setNextTurnTelemetry?(options: SendOptions | undefined): void
   setNextTurnVerificationBudget?(stamp: SendOptions["verificationBudget"]): void
   setNextTurnSemanticInterceptors?(
     stamp: SendOptions["semanticInterceptors"],

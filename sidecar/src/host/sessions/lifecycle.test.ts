@@ -10,6 +10,7 @@ import {
   routeSendIntoLiveLoop,
   routeRestore,
   routeClose,
+  turnRefOf,
 } from "./lifecycle.ts"
 
 // ---- envelope emitter configuration ------------------------------------------
@@ -169,6 +170,39 @@ test("stamps the current turn id onto forwarded session events", () => {
   turnRef.id = "turn-2"
   wrapped({ type: "session_ended", sessionId: "s1" })
   assert.equal(forwarded.at(-1)!.turnId, "turn-2")
+})
+
+test("stamps the attempt of the turn being served, not the send that started the loop", () => {
+  const forwarded: { type: string; attemptId?: string; [key: string]: unknown }[] = []
+  const owner: HostSession = {
+    multiTurn: true,
+    sendOptions: { execution: { identity: { runId: "run-1", attemptId: "attempt-1" } } },
+  }
+  const sessions = new Map([["s1", owner]])
+  const turnRef = turnRefOf(owner.sendOptions)
+  const wrapped = makeWrappedEmit(
+    (m) => forwarded.push(m),
+    sessions,
+    "s1",
+    () => owner,
+    turnRef
+  )
+  wrapped({ type: "event", sessionId: "s1", event: { type: "assistant" } })
+  const next = turnRefOf({ turnId: "turn-2", execution: { identity: { attemptId: "attempt-2" } } })
+  turnRef.id = next.id
+  turnRef.identity = next.identity
+  wrapped({ type: "event", sessionId: "s1", event: { type: "assistant" } })
+  // A send without an attempt leaves the frame without one instead of borrowing turn 1's.
+  const bare = turnRefOf({ turnId: "turn-3" })
+  turnRef.id = bare.id
+  turnRef.identity = bare.identity
+  wrapped({ type: "event", sessionId: "s1", event: { type: "assistant" } })
+  // A frame that names its own attempt keeps it.
+  wrapped({ type: "event", sessionId: "s1", attemptId: "explicit", event: { type: "assistant" } })
+  assert.deepEqual(
+    forwarded.map((m) => m.attemptId),
+    ["attempt-1", "attempt-2", undefined, "explicit"]
+  )
 })
 
 test("a superseded loop keeps stamping its OWN turn id and cannot evict the replacement", () => {
@@ -499,6 +533,31 @@ test("routeSendIntoLiveLoop records a fully visible digest without replacing the
   assert.equal(existing.sendOptions.personalVisibilityDigest, "owner-only")
   assert.equal(existing.sendOptions.personalVisibilityHasWithheld, false)
   assert.deepEqual(pushed, ["continue"])
+})
+
+test("routeSendIntoLiveLoop hands the send's trace and execution identity to the next turn (F10)", async () => {
+  const handed: unknown[] = []
+  const existing = {
+    multiTurn: true,
+    q: { active: false },
+    turnRef: { id: "turn-1" },
+    sendOptions: { traceparent: `00-${"1".repeat(32)}-${"1".repeat(16)}-01`, turnId: "turn-1" },
+    setNextTurnTelemetry: (options: unknown) => handed.push(options),
+    pushUserMessage: () => {},
+  }
+  const options = {
+    traceId: "2".repeat(32),
+    traceparent: `00-${"2".repeat(32)}-${"2".repeat(16)}-01`,
+    turnId: "turn-2",
+    execution: { identity: { runId: "run-2", attemptId: "attempt-2" } },
+  }
+  assert.equal(await routeSendIntoLiveLoop(existing, options, "second"), true)
+  assert.deepEqual(handed, [options])
+  // The loop's event identity advances with the turn, not only its trace context.
+  assert.deepEqual(existing.turnRef, {
+    id: "turn-2",
+    identity: { runId: "run-2", attemptId: "attempt-2", parentRunId: undefined },
+  })
 })
 
 test("restartReason: a lingering single-turn (Anthropic) session is always restarted", () => {

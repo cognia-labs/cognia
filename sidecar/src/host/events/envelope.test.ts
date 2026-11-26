@@ -16,6 +16,7 @@ import {
   canonicalEventsFromWireMessage,
   createEnvelopeEmitter,
 } from "./envelope.ts"
+import type { TurnRef } from "../sessions/types.ts"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const fixture = JSON.parse(
@@ -88,6 +89,66 @@ test("sequence is monotonic per emitter and ids embed session+turn+attempt", () 
   for (const m of out.filter((m) => m.type === "agent_event")) {
     assert.equal(m.envelope.eventId, `s1:t1:a1:${m.envelope.sequence}`)
   }
+})
+
+test("a retained loop stamps each turn's own run and attempt, and restarts the sequence per turn", () => {
+  const turnRef: TurnRef = { id: "turn-1", identity: { runId: "run-1", attemptId: "attempt-1" } }
+  const { out, emitter } = collectEmitter({ runId: "run-1", attemptId: "attempt-1", turnRef })
+  emitter(fixture.cases[0].wire)
+  emitter(fixture.cases[1].wire)
+  // What `routeSendIntoLiveLoop` does for the next send pushed into this loop.
+  turnRef.id = "turn-2"
+  turnRef.identity = { runId: "run-2", attemptId: "attempt-2", parentRunId: "parent-2" }
+  emitter(fixture.cases[0].wire)
+  // A later send without an execution identity takes the defaults, not turn 2's.
+  turnRef.id = "turn-3"
+  turnRef.identity = {}
+  emitter(fixture.cases[0].wire)
+  const envelopes = out.filter((m) => m.type === "agent_event").map((m) => m.envelope)
+  assert.deepEqual(
+    envelopes.map(({ runId, turnId, attemptId, parentRunId, sequence, eventId }) => ({
+      runId,
+      turnId,
+      attemptId,
+      parentRunId,
+      sequence,
+      eventId,
+    })),
+    [
+      {
+        runId: "run-1",
+        turnId: "turn-1",
+        attemptId: "attempt-1",
+        parentRunId: undefined,
+        sequence: 0,
+        eventId: "s1:turn-1:attempt-1:0",
+      },
+      {
+        runId: "run-1",
+        turnId: "turn-1",
+        attemptId: "attempt-1",
+        parentRunId: undefined,
+        sequence: 1,
+        eventId: "s1:turn-1:attempt-1:1",
+      },
+      {
+        runId: "run-2",
+        turnId: "turn-2",
+        attemptId: "attempt-2",
+        parentRunId: "parent-2",
+        sequence: 0,
+        eventId: "s1:turn-2:attempt-2:0",
+      },
+      {
+        runId: "s1",
+        turnId: "turn-3",
+        attemptId: "a1",
+        parentRunId: undefined,
+        sequence: 0,
+        eventId: "s1:turn-3:a1:0",
+      },
+    ]
+  )
 })
 
 test("messages without a canonical projection are not enveloped", () => {

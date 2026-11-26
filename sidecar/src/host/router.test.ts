@@ -245,3 +245,36 @@ test("a telemetry config that fails to apply reports the failure instead of esca
     { type: "telemetry_applied", revision: 9, ok: false, error: "exporter import failed" },
   ])
 })
+
+test("a destination that could not start is logged and reported with the ones that did", async () => {
+  const emitted: unknown[] = []
+  const logged: string[] = []
+  routeCommand(
+    { type: "telemetry", revision: 10, config: {} },
+    {
+      emit: (payload) => emitted.push(payload),
+      log: (level, line) => logged.push(`${level}: ${line}`),
+      sessions: new Map(),
+      handlers: {},
+      configureTelemetry: async () => ({
+        active: true,
+        destinations: ["otlp"],
+        unavailable: [{ destination: "langfuse", error: "Cannot find package '@langfuse/otel'" }],
+      }),
+    }
+  )
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(emitted, [
+    {
+      type: "telemetry_applied",
+      revision: 10,
+      ok: true,
+      active: true,
+      destinations: ["otlp"],
+      unavailable: [{ destination: "langfuse", error: "Cannot find package '@langfuse/otel'" }],
+    },
+  ])
+  assert.deepEqual(logged, [
+    "warn: telemetry destination langfuse unavailable: Cannot find package '@langfuse/otel'",
+  ])
+})

@@ -9,7 +9,9 @@
 // What a swap promises:
 // - spans already queued for the old destinations are DISCARDED, not flushed:
 //   every remote exporter sits behind a `DiscardableSpanExporter` gate that the
-//   swap closes before shutting the old processors down;
+//   swap closes before shutting the old processors down, and closing the gate
+//   also cancels the exporter's request on the wire and its pending retries
+//   (`onDiscard`), so nothing reaches the old destination after the swap;
 // - a span is only ever delivered to the set that saw it start, so a span that
 //   began before the user switched collectors never reaches the new one, and a
 //   span that began while telemetry was off is never exported at all.
@@ -25,19 +27,29 @@ const EXPORT_SUCCESS = 0
 /**
  * Wraps a remote exporter so a swap can stop it from sending anything more.
  * After `discard()`, batches handed over by the processor (including the final
- * flush its `shutdown()` performs) are acknowledged and dropped.
+ * flush its `shutdown()` performs) are acknowledged and dropped, and
+ * `onDiscard` cancels what the exporter itself still has in flight or waiting
+ * to be retried.
  */
 export class DiscardableSpanExporter implements SpanExporter {
   readonly delegate: SpanExporter
+  private readonly onDiscard: (() => void) | undefined
   private discarded = false
   private dropped = 0
 
-  constructor(delegate: SpanExporter) {
+  constructor(delegate: SpanExporter, onDiscard?: () => void) {
     this.delegate = delegate
+    this.onDiscard = onDiscard
   }
 
   discard(): void {
+    if (this.discarded) return
     this.discarded = true
+    try {
+      this.onDiscard?.()
+    } catch {
+      // Cancelling is best-effort; the gate already refuses every new batch.
+    }
   }
 
   /** Spans refused after `discard()`; tests read it, the host never does. */

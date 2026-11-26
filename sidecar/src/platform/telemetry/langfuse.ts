@@ -8,6 +8,7 @@ import { hasNoLeakingPiiDeep } from "@cognia/redact"
 
 import { overlay } from "../../shared/overlay.ts"
 import type { LangfuseDestination } from "./config.ts"
+import { OtlpJsonSpanExporter, type DeliveryIssue } from "./otlp-exporter.ts"
 import { isPrivacySafeReadableSpan, sanitizeResource } from "./privacy.ts"
 import { telemetrySession } from "./state.ts"
 
@@ -167,76 +168,89 @@ export function sanitizeLangfuseReadableSpan(span: ReadableSpan): ReadableSpan |
 /**
  * The exporter `@langfuse/otel` would build for itself: Langfuse's public OTLP
  * ingestion endpoint, Basic auth, and the SDK name/version headers its server
- * uses to choose an ingestion path. It is built here only so the hot switch
- * can put a discard gate in front of it (`LangfuseSpanProcessorParams.exporter`
- * is the processor's seam for that).
+ * uses to choose an ingestion path. It is built here on the sidecar's own
+ * exporter (./otlp-exporter.ts) so a withdrawal cancels its request and its
+ * retries, and so partial rejections are counted
+ * (`LangfuseSpanProcessorParams.exporter` is the processor's seam for that).
  */
 export async function createLangfuseExporter(
-  destination: Pick<LangfuseDestination, "publicKey" | "secretKey" | "baseUrl">
-): Promise<SpanExporter> {
-  const [{ OTLPTraceExporter }, { LANGFUSE_SDK_NAME, LANGFUSE_SDK_VERSION }] = await Promise.all([
-    import("@opentelemetry/exporter-trace-otlp-http"),
-    import("@langfuse/core"),
-  ])
+  destination: Pick<LangfuseDestination, "publicKey" | "secretKey" | "baseUrl">,
+  options: { onIssue?: (issue: DeliveryIssue) => void; fetchImpl?: typeof fetch } = {}
+): Promise<OtlpJsonSpanExporter> {
+  const { LANGFUSE_SDK_NAME, LANGFUSE_SDK_VERSION } = await import("@langfuse/core")
   const credentials = Buffer.from(
     `${destination.publicKey}:${destination.secretKey}`,
     "utf8"
   ).toString("base64")
-  return new OTLPTraceExporter({
+  return new OtlpJsonSpanExporter({
+    destination: "langfuse",
     url: `${destination.baseUrl}/api/public/otel/v1/traces`,
     headers: {
-      Authorization: `Basic ${credentials}`,
+      authorization: `Basic ${credentials}`,
       "x-langfuse-sdk-name": LANGFUSE_SDK_NAME,
       "x-langfuse-sdk-version": LANGFUSE_SDK_VERSION,
       "x-langfuse-public-key": destination.publicKey,
     },
     timeoutMillis: LANGFUSE_EXPORT_TIMEOUT_MS,
+    onIssue: options.onIssue,
+    fetchImpl: options.fetchImpl,
   })
 }
 
-/**
- * The Langfuse span processor, loaded on first use: `@langfuse/otel` is a
- * sidecar-only dependency, and every ended span is sanitized before it is
- * handed over. `gate` wraps the exporter so a telemetry swap can discard what
- * the processor still has queued.
- */
-export class LazyLangfuseSpanProcessor implements SpanProcessor {
-  private readonly processor: Promise<SpanProcessor>
+/** Hands the Langfuse processor only spans `sanitizeLangfuseReadableSpan` cleared. */
+class SanitizingSpanProcessor implements SpanProcessor {
+  private readonly inner: SpanProcessor
 
-  constructor(destination: LangfuseDestination, gate: (exporter: SpanExporter) => SpanExporter) {
-    this.processor = Promise.all([
-      import("@langfuse/otel"),
-      createLangfuseExporter(destination),
-    ]).then(
-      ([{ LangfuseSpanProcessor }, exporter]) =>
-        new LangfuseSpanProcessor({
-          publicKey: destination.publicKey,
-          secretKey: destination.secretKey,
-          baseUrl: destination.baseUrl,
-          environment: destination.environment,
-          release: destination.release,
-          exporter: gate(exporter),
-          exportMode: "batched",
-          mediaUploadEnabled: false,
-          mask: ({ data }) => sanitizeLangfuseValue(data, 4096),
-        })
-    )
+  constructor(inner: SpanProcessor) {
+    this.inner = inner
   }
 
   onStart(span: Span, parentContext: Context): void {
-    void this.processor.then((processor) => processor.onStart(span, parentContext))
+    this.inner.onStart(span, parentContext)
   }
 
   onEnd(span: ReadableSpan): void {
     const sanitized = sanitizeLangfuseReadableSpan(span)
-    if (sanitized) void this.processor.then((processor) => processor.onEnd(sanitized))
+    if (sanitized) this.inner.onEnd(sanitized)
   }
 
   forceFlush(): Promise<void> {
-    return this.processor.then((processor) => processor.forceFlush())
+    return this.inner.forceFlush()
   }
 
   shutdown(): Promise<void> {
-    return this.processor.then((processor) => processor.shutdown())
+    return this.inner.shutdown()
   }
+}
+
+/**
+ * The Langfuse span processor. `@langfuse/otel` is a sidecar-only dependency,
+ * so it is imported only when a Langfuse destination is configured, and the
+ * import is awaited here rather than behind every span: a broken install then
+ * makes this destination unavailable (the caller reports it) instead of
+ * reporting it live and rejecting once per span. `gate` is applied before the
+ * processor exists, so a swap that follows can always discard what it queues.
+ */
+export async function createLangfuseSpanProcessor(
+  destination: LangfuseDestination,
+  gate: (exporter: SpanExporter, onDiscard: () => void) => SpanExporter,
+  options: { onIssue?: (issue: DeliveryIssue) => void } = {}
+): Promise<SpanProcessor> {
+  const [{ LangfuseSpanProcessor }, exporter] = await Promise.all([
+    import("@langfuse/otel"),
+    createLangfuseExporter(destination, options),
+  ])
+  return new SanitizingSpanProcessor(
+    new LangfuseSpanProcessor({
+      publicKey: destination.publicKey,
+      secretKey: destination.secretKey,
+      baseUrl: destination.baseUrl,
+      environment: destination.environment,
+      release: destination.release,
+      exporter: gate(exporter, () => exporter.abort()),
+      exportMode: "batched",
+      mediaUploadEnabled: false,
+      mask: ({ data }) => sanitizeLangfuseValue(data, 4096),
+    })
+  )
 }

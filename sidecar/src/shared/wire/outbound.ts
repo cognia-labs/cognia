@@ -52,5 +52,7 @@ export type OutboundFrame =
       ok: boolean
       active?: boolean
       destinations?: string[]
+      /** Configured destinations that could not start; the others still apply. */
+      unavailable?: { destination: string; error: string }[]
       error?: string
     }

@@ -63,6 +63,12 @@ export function aiSdkToolPolicyName(definition: object): string | undefined {
   return toolPolicyNames.get(definition)
 }
 
+/** The turn and attempt a plugin tool call is stamped with. */
+export interface TurnIdentity {
+  turnId?: string | undefined
+  attemptId?: string | undefined
+}
+
 /** The PostToolUse review: the updated output, or undefined/null to pass it through. */
 export type ToolOutputReview = (
   namespaced: string,
@@ -282,8 +288,11 @@ function pluginToolToAiSdkTool(
     injectionProtection?: boolean
     remoteExecutionContext?: unknown
     sandboxRuntimeRef?: unknown
-    turnId?: string | undefined
-    attemptId?: string | undefined
+    /**
+     * The turn and attempt the call belongs to, read when the call runs: a
+     * retained loop builds its tools once and serves several turns.
+     */
+    turnIdentity?: (() => TurnIdentity) | undefined
     workerToolAdmission?: WorkerToolAdmission | undefined
   }
 ): AiSdkTool {
@@ -294,8 +303,6 @@ function pluginToolToAiSdkTool(
     gate,
     reviewToolOutput,
     sandboxRuntimeRef,
-    turnId,
-    attemptId,
     injectionProtection = true,
   } = context
   const namespaced = `mcp__${PLUGIN_TOOLS_SERVER_NAME}__${manifest.name}`
@@ -346,6 +353,7 @@ function pluginToolToAiSdkTool(
         manifest.name,
         typeof manifest.timeoutMs === "number" ? manifest.timeoutMs : undefined
       )
+      const { turnId, attemptId } = context.turnIdentity?.() ?? {}
       emit({
         type: "plugin_tool_exec",
         sessionId,
@@ -424,6 +432,7 @@ export function buildAiSdkTools({
   reviewToolOutput,
   verificationBudget,
   workerToolAdmission,
+  turnIdentity,
 }: {
   sendOptions: AiSdkToolSendOptions
   emit: (frame: Record<string, unknown>) => void
@@ -443,6 +452,11 @@ export function buildAiSdkTools({
   reviewToolOutput?: ToolOutputReview | undefined
   verificationBudget?: VerificationBudget | undefined
   workerToolAdmission?: WorkerToolAdmission | undefined
+  /**
+   * The current turn's id and attempt, for a caller that builds the tools once
+   * and keeps them across turns. Without it they are read from `sendOptions`.
+   */
+  turnIdentity?: (() => TurnIdentity) | undefined
 }): Record<string, AiSdkTool> {
   // An empty `allowedTools` array means "no filtering" on this path. Honor the
   // explicit runtime-wide deny-all contract before collecting any built-in or
@@ -629,8 +643,12 @@ export function buildAiSdkTools({
             return sendOptions.remoteExecutionContext
           },
           sandboxRuntimeRef: sendOptions.sandboxRuntimeRef,
-          turnId: sendOptions.turnId,
-          attemptId: sendOptions.execution?.identity?.attemptId,
+          turnIdentity:
+            turnIdentity ??
+            (() => ({
+              turnId: sendOptions.turnId,
+              attemptId: sendOptions.execution?.identity?.attemptId,
+            })),
         }),
         { serverName: PLUGIN_TOOLS_SERVER_NAME }
       )

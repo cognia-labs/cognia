@@ -147,6 +147,41 @@ test("buildAiSdkTools exposes no tools when the runtime tool surface is disabled
   assert.deepEqual(tools, {})
 })
 
+test("tools built once stamp each plugin call with the turn it runs in, not the first send's", async () => {
+  const emitted: Frame[] = []
+  let current: { turnId?: string; attemptId?: string } = {
+    turnId: "turn-1",
+    attemptId: "attempt-1",
+  }
+  const tools = build({
+    sendOptions: {
+      permissionMode: "bypassPermissions",
+      turnId: "turn-1",
+      execution: { identity: { attemptId: "attempt-1" } },
+      pluginTools: [{ name: "lookup", jsonSchema: { type: "object" }, pluginId: "p1" }],
+    },
+    emit: (m) => emitted.push(m),
+    sessionId: "s1",
+    pendingPluginToolCalls: new Map(),
+    turnIdentity: () => current,
+  })
+  void tools.lookup!.execute({}, { toolCallId: "call-1" })
+  await Promise.resolve()
+  // The retained loop moves on to its next send; the cached tool is reused.
+  current = { turnId: "turn-2", attemptId: "attempt-2" }
+  void tools.lookup!.execute({}, { toolCallId: "call-2" })
+  await Promise.resolve()
+  assert.deepEqual(
+    emitted
+      .filter((m) => m.type === "plugin_tool_exec")
+      .map((m) => [m.toolUseId, m.turnId, m.attemptId]),
+    [
+      ["call-1", "turn-1", "attempt-1"],
+      ["call-2", "turn-2", "attempt-2"],
+    ]
+  )
+})
+
 test("buildAiSdkTools wires plugin tools that round-trip through the renderer", async () => {
   const emitted: Frame[] = []
   const pendingPluginToolCalls = new Map()

@@ -8,6 +8,7 @@ import { errorMessage } from "../shared/errors.ts"
 import {
   makeWrappedEmit,
   envelopeEmitterParams,
+  turnRefOf,
   restartReason,
   createSessionSendQueue,
   routeSendIntoLiveLoop,
@@ -53,6 +54,7 @@ import { resetWarmPool } from "../runtimes/claude-agent-sdk/warm-pool.ts"
 import { controlArgs, buildControlResponse } from "./control/control.ts"
 import { createFeatureCallHandler } from "./feature-call/index.ts"
 import { createHostRpc } from "../platform/host-rpc.ts"
+import { pendingTelemetryConfig, setTelemetryDiagnostics } from "../platform/telemetry/index.ts"
 export {
   makeWrappedEmit,
   envelopeEmitterParams,
@@ -98,6 +100,14 @@ export {
  * unless `COGNIA_SIDECAR_ENGINES` names some. Must finish before the host
  * reads its first frame; dispatch to an engine not loaded fails closed.
  */
+/**
+ * How long a send waits for a telemetry config the host sent before it. The
+ * host sends telemetry right after spawn, so the first turn usually arrives
+ * while the SDK is still loading; without this wait that turn ran untraced.
+ * Bounded: a slow exporter load delays a turn, never blocks it.
+ */
+export const TELEMETRY_ADMISSION_WAIT_MS = 3_000
+
 export async function loadConfiguredEngines(
   env: Record<string, string | undefined> = process.env
 ): Promise<void> {
@@ -108,7 +118,11 @@ export async function loadConfiguredEngines(
 
 export function createAgentHost({
   shutdownHostTelemetry = async () => {},
-}: { shutdownHostTelemetry?: () => Promise<unknown> } = {}) {
+  telemetryAdmissionWaitMs = TELEMETRY_ADMISSION_WAIT_MS,
+}: {
+  shutdownHostTelemetry?: () => Promise<unknown>
+  telemetryAdmissionWaitMs?: number
+} = {}) {
   const VERBOSE = (() => {
     const raw = process.env.COGNIA_SIDECAR_VERBOSE
     return raw === "1" || raw === "true"
@@ -149,6 +163,40 @@ export function createAgentHost({
 
   const hostRpc = createHostRpc({ emit })
 
+  /** Wait (bounded) until every telemetry config received so far is applied. */
+  async function awaitTelemetryConfig() {
+    const pending = pendingTelemetryConfig()
+    if (!pending) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const ready = await Promise.race([
+      pending.then(() => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), telemetryAdmissionWaitMs)
+      }),
+    ])
+    clearTimeout(timer)
+    if (!ready) {
+      log(
+        "warn",
+        `telemetry was still being configured after ${telemetryAdmissionWaitMs}ms; this turn starts without it`
+      )
+    }
+  }
+
+  /** Flush telemetry on the way out. Never rejects; an incomplete flush is logged. */
+  async function finishTelemetry() {
+    let outcome: unknown
+    try {
+      outcome = await shutdownHostTelemetry()
+    } catch (error) {
+      outcome = { ok: false, error: errorMessage(error) }
+    }
+    const result = outcome as { ok?: unknown; error?: unknown } | undefined
+    if (result && result.ok === false) {
+      log("warn", `telemetry final flush incomplete: ${String(result.error ?? "unknown")}`)
+    }
+  }
+
   const featureCalls = createFeatureCallHandler({ emit, hostRpc })
 
   const sessions = new Map<string, HostSession>()
@@ -164,7 +212,7 @@ export function createAgentHost({
     const ownerRef: { session: HostSession | null } = { session: null }
     // One ref per loop. `handleSend` advances it for later turns on THIS session;
     // a replacement loop gets its own, so this one keeps stamping its old id.
-    const turnRef = { id: sendOptions?.turnId }
+    const turnRef = turnRefOf(sendOptions)
     // ADR-0090: every session carries a frozen execution spec and ALSO emits
     // canonical `agent_event` envelopes alongside the raw wire messages.
     const emitterParams = envelopeEmitterParams({ sessionId, sendOptions, turnRef, emit })
@@ -269,6 +317,7 @@ export function createAgentHost({
       })
       return
     }
+    await awaitTelemetryConfig()
     const existing = sessions.get(sessionId!)
     if (!retainedRuntimeSendIsSafe(existing, options)) {
       emit({
@@ -601,7 +650,7 @@ export function createAgentHost({
     emitObservers.delete(observer)
     const outcome = smokeOutcome(state)
     console.error(`[sidecar smoke] ${outcome.code === 0 ? "ok" : "FAILED"}: ${outcome.reason}`)
-    await shutdownHostTelemetry()
+    await finishTelemetry()
     process.exit(outcome.code)
   }
 
@@ -699,7 +748,7 @@ export function createAgentHost({
         handleClose({ sessionId: id })
       }
       await Promise.allSettled([...closingSessions])
-      await shutdownHostTelemetry()
+      await finishTelemetry()
       process.exit(sessionCleanupFailed ? 1 : 0)
     })
 
@@ -713,8 +762,10 @@ export function createAgentHost({
   function startAgentHost() {
     if (hostStarted) return
     hostStarted = true
+    // Refused spans and failed exports become `log` frames the host records.
+    setTelemetryDiagnostics((message) => log("warn", message))
     process.once("beforeExit", () => {
-      void shutdownHostTelemetry()
+      void finishTelemetry()
       resetWarmPool()
     })
     installUncaughtErrorGuards()

@@ -2,7 +2,7 @@ import { runtimeFeaturePolicyKey } from "@cognia/agent-contracts/session-operati
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { assertSafeModelHistory } from "@cognia/content-safety"
 import type { SendOptions, Prompt } from "../../shared/wire/inbound.ts"
-import type { HostSession, Emit, Frame, Log } from "./types.ts"
+import type { HostSession, Emit, Frame, Log, TurnRef } from "./types.ts"
 import { errorMessage } from "../../shared/errors.ts"
 import { sendExpectsStructuredOutput } from "../../runtimes/claude-agent-sdk/sdk-options.ts"
 
@@ -14,8 +14,8 @@ import { sendExpectsStructuredOutput } from "../../runtimes/claude-agent-sdk/sdk
  * deletion policy is the crux of multi-turn context retention, so it lives in
  * one tested place. Exported for the co-located lifecycle test.
  *
- * Also stamps the parent-bound event with the id of the turn this loop is
- * serving (`turnRef.id`). The ref is per-LOOP and is only advanced by
+ * Also stamps the parent-bound event with the id and attempt of the turn this
+ * loop is serving (`turnRef`). The ref is per-LOOP and is only advanced by
  * `handleSend` for the session object that is still live, so a superseded loop's
  * late events keep carrying their OWN (old) turn id rather than being stamped
  * with the replacement's — which is the whole point: the renderer discards them.
@@ -31,7 +31,7 @@ export function makeWrappedEmit(
   sessionsMap: Map<string, HostSession>,
   sessionId: string,
   getOwner?: () => HostSession | null | undefined,
-  turnRef?: { id?: string },
+  turnRef?: TurnRef,
   transcriptInvalidationId?: string
 ) {
   // Retire the map entry only when it still points at THIS session. After a
@@ -59,12 +59,17 @@ export function makeWrappedEmit(
     // this wrapper. A turn-less send (older parent) leaves the field absent, and
     // the renderer treats absence as "can't tell" and keeps the event.
     const turnId = turnRef?.id
+    // The attempt of the turn being served. The owner's `sendOptions` belong to
+    // the send that started the loop, so they answer only for a bare ref.
+    const attemptId =
+      msg.attemptId ??
+      (turnRef?.identity
+        ? turnRef.identity.attemptId
+        : getOwner?.()?.sendOptions?.execution?.identity?.attemptId)
     emitFn({
       ...msg,
       ...(turnId ? { turnId } : {}),
-      ...((msg.attemptId ?? getOwner?.()?.sendOptions?.execution?.identity?.attemptId)
-        ? { attemptId: msg.attemptId ?? getOwner?.()?.sendOptions?.execution?.identity?.attemptId }
-        : {}),
+      ...(attemptId ? { attemptId } : {}),
       ...(transcriptInvalidationId ? { transcriptInvalidationId } : {}),
     })
     if (msg && msg.type === "session_ended" && msg.sessionId === sessionId) {
@@ -86,6 +91,19 @@ export function makeWrappedEmit(
   }
 }
 
+/** The per-turn identity a send carries, as the loop's `turnRef` holds it. */
+export function turnRefOf(options: SendOptions | undefined): TurnRef {
+  const identity = options?.execution?.identity
+  return {
+    id: options?.turnId,
+    identity: {
+      runId: identity?.runId,
+      attemptId: identity?.attemptId,
+      parentRunId: identity?.parentRunId,
+    },
+  }
+}
+
 /**
  * Build the `createEnvelopeEmitter` arguments for a send, or `null` when this
  * session carries no frozen execution spec.
@@ -94,7 +112,10 @@ export function makeWrappedEmit(
  * configuration is reachable by a test. It is pure, and every field it derives
  * is a defaulting decision that used to be invisible.
  *
- * @param {{ sessionId: string, sendOptions: any, turnRef: { id?: string }, emit: (msg: any) => void }} args
+ * The run and attempt here are the first send's; with a `turnRef` from
+ * {@link turnRefOf} the emitter reads each later turn's from the ref.
+ *
+ * @param {{ sessionId: string, sendOptions: any, turnRef: TurnRef, emit: (msg: any) => void }} args
  */
 export function envelopeEmitterParams({
   sessionId,
@@ -104,7 +125,7 @@ export function envelopeEmitterParams({
 }: {
   sessionId: string
   sendOptions?: SendOptions
-  turnRef: { id?: string }
+  turnRef: TurnRef
   emit: Emit
 }) {
   const execution = sendOptions?.execution
@@ -260,8 +281,9 @@ export function createSessionSendQueue() {
  *
  * A running loop was configured by the send that started it and ignores later
  * options wholesale, so anything that is per-TURN rather than per-session has
- * to be handed over explicitly here: the turn id its events are stamped with,
- * and the Router + Fusion ledger stamp (ADR-0188) — whose ABSENCE matters just
+ * to be handed over explicitly here: the turn id and run/attempt its events
+ * and envelopes are stamped with, the trace context and run/turn/attempt identity its model calls are traced
+ * under, and the Router + Fusion ledger stamp (ADR-0188) — whose ABSENCE matters just
  * as much, since a switched-off surface must leave the next turn unledgered —
  * together with the paired device's execution context of this send, so the
  * turn's reservations are answerable by the device that sent it and, for a
@@ -303,8 +325,17 @@ export async function routeSendIntoLiveLoop(
       options.personalVisibilityHasWithheld === true
   }
   // Only reached for a session we're pushing into in place; a restarted one
-  // got a fresh ref, and the loop it replaced keeps its own.
-  if (existing.turnRef) existing.turnRef.id = options?.turnId
+  // got a fresh ref, and the loop it replaced keeps its own. The turn id AND
+  // the send's run/attempt: events and envelopes of this turn carry them.
+  if (existing.turnRef) {
+    const next = turnRefOf(options)
+    existing.turnRef.id = next.id
+    existing.turnRef.identity = next.identity
+  }
+  // The send's own trace context and execution identity: without it the
+  // loop's model calls kept the first send's traceparent, run, turn and
+  // attempt, and every later turn was traced as part of the first.
+  existing.setNextTurnTelemetry?.(options)
   existing.setNextTurnLedger?.(options?.ledger, options?.remoteExecutionContext)
   existing.setNextTurnVerificationBudget?.(options?.verificationBudget)
   existing.setNextTurnSemanticInterceptors?.(options?.semanticInterceptors, options?.approvalTtlMs)

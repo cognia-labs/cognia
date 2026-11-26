@@ -173,3 +173,25 @@ test("a discarded gate acknowledges batches and skips the delegate's flush", asy
   assert.equal(flushes, 1)
   assert.deepEqual(exporter.exported, [])
 })
+
+test("discarding a gate cancels its exporter's in-flight work exactly once", () => {
+  let cancelled = 0
+  const gate = new DiscardableSpanExporter(new RecordingExporter(), () => {
+    cancelled += 1
+  })
+  gate.discard()
+  gate.discard()
+  assert.equal(cancelled, 1)
+})
+
+test("a swap cancels the replaced destinations' exporters", () => {
+  let cancelled = 0
+  const exporter = new RecordingExporter()
+  const gate = new DiscardableSpanExporter(exporter, () => {
+    cancelled += 1
+  })
+  const switchable = new SwitchableSpanProcessor()
+  switchable.replace(new DestinationSet(["otlp"], [new QueueingProcessor(gate)], [gate]))
+  switchable.replace(null)
+  assert.equal(cancelled, 1)
+})

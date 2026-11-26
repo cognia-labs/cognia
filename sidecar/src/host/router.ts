@@ -40,7 +40,12 @@ export function routeTelemetry(
     return
   }
   configure(parsed.config).then(
-    (applied) => emitFn({ type: "telemetry_applied", revision, ok: true, ...applied }),
+    (applied) => {
+      for (const { destination, error } of applied.unavailable ?? []) {
+        logFn("warn", `telemetry destination ${destination} unavailable: ${error}`)
+      }
+      emitFn({ type: "telemetry_applied", revision, ok: true, ...applied })
+    },
     (error: unknown) => {
       const reason = errorMessage(error)
       logFn("error", `telemetry config failed: ${reason}`)

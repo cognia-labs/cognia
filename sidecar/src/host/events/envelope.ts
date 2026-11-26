@@ -1,13 +1,15 @@
 import type { AgentEventEnvelope } from "../../shared/wire/outbound.ts"
+import type { TurnRef } from "../sessions/types.ts"
 import type { CanonicalEvent, SdkMappingState } from "./canonical/index.ts"
 export interface EnvelopeParams {
   sessionId: string
+  /** Identity of the first turn; a `turnRef` carrying `identity` overrides it per turn. */
   runId: string
   attemptId: string
   parentRunId?: string
   hostRef: string
   runtime?: string
-  turnRef?: { id?: string }
+  turnRef?: TurnRef
   expectStructuredOutput?: boolean
   emit: (message: { type: string; [key: string]: unknown }) => void
 }
@@ -106,6 +108,12 @@ export function canonicalEventFromWireMessage(msg: unknown, state?: SdkMappingSt
  * every message flows through unchanged, and messages with a canonical
  * projection ALSO emit `{ type: "agent_event", envelope }`.
  *
+ * The run, turn and attempt are read from `turnRef` at each event, because a
+ * retained loop serves several sends and each brings its own identity. The
+ * sequence restarts at 0 whenever the (turn, attempt) changes: consumers order
+ * envelopes per session/turn/attempt (`createEnvelopeOrderTracker`), so a
+ * second turn that continued the first one's count read as a gap.
+ *
  * @param {{
  *   sessionId: string,
  *   runId: string,
@@ -113,24 +121,15 @@ export function canonicalEventFromWireMessage(msg: unknown, state?: SdkMappingSt
  *   parentRunId?: string,
  *   hostRef: string,
  *   runtime: string,
- *   turnRef?: { id?: string },
+ *   turnRef?: TurnRef,
  *   expectStructuredOutput?: boolean,
  *   emit: (msg: any) => void,
  * }} params
  */
 export function createEnvelopeEmitter(params: EnvelopeParams) {
   let sequence = 0
-  const {
-    sessionId,
-    runId,
-    attemptId,
-    parentRunId,
-    hostRef,
-    runtime,
-    turnRef,
-    expectStructuredOutput,
-    emit,
-  } = params
+  let scope: string | undefined
+  const { sessionId, hostRef, runtime, turnRef, expectStructuredOutput, emit } = params
   // Per-attempt, because both flags are properties of THIS attempt's options,
   // not of the process: whether partials stream, and whether a json_schema was
   // requested. The Claude rail rebuilds the session per send, so an attempt is
@@ -140,14 +139,24 @@ export function createEnvelopeEmitter(params: EnvelopeParams) {
   return function emitWithEnvelope(msg: { type: string; [key: string]: unknown }) {
     emit(msg)
     for (const event of canonicalEventsFromWireMessage(msg, sdkState)) {
-      const turnId = turnRef?.id ?? msg?.turnId ?? "turn-unbound"
+      const turnId = String(turnRef?.id ?? msg?.turnId ?? "turn-unbound")
+      const identity = turnRef?.identity
+      // The same defaults `envelopeEmitterParams` applies to the first send.
+      const runId = identity ? identity.runId || sessionId : params.runId
+      const attemptId = identity ? (identity.attemptId ?? "a1") : params.attemptId
+      const parentRunId = identity ? identity.parentRunId : params.parentRunId
+      const eventScope = `${turnId}\u001f${attemptId}`
+      if (eventScope !== scope) {
+        scope = eventScope
+        sequence = 0
+      }
       const envelope: AgentEventEnvelope = {
         schemaVersion: 1,
         eventId: `${sessionId}:${turnId}:${attemptId}:${sequence}`,
         sequence,
         sessionId,
         runId,
-        turnId: String(turnId),
+        turnId,
         attemptId,
         ...(parentRunId ? { parentRunId } : {}),
         hostRef,
