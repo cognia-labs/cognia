@@ -90,7 +90,20 @@ export interface EndSpanInput {
   metadata?: Record<string, unknown>
   /** Override end time (defaults to `Date.now()`). Useful when replaying. */
   endTime?: number
+  /**
+   * Settle the span as `incomplete`: the work stopped being observed without
+   * an outcome — its turn ended, was cancelled or lost its process before a
+   * result came back. Pair it with a `finishReasons` entry naming why. An
+   * `errorType` still wins: a failure is a failure, not an unknown.
+   */
+  status?: "incomplete"
 }
+
+/** What `annotateSpan` may record on a span that is still running. */
+export type AnnotateSpanInput = Pick<
+  EndSpanInput,
+  "usage" | "costUsdEstimate" | "responseModel" | "metadata"
+>
 
 /** Span writer — receives one finished `AgentTraceSpan` per `endSpan` call. */
 export type AgentTraceWriter = (span: AgentTraceSpan) => void
@@ -110,6 +123,64 @@ let nowSource: () => number = () => Date.now()
 
 const DEFAULT_STALE_SPAN_MAX_AGE_MS = 30 * 60_000
 
+/**
+ * Liveness per trace: how many of its spans are still open and the last time
+ * any of them showed progress (a start, an event, a child finishing, an
+ * annotation). The reaper judges a span by its trace's last activity, not by
+ * its own start: a turn that has been running for an hour but finished a tool
+ * call a second ago is alive, and so is the long tool call inside it.
+ */
+interface TraceLiveness {
+  open: number
+  lastActivity: number
+}
+const traceLiveness = new Map<string, TraceLiveness>()
+
+/**
+ * Spans the reaper settled as `incomplete`, kept so their authoritative
+ * terminal can still land when the work turns out to have been alive (an
+ * approval answered after the window, a provider that stalled and recovered).
+ * Bounded; the oldest entries go first.
+ */
+const reapedSpans = new Map<string, AgentTraceSpan>()
+const MAX_REAPED_SPANS = 512
+
+function noteTraceActivity(traceId: string, at = nowMs()): void {
+  const liveness = traceLiveness.get(traceId)
+  if (liveness && at > liveness.lastActivity) liveness.lastActivity = at
+}
+
+function openInTrace(traceId: string, at: number): void {
+  const liveness = traceLiveness.get(traceId)
+  if (liveness) {
+    liveness.open += 1
+    if (at > liveness.lastActivity) liveness.lastActivity = at
+  } else {
+    traceLiveness.set(traceId, { open: 1, lastActivity: at })
+  }
+}
+
+function closeInTrace(traceId: string): void {
+  const liveness = traceLiveness.get(traceId)
+  if (!liveness) return
+  liveness.open -= 1
+  if (liveness.open <= 0) traceLiveness.delete(traceId)
+}
+
+function lastActivityOf(span: AgentTraceSpan): number {
+  return traceLiveness.get(span.traceId)?.lastActivity ?? span.startTime
+}
+
+function rememberReaped(span: AgentTraceSpan): void {
+  reapedSpans.delete(span.spanId)
+  reapedSpans.set(span.spanId, span)
+  while (reapedSpans.size > MAX_REAPED_SPANS) {
+    const oldest = reapedSpans.keys().next()
+    if (oldest.done) break
+    reapedSpans.delete(oldest.value)
+  }
+}
+
 /** Register the span sink. Called from `lib/logging/bootstrap.ts`. */
 export function setAgentTraceWriter(fn: AgentTraceWriter | null): void {
   writer = fn
@@ -125,7 +196,7 @@ function armStaleTimer(): void {
   if (staleTimer !== null) clearTimeout(staleTimer)
   staleTimer = null
   if (activeSpans.size === 0) return
-  const oldest = Math.min(...Array.from(activeSpans.values(), (span) => span.startTime))
+  const oldest = Math.min(...Array.from(activeSpans.values(), lastActivityOf))
   staleTimer = setTimeout(
     () => {
       staleTimer = null
@@ -191,30 +262,37 @@ export function generateSpanId(): string {
  *
  * They are now emitted with `status: "incomplete"` and no `endTime`, so the
  * waterfall can render them as unfinished rather than losing them. The writer
- * is invoked exactly once per span, and failures are swallowed for the same
- * reason as in `endSpan`.
+ * is invoked once per reap, and failures are swallowed for the same reason as
+ * in `endSpan`.
+ *
+ * Staleness is measured from the span's trace's last activity, not from the
+ * span's start: a long run that keeps reporting progress is not abandoned. A
+ * reaped span's real terminal can still arrive later through `endSpan`, which
+ * then writes the authoritative row over the `incomplete` one.
  */
 export function reapStaleSpans(maxAgeMs = DEFAULT_STALE_SPAN_MAX_AGE_MS): number {
   const maxAge =
     Number.isFinite(maxAgeMs) && maxAgeMs >= 0 ? maxAgeMs : DEFAULT_STALE_SPAN_MAX_AGE_MS
   const now = nowMs()
-  let removed = 0
-  for (const [spanId, span] of activeSpans) {
-    if (now - span.startTime > maxAge) {
-      activeSpans.delete(spanId)
-      removed += 1
-      span.status = "incomplete"
-      if (writer) {
-        try {
-          writer(span)
-        } catch {
-          // Never let an unwired transport break the reaper.
-        }
+  const stale: AgentTraceSpan[] = []
+  for (const span of activeSpans.values()) {
+    if (now - lastActivityOf(span) > maxAge) stale.push(span)
+  }
+  for (const span of stale) {
+    activeSpans.delete(span.spanId)
+    closeInTrace(span.traceId)
+    span.status = "incomplete"
+    rememberReaped(span)
+    if (writer) {
+      try {
+        writer({ ...span, events: span.events ? [...span.events] : undefined })
+      } catch {
+        // Never let an unwired transport break the reaper.
       }
     }
   }
   armStaleTimer()
-  return removed
+  return stale.length
 }
 
 /** Begin a new span. The caller is expected to call `endSpan(spanId, ...)`
@@ -251,6 +329,8 @@ export function startSpan(input: StartSpanInput): SpanHandle {
     metadata: input.metadata,
   }
   activeSpans.set(spanId, span)
+  reapedSpans.delete(spanId)
+  openInTrace(traceId, span.startTime)
   armStaleTimer()
   try {
     pendingWriter?.({ ...span, metadata: span.metadata ? { ...span.metadata } : undefined })
@@ -267,14 +347,53 @@ export function recordEvent(spanId: string, event: SpanEvent): boolean {
   if (!span) return false
   if (!span.events) span.events = []
   span.events.push(event)
+  noteTraceActivity(span.traceId)
+  armStaleTimer()
   return true
 }
 
-/** Finish a span. Idempotent on `spanId` — repeated calls are dropped. */
-export function endSpan(spanId: string, input: EndSpanInput = {}): AgentTraceSpan | null {
+/**
+ * Record what is already known about a span that is still running — the
+ * usage and cost a result frame reported before the turn's terminal decides
+ * its status — and count it as progress. Returns whether the span was live.
+ */
+export function annotateSpan(spanId: string, input: AnnotateSpanInput): boolean {
   const span = activeSpans.get(spanId)
-  if (!span) return null
-  activeSpans.delete(spanId)
+  if (!span) return false
+  if (input.usage) span.usage = input.usage
+  if (typeof input.costUsdEstimate === "number") span.costUsdEstimate = input.costUsdEstimate
+  if (input.responseModel) span.responseModel = input.responseModel
+  if (input.metadata) span.metadata = { ...(span.metadata ?? {}), ...input.metadata }
+  noteTraceActivity(span.traceId)
+  armStaleTimer()
+  return true
+}
+
+/**
+ * Finish a span. Idempotent on `spanId` — repeated calls are dropped.
+ *
+ * A span the reaper already settled as `incomplete` is the one exception: its
+ * real terminal is authoritative, so it is written once more, over the
+ * `incomplete` row (same id), marked `settledAfterReap`.
+ */
+export function endSpan(spanId: string, input: EndSpanInput = {}): AgentTraceSpan | null {
+  const active = activeSpans.get(spanId)
+  const reaped = active ? undefined : reapedSpans.get(spanId)
+  if (!active && !reaped) return null
+  let span: AgentTraceSpan
+  if (active) {
+    span = active
+    activeSpans.delete(spanId)
+    closeInTrace(span.traceId)
+    noteTraceActivity(span.traceId)
+  } else {
+    reapedSpans.delete(spanId)
+    span = {
+      ...reaped!,
+      events: reaped!.events ? [...reaped!.events] : undefined,
+      metadata: { ...(reaped!.metadata ?? {}), settledAfterReap: true },
+    }
+  }
   armStaleTimer()
 
   const endTime = input.endTime ?? nowMs()
@@ -291,8 +410,9 @@ export function endSpan(spanId: string, input: EndSpanInput = {}): AgentTraceSpa
   if (input.outputPreview) span.outputPreview = input.outputPreview
   if (input.metadata) span.metadata = { ...(span.metadata ?? {}), ...input.metadata }
 
-  // Settle the lifecycle state the span was created `pending` in.
-  span.status = span.errorType ? "error" : "ok"
+  // Settle the lifecycle state the span was created `pending` in. An explicit
+  // `incomplete` says the work ended unobserved; a recorded error still wins.
+  span.status = span.errorType ? "error" : input.status === "incomplete" ? "incomplete" : "ok"
 
   if (writer) {
     try {
@@ -345,6 +465,8 @@ export function emitFinishedSpan(span: Partial<AgentTraceSpan>): AgentTraceSpan 
     // through `pending`.
     status: span.status ?? (span.errorType ? "error" : "ok"),
   }
+  // A finished child (a repatriated sidecar span) is progress for its trace.
+  noteTraceActivity(traceId)
   if (writer) {
     try {
       writer(finished)
@@ -358,6 +480,8 @@ export function emitFinishedSpan(span: Partial<AgentTraceSpan>): AgentTraceSpan 
 /** Test-only: drain in-progress spans and reset the writer. */
 export function __resetAgentTraceEmitterForTesting(): void {
   activeSpans.clear()
+  traceLiveness.clear()
+  reapedSpans.clear()
   writer = null
   pendingWriter = null
   if (staleTimer !== null) clearTimeout(staleTimer)

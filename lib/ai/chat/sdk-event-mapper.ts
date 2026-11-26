@@ -163,8 +163,46 @@ export interface SdkEventMapper {
   handle(event: unknown): SDKMessage[]
   /** Emit the canonical full `assistant` snapshot sealing the streamed deltas. */
   sealAssistant(): SDKMessage[]
-  /** Emit the trailing `result` SDKMessage once the stream completes cleanly. */
-  finish(info?: { totalCostUsd?: number; usage?: AiSdkUsage }): SDKMessage[]
+  /** Emit the trailing `result` SDKMessage once the stream completes (or is stopped). */
+  finish(info?: SdkResultInfo): SDKMessage[]
+}
+
+/** The provider and model that actually answered a routed turn. */
+export interface ServedRoute {
+  providerId: string
+  modelId: string
+}
+
+export interface SdkResultInfo {
+  totalCostUsd?: number
+  usage?: AiSdkUsage
+  /**
+   * Set when the stream did not end on its own: a Stop is `aborted_streaming`,
+   * which `classifyTurnResult` reads as unfinished, never as a finished answer.
+   */
+  terminalReason?: string
+  /** Who served the turn, when the caller routed it (`servedRouteOfResult`). */
+  servedBy?: ServedRoute
+}
+
+/**
+ * Result-frame field naming the provider and model that served the turn. A
+ * Cognia extension of the SDK frame: the turn's `SendOptions` name the
+ * PREFERRED provider, and a routed engine that fell back to another candidate
+ * would otherwise have its usage, cost and provider health booked against the
+ * one that failed.
+ */
+export const SERVED_ROUTE_RESULT_FIELD = "served_by"
+
+/** The served route a `result` frame names, or `undefined`. */
+export function servedRouteOfResult(result: unknown): ServedRoute | undefined {
+  if (!result || typeof result !== "object") return undefined
+  const served = (result as Record<string, unknown>)[SERVED_ROUTE_RESULT_FIELD]
+  if (!served || typeof served !== "object") return undefined
+  const { provider_id: providerId, model_id: modelId } = served as Record<string, unknown>
+  if (typeof providerId !== "string" || !providerId) return undefined
+  if (typeof modelId !== "string" || !modelId) return undefined
+  return { providerId, modelId }
 }
 
 /**
@@ -920,12 +958,17 @@ export function createSdkEventMapper(ctx: SdkEventMapperContext): SdkEventMapper
       }
     },
 
-    finish(info?: { totalCostUsd?: number; usage?: AiSdkUsage }): SDKMessage[] {
+    finish(info?: SdkResultInfo): SDKMessage[] {
       const out: SDKMessage[] = []
       emitInitIfNeeded(out)
       const usage: AiSdkUsage = info?.usage ?? lastUsage ?? {}
       const steps = Math.max(startedSteps, finishedSteps, 1)
+      // A stopped stream ends on its terminal reason alone: whatever finish
+      // reason the last step left behind says nothing about a turn the caller
+      // cut short.
+      const stopped = Boolean(info?.terminalReason)
       const budgetExhausted =
+        !stopped &&
         ctx.maxSteps !== undefined &&
         steps >= ctx.maxSteps &&
         (lastStepFinishReason ?? lastFinishReason) === "tool-calls"
@@ -935,7 +978,8 @@ export function createSdkEventMapper(ctx: SdkEventMapperContext): SdkEventMapper
       // committed output) is reported as a failed turn.
       const incomplete =
         budgetExhausted ||
-        (lastFinishReason !== undefined &&
+        (!stopped &&
+          lastFinishReason !== undefined &&
           !["stop", "tool-calls", "length", "content-filter"].includes(lastFinishReason))
       const result = {
         type: "result",
@@ -948,6 +992,15 @@ export function createSdkEventMapper(ctx: SdkEventMapperContext): SdkEventMapper
         is_error: incomplete,
         stop_reason: stopReason(),
         ...(lastFinishReason ? { finish_reason: lastFinishReason } : {}),
+        ...(info?.terminalReason ? { terminal_reason: info.terminalReason } : {}),
+        ...(info?.servedBy
+          ? {
+              [SERVED_ROUTE_RESULT_FIELD]: {
+                provider_id: info.servedBy.providerId,
+                model_id: info.servedBy.modelId,
+              },
+            }
+          : {}),
         duration_ms: Date.now() - startedAt,
         duration_api_ms: Date.now() - startedAt,
         num_turns: steps,

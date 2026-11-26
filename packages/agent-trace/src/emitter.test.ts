@@ -2,6 +2,7 @@ import type { AgentTraceSpan } from "./types"
 import {
   __getActiveSpanForTesting,
   __resetAgentTraceEmitterForTesting,
+  annotateSpan,
   emitFinishedSpan,
   endSpan,
   generateHexId,
@@ -578,6 +579,76 @@ describe("span lifecycle status and identity (ADR-0130)", () => {
     startSpan(base)
     now = 1_000 + 60_000
     expect(() => reapStaleSpans(1_000)).not.toThrow()
+  })
+
+  it("keeps a long run alive while it reports progress (A08)", () => {
+    // The reaper used to compare only the start time: an agent that had just
+    // reported progress was written `incomplete` at 30 minutes, and its real
+    // end then returned null.
+    const written: AgentTraceSpan[] = []
+    setAgentTraceWriter((span) => written.push(span))
+    let now = 0
+    __setAgentTraceNowForTesting(() => now)
+    const { spanId } = startSpan(base)
+    now = 30 * 60_000 - 1
+    expect(recordEvent(spanId, { name: "progress", at: now })).toBe(true)
+    now = 30 * 60_000 + 2
+    expect(reapStaleSpans()).toBe(0)
+    now = 50 * 60_000
+    const ended = endSpan(spanId)
+    expect(ended?.status).toBe("ok")
+    expect(written.map((span) => span.status)).toEqual(["ok"])
+  })
+
+  it("counts a child's start and end as progress for the whole trace", () => {
+    let now = 0
+    __setAgentTraceNowForTesting(() => now)
+    const root = startSpan(base)
+    now = 25 * 60_000
+    const child = startSpan({ ...base, traceId: root.traceId, parentSpanId: root.spanId })
+    now = 40 * 60_000
+    endSpan(child.spanId)
+    now = 60 * 60_000
+    expect(reapStaleSpans()).toBe(0)
+    expect(__getActiveSpanForTesting(root.spanId)?.status).toBe("pending")
+  })
+
+  it("writes a reaped span's authoritative terminal over its incomplete row", () => {
+    const written: AgentTraceSpan[] = []
+    setAgentTraceWriter((span) => written.push(span))
+    let now = 1_000
+    __setAgentTraceNowForTesting(() => now)
+    const { spanId } = startSpan(base)
+    now += 31 * 60_000
+    expect(reapStaleSpans()).toBe(1)
+    now += 5_000
+    const late = endSpan(spanId, { errorType: "provider_error" })
+    expect(late).toMatchObject({ spanId, status: "error", endTime: now })
+    expect(late?.metadata?.settledAfterReap).toBe(true)
+    expect(written.map((span) => span.status)).toEqual(["incomplete", "error"])
+    // The first write is not mutated by the late terminal.
+    expect(written[0]!.endTime).toBeUndefined()
+    // Still idempotent afterwards.
+    expect(endSpan(spanId)).toBeNull()
+  })
+
+  it("settles an explicit incomplete end, but an error still wins", () => {
+    const a = startSpan(base)
+    expect(
+      endSpan(a.spanId, { status: "incomplete", finishReasons: ["turn_ended"] })
+    ).toMatchObject({ status: "incomplete", finishReasons: ["turn_ended"] })
+    const b = startSpan(base)
+    expect(endSpan(b.spanId, { status: "incomplete", errorType: "boom" })?.status).toBe("error")
+  })
+
+  it("annotates a running span without settling it", () => {
+    const { spanId } = startSpan(base)
+    const usage = { inputTokens: 3, outputTokens: 4, cacheCreationTokens: 0, cacheReadTokens: 0 }
+    expect(annotateSpan(spanId, { usage, costUsdEstimate: 0.5, responseModel: "m" })).toBe(true)
+    expect(__getActiveSpanForTesting(spanId)).toMatchObject({ status: "pending", usage })
+    const ended = endSpan(spanId, { errorType: "turn_error" })
+    expect(ended).toMatchObject({ usage, costUsdEstimate: 0.5, responseModel: "m" })
+    expect(annotateSpan(spanId, { usage })).toBe(false)
   })
 
   it("marks a one-shot finished span ok or error without passing through pending", () => {

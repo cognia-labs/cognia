@@ -97,6 +97,35 @@ describe("invokeMcpTool", () => {
     expect(close).toHaveBeenCalledTimes(1)
   })
 
+  it("records a tool that answered isError as a failed span, not a success (F03)", async () => {
+    const { __resetAgentTraceEmitterForTesting, setAgentTraceWriter } =
+      await import("@cognia/agent-trace/emitter")
+    __resetAgentTraceEmitterForTesting()
+    const spans: Array<{ status?: string; errorType?: string; errorMessage?: string }> = []
+    setAgentTraceWriter((span) => spans.push(span))
+    try {
+      const open = (async () => ({
+        client: {
+          callTool: async () => ({
+            content: [{ type: "text", text: "private tool output" }],
+            isError: true,
+          }),
+        } as never,
+        transport: {},
+        close: async () => undefined,
+      })) as unknown as InvokeMcpToolDeps["open"]
+      await invokeMcpTool(
+        { serverId: "mcp_s", toolName: "do" },
+        { getServer: async () => srv("stdio", { command: "x" }), open }
+      )
+      expect(spans).toHaveLength(1)
+      expect(spans[0]).toMatchObject({ status: "error", errorType: "tool_error" })
+      expect(spans[0].errorMessage).toBeUndefined()
+    } finally {
+      __resetAgentTraceEmitterForTesting()
+    }
+  })
+
   it("closes the transport even when the tool call throws", async () => {
     const close = jest.fn(async () => undefined)
     const open = (async () => ({

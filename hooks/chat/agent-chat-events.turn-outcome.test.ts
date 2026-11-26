@@ -1,6 +1,13 @@
 /** @jest-environment jsdom */
 import "fake-indexeddb/auto"
 import type { ClaudeEvent } from "@cognia/agent-config-types"
+import {
+  __resetAgentTraceEmitterForTesting,
+  isAgentTraceSpanActive,
+  setAgentTraceWriter,
+  startSpan,
+  type AgentTraceSpan,
+} from "@cognia/agent-trace"
 import type { AgentPlan } from "@/types/agent/plan"
 import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
 import { handleEvent } from "@/hooks/chat/agent-chat-events"
@@ -74,6 +81,15 @@ jest.mock("@/lib/execution/direct-chat-run", () => ({
   projectDirectChatSdkMessage: async () => {},
 }))
 jest.mock("@/lib/claude/routing-fallback", () => ({ attemptRoutingFallback: async () => false }))
+const mockProviderOutcome = jest.fn()
+jest.mock("@/lib/claude/provider-telemetry", () => ({
+  recordProviderOutcome: (...args: unknown[]) => mockProviderOutcome(...args),
+}))
+const mockResultUsage = jest.fn(async (..._args: unknown[]) => {})
+jest.mock("@/lib/db/session-usage", () => ({
+  ...jest.requireActual("@/lib/db/session-usage"),
+  recordResultUsage: (...args: unknown[]) => mockResultUsage(...args),
+}))
 
 const sessionId = "turn-outcome-session"
 const turnId = "turn-outcome-turn"
@@ -228,6 +244,133 @@ it("a Stop settles the turn as cancelled", async () => {
   } finally {
     registry.clear()
   }
+})
+
+/** Open a turn root the way `send` does and cache its ids on the last send. */
+function openTracedTurn(options: Record<string, unknown> = {}) {
+  const spans: AgentTraceSpan[] = []
+  setAgentTraceWriter((span) => spans.push(span))
+  const root = startSpan({
+    operationName: "invoke_agent",
+    providerName: "anthropic",
+    sessionId,
+    surface: "chat",
+  })
+  useChatStore.getState().setLastSend(sessionId, {
+    content: "Check all rows",
+    options: { turnId, traceId: root.traceId, spanId: root.spanId, ...options },
+    attemptIndex: 0,
+  })
+  return { spans, root }
+}
+
+describe("trace settlement", () => {
+  afterEach(() => __resetAgentTraceEmitterForTesting())
+
+  it("a step ceiling ends its trace root as an error that keeps the usage (F03)", async () => {
+    const { handle, registry } = setup()
+    const { spans, root } = openTracedTurn()
+    const capped = {
+      type: "result",
+      subtype: "error_max_turns",
+      is_error: true,
+      usage: { input_tokens: 5, output_tokens: 7 },
+    }
+    try {
+      await handle({ type: "event", sessionId, turnId, event: capped } as unknown as ClaudeEvent)
+      // The result frame no longer ends the root as a success first.
+      expect(spans.find((span) => span.spanId === root.spanId)).toBeUndefined()
+      await handle({
+        type: "session_ended",
+        sessionId,
+        turnId,
+        result: capped,
+      } as unknown as ClaudeEvent)
+      const ended = spans.find((span) => span.spanId === root.spanId)
+      expect(ended).toMatchObject({ status: "error", finishReasons: ["error_max_turns"] })
+      expect(ended?.usage).toMatchObject({ inputTokens: 5, outputTokens: 7 })
+    } finally {
+      registry.clear()
+    }
+  })
+
+  it("a Stop closes the turn's unanswered tool call with the stop, not later as pending (F04)", async () => {
+    const { handle, registry } = setup()
+    const { spans, root } = openTracedTurn()
+    try {
+      await handle({
+        type: "event",
+        sessionId,
+        turnId,
+        event: {
+          type: "assistant",
+          message: { content: [{ type: "tool_use", id: "toolu_cut", name: "Read" }] },
+        },
+      } as unknown as ClaudeEvent)
+      await handle({ type: "session_ended", sessionId, turnId, interrupted: true } as ClaudeEvent)
+      const tool = spans.find((span) => span.toolName === "Read")
+      expect(tool).toMatchObject({ status: "incomplete", finishReasons: ["interrupted"] })
+      expect(isAgentTraceSpanActive(tool!.spanId, root.traceId)).toBe(false)
+      expect(spans.find((span) => span.spanId === root.spanId)?.finishReasons).toEqual([
+        "interrupted",
+      ])
+    } finally {
+      registry.clear()
+    }
+  })
+
+  it("books a served fallback's usage and success against the provider that answered (F05)", async () => {
+    const { handle, registry } = setup()
+    const { spans, root } = openTracedTurn({ provider: "anthropic", model: "claude-x" })
+    try {
+      await handle({
+        type: "event",
+        sessionId,
+        turnId,
+        event: {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          duration_ms: 12,
+          served_by: { provider_id: "openai", model_id: "gpt-5.6" },
+        },
+      } as unknown as ClaudeEvent)
+      expect(mockResultUsage).toHaveBeenCalledWith(
+        expect.objectContaining({ providerId: "openai", model: "gpt-5.6" })
+      )
+      expect(mockProviderOutcome).toHaveBeenCalledWith(
+        expect.objectContaining({ providerId: "openai", modelId: "gpt-5.6", ok: true })
+      )
+      expect(spans.find((span) => span.spanId === root.spanId)).toMatchObject({
+        status: "ok",
+        responseModel: "gpt-5.6",
+        metadata: { servedProviderId: "openai", preferredProviderId: "anthropic" },
+      })
+    } finally {
+      registry.clear()
+    }
+  })
+
+  it("a stopped result is not a provider success sample", async () => {
+    const { handle, registry } = setup()
+    openTracedTurn({ provider: "anthropic", model: "claude-x" })
+    try {
+      await handle({
+        type: "event",
+        sessionId,
+        turnId,
+        event: {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          terminal_reason: "aborted_streaming",
+        },
+      } as unknown as ClaudeEvent)
+      expect(mockProviderOutcome).not.toHaveBeenCalled()
+    } finally {
+      registry.clear()
+    }
+  })
 })
 
 it("a finished turn still completes the plan step and fires the success hooks", async () => {

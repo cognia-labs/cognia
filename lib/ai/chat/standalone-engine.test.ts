@@ -57,6 +57,19 @@ jest.mock("@/lib/ai/finish-reason-retry", () => ({
   // Real classification; zeroed delay so retry tests don't wait on backoff.
   finishRetryDelayMs: jest.fn(() => 0),
 }))
+const mockRecordProviderOutcome = jest.fn()
+jest.mock("@/lib/claude/provider-telemetry", () => ({
+  recordProviderOutcome: (...args: unknown[]) => mockRecordProviderOutcome(...args),
+}))
+
+/** A turn that ran to its end: its `session_ended` carries the `result`. */
+const CLEAN_END = {
+  type: "session_ended",
+  sessionId: "s1",
+  result: expect.objectContaining({ type: "result" }),
+}
+/** A Stop: the end says so, so the renderer settles the turn as cancelled. */
+const STOPPED_END = { type: "session_ended", sessionId: "s1", interrupted: true }
 let mockPiiSafe = true
 let mockPiiPrivateToken: string | undefined
 let mockPiiResults: boolean[] = []
@@ -369,7 +382,7 @@ describe("runStandaloneTurn", () => {
     })
     await promise
     expect(mockResolve).toHaveBeenCalledTimes(1)
-    expect(events.at(-1)).toEqual({ type: "session_ended", sessionId: "s1" })
+    expect(events.at(-1)).toEqual(CLEAN_END)
   })
 
   it("waits for each event consumer before emitting the terminal event", async () => {
@@ -406,7 +419,7 @@ describe("runStandaloneTurn", () => {
 
     releaseFirstEvent?.()
     await promise
-    expect(events.at(-1)).toEqual({ type: "session_ended", sessionId: "s1" })
+    expect(events.at(-1)).toEqual(CLEAN_END)
   })
 
   it("streams assistant snapshots, a result envelope, then a clean session_ended", async () => {
@@ -424,7 +437,7 @@ describe("runStandaloneTurn", () => {
     expect(eventEnvelopes.some((e) => e.event.type === "assistant")).toBe(true)
     expect(eventEnvelopes.some((e) => e.event.type === "result")).toBe(true)
     const last = events.at(-1)!
-    expect(last).toEqual({ type: "session_ended", sessionId: "s1" })
+    expect(last).toEqual(CLEAN_END)
   })
 
   it("emits session_ended.error when no provider is configured", async () => {
@@ -565,7 +578,81 @@ describe("runStandaloneTurn", () => {
 
     expect(mockResolve.mock.calls.map((call) => call[1])).toEqual(["anthropic", "openai"])
     expect(impl).toHaveBeenCalledTimes(2)
-    expect(events.at(-1)).toEqual({ type: "session_ended", sessionId: "s1" })
+    expect(events.at(-1)).toEqual(CLEAN_END)
+  })
+
+  it("books a fallback's failure and its success against the candidates that ran (F05)", async () => {
+    mockRecordProviderOutcome.mockClear()
+    mockResolve.mockImplementation((_settings, providerId) => ({
+      ...resolved,
+      providerId: providerId ?? "anthropic",
+      protocol: providerId === "openai" ? ("openai" as const) : ("anthropic" as const),
+    }))
+    const rateLimited = Object.assign(new Error("rate limited"), { statusCode: 429 })
+    const impl = jest
+      .fn()
+      .mockImplementationOnce(() => {
+        throw rateLimited
+      })
+      .mockImplementationOnce(fakeStream([{ type: "text-delta", text: "fallback" }]))
+
+    const { events, promise } = run({
+      sendOptions: {
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        routingPlan: routingPlan(),
+        traceId: "a".repeat(32),
+        spanId: "b".repeat(16),
+      } as SendOptions,
+      streamTextImpl: impl as never,
+    })
+    await promise
+
+    // The first candidate's failure is recorded against it, with its own status.
+    expect(mockRecordProviderOutcome).toHaveBeenCalledTimes(1)
+    expect(mockRecordProviderOutcome.mock.calls[0]![0]).toMatchObject({
+      providerId: "anthropic",
+      modelId: "claude-sonnet-4-6",
+      ok: false,
+      httpStatus: 429,
+      sessionId: "s1",
+      traceId: "a".repeat(32),
+      parentSpanId: "b".repeat(16),
+    })
+    // The result names who actually served the turn.
+    const result = events
+      .filter((e) => e.type === "event")
+      .map((e) => (e as { event: Record<string, unknown> }).event)
+      .find((e) => e.type === "result")
+    expect(result?.served_by).toEqual({ provider_id: "openai", model_id: "gpt-5.6" })
+  })
+
+  it("ends a Stop mid-stream as a stop, never as a finished answer (F03)", async () => {
+    const abort = new AbortController()
+    const events: ClaudeEvent[] = []
+    await runStandaloneTurn({
+      sessionId: "s1",
+      messages: [],
+      sendOptions: {} as SendOptions,
+      emit: (event) => {
+        events.push(event)
+        if (JSON.stringify(event).includes("half")) abort.abort()
+      },
+      signal: abort.signal,
+      streamTextImpl: fakeStream([
+        { type: "text-delta", text: "half" },
+        { type: "text-delta", text: " more" },
+      ]),
+    })
+    const result = events
+      .filter((e) => e.type === "event")
+      .map((e) => (e as { event: Record<string, unknown> }).event)
+      .find((e) => e.type === "result")
+    // The partial spend is still reported, as a stop the classifier reads as
+    // unfinished.
+    expect(result).toMatchObject({ terminal_reason: "aborted_streaming", is_error: false })
+    expect(events.at(-1)).toEqual(STOPPED_END)
+    expect(mockRecordProviderOutcome).not.toHaveBeenCalled()
   })
 
   it("fails closed before resending private history to a fallback provider", async () => {
@@ -645,7 +732,7 @@ describe("runStandaloneTurn", () => {
         throw err
       }) as never,
     })
-    expect(events.at(-1)).toEqual({ type: "session_ended", sessionId: "s1" })
+    expect(events.at(-1)).toEqual(STOPPED_END)
     expect(events.some((e) => e.type === "session_ended" && "error" in e && e.error)).toBe(false)
   })
 
@@ -689,7 +776,7 @@ describe("runStandaloneTurn", () => {
       signal: new AbortController().signal,
     })
     expect(streamText).toHaveBeenCalled()
-    expect(events.at(-1)).toEqual({ type: "session_ended", sessionId: "s1" })
+    expect(events.at(-1)).toEqual(CLEAN_END)
   })
 
   it("uses a default message when the unresolved reason is empty", async () => {
@@ -718,7 +805,7 @@ describe("runStandaloneTurn", () => {
       (e) => e.type === "event" && (e as { event?: { type?: string } }).event?.type === "assistant"
     )
     expect(snapshots).toHaveLength(0)
-    expect(events.at(-1)).toEqual({ type: "session_ended", sessionId: "s1" })
+    expect(events.at(-1)).toEqual(STOPPED_END)
   })
 
   it("stringifies a non-Error thrown value in session_ended.error", async () => {
@@ -740,7 +827,7 @@ describe("runStandaloneTurn", () => {
     })) as never
     const { events, promise } = run({ streamTextImpl: stream })
     await promise
-    expect(events.at(-1)).toEqual({ type: "session_ended", sessionId: "s1" })
+    expect(events.at(-1)).toEqual(CLEAN_END)
   })
 
   // === Tool loop (BYOK parity) ============================================
@@ -880,7 +967,7 @@ describe("runStandaloneTurn", () => {
     await promise
     expect(impl).toHaveBeenCalled()
     expect(events.some((event) => event.type === "capability_error")).toBe(false)
-    expect(events.at(-1)).toEqual({ type: "session_ended", sessionId: "s1" })
+    expect(events.at(-1)).toEqual(CLEAN_END)
   })
 
   it("sanitizes tools a provider would reject without dropping them", async () => {
@@ -917,7 +1004,7 @@ describe("runStandaloneTurn", () => {
     expect(serialized).toContain("tool_use")
     expect(serialized).toContain("web_search")
     expect(serialized).toContain("tool_result")
-    expect(events.at(-1)).toEqual({ type: "session_ended", sessionId: "s1" })
+    expect(events.at(-1)).toEqual(CLEAN_END)
   })
 
   it("retries the same provider when the stream finishes on network_error with no output", async () => {
@@ -929,7 +1016,7 @@ describe("runStandaloneTurn", () => {
     await promise
 
     expect(impl).toHaveBeenCalledTimes(2)
-    expect(events.at(-1)).toEqual({ type: "session_ended", sessionId: "s1" })
+    expect(events.at(-1)).toEqual(CLEAN_END)
   })
 
   it("surfaces an error once same-provider finish retries are exhausted", async () => {
@@ -956,7 +1043,7 @@ describe("runStandaloneTurn", () => {
     await promise
 
     expect(impl).toHaveBeenCalledTimes(1)
-    expect(events.at(-1)).toEqual({ type: "session_ended", sessionId: "s1" })
+    expect(events.at(-1)).toEqual(CLEAN_END)
   })
 
   it("does not retry a definitive stop finish", async () => {
@@ -965,7 +1052,7 @@ describe("runStandaloneTurn", () => {
     await promise
 
     expect(impl).toHaveBeenCalledTimes(1)
-    expect(events.at(-1)).toEqual({ type: "session_ended", sessionId: "s1" })
+    expect(events.at(-1)).toEqual(CLEAN_END)
   })
 
   it("falls back to the next routing candidate after same-provider retries fail", async () => {
@@ -1085,7 +1172,7 @@ describe("runStandaloneTurn with the real AI SDK stream (webview runtime)", () =
         },
       })
       expect(calls).toBe(reason === "tool-calls" ? 8 : 1)
-      expect(events.at(-1)).toEqual({ type: "session_ended", sessionId: "s1" })
+      expect(events.at(-1)).toEqual(CLEAN_END)
       await drainRejectionReports()
     }
   )
@@ -1240,7 +1327,7 @@ describe("runStandaloneTurn with the real AI SDK stream (webview runtime)", () =
 
     expect(abort.signal.aborted).toBe(true)
     expect(JSON.stringify(events)).toContain("partial answer")
-    expect(events.at(-1)).toEqual({ type: "session_ended", sessionId: "s1" })
+    expect(events.at(-1)).toEqual(STOPPED_END)
   })
 })
 

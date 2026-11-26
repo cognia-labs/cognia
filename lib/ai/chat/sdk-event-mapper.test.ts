@@ -1,4 +1,9 @@
-import { createSdkEventMapper, shapeToolResultContent } from "./sdk-event-mapper"
+import { classifyTurnResult } from "@cognia/agent-config-types/turn-outcome"
+import {
+  createSdkEventMapper,
+  servedRouteOfResult,
+  shapeToolResultContent,
+} from "./sdk-event-mapper"
 import { applySdkEvent } from "@/lib/chat/sdk-message-adapter"
 import { convertToModelMessages, streamText } from "ai"
 import { completedStreamModel } from "@/lib/ai/webview-stream-fixtures"
@@ -142,6 +147,37 @@ describe("createSdkEventMapper", () => {
     expect(m.finish()).toContainEqual(
       expect.objectContaining({ subtype: "success", is_error: false, stop_reason: "refusal" })
     )
+  })
+
+  it("reports a stopped stream by its terminal reason, whatever the last step said (F03)", () => {
+    const m = createSdkEventMapper({ ...ctx, maxSteps: 1 })
+    m.handle({ type: "start-step" })
+    m.handle({ type: "finish-step", finishReason: "tool-calls" })
+    m.handle({ type: "finish", finishReason: "other" })
+    const result = (m.finish({ terminalReason: "aborted_streaming" }) as AnyMsg[]).find(
+      (msg) => msg.type === "result"
+    )
+    expect(result).toMatchObject({
+      subtype: "success",
+      is_error: false,
+      terminal_reason: "aborted_streaming",
+    })
+    // The shared classifier reads it as a stop, never as a finished answer.
+    expect(classifyTurnResult(result)).toEqual({ kind: "incomplete", reason: "aborted_streaming" })
+  })
+
+  it("names the route that served the turn only when the caller supplies one (F05)", () => {
+    const m = createSdkEventMapper(ctx)
+    const plain = (m.finish() as AnyMsg[]).find((msg) => msg.type === "result")
+    expect(servedRouteOfResult(plain)).toBeUndefined()
+    m.reset()
+    const served = (
+      m.finish({ servedBy: { providerId: "openai", modelId: "gpt-5.6" } }) as AnyMsg[]
+    ).find((msg) => msg.type === "result")
+    expect(served).toMatchObject({ served_by: { provider_id: "openai", model_id: "gpt-5.6" } })
+    expect(servedRouteOfResult(served)).toEqual({ providerId: "openai", modelId: "gpt-5.6" })
+    expect(servedRouteOfResult({ served_by: { provider_id: "", model_id: "x" } })).toBeUndefined()
+    expect(servedRouteOfResult(null)).toBeUndefined()
   })
 
   it.each(["error", "unknown", "other", "network_error"])(

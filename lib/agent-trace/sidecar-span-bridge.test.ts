@@ -93,6 +93,32 @@ describe("spanFromSidecarEvent", () => {
     })
   })
 
+  it("settles a span the sidecar marked unfinished as incomplete, not ok (F03)", () => {
+    const span = spanFromSidecarEvent(
+      event({
+        attributes: {
+          "gen_ai.request.model": "claude-opus-5",
+          "cognia.span.outcome": "incomplete",
+          "cognia.span.outcome_reason": "consumer_closed",
+        },
+      })
+    )
+    expect(span).toMatchObject({ status: "incomplete", finishReasons: ["consumer_closed"] })
+    // The outcome keys are the wire encoding of the status, not attributes.
+    expect(span?.metadata).toEqual({
+      origin: "sidecar",
+      spanName: "gen_ai.invoke_agent",
+      "gen_ai.request.model": "claude-opus-5",
+    })
+  })
+
+  it("settles a structured failure code as an error", () => {
+    expect(spanFromSidecarEvent(event({ errorType: "error_during_execution" }))).toMatchObject({
+      status: "error",
+      errorType: "error_during_execution",
+    })
+  })
+
   it("keeps the sidecar's attributes and marks the origin", () => {
     const span = spanFromSidecarEvent(event())
     expect(span?.metadata).toMatchObject({

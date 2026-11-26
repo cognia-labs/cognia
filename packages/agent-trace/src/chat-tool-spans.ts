@@ -15,7 +15,7 @@
  * hook's full mock surface.
  */
 
-import { endSpan, startSpan } from "./emitter"
+import { endSpan, isAgentTraceSpanActive, reapStaleSpans, startSpan } from "./emitter"
 
 export const TOOL_SPAN_SYSTEM_EVENTS = {
   TOOL_CALL_STARTED: "system:tool:started",
@@ -73,18 +73,18 @@ function codeRunCallOf(event: SdkMessageLike): CodeRunCallLike | null {
   }
 }
 
-const DEFAULT_STALE_TOOL_SPAN_MAX_AGE_MS = 30 * 60 * 1_000
-let nowSource: () => number = () => Date.now()
-
 interface PendingToolSpan {
   spanId: string
-  openedAt: number
+  traceId: string
 }
 
 /**
- * Span id of every tool call seen for a session, kept past `endSpan` so a
- * subagent frame arriving after its `Task` tool closed can still name its
- * parent. Bounded per session and dropped wholesale by `clearToolSpansForSession`.
+ * Span id of every tool call seen for a session's turn, kept past `endSpan` so
+ * a subagent frame arriving after its `Task` tool closed can still name its
+ * parent, and so a snapshot that replays an already-finished `tool_use` (the
+ * standalone mapper re-sends every completed call in each assistant snapshot)
+ * cannot open a second span for the same execution. Bounded per session and
+ * dropped wholesale by `clearToolSpansForSession`.
  */
 const toolSpanIdsBySession = new Map<string, Map<string, string>>()
 
@@ -96,9 +96,16 @@ const MAX_REMEMBERED_TOOL_SPANS = 500
  * `clearToolSpans`. */
 const pendingToolSpans = new Map<string, Map<string, PendingToolSpan>>()
 
-function nowMs(): number {
-  return nowSource()
-}
+/** Why a tool span was closed without its result (`finishReasons`). */
+export type UnfinishedToolReason =
+  /** The turn ended cleanly with this call still unanswered. */
+  | "turn_ended"
+  /** The turn failed. */
+  | "turn_failed"
+  /** The user stopped the turn (`TURN_INTERRUPTED_REASON`). */
+  | "interrupted"
+  /** The process running the turn exited. */
+  | "sidecar_exited"
 
 /**
  * Inspect one SDK event for tool blocks and emit / finalise the matching
@@ -185,12 +192,24 @@ function handleCodeRunCall(
   return closed ? mutated + 1 : mutated
 }
 
-/** Drop any open tool spans for a session. Called when the turn ends so
- * stale entries don't leak across sessions. Idempotent; safe to call when
- * nothing is open. */
-export function clearToolSpansForSession(sessionId: string): void {
+/**
+ * Close every tool span still open for a session's turn and forget the turn's
+ * tool calls. Called when the turn ends: a call whose result never came back
+ * ends now as `incomplete`, with `reason` (how the turn ended) as its finish
+ * reason, instead of staying `pending` until the reaper finds it half an hour
+ * later. Idempotent; safe to call when nothing is open.
+ */
+export function clearToolSpansForSession(
+  sessionId: string,
+  reason: UnfinishedToolReason = "turn_ended"
+): void {
+  const sessionMap = pendingToolSpans.get(sessionId)
   pendingToolSpans.delete(sessionId)
   toolSpanIdsBySession.delete(sessionId)
+  if (!sessionMap) return
+  for (const pending of sessionMap.values()) {
+    endSpan(pending.spanId, { status: "incomplete", finishReasons: [reason] })
+  }
 }
 
 /**
@@ -237,25 +256,29 @@ function rememberToolSpanId(sessionId: string, toolUseId: string, spanId: string
   }
 }
 
-/** Drop pending tool spans that never received a matching tool_result. These
- * can happen when the SDK resumes after an interrupted turn and does not
- * replay the result block for the old tool_use. */
-export function reapStaleToolSpans(maxAgeMs = DEFAULT_STALE_TOOL_SPAN_MAX_AGE_MS): number {
-  const now = nowMs()
-  const maxAge =
-    Number.isFinite(maxAgeMs) && maxAgeMs >= 0 ? maxAgeMs : DEFAULT_STALE_TOOL_SPAN_MAX_AGE_MS
+/**
+ * Forget pending tool calls whose span the emitter has already settled. These
+ * happen when the SDK resumes after an interrupted turn and never replays the
+ * result block for the old `tool_use`.
+ *
+ * Liveness is the emitter's call, not an age kept here: the emitter judges a
+ * span by its trace's last activity, so a tool that has run for forty minutes
+ * inside a turn that is still making progress stays pending and its result
+ * still closes it. An age measured from the tool's own start dropped exactly
+ * that call, and its late result then had nothing to close.
+ */
+export function reapStaleToolSpans(): number {
+  reapStaleSpans()
   let dropped = 0
-
   for (const [sessionId, sessionMap] of pendingToolSpans) {
     for (const [toolUseId, pending] of sessionMap) {
-      if (now - pending.openedAt > maxAge) {
+      if (!isAgentTraceSpanActive(pending.spanId, pending.traceId)) {
         sessionMap.delete(toolUseId)
         dropped += 1
       }
     }
     if (sessionMap.size === 0) pendingToolSpans.delete(sessionId)
   }
-
   return dropped
 }
 
@@ -263,18 +286,12 @@ export function reapStaleToolSpans(maxAgeMs = DEFAULT_STALE_TOOL_SPAN_MAX_AGE_MS
 export function __resetToolSpansForTesting(): void {
   pendingToolSpans.clear()
   toolSpanIdsBySession.clear()
-  nowSource = () => Date.now()
   toolSpanEventPublisher = null
 }
 
 /** Test-only: count of in-flight tool spans for one session. */
 export function __pendingToolSpanCountForTesting(sessionId: string): number {
   return pendingToolSpans.get(sessionId)?.size ?? 0
-}
-
-/** Test-only: inject a deterministic clock without global Date monkey-patching. */
-export function __setToolSpanNowForTesting(fn: (() => number) | null): void {
-  nowSource = fn ?? (() => Date.now())
 }
 
 interface ToolUseBlock {
@@ -309,9 +326,10 @@ function extractContentArray(event: SdkMessageLike): unknown[] | null {
   return content
 }
 
-/** Opens a new execute_tool span; returns null when the `tool_use_id` is
- * already pending (defensive against the SDK re-delivering an event during
- * resume — we treat it as a no-op rather than open a second span). */
+/** Opens a new execute_tool span; returns null when this turn has already seen
+ * the `tool_use_id` — pending or finished. The SDK re-delivers events during
+ * resume, and the standalone mapper re-sends every completed call in each
+ * later assistant snapshot; one execution is one span either way. */
 function openToolSpan(args: {
   sessionId: string
   traceId: string
@@ -321,6 +339,7 @@ function openToolSpan(args: {
 }): string | null {
   const sessionMap = pendingToolSpans.get(args.sessionId) ?? new Map<string, PendingToolSpan>()
   if (sessionMap.has(args.toolUseId)) return null
+  if (toolSpanIdsBySession.get(args.sessionId)?.has(args.toolUseId)) return null
 
   const handle = startSpan({
     operationName: "execute_tool",
@@ -332,7 +351,7 @@ function openToolSpan(args: {
     toolName: args.toolName,
     metadata: { toolUseId: args.toolUseId },
   })
-  sessionMap.set(args.toolUseId, { spanId: handle.spanId, openedAt: nowMs() })
+  sessionMap.set(args.toolUseId, { spanId: handle.spanId, traceId: handle.traceId })
   pendingToolSpans.set(args.sessionId, sessionMap)
   rememberToolSpanId(args.sessionId, args.toolUseId, handle.spanId)
   // Notify observability plugins of the per-tool start (ids + tool name only).

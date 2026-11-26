@@ -26,6 +26,13 @@ export interface SpanOutcome {
   /** Merged into the span's metadata at end time. */
   metadata?: Record<string, unknown>
   outputPreview?: string
+  /**
+   * A failure the operation REPORTED rather than threw — an MCP tool answering
+   * `isError: true`. Settles the span as an error; without it a resolved
+   * promise always read as success. A low-cardinality code, never the
+   * response text.
+   */
+  errorType?: string
 }
 
 /**
@@ -50,6 +57,7 @@ export async function instrumentSpan<T>(
     endSpan(spanId, {
       ...(outcome?.metadata ? { metadata: outcome.metadata } : {}),
       ...(outcome?.outputPreview ? { outputPreview: outcome.outputPreview } : {}),
+      ...(outcome?.errorType ? { errorType: outcome.errorType } : {}),
     })
     return result
   } catch (error) {

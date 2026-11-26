@@ -172,12 +172,15 @@ export async function invokeMcpTool(
         }
       },
       // A tool that answered with `isError` did not throw, so the span would
-      // otherwise read as a success.
+      // otherwise read as a success. Same code the chat rail gives a failed
+      // tool_result (`chat-tool-spans`); the content stays out — it is the
+      // tool's output.
       (result) => ({
         metadata: {
           isError: result.isError,
           contentBlocks: result.content.length,
         },
+        ...(result.isError ? { errorType: "tool_error" } : {}),
       })
     )
   } finally {

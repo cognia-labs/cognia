@@ -102,11 +102,12 @@ import { isTurnUsageClaimed } from "@/lib/usage/claimed-turn-usage"
 import { recordProviderOutcome } from "@/lib/claude/provider-telemetry"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
 import { useInFlightStore } from "@/stores/settings/in-flight-store"
-import { endSpan, recordEvent } from "@cognia/agent-trace/emitter"
+import { annotateSpan, endSpan, recordEvent } from "@cognia/agent-trace/emitter"
 import {
   clearToolSpansForSession,
   handleSdkEventForToolSpans,
 } from "@cognia/agent-trace/chat-tool-spans"
+import { servedRouteOfResult } from "@/lib/ai/chat/sdk-event-mapper"
 import { emitSystemBusEvent, SystemEvents } from "@/lib/plugin/messaging/message-bus"
 import { bumpUnread } from "@/lib/db/session-state"
 import {
@@ -577,7 +578,7 @@ export async function handleEvent(
         const terminalMessages = messagesMirrorRef.current.get(sid) ?? slice.messages
         useInFlightStore.getState().settle(sid)
         clearApprovalBackstops(sid)
-        clearToolSpansForSession(sid)
+        clearToolSpansForSession(sid, "sidecar_exited")
         // A dead sidecar can't emit `permission_interrupted`, so interrupt any
         // pending approval here — the same honest "interrupted" treatment.
         for (const approval of slice.pendingApprovals) {
@@ -674,10 +675,18 @@ export async function handleEvent(
       // Cancel any backstop deny still pending for a remote-routed approval
       // on this session (Remote Session Control).
       clearApprovalBackstops(evt.sessionId)
-      // Drop any open tool spans for this session — every tool_use should
-      // have already paired with its tool_result, but cleanup keeps the
-      // module-scope map from leaking entries when the SDK aborts mid-turn.
-      clearToolSpansForSession(evt.sessionId)
+      // Close any tool span still open for this turn — every tool_use should
+      // have already paired with its tool_result, but a call cut off by an
+      // error or a Stop ends now, with how the turn ended, instead of staying
+      // `pending` until the reaper calls it abandoned half an hour later.
+      clearToolSpansForSession(
+        evt.sessionId,
+        evt.error
+          ? "turn_failed"
+          : unfinishedSessionEnd(evt)?.outcome === "cancelled"
+            ? "interrupted"
+            : "turn_ended"
+      )
       // Router + Fusion (ADR-0188): a ledgered turn with a `result` was sealed
       // there. One that ended without one — an error, a refusal, a stop — is
       // sealed here, before a routing fallback may start the next run.
@@ -715,8 +724,13 @@ export async function handleEvent(
           // (which overwrites the cached send). Trips its breaker after repeats.
           const failedSend = useChatStore.getState().lastSendBySession[evt.sessionId]
           const failedProvider = failedSend?.options.provider
+          // The standalone engine routes inside one turn and records every
+          // attempt against the candidate it went to; the cached send names
+          // only the preferred provider, so recording here too would book the
+          // last candidate's failure against the first.
           if (
             failedProvider &&
+            !isStandaloneChatMode() &&
             !routerFusionRefusal &&
             !providerUnresolved &&
             evt.code !== PLUGIN_INTERCEPTOR_REFUSED
@@ -1680,6 +1694,13 @@ export async function handleEvent(
         // The actual provider/model sent to the sidecar may differ from the
         // session record when alias routing or preset model_mapping changed it.
         const lastSendForSpan = useChatStore.getState().lastSendBySession[sessionId]
+        // Who answered. A routed engine that fell back names the candidate
+        // that served the turn on its result; the cached send only knows the
+        // preferred one, which would book a fallback's usage, cost and
+        // success against the provider that failed.
+        const servedRoute = servedRouteOfResult(sdkResult)
+        const servedProvider = servedRoute?.providerId ?? lastSendForSpan?.options.provider
+        const servedModel = servedRoute?.modelId ?? lastSendForSpan?.options.model
         // A headless caller that claimed this turn books it with the provider
         // and run it knows; a second row here would count the spend twice.
         if (lastAssistant && !isTurnUsageClaimed(sessionId, frame.turnId)) {
@@ -1689,8 +1710,8 @@ export async function handleEvent(
             sessionId,
             messageId: lastAssistant.id,
             characterId: session?.characterId,
-            model: sentOptions?.model ?? session?.model,
-            providerId: sentOptions?.provider,
+            model: servedModel ?? session?.model,
+            providerId: servedProvider,
             // Only the Claude Agent SDK computes a turn's cost itself, so only
             // its zero is a figure. The browser engine is the AI SDK mapper
             // whatever the provider.
@@ -1721,19 +1742,23 @@ export async function handleEvent(
         // ADR-0043 Phase 4 — feed provider reliability telemetry on a clean
         // turn (drives the health-metrics + circuit-breaker stores the routing
         // engine reads). Best-effort; recordProviderOutcome never throws.
-        const telemetryProvider = lastSendForSpan?.options.provider
+        const telemetryProvider = servedProvider
         const turnUsage = extractUsage(sdkResult)
         // A failed frame is not a provider success: its `session_ended`
         // records the failure (and may fall back), so `ok: true` here would
-        // feed the breaker a success and a failure for the same request.
-        if (telemetryProvider && !turnFailed) {
+        // feed the breaker a success and a failure for the same request. A
+        // Stop (`aborted_*`) is neither: the caller cut the request short, so
+        // its duration is not a latency sample.
+        const stoppedTurn =
+          turnOutcome?.kind === "incomplete" && turnOutcome.reason.startsWith("aborted")
+        if (telemetryProvider && !turnFailed && !stoppedTurn) {
           const r = sdkResult as unknown as { duration_ms?: number; total_cost_usd?: number }
           recordProviderOutcome({
             providerId: telemetryProvider,
             ok: true,
             latencyMs: typeof r.duration_ms === "number" ? r.duration_ms : 0,
             estimatedCostUsd: typeof r.total_cost_usd === "number" ? r.total_cost_usd : undefined,
-            modelId: lastSendForSpan?.options.model,
+            modelId: servedModel,
             tokensUsed: turnUsage
               ? (turnUsage.inputTokens ?? 0) + (turnUsage.outputTokens ?? 0)
               : undefined,
@@ -1774,14 +1799,13 @@ export async function handleEvent(
           })
         }
         const turnSpanId = lastSendForSpan?.options.spanId
-        // A failed turn's span ends with its error at `session_ended`.
-        if (turnSpanId && !turnFailed) {
+        if (turnSpanId) {
           const usage = extractUsage(sdkResult)
           const sdkResultObj = sdkResult as unknown as {
             total_cost_usd?: number
             stop_reason?: string
           }
-          endSpan(turnSpanId, {
+          const measured = {
             usage: usage
               ? {
                   inputTokens: usage.inputTokens ?? 0,
@@ -1794,10 +1818,35 @@ export async function handleEvent(
               typeof sdkResultObj.total_cost_usd === "number"
                 ? sdkResultObj.total_cost_usd
                 : undefined,
-            finishReasons:
-              typeof sdkResultObj.stop_reason === "string" ? [sdkResultObj.stop_reason] : undefined,
-            responseModel: lastSendForSpan?.options.model,
-          })
+            responseModel: servedModel,
+            ...(servedRoute
+              ? {
+                  metadata: {
+                    servedProviderId: servedRoute.providerId,
+                    ...(lastSendForSpan?.options.provider
+                      ? { preferredProviderId: lastSendForSpan.options.provider }
+                      : {}),
+                  },
+                }
+              : {}),
+          }
+          if (turnFinished) {
+            endSpan(turnSpanId, {
+              ...measured,
+              finishReasons:
+                typeof sdkResultObj.stop_reason === "string"
+                  ? [sdkResultObj.stop_reason]
+                  : undefined,
+            })
+          } else {
+            // Only a finished turn ends its root here. A failed or unfinished
+            // one (a ceiling, a cut-off reply, a Stop) is settled by the
+            // `session_ended` that follows, which knows whether it was a Stop
+            // (cancelled) or a failure; ending it `ok` here first made that
+            // later settle a no-op, so a step cap read as a success. Its
+            // usage and cost are recorded now so they are not lost.
+            annotateSpan(turnSpanId, measured)
+          }
         }
       }
 

@@ -80,6 +80,18 @@ describe("instrumentSpan", () => {
     expect(spans[0].metadata).toEqual({ collection: "notes", hitCount: 1, topScore: 0.9 })
   })
 
+  it("settles a failure the operation reported without throwing as an error (F03)", async () => {
+    const spans = captureWriter()
+    const value = await instrumentSpan(
+      BASE,
+      async () => ({ isError: true }),
+      (result) => (result.isError ? { errorType: "tool_error" } : undefined)
+    )
+    expect(value).toEqual({ isError: true })
+    expect(spans[0]).toMatchObject({ status: "error", errorType: "tool_error" })
+    expect(spans[0].errorMessage).toBeUndefined()
+  })
+
   it("hands the span id to the operation so it can nest children", async () => {
     captureWriter()
     const seen = await instrumentSpan(BASE, async (spanId) => spanId)

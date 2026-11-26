@@ -38,6 +38,35 @@ function operationOf(event: AgentTraceSpanEvent): SpanOperationName {
 }
 
 /**
+ * The two attributes the sidecar puts on a span that ended without an error
+ * but did not finish (`SPAN_OUTCOME_ATTRIBUTE` / `SPAN_OUTCOME_REASON_ATTRIBUTE`
+ * in `sidecar/src/platform/telemetry/local-spans.ts`). The frame has no status
+ * field, so these keys are the wire contract between the two.
+ */
+export const SIDECAR_SPAN_OUTCOME_ATTRIBUTE = "cognia.span.outcome"
+export const SIDECAR_SPAN_OUTCOME_REASON_ATTRIBUTE = "cognia.span.outcome_reason"
+
+/** Status, finish reason and the remaining attributes of a repatriated span. */
+function settlementOf(event: AgentTraceSpanEvent): {
+  status: "ok" | "error" | "incomplete"
+  finishReasons?: string[]
+  attributes: Record<string, unknown>
+} {
+  const {
+    [SIDECAR_SPAN_OUTCOME_ATTRIBUTE]: outcome,
+    [SIDECAR_SPAN_OUTCOME_REASON_ATTRIBUTE]: reason,
+    ...attributes
+  } = event.attributes ?? {}
+  if (event.errorType) return { status: "error", attributes }
+  if (outcome !== "incomplete") return { status: "ok", attributes }
+  return {
+    status: "incomplete",
+    ...(typeof reason === "string" && reason.length > 0 ? { finishReasons: [reason] } : {}),
+    attributes,
+  }
+}
+
+/**
  * Build the local span for one repatriated event, or `null` when it cannot be
  * attached to a trace.
  *
@@ -50,6 +79,11 @@ export function spanFromSidecarEvent(event: AgentTraceSpanEvent): Partial<AgentT
   if (!event.spanId || typeof event.startTime !== "number") return null
   const parent = event.traceparent ? parseTraceparent(event.traceparent) : null
   if (!parent) return null
+  // How the sidecar's work ended, not merely that a frame arrived: a failed
+  // `result` frame is an error and a ceiling, stop or abandoned stream is
+  // `incomplete` — reading every error-free frame as `ok` counted them as
+  // successes.
+  const settled = settlementOf(event)
   return {
     spanId: event.spanId,
     id: event.spanId,
@@ -66,13 +100,14 @@ export function spanFromSidecarEvent(event: AgentTraceSpanEvent): Partial<AgentT
     // it `server` is what lets a backend render the hop as a distributed trace
     // instead of two unrelated internal spans.
     spanKind: "server",
-    status: event.errorType ? "error" : "ok",
+    status: settled.status,
+    ...(settled.finishReasons ? { finishReasons: settled.finishReasons } : {}),
     ...(event.errorType ? { errorType: event.errorType } : {}),
     ...(event.errorMessage ? { errorMessage: event.errorMessage } : {}),
     metadata: {
       origin: "sidecar",
       ...(event.name ? { spanName: event.name } : {}),
-      ...(event.attributes ?? {}),
+      ...settled.attributes,
     },
   }
 }

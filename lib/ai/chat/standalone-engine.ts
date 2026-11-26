@@ -26,7 +26,14 @@ import { partitionPrompt } from "@/lib/ai/prompt-partition"
 import { createFeatureProviderModel } from "@/lib/ai/provider-consumption"
 import { ProviderResolutionError } from "@/lib/ai/provider-resolution-error"
 import { browserDirectHeaders, getStreamingFetch } from "@/lib/runtime/streaming-fetch"
-import type { ClaudeEvent, SendOptions } from "@cognia/agent-config-types"
+import type {
+  ClaudeEvent,
+  SDKResultMessage,
+  SendOptions,
+  SessionEndedEvent,
+} from "@cognia/agent-config-types"
+import { TURN_INTERRUPTED_REASON } from "@cognia/agent-config-types/turn-outcome"
+import { recordProviderOutcome } from "@/lib/claude/provider-telemetry"
 import {
   requestedRuntimeCapabilities,
   runtimeFeatureValidationError,
@@ -171,10 +178,32 @@ function retryAfterMsFromHeaders(headers: unknown, now: () => number): number | 
 }
 
 /**
+ * The `session_ended` a Stop ends with. `interrupted` is the wire marker both
+ * sidecar rails put on a stopped turn's end (`unfinishedSessionEnd` reads it);
+ * `SessionEndedEvent` does not declare the field, so it is added here rather
+ * than cast away. Without it a Stop's plain `session_ended` settled the turn as
+ * completed and its trace root as a success.
+ */
+function stoppedSessionEnd(sessionId: string): SessionEndedEvent & { interrupted: true } {
+  return { type: "session_ended", sessionId, interrupted: true }
+}
+
+/** Why the stream stopped, for the error the abort path rethrows. */
+function abortReasonOf(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException(TURN_INTERRUPTED_REASON, "AbortError")
+}
+
+/**
  * Run one standalone chat turn. A routed plan is executed locally with the same
  * pre-commit fallback invariant as the sidecar path; direct/manual sends remain
  * a single hard-selected attempt. Provider/stream failures surface as a final
  * `session_ended.error` only after safe candidates are exhausted.
+ *
+ * Provider health is recorded HERE, once per attempt, because only this loop
+ * knows which candidate each attempt went to: the renderer's turn-level view
+ * holds the preferred provider, so it credited a fallback's success — and the
+ * last candidate's HTTP status — to the first choice. A served turn's `result`
+ * names the provider and model that answered (`servedRouteOfResult`).
  */
 export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<void> {
   const { sessionId, messages, sendOptions, emit, signal: callerSignal } = params
@@ -321,6 +350,7 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
         toolNameAliases: resolvedTools?.aliases,
       })
       mapper.reset()
+      const attemptStartedAt = Date.now()
 
       try {
         await assertCurrentAudience()
@@ -388,6 +418,29 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
           }
         }
 
+        if (signal.aborted) {
+          // Stopped mid-stream. Seal the partial reply and report what the
+          // provider already spent, but as a stop (`aborted_streaming`), never
+          // as a finished answer, then end through the abort path. Falling
+          // through used to emit a `success` result and a plain
+          // `session_ended`, so a Stop read as a completed turn.
+          for (const env of mapper.sealAssistant()) {
+            await emit({ type: "event", sessionId, event: env })
+          }
+          const spent = await Promise.resolve(result.totalUsage ?? result.usage).catch(
+            () => undefined
+          )
+          for (const env of mapper.finish({
+            ...(spent ? { usage: spent } : {}),
+            terminalReason: "aborted_streaming",
+            ...(modelId ? { servedBy: { providerId: resolution.providerId, modelId } } : {}),
+          })) {
+            await emit({ type: "event", sessionId, event: env })
+          }
+          controller?.cancel()
+          throw abortReasonOf(signal)
+        }
+
         // Non-answer finish reasons (network_error, error, and the SDK's
         // catch-all other/unknown where novel vendor values land) mean the
         // provider never gave a definitive stop. With nothing committed, a
@@ -415,11 +468,29 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
         const usage = await Promise.resolve(result.totalUsage ?? result.usage).catch(
           () => undefined
         )
-        for (const env of mapper.finish(usage ? { usage } : undefined)) {
+        const finished = mapper.finish({
+          ...(usage ? { usage } : {}),
+          // The candidate that actually answered, which after a fallback is
+          // not the provider the send preferred. A routed candidate always
+          // names its model; only an unrouted send can leave it to the
+          // provider's default, and that send cannot have fallen back.
+          ...(modelId ? { servedBy: { providerId: resolution.providerId, modelId } } : {}),
+        })
+        for (const env of finished) {
           await emit({ type: "event", sessionId, event: env })
         }
         controller?.complete()
-        await emit({ type: "session_ended", sessionId })
+        // The turn's end carries its `result`, as both sidecar rails' do, so
+        // a ceiling (`error_max_turns`) settles as unfinished rather than as a
+        // completed turn (`unfinishedSessionEnd`).
+        const resultFrame = finished.find(
+          (message): message is SDKResultMessage => message.type === "result"
+        )
+        await emit({
+          type: "session_ended",
+          sessionId,
+          ...(resultFrame ? { result: resultFrame } : {}),
+        })
         return
       } catch (error) {
         lastError = error
@@ -428,6 +499,20 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
           turnController.abort(error)
           throw error
         }
+        // This attempt's provider failed — record it against the candidate it
+        // went to, before the next one is tried.
+        recordProviderOutcome({
+          providerId: resolution.providerId,
+          ok: false,
+          latencyMs: Math.max(0, Date.now() - attemptStartedAt),
+          errorMessage: error instanceof Error ? error.message : String(error),
+          ...providerHttpMetaOf(error),
+          modelId,
+          sessionId,
+          ...(sendOptions.traceId ? { traceId: sendOptions.traceId } : {}),
+          ...(sendOptions.spanId ? { parentSpanId: sendOptions.spanId } : {}),
+          surface: "chat",
+        })
         candidate = controller?.failAndAdvance() ?? null
         fallbackAttempt = Boolean(candidate)
         if (fallbackAttempt) finishRetries = 0 // a fresh candidate gets a fresh budget
@@ -441,9 +526,10 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
       )
     )
   } catch (err) {
-    // An abort is a user Stop, not a failure — seal the partial cleanly.
+    // An abort is a user Stop, not a failure — seal the partial cleanly, and
+    // say it was a Stop so the turn settles as cancelled.
     if (callerSignal.aborted) {
-      await emit({ type: "session_ended", sessionId })
+      await emit(stoppedSessionEnd(sessionId))
       return
     }
     const message = err instanceof Error ? err.message : String(err)

@@ -1,9 +1,16 @@
 import type { AgentTraceSpan } from "./types"
-import { __resetAgentTraceEmitterForTesting, setAgentTraceWriter } from "./emitter"
+import {
+  __resetAgentTraceEmitterForTesting,
+  __setAgentTraceNowForTesting,
+  endSpan,
+  isAgentTraceSpanActive,
+  recordEvent,
+  setAgentTraceWriter,
+  startSpan,
+} from "./emitter"
 import {
   __pendingToolSpanCountForTesting,
   __resetToolSpansForTesting,
-  __setToolSpanNowForTesting,
   clearToolSpansForSession,
   handleSdkEventForToolSpans,
   setToolSpanEventPublisher,
@@ -23,13 +30,12 @@ function captureWriter(): AgentTraceSpan[] {
 beforeEach(() => {
   __resetAgentTraceEmitterForTesting()
   __resetToolSpansForTesting()
-  __setToolSpanNowForTesting(null)
   setToolSpanEventPublisher(mockEmit)
   mockEmit.mockClear()
 })
 
 afterEach(() => {
-  __setToolSpanNowForTesting(null)
+  __setAgentTraceNowForTesting(null)
 })
 
 describe("handleSdkEventForToolSpans — bus events", () => {
@@ -185,63 +191,95 @@ describe("handleSdkEventForToolSpans — tool_use", () => {
     expect(__pendingToolSpanCountForTesting("s1")).toBe(1)
   })
 
-  it("opportunistically reaps stale pending tool spans before opening a new one", () => {
+  it("opens one span per execution when a snapshot replays a finished tool_use", () => {
+    // The standalone mapper re-sends every completed call in each later
+    // assistant snapshot; the replay must not become a second execution.
+    const spans = captureWriter()
+    const toolUse = {
+      type: "assistant",
+      message: { content: [{ type: "tool_use", id: "toolu_a", name: "Read" }] },
+    }
+    const toolResult = {
+      type: "user",
+      message: { content: [{ type: "tool_result", tool_use_id: "toolu_a", content: "ok" }] },
+    }
+    const send = (event: Parameters<typeof handleSdkEventForToolSpans>[0]["event"]) =>
+      handleSdkEventForToolSpans({
+        sessionId: "s1",
+        traceId: "trace-1",
+        parentSpanId: "1111222233334444",
+        event,
+      })
+    send(toolUse)
+    send(toolResult)
+    expect(send(toolUse)).toBe(0)
+    send(toolResult)
+    expect(spans.filter((span) => span.toolName === "Read")).toHaveLength(1)
+    expect(__pendingToolSpanCountForTesting("s1")).toBe(0)
+  })
+
+  it("forgets a pending tool call once the emitter reaped its abandoned trace", () => {
     let now = 1_000
-    __setToolSpanNowForTesting(() => now)
-
-    handleSdkEventForToolSpans({
-      sessionId: "s1",
-      traceId: "trace-1",
-      parentSpanId: "1111222233334444",
-      event: {
-        type: "assistant",
-        message: { content: [{ type: "tool_use", id: "toolu_stale", name: "Read" }] },
-      },
-    })
-
+    __setAgentTraceNowForTesting(() => now)
+    const send = (traceId: string, id: string) =>
+      handleSdkEventForToolSpans({
+        sessionId: "s1",
+        traceId,
+        parentSpanId: "1111222233334444",
+        event: {
+          type: "assistant",
+          message: { content: [{ type: "tool_use", id, name: "Read" }] },
+        },
+      })
+    send("trace-stale", "toolu_stale")
     now += 31 * 60_000
-    handleSdkEventForToolSpans({
-      sessionId: "s1",
-      traceId: "trace-1",
-      parentSpanId: "1111222233334444",
-      event: {
-        type: "assistant",
-        message: { content: [{ type: "tool_use", id: "toolu_fresh", name: "Edit" }] },
-      },
-    })
-
+    send("trace-fresh", "toolu_fresh")
     expect(__pendingToolSpanCountForTesting("s1")).toBe(1)
   })
 })
 
 describe("reapStaleToolSpans", () => {
-  it("drops only pending tool spans older than the max age", () => {
+  afterEach(() => __setAgentTraceNowForTesting(null))
+
+  it("keeps a long-running tool whose turn is still making progress", () => {
+    // A tool older than the reaper window used to be forgotten here on the
+    // next tool_use, so its late result had nothing to close.
+    const spans = captureWriter()
     let now = 10_000
-    __setToolSpanNowForTesting(() => now)
-
-    handleSdkEventForToolSpans({
+    __setAgentTraceNowForTesting(() => now)
+    const root = startSpan({
+      operationName: "invoke_agent",
+      providerName: "anthropic",
       sessionId: "s1",
-      traceId: "trace-1",
-      parentSpanId: "1111222233334444",
-      event: {
-        type: "assistant",
-        message: { content: [{ type: "tool_use", id: "toolu_old", name: "Read" }] },
-      },
+      surface: "chat",
     })
-    now += 500
-    handleSdkEventForToolSpans({
-      sessionId: "s1",
-      traceId: "trace-1",
-      parentSpanId: "1111222233334444",
-      event: {
-        type: "assistant",
-        message: { content: [{ type: "tool_use", id: "toolu_new", name: "Edit" }] },
-      },
+    const send = (event: Parameters<typeof handleSdkEventForToolSpans>[0]["event"]) =>
+      handleSdkEventForToolSpans({
+        sessionId: "s1",
+        traceId: root.traceId,
+        parentSpanId: root.spanId,
+        event,
+      })
+    send({
+      type: "assistant",
+      message: { content: [{ type: "tool_use", id: "toolu_long", name: "Bash" }] },
     })
-
-    now += 600
-    expect(reapStaleToolSpans(1_000)).toBe(1)
-    expect(__pendingToolSpanCountForTesting("s1")).toBe(1)
+    for (let minute = 0; minute < 45; minute += 10) {
+      now += 10 * 60_000
+      recordEvent(root.spanId, { name: "progress", at: now })
+    }
+    send({
+      type: "assistant",
+      message: { content: [{ type: "tool_use", id: "toolu_next", name: "Read" }] },
+    })
+    expect(reapStaleToolSpans()).toBe(0)
+    send({
+      type: "user",
+      message: { content: [{ type: "tool_result", tool_use_id: "toolu_long", content: "done" }] },
+    })
+    const long = spans.find((span) => span.toolName === "Bash")
+    expect(long?.status).toBe("ok")
+    expect(long?.durationMs).toBe(50 * 60_000)
   })
 })
 
@@ -458,6 +496,51 @@ describe("clearToolSpansForSession", () => {
     expect(__pendingToolSpanCountForTesting("s1")).toBe(1)
     clearToolSpansForSession("s1")
     expect(__pendingToolSpanCountForTesting("s1")).toBe(0)
+  })
+
+  it("settles each unanswered tool span with how the turn ended, not later as pending", () => {
+    // Clearing only the map left the span live in the emitter until the
+    // 30-minute reaper marked it incomplete — long after its turn had ended.
+    const spans = captureWriter()
+    const root = startSpan({
+      operationName: "invoke_agent",
+      providerName: "anthropic",
+      sessionId: "s1",
+      surface: "chat",
+    })
+    handleSdkEventForToolSpans({
+      sessionId: "s1",
+      traceId: root.traceId,
+      parentSpanId: root.spanId,
+      event: {
+        type: "assistant",
+        message: { content: [{ type: "tool_use", id: "toolu_a", name: "Read" }] },
+      },
+    })
+    const toolSpanId = toolSpanIdFor("s1", "toolu_a")!
+    clearToolSpansForSession("s1", "interrupted")
+    endSpan(root.spanId, { finishReasons: ["interrupted"] })
+    expect(isAgentTraceSpanActive(toolSpanId, root.traceId)).toBe(false)
+    const tool = spans.find((span) => span.spanId === toolSpanId)
+    expect(tool?.status).toBe("incomplete")
+    expect(tool?.finishReasons).toEqual(["interrupted"])
+    expect(typeof tool?.endTime).toBe("number")
+  })
+
+  it("closes an unanswered call as turn_ended by default", () => {
+    const spans = captureWriter()
+    handleSdkEventForToolSpans({
+      sessionId: "s1",
+      traceId: "t",
+      parentSpanId: "p",
+      event: {
+        type: "assistant",
+        message: { content: [{ type: "tool_use", id: "toolu_a", name: "Read" }] },
+      },
+    })
+    clearToolSpansForSession("s1")
+    expect(spans).toHaveLength(1)
+    expect(spans[0]).toMatchObject({ status: "incomplete", finishReasons: ["turn_ended"] })
   })
 
   it("is a no-op when nothing is pending", () => {
