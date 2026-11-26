@@ -41,7 +41,6 @@ impl sampler::PerfHostPort for TauriPerfHostPort {
         for delivery in deliveries {
             let mut targeted = frame.clone();
             targeted.lease_id = Some(delivery.lease_id.clone());
-            targeted.requested_interval_ms = delivery.requested_interval_ms;
             if delivery.remote {
                 let Some(event_bus) = self.event_bus.as_ref() else {
                     log::warn!(

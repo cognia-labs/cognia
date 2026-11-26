@@ -40,7 +40,6 @@ pub trait PerfHostPort: Send + Sync {
 pub struct PerfDelivery {
     pub lease_id: String,
     pub device_id: String,
-    pub requested_interval_ms: u64,
     pub remote: bool,
 }
 
@@ -225,7 +224,6 @@ struct LeaseEntry {
     lease: PerfLease,
     remote: bool,
     delivered_sequences: VecDeque<u64>,
-    last_delivered_wall_ms: i64,
 }
 
 struct SamplerInner {
@@ -271,7 +269,8 @@ impl Default for SamplerHandle {
                         "production".to_string()
                     },
                 },
-                metric_schema_version: 1,
+                // Mirrors `PERF_METRIC_SCHEMA_VERSION` in lib/perf/metric-catalog.ts.
+                metric_schema_version: 2,
                 capabilities: vec![
                     "host.processes".to_string(),
                     "host.system-memory-utilization".to_string(),
@@ -444,7 +443,6 @@ impl SamplerHandle {
                 lease: lease.clone(),
                 remote,
                 delivered_sequences: VecDeque::new(),
-                last_delivered_wall_ms: 0,
             },
         );
         PerfOpenLeaseResult::accepted(lease, self.source())
@@ -535,7 +533,6 @@ impl SamplerHandle {
                     .map(|frame| {
                         let mut frame = frame.clone();
                         frame.lease_id = Some(entry.lease.lease_id.clone());
-                        frame.requested_interval_ms = entry.lease.requested_cadence_ms;
                         frame
                     })
                     .collect()
@@ -623,16 +620,11 @@ impl SamplerHandle {
             .map(|value| value.sequence)
             .unwrap_or(frame.sequence);
         let mut deliveries = Vec::new();
+        // Every lease gets every frame at the cadence the sampler ran (its
+        // fastest lease); a slower lease merges frames into its own interval
+        // on the recording side. Skipping the frames in between lost their
+        // peaks (audit F02).
         for entry in inner.leases.values_mut() {
-            let due = entry.last_delivered_wall_ms == 0
-                || frame
-                    .wall_end_ms
-                    .saturating_sub(entry.last_delivered_wall_ms)
-                    >= entry.lease.requested_cadence_ms as i64;
-            if !due {
-                continue;
-            }
-            entry.last_delivered_wall_ms = frame.wall_end_ms;
             entry.delivered_sequences.push_back(frame.sequence);
             while entry
                 .delivered_sequences
@@ -644,7 +636,6 @@ impl SamplerHandle {
             deliveries.push(PerfDelivery {
                 lease_id: entry.lease.lease_id.clone(),
                 device_id: entry.lease.device_id.clone(),
-                requested_interval_ms: entry.lease.requested_cadence_ms,
                 remote: entry.remote,
             });
         }
@@ -940,6 +931,69 @@ mod tests {
             handle.renew(&lease_id, Some("device-a"), 5000 + LEASE_TTL_MS),
             Err("lease-expired".to_string())
         );
+    }
+
+    fn frame(sequence: u64, wall_end_ms: i64) -> PerfFrame {
+        PerfFrame {
+            wire_version: PERF_WIRE_VERSION,
+            source_id: "host:test".to_string(),
+            target_id: "target-a".to_string(),
+            routing_generation: 7,
+            host_instance_id: "host".to_string(),
+            sampling_session_id: "session".to_string(),
+            lease_id: None,
+            sequence,
+            requested_interval_ms: 500,
+            actual_interval_ms: 500,
+            monotonic_elapsed_ms: 500,
+            wall_start_ms: wall_end_ms - 500,
+            wall_end_ms,
+            collection_duration_ms: 1,
+            missed_ticks: 0,
+            flags: PerfFrameFlags {
+                reset: false,
+                discontinuity: false,
+                counter_reset: false,
+                source_restarted: false,
+            },
+            processes: Vec::new(),
+            runtime: RuntimeSample {
+                workers: 0,
+                alive_tasks: 0,
+                global_queue_depth: 0,
+                blocking_threads: 0,
+                blocking_queue_depth: 0,
+                spawned_tasks_count: 0,
+                budget_forced_yield_count: 0,
+                worker_steal_count: 0,
+                worker_park_count: 0,
+                worker_overflow_count: 0,
+                busy_pct: 0.0,
+                per_worker_busy_pct: Vec::new(),
+            },
+            top_spans: Vec::new(),
+            system_memory: None,
+            managed: Vec::new(),
+        }
+    }
+
+    /// Audit F02: a 2 s capture lease next to a 500 ms live lease used to get
+    /// every fourth frame, losing the peaks in between. Every lease now gets
+    /// every frame; the capture merges them into its own interval.
+    #[test]
+    fn every_lease_receives_every_frame_at_the_sampled_cadence() {
+        let handle = SamplerHandle::default();
+        let live = handle.open(request("device-a", PerfLeasePurpose::Live, 500), true, 1000);
+        let capture = handle.open(
+            request("device-a", PerfLeasePurpose::Capture, 2000),
+            true,
+            1000,
+        );
+        assert!(live.accepted && capture.accepted);
+        for sequence in 1..=4 {
+            let delivered = handle.deliveries(&frame(sequence, 1000 + sequence as i64 * 500));
+            assert_eq!(delivered.len(), 2, "frame {sequence} reached {delivered:?}");
+        }
     }
 
     #[test]
