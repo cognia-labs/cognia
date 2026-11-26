@@ -90,34 +90,6 @@ export class PluginWorkflowIntegration {
   }
 
   /**
-   * Notify plugins when a workflow starts
-   */
-  notifyWorkflowStart(workflowId: string, name: string) {
-    this.hooksManager.dispatchWorkflowStart(workflowId, name)
-  }
-
-  /**
-   * Notify plugins when a workflow step completes
-   */
-  notifyWorkflowStepComplete(workflowId: string, stepIndex: number, result: unknown) {
-    this.hooksManager.dispatchWorkflowStepComplete(workflowId, stepIndex, result)
-  }
-
-  /**
-   * Notify plugins when a workflow completes
-   */
-  notifyWorkflowComplete(workflowId: string, success: boolean, result?: unknown) {
-    this.hooksManager.dispatchWorkflowComplete(workflowId, success, result)
-  }
-
-  /**
-   * Notify plugins when a workflow errors
-   */
-  notifyWorkflowError(workflowId: string, error: Error) {
-    this.hooksManager.dispatchWorkflowError(workflowId, error)
-  }
-
-  /**
    * Process export content through plugin hooks
    */
   async processExportContent(content: string, format: string): Promise<string> {

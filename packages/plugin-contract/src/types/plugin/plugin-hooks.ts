@@ -549,7 +549,8 @@ export interface WorkflowHookEvents {
   /**
    * Called once an executor has admitted a run (it holds the run and the run
    * is not already finished), before any step executes. A run refused at
-   * validation also reports it, followed by `onWorkflowError`.
+   * validation also reports it, followed by `onWorkflowError` and a failed
+   * `onWorkflowComplete`.
    */
   onWorkflowStart?: (workflowId: string, name: string, run: WorkflowHookRun) => void
 

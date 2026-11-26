@@ -1197,6 +1197,11 @@ export interface WorkflowRunRow {
   /** Highest stepId successfully completed; resume picks up at the next one. */
   lastCompletedStepId?: string
   /**
+   * How many times an executor has taken the run: 1 at admission, one more
+   * each time a resume enters it again. Workflow plugin hooks receive it.
+   */
+  attempt?: number
+  /**
    * The bounds a DRAFT run was started with ("run from here", "run this step",
    * pin data, seeded upstream outputs, a catch sub-run). Kept on the row so a
    * crash resume replays the same bounded run instead of the whole graph.

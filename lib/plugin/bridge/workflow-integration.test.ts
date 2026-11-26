@@ -19,10 +19,6 @@ const mockHooksManager = {
   dispatchStreamEnd: jest.fn(),
   dispatchChatError: jest.fn(),
   dispatchTokenUsage: jest.fn(),
-  dispatchWorkflowStart: jest.fn(),
-  dispatchWorkflowStepComplete: jest.fn(),
-  dispatchWorkflowComplete: jest.fn(),
-  dispatchWorkflowError: jest.fn(),
   dispatchExportTransform: jest.fn().mockResolvedValue("transformed"),
   dispatchExportStart: jest.fn().mockResolvedValue(undefined),
   dispatchExportComplete: jest.fn(),
@@ -177,44 +173,6 @@ describe("PluginWorkflowIntegration", () => {
         const usage = { prompt: 100, completion: 200, total: 300 }
         integration.notifyTokenUsage("session-1", usage)
         expect(mockHooksManager.dispatchTokenUsage).toHaveBeenCalledWith("session-1", usage)
-      })
-    })
-
-    describe("notifyWorkflowStart", () => {
-      it("should dispatch workflow start event", () => {
-        integration.notifyWorkflowStart("workflow-1", "Test Workflow")
-        expect(mockHooksManager.dispatchWorkflowStart).toHaveBeenCalledWith(
-          "workflow-1",
-          "Test Workflow"
-        )
-      })
-    })
-
-    describe("notifyWorkflowStepComplete", () => {
-      it("should dispatch workflow step complete event", () => {
-        integration.notifyWorkflowStepComplete("workflow-1", 0, { result: "success" })
-        expect(mockHooksManager.dispatchWorkflowStepComplete).toHaveBeenCalledWith(
-          "workflow-1",
-          0,
-          { result: "success" }
-        )
-      })
-    })
-
-    describe("notifyWorkflowComplete", () => {
-      it("should dispatch workflow complete event", () => {
-        integration.notifyWorkflowComplete("workflow-1", true, { data: "result" })
-        expect(mockHooksManager.dispatchWorkflowComplete).toHaveBeenCalledWith("workflow-1", true, {
-          data: "result",
-        })
-      })
-    })
-
-    describe("notifyWorkflowError", () => {
-      it("should dispatch workflow error event", () => {
-        const error = new Error("Workflow failed")
-        integration.notifyWorkflowError("workflow-1", error)
-        expect(mockHooksManager.dispatchWorkflowError).toHaveBeenCalledWith("workflow-1", error)
       })
     })
 

@@ -917,20 +917,33 @@ describe("runWorkflow — plugin hook dispatches", () => {
     expect(r.status).toBe("succeeded")
 
     expect(mockHooksManager.dispatchWorkflowStart).toHaveBeenCalledTimes(1)
-    expect(mockHooksManager.dispatchWorkflowStart).toHaveBeenCalledWith("wf_x", "Test workflow")
+    // Every hook names the run it belongs to (F32).
+    const run = { runId: r.runId, attempt: 1, source: "native" }
+    expect(mockHooksManager.dispatchWorkflowStart).toHaveBeenCalledWith(
+      "wf_x",
+      "Test workflow",
+      run
+    )
 
     // Every executed step gets a 0-based index.
     expect(mockHooksManager.dispatchWorkflowStepComplete).toHaveBeenCalledTimes(2)
     const indices = mockHooksManager.dispatchWorkflowStepComplete.mock.calls.map((call) => call[1])
     expect(indices).toEqual([0, 1])
+    for (const call of mockHooksManager.dispatchWorkflowStepComplete.mock.calls) {
+      expect(call[3]).toEqual(run)
+    }
 
     expect(mockHooksManager.dispatchWorkflowComplete).toHaveBeenCalledTimes(1)
     expect(mockHooksManager.dispatchWorkflowComplete.mock.calls[0][0]).toBe("wf_x")
     expect(mockHooksManager.dispatchWorkflowComplete.mock.calls[0][1]).toBe(true)
+    expect(mockHooksManager.dispatchWorkflowComplete.mock.calls[0][3]).toEqual({
+      ...run,
+      outcome: "succeeded",
+    })
     expect(mockHooksManager.dispatchWorkflowError).not.toHaveBeenCalled()
   })
 
-  it("invalid workflow fires onWorkflowStart + onWorkflowError (validation failure path)", async () => {
+  it("invalid workflow fires onWorkflowStart + onWorkflowError + a failed onWorkflowComplete", async () => {
     const wf = buildWorkflow(
       [
         {
@@ -954,7 +967,15 @@ describe("runWorkflow — plugin hook dispatches", () => {
     const errArg = mockHooksManager.dispatchWorkflowError.mock.calls[0][1] as Error
     expect(errArg).toBeInstanceOf(Error)
     expect(errArg.message).toMatch(/invalid workflow/i)
-    expect(mockHooksManager.dispatchWorkflowComplete).not.toHaveBeenCalled()
+    // The refusal is the run's end, so a plugin pairing start and complete
+    // sees it close (F32).
+    expect(mockHooksManager.dispatchWorkflowComplete).toHaveBeenCalledTimes(1)
+    expect(mockHooksManager.dispatchWorkflowComplete.mock.calls[0]).toEqual([
+      "wf_x",
+      false,
+      undefined,
+      { runId: r.runId, attempt: 1, source: "native", outcome: "failed" },
+    ])
     expect(mockHooksManager.dispatchWorkflowStepComplete).not.toHaveBeenCalled()
   })
 
@@ -992,6 +1013,173 @@ describe("runWorkflow — plugin hook dispatches", () => {
     expect(mockHooksManager.dispatchWorkflowError).toHaveBeenCalledTimes(1)
     expect(mockHooksManager.dispatchWorkflowComplete).toHaveBeenCalledTimes(1)
     expect(mockHooksManager.dispatchWorkflowComplete.mock.calls[0][1]).toBe(false)
+  })
+})
+
+describe("runWorkflow — hook run identity (F32)", () => {
+  const twoSteps = () =>
+    buildWorkflow(
+      [
+        {
+          id: "n_start",
+          type: "trigger.manual",
+          typeVersion: 1,
+          position: { x: 0, y: 0 },
+          data: { label: "start", params: {} },
+        },
+        {
+          id: "n_set",
+          type: "flow.set",
+          typeVersion: 1,
+          position: { x: 200, y: 0 },
+          data: { label: "set", params: { variable: "x", value: "1" } },
+        },
+      ],
+      [{ id: "e1", source: "n_start", target: "n_set" }]
+    )
+
+  it("counts a re-entry as the next attempt and reports restored steps as replay", async () => {
+    const workflow = twoSteps()
+    const first = await runWorkflow({ workflow, trigger })
+    expect(first.status).toBe("succeeded")
+    // Re-enter the same run as a crash resume would: the row is live again.
+    const row = await getDb().workflowRuns.get(first.runId)
+    await getDb().workflowRuns.put({
+      ...row!,
+      status: "running",
+      completedAt: undefined,
+      output: undefined,
+      lease: undefined,
+    })
+    jest.clearAllMocks()
+
+    const second = await runWorkflow({ workflow, trigger, runId: first.runId })
+    expect(second.status).toBe("succeeded")
+    expect((await getDb().workflowRuns.get(first.runId))?.attempt).toBe(2)
+    const run = { runId: first.runId, attempt: 2, source: "native" }
+    expect(mockHooksManager.dispatchWorkflowStart).toHaveBeenCalledWith(
+      "wf_x",
+      "Test workflow",
+      run
+    )
+    // Neither step ran again: every node and step event says so.
+    for (const call of mockHooksManager.dispatchWorkflowNodeStart.mock.calls) {
+      expect(call[3]).toEqual({ ...run, source: "replay" })
+    }
+    for (const call of mockHooksManager.dispatchWorkflowStepComplete.mock.calls) {
+      expect(call[3]).toEqual({ ...run, source: "replay" })
+    }
+    for (const call of mockHooksManager.dispatchWorkflowNodeComplete.mock.calls) {
+      expect(call[4]).toEqual({ ...run, source: "replay" })
+    }
+    expect(mockHooksManager.dispatchWorkflowStepComplete).toHaveBeenCalledTimes(2)
+    expect(mockHooksManager.dispatchWorkflowComplete.mock.calls[0][3]).toEqual({
+      ...run,
+      outcome: "succeeded",
+    })
+  })
+
+  it("reports nothing when a resume finds the run already finished", async () => {
+    const workflow = twoSteps()
+    const first = await runWorkflow({ workflow, trigger })
+    jest.clearAllMocks()
+    const again = await runWorkflow({ workflow, trigger, runId: first.runId })
+    expect(again.status).toBe("succeeded")
+    expect(mockHooksManager.dispatchWorkflowStart).not.toHaveBeenCalled()
+    expect(mockHooksManager.dispatchWorkflowNodeStart).not.toHaveBeenCalled()
+    expect(mockHooksManager.dispatchWorkflowComplete).not.toHaveBeenCalled()
+  })
+
+  it("reports nothing while another executor holds the run", async () => {
+    const workflow = twoSteps()
+    const runId = "held-elsewhere"
+    await getDb().workflowRuns.put({
+      id: runId,
+      workflowId: workflow.id,
+      status: "running",
+      workflowSnapshot: workflow,
+      triggerKind: trigger.kind,
+      triggerPayload: trigger.payload,
+      triggerOriginAt: trigger.originAt,
+      startedAt: 1,
+      lease: { ownerId: "other-host", claimedAt: Date.now(), expiresAt: Date.now() + 60_000 },
+    } as never)
+    expect(await runWorkflow({ workflow, trigger, runId })).toMatchObject({ status: "running" })
+    expect(mockHooksManager.dispatchWorkflowStart).not.toHaveBeenCalled()
+    expect(mockHooksManager.dispatchWorkflowNodeStart).not.toHaveBeenCalled()
+    expect(mockHooksManager.dispatchWorkflowComplete).not.toHaveBeenCalled()
+  })
+
+  it("ends a run cancelled before it started with one cancelled completion", async () => {
+    const workflow = twoSteps()
+    const runId = "cancelled-at-admission"
+    await getDb().workflowRuns.put({
+      id: runId,
+      workflowId: workflow.id,
+      status: "running",
+      workflowSnapshot: workflow,
+      triggerKind: trigger.kind,
+      triggerPayload: trigger.payload,
+      triggerOriginAt: trigger.originAt,
+      startedAt: 1,
+      attempt: 1,
+      cancelRequestedAt: 100,
+      lease: { ownerId: "dead-host", claimedAt: 0, expiresAt: 1 },
+    } as never)
+    expect(await runWorkflow({ workflow, trigger, runId })).toMatchObject({ status: "cancelled" })
+    expect(mockHooksManager.dispatchWorkflowStart).not.toHaveBeenCalled()
+    expect(mockHooksManager.dispatchWorkflowComplete).toHaveBeenCalledTimes(1)
+    expect(mockHooksManager.dispatchWorkflowComplete.mock.calls[0]).toEqual([
+      "wf_x",
+      false,
+      undefined,
+      { runId, attempt: 2, source: "native", outcome: "cancelled" },
+    ])
+  })
+
+  it("ends a run cancelled mid-step with one cancelled completion and no error", async () => {
+    let markStarted!: () => void
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve
+    })
+    registerNodeExecutor({
+      kind: "test.hold" as never,
+      typeVersion: 1,
+      execute: async (ctx) => {
+        markStarted()
+        return new Promise<{ output: null }>((_, reject) => {
+          ctx.signal.addEventListener(
+            "abort",
+            () => reject(ctx.signal.reason ?? new Error("aborted")),
+            { once: true }
+          )
+        })
+      },
+    })
+    const workflow = buildWorkflow([
+      {
+        id: "n_hold",
+        type: "test.hold" as WorkflowNodeKind,
+        typeVersion: 1,
+        position: { x: 0, y: 0 },
+        data: { label: "hold", params: {} },
+      },
+    ])
+    const controller = new AbortController()
+    const running = runWorkflow({ workflow, trigger, signal: controller.signal })
+    await started
+    controller.abort()
+    const result = await running
+    expect(result.status).toBe("cancelled")
+    expect(mockHooksManager.dispatchWorkflowStart).toHaveBeenCalledTimes(1)
+    expect(mockHooksManager.dispatchWorkflowComplete).toHaveBeenCalledTimes(1)
+    expect(mockHooksManager.dispatchWorkflowComplete.mock.calls[0]).toEqual([
+      "wf_x",
+      false,
+      undefined,
+      { runId: result.runId, attempt: 1, source: "native", outcome: "cancelled" },
+    ])
+    expect(mockHooksManager.dispatchWorkflowError).not.toHaveBeenCalled()
   })
 })
 
@@ -1644,25 +1832,32 @@ describe("runWorkflow — errorPolicy", () => {
   })
 
   it("dispatches per-node start / complete / error hooks", async () => {
-    await runWorkflow({ workflow: buildFailWorkflow("stop", { withErrorEdge: false }), trigger })
+    const r = await runWorkflow({
+      workflow: buildFailWorkflow("stop", { withErrorEdge: false }),
+      trigger,
+    })
+    const run = { runId: r.runId, attempt: 1, source: "native" }
     // Node start fires for the trigger + the failing node.
     expect(mockHooksManager.dispatchWorkflowNodeStart).toHaveBeenCalledWith(
       "wf_x",
       "n_fail",
-      "test.fail"
+      "test.fail",
+      run
     )
     // The failing node emits a node-error with the correct id.
     expect(mockHooksManager.dispatchWorkflowNodeError).toHaveBeenCalledWith(
       "wf_x",
       "n_fail",
-      expect.any(Error)
+      expect.any(Error),
+      run
     )
     // The trigger node completed → node-complete fired for it.
     expect(mockHooksManager.dispatchWorkflowNodeComplete).toHaveBeenCalledWith(
       "wf_x",
       "n_start",
       "trigger.manual",
-      expect.anything()
+      expect.anything(),
+      run
     )
   })
 

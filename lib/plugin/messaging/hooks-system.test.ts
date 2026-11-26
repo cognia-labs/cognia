@@ -1470,26 +1470,42 @@ describe("PluginEventHooks - Workflow Node + Trigger Hooks", () => {
     seedPlugins({ plugins: {} })
   })
 
+  // F32: every run-scoped callback receives the run and attempt last.
+  const run = { runId: "run_1", attempt: 2, source: "replay" as const }
+
   it("dispatchWorkflowNodeStart calls the enabled plugin's hook", () => {
     const fn = jest.fn()
     withHook("onWorkflowNodeStart", fn)
-    hooks.dispatchWorkflowNodeStart("wf", "n1", "ai.prompt")
-    expect(fn).toHaveBeenCalledWith("wf", "n1", "ai.prompt")
+    hooks.dispatchWorkflowNodeStart("wf", "n1", "ai.prompt", run)
+    expect(fn).toHaveBeenCalledWith("wf", "n1", "ai.prompt", run)
   })
 
   it("dispatchWorkflowNodeComplete calls the enabled plugin's hook", () => {
     const fn = jest.fn()
     withHook("onWorkflowNodeComplete", fn)
-    hooks.dispatchWorkflowNodeComplete("wf", "n1", "ai.prompt", { ok: true })
-    expect(fn).toHaveBeenCalledWith("wf", "n1", "ai.prompt", { ok: true })
+    hooks.dispatchWorkflowNodeComplete("wf", "n1", "ai.prompt", { ok: true }, run)
+    expect(fn).toHaveBeenCalledWith("wf", "n1", "ai.prompt", { ok: true }, run)
   })
 
   it("dispatchWorkflowNodeError calls the enabled plugin's hook", () => {
     const fn = jest.fn()
     const err = new Error("boom")
     withHook("onWorkflowNodeError", fn)
-    hooks.dispatchWorkflowNodeError("wf", "n1", err)
-    expect(fn).toHaveBeenCalledWith("wf", "n1", err)
+    hooks.dispatchWorkflowNodeError("wf", "n1", err, run)
+    expect(fn).toHaveBeenCalledWith("wf", "n1", err, run)
+  })
+
+  it("dispatchWorkflowComplete hands a cancelled run's outcome to the plugin", () => {
+    const fn = jest.fn()
+    withHook("onWorkflowComplete", fn)
+    const cancelled = {
+      runId: "run_1",
+      attempt: 1,
+      source: "native" as const,
+      outcome: "cancelled" as const,
+    }
+    hooks.dispatchWorkflowComplete("wf", false, undefined, cancelled)
+    expect(fn).toHaveBeenCalledWith("wf", false, undefined, cancelled)
   })
 
   it("dispatchWorkflowTriggerFired calls the enabled plugin's hook", () => {

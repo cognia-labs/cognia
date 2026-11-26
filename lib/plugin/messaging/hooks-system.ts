@@ -38,6 +38,7 @@ import type {
   PluginTeamDelegationCompletePayload,
   PluginCommandContext,
   PluginCommandResult,
+  WorkflowHookRun,
 } from "@/types/plugin"
 import type { A2UISurfaceType } from "@/types/artifact/a2ui"
 import { usePluginStore } from "@/stores/plugin-runtime"

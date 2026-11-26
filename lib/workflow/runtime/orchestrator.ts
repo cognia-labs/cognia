@@ -35,6 +35,7 @@ import { DEFAULT_MAX_CONCURRENCY } from "@/types/workflow/visual"
 import type { PersistRunStateInput } from "@/types/workflow/visual"
 import { validateWorkflow, type ValidatedVisualWorkflow } from "@/lib/workflow/definition/validate"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
+import type { WorkflowHookRun } from "@/types/plugin"
 import { generateWorkflowRunTitle } from "@/lib/workflow/runtime/run-title"
 import type {
   VisualWorkflow,
@@ -197,6 +198,14 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       })
   }
 
+  // Which run and attempt a plugin hook event belongs to (F32). The attempt is
+  // counted on the run row at admission; until then it is the next one.
+  let attempt = 1
+  const hookRun = (
+    source: WorkflowHookRun["source"] = "native",
+    outcome?: WorkflowHookRun["outcome"]
+  ): WorkflowHookRun => ({ runId, attempt, source, ...(outcome ? { outcome } : {}) })
+
   // 1. Validate the workflow.
   const validation = validateWorkflow(workflow)
   if (!validation.ok) {
@@ -204,16 +213,19 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     await logger.runStarted({ trigger })
     await logger.runFailed({ message })
     // Notify plugins that this workflow tried to start but failed validation.
-    getPluginEventHooks().dispatchWorkflowStart(workflow.id, workflow.name)
-    getPluginEventHooks().dispatchWorkflowError(workflow.id, new Error(message))
+    attempt = ((await getDb().workflowRuns.get(runId))?.attempt ?? 0) + 1
+    getPluginEventHooks().dispatchWorkflowStart(workflow.id, workflow.name, hookRun())
+    getPluginEventHooks().dispatchWorkflowError(workflow.id, new Error(message), hookRun())
+    getPluginEventHooks().dispatchWorkflowComplete(
+      workflow.id,
+      false,
+      undefined,
+      hookRun("native", "failed")
+    )
     emitCompletionFanout("failed", { error: { message } })
     return { runId, status: "failed", error: { message } }
   }
   const validated = validation.workflow as ValidatedVisualWorkflow
-
-  // Plugin host hook: workflow run is starting (after validation, before
-  // any step executes). Fires once per run() invocation.
-  getPluginEventHooks().dispatchWorkflowStart(workflow.id, workflow.name)
 
   // 2a. Ownership guards (ADR 0061 P4), repeated atomically at admission.
   //   - A terminal row (soft-cancelled from a companion, or already
@@ -222,6 +234,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   //   - A live lease held by another executor process means the run is
   //     already being driven — back off instead of double-executing.
   const existingRow = await getDb().workflowRuns.get(runId)
+  attempt = (existingRow?.attempt ?? 0) + 1
   executionBinding = input.executionBinding ?? existingRow?.executionBinding
   if (!executionBinding && isEmptyScope(scope) && existingRow?.draftScope) {
     scope = existingRow.draftScope
@@ -278,6 +291,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     securityContext,
     projectId,
     status: "running",
+    attempt,
     triggerKind: trigger.kind,
     ...(trigger.triggerId ? { triggerId: trigger.triggerId } : {}),
     triggerPayload: trigger.payload,
@@ -296,6 +310,8 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   // tools cannot all observe the same free slot. Existing pending/resumed rows
   // already own capacity and must not count themselves as new admissions.
   let blockedAdmission: WorkflowRunRow | undefined
+  // This admission wrote the run's end: a cancel landed before it started.
+  let cancelledAtAdmission = false
   try {
     const db = getDb()
     blockedAdmission = await Dexie.ignoreTransaction(() =>
@@ -307,6 +323,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
         ) {
           const cancelled = { ...current, status: "cancelled" as const, completedAt: Date.now() }
           await db.workflowRuns.put(cancelled)
+          cancelledAtAdmission = true
           return cancelled
         }
         if (
@@ -333,11 +350,23 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     })
     await logger.runStarted({ trigger })
     await logger.runFailed(detail)
-    getPluginEventHooks().dispatchWorkflowError(workflow.id, error)
-    getPluginEventHooks().dispatchWorkflowComplete(workflow.id, false)
+    getPluginEventHooks().dispatchWorkflowError(workflow.id, error, hookRun())
+    getPluginEventHooks().dispatchWorkflowComplete(
+      workflow.id,
+      false,
+      undefined,
+      hookRun("native", "failed")
+    )
     return { runId, status: "failed", error: detail }
   }
   if (blockedAdmission) {
+    if (cancelledAtAdmission)
+      getPluginEventHooks().dispatchWorkflowComplete(
+        workflow.id,
+        false,
+        undefined,
+        hookRun("native", "cancelled")
+      )
     if (TERMINAL_RUN_STATUSES.has(blockedAdmission.status)) await ackRunCompleted(runId)
     return { runId, status: blockedAdmission.status, error: blockedAdmission.error }
   }
@@ -354,8 +383,13 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     await persistMirror({ runId, workflowId: workflow.id, status: "failed" })
     await ackRunCompleted(runId)
     await releaseRunResources(runId)
-    getPluginEventHooks().dispatchWorkflowError(workflow.id, error)
-    getPluginEventHooks().dispatchWorkflowComplete(workflow.id, false)
+    getPluginEventHooks().dispatchWorkflowError(workflow.id, error, hookRun())
+    getPluginEventHooks().dispatchWorkflowComplete(
+      workflow.id,
+      false,
+      undefined,
+      hookRun("native", "failed")
+    )
     emitCompletionFanout("failed", { error: detail })
     return { runId, status: "failed", error: detail }
   }
@@ -369,9 +403,19 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     if (input.signal.aborted) externalAbort()
     else input.signal.addEventListener("abort", externalAbort, { once: true })
   }
+  // This executor's own commit turned the run's end into a cancellation; a
+  // terminal state another writer recorded reports nothing here.
+  let cancelledHere = false
   const finishExistingTerminal = async (row: WorkflowRunRow): Promise<RunWorkflowResult> => {
     if (timeoutHandle) clearTimeout(timeoutHandle)
     if (input.signal) input.signal.removeEventListener("abort", externalAbort)
+    if (cancelledHere && row.status === "cancelled")
+      getPluginEventHooks().dispatchWorkflowComplete(
+        workflow.id,
+        false,
+        undefined,
+        hookRun("native", "cancelled")
+      )
     await persistMirror({ runId, workflowId: workflow.id, status: row.status })
     await ackRunCompleted(runId)
     await releaseRunResources(runId)
@@ -394,6 +438,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
             }
           : candidate
       await db.workflowRuns.put(outcome)
+      if (outcome.status === "cancelled") cancelledHere = true
       return outcome
     })
   }
@@ -422,6 +467,9 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     snapshot: validated as VisualWorkflow,
   })
   await logger.runStarted({ trigger })
+  // Plugin host hook: this executor admitted the run and holds its lease, and
+  // no step has executed yet (F32). Once per attempt.
+  getPluginEventHooks().dispatchWorkflowStart(workflow.id, workflow.name, hookRun())
 
   // 2b. Capability preflight (ADR 0060): fail the run at t=0 — one structured,
   // recoverable failure — when this runtime lacks a capability some node
@@ -449,8 +497,13 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     runRow = await commitOutcome(runRow)
     if (runRow.status !== "failed") return finishExistingTerminal(runRow)
     await persistMirror({ runId, workflowId: workflow.id, status: "failed" })
-    getPluginEventHooks().dispatchWorkflowError(workflow.id, new Error(message))
-    getPluginEventHooks().dispatchWorkflowComplete(workflow.id, false)
+    getPluginEventHooks().dispatchWorkflowError(workflow.id, new Error(message), hookRun())
+    getPluginEventHooks().dispatchWorkflowComplete(
+      workflow.id,
+      false,
+      undefined,
+      hookRun("native", "failed")
+    )
     emitCompletionFanout("failed", { error: { message, nodeId, code } })
     await releaseRunResources(runId)
     return { runId, status: "failed", error: { message, nodeId, code } }
@@ -561,8 +614,13 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     await persistMirror({ runId, workflowId: workflow.id, status: "failed" })
     // Plugin host hook: cycle / sort failure during run preparation.
     const sortError = err instanceof Error ? err : new Error(message)
-    getPluginEventHooks().dispatchWorkflowError(workflow.id, sortError)
-    getPluginEventHooks().dispatchWorkflowComplete(workflow.id, false)
+    getPluginEventHooks().dispatchWorkflowError(workflow.id, sortError, hookRun())
+    getPluginEventHooks().dispatchWorkflowComplete(
+      workflow.id,
+      false,
+      undefined,
+      hookRun("native", "failed")
+    )
     emitCompletionFanout("failed", { error: { message } })
     if (timeoutHandle) clearTimeout(timeoutHandle)
     await releaseRunResources(runId)
@@ -656,8 +714,13 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       runRow = await commitOutcome(runRow)
       if (runRow.status !== "failed") return finishExistingTerminal(runRow)
       await persistMirror({ runId, workflowId: workflow.id, status: "failed" })
-      getPluginEventHooks().dispatchWorkflowError(workflow.id, new Error(message))
-      getPluginEventHooks().dispatchWorkflowComplete(workflow.id, false)
+      getPluginEventHooks().dispatchWorkflowError(workflow.id, new Error(message), hookRun())
+      getPluginEventHooks().dispatchWorkflowComplete(
+        workflow.id,
+        false,
+        undefined,
+        hookRun("native", "failed")
+      )
       if (timeoutHandle) clearTimeout(timeoutHandle)
       await releaseRunResources(runId)
       return { runId, status: "failed", error: { message } }
@@ -820,7 +883,13 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
 
     return (async () => {
       try {
-        getPluginEventHooks().dispatchWorkflowNodeStart(workflow.id, node.id, node.type)
+        // A step a resume restores from the run's record reports `replay`.
+        getPluginEventHooks().dispatchWorkflowNodeStart(
+          workflow.id,
+          node.id,
+          node.type,
+          hookRun(cache.has(stepId) ? "replay" : "native")
+        )
         // ── Pre-step risk gate (ADR-0070 Phase 3) ──
         // Ask a human before a risky node runs, unless the workflow already asks
         // one upstream. Low-risk nodes and non-gated workflows return
@@ -922,16 +991,19 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
         // executed (non-skipped) steps so plugins see a monotonically
         // increasing 0-based counter even when branches skip nodes.
         executedStepIndex += 1
+        const stepRun = hookRun(result.fromCache ? "replay" : "native")
         getPluginEventHooks().dispatchWorkflowStepComplete(
           workflow.id,
           executedStepIndex,
-          result.output
+          result.output,
+          stepRun
         )
         getPluginEventHooks().dispatchWorkflowNodeComplete(
           workflow.id,
           node.id,
           node.type,
-          result.output
+          result.output,
+          stepRun
         )
 
         // Branch routing — if a node returned `decision`, mark non-chosen
@@ -1030,7 +1102,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
           ac.abort(errorObj)
           return
         }
-        getPluginEventHooks().dispatchWorkflowNodeError(workflow.id, stepId, errorObj)
+        getPluginEventHooks().dispatchWorkflowNodeError(workflow.id, stepId, errorObj, hookRun())
         const policy = validated.settings.errorPolicy
         const outgoing = workflowGraph.outgoingEdgesByNode.get(stepId) ?? []
 
@@ -1284,8 +1356,13 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     // (error variant) and onWorkflowComplete with success=false so
     // plugins that listen to either get the same signal.
     const failureError = err instanceof Error ? err : new Error(message)
-    getPluginEventHooks().dispatchWorkflowError(workflow.id, failureError)
-    getPluginEventHooks().dispatchWorkflowComplete(workflow.id, false)
+    getPluginEventHooks().dispatchWorkflowError(workflow.id, failureError, hookRun())
+    getPluginEventHooks().dispatchWorkflowComplete(
+      workflow.id,
+      false,
+      undefined,
+      hookRun("native", "failed")
+    )
 
     // Terminal-failure safety net (A1/A2). Skipped when this IS a catch sub-run
     // (`suppressCatch`) so a failing recovery path can't recurse. Best-effort:
@@ -1347,7 +1424,12 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   // Small-model "work content" title for this run — fire-and-forget.
   void generateWorkflowRunTitle(runId)
   // Plugin host hook: workflow finished successfully.
-  getPluginEventHooks().dispatchWorkflowComplete(workflow.id, true, finalOutput)
+  getPluginEventHooks().dispatchWorkflowComplete(
+    workflow.id,
+    true,
+    finalOutput,
+    hookRun("native", "succeeded")
+  )
   emitCompletionFanout("succeeded", { output: finalOutput })
 
   await releaseRunResources(runId)
