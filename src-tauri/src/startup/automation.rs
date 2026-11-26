@@ -41,7 +41,7 @@ pub(crate) fn automation_state(app: &App) {
     // fails too.
     let app_handle_for_builder = app_handle.clone();
     let app_handle_for_vdd = app_handle.clone();
-    #[cfg(feature = "custom-protocol")]
+    #[cfg(not(dev))]
     let binary = app
         .path()
         .resource_dir()
@@ -49,7 +49,7 @@ pub(crate) fn automation_state(app: &App) {
         .map(|directory| directory.join("resources/agent-desktop/agent-desktop"));
     // Development intentionally does not copy the bundle resources. Use only
     // the fixed checkout resource; packaged builds never use this fallback.
-    #[cfg(not(feature = "custom-protocol"))]
+    #[cfg(dev)]
     let binary = Some(
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("resources/agent-desktop/agent-desktop"),

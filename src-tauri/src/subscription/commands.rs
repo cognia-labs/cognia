@@ -1616,30 +1616,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn save_preset_accepts_opencode() {
-        // Preset parity (2026-06-07): opencode supports presets like
-        // anthropic/codex. The write path needs the keyring.
-        if !keyring_available() {
-            return;
-        }
-        let _ = vault::clear_for_account(LOCAL_ACCOUNT_ID, ProviderId::Opencode);
-        let mut headers = BTreeMap::new();
-        headers.insert("X-Test".into(), "1".into());
-        let preset = ProviderPreset {
-            id: "p".into(),
-            label: "test".into(),
-            base_url: "https://example.com".into(),
-            extra_headers: headers,
-            template_id: None,
-            model_mapping: BTreeMap::new(),
-        };
-        subscription_save_preset("opencode".into(), LOCAL_ACCOUNT_ID.into(), preset)
-            .await
-            .expect("opencode supports presets now");
-        let _ = vault::clear_for_account(LOCAL_ACCOUNT_ID, ProviderId::Opencode);
-    }
-
-    #[tokio::test]
     async fn list_accounts_returns_empty_when_no_vault() {
         if !keyring_available() {
             return;

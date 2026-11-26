@@ -360,7 +360,7 @@ impl AccountSecuritySession {
     ) -> Result<(), String> {
         self.assert_unlock_target(local_account_id)?;
         validate_verifier_metadata(password_verifier)?;
-        bind_host_to_account(local_account_id, password_verifier)?;
+        bind_host_to_account(local_account_id, password_verifier, None)?;
         if let Err(error) = plugin_state.activate_account(local_account_id) {
             crate::companion_api::host_identity::unbind_local_account();
             return Err(error.to_string());
