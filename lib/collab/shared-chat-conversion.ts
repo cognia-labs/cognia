@@ -16,7 +16,8 @@ import { getMessageMedia, parseMediaRef } from "@/lib/db/message-media"
 import { pickReferenceMetadata } from "@/lib/chat/mentions/read"
 import { pickChatContinuationMetadata } from "@/lib/chat/continuation"
 import { initialRoomMemoryFields } from "@/lib/chat/room/settings"
-import type { CollabClient } from "./client"
+import { CollabError, type CollabClient } from "./client"
+import { sharedAttachmentId, sharedAttachmentUnavailablePart } from "./shared-attachment-part"
 import { assertSharedChatClientEnabled } from "./shared-chat-feature"
 import { personalMarkContextForSession } from "@/lib/execution/personal-marks"
 import { readHostPersonContext, recordPersonalSinkReceipt } from "@/lib/execution/personal-sink"
@@ -44,15 +45,25 @@ export async function resolveSharedAttachmentParts(
   parts: StoredMessage["parts"]
 ): Promise<StoredMessage["parts"]> {
   return Promise.all(
-    parts.map(async (part) => {
-      if (
-        part.type !== "file" ||
-        typeof part.url !== "string" ||
-        !part.url.startsWith("cognia://shared-attachment/")
-      )
-        return part
-      const id = part.url.slice("cognia://shared-attachment/".length)
-      const grant = await client.createSessionAttachmentDownloadTicket(orgId, sessionId, id)
+    parts.map(async (part): Promise<StoredMessage["parts"][number]> => {
+      const id = sharedAttachmentId(part)
+      if (!id) return part
+      // The server answers 410 once it knows the bytes will not come: they
+      // never arrived, or the attachment was deleted. A placeholder lets the
+      // reader move past the message; anything else (offline, a storage
+      // fault) is worth retrying, so it still fails the pull.
+      const unavailable = () =>
+        sharedAttachmentUnavailablePart(
+          id,
+          part as { filename?: unknown; mediaType?: unknown }
+        ) as unknown as StoredMessage["parts"][number]
+      let grant: Awaited<ReturnType<CollabClient["createSessionAttachmentDownloadTicket"]>>
+      try {
+        grant = await client.createSessionAttachmentDownloadTicket(orgId, sessionId, id)
+      } catch (error) {
+        if (error instanceof CollabError && error.status === 410) return unavailable()
+        throw error
+      }
       const attachment = grant.attachment
       if (
         attachment.id !== id ||
@@ -62,7 +73,16 @@ export async function resolveSharedAttachmentParts(
       ) {
         throw new Error("Shared attachment scope mismatch")
       }
-      const blob = await client.downloadSessionAttachment(orgId, id, grant.ticket)
+      let blob: Blob
+      try {
+        blob = await client.downloadSessionAttachment(orgId, id, grant.ticket)
+      } catch (error) {
+        // The ticket proved the session readable a moment ago; the object
+        // route hides an attachment deleted since then.
+        if (error instanceof CollabError && (error.status === 410 || error.status === 404))
+          return unavailable()
+        throw error
+      }
       const bytes = new Uint8Array(await blob.arrayBuffer())
       if (
         bytes.byteLength !== attachment.byteLength ||
@@ -74,7 +94,7 @@ export async function resolveSharedAttachmentParts(
         ...part,
         mediaType: attachment.mediaType,
         url: `data:${attachment.mediaType};base64,${bytesToBase64(bytes)}`,
-      }
+      } as StoredMessage["parts"][number]
     })
   )
 }

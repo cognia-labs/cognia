@@ -19,6 +19,7 @@ import type { PlatformWebSocket } from "@/lib/network/platform-websocket"
 import { CollabError, readSharedSessionStreamMessage, type CollabClient } from "./client"
 import { assertSharedChatClientEnabled } from "./shared-chat-feature"
 import { resolveSharedAttachmentParts } from "./shared-chat-conversion"
+import { sharedAttachmentId } from "./shared-attachment-part"
 import { normalizeStoredMessageMedia } from "@/lib/chat/media/normalize-message-media"
 import { messageMediaRefRows } from "@/lib/db/message-media-refs"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
@@ -565,14 +566,7 @@ async function synchronize(
     const projectedEvents: SessionEvent[] = []
     for (const event of events) {
       const parts = payloadParts(eventPayload(event))
-      if (
-        !parts?.some(
-          (part) =>
-            part.type === "file" &&
-            typeof part.url === "string" &&
-            part.url.startsWith("cognia://shared-attachment/")
-        )
-      ) {
+      if (!parts?.some((part) => sharedAttachmentId(part) !== null)) {
         projectedEvents.push(event)
         continue
       }

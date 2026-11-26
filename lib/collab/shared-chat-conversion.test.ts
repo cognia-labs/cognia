@@ -7,6 +7,7 @@ import {
   resolveSharedAttachmentParts,
   uploadMessageAttachments,
 } from "./shared-chat-conversion"
+import { CollabError } from "./client"
 
 jest.mock("@/lib/db/schema", () => {
   const actual = jest.requireActual("@/lib/db/schema")
@@ -78,6 +79,46 @@ describe("shared attachment downloads", () => {
     ]
     expect(await resolveSharedAttachmentParts(client, "org", "session", normal)).toEqual(normal)
     expect(client.createSessionAttachmentDownloadTicket).not.toHaveBeenCalled()
+  })
+  it("keeps a placeholder for an attachment the server says is gone", async () => {
+    const client = clientFor()
+    client.createSessionAttachmentDownloadTicket.mockRejectedValueOnce(
+      new CollabError(410, "attachment unavailable", "attachment_unavailable")
+    )
+    const named = [
+      { ...parts[0], filename: "notes.txt" },
+      { type: "text" as const, text: "hi" },
+    ]
+    expect(await resolveSharedAttachmentParts(client, "org", "session", named)).toEqual([
+      {
+        type: "data-shared-attachment-unavailable",
+        data: { attachmentId: "file", filename: "notes.txt", mediaType: "text/plain" },
+      },
+      named[1],
+    ])
+    expect(client.downloadSessionAttachment).not.toHaveBeenCalled()
+  })
+  it("keeps a placeholder when the attachment is deleted between ticket and download", async () => {
+    const client = clientFor()
+    client.downloadSessionAttachment.mockRejectedValueOnce(new CollabError(404, "not found"))
+    expect(await resolveSharedAttachmentParts(client, "org", "session", parts)).toEqual([
+      {
+        type: "data-shared-attachment-unavailable",
+        data: { attachmentId: "file", mediaType: "text/plain" },
+      },
+    ])
+  })
+  it.each([
+    ["the ticket", new CollabError(500, "storage unavailable")],
+    ["the ticket", new CollabError(404, "not found")],
+    ["the ticket", new TypeError("Failed to fetch")],
+    ["the download", new CollabError(503, "unavailable")],
+  ])("still fails the pull when %s fails for another reason", async (step, error) => {
+    const client = clientFor()
+    if (step === "the ticket")
+      client.createSessionAttachmentDownloadTicket.mockRejectedValueOnce(error)
+    else client.downloadSessionAttachment.mockRejectedValueOnce(error)
+    await expect(resolveSharedAttachmentParts(client, "org", "session", parts)).rejects.toBe(error)
   })
 })
 

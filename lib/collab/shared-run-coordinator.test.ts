@@ -389,6 +389,72 @@ it("retains the durable send identity and uploaded attachment on uncertain respo
   expect(client.commitSessionAttachment).toHaveBeenCalledWith("org", "shared-session", "a", "event")
 })
 
+it("uploads the original files again when the server collected the journal's uploads", async () => {
+  const client = fullClient()
+  useContext(client)
+  const upload = jest.requireMock("./shared-chat-conversion").uploadMessageAttachments as jest.Mock
+  upload.mockClear()
+  upload
+    .mockResolvedValueOnce({
+      parts: [{ type: "file", url: "cognia://shared-attachment/stale" }],
+      attachmentIds: ["stale"],
+    })
+    .mockResolvedValueOnce({
+      parts: [{ type: "file", url: "cognia://shared-attachment/fresh" }],
+      attachmentIds: ["fresh"],
+    })
+  client.appendSessionEvent.mockRejectedValueOnce(
+    new CollabConflictError("conflict", {
+      reason: "attachment_upload_incomplete",
+      attachmentId: "stale",
+    })
+  )
+  const original = [{ type: "file", url: "data:text/plain;base64,aGk=", mediaType: "text/plain" }]
+  await sendSharedSessionMessage(session, { id: "reupload", parts: original })
+  expect(upload).toHaveBeenCalledTimes(2)
+  expect(upload.mock.calls[1][3].parts).toEqual(original)
+  expect(client.appendSessionEvent).toHaveBeenCalledTimes(2)
+  expect(client.appendSessionEvent.mock.calls[1][2].payload.parts).toEqual([
+    { type: "file", url: "cognia://shared-attachment/fresh" },
+  ])
+  expect(client.commitSessionAttachment).toHaveBeenCalledTimes(1)
+  expect(client.commitSessionAttachment).toHaveBeenCalledWith(
+    "org",
+    "shared-session",
+    "fresh",
+    "event"
+  )
+})
+
+it("does not re-upload for other refusals, or twice", async () => {
+  const client = fullClient()
+  useContext(client)
+  const upload = jest.requireMock("./shared-chat-conversion").uploadMessageAttachments as jest.Mock
+  upload.mockClear()
+  const original = [{ type: "file", url: "data:text/plain;base64,aGk=", mediaType: "text/plain" }]
+  client.appendSessionEvent.mockRejectedValueOnce(
+    new CollabConflictError("conflict", { reason: "attachment_not_owned", attachmentId: "a" })
+  )
+  await expect(
+    sendSharedSessionMessage(session, { id: "not-owned", parts: original })
+  ).rejects.toBeInstanceOf(CollabConflictError)
+  expect(upload).toHaveBeenCalledTimes(1)
+
+  upload.mockClear()
+  const incomplete = new CollabConflictError("conflict", {
+    reason: "attachment_upload_incomplete",
+    attachmentId: "a",
+  })
+  client.appendSessionEvent.mockRejectedValueOnce(incomplete).mockRejectedValueOnce(incomplete)
+  await expect(
+    sendSharedSessionMessage(session, {
+      id: "twice",
+      parts: [{ type: "file", url: "data:text/plain;base64,aG8=", mediaType: "text/plain" }],
+    })
+  ).rejects.toBe(incomplete)
+  expect(upload).toHaveBeenCalledTimes(2)
+})
+
 it("sends ordinary text without claiming or executing AI", async () => {
   const client = fullClient()
   useContext(client)
@@ -822,6 +888,23 @@ it("supports documents while rejecting unsupported or missing user parts", () =>
   ])
   expect(() => sharedMessageSendContent([{ type: "file" }])).toThrow("unavailable")
   expect(() => sharedMessageSendContent([{ type: "unknown" }])).toThrow("Unsupported")
+})
+
+it("tells the model about an attachment no member can read instead of failing the run", () => {
+  expect(
+    sharedMessageSendContent([
+      { type: "text", text: "see attached" },
+      {
+        type: "data-shared-attachment-unavailable",
+        data: { attachmentId: "att_1", filename: "notes.txt", mediaType: "text/plain" },
+      },
+      { type: "data-shared-attachment-unavailable", data: { attachmentId: "att_2" } },
+    ])
+  ).toEqual([
+    { type: "text", text: "see attached" },
+    { type: "text", text: "[Attachment unavailable: notes.txt]" },
+    { type: "text", text: "[Attachment unavailable: file]" },
+  ])
 })
 
 it("does not recover absent, mismatched-account, or unaccepted claim intents", async () => {

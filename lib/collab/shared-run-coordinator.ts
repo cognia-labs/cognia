@@ -39,6 +39,7 @@ import {
 } from "./client"
 import { resolveCurrentCollabContext, type CurrentCollabContext } from "./runtime-client"
 import { resolveSharedAttachmentParts, uploadMessageAttachments } from "./shared-chat-conversion"
+import { isSharedAttachmentUnavailablePart } from "./shared-attachment-part"
 import { assertSharedChatClientEnabled } from "./shared-chat-feature"
 import { isSharedWithheldPart } from "./shared-withheld-part"
 import {
@@ -338,6 +339,11 @@ export function sharedMessageSendContent(parts: unknown[]): SendContent {
     const part = raw as { type?: string; text?: string; url?: string; mediaType?: string }
     if (part.type === "text" && typeof part.text === "string")
       return [{ type: "text", text: part.text }]
+    if (isSharedAttachmentUnavailablePart(raw)) {
+      // The model is told an attachment was there; no member can read it.
+      const name = raw.data.filename ?? raw.data.mediaType ?? "file"
+      return [{ type: "text", text: `[Attachment unavailable: ${name}]` }]
+    }
     if (part.type === "file") {
       if (typeof part.text === "string") return [{ type: "text", text: part.text }]
       const match = /^data:([^;,]+);base64,(.+)$/s.exec(part.url ?? "")
@@ -507,39 +513,57 @@ export async function sendSharedSessionMessage(
     ...(message.metadata ? { metadata: message.metadata } : {}),
   }
   await putSharedSendJournal(key, pending, db)
-  if (
-    !pending.attachmentIds &&
-    pending.parts.some((part) => (part as { type?: string }).type === "file")
-  ) {
-    const remote = await context.client.getSharedSession(context.orgId, binding.sessionId)
-    const uploaded = await uploadMessageAttachments(
-      context.client,
-      { localSessionId: session.id, orgId: context.orgId, workspaceId: binding.workspaceId },
-      remote,
-      {
-        id: pending.messageId,
-        sessionId: session.id,
+  const append = async () => {
+    if (
+      !pending.attachmentIds &&
+      pending.parts.some((part) => (part as { type?: string }).type === "file")
+    ) {
+      const remote = await context.client.getSharedSession(context.orgId, binding.sessionId)
+      const uploaded = await uploadMessageAttachments(
+        context.client,
+        { localSessionId: session.id, orgId: context.orgId, workspaceId: binding.workspaceId },
+        remote,
+        {
+          id: pending.messageId,
+          sessionId: session.id,
+          role: "user",
+          parts: pending.parts,
+          createdAt: pending.createdAt,
+        } as StoredMessage
+      )
+      pending.parts = uploaded.parts
+      pending.attachmentIds = uploaded.attachmentIds
+      await putSharedSendJournal(key, pending, db)
+    }
+    assertCurrentDatabase(db)
+    return context.client.appendSessionEvent(context.orgId, binding.sessionId, {
+      kind: "message.created",
+      payload: {
+        messageId: pending.messageId,
         role: "user",
-        parts: pending.parts,
+        parts: projectRemoteDocumentData(pending.parts, true),
         createdAt: pending.createdAt,
-      } as StoredMessage
-    )
-    pending.parts = uploaded.parts
-    pending.attachmentIds = uploaded.attachmentIds
-    await putSharedSendJournal(key, pending, db)
+        ...(pending.metadata
+          ? { metadata: projectRemoteDocumentData(pending.metadata, true) }
+          : {}),
+      },
+      operationId: `user-message:${pending.messageId}`,
+    })
   }
-  assertCurrentDatabase(db)
-  const event = await context.client.appendSessionEvent(context.orgId, binding.sessionId, {
-    kind: "message.created",
-    payload: {
-      messageId: pending.messageId,
-      role: "user",
-      parts: projectRemoteDocumentData(pending.parts, true),
-      createdAt: pending.createdAt,
-      ...(pending.metadata ? { metadata: projectRemoteDocumentData(pending.metadata, true) } : {}),
-    },
-    operationId: `user-message:${pending.messageId}`,
-  })
+  let event: SessionEvent
+  try {
+    event = await append()
+  } catch (error) {
+    // The server binds attachments with the message (audit F06) and refuses
+    // it whole when one has no bytes any more: a journal kept across a long
+    // offline spell can name uploads the server has since collected. Upload
+    // the original files again, once.
+    if (!pending.attachmentIds || !isReuploadableAttachmentConflict(error)) throw error
+    pending.parts = message.parts
+    delete pending.attachmentIds
+    await putSharedSendJournal(key, pending, db)
+    event = await append()
+  }
   await Promise.all(
     (pending.attachmentIds ?? []).map((id) =>
       context.client.commitSessionAttachment(context.orgId, binding.sessionId, id, event.id)
@@ -549,6 +573,13 @@ export async function sendSharedSessionMessage(
   const { syncSharedSession } = await import("./shared-chat-sync")
   await syncSharedSession(context.client, context.orgId, binding.sessionId)
   await deleteSharedSendJournal(key, db)
+}
+
+/** Attachment refusals a fresh upload fixes. */
+function isReuploadableAttachmentConflict(error: unknown): boolean {
+  if (!(error instanceof CollabConflictError)) return false
+  const reason = (error.authoritative as { reason?: unknown } | null | undefined)?.reason
+  return reason === "attachment_upload_incomplete" || reason === "attachment_unknown"
 }
 
 export async function beginSharedSessionRun(

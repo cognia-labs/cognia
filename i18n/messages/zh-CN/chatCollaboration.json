@@ -247,5 +247,8 @@
     },
     "note": "由你的模型根据本设备上的消息生成，只有你能看到。",
     "runLabel": "共享会话补课"
-  }
+  },
+  "sharedAttachmentUnavailable": "附件不可用。",
+  "sharedAttachmentUnavailableNamed": "{name} 不可用。",
+  "sharedAttachmentUnavailableDetail": "这个文件没有传到共享对话，或者已被删除。"
 }

@@ -537,6 +537,45 @@ describe("shared chat synchronization", () => {
     ])
   })
 
+  it("projects a placeholder for an attachment the server says is gone and moves on", async () => {
+    const event = {
+      ...messageEvent,
+      payload: {
+        ...messageEvent.payload,
+        parts: [
+          { type: "text", text: "see attached" },
+          {
+            type: "file",
+            mediaType: "text/plain",
+            filename: "notes.txt",
+            url: "cognia://shared-attachment/lost",
+          },
+        ],
+      },
+    }
+    const client = {
+      ...readerFor(event),
+      createSessionAttachmentDownloadTicket: jest
+        .fn()
+        .mockRejectedValue(
+          new CollabError(410, "attachment unavailable", "attachment_unavailable")
+        ),
+      downloadSessionAttachment: jest.fn(),
+    }
+    const result = await syncSharedSession(client, session.orgId, session.id)
+    expect(result.cursor).toBe(event.sequence)
+    const [message] = await getDb().messages.toArray()
+    expect(message.parts).toEqual([
+      { type: "text", text: "see attached" },
+      {
+        type: "data-shared-attachment-unavailable",
+        data: { attachmentId: "lost", filename: "notes.txt", mediaType: "text/plain" },
+      },
+    ])
+    expect(client.downloadSessionAttachment).not.toHaveBeenCalled()
+    expect(await getDb().messageMediaRefs.count()).toBe(0)
+  })
+
   it("does not advance a cursor when an attachment cannot be downloaded", async () => {
     const event = {
       ...messageEvent,

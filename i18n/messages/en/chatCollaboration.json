@@ -247,5 +247,8 @@
     },
     "note": "Written by your model from the messages on this device. Only you see it.",
     "runLabel": "Shared conversation catch-up"
-  }
+  },
+  "sharedAttachmentUnavailable": "Attachment unavailable.",
+  "sharedAttachmentUnavailableNamed": "{name} is unavailable.",
+  "sharedAttachmentUnavailableDetail": "Its file never reached the shared conversation, or it was deleted."
 }

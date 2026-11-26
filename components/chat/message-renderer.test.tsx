@@ -1082,6 +1082,27 @@ describe("shared withheld parts", () => {
     expect(note.getAttribute("data-inert")).toBe("shared-withheld")
     expect(note.querySelector("button, a, input")).toBeNull()
   })
+
+  it("shows an inert placeholder where a shared attachment can no longer be read", () => {
+    const msg = {
+      id: "shared-attachment-1",
+      role: "user",
+      parts: [
+        { type: "text", text: "see attached" },
+        {
+          type: "data-shared-attachment-unavailable",
+          data: { attachmentId: "att_1", filename: "notes.txt", mediaType: "text/plain" },
+        },
+      ],
+    } as unknown as UIMessage
+
+    render(<MessageRenderer message={msg} />)
+
+    const note = screen.getByRole("note")
+    expect(note.getAttribute("data-inert")).toBe("shared-attachment-unavailable")
+    expect(note.textContent).toContain("sharedAttachmentUnavailableNamed")
+    expect(note.querySelector("button, a, input")).toBeNull()
+  })
 })
 
 describe("memory transparency chips", () => {

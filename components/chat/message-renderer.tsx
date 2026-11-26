@@ -64,6 +64,8 @@ import { MessageImageCollectionProvider } from "@/components/chat/renderers/mess
 import { PluginSurface } from "@/components/plugins/plugin-surface"
 import { UnknownPartCard } from "@/components/chat/message-parts/unknown-part-card"
 import { SHARED_WITHHELD_PART_TYPE } from "@/lib/collab/shared-withheld-part"
+import { isSharedAttachmentUnavailablePart } from "@/lib/collab/shared-attachment-part"
+import { SharedAttachmentUnavailableRow } from "@/components/chat/message-parts/shared-attachment-unavailable-row"
 import {
   HookNoticeRow,
   type HookNoticePartData,
@@ -2429,6 +2431,12 @@ function renderPart(
     // Non-blocking agent questions (opt-in: settings.inlineQuestions). The
     // card answers with ordinary user messages via the chat-send bridge.
     return <AsyncQuestionsCard key={key} part={part} sessionId={sessionId} messageId={messageId} />
+  }
+
+  if (isSharedAttachmentUnavailablePart(part)) {
+    // A shared message's attachment whose bytes the server can no longer
+    // serve (ADR-0262 §4): an inert row with its name, never a control.
+    return <SharedAttachmentUnavailableRow key={key} filename={part.data.filename} />
   }
 
   if (type === SHARED_WITHHELD_PART_TYPE) {
