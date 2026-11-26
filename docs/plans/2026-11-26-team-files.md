@@ -30,16 +30,16 @@
 
 ## 阶段总览
 
-| 阶段 | 内容                                     | 依赖                   | 退出条件                                                                  |
-| ---- | ---------------------------------------- | ---------------------- | ------------------------------------------------------------------------- |
-| S0   | 部署地基                                 | 无                     | MinIO 和本地卷两种 Compose 部署都能完成共享会话附件往返；文档覆盖三档部署 |
-| S1   | 统一对象层，附件和中转迁移上去，修复 F06 | S0                     | 附件流式读写；事件与附件原子提交；真实 PostgreSQL 回归通过                |
-| S2   | Host 侧缺陷 F01、F02、F03                | 无（可与 S1、S3 并行） | 完整读取契约和按摘要选字节的回归通过                                      |
-| S3   | 团队文件服务端                           | S1                     | 条目、版本、冲突、回收站、保留、配额、令牌、灰度的接口和测试齐全          |
-| S4   | 共享客户端、`files` CLI、设备授权登录    | S3                     | CLI 在无 Host 的机器上完成全部动词；设备码和令牌两种登录可用              |
-| S5   | Files 团队文件位置、保存入口、手机只读   | S4                     | 桌面和网页读写、手机只读，浏览器验证通过                                  |
-| S6   | Agent 工具、运行输入在启动前取回         | S4，S2                 | Agent 工具经外发授权；目标 Host 校验失败时 Agent 不启动                   |
-| S7   | 验收                                     | S5，S6                 | MinIO 自动化和一个真实云存储桶都通过 A1–A8                                |
+| 阶段 | 内容                                     | 依赖                   | 退出条件                                                                   |
+| ---- | ---------------------------------------- | ---------------------- | -------------------------------------------------------------------------- |
+| S0   | 部署地基                                 | 无                     | RustFS 和本地卷两种 Compose 部署都能完成共享会话附件往返；文档覆盖三档部署 |
+| S1   | 统一对象层，附件和中转迁移上去，修复 F06 | S0                     | 附件流式读写；事件与附件原子提交；真实 PostgreSQL 回归通过                 |
+| S2   | Host 侧缺陷 F01、F02、F03                | 无（可与 S1、S3 并行） | 完整读取契约和按摘要选字节的回归通过                                       |
+| S3   | 团队文件服务端                           | S1                     | 条目、版本、冲突、回收站、保留、配额、令牌、灰度的接口和测试齐全           |
+| S4   | 共享客户端、`files` CLI、设备授权登录    | S3                     | CLI 在无 Host 的机器上完成全部动词；设备码和令牌两种登录可用               |
+| S5   | Files 团队文件位置、保存入口、手机只读   | S4                     | 桌面和网页读写、手机只读，浏览器验证通过                                   |
+| S6   | Agent 工具、运行输入在启动前取回         | S4，S2                 | Agent 工具经外发授权；目标 Host 校验失败时 Agent 不启动                    |
+| S7   | 验收                                     | S5，S6                 | RustFS 自动化和一个真实云存储桶都通过 A1–A8                                |
 
 每个阶段单独提交。面向用户的阶段（S0、S1、S4、S5、S6）各自附 changeset。
 
@@ -47,9 +47,9 @@
 
 现状：配置了 S3 endpoint 就强制路径风格（`crates/cognia-collab-server/src/chat_attachment_store.rs:45-46`）；只配了 access key、没配 secret key 时，会悄悄退回本地目录（`main.rs:309-323`）；Compose 的 `collab-server` 没有对象存储变量，也没挂卷；运行镜像没有 `WORKDIR`，以 65532 用户运行，默认目录 `./data/collab-attachments` 落在 `/` 下。
 
-1. **S3 配置。** 新增 `COLLAB_S3_ADDRESSING`（`virtual` 或 `path`）。不配 endpoint 时默认 `virtual`；配了 endpoint 时默认 `path`，与 MinIO 现有行为保持一致。另新增 `COLLAB_S3_SESSION_TOKEN` 和 `COLLAB_S3_PREFIX`。只配一半密钥时启动失败并给出明确报错。
-2. **镜像。** 运行阶段设 `WORKDIR /var/lib/cognia-collab`，目录属主 65532；本地对象默认放在 `/var/lib/cognia-collab/objects`。
-3. **Compose。** `collab-server` 挂 `collab_objects` 卷，透传 `COLLAB_OBJECT_STORE_LOCAL_DIR` 和全部 `COLLAB_S3_*`。新增 `minio` profile：MinIO 加一次性建桶任务，桶不对外开放。
+1. **S3 配置。** 新增 `COLLAB_S3_ADDRESSING`（`path` 或 `virtual`），默认 `path`，与现有行为一致；TOS、OSS 和 2024 年以后新建的 COS 桶要求设成 `virtual`。另新增 `COLLAB_S3_SESSION_TOKEN`、`COLLAB_S3_PREFIX`，以及显式选择后端的 `COLLAB_OBJECT_STORE`（`local` 或 `s3`；不设时按是否配了任何 `COLLAB_S3_*` 推断）。配置在连接数据库之前解析，以下情况一律启动失败并点名出错的变量：只配一半密钥、只有会话令牌、本地目录和 S3 设置同时出现、endpoint 带凭据、查询串或片段、虚拟主机风格下桶名不合法。空值视为未设置。日志只打印不含密钥的存储描述。
+2. **镜像。** 运行阶段设 `WORKDIR /var/lib/cognia-collab`，目录属主 65532；本地对象默认目录 `./data/collab-attachments` 因此落在 `/var/lib/cognia-collab/data/collab-attachments`。
+3. **Compose。** `collab-server` 挂 `collab_objects` 卷（`/var/lib/cognia-collab/data`），透传 `COLLAB_OBJECT_STORE`、`COLLAB_OBJECT_STORE_LOCAL_DIR` 和全部 `COLLAB_S3_*`。新增覆盖文件 `compose.collab-rustfs.yaml`：固定版本的 RustFS（Apache-2.0）、一次性卷属主任务和建桶任务，S3 端口不对外发布，密钥未设置时 Compose 拒绝启动。MinIO 社区版已归档、Docker Hub 镜像已下架，因此不再使用。
 4. **`.env.example`。** 补齐协作存储的全部变量，并加注释。
 5. **部署文档。** 在 `deploy/compose/README.md` 新增“协作存储”一节，写三档部署：
    - 个人或试点：一台常开机器加持久卷，备份到另一处；
@@ -58,7 +58,7 @@
 
    另附三样内容：一张主流 S3 兼容存储的寻址要求表，每行配公开文档链接，实施时逐条核实；地域选择原则，跟着主要 Runner 和用户走；备份顺序：先数据库后对象，恢复后对账孤儿对象。
 
-6. **测试。** 配置解析的单元测试，覆盖两种寻址、一半密钥和前缀。Compose 冒烟分别跑 `--profile collab --profile minio` 和纯本地卷，各完成一次附件上传、下载并核对哈希。
+6. **测试。** 配置解析的单元测试，覆盖两种寻址、一半密钥、前缀和签名 URL 的主机与路径。一个默认忽略的真实存储往返测试（`COLLAB_TEST_S3_*`）分别以路径风格和虚拟主机风格对 RustFS 跑通。Compose 冒烟分别跑 RustFS 覆盖文件和纯本地卷。
 
 ## S1　统一对象层与 F06
 
@@ -199,7 +199,7 @@
 
 **环境：**
 
-- 自动化：Compose 的 MinIO profile 加真实 PostgreSQL。
+- 自动化：Compose 的 RustFS 覆盖文件加真实 PostgreSQL。
 - 真实云存储桶：选一家只支持虚拟主机风格的 S3 兼容存储，凭据由维护者在本地提供，不进入仓库。
 - 双 Host：复用 `playwright.dual-host.config.ts` 和 `tests/dual-host/harness.ts`，真实桌面 Host A 加真实无界面 Host B。
 

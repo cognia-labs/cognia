@@ -1,0 +1,89 @@
+# A private S3-compatible bucket next to the collaboration plane, served by
+# RustFS (Apache-2.0). For a single-host pilot or for testing the S3 path
+# before pointing COLLAB_S3_* at a managed bucket. README.md § "Collaboration
+# storage" covers the other deployment tiers.
+#
+#   docker compose -f docker-compose.yml -f compose.collab-rustfs.yaml \
+#     --profile collab up -d --wait
+#
+# Set COLLAB_S3_ACCESS_KEY and COLLAB_S3_SECRET_KEY in .env first. They become
+# RustFS's root credentials and the collaboration server's keys; Compose
+# refuses to start without them, because the image's built-in default is
+# public. Generate each with `openssl rand -hex 20`.
+#
+# The S3 port is not published: only containers on this project's network
+# reach the bucket, and people upload and download through collab-server.
+services:
+  # RustFS runs as uid 10001, but a fresh named volume belongs to root.
+  collab-s3-perms:
+    profiles: [collab]
+    image: ${COLLAB_S3_INIT_IMAGE:-curlimages/curl:8.23.0}
+    user: "0:0"
+    entrypoint: ["chown", "-R", "10001:10001", "/data"]
+    volumes:
+      - collab_s3:/data
+    restart: "no"
+
+  collab-s3:
+    profiles: [collab]
+    image: ${COLLAB_RUSTFS_IMAGE:-rustfs/rustfs:1.0.6}
+    command: ["/data"]
+    depends_on:
+      collab-s3-perms:
+        condition: service_completed_successfully
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_REGION: ${COLLAB_S3_REGION:-us-east-1}
+      RUSTFS_ACCESS_KEY: ${COLLAB_S3_ACCESS_KEY:?set COLLAB_S3_ACCESS_KEY in .env (openssl rand -hex 20)}
+      RUSTFS_SECRET_KEY: ${COLLAB_S3_SECRET_KEY:?set COLLAB_S3_SECRET_KEY in .env (openssl rand -hex 20)}
+    volumes:
+      - collab_s3:/data
+    restart: unless-stopped
+
+  # Creates the bucket once RustFS answers. A bucket that already exists is
+  # fine; anything else fails the job, and collab-server does not start.
+  collab-s3-bucket:
+    profiles: [collab]
+    image: ${COLLAB_S3_INIT_IMAGE:-curlimages/curl:8.23.0}
+    depends_on:
+      collab-s3:
+        condition: service_started
+    environment:
+      S3_URL: http://collab-s3:9000
+      S3_BUCKET: ${COLLAB_S3_BUCKET:-cognia-collab}
+      S3_REGION: ${COLLAB_S3_REGION:-us-east-1}
+      S3_ACCESS_KEY: ${COLLAB_S3_ACCESS_KEY:?set COLLAB_S3_ACCESS_KEY in .env}
+      S3_SECRET_KEY: ${COLLAB_S3_SECRET_KEY:?set COLLAB_S3_SECRET_KEY in .env}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        empty=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+        for attempt in $$(seq 1 30); do
+          code=$$(curl -s -o /tmp/reply -w '%{http_code}' -X PUT \
+            --aws-sigv4 "aws:amz:$${S3_REGION}:s3" \
+            --user "$${S3_ACCESS_KEY}:$${S3_SECRET_KEY}" \
+            -H "x-amz-content-sha256: $${empty}" \
+            "$${S3_URL}/$${S3_BUCKET}") || code=000
+          case "$${code}" in
+            200|409) echo "bucket $${S3_BUCKET} ready (HTTP $${code})"; exit 0 ;;
+            000|502|503) sleep 2 ;;
+            *) echo "creating bucket $${S3_BUCKET} failed: HTTP $${code}"; cat /tmp/reply; exit 1 ;;
+          esac
+        done
+        echo "RustFS did not answer at $${S3_URL}"; exit 1
+    restart: "no"
+
+  collab-server:
+    depends_on:
+      collab-s3-bucket:
+        condition: service_completed_successfully
+    environment:
+      COLLAB_OBJECT_STORE: s3
+      COLLAB_S3_ENDPOINT: http://collab-s3:9000
+      COLLAB_S3_ADDRESSING: path
+
+volumes:
+  collab_s3:

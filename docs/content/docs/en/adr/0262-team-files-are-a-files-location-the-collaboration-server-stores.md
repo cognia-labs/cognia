@@ -72,7 +72,7 @@ Three kinds of record reference objects: shared-chat attachments, Host file-requ
 
 Clients upload to and download from the collaboration service over HTTPS. The bucket stays private to the service, which may use a cloud's internal endpoint. There are no presigned URLs. Local volumes and S3 share one path, and permissions are checked in one place.
 
-The deployment gains three settings: an S3 addressing style (virtual-hosted or path), a session token and a key prefix. Compose mounts a data volume and offers a MinIO profile. Encryption at rest is the storage's job, through bucket server-side encryption or disk encryption. Transport is TLS. The service adds no encryption of its own.
+The deployment gains three settings: an S3 addressing style (virtual-hosted or path), a session token and a key prefix. Compose mounts a data volume and offers a RustFS overlay for a private bucket on the same host. Encryption at rest is the storage's job, through bucket server-side encryption or disk encryption. Transport is TLS. The service adds no encryption of its own.
 
 ### 6. Quotas
 

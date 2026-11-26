@@ -115,6 +115,108 @@ Caddy forwarded host and scheme. Caddy routes `/signaling` to the signaling
 service while keeping the remaining API and WebSocket paths on
 `cognia-server`.
 
+## Collaboration storage
+
+collab-server keeps object bytes outside PostgreSQL: shared-chat attachments
+and Host file-request results today, and team files next
+([ADR-0262](../../docs/content/docs/en/adr/0262-team-files-are-a-files-location-the-collaboration-server-stores.md)).
+Desktop and cloud Hosts upload and download through collab-server's HTTPS
+address. Only collab-server talks to the database and the bucket, so a file
+stays readable after the Host that uploaded it goes offline.
+
+### Choosing a tier
+
+| Use                      | Where to run it                                                                                                                                                                                 |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Personal use or a pilot  | One always-on machine (a VPS, a home server or a NAS) with the `collab` profile. PostgreSQL and objects each live on a volume (`collab_pg`, `collab_objects`). Back both up to another place.   |
+| A small team, production | collab-server on an always-on cloud host, with a managed PostgreSQL and a private S3-compatible bucket in the same region. This is the recommended starting point.                              |
+| On-premises              | An existing internal server or private cloud that reuses the organization's PostgreSQL and S3-compatible storage. First check that desktop Hosts and cloud Runners can all reach collab-server. |
+
+Put collab-server, PostgreSQL and the bucket in the region where the main
+Runners and people are. When collab-server runs in the bucket's region, use the
+provider's internal endpoint: the bucket never needs a public endpoint.
+
+### Settings
+
+| Variable                                       | Meaning                                                                                                                                          |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `COLLAB_OBJECT_STORE`                          | `local` or `s3`. Blank infers it: S3 when any `COLLAB_S3_*` value is set, otherwise local.                                                       |
+| `COLLAB_OBJECT_STORE_LOCAL_DIR`                | Directory for the local backend. Blank uses `data/collab-attachments` under the image's working directory, which is the `collab_objects` volume. |
+| `COLLAB_S3_ENDPOINT`                           | The service endpoint **without** the bucket. Blank with `COLLAB_OBJECT_STORE=s3` means AWS.                                                      |
+| `COLLAB_S3_BUCKET`, `COLLAB_S3_REGION`         | Bucket (default `cognia-collab`) and signing region (default `us-east-1`).                                                                       |
+| `COLLAB_S3_ACCESS_KEY`, `COLLAB_S3_SECRET_KEY` | Both or neither. Neither reads the environment's credentials (instance role, web identity, `AWS_*` variables).                                   |
+| `COLLAB_S3_SESSION_TOKEN`                      | Session token for temporary credentials; needs both keys.                                                                                        |
+| `COLLAB_S3_ADDRESSING`                         | `path` (default) or `virtual`. With `virtual` the server puts the bucket in front of the endpoint's host name.                                   |
+| `COLLAB_S3_PREFIX`                             | Key prefix inside the bucket, for a bucket that also holds other data.                                                                           |
+
+Contradictory or half-given settings stop the server at startup with a message
+that names the variables. Examples: a local directory together with an
+endpoint, an access key without its secret key, or a bucket name with a dot
+under virtual-hosted addressing over HTTPS. The startup log names the store it
+chose, without credentials:
+`object store store=S3 bucket team-files at https://… (virtual addressing, static keys)`.
+
+### Addressing by provider
+
+Each row quotes the provider's public documentation. Before relying on a
+provider, run the acceptance check below against it.
+
+| Store                | Endpoint (no bucket)                                                    | `COLLAB_S3_ADDRESSING`                                | Source                                                                                                                                                                                                                                         |
+| -------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Amazon S3            | blank; set `COLLAB_S3_REGION`                                           | `virtual`                                             | [Virtual hosting of buckets](https://docs.aws.amazon.com/AmazonS3/latest/userguide/VirtualHosting.html)                                                                                                                                        |
+| Cloudflare R2        | `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`, region `auto`          | `virtual`                                             | [R2 S3 API](https://developers.cloudflare.com/r2/api/s3/api/), [SFTPGo on R2](https://docs.sftpgo.com/enterprise/s3-compatible-services/)                                                                                                      |
+| Alibaba Cloud OSS    | `https://s3.oss-<region>.aliyuncs.com` (internal: `-internal`)          | `virtual` (only)                                      | [OSS and S3 differences](https://help.aliyun.com/zh/oss/developer-reference/compatibility-with-amazon-s3), [AWS SDKs on OSS](https://help.aliyun.com/zh/oss/developer-reference/use-aws-sdks-to-access-oss)                                    |
+| Tencent Cloud COS    | `https://cos.<region>.myqcloud.com`; buckets are named `<name>-<APPID>` | `virtual` (only for buckets created since 2024-01-01) | [COS with S3 tools](https://cloud.tencent.com/document/product/436/41284)                                                                                                                                                                      |
+| Volcengine TOS       | `https://tos-s3-<region>.volces.com` (internal: `.ivolces.com`)         | `virtual` (only; SigV4 only)                          | [TOS S3 compatibility](https://docs.volcengine.com/docs/torch-object-storage/compatibility-with-the-amazon-s-3-protocol?lang=zh), [regions and endpoints](https://docs.volcengine.com/docs/torch-object-storage/regions-and-endpoints?lang=zh) |
+| RustFS (self-hosted) | `http://<host>:9000`                                                    | `path` (virtual needs `RUSTFS_SERVER_DOMAINS`)        | [RustFS S3 protocol](https://github.com/rustfs/docs.rustfs.com/blob/main/content/en/administration/protocols/s3.md)                                                                                                                            |
+
+### Local volume (the default)
+
+Nothing to set. The image runs from `/var/lib/cognia-collab` as uid 65532, and
+objects go to `data/collab-attachments` on the `collab_objects` volume.
+
+### A private bucket on the same host (RustFS)
+
+`compose.collab-rustfs.yaml` adds RustFS (Apache-2.0) next to collab-server and
+points `COLLAB_S3_*` at it. Use it for a single-host pilot, or to exercise the
+S3 path before switching to a managed bucket. Set `COLLAB_S3_ACCESS_KEY` and
+`COLLAB_S3_SECRET_KEY` in `.env` first (`openssl rand -hex 20` each). They are
+also RustFS's root credentials, and Compose refuses to start without them.
+
+```bash
+docker compose -f docker-compose.yml -f compose.collab-rustfs.yaml --profile collab up -d --wait
+```
+
+The S3 port is not published. A one-shot job creates the bucket, and
+collab-server starts only after it succeeds. The suite no longer ships MinIO:
+its community edition is archived, its images were withdrawn, and its last
+release has unfixed security advisories.
+
+### Backups
+
+Back up PostgreSQL first, then the objects, so that every row in the dump has
+its object. Use `pg_dump` (or the managed database's snapshots) for the
+database. For the objects, copy the `collab_objects` volume, or sync the bucket
+with the provider's tools or rclone. Restore both. An object without a row is
+an orphan that only costs storage, and team files' collection job removes it
+once it ships. A row whose object is missing shows as an unavailable
+attachment.
+
+### Acceptance check
+
+From each side's real network, for example a desktop Host and a cloud Runner,
+upload one 50 MiB file through collab-server and download it on the other side.
+Compare the SHA-256 on both ends. Then stop the uploading Host and read the
+file again from the other side. Until team files ship, a shared-chat attachment
+is the path that exercises this; the server caps attachments at 50 MiB. To check
+only the bucket settings, run the ignored round-trip test with the same values:
+
+```bash
+COLLAB_TEST_S3_ENDPOINT=https://… COLLAB_TEST_S3_BUCKET=… COLLAB_TEST_S3_REGION=… \
+COLLAB_TEST_S3_ACCESS_KEY=… COLLAB_TEST_S3_SECRET_KEY=… COLLAB_TEST_S3_ADDRESSING=virtual \
+  cargo test -p cognia-collab-server s3_round_trip -- --ignored
+```
+
 ## Upgrading an existing collaboration database
 
 Set `COLLAB_APP_DB_PASSWORD` to a dedicated password in the operator environment

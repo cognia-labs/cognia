@@ -132,6 +132,22 @@ services:
       COLLAB_LOGTO_OWNER_ROLE: ${COLLAB_LOGTO_OWNER_ROLE:-owner}
       COLLAB_LOGTO_MEMBER_ROLE: ${COLLAB_LOGTO_MEMBER_ROLE:-member}
       COLLAB_ALLOWED_ORIGINS: ${COLLAB_ALLOWED_ORIGINS:-}
+      # Object storage for shared-chat attachments and file-request results.
+      # All blank keeps bytes on the collab_objects volume below. Set
+      # COLLAB_S3_* (or COLLAB_OBJECT_STORE=s3) for an S3-compatible bucket;
+      # README.md § "Collaboration storage" covers each deployment tier.
+      COLLAB_OBJECT_STORE: ${COLLAB_OBJECT_STORE:-}
+      COLLAB_OBJECT_STORE_LOCAL_DIR: ${COLLAB_OBJECT_STORE_LOCAL_DIR:-}
+      COLLAB_S3_ENDPOINT: ${COLLAB_S3_ENDPOINT:-}
+      COLLAB_S3_BUCKET: ${COLLAB_S3_BUCKET:-}
+      COLLAB_S3_REGION: ${COLLAB_S3_REGION:-}
+      COLLAB_S3_ACCESS_KEY: ${COLLAB_S3_ACCESS_KEY:-}
+      COLLAB_S3_SECRET_KEY: ${COLLAB_S3_SECRET_KEY:-}
+      COLLAB_S3_SESSION_TOKEN: ${COLLAB_S3_SESSION_TOKEN:-}
+      COLLAB_S3_ADDRESSING: ${COLLAB_S3_ADDRESSING:-}
+      COLLAB_S3_PREFIX: ${COLLAB_S3_PREFIX:-}
+    volumes:
+      - collab_objects:/var/lib/cognia-collab/data
     ports:
       - "${COGNIA_BIND_ADDRESS:-0.0.0.0}:${COLLAB_PORT:-8080}:8080"
     healthcheck:
@@ -435,3 +451,4 @@ volumes:
   logto_pg:
   logto_redis:
   collab_pg:
+  collab_objects:

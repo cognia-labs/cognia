@@ -11,6 +11,12 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /src/target/release/cognia-collab-server /usr/local/bin/
 COPY --from=builder /src/target/release/cognia-collab-bootstrap /usr/local/bin/
+# The local object store defaults to ./data/collab-attachments, so the server
+# runs from a directory its unprivileged user owns. Compose mounts a volume on
+# data/; a fresh named volume takes this directory's ownership.
+RUN mkdir -p /var/lib/cognia-collab/data \
+    && chown -R 65532:65532 /var/lib/cognia-collab
+WORKDIR /var/lib/cognia-collab
 USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["cognia-collab-server"]

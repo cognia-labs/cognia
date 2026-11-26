@@ -5,6 +5,7 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand};
 use cognia_collab_server::api::AccountControlConfig;
 use cognia_collab_server::chat_attachment_store::ObjectStoreChatAttachments;
+use cognia_collab_server::object_store_config::{ObjectStoreArgs, ObjectStoreSettings};
 use cognia_collab_server::logto_management::{
     HttpLogtoManagement, LogtoManagementConfig, UnconfiguredLogtoManagement,
 };
@@ -58,18 +59,37 @@ struct Args {
     /// How long a fetched JWKS is reused before rediscovery.
     #[arg(long, env = "COLLAB_JWKS_TTL_SECONDS", default_value_t = 300)]
     jwks_ttl_seconds: u64,
+    /// Where object bytes live: `local` or `s3`. Unset infers it: a local
+    /// directory, or S3 when any `COLLAB_S3_*` value is set. Contradictory
+    /// settings refuse to start.
+    #[arg(long, env = "COLLAB_OBJECT_STORE")]
+    object_store: Option<String>,
+    /// Directory for the local backend. Defaults to `./data/collab-attachments`.
     #[arg(long, env = "COLLAB_OBJECT_STORE_LOCAL_DIR")]
     object_store_local_dir: Option<std::path::PathBuf>,
+    /// The S3 service endpoint, without the bucket. Unset means AWS.
     #[arg(long, env = "COLLAB_S3_ENDPOINT")]
     s3_endpoint: Option<String>,
-    #[arg(long, env = "COLLAB_S3_BUCKET", default_value = "cognia-collab")]
-    s3_bucket: String,
-    #[arg(long, env = "COLLAB_S3_REGION", default_value = "us-east-1")]
-    s3_region: String,
+    /// Bucket name. Defaults to `cognia-collab`.
+    #[arg(long, env = "COLLAB_S3_BUCKET")]
+    s3_bucket: Option<String>,
+    /// Region used for request signing. Defaults to `us-east-1`.
+    #[arg(long, env = "COLLAB_S3_REGION")]
+    s3_region: Option<String>,
     #[arg(long, env = "COLLAB_S3_ACCESS_KEY")]
     s3_access_key: Option<String>,
     #[arg(long, env = "COLLAB_S3_SECRET_KEY")]
     s3_secret_key: Option<String>,
+    /// Session token for temporary credentials; needs both keys.
+    #[arg(long, env = "COLLAB_S3_SESSION_TOKEN")]
+    s3_session_token: Option<String>,
+    /// `path` (default) or `virtual`. Stores that refuse path-style requests
+    /// need `virtual`; the bucket then goes into the endpoint's host name.
+    #[arg(long, env = "COLLAB_S3_ADDRESSING")]
+    s3_addressing: Option<String>,
+    /// Key prefix inside the bucket, for sharing one bucket with other data.
+    #[arg(long, env = "COLLAB_S3_PREFIX")]
+    s3_prefix: Option<String>,
     /// Rollout gate for server-authoritative shared chat routes.
     #[arg(long, env = "COLLAB_SHARED_CHAT_ENABLED", default_value_t = false)]
     shared_chat_enabled: bool,
@@ -293,6 +313,21 @@ async fn main() -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("COLLAB_GRANT_KEY must be hex-encoded"))?;
     let signer = GrantSigner::new(&key)?;
 
+    // Storage settings are checked before anything connects, so a bad
+    // combination fails fast with a message naming the variables.
+    let object_store = ObjectStoreSettings::resolve(ObjectStoreArgs {
+        backend: args.object_store,
+        local_dir: args.object_store_local_dir,
+        s3_endpoint: args.s3_endpoint,
+        s3_bucket: args.s3_bucket,
+        s3_region: args.s3_region,
+        s3_access_key: args.s3_access_key,
+        s3_secret_key: args.s3_secret_key,
+        s3_session_token: args.s3_session_token,
+        s3_addressing: args.s3_addressing,
+        s3_prefix: args.s3_prefix,
+    })?;
+    tracing::info!(store = %object_store.describe(), "object store");
     let oidc = OidcAuthenticator::new(OidcConfig {
         issuer: args.oidc_issuer.ok_or_else(|| anyhow::anyhow!("COLLAB_OIDC_ISSUER is required"))?,
         audience: args.oidc_audience.ok_or_else(|| anyhow::anyhow!("COLLAB_OIDC_AUDIENCE is required"))?,
@@ -306,21 +341,7 @@ async fn main() -> anyhow::Result<()> {
         app_db_password: args.app_db_password.as_deref(),
         allow_privileged_db_role: args.allow_privileged_db_role,
     }).await?);
-    let attachment_store = if let Some(root) = args.object_store_local_dir {
-        ObjectStoreChatAttachments::local(root)?
-    } else if args.s3_endpoint.is_some()
-        || (args.s3_access_key.is_some() && args.s3_secret_key.is_some())
-    {
-        ObjectStoreChatAttachments::s3(
-            &args.s3_bucket,
-            &args.s3_region,
-            args.s3_endpoint.as_deref(),
-            args.s3_access_key.as_deref(),
-            args.s3_secret_key.as_deref(),
-        )?
-    } else {
-        ObjectStoreChatAttachments::local(std::path::PathBuf::from("./data/collab-attachments"))?
-    };
+    let attachment_store = ObjectStoreChatAttachments::from_settings(&object_store)?;
     let logto: Arc<dyn cognia_collab_server::logto_management::LogtoManagement> = match (
         args.logto_endpoint,
         args.logto_m2m_client_id,

@@ -64,6 +64,7 @@ pub mod canvas_store;
 pub mod chat;
 pub mod chat_api;
 pub mod chat_attachment_store;
+pub mod object_store_config;
 pub mod chat_metrics;
 pub mod chat_store;
 pub mod cors;
