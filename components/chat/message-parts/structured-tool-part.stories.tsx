@@ -52,28 +52,32 @@ export const WebSearch: Story = {
   },
 }
 
-export const WikiSearchRunning: Story = {
+export const RetrievalSearchRunning: Story = {
   args: {
-    part: toolPart("tool-mcp__cognia-tools__wiki_search", "input-available", {
+    part: toolPart("tool-mcp__cognia-plugin-tools__retrieval_search", "input-available", {
       input: { query: "message stream architecture" },
     }),
   },
 }
 
-export const RagSearch: Story = {
+export const RetrievalSearch: Story = {
   args: {
-    part: toolPart("tool-mcp__cognia-tools__rag_search", "output-available", {
-      input: { query: "tool row design" },
+    part: toolPart("tool-mcp__cognia-plugin-tools__retrieval_search", "output-available", {
+      input: { query: "tool row design", domains: ["project", "code"] },
       output: JSON.stringify({
+        ok: true,
         hits: [
           {
             id: "c1",
-            sourceTitle: "ADR-0155",
-            scope: "docs",
+            domain: "project",
+            source: "docs/adr/0155.md",
+            title: "ADR-0155",
+            snippet: "Inline rows…",
             score: 0.91,
-            content: "Inline rows…",
+            citation: { sourceRevision: "r1", startOffset: 0, endOffset: 12 },
           },
         ],
+        degraded: [],
       }),
     }),
   },

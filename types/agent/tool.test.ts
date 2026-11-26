@@ -16,6 +16,7 @@ import { projectHistoryToolEntries } from "@/lib/memory/project-history-tool"
 import { buildPetManifestEntries } from "@/lib/pet/agent-tools"
 import { contributedToolPluginId } from "@/lib/ai/agent/execution/contributions/tool-contributions"
 import { buildMediaManifestEntries } from "@/lib/media/agent-tools"
+import retrievalModule from "@/lib/retrieval/module"
 
 // The artifact/canvas arm, restated as a value so it can be compared. If the
 // union changes, this list must change with it — a `satisfies` keeps the two
@@ -104,5 +105,29 @@ describe("declared media tool names", () => {
   it("travel under the plugin id the relay has always routed them under", () => {
     // The kernel stamps a module's tools with it (ADR-0250 §14 amendment).
     expect(contributedToolPluginId("media")).toBe("cognia-media-builtin")
+  })
+})
+
+// The retrieval arm (ADR-0115 §12). `rag_search` and `list_rag_collections`
+// sat here long after the RAG tools they named were gone; the arm now names the
+// tools the retrieval module declares, and this keeps the two one fact.
+const DECLARED_RETRIEVAL_TOOLS = [
+  "retrieval_search",
+  "retrieval_list_sources",
+  "retrieval_read_outline",
+  "retrieval_read",
+  "retrieval_locate",
+] as const satisfies readonly BuiltInToolName[]
+
+describe("declared retrieval tool names", () => {
+  it("match the tools the retrieval module declares", () => {
+    const declared = Object.keys(retrievalModule.tools?.declare ?? {})
+    expect([...declared].sort()).toEqual([...DECLARED_RETRIEVAL_TOOLS].sort())
+  })
+
+  it("no longer declare the retired RAG names", () => {
+    for (const name of ["rag_search", "list_rag_collections"]) {
+      expect(DECLARED_RETRIEVAL_TOOLS as readonly string[]).not.toContain(name)
+    }
   })
 })

@@ -1963,7 +1963,7 @@
     {
       "key": "dexie:CogniaDB@lib/db/schema.ts/retrievalJobs",
       "owner": "lib/db",
-      "note": "enqueueRetrievalJob transactionally deduplicates active jobs and inserts a lifecycle row at lib/db/retrieval-control.ts:140; finishRetrievalJob and retryStoredRetrievalJob mutate it. No canonical reference or ledger writer exists in these accessors, so it is run-table debt even though claimNextRetrievalJob currently has no wired production consumer for queue membership.",
+      "note": "enqueueRetrievalJob transactionally deduplicates active jobs and inserts a lifecycle row at lib/db/retrieval-control.ts:152; the retrieval-reindex runtime claims reindex jobs at lib/retrieval/reindex.ts:108 and finishRetrievalJob and retryStoredRetrievalJob settle them. No canonical reference or ledger writer exists in these accessors, so it is run-table debt; the claim path also makes it a durable-queues member.",
       "database": "CogniaDB@lib/db/schema.ts",
       "file": "lib/db/schema.ts",
       "table": "retrievalJobs",
@@ -2026,7 +2026,7 @@
         "lib/db/retrieval-control.ts#heartbeatStoredRetrievalJob",
         "lib/db/retrieval-control.ts#retryStoredRetrievalJob"
       ],
-      "evidence": "6ae65d7dc73ce76e"
+      "evidence": "95a308a5d9d94e55"
     },
     {
       "key": "dexie:CogniaDB@lib/db/schema.ts/runRecords",
@@ -2478,7 +2478,7 @@
         "lib/workflow/knowledge/access.ts#resolveWorkflowKnowledgeAccess",
         "lib/workflow/nodes/actions/human-input.ts#runHumanInputRequest",
         "lib/workflow/nodes/connectors/index.ts#execute",
-        "lib/workflow/nodes/knowledge/index.ts#runKnowledgeRetrieve",
+        "lib/workflow/nodes/retrieval/index.ts#runRetrievalSearch",
         "lib/workflow/runtime/companion-run-events.ts#defaultGetRun",
         "lib/workflow/runtime/execution-authority.ts#retryWorkflowRun",
         "lib/workflow/runtime/execution-authority.ts#reuseInvocation",

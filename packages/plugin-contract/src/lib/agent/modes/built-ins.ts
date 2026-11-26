@@ -153,7 +153,7 @@ Follow best practices for presentation design:
 4. Report progress and results
 
 Always provide clear status updates and handle errors gracefully.`,
-    tools: ["calculator", "web_search", "rag_search", "execute_code"],
+    tools: ["calculator", "web_search", "retrieval_search", "execute_code"],
     outputFormat: "markdown",
     previewEnabled: false,
   },
@@ -191,8 +191,8 @@ Compare multiple papers across methodology, findings, contributions, and limitat
 ### Web Search (web_search)
 Find additional resources, blog posts, tutorials, and discussions about research topics.
 
-### RAG Search (rag_search)
-Search through user's local document collection for relevant information.
+### Retrieval Search (retrieval_search)
+Search the user's workspace knowledge, knowledge bases and code for relevant passages, each with its source.
 
 ## Capabilities
 
@@ -230,7 +230,13 @@ When helping with research:
 6. Suggest follow-up questions for deeper exploration
 
 When displaying results, use structured formats with clear headings, bullet points, and emphasis for key information.`,
-    tools: ["academic_search", "academic_analysis", "paper_comparison", "web_search", "rag_search"],
+    tools: [
+      "academic_search",
+      "academic_analysis",
+      "paper_comparison",
+      "web_search",
+      "retrieval_search",
+    ],
     outputFormat: "markdown",
     previewEnabled: false,
   },

@@ -5,8 +5,8 @@ import { toolResultMetadata } from "@/lib/chat/parts-extensions"
 
 /**
  * StructuredToolPart — every tool call that is neither Bash nor a file tool
- * (WebFetch / WebSearch, the cognia bridge tools wiki_search / wiki_read /
- * rag_search / runtime_query / spawn_task, plan-mode signals, computer-use,
+ * (WebFetch / WebSearch, the cognia bridge tools runtime_query / spawn_task,
+ * module tools such as retrieval_search, plan-mode signals, computer-use,
  * workflow proposals, plugin-contributed tools and unknown MCP tools) rendered
  * as the same inline row the rest of the stream uses: status dot + verb +
  * optional icon + mono target + meta + chevron.

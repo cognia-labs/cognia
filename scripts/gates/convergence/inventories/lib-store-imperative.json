@@ -7,7 +7,7 @@
   },
   "metrics": {
     "static": 284,
-    "all": 399
+    "all": 398
   },
   "members": [
     {
@@ -1596,17 +1596,6 @@
       ],
       "stores": [
         "stores/artifact/artifact-store.ts"
-      ]
-    },
-    {
-      "key": "lib/db/twin-runtime-settings.ts",
-      "owner": "lib/db",
-      "note": "",
-      "imports": [
-        "static"
-      ],
-      "stores": [
-        "stores/vector/vector-store.ts"
       ]
     },
     {
@@ -3353,6 +3342,17 @@
       ]
     },
     {
+      "key": "lib/retrieval/settings-store.ts",
+      "owner": "lib/retrieval",
+      "note": "",
+      "imports": [
+        "static"
+      ],
+      "stores": [
+        "stores/vector/vector-store.ts"
+      ]
+    },
+    {
       "key": "lib/router-fusion/calls/live-settings.ts",
       "owner": "lib/router-fusion",
       "note": "",
@@ -4314,17 +4314,6 @@
       ],
       "stores": [
         "stores/ui/index.ts"
-      ]
-    },
-    {
-      "key": "lib/twin/runtime/twin-embedding-status.ts",
-      "owner": "lib/twin",
-      "note": "",
-      "imports": [
-        "dynamic"
-      ],
-      "stores": [
-        "stores/settings/index.ts"
       ]
     },
     {

@@ -78,3 +78,15 @@ describe("built-in mode prompts (ADR-0236)", () => {
     expect(resolvePrompt(def, { values: MODE_PROMPT_PASSTHROUGH_VALUES }).text).toBe(body)
   })
 })
+
+describe("built-in mode tool lists", () => {
+  it("search documents through retrieval_search, never the retired rag_search", () => {
+    for (const mode of BUILT_IN_AGENT_MODES) {
+      expect(mode.tools ?? []).not.toContain("rag_search")
+      expect(mode.systemPrompt ?? "").not.toContain("rag_search")
+    }
+    expect(getAgentMode("workflow")?.tools).toContain("retrieval_search")
+    expect(getAgentMode("academic")?.tools).toContain("retrieval_search")
+    expect(getAgentMode("academic")?.systemPrompt).toContain("(retrieval_search)")
+  })
+})

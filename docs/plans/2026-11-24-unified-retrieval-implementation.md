@@ -159,7 +159,7 @@ Agent 只用一个入口就能同时查代码、项目资料、知识库和 Twin
 ### 4.6 代码域
 
 - **桌面端。** sidecar 新增 `feature_call` 操作 `code-graph-search`，按仓库根目录打开或复用索引，返回候选结果、代码片段和位置。
-- **CLI 和 Host。** 在进程内直接调用 Code Graph 服务。P4 开工前要核实 CLI 主进程能不能直接 import 这个服务；目前在 CLI 里，Code Graph 跑在 tool-bridge 角色进程中。
+- **CLI 和 Host。** 在进程内直接调用 Code Graph 服务。P4 已核实可行：`cli/src/runtime/code-search-backend.ts` 在 CLI 主进程里通过 `setCodeSearchBackend`（`lib/retrieval/code-search.ts`）装上进程内的检索后端。
 - **Markdown 节点。** 节点类型为 `section`，名称是标题文字，记录文件路径和行范围，FTS 覆盖标题和正文。
 - **不可用的报告方式。** 代码域不可用时，`codegraph_status` 和 `retrieval_search` 的 `degraded` 都会给出原因：SQLite 绑定缺失、重建失败，或者没有工作目录。
 
@@ -314,7 +314,7 @@ Agent 只用一个入口就能同时查代码、项目资料、知识库和 Twin
     - 没有实测：没有端到端构建 Bun 正式发布的 CLI 二进制，只用真实模块编了一个检查用的可执行文件，确认 worker 能在里面启动。桌面安装包也没有实测。
 - **安装包里是否带了 SQLite 绑定没有实测。** 打包脚本显示桌面 sidecar、CLI（bun:sqlite）和 Host 都带了，但没有在安装包上验证过。D17 保证缺失时会明确报不可用。
 - **External Bridge 的空窗期。** P1 到 P5 之间对外没有检索工具，已确认接受。
-- **CLI 进程内调用 Code Graph。** 还要核实 CLI 主进程能否直接 import Code Graph 服务，见 §4.6。
+- **CLI 进程内调用 Code Graph（已核实）。** P4 起 CLI 主进程直接调用 Code Graph 服务（见 §4.6），真实 CLI broker 加 MCP 子进程的实测已通过。
 - **范围外的观察，没有核实。** `ctx.vector.embed`、工作流执行器和连接器运行时有直接调用 `generateEmbedding` 的地方，可能绕过了 ADR-0115 §2 要求的 `SafeEmbeddingGateway`。不在这次范围内，需要单独核实。
 - **共用工作树。** 其他会话可能同时在改 `lib/db/schema.ts`、i18n 聚合文件和 gate 基线。提交时只暂存自己的改动；schema 版本号冲突时按 `dexie-migration` skill 处理。
 

@@ -6,8 +6,8 @@
     "date": "2026-11-01"
   },
   "metrics": {
-    "members": 33,
-    "dexie": 29,
+    "members": 34,
+    "dexie": 30,
     "sqlite": 2,
     "manual": 2
   },
@@ -1401,6 +1401,70 @@
         "lib/sync/desktop-sync-source.ts#readOutboundQueueDelta"
       ],
       "evidence": "c8d941f7bea5ee0d"
+    },
+    {
+      "key": "dexie:CogniaDB@lib/db/schema.ts/retrievalJobs",
+      "owner": "lib/db",
+      "note": "startRetrievalReindexWorker (the retrieval module's retrieval-reindex runtime) claims the oldest due reindex job at lib/retrieval/reindex.ts:108 with a five-minute lease renewed every minute, and runReindexJob settles it through finishRetrievalJob: succeeded, skipped when the profile fingerprint has moved on, no_output when the corpus is gone, retry_wait or failed. The lease is not fenced: finishRetrievalJob does not check the worker id. enqueueRetrievalJob at lib/db/retrieval-control.ts:152 returns the active row with the same dedupeKey inside one transaction instead of adding another.",
+      "database": "CogniaDB@lib/db/schema.ts",
+      "file": "lib/db/schema.ts",
+      "table": "retrievalJobs",
+      "rowType": "RetrievalJobRow",
+      "rowFields": [
+        "attempt",
+        "cancellationRequestedAt",
+        "completedAt",
+        "corpusId",
+        "dedupeKey",
+        "generationId",
+        "heartbeatAt",
+        "id",
+        "kind",
+        "leaseExpiresAt",
+        "leaseOwner",
+        "maxAttempts",
+        "nextAttemptAt",
+        "profileFingerprint",
+        "queuedAt",
+        "resultCode",
+        "startedAt",
+        "status"
+      ],
+      "rowStatuses": [
+        "cancelled",
+        "failed",
+        "no_output",
+        "queued",
+        "retry_wait",
+        "running",
+        "skipped",
+        "succeeded"
+      ],
+      "signals": [
+        "name",
+        "retry-count",
+        "due-time",
+        "lease",
+        "status"
+      ],
+      "runner": "lib/retrieval/reindex.ts",
+      "retry": "custom: 30 s, then 2 min between attempts; maxAttempts 3 (REINDEX_MAX_ATTEMPTS)",
+      "idempotency": "dedupeKey reindex:<corpusId>:<profileFingerprint> among active jobs (checked in one transaction; the index is not unique)",
+      "writerFunctions": [
+        "lib/db/retrieval-control.ts#cancelStoredRetrievalJob",
+        "lib/db/retrieval-control.ts#claimNextRetrievalJob",
+        "lib/db/retrieval-control.ts#enqueueRetrievalJob",
+        "lib/db/retrieval-control.ts#finishRetrievalJob",
+        "lib/db/retrieval-control.ts#heartbeatStoredRetrievalJob",
+        "lib/db/retrieval-control.ts#retryStoredRetrievalJob"
+      ],
+      "consumerFunctions": [
+        "lib/db/retrieval-control.ts#claimNextRetrievalJob::candidates",
+        "lib/db/retrieval-control.ts#listRetrievalControlSnapshot",
+        "lib/db/retrieval-control.ts#pruneRetrievalControlData",
+        "lib/db/retrieval-control.ts#retryStoredRetrievalJob"
+      ],
+      "evidence": "95a308a5d9d94e55"
     },
     {
       "key": "dexie:CogniaDB@lib/db/schema.ts/sessionPeerMessages",
@@ -3970,7 +4034,7 @@
         "lib/db/knowledge-bases.ts#updateKnowledgeBaseSource",
         "lib/knowledge-base/ingest/persist.ts#persistKnowledgeBaseChunks::result::commit",
         "lib/knowledge-base/revisions.ts#rollbackKnowledgeBaseSourceRevision",
-        "lib/workflow/nodes/knowledge/index.ts#runKnowledgeSource"
+        "lib/knowledge-base/workflow-nodes.ts#runKnowledgeSource"
       ],
       "consumerFunctions": [
         "lib/db/knowledge-bases.ts#createKnowledgeBaseIngestJob",
@@ -3982,10 +4046,11 @@
         "lib/db/knowledge-bases.ts#listKnowledgeBaseSources",
         "lib/db/knowledge-bases.ts#putKnowledgeBaseChunks",
         "lib/knowledge-base/ingest/ingest-source.ts#updateUnchangedSource",
+        "lib/knowledge-base/ports/retrieval-domain.ts#port::listCorpora",
         "lib/knowledge-base/revisions.ts#assertKnowledgeBaseRevisionBindings",
         "lib/knowledge-base/revisions.ts#resolveCurrentKnowledgeBaseRevisionBindings"
       ],
-      "evidence": "8230400bb01f00de"
+      "evidence": "2f40e5c6b0d4c9f2"
     },
     {
       "key": "dexie:CogniaDB@lib/db/schema.ts/notificationDeliveryAttempts",
@@ -4317,67 +4382,6 @@
       ],
       "evidence": "d194d2140765bd33",
       "reason": "putDerivedProfiles bulkPuts provider configuration documents at lib/db/provider-profiles.ts:79 and bumps a CAS profileVersion; these secret-free provider settings are definitions without a drain loop or per-execution lifecycle."
-    },
-    {
-      "key": "dexie:CogniaDB@lib/db/schema.ts/retrievalJobs",
-      "owner": "lib/db",
-      "database": "CogniaDB@lib/db/schema.ts",
-      "file": "lib/db/schema.ts",
-      "table": "retrievalJobs",
-      "rowType": "RetrievalJobRow",
-      "rowFields": [
-        "attempt",
-        "cancellationRequestedAt",
-        "completedAt",
-        "corpusId",
-        "dedupeKey",
-        "generationId",
-        "heartbeatAt",
-        "id",
-        "kind",
-        "leaseExpiresAt",
-        "leaseOwner",
-        "maxAttempts",
-        "nextAttemptAt",
-        "profileFingerprint",
-        "queuedAt",
-        "resultCode",
-        "startedAt",
-        "status"
-      ],
-      "rowStatuses": [
-        "cancelled",
-        "failed",
-        "no_output",
-        "queued",
-        "retry_wait",
-        "running",
-        "skipped",
-        "succeeded"
-      ],
-      "signals": [
-        "name",
-        "retry-count",
-        "due-time",
-        "lease",
-        "status"
-      ],
-      "reason": "enqueueRetrievalJob at lib/db/retrieval-control.ts:140 persists retrieval lifecycle state, but claimNextRetrievalJob has no production caller in the checked source; an unwired claim accessor is not a demonstrated runner. Rows remain inventoried in run-tables.",
-      "writerFunctions": [
-        "lib/db/retrieval-control.ts#cancelStoredRetrievalJob",
-        "lib/db/retrieval-control.ts#claimNextRetrievalJob",
-        "lib/db/retrieval-control.ts#enqueueRetrievalJob",
-        "lib/db/retrieval-control.ts#finishRetrievalJob",
-        "lib/db/retrieval-control.ts#heartbeatStoredRetrievalJob",
-        "lib/db/retrieval-control.ts#retryStoredRetrievalJob"
-      ],
-      "consumerFunctions": [
-        "lib/db/retrieval-control.ts#claimNextRetrievalJob::candidates",
-        "lib/db/retrieval-control.ts#listRetrievalControlSnapshot",
-        "lib/db/retrieval-control.ts#pruneRetrievalControlData",
-        "lib/db/retrieval-control.ts#retryStoredRetrievalJob"
-      ],
-      "evidence": "6ae65d7dc73ce76e"
     },
     {
       "key": "dexie:CogniaDB@lib/db/schema.ts/runLearningProposals",
@@ -5247,7 +5251,7 @@
         "lib/workflow/knowledge/access.ts#resolveWorkflowKnowledgeAccess",
         "lib/workflow/nodes/actions/human-input.ts#runHumanInputRequest",
         "lib/workflow/nodes/connectors/index.ts#execute",
-        "lib/workflow/nodes/knowledge/index.ts#runKnowledgeRetrieve",
+        "lib/workflow/nodes/retrieval/index.ts#runRetrievalSearch",
         "lib/workflow/runtime/companion-run-events.ts#defaultGetRun",
         "lib/workflow/runtime/execution-authority.ts#retryWorkflowRun",
         "lib/workflow/runtime/execution-authority.ts#reuseInvocation",

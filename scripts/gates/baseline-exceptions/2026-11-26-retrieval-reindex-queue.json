@@ -1,0 +1,8 @@
+{
+  "file": "scripts/gates/convergence/inventories/durable-queues.json",
+  "measure": "members",
+  "allowGrowth": 1,
+  "owner": "lib/retrieval",
+  "repaymentPhase": "1",
+  "reason": "retrievalJobs was excluded because claimNextRetrievalJob had no production caller. ADR-0115 §12 P2 wired one: the retrieval-reindex runtime claims a reindex job per corpus and profile fingerprint and rebuilds it (lib/retrieval/reindex.ts), so the table is a durable queue and is recorded as a member now. The shared durable-queue primitive (ADR-0250 §6.1) is not built yet; phase 1 moves the rebuild drain onto it with the other queues."
+}

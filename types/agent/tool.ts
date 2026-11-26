@@ -38,8 +38,12 @@ export type BuiltInToolName =
   | "web_scraper"
   | "bulk_web_scraper"
   | "search_and_scrape"
-  | "rag_search"
-  | "list_rag_collections"
+  // Retrieval: one search and four reads over every domain a run reaches (ADR-0115 §12)
+  | "retrieval_search"
+  | "retrieval_list_sources"
+  | "retrieval_read_outline"
+  | "retrieval_read"
+  | "retrieval_locate"
   // Calculator & code
   | "calculator"
   | "execute_code"
