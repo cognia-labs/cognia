@@ -206,8 +206,13 @@ pub struct ChatAttachment {
     pub id: String,
     pub session_id: String,
     pub event_id: Option<String>,
+    /// Where the bytes are: the current object's storage key, or the key a
+    /// binary from before the object layer wrote them under.
     #[serde(skip_serializing)]
     pub object_key: String,
+    /// The object holding the bytes, once uploaded (or adopted).
+    #[serde(skip_serializing)]
+    pub object_id: Option<String>,
     pub file_name: String,
     pub media_type: String,
     pub byte_length: i64,
@@ -231,6 +236,48 @@ pub struct NewChatAttachment {
     pub sha256: String,
     pub created_by_user_id: String,
     pub now: i64,
+}
+
+/// The URL a message part names a shared-chat attachment by.
+pub const SHARED_ATTACHMENT_URL_PREFIX: &str = "cognia://shared-attachment/";
+
+/// The shared attachments a message payload's parts name, in order, once each.
+pub fn shared_attachment_ids(payload: &serde_json::Value) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for part in payload
+        .get("parts")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if part.get("type").and_then(serde_json::Value::as_str) != Some("file") {
+            continue;
+        }
+        let Some(id) = part
+            .get("url")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|url| url.strip_prefix(SHARED_ATTACHMENT_URL_PREFIX))
+        else {
+            continue;
+        };
+        if !ids.iter().any(|known| known == id) {
+            ids.push(id.to_owned());
+        }
+    }
+    ids
+}
+
+/// An attachment refused for a message, with the attachment named.
+fn attachment_refusal(reason: &str, attachment_id: &str) -> StoreError {
+    conflict(serde_json::json!({ "reason": reason, "attachmentId": attachment_id }))
+}
+
+/// An attachment that now holds an uploaded object.
+#[derive(Debug, Clone)]
+pub struct AttachedObject {
+    pub attachment: ChatAttachment,
+    /// The storage key it held before, whose bytes are now to be reclaimed.
+    pub replaced_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -455,6 +502,19 @@ pub trait ChatStore: Send + Sync {
     async fn append_session_event(
         &self,
         input: NewSessionEvent,
+    ) -> Result<SessionEvent, StoreError> {
+        self.append_session_event_with_attachments(input, &[]).await
+    }
+    /// Append a person's event and, in the same transaction, bind the shared
+    /// attachments its message names (audit F06): each pending one becomes
+    /// available and points at this event, its object becomes referenced.
+    /// Any attachment that cannot be bound refuses the whole append, so no
+    /// reader ever sees a message whose attachment is not there yet. A
+    /// retried operation returns the original event and binds nothing again.
+    async fn append_session_event_with_attachments(
+        &self,
+        input: NewSessionEvent,
+        attachment_ids: &[String],
     ) -> Result<SessionEvent, StoreError>;
     async fn append_session_run_event(
         &self,
@@ -606,6 +666,10 @@ pub trait ChatStore: Send + Sync {
         org_id: &str,
         session_id: &str,
     ) -> Result<Vec<ChatAttachment>, StoreError>;
+    /// Bind a pending (or unavailable) attachment to `event_id`, which must
+    /// name it, and reference its object. Committing an attachment already
+    /// bound to the same event succeeds again, so clients that still commit
+    /// after appending keep working.
     async fn commit_attachment(
         &self,
         org_id: &str,
@@ -614,6 +678,37 @@ pub trait ChatStore: Send + Sync {
         event_id: Option<&str>,
         now: i64,
     ) -> Result<ChatAttachment, StoreError>;
+    /// Point a pending (or unavailable) attachment at a freshly uploaded
+    /// object, letting go of any object it held before. An available
+    /// attachment from before the object layer may adopt the object
+    /// registered under its own key.
+    async fn attach_object(
+        &self,
+        org_id: &str,
+        session_id: &str,
+        attachment_id: &str,
+        object_id: &str,
+        storage_key: &str,
+        now: i64,
+    ) -> Result<AttachedObject, StoreError>;
+    /// A published message names this attachment but its bytes cannot be
+    /// verified: readers get a placeholder instead of being blocked.
+    async fn mark_attachment_unavailable(
+        &self,
+        org_id: &str,
+        session_id: &str,
+        attachment_id: &str,
+        now: i64,
+    ) -> Result<ChatAttachment, StoreError>;
+    /// The earliest message event that names the attachment.
+    async fn attachment_reference_event(
+        &self,
+        org_id: &str,
+        session_id: &str,
+        attachment_id: &str,
+    ) -> Result<Option<SessionEvent>, StoreError>;
+    /// Mark it deleted and release its object. The returned attachment's
+    /// `object_key` is the key whose bytes are now queued for deletion.
     async fn delete_attachment(
         &self,
         org_id: &str,
@@ -631,7 +726,7 @@ pub(crate) struct MemoryTables {
     leases: HashMap<String, (ChatRunLease, String, String, String)>,
     invites: HashMap<String, (ChatSessionInvite, String, String)>,
     approvals: HashMap<String, (ChatApprovalRequest, String, String)>,
-    attachments: HashMap<String, (ChatAttachment, String)>,
+    pub(crate) attachments: HashMap<String, (ChatAttachment, String)>,
     queue: HashMap<String, (ChatRunQueueItem, String, String)>,
     break_glass: HashMap<String, (BreakGlassGrant, String, String)>,
     operations: HashMap<(String, String), String>,
@@ -698,6 +793,45 @@ fn accept_stored_invite(
     invite.accepted_by_user_id = Some(user_id.to_owned());
     invite.accepted_at = Some(now);
     Ok((invite.clone(), membership))
+}
+
+/// The pending attachments a person's message binds, each with its object.
+/// Already available attachments of the same session are fine as they are
+/// (a correction names the original's attachments again).
+fn memory_bindable_attachments(
+    tables: &crate::store::Tables,
+    input: &NewSessionEvent,
+    attachment_ids: &[String],
+) -> Result<Vec<(String, String)>, StoreError> {
+    let mut pending = Vec::new();
+    for id in attachment_ids {
+        let (attachment, _) = tables
+            .chat.attachments
+            .get(id)
+            .filter(|(attachment, org)| org == &input.org_id && attachment.session_id == input.session_id)
+            .ok_or_else(|| attachment_refusal("attachment_unknown", id))?;
+        match attachment.status.as_str() {
+            "available" => {}
+            "pending" => {
+                if attachment.created_by_user_id != input.actor_id {
+                    return Err(attachment_refusal("attachment_not_owned", id));
+                }
+                match &attachment.object_id {
+                    Some(object) if tables
+                        .objects
+                        .objects
+                        .get(object)
+                        .is_some_and(|stored| stored.status == crate::object_layer::ObjectStatus::Stored) =>
+                    {
+                        pending.push((id.clone(), object.clone()));
+                    }
+                    _ => return Err(attachment_refusal("attachment_upload_incomplete", id)),
+                }
+            }
+            _ => return Err(attachment_refusal("attachment_unavailable", id)),
+        }
+    }
+    Ok(pending)
 }
 
 #[derive(Clone, Default)]
@@ -1430,6 +1564,16 @@ impl ChatStore for InMemoryChatStore {
         {
             return Err(StoreError::NotFound);
         }
+        // Migration 0021's trigger: a deleted attachment releases its object.
+        let released: Vec<String> = tables
+            .chat.attachments
+            .values()
+            .filter(|(attachment, _)| attachment.session_id == session_id)
+            .filter_map(|(attachment, _)| attachment.object_id.clone())
+            .collect();
+        for object in released {
+            crate::object_layer::memory::delete_object(&mut tables, &object, i64::MIN);
+        }
         tables.chat.sessions.remove(session_id);
         tables
             .chat.memberships
@@ -1750,9 +1894,10 @@ impl ChatStore for InMemoryChatStore {
         Ok(invite.clone())
     }
 
-    async fn append_session_event(
+    async fn append_session_event_with_attachments(
         &self,
         input: NewSessionEvent,
+        attachment_ids: &[String],
     ) -> Result<SessionEvent, StoreError> {
         let mut tables = self.tables.write();
         admission::memory_chat(&tables, &input.org_id, &input.session_id, event_feature(&input), event_requirement(&input))?;
@@ -1806,10 +1951,17 @@ impl ChatStore for InMemoryChatStore {
                 }
             }
         }
+        let sequence = events.last().map_or(1, |event| event.sequence + 1);
+        let pending = memory_bindable_attachments(&tables, &input, attachment_ids)?;
+        let objects: Vec<String> = pending.iter().map(|(_, object)| object.clone()).collect();
+        if !crate::object_layer::memory::reference(&mut tables, &input.org_id, &objects, input.now) {
+            let id = pending.first().map_or("", |(id, _)| id.as_str());
+            return Err(attachment_refusal("attachment_upload_incomplete", id));
+        }
         let event = SessionEvent {
             id: input.id,
             session_id: input.session_id.clone(),
-            sequence: events.last().map_or(1, |event| event.sequence + 1),
+            sequence,
             kind: input.kind,
             actor_kind: input.actor_kind,
             actor_id: input.actor_id,
@@ -1818,7 +1970,18 @@ impl ChatStore for InMemoryChatStore {
             created_at: input.now,
             operation_id: input.operation_id,
         };
-        events.push(event.clone());
+        tables
+            .chat.events
+            .entry(input.session_id.clone())
+            .or_default()
+            .push(event.clone());
+        for (attachment_id, _) in &pending {
+            if let Some((attachment, _)) = tables.chat.attachments.get_mut(attachment_id) {
+                attachment.status = "available".into();
+                attachment.event_id = Some(event.id.clone());
+                attachment.updated_at = input.now;
+            }
+        }
         Ok(event)
     }
 
@@ -2708,7 +2871,7 @@ impl ChatStore for InMemoryChatStore {
         &self,
         input: NewChatAttachment,
     ) -> Result<ChatAttachment, StoreError> {
-        if !(0..=52_428_800).contains(&input.byte_length) {
+        if input.byte_length < 0 {
             return Err(StoreError::Policy("attachment_size_invalid".into()));
         }
         let mut tables = self.tables.write();
@@ -2725,6 +2888,7 @@ impl ChatStore for InMemoryChatStore {
             session_id: input.session_id,
             event_id: None,
             object_key: input.object_key,
+            object_id: None,
             file_name: input.file_name,
             media_type: input.media_type,
             byte_length: input.byte_length,
@@ -2784,6 +2948,113 @@ impl ChatStore for InMemoryChatStore {
     ) -> Result<ChatAttachment, StoreError> {
         let mut tables = self.tables.write();
         admission::memory_chat(&tables, org_id, session_id, FeatureKey::SharedChat, Requirement::Write)?;
+        let current = tables
+            .chat.attachments
+            .get(attachment_id)
+            .filter(|(attachment, stored_org)| {
+                stored_org == org_id && attachment.session_id == session_id
+            })
+            .map(|(attachment, _)| attachment.clone())
+            .ok_or(StoreError::NotFound)?;
+        if current.status == "available" && current.event_id.as_deref() == event_id {
+            return Ok(current);
+        }
+        if !matches!(current.status.as_str(), "pending" | "unavailable") {
+            return Err(conflict(current));
+        }
+        if let Some(event_id) = event_id {
+            let names_it = tables
+                .chat.events
+                .get(session_id)
+                .and_then(|events| events.iter().find(|event| event.id == event_id))
+                .is_some_and(|event| shared_attachment_ids(&event.payload).iter().any(|id| id == attachment_id));
+            if !names_it {
+                return Err(attachment_refusal("attachment_not_referenced", attachment_id));
+            }
+        }
+        let object = current
+            .object_id
+            .clone()
+            .ok_or_else(|| attachment_refusal("attachment_upload_incomplete", attachment_id))?;
+        if !crate::object_layer::memory::reference(&mut tables, org_id, std::slice::from_ref(&object), now) {
+            return Err(attachment_refusal("attachment_upload_incomplete", attachment_id));
+        }
+        let (attachment, _) = tables
+            .chat.attachments
+            .get_mut(attachment_id)
+            .ok_or(StoreError::NotFound)?;
+        attachment.status = "available".into();
+        attachment.event_id = event_id.map(str::to_owned);
+        attachment.updated_at = now;
+        Ok(attachment.clone())
+    }
+
+    async fn attach_object(
+        &self,
+        org_id: &str,
+        session_id: &str,
+        attachment_id: &str,
+        object_id: &str,
+        storage_key: &str,
+        now: i64,
+    ) -> Result<AttachedObject, StoreError> {
+        let mut tables = self.tables.write();
+        admission::memory_chat(&tables, org_id, session_id, FeatureKey::SharedChat, Requirement::Write)?;
+        let current = tables
+            .chat.attachments
+            .get(attachment_id)
+            .filter(|(attachment, stored_org)| {
+                stored_org == org_id && attachment.session_id == session_id
+            })
+            .map(|(attachment, _)| attachment.clone())
+            .ok_or(StoreError::NotFound)?;
+        let mut replaced_key = None;
+        match current.status.as_str() {
+            "pending" | "unavailable" => {
+                match current.object_id.as_deref() {
+                    Some(previous) if previous != object_id => {
+                        let stored = tables
+                            .objects
+                            .objects
+                            .get(previous)
+                            .is_some_and(|object| object.status == crate::object_layer::ObjectStatus::Stored);
+                        if stored {
+                            replaced_key = crate::object_layer::memory::delete_object(&mut tables, previous, now)
+                                .map(|object| object.storage_key);
+                        }
+                    }
+                    Some(_) => {}
+                    None if current.object_key != storage_key => {
+                        // Bytes a binary before the object layer may have
+                        // written under the old key.
+                        crate::object_layer::memory::queue_reclaim(&mut tables.objects, &current.object_key, None, now);
+                        replaced_key = Some(current.object_key.clone());
+                    }
+                    None => {}
+                }
+                let (attachment, _) = tables.chat.attachments.get_mut(attachment_id).ok_or(StoreError::NotFound)?;
+                attachment.object_id = Some(object_id.to_owned());
+                attachment.object_key = storage_key.to_owned();
+                attachment.updated_at = now;
+                Ok(AttachedObject { attachment: attachment.clone(), replaced_key })
+            }
+            "available" if current.object_id.is_none() && current.object_key == storage_key => {
+                let (attachment, _) = tables.chat.attachments.get_mut(attachment_id).ok_or(StoreError::NotFound)?;
+                attachment.object_id = Some(object_id.to_owned());
+                Ok(AttachedObject { attachment: attachment.clone(), replaced_key })
+            }
+            _ => Err(conflict(current)),
+        }
+    }
+
+    async fn mark_attachment_unavailable(
+        &self,
+        org_id: &str,
+        session_id: &str,
+        attachment_id: &str,
+        now: i64,
+    ) -> Result<ChatAttachment, StoreError> {
+        let mut tables = self.tables.write();
         let (attachment, _) = tables
             .chat.attachments
             .get_mut(attachment_id)
@@ -2791,16 +3062,35 @@ impl ChatStore for InMemoryChatStore {
                 stored_org == org_id && attachment.session_id == session_id
             })
             .ok_or(StoreError::NotFound)?;
-        if attachment.status == "available" && attachment.event_id.as_deref() == event_id {
-            return Ok(attachment.clone());
-        }
-        if attachment.status != "pending" {
+        if !matches!(attachment.status.as_str(), "pending" | "unavailable") {
             return Err(conflict(attachment.clone()));
         }
-        attachment.status = "available".into();
-        attachment.event_id = event_id.map(str::to_owned);
+        attachment.status = "unavailable".into();
         attachment.updated_at = now;
         Ok(attachment.clone())
+    }
+
+    async fn attachment_reference_event(
+        &self,
+        org_id: &str,
+        session_id: &str,
+        attachment_id: &str,
+    ) -> Result<Option<SessionEvent>, StoreError> {
+        let tables = self.tables.read();
+        if tables
+            .chat.sessions
+            .get(session_id)
+            .is_none_or(|session| session.org_id != org_id)
+        {
+            return Ok(None);
+        }
+        Ok(tables.chat.events.get(session_id).and_then(|events| {
+            events
+                .iter()
+                .filter(|event| matches!(event.kind.as_str(), "message.created" | "message.corrected"))
+                .find(|event| shared_attachment_ids(&event.payload).iter().any(|id| id == attachment_id))
+                .cloned()
+        }))
     }
 
     async fn delete_attachment(
@@ -2812,17 +3102,103 @@ impl ChatStore for InMemoryChatStore {
     ) -> Result<ChatAttachment, StoreError> {
         let mut tables = self.tables.write();
         admission::memory_chat(&tables, org_id, session_id, FeatureKey::SharedChat, Requirement::ContractOnly)?;
-        let (attachment, _) = tables
+        let current = tables
             .chat.attachments
-            .get_mut(attachment_id)
+            .get(attachment_id)
             .filter(|(attachment, stored_org)| {
-                stored_org == org_id && attachment.session_id == session_id
+                stored_org == org_id && attachment.session_id == session_id && attachment.status != "deleted"
             })
+            .map(|(attachment, _)| attachment.clone())
             .ok_or(StoreError::NotFound)?;
+        match current.object_id.as_deref() {
+            Some(object) => {
+                crate::object_layer::memory::delete_object(&mut tables, object, now);
+            }
+            None => crate::object_layer::memory::queue_reclaim(&mut tables.objects, &current.object_key, None, now),
+        }
+        let (attachment, _) = tables.chat.attachments.get_mut(attachment_id).ok_or(StoreError::NotFound)?;
         attachment.status = "deleted".into();
+        attachment.object_id = None;
         attachment.updated_at = now;
         Ok(attachment.clone())
     }
+}
+
+/// Bind the attachments a person's message names, inside the append's
+/// transaction (audit F06). See [`ChatStore::append_session_event_with_attachments`].
+async fn pg_bind_attachments(
+    tx: &tokio_postgres::Transaction<'_>,
+    input: &NewSessionEvent,
+    attachment_ids: &[String],
+) -> Result<(), StoreError> {
+    let db = |error: tokio_postgres::Error| StoreError::Database(error.to_string());
+    let ids: Vec<String> = attachment_ids.to_vec();
+    // The objects first, then the attachments: the reaper locks in that order.
+    tx.query(
+        "SELECT o.id FROM objects o JOIN chat_attachments a ON a.object_id = o.id \
+         WHERE a.org_id=$1 AND a.session_id=$2 AND a.id = ANY($3) FOR UPDATE OF o",
+        &[&input.org_id, &input.session_id, &ids],
+    )
+    .await
+    .map_err(db)?;
+    let rows = tx
+        .query(
+            "SELECT id, status, object_id, created_by_user_id FROM chat_attachments \
+             WHERE org_id=$1 AND session_id=$2 AND id = ANY($3) FOR UPDATE",
+            &[&input.org_id, &input.session_id, &ids],
+        )
+        .await
+        .map_err(db)?;
+    let found: HashMap<String, (String, Option<String>, String)> = rows
+        .iter()
+        .map(|row| (row.get(0), (row.get(1), row.get(2), row.get(3))))
+        .collect();
+    let mut pending: Vec<(String, String)> = Vec::new();
+    for id in attachment_ids {
+        let (status, object, creator) = found
+            .get(id)
+            .ok_or_else(|| attachment_refusal("attachment_unknown", id))?;
+        match status.as_str() {
+            "available" => {}
+            "pending" => {
+                if creator != &input.actor_id {
+                    return Err(attachment_refusal("attachment_not_owned", id));
+                }
+                let object = object
+                    .clone()
+                    .ok_or_else(|| attachment_refusal("attachment_upload_incomplete", id))?;
+                pending.push((id.clone(), object));
+            }
+            _ => return Err(attachment_refusal("attachment_unavailable", id)),
+        }
+    }
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let objects: Vec<String> = pending.iter().map(|(_, object)| object.clone()).collect();
+    let stored: Vec<String> = tx
+        .query(
+            "UPDATE objects SET status='referenced', updated_at=$3 \
+             WHERE org_id=$1 AND id = ANY($2) AND status='stored' RETURNING id",
+            &[&input.org_id, &objects, &input.now],
+        )
+        .await
+        .map_err(db)?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    if let Some((id, _)) = pending.iter().find(|(_, object)| !stored.contains(object)) {
+        return Err(attachment_refusal("attachment_upload_incomplete", id));
+    }
+    let attachments: Vec<String> = pending.into_iter().map(|(id, _)| id).collect();
+    tx.execute(
+        "UPDATE chat_attachments SET status='available', event_id=$3, updated_at=$4 \
+         WHERE org_id=$1 AND id = ANY($2)",
+        &[&input.org_id, &attachments, &input.id, &input.now],
+    )
+    .await
+    .map_err(db)?;
+    Ok(())
 }
 
 fn session_from_row(row: &Row) -> Result<SharedSession, StoreError> {
@@ -2938,7 +3314,7 @@ const EVENT_COLUMNS: &str = "id, session_id, sequence, kind, actor_kind, actor_i
 const LEASE_COLUMNS: &str = "id, session_id, queue_item_id, run_id, holder_user_id, holder_device_id, status, token_expires_at, heartbeat_expires_at, created_at, updated_at";
 const INVITE_COLUMNS: &str = "id, session_id, role, approver, guest, target_user_id, status, created_by_user_id, accepted_by_user_id, accepted_at, expires_at, created_at";
 const APPROVAL_COLUMNS: &str = "id, session_id, run_id, action, risk, requested_by_user_id, status, resolved_by_user_id, resolved_at, expires_at, created_at, revision";
-const ATTACHMENT_COLUMNS: &str = "id, session_id, event_id, object_key, file_name, media_type, byte_length, sha256, status, created_by_user_id, created_at, updated_at";
+const ATTACHMENT_COLUMNS: &str = "id, session_id, event_id, object_key, object_id, file_name, media_type, byte_length, sha256, status, created_by_user_id, created_at, updated_at";
 const QUEUE_COLUMNS: &str =
     "id, session_id, requested_by_user_id, payload, status, position, created_at";
 const BREAK_GLASS_COLUMNS: &str =
@@ -2998,6 +3374,7 @@ fn attachment_from_row(row: &Row) -> ChatAttachment {
         session_id: row.get("session_id"),
         event_id: row.get("event_id"),
         object_key: row.get("object_key"),
+        object_id: row.get("object_id"),
         file_name: row.get("file_name"),
         media_type: row.get("media_type"),
         byte_length: row.get("byte_length"),
@@ -3554,9 +3931,10 @@ impl ChatStore for PgStore {
         invite_from_row(&row)
     }
 
-    async fn append_session_event(
+    async fn append_session_event_with_attachments(
         &self,
         input: NewSessionEvent,
+        attachment_ids: &[String],
     ) -> Result<SessionEvent, StoreError> {
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, &input.org_id).await?;
@@ -3597,6 +3975,9 @@ impl ChatStore for PgStore {
         }
         let sequence:i64=tx.query_one("UPDATE chat_sessions SET next_sequence=next_sequence+1,updated_at=$3 WHERE org_id=$1 AND id=$2 AND workspace_id=$4 RETURNING next_sequence-1", &[&input.org_id,&input.session_id,&input.now,&input.workspace_id]).await.map_err(|e| StoreError::Database(e.to_string()))?.get(0);
         let row=tx.query_one(&format!("INSERT INTO chat_session_events (id,org_id,workspace_id,session_id,sequence,kind,actor_kind,actor_id,actor_label,payload,created_at,operation_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING {EVENT_COLUMNS}"), &[&input.id,&input.org_id,&input.workspace_id,&input.session_id,&sequence,&input.kind,&input.actor_kind,&input.actor_id,&input.actor_label,&input.payload,&input.now,&input.operation_id]).await.map_err(|e| StoreError::Database(e.to_string()))?;
+        if !attachment_ids.is_empty() {
+            pg_bind_attachments(&tx, &input, attachment_ids).await?;
+        }
         tx.commit()
             .await
             .map_err(|e| StoreError::Database(e.to_string()))?;
@@ -4205,7 +4586,7 @@ impl ChatStore for PgStore {
         &self,
         input: NewChatAttachment,
     ) -> Result<ChatAttachment, StoreError> {
-        if !(0..=52_428_800).contains(&input.byte_length) {
+        if input.byte_length < 0 {
             return Err(StoreError::Policy("attachment_size_invalid".into()));
         }
         let mut client = self.client().await?;
@@ -4258,19 +4639,144 @@ impl ChatStore for PgStore {
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, org_id).await?;
         self.admit_chat(&tx, org_id, session_id, FeatureKey::SharedChat, Requirement::Write).await?;
-        let row = tx.query_opt(&format!("UPDATE chat_attachments SET status='available',event_id=$4,updated_at=$5 WHERE org_id=$1 AND session_id=$2 AND id=$3 AND status='pending' RETURNING {ATTACHMENT_COLUMNS}"), &[&org_id,&session_id,&attachment_id,&event_id,&now]).await.map_err(|error| StoreError::Database(error.to_string()))?;
-        if let Some(row) = row {
-            tx.commit()
-                .await
-                .map_err(|error| StoreError::Database(error.to_string()))?;
-            return Ok(attachment_from_row(&row));
-        }
-        let current = tx.query_opt(&format!("SELECT {ATTACHMENT_COLUMNS} FROM chat_attachments WHERE org_id=$1 AND session_id=$2 AND id=$3"), &[&org_id,&session_id,&attachment_id]).await.map_err(|error| StoreError::Database(error.to_string()))?.ok_or(StoreError::NotFound)?;
+        let db = |error: tokio_postgres::Error| StoreError::Database(error.to_string());
+        // The object first, then the attachment: the reaper locks in that order.
+        tx.query(
+            "SELECT o.id FROM objects o JOIN chat_attachments a ON a.object_id = o.id \
+             WHERE a.org_id=$1 AND a.session_id=$2 AND a.id=$3 FOR UPDATE OF o",
+            &[&org_id, &session_id, &attachment_id],
+        ).await.map_err(db)?;
+        let current = tx.query_opt(&format!("SELECT {ATTACHMENT_COLUMNS} FROM chat_attachments WHERE org_id=$1 AND session_id=$2 AND id=$3 FOR UPDATE"), &[&org_id,&session_id,&attachment_id]).await.map_err(db)?.ok_or(StoreError::NotFound)?;
         let current = attachment_from_row(&current);
         if current.status == "available" && current.event_id.as_deref() == event_id {
             return Ok(current);
         }
-        Err(conflict(current))
+        if !matches!(current.status.as_str(), "pending" | "unavailable") {
+            return Err(conflict(current));
+        }
+        if let Some(event_id) = event_id {
+            let payload: Option<serde_json::Value> = tx
+                .query_opt(
+                    "SELECT payload FROM chat_session_events WHERE org_id=$1 AND session_id=$2 AND id=$3",
+                    &[&org_id, &session_id, &event_id],
+                )
+                .await
+                .map_err(db)?
+                .map(|row| row.get(0));
+            if !payload.is_some_and(|payload| shared_attachment_ids(&payload).iter().any(|id| id == attachment_id)) {
+                return Err(attachment_refusal("attachment_not_referenced", attachment_id));
+            }
+        }
+        let object = current
+            .object_id
+            .clone()
+            .ok_or_else(|| attachment_refusal("attachment_upload_incomplete", attachment_id))?;
+        let referenced = tx
+            .execute(
+                "UPDATE objects SET status='referenced', updated_at=$3 WHERE org_id=$1 AND id=$2 AND status='stored'",
+                &[&org_id, &object, &now],
+            )
+            .await
+            .map_err(db)?;
+        if referenced != 1 {
+            return Err(attachment_refusal("attachment_upload_incomplete", attachment_id));
+        }
+        let row = tx.query_one(&format!("UPDATE chat_attachments SET status='available',event_id=$4,updated_at=$5 WHERE org_id=$1 AND session_id=$2 AND id=$3 RETURNING {ATTACHMENT_COLUMNS}"), &[&org_id,&session_id,&attachment_id,&event_id,&now]).await.map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(attachment_from_row(&row))
+    }
+
+    async fn attach_object(
+        &self,
+        org_id: &str,
+        session_id: &str,
+        attachment_id: &str,
+        object_id: &str,
+        storage_key: &str,
+        now: i64,
+    ) -> Result<AttachedObject, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        self.admit_chat(&tx, org_id, session_id, FeatureKey::SharedChat, Requirement::Write).await?;
+        let db = |error: tokio_postgres::Error| StoreError::Database(error.to_string());
+        let current = tx.query_opt(&format!("SELECT {ATTACHMENT_COLUMNS} FROM chat_attachments WHERE org_id=$1 AND session_id=$2 AND id=$3 FOR UPDATE"), &[&org_id,&session_id,&attachment_id]).await.map_err(db)?.ok_or(StoreError::NotFound)?;
+        let current = attachment_from_row(&current);
+        let mut replaced_key = None;
+        let row = match current.status.as_str() {
+            "pending" | "unavailable" => {
+                let row = tx.query_one(&format!("UPDATE chat_attachments SET object_id=$4, object_key=$5, updated_at=$6 WHERE org_id=$1 AND session_id=$2 AND id=$3 RETURNING {ATTACHMENT_COLUMNS}"), &[&org_id,&session_id,&attachment_id,&object_id,&storage_key,&now]).await.map_err(db)?;
+                match current.object_id.as_deref() {
+                    Some(previous) if previous != object_id => {
+                        replaced_key = tx
+                            .query_opt(
+                                "DELETE FROM objects WHERE org_id=$1 AND id=$2 AND status='stored' RETURNING storage_key",
+                                &[&org_id, &previous],
+                            )
+                            .await
+                            .map_err(db)?
+                            .map(|row| row.get(0));
+                    }
+                    Some(_) => {}
+                    None if current.object_key != storage_key => {
+                        // Bytes a binary before the object layer may have
+                        // written under the old key.
+                        tx.execute("SELECT object_queue_reclaim($1, NULL, $2)", &[&current.object_key, &now]).await.map_err(db)?;
+                        replaced_key = Some(current.object_key.clone());
+                    }
+                    None => {}
+                }
+                row
+            }
+            "available" if current.object_id.is_none() && current.object_key == storage_key => {
+                tx.query_one(&format!("UPDATE chat_attachments SET object_id=$4 WHERE org_id=$1 AND session_id=$2 AND id=$3 RETURNING {ATTACHMENT_COLUMNS}"), &[&org_id,&session_id,&attachment_id,&object_id]).await.map_err(db)?
+            }
+            _ => return Err(conflict(current)),
+        };
+        tx.commit().await.map_err(db)?;
+        Ok(AttachedObject { attachment: attachment_from_row(&row), replaced_key })
+    }
+
+    async fn mark_attachment_unavailable(
+        &self,
+        org_id: &str,
+        session_id: &str,
+        attachment_id: &str,
+        now: i64,
+    ) -> Result<ChatAttachment, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let db = |error: tokio_postgres::Error| StoreError::Database(error.to_string());
+        let row = tx.query_opt(&format!("UPDATE chat_attachments SET status='unavailable', updated_at=$4 WHERE org_id=$1 AND session_id=$2 AND id=$3 AND status IN ('pending','unavailable') RETURNING {ATTACHMENT_COLUMNS}"), &[&org_id,&session_id,&attachment_id,&now]).await.map_err(db)?;
+        let Some(row) = row else {
+            let current = tx.query_opt(&format!("SELECT {ATTACHMENT_COLUMNS} FROM chat_attachments WHERE org_id=$1 AND session_id=$2 AND id=$3"), &[&org_id,&session_id,&attachment_id]).await.map_err(db)?.ok_or(StoreError::NotFound)?;
+            return Err(conflict(attachment_from_row(&current)));
+        };
+        tx.commit().await.map_err(db)?;
+        Ok(attachment_from_row(&row))
+    }
+
+    async fn attachment_reference_event(
+        &self,
+        org_id: &str,
+        session_id: &str,
+        attachment_id: &str,
+    ) -> Result<Option<SessionEvent>, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let url = format!("{SHARED_ATTACHMENT_URL_PREFIX}{attachment_id}");
+        let row = tx
+            .query_opt(
+                &format!(
+                    "SELECT {EVENT_COLUMNS} FROM chat_session_events \
+                     WHERE org_id=$1 AND session_id=$2 AND kind IN ('message.created','message.corrected') \
+                       AND jsonb_path_exists(payload, '$.parts[*] ? (@.type == \"file\" && @.url == $url)', jsonb_build_object('url', $3::text)) \
+                     ORDER BY sequence LIMIT 1"
+                ),
+                &[&org_id, &session_id, &url],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        Ok(row.as_ref().map(event_from_row))
     }
 
     async fn delete_attachment(
@@ -4283,10 +4789,20 @@ impl ChatStore for PgStore {
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, org_id).await?;
         self.admit_chat(&tx, org_id, session_id, FeatureKey::SharedChat, Requirement::ContractOnly).await?;
-        let row = tx.query_opt(&format!("UPDATE chat_attachments SET status='deleted',updated_at=$4 WHERE org_id=$1 AND session_id=$2 AND id=$3 AND status<>'deleted' RETURNING {ATTACHMENT_COLUMNS}"), &[&org_id,&session_id,&attachment_id,&now]).await.map_err(|error| StoreError::Database(error.to_string()))?.ok_or(StoreError::NotFound)?;
-        tx.commit()
-            .await
-            .map_err(|error| StoreError::Database(error.to_string()))?;
+        let db = |error: tokio_postgres::Error| StoreError::Database(error.to_string());
+        let current = tx.query_opt(&format!("SELECT {ATTACHMENT_COLUMNS} FROM chat_attachments WHERE org_id=$1 AND session_id=$2 AND id=$3 AND status<>'deleted' FOR UPDATE"), &[&org_id,&session_id,&attachment_id]).await.map_err(db)?.ok_or(StoreError::NotFound)?;
+        let current = attachment_from_row(&current);
+        let row = tx.query_one(&format!("UPDATE chat_attachments SET status='deleted', object_id=NULL, updated_at=$4 WHERE org_id=$1 AND session_id=$2 AND id=$3 RETURNING {ATTACHMENT_COLUMNS}"), &[&org_id,&session_id,&attachment_id,&now]).await.map_err(db)?;
+        match &current.object_id {
+            // Its trigger queues the key.
+            Some(object) => {
+                tx.execute("DELETE FROM objects WHERE org_id=$1 AND id=$2", &[&org_id, object]).await.map_err(db)?;
+            }
+            None => {
+                tx.execute("SELECT object_queue_reclaim($1, NULL, $2)", &[&current.object_key, &now]).await.map_err(db)?;
+            }
+        }
+        tx.commit().await.map_err(db)?;
         Ok(attachment_from_row(&row))
     }
 }
@@ -5707,28 +6223,20 @@ mod tests {
     async fn attachment_metadata_requires_pending_before_commit() {
         let store = fixture_store();
         store.create_session(session("op_1")).await.unwrap();
-        let attachment = store
-            .create_attachment(NewChatAttachment {
-                id: "attachment_1".into(),
-                org_id: "org_1".into(),
-                workspace_id: "ws_1".into(),
-                session_id: "ses_1".into(),
-                object_key: "org/ws/session/attachment".into(),
-                file_name: "report.txt".into(),
-                media_type: "text/plain".into(),
-                byte_length: 5,
-                sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".into(),
-                created_by_user_id: "usr_owner".into(),
-                now: 2,
-            })
-            .await
-            .unwrap();
+        let attachment = store.create_attachment(new_attachment("attachment_1", "usr_owner")).await.unwrap();
         assert_eq!(attachment.status, "pending");
+        // Nothing uploaded yet: there is nothing to commit.
+        assert!(matches!(
+            store.commit_attachment("org_1", "ses_1", "attachment_1", None, 3).await,
+            Err(StoreError::Conflict(reason)) if reason["reason"] == "attachment_upload_incomplete"
+        ));
+        upload(&store, "attachment_1", "obj_1");
         let available = store
             .commit_attachment("org_1", "ses_1", "attachment_1", None, 3)
             .await
             .unwrap();
         assert_eq!(available.status, "available");
+        assert_eq!(object_status(&store, "obj_1"), Some(crate::object_layer::ObjectStatus::Referenced));
         assert_eq!(
             store
                 .commit_attachment("org_1", "ses_1", "attachment_1", None, 4)
@@ -5742,6 +6250,248 @@ mod tests {
                 .await,
             Err(StoreError::Conflict(_))
         ));
+    }
+
+    fn new_attachment(id: &str, creator: &str) -> NewChatAttachment {
+        NewChatAttachment {
+            id: id.into(),
+            org_id: "org_1".into(),
+            workspace_id: "ws_1".into(),
+            session_id: "ses_1".into(),
+            object_key: format!("org/ws/session/{id}"),
+            file_name: "report.txt".into(),
+            media_type: "text/plain".into(),
+            byte_length: 5,
+            sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".into(),
+            created_by_user_id: creator.into(),
+            now: 2,
+        }
+    }
+
+    /// What the upload route leaves behind: a stored object the attachment
+    /// points at.
+    fn upload(store: &InMemoryChatStore, attachment_id: &str, object_id: &str) {
+        let key = format!("org_1/ws_1/chat-attachments/{object_id}");
+        crate::object_layer::memory::insert_object(
+            &mut store.tables.write(),
+            crate::object_layer::ObjectRecord {
+                id: object_id.into(),
+                org_id: "org_1".into(),
+                workspace_id: "ws_1".into(),
+                purpose: crate::object_layer::ObjectPurpose::ChatAttachment,
+                storage_key: key.clone(),
+                byte_length: 5,
+                sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".into(),
+                media_type: "text/plain".into(),
+                status: crate::object_layer::ObjectStatus::Stored,
+                created_by_user_id: Some("usr_owner".into()),
+                expires_at: None,
+                created_at: 2,
+                updated_at: 2,
+            },
+        )
+        .unwrap();
+        futures_util::FutureExt::now_or_never(store.attach_object("org_1", "ses_1", attachment_id, object_id, &key, 2))
+            .expect("in-memory call completes at once")
+            .unwrap();
+    }
+
+    fn object_status(store: &InMemoryChatStore, object_id: &str) -> Option<crate::object_layer::ObjectStatus> {
+        store.tables.read().objects.objects.get(object_id).map(|object| object.status)
+    }
+
+    fn message_naming(id: &str, operation: &str, actor: &str, attachments: &[&str]) -> NewSessionEvent {
+        NewSessionEvent {
+            tool_detail_revision: None,
+            id: id.into(),
+            org_id: "org_1".into(),
+            workspace_id: "ws_1".into(),
+            session_id: "ses_1".into(),
+            kind: "message.created".into(),
+            actor_kind: "human".into(),
+            actor_id: actor.into(),
+            actor_label: None,
+            payload: serde_json::json!({
+                "messageId": format!("msg_{id}"),
+                "role": "user",
+                "parts": attachments
+                    .iter()
+                    .map(|attachment| serde_json::json!({
+                        "type": "file",
+                        "mediaType": "text/plain",
+                        "url": format!("{SHARED_ATTACHMENT_URL_PREFIX}{attachment}"),
+                    }))
+                    .collect::<Vec<_>>(),
+            }),
+            now: 5,
+            operation_id: operation.into(),
+        }
+    }
+
+    #[test]
+    fn a_message_names_each_shared_attachment_once_in_order() {
+        let payload = serde_json::json!({ "parts": [
+            { "type": "text", "text": "cognia://shared-attachment/not-a-file" },
+            { "type": "file", "url": "cognia://shared-attachment/b" },
+            { "type": "file", "url": "data:text/plain;base64,aGk=" },
+            { "type": "file", "url": "cognia://shared-attachment/a" },
+            { "type": "file", "url": "cognia://shared-attachment/b" },
+        ]});
+        assert_eq!(shared_attachment_ids(&payload), vec!["b".to_string(), "a".to_string()]);
+        assert!(shared_attachment_ids(&serde_json::json!({ "targetMessageId": "m" })).is_empty());
+    }
+
+    #[tokio::test]
+    async fn appending_a_message_binds_its_attachments_in_the_same_step() {
+        let store = fixture_store();
+        store.create_session(session("op_1")).await.unwrap();
+        for (attachment, object) in [("att_a", "obj_a"), ("att_b", "obj_b")] {
+            store.create_attachment(new_attachment(attachment, "usr_owner")).await.unwrap();
+            upload(&store, attachment, object);
+        }
+        let ids = vec!["att_a".to_string(), "att_b".to_string()];
+        let event = store
+            .append_session_event_with_attachments(message_naming("evt_1", "op_msg", "usr_owner", &["att_a", "att_b"]), &ids)
+            .await
+            .unwrap();
+        for (attachment, object) in [("att_a", "obj_a"), ("att_b", "obj_b")] {
+            let bound = store.get_attachment("org_1", "ses_1", attachment).await.unwrap();
+            assert_eq!((bound.status.as_str(), bound.event_id.as_deref()), ("available", Some("evt_1")));
+            assert_eq!(object_status(&store, object), Some(crate::object_layer::ObjectStatus::Referenced));
+        }
+        // A lost response: the retry returns the same event and binds nothing again.
+        let mut retry = message_naming("evt_1", "op_msg", "usr_owner", &["att_a", "att_b"]);
+        retry.id = "evt_2".into();
+        let again = store.append_session_event_with_attachments(retry, &ids).await.unwrap();
+        assert_eq!(again.id, event.id);
+        // A client that still commits after appending is answered as before.
+        let committed = store
+            .commit_attachment("org_1", "ses_1", "att_a", Some("evt_1"), 6)
+            .await
+            .unwrap();
+        assert_eq!(committed.event_id.as_deref(), Some("evt_1"));
+        assert!(store.commit_attachment("org_1", "ses_1", "att_a", Some("evt_x"), 6).await.is_err());
+        // A correction naming the same attachments again binds nothing new.
+        let mut correction = message_naming("evt_3", "op_fix", "usr_owner", &["att_a"]);
+        correction.kind = "message.corrected".into();
+        correction.payload["targetMessageId"] = serde_json::json!("msg_evt_1");
+        store
+            .append_session_event_with_attachments(correction, &["att_a".to_string()])
+            .await
+            .unwrap();
+        assert_eq!(
+            store.get_attachment("org_1", "ses_1", "att_a").await.unwrap().event_id.as_deref(),
+            Some("evt_1")
+        );
+    }
+
+    #[tokio::test]
+    async fn one_attachment_that_cannot_be_bound_refuses_the_whole_message() {
+        let store = fixture_store();
+        store.create_session(session("op_1")).await.unwrap();
+        store.create_attachment(new_attachment("att_ok", "usr_owner")).await.unwrap();
+        upload(&store, "att_ok", "obj_ok");
+        store.create_attachment(new_attachment("att_missing", "usr_owner")).await.unwrap();
+        let ids = vec!["att_ok".to_string(), "att_missing".to_string()];
+        let refused = store
+            .append_session_event_with_attachments(message_naming("evt_1", "op_1", "usr_owner", &["att_ok", "att_missing"]), &ids)
+            .await;
+        assert!(matches!(
+            refused,
+            Err(StoreError::Conflict(reason)) if reason["reason"] == "attachment_upload_incomplete" && reason["attachmentId"] == "att_missing"
+        ));
+        // Nothing moved: no event, the uploaded attachment still pending.
+        assert!(store.list_session_events("org_1", "ses_1", 0, 10).await.unwrap().is_empty());
+        assert_eq!(store.get_attachment("org_1", "ses_1", "att_ok").await.unwrap().status, "pending");
+        assert_eq!(object_status(&store, "obj_ok"), Some(crate::object_layer::ObjectStatus::Stored));
+
+        // Another person's pending upload cannot be claimed by naming it.
+        store.create_attachment(new_attachment("att_theirs", "usr_other")).await.unwrap();
+        upload(&store, "att_theirs", "obj_theirs");
+        assert!(matches!(
+            store
+                .append_session_event_with_attachments(message_naming("evt_2", "op_2", "usr_owner", &["att_theirs"]), &["att_theirs".to_string()])
+                .await,
+            Err(StoreError::Conflict(reason)) if reason["reason"] == "attachment_not_owned"
+        ));
+        assert!(matches!(
+            store
+                .append_session_event_with_attachments(message_naming("evt_3", "op_3", "usr_owner", &["att_nobody"]), &["att_nobody".to_string()])
+                .await,
+            Err(StoreError::Conflict(reason)) if reason["reason"] == "attachment_unknown"
+        ));
+        store.delete_attachment("org_1", "ses_1", "att_ok", 6).await.unwrap();
+        assert!(matches!(
+            store
+                .append_session_event_with_attachments(message_naming("evt_4", "op_4", "usr_owner", &["att_ok"]), &["att_ok".to_string()])
+                .await,
+            Err(StoreError::Conflict(reason)) if reason["reason"] == "attachment_unavailable"
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_object_collected_before_the_message_refuses_it() {
+        let store = fixture_store();
+        store.create_session(session("op_1")).await.unwrap();
+        store.create_attachment(new_attachment("att_old", "usr_owner")).await.unwrap();
+        upload(&store, "att_old", "obj_old");
+        // The reaper took the unreferenced object: the attachment lets go of it.
+        crate::object_layer::memory::delete_object(&mut store.tables.write(), "obj_old", 7);
+        assert_eq!(store.get_attachment("org_1", "ses_1", "att_old").await.unwrap().object_id, None);
+        assert!(matches!(
+            store
+                .append_session_event_with_attachments(message_naming("evt_1", "op_1", "usr_owner", &["att_old"]), &["att_old".to_string()])
+                .await,
+            Err(StoreError::Conflict(reason)) if reason["reason"] == "attachment_upload_incomplete"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_new_upload_replaces_the_earlier_one_and_deleting_releases_the_object() {
+        let store = fixture_store();
+        store.create_session(session("op_1")).await.unwrap();
+        store.create_attachment(new_attachment("att", "usr_owner")).await.unwrap();
+        upload(&store, "att", "obj_first");
+        upload(&store, "att", "obj_second");
+        assert_eq!(object_status(&store, "obj_first"), None, "the first upload is released");
+        let attachment = store.get_attachment("org_1", "ses_1", "att").await.unwrap();
+        assert_eq!(attachment.object_id.as_deref(), Some("obj_second"));
+        assert_eq!(attachment.object_key, "org_1/ws_1/chat-attachments/obj_second");
+        let deleted = store.delete_attachment("org_1", "ses_1", "att", 9).await.unwrap();
+        assert_eq!((deleted.status.as_str(), deleted.object_id), ("deleted", None));
+        assert_eq!(object_status(&store, "obj_second"), None);
+        let queued: Vec<String> = store
+            .tables
+            .read()
+            .objects
+            .reclaim_keys_for_test();
+        for key in ["org_1/ws_1/chat-attachments/obj_first", "org_1/ws_1/chat-attachments/obj_second"] {
+            assert!(queued.iter().any(|queued| queued == key), "{key} queued");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_earliest_message_naming_an_attachment_is_found_for_repair() {
+        let store = fixture_store();
+        store.create_session(session("op_1")).await.unwrap();
+        store.create_attachment(new_attachment("att", "usr_owner")).await.unwrap();
+        // Published before binding existed: the message names a pending attachment.
+        store.append_session_event(message_naming("evt_1", "op_1", "usr_owner", &["att"])).await.unwrap();
+        store.append_session_event(message_naming("evt_2", "op_2", "usr_owner", &["att"])).await.unwrap();
+        let named = store.attachment_reference_event("org_1", "ses_1", "att").await.unwrap();
+        assert_eq!(named.map(|event| event.id).as_deref(), Some("evt_1"));
+        assert!(store.attachment_reference_event("org_1", "ses_1", "other").await.unwrap().is_none());
+        // Its bytes cannot be verified: readers get a placeholder.
+        let unavailable = store.mark_attachment_unavailable("org_1", "ses_1", "att", 8).await.unwrap();
+        assert_eq!(unavailable.status, "unavailable");
+        // They turn up later: it binds to the message that named it.
+        upload(&store, "att", "obj_late");
+        assert!(matches!(
+            store.commit_attachment("org_1", "ses_1", "att", Some("evt_9"), 9).await,
+            Err(StoreError::Conflict(reason)) if reason["reason"] == "attachment_not_referenced"
+        ));
+        let bound = store.commit_attachment("org_1", "ses_1", "att", Some("evt_1"), 9).await.unwrap();
+        assert_eq!((bound.status.as_str(), bound.event_id.as_deref()), ("available", Some("evt_1")));
     }
 
     #[tokio::test]

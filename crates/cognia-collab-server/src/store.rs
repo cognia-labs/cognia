@@ -772,6 +772,7 @@ pub trait Store: Send + Sync {
     fn rls_status(&self) -> RlsStatus { RlsStatus::Bypassed }
     fn in_memory_chat_store(&self) -> Option<crate::chat_store::InMemoryChatStore> { None }
     fn in_memory_session_file_store(&self) -> Option<crate::session_files::InMemorySessionFileStore> { None }
+    fn in_memory_object_records(&self) -> Option<crate::object_layer::InMemoryObjectRecords> { None }
     /// What `user_id` may do in `org_id` / `workspace_id`.
     ///
     /// Returns the two raw memberships; collapsing them into a decision is
@@ -1148,6 +1149,7 @@ pub(crate) struct Tables {
     feature_policy_replays: HashMap<String, FeaturePolicyReplay>,
     pub(crate) chat: crate::chat_store::MemoryTables,
     pub(crate) session_files: crate::session_files::MemoryFileTables,
+    pub(crate) objects: crate::object_layer::MemoryObjectTables,
     pub(crate) org_memberships: HashMap<(String, String), OrgRole>,
     /// `org_id -> display name`, for the account membership listing.
     org_names: HashMap<String, String>,
@@ -1441,6 +1443,9 @@ impl Store for InMemoryStore {
 
     fn in_memory_session_file_store(&self) -> Option<crate::session_files::InMemorySessionFileStore> {
         Some(crate::session_files::InMemorySessionFileStore::from_store(self))
+    }
+    fn in_memory_object_records(&self) -> Option<crate::object_layer::InMemoryObjectRecords> {
+        Some(crate::object_layer::InMemoryObjectRecords::from_store(self))
     }
     fn in_memory_chat_store(&self) -> Option<crate::chat_store::InMemoryChatStore> {
         Some(crate::chat_store::InMemoryChatStore::from_store(self))
@@ -2972,6 +2977,9 @@ impl PgStore {
             .batch_execute(include_str!(
                 "../migrations/0020_shared_chat_room_settings.sql"
             ))
+            .await?;
+        transaction
+            .batch_execute(include_str!("../migrations/0021_object_layer.sql"))
             .await?;
         if let Some((role, password)) = app_role {
             // PostgreSQL quotes both the identifier and password literal; no

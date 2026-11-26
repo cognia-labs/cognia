@@ -1,14 +1,13 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt, TryStreamExt};
 use parking_lot::Mutex as SyncMutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -21,10 +20,11 @@ use crate::chat::{
     authorize_session_action, can_change_member_role, SessionAction, SessionEvent, SessionRole, SessionStatus,
 };
 use crate::chat_store::{
-    ChatAttachment, ChatSessionInvite, NewBreakGlassGrant, NewChatApprovalRequest,
+    shared_attachment_ids, ChatAttachment, ChatSessionInvite, NewBreakGlassGrant, NewChatApprovalRequest,
     NewChatAttachment, NewChatRunLease, NewChatRunQueueItem, NewChatSessionInvite, NewSessionEvent,
     NewSharedSession, RunWrite,
 };
+use crate::object_layer::{parse_byte_range, ObjectError, ObjectPurpose, ObjectRecord, ObjectStatus, StreamWrite};
 use crate::socket_hub::{Channels, Expiring, TicketBook};
 use crate::store::{AuthorizationAuditEvent, StoreError};
 use cognia_tenant_auth::{OrgRole, WorkspaceCapability};
@@ -35,7 +35,15 @@ const SOCKET_TICKET_TTL_MS: i64 = 30_000;
 const LEASE_TOKEN_TTL_MS: i64 = 5 * 60_000;
 const LEASE_HEARTBEAT_TTL_MS: i64 = 90_000;
 const ATTACHMENT_TICKET_TTL_MS: i64 = 60_000;
-pub(crate) const MAX_ATTACHMENT_BYTES: i64 = 52_428_800;
+/// The attachment size cap unless the deployment sets `COLLAB_ATTACHMENT_MAX_BYTES`.
+pub const DEFAULT_ATTACHMENT_MAX_BYTES: i64 = 52_428_800;
+/// JSON bodies on the shared-chat routes (messages may carry inline data).
+/// Attachment bytes stream and are bounded by the attachment cap instead.
+const MAX_CHAT_JSON_BODY_BYTES: usize = 52_428_800;
+/// Most shared attachments one message may name.
+const MAX_MESSAGE_ATTACHMENTS: usize = 100;
+/// An attachment found unavailable is checked again at most this often.
+const UNAVAILABLE_RECHECK_MS: i64 = 10 * 60_000;
 const SHARED_CHAT_PROTOCOL_VERSION: u32 = crate::admission::COLLAB_PROTOCOL_VERSION;
 const MAX_LIVE_BODY_BYTES: usize = 256 * 1024;
 const TRANSCRIPT_LIVE_MAX_BYTES: usize = 200 * 1024;
@@ -388,7 +396,7 @@ pub fn routes() -> Router<AppState> {
             "/v1/orgs/{org_id}/chat-attachment-objects/{attachment_id}",
             put(upload_attachment).get(download_attachment),
         )
-        .layer(DefaultBodyLimit::max(MAX_ATTACHMENT_BYTES as usize))
+        .layer(DefaultBodyLimit::max(MAX_CHAT_JSON_BODY_BYTES))
 }
 
 #[derive(Debug)]
@@ -400,8 +408,29 @@ pub(crate) enum ChatFailure {
     Gone,
     BadRequest(String),
     ObjectStore,
+    /// A published message names an attachment whose bytes cannot be
+    /// verified; readers show a placeholder.
+    AttachmentUnavailable,
+    PayloadTooLarge(i64),
+    RangeNotSatisfiable(i64),
     TicketCapacity,
     Store(StoreError),
+}
+
+impl From<ObjectError> for ChatFailure {
+    fn from(error: ObjectError) -> Self {
+        match error {
+            ObjectError::NotFound => Self::Hidden,
+            ObjectError::BadRequest(message) | ObjectError::Mismatch(message) => Self::BadRequest(message),
+            ObjectError::TooLarge(limit) => Self::PayloadTooLarge(limit),
+            ObjectError::RangeNotSatisfiable { byte_length } => Self::RangeNotSatisfiable(byte_length),
+            ObjectError::Storage(error) => {
+                tracing::error!(error = %format!("{error:#}"), "object storage failure");
+                Self::ObjectStore
+            }
+            ObjectError::Store(error) => Self::Store(error),
+        }
+    }
 }
 
 impl IntoResponse for ChatFailure {
@@ -442,6 +471,25 @@ impl IntoResponse for ChatFailure {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 serde_json::json!({"error":"attachment storage unavailable"}),
             ),
+            Self::AttachmentUnavailable => (
+                StatusCode::GONE,
+                serde_json::json!({"error":"attachment unavailable","reason":"attachment_unavailable"}),
+            ),
+            Self::PayloadTooLarge(limit) => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                serde_json::json!({"error":"payload too large","maxBytes":limit}),
+            ),
+            Self::RangeNotSatisfiable(byte_length) => {
+                let mut response = (
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    Json(serde_json::json!({"error":"range not satisfiable"})),
+                )
+                    .into_response();
+                if let Ok(value) = HeaderValue::from_str(&format!("bytes */{byte_length}")) {
+                    response.headers_mut().insert(header::CONTENT_RANGE, value);
+                }
+                return response;
+            }
             Self::Store(StoreError::NotFound) => (
                 StatusCode::NOT_FOUND,
                 serde_json::json!({"error":"not found"}),
@@ -884,6 +932,8 @@ async fn delete_session(
         (state.now)(),
     ));
     tokio::spawn(async move {
+        // Every byte goes through the reclaim queue, so a failure here never
+        // loses track of an object: the reaper finishes what this does not.
         let attachments = match state
             .chat_store
             .list_session_attachments(&org_id, &session_id)
@@ -895,11 +945,15 @@ async fn delete_session(
                 return;
             }
         };
-        for attachment in attachments {
-            if let Err(error) = state.chat_attachments.delete(&attachment.object_key).await {
-                tracing::error!(%org_id, %session_id, attachment_id=%attachment.id, %error, "shared chat attachment deletion failed");
-                return;
-            }
+        // Bytes from before the object layer have no object row to cascade.
+        let legacy: Vec<String> = attachments
+            .iter()
+            .filter(|attachment| attachment.object_id.is_none() && attachment.status != "deleted")
+            .map(|attachment| attachment.object_key.clone())
+            .collect();
+        if let Err(error) = state.objects.release_keys(&org_id, &legacy).await {
+            tracing::error!(%org_id, %session_id, %error, "shared chat deletion could not queue attachment bytes");
+            return;
         }
         // The live-file requests' bytes (ADR-0222 §6) go with the conversation.
         let request_objects = match state
@@ -913,20 +967,27 @@ async fn delete_session(
                 return;
             }
         };
-        for key in request_objects {
-            if let Err(error) = state.chat_attachments.delete(&key).await {
-                tracing::error!(%org_id, %session_id, %key, %error, "shared chat file request object deletion failed");
-                return;
-            }
+        if let Err(error) = state.objects.release_keys(&org_id, &request_objects).await {
+            tracing::error!(%org_id, %session_id, %error, "shared chat deletion could not queue file request bytes");
+            return;
         }
         state.session_files_hub.forget(&session_id);
+        // Deleting the conversation deletes its attachments, and with them
+        // their objects; their keys join the reclaim queue.
         if let Err(error) = state
             .chat_store
             .delete_session_data(&org_id, &session_id)
             .await
         {
             tracing::error!(%org_id, %session_id, %error, "shared chat content deletion failed");
+            return;
         }
+        let keys: Vec<String> = attachments
+            .iter()
+            .filter(|attachment| attachment.object_id.is_some())
+            .map(|attachment| attachment.object_key.clone())
+            .collect();
+        state.objects.reclaim_keys_now(&keys).await;
     });
     Ok(StatusCode::ACCEPTED)
 }
@@ -2060,10 +2121,33 @@ async fn append_event(
     } else {
         None
     };
+    let attachment_ids = if matches!(body.kind.as_str(), "message.created" | "message.corrected") {
+        shared_attachment_ids(&body.payload)
+    } else {
+        Vec::new()
+    };
+    if attachment_ids.len() > MAX_MESSAGE_ATTACHMENTS {
+        return Err(ChatFailure::BadRequest(format!(
+            "a message names at most {MAX_MESSAGE_ATTACHMENTS} attachments"
+        )));
+    }
+    // Attachments uploaded before the object layer get their object first,
+    // outside the transaction that binds them.
+    for attachment_id in &attachment_ids {
+        if let Ok(attachment) = state
+            .chat_store
+            .get_attachment(&org_id, &session_id, attachment_id)
+            .await
+        {
+            if attachment.object_id.is_none() && attachment.status == "pending" {
+                let _ = attachment_object(&state, &org_id, &session.workspace_id, &attachment).await;
+            }
+        }
+    }
     let now = (state.now)();
     let event = state
         .chat_store
-        .append_session_event(NewSessionEvent {
+        .append_session_event_with_attachments(NewSessionEvent {
             tool_detail_revision: None,
             id: body
                 .id
@@ -2082,7 +2166,7 @@ async fn append_event(
             payload: body.payload,
             now,
             operation_id: body.operation_id,
-        })
+        }, &attachment_ids)
         .await;
     if event.is_err() {
         state.chat_metrics.event_append_failed();
@@ -3256,7 +3340,7 @@ async fn create_attachment(
     .await?;
     if body.file_name.trim().is_empty()
         || body.media_type.trim().is_empty()
-        || !(0..=MAX_ATTACHMENT_BYTES).contains(&body.byte_length)
+        || !(0..=state.attachment_max_bytes).contains(&body.byte_length)
         || !valid_sha256(&body.sha256)
     {
         return Err(ChatFailure::BadRequest(
@@ -3309,6 +3393,130 @@ async fn create_attachment(
     ))
 }
 
+/// The attachment's object. Bytes written before the object layer are
+/// registered under their old key the first time they are needed: an
+/// available attachment's as they are (they were verified when committed),
+/// a pending one's only after reading them back.
+async fn attachment_object(
+    state: &AppState,
+    org_id: &str,
+    workspace_id: &str,
+    attachment: &ChatAttachment,
+) -> Result<ObjectRecord, ObjectError> {
+    if let Some(object_id) = &attachment.object_id {
+        return state
+            .objects
+            .records()
+            .object(org_id, object_id)
+            .await?
+            .ok_or(ObjectError::NotFound);
+    }
+    let available = attachment.status == "available";
+    let object = state
+        .objects
+        .adopt(
+            org_id,
+            workspace_id,
+            ObjectPurpose::ChatAttachment,
+            &attachment.object_key,
+            attachment.byte_length,
+            &attachment.sha256,
+            &attachment.media_type,
+            Some(&attachment.created_by_user_id),
+            if available { ObjectStatus::Referenced } else { ObjectStatus::Stored },
+            !available,
+            (state.now)(),
+        )
+        .await?;
+    state
+        .chat_store
+        .attach_object(
+            org_id,
+            &attachment.session_id,
+            &attachment.id,
+            &object.id,
+            &object.storage_key,
+            (state.now)(),
+        )
+        .await?;
+    Ok(object)
+}
+
+/// A reader asks for an attachment that was deleted, or never existed. When a
+/// published message names it, answer that it is gone, so the reader shows a
+/// placeholder and moves on; a not-found would read as losing the whole
+/// conversation. Otherwise it stays hidden.
+async fn gone_if_published(state: &AppState, org_id: &str, session_id: &str, attachment_id: &str) -> ChatFailure {
+    match state
+        .chat_store
+        .attachment_reference_event(org_id, session_id, attachment_id)
+        .await
+    {
+        Ok(Some(_)) => ChatFailure::AttachmentUnavailable,
+        Ok(None) => ChatFailure::Hidden,
+        Err(error) => ChatFailure::Store(error),
+    }
+}
+
+/// A reader asks for an attachment that is not available. If a published
+/// message names it (written before attachments were bound with their
+/// message, audit F06), bind it now once its bytes check out; if they never
+/// will, record it as unavailable so every reader can move on with a
+/// placeholder. An attachment no message names stays hidden.
+async fn repair_published_attachment(
+    state: &AppState,
+    org_id: &str,
+    workspace_id: &str,
+    attachment: ChatAttachment,
+) -> Result<ChatAttachment, ChatFailure> {
+    let Some(event) = state
+        .chat_store
+        .attachment_reference_event(org_id, &attachment.session_id, &attachment.id)
+        .await
+        .map_err(ChatFailure::Store)?
+    else {
+        return Err(ChatFailure::Hidden);
+    };
+    let now = (state.now)();
+    if attachment.status == "unavailable" && now - attachment.updated_at < UNAVAILABLE_RECHECK_MS {
+        return Err(ChatFailure::AttachmentUnavailable);
+    }
+    match attachment_object(state, org_id, workspace_id, &attachment).await {
+        Ok(_) => {}
+        Err(ObjectError::NotFound | ObjectError::Mismatch(_)) => {
+            tracing::warn!(%org_id, attachment_id = %attachment.id, "a published message names attachment bytes that cannot be verified");
+            state
+                .chat_store
+                .mark_attachment_unavailable(org_id, &attachment.session_id, &attachment.id, now)
+                .await
+                .map_err(ChatFailure::Store)?;
+            return Err(ChatFailure::AttachmentUnavailable);
+        }
+        Err(error) => return Err(error.into()),
+    }
+    match state
+        .chat_store
+        .commit_attachment(org_id, &attachment.session_id, &attachment.id, Some(&event.id), now)
+        .await
+    {
+        Ok(bound) => Ok(bound),
+        // Another reader bound it a moment earlier.
+        Err(StoreError::Conflict(_)) => state
+            .chat_store
+            .get_attachment(org_id, &attachment.session_id, &attachment.id)
+            .await
+            .map_err(ChatFailure::Store)
+            .and_then(|current| {
+                if current.status == "available" {
+                    Ok(current)
+                } else {
+                    Err(ChatFailure::AttachmentUnavailable)
+                }
+            }),
+        Err(error) => Err(ChatFailure::Store(error)),
+    }
+}
+
 async fn issue_attachment_ticket(
     state: &AppState,
     headers: &HeaderMap,
@@ -3322,22 +3530,35 @@ async fn issue_attachment_ticket(
     } else {
         SessionAction::AttachmentRead
     };
-    let (_, member) = visible(state, headers, org_id, session_id, permission).await?;
-    let attachment = state
+    let (session, member) = visible(state, headers, org_id, session_id, permission).await?;
+    let mut attachment = match state
         .chat_store
         .get_attachment(org_id, session_id, attachment_id)
         .await
-        .map_err(ChatFailure::Store)?;
+    {
+        Ok(attachment) => attachment,
+        Err(StoreError::NotFound) if action == AttachmentTicketAction::Download => {
+            return Err(gone_if_published(state, org_id, session_id, attachment_id).await);
+        }
+        Err(error) => return Err(ChatFailure::Store(error)),
+    };
     if action == AttachmentTicketAction::Upload {
         state.chat_store.admit_session_write(org_id, session_id).await.map_err(ChatFailure::Store)?;
+        if attachment.status != "pending" {
+            return Err(ChatFailure::Store(StoreError::Conflict(
+                serde_json::to_value(&attachment).unwrap_or_default(),
+            )));
+        }
     }
-    if action == AttachmentTicketAction::Upload && attachment.status != "pending" {
-        return Err(ChatFailure::Store(StoreError::Conflict(
-            serde_json::to_value(&attachment).unwrap_or_default(),
-        )));
-    }
-    if action == AttachmentTicketAction::Download && attachment.status != "available" {
-        return Err(ChatFailure::Hidden);
+    if action == AttachmentTicketAction::Download {
+        match attachment.status.as_str() {
+            "available" => {}
+            "pending" | "unavailable" => {
+                attachment =
+                    repair_published_attachment(state, org_id, &session.workspace_id, attachment).await?;
+            }
+            _ => return Err(gone_if_published(state, org_id, session_id, attachment_id).await),
+        }
     }
     let expires_at = (state.now)() + ATTACHMENT_TICKET_TTL_MS;
     let ticket = state.chat_hub.issue_attachment_ticket(AttachmentTicket {
@@ -3397,7 +3618,7 @@ async fn authorize_attachment_ticket(
     org_id: &str,
     attachment_id: &str,
     action: AttachmentTicketAction,
-) -> Result<(AttachmentTicket, ChatAttachment), ChatFailure> {
+) -> Result<(AttachmentTicket, crate::chat::SharedSession, ChatAttachment), ChatFailure> {
     require_shared_chat_protocol(headers)?;
     let ticket = state
         .chat_hub
@@ -3408,7 +3629,7 @@ async fn authorize_attachment_ticket(
         )
         .filter(|ticket| ticket.org_id == org_id && ticket.attachment_id == attachment_id)
         .ok_or(ChatFailure::Unauthorized)?;
-    let pair = state
+    let (session, member) = state
         .chat_store
         .visible_session(org_id, &ticket.session_id, &ticket.user_id)
         .await
@@ -3419,7 +3640,7 @@ async fn authorize_attachment_ticket(
     } else {
         SessionAction::AttachmentRead
     };
-    if !authorize_session_action(Some(&pair.1), permission, pair.0.policy_revision).allowed {
+    if !authorize_session_action(Some(&member), permission, session.policy_revision).allowed {
         return Err(ChatFailure::Forbidden);
     }
     if action == AttachmentTicketAction::Upload {
@@ -3430,16 +3651,20 @@ async fn authorize_attachment_ticket(
         .get_attachment(org_id, &ticket.session_id, attachment_id)
         .await
         .map_err(ChatFailure::Store)?;
-    Ok((ticket, attachment))
+    Ok((ticket, session, attachment))
 }
 
+/// The bytes stream into a new object, checked against the declared length
+/// and SHA-256 as they arrive and again by reading them back. Only then does
+/// the attachment point at them (still pending: the message that names it
+/// binds it).
 async fn upload_attachment(
     State(state): State<AppState>,
     Path((org_id, attachment_id)): Path<(String, String)>,
     headers: HeaderMap,
-    body: Bytes,
+    body: axum::body::Body,
 ) -> Result<StatusCode, ChatFailure> {
-    let (_, attachment) = authorize_attachment_ticket(
+    let (ticket, session, attachment) = authorize_attachment_ticket(
         &state,
         &headers,
         &org_id,
@@ -3447,25 +3672,60 @@ async fn upload_attachment(
         AttachmentTicketAction::Upload,
     )
     .await?;
-    let digest = hex::encode(Sha256::digest(&body));
-    if attachment.status != "pending"
-        || body.len() as i64 != attachment.byte_length
-        || digest != attachment.sha256
+    if attachment.status != "pending" {
+        state.chat_metrics.attachment_failed();
+        return Err(ChatFailure::Store(StoreError::Conflict(
+            serde_json::to_value(&attachment).unwrap_or_default(),
+        )));
+    }
+    let now = (state.now)();
+    let stream = body.into_data_stream().map_err(anyhow::Error::from).boxed();
+    let object = state
+        .objects
+        .put_stream(
+            StreamWrite {
+                org_id: org_id.clone(),
+                workspace_id: session.workspace_id.clone(),
+                purpose: ObjectPurpose::ChatAttachment,
+                created_by_user_id: Some(ticket.user_id.clone()),
+                media_type: attachment.media_type.clone(),
+                expected: Some((attachment.byte_length, attachment.sha256.clone())),
+                max_bytes: state.attachment_max_bytes,
+                status: ObjectStatus::Stored,
+                expires_at: None,
+            },
+            stream,
+            now,
+        )
+        .await
+        .map_err(|error| {
+            state.chat_metrics.attachment_failed();
+            match error {
+                ObjectError::Mismatch(_) | ObjectError::TooLarge(_) => ChatFailure::BadRequest(
+                    "attachment content does not match declared metadata".into(),
+                ),
+                other => other.into(),
+            }
+        })?;
+    match state
+        .chat_store
+        .attach_object(&org_id, &session.id, &attachment_id, &object.id, &object.storage_key, now)
+        .await
     {
-        state.chat_metrics.attachment_failed();
-        return Err(ChatFailure::BadRequest(
-            "attachment content does not match declared metadata".into(),
-        ));
+        Ok(attached) => {
+            if let Some(key) = attached.replaced_key {
+                state.objects.reclaim_keys_now(&[key]).await;
+            }
+            Ok(StatusCode::NO_CONTENT)
+        }
+        Err(error) => {
+            state.chat_metrics.attachment_failed();
+            if let Err(release) = state.objects.release(&org_id, std::slice::from_ref(&object.id)).await {
+                tracing::warn!(%org_id, object_id = %object.id, %release, "an unattached upload stays until the reaper collects it");
+            }
+            Err(ChatFailure::Store(error))
+        }
     }
-    let stored = state
-        .chat_attachments
-        .put(&attachment.object_key, body)
-        .await;
-    if stored.is_err() {
-        state.chat_metrics.attachment_failed();
-    }
-    stored.map_err(|_| ChatFailure::ObjectStore)?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -3474,13 +3734,17 @@ struct CommitAttachmentBody {
     event_id: Option<String>,
 }
 
+/// Clients that commit after appending keep working: the append already
+/// bound the attachment to the same event, so this succeeds without touching
+/// the bytes. A pending attachment from before the object layer is checked
+/// by reading its bytes back first.
 async fn commit_attachment(
     State(state): State<AppState>,
     Path((org_id, session_id, attachment_id)): Path<(String, String, String)>,
     headers: HeaderMap,
     Json(body): Json<CommitAttachmentBody>,
 ) -> Result<Json<ChatAttachment>, ChatFailure> {
-    visible(
+    let (session, _) = visible(
         &state,
         &headers,
         &org_id,
@@ -3493,41 +3757,42 @@ async fn commit_attachment(
         .get_attachment(&org_id, &session_id, &attachment_id)
         .await
         .map_err(ChatFailure::Store)?;
-    let bytes = state.chat_attachments.get(&attachment.object_key).await;
-    if bytes.is_err() {
+    if attachment.object_id.is_none() && matches!(attachment.status.as_str(), "pending" | "unavailable") {
+        if let Err(error) = attachment_object(&state, &org_id, &session.workspace_id, &attachment).await {
+            state.chat_metrics.attachment_failed();
+            return Err(match error {
+                ObjectError::NotFound | ObjectError::Mismatch(_) => {
+                    ChatFailure::BadRequest("attachment upload is incomplete".into())
+                }
+                other => other.into(),
+            });
+        }
+    }
+    let committed = state
+        .chat_store
+        .commit_attachment(
+            &org_id,
+            &session_id,
+            &attachment_id,
+            body.event_id.as_deref(),
+            (state.now)(),
+        )
+        .await;
+    if committed.is_err() {
         state.chat_metrics.attachment_failed();
     }
-    let bytes =
-        bytes.map_err(|_| ChatFailure::BadRequest("attachment upload is incomplete".into()))?;
-    if bytes.len() as i64 != attachment.byte_length
-        || hex::encode(Sha256::digest(&bytes)) != attachment.sha256
-    {
-        state.chat_metrics.attachment_failed();
-        return Err(ChatFailure::BadRequest(
-            "attachment content does not match declared metadata".into(),
-        ));
-    }
-    Ok(Json(
-        state
-            .chat_store
-            .commit_attachment(
-                &org_id,
-                &session_id,
-                &attachment_id,
-                body.event_id.as_deref(),
-                (state.now)(),
-            )
-            .await
-            .map_err(ChatFailure::Store)?,
-    ))
+    Ok(Json(committed.map_err(ChatFailure::Store)?))
 }
 
+/// Streams the attachment, or the byte range asked for. Every response
+/// carries the whole object's length and SHA-256, so a client assembling
+/// ranges can check the result.
 async fn download_attachment(
     State(state): State<AppState>,
     Path((org_id, attachment_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Response, ChatFailure> {
-    let (_, attachment) = authorize_attachment_ticket(
+    let (_, session, attachment) = authorize_attachment_ticket(
         &state,
         &headers,
         &org_id,
@@ -3538,19 +3803,45 @@ async fn download_attachment(
     if attachment.status != "available" {
         return Err(ChatFailure::Hidden);
     }
-    let bytes = state
-        .chat_attachments
-        .get(&attachment.object_key)
+    let object = attachment_object(&state, &org_id, &session.workspace_id, &attachment)
         .await
-        .map_err(|_| ChatFailure::ObjectStore)?;
-    let mut response = bytes.into_response();
-    if let Ok(value) = HeaderValue::from_str(&attachment.media_type) {
-        response.headers_mut().insert(header::CONTENT_TYPE, value);
+        .map_err(|error| match error {
+            // An available attachment whose object is gone is a storage fault.
+            ObjectError::NotFound => ChatFailure::ObjectStore,
+            other => other.into(),
+        })?;
+    let range = parse_byte_range(
+        headers.get(header::RANGE).and_then(|value| value.to_str().ok()),
+        object.byte_length,
+    )
+    .map_err(|_| ChatFailure::RangeNotSatisfiable(object.byte_length))?;
+    let partial = range.is_some();
+    let read = state.objects.read(&object, range, (state.now)()).await?;
+    let mut response = Response::new(axum::body::Body::from_stream(read.stream));
+    if partial {
+        *response.status_mut() = StatusCode::PARTIAL_CONTENT;
     }
-    response.headers_mut().insert(
-        header::CONTENT_DISPOSITION,
-        HeaderValue::from_static("attachment"),
-    );
+    let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(&attachment.media_type) {
+        headers.insert(header::CONTENT_TYPE, value);
+    }
+    headers.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("attachment"));
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(read.range.end - read.range.start));
+    if partial {
+        if let Ok(value) = HeaderValue::from_str(&format!(
+            "bytes {}-{}/{}",
+            read.range.start,
+            read.range.end.saturating_sub(1),
+            object.byte_length
+        )) {
+            headers.insert(header::CONTENT_RANGE, value);
+        }
+    }
+    if let Ok(value) = HeaderValue::from_str(&object.sha256) {
+        headers.insert("x-cognia-sha256", value);
+    }
+    headers.insert("x-cognia-byte-length", HeaderValue::from(object.byte_length));
     Ok(response)
 }
 
@@ -3572,11 +3863,8 @@ async fn delete_attachment(
         .delete_attachment(&org_id, &session_id, &attachment_id, (state.now)())
         .await
         .map_err(ChatFailure::Store)?;
-    state
-        .chat_attachments
-        .delete(&deleted.object_key)
-        .await
-        .map_err(|_| ChatFailure::ObjectStore)?;
+    // Queued already; delete now if storage answers, else the reaper does.
+    state.objects.reclaim_keys_now(&[deleted.object_key]).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -3960,6 +4248,186 @@ mod tests {
             format!("Bearer {}", signer.sign(&claims).unwrap())
         };
         (state, grant)
+    }
+
+    #[tokio::test]
+    async fn attachments_stream_bind_with_their_message_and_repair_old_messages_over_http() {
+        use axum::{body::Body, http::Request};
+        use sha2::{Digest, Sha256};
+        use tower::ServiceExt;
+
+        let (state, grant) = notification_fixture().await;
+        let app = routes().with_state(state.clone());
+        let base = format!("/v1/orgs/{NOTICE_ORG}/chat-sessions/session");
+        let json = |method: &str, path: String, body: serde_json::Value| {
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header("authorization", grant(ADA))
+                .header("content-type", "application/json")
+                .header("x-cognia-collab-protocol", SHARED_CHAT_PROTOCOL_VERSION.to_string())
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        let read_json = |response: Response| async move {
+            serde_json::from_slice::<serde_json::Value>(
+                &axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+            )
+            .unwrap()
+        };
+        let object_path = |id: &str| format!("/v1/orgs/{NOTICE_ORG}/chat-attachment-objects/{id}");
+        let with_ticket = |method: &str, path: String, ticket: &str, range: Option<&str>, body: Body| {
+            let mut request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("x-cognia-attachment-ticket", ticket)
+                .header("x-cognia-collab-protocol", SHARED_CHAT_PROTOCOL_VERSION.to_string());
+            if let Some(range) = range {
+                request = request.header("range", range);
+            }
+            request.body(body).unwrap()
+        };
+        let create = |bytes: &'static [u8]| {
+            json(
+                "POST",
+                format!("{base}/attachments"),
+                serde_json::json!({
+                    "fileName": "notes.txt",
+                    "mediaType": "text/plain",
+                    "byteLength": bytes.len(),
+                    "sha256": hex::encode(Sha256::digest(bytes)),
+                }),
+            )
+        };
+        let message = |operation: &str, attachments: &[&str]| {
+            serde_json::json!({
+                "kind": "message.created",
+                "operationId": operation,
+                "payload": {
+                    "messageId": format!("msg_{operation}"),
+                    "role": "user",
+                    "parts": attachments.iter().map(|id| serde_json::json!({
+                        "type": "file",
+                        "mediaType": "text/plain",
+                        "url": format!("{}{id}", crate::chat_store::SHARED_ATTACHMENT_URL_PREFIX),
+                    })).collect::<Vec<_>>(),
+                },
+            })
+        };
+        // What a server before the fix published: a message naming an
+        // attachment it never bound.
+        let publish_unbound = |operation: &str, attachment: &str| {
+            let state = state.clone();
+            let input = crate::chat_store::NewSessionEvent {
+                tool_detail_revision: None,
+                id: format!("evt_{operation}"),
+                org_id: NOTICE_ORG.into(),
+                workspace_id: "workspace".into(),
+                session_id: "session".into(),
+                kind: "message.created".into(),
+                actor_kind: "human".into(),
+                actor_id: ADA.into(),
+                actor_label: None,
+                payload: message(operation, &[attachment])["payload"].clone(),
+                now: 5,
+                operation_id: operation.into(),
+            };
+            async move { state.chat_store.append_session_event(input).await.unwrap() }
+        };
+        let download_ticket = |id: &str| json("POST", format!("{base}/attachments/{id}/download-ticket"), serde_json::json!({}));
+
+        // Upload streams into an object; the message binds it.
+        let body: &'static [u8] = b"hello shared world";
+        let created = read_json(app.clone().oneshot(create(body)).await.unwrap()).await;
+        let id = created["attachment"]["id"].as_str().unwrap().to_owned();
+        let ticket = created["ticket"].as_str().unwrap().to_owned();
+        let uploaded = app
+            .clone()
+            .oneshot(with_ticket("PUT", object_path(&id), &ticket, None, Body::from(body)))
+            .await
+            .unwrap();
+        assert_eq!(uploaded.status(), StatusCode::NO_CONTENT);
+        let appended = app.clone().oneshot(json("POST", format!("{base}/events"), message("op_send", &[&id]))).await.unwrap();
+        assert_eq!(appended.status(), StatusCode::CREATED);
+        let event = read_json(appended).await;
+        let bound = state.chat_store.get_attachment(NOTICE_ORG, "session", &id).await.unwrap();
+        assert_eq!((bound.status.as_str(), bound.event_id.as_deref()), ("available", event["id"].as_str()));
+        // An old client's commit afterwards still succeeds.
+        let committed = app
+            .clone()
+            .oneshot(json("POST", format!("{base}/attachments/{id}/commit"), serde_json::json!({"eventId": event["id"]})))
+            .await
+            .unwrap();
+        assert_eq!(committed.status(), StatusCode::OK);
+
+        // Ranged reads carry the whole object's length and digest.
+        let ticket = read_json(app.clone().oneshot(download_ticket(&id)).await.unwrap()).await["ticket"].as_str().unwrap().to_owned();
+        let ranged = app.clone().oneshot(with_ticket("GET", object_path(&id), &ticket, Some("bytes=6-11"), Body::empty())).await.unwrap();
+        assert_eq!(ranged.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(ranged.headers()["content-range"], format!("bytes 6-11/{}", body.len()));
+        assert_eq!(ranged.headers()["x-cognia-sha256"], hex::encode(Sha256::digest(body)));
+        assert_eq!(ranged.headers()["x-cognia-byte-length"], body.len().to_string());
+        assert_eq!(axum::body::to_bytes(ranged.into_body(), usize::MAX).await.unwrap().as_ref(), b"shared");
+        let ticket = read_json(app.clone().oneshot(download_ticket(&id)).await.unwrap()).await["ticket"].as_str().unwrap().to_owned();
+        let outside = app.clone().oneshot(with_ticket("GET", object_path(&id), &ticket, Some("bytes=100-"), Body::empty())).await.unwrap();
+        assert_eq!(outside.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(outside.headers()["content-range"], format!("bytes */{}", body.len()));
+
+        // A message naming an attachment that was never uploaded is refused whole.
+        let missing = read_json(app.clone().oneshot(create(b"never sent")).await.unwrap()).await;
+        let missing_id = missing["attachment"]["id"].as_str().unwrap().to_owned();
+        let refused = app.clone().oneshot(json("POST", format!("{base}/events"), message("op_missing", &[&id, &missing_id]))).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        assert_eq!(read_json(refused).await["authoritative"]["reason"], "attachment_upload_incomplete");
+
+        // Old messages: bytes that arrived but were never committed are
+        // bound on the first read ...
+        let late = read_json(app.clone().oneshot(create(b"late bytes")).await.unwrap()).await;
+        let late_id = late["attachment"]["id"].as_str().unwrap().to_owned();
+        let late_ticket = late["ticket"].as_str().unwrap().to_owned();
+        app.clone()
+            .oneshot(with_ticket("PUT", object_path(&late_id), &late_ticket, None, Body::from(&b"late bytes"[..])))
+            .await
+            .unwrap();
+        let late_event = publish_unbound("op_late", &late_id).await;
+        let repaired = app.clone().oneshot(download_ticket(&late_id)).await.unwrap();
+        assert_eq!(repaired.status(), StatusCode::OK);
+        let repaired = read_json(repaired).await;
+        assert_eq!(repaired["attachment"]["status"], "available");
+        assert_eq!(repaired["attachment"]["eventId"].as_str(), Some(late_event.id.as_str()));
+        // ... and bytes that never arrived become a placeholder.
+        let lost_event = publish_unbound("op_lost", &missing_id).await;
+        assert!(lost_event.id.starts_with("evt_"));
+        for _ in 0..2 {
+            let gone = app.clone().oneshot(download_ticket(&missing_id)).await.unwrap();
+            assert_eq!(gone.status(), StatusCode::GONE);
+            assert_eq!(read_json(gone).await["reason"], "attachment_unavailable");
+        }
+        assert_eq!(state.chat_store.get_attachment(NOTICE_ORG, "session", &missing_id).await.unwrap().status, "unavailable");
+        // A deleted attachment, or one that never existed, that a message
+        // names is gone too; one no message names stays hidden.
+        let deleted = app.clone().oneshot(json("DELETE", format!("{base}/attachments/{id}"), serde_json::Value::Null)).await.unwrap();
+        assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+        assert_eq!(app.clone().oneshot(download_ticket(&id)).await.unwrap().status(), StatusCode::GONE);
+        publish_unbound("op_ghost", "att_ghost").await;
+        assert_eq!(app.clone().oneshot(download_ticket("att_ghost")).await.unwrap().status(), StatusCode::GONE);
+        assert_eq!(app.clone().oneshot(download_ticket("att_nobody")).await.unwrap().status(), StatusCode::NOT_FOUND);
+        // Declared sizes above the deployment's cap are refused up front.
+        let too_big = app
+            .clone()
+            .oneshot(json(
+                "POST",
+                format!("{base}/attachments"),
+                serde_json::json!({
+                    "fileName": "big.bin",
+                    "mediaType": "application/octet-stream",
+                    "byteLength": state.attachment_max_bytes + 1,
+                    "sha256": hex::encode(Sha256::digest(b"")),
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(too_big.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     const NOTICE_ORG: &str = "org_acme00000000000000000";

@@ -12,13 +12,10 @@
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use anyhow::{bail, Context};
 use object_store::aws::{AmazonS3, AmazonS3Builder};
 use object_store::path::Path;
-use object_store::prefix::PrefixStore;
-use object_store::ObjectStore;
 use reqwest::Url;
 
 /// Where local objects go when nothing else is configured. Relative to the
@@ -371,19 +368,10 @@ impl S3Settings {
 }
 
 /// Keys under `prefix` when one is configured.
-pub fn with_prefix<T: ObjectStore>(store: T, prefix: Option<&Path>) -> Arc<dyn ObjectStore> {
-    match prefix {
-        Some(prefix) => Arc::new(PrefixStore::new(store, prefix.clone())),
-        None => Arc::new(store),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use object_store::memory::InMemory;
     use object_store::signer::Signer;
-    use object_store::{ObjectStoreExt, PutPayload};
 
     fn s3(args: ObjectStoreArgs) -> S3Settings {
         match ObjectStoreSettings::resolve(args).unwrap() {
@@ -646,19 +634,5 @@ mod tests {
         })
         .await;
         assert_eq!(aws.host_str(), Some("team-files.s3.eu-west-1.amazonaws.com"));
-    }
-
-    #[tokio::test]
-    async fn a_prefix_puts_every_key_under_it() {
-        let raw: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
-        let prefixed = with_prefix(Arc::clone(&raw), Some(&Path::from("cognia/collab")));
-        prefixed
-            .put(&Path::from("org/ws/obj"), PutPayload::from_static(b"bytes"))
-            .await
-            .unwrap();
-        let stored = raw.get(&Path::from("cognia/collab/org/ws/obj")).await.unwrap();
-        assert_eq!(stored.bytes().await.unwrap().as_ref(), b"bytes");
-        let unprefixed = with_prefix(Arc::clone(&raw), None);
-        assert!(unprefixed.get(&Path::from("cognia/collab/org/ws/obj")).await.is_ok());
     }
 }

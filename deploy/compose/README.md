@@ -148,6 +148,8 @@ provider's internal endpoint: the bucket never needs a public endpoint.
 | `COLLAB_S3_SESSION_TOKEN`                      | Session token for temporary credentials; needs both keys.                                                                                        |
 | `COLLAB_S3_ADDRESSING`                         | `path` (default) or `virtual`. With `virtual` the server puts the bucket in front of the endpoint's host name.                                   |
 | `COLLAB_S3_PREFIX`                             | Key prefix inside the bucket, for a bucket that also holds other data.                                                                           |
+| `COLLAB_OBJECT_MAX_BYTES`                      | Largest single object in bytes. Default 2 GiB.                                                                                                   |
+| `COLLAB_ATTACHMENT_MAX_BYTES`                  | Largest shared-chat attachment in bytes. Default 50 MiB; it cannot exceed `COLLAB_OBJECT_MAX_BYTES`.                                             |
 
 Contradictory or half-given settings stop the server at startup with a message
 that names the variables. Examples: a local directory together with an
@@ -192,15 +194,29 @@ collab-server starts only after it succeeds. The suite no longer ships MinIO:
 its community edition is archived, its images were withdrawn, and its last
 release has unfixed security advisories.
 
+### Cleanup
+
+collab-server never overwrites an object: every upload gets a new key, and
+deleted bytes go through a queue in PostgreSQL. A collection job inside the
+server drains that queue every minute. It also expires uploads abandoned for
+24 hours, deletes uploaded objects that nothing claimed within 24 hours, and
+deletes Host file-request bytes once their request expires. When the bucket
+refuses a deletion, the job retries with backoff.
+
+Also give an S3 bucket a lifecycle rule that aborts incomplete multipart
+uploads after a few days. The job aborts the uploads it knows about, and the
+rule catches any the server lost track of, for example after a database
+restore.
+
 ### Backups
 
 Back up PostgreSQL first, then the objects, so that every row in the dump has
 its object. Use `pg_dump` (or the managed database's snapshots) for the
 database. For the objects, copy the `collab_objects` volume, or sync the bucket
 with the provider's tools or rclone. Restore both. An object without a row is
-an orphan that only costs storage, and team files' collection job removes it
-once it ships. A row whose object is missing shows as an unavailable
-attachment.
+an orphan: the collection job only knows objects through their rows, so it
+never removes one, and it only costs storage. A row whose object is missing
+shows as an unavailable attachment.
 
 ### Acceptance check
 
@@ -208,13 +224,16 @@ From each side's real network, for example a desktop Host and a cloud Runner,
 upload one 50 MiB file through collab-server and download it on the other side.
 Compare the SHA-256 on both ends. Then stop the uploading Host and read the
 file again from the other side. Until team files ship, a shared-chat attachment
-is the path that exercises this; the server caps attachments at 50 MiB. To check
-only the bucket settings, run the ignored round-trip test with the same values:
+is the path that exercises this; attachments are capped by
+`COLLAB_ATTACHMENT_MAX_BYTES` (50 MiB by default). To check only the bucket
+settings, run the ignored storage test with the same values. It streams an
+object, uploads one in parts out of order, aborts an upload and reads byte
+ranges:
 
 ```bash
 COLLAB_TEST_S3_ENDPOINT=https://… COLLAB_TEST_S3_BUCKET=… COLLAB_TEST_S3_REGION=… \
 COLLAB_TEST_S3_ACCESS_KEY=… COLLAB_TEST_S3_SECRET_KEY=… COLLAB_TEST_S3_ADDRESSING=virtual \
-  cargo test -p cognia-collab-server s3_round_trip -- --ignored
+  cargo test -p cognia-collab-server --lib s3_parts_and_streams -- --ignored
 ```
 
 ## Upgrading an existing collaboration database

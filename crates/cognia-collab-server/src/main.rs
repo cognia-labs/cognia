@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use cognia_collab_server::api::AccountControlConfig;
-use cognia_collab_server::chat_attachment_store::ObjectStoreChatAttachments;
+use cognia_collab_server::object_layer::{spawn_reaper, ObjectLayer, ObjectLimits, DEFAULT_MAX_OBJECT_BYTES};
+use cognia_collab_server::object_storage::ObjectStorage;
 use cognia_collab_server::object_store_config::{ObjectStoreArgs, ObjectStoreSettings};
 use cognia_collab_server::logto_management::{
     HttpLogtoManagement, LogtoManagementConfig, UnconfiguredLogtoManagement,
@@ -90,6 +91,12 @@ struct Args {
     /// Key prefix inside the bucket, for sharing one bucket with other data.
     #[arg(long, env = "COLLAB_S3_PREFIX")]
     s3_prefix: Option<String>,
+    /// The largest object the server stores, by any route (ADR-0262 §4).
+    #[arg(long, env = "COLLAB_OBJECT_MAX_BYTES", default_value_t = DEFAULT_MAX_OBJECT_BYTES)]
+    object_max_bytes: i64,
+    /// The largest shared-chat attachment; at most `COLLAB_OBJECT_MAX_BYTES`.
+    #[arg(long, env = "COLLAB_ATTACHMENT_MAX_BYTES", default_value_t = cognia_collab_server::chat_api::DEFAULT_ATTACHMENT_MAX_BYTES)]
+    attachment_max_bytes: i64,
     /// Rollout gate for server-authoritative shared chat routes.
     #[arg(long, env = "COLLAB_SHARED_CHAT_ENABLED", default_value_t = false)]
     shared_chat_enabled: bool,
@@ -341,7 +348,24 @@ async fn main() -> anyhow::Result<()> {
         app_db_password: args.app_db_password.as_deref(),
         allow_privileged_db_role: args.allow_privileged_db_role,
     }).await?);
-    let attachment_store = ObjectStoreChatAttachments::from_settings(&object_store)?;
+    if args.object_max_bytes <= 0 {
+        anyhow::bail!("COLLAB_OBJECT_MAX_BYTES must be positive");
+    }
+    if !(0..=args.object_max_bytes).contains(&args.attachment_max_bytes) {
+        anyhow::bail!(
+            "COLLAB_ATTACHMENT_MAX_BYTES ({}) must be between 0 and COLLAB_OBJECT_MAX_BYTES ({})",
+            args.attachment_max_bytes,
+            args.object_max_bytes
+        );
+    }
+    let objects = Arc::new(ObjectLayer::new(
+        Arc::new(ObjectStorage::from_settings(&object_store)?),
+        store.clone(),
+        ObjectLimits {
+            max_object_bytes: args.object_max_bytes,
+            ..ObjectLimits::default()
+        },
+    ));
     let logto: Arc<dyn cognia_collab_server::logto_management::LogtoManagement> = match (
         args.logto_endpoint,
         args.logto_m2m_client_id,
@@ -381,7 +405,8 @@ async fn main() -> anyhow::Result<()> {
         .with_file_sharing_store(store.clone())
         .with_session_files_store(store.clone())
         .with_chat_store(store)
-        .with_chat_attachments(Arc::new(attachment_store))
+        .with_objects(objects.clone())
+        .with_attachment_max_bytes(args.attachment_max_bytes)
         .with_shared_chat_enabled(args.shared_chat_enabled)
         .with_canvas_enabled(args.canvas_enabled)
         .with_feed_enabled(args.feed_enabled)
@@ -392,6 +417,8 @@ async fn main() -> anyhow::Result<()> {
 
     // ADR-0253 §2: rows past retention go; a Host behind them resyncs.
     let _retention = cognia_collab_server::standing::spawn_retention(state.clone());
+    // ADR-0262 §4: abandoned uploads, orphans and expired bytes go.
+    let _reaper = spawn_reaper(objects, state.now.clone());
     let (allowed_origins, rejected_origins) =
         cognia_collab_server::cors::parse_allowed_origins(args.allowed_origins.as_deref());
     for rejected in &rejected_origins {

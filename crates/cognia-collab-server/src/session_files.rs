@@ -23,22 +23,22 @@
 //!    bytes as a result object for a read.
 //! 5. The member reads the answer. Only the requester can.
 //!
-//! Bytes travel through the attachment object store under request-scoped
-//! keys, never through `chat_attachments`: an answer belongs to one request
-//! and one requester, and expires with it. A request nobody claims expires
-//! after two minutes (the member then sees the host as offline); an answer's
-//! bytes after fifteen. Expiry is applied lazily, whenever the conversation's
-//! requests are touched — the host polls continuously while it is online, and
-//! deleting the conversation deletes every object — and a conversation may
-//! hold only [`MAX_OPEN_REQUESTS`] unanswered requests, so storage stays
-//! bounded even when no host ever comes back.
+//! Bytes travel through the object layer (ADR-0262 §4) as `file_request`
+//! objects, never through `chat_attachments`: an answer belongs to one
+//! request and one requester, and expires with it. A request nobody claims
+//! expires after two minutes (the member then sees the host as offline); an
+//! answer's bytes after fifteen. Each object carries the expiry its request
+//! implies, so the object reaper deletes the bytes even if nobody touches the
+//! conversation again; request rows expire lazily, whenever the
+//! conversation's requests are touched. A conversation may hold only
+//! [`MAX_OPEN_REQUESTS`] unanswered requests, so storage stays bounded even
+//! when no host ever comes back.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -46,7 +46,6 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
@@ -54,7 +53,8 @@ use crate::admission::{self, Requirement};
 use crate::rollout::FeatureKey;
 use crate::api::AppState;
 use crate::chat::{authorize_session_action, SessionAction, SessionMembership, SessionRole, SessionStatus};
-use crate::chat_api::{token_hash, visible, ChatFailure, MAX_ATTACHMENT_BYTES};
+use crate::chat_api::{token_hash, visible, ChatFailure};
+use crate::object_layer::{parse_byte_range, ObjectError, ObjectPurpose, ObjectRecord, ObjectStatus, StreamWrite};
 use crate::store::{AuthorizationAuditEvent, PgStore, StoreError};
 
 /// The header a host's calls carry its token in.
@@ -66,6 +66,8 @@ pub const MEDIA_TYPE_HEADER: &str = "x-cognia-media-type";
 pub const REQUEST_WAIT_MS: i64 = 120_000;
 /// An answer's bytes are kept this long.
 pub const RESULT_TTL_MS: i64 = 15 * 60_000;
+/// The largest write or read answer one request carries.
+pub const MAX_FILE_REQUEST_BYTES: i64 = 52_428_800;
 /// Longest a host's claim waits for a request.
 pub const MAX_CLAIM_WAIT_MS: u64 = 25_000;
 /// A host seen within this long is online.
@@ -304,6 +306,8 @@ pub struct FileRequest {
     pub status: RequestStatus,
     pub result: Option<serde_json::Value>,
     pub result_object: Option<ResultObject>,
+    /// A read's bytes the host stored, until it completes the request.
+    pub staged_result_key: Option<String>,
     pub error: Option<String>,
     pub created_at: i64,
     pub claimed_at: Option<i64>,
@@ -329,6 +333,11 @@ impl FileRequest {
         }
         if let Some(object) = &self.result_object {
             keys.push(object.object_key.clone());
+        }
+        if let Some(staged) = &self.staged_result_key {
+            if !keys.contains(staged) {
+                keys.push(staged.clone());
+            }
         }
         keys
     }
@@ -534,14 +543,25 @@ pub trait SessionFileStore: Send + Sync {
         session_id: &str,
         now: i64,
     ) -> Result<Vec<FileRequest>, StoreError>;
-    /// A write's bytes arrived: `awaiting_upload` → `pending`.
+    /// A write's bytes arrived at `object_key`: `awaiting_upload` → `pending`.
     async fn mark_uploaded(
         &self,
         org_id: &str,
         session_id: &str,
         request_id: &str,
+        object_key: &str,
         now: i64,
     ) -> Result<FileRequest, StoreError>;
+    /// The host stored a claimed read's bytes at `object_key`. Returns the
+    /// key it stored before, if it stored twice, whose bytes now go.
+    async fn stage_result(
+        &self,
+        org_id: &str,
+        session_id: &str,
+        request_id: &str,
+        object_key: &str,
+        now: i64,
+    ) -> Result<Option<String>, StoreError>;
     /// Take the oldest pending request, giving the host until
     /// `now + REQUEST_WAIT_MS` to answer it — only while the host holding
     /// `host_token_hash` is still the registered one, so a replaced host's
@@ -600,6 +620,9 @@ fn completed(
         RequestOutcome::Done { result, object } => {
             request.status = RequestStatus::Done;
             request.result = result;
+            if object.as_ref().map(|object| &object.object_key) == request.staged_result_key.as_ref() {
+                request.staged_result_key = None;
+            }
             request.result_object = object;
         }
         RequestOutcome::Failed { error } => {
@@ -767,6 +790,7 @@ impl SessionFileStore for InMemorySessionFileStore {
             {
                 keys.extend(request.object_keys());
                 request.upload = None;
+                request.staged_result_key = None;
                 request.status = RequestStatus::Expired;
             }
         }
@@ -886,6 +910,7 @@ impl SessionFileStore for InMemorySessionFileStore {
         org_id: &str,
         session_id: &str,
         request_id: &str,
+        object_key: &str,
         now: i64,
     ) -> Result<FileRequest, StoreError> {
         let mut tables = self.tables.write();
@@ -900,9 +925,32 @@ impl SessionFileStore for InMemorySessionFileStore {
                 serde_json::json!({ "status": request.status_at(now) }),
             ));
         }
+        let upload = request.upload.as_mut().ok_or_else(not_found)?;
+        upload.object_key = object_key.to_owned();
         request.status = RequestStatus::Pending;
         request.expires_at = now + REQUEST_WAIT_MS;
         Ok(request.clone())
+    }
+
+    async fn stage_result(
+        &self,
+        org_id: &str,
+        session_id: &str,
+        request_id: &str,
+        object_key: &str,
+        now: i64,
+    ) -> Result<Option<String>, StoreError> {
+        let mut tables = self.tables.write();
+        let request = tables
+            .session_files
+            .requests
+            .get_mut(request_id)
+            .filter(|request| request.org_id == org_id && request.session_id == session_id)
+            .ok_or_else(not_found)?;
+        if request.status_at(now) != RequestStatus::Claimed {
+            return Err(conflict(serde_json::json!({ "status": request.status_at(now) })));
+        }
+        Ok(request.staged_result_key.replace(object_key.to_owned()))
     }
 
     async fn claim_next(
@@ -983,6 +1031,7 @@ impl SessionFileStore for InMemorySessionFileStore {
             keys.extend(request.object_keys());
             request.upload = None;
             request.result_object = None;
+            request.staged_result_key = None;
             if request.status.is_open() {
                 request.status = RequestStatus::Expired;
             }
@@ -1058,7 +1107,7 @@ const REQUEST_COLUMNS: &str = "id, org_id, workspace_id, session_id, grant_id, r
                                requester_role, op, path, dest_path, upload_byte_length, \
                                upload_sha256, upload_object_key, status, result, \
                                result_object_key, result_byte_length, result_media_type, error, \
-                               created_at, claimed_at, completed_at, expires_at";
+                               created_at, claimed_at, completed_at, expires_at, result_staged_object_key";
 
 fn request_from_row(row: &tokio_postgres::Row) -> Result<FileRequest, StoreError> {
     let corrupt = |what: &str| StoreError::Corrupt(format!("unreadable file request {what}"));
@@ -1099,6 +1148,7 @@ fn request_from_row(row: &tokio_postgres::Row) -> Result<FileRequest, StoreError
                 .get::<_, Option<String>>("result_media_type")
                 .unwrap_or_else(|| "application/octet-stream".into()),
         }),
+        staged_result_key: row.get("result_staged_object_key"),
         error: row.get("error"),
         created_at: row.get("created_at"),
         claimed_at: row.get("claimed_at"),
@@ -1209,7 +1259,8 @@ impl SessionFileStore for PgStore {
             keys.extend(request_from_row(row)?.object_keys());
         }
         tx.execute(
-            "UPDATE host_file_requests SET status = 'expired', upload_object_key = NULL \
+            "UPDATE host_file_requests SET status = 'expired', upload_object_key = NULL, \
+                    result_staged_object_key = NULL \
              WHERE org_id = $1 AND session_id = $2 \
                AND status IN ('awaiting_upload', 'pending', 'claimed')",
             &[&org_id, &session_id],
@@ -1356,7 +1407,7 @@ impl SessionFileStore for PgStore {
                 &format!(
                     "INSERT INTO host_file_requests ({REQUEST_COLUMNS}) \
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NULL, \
-                             NULL, NULL, NULL, NULL, $15, NULL, NULL, $16) \
+                             NULL, NULL, NULL, NULL, $15, NULL, NULL, $16, NULL) \
                      RETURNING {REQUEST_COLUMNS}"
                 ),
                 &[
@@ -1434,6 +1485,7 @@ impl SessionFileStore for PgStore {
         org_id: &str,
         session_id: &str,
         request_id: &str,
+        object_key: &str,
         now: i64,
     ) -> Result<FileRequest, StoreError> {
         let mut client = self.client().await?;
@@ -1442,7 +1494,7 @@ impl SessionFileStore for PgStore {
         let row = tx
             .query_opt(
                 &format!(
-                    "UPDATE host_file_requests SET status = 'pending', expires_at = $4 \
+                    "UPDATE host_file_requests SET status = 'pending', expires_at = $4, upload_object_key = $6 \
                      WHERE org_id = $1 AND session_id = $2 AND id = $3 \
                        AND status = 'awaiting_upload' AND expires_at > $5 \
                      RETURNING {REQUEST_COLUMNS}"
@@ -1453,6 +1505,7 @@ impl SessionFileStore for PgStore {
                     &request_id,
                     &(now + REQUEST_WAIT_MS),
                     &now,
+                    &object_key,
                 ],
             )
             .await
@@ -1533,6 +1586,42 @@ impl SessionFileStore for PgStore {
         }
     }
 
+    async fn stage_result(
+        &self,
+        org_id: &str,
+        session_id: &str,
+        request_id: &str,
+        object_key: &str,
+        now: i64,
+    ) -> Result<Option<String>, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let row = tx
+            .query_opt(
+                &format!(
+                    "SELECT {REQUEST_COLUMNS} FROM host_file_requests \
+                     WHERE org_id = $1 AND session_id = $2 AND id = $3 FOR UPDATE"
+                ),
+                &[&org_id, &session_id, &request_id],
+            )
+            .await
+            .map_err(db)?
+            .ok_or_else(not_found)?;
+        let request = request_from_row(&row)?;
+        if request.status_at(now) != RequestStatus::Claimed {
+            return Err(conflict(serde_json::json!({ "status": request.status_at(now) })));
+        }
+        tx.execute(
+            "UPDATE host_file_requests SET result_staged_object_key = $4 \
+             WHERE org_id = $1 AND session_id = $2 AND id = $3",
+            &[&org_id, &session_id, &request_id, &object_key],
+        )
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(request.staged_result_key)
+    }
+
     async fn complete_request(
         &self,
         org_id: &str,
@@ -1570,7 +1659,7 @@ impl SessionFileStore for PgStore {
                 &format!(
                     "UPDATE host_file_requests SET status = $4, result = $5, result_object_key = $6, \
                        result_byte_length = $7, result_media_type = $8, error = $9, \
-                       completed_at = $10, expires_at = $11 \
+                       completed_at = $10, expires_at = $11, result_staged_object_key = $12 \
                      WHERE org_id = $1 AND session_id = $2 AND id = $3 \
                      RETURNING {REQUEST_COLUMNS}"
                 ),
@@ -1586,6 +1675,7 @@ impl SessionFileStore for PgStore {
                     &next.error,
                     &next.completed_at,
                     &next.expires_at,
+                    &next.staged_result_key,
                 ],
             )
             .await
@@ -1608,7 +1698,8 @@ impl SessionFileStore for PgStore {
                     "SELECT {REQUEST_COLUMNS} FROM host_file_requests \
                      WHERE org_id = $1 AND session_id = $2 AND expires_at <= $3 \
                        AND (status IN ('awaiting_upload', 'pending', 'claimed') \
-                            OR upload_object_key IS NOT NULL OR result_object_key IS NOT NULL) \
+                            OR upload_object_key IS NOT NULL OR result_object_key IS NOT NULL \
+                            OR result_staged_object_key IS NOT NULL) \
                      FOR UPDATE SKIP LOCKED"
                 ),
                 &[&org_id, &session_id, &now],
@@ -1627,7 +1718,7 @@ impl SessionFileStore for PgStore {
                 "UPDATE host_file_requests SET \
                    status = CASE WHEN status IN ('awaiting_upload', 'pending', 'claimed') \
                                  THEN 'expired' ELSE status END, \
-                   upload_object_key = NULL, result_object_key = NULL \
+                   upload_object_key = NULL, result_object_key = NULL, result_staged_object_key = NULL \
                  WHERE org_id = $1 AND session_id = $2 AND id = ANY($3)",
                 &[&org_id, &session_id, &ids],
             )
@@ -1650,7 +1741,8 @@ impl SessionFileStore for PgStore {
                 &format!(
                     "SELECT {REQUEST_COLUMNS} FROM host_file_requests \
                      WHERE org_id = $1 AND session_id = $2 \
-                       AND (upload_object_key IS NOT NULL OR result_object_key IS NOT NULL)"
+                       AND (upload_object_key IS NOT NULL OR result_object_key IS NOT NULL \
+                            OR result_staged_object_key IS NOT NULL)"
                 ),
                 &[&org_id, &session_id],
             )
@@ -1737,7 +1829,7 @@ pub fn routes() -> Router<AppState> {
             &format!("{base}/file-requests/{{request_id}}/result"),
             get(download_result),
         )
-        .layer(DefaultBodyLimit::max(MAX_ATTACHMENT_BYTES as usize))
+        .layer(DefaultBodyLimit::max(MAX_FILE_REQUEST_BYTES as usize))
 }
 
 fn request_id_header(headers: &HeaderMap) -> String {
@@ -1807,14 +1899,118 @@ fn policy_refusal(reason: &str) -> ChatFailure {
     ChatFailure::Store(StoreError::Policy(reason.to_owned()))
 }
 
-/// Delete objects whose rows let go of them. A failure leaves an orphan the
-/// conversation's deletion still removes, so it is logged, not raised.
-async fn drop_objects(state: &AppState, keys: Vec<String>) {
-    for key in keys {
-        if let Err(error) = state.chat_attachments.delete(&key).await {
-            tracing::warn!(%key, %error, "file request object deletion failed");
+/// Let go of objects whose rows no longer hold them. Their keys join the
+/// reclaim queue first, so a failure here only delays the deletion until the
+/// object reaper runs; it is logged, not raised.
+async fn drop_objects(state: &AppState, org_id: &str, keys: Vec<String>) {
+    if let Err(error) = state.objects.release_keys(org_id, &keys).await {
+        tracing::warn!(%org_id, %error, "file request object release failed; the objects expire on their own");
+    }
+}
+
+/// A file request's bytes, by key. Bytes stored before the object layer
+/// have no object row and are read by key alone.
+async fn request_object(
+    state: &AppState,
+    org_id: &str,
+    object_key: &str,
+) -> Result<Option<ObjectRecord>, ChatFailure> {
+    state
+        .objects
+        .records()
+        .object_by_key(org_id, object_key)
+        .await
+        .map_err(ChatFailure::Store)
+}
+
+/// Stream a file request's bytes into a new object that expires at
+/// `expires_at`.
+async fn store_request_bytes(
+    state: &AppState,
+    request: &FileRequest,
+    created_by: Option<String>,
+    media_type: &str,
+    expected: Option<(i64, String)>,
+    expires_at: i64,
+    body: axum::body::Body,
+) -> Result<ObjectRecord, ChatFailure> {
+    use futures_util::{StreamExt, TryStreamExt};
+    let stream = body.into_data_stream().map_err(anyhow::Error::from).boxed();
+    state
+        .objects
+        .put_stream(
+            StreamWrite {
+                org_id: request.org_id.clone(),
+                workspace_id: request.workspace_id.clone(),
+                purpose: ObjectPurpose::FileRequest,
+                created_by_user_id: created_by,
+                media_type: media_type.to_owned(),
+                expected,
+                max_bytes: MAX_FILE_REQUEST_BYTES,
+                status: ObjectStatus::Referenced,
+                expires_at: Some(expires_at),
+            },
+            stream,
+            (state.now)(),
+        )
+        .await
+        .map_err(|error| match error {
+            ObjectError::Mismatch(_) => {
+                ChatFailure::BadRequest("the bytes do not match the declared length and sha256".into())
+            }
+            other => other.into(),
+        })
+}
+
+/// Stream bytes back: the object's, or for a request stored before the
+/// object layer, whatever its key holds.
+async fn object_response(
+    state: &AppState,
+    org_id: &str,
+    object_key: &str,
+    range_header: Option<&str>,
+) -> Result<Response, ChatFailure> {
+    let (read, byte_length, sha256) = match request_object(state, org_id, object_key).await? {
+        Some(object) => {
+            let range = parse_byte_range(range_header, object.byte_length)
+                .map_err(|_| ChatFailure::RangeNotSatisfiable(object.byte_length))?;
+            let read = state.objects.read(&object, range, (state.now)()).await.map_err(|error| match error {
+                ObjectError::NotFound => ChatFailure::Gone,
+                other => other.into(),
+            })?;
+            (read, object.byte_length, Some(object.sha256))
+        }
+        None => {
+            let read = state.objects.read_key(object_key, None).await.map_err(|error| match error {
+                ObjectError::NotFound => ChatFailure::Gone,
+                other => other.into(),
+            })?;
+            let size = read.size as i64;
+            (read, size, None)
+        }
+    };
+    let partial = read.range.end - read.range.start != byte_length as u64;
+    let mut response = Response::new(axum::body::Body::from_stream(read.stream));
+    if partial {
+        *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+    }
+    let headers = response.headers_mut();
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(read.range.end - read.range.start));
+    if partial {
+        if let Ok(value) = HeaderValue::from_str(&format!(
+            "bytes {}-{}/{byte_length}",
+            read.range.start,
+            read.range.end.saturating_sub(1)
+        )) {
+            headers.insert(header::CONTENT_RANGE, value);
         }
     }
+    if let Some(sha256) = sha256.and_then(|sha256| HeaderValue::from_str(&sha256).ok()) {
+        headers.insert("x-cognia-sha256", sha256);
+    }
+    headers.insert("x-cognia-byte-length", HeaderValue::from(byte_length));
+    Ok(response)
 }
 
 async fn reap(state: &AppState, org_id: &str, session_id: &str) -> Result<(), ChatFailure> {
@@ -1823,7 +2019,7 @@ async fn reap(state: &AppState, org_id: &str, session_id: &str) -> Result<(), Ch
         .reap_requests(org_id, session_id, (state.now)())
         .await
         .map_err(ChatFailure::Store)?;
-    drop_objects(state, keys).await;
+    drop_objects(state, org_id, keys).await;
     Ok(())
 }
 
@@ -1914,7 +2110,7 @@ async fn register_host(
         .delete_host(&org_id, &session_id, now)
         .await
         .map_err(ChatFailure::Store)?;
-    drop_objects(&state, orphaned).await;
+    drop_objects(&state, &org_id, orphaned).await;
     let host = state
         .session_files_store
         .put_host(FileHost {
@@ -1979,7 +2175,7 @@ async fn unregister_host(
         .delete_host(&org_id, &session_id, (state.now)())
         .await
         .map_err(ChatFailure::Store)?;
-    drop_objects(&state, orphaned).await;
+    drop_objects(&state, &org_id, orphaned).await;
     state.session_files_hub.forget(&session_id);
     audit(
         &state,
@@ -2045,7 +2241,7 @@ async fn authenticate_host(
             .delete_host(org_id, session_id, now)
             .await
             .map_err(ChatFailure::Store)?;
-        drop_objects(state, orphaned).await;
+        drop_objects(state, org_id, orphaned).await;
         state.session_files_hub.forget(session_id);
         return Err(ChatFailure::Forbidden);
     }
@@ -2311,12 +2507,13 @@ async fn host_download_upload(
     authenticate_host(&state, &headers, &org_id, &session_id).await?;
     let request = claimed_request(&state, &org_id, &session_id, &request_id).await?;
     let upload = request.upload.ok_or(ChatFailure::Hidden)?;
-    let bytes = state
-        .chat_attachments
-        .get(&upload.object_key)
-        .await
-        .map_err(|_| ChatFailure::ObjectStore)?;
-    let mut response = bytes.into_response();
+    let mut response = object_response(
+        &state,
+        &org_id,
+        &upload.object_key,
+        headers.get(header::RANGE).and_then(|value| value.to_str().ok()),
+    )
+    .await?;
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/octet-stream"),
@@ -2328,9 +2525,9 @@ async fn host_store_result(
     State(state): State<AppState>,
     Path((org_id, session_id, request_id)): Path<(String, String, String)>,
     headers: HeaderMap,
-    body: Bytes,
+    body: axum::body::Body,
 ) -> Result<StatusCode, ChatFailure> {
-    authenticate_host(&state, &headers, &org_id, &session_id).await?;
+    let host = authenticate_host(&state, &headers, &org_id, &session_id).await?;
     let request = claimed_request(&state, &org_id, &session_id, &request_id).await?;
     if request.op != FileOp::Read {
         return Err(ChatFailure::BadRequest(
@@ -2340,19 +2537,33 @@ async fn host_store_result(
     // Bytes returned by an authorized read are drain traffic. They retain
     // the pinned contract check but must survive rollout pause/kill.
     state.chat_store.admit_session_contract(&org_id, &session_id).await.map_err(ChatFailure::Store)?;
-    let key = object_key(
-        &org_id,
-        &request.workspace_id,
-        &session_id,
-        &request_id,
-        "result",
-    );
-    state
-        .chat_attachments
-        .put(&key, body)
+    let now = (state.now)();
+    // Kept until the request's answer would expire: it must be completed
+    // within the claim, and is then kept for the answer's retention.
+    let object = store_request_bytes(
+        &state,
+        &request,
+        Some(host.registered_by.clone()),
+        "application/octet-stream",
+        None,
+        now + REQUEST_WAIT_MS + RESULT_TTL_MS,
+        body,
+    )
+    .await?;
+    match state
+        .session_files_store
+        .stage_result(&org_id, &session_id, &request_id, &object.storage_key, now)
         .await
-        .map_err(|_| ChatFailure::ObjectStore)?;
-    Ok(StatusCode::NO_CONTENT)
+    {
+        Ok(previous) => {
+            drop_objects(&state, &org_id, previous.into_iter().collect()).await;
+            Ok(StatusCode::NO_CONTENT)
+        }
+        Err(error) => {
+            drop_objects(&state, &org_id, vec![object.storage_key]).await;
+            Err(ChatFailure::Store(error))
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -2396,18 +2607,14 @@ async fn host_complete(
         let object = match body.object {
             None => None,
             Some(object) => {
-                let key = object_key(
-                    &org_id,
-                    &request.workspace_id,
-                    &session_id,
-                    &request_id,
-                    "result",
-                );
-                // The stored bytes must be the ones the answer describes.
-                let stored = state.chat_attachments.get(&key).await.map_err(|_| {
+                let key = request.staged_result_key.clone().ok_or_else(|| {
                     ChatFailure::BadRequest("the result bytes were not stored".into())
                 })?;
-                if stored.len() as i64 != object.byte_length {
+                // The stored bytes must be the ones the answer describes.
+                let stored = request_object(&state, &org_id, &key)
+                    .await?
+                    .ok_or_else(|| ChatFailure::BadRequest("the result bytes were not stored".into()))?;
+                if stored.byte_length != object.byte_length {
                     return Err(ChatFailure::BadRequest(
                         "the result bytes do not match".into(),
                     ));
@@ -2450,10 +2657,11 @@ async fn host_complete(
         .complete_request(&org_id, &session_id, &request_id, outcome, (state.now)())
         .await
         .map_err(ChatFailure::Store)?;
-    // A write's bytes are spent once the host answered.
-    if let Some(upload) = completed.upload.as_ref() {
-        drop_objects(&state, vec![upload.object_key.clone()]).await;
-    }
+    // A write's bytes are spent once the host answered, and so are read
+    // bytes a failed answer never used.
+    let mut spent: Vec<String> = completed.upload.iter().map(|upload| upload.object_key.clone()).collect();
+    spent.extend(completed.staged_result_key.clone());
+    drop_objects(&state, &org_id, spent).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -2566,7 +2774,7 @@ async fn create_request(
     }
     match (body.op, &body.upload) {
         (FileOp::Write, Some(upload))
-            if (0..=MAX_ATTACHMENT_BYTES).contains(&upload.byte_length)
+            if (0..=MAX_FILE_REQUEST_BYTES).contains(&upload.byte_length)
                 && valid_sha256(&upload.sha256) => {}
         (FileOp::Write, _) => {
             return Err(ChatFailure::BadRequest(
@@ -2657,6 +2865,7 @@ async fn create_request(
             upload,
             result: None,
             result_object: None,
+            staged_result_key: None,
             error: None,
             created_at: now,
             claimed_at: None,
@@ -2713,7 +2922,7 @@ async fn upload_request_bytes(
     State(state): State<AppState>,
     Path((org_id, session_id, request_id)): Path<(String, String, String)>,
     headers: HeaderMap,
-    body: Bytes,
+    body: axum::body::Body,
 ) -> Result<StatusCode, ChatFailure> {
     let request = own_request(&state, &headers, &org_id, &session_id, &request_id).await?;
     state.chat_store.admit_session_write(&org_id, &session_id).await.map_err(ChatFailure::Store)?;
@@ -2722,23 +2931,25 @@ async fn upload_request_bytes(
     if request.status_at(now) != RequestStatus::AwaitingUpload {
         return Err(ChatFailure::Gone);
     }
-    if body.len() as i64 != upload.byte_length
-        || hex::encode(Sha256::digest(&body)) != upload.sha256
-    {
-        return Err(ChatFailure::BadRequest(
-            "the bytes do not match the declared length and sha256".into(),
-        ));
-    }
-    state
-        .chat_attachments
-        .put(&upload.object_key, body)
-        .await
-        .map_err(|_| ChatFailure::ObjectStore)?;
-    state
+    // Kept while the request can still be claimed and answered.
+    let object = store_request_bytes(
+        &state,
+        &request,
+        Some(request.requester_user_id.clone()),
+        "application/octet-stream",
+        Some((upload.byte_length, upload.sha256.clone())),
+        now + 2 * REQUEST_WAIT_MS + 60_000,
+        body,
+    )
+    .await?;
+    if let Err(error) = state
         .session_files_store
-        .mark_uploaded(&org_id, &session_id, &request_id, now)
+        .mark_uploaded(&org_id, &session_id, &request_id, &object.storage_key, now)
         .await
-        .map_err(ChatFailure::Store)?;
+    {
+        drop_objects(&state, &org_id, vec![object.storage_key]).await;
+        return Err(ChatFailure::Store(error));
+    }
     state.session_files_hub.wake(&session_id);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -2753,12 +2964,13 @@ async fn download_result(
         return Err(ChatFailure::Gone);
     }
     let object = request.result_object.ok_or(ChatFailure::Hidden)?;
-    let bytes = state
-        .chat_attachments
-        .get(&object.object_key)
-        .await
-        .map_err(|_| ChatFailure::Gone)?;
-    let mut response = bytes.into_response();
+    let mut response = object_response(
+        &state,
+        &org_id,
+        &object.object_key,
+        headers.get(header::RANGE).and_then(|value| value.to_str().ok()),
+    )
+    .await?;
     if let Ok(value) = HeaderValue::from_str(&object.media_type) {
         response.headers_mut().insert(header::CONTENT_TYPE, value);
     }
@@ -2780,6 +2992,8 @@ async fn download_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Bytes;
+    use sha2::{Digest, Sha256};
     use crate::chat_store::NewSharedSession;
     use axum::body::Body;
     use axum::http::Request;
@@ -3115,7 +3329,7 @@ mod tests {
             upload: None,
             status: RequestStatus::Pending,
             result: None,
-            result_object: None,
+            result_object: None, staged_result_key: None,
             error: None,
             created_at: 1,
             claimed_at: None,
@@ -3473,6 +3687,17 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
 
+        let key = f
+            .state
+            .session_files_store
+            .request(ORG, SESSION, &request_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .result_object
+            .unwrap()
+            .object_key;
+        assert!(f.state.objects.read_key(&key, None).await.is_ok());
         // Its bytes go after fifteen minutes.
         f.advance(RESULT_TTL_MS + 1);
         let (status, _) = f
@@ -3484,9 +3709,8 @@ mod tests {
             )
             .await;
         assert_eq!(status, StatusCode::GONE);
-        let key = object_key(ORG, "workspace", SESSION, &request_id, "result");
         assert!(
-            f.state.chat_attachments.get(&key).await.is_err(),
+            f.state.objects.read_key(&key, None).await.is_err(),
             "the reaper deleted it"
         );
     }
@@ -3603,6 +3827,17 @@ mod tests {
             )
             .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
+        let key = f
+            .state
+            .session_files_store
+            .request(ORG, SESSION, &id)
+            .await
+            .unwrap()
+            .unwrap()
+            .upload
+            .unwrap()
+            .object_key;
+        assert!(f.state.objects.read_key(&key, None).await.is_ok());
 
         let (status, claimed) = f.claim(&token).await;
         assert_eq!(status, StatusCode::OK);
@@ -3626,9 +3861,8 @@ mod tests {
             )
             .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
-        let key = object_key(ORG, "workspace", SESSION, &id, "upload");
         assert!(
-            f.state.chat_attachments.get(&key).await.is_err(),
+            f.state.objects.read_key(&key, None).await.is_err(),
             "spent bytes are dropped"
         );
         let (_, view) = f
@@ -3780,7 +4014,7 @@ mod tests {
         FileRequest {
             id: id.into(), org_id: ORG.into(), workspace_id: "workspace".into(), session_id: SESSION.into(), grant_id: "fg_1".into(),
             requester_user_id: user.into(), requester_role: SessionRole::Member, op, path: "/workspace/src".into(), dest_path: None,
-            upload: None, status, result: None, result_object: None, error: None, created_at: 1_000, claimed_at: None, completed_at: None,
+            upload: None, status, result: None, result_object: None, staged_result_key: None, error: None, created_at: 1_000, claimed_at: None, completed_at: None,
             expires_at: 1_000 + REQUEST_WAIT_MS,
         }
     }
@@ -4040,8 +4274,17 @@ mod tests {
             )
             .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
-        let key = object_key(ORG, "workspace", SESSION, &id, "upload");
-        assert!(f.state.chat_attachments.get(&key).await.is_ok());
+        let key = f
+            .state
+            .session_files_store
+            .request(ORG, SESSION, &id)
+            .await
+            .unwrap()
+            .unwrap()
+            .upload
+            .unwrap()
+            .object_key;
+        assert!(f.state.objects.read_key(&key, None).await.is_ok());
 
         let (session, _) = f
             .state
@@ -4067,7 +4310,7 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::ACCEPTED);
         for _ in 0..200 {
-            if f.state.chat_attachments.get(&key).await.is_err() {
+            if f.state.objects.read_key(&key, None).await.is_err() {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -4104,7 +4347,7 @@ mod tests {
             }),
             status: RequestStatus::AwaitingUpload,
             result: None,
-            result_object: None,
+            result_object: None, staged_result_key: None,
             error: None,
             created_at: 1,
             claimed_at: None,

@@ -364,7 +364,7 @@ mod tests {
                 file_name:"a.txt".into(), media_type:"text/plain".into(), byte_length:1, sha256:hex::encode(sha2::Sha256::digest(b"a")),
                 created_by_user_id:OWNER.into(), now:4,
             }).await.unwrap();
-            f.state.chat_attachments.put("object", axum::body::Bytes::from_static(b"a")).await.unwrap();
+            f.state.objects.put_key_for_test("object", axum::body::Bytes::from_static(b"a")).await;
             f.policy(FeatureKey::SharedChat, rollout::Phase::Paused, kill).await;
             for path in ["/attachments/attachment/upload-ticket", "/attachments/attachment/commit"] {
                 let result=f.chat("POST",path,OWNER,json!({})).await;

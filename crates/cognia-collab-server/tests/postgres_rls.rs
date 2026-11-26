@@ -1546,7 +1546,7 @@ async fn session_files_flow_through_postgres_under_rls() {
         status: if upload.is_some() { RequestStatus::AwaitingUpload } else { RequestStatus::Pending },
         upload,
         result: None,
-        result_object: None,
+        result_object: None, staged_result_key: None,
         error: None,
         created_at: 20,
         claimed_at: None,
@@ -1578,6 +1578,25 @@ async fn session_files_flow_through_postgres_under_rls() {
     assert_eq!(claimed[0].id, "frq_read");
     assert_eq!(claimed[0].status, RequestStatus::Claimed);
 
+    // The Host's bytes are staged before its answer names them; storing
+    // twice hands back the first key, whose bytes go.
+    assert_eq!(
+        store.stage_result(&scope.org_id, &session_id, "frq_read", "obj/staged", 35).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        store.stage_result(&scope.org_id, &session_id, "frq_read", "obj/result", 36).await.unwrap(),
+        Some("obj/staged".to_string())
+    );
+    assert!(store.stage_result(&other.org_id, &session_id, "frq_read", "obj/x", 36).await.is_err());
+    let staged = store.request(&scope.org_id, &session_id, "frq_read").await.unwrap().unwrap();
+    assert_eq!(staged.staged_result_key.as_deref(), Some("obj/result"));
+    assert!(store
+        .session_object_keys(&scope.org_id, &session_id)
+        .await
+        .unwrap()
+        .contains(&"obj/result".to_string()));
+
     let done = store
         .complete_request(
             &scope.org_id,
@@ -1597,6 +1616,7 @@ async fn session_files_flow_through_postgres_under_rls() {
         .unwrap();
     assert_eq!(done.status, RequestStatus::Done);
     assert_eq!(done.expires_at, 40 + RESULT_TTL_MS);
+    assert_eq!(done.staged_result_key, None, "the answer took over the staged key");
     // A second answer conflicts.
     assert!(store
         .complete_request(
@@ -1610,7 +1630,7 @@ async fn session_files_flow_through_postgres_under_rls() {
         .is_err());
 
     let uploaded = store
-        .mark_uploaded(&scope.org_id, &session_id, "frq_write", 50)
+        .mark_uploaded(&scope.org_id, &session_id, "frq_write", "obj/upload", 50)
         .await
         .unwrap();
     assert_eq!(uploaded.status, RequestStatus::Pending);
@@ -2112,7 +2132,7 @@ fn standing_file_request(scope: &OperatorBootstrap, id: &str, requester: &str, o
     FileRequest {
         id: id.into(), org_id: scope.org_id.clone(), workspace_id: scope.workspace_id.clone(), session_id: "standing_session".into(),
         grant_id: "standing_files".into(), requester_user_id: requester.into(), requester_role: SessionRole::Maintainer,
-        op, path: "/workspace/a.txt".into(), dest_path: None, upload: None, status, result: None, result_object: None, error: None,
+        op, path: "/workspace/a.txt".into(), dest_path: None, upload: None, status, result: None, result_object: None, staged_result_key: None, error: None,
         created_at: 4, claimed_at: None, completed_at: None, expires_at: 4 + REQUEST_WAIT_MS,
     }
 }
@@ -2720,7 +2740,7 @@ async fn killed_file_queue_skips_mkdir_and_delivers_list_stat_and_read_results_w
     }).await.unwrap();
     let mut pending = FileRequest { id:"blocked_mkdir".into(),org_id:owner.org_id.clone(),workspace_id:owner.workspace_id.clone(),session_id:"standing_session".into(),grant_id:"g".into(),
         requester_user_id:owner.user_id.clone(),requester_role:cognia_collab_server::chat::SessionRole::Owner,op:FileOp::Mkdir,path:"/workspace/src/new".into(),dest_path:None,upload:None,
-        status:RequestStatus::Pending,result:None,result_object:None,error:None,created_at:2,claimed_at:None,completed_at:None,expires_at:1000 };
+        status:RequestStatus::Pending,result:None,result_object:None, staged_result_key: None,error:None,created_at:2,claimed_at:None,completed_at:None,expires_at:1000 };
     store.create_request(pending.clone()).await.unwrap();
     let mut policy = admission_policy(cognia_collab_server::rollout::FeatureKey::SharedChat);
     policy.kill = true;
@@ -3465,5 +3485,438 @@ async fn adr0253_standing_changes_and_suspension_hold_under_rls() {
     assert!(pruned.rows.is_empty());
     assert!(pruned.pruned_through > page.head && pruned.head == pruned.pruned_through);
     drop((app, admin, operator));
+    database.cleanup().await;
+}
+
+// ── Migration 0021: the object layer ─────────────────────────────────────────
+//
+// Run as the least-privilege application role, so the tenant policies, the
+// reaper's maintenance policy and the accounting triggers are all exercised
+// under FORCE RLS.
+
+fn object_sha(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn object_body(bytes: &'static [u8]) -> cognia_collab_server::object_storage::BodyStream {
+    use futures_util::StreamExt;
+    futures_util::stream::iter([Ok(bytes::Bytes::from_static(bytes))]).boxed()
+}
+
+fn object_write(
+    scope: &OperatorBootstrap,
+    purpose: cognia_collab_server::object_layer::ObjectPurpose,
+    status: cognia_collab_server::object_layer::ObjectStatus,
+) -> cognia_collab_server::object_layer::StreamWrite {
+    cognia_collab_server::object_layer::StreamWrite {
+        org_id: scope.org_id.clone(),
+        workspace_id: scope.workspace_id.clone(),
+        purpose,
+        created_by_user_id: Some(scope.user_id.clone()),
+        media_type: "text/plain".into(),
+        expected: None,
+        max_bytes: 1024,
+        status,
+        expires_at: None,
+    }
+}
+
+fn shared_attachment(scope: &OperatorBootstrap, session_id: &str, id: &str, body: &[u8]) -> cognia_collab_server::chat_store::NewChatAttachment {
+    cognia_collab_server::chat_store::NewChatAttachment {
+        id: id.into(),
+        org_id: scope.org_id.clone(),
+        workspace_id: scope.workspace_id.clone(),
+        session_id: session_id.into(),
+        object_key: format!("{}/{}/{session_id}/{id}", scope.org_id, scope.workspace_id),
+        file_name: format!("{id}.txt"),
+        media_type: "text/plain".into(),
+        byte_length: body.len() as i64,
+        sha256: object_sha(body),
+        created_by_user_id: scope.user_id.clone(),
+        now: 3,
+    }
+}
+
+fn message_naming_attachments(scope: &OperatorBootstrap, session_id: &str, operation: &str, attachments: &[&str]) -> cognia_collab_server::chat_store::NewSessionEvent {
+    cognia_collab_server::chat_store::NewSessionEvent {
+        tool_detail_revision: None,
+        id: format!("evt_{operation}"),
+        org_id: scope.org_id.clone(),
+        workspace_id: scope.workspace_id.clone(),
+        session_id: session_id.into(),
+        kind: "message.created".into(),
+        actor_kind: "human".into(),
+        actor_id: scope.user_id.clone(),
+        actor_label: None,
+        payload: serde_json::json!({
+            "messageId": format!("msg_{operation}"),
+            "role": "user",
+            "parts": attachments.iter().map(|id| serde_json::json!({
+                "type": "file",
+                "mediaType": "text/plain",
+                "url": format!("{}{id}", cognia_collab_server::chat_store::SHARED_ATTACHMENT_URL_PREFIX),
+            })).collect::<Vec<_>>(),
+        }),
+        now: 5,
+        operation_id: operation.into(),
+    }
+}
+
+async fn count_rows(client: &mut Client, sql: &str, settings: &[(&str, &str)]) -> i64 {
+    let transaction = client.transaction().await.unwrap();
+    for (name, value) in settings {
+        transaction
+            .execute("SELECT set_config($1, $2, true)", &[name, value])
+            .await
+            .unwrap();
+    }
+    let count = transaction.query_one(sql, &[]).await.unwrap().get::<_, i64>(0);
+    transaction.rollback().await.unwrap();
+    count
+}
+
+#[tokio::test]
+#[ignore = "requires a real PostgreSQL instance and two database roles"]
+async fn object_layer_binds_accounts_and_reaps_under_rls_in_postgres() {
+    use cognia_collab_server::chat::SessionStatus;
+    use cognia_collab_server::chat_store::{ChatStore, NewSharedSession};
+    use cognia_collab_server::object_layer::{
+        ObjectLayer, ObjectLimits, ObjectPurpose, ObjectRecordStore, ObjectStatus, Reservation,
+        UploadStatus, ORPHAN_GRACE_MS,
+    };
+    use cognia_collab_server::object_storage::ObjectStorage;
+    use cognia_collab_server::store::StoreError;
+    use std::sync::Arc;
+
+    let database = TestDatabase::create().await;
+    let admin_url = database.url.clone();
+    let app_url = TestDatabase::url_for(
+        &std::env::var("COLLAB_RLS_APP_DATABASE_URL").expect("COLLAB_RLS_APP_DATABASE_URL"),
+        &database.name,
+    );
+    let admin_store = PgStore::connect_admin(&admin_url, 2).await.unwrap();
+    let scope = bootstrap("objects_a");
+    let other = bootstrap("objects_b");
+    admin_store.bootstrap_operator(&scope).await.unwrap();
+    admin_store.bootstrap_operator(&other).await.unwrap();
+    let (mut admin, admin_connection) = tokio_postgres::connect(&admin_url, NoTls).await.unwrap();
+    let admin_task = tokio::spawn(async move { admin_connection.await.unwrap() });
+    // The migration is safe to run again over its own result.
+    admin
+        .batch_execute(include_str!("../migrations/0021_object_layer.sql"))
+        .await
+        .expect("migration 0021 must apply twice");
+
+    let store = Arc::new(
+        PgStore::connect_with_options(&app_url, 4, PgConnectOptions {
+            migration_database_url: Some(&admin_url),
+            ..PgConnectOptions::default()
+        })
+        .await
+        .unwrap(),
+    );
+    assert_eq!(store.rls_status(), cognia_collab_server::store::RlsStatus::Enforced);
+    let objects = ObjectLayer::new(
+        Arc::new(ObjectStorage::in_memory()),
+        store.clone(),
+        ObjectLimits { max_open_uploads_per_person: 2, ..ObjectLimits::default() },
+    );
+    let session_id = "objects_session";
+    for (tenant, id) in [(&scope, session_id), (&other, "objects_session_b")] {
+        store
+            .create_session(NewSharedSession {
+                id: id.into(),
+                org_id: tenant.org_id.clone(),
+                workspace_id: tenant.workspace_id.clone(),
+                title: "Objects".into(),
+                status: SessionStatus::Active,
+                created_by_user_id: tenant.user_id.clone(),
+                now: 1,
+                operation_id: format!("create-{id}"),
+            })
+            .await
+            .unwrap();
+    }
+
+    // Two uploaded attachments and one whose bytes never arrived.
+    let mut uploaded = Vec::new();
+    for (id, body) in [("att_a", b"alpha" as &'static [u8]), ("att_b", b"bravo!"), ("att_c", b"charlie")] {
+        store.create_attachment(shared_attachment(&scope, session_id, id, body)).await.unwrap();
+        if id == "att_c" {
+            continue;
+        }
+        let mut write = object_write(&scope, ObjectPurpose::ChatAttachment, ObjectStatus::Stored);
+        write.expected = Some((body.len() as i64, object_sha(body)));
+        let object = objects.put_stream(write, object_body(body), 4).await.unwrap();
+        let attached = store
+            .attach_object(&scope.org_id, session_id, id, &object.id, &object.storage_key, 4)
+            .await
+            .unwrap();
+        // The key the attachment was created with goes, in case an old
+        // server stored bytes there.
+        assert_eq!(attached.replaced_key, Some(format!("{}/{}/{session_id}/{id}", scope.org_id, scope.workspace_id)));
+        uploaded.push(object);
+    }
+    let usage = store.usage(&scope.org_id, &scope.workspace_id).await.unwrap();
+    assert_eq!((usage.byte_count, usage.object_count), (11, 2));
+
+    // One attachment that cannot be bound refuses the whole message.
+    let refused = store
+        .append_session_event_with_attachments(
+            message_naming_attachments(&scope, session_id, "op_partial", &["att_a", "att_c"]),
+            &["att_a".to_string(), "att_c".to_string()],
+        )
+        .await;
+    assert!(
+        matches!(&refused, Err(StoreError::Conflict(value)) if value["reason"] == "attachment_upload_incomplete" && value["attachmentId"] == "att_c"),
+        "{refused:?}"
+    );
+    assert!(store.list_session_events(&scope.org_id, session_id, 0, 100).await.unwrap().is_empty());
+    let still = store.get_attachment(&scope.org_id, session_id, "att_a").await.unwrap();
+    assert_eq!((still.status.as_str(), still.event_id.as_deref()), ("pending", None));
+    assert_eq!(store.object(&scope.org_id, &uploaded[0].id).await.unwrap().unwrap().status, ObjectStatus::Stored);
+
+    // Binding happens in the append's own transaction.
+    let ids = vec!["att_a".to_string(), "att_b".to_string()];
+    let event = store
+        .append_session_event_with_attachments(
+            message_naming_attachments(&scope, session_id, "op_bind", &["att_a", "att_b"]),
+            &ids,
+        )
+        .await
+        .unwrap();
+    for (id, object) in [("att_a", &uploaded[0]), ("att_b", &uploaded[1])] {
+        let bound = store.get_attachment(&scope.org_id, session_id, id).await.unwrap();
+        assert_eq!((bound.status.as_str(), bound.event_id.as_deref()), ("available", Some(event.id.as_str())));
+        assert_eq!(store.object(&scope.org_id, &object.id).await.unwrap().unwrap().status, ObjectStatus::Referenced);
+    }
+    // A lost response: the retry returns the same event.
+    let mut retry = message_naming_attachments(&scope, session_id, "op_bind", &["att_a", "att_b"]);
+    retry.id = "evt_retry".into();
+    assert_eq!(store.append_session_event_with_attachments(retry, &ids).await.unwrap().id, event.id);
+    // An old client still commits after appending.
+    let committed = store
+        .commit_attachment(&scope.org_id, session_id, "att_a", Some(&event.id), 6)
+        .await
+        .unwrap();
+    assert_eq!(committed.event_id.as_deref(), Some(event.id.as_str()));
+    // Two members naming the same attachment at once both publish.
+    let only_a = vec!["att_a".to_string()];
+    let (first, second) = tokio::join!(
+        store.append_session_event_with_attachments(
+            message_naming_attachments(&scope, session_id, "op_one", &["att_a"]),
+            &only_a,
+        ),
+        store.append_session_event_with_attachments(
+            message_naming_attachments(&scope, session_id, "op_two", &["att_a"]),
+            &only_a,
+        )
+    );
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(
+        store.attachment_reference_event(&scope.org_id, session_id, "att_a").await.unwrap().map(|event| event.id),
+        Some(event.id.clone())
+    );
+    // A message that names an attachment whose bytes are gone reads as a placeholder.
+    let unavailable = store
+        .mark_attachment_unavailable(&scope.org_id, session_id, "att_c", 7)
+        .await
+        .unwrap();
+    assert_eq!(unavailable.status, "unavailable");
+
+    // Tenants see only their own objects; the maintenance flag opens these
+    // four tables and nothing else.
+    assert!(store.object(&other.org_id, &uploaded[0].id).await.unwrap().is_none());
+    let (mut app, app_connection) = tokio_postgres::connect(&app_url, NoTls).await.unwrap();
+    let app_task = tokio::spawn(async move { app_connection.await.unwrap() });
+    let mut write_b = object_write(&other, ObjectPurpose::TeamFile, ObjectStatus::Stored);
+    write_b.created_by_user_id = Some(other.user_id.clone());
+    let orphan_b = objects.put_stream(write_b, object_body(b"tenant b"), 0).await.unwrap();
+    assert_eq!(count_rows(&mut app, "SELECT count(*) FROM objects", &[]).await, 0);
+    assert_eq!(count_rows(&mut app, "SELECT count(*) FROM objects", &[("app.tenant_id", &scope.org_id)]).await, 2);
+    assert_eq!(count_rows(&mut app, "SELECT count(*) FROM objects", &[("app.object_maintenance", "reap")]).await, 3);
+    assert_eq!(count_rows(&mut app, "SELECT count(*) FROM chat_attachments", &[("app.object_maintenance", "reap")]).await, 0);
+    assert_eq!(count_rows(&mut app, "SELECT count(*) FROM workspace_object_usage", &[("app.object_maintenance", "reap")]).await, 2);
+    let tenant_insert = {
+        let transaction = app.transaction().await.unwrap();
+        transaction.execute("SELECT set_config('app.tenant_id', $1, true)", &[&scope.org_id]).await.unwrap();
+        let result = transaction
+            .execute(
+                "INSERT INTO objects (id, org_id, workspace_id, purpose, storage_key, byte_length, sha256, media_type, status, created_at, updated_at) \
+                 VALUES ('obj_forged', $1, $2, 'team_file', 'forged', 0, $3, 'text/plain', 'stored', 0, 0)",
+                &[&other.org_id, &other.workspace_id, &object_sha(b"")],
+            )
+            .await;
+        transaction.rollback().await.unwrap();
+        result
+    };
+    assert!(tenant_insert.is_err(), "a tenant cannot write another tenant's object");
+
+    // Part-by-part uploads: one open upload holds its declared bytes.
+    let reservation = |key: &str, body: &[u8]| Reservation {
+        org_id: scope.org_id.clone(),
+        workspace_id: scope.workspace_id.clone(),
+        purpose: ObjectPurpose::TeamFile,
+        created_by_user_id: scope.user_id.clone(),
+        idempotency_key: key.into(),
+        byte_length: body.len() as i64,
+        sha256: object_sha(body),
+        media_type: "text/plain".into(),
+    };
+    let upload = objects.reserve(reservation("team-1", b"team file"), 8).await.unwrap();
+    assert_eq!(objects.reserve(reservation("team-1", b"team file"), 9).await.unwrap().id, upload.id);
+    assert!(matches!(
+        objects.reserve(reservation("team-1", b"other bytes"), 9).await,
+        Err(cognia_collab_server::object_layer::ObjectError::Store(StoreError::Conflict(_)))
+    ));
+    assert_eq!(store.usage(&scope.org_id, &scope.workspace_id).await.unwrap().reserved_bytes, 9);
+    // The per-person cap holds under concurrent reservations.
+    let (left, right) = tokio::join!(
+        objects.reserve(reservation("team-2", b"two"), 10),
+        objects.reserve(reservation("team-3", b"three"), 10)
+    );
+    assert_eq!([left.is_ok(), right.is_ok()].iter().filter(|ok| **ok).count(), 1);
+    let extra = if left.is_ok() { left.unwrap() } else { right.unwrap() };
+    objects.abort(&scope.org_id, &extra.id, 11).await.unwrap();
+    objects
+        .put_part(&scope.org_id, &upload.id, 1, &object_sha(b"team file"), bytes::Bytes::from_static(b"team file"), 12)
+        .await
+        .unwrap();
+    let team_object = objects.complete(&scope.org_id, &upload.id, 13).await.unwrap();
+    assert_eq!(objects.complete(&scope.org_id, &upload.id, 14).await.unwrap(), team_object);
+    assert_eq!(store.upload(&scope.org_id, &upload.id).await.unwrap().unwrap().status, UploadStatus::Completed);
+    let usage = store.usage(&scope.org_id, &scope.workspace_id).await.unwrap();
+    assert_eq!((usage.byte_count, usage.object_count, usage.reserved_bytes), (20, 3, 0));
+
+    // Deleting an attachment releases its object and queues its bytes.
+    let deleted = store.delete_attachment(&scope.org_id, session_id, "att_b", 15).await.unwrap();
+    assert_eq!(deleted.status, "deleted");
+    assert!(store.object(&scope.org_id, &uploaded[1].id).await.unwrap().is_none());
+    assert_eq!(
+        count_rows(&mut admin, &format!("SELECT count(*) FROM object_reclaims WHERE storage_key = '{}'", uploaded[1].storage_key), &[]).await,
+        1
+    );
+    // Deleting the conversation cascades to its attachments and their objects.
+    let current = store
+        .list_sessions(&scope.org_id, &scope.user_id, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|session| session.id == session_id)
+        .unwrap();
+    store
+        .patch_session(&scope.org_id, session_id, None, Some(SessionStatus::Deleting), None, "op-delete", current.revision, 16)
+        .await
+        .unwrap();
+    store.delete_session_data(&scope.org_id, session_id).await.unwrap();
+    assert!(store.object(&scope.org_id, &uploaded[0].id).await.unwrap().is_none());
+    let usage = store.usage(&scope.org_id, &scope.workspace_id).await.unwrap();
+    assert_eq!((usage.byte_count, usage.object_count), (9, 1), "only the team file is left");
+
+    // One reaper pass covers every tenant: tenant B's orphan goes, the
+    // committed team file stays, and the queue drains its bytes.
+    let (counts, reclaimed) = objects.reap(ORPHAN_GRACE_MS + 1).await.unwrap();
+    assert_eq!(counts.collected_objects, 1);
+    assert!(store.object(&other.org_id, &orphan_b.id).await.unwrap().is_none());
+    assert!(store.object(&scope.org_id, &team_object.id).await.unwrap().is_some());
+    assert_eq!(reclaimed, 2, "the two keys the uploads replaced; trigger-queued keys wait for the wall clock");
+    // Much later, the team file nobody committed is an orphan too, and its
+    // bytes go in the same pass that collects it.
+    let (counts, reclaimed) = objects.reap(i64::MAX / 4).await.unwrap();
+    assert_eq!(counts.collected_objects, 1);
+    assert_eq!(reclaimed, 4, "two attachments, tenant B's orphan and the team file");
+    assert_eq!(count_rows(&mut admin, "SELECT count(*) FROM object_reclaims", &[]).await, 0);
+    for key in [&uploaded[0].storage_key, &uploaded[1].storage_key, &orphan_b.storage_key, &team_object.storage_key] {
+        assert!(objects.read_key(key, None).await.is_err(), "{key} must be deleted");
+    }
+    for tenant in [&scope, &other] {
+        let usage = store.usage(&tenant.org_id, &tenant.workspace_id).await.unwrap();
+        assert_eq!((usage.byte_count, usage.object_count, usage.reserved_bytes), (0, 0, 0), "{}", tenant.org_id);
+    }
+
+    drop((app, admin, admin_store, objects, store));
+    app_task.await.unwrap();
+    admin_task.await.unwrap();
+    database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL instance"]
+async fn object_layer_migration_registers_committed_attachments_in_postgres() {
+    use cognia_collab_server::chat::SessionStatus;
+    use cognia_collab_server::chat_store::{ChatStore, NewSharedSession};
+
+    let database = TestDatabase::create().await;
+    let store = PgStore::connect_admin(&database.url, 2).await.unwrap();
+    let scope = bootstrap("objects_backfill");
+    store.bootstrap_operator(&scope).await.unwrap();
+    store
+        .create_session(NewSharedSession {
+            id: "backfill_session".into(),
+            org_id: scope.org_id.clone(),
+            workspace_id: scope.workspace_id.clone(),
+            title: "Backfill".into(),
+            status: SessionStatus::Active,
+            created_by_user_id: scope.user_id.clone(),
+            now: 1,
+            operation_id: "backfill-create".into(),
+        })
+        .await
+        .unwrap();
+    store
+        .create_attachment(shared_attachment(&scope, "backfill_session", "att_old", b"old bytes"))
+        .await
+        .unwrap();
+    store
+        .create_attachment(shared_attachment(&scope, "backfill_session", "att_pending", b"never sent"))
+        .await
+        .unwrap();
+    let (client, connection) = tokio_postgres::connect(&database.url, NoTls).await.unwrap();
+    let task = tokio::spawn(async move { connection.await.unwrap() });
+    // What a server from before the object layer left behind.
+    client
+        .execute("UPDATE chat_attachments SET status = 'available' WHERE id = 'att_old'", &[])
+        .await
+        .unwrap();
+    client
+        .batch_execute(include_str!("../migrations/0021_object_layer.sql"))
+        .await
+        .unwrap();
+    let row = client
+        .query_one(
+            "SELECT a.object_id, o.id, o.storage_key, o.status, o.byte_length \
+             FROM chat_attachments a JOIN objects o ON o.id = a.object_id WHERE a.id = 'att_old'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let expected_id: String = client
+        .query_one("SELECT 'obj_' || md5($1)", &[&format!("{}/att_old", scope.org_id)])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(row.get::<_, String>(1), expected_id);
+    assert_eq!(row.get::<_, String>(2), format!("{}/{}/backfill_session/att_old", scope.org_id, scope.workspace_id));
+    assert_eq!((row.get::<_, String>(3).as_str(), row.get::<_, i64>(4)), ("referenced", 9));
+    let pending: Option<String> = client
+        .query_one("SELECT object_id FROM chat_attachments WHERE id = 'att_pending'", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(pending, None, "only committed attachments are registered");
+    let usage = client
+        .query_one("SELECT byte_count, object_count FROM workspace_object_usage WHERE org_id = $1", &[&scope.org_id])
+        .await
+        .unwrap();
+    assert_eq!((usage.get::<_, i64>(0), usage.get::<_, i64>(1)), (9, 1));
+    // The relaxed size check and the new status are in place.
+    client
+        .execute("UPDATE chat_attachments SET status = 'unavailable', byte_length = 60000000 WHERE id = 'att_pending'", &[])
+        .await
+        .unwrap();
+    drop((client, store));
+    task.await.unwrap();
     database.cleanup().await;
 }

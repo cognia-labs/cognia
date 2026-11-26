@@ -58,7 +58,11 @@ pub struct AppState {
     pub store: Arc<dyn Store>,
     pub chat_store: Arc<dyn ChatStore>,
     pub chat_hub: Arc<ChatHub>,
-    pub chat_attachments: Arc<dyn crate::chat_attachment_store::ChatAttachmentObjectStore>,
+    /// Object bytes: shared-chat attachments and file-request answers
+    /// (ADR-0262 §4).
+    pub objects: Arc<crate::object_layer::ObjectLayer>,
+    /// `COLLAB_ATTACHMENT_MAX_BYTES`: the largest shared-chat attachment.
+    pub attachment_max_bytes: i64,
     pub chat_metrics: Arc<crate::chat_metrics::ChatMetrics>,
     pub shared_chat_enabled: bool,
     pub canvas_store: Arc<dyn CanvasStore>,
@@ -128,6 +132,7 @@ impl AppState {
     pub fn new(store: Arc<dyn Store>, signer: GrantSigner, oidc: Arc<dyn Authenticator>) -> Self {
         let chat_store = Arc::new(store.in_memory_chat_store().unwrap_or_default());
         let session_files_store = Arc::new(store.in_memory_session_file_store().unwrap_or_default());
+        let object_records = Arc::new(store.in_memory_object_records().unwrap_or_default());
         Self {
             logto: Arc::new(UnconfiguredLogtoManagement),
             account_control: AccountControlConfig::default(),
@@ -138,9 +143,8 @@ impl AppState {
             store,
             chat_store: chat_store.clone(),
             chat_hub: Arc::new(ChatHub::default()),
-            chat_attachments: Arc::new(
-                crate::chat_attachment_store::ObjectStoreChatAttachments::in_memory(),
-            ),
+            objects: Arc::new(crate::object_layer::ObjectLayer::in_memory(object_records)),
+            attachment_max_bytes: crate::chat_api::DEFAULT_ATTACHMENT_MAX_BYTES,
             chat_metrics: Arc::new(crate::chat_metrics::ChatMetrics::default()),
             shared_chat_enabled: true,
             canvas_store: Arc::new(InMemoryCanvasStore::from_tables(chat_store.tables.clone())),
@@ -168,11 +172,13 @@ impl AppState {
         self
     }
 
-    pub fn with_chat_attachments(
-        mut self,
-        store: Arc<dyn crate::chat_attachment_store::ChatAttachmentObjectStore>,
-    ) -> Self {
-        self.chat_attachments = store;
+    pub fn with_objects(mut self, objects: Arc<crate::object_layer::ObjectLayer>) -> Self {
+        self.objects = objects;
+        self
+    }
+
+    pub fn with_attachment_max_bytes(mut self, max_bytes: i64) -> Self {
+        self.attachment_max_bytes = max_bytes;
         self
     }
 
