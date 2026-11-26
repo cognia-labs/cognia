@@ -192,7 +192,10 @@ OpenTelemetry's `OTLPExporterBase` and network export delegate over an abortable
 transport. Turning a destination off aborts its request in flight and any pending retry, so
 nothing is sent after the `telemetry_applied` receipt. A `2xx` that rejects spans
 (`partialSuccess`) or answers HTML counts as not delivered, and the sidecar reports such problems
-to the Host as `warn` log frames (the first at once, later ones summed per minute).
+to the Host as `warn` log frames (the first at once, later ones summed per minute). One exception:
+a Claude Code child process exports its own spans with the endpoint it was started with
+(`childTelemetryEnv`, endpoint only, never collector credentials), so a turn already running keeps
+it until the turn ends; the next turn follows the new setting.
 
 Product analytics does not enter the logging pipeline: `track-event.ts` fans a structured event
 envelope to OTLP Logs and to `posthog-product.ts` after behavior consent, category, sampling,
