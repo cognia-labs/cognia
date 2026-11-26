@@ -27,6 +27,7 @@ jest.mock("./personal-history", () => {
 })
 
 import {
+  applyTurnTrace,
   createAgentSession,
   withCliAutoApprovedTools,
   withCliDisabledMcpTools,
@@ -2576,4 +2577,25 @@ it("binds the sidecar session to the runtime authority and stamps only fenced se
   } finally {
     await session.close()
   }
+})
+
+describe("applyTurnTrace", () => {
+  it("stamps one turn's context onto the reused options and clears it for an untraced turn", () => {
+    const options = { model: "m" } as SendOptions
+    applyTurnTrace(options, {
+      traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+      rootSpanId: "00f067aa0ba902b7",
+    })
+    expect(options).toMatchObject({
+      traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+      spanId: "00f067aa0ba902b7",
+      traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+    })
+    // The next turn has no caller span: it must not inherit this one's parent.
+    applyTurnTrace(options, undefined)
+    expect(options).not.toHaveProperty("traceId")
+    expect(options).not.toHaveProperty("spanId")
+    expect(options).not.toHaveProperty("traceparent")
+    expect(options.model).toBe("m")
+  })
 })

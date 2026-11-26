@@ -19,6 +19,7 @@ import {
 } from "./companion-contract"
 import { type CompanionConfig, companionStorage } from "./companion-storage"
 import {
+  traceparentHeaderValue,
   transportCommandTimeoutMs,
   type Transport,
   type TransportBinaryResource,
@@ -30,6 +31,7 @@ import {
   NATIVE_SPKI_PINNING_UNAVAILABLE,
   NativePinningUnavailableError,
   pinnedFetch,
+  sendsWithoutCorsPreflight,
   usesNativePinnedRoute,
 } from "./pinned-fetch"
 import { parseProblem } from "./companion-problem"
@@ -1274,6 +1276,9 @@ export class CompanionTransport implements Transport {
       const retryable =
         descriptor?.operation === "read" ||
         (descriptor?.idempotency === "required" && idempotencyKey !== undefined)
+      // The caller's span, so the Host's `companion.rpc.execute` span joins the
+      // caller's trace instead of starting a disconnected one on every hop.
+      const traceparent = traceparentHeaderValue(options?.traceparent)
       // A Host this build cannot reach directly (pinned HTTPS that the native
       // stack cannot enforce) is still reachable over the relay data lane,
       // which the pairing's room keys authenticate end to end (ADR-0170). Every
@@ -1285,7 +1290,11 @@ export class CompanionTransport implements Transport {
         const rtc = await this.awaitRelayRoute(config, deadlineAt, signal)
         try {
           signal.throwIfAborted()
-          const result = await rtc.call<T>(name, args ?? {}, { idempotencyKey, deadlineAt })
+          const result = await rtc.call<T>(name, args ?? {}, {
+            idempotencyKey,
+            deadlineAt,
+            traceparent,
+          })
           this.setPlaneHealth({ rpc: "ready" })
           return result
         } catch (err) {
@@ -1298,7 +1307,7 @@ export class CompanionTransport implements Transport {
         try {
           signal.throwIfAborted()
           const params = args ?? {}
-          return await this.rtc!.call<T>(name, params, { idempotencyKey, deadlineAt })
+          return await this.rtc!.call<T>(name, params, { idempotencyKey, deadlineAt, traceparent })
         } catch (err) {
           if (!(err instanceof RtcCarrierError) || !retryable) throw err
           signal.throwIfAborted()
@@ -1317,6 +1326,11 @@ export class CompanionTransport implements Transport {
       }
       if (idempotencyKey) {
         headers["Idempotency-Key"] = idempotencyKey
+      }
+      // Only where no CORS preflight can refuse it: a Host built before
+      // `traceparent` joined its allowlist would fail every cross-origin call.
+      if (traceparent && sendsWithoutCorsPreflight(url)) {
+        headers.traceparent = traceparent
       }
 
       try {
@@ -1352,7 +1366,11 @@ export class CompanionTransport implements Transport {
         const rtc = await this.awaitRelayRoute(config, deadlineAt, signal)
         try {
           signal.throwIfAborted()
-          const result = await rtc.call<T>(name, args ?? {}, { idempotencyKey, deadlineAt })
+          const result = await rtc.call<T>(name, args ?? {}, {
+            idempotencyKey,
+            deadlineAt,
+            traceparent,
+          })
           this.setPlaneHealth({ rpc: "ready" })
           return result
         } catch (relayError) {

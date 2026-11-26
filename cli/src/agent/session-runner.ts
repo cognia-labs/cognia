@@ -75,6 +75,8 @@ import {
 } from "./tool-suppression"
 import { type AgentSummary } from "./discover-agents"
 import type { AgentModeConfig } from "@/types/agent/agent-mode"
+import type { TraceContext } from "@/types/agent-trace/trace-context"
+import { toTraceparent } from "@/lib/agent-trace/trace-context"
 import { clearCliSubagentContext } from "./subagent-dispatch"
 import { makeConfiguredCliPluginToolHandle } from "./configured-plugin-tool-handle"
 import { bindCliSessionHostRuntime } from "./cli-host-runtime"
@@ -227,6 +229,14 @@ export interface AgentModelOption {
 
 export interface SendTurnOptions {
   gate: PermissionResponder
+  /**
+   * The span this turn runs under (the RPC host's `invoke_agent` server span).
+   * Stamped onto THIS turn's SendOptions, so the sidecar's spans and an
+   * external agent's span join that trace. Absent, the turn carries no trace
+   * context at all: the cached SendOptions are reused across turns and must
+   * never hand a later turn an earlier one's parent.
+   */
+  trace?: TraceContext
   /** Set only by the runtime service after this session received a fence. */
   workerToolAdmission?: boolean
   /**
@@ -373,6 +383,23 @@ export function runtimeHistoryRestoreNotice(restore: RuntimeHistoryRestore): str
   return restore.startsFresh
     ? `Resumed without model history: ${requests} never finished, so the model has not seen ${n === 1 ? "it" : "them"}. Send ${n === 1 ? "it" : "them"} again if you still need the answer.`
     : `Resumed from the last completed turn: ${requests} after it did not finish and ${n === 1 ? "is" : "are"} not in the model's context. Send ${n === 1 ? "it" : "them"} again if you still need the answer.`
+}
+
+/**
+ * Stamp one turn's trace context onto the session's reused SendOptions, or
+ * clear it. The options object outlives the turn, so a context that is not
+ * this turn's own must not survive into it (F06).
+ */
+export function applyTurnTrace(sendOptions: SendOptions, trace: TraceContext | undefined): void {
+  if (!trace) {
+    delete sendOptions.traceId
+    delete sendOptions.spanId
+    delete sendOptions.traceparent
+    return
+  }
+  sendOptions.traceId = trace.traceId
+  sendOptions.spanId = trace.rootSpanId
+  sendOptions.traceparent = toTraceparent(trace)
 }
 
 /**
@@ -776,6 +803,7 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
         attemptId: `${sessionId}:t${turnNumber}:a0`,
       }
       sendOptions.turnId = turnIdentity.turnId
+      applyTurnTrace(sendOptions, opts.trace)
       if (sendOptions.execution) {
         sendOptions.execution = {
           ...sendOptions.execution,

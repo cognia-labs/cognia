@@ -1054,6 +1054,35 @@ describe("call() — idempotency key", () => {
     expect((init.headers as Record<string, string>)["Idempotency-Key"]).toBe("queue-key-1")
   })
 
+  it("sends the caller's traceparent to a Host it reaches without a CORS preflight", async () => {
+    fetchSpy.mockResolvedValue(mockResponse({}, 200))
+    const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    // A Host the document shares an origin with: no preflight, header rides.
+    transport = new CompanionTransport({
+      configProvider: () => ({
+        baseUrl: window.location.origin,
+        serviceToken: "tok",
+        deviceId: "brain-1",
+        serverVersion: "headless",
+      }),
+    })
+    await transport.call("agent_send", { session_id: "s1", prompt: "hi" }, { traceparent })
+    const [, sameOrigin] = fetchSpy.mock.calls[0] as [string, RequestInit]
+    expect((sameOrigin.headers as Record<string, string>).traceparent).toBe(traceparent)
+  })
+
+  it("withholds traceparent from a cross-origin browser call an older Host's CORS would refuse", async () => {
+    fetchSpy.mockResolvedValue(mockResponse({}, 200))
+    transport = new CompanionTransport()
+    await transport.call(
+      "agent_send",
+      { session_id: "s1", prompt: "hi" },
+      { traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" }
+    )
+    const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit]
+    expect(init.headers as Record<string, string>).not.toHaveProperty("traceparent")
+  })
+
   it("does NOT include Idempotency-Key for read-only commands", async () => {
     fetchSpy.mockResolvedValue(mockResponse({}, 200))
 

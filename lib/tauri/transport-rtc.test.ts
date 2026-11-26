@@ -1122,6 +1122,29 @@ describe("TransportRtc", () => {
     await pending
   })
 
+  it("carries the caller's traceparent as a top-level frame field, and omits it when absent", async () => {
+    const { rtc, sig, pcs } = makeRtc()
+    const connect = rtc.connect()
+    await new Promise((r) => setTimeout(r, 5))
+    sig.emitEnvelope(envelope("rtc:answer", { sdp: "x" } as RtcAnswerBody))
+    pcs[0].channels[0].open()
+    await connect
+
+    const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    const traced = rtc.call("agent_send", { sessionId: "s" }, { traceparent })
+    const untraced = rtc.call("agent_send", { sessionId: "t" })
+    const frames = pcs[0].channels[0].sent
+      .map((raw) => JSON.parse(raw) as RtcMessage)
+      .filter((frame) => typeof frame.id === "string")
+    expect(frames[0]).toMatchObject({ method: "agent_send", traceparent, protocolVersion: 2 })
+    expect(frames[0].params).not.toHaveProperty("traceparent")
+    expect(frames[1]).not.toHaveProperty("traceparent")
+    for (const frame of frames) {
+      pcs[0].channels[0].push({ id: frame.id, ok: true, result: null } satisfies RtcResponse)
+    }
+    await Promise.all([traced, untraced])
+  })
+
   it("negotiation timeout transitions to failed and rejects connect", async () => {
     jest.useFakeTimers()
     const { rtc } = makeRtc()

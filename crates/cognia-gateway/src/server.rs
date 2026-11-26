@@ -794,7 +794,10 @@ fn app_router(state: AppState) -> Router {
             crate::runs::contract_error_envelope,
         ))
         .layer(axum::middleware::from_fn(ollama::error_envelope))
-        .layer(axum::middleware::from_fn(gemini::error_envelope));
+        .layer(axum::middleware::from_fn(gemini::error_envelope))
+        // Outside every layer that can refuse a Run API request, so all of
+        // their contract errors name the request's one trace id (F06).
+        .layer(axum::middleware::from_fn(crate::runs::request_trace_scope));
 
     Router::new()
         // R2 client-compat: Claude Code probes `GET/HEAD /` before trusting an

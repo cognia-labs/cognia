@@ -114,6 +114,24 @@ export function usesNativePinnedRoute(url: string, serverFingerprint: string | u
 }
 
 /**
+ * Whether `pinnedFetch(url)` can add a non-safelisted request header without
+ * the browser sending a CORS preflight first: the native HTTP stack has no
+ * CORS at all, and a same-origin request is never preflighted. Anything else
+ * (a browser or desktop webview calling another origin) depends on the
+ * server's `Access-Control-Allow-Headers`, which an older server may lack.
+ */
+export function sendsWithoutCorsPreflight(url: string): boolean {
+  if (getCapacitorHttp()) return true
+  const documentOrigin = (globalThis as { location?: { origin?: unknown } }).location?.origin
+  if (typeof documentOrigin !== "string" || documentOrigin === "null") return false
+  try {
+    return new URL(url).origin === documentOrigin
+  } catch {
+    return false
+  }
+}
+
+/**
  * True when a request to `url` would need SPKI pinning that this native build
  * cannot provide, so `pinnedFetch` is guaranteed to refuse it.
  */

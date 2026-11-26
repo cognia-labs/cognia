@@ -12,7 +12,10 @@ use axum::{
 const ALLOWED_ORIGINS_ENV: &str = "COGNIA_ALLOWED_WEB_ORIGINS";
 const ALLOW_PRIVATE_NETWORK_ENV: &str = "COGNIA_ALLOW_PRIVATE_NETWORK";
 const ALLOWED_METHODS: &str = "GET, POST, PUT, DELETE, OPTIONS";
-const ALLOWED_HEADERS: &str = "authorization, dpop, content-type, accept, idempotency-key";
+/// `traceparent` is the caller's W3C trace context: `remote_execution` parents
+/// its span on it (validated there), so a browser client can join the trace.
+const ALLOWED_HEADERS: &str =
+    "authorization, dpop, content-type, accept, idempotency-key, traceparent";
 const VARY: &str = "Origin, Access-Control-Request-Method, Access-Control-Request-Headers";
 
 #[derive(Clone, Debug, Default)]
@@ -491,6 +494,12 @@ mod tests {
         valid.insert(
             "access-control-request-headers",
             HeaderValue::from_static("content-type, dpop, authorization"),
+        );
+        assert!(preflight_is_valid(&valid));
+        // The trace context a browser client sends with an RPC (F06).
+        valid.insert(
+            "access-control-request-headers",
+            HeaderValue::from_static("content-type, idempotency-key, traceparent"),
         );
         assert!(preflight_is_valid(&valid));
         valid.insert(

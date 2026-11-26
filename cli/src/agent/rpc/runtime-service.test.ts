@@ -1821,6 +1821,57 @@ describe("createAgentRuntimeService", () => {
     await service.close()
   })
 
+  it("hands the turn the RPC span's own trace context so its spans nest under it", async () => {
+    const seen: UnifiedTurnParams[] = []
+    const runTurn = jest.fn(async (params: UnifiedTurnParams): Promise<UnifiedTurnResult> => {
+      seen.push(params)
+      return {
+        result: {
+          schemaVersion: 1,
+          type: "result",
+          status: "completed",
+          sessionId: params.sessionId ?? "session-1",
+          runId: "run-1",
+          turnId: "turn-1",
+          attemptId: "attempt-1",
+          text: "ok",
+          backend: "builtin",
+          model: "test-model",
+          capabilities: [],
+          session: { persisted: true },
+        },
+        envelopes: [],
+      }
+    })
+    const service = createAgentRuntimeService({
+      config: { ...DEFAULT_RESOLVED_CONFIG, cwd: home, model: "test-model" },
+      home,
+      runTurn,
+      mintSessionId: () => "session-1",
+    })
+    await service.handle("session/create", {}, context as never)
+    for (const commandId of ["turn-a", "turn-b"]) {
+      await service.handle(
+        "turn/run",
+        { sessionId: "session-1", input: "hi", commandId },
+        context as never
+      )
+    }
+    const exported = (await service.handle(
+      "trace/export",
+      { sessionId: "session-1", format: "json" },
+      context as never
+    )) as { spans: Array<{ traceId: string; spanId: string; surface: string }> }
+    const roots = exported.spans.filter((span) => span.surface === "agent-rpc")
+    expect(roots).toHaveLength(2)
+    expect(seen.map((params) => params.trace)).toEqual(
+      roots.map((span) => ({ traceId: span.traceId, rootSpanId: span.spanId }))
+    )
+    // Each turn is its own trace: the second never inherits the first's.
+    expect(seen[0]!.trace!.traceId).not.toBe(seen[1]!.trace!.traceId)
+    await service.close()
+  })
+
   it("routes ask_user through durable RPC elicitation settlement", async () => {
     let handler!: (request: PluginToolExecRequest) => Promise<PluginToolExecResponse>
     let raised!: () => void

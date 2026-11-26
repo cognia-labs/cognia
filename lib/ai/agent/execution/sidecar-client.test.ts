@@ -1470,6 +1470,21 @@ describe("Claude session commands", () => {
     })
   })
 
+  it("sendPrompt hands the turn's traceparent to the transport so a remote Host joins the trace", async () => {
+    callSpy.mockResolvedValueOnce(undefined)
+    const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    await sendPrompt("sess-1", "hello", { model: "claude-opus-4-7", traceparent })
+    expect(callSpy).toHaveBeenCalledWith(
+      "agent_send",
+      {
+        sessionId: "sess-1",
+        prompt: "hello",
+        options: { model: "claude-opus-4-7", traceparent },
+      },
+      { traceparent }
+    )
+  })
+
   it("sendPrompt accepts undefined options", async () => {
     callSpy.mockResolvedValueOnce(undefined)
     await sendPrompt("sess-1", "hi")

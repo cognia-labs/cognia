@@ -220,6 +220,40 @@ it.each([false, true])(
   }
 )
 
+it("gives every attempt's send the caller's trace context, and none when there is none", async () => {
+  const seen: Array<SendTurnOptions["trace"]> = []
+  const recording = (script: Parameters<typeof fakeSession>[0]) => {
+    const fake = fakeSession(script)
+    return (base: AgentSessionParams) => {
+      const session = fake.factory(base)
+      return {
+        ...session,
+        send: (prompt: string, opts: SendTurnOptions) => {
+          seen.push(opts.trace)
+          return session.send(prompt, opts)
+        },
+      }
+    }
+  }
+  const trace = { traceId: "4bf92f3577b34da6a3ce929d0e0e4736", rootSpanId: "00f067aa0ba902b7" }
+  await runUnifiedTurn(
+    params(createMemoryFs(), {
+      trace,
+      createSession: recording([
+        { kind: "throw", error: { status: 429, message: "busy" } },
+        { kind: "reply", text: "done" },
+      ]),
+      retry: { maxRetries: 1, baseBackoffMs: 0 },
+    })
+  )
+  expect(seen).toEqual([trace, trace])
+  seen.length = 0
+  await runUnifiedTurn(
+    params(createMemoryFs(), { createSession: recording([{ kind: "reply", text: "done" }]) })
+  )
+  expect(seen).toEqual([undefined])
+})
+
 it.each([
   { persist: false, reason: "persistence-disabled" },
   { sandbox: { enabled: true, tier: "microvm" }, reason: "remote-filesystem" },

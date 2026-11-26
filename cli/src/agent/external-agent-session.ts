@@ -407,6 +407,7 @@ export interface ExternalAgentSessionParams {
     onToolCall?: (event: { name: string; input: unknown; callKey: string }) => void
     onToolResult?: (event: { callKey: string; name: string; ok: boolean; summary?: string }) => void
     onExplicitToolAllowed?: (event: ExplicitToolAllowedEvent) => void
+    hookAgentRef?: string
   }) => Promise<ToolHostBroker>
   /** Project a live broker into `session/new` MCP entries. Injected in tests. */
   buildToolHostServers?: (broker: ToolHostBroker) => AcpMcpServerConfig[]
@@ -927,6 +928,9 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
           toolCallExecutionRunId(sessionId, activeToolScope?.turnId, activeToolScope?.attemptId),
         session,
         attempt: brokerAttempt,
+        // The settings hooks the broker runs read the agent as `agent_ref`,
+        // as the agent's own events do (ADR-0040, D12).
+        hookAgentRef: agentId,
         gate: async (request) => {
           const turnOptions =
             activeTurnOptions ??
@@ -1853,6 +1857,17 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
               },
             },
             workingDirectory: session.cwd,
+            // The caller's span (the RPC host's turn span): the manager's trace
+            // bridge opens this agent's `invoke_agent` span as its child (F06).
+            ...(opts.trace
+              ? {
+                  traceContext: {
+                    sessionId,
+                    traceId: opts.trace.traceId,
+                    parentSpanId: opts.trace.rootSpanId,
+                  },
+                }
+              : {}),
             ...(opts.signal ? { signal: opts.signal } : {}),
             // Always explicit: an omitted budget makes the manager fall back to the
             // agent config's `timeout`, which is the CONNECT budget and would cap

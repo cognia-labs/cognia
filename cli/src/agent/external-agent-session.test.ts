@@ -385,6 +385,33 @@ describe("createExternalAgentSession", () => {
     await session.close()
   })
 
+  it("parents the external agent's span on the turn's trace, and on nothing without one", async () => {
+    const { manager } = fakeManager()
+    const session = createExternalAgentSession({
+      sessionId: "external-traced",
+      disableToolHost: true,
+      config: { ...DEFAULT_RESOLVED_CONFIG, cwd: "/work", agentBackend: "claude-code" },
+      manager,
+      transcriptFs: memoryTranscript().fs,
+    })
+    try {
+      const trace = { traceId: "4bf92f3577b34da6a3ce929d0e0e4736", rootSpanId: "00f067aa0ba902b7" }
+      await session.send("first", { gate: async () => ({ decision: "allow" }), trace })
+      await session.send("second", { gate: async () => ({ decision: "allow" }) })
+      const options = jest
+        .mocked(manager.execute)
+        .mock.calls.map((call) => call[2] as { traceContext?: unknown } | undefined)
+      expect(options[0]?.traceContext).toEqual({
+        sessionId: "external-traced",
+        traceId: trace.traceId,
+        parentSpanId: trace.rootSpanId,
+      })
+      expect(options[1]).not.toHaveProperty("traceContext")
+    } finally {
+      await session.close()
+    }
+  })
+
   it("runs shared prompt and stream hooks around an external turn", async () => {
     const hooks = jest.requireMock("@/lib/plugin/messaging/agent-hook-dispatch")
     const submit = hooks.dispatchUserPromptSubmit.mockResolvedValueOnce({

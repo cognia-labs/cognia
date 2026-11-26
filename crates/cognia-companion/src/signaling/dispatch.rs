@@ -59,6 +59,11 @@ pub struct InboundRpc {
     /// `companion_api::remote_execution`, matching the HTTP path.
     #[serde(default, rename = "idempotencyKey")]
     pub idempotency_key: Option<String>,
+    /// The caller's W3C trace context, the frame's twin of the HTTP
+    /// `traceparent` header. Optional: an older client omits it, and
+    /// `ExecutionRequest::with_traceparent` drops a malformed value.
+    #[serde(default)]
+    pub traceparent: Option<String>,
     #[serde(rename = "protocolVersion")]
     pub protocol_version: u8,
 }
@@ -776,14 +781,7 @@ async fn handle_inbound(
         };
         return send_outbound(peer, &OutboundFrame::Response(frame)).await.map_err(|error| error.to_string());
     }
-    let mut execution_request = ExecutionRequest::new(
-        rpc.method,
-        rpc.params,
-        principal,
-        ExecutionTransport::WebRtc,
-        rpc.idempotency_key,
-    );
-    execution_request.request_id = request_id.clone();
+    let execution_request = rpc_execution_request(rpc, principal);
 
     let outbound = match remote_execution::execute(state, execution_request).await {
         Ok(ExecutionOutcome::Completed { result, .. }) => OutboundFrame::Response(ResponseFrame {
@@ -814,6 +812,22 @@ async fn handle_inbound(
     send_outbound(peer, &outbound)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// The `ExecutionRequest` a DataChannel RPC frame names: the frame's id as the
+/// request id and its trace context as the span parent, like the HTTP adapter.
+fn rpc_execution_request(rpc: InboundRpc, principal: DeviceContext) -> ExecutionRequest {
+    let request_id = rpc.id;
+    let mut execution_request = ExecutionRequest::new(
+        rpc.method,
+        rpc.params,
+        principal,
+        ExecutionTransport::WebRtc,
+        rpc.idempotency_key,
+    )
+    .with_traceparent(rpc.traceparent);
+    execution_request.request_id = request_id;
+    execution_request
 }
 
 const MAX_BINARY_RESOURCE_BYTES: usize = 10 * 1024 * 1024;
@@ -1574,6 +1588,34 @@ mod tests {
     #[test]
     fn the_supported_protocol_version_passes_the_gate() {
         assert!(protocol_version_reject(PROTOCOL_VERSION, "r1").is_none());
+    }
+
+    #[test]
+    fn an_rpc_frame_carries_its_trace_context_into_the_execution_request() {
+        let principal = || DeviceContext {
+            device_id: "dev-1".to_string(),
+            tenant_id: "tnt_alpha".to_string(),
+            scope: "device".to_string(),
+            granted_scopes: Vec::new(),
+            authorization_capabilities: None,
+        };
+        let traced = br#"{"id":"r1","method":"agent_send","params":{},"traceparent":"00-4BF92F3577B34DA6A3CE929D0E0E4736-00F067AA0BA902B7-01","protocolVersion":2}"#;
+        let rpc: InboundRpc = serde_json::from_slice(traced).unwrap();
+        let request = rpc_execution_request(rpc, principal());
+        assert_eq!(request.request_id, "r1");
+        assert_eq!(
+            request.traceparent.as_deref(),
+            Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+        );
+
+        // An older client omits the field; a malformed one is not a parent.
+        for raw in [
+            &br#"{"id":"r2","method":"agent_send","params":{},"protocolVersion":2}"#[..],
+            &br#"{"id":"r3","method":"agent_send","params":{},"traceparent":"garbage","protocolVersion":2}"#[..],
+        ] {
+            let rpc: InboundRpc = serde_json::from_slice(raw).unwrap();
+            assert_eq!(rpc_execution_request(rpc, principal()).traceparent, None);
+        }
     }
 
     #[test]

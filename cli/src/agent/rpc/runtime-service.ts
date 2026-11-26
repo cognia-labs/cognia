@@ -58,6 +58,7 @@ import type { AgentRpcService, AgentRpcServiceContext } from "./server"
 import { AgentRpcHostError } from "./server"
 import { AssetStoreError, createAssetStore, type AssetStore } from "./asset-store"
 import { createTraceBridge, redactSpan, type TraceBridge } from "./trace-bridge"
+import { generateSpanId, generateTraceId } from "@cognia/agent-trace/emitter"
 import {
   AgentDefinitionStoreError,
   createAgentDefinitionStore,
@@ -2174,7 +2175,13 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
       runId: recovery?.runId ?? `run-pending:${session.id}`,
       attemptId: `attempt-pending:${session.id}`,
     }
+    // The ids are minted here so the turn can carry them: `begin` answers with
+    // the span id only, and the sidecar and external agents must nest their
+    // spans under this one rather than each starting a trace (F06).
+    const turnTrace = { traceId: generateTraceId(), rootSpanId: generateSpanId() }
     const traceSpanId = traceBridge.begin({
+      traceId: turnTrace.traceId,
+      spanId: turnTrace.rootSpanId,
       operationName: "invoke_agent",
       providerName: `cognia.agent-rpc`,
       surface: "agent-rpc",
@@ -2242,6 +2249,8 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
               }
             : {}),
           signal: controller.signal,
+          // A closed bridge opened no span: nothing for the turn to nest under.
+          ...(traceSpanId === turnTrace.rootSpanId ? { trace: turnTrace } : {}),
           handleSignals: false,
           subscribePluginTools: async () => {
             await subscribeExecutors(session)

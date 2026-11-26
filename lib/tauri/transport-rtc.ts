@@ -129,6 +129,12 @@ export interface RtcMessage {
   method: string
   params?: Record<string, unknown>
   idempotencyKey?: string
+  /**
+   * W3C trace context of the caller's span. Optional on the wire: a Host that
+   * predates it ignores the field, and one that reads it parents its
+   * `companion.rpc.execute` span on it exactly as the HTTP header does.
+   */
+  traceparent?: string
   protocolVersion: 2
 }
 
@@ -230,6 +236,8 @@ export interface RtcCallOptions {
   controlKind?: RtcControlKind
   idempotencyKey?: string
   deadlineAt?: number
+  /** Already shape-checked by the caller (`traceparentHeaderValue`). */
+  traceparent?: string
 }
 
 export interface RtcResponseOk {
@@ -1287,6 +1295,7 @@ export class TransportRtc {
       params,
       ...(options.controlKind ? { kind: options.controlKind } : {}),
       idempotencyKey: options.idempotencyKey,
+      ...(options.traceparent ? { traceparent: options.traceparent } : {}),
       protocolVersion: 2,
     }
     return new Promise<T>((resolve, reject) => {

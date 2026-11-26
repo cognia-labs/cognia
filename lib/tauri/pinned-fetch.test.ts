@@ -10,6 +10,7 @@ import {
   NativePinningUnavailableError,
   nativeSpkiPinningAttested,
   pinnedFetch,
+  sendsWithoutCorsPreflight,
   usesNativePinnedRoute,
 } from "./pinned-fetch"
 
@@ -400,6 +401,33 @@ describe("pinnedFetch", () => {
 
     const r = await pinnedFetch("https://192.168.1.42:7890/x", { serverFingerprint: "abc" })
     expect(await r.json()).toEqual({ kind: "object" })
+  })
+
+  it("lets a custom header ride only where no CORS preflight can refuse it", () => {
+    const scope = globalThis as unknown as { location?: { origin: string } }
+    const originalLocation = scope.location
+    try {
+      // No document (Node): nothing says the call is same-origin.
+      delete scope.location
+      expect(sendsWithoutCorsPreflight("https://host.example:7443/api/rpc/agent_send")).toBe(false)
+      // A browser calling its own origin is never preflighted; another origin
+      // would preflight `traceparent` against a Host that may not allow it.
+      scope.location = { origin: "https://host.example:7443" }
+      expect(sendsWithoutCorsPreflight("https://host.example:7443/api/rpc/agent_send")).toBe(true)
+      expect(sendsWithoutCorsPreflight("https://other.example/api/rpc/agent_send")).toBe(false)
+      expect(sendsWithoutCorsPreflight("not a url")).toBe(false)
+      scope.location = { origin: "null" }
+      expect(sendsWithoutCorsPreflight("https://host.example:7443/api/rpc/agent_send")).toBe(false)
+      ;(globalThis as unknown as { Capacitor?: unknown }).Capacitor = {
+        isNativePlatform: () => true,
+        Plugins: { CapacitorHttp: { request: jest.fn() } },
+      }
+      // The native stack has no CORS at all.
+      expect(sendsWithoutCorsPreflight("https://other.example/api/rpc/agent_send")).toBe(true)
+    } finally {
+      if (originalLocation === undefined) delete scope.location
+      else scope.location = originalLocation
+    }
   })
 
   it("falls back to global fetch when Capacitor reports non-native platform", async () => {

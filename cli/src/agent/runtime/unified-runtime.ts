@@ -116,6 +116,12 @@ export interface UnifiedTurnParams {
   includeDiagnostics?: boolean
 
   signal?: AbortSignal
+  /**
+   * The span this turn runs under — the RPC host's `invoke_agent` server span.
+   * Every attempt's send carries it, so the sidecar and an external agent nest
+   * their spans under the turn rather than starting traces of their own.
+   */
+  trace?: import("@/types/agent-trace/trace-context").TraceContext
   /** Wall-clock deadline for the turn (`--timeout`). */
   timeoutMs?: number
   /** Stalled-stream deadline (`--idle-timeout`). */
@@ -495,6 +501,7 @@ export async function runUnifiedTurn(params: UnifiedTurnParams): Promise<Unified
       }
       try {
         const captured = await session.send(params.prompt, {
+          ...(params.trace ? { trace: params.trace } : {}),
           ...(params.workerToolAdmission !== undefined
             ? { workerToolAdmission: params.workerToolAdmission }
             : {}),

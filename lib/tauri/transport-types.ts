@@ -15,6 +15,27 @@ export interface TransportCallOptions {
    * across retries and channel fallback so the host can deduplicate writes.
    */
   idempotencyKey?: string
+  /**
+   * W3C `traceparent` of the caller's span. A remote transport hands it to the
+   * Host, which parents its `companion.rpc.execute` span on it (the Host
+   * validates the value; a malformed one is dropped there). The WebRTC/relay
+   * frame always carries it; HTTPS sends the header only where the browser will
+   * not preflight it, because a Host that predates the header in its CORS
+   * allowlist would refuse every cross-origin call. A local transport has no
+   * process hop and ignores it.
+   */
+  traceparent?: string
+}
+
+/**
+ * Whether `value` has the W3C version-00 `traceparent` shape (2-32-16-2 hex),
+ * which is also what makes it a safe header value. Version and all-zero ids are
+ * the Host's `validate_traceparent` to judge.
+ */
+export function traceparentHeaderValue(value: string | undefined): string | undefined {
+  if (typeof value !== "string") return undefined
+  const trimmed = value.trim()
+  return /^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/i.test(trimmed) ? trimmed : undefined
 }
 
 /** Keep command deadlines identical across HTTPS, WebRTC and encrypted relay. */

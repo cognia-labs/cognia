@@ -195,8 +195,93 @@ fn retryable(status: StatusCode) -> bool {
     matches!(status.as_u16(), 429 | 503)
 }
 
+tokio::task_local! {
+    /// The `trace_id` every contract `ErrorResponse` built while serving one Run
+    /// API request carries. Set by [`request_trace_scope`] for the request's
+    /// whole handling, the gateway's own refusals included.
+    static REQUEST_TRACE_ID: String;
+}
+
+/// The trace id a Run API request's errors name (F06). A fresh UUID per error
+/// named nothing any record holds, so the id a caller got back could not find
+/// anything. In order:
+///
+/// 1. the run the path names (`/v1/runs/{run_id}/…`): the key the brain's
+///    `RunSnapshot.trace_id` and `RunSnapshot.error.trace_id` already carry,
+///    so an error about a run and the run's own snapshot agree;
+/// 2. the caller's own W3C trace, when it sent a `traceparent`: a refusal that
+///    names no run is filed under the trace the caller's spans are already in;
+/// 3. a fresh id, when the request names neither.
+pub fn request_trace_id(headers: &HeaderMap, path: &str) -> String {
+    path_run_id(path)
+        .or_else(|| traceparent_trace_id(headers))
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+}
+
+/// The 32-hex trace id of a well-formed version-00 `traceparent` header,
+/// lowercased. Checked here rather than through `cognia-observability`'s
+/// `validate_traceparent`, which sits behind that crate's OpenTelemetry
+/// (`tracing-host`) feature this gateway does not link.
+fn traceparent_trace_id(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get("traceparent")?.to_str().ok()?.trim();
+    let mut parts = value.split('-');
+    let (version, trace_id, parent_id, flags) =
+        (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    let hex = |part: &str, len: usize| {
+        part.len() == len && part.bytes().all(|byte| byte.is_ascii_hexdigit())
+    };
+    let zero = |part: &str| part.bytes().all(|byte| byte == b'0');
+    (parts.next().is_none()
+        && version == "00"
+        && hex(trace_id, 32)
+        && hex(parent_id, 16)
+        && hex(flags, 2)
+        && !zero(trace_id)
+        && !zero(parent_id))
+    .then(|| trace_id.to_ascii_lowercase())
+}
+
+/// The run id a `/v1/runs/{run_id}[/…]` path names, when it is a UUID (the
+/// contract's `run_id` format). Anything else is not a run anyone can find.
+fn path_run_id(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/v1/runs/")?;
+    let segment = rest.split('/').next()?;
+    uuid::Uuid::parse_str(segment)
+        .ok()
+        .map(|run_id| run_id.to_string())
+}
+
+/// The trace id of the Run API request being served, or a fresh one outside
+/// any (a stream frame built after the handler returned, a test).
+fn current_trace_id() -> String {
+    REQUEST_TRACE_ID
+        .try_with(Clone::clone)
+        .unwrap_or_else(|_| uuid::Uuid::new_v4().to_string())
+}
+
+/// Build with `trace_id` as the `trace_id` of every contract error `build`
+/// makes: for errors about a known run built outside a Run API path's scope
+/// (a `cognia/*` compat call), or after it ended (a stream frame polled once
+/// the handler returned).
+pub fn in_request_trace<R>(trace_id: String, build: impl FnOnce() -> R) -> R {
+    REQUEST_TRACE_ID.sync_scope(trace_id, build)
+}
+
+/// Mounted outermost on the gateway: a Run API request is served inside the
+/// scope that names its [`request_trace_id`], so every refusal it gets — the
+/// key check, the rate limit, the body limit, the brain's own — names the same
+/// trace. A pass-through for every other path.
+pub async fn request_trace_scope(request: axum::extract::Request, next: Next) -> Response {
+    if !is_run_surface_path(request.uri().path()) {
+        return next.run(request).await;
+    }
+    let trace_id = request_trace_id(request.headers(), request.uri().path());
+    REQUEST_TRACE_ID.scope(trace_id, next.run(request)).await
+}
+
 /// The contract's `ErrorResponse`. `details` is always an object; anything
-/// else the brain sent is kept under `value` rather than dropped.
+/// else the brain sent is kept under `value` rather than dropped. Its
+/// `trace_id` is the request's ([`request_trace_id`]).
 pub fn error_body(status: StatusCode, code: &str, message: &str, details: Option<Value>) -> Value {
     let details = match details {
         Some(Value::Object(map)) => Value::Object(map),
@@ -209,7 +294,7 @@ pub fn error_body(status: StatusCode, code: &str, message: &str, details: Option
             "message": message,
             "retryable": retryable(status),
             "details": details,
-            "trace_id": uuid::Uuid::new_v4().to_string(),
+            "trace_id": current_trace_id(),
         }
     })
 }
@@ -1154,6 +1239,84 @@ mod tests {
         assert!(body["error"]["details"].is_object());
         assert!(!body["error"]["trace_id"].as_str().unwrap_or("").is_empty());
         assert_eq!(body.as_object().map(|o| o.len()), Some(1));
+    }
+
+    #[test]
+    fn a_request_trace_id_names_the_run_then_the_callers_trace() {
+        let run = "11111111-1111-4111-8111-111111111111";
+        let mut traced = HeaderMap::new();
+        traced.insert(
+            "traceparent",
+            HeaderValue::from_static("00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01"),
+        );
+        // An error about a run names the run, as its snapshot's `trace_id` does.
+        assert_eq!(request_trace_id(&traced, &format!("/v1/runs/{run}/cancel")), run);
+        assert_eq!(request_trace_id(&HeaderMap::new(), &format!("/v1/runs/{run}")), run);
+        // No run named: the caller's own trace, lowercased.
+        assert_eq!(
+            request_trace_id(&traced, "/v1/runs"),
+            "4bf92f3577b34da6a3ce929d0e0e4736"
+        );
+        // A path segment that is no run id and a malformed or all-zero parent
+        // are not keys anything holds: a fresh id.
+        for value in [
+            "garbage",
+            "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-ff",
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert("traceparent", HeaderValue::from_str(value).unwrap());
+            let id = request_trace_id(&headers, "/v1/runs/not-a-run/cancel");
+            assert!(uuid::Uuid::parse_str(&id).is_ok(), "{value:?} gave {id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn every_refusal_of_one_request_names_its_trace() {
+        let bridge = RecordingBrainBridge::new();
+        let actor = actor_with(&[scope::CREATE, scope::READ, scope::ARTIFACTS_READ]);
+        let (router, _) = app(bridge, actor, false);
+        let router = router
+            .layer(axum::middleware::from_fn(contract_error_envelope))
+            .layer(axum::middleware::from_fn(request_trace_scope));
+        let run = "22222222-2222-4222-8222-222222222222";
+
+        // A route refusal (the surface is off) about a named run.
+        let response = router.clone().oneshot(get_req(&format!("/v1/runs/{run}"))).await.unwrap();
+        assert_eq!(body_json(response).await["error"]["trace_id"], run);
+
+        // The caller's trace, for a refusal that names no run.
+        let mut create = post_json("/v1/runs", "{}");
+        create.headers_mut().insert(
+            "traceparent",
+            HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
+        );
+        let response = router.clone().oneshot(create).await.unwrap();
+        assert_eq!(
+            body_json(response).await["error"]["trace_id"],
+            "4bf92f3577b34da6a3ce929d0e0e4736"
+        );
+
+        // A body the envelope rebuilt (no route) keeps the request's trace too.
+        let response = router
+            .oneshot(get_req(&format!("/v1/runs/{run}/no-such-route")))
+            .await
+            .unwrap();
+        assert_eq!(body_json(response).await["error"]["trace_id"], run);
+    }
+
+    #[test]
+    fn an_error_built_for_a_known_run_names_it_outside_any_request() {
+        let run = "33333333-3333-4333-8333-333333333333".to_string();
+        let body = in_request_trace(run.clone(), || {
+            error_body(StatusCode::GATEWAY_TIMEOUT, "RUN_STILL_RUNNING", "m", None)
+        });
+        assert_eq!(body["error"]["trace_id"], run.as_str());
+        // Outside any scope: a fresh id, never an earlier request's.
+        let fresh = error_body(StatusCode::CONFLICT, "X", "m", None);
+        assert_ne!(fresh["error"]["trace_id"], run.as_str());
     }
 
     #[tokio::test]

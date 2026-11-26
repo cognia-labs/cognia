@@ -44,7 +44,8 @@ use serde_json::{json, Value};
 use crate::brain_bridge::{command, BrainBridgeError};
 use crate::runs::{
     accepted_response, bridge_error, bridge_failure, error_body, error_response, missing_scope,
-    scope, unreadable_answer, RunActor, RunsState, MAX_COMPAT_WAITERS, RUN_ID_HEADER,
+    in_request_trace, scope, unreadable_answer, RunActor, RunsState, MAX_COMPAT_WAITERS,
+    RUN_ID_HEADER,
     SSE_KEEPALIVE_INTERVAL,
 };
 
@@ -424,10 +425,13 @@ pub async fn serve_chat(
         return unreadable_answer("a chat completion");
     };
 
+    // From here every error is about this run: it names the run as its
+    // `trace_id`, as the brain's own snapshot of the run does (F06).
     if !stream {
         // Held until the answer (or the refusal) is built, then released.
         let _waiter = waiter;
-        let response = match wait_for_answer(runs, actor, &run_id, &model, budget).await {
+        let outcome = wait_for_answer(runs, actor, &run_id, &model, budget).await;
+        let response = in_request_trace(run_id.clone(), || match outcome {
             Outcome::Answer(answer) => {
                 on_usage(answer_tokens(&answer));
                 Json(answer).into_response()
@@ -439,7 +443,7 @@ pub async fn serve_chat(
                 let (status, code, message, details) = still_running(&run_id);
                 error_response(status, code, &message, Some(details))
             }
-        };
+        });
         return with_run_id(response, &run_id);
     }
 
@@ -453,9 +457,9 @@ pub async fn serve_chat(
         // The slot travels with the stream: released once the answer is
         // produced, or when the caller drops the stream mid-wait.
         let _waiter = waiter;
-        let frames: Vec<Event> = match wait_for_answer(&runs, &actor, &waiting_run, &model, budget)
-            .await
-        {
+        let outcome = wait_for_answer(&runs, &actor, &waiting_run, &model, budget).await;
+        // Polled after `serve_chat` returned: the run is named explicitly.
+        let frames: Vec<Event> = in_request_trace(waiting_run.clone(), || match outcome {
             Outcome::Answer(response) => {
                 on_usage(answer_tokens(&response));
                 completion_chunks(&response)
@@ -471,7 +475,7 @@ pub async fn serve_chat(
                 vec![Event::default()
                     .data(error_body(status, code, &message, Some(details)).to_string())]
             }
-        };
+        });
         futures_util::stream::iter(
             frames
                 .into_iter()

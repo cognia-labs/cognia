@@ -707,13 +707,23 @@ async function dispatchPrompt(
   }
   delivery?.onDispatch?.()
   try {
-    await pinned.transport.call("agent_send", {
+    const sendArgs = {
       sessionId,
       prompt,
       options: wireOptions,
       ...(delivery?.commandId ? { commandId: delivery.commandId } : {}),
       ...(messageId ? { messageId } : {}),
-    })
+    }
+    // The turn's own trace context, so a remote Host's RPC span nests under
+    // the turn root instead of opening a trace of its own (F06). A local
+    // transport has no hop and ignores it.
+    if (wireOptions?.traceparent) {
+      await pinned.transport.call("agent_send", sendArgs, {
+        traceparent: wireOptions.traceparent,
+      })
+    } else {
+      await pinned.transport.call("agent_send", sendArgs)
+    }
   } catch (error) {
     settleOwn()
     // A failed ACK may still have delivered the request: no stop proof.

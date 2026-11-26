@@ -1,5 +1,21 @@
 import { WebStubTransport } from "./transport-web"
-import { transportCommandTimeoutMs, type Transport } from "./transport-types"
+import {
+  traceparentHeaderValue,
+  transportCommandTimeoutMs,
+  type Transport,
+} from "./transport-types"
+
+it("carries only a W3C-shaped traceparent, which is also a safe header value", () => {
+  const valid = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+  expect(traceparentHeaderValue(` ${valid} `)).toBe(valid)
+  expect(traceparentHeaderValue(undefined)).toBeUndefined()
+  expect(traceparentHeaderValue("")).toBeUndefined()
+  // A CR/LF would make `fetch` throw on the header and fail the whole call.
+  expect(traceparentHeaderValue(`${valid}\r\nx-injected: 1`)).toBeUndefined()
+  expect(
+    traceparentHeaderValue("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7")
+  ).toBeUndefined()
+})
 
 it("extends code-server startup without changing other command deadlines", () => {
   expect(transportCommandTimeoutMs("codeserver_ensure")).toBe(300_000)
