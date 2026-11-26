@@ -105,12 +105,22 @@ const ARTIFACT_LANGUAGES: readonly ArtifactLanguage[] = [
   "latex",
 ]
 
+/**
+ * What an `html` or `react` artifact may use to keep data (ADR-0261 §4). The
+ * frame has no network and no browser storage of its own; the shell installs
+ * `cognia.storage` and a `localStorage` over the same data. Limits are the
+ * protocol's (`lib/artifacts/runtime/storage-protocol.ts`).
+ */
+export const ARTIFACT_STORAGE_GUIDANCE =
+  "An `html` or `react` artifact runs sandboxed with no network. To keep data between runs, use `await cognia.storage.get(key)`, `set(key, jsonValue)`, `delete(key)` and `keys()`; `localStorage` also works and reads the same data. Limits: 1 MiB in total, 64 KiB per value, keys up to 128 bytes. `indexedDB`, cookies and `fetch` are unavailable."
+
 export function buildArtifactManifestEntries(): ModuleToolEntry[] {
   return [
     {
       name: ARTIFACT_CREATE_TOOL_NAME,
       description:
-        "Create an artifact and open it in the user's artifact dock. Prefer this over a fenced code block whenever the content is a deliverable the user will keep, re-read or export — a chart, a diagram, a page, a document. Load the `chart-design` skill before emitting a chart.",
+        "Create an artifact and open it in the user's artifact dock. Prefer this over a fenced code block whenever the content is a deliverable the user will keep, re-read or export — a chart, a diagram, a page, a document. Load the `chart-design` skill before emitting a chart. " +
+        ARTIFACT_STORAGE_GUIDANCE,
       jsonSchema: {
         type: "object",
         additionalProperties: false,
@@ -131,7 +141,7 @@ export function buildArtifactManifestEntries(): ModuleToolEntry[] {
     {
       name: ARTIFACT_UPDATE_TOOL_NAME,
       description:
-        "Revise an existing artifact. When the user has review-before-apply on (the default), the revision is staged as a diff for them to accept per hunk rather than overwriting.",
+        "Revise an existing artifact. When the user has review-before-apply on (the default), the revision is staged as a diff for them to accept per hunk rather than overwriting. If the artifact saves data, keep reading the keys and value shapes it already writes: an artifact installed as an Artifact App keeps its saved data across revisions.",
       jsonSchema: {
         type: "object",
         additionalProperties: false,

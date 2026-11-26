@@ -3,9 +3,11 @@
   "reactVersion": "19.3.1",
   "babelVersion": "8.1.1",
   "shellSources": {
-    "lib/artifacts/runtime/artifact-shell-entry.ts": "565c1b515b973f11bea8de7581af423ec9576b6656619f966e4534605684f9ef",
+    "lib/artifacts/runtime/artifact-shell-entry.ts": "8d3b5e72bd08908178bcd8e46ebff67aae5c1a0834c444c2856e3bac830361ab",
+    "lib/artifacts/runtime/artifact-storage-shim.ts": "32991b73de5a77269d8f7f7b611372b5e26b0a8b444025325f7c62d7713423e2",
     "lib/artifacts/runtime/artifact-tab-bootstrap.ts": "399a66460704a6d7746777f2683a19acaa50b4a744967e03d01203266d2fddb9",
     "lib/artifacts/runtime/element-pick.ts": "f7442e19c10515355a2498d5498bcc08e353b05192e707b9720e5e32187d58b4",
+    "lib/artifacts/runtime/storage-protocol.ts": "a95473755e1c1ae7918b4214f69710d9593e1124b06cd0990f0b07c49638d091",
     "scripts/build/build-artifact-runtime.mjs": "3a668284a398296f5cd9d4f10516648f6c1f526b778ca850a75f4442441e1fa1"
   },
   "files": {
@@ -18,8 +20,8 @@
       "sha256": "171f17f31ca0ac82860a149427d3359d09395998ed5451b300921b31bb1f184c"
     },
     "artifact-shell.js": {
-      "bytes": 15178,
-      "sha256": "77600157c0c1d2af86bf6b20717f39ec9aeb1569c29c205d022b68c198b32248"
+      "bytes": 22864,
+      "sha256": "b0993e57c69a2c118af3dc7b070c8d96c39fce8e44ebc6d9e33097fcf20cea3c"
     },
     "artifact-tab-bootstrap.js": {
       "bytes": 586,

@@ -517,36 +517,92 @@ export interface VectorHookEvents {
 // =============================================================================
 
 /**
+ * Which run, and which attempt at it, a workflow hook event belongs to
+ * (ADR-0040, 2026-11-24 amendment, F32): every run-scoped callback receives it
+ * last, so a plugin can tell two runs of one workflow apart and drop what it
+ * already handled.
+ */
+export interface WorkflowHookRun {
+  /** The run, stable across every attempt at it. */
+  runId: string
+  /**
+   * How many times an executor has taken the run: 1 when it is admitted, one
+   * more each time a resume enters it again.
+   */
+  attempt: number
+  /**
+   * `native` for work this attempt did; `replay` for a step a resume restored
+   * from the run's record instead of running it again.
+   */
+  source: "native" | "replay"
+  /**
+   * How the run ended, on `onWorkflowComplete` only. `cancelled` runs report
+   * `success: false` and no result.
+   */
+  outcome?: "succeeded" | "failed" | "cancelled"
+}
+
+/**
  * Workflow integration hook events
  */
 export interface WorkflowHookEvents {
-  /** Called when a workflow starts */
-  onWorkflowStart?: (workflowId: string, name: string) => void
+  /**
+   * Called once an executor has admitted a run (it holds the run and the run
+   * is not already finished), before any step executes. A run refused at
+   * validation also reports it, followed by `onWorkflowError`.
+   */
+  onWorkflowStart?: (workflowId: string, name: string, run: WorkflowHookRun) => void
 
   /** Called when a workflow step completes */
-  onWorkflowStepComplete?: (workflowId: string, stepIndex: number, result: unknown) => void
+  onWorkflowStepComplete?: (
+    workflowId: string,
+    stepIndex: number,
+    result: unknown,
+    run: WorkflowHookRun
+  ) => void
 
-  /** Called when a workflow completes */
-  onWorkflowComplete?: (workflowId: string, success: boolean, result?: unknown) => void
+  /**
+   * Called once when a run ends, however it ends: `run.outcome` says whether
+   * it succeeded, failed or was cancelled. A run another executor finished
+   * reports nothing here.
+   */
+  onWorkflowComplete?: (
+    workflowId: string,
+    success: boolean,
+    result: unknown,
+    run: WorkflowHookRun
+  ) => void
 
   /** Called when a workflow errors */
-  onWorkflowError?: (workflowId: string, error: Error) => void
+  onWorkflowError?: (workflowId: string, error: Error, run: WorkflowHookRun) => void
 
   /** Called immediately before a node executor runs (per-node; may interleave
-   * under concurrency — correlate by `nodeId`). */
-  onWorkflowNodeStart?: (workflowId: string, nodeId: string, nodeType: string) => void
+   * under concurrency — correlate by `nodeId`). A step a resume restores
+   * reports `run.source: "replay"`. */
+  onWorkflowNodeStart?: (
+    workflowId: string,
+    nodeId: string,
+    nodeType: string,
+    run: WorkflowHookRun
+  ) => void
 
   /** Called after a node executor produces output. */
   onWorkflowNodeComplete?: (
     workflowId: string,
     nodeId: string,
     nodeType: string,
-    output: unknown
+    output: unknown,
+    run: WorkflowHookRun
   ) => void
 
   /** Called when a single node's executor throws (distinct from the run-level
    * `onWorkflowError`). */
-  onWorkflowNodeError?: (workflowId: string, nodeId: string, error: Error) => void
+  onWorkflowNodeError?: (
+    workflowId: string,
+    nodeId: string,
+    error: Error,
+    run: WorkflowHookRun
+  ) => void
 
   /** Called when a trigger fires for a workflow (cron / webhook / connector /
    * chat / plugin), before the run is scheduled. */

@@ -34,12 +34,21 @@ import {
   DIAGRAM_DESIGN_THEME_KEYS,
   renderHTML,
   renderSVG,
-  getInteractiveHtmlShellHtml,
-  getReactShellHtml,
   escapeHtml,
 } from "@/lib/artifacts"
 import type { ArtifactFrameRuntime } from "@/lib/artifacts/preview-utils"
 import { compileInteractiveHtml } from "@/lib/artifacts/interactive-html"
+import {
+  SHELL_READY_TIMEOUT_MS,
+  buildScriptedFrameDocument,
+  buildScriptedFramePush,
+} from "@/lib/artifacts/runtime/scripted-frame"
+import {
+  attachArtifactStorage,
+  createMemoryArtifactStorage,
+  type AttachedArtifactStorage,
+} from "@/lib/artifacts/runtime/storage-host"
+import type { StorageEntry } from "@/lib/artifacts/runtime/storage-protocol"
 import {
   grantInteractiveHtml,
   isInteractiveHtmlGranted,
@@ -97,6 +106,13 @@ export interface ArtifactPreviewProps {
   pickable?: boolean
   /** Forwarded to the built-in renderers; see `ArtifactRenderDensity`. */
   density?: ArtifactRenderDensity
+  /**
+   * What a scripted frame's storage starts from (ADR-0261 §4). A preview's
+   * storage lives in memory and starts empty on every fresh frame; the
+   * Artifact App publish confirmation passes a copy of the installed app's
+   * data here so the new content can be tried on it. Nothing is written back.
+   */
+  storageSeed?: readonly StorageEntry[]
 }
 
 /**
@@ -161,7 +177,6 @@ class PreviewErrorBoundary extends Component<PreviewErrorBoundaryProps, PreviewE
  * runtime failure. Generous enough for a cold parse of the React bundle, far
  * short of the 15 seconds the CDN watchdog it replaces used to burn.
  */
-const SHELL_READY_TIMEOUT_MS = 8000
 
 function PreviewLoading({ message }: { message?: string }) {
   return (
@@ -211,9 +226,26 @@ export function ArtifactPreview({
   className,
   pickable,
   density = "default",
+  storageSeed,
 }: ArtifactPreviewProps) {
   const t = useTranslations("artifactPreview")
   const iframeRef = useRef<HTMLIFrameElement>(null)
+  /**
+   * The scripted frame's storage. In memory, one per frame document: a fresh
+   * frame (new content shape, Retry, refresh) starts from `storageSeed` again.
+   */
+  const storageRef = useRef<AttachedArtifactStorage | null>(null)
+  const storageSeedRef = useRef(storageSeed)
+  useEffect(() => {
+    storageSeedRef.current = storageSeed
+  }, [storageSeed])
+  useEffect(
+    () => () => {
+      storageRef.current?.dispose()
+      storageRef.current = null
+    },
+    []
+  )
   // Mirrors `error` for the capturer, which is a long-lived closure and would
   // otherwise read a stale value from the render it was created in. Written by
   // `setError` below, so the two can never disagree.
@@ -661,19 +693,15 @@ export function ArtifactPreview({
     const isCurrent = () =>
       revision === scriptedRevisionRef.current && target === iframeRef.current?.contentWindow
     try {
-      if (frameMode === "react") {
-        const { transformArtifactJsx } = await import("@/lib/artifacts/react-runtime-loader")
-        const { code, isModule } = await transformArtifactJsx(artifact.content)
-        if (!isCurrent()) return
-        target.postMessage({ type: "render-component", code, isModule, revision }, "*")
-        return
-      }
-      if (frameMode === "interactive") {
-        target.postMessage(
-          { type: "run-scripts", scripts: interactiveProgramRef.current?.scripts ?? [], revision },
-          "*"
-        )
-      }
+      if (frameMode !== "react" && frameMode !== "interactive") return
+      const message = await buildScriptedFramePush(
+        frameMode,
+        artifact.content,
+        interactiveProgramRef.current?.scripts ?? [],
+        revision
+      )
+      if (!isCurrent()) return
+      target.postMessage(message, "*")
     } catch (err) {
       if (!isCurrent()) return
       failedScriptedRevisionRef.current = revision
@@ -757,7 +785,11 @@ export function ArtifactPreview({
               break
             }
             shellReadyRef.current = false
-            iframe.srcdoc = getReactShellHtml(frameRuntime)
+            iframe.srcdoc = buildScriptedFrameDocument(
+              "react",
+              artifact.content,
+              frameRuntime
+            ).srcdoc
             break
           }
           case "interactive": {
@@ -765,10 +797,12 @@ export function ArtifactPreview({
             // The markup itself changed, so the document is rebuilt; the
             // scripts follow over postMessage once the shell reports ready.
             shellReadyRef.current = false
-            iframe.srcdoc = getInteractiveHtmlShellHtml(
-              interactiveProgramRef.current.html,
-              frameRuntime
-            )
+            iframe.srcdoc = buildScriptedFrameDocument(
+              "interactive",
+              artifact.content,
+              frameRuntime,
+              interactiveProgramRef.current
+            ).srcdoc
             break
           }
           default: {
@@ -888,6 +922,14 @@ export function ArtifactPreview({
           { targetOrigin: "*" }
         )
         syncParentContext()
+        // Storage before code: the artifact may touch `localStorage` in its
+        // very first statement. A ready shell is a new document, so it gets
+        // a new store; the old port died with the old document.
+        storageRef.current?.dispose()
+        const store = createMemoryArtifactStorage(storageSeedRef.current)
+        storageRef.current = event.source
+          ? attachArtifactStorage(event.source as Window, store.snapshot(), store)
+          : null
         void pushScriptedContent()
         return
       }

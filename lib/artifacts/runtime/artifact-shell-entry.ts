@@ -34,6 +34,11 @@
  * imported relatively so esbuild inlines the same module into this bundle.
  */
 import { PICKER_NODE_ATTRIBUTE, installElementPicker } from "./element-pick"
+import {
+  installArtifactStorage,
+  readStorageInitEntries,
+  type ArtifactStorageScope,
+} from "./artifact-storage-shim"
 import type { ComponentType, ReactNode } from "react"
 
 /** Strings the host hands the frame; the frame never hard-codes user-facing text. */
@@ -57,6 +62,12 @@ export type ArtifactShellInboundMessage =
   | { type: "artifact-preview-parent-context"; themeVariables?: Record<string, string> }
   | { type: "capture-snapshot"; requestId: string }
   | { type: "artifact-set-select-mode"; on: boolean; originLabel?: string }
+  /**
+   * The frame's storage (ADR-0261 §4): its starting data, with the dedicated
+   * `MessagePort` in `event.ports[0]`. Sent after `artifact-shell-ready` and
+   * before any code, once per document.
+   */
+  | { type: "artifact-storage-init"; entries: unknown }
 
 interface ArtifactRoot {
   render(node: unknown): void
@@ -244,6 +255,8 @@ export function installArtifactShellRuntime(scope: ArtifactShellScope): () => vo
   let activeRun: Run = { failed: false, ready: false }
   /** The armed picker's disposer, or null when select mode is off. */
   let disposePicker: (() => void) | null = null
+  /** The installed storage's teardown; storage is installed once per document. */
+  let disposeStorage: (() => void) | null = null
   const objectUrls: string[] = []
   const scriptRuns = new Map<string, Run>()
   const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -416,6 +429,19 @@ export function installArtifactShellRuntime(scope: ArtifactShellScope): () => vo
     const data = event.data as ArtifactShellInboundMessage | undefined
     if (!data || typeof data !== "object") return
     try {
+      if (data.type === "artifact-storage-init") {
+        // Only the host may hand out storage, and only once: a second init, or
+        // one the artifact posted to itself, must not swap the port.
+        if (disposeStorage || event.source !== scope.parent) return
+        const port = event.ports?.[0]
+        if (!port) return
+        disposeStorage = installArtifactStorage(
+          scope as unknown as ArtifactStorageScope,
+          port,
+          readStorageInitEntries(data.entries)
+        )
+        return
+      }
       if (data.type === "artifact-shell-config") {
         messages = { ...DEFAULT_MESSAGES, ...data.messages }
         return
@@ -519,6 +545,8 @@ export function installArtifactShellRuntime(scope: ArtifactShellScope): () => vo
     scope.removeEventListener("unhandledrejection", onUnhandledRejection)
     disposePicker?.()
     disposePicker = null
+    disposeStorage?.()
+    disposeStorage = null
     for (const url of objectUrls.splice(0)) {
       try {
         scope.URL.revokeObjectURL(url)

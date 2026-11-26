@@ -783,3 +783,65 @@ describe("capture-snapshot", () => {
     dispose()
   })
 })
+
+describe("artifact-storage-init", () => {
+  const scopeWith = (inbox: { listener?: (e: MessageEvent) => void }) => {
+    const parent = { postMessage: () => undefined }
+    const scope = {
+      document,
+      parent,
+      addEventListener: (_t: "message", h: (event: MessageEvent) => void) => {
+        if (_t === "message") inbox.listener = h
+      },
+      removeEventListener: () => undefined,
+      URL: { createObjectURL: () => "blob:x", revokeObjectURL: () => undefined },
+      Blob,
+      console,
+      DOMException,
+      setTimeout,
+      clearTimeout,
+    } as unknown as ArtifactShellScope & { localStorage?: Storage; cognia?: unknown }
+    return { scope, parent }
+  }
+
+  it("installs storage from the host's first init, before any code runs", () => {
+    const inbox: { listener?: (e: MessageEvent) => void } = {}
+    const { scope, parent } = scopeWith(inbox)
+    const dispose = installArtifactShellRuntime(scope)
+    const channel = new MessageChannel()
+    inbox.listener?.({
+      data: { type: "artifact-storage-init", entries: [["todos", "[1]"]] },
+      source: parent,
+      ports: [channel.port2],
+    } as unknown as MessageEvent)
+    expect(scope.localStorage?.getItem("todos")).toBe("[1]")
+    expect(scope.cognia).toBeDefined()
+
+    // A second init — say, one the artifact posted to itself — is ignored.
+    const other = new MessageChannel()
+    inbox.listener?.({
+      data: { type: "artifact-storage-init", entries: [["todos", "hijacked"]] },
+      source: parent,
+      ports: [other.port2],
+    } as unknown as MessageEvent)
+    expect(scope.localStorage?.getItem("todos")).toBe("[1]")
+    dispose()
+    channel.port1.close()
+    other.port1.close()
+  })
+
+  it("ignores an init that did not come from the host", () => {
+    const inbox: { listener?: (e: MessageEvent) => void } = {}
+    const { scope } = scopeWith(inbox)
+    const dispose = installArtifactShellRuntime(scope)
+    const channel = new MessageChannel()
+    inbox.listener?.({
+      data: { type: "artifact-storage-init", entries: [] },
+      source: {},
+      ports: [channel.port2],
+    } as unknown as MessageEvent)
+    expect(scope.cognia).toBeUndefined()
+    dispose()
+    channel.port1.close()
+  })
+})

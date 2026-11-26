@@ -731,6 +731,33 @@ describe("ArtifactPreview", () => {
       )
     })
 
+    it("hands the frame its storage before any of its code (ADR-0261 §4)", async () => {
+      mockSettings.artifacts = { interactiveHtml: true }
+      const seed = [["todos", ["a"]]] as const
+      const { container } = render(<ArtifactPreview artifact={scripted()} storageSeed={seed} />)
+      fireEvent.click(screen.getByTestId("artifact-interactive-run"))
+      const iframe = container.querySelector("iframe") as HTMLIFrameElement
+      await waitFor(() => expect(iframe.srcdoc).toContain("artifact-shell.js"))
+      const post = jest.fn()
+      const frameWindow = iframe.contentWindow as Window
+      frameWindow.postMessage = post
+      const event = new MessageEvent("message", { data: { type: "artifact-shell-ready" } })
+      Object.defineProperty(event, "source", { value: frameWindow })
+      window.dispatchEvent(event)
+      await waitFor(() =>
+        expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: "run-scripts" }), "*")
+      )
+      const types = post.mock.calls.map(([message]) => (message as { type: string }).type)
+      expect(types.indexOf("artifact-storage-init")).toBeGreaterThanOrEqual(0)
+      expect(types.indexOf("artifact-storage-init")).toBeLessThan(types.indexOf("run-scripts"))
+      const init = post.mock.calls.find(
+        ([message]) => (message as { type: string }).type === "artifact-storage-init"
+      )!
+      // A copy of the seed, plus the port the frame's requests travel on.
+      expect(init[0]).toEqual({ type: "artifact-storage-init", entries: [["todos", ["a"]]] })
+      expect(init[2]).toHaveLength(1)
+    })
+
     it("says so when a third-party script had to be dropped", async () => {
       mockSettings.artifacts = { interactiveHtml: true }
       render(

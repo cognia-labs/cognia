@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
 import {
+  ARTIFACT_STORAGE_GUIDANCE,
   ARTIFACT_TOOL_NAMES,
   CANVAS_TOOL_NAMES,
   READ_CONTENT_MAX_CHARS,
@@ -64,6 +65,17 @@ describe("tool surface", () => {
       expect(entry.description.length).toBeGreaterThan(20)
       expect(entry.jsonSchema.additionalProperties).toBe(false)
     }
+  })
+
+  it("tells the model how a scripted artifact keeps its data (ADR-0261 §4)", () => {
+    const entries = buildArtifactManifestEntries()
+    const create = entries.find((e) => e.name === "artifact_create")!
+    expect(create.description).toContain(ARTIFACT_STORAGE_GUIDANCE)
+    expect(ARTIFACT_STORAGE_GUIDANCE).toContain("cognia.storage")
+    expect(ARTIFACT_STORAGE_GUIDANCE).toContain("localStorage")
+    expect(ARTIFACT_STORAGE_GUIDANCE).toContain("1 MiB")
+    const update = entries.find((e) => e.name === "artifact_update")!
+    expect(update.description).toContain("keeps its saved data across revisions")
   })
 })
 

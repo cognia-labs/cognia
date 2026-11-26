@@ -1720,29 +1720,44 @@ export class PluginEventHooks {
   // Workflow Hooks
   // =============================================================================
 
-  dispatchWorkflowStart(workflowId: string, name: string) {
-    this.executeHook("onWorkflowStart", (hooks) => hooks.onWorkflowStart?.(workflowId, name))
+  dispatchWorkflowStart(workflowId: string, name: string, run: WorkflowHookRun) {
+    this.executeHook("onWorkflowStart", (hooks) => hooks.onWorkflowStart?.(workflowId, name, run))
   }
 
-  dispatchWorkflowStepComplete(workflowId: string, stepIndex: number, result: unknown) {
+  dispatchWorkflowStepComplete(
+    workflowId: string,
+    stepIndex: number,
+    result: unknown,
+    run: WorkflowHookRun
+  ) {
     this.executeHook("onWorkflowStepComplete", (hooks) =>
-      hooks.onWorkflowStepComplete?.(workflowId, stepIndex, result)
+      hooks.onWorkflowStepComplete?.(workflowId, stepIndex, result, run)
     )
   }
 
-  dispatchWorkflowComplete(workflowId: string, success: boolean, result?: unknown) {
+  dispatchWorkflowComplete(
+    workflowId: string,
+    success: boolean,
+    result: unknown,
+    run: WorkflowHookRun
+  ) {
     this.executeHook("onWorkflowComplete", (hooks) =>
-      hooks.onWorkflowComplete?.(workflowId, success, result)
+      hooks.onWorkflowComplete?.(workflowId, success, result, run)
     )
   }
 
-  dispatchWorkflowError(workflowId: string, error: Error) {
-    this.executeHook("onWorkflowError", (hooks) => hooks.onWorkflowError?.(workflowId, error))
+  dispatchWorkflowError(workflowId: string, error: Error, run: WorkflowHookRun) {
+    this.executeHook("onWorkflowError", (hooks) => hooks.onWorkflowError?.(workflowId, error, run))
   }
 
-  dispatchWorkflowNodeStart(workflowId: string, nodeId: string, nodeType: string) {
+  dispatchWorkflowNodeStart(
+    workflowId: string,
+    nodeId: string,
+    nodeType: string,
+    run: WorkflowHookRun
+  ) {
     this.executeHook("onWorkflowNodeStart", (hooks) =>
-      hooks.onWorkflowNodeStart?.(workflowId, nodeId, nodeType)
+      hooks.onWorkflowNodeStart?.(workflowId, nodeId, nodeType, run)
     )
   }
 
@@ -1750,16 +1765,22 @@ export class PluginEventHooks {
     workflowId: string,
     nodeId: string,
     nodeType: string,
-    output: unknown
+    output: unknown,
+    run: WorkflowHookRun
   ) {
     this.executeHook("onWorkflowNodeComplete", (hooks) =>
-      hooks.onWorkflowNodeComplete?.(workflowId, nodeId, nodeType, output)
+      hooks.onWorkflowNodeComplete?.(workflowId, nodeId, nodeType, output, run)
     )
   }
 
-  dispatchWorkflowNodeError(workflowId: string, nodeId: string, error: Error) {
+  dispatchWorkflowNodeError(
+    workflowId: string,
+    nodeId: string,
+    error: Error,
+    run: WorkflowHookRun
+  ) {
     this.executeHook("onWorkflowNodeError", (hooks) =>
-      hooks.onWorkflowNodeError?.(workflowId, nodeId, error)
+      hooks.onWorkflowNodeError?.(workflowId, nodeId, error, run)
     )
   }
 
