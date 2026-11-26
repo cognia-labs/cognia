@@ -111,6 +111,20 @@ _Avoid_: role (roles are ladders; actions and grants come from them)
 Whoever runs the deployment. The operator installs and configures the Host and the collaboration server, sets rollout policy, sets organization credentials, suspends organizations and purges persons. The operator acts through operator subcommands (`cognia-server persons`, `org-credentials`, `devices`; `cognia-collab-server rollout`, `org`), the operator database role or the service plane, never through an organization role or a browser. On a single-user Host, the Host owner is the operator.
 _Avoid_: admin and owner (organization roles), user (for the operator)
 
+### Artifact Apps _(ADR-0261)_
+
+**Artifact App**:
+A saved Artifact installed on this machine, opened from its own OS entry in its own window. It runs a publication and keeps its data across publications.
+_Avoid_: desktop app (that is Cognia Desktop itself), Workflow App, MCP App, A2UI app (separate surfaces)
+
+**Publication**:
+An immutable snapshot of an Artifact source that the user chose to publish. It belongs to the source, not to any install.
+_Avoid_: revision, version (those name the source's edit history), release
+
+**Install**:
+The record that one Artifact is an Artifact App on one device: its OS entry, its window and the publication it currently runs. Uninstalling removes the Install and the app's data, never the source or its publications.
+_Avoid_: installation instance (in English), app (for the record itself)
+
 ## Decisions
 
 - **D1 — Parity target: both modes equal, standalone (BYOK) is the main line.**
