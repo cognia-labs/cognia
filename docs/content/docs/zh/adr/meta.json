@@ -255,6 +255,7 @@
     "0258-every-environment-replaces-a-plugin-package-under-one-contract",
     "0259-a-journey-is-judged-by-its-field-slo-and-capacity-by-an-open-arrival-rate",
     "0260-a-crash-looping-host-boots-safe-and-skips-the-suspect-before-it-loads",
-    "0261-an-artifact-app-runs-a-published-revision-in-a-window-the-cognia-host-owns"
+    "0261-an-artifact-app-runs-a-published-revision-in-a-window-the-cognia-host-owns",
+    "0262-team-files-are-a-files-location-the-collaboration-server-stores"
   ]
 }

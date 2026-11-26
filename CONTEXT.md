@@ -125,6 +125,32 @@ _Avoid_: revision, version (those name the source's edit history), release
 The record that one Artifact is an Artifact App on one device: its OS entry, its window and the publication it currently runs. Uninstalling removes the Install and the app's data, never the source or its publications.
 _Avoid_: installation instance (in English), app (for the record itself)
 
+### Team files _(ADR-0262)_
+
+**Team files**:
+The files an organization workspace keeps on the collaboration server: paths whose versions outlive the Host that uploaded them. In Files they are one location per workspace.
+_Avoid_: drive, cloud drive, team drive, team space (the personal sync space of ADR-0215 is another thing)
+
+**Location**:
+Where a Files list comes from: this device's library, or one workspace's team files. Views such as Mine or Shared with me apply inside one location.
+_Avoid_: source (the Files column naming a file's conversation), backend (the implementation behind a location)
+
+**Version**:
+The immutable bytes one upload put at a team-file path. A new upload to the same path adds a version and never changes an old one.
+_Avoid_: revision, publication (an Artifact App term), snapshot (a share-link term)
+
+**Pinned version**:
+A version that a run input names explicitly. Retention never prunes it while something still names it.
+_Avoid_: locked version, latest (a pin names one version, not whatever is current)
+
+**Object**:
+Bytes the collaboration server stores once and that shared-chat attachments, Host file-request results and team-file versions refer to. Each referring record keeps its own visibility.
+_Avoid_: blob, attachment (for the stored bytes themselves)
+
+**Live share**:
+A member reading the current files of an online Host through the collaboration server. Nothing persists once the Host is gone. Saving to team files makes a persistent copy.
+_Avoid_: share link (a public snapshot link, ADR-0037), team files (for live access)
+
 ## Decisions
 
 - **D1 — Parity target: both modes equal, standalone (BYOK) is the main line.**

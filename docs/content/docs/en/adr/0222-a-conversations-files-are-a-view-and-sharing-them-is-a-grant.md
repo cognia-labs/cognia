@@ -279,3 +279,7 @@ collaboration server.
   treats PROPFIND as a mutation while draining, and trusts loopback.
 - **Reusing `ssh.files` or Control grants.** They mean the whole machine, not
   these paths of this conversation.
+
+## Amendment — 2026-11-26 (team files, proposed)
+
+[ADR-0262](./0262-team-files-are-a-files-location-the-collaboration-server-stores) keeps live sharing as it is: members read the current files of an online Host, and nothing persists once the Host is gone. For a persistent copy, live-shared files and the Conversation files panel offer **Save to team files**, which uploads a version to a workspace's team files. Live-share results are never persisted automatically. Host file-request results move onto the collaboration server's shared object layer, but keep their 15-minute lifetime.

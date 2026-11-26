@@ -260,3 +260,7 @@ apply unchanged.
   the person stays away from Files.
 - **A new share kind for files.** ADR-0222 already extends share links to carry
   files; a second path would duplicate its limits and its crypto.
+
+## Amendment — 2026-11-26 (team files, proposed)
+
+[ADR-0262](./0262-team-files-are-a-files-location-the-collaboration-server-stores) adds a second kind of location: **Team files · ‹workspace›**, which the collaboration server stores. Selecting it mounts a collaboration backend behind the same `FilesBackend` contract, so the page switches backends by location instead of mounting one backend for the whole page. Views keep their meaning inside the location: *Mine* is what I uploaded, *Shared with me* is what others uploaded, and *AI generated* is what an agent tool uploaded. *All*, *Recent* and ⌘K stay with this device's library. §2's 30-day trash also applies to team files, and the server enforces it. Nothing above changes for the local library.
