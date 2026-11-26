@@ -783,10 +783,6 @@
     "title": "Project memory extraction",
     "description": "Extracts lasting facts about a software project from its own development conversations."
   },
-  "knowledge__memory__rerank": {
-    "title": "Memory recall reranker",
-    "description": "Scores how relevant each stored memory is to the current query during recall."
-  },
   "knowledge__ocr__vision": {
     "title": "CLI image OCR",
     "description": "Extracts all the text from an attached page image as Markdown in the CLI."

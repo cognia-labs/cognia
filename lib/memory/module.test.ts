@@ -1,10 +1,10 @@
 import memoryModule from "./module"
 
 describe("the memory manifest", () => {
-  it("contributes its writing and reranking prompts lazily", async () => {
+  it("contributes its writing prompts lazily, and no reranking prompt of its own", async () => {
     const { prompts } = await memoryModule.prompts!()
-    expect(prompts.map((prompt) => prompt.id)).toContain("knowledge.memory.rerank")
-    expect(prompts).toHaveLength(6)
+    expect(prompts.map((prompt) => prompt.id)).not.toContain("knowledge.memory.rerank")
+    expect(prompts).toHaveLength(5)
   })
 
   it("contributes recall and project continuity as context, lazily", async () => {

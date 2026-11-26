@@ -38,7 +38,6 @@ import {
   veracityFor,
 } from "./scoring"
 import { isSessionRecallQuery, SESSION_RECALL_EPISODIC_BOOST } from "./session-recall-intent"
-import { applyRerank, RERANK_MAX_CANDIDATES, type MemoryReranker } from "./llm-rerank"
 import { beliefStrength } from "../lifecycle/belief"
 import { memoryIdentity, textEffectiveFrom, wasLiveAt } from "../lifecycle/revision"
 
@@ -183,6 +182,44 @@ export function meaningfulTerms(text: string): Set<string> {
   return out
 }
 
+/** One recalled memory a reranker scores. */
+export interface MemoryRerankCandidate {
+  id: string
+  text: string
+}
+
+/**
+ * Relevance per candidate id, or `null` to keep the local order. The host
+ * builds it over the retrieval settings' shared reranker (D34); any failure
+ * keeps the local order.
+ */
+export type MemoryReranker = (
+  query: string,
+  candidates: readonly MemoryRerankCandidate[],
+  options?: { signal?: AbortSignal }
+) => Promise<Map<string, number> | null>
+
+/** The most candidates one rerank pass scores. */
+export const RERANK_MAX_CANDIDATES = 30
+
+/**
+ * Apply a rerank answer: stable-sort the judged prefix by relevance (ties keep
+ * the local order), then append whatever was beyond the candidate window.
+ */
+export function applyRerank<T extends { id: string }>(
+  ordered: readonly T[],
+  judged: Map<string, number> | null
+): T[] {
+  if (!judged || judged.size === 0) return [...ordered]
+  const prefix = ordered.filter((item) => judged.has(item.id))
+  const tail = ordered.filter((item) => !judged.has(item.id))
+  const indexOf = new Map(ordered.map((item, index) => [item.id, index]))
+  prefix.sort(
+    (a, b) => judged.get(b.id)! - judged.get(a.id)! || indexOf.get(a.id)! - indexOf.get(b.id)!
+  )
+  return [...prefix, ...tail]
+}
+
 export interface MemoryRetrieverDeps {
   /** Active candidate pool for the reader (global + character override layer). */
   loadCandidates: (reader?: MemoryReaderContext | string) => Promise<Memory[]>
@@ -216,12 +253,10 @@ export interface MemoryRetrieverDeps {
    */
   loadHistoricalCandidates?: (reader?: MemoryReaderContext | string) => Promise<Memory[]>
   /**
-   * Bounded LLM reranker (`./llm-rerank`). Used only when the request sets
-   * `rerank`; absent, or answering `null`, keeps the local order.
+   * The reranker the retrieval settings turn on (D34). Used only when the
+   * request sets `rerank`; absent, or answering `null`, keeps the local order.
    */
   rerank?: MemoryReranker
-  /** Rerank deadline; the reranker's own default (20 s) when absent. */
-  rerankTimeoutMs?: number
   /**
    * The user's recall preferences, applied to every request built on these
    * deps unless the request sets the field itself. The dep builder fills this
@@ -791,7 +826,7 @@ async function rerankRanked<T extends { memory: Memory }>(
     judged = await deps.rerank!(
       query,
       window.map((entry) => ({ id: entry.memory.id, text: entry.memory.text })),
-      { signal: input.signal, timeoutMs: deps.rerankTimeoutMs }
+      { signal: input.signal }
     )
   } catch {
     judged = null

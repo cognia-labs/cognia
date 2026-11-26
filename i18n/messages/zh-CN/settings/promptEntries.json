@@ -783,10 +783,6 @@
     "title": "项目记忆提取",
     "description": "从软件项目自身的开发对话中提取关于该项目的长期事实。"
   },
-  "knowledge__memory__rerank": {
-    "title": "记忆召回重排",
-    "description": "召回记忆时，为每条已存记忆与当前查询的相关度打分。"
-  },
   "knowledge__ocr__vision": {
     "title": "CLI 图片文字识别",
     "description": "在 CLI 中把附件页面图片里的文字全部提取为 Markdown。"

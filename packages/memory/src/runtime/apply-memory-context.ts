@@ -67,7 +67,7 @@ export interface ApplyMemoryContextInput {
   sessionRecallRouting?: boolean
   /** `MemoryConfig.beliefRankingWeight`. */
   beliefRankingWeight?: number
-  /** `MemoryConfig.llmRerank` — only effective when `deps.rerank` is wired. */
+  /** Rerank the recall; only effective when `deps.rerank` is wired (the retrieval settings turn it on). */
   rerank?: boolean
   /** Clock override for the snapshot's createdAt/expiresAt (tests). */
   now?: number

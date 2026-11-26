@@ -281,10 +281,6 @@
       "description": "结合语义向量检索与关键词匹配。",
       "label": "混合检索"
     },
-    "llmRerank": {
-      "description": "每轮让工具模型对召回的前若干条记忆（最多 30 条）重新排序一次。发送前会先对查询脱敏；任何失败都会保留本地排序。",
-      "label": "使用工具模型重排"
-    },
     "queryExpansion": {
       "description": "使用相关词扩展关键词查询。",
       "label": "查询扩展"
@@ -292,6 +288,10 @@
     "relevanceFloor": {
       "description": "排除相关度分数低于此值的记忆。",
       "label": "最低相关度"
+    },
+    "rerank": {
+      "configure": "配置重排",
+      "sharedDescription": "召回记忆的重排跟随「检索」页的重排设置：开启后，每次召回的前若干条由它重新排序；任何失败都会保留记忆自己的排序。"
     },
     "sessionRecall": {
       "description": "当你询问之前的对话（「上次」「last time」）时，优先召回情节记忆而不是一般事实。",

@@ -19,6 +19,10 @@
  * - **Rank and budget.** The kernel fuses the lanes (RRF), the configured
  *   reranker re-scores the pool, the kernel keeps the top-K within the token
  *   budget, and the heuristic grader can drop what stays weak.
+ * - **Member-ranked domains.** A domain whose ranking is its own (memory,
+ *   D33) hands over its hits best first. Searched alone, its order and scores
+ *   stand; searched with others, its ranking and the kernel's are fused (RRF)
+ *   before the top-K and the token budget are taken.
  *
  * Keyword-only is a configured mode, not a degradation: without an embedding
  * the result is not marked degraded for the missing vector leg.
@@ -115,6 +119,8 @@ export interface RetrievalSearchResult {
   budget: { limit: number; used: number; truncated: boolean }
   /** What happened to the LLM expansion leg, when it was asked for. */
   expansion?: "applied" | "pii-skip" | "failed"
+  /** Why a member-ranked domain's own ranking is worse than its corpus allows. */
+  memberReasons?: Array<{ domain: RetrievalDomainId; reason: RetrievalDegradeCode }>
 }
 
 const EMPTY_RESULT = (limit: number): RetrievalSearchResult => ({
@@ -131,6 +137,8 @@ interface DomainRows {
   domain: RetrievalDomainId
   rows: readonly RetrievalSearchRow[]
   generationKey: string
+  ranked?: true
+  reasons?: readonly RetrievalDegradeCode[]
 }
 
 /** A keyword index over a union of domain rows, keyed by `domain:id`. */
@@ -178,7 +186,7 @@ const MIN_CANDIDATES = 20
 async function loadDomainRows(
   scopes: RetrievalSearchScopes,
   signal: AbortSignal | undefined,
-  request: { query: string; candidates: number }
+  request: { query: string; candidates: number; topK: number }
 ): Promise<{
   sets: DomainRows[]
   failed: Array<{ domain: RetrievalDomainId; reason: string }>
@@ -200,8 +208,18 @@ async function loadDomainRows(
       }
       try {
         const scope = scopes[domain] as never
-        const { rows, generationKey } = await member.searchRows(scope, signal, request)
-        sets.push({ domain, rows, generationKey })
+        const { rows, generationKey, ranked, reasons } = await member.searchRows(
+          scope,
+          signal,
+          request
+        )
+        sets.push({
+          domain,
+          rows,
+          generationKey,
+          ...(ranked ? { ranked } : {}),
+          ...(reasons?.length ? { reasons } : {}),
+        })
       } catch (error) {
         failed.push({ domain, reason: domainFailureReason(error) })
       }
@@ -253,17 +271,135 @@ export async function searchRetrieval(input: SearchRetrievalInput): Promise<Retr
     loadDomainRows(input.scopes, input.signal, {
       query,
       candidates: Math.max(MIN_CANDIDATES, topK * CANDIDATES_PER_HIT),
+      topK,
     }),
   ])
   const failedDomains = loaded.failed.map((failure) => failure.domain)
+  // A member-ranked domain's own reasons count even when it found nothing.
+  const byMember = loaded.sets.flatMap((set) =>
+    (set.reasons ?? []).map((reason) => ({ domain: set.domain, reason }))
+  )
+  const memberReasons = [...new Set(byMember.map((entry) => entry.reason))]
   const sets = loaded.sets.filter((set) => set.rows.length > 0)
+  const kernelSets = sets.filter((set) => !set.ranked)
+  const rankedSets = sets.filter((set) => set.ranked)
   const empty = EMPTY_RESULT(tokenLimit)
   if (sets.length === 0) {
-    return loaded.failed.length > 0
-      ? { ...empty, degraded: true, failedDomains, domainFailures: loaded.failed }
+    const degraded =
+      loaded.failed.length > 0 || memberReasons.some((code) => isDegradingRetrievalReason(code))
+    return degraded || memberReasons.length > 0
+      ? {
+          ...empty,
+          degraded,
+          reasons: memberReasons,
+          failedDomains,
+          domainFailures: loaded.failed,
+          ...(byMember.length > 0 ? { memberReasons: byMember } : {}),
+        }
       : empty
   }
+  const scored =
+    kernelSets.length > 0
+      ? await kernelSearch(input, { query, topK, tokenLimit, runtime, sets: kernelSets })
+      : undefined
+  if (!loaded.sets.some((set) => set.ranked))
+    return {
+      ...scored!,
+      degraded: scored!.degraded || loaded.failed.length > 0,
+      failedDomains,
+      domainFailures: loaded.failed,
+    }
+  const fused = fuseMemberRanked({
+    scored,
+    rankedSets,
+    topK,
+    tokenLimit,
+    memberReasons,
+    failed: loaded.failed,
+  })
+  return byMember.length > 0 ? { ...fused, memberReasons: byMember } : fused
+}
 
+/**
+ * Member-ranked domains (D33) joined with the kernel's own pass: one ranking
+ * per domain (or the kernel's for the rest), fused when there are several,
+ * then the top-K within the token budget.
+ */
+function fuseMemberRanked(input: {
+  scored: Omit<RetrievalSearchResult, "failedDomains" | "domainFailures"> | undefined
+  rankedSets: readonly DomainRows[]
+  topK: number
+  tokenLimit: number
+  memberReasons: readonly RetrievalDegradeCode[]
+  failed: ReadonlyArray<{ domain: RetrievalDomainId; reason: string }>
+}): RetrievalSearchResult {
+  const { scored, rankedSets, topK, tokenLimit } = input
+  const byKey = new Map<string, RetrievalSearchHit>()
+  const rankings: Array<Array<{ id: string; score: number }>> = []
+  if (scored && scored.hits.length > 0) {
+    rankings.push(
+      scored.hits.map((hit) => {
+        const key = rowKey(hit.domain, hit.row.id)
+        byKey.set(key, hit)
+        return { id: key, score: hit.score }
+      })
+    )
+  }
+  for (const set of rankedSets) {
+    rankings.push(
+      set.rows.slice(0, topK).map((row) => {
+        const key = rowKey(set.domain, row.id)
+        const score = row.score ?? 0
+        byKey.set(key, { domain: set.domain, row, score })
+        return { id: key, score }
+      })
+    )
+  }
+  const order = rankings.length === 1 ? rankings[0]! : reciprocalRankFusion(rankings)
+  const reasons = new Set<RetrievalDegradeCode>([
+    ...(scored?.reasons ?? []),
+    ...input.memberReasons,
+  ])
+  const hits: RetrievalSearchHit[] = []
+  let used = 0
+  for (const { id, score } of order.slice(0, topK)) {
+    const hit = byKey.get(id)!
+    const tokens = Math.max(1, Math.ceil(hit.row.tokenCount))
+    if (used + tokens > tokenLimit) {
+      reasons.add("token_budget_exhausted")
+      continue
+    }
+    used += tokens
+    hits.push(rankings.length === 1 ? hit : { ...hit, score })
+  }
+  const codes = [...reasons]
+  return {
+    hits,
+    degraded:
+      (scored?.degraded ?? false) ||
+      input.failed.length > 0 ||
+      input.memberReasons.some((code) => isDegradingRetrievalReason(code)),
+    reasons: codes,
+    vectorFailures: scored?.vectorFailures ?? [],
+    failedDomains: input.failed.map((failure) => failure.domain),
+    domainFailures: [...input.failed],
+    budget: { limit: tokenLimit, used, truncated: reasons.has("token_budget_exhausted") },
+    ...(scored?.expansion ? { expansion: scored.expansion } : {}),
+  }
+}
+
+/** The kernel's own pass over the domains it scores: keyword, vector, fusion, rerank, budget. */
+async function kernelSearch(
+  input: SearchRetrievalInput,
+  pass: {
+    query: string
+    topK: number
+    tokenLimit: number
+    runtime: RetrievalRuntime
+    sets: readonly DomainRows[]
+  }
+): Promise<Omit<RetrievalSearchResult, "failedDomains" | "domainFailures">> {
+  const { query, topK, tokenLimit, runtime, sets } = pass
   const rowByKey = new Map<string, { domain: RetrievalDomainId; row: RetrievalSearchRow }>()
   const domainsByCollection = new Map<string, RetrievalDomainId>()
   for (const set of sets) {
@@ -475,15 +611,9 @@ export async function searchRetrieval(input: SearchRetrievalInput): Promise<Retr
       ...(hit.vectorScore !== undefined ? { vectorScore: hit.vectorScore } : {}),
       ...(hit.rerankScore !== undefined ? { rerankScore: hit.rerankScore } : {}),
     })),
-    degraded:
-      degrading.length > 0 ||
-      vectorFailures.length > 0 ||
-      loaded.failed.length > 0 ||
-      expansion === "failed",
+    degraded: degrading.length > 0 || vectorFailures.length > 0 || expansion === "failed",
     reasons,
     vectorFailures,
-    failedDomains,
-    domainFailures: loaded.failed,
     budget: {
       limit: tokenLimit,
       used,

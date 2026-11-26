@@ -156,7 +156,6 @@ export type WorkflowNodeKind =
   // code (ADR-0115 §12): the retrieval module's own search.
   | "retrieval.search"
   // Autonomous long-term memory (lib/memory): hybrid recall + explicit store.
-  | "action.memory.recall"
   | "action.memory.store"
   | "action.connector.send"
   | "action.connector.draft"
@@ -527,7 +526,6 @@ export const WORKFLOW_NODE_KINDS: readonly WorkflowNodeKind[] = [
   "knowledge.index",
   "knowledge.publish",
   "retrieval.search",
-  "action.memory.recall",
   "action.memory.store",
   "action.connector.send",
   "action.connector.draft",

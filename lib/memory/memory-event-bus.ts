@@ -16,8 +16,8 @@
  * The payload deliberately carries no `text`. Long-term memory text is, by
  * construction, durable facts about the user, and there is no safe subset of
  * it to gate. Ids and classification only. A workflow that needs the content
- * reads it back with `action.memory.recall`, which re-enters the memory read
- * gate that a trigger payload would otherwise bypass.
+ * reads it back with `retrieval.search` over the memory domain, which
+ * re-enters the memory read gate that a trigger payload would otherwise bypass.
  */
 
 import type { Memory } from "@cognia/memory"

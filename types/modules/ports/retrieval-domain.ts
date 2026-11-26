@@ -1,6 +1,6 @@
 // The `retrieval-domain` collection port (ADR-0115 §12, ADR-0250 §14): one
 // member per retrieval domain (workspace knowledge, knowledge bases, the
-// Digital Twin; the code domain and memory join later). The `retrieval`
+// Digital Twin, code and long-term memory). The `retrieval`
 // module reads the members with `loadPortCollection("retrieval-domain")` and
 // is the only reader, so no domain imports another and the retrieval module
 // imports none of them.
@@ -16,7 +16,10 @@
 //   kernel scores them by keyword (one BM25 index over every requested
 //   domain), adds the vector leg when an embedding is configured, reranks and
 //   budgets them. A domain too large to hand over whole (the code index) hands
-//   over the candidates its own index finds for the query instead.
+//   over the candidates its own index finds for the query instead. A domain
+//   whose ranking is its own (memory: recency, source trust, belief, the
+//   stable-key and as-of rules, D33) hands over its hits already ranked; the
+//   kernel keeps that order and fuses it with the other domains' ranking.
 // - **Turn injection.** A member that joins the turn's automatic retrieval
 //   (the `retrieval` prompt slot) says which scope the turn reads and how its
 //   hits are labelled in the prompt and reported for the UI.
@@ -27,11 +30,13 @@
 
 import type { RetrievalCitation } from "@cognia/rag/retrieval-kernel"
 import type { CodeGraphSearchRequest } from "@cognia/agent-config-types"
+import type { RetrievalDegradeCode } from "@cognia/rag/retrieval-kernel"
 import type { ContextTurnContext } from "@/lib/modules/manifest-types"
 import type { AgentKnowledgeRetrievalSources, KnowledgeBaseSource } from "@/types/knowledge-base"
 import type { ProjectKnowledgeRetrievalSources } from "@/types/project-knowledge"
+import type { MemoryType } from "@/types/memory/memory"
 
-export type RetrievalDomainId = "project" | "kb" | "twin" | "code"
+export type RetrievalDomainId = "project" | "kb" | "twin" | "code" | "memory"
 
 /** One rebuildable corpus: a workspace, a knowledge base, a twin. */
 export interface RetrievalDomainCorpus {
@@ -76,6 +81,28 @@ export interface RetrievalScopeMap {
     /** The session's process sandbox, when it has one: the index stays inside it. */
     sandbox: CodeGraphSearchRequest["sandbox"] | null
   }
+  /**
+   * One workflow run's read of long-term memory (D35): personal memories and
+   * the run workspace's project records, as far as the run may read them.
+   * Only a workflow step selects it; the agent's `retrieval_*` tools never
+   * search memory, which has its own prompt slot.
+   */
+  memory: {
+    /** The run that reads; its trigger binding governs what it may read. */
+    workflowRunId: string
+    /** The run's execution run, which carries its verified reader and its personal marks. */
+    executionRunId: string
+    /** The trigger binding's session, when the run has one. */
+    sessionId?: string
+    /** The trigger binding's persona, whose memory policy governs the read. */
+    policyCharacterId?: string
+    /** Narrow the read to one character's namespace. */
+    characterId?: string
+    /** The run's workspace: its workspace memories and project records. */
+    projectId?: string
+    /** Only these memory types; every recalled type when absent. */
+    types?: readonly MemoryType[]
+  }
 }
 
 /** What a search asks a domain for, beyond its scope. */
@@ -88,6 +115,11 @@ export interface RetrievalSearchRowsRequest {
    * that searches its own index hands over nothing without it.
    */
   candidates: number
+  /**
+   * The most hits the search keeps. A domain that ranks its own rows hands
+   * over at most this many.
+   */
+  topK: number
 }
 
 /** One searchable chunk, in the shape every domain hands the kernel. */
@@ -103,6 +135,8 @@ export interface RetrievalSearchRow {
   /** The collection this row's vector lives in, when it has one. */
   vectorCollection?: string
   citation: RetrievalCitation
+  /** The member's own score, in its own scale, when it ranks its rows (`ranked`). */
+  score?: number
 }
 
 export interface RetrievalDomainRows {
@@ -112,6 +146,13 @@ export interface RetrievalDomainRows {
    * under it, so a turn over an unchanged corpus does not tokenize it again.
    */
   generationKey: string
+  /**
+   * The rows are the member's hits, best first, each with its `score`: the
+   * kernel keeps this order instead of scoring them (D33).
+   */
+  ranked?: true
+  /** Why the member's own ranking is worse than its corpus allows (a vector leg timed out). */
+  reasons?: readonly RetrievalDegradeCode[]
 }
 
 /** A row the kernel kept, with its final score. */
@@ -291,6 +332,16 @@ export type RetrievalDomainPort =
   | RetrievalInjectedDomainPort<"kb">
   | RetrievalDomainPortBase<"twin">
   | RetrievalDomainPortBase<"code">
+  | RetrievalDomainPortBase<"memory">
+
+// A workflow run's memory read (D35). Only the external selection the
+// `retrieval.search` node searches through sets it, so a conversation's
+// `retrieval_*` tools and the External Bridge never reach memory.
+declare module "@/lib/modules/manifest-types" {
+  interface ContextHostDepsMap {
+    memoryRead: RetrievalScopeMap["memory"]
+  }
+}
 
 declare module "@/lib/modules/ports" {
   interface PortCollectionMap {

@@ -7,8 +7,9 @@ import {
   __resetMemoryBm25Cache,
   isMemoryEligibleForRetrieval,
   type MemoryRetrieverDeps,
+  applyRerank,
+  type MemoryReranker,
 } from "./retriever"
-import type { MemoryReranker } from "./llm-rerank"
 
 // The BM25 index is cached by corpus signature at module scope; reset between
 // cases so a shared cache key (e.g. `global::`) can't return another test's
@@ -1212,17 +1213,17 @@ describe("ranking extensions", () => {
       expect(rerank.mock.calls[0][1]).toHaveLength(35)
     })
 
-    it("passes query, candidate texts, the caller signal and the configured timeout", async () => {
+    it("passes query, candidate texts and the caller signal", async () => {
       const rerank = jest.fn(async () => null)
       const controller = new AbortController()
       await retrieveMemories(
         { ...base, queryText: "cache", now: NOW, rerank: true, signal: controller.signal },
-        { loadCandidates: async () => corpus(), rerank, rerankTimeoutMs: 1234 }
+        { loadCandidates: async () => corpus(), rerank }
       )
       const [query, candidates, options] = rerank.mock.calls[0] as unknown as [
         string,
         { id: string; text: string }[],
-        { signal?: AbortSignal; timeoutMs?: number },
+        { signal?: AbortSignal },
       ]
       expect(query).toBe("cache")
       expect(candidates).toEqual([
@@ -1230,7 +1231,7 @@ describe("ranking extensions", () => {
         { id: "epi", text: "we cache with memcached" },
         { id: "low", text: "we cache with disk" },
       ])
-      expect(options).toEqual({ signal: controller.signal, timeoutMs: 1234 })
+      expect(options).toEqual({ signal: controller.signal })
     })
 
     it("reorders the window by the model's relevance, then trims to topK", async () => {
@@ -1380,5 +1381,35 @@ describe("ranking extensions", () => {
       )
       expect(ids(out)).toEqual(["recent-observed", "ancient-backfilled"])
     })
+  })
+})
+
+describe("applyRerank", () => {
+  const items = [{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }]
+
+  it("returns a copy of the local order when there is no answer", () => {
+    const out = applyRerank(items, null)
+    expect(out).toEqual(items)
+    expect(out).not.toBe(items)
+    expect(applyRerank(items, new Map())).toEqual(items)
+  })
+
+  it("sorts the judged prefix by relevance and appends the tail", () => {
+    const judged = new Map([
+      ["a", 0.1],
+      ["b", 0.9],
+      ["c", 0.5],
+    ])
+    expect(applyRerank(items, judged).map((i) => i.id)).toEqual(["b", "c", "a", "d"])
+  })
+
+  it("keeps the local order on ties", () => {
+    const judged = new Map([
+      ["c", 0.5],
+      ["a", 0.5],
+      ["b", 0.5],
+      ["d", 0.9],
+    ])
+    expect(applyRerank(items, judged).map((i) => i.id)).toEqual(["d", "a", "b", "c"])
   })
 })

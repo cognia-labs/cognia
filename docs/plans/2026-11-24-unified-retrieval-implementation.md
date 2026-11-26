@@ -69,6 +69,10 @@ Agent 只用一个入口就能同时查代码、项目资料、知识库和 Twin
 | D30 | P5 工作流部分开工前定（2026-11-25）：`retrieval.search` 节点四个域都能查。project 查本次运行所属工作区的知识文件；kb 查参数列出的知识库，沿用 `knowledge.retrieve` 的规则（按运行入口和触发者做 ACL，依赖锁冻结的版本生效）；twin 查参数指定的 `twinId`（脱敏）；code 查运行工作区的根目录（多个根时用 `rootId`），没有 Code Graph 的宿主在 `degraded` 里说明。 |
 | D31 | 同上：节点输出完整片段（twin 为脱敏文本）、分数、引用和来源，另给一段可直接放进提示词的 `context`，以及 `degraded` 和预算。                                                                                                                                                                                                                                     |
 | D32 | 同上：`inbox-triage-twin` 模板和 RAG FAQ 种子工作流改用 `retrieval.search`，不删除。                                                                                                                                                                                                                                                                            |
+| D33 | P6 开工前定（2026-11-26）：memory 成员自己排序（资格、稳定键、时间点、时近、可信度、信念都留在 `@cognia/memory`），交给内核的命中带分数和 `ranked`，内核保留这个顺序；一次检索有多个域时，用 RRF 把它和内核对其他域的排序融合。                                                                                                                                 |
+| D34 | 同上：删除 Memory 的 `llmRerank` 开关和它的重排提示词。只有检索设置打开重排时，召回才重排，用的是检索设置的共用重排器（选了模型走 `retrieval.rerank` 提示词，否则做词面重排）。                                                                                                                                                                                 |
+| D35 | 同上：memory 域读个人记忆加上运行工作区的项目记录，以运行身份按触发绑定授权；可选一个角色收窄读取范围，可按记忆类型过滤；相关度下限取 Memory 设置。                                                                                                                                                                                                             |
+| D36 | 同上：P6 的 changeset 改用 major，因为删除了 `action.memory.recall` 节点和 `llmRerank` 设置。取代 D25 里 P6 用 minor 的约定。                                                                                                                                                                                                                                   |
 
 以下几项由实施方按默认值处理，评审时没有单独讨论。如有异议，在对应阶段开工前提出：
 
@@ -246,11 +250,19 @@ Agent 只用一个入口就能同时查代码、项目资料、知识库和 Twin
 
    实现（D30–D32）：节点放在工作流模块（`lib/workflow/nodes/retrieval/`），没有作为 `retrieval` 模块的 `workflowNodes` 贡献，因为工作流已经依赖检索，反过来注册会形成模块环；它只通过检索的 api 文件 `lib/retrieval/external.ts`（`searchSelectedRetrieval`）检索，和 `retrieval_search` 共用 `searchCapturedDomains`。kb 域成员在搜索前检查固定版本是否还在，固定版本的检索失败会让步骤失败。Dify 的 `score_threshold` 不再映射，导入时给出 `feature_not_ported` 警告。`lib/knowledge-base/runtime/retrieve.ts` 在生产中已无调用方；结构化阅读评测的 fixture 测试改为直接调用 `searchRetrieval` 后，它和它的测试一并删除。
 
-### P6 Memory（minor）
+### P6 Memory（major，见 D36）
 
 1. Memory 召回改为内核里的 memory 成员，保留治理规则：保留期不参与排序、命名空间隔离、审核。按 §4.3 删除 Memory 自己的 LLM 重排和重排提示词，重排提示词迁到 `retrieval` 模块的 prompts 贡献。
 2. `action.memory.recall` 并入 `retrieval.search`，工作流节点可以选 memory 域。Agent 用的 `retrieval_search` 仍然不含 memory。
 3. Memory 的提示区不变。
+
+   实现（D33–D36）：
+   - **成员。** `lib/memory/retrieval-domain.ts` 是 `retrieval-domain` 的 memory 成员。它沿用 `retrieveMemoriesWithOutcome` 排序，以运行身份调用 `authorizeMemoryRead`，打分前后各检查一次读取授权，再用 `markInjectedMemories` 把读到的个人内容记在运行上。
+   - **内核。** `searchRetrieval` 把带 `ranked` 的成员行绕过内核的 BM25 和向量打分，按成员给的顺序和内核排序做 RRF 融合，再套用 topK 和预算。
+   - **只对工作流开放。** memory 成员的工具范围只来自 `hostDeps.memoryRead`，只有工作流节点的选择会设它，所以对话里的 `retrieval_*` 和 External Bridge 看不到 memory 域。
+   - **重排。** `@cognia/memory` 的 `llm-rerank.ts` 删除，`applyRerank` 留在 retriever 里，重排窗口不变。`lib/memory/runtime/build-deps.ts` 通过 `tryBuildRetrievalReranker` 读检索设置，用 `lib/retrieval/rerank.ts` 重排。Memory 的重排提示词没有迁移而是直接删除，因为检索模块已有 `retrieval.rerank` 提示词。
+   - **重建。** profile 变化时，memory 成员把向量集合当作一个语料重建：删掉 `cognia_memory`，重新嵌入本人可读、没有 PII 的活动记忆。暂时嵌入不了的记忆清掉文本哈希，交给每日对账。
+   - **节点。** `retrieval.search` 新增 `memoryCharacterId` 和 `memoryTypes` 参数。`action.memory.recall` 的执行器、表单和 i18n 删除，旧图由 `retired-kinds.ts` 报告应改用 `retrieval.search`。
 
 ## 6. 验收
 

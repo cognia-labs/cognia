@@ -493,17 +493,6 @@ describe("memory action schemas", () => {
   it("accepts all four scopes and the complete namespace fields", () => {
     for (const scope of ["global", "workspace", "character", "agent"]) {
       expect(
-        PARAMS_SCHEMAS["action.memory.recall"].safeParse({
-          query: "tooling",
-          scope,
-          projectId: "p1",
-          characterId: "c1",
-          agentId: "a1",
-          branch: "main",
-          path: "src",
-        }).success
-      ).toBe(true)
-      expect(
         PARAMS_SCHEMAS["action.memory.store"].safeParse({
           text: "The project uses pnpm",
           scope,
@@ -519,7 +508,7 @@ describe("memory action schemas", () => {
 
   it("rejects unknown scopes and invalid namespace value types", () => {
     expect(
-      PARAMS_SCHEMAS["action.memory.recall"].safeParse({ query: "x", scope: "team" }).success
+      PARAMS_SCHEMAS["action.memory.store"].safeParse({ text: "x", scope: "team" }).success
     ).toBe(false)
     expect(
       PARAMS_SCHEMAS["action.memory.store"].safeParse({ text: "x", projectId: 42 }).success
@@ -690,6 +679,27 @@ describe("action: twin / connector / mcp / plugin", () => {
     expect(schema.safeParse({ query: "q", domains: ["twin"] }).success).toBe(false)
     expect(schema.safeParse({ query: "q", domains: ["twin"], twinId: "t" }).success).toBe(true)
     expect(schema.safeParse({ query: "q", domains: ["code"], topK: 51 }).success).toBe(false)
+  })
+
+  it("retrieval.search reads memory with an optional character and type filter", () => {
+    const schema = PARAMS_SCHEMAS["retrieval.search"]
+    expect(schema.safeParse({ query: "q", domains: ["memory"] }).success).toBe(true)
+    expect(
+      schema.safeParse({
+        query: "q",
+        domains: ["memory", "kb"],
+        knowledgeBaseIds: ["kb-1"],
+        memoryCharacterId: "c1",
+        memoryTypes: ["semantic", "procedural"],
+      }).success
+    ).toBe(true)
+    expect(
+      schema.safeParse({ query: "q", domains: ["memory"], memoryTypes: ["opinion"] }).success
+    ).toBe(false)
+    expect(
+      schema.safeParse({ query: "q", domains: ["memory"], memoryTypes: ["semantic", "semantic"] })
+        .success
+    ).toBe(false)
   })
 
   it("action.twin.ingest requires url in fetch mode and content in paste mode", () => {

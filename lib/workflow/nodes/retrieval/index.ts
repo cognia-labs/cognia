@@ -1,6 +1,7 @@
 /**
  * `retrieval.search` — one ranked search over the run's sources (ADR-0115
- * §12, D15, D30–D32). It replaces `knowledge.retrieve` and `action.twin.rag`.
+ * §12, D15, D30–D35). It replaces `knowledge.retrieve`, `action.twin.rag`
+ * and `action.memory.recall`.
  *
  * The run has no conversation, so the node's params and the run itself say
  * what each domain reaches:
@@ -14,7 +15,14 @@
  *   by the run's entrypoint and trigger, reading only the revisions the node
  *   pins or the run's dependency lock froze. A pinned search that fails
  *   fails the step: a frozen run never goes on without its knowledge;
- * - **twin**: the twin `twinId` names; hits are always its redacted text.
+ * - **twin**: the twin `twinId` names; hits are always its redacted text;
+ * - **memory**: long-term memory as the run may read it (D35), governed by
+ *   its trigger binding: personal memories and the run workspace's project
+ *   records, optionally narrowed to one character (`memoryCharacterId`) and
+ *   to some memory types (`memoryTypes`). Memory ranks its own hits (recency,
+ *   source trust, belief); searched with other domains, the rankings are
+ *   fused. Memory switched off, or a policy that denies recall, is reported
+ *   under `degraded` and the step still answers from the other domains.
  *
  * It answers through the retrieval module's own search
  * (`searchSelectedRetrieval`), so a step ranks exactly as an agent's
@@ -29,17 +37,20 @@ import { getKnowledgeBasesByIds } from "@/lib/db/knowledge-bases"
 import { getAllProjects } from "@/lib/db/projects"
 import { getDb } from "@/lib/db/schema"
 import { getTwin } from "@/lib/db/twins"
+import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
 import {
   searchSelectedRetrieval,
   type CapturedSearchHit,
   type ExternalRetrievalSelection,
 } from "@/lib/retrieval/external"
 import type { StepExecutionContext, StepExecutionResult } from "@/types/workflow/visual"
+import type { MemoryType } from "@/types/memory/memory"
 import type { RetrievalDomainId } from "@/types/modules/ports/retrieval-domain"
 import { registerNodeExecutor } from "../registry"
 import { nonRetryable } from "../shared/executor-support"
 
-export const RETRIEVAL_SEARCH_DOMAINS = ["project", "kb", "twin", "code"] as const
+export const RETRIEVAL_SEARCH_DOMAINS = ["project", "kb", "twin", "code", "memory"] as const
+const MEMORY_TYPES: readonly MemoryType[] = ["semantic", "episodic", "procedural"]
 export const DEFAULT_RETRIEVAL_SEARCH_TOP_K = 8
 export const DEFAULT_RETRIEVAL_SEARCH_TOKEN_BUDGET = 4_000
 
@@ -49,6 +60,8 @@ export interface RetrievalSearchParams {
   knowledgeBaseIds?: string[]
   twinId?: string
   rootId?: string
+  memoryCharacterId?: string
+  memoryTypes?: MemoryType[]
   topK?: number
   tokenBudget?: number
   revisionBindings?: Record<string, string | string[]>
@@ -173,6 +186,24 @@ export async function runRetrievalSearch(ctx: StepExecutionContext): Promise<Ste
     const twin = await getTwin(twinId)
     if (!twin || twin.archived) throw nonRetryable(`twin '${twinId}' was not found`)
     selection.twin = { twinId }
+  }
+
+  if (wanted.has("memory")) {
+    // The run's trigger binding governs the read; the node only narrows it.
+    const binding = ctx.trigger.binding
+    const characterId = trimmed(params.memoryCharacterId)
+    const types = [...new Set(params.memoryTypes ?? [])].filter((type) =>
+      MEMORY_TYPES.includes(type)
+    )
+    selection.memory = {
+      workflowRunId: ctx.runId,
+      executionRunId: workflowExecutionRunId(ctx.runId),
+      ...(binding?.sessionId ? { sessionId: binding.sessionId } : {}),
+      ...(binding?.characterId ? { policyCharacterId: binding.characterId } : {}),
+      ...(characterId ? { characterId } : {}),
+      ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
+      ...(types.length > 0 ? { types } : {}),
+    }
   }
 
   const topK = Math.max(1, Math.min(50, Math.floor(params.topK ?? DEFAULT_RETRIEVAL_SEARCH_TOP_K)))

@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 
 import type { MemoryInsights } from "@/hooks/memory/use-memory-insights"
 import { DEFAULT_MEMORY_CONFIG } from "@/types/memory/memory"
@@ -60,37 +60,42 @@ describe("RetrievalPanel", () => {
     ).not.toBeNull()
   })
 
-  it("updates the session-recall routing and LLM rerank switches", () => {
+  it("updates the session-recall routing switch", () => {
     const update = jest.fn()
     render(
       <RetrievalPanel
-        config={{ ...DEFAULT_MEMORY_CONFIG, sessionRecallRouting: false, llmRerank: false }}
+        config={{ ...DEFAULT_MEMORY_CONFIG, sessionRecallRouting: false }}
         update={update}
         insights={insights}
       />
     )
 
     const sessionRecall = screen.getByRole("switch", { name: "Past-conversation routing" })
-    const rerank = screen.getByRole("switch", { name: "Rerank with the utility model" })
     expect(sessionRecall).toHaveAttribute("id", "mem-session-recall")
-    expect(rerank).toHaveAttribute("id", "mem-llm-rerank")
     fireEvent.click(sessionRecall)
-    fireEvent.click(rerank)
-
     expect(update).toHaveBeenCalledWith({ sessionRecallRouting: true })
-    expect(update).toHaveBeenCalledWith({ llmRerank: true })
   })
 
-  it("reflects enabled session-recall routing and rerank", () => {
+  it("reflects enabled session-recall routing", () => {
     render(
       <RetrievalPanel
-        config={{ ...DEFAULT_MEMORY_CONFIG, sessionRecallRouting: true, llmRerank: true }}
+        config={{ ...DEFAULT_MEMORY_CONFIG, sessionRecallRouting: true }}
         update={jest.fn()}
         insights={insights}
       />
     )
     expect(screen.getByRole("switch", { name: "Past-conversation routing" })).toBeChecked()
-    expect(screen.getByRole("switch", { name: "Rerank with the utility model" })).toBeChecked()
+  })
+
+  it("has no rerank switch of its own and points to the Retrieval page's reranker", () => {
+    render(<RetrievalPanel config={DEFAULT_MEMORY_CONFIG} update={jest.fn()} insights={insights} />)
+    expect(document.getElementById("mem-llm-rerank")).toBeNull()
+    const note = screen.getByTestId("memory-rerank-shared")
+    expect(note).toHaveTextContent(/follows the reranker on the Retrieval page/)
+    expect(within(note).getByRole("link", { name: "Configure reranking" })).toHaveAttribute(
+      "href",
+      "/settings?section=retrieval"
+    )
   })
 
   it("reads the belief weight as Off at zero and when unset", () => {
@@ -130,7 +135,7 @@ describe("RetrievalPanel", () => {
     )
     expect(
       screen
-        .getByRole("switch", { name: "Rerank with the utility model", hidden: true })
+        .getByRole("switch", { name: "Past-conversation routing", hidden: true })
         .closest("[inert]")
     ).not.toBeNull()
     expect(

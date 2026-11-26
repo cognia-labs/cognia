@@ -13,7 +13,6 @@ import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
-import { Checkbox } from "@/components/ui/checkbox"
 import {
   Select,
   SelectContent,
@@ -33,14 +32,10 @@ import {
   TwinPicker,
   EntityPicker,
 } from "./shared/entity-picker"
-import { Surface } from "@/components/surface/surface"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 import type { PluginCapabilities } from "@/lib/plugin/api/plugin-capability-registry"
 import { PiiGateField } from "./form-support"
 import type { ConfigProps } from "./form-support"
-
-/** The three `MemoryType`s, in the order the memory console lists them. */
-const MEMORY_TYPES = ["semantic", "episodic", "procedural"] as const
 
 // ── action.skill.invoke ───────────────────────────────────────────────────
 export function SkillInvokeConfig({ params, onChange }: ConfigProps) {
@@ -219,161 +214,6 @@ export function TwinIngestConfig({ params, onChange }: ConfigProps) {
           />
         </Field>
       )}
-    </FieldGroup>
-  )
-}
-
-// ── action.memory.recall ──────────────────────────────────────────────────
-export function MemoryRecallConfig({ params, onChange }: ConfigProps) {
-  const t = useTranslations("workflows.forms.memoryRecall")
-  const query = readString(params, "query")
-  const scope = readString(params, "scope", "global")
-  const characterId = readString(params, "characterId")
-  const projectId = readString(params, "projectId")
-  const agentId = readString(params, "agentId")
-  const branch = readString(params, "branch")
-  const path = readString(params, "path")
-  const topK = readNumber(params, "topK", 6)
-  // `runMemoryRecall` falls back to 0.1 when unset — mirror that so the box
-  // shows the score actually in force rather than an empty field.
-  const relevanceFloor = readNumber(params, "relevanceFloor", 0.1)
-  const types = Array.isArray(params.types) ? (params.types as string[]) : []
-  const toggleType = (kind: string) => {
-    const next = types.includes(kind) ? types.filter((k) => k !== kind) : [...types, kind]
-    // An empty list means "no restriction", which is what absent already
-    // means — store `undefined` so the params stay minimal.
-    onChange(patchParam(params, "types", next.length > 0 ? next : undefined))
-  }
-  return (
-    <FieldGroup>
-      <Field label={t("query.label")} htmlFor="mr-query" name="query" required>
-        <ExpressionField
-          id="mr-query"
-          value={query}
-          onChange={(v) => onChange(patchParam(params, "query", v))}
-          multiline
-          rows={2}
-        />
-      </Field>
-      <FieldRow>
-        <Field label={t("scope.label")} htmlFor="mr-scope" name="scope">
-          <Select value={scope} onValueChange={(v) => onChange(patchParam(params, "scope", v))}>
-            <SelectTrigger id="mr-scope">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="global">{t("scope.global")}</SelectItem>
-              <SelectItem value="workspace">{t("scope.workspace")}</SelectItem>
-              <SelectItem value="character">{t("scope.character")}</SelectItem>
-              <SelectItem value="agent">{t("scope.agent")}</SelectItem>
-            </SelectContent>
-          </Select>
-        </Field>
-        <Field label={t("topK.label")} htmlFor="mr-topk" name="topK">
-          <Input
-            id="mr-topk"
-            type="number"
-            min={1}
-            max={50}
-            value={topK}
-            onChange={(e) => onChange(patchParam(params, "topK", Number(e.target.value) || 1))}
-          />
-        </Field>
-      </FieldRow>
-      <Field
-        label={t("relevanceFloor.label")}
-        htmlFor="mr-floor"
-        hint={t("relevanceFloor.hint")}
-        name="relevanceFloor"
-      >
-        <Input
-          id="mr-floor"
-          type="number"
-          min={0}
-          max={1}
-          step={0.05}
-          value={relevanceFloor}
-          onChange={(e) => {
-            const parsed = Number(e.target.value)
-            if (Number.isNaN(parsed)) return
-            onChange(patchParam(params, "relevanceFloor", Math.min(1, Math.max(0, parsed))))
-          }}
-        />
-      </Field>
-      <Field label={t("types.label")} hint={t("types.hint")} name="types">
-        <div className="space-y-1.5">
-          {MEMORY_TYPES.map((kind) => (
-            // A radius, a border and a background is a panel (ADR-0148), so
-            // the tier and the corner come from `Surface` rather than from
-            // three utilities a style pack cannot reach.
-            <Surface
-              asChild
-              key={kind}
-              layer="raised"
-              radius="control"
-              className="flex items-center gap-2 border px-2 py-1.5 text-sm hover:brightness-105"
-            >
-              <label>
-                <Checkbox
-                  checked={types.includes(kind)}
-                  onCheckedChange={() => toggleType(kind)}
-                  data-testid={`mr-type-${kind}`}
-                />
-                <span>{t(`types.options.${kind}` as never)}</span>
-              </label>
-            </Surface>
-          ))}
-        </div>
-      </Field>
-      {scope === "character" ? (
-        <Field label={t("characterId.label")} htmlFor="mr-char" name="characterId" required>
-          <CharacterPicker
-            id="mr-char"
-            value={characterId}
-            onChange={(v) => onChange(patchParam(params, "characterId", v))}
-          />
-        </Field>
-      ) : null}
-      <FieldRow>
-        <Field
-          label={t("projectId.label")}
-          htmlFor="mr-project"
-          name="projectId"
-          required={scope === "workspace"}
-        >
-          <ExpressionField
-            id="mr-project"
-            value={projectId}
-            onChange={(v) => onChange(patchParam(params, "projectId", v))}
-          />
-        </Field>
-        <Field
-          label={t("agentId.label")}
-          htmlFor="mr-agent"
-          name="agentId"
-          required={scope === "agent"}
-        >
-          <ExpressionField
-            id="mr-agent"
-            value={agentId}
-            onChange={(v) => onChange(patchParam(params, "agentId", v))}
-          />
-        </Field>
-        <Field label={t("branch.label")} htmlFor="mr-branch" name="branch">
-          <ExpressionField
-            id="mr-branch"
-            value={branch}
-            onChange={(v) => onChange(patchParam(params, "branch", v))}
-          />
-        </Field>
-        <Field label={t("path.label")} htmlFor="mr-path" name="path">
-          <ExpressionField
-            id="mr-path"
-            value={path}
-            onChange={(v) => onChange(patchParam(params, "path", v))}
-          />
-        </Field>
-      </FieldRow>
     </FieldGroup>
   )
 }

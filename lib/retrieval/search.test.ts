@@ -5,6 +5,7 @@ jest.mock("@/lib/db/retrieval-control", () => ({
 
 import { loadPortCollection } from "@/lib/modules/ports"
 import { isRetrievalKillSwitchEngaged } from "@/lib/db/retrieval-control"
+import type { RetrievalDegradeCode } from "@cognia/rag/retrieval-kernel"
 import type {
   RetrievalDomainId,
   RetrievalDomainPort,
@@ -31,6 +32,8 @@ const rowsByDomain: Partial<Record<RetrievalDomainId, RetrievalSearchRow[]>> = {
 const generationKeys: Partial<Record<RetrievalDomainId, string>> = {}
 const failing = new Set<RetrievalDomainId>()
 const unavailable = new Map<RetrievalDomainId, string>()
+/** Domains that rank their own rows (memory, D33), with the reasons they report. */
+const ranking = new Map<RetrievalDomainId, readonly RetrievalDegradeCode[]>()
 
 function member(domain: RetrievalDomainId): { module: string; port: RetrievalDomainPort } {
   return {
@@ -47,6 +50,12 @@ function member(domain: RetrievalDomainId): { module: string; port: RetrievalDom
         return {
           rows: rowsByDomain[domain] ?? [],
           generationKey: generationKeys[domain] ?? `${domain}-g1`,
+          ...(ranking.has(domain)
+            ? {
+                ranked: true as const,
+                ...(ranking.get(domain)!.length ? { reasons: ranking.get(domain) } : {}),
+              }
+            : {}),
         }
       }),
     } as unknown as RetrievalDomainPort,
@@ -81,9 +90,10 @@ beforeEach(() => {
   for (const key of Object.keys(generationKeys)) delete generationKeys[key as RetrievalDomainId]
   failing.clear()
   unavailable.clear()
+  ranking.clear()
   jest.mocked(isRetrievalKillSwitchEngaged).mockResolvedValue(false)
   jest.mocked(loadPortCollection).mockResolvedValue({
-    members: [member("project"), member("kb"), member("twin"), member("code")],
+    members: [member("project"), member("kb"), member("twin"), member("code"), member("memory")],
     failures: [],
   } as never)
 })
@@ -195,6 +205,7 @@ describe("searchRetrieval — keyword", () => {
     expect(code.searchRows).toHaveBeenCalledWith({ cwd: "/repo", sandbox: null }, undefined, {
       query: "formatInput",
       candidates: 32,
+      topK: 8,
     })
   })
 
@@ -355,5 +366,115 @@ describe("searchRetrieval — corrective filter", () => {
     })
     expect(result.hits.map((hit) => hit.row.id)).toContain("p1")
     expect(result.hits.length).toBeGreaterThanOrEqual(1)
+  })
+})
+
+describe("searchRetrieval — member-ranked domains (D33)", () => {
+  const memoryScope = { workflowRunId: "run-1" }
+
+  it("keeps a member's own order and scores when it is searched alone", async () => {
+    ranking.set("memory", [])
+    // Its order is not what keyword search would give: the kernel must not re-score it.
+    rowsByDomain.memory = [
+      row("m-late", "unrelated wording", { score: 0.9 }),
+      row("m-exact", "pnpm pnpm pnpm", { score: 0.4 }),
+    ]
+    const result = await searchRetrieval({
+      query: "pnpm",
+      scopes: { memory: memoryScope },
+      topK: 5,
+      runtime: keywordRuntime,
+    })
+    expect(result.hits.map((hit) => [hit.row.id, hit.score])).toEqual([
+      ["m-late", 0.9],
+      ["m-exact", 0.4],
+    ])
+    expect(result.degraded).toBe(false)
+  })
+
+  it("asks the member for top-K and keeps its hits within top-K and the token budget", async () => {
+    ranking.set("memory", [])
+    rowsByDomain.memory = [
+      row("m1", "a", { score: 3, tokenCount: 4 }),
+      row("m2", "b", { score: 2, tokenCount: 4 }),
+      row("m3", "c", { score: 1, tokenCount: 1 }),
+      row("m4", "d", { score: 0.5, tokenCount: 1 }),
+    ]
+    const result = await searchRetrieval({
+      query: "anything",
+      scopes: { memory: memoryScope },
+      topK: 3,
+      tokenBudget: 6,
+      runtime: keywordRuntime,
+    })
+    // m2 does not fit after m1; m3 still does; m4 is past top-K.
+    expect(result.hits.map((hit) => hit.row.id)).toEqual(["m1", "m3"])
+    expect(result.budget).toEqual({ limit: 6, used: 5, truncated: true })
+    const { members } = await jest.mocked(loadPortCollection).mock.results[0]!.value
+    const memory = members.find((m: { module: string }) => m.module === "memory").port
+    expect(memory.searchRows).toHaveBeenCalledWith(memoryScope, undefined, {
+      query: "anything",
+      candidates: 20,
+      topK: 3,
+    })
+  })
+
+  it("fuses a member's ranking with the kernel's ranking of the other domains", async () => {
+    ranking.set("memory", [])
+    rowsByDomain.kb = [row("k1", "refund policy refund"), row("k2", "refund")]
+    rowsByDomain.memory = [row("m1", "the user prefers email", { score: 0.8 })]
+    const result = await searchRetrieval({
+      query: "refund",
+      scopes: { kb: {} as never, memory: memoryScope },
+      topK: 5,
+      runtime: keywordRuntime,
+    })
+    const order = result.hits.map((hit) => `${hit.domain}:${hit.row.id}`)
+    expect(order.sort()).toEqual(["kb:k1", "kb:k2", "memory:m1"])
+    // Fused scores are reciprocal-rank scores: each list's first hit ties.
+    const first = result.hits.filter((hit) => hit.row.id === "m1" || hit.row.id === "k1")
+    expect(first[0]!.score).toBeCloseTo(first[1]!.score)
+    expect(result.hits.every((hit) => hit.score < 0.1)).toBe(true)
+  })
+
+  it("reports the reasons a member gives, even when it found nothing", async () => {
+    ranking.set("memory", ["retrieval_timeout"])
+    rowsByDomain.kb = [row("k1", "refund policy")]
+    const empty = await searchRetrieval({
+      query: "refund",
+      scopes: { memory: memoryScope },
+      topK: 5,
+      runtime: keywordRuntime,
+    })
+    expect(empty).toMatchObject({
+      hits: [],
+      degraded: true,
+      reasons: ["retrieval_timeout"],
+      memberReasons: [{ domain: "memory", reason: "retrieval_timeout" }],
+    })
+    const mixed = await searchRetrieval({
+      query: "refund",
+      scopes: { kb: {} as never, memory: memoryScope },
+      topK: 5,
+      runtime: keywordRuntime,
+    })
+    expect(mixed.hits.map((hit) => hit.row.id)).toEqual(["k1"])
+    expect(mixed.degraded).toBe(true)
+    expect(mixed.reasons).toContain("retrieval_timeout")
+    expect(mixed.memberReasons).toEqual([{ domain: "memory", reason: "retrieval_timeout" }])
+  })
+
+  it("is not degraded by the kernel's keyword-only mode when fused", async () => {
+    ranking.set("memory", [])
+    rowsByDomain.kb = [row("k1", "refund policy")]
+    rowsByDomain.memory = [row("m1", "refund preference", { score: 0.5 })]
+    const result = await searchRetrieval({
+      query: "refund",
+      scopes: { kb: {} as never, memory: memoryScope },
+      topK: 5,
+      runtime: keywordRuntime,
+    })
+    expect(result.degraded).toBe(false)
+    expect(result.failedDomains).toEqual([])
   })
 })

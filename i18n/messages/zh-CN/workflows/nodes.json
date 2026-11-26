@@ -937,10 +937,6 @@
       }
     },
     "memory": {
-      "recall": {
-        "description": "对长期记忆库做混合检索（BM25 + 已配置时的向量检索）。",
-        "label": "记忆召回"
-      },
       "store": {
         "description": "经共享整合器把一条持久事实写入长期记忆（强制 PII 防护）。",
         "label": "写入记忆"
@@ -1813,7 +1809,7 @@
   },
   "retrieval": {
     "search": {
-      "description": "在同一排序中检索工作区知识、知识库、孪生（脱敏）和代码。",
+      "description": "在一个排序中检索工作区知识、知识库、数字分身（脱敏）、代码和长期记忆。",
       "label": "检索知识",
       "fields": {
         "query": {
@@ -1830,6 +1826,12 @@
         },
         "rootId": {
           "label": "工作区文件夹 ID"
+        },
+        "memoryCharacterId": {
+          "label": "记忆角色"
+        },
+        "memoryTypes": {
+          "label": "记忆类型"
         },
         "topK": {
           "label": "Top K"

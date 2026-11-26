@@ -30,6 +30,15 @@ jest.mock("./shared/entity-picker", () => ({
     value: string
     onChange: (v: string) => void
   }) => <input id={id} value={value} onChange={(e) => onChange(e.target.value)} />,
+  CharacterPicker: ({
+    id,
+    value,
+    onChange,
+  }: {
+    id: string
+    value: string
+    onChange: (v: string) => void
+  }) => <input id={id} value={value} onChange={(e) => onChange(e.target.value)} />,
 }))
 
 import { RetrievalSearchConfig } from "./retrieval-forms"
@@ -43,12 +52,14 @@ function renderForm(params: Record<string, unknown>) {
 describe("RetrievalSearchConfig", () => {
   it("shows the domain checkboxes and only the fields the chosen domains need", () => {
     renderForm({ query: "q", domains: ["project"] })
-    for (const domain of ["project", "kb", "twin", "code"])
+    for (const domain of ["project", "kb", "twin", "code", "memory"])
       expect(screen.getByTestId(`rs-domain-${domain}`)).toBeInTheDocument()
     expect(screen.getByTestId("rs-domain-project")).toHaveAttribute("data-state", "checked")
     expect(document.querySelector("[data-field=knowledgeBaseIds]")).toBeNull()
     expect(document.querySelector("[data-field=twinId]")).toBeNull()
     expect(document.querySelector("[data-field=rootId]")).toBeNull()
+    expect(document.querySelector("[data-field=memoryCharacterId]")).toBeNull()
+    expect(document.querySelector("[data-field=memoryTypes]")).toBeNull()
   })
 
   it("asks for knowledge bases, a twin and a folder once their domains are on", () => {
@@ -86,5 +97,19 @@ describe("RetrievalSearchConfig", () => {
     renderForm({ query: "q", domains: ["project"] })
     expect(document.getElementById("rs-topk")).toHaveValue(8)
     expect(document.getElementById("rs-budget")).toHaveValue(4000)
+  })
+
+  it("narrows memory to a character and some types, kept in canonical order", () => {
+    const onChange = renderForm({ query: "q", domains: ["memory"], memoryTypes: ["procedural"] })
+    expect(document.querySelector("[data-field=memoryCharacterId]")).not.toBeNull()
+    fireEvent.change(document.getElementById("rs-memory-character")!, { target: { value: "c1" } })
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ memoryCharacterId: "c1" }))
+    fireEvent.click(screen.getByTestId("rs-memory-type-semantic"))
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ memoryTypes: ["semantic", "procedural"] })
+    )
+    // Unchecking the last type stores nothing: absent means every type.
+    fireEvent.click(screen.getByTestId("rs-memory-type-procedural"))
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ memoryTypes: undefined }))
   })
 })

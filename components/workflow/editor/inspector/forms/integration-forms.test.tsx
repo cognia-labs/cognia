@@ -6,7 +6,6 @@ import {
   SkillInvokeConfig,
   SkillUpsertConfig,
   TwinIngestConfig,
-  MemoryRecallConfig,
   MemoryStoreConfig,
   McpInvokeToolConfig,
   PluginInvokeConfig,
@@ -36,7 +35,6 @@ describe("integration-forms export surface", () => {
         SkillInvokeConfig,
         SkillUpsertConfig,
         TwinIngestConfig,
-        MemoryRecallConfig,
         MemoryStoreConfig,
         McpInvokeToolConfig,
         PluginInvokeConfig,
@@ -46,10 +44,9 @@ describe("integration-forms export surface", () => {
 })
 
 /**
- * `action.memory.store` / `action.memory.recall` each honour params that had
- * no field at all — the whole procedural-memory path (`type` + `provenance` +
- * `key`) and recall's `relevanceFloor` / `types` filters were reachable only
- * by hand-editing JSON, which the inspector does not expose once a kind has a
+ * `action.memory.store` honours params that had no field at all — the whole
+ * procedural-memory path (`type` + `provenance` + `key`) was reachable only by
+ * hand-editing JSON, which the inspector does not expose once a kind has a
  * dedicated form.
  */
 describe("MemoryStoreConfig — memory type, provenance and stable key", () => {
@@ -84,35 +81,5 @@ describe("MemoryStoreConfig — memory type, provenance and stable key", () => {
       />
     )
     expect(screen.queryByTestId("ms-procedural-warning")).not.toBeInTheDocument()
-  })
-})
-
-describe("MemoryRecallConfig — relevance floor and type filter", () => {
-  it("shows the floor the executor actually applies when unset", () => {
-    const { container } = render(
-      <MemoryRecallConfig params={{ query: "q" }} onChange={jest.fn()} />
-    )
-    expect(fieldInput(container, "relevanceFloor")).toHaveValue(0.1)
-  })
-
-  it("clamps the floor into the 0–1 range the schema allows", () => {
-    const onChange = jest.fn()
-    const { container } = render(<MemoryRecallConfig params={{ query: "q" }} onChange={onChange} />)
-    fireEvent.change(fieldInput(container, "relevanceFloor"), { target: { value: "5" } })
-    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ relevanceFloor: 1 }))
-  })
-
-  it("toggles memory types and drops the key when nothing is selected", () => {
-    const onChange = jest.fn()
-    const { rerender } = render(<MemoryRecallConfig params={{ query: "q" }} onChange={onChange} />)
-    fireEvent.click(screen.getByTestId("mr-type-procedural"))
-    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ types: ["procedural"] }))
-
-    rerender(
-      <MemoryRecallConfig params={{ query: "q", types: ["procedural"] }} onChange={onChange} />
-    )
-    fireEvent.click(screen.getByTestId("mr-type-procedural"))
-    // Empty list and absent both mean "every type" — store the simpler one.
-    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ types: undefined }))
   })
 })

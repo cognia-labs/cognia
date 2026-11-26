@@ -281,10 +281,6 @@
       "description": "Combine semantic vector search with keyword matching.",
       "label": "Hybrid retrieval"
     },
-    "llmRerank": {
-      "description": "Let the utility model reorder the top recalled memories (up to 30) once per turn. The query is redacted before it is sent; any failure keeps the local order.",
-      "label": "Rerank with the utility model"
-    },
     "queryExpansion": {
       "description": "Expand the keyword query with related terms.",
       "label": "Query expansion"
@@ -292,6 +288,10 @@
     "relevanceFloor": {
       "description": "Exclude memories whose relevance score falls below this value.",
       "label": "Minimum relevance"
+    },
+    "rerank": {
+      "configure": "Configure reranking",
+      "sharedDescription": "Reranking recalled memories follows the reranker on the Retrieval page: when it is on, the top of each recall is reordered by it; any failure keeps memory's own order."
     },
     "sessionRecall": {
       "description": "When you ask about an earlier conversation (\"last time\", \"上次\"), rank remembered episodes above general facts.",

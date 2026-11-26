@@ -148,7 +148,7 @@ Compaction 复用 working set、boundary、undo 与 Optical Archive。`Compactio
    - **Project 和 Knowledge Base** 每轮自动检索，写入同一个提示区，共用一个预算。
    - **Twin** 仍在 identity 区，改为通过内核检索。
    - **Code** 只在 Agent 主动调用时检索。
-   - **Memory** 保留自己的提示区。
+   - **Memory** 保留自己的提示区，也自己给命中排序：资格判断、稳定键、时间点历史、按类型的时近衰减、来源可信度和信念强度都留在 `@cognia/memory`。它以「成员自排」的域接入内核，内核保留它的顺序；一次检索覆盖多个域时，再用 RRF 和其他域的排序融合。Memory 自己的 LLM 重排和 `llmRerank` 开关删除；检索设置打开重排时，召回改用共用的重排器。profile 变化时重新生成记忆的向量集合。
 7. **唯一的 Agent 入口。**
    - **搜索。** `retrieval_search` 接受 `query`、`domains` 和 `topK`，可选域为 `project`、`kb`、`twin` 和 `code`。
    - **阅读。** `retrieval_list_sources`、`retrieval_read_outline`、`retrieval_read` 和 `retrieval_locate` 可以读取任何文档类命中。
@@ -159,7 +159,7 @@ Compaction 复用 working set、boundary、undo 与 Optical Archive。`Compactio
    - CLI；
    - 经 tool host 的 `cognia-plugin-tools` 服务接入的引擎；
    - External Bridge MCP 服务，按域授权 `retrieval:code`、`retrieval:project`、`retrieval:kb` 和 `retrieval:twin`。启用 Bridge 时默认只授予 code 和 project；
-   - 工作流节点 `retrieval.search`。
+   - 工作流节点 `retrieval.search`。只有这个节点还能检索 `memory`：个人记忆加上运行所在工作区的项目记录，以运行身份按触发绑定授权读取，可再限定到一个角色和若干记忆类型。它取代 `action.memory.recall`。Agent 的 `retrieval_search` 和 External Bridge 都不检索记忆。
 9. **直接删除，不保留兼容层。**
    - Code Wiki：`lib/wiki/`（包括 Wiki Lint，即 ADR-0060 第二阶段）、它的表、`wiki-rebuild` 和 `wiki-lint` 定时任务、`wiki_search`、`wiki_read`、`rag_search`，以及 `wiki:` 和 `rag:` 授权。
    - `vector_*` Agent 工具。它们读取的向量存储配置保留，因为插件的 `ctx.vector` 也在用；这份配置改为跟随检索设置，不再跟随 Twin 设置。

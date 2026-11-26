@@ -109,6 +109,19 @@ export async function tryBuildRetrievalVectorDeps(): Promise<RetrievalVectorDeps
   }
 }
 
+/**
+ * The rerank pass the retrieval settings turn on, for a domain that ranks its
+ * own hits and reranks them itself (memory, D34): `undefined` while reranking
+ * is off or the settings cannot be read. Never throws.
+ */
+export async function tryBuildRetrievalReranker(): Promise<RetrievalVectorDeps["reranker"]> {
+  try {
+    return buildReranker(await getRetrievalSettings(), await readAppSettings())
+  } catch {
+    return undefined
+  }
+}
+
 async function readAppSettings(): Promise<AppSettings | null> {
   try {
     const { getSettings } = await import("@/lib/db/settings")

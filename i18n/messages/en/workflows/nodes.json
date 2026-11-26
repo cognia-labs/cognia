@@ -937,10 +937,6 @@
       }
     },
     "memory": {
-      "recall": {
-        "description": "Hybrid-search the long-term memory store (BM25 + vectors when configured).",
-        "label": "Recall memory"
-      },
       "store": {
         "description": "Store one durable fact into long-term memory via the shared consolidator (PII-gated).",
         "label": "Store memory"
@@ -1813,7 +1809,7 @@
   },
   "retrieval": {
     "search": {
-      "description": "Searches workspace knowledge, knowledge bases, a twin (redacted) and code in one ranking.",
+      "description": "Searches workspace knowledge, knowledge bases, a twin (redacted), code and long-term memory in one ranking.",
       "label": "Search knowledge",
       "fields": {
         "query": {
@@ -1830,6 +1826,12 @@
         },
         "rootId": {
           "label": "Workspace folder ID"
+        },
+        "memoryCharacterId": {
+          "label": "Memory character"
+        },
+        "memoryTypes": {
+          "label": "Memory types"
         },
         "topK": {
           "label": "Top K"

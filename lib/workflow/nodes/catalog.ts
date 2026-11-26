@@ -882,9 +882,20 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
   "retrieval.search": {
     label: "Search knowledge",
     description:
-      "Searches workspace knowledge, knowledge bases, a twin (redacted) and code in one ranking.",
+      "Searches workspace knowledge, knowledge bases, a twin (redacted), code and long-term memory in one ranking.",
     iconName: "SearchCheck",
-    keywords: ["retrieval", "search", "rag", "knowledge", "twin", "code", "citation", "acl"],
+    keywords: [
+      "retrieval",
+      "search",
+      "rag",
+      "knowledge",
+      "twin",
+      "code",
+      "memory",
+      "recall",
+      "citation",
+      "acl",
+    ],
     paramsSchema: {
       type: "object",
       required: ["query", "domains"],
@@ -893,7 +904,7 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
         domains: {
           type: "array",
           title: "Domains",
-          items: { type: "string", enum: ["project", "kb", "twin", "code"] },
+          items: { type: "string", enum: ["project", "kb", "twin", "code", "memory"] },
           minItems: 1,
           default: ["project"],
         },
@@ -905,6 +916,12 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
         },
         twinId: { type: "string", title: "Twin ID" },
         rootId: { type: "string", title: "Workspace folder ID" },
+        memoryCharacterId: { type: "string", title: "Memory character" },
+        memoryTypes: {
+          type: "array",
+          title: "Memory types",
+          items: { type: "string", enum: ["semantic", "episodic", "procedural"] },
+        },
         topK: { type: "number", title: "Top K", default: 8, minimum: 1, maximum: 50 },
         tokenBudget: { type: "number", title: "Token budget", default: 4000 },
         revisionBindings: {
@@ -916,12 +933,6 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
         },
       },
     },
-  },
-  "action.memory.recall": {
-    label: "Recall memory",
-    description: "Hybrid-search the long-term memory store (BM25 + vectors when configured).",
-    iconName: "Brain",
-    keywords: ["memory", "recall", "remember", "search", "long-term"],
   },
   "action.memory.store": {
     label: "Store memory",

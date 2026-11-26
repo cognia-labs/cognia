@@ -36,7 +36,7 @@ describe("node icons", () => {
     for (const kind of [
       "action.agent.turn",
       "action.plan.create",
-      "action.memory.recall",
+      "action.memory.store",
     ] as const) {
       expect(getNodeIcon(kind)).not.toBe(FALLBACK_NODE_ICON)
     }

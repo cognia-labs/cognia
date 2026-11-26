@@ -238,6 +238,7 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/memory/backfill/backfill-service.ts": "listMessages:1;preparePersonalHistory:1",
   "lib/memory/lifecycle/job-worker.ts": "listMessages:1;preparePersonalHistory:1",
   "lib/memory/lifecycle/revalidate-claim.ts": "stored-message-read:3",
+  "lib/memory/retrieval-domain.ts": "withPersonalMemoryVisibility:1",
   "lib/memory/runtime/build-deps.ts":
     "preparePairedHistory:1;preparePersonalHistory:1;stored-message-read:2",
   "lib/memory/write/run-episodic-distill.ts": "complete:1",
@@ -336,7 +337,6 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/web/web-tools-core.ts": "complete:1",
   "lib/work-submission/paired-turn-adapter.ts":
     "listMessages:1;preparePersonalHistory:1;resume:forkFromSessionId:1;resume:resumeSessionId:4;resume:sdkSessionId:1;stored-message-read:2",
-  "lib/workflow/nodes/actions/memory-recall.ts": "withPersonalMemoryVisibility:1",
   "lib/workflow/nodes/ai/ai-prompt-routed.ts": "complete:3",
   "lib/workflow/nodes/ai/ai-prompt.ts": "complete:1",
   "lib/workflow/nodes/sessions/index.ts":
@@ -354,7 +354,6 @@ const REVIEWED_SITES: Record<string, string> = {
   "packages/memory/src/consolidate/consolidator.ts": "complete:1",
   "packages/memory/src/extract/extractor.ts": "complete:1",
   "packages/memory/src/extract/project-extractor.ts": "complete:1",
-  "packages/memory/src/retrieve/llm-rerank.ts": "complete:1",
   "packages/provider-embedding/src/chunking.ts": "generateText:1",
   "packages/rag/src/answer-grounding.ts": "generateText:1",
   "packages/rag/src/query-expansion.ts": "generateText:5",

@@ -12,7 +12,7 @@ import { GatedGroup, MemoryToggleRow, SliderRow } from "../memory-controls"
 import { RecallPreview } from "../recall-preview"
 import { RetrievalModeAlert } from "../retrieval-mode-alert"
 
-/** The embedding model and vector store live on the retrieval settings page. */
+/** The embedding model, vector store and reranker live on the retrieval settings page. */
 const RETRIEVAL_SETTINGS_HREF = "/settings?section=retrieval"
 
 export interface RetrievalPanelProps {
@@ -83,13 +83,15 @@ export function RetrievalPanel({ config, update, insights }: RetrievalPanelProps
             checked={config.sessionRecallRouting ?? false}
             onCheckedChange={(v) => update({ sessionRecallRouting: v })}
           />
-          <MemoryToggleRow
-            id="mem-llm-rerank"
-            label={t("llmRerank.label")}
-            description={t("llmRerank.description")}
-            checked={config.llmRerank ?? false}
-            onCheckedChange={(v) => update({ llmRerank: v })}
-          />
+          <p
+            className="rounded-md border p-3 text-[11px] leading-relaxed text-muted-foreground"
+            data-testid="memory-rerank-shared"
+          >
+            {t("rerank.sharedDescription")}{" "}
+            <Link href={RETRIEVAL_SETTINGS_HREF} className="font-medium text-foreground underline">
+              {t("rerank.configure")}
+            </Link>
+          </p>
         </div>
 
         <RecallPreview

@@ -209,6 +209,61 @@ describe("knowledge bases keep knowledge.retrieve's guarantees", () => {
   })
 })
 
+describe("memory (D35)", () => {
+  it("reads as the run, governed by its trigger binding, narrowed by the node", async () => {
+    await runRetrievalSearch(
+      step(
+        {
+          query: "q",
+          domains: ["memory"],
+          memoryCharacterId: " c-1 ",
+          memoryTypes: ["semantic", "semantic", "bogus"],
+        },
+        { trigger: { binding: { sessionId: "s-1", characterId: "c-policy" } } as never }
+      )
+    )
+    expect(lastCall()[0].selection).toEqual({
+      memory: {
+        workflowRunId: "run-1",
+        executionRunId: "execution:workflow:run-1",
+        sessionId: "s-1",
+        policyCharacterId: "c-policy",
+        characterId: "c-1",
+        projectId: "p1",
+        types: ["semantic"],
+      },
+    })
+    expect(lastCall()[1]).toMatchObject({ domains: ["memory"] })
+  })
+
+  it("reads every type and the run's own reader when the node narrows nothing", async () => {
+    await runRetrievalSearch(
+      step({ query: "q", domains: ["memory"] }, { projectId: undefined, trigger: {} as never })
+    )
+    expect(lastCall()[0].selection).toEqual({
+      memory: { workflowRunId: "run-1", executionRunId: "execution:workflow:run-1" },
+    })
+  })
+
+  it("still answers when memory cannot be read, and says why", async () => {
+    jest.mocked(searchSelectedRetrieval).mockResolvedValue({
+      hits: [hit],
+      degraded: [{ domain: "memory", reason: "long-term memory is off" }],
+      failedDomains: ["memory"],
+    })
+    const result = await runRetrievalSearch(
+      step(
+        { query: "q", domains: ["kb", "memory"], knowledgeBaseIds: ["kb-1"] },
+        { trigger: {} as never }
+      )
+    )
+    expect(result.output).toMatchObject({
+      count: 1,
+      degraded: [{ domain: "memory", reason: "long-term memory is off" }],
+    })
+  })
+})
+
 describe("the step's output (D31)", () => {
   it("keeps each hit's whole text and a prompt-ready context block", async () => {
     const result = await runRetrievalSearch(

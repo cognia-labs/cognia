@@ -1,12 +1,12 @@
 /**
  * What the memory module contributes to the prompt catalog (ADR-0250 §14
  * prompt contributions): episodic distillation, fact extraction and
- * consolidation, project mining and recall reranking. Each definition stays
- * beside the code that resolves it.
+ * consolidation and project mining. Recall reranks with the retrieval
+ * module's shared rerank prompt (D34). Each definition stays beside the code
+ * that resolves it.
  */
 
 import type { ModulePromptsModule } from "@/lib/modules/manifest-types"
-import { MEMORY_RERANK_PROMPT } from "./runtime/rerank-prompt"
 import {
   EPISODIC_DISTILL_REQUEST_PROMPT,
   EPISODIC_DISTILL_SYSTEM_PROMPT,
@@ -20,5 +20,4 @@ export const prompts: ModulePromptsModule["prompts"] = [
   MEMORY_EXTRACT_PROMPT,
   MEMORY_PROJECT_EXTRACT_PROMPT,
   MEMORY_CONSOLIDATE_PROMPT,
-  MEMORY_RERANK_PROMPT,
 ]

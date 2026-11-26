@@ -18,7 +18,13 @@
 import type { Memory, MemoryConfig } from "@/types/memory/memory"
 import type { ApplyMemoryContextDeps } from "./apply-memory-context"
 import { createProviderEmbeddingAdapter } from "@cognia/memory/runtime/provider-embedding-adapter"
-import { tryBuildRetrievalVectorDeps, type RetrievalVectorDeps } from "@/lib/retrieval/runtime"
+import {
+  tryBuildRetrievalReranker,
+  tryBuildRetrievalVectorDeps,
+  type RetrievalVectorDeps,
+} from "@/lib/retrieval/runtime"
+import { rerank } from "@/lib/retrieval/rerank"
+import type { MemoryReranker } from "@cognia/memory/retrieve/retriever"
 import {
   listActiveForReader,
   listActiveProcedural,
@@ -30,8 +36,6 @@ import type { EmbeddingConfig } from "@cognia/provider-embedding/embedding"
 import { isLocalEmbeddingProvider } from "@cognia/rag"
 import { generateSafeEmbedding } from "@/lib/retrieval/safe-embedding"
 import { hasNoLeakingPii } from "@cognia/redact"
-import { resolvePromptAsync } from "@/lib/prompts/resolve"
-import { MEMORY_RERANK_PROMPT } from "./rerank-prompt"
 import { getDb } from "@/lib/db/schema"
 import { preparePairedHistory, preparePersonalHistory } from "@/lib/execution/personal-visibility"
 import {
@@ -307,6 +311,28 @@ export async function describeMemoryRetrievalMode(
   }
 }
 
+/**
+ * Memory recall's reranker: the retrieval settings' shared rerank pass (D34),
+ * the same model and prompt every retrieval domain uses, over the top of
+ * memory's own ranking. `undefined` while reranking is off. The pass never
+ * throws: a model failure, a timeout or a query or memory the PII gate
+ * refuses all keep the local order.
+ */
+async function buildMemoryReranker(): Promise<MemoryReranker | undefined> {
+  const reranker = await tryBuildRetrievalReranker()
+  if (!reranker) return undefined
+  return async (query, candidates, options) => {
+    if (options?.signal?.aborted) return null
+    const result = await rerank(
+      query,
+      candidates.map(({ id, text }) => ({ id, content: text, score: 0 })),
+      { ...reranker, topK: candidates.length }
+    )
+    if (!result.reranked || options?.signal?.aborted) return null
+    return new Map(result.candidates.map(({ id, score }) => [id, score]))
+  }
+}
+
 export async function tryBuildMemoryDeps(
   config: MemoryConfig,
   prebuiltVectorDeps?: PrebuiltVectorDeps
@@ -315,6 +341,8 @@ export async function tryBuildMemoryDeps(
   // local dependency layer must not make a chat-level opt-in impossible.
   if (!config.enabled || config.temporary) return undefined
 
+  // Recall reranks only when the retrieval settings turn reranking on (D34).
+  const reranker = await buildMemoryReranker()
   const deps: ApplyMemoryContextDeps = {
     loadCandidates: (reader) => listActiveForReader(reader),
     loadProcedural: (reader) => listActiveProcedural(reader),
@@ -323,34 +351,9 @@ export async function tryBuildMemoryDeps(
     defaults: {
       sessionRecallRouting: config.sessionRecallRouting === true,
       beliefRankingWeight: Math.max(0, config.beliefRankingWeight ?? 0),
-      rerank: config.llmRerank === true,
+      rerank: reranker !== undefined,
     },
-  }
-
-  if (config.llmRerank) {
-    // The reranker sends the (redacted) query and recalled texts to the
-    // utility model, so it exists only when the user turned it on. A missing
-    // utility model leaves recall on its local order.
-    try {
-      const [{ getSettings }, { buildUtilityLlmClient }, { createMemoryLlmReranker }] =
-        await Promise.all([
-          import("@/lib/db/settings"),
-          import("@/lib/ai/generation/utility-client"),
-          import("@cognia/memory/retrieve/llm-rerank"),
-        ])
-      const client = buildUtilityLlmClient({
-        session: null,
-        appSettings: (await getSettings().catch(() => undefined)) ?? null,
-        featureId: "memory-rerank",
-      })
-      if (client) {
-        deps.rerank = createMemoryLlmReranker(client, {
-          systemPrompt: async () => (await resolvePromptAsync(MEMORY_RERANK_PROMPT)).text,
-        })
-      }
-    } catch {
-      // No reranker — recall keeps its local order.
-    }
+    ...(reranker ? { rerank: reranker } : {}),
   }
 
   try {

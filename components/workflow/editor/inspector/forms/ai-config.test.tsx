@@ -108,7 +108,6 @@ import {
   AiExtractConfig,
   AiEmbedConfig,
   BrowserModelConfig,
-  MemoryRecallConfig,
   MemoryStoreConfig,
 } from "./index"
 
@@ -305,37 +304,6 @@ describe("AgentTurnConfig", () => {
     expect(screen.getByRole("combobox", { name: "PII egress policy" })).toHaveTextContent(
       "Block sensitive data"
     )
-  })
-})
-
-describe("MemoryRecallConfig", () => {
-  it("edits the query and shows the character picker only for character scope", () => {
-    const onChange = jest.fn()
-    const { rerender } = wrap(<MemoryRecallConfig params={{}} onChange={onChange} />)
-
-    fireEvent.change(screen.getByLabelText(/^Query/), { target: { value: "ship day" } })
-    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ query: "ship day" }))
-    expect(screen.queryByLabelText(/^Character\b/)).toBeNull()
-
-    rerender(
-      <NextIntlClientProvider locale="en" messages={enMessages}>
-        <MemoryRecallConfig params={{ scope: "character" }} onChange={onChange} />
-      </NextIntlClientProvider>
-    )
-    expect(screen.getByLabelText(/^Character\b/)).toBeInTheDocument()
-  })
-
-  it("exposes workspace, agent, branch, and path namespace fields", () => {
-    wrap(
-      <MemoryRecallConfig
-        params={{ scope: "agent", projectId: "p1", agentId: "a1", branch: "main", path: "src" }}
-        onChange={jest.fn()}
-      />
-    )
-    expect(screen.getByLabelText(/^Project ID/)).toHaveValue("p1")
-    expect(screen.getByLabelText(/^Agent ID/)).toHaveValue("a1")
-    expect(screen.getByLabelText(/^Branch restriction/)).toHaveValue("main")
-    expect(screen.getByLabelText(/^Workspace-relative path/)).toHaveValue("src")
   })
 })
 

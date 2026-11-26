@@ -6,8 +6,8 @@
     "date": "2026-11-01"
   },
   "metrics": {
-    "members": 95,
-    "business": 50,
+    "members": 94,
+    "business": 49,
     "native": 45,
     "unclassified": 0
   },
@@ -996,18 +996,6 @@
       "line": 362,
       "segment": "native",
       "resource": "Pi child processes",
-      "evidence": "e41ae87e50211d13"
-    },
-    {
-      "key": "packages/memory/src/retrieve/llm-rerank.ts#RERANK_MAX_IN_FLIGHT",
-      "owner": "packages/memory",
-      "note": "The rerank path at packages/memory/src/retrieve/llm-rerank.ts:116 returns null when the process-wide inFlight count reaches four. This admits model reranking requests with graceful fallback, independently of the number of candidates inside one rerank call.",
-      "file": "packages/memory/src/retrieve/llm-rerank.ts",
-      "symbol": "RERANK_MAX_IN_FLIGHT",
-      "value": 4,
-      "language": "typescript",
-      "line": 28,
-      "segment": "business",
       "evidence": "e41ae87e50211d13"
     },
     {

@@ -39,6 +39,7 @@ import type {
   RetrievalToolHitSource,
 } from "@/types/modules/ports/retrieval-domain"
 import { RetrievalReadingError } from "@cognia/rag/reading-errors"
+import { isDegradingRetrievalReason } from "@cognia/rag/retrieval-kernel"
 import { buildRetrievalRuntime } from "./runtime"
 import { searchRetrieval, type RetrievalSearchScopes } from "./search"
 import { liveRetrievalToolsState, type RetrievalToolsState } from "./tools-state"
@@ -347,6 +348,8 @@ export async function searchCapturedDomains(
     degraded.push({ domain: failure.domain, reason: failure.reason })
   for (const failure of result.vectorFailures)
     degraded.push({ domain: failure.domain, reason: `vector collection ${failure.reason}` })
+  for (const { domain, reason } of result.memberReasons ?? [])
+    if (isDegradingRetrievalReason(reason)) degraded.push({ domain, reason })
   if (result.expansion === "failed") degraded.push({ reason: "query expansion failed" })
   return { hits, degraded, failedDomains: result.failedDomains, budget: result.budget }
 }

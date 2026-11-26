@@ -1829,49 +1829,6 @@
       "probeError": "Couldn't reach the server — type the tool name."
     }
   },
-  "memoryRecall": {
-    "agentId": {
-      "label": "Agent ID"
-    },
-    "branch": {
-      "label": "Branch restriction"
-    },
-    "characterId": {
-      "label": "Character"
-    },
-    "path": {
-      "label": "Workspace-relative path"
-    },
-    "projectId": {
-      "label": "Project ID"
-    },
-    "query": {
-      "label": "Query"
-    },
-    "relevanceFloor": {
-      "hint": "0–1. Drops matches scoring below this. Defaults to 0.1.",
-      "label": "Minimum relevance"
-    },
-    "scope": {
-      "agent": "Agent",
-      "character": "Character",
-      "global": "Global",
-      "label": "Scope",
-      "workspace": "Workspace"
-    },
-    "topK": {
-      "label": "Top K"
-    },
-    "types": {
-      "hint": "Leave all unchecked to search every type.",
-      "label": "Memory types",
-      "options": {
-        "episodic": "Episodic (events)",
-        "procedural": "Procedural (rules)",
-        "semantic": "Semantic (facts)"
-      }
-    }
-  },
   "memoryStore": {
     "agentId": {
       "label": "Agent ID"
@@ -3354,12 +3311,13 @@
     },
     "domains": {
       "label": "Domains",
-      "hint": "Where to search. Workspace knowledge and code are the run's own workspace.",
+      "hint": "Where to search. Workspace knowledge and code are the run's own workspace; memory is what the run may read.",
       "options": {
         "project": "Workspace knowledge",
         "kb": "Knowledge bases",
         "twin": "Twin (redacted)",
-        "code": "Code"
+        "code": "Code",
+        "memory": "Long-term memory"
       }
     },
     "knowledgeBaseIds": {
@@ -3374,6 +3332,19 @@
       "label": "Workspace folder ID",
       "hint": "Needed only when the run's workspace has several folders.",
       "placeholder": "root_main"
+    },
+    "memoryCharacterId": {
+      "label": "Memory character",
+      "hint": "Read only this character's memories. Leave empty for the run's own reader."
+    },
+    "memoryTypes": {
+      "label": "Memory types",
+      "hint": "Leave all unchecked to search every type.",
+      "options": {
+        "semantic": "Semantic (facts)",
+        "episodic": "Episodic (events)",
+        "procedural": "Procedural (rules)"
+      }
     },
     "topK": {
       "label": "Top K",

@@ -129,6 +129,10 @@ review, and suspected contradiction (durable memories with cosine similarity in
 - **Bounded LLM rerank** (`llmRerank`, opt-in): one call per recall over at most
   30 candidates, 4 in flight process-wide, all-or-nothing validation, redacted
   query, candidates framed as untrusted data; any failure keeps the local order.
+  *Replaced 2026-11-26 (ADR-0115 §12):* the memory prompt and the `llmRerank`
+  switch are gone. Recall reranks the same bounded window with the shared
+  retrieval reranker when the retrieval settings turn reranking on; any failure
+  still keeps the local order.
 - The dep builder carries these preferences as `defaults`, so every recall
   surface honours one setting; consolidation's similarity lookup opts out.
 

@@ -135,7 +135,6 @@ import {
   ContinueConfig,
   ManualTriggerConfig,
   McpInvokeToolConfig,
-  MemoryRecallConfig,
   MemoryStoreConfig,
   NoteConfig,
   PluginInvokeConfig,
@@ -303,7 +302,6 @@ const REGISTRY: Partial<Record<WorkflowNodeKind, NodeConfigComponent>> = {
   // One ranked search over workspace knowledge, knowledge bases, a twin and code
   "retrieval.search": RetrievalSearchConfig,
   // Actions: memory
-  "action.memory.recall": MemoryRecallConfig,
   "action.memory.store": MemoryStoreConfig,
   // Actions: connectors
   "action.connector.send": ConnectorSendConfig,

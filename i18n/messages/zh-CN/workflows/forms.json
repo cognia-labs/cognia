@@ -1829,49 +1829,6 @@
       "probeError": "无法连接服务器——请手动输入工具名。"
     }
   },
-  "memoryRecall": {
-    "agentId": {
-      "label": "智能体 ID"
-    },
-    "branch": {
-      "label": "分支限制"
-    },
-    "characterId": {
-      "label": "角色"
-    },
-    "path": {
-      "label": "工作区相对路径"
-    },
-    "projectId": {
-      "label": "项目 ID"
-    },
-    "query": {
-      "label": "查询"
-    },
-    "relevanceFloor": {
-      "hint": "0–1。低于该分数的匹配会被丢弃。默认 0.1。",
-      "label": "最低相关度"
-    },
-    "scope": {
-      "agent": "智能体",
-      "character": "角色",
-      "global": "全局",
-      "label": "作用域",
-      "workspace": "工作区"
-    },
-    "topK": {
-      "label": "Top K"
-    },
-    "types": {
-      "hint": "全部不勾选则搜索所有类型。",
-      "label": "记忆类型",
-      "options": {
-        "episodic": "情景（事件）",
-        "procedural": "程序（规则）",
-        "semantic": "语义（事实）"
-      }
-    }
-  },
   "memoryStore": {
     "agentId": {
       "label": "智能体 ID"
@@ -3354,12 +3311,13 @@
     },
     "domains": {
       "label": "检索域",
-      "hint": "在哪里检索。工作区知识和代码取本次运行所属的工作区。",
+      "hint": "在哪里检索。工作区知识和代码来自本次运行所属的工作区；记忆是本次运行有权读取的长期记忆。",
       "options": {
         "project": "工作区知识",
         "kb": "知识库",
         "twin": "孪生（脱敏）",
-        "code": "代码"
+        "code": "代码",
+        "memory": "长期记忆"
       }
     },
     "knowledgeBaseIds": {
@@ -3374,6 +3332,19 @@
       "label": "工作区文件夹 ID",
       "hint": "只在运行所属工作区有多个文件夹时需要。",
       "placeholder": "root_main"
+    },
+    "memoryCharacterId": {
+      "label": "记忆角色",
+      "hint": "只读取这个角色的记忆。留空则按本次运行自己的读者读取。"
+    },
+    "memoryTypes": {
+      "label": "记忆类型",
+      "hint": "全部不勾选则检索所有类型。",
+      "options": {
+        "semantic": "语义（事实）",
+        "episodic": "情景（事件）",
+        "procedural": "程序（规则）"
+      }
     },
     "topK": {
       "label": "Top K",

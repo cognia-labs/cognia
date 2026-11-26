@@ -8,7 +8,6 @@ describe("memory prompt contributions", () => {
       "knowledge.memory.extract",
       "knowledge.memory.project-extract",
       "knowledge.memory.consolidate",
-      "knowledge.memory.rerank",
     ])
   })
 })

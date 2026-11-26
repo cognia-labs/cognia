@@ -57,7 +57,12 @@ export default defineHostModule({
   // reader that encrypts each row under the shared memory DEK.
   syncHandlers: { tables: ["memories"], load: () => import("./sync/sync-handlers") },
   // Retiring a deleted twin's memories, for the twin module.
-  provides: [{ port: "memory-namespaces", load: () => import("./namespaces-port") }],
+  provides: [
+    { port: "memory-namespaces", load: () => import("./namespaces-port") },
+    // Memory as a retrieval domain: a workflow step's search, ranked by memory
+    // itself, and its vector collection rebuilt on a retrieval profile change.
+    { port: "retrieval-domain", load: () => import("./retrieval-domain") },
+  ],
   // The deep path of project continuity, on the same switch as the section.
   tools: {
     declare: {

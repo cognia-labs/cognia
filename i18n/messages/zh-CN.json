@@ -56044,10 +56044,6 @@
           "description": "结合语义向量检索与关键词匹配。",
           "label": "混合检索"
         },
-        "llmRerank": {
-          "description": "每轮让工具模型对召回的前若干条记忆（最多 30 条）重新排序一次。发送前会先对查询脱敏；任何失败都会保留本地排序。",
-          "label": "使用工具模型重排"
-        },
         "queryExpansion": {
           "description": "使用相关词扩展关键词查询。",
           "label": "查询扩展"
@@ -56055,6 +56051,10 @@
         "relevanceFloor": {
           "description": "排除相关度分数低于此值的记忆。",
           "label": "最低相关度"
+        },
+        "rerank": {
+          "configure": "配置重排",
+          "sharedDescription": "召回记忆的重排跟随「检索」页的重排设置：开启后，每次召回的前若干条由它重新排序；任何失败都会保留记忆自己的排序。"
         },
         "sessionRecall": {
           "description": "当你询问之前的对话（「上次」「last time」）时，优先召回情节记忆而不是一般事实。",
@@ -58060,10 +58060,6 @@
       "knowledge__memory__project-extract": {
         "description": "从软件项目自身的开发对话中提取关于该项目的长期事实。",
         "title": "项目记忆提取"
-      },
-      "knowledge__memory__rerank": {
-        "description": "召回记忆时，为每条已存记忆与当前查询的相关度打分。",
-        "title": "记忆召回重排"
       },
       "knowledge__ocr__vision": {
         "description": "在 CLI 中把附件页面图片里的文字全部提取为 Markdown。",
@@ -70354,49 +70350,6 @@
           "probeError": "无法连接服务器——请手动输入工具名。"
         }
       },
-      "memoryRecall": {
-        "agentId": {
-          "label": "智能体 ID"
-        },
-        "branch": {
-          "label": "分支限制"
-        },
-        "characterId": {
-          "label": "角色"
-        },
-        "path": {
-          "label": "工作区相对路径"
-        },
-        "projectId": {
-          "label": "项目 ID"
-        },
-        "query": {
-          "label": "查询"
-        },
-        "relevanceFloor": {
-          "hint": "0–1。低于该分数的匹配会被丢弃。默认 0.1。",
-          "label": "最低相关度"
-        },
-        "scope": {
-          "agent": "智能体",
-          "character": "角色",
-          "global": "全局",
-          "label": "作用域",
-          "workspace": "工作区"
-        },
-        "topK": {
-          "label": "Top K"
-        },
-        "types": {
-          "hint": "全部不勾选则搜索所有类型。",
-          "label": "记忆类型",
-          "options": {
-            "episodic": "情景（事件）",
-            "procedural": "程序（规则）",
-            "semantic": "语义（事实）"
-          }
-        }
-      },
       "memoryStore": {
         "agentId": {
           "label": "智能体 ID"
@@ -70917,11 +70870,12 @@
       },
       "retrievalSearch": {
         "domains": {
-          "hint": "在哪里检索。工作区知识和代码取本次运行所属的工作区。",
+          "hint": "在哪里检索。工作区知识和代码来自本次运行所属的工作区；记忆是本次运行有权读取的长期记忆。",
           "label": "检索域",
           "options": {
             "code": "代码",
             "kb": "知识库",
+            "memory": "长期记忆",
             "project": "工作区知识",
             "twin": "孪生（脱敏）"
           }
@@ -70929,6 +70883,19 @@
         "knowledgeBaseIds": {
           "hint": "每个来源都按本次运行的入口和触发者检查权限；冻结的版本照样生效。",
           "label": "知识库"
+        },
+        "memoryCharacterId": {
+          "hint": "只读取这个角色的记忆。留空则按本次运行自己的读者读取。",
+          "label": "记忆角色"
+        },
+        "memoryTypes": {
+          "hint": "全部不勾选则检索所有类型。",
+          "label": "记忆类型",
+          "options": {
+            "episodic": "情景（事件）",
+            "procedural": "程序（规则）",
+            "semantic": "语义（事实）"
+          }
         },
         "query": {
           "hint": "要检索的文本，支持表达式。",
@@ -73389,10 +73356,6 @@
           }
         },
         "memory": {
-          "recall": {
-            "description": "对长期记忆库做混合检索（BM25 + 已配置时的向量检索）。",
-            "label": "记忆召回"
-          },
           "store": {
             "description": "经共享整合器把一条持久事实写入长期记忆（强制 PII 防护）。",
             "label": "写入记忆"
@@ -74267,13 +74230,19 @@
       },
       "retrieval": {
         "search": {
-          "description": "在同一排序中检索工作区知识、知识库、孪生（脱敏）和代码。",
+          "description": "在一个排序中检索工作区知识、知识库、数字分身（脱敏）、代码和长期记忆。",
           "fields": {
             "domains": {
               "label": "检索域"
             },
             "knowledgeBaseIds": {
               "label": "知识库 ID"
+            },
+            "memoryCharacterId": {
+              "label": "记忆角色"
+            },
+            "memoryTypes": {
+              "label": "记忆类型"
             },
             "query": {
               "label": "查询"

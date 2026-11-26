@@ -48,6 +48,7 @@ function captureLikeTheMembers(ctx: ContextTurnContext): RetrievalToolsState {
   if (ctx.activeProject) add("project", true)
   if ((ctx.agent?.knowledgeBaseIds ?? []).length > 0) add("kb", true)
   if (ctx.agent?.twinId && ctx.hostDeps.twinRerankerGuard) add("twin", true)
+  if (ctx.hostDeps.memoryRead) add("memory", false)
   return {
     domains,
     unavailable,
@@ -159,6 +160,23 @@ describe("a capture for a workflow run", () => {
     })
     expect(state.promptScope).toEqual({ workspaceId: "p1" })
     expect(state.domains.map((domain) => domain.domain).sort()).toEqual(["code", "kb"])
+  })
+
+  it("hands a step's memory read to the memory member, or reports why it cannot", async () => {
+    const memory = { workflowRunId: "run-1", executionRunId: "execution:workflow:run-1" }
+    const state = await captureSelectedRetrieval({ selection: { memory }, host: "brain" })
+    expect(capturedContext().hostDeps.memoryRead).toEqual(memory)
+    expect(state.domains.map((domain) => domain.domain)).toEqual(["memory"])
+    const refused = await captureSelectedRetrieval({
+      selection: { memory: { unavailable: "memory is off" } },
+    })
+    expect(capturedContext().hostDeps.memoryRead).toBeUndefined()
+    expect(refused.unavailable).toMatchObject({ memory: "memory is off" })
+  })
+
+  it("never gives memory to a capture that does not select it", async () => {
+    await captureSelectedRetrieval({ selection: everything })
+    expect(capturedContext().hostDeps.memoryRead).toBeUndefined()
   })
 })
 

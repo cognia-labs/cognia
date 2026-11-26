@@ -42,7 +42,7 @@ The memory subsystem retains durable facts about the user and their active works
 | Governance | `status` (`active` \| `invalidated`), `evidenceState` (`legacy` \| `supported`), `reviewStatus` (`unreviewed` \| `verified` \| `conflict`), `trustState?`, `contaminationState`, `sensitivity` | Unreviewed external/attachment claims stay quarantined until explicitly reviewed |
 | Provenance | `provenance` (`user` \| `explicit` \| `inbound` \| `system` \| `external`), `sourceSessionId?`, `sourceMessageId?` | Only `user`/`explicit` may become active `procedural` instructions |
 
-`MemoryConfig` on `AppSettings.memory` controls global learning (`enabled`, `learnFromChats`, `autoExtract`, `scopeDefault`, `disableLearningOnExternalContext`, `allowSensitiveTopics`), project context (`mineProjectContext`, `enableProjectContinuity`, `projectRecallTopK`, `projectRecallTokenBudget`, plus per-workspace `ProjectMemoryPolicy.isolationMode` `"inherit" | "project-only"`), retrieval (`useMemory`, `hybridEnabled`, `allowCloudEmbedding`, `enableQueryExpansion`, `llmRerank`, `sessionRecallRouting`, `beliefRankingWeight`, `retrievalTopK`, `relevanceFloor`, `recallTokenBudget`), lifecycle (`maxActivePerScope`, `maxIdleDays`, `decayHalfLifeDays`, `accessReinforcementWeight`, `compactColdEpisodic`, `dedupColdClusters`, `coldRetentionThreshold`), and privacy (`temporary`, `principalGrants`). Per-session `session.memoryUse` and `session.memoryLearn` override the global defaults while respecting `Character.memoryPolicy` and workspace `project-only` isolation ceilings (`lib/memory/agent-policy.ts`).
+`MemoryConfig` on `AppSettings.memory` controls global learning (`enabled`, `learnFromChats`, `autoExtract`, `scopeDefault`, `disableLearningOnExternalContext`, `allowSensitiveTopics`), project context (`mineProjectContext`, `enableProjectContinuity`, `projectRecallTopK`, `projectRecallTokenBudget`, plus per-workspace `ProjectMemoryPolicy.isolationMode` `"inherit" | "project-only"`), retrieval (`useMemory`, `hybridEnabled`, `allowCloudEmbedding`, `enableQueryExpansion`, `sessionRecallRouting`, `beliefRankingWeight`, `retrievalTopK`, `relevanceFloor`, `recallTokenBudget`), lifecycle (`maxActivePerScope`, `maxIdleDays`, `decayHalfLifeDays`, `accessReinforcementWeight`, `compactColdEpisodic`, `dedupColdClusters`, `coldRetentionThreshold`), and privacy (`temporary`, `principalGrants`). Per-session `session.memoryUse` and `session.memoryLearn` override the global defaults while respecting `Character.memoryPolicy` and workspace `project-only` isolation ceilings (`lib/memory/agent-policy.ts`). Memory has no rerank switch of its own: recall reranks with the shared reranker when the Retrieval settings turn it on (ADR-0115 §12).
 
 ## Two Paths
 
@@ -58,7 +58,7 @@ flowchart TB
   subgraph READ["READ — prompt contribution (lib/memory/context.ts)"]
     APPLY["applyMemoryContext + applyProjectContinuityContext"]
     VIS["withPersonalMemoryVisibility (commitMarks deferred)"]
-    RET["retrieveMemories (BM25 + vector RRF + optional LLM rerank)"]
+    RET["retrieveMemories (BM25 + vector RRF + optional shared rerank)"]
     SCORE["scoreMemories + assembleProceduralBlock"]
     MARK["markInjectedMemories + SourcesPart citations"]
   end

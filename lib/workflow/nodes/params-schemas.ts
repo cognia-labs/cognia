@@ -343,19 +343,6 @@ const TeamRunParams = z.object({
   goal: requiredString("required"),
 })
 
-const MemoryRecallParams = z.object({
-  query: requiredString("required"),
-  topK: numberRange(1, 50).optional(),
-  scope: z.enum(["global", "workspace", "character", "agent"]).optional(),
-  characterId: optionalString,
-  projectId: optionalString,
-  agentId: optionalString,
-  branch: optionalString,
-  path: optionalString,
-  relevanceFloor: numberRange(0, 1).optional(),
-  types: z.array(z.enum(["semantic", "episodic", "procedural"])).optional(),
-})
-
 const MemoryStoreParams = z.object({
   text: requiredString("required"),
   scope: z.enum(["global", "workspace", "character", "agent"]).optional(),
@@ -980,12 +967,17 @@ const RetrievalSearchParams = z
   .object({
     query: requiredString("required"),
     domains: z
-      .array(z.enum(["project", "kb", "twin", "code"]))
+      .array(z.enum(["project", "kb", "twin", "code", "memory"]))
       .min(1, "required")
       .refine((domains) => new Set(domains).size === domains.length, "duplicate"),
     knowledgeBaseIds: z.array(requiredString("required")).max(32).optional(),
     twinId: optionalString,
     rootId: optionalString,
+    memoryCharacterId: optionalString,
+    memoryTypes: z
+      .array(z.enum(["semantic", "episodic", "procedural"]))
+      .refine((types) => new Set(types).size === types.length, "duplicate")
+      .optional(),
     topK: numberRange(1, 50).optional(),
     tokenBudget: numberRange(1, 100_000).optional(),
     revisionBindings: z
@@ -2114,7 +2106,6 @@ export const PARAMS_SCHEMAS = {
   "knowledge.publish": KnowledgeArtifactParams,
   "retrieval.search": RetrievalSearchParams,
   // Actions: memory
-  "action.memory.recall": MemoryRecallParams,
   "action.memory.store": MemoryStoreParams,
   // Actions: connectors
   "action.connector.send": ConnectorSendParams,

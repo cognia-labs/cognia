@@ -205,7 +205,7 @@ execute: async (ctx) => {
 | `action.team.update` | L820 | 变更团队。 |
 | `action.team.run` | L1379 | `runTeamLifecycle`，配实时 Zustand 读写器 + IM 来源传播。 |
 | `action.team.task.dispatch` | L1472 | `retryable: true`（每次重试重新认领一名 teammate）。 |
-| `retrieval.search` | `retrieval/index.ts` | `searchSelectedRetrieval`，即检索模块自己的排序检索（[ADR-0115 §12](../../adr/0115-unified-memory-rag-infrastructure)），在节点指定的检索域上进行：运行所属工作区的知识与代码、指定的知识库（每个来源按运行入口和触发者检查权限，读取固定或依赖锁冻结的版本；固定版本的检索失败会让步骤失败）以及指定的孪生（脱敏）。返回完整命中和一段可直接放进提示词的 `context`；无法作答的检索域列在 `degraded` 里。取代 `knowledge.retrieve` 和 `action.twin.rag`。 |
+| `retrieval.search` | `retrieval/index.ts` | `searchSelectedRetrieval`，即检索模块自己的排序检索（[ADR-0115 §12](../../adr/0115-unified-memory-rag-infrastructure)），在节点指定的检索域上进行：运行所属工作区的知识与代码、指定的知识库（每个来源按运行入口和触发者检查权限，读取固定或依赖锁冻结的版本；固定版本的检索失败会让步骤失败）指定的孪生（脱敏），以及长期记忆：个人记忆加上工作区的项目记录，以运行身份按触发绑定授权读取，可再限定到一个角色和若干记忆类型，由记忆自己排序，并把读到的个人内容记在运行上。返回完整命中和一段可直接放进提示词的 `context`；无法作答的检索域列在 `degraded` 里。取代 `knowledge.retrieve`、`action.twin.rag` 和 `action.memory.recall`。 |
 | `action.twin.ingest` | `integrations/index.ts` L232 | 把素材排入 twin ingest 流水线。 |
 | `action.connector.send` | L896 | `enqueueOutbound` source `"workflow"`，幂等键 `${runId}:${stepId}`。 |
 | `action.connector.draft` | L950 | 暂存一条出站草稿。 |

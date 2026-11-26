@@ -421,11 +421,6 @@ export interface MemoryConfig {
    */
   beliefRankingWeight?: number
   /**
-   * One bounded LLM rerank pass over the recalled candidates (≤30 candidates,
-   * one call per recall, keeps the local order on any failure). Off by default.
-   */
-  llmRerank?: boolean
-  /**
    * Lifecycle sweep: extractively compact cold episodic memories (summary +
    * durable tokens) instead of leaving them to be forgotten. Reversible — the
    * previous text is kept as a revision. Off by default.
@@ -467,7 +462,6 @@ export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
   accessReinforcementWeight: 0.6,
   sessionRecallRouting: false,
   beliefRankingWeight: 0,
-  llmRerank: false,
   compactColdEpisodic: false,
   dedupColdClusters: false,
   coldRetentionThreshold: 0.2,

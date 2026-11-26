@@ -1025,12 +1025,12 @@ const FIXTURES = {
         url: "https://example.test/doc",
       },
     }),
-  "action-memory-recall": () =>
-    single("E2E Memory Recall", {
-      id: "n_memory_recall",
-      type: "action.memory.recall",
-      label: "Recall Memory",
-      params: { query: "project status", topK: 5, scope: "global", types: ["semantic"] },
+  "retrieval-search-memory": () =>
+    single("E2E Memory Search", {
+      id: "n_memory_search",
+      type: "retrieval.search",
+      label: "Search Memory",
+      params: { query: "project status", domains: ["memory"], topK: 5, memoryTypes: ["semantic"] },
     }),
   "action-memory-store": () =>
     single("E2E Memory Store", {

@@ -17,6 +17,9 @@
  * - **twin**: a twin the client names; hits are its redacted text (D20). No
  *   session proves who reads the results, so a search that includes the twin
  *   is not reranked by a model (the twin's guard drops the reranker).
+ * - **memory**: a workflow run's read of long-term memory (D35), governed by
+ *   the run's trigger binding. Only a workflow step selects it; the bridge's
+ *   tools never reach memory.
  *
  * The same domain members then build the same scopes from a context made of
  * that selection, and the same tool code answers, so the bridge offers
@@ -34,7 +37,7 @@ import type { Character } from "@cognia/agent-config-types"
 import type { KnowledgeReadingAccess } from "@cognia/plugin-contract/lib/knowledge-base/runtime/progressive-reading"
 import type { ToolSurfaceHost } from "@/lib/modules/manifest-types"
 import type { Project } from "@/types"
-import type { RetrievalDomainId } from "@/types/modules/ports/retrieval-domain"
+import type { RetrievalDomainId, RetrievalScopeMap } from "@/types/modules/ports/retrieval-domain"
 import {
   RETRIEVAL_TOOL_NAMES,
   runRetrievalTool,
@@ -65,6 +68,8 @@ export interface ExternalRetrievalSelection {
       }
     | ExternalRetrievalUnavailable
   twin?: { twinId: string } | ExternalRetrievalUnavailable
+  /** A workflow run's memory read; the bridge never selects it. */
+  memory?: RetrievalScopeMap["memory"] | ExternalRetrievalUnavailable
 }
 
 export interface ExternalRetrievalCall {
@@ -90,7 +95,10 @@ export type ExternalRetrievalCapture = Pick<
 
 type Answer = { ok: boolean; [key: string]: unknown }
 
+/** The domains the bridge's `retrieval_*` tools answer from. */
 const DOMAINS: readonly RetrievalDomainId[] = ["code", "project", "kb", "twin"]
+/** Every domain a selection can name: the bridge's, and memory for a workflow step. */
+const SELECTABLE: readonly RetrievalDomainId[] = [...DOMAINS, "memory"]
 
 function reachOf(selection: ExternalRetrievalSelection) {
   const reached = <T extends object>(entry: T | ExternalRetrievalUnavailable | undefined) =>
@@ -103,6 +111,7 @@ function reachOf(selection: ExternalRetrievalSelection) {
       return kb && kb.knowledgeBaseIds.length > 0 ? kb : undefined
     })(),
     twin: reached(selection.twin),
+    memory: reached(selection.memory),
   }
 }
 
@@ -127,6 +136,7 @@ async function contextFor(capture: ExternalRetrievalCapture): Promise<ContextTur
     query: { text: null, embedding: null },
     hostDeps: {
       ...(reach.code ? { codeScope: { cwd: reach.code.cwd } } : {}),
+      ...(reach.memory ? { memoryRead: reach.memory } : {}),
       ...(reach.kb
         ? {
             knowledgeAccess: {
@@ -152,9 +162,9 @@ export async function captureSelectedRetrieval(
 ): Promise<RetrievalToolsState> {
   const captured = await captureRetrievalToolsState(await contextFor(call))
   const reach = reachOf(call.selection)
-  const reached = new Set(DOMAINS.filter((domain) => reach[domain]))
+  const reached = new Set(SELECTABLE.filter((domain) => reach[domain]))
   const unavailable: Partial<Record<RetrievalDomainId, string>> = {}
-  for (const domain of DOMAINS) {
+  for (const domain of SELECTABLE) {
     const entry = call.selection[domain]
     if (entry && "unavailable" in entry) unavailable[domain] = entry.unavailable
     else if (reached.has(domain) && captured.unavailable[domain])

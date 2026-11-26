@@ -56044,10 +56044,6 @@
           "description": "Combine semantic vector search with keyword matching.",
           "label": "Hybrid retrieval"
         },
-        "llmRerank": {
-          "description": "Let the utility model reorder the top recalled memories (up to 30) once per turn. The query is redacted before it is sent; any failure keeps the local order.",
-          "label": "Rerank with the utility model"
-        },
         "queryExpansion": {
           "description": "Expand the keyword query with related terms.",
           "label": "Query expansion"
@@ -56055,6 +56051,10 @@
         "relevanceFloor": {
           "description": "Exclude memories whose relevance score falls below this value.",
           "label": "Minimum relevance"
+        },
+        "rerank": {
+          "configure": "Configure reranking",
+          "sharedDescription": "Reranking recalled memories follows the reranker on the Retrieval page: when it is on, the top of each recall is reordered by it; any failure keeps memory's own order."
         },
         "sessionRecall": {
           "description": "When you ask about an earlier conversation (\"last time\", \"上次\"), rank remembered episodes above general facts.",
@@ -58060,10 +58060,6 @@
       "knowledge__memory__project-extract": {
         "description": "Extracts lasting facts about a software project from its own development conversations.",
         "title": "Project memory extraction"
-      },
-      "knowledge__memory__rerank": {
-        "description": "Scores how relevant each stored memory is to the current query during recall.",
-        "title": "Memory recall reranker"
       },
       "knowledge__ocr__vision": {
         "description": "Extracts all the text from an attached page image as Markdown in the CLI.",
@@ -70354,49 +70350,6 @@
           "probeError": "Couldn't reach the server — type the tool name."
         }
       },
-      "memoryRecall": {
-        "agentId": {
-          "label": "Agent ID"
-        },
-        "branch": {
-          "label": "Branch restriction"
-        },
-        "characterId": {
-          "label": "Character"
-        },
-        "path": {
-          "label": "Workspace-relative path"
-        },
-        "projectId": {
-          "label": "Project ID"
-        },
-        "query": {
-          "label": "Query"
-        },
-        "relevanceFloor": {
-          "hint": "0–1. Drops matches scoring below this. Defaults to 0.1.",
-          "label": "Minimum relevance"
-        },
-        "scope": {
-          "agent": "Agent",
-          "character": "Character",
-          "global": "Global",
-          "label": "Scope",
-          "workspace": "Workspace"
-        },
-        "topK": {
-          "label": "Top K"
-        },
-        "types": {
-          "hint": "Leave all unchecked to search every type.",
-          "label": "Memory types",
-          "options": {
-            "episodic": "Episodic (events)",
-            "procedural": "Procedural (rules)",
-            "semantic": "Semantic (facts)"
-          }
-        }
-      },
       "memoryStore": {
         "agentId": {
           "label": "Agent ID"
@@ -70917,11 +70870,12 @@
       },
       "retrievalSearch": {
         "domains": {
-          "hint": "Where to search. Workspace knowledge and code are the run's own workspace.",
+          "hint": "Where to search. Workspace knowledge and code are the run's own workspace; memory is what the run may read.",
           "label": "Domains",
           "options": {
             "code": "Code",
             "kb": "Knowledge bases",
+            "memory": "Long-term memory",
             "project": "Workspace knowledge",
             "twin": "Twin (redacted)"
           }
@@ -70929,6 +70883,19 @@
         "knowledgeBaseIds": {
           "hint": "Each source is checked by the run's entrypoint and trigger; pinned revisions apply.",
           "label": "Knowledge bases"
+        },
+        "memoryCharacterId": {
+          "hint": "Read only this character's memories. Leave empty for the run's own reader.",
+          "label": "Memory character"
+        },
+        "memoryTypes": {
+          "hint": "Leave all unchecked to search every type.",
+          "label": "Memory types",
+          "options": {
+            "episodic": "Episodic (events)",
+            "procedural": "Procedural (rules)",
+            "semantic": "Semantic (facts)"
+          }
         },
         "query": {
           "hint": "The text to search for. Supports expressions.",
@@ -73389,10 +73356,6 @@
           }
         },
         "memory": {
-          "recall": {
-            "description": "Hybrid-search the long-term memory store (BM25 + vectors when configured).",
-            "label": "Recall memory"
-          },
           "store": {
             "description": "Store one durable fact into long-term memory via the shared consolidator (PII-gated).",
             "label": "Store memory"
@@ -74267,13 +74230,19 @@
       },
       "retrieval": {
         "search": {
-          "description": "Searches workspace knowledge, knowledge bases, a twin (redacted) and code in one ranking.",
+          "description": "Searches workspace knowledge, knowledge bases, a twin (redacted), code and long-term memory in one ranking.",
           "fields": {
             "domains": {
               "label": "Domains"
             },
             "knowledgeBaseIds": {
               "label": "Knowledge Base IDs"
+            },
+            "memoryCharacterId": {
+              "label": "Memory character"
+            },
+            "memoryTypes": {
+              "label": "Memory types"
             },
             "query": {
               "label": "Query"

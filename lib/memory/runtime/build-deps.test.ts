@@ -12,15 +12,14 @@ const mockTryBuildVectorDeps = jest.fn()
 const mockCreateVectorStore = jest.fn()
 const mockCreateProviderEmbeddingAdapter = jest.fn()
 const mockSearchByEmbedding = jest.fn()
-const mockGetSettings = jest.fn()
-const mockBuildUtilityLlmClient = jest.fn()
-const mockCreateMemoryLlmReranker = jest.fn()
+const mockTryBuildReranker = jest.fn()
 
 jest.mock("@cognia/vector/store", () => ({
   createVectorStore: (...args: unknown[]) => mockCreateVectorStore(...args),
 }))
 jest.mock("@/lib/retrieval/runtime", () => ({
   tryBuildRetrievalVectorDeps: (...args: unknown[]) => mockTryBuildVectorDeps(...args),
+  tryBuildRetrievalReranker: (...args: unknown[]) => mockTryBuildReranker(...args),
 }))
 jest.mock("@cognia/memory/runtime/provider-embedding-adapter", () => ({
   createProviderEmbeddingAdapter: (...args: unknown[]) =>
@@ -35,25 +34,8 @@ jest.mock("@/lib/db/memories", () => ({
   listHistoricalForReader: jest.fn(async () => [{ id: "h1" }]),
   touchMemories: jest.fn(async () => undefined),
 }))
-jest.mock("@/lib/db/settings", () => ({
-  getSettings: () => mockGetSettings(),
-}))
-jest.mock("@/lib/ai/generation/utility-client", () => ({
-  buildUtilityLlmClient: (...args: unknown[]) => mockBuildUtilityLlmClient(...args),
-}))
-jest.mock("@cognia/memory/retrieve/llm-rerank", () => ({
-  ...jest.requireActual("@cognia/memory/retrieve/llm-rerank"),
-  createMemoryLlmReranker: (...args: unknown[]) => mockCreateMemoryLlmReranker(...args),
-}))
 
 import { listHistoricalForReader } from "@/lib/db/memories"
-import { MEMORY_RERANK_SYSTEM_PROMPT } from "@cognia/memory/retrieve/llm-rerank"
-import { __resetPromptVerdictsForTests } from "@/lib/prompts/resolve"
-import {
-  __setPromptOverrideSnapshotForTests,
-  buildPromptOverrideSnapshot,
-} from "@/lib/prompts/snapshot"
-import { MEMORY_RERANK_PROMPT } from "./rerank-prompt"
 import {
   tryBuildMemoryDeps,
   tryBuildMemoryVectorReader,
@@ -78,9 +60,7 @@ beforeEach(() => {
     deleteDocuments: jest.fn(async () => undefined),
   })
   mockCreateProviderEmbeddingAdapter.mockReturnValue(async () => [0.1, 0.2])
-  mockGetSettings.mockResolvedValue({ theme: "dark" })
-  mockBuildUtilityLlmClient.mockReturnValue({ complete: jest.fn() })
-  mockCreateMemoryLlmReranker.mockReturnValue(async () => null)
+  mockTryBuildReranker.mockResolvedValue(undefined)
 })
 
 describe("personal memory provenance", () => {
@@ -650,8 +630,9 @@ describe("tryBuildMemoryDeps defaults / historical / rerank", () => {
   })
 
   it("carries configured recall defaults and clamps a negative belief weight to 0", async () => {
+    mockTryBuildReranker.mockResolvedValue({ model: "lexical", scorer: () => 1 })
     const on = await tryBuildMemoryDeps(
-      cfg({ sessionRecallRouting: true, beliefRankingWeight: 0.4, llmRerank: true })
+      cfg({ sessionRecallRouting: true, beliefRankingWeight: 0.4 })
     )
     expect(on!.defaults).toEqual({
       sessionRecallRouting: true,
@@ -664,97 +645,62 @@ describe("tryBuildMemoryDeps defaults / historical / rerank", () => {
     expect(missing!.defaults!.beliefRankingWeight).toBe(0)
   })
 
-  it("never builds a reranker (nor touches the utility model) when llmRerank is off", async () => {
-    const deps = await tryBuildMemoryDeps(cfg({ llmRerank: false }))
-    expect(deps!.rerank).toBeUndefined()
-    expect(mockBuildUtilityLlmClient).not.toHaveBeenCalled()
-    expect(mockGetSettings).not.toHaveBeenCalled()
-    expect(mockCreateMemoryLlmReranker).not.toHaveBeenCalled()
-  })
+  describe("reranking follows the retrieval settings (D34)", () => {
+    const candidates = [
+      { id: "a", text: "we cache with redis" },
+      { id: "b", text: "we cache with memcached" },
+      { id: "c", text: "we cache with disk" },
+    ]
 
-  it("attaches the utility-model reranker when llmRerank is on", async () => {
-    const client = { complete: jest.fn() }
-    const reranker = jest.fn()
-    mockBuildUtilityLlmClient.mockReturnValue(client)
-    mockCreateMemoryLlmReranker.mockReturnValue(reranker)
-    const deps = await tryBuildMemoryDeps(cfg({ llmRerank: true }))
-    expect(mockBuildUtilityLlmClient).toHaveBeenCalledWith({
-      session: null,
-      appSettings: { theme: "dark" },
-      featureId: "memory-rerank",
-    })
-    expect(mockCreateMemoryLlmReranker).toHaveBeenCalledWith(client, {
-      systemPrompt: expect.any(Function),
-    })
-    expect(deps!.rerank).toBe(reranker)
-  })
-
-  describe("reranker system prompt (Prompt Center)", () => {
-    afterEach(() => {
-      __setPromptOverrideSnapshotForTests(null)
-      __resetPromptVerdictsForTests()
+    it("has no reranker, and recall does not rerank, while retrieval reranking is off", async () => {
+      const deps = await tryBuildMemoryDeps(cfg())
+      expect(mockTryBuildReranker).toHaveBeenCalledTimes(1)
+      expect(deps!.rerank).toBeUndefined()
+      expect(deps!.defaults!.rerank).toBe(false)
     })
 
-    async function resolvedSystemPrompt(): Promise<string> {
-      mockBuildUtilityLlmClient.mockReturnValue({ complete: jest.fn() })
-      mockCreateMemoryLlmReranker.mockReturnValue(jest.fn())
-      await tryBuildMemoryDeps(cfg({ llmRerank: true }))
-      const options = mockCreateMemoryLlmReranker.mock.calls[0][1] as {
-        systemPrompt: () => Promise<string>
-      }
-      return options.systemPrompt()
-    }
-
-    it("resolves the shipped prompt with no override", async () => {
-      __setPromptOverrideSnapshotForTests(buildPromptOverrideSnapshot("test-db", []))
-      await expect(resolvedSystemPrompt()).resolves.toBe(MEMORY_RERANK_SYSTEM_PROMPT)
-    })
-
-    it("resolves a published override at each recall", async () => {
-      __setPromptOverrideSnapshotForTests(
-        buildPromptOverrideSnapshot("test-db", [
-          {
-            bindingId: "pob-rerank",
-            promptId: MEMORY_RERANK_PROMPT.id,
-            scope: "account",
-            targetId: "",
-            revisionId: "por-mem-rerank-1",
-            body: "Score memories against the query. Return STRICT JSON only.",
-            contractVersion: MEMORY_RERANK_PROMPT.contractVersion,
-          },
+    it("reranks with the retrieval settings' scorer and answers its scores by id", async () => {
+      const batchScorer = jest.fn(async (_q: string, pool: readonly { content: string }[]) =>
+        pool.map((entry) => (entry.content.includes("disk") ? 0.9 : 0.1))
+      )
+      mockTryBuildReranker.mockResolvedValue({ model: "m", batchScorer, timeoutMs: 8000 })
+      const deps = await tryBuildMemoryDeps(cfg())
+      expect(deps!.defaults!.rerank).toBe(true)
+      const judged = await deps!.rerank!("cache", candidates)
+      expect(batchScorer).toHaveBeenCalledWith(
+        "cache",
+        candidates.map(({ id, text }) => ({ id, content: text, score: 0 })),
+        expect.anything()
+      )
+      expect(judged).toEqual(
+        new Map([
+          ["c", 0.9],
+          ["a", 0.1],
+          ["b", 0.1],
         ])
       )
-      await expect(resolvedSystemPrompt()).resolves.toBe(
-        "Score memories against the query. Return STRICT JSON only."
-      )
     })
-  })
 
-  it("leaves rerank unset when no utility model is configured", async () => {
-    mockBuildUtilityLlmClient.mockReturnValue(null)
-    const deps = await tryBuildMemoryDeps(cfg({ llmRerank: true }))
-    expect(deps!.rerank).toBeUndefined()
-    expect(mockCreateMemoryLlmReranker).not.toHaveBeenCalled()
-    // The config default still says rerank; only the capability is missing.
-    expect(deps!.defaults!.rerank).toBe(true)
-  })
+    it("keeps the local order when the scorer fails or the recall is aborted", async () => {
+      mockTryBuildReranker.mockResolvedValue({
+        model: "m",
+        batchScorer: async () => {
+          throw new Error("llm rerank: PII gate rejected query or candidate content")
+        },
+      })
+      const failing = await tryBuildMemoryDeps(cfg())
+      await expect(failing!.rerank!("cache", candidates)).resolves.toBeNull()
 
-  it("passes null app settings when reading settings fails", async () => {
-    mockGetSettings.mockRejectedValue(new Error("db closed"))
-    const deps = await tryBuildMemoryDeps(cfg({ llmRerank: true }))
-    expect(mockBuildUtilityLlmClient).toHaveBeenCalledWith(
-      expect.objectContaining({ appSettings: null, featureId: "memory-rerank" })
-    )
-    expect(deps!.rerank).toBeDefined()
-  })
-
-  it("keeps building deps when the reranker construction throws", async () => {
-    mockBuildUtilityLlmClient.mockImplementation(() => {
-      throw new Error("bad provider")
+      const scorer = jest.fn(async () => 1)
+      mockTryBuildReranker.mockResolvedValue({ model: "m", batchScorer: scorer })
+      const aborted = await tryBuildMemoryDeps(cfg())
+      const controller = new AbortController()
+      controller.abort()
+      await expect(
+        aborted!.rerank!("cache", candidates, { signal: controller.signal })
+      ).resolves.toBeNull()
+      expect(scorer).not.toHaveBeenCalled()
     })
-    const deps = await tryBuildMemoryDeps(cfg({ llmRerank: true }))
-    expect(deps).toBeDefined()
-    expect(deps!.rerank).toBeUndefined()
   })
 })
 

@@ -8,7 +8,11 @@ jest.mock("./models", () => ({
 import { createVectorStore } from "@cognia/vector/store"
 import { DEFAULT_RETRIEVAL_SETTINGS, type RetrievalSettings } from "@/types/retrieval/settings"
 import { buildRetrievalExpansionModel, buildRetrievalRerankClient } from "./models"
-import { buildRetrievalRuntime, tryBuildRetrievalVectorDeps } from "./runtime"
+import {
+  buildRetrievalRuntime,
+  tryBuildRetrievalReranker,
+  tryBuildRetrievalVectorDeps,
+} from "./runtime"
 import { getRetrievalSettings } from "./settings-store"
 
 const embedding = { provider: "openai" as const, model: "text-embedding-3-small", apiKey: "sk" }
@@ -144,5 +148,25 @@ describe("tryBuildRetrievalVectorDeps", () => {
     await expect(tryBuildRetrievalVectorDeps()).resolves.toMatchObject({ vectorBackend: "qdrant" })
     jest.mocked(getRetrievalSettings).mockRejectedValueOnce(new Error("db closed"))
     await expect(tryBuildRetrievalVectorDeps()).resolves.toBeUndefined()
+  })
+})
+
+describe("tryBuildRetrievalReranker", () => {
+  it("is the settings' rerank pass, even without a vector leg", async () => {
+    jest
+      .mocked(getRetrievalSettings)
+      .mockResolvedValueOnce(
+        settings({ reranker: { enabled: true }, embedding: { ...embedding, apiKey: "" } })
+      )
+    const reranker = await tryBuildRetrievalReranker()
+    expect(reranker?.model).toBe("lexical")
+    expect(createVectorStore).not.toHaveBeenCalled()
+  })
+
+  it("is undefined while reranking is off or the settings cannot be read", async () => {
+    jest.mocked(getRetrievalSettings).mockResolvedValueOnce(settings())
+    await expect(tryBuildRetrievalReranker()).resolves.toBeUndefined()
+    jest.mocked(getRetrievalSettings).mockRejectedValueOnce(new Error("db closed"))
+    await expect(tryBuildRetrievalReranker()).resolves.toBeUndefined()
   })
 })

@@ -235,7 +235,14 @@ RAG domain:
      slot that shares one budget.
    - **Twin** stays in the identity slot, retrieved through the kernel.
    - **Code** is retrieved only when the agent asks.
-   - **Memory** keeps its own slot.
+   - **Memory** keeps its own slot. It also ranks its own hits: eligibility,
+     stable keys, as-of history, per-type recency, source trust and belief
+     stay in `@cognia/memory`. It joins the kernel as a member-ranked domain
+     whose order the kernel keeps, fused by RRF with the other domains' when
+     one search covers several. Memory's own LLM rerank and its `llmRerank`
+     switch are removed; recall reranks with the shared reranker when the
+     retrieval settings turn it on. A profile change re-embeds the memory
+     vector collection.
 7. **One agent entry.**
    - **Search.** `retrieval_search` takes `query`, `domains` and `topK`.
      Its domains are `project`, `kb`, `twin` and `code`.
@@ -252,7 +259,11 @@ RAG domain:
    - the External Bridge MCP server, which authorizes the domains with
      `retrieval:code`, `retrieval:project`, `retrieval:kb` and
      `retrieval:twin`. Enabling the bridge grants only code and project;
-   - a workflow node, `retrieval.search`.
+   - a workflow node, `retrieval.search`. Only this node can also search
+     `memory`: personal memories and the run workspace's project records,
+     read as the run under its trigger binding, optionally narrowed to one
+     character and to memory types. It replaces `action.memory.recall`. The
+     agent's `retrieval_search` and the External Bridge never search memory.
 9. **Removed, with no compatibility layer.**
    - Code Wiki: `lib/wiki/` including Wiki Lint (ADR-0060 Phase 2), its
      tables, the `wiki-rebuild` and `wiki-lint` tasks, `wiki_search`,
