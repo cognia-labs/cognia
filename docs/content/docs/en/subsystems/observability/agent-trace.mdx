@@ -166,6 +166,61 @@ Two markers keep the calls honest:
   this copy stays in the local store. The standalone engine's calls carry no marker; nothing else
   exports them.
 
+### Phase events
+
+A slow turn's trace says where the time went. The chat turn's root span carries the turn's phases
+as span events, at the same instants the `chat:turn:*` User Timing measures end
+(`lib/perf/chat-turn-performance.ts` announces them through `observeMilestones`;
+`hooks/chat/turn-phase-span-events.ts` writes them once the root span is bound in
+`agent-chat-send.ts`):
+
+| Event | Instant | Attributes |
+| --- | --- | --- |
+| `turn.admitted` | the turn got its execution slot | `sinceSubmitMs` |
+| `turn.dispatched` | the first provider or agent dispatch | `sinceSubmitMs` |
+| `turn.first_text` | the first assistant text arrived | `sinceSubmitMs` |
+| `turn.first_visible` | the frame that painted it (skipped when the window was hidden) | `sinceSubmitMs` |
+
+A turn is admitted before its root span opens, so phases wait until the span is bound and are then
+written at their original instants. `turn.admitted` usually predates the span's start: the
+waterfall's event list shows it at `+0`, the trace timeline (which starts at the earliest span)
+leaves its marker out, and its `sinceSubmitMs` still states the wait. Each phase is written once per turn: a fallback that
+re-enters send, a second bind or a late paint frame adds nothing, and a paint of an earlier turn
+never lands on the next turn's span (each turn carries the recorder's ordinal). Turns that open
+their own root (Agent Team, Router + Fusion, external agents) carry no phase events.
+
+A tool call's `execute_tool` span marks its permission wait, so the person's think time is not
+read as the tool's run time:
+
+| Event | Instant | Attributes |
+| --- | --- | --- |
+| `permission.requested` | the call reached its permission gate (`permission_request`) | none |
+| `permission.resolved` | the ask was answered, or ended unanswered | `decision`, `waitMs` |
+
+`decision` is one of four codes:
+
+| `decision` | Meaning |
+| --- | --- |
+| `allow` | allowed, once or always — by the person, a rule, auto-mode or a plugin |
+| `deny` | refused — by the person, a rule, auto-mode, a plugin, an outbound plan or the system (a superseded ask, a closed session) |
+| `timeout` | nobody answered and the unanswered-ask backstop denied the call |
+| `interrupted` | the ask ended unanswered: its waiter died, or the turn ended around it |
+
+The ask is noted in `agent-chat-events.ts`. Each answer this renderer gives is noted at the moment
+it is given, before the reply's round trip (`hooks/chat/permission-answer-span.ts`: the approval
+card in `agent-chat-approvals.ts`, a superseded ask in `approval-supersede.ts`, and every
+`approveTool` call in `agent-chat-events.ts` — the plugin firewall, the allow list, auto-mode, an
+outbound plan, both backstops). The event is written once the runtime has taken that answer: its
+canonical `permission-resolved` record (`recordChatCanonicalEvents`), the tool's result, or the
+turn's end, whichever comes first — a denied call's error result can arrive before the round trip
+returns, and the answer is not lost. It carries the instant and code of the noted answer, so a
+backstop's denial stays `timeout` though the runtime only records a deny; a dispatch that fails
+withdraws its note, and an answer this renderer did not give is recorded from the canonical record
+when one arrives. An ask still open when its turn ends closes as `interrupted`, so a
+`permission_interrupted` that lands after the turn finds nothing left and changes nothing. An ask
+that reaches the renderer before the tool span opens waits for it. Every value is an id-free code,
+count or duration.
+
 ## Converters
 
 **span → log entry** (`span-to-log-entry.ts:51`) — the log panel never sees a raw span; the full span

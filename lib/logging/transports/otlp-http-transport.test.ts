@@ -10,6 +10,7 @@ import path from "node:path"
 import { dropCountsSumTo } from "@cognia/logging/types/transport"
 import { hasNoLeakingPiiInOtlp, OtlpHttpTransport } from "./otlp-http-transport"
 import { SingleDrain } from "./otlp-export-core"
+import { TOOL_PERMISSION_DECISIONS } from "@cognia/agent-trace/chat-tool-spans"
 
 it("distinguishes protobuf timestamps from sensitive OTLP string values", () => {
   const timestamp = "1790577059608000000"
@@ -618,6 +619,132 @@ describe("OtlpHttpTransport content gate", () => {
     expect(JSON.stringify(body)).not.toContain("private prompt text")
     expect(JSON.stringify(body)).not.toContain("free text reason")
     expect(JSON.stringify(body)).not.toContain("message_delta")
+    await t.close()
+  })
+
+  // Audit F07: the chat turn's phases and a tool call's permission wait travel
+  // with their codes and durations only; anything else on them stays local.
+  it("exports turn phase and permission wait events with their allow-listed attributes", async () => {
+    let captured: unknown = null
+    const fetchMock = jest.fn(async (_url, init) => {
+      captured = JSON.parse(init!.body as string)
+      return makeOkResponse()
+    })
+    const t = new OtlpHttpTransport({
+      endpoint: "http://collector.local/v1/traces",
+      bufferSize: 1,
+      flushInterval: 0,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    })
+    t.log(
+      makeEntry(
+        makeSpan({
+          id: "a",
+          events: [
+            { at: 1_700_000_000_010, name: "turn.admitted", attributes: { sinceSubmitMs: 10 } },
+            { at: 1_700_000_000_020, name: "turn.dispatched", attributes: { sinceSubmitMs: 20 } },
+            { at: 1_700_000_000_300, name: "turn.first_text", attributes: { sinceSubmitMs: 300 } },
+            {
+              at: 1_700_000_000_316,
+              name: "turn.first_visible",
+              attributes: { sinceSubmitMs: 316, text: "private reply text" },
+            },
+            { at: 1_700_000_000_400, name: "permission.requested" },
+            {
+              at: 1_700_000_001_400,
+              name: "permission.resolved",
+              attributes: { decision: "deny", waitMs: 1_000, message: "private denial text" },
+            },
+          ],
+        })
+      )
+    )
+    await new Promise((r) => setTimeout(r, 5))
+    const body = captured as {
+      resourceSpans: Array<{
+        scopeSpans: Array<{
+          spans: Array<{
+            events?: Array<{ name: string; attributes?: Array<{ key: string; value: unknown }> }>
+          }>
+        }>
+      }>
+    }
+    const events = body.resourceSpans[0].scopeSpans[0].spans[0].events ?? []
+    expect(events.map((event) => event.name)).toEqual([
+      "turn.admitted",
+      "turn.dispatched",
+      "turn.first_text",
+      "turn.first_visible",
+      "permission.requested",
+      "permission.resolved",
+    ])
+    const keysOf = (name: string) =>
+      (events.find((event) => event.name === name)?.attributes ?? []).map((a) => a.key)
+    expect(keysOf("turn.first_visible")).toEqual(["sinceSubmitMs"])
+    expect(keysOf("permission.requested")).toEqual([])
+    expect(keysOf("permission.resolved").sort()).toEqual(["decision", "waitMs"])
+    expect(JSON.stringify(body)).not.toContain("private reply text")
+    expect(JSON.stringify(body)).not.toContain("private denial text")
+    await t.close()
+  })
+
+  // Audit F07: `decision` is a closed vocabulary — the unanswered-ask
+  // backstop's `timeout` travels apart from a refusal, and a value nobody
+  // reviewed for egress stays local even when it is a safe token.
+  it("exports a permission decision only from its closed vocabulary", async () => {
+    const bodies: string[] = []
+    const fetchMock = jest.fn(async (_url, init) => {
+      bodies.push(init!.body as string)
+      return makeOkResponse()
+    })
+    const t = new OtlpHttpTransport({
+      endpoint: "http://collector.local/v1/traces",
+      bufferSize: 1,
+      flushInterval: 0,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    })
+    const decisions = [...TOOL_PERMISSION_DECISIONS, "allow_always_for_repo"]
+    decisions.forEach((decision, index) => {
+      t.log(
+        makeEntry(
+          makeSpan({
+            id: `p${index}`,
+            events: [
+              {
+                at: 1_700_000_000_000,
+                name: "permission.resolved",
+                attributes: { decision, waitMs: 5 },
+              },
+            ],
+          })
+        )
+      )
+    })
+    await new Promise((r) => setTimeout(r, 10))
+    const exported = bodies.flatMap((body) =>
+      (
+        JSON.parse(body) as {
+          resourceSpans: Array<{
+            scopeSpans: Array<{
+              spans: Array<{
+                events?: Array<{
+                  attributes?: Array<{ key: string; value: { stringValue?: string } }>
+                }>
+              }>
+            }>
+          }>
+        }
+      ).resourceSpans.flatMap((resource) =>
+        resource.scopeSpans.flatMap((scope) =>
+          scope.spans.map(
+            (span) =>
+              (span.events?.[0]?.attributes ?? []).find((a) => a.key === "decision")?.value
+                .stringValue ?? null
+          )
+        )
+      )
+    )
+    expect(exported).toEqual([...TOOL_PERMISSION_DECISIONS, null])
     await t.close()
   })
 

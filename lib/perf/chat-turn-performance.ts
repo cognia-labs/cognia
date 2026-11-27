@@ -43,6 +43,31 @@ export const CHAT_TURN_PHASES = {
 
 export type ChatTurnPhase = keyof typeof CHAT_TURN_PHASES
 
+/**
+ * The instants of a turn's phases, for a consumer that marks them on the
+ * turn's trace (audit F07): the same instants the measures above end at, so a
+ * trace and the latency distributions never disagree about when a phase ended.
+ * `settled` closes the turn; it is not itself a phase event.
+ */
+export type ChatTurnMilestone =
+  "admitted" | "dispatched" | "first_text" | "first_visible" | "settled"
+
+export interface ChatTurnMilestoneEvent {
+  sessionId: string
+  /**
+   * The recorder's ordinal of the turn, unique for its lifetime: a frame of
+   * an earlier turn that lands after the next one began names the old turn.
+   */
+  turn: number
+  milestone: ChatTurnMilestone
+  /** Wall-clock epoch milliseconds, the clock span events use. */
+  at: number
+  /** Milliseconds from the user's submit to this instant. */
+  sinceSubmitMs: number
+}
+
+export type ChatTurnMilestoneListener = (event: ChatTurnMilestoneEvent) => void
+
 interface ChatTurnPerformanceDependencies {
   now: () => number
   measure: (measure: ChatTurnPerformanceMeasure) => void
@@ -54,9 +79,15 @@ interface ChatTurnPerformanceDependencies {
    * runs after it is the first one back, not the first paint of the text.
    */
   lastHiddenAt: () => number
+  /**
+   * The epoch-millisecond wall-clock time of an instant on `now`'s clock.
+   * Optional: only the milestone listeners need it.
+   */
+  toEpochMs?: (instant: number) => number
 }
 
 interface ActiveChatTurn {
+  ordinal: number
   submittedAt: number
   admittedAt: number
   dispatchedAt?: number
@@ -67,6 +98,13 @@ interface ActiveChatTurn {
 
 function performanceNow(): number {
   return typeof performance === "undefined" ? 0 : performance.now()
+}
+
+/** `performance.now()` is relative to `timeOrigin`; span events use epoch ms. */
+function performanceToEpochMs(instant: number): number {
+  return typeof performance !== "undefined" && typeof performance.timeOrigin === "number"
+    ? performance.timeOrigin + instant
+    : Date.now()
 }
 
 /** Tracks when the document last went hidden; one listener for the page. */
@@ -89,6 +127,7 @@ const DEFAULT_DEPENDENCIES: ChatTurnPerformanceDependencies = {
       : null,
   isHidden: () => typeof document !== "undefined" && document.visibilityState === "hidden",
   lastHiddenAt: () => documentHiddenAt,
+  toEpochMs: performanceToEpochMs,
 }
 
 /**
@@ -105,6 +144,8 @@ const DEFAULT_DEPENDENCIES: ChatTurnPerformanceDependencies = {
  */
 export class ChatTurnPerformanceRecorder {
   private readonly activeTurns = new Map<string, ActiveChatTurn>()
+  private readonly milestoneListeners = new Set<ChatTurnMilestoneListener>()
+  private nextOrdinal = 0
 
   constructor(
     private readonly dependencies: ChatTurnPerformanceDependencies = DEFAULT_DEPENDENCIES
@@ -116,6 +157,18 @@ export class ChatTurnPerformanceRecorder {
   }
 
   /**
+   * Be told each phase instant as the recorder writes it, once per turn and
+   * phase (the recorder's own once-only rules apply). Returns the unsubscribe.
+   * A throwing listener never breaks the measures.
+   */
+  observeMilestones(listener: ChatTurnMilestoneListener): () => void {
+    this.milestoneListeners.add(listener)
+    return () => {
+      this.milestoneListeners.delete(listener)
+    }
+  }
+
+  /**
    * The turn was admitted. `submittedAt` is when the user sent it (taken at
    * the send entry, before any queue or lease wait). Re-entry keeps the
    * original turn.
@@ -123,8 +176,10 @@ export class ChatTurnPerformanceRecorder {
   begin(sessionId: string, submittedAt: number = this.dependencies.now()): void {
     if (!sessionId || this.activeTurns.has(sessionId)) return
     const admittedAt = Math.max(submittedAt, this.dependencies.now())
-    this.activeTurns.set(sessionId, { submittedAt, admittedAt })
+    const turn: ActiveChatTurn = { ordinal: ++this.nextOrdinal, submittedAt, admittedAt }
+    this.activeTurns.set(sessionId, turn)
     this.write("admission", submittedAt, admittedAt)
+    this.announce(sessionId, turn, "admitted", admittedAt)
   }
 
   /** Record the first provider/agent dispatch for this turn. */
@@ -133,6 +188,7 @@ export class ChatTurnPerformanceRecorder {
     if (!turn || turn.dispatchedAt !== undefined) return
     turn.dispatchedAt = this.atOrAfter(turn.admittedAt)
     this.write("dispatch", turn.admittedAt, turn.dispatchedAt)
+    this.announce(sessionId, turn, "dispatched", turn.dispatchedAt)
   }
 
   /**
@@ -166,11 +222,14 @@ export class ChatTurnPerformanceRecorder {
     const firstChunkAt = this.atOrAfter(turn.submittedAt)
     turn.firstChunkAt = firstChunkAt
     this.write("firstChunk", turn.submittedAt, firstChunkAt)
+    this.announce(sessionId, turn, "first_text", firstChunkAt)
     const { requestFrame } = this.dependencies
     if (!requestFrame || this.dependencies.isHidden()) return
     requestFrame(() => {
       if (this.dependencies.lastHiddenAt() >= firstChunkAt) return
-      this.write("firstVisibleText", turn.submittedAt, Math.max(firstChunkAt, this.now()))
+      const visibleAt = Math.max(firstChunkAt, this.now())
+      this.write("firstVisibleText", turn.submittedAt, visibleAt)
+      this.announce(sessionId, turn, "first_visible", visibleAt)
     })
   }
 
@@ -220,6 +279,7 @@ export class ChatTurnPerformanceRecorder {
       endTime: settledAt,
     })
     this.activeTurns.delete(sessionId)
+    this.announce(sessionId, turn, "settled", settledAt)
   }
 
   private atOrAfter(startTime: number): number {
@@ -228,6 +288,30 @@ export class ChatTurnPerformanceRecorder {
 
   private write(phase: ChatTurnPhase, startTime: number, endTime: number): void {
     this.dependencies.measure({ name: CHAT_TURN_PHASES[phase].measure, startTime, endTime })
+  }
+
+  private announce(
+    sessionId: string,
+    turn: ActiveChatTurn,
+    milestone: ChatTurnMilestone,
+    instant: number
+  ): void {
+    if (this.milestoneListeners.size === 0) return
+    const toEpochMs = this.dependencies.toEpochMs ?? performanceToEpochMs
+    const event: ChatTurnMilestoneEvent = {
+      sessionId,
+      turn: turn.ordinal,
+      milestone,
+      at: toEpochMs(instant),
+      sinceSubmitMs: Math.max(0, Math.round(instant - turn.submittedAt)),
+    }
+    for (const listener of this.milestoneListeners) {
+      try {
+        listener(event)
+      } catch {
+        // A trace consumer must never cost the turn its measures.
+      }
+    }
   }
 }
 

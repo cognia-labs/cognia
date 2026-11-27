@@ -24,6 +24,7 @@
  */
 
 import { useChatStore } from "@/stores/chat"
+import { answerPermission } from "./permission-answer-span"
 import type { PendingApproval } from "@cognia/agent-config-types"
 import type { AcpPermissionResponse } from "@/types/agent/external-agent"
 
@@ -134,12 +135,17 @@ async function denyThroughChannel(
   // Sidecar lane — the same ladder `respondToApproval` climbs: durable
   // host-state intent when a host channel is negotiated, then the execution
   // handle (capability-audited), then the plain `agent_resolve_permission` IPC.
+  // Audit F07: the call's tool span takes the denial as it is sent, before
+  // the round trip; a dispatch that fails withdraws it.
+  const answer = { sessionId, requestId, decision: "deny" as const, authority: "system" as const }
   const { enqueueHostStateIntentIfAvailable } = await import("@/lib/db/mobile-outbound-queue")
   try {
-    const queued = await enqueueHostStateIntentIfAvailable({
-      sessionId,
-      action: { kind: "approval.respond", requestId, decision: "deny" },
-    })
+    const queued = await answerPermission(answer, () =>
+      enqueueHostStateIntentIfAvailable({
+        sessionId,
+        action: { kind: "approval.respond", requestId, decision: "deny" },
+      })
+    )
     if (queued) return
   } catch {
     // The outbox being full or unwritable must not strand the waiter — fall
@@ -147,15 +153,19 @@ async function denyThroughChannel(
   }
   const handle = deps?.getExecutionHandle?.(sessionId)
   if (handle) {
-    await handle.resolvePermission(requestId, "deny", { message: SUPERSEDED_MESSAGE })
+    await answerPermission(answer, () =>
+      handle.resolvePermission(requestId, "deny", { message: SUPERSEDED_MESSAGE })
+    )
     return
   }
   const { approveTool } = await import("@/lib/ai/agent/execution/sidecar-client")
   // A new instruction replaced the question; nobody refused the call, so it
   // fences nothing (ADR-0239).
-  await approveTool(sessionId, requestId, "deny", SUPERSEDED_MESSAGE, undefined, undefined, {
-    authority: "system",
-  })
+  await answerPermission(answer, () =>
+    approveTool(sessionId, requestId, "deny", SUPERSEDED_MESSAGE, undefined, undefined, {
+      authority: "system",
+    })
+  )
 }
 
 /**

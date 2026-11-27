@@ -15,7 +15,7 @@
  * hook's full mock surface.
  */
 
-import { endSpan, isAgentTraceSpanActive, reapStaleSpans, startSpan } from "./emitter"
+import { endSpan, isAgentTraceSpanActive, reapStaleSpans, recordEvent, startSpan } from "./emitter"
 
 export const TOOL_SPAN_SYSTEM_EVENTS = {
   TOOL_CALL_STARTED: "system:tool:started",
@@ -95,6 +95,64 @@ const MAX_REMEMBERED_TOOL_SPANS = 500
  * concurrent sessions don't collide. Cleared on session end via
  * `clearToolSpans`. */
 const pendingToolSpans = new Map<string, Map<string, PendingToolSpan>>()
+
+/** How a tool call's permission ask ended, as its span records it. */
+export type ToolPermissionDecision =
+  /** Allowed — by the person, a rule, auto-mode or a plugin. */
+  | "allow"
+  /** Denied — by the person, a rule, auto-mode, a plugin or the system. */
+  | "deny"
+  /** Nobody answered in time; the unanswered-ask backstop denied the call. */
+  | "timeout"
+  /** The ask ended unanswered: its waiter died, or the turn ended around it. */
+  | "interrupted"
+
+/** Every value `permission.resolved`'s `decision` takes — a closed vocabulary. */
+export const TOOL_PERMISSION_DECISIONS: readonly ToolPermissionDecision[] = [
+  "allow",
+  "deny",
+  "timeout",
+  "interrupted",
+]
+
+/** Span event names of a tool call's permission wait (audit F07). */
+export const TOOL_PERMISSION_SPAN_EVENTS = {
+  REQUESTED: "permission.requested",
+  RESOLVED: "permission.resolved",
+} as const
+
+interface PermissionResolution {
+  decision: ToolPermissionDecision
+  at: number
+}
+
+/** One permission ask of a tool call, until both of its span events are written. */
+interface PermissionAsk {
+  toolUseId: string
+  requestedAt: number
+  requestedRecorded: boolean
+  /**
+   * The answer this renderer gave, stamped when it was given, while the reply
+   * is still on its way to the runtime. A later answer replaces it (the first
+   * dispatch failed and the person answered again).
+   */
+  answer?: PermissionResolution
+  /** The answer the span records; set once. */
+  resolution?: PermissionResolution
+  resolvedRecorded: boolean
+}
+
+/**
+ * Permission asks per session, keyed by request id. An ask can reach the
+ * renderer before the assistant frame that opens its tool span (the stream is
+ * coalesced; the ask is not), so it waits here until the span opens. Bounded:
+ * a session's turn keeps at most `MAX_PERMISSION_ASKS`, and at most
+ * `MAX_PERMISSION_SESSIONS` sessions are tracked (a team sub-session the chat
+ * bridge never opens spans for must not grow the map forever).
+ */
+const permissionAsksBySession = new Map<string, Map<string, PermissionAsk>>()
+const MAX_PERMISSION_ASKS = 200
+const MAX_PERMISSION_SESSIONS = 64
 
 /** Why a tool span was closed without its result (`finishReasons`). */
 export type UnfinishedToolReason =
@@ -204,10 +262,18 @@ export function clearToolSpansForSession(
   reason: UnfinishedToolReason = "turn_ended"
 ): void {
   const sessionMap = pendingToolSpans.get(sessionId)
+  const asks = permissionAsksBySession.get(sessionId)
   pendingToolSpans.delete(sessionId)
   toolSpanIdsBySession.delete(sessionId)
+  // Nothing outlives the turn: a `permission_interrupted` that arrives after
+  // this finds no ask and leaves no state behind.
+  permissionAsksBySession.delete(sessionId)
   if (!sessionMap) return
-  for (const pending of sessionMap.values()) {
+  const endedAt = Date.now()
+  for (const [toolUseId, pending] of sessionMap) {
+    // An ask still open when its turn ended was cut off: it closes with the
+    // answer already given, or as `interrupted` when none was.
+    settlePermissionAsks(asks, toolUseId, pending.spanId, endedAt)
     endSpan(pending.spanId, { status: "incomplete", finishReasons: [reason] })
   }
 }
@@ -257,6 +323,189 @@ function rememberToolSpanId(sessionId: string, toolUseId: string, spanId: string
 }
 
 /**
+ * A tool call reached its permission gate (audit F07): its span gets a
+ * `permission.requested` event at `at`, now when the span is open, otherwise
+ * as soon as it opens. A replayed request is ignored. Ids and instants only.
+ */
+export function noteToolPermissionRequested(args: {
+  sessionId: string
+  requestId: string
+  toolUseId: string
+  at?: number
+}): void {
+  if (!args.sessionId || !args.requestId || !args.toolUseId) return
+  let asks = permissionAsksBySession.get(args.sessionId)
+  if (!asks) {
+    asks = new Map<string, PermissionAsk>()
+    permissionAsksBySession.set(args.sessionId, asks)
+    evictOldest(permissionAsksBySession, MAX_PERMISSION_SESSIONS)
+  }
+  if (asks.has(args.requestId)) return
+  const ask: PermissionAsk = {
+    toolUseId: args.toolUseId,
+    requestedAt: args.at ?? Date.now(),
+    requestedRecorded: false,
+    resolvedRecorded: false,
+  }
+  asks.set(args.requestId, ask)
+  evictOldest(asks, MAX_PERMISSION_ASKS)
+  writeIfSpanOpen(args.sessionId, ask)
+}
+
+/**
+ * This renderer answered the ask `requestId` — the person's click, a rule's or
+ * auto-mode's answer, the unanswered-ask backstop — stamped now, BEFORE the
+ * reply goes to the runtime. A denied call's error result can come back and
+ * close the span before the round trip returns; the answer noted here is
+ * written then, so it is never lost. Until the runtime has taken the answer
+ * (`noteToolPermissionResolved`, the tool's result, or the turn's end) a
+ * later answer replaces it, so a dispatch that failed and was answered again
+ * records the answer that landed.
+ */
+export function noteToolPermissionAnswered(args: {
+  sessionId: string
+  requestId: string
+  decision: Exclude<ToolPermissionDecision, "interrupted">
+  at?: number
+}): PermissionAnswerToken | null {
+  const ask = permissionAsksBySession.get(args.sessionId)?.get(args.requestId)
+  if (!ask || ask.resolution) return null
+  const answer = { decision: args.decision, at: Math.max(ask.requestedAt, args.at ?? Date.now()) }
+  ask.answer = answer
+  return answer
+}
+
+/** Names one noted answer, so only its own failed dispatch can withdraw it. */
+export type PermissionAnswerToken = object
+
+/**
+ * The dispatch of a noted answer failed: the runtime never took it, so the
+ * span must not record it. Withdraws only that answer — one noted since (a
+ * retry, the backstop) stays — and nothing once the ask is resolved.
+ */
+export function withdrawToolPermissionAnswer(
+  args: { sessionId: string; requestId: string },
+  token: PermissionAnswerToken
+): void {
+  const ask = permissionAsksBySession.get(args.sessionId)?.get(args.requestId)
+  if (!ask || ask.resolution || ask.answer !== token) return
+  ask.answer = undefined
+}
+
+/**
+ * The runtime took an answer to the ask `requestId` (the canonical
+ * `permission-resolved` record), or its waiter died (`interrupted`). The span
+ * gets one `permission.resolved` event with the decision code and how long
+ * the call waited: the answer this renderer noted, at the instant it was
+ * given, when it agrees with `decision` (a `timeout` is a `deny`); otherwise
+ * `decision` now. The first resolution wins; an ask this bridge never saw
+ * requested, or one its turn already settled, is ignored.
+ */
+export function noteToolPermissionResolved(args: {
+  sessionId: string
+  requestId: string
+  decision: ToolPermissionDecision
+  at?: number
+}): void {
+  const ask = permissionAsksBySession.get(args.sessionId)?.get(args.requestId)
+  if (!ask || ask.resolution) return
+  ask.resolution =
+    ask.answer && answerAgrees(ask.answer.decision, args.decision)
+      ? ask.answer
+      : { decision: args.decision, at: Math.max(ask.requestedAt, args.at ?? Date.now()) }
+  writeIfSpanOpen(args.sessionId, ask)
+}
+
+/** Whether a noted answer is the one the runtime reports having taken. */
+function answerAgrees(answer: ToolPermissionDecision, taken: ToolPermissionDecision): boolean {
+  if (taken === "deny") return answer === "deny" || answer === "timeout"
+  return answer === taken
+}
+
+/** Write whatever of an ask's events its tool span still lacks, if that span is open. */
+function writeIfSpanOpen(sessionId: string, ask: PermissionAsk): void {
+  const pending = pendingToolSpans.get(sessionId)?.get(ask.toolUseId)
+  if (pending) writePermissionEvents(pending.spanId, ask)
+}
+
+/** Write whatever of an ask's events the span still lacks. */
+function writePermissionEvents(spanId: string, ask: PermissionAsk): void {
+  if (!ask.requestedRecorded) {
+    ask.requestedRecorded = true
+    recordEvent(spanId, {
+      name: TOOL_PERMISSION_SPAN_EVENTS.REQUESTED,
+      at: ask.requestedAt,
+    })
+  }
+  if (ask.resolution && !ask.resolvedRecorded) {
+    ask.resolvedRecorded = true
+    recordEvent(spanId, {
+      name: TOOL_PERMISSION_SPAN_EVENTS.RESOLVED,
+      at: ask.resolution.at,
+      attributes: {
+        decision: ask.resolution.decision,
+        waitMs: Math.round(ask.resolution.at - ask.requestedAt),
+      },
+    })
+  }
+}
+
+/** Write the waiting asks of a tool call whose span just opened. */
+function flushPermissionAsks(sessionId: string, toolUseId: string): void {
+  const asks = permissionAsksBySession.get(sessionId)
+  if (!asks) return
+  for (const ask of asks.values()) {
+    if (ask.toolUseId === toolUseId) writeIfSpanOpen(sessionId, ask)
+  }
+}
+
+/**
+ * The span of `toolUseId` is closing: settle each of its asks on it first. An
+ * ask answered here but not yet confirmed by the runtime takes the noted
+ * answer; with `unansweredAt`, an ask nobody answered ends `interrupted` then.
+ */
+function settlePermissionAsks(
+  asks: Map<string, PermissionAsk> | undefined,
+  toolUseId: string,
+  spanId: string,
+  unansweredAt?: number
+): void {
+  if (!asks) return
+  for (const ask of asks.values()) {
+    if (ask.toolUseId !== toolUseId) continue
+    if (!ask.resolution) {
+      if (ask.answer) ask.resolution = ask.answer
+      else if (unansweredAt !== undefined) {
+        ask.resolution = {
+          decision: "interrupted",
+          at: Math.max(ask.requestedAt, unansweredAt),
+        }
+      }
+    }
+    writePermissionEvents(spanId, ask)
+  }
+}
+
+/** Forget the asks of a tool call whose span closed; nothing can be written to it. */
+function forgetPermissionAsks(sessionId: string, toolUseId: string): void {
+  const asks = permissionAsksBySession.get(sessionId)
+  if (!asks) return
+  for (const [requestId, ask] of asks) {
+    if (ask.toolUseId === toolUseId) asks.delete(requestId)
+  }
+  if (asks.size === 0) permissionAsksBySession.delete(sessionId)
+}
+
+/** Drop a map's oldest (first-inserted) keys until it holds at most `max`. */
+function evictOldest<K, V>(map: Map<K, V>, max: number): void {
+  while (map.size > max) {
+    const oldest = map.keys().next()
+    if (oldest.done) break
+    map.delete(oldest.value)
+  }
+}
+
+/**
  * Forget pending tool calls whose span the emitter has already settled. These
  * happen when the SDK resumes after an interrupted turn and never replays the
  * result block for the old `tool_use`.
@@ -286,7 +535,13 @@ export function reapStaleToolSpans(): number {
 export function __resetToolSpansForTesting(): void {
   pendingToolSpans.clear()
   toolSpanIdsBySession.clear()
+  permissionAsksBySession.clear()
   toolSpanEventPublisher = null
+}
+
+/** Test-only: count of permission asks still tracked for one session. */
+export function __permissionAskCountForTesting(sessionId: string): number {
+  return permissionAsksBySession.get(sessionId)?.size ?? 0
 }
 
 /** Test-only: count of in-flight tool spans for one session. */
@@ -354,6 +609,7 @@ function openToolSpan(args: {
   sessionMap.set(args.toolUseId, { spanId: handle.spanId, traceId: handle.traceId })
   pendingToolSpans.set(args.sessionId, sessionMap)
   rememberToolSpanId(args.sessionId, args.toolUseId, handle.spanId)
+  flushPermissionAsks(args.sessionId, args.toolUseId)
   // Notify observability plugins of the per-tool start (ids + tool name only).
   publishToolSpanEvent(TOOL_SPAN_SYSTEM_EVENTS.TOOL_CALL_STARTED, {
     sessionId: args.sessionId,
@@ -376,6 +632,10 @@ function closeToolSpan(args: {
   if (!pending) return false
   sessionMap.delete(args.toolUseId)
   if (sessionMap.size === 0) pendingToolSpans.delete(args.sessionId)
+  // The result can beat the round trip of the answer that let it run (or, for
+  // a denial, produced it): write that answer before the span is gone.
+  settlePermissionAsks(permissionAsksBySession.get(args.sessionId), args.toolUseId, pending.spanId)
+  forgetPermissionAsks(args.sessionId, args.toolUseId)
 
   endSpan(pending.spanId, {
     errorType: args.isError ? "tool_error" : undefined,

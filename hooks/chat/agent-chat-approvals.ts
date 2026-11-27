@@ -3,6 +3,7 @@
 import type React from "react"
 import { isComputerUsePluginToolName } from "./agent-chat-tool-hooks"
 import { type SendFn } from "./agent-chat-turn-tasks"
+import { answerPermission } from "./permission-answer-span"
 
 import { deriveAllowRuleFromApproval } from "@/lib/ai/agent/execution/permissions/approval-rule"
 import { setToolRule } from "@/lib/ai/agent/execution/permissions/ruleset-edit"
@@ -281,18 +282,23 @@ export async function respondToChatApproval(
       }
     }
   }
+  // Audit F07: the call's tool span takes the person's answer the moment it is
+  // given, before either dispatch's round trip; a failed dispatch withdraws it.
+  const answer = { sessionId: approval.sessionId, requestId: approval.requestId, decision }
   let queued: Awaited<ReturnType<typeof enqueueHostStateIntentIfAvailable>> | false = false
   try {
     queued = options?.updatedInput
       ? false
-      : await enqueueHostStateIntentIfAvailable({
-          sessionId: approval.sessionId,
-          action: {
-            kind: "approval.respond",
-            requestId: approval.requestId,
-            decision,
-          },
-        })
+      : await answerPermission(answer, () =>
+          enqueueHostStateIntentIfAvailable({
+            sessionId: approval.sessionId,
+            action: {
+              kind: "approval.respond",
+              requestId: approval.requestId,
+              decision,
+            },
+          })
+        )
   } catch (error) {
     store.getState().setSessionDiagnostic(
       approval.sessionId,
@@ -317,14 +323,16 @@ export async function respondToChatApproval(
   const handle = getExecutionHandle(approval.sessionId)
   const denialMessage = denialReason ? denialMessageForModel(denialReason) : undefined
   if (handle && !approval.requestId.startsWith("local:")) {
-    await handle.resolvePermission(
-      approval.requestId,
-      decision,
-      ...(options?.updatedInput
-        ? ([{ message: denialMessage, updatedInput: options.updatedInput }] as const)
-        : denialMessage
-          ? ([{ message: denialMessage }] as const)
-          : ([] as const))
+    await answerPermission(answer, () =>
+      handle.resolvePermission(
+        approval.requestId,
+        decision,
+        ...(options?.updatedInput
+          ? ([{ message: denialMessage, updatedInput: options.updatedInput }] as const)
+          : denialMessage
+            ? ([{ message: denialMessage }] as const)
+            : ([] as const))
+      )
     )
     // `approveTool` journals the matching `permission-resolved`; this
     // branch never reaches it. Without the record the run's canonical log
@@ -343,13 +351,13 @@ export async function respondToChatApproval(
       approval.requestId,
       decision === "allow_always" ? "allow" : decision,
     ] as const
-    if (options?.updatedInput) {
-      await approveTool(...approvalArgs, denialMessage, options.updatedInput)
-    } else if (denialMessage) {
-      await approveTool(...approvalArgs, denialMessage)
-    } else {
-      await approveTool(...approvalArgs)
-    }
+    await answerPermission(answer, () =>
+      options?.updatedInput
+        ? approveTool(...approvalArgs, denialMessage, options.updatedInput)
+        : denialMessage
+          ? approveTool(...approvalArgs, denialMessage)
+          : approveTool(...approvalArgs)
+    )
   }
   // The receipt and the standing choice assert the backend received the
   // decision, so they are written only after either dispatch path succeeds.

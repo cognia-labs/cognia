@@ -1,6 +1,7 @@
 import {
   CHAT_TURN_PHASES,
   ChatTurnPerformanceRecorder,
+  type ChatTurnMilestoneEvent,
   type ChatTurnPerformanceMeasure,
 } from "./chat-turn-performance"
 
@@ -333,5 +334,109 @@ describe("ChatTurnPerformanceRecorder", () => {
     now = 60
     recorder.finish("s", "completed")
     expect(written.every(({ at, endTime }) => at === endTime)).toBe(true)
+  })
+
+  // Audit F07: the phases were only latency distributions, not tied to any
+  // run, so a trace could not say where a slow turn spent its time. The
+  // recorder hands each phase instant to a trace consumer — the same instant
+  // its measure ends at, on the wall clock span events use.
+  describe("milestones", () => {
+    function milestoneHarness() {
+      let now = 0
+      const frames: Array<() => void> = []
+      const recorder = new ChatTurnPerformanceRecorder({
+        now: () => now,
+        measure: () => {},
+        requestFrame: (callback) => frames.push(callback),
+        isHidden: () => false,
+        lastHiddenAt: () => Number.NEGATIVE_INFINITY,
+        toEpochMs: (instant) => 1_000_000 + instant,
+      })
+      const seen: ChatTurnMilestoneEvent[] = []
+      const stop = recorder.observeMilestones((event) => seen.push(event))
+      return {
+        recorder,
+        seen,
+        stop,
+        at(value: number) {
+          now = value
+        },
+        paint() {
+          for (const frame of frames.splice(0)) frame()
+        },
+      }
+    }
+
+    it("announces each phase at its measure's end, once per turn", () => {
+      const h = milestoneHarness()
+      h.at(10)
+      h.recorder.begin("s", 2)
+      h.at(20)
+      h.recorder.markDispatched("s")
+      h.recorder.markDispatched("s")
+      h.at(55)
+      h.recorder.markFirstText("s")
+      h.recorder.markFirstText("s")
+      h.at(61)
+      h.paint()
+      h.at(112)
+      h.recorder.finish("s", "completed")
+      h.recorder.finish("s", "completed")
+
+      expect(h.seen).toEqual([
+        { sessionId: "s", turn: 1, milestone: "admitted", at: 1_000_010, sinceSubmitMs: 8 },
+        { sessionId: "s", turn: 1, milestone: "dispatched", at: 1_000_020, sinceSubmitMs: 18 },
+        { sessionId: "s", turn: 1, milestone: "first_text", at: 1_000_055, sinceSubmitMs: 53 },
+        { sessionId: "s", turn: 1, milestone: "first_visible", at: 1_000_061, sinceSubmitMs: 59 },
+        { sessionId: "s", turn: 1, milestone: "settled", at: 1_000_112, sinceSubmitMs: 110 },
+      ])
+    })
+
+    it("does not announce a second admission when a fallback re-enters send", () => {
+      const h = milestoneHarness()
+      h.recorder.begin("s", 0)
+      h.at(5)
+      h.recorder.begin("s", 5)
+      expect(h.seen.map((event) => event.milestone)).toEqual(["admitted"])
+    })
+
+    it("keeps concurrent sessions apart and survives a throwing listener", () => {
+      const h = milestoneHarness()
+      h.recorder.observeMilestones(() => {
+        throw new Error("listener bug")
+      })
+      h.recorder.begin("a", 0)
+      h.recorder.begin("b", 0)
+      h.recorder.markDispatched("b")
+      expect(h.seen.map((event) => `${event.sessionId}:${event.milestone}`)).toEqual([
+        "a:admitted",
+        "b:admitted",
+        "b:dispatched",
+      ])
+    })
+
+    it("names each turn, so a late paint of an earlier turn is told apart", () => {
+      const h = milestoneHarness()
+      h.recorder.begin("s", 0)
+      h.recorder.markFirstText("s")
+      h.recorder.finish("s", "completed")
+      h.recorder.begin("s", 1)
+      // The first turn's paint frame runs only now, after the next turn began.
+      h.paint()
+      expect(h.seen.map((event) => `${event.turn}:${event.milestone}`)).toEqual([
+        "1:admitted",
+        "1:first_text",
+        "1:settled",
+        "2:admitted",
+        "1:first_visible",
+      ])
+    })
+
+    it("stops announcing after unsubscribe", () => {
+      const h = milestoneHarness()
+      h.stop()
+      h.recorder.begin("s", 0)
+      expect(h.seen).toEqual([])
+    })
   })
 })

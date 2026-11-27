@@ -1,6 +1,16 @@
 import type { PendingApproval } from "@cognia/agent-config-types"
 import type { useChatStore } from "@/stores/chat"
 import { respondToChatApproval, type AgentChatApprovalContext } from "./agent-chat-approvals"
+import {
+  __resetAgentTraceEmitterForTesting,
+  setAgentTraceWriter,
+} from "@cognia/agent-trace/emitter"
+import type { AgentTraceSpan } from "@cognia/agent-trace/types"
+import {
+  __resetToolSpansForTesting,
+  handleSdkEventForToolSpans,
+  noteToolPermissionRequested,
+} from "@cognia/agent-trace/chat-tool-spans"
 
 const authorizeSharedSessionApproval = jest.fn()
 jest.mock("@/lib/collab/shared-run-coordinator", () => ({
@@ -244,5 +254,71 @@ describe("an answer that arrives after its ask is gone", () => {
     expect(order).toEqual(["dispatch", "rule"])
     expect(approveTool).toHaveBeenCalledWith("chat", "sidecar-4", "allow")
     expect(clearApproval).toHaveBeenCalledWith("sidecar-4", "chat")
+  })
+})
+
+// Audit F07: the card's answer reaches the tool span when the person gives
+// it — before the reply's round trip, which a denied call's error result can
+// beat — and a dispatch that fails leaves no answer on the span.
+describe("permission wait on the tool span", () => {
+  function toolFrame(type: "assistant" | "user") {
+    handleSdkEventForToolSpans({
+      sessionId: "chat",
+      traceId: "trace-1",
+      parentSpanId: "1111222233334444",
+      event:
+        type === "assistant"
+          ? { type, message: { content: [{ type: "tool_use", id: "tool-1", name: "Bash" }] } }
+          : {
+              type,
+              message: {
+                content: [{ type: "tool_result", tool_use_id: "tool-1", is_error: true }],
+              },
+            },
+    })
+  }
+
+  function openAsk(requestId: string): AgentTraceSpan[] {
+    const spans: AgentTraceSpan[] = []
+    setAgentTraceWriter((span) => spans.push(span))
+    toolFrame("assistant")
+    noteToolPermissionRequested({ sessionId: "chat", requestId, toolUseId: "tool-1" })
+    return spans
+  }
+
+  beforeEach(() => {
+    __resetAgentTraceEmitterForTesting()
+    __resetToolSpansForTesting()
+  })
+  afterAll(() => {
+    __resetAgentTraceEmitterForTesting()
+    __resetToolSpansForTesting()
+  })
+
+  it("keeps a denial whose error result closed the span before the dispatch returned", async () => {
+    const spans = openAsk("sidecar-race")
+    approveTool.mockImplementationOnce(async () => {
+      toolFrame("user")
+    })
+    const { ctx } = context()
+
+    await respondToChatApproval(ctx, approval("sidecar-race"), "deny")
+
+    const resolved = spans[0].events?.filter((event) => event.name === "permission.resolved")
+    expect(resolved).toHaveLength(1)
+    expect(resolved?.[0].attributes).toMatchObject({ decision: "deny" })
+  })
+
+  it("leaves no answer on the span when the dispatch fails", async () => {
+    const spans = openAsk("sidecar-stale")
+    approveTool.mockRejectedValueOnce(new Error("stale request"))
+    const { ctx } = context()
+
+    await expect(respondToChatApproval(ctx, approval("sidecar-stale"), "allow")).rejects.toThrow(
+      "stale request"
+    )
+    toolFrame("user")
+
+    expect(spans[0].events?.map((event) => event.name)).toEqual(["permission.requested"])
   })
 })

@@ -133,6 +133,37 @@ Span 在精心挑选的边界处被植入（与 perf 热点注册表同一哲学
 - **`metadata.accountingScope: "component"`**（`packages/agent-trace/src/accounting.ts`）：这次调用是其父 span 计量的一部分。根已经报告了整个回合的用量，所以完整的根会清掉它的调用，部分的根只保留超出调用之外的部分，什么都没报告的根则让调用照常计数。没有这个标记时，回合的每个 token 都会被算两次。
 - **`metadata.localOnly: true`**（`isLocalOnlySpan`，`packages/agent-trace/src/span-locality.ts`），仅 sidecar 调用：sidecar 向它的目的地导出的是 AI SDK 自己的 span，所以这份副本只留在本地存储。独立引擎的调用不带这个标记，因为没有其他地方会导出它们。
 
+### 阶段事件
+
+慢回合的追踪能说明时间花在了哪里。聊天回合的根 span 以 span 事件记录回合的各个阶段，时刻与 `chat:turn:*` User Timing 度量的结束时刻相同（`lib/perf/chat-turn-performance.ts` 通过 `observeMilestones` 通告；`hooks/chat/turn-phase-span-events.ts` 在 `agent-chat-send.ts` 绑定根 span 后写入）：
+
+| 事件 | 时刻 | 属性 |
+| --- | --- | --- |
+| `turn.admitted` | 回合拿到执行槽位 | `sinceSubmitMs` |
+| `turn.dispatched` | 第一次派发给 provider 或 agent | `sinceSubmitMs` |
+| `turn.first_text` | 第一段助手文本到达 | `sinceSubmitMs` |
+| `turn.first_visible` | 绘制出这段文本的那一帧（窗口隐藏时跳过） | `sinceSubmitMs` |
+
+回合先被接纳，根 span 后打开，所以阶段会等到 span 绑定后再按原始时刻写入；`turn.admitted` 通常早于 span 的开始时间：瀑布图的事件列表把它显示为 `+0`，追踪时间线（从最早的 span 开始）不画它的标记，它的 `sinceSubmitMs` 仍给出等待时长。每个阶段每回合只写一次：重新进入发送的回退、第二次绑定或迟到的绘制帧都不会再加一份，上一个回合的绘制也不会落到下一个回合的 span 上（每个回合带有记录器的序号）。自己打开根 span 的回合（Agent Team、Router + Fusion、外部 agent）不带阶段事件。
+
+工具调用的 `execute_tool` span 标出它的权限等待，这样用户的思考时间不会被当成工具的运行时间：
+
+| 事件 | 时刻 | 属性 |
+| --- | --- | --- |
+| `permission.requested` | 调用到达权限闸门（`permission_request`） | 无 |
+| `permission.resolved` | 询问得到答复，或未获答复就结束 | `decision`、`waitMs` |
+
+`decision` 取四个代码之一：
+
+| `decision` | 含义 |
+| --- | --- |
+| `allow` | 允许（一次或始终）——由用户、规则、自动模式或插件给出 |
+| `deny` | 拒绝——由用户、规则、自动模式、插件、出站计划或系统（被新指令取代的询问、已关闭的会话）给出 |
+| `timeout` | 无人答复，未答询问的兜底拒绝了这次调用 |
+| `interrupted` | 询问未获答复就结束：等待者消失，或回合在它之外结束 |
+
+询问在 `agent-chat-events.ts` 中记下。渲染端给出的每个答复都在给出的那一刻、答复往返之前记下（`hooks/chat/permission-answer-span.ts`：`agent-chat-approvals.ts` 中的审批卡片、`approval-supersede.ts` 中被取代的询问，以及 `agent-chat-events.ts` 中每一次 `approveTool` 调用——插件防火墙、允许列表、自动模式、出站计划、两个兜底）。事件在运行时接收该答复后写入：它的规范 `permission-resolved` 记录（`recordChatCanonicalEvents`）、工具结果或回合结束，以先到者为准——被拒绝调用的错误结果可能先于往返返回，答复不会因此丢失。事件带的是所记答复的时刻和代码，所以即使运行时只记了拒绝，兜底的拒绝仍是 `timeout`；派发失败会撤回所记答复，不是本渲染端给出的答复在规范记录到达时按它记录。回合结束时仍未答复的询问记为 `interrupted`，因此在回合之后到达的 `permission_interrupted` 找不到任何状态，也不改变任何东西。询问先于工具 span 到达渲染端时会等 span 打开。所有值都是不含 ID 的代码、计数或时长。
+
 ## 转换器
 
 **span → log entry**（`span-to-log-entry.ts:51`）—— 日志面板从不见到原始 span；完整的 span 被塞进 `data.span`：

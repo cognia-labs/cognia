@@ -56,9 +56,11 @@ const EXPORTED_METADATA_KEYS = ["latencyKnown"] as const
  * attributes it may carry. Every other event — external-agent stream events,
  * workspace projections, anything a producer adds later — stays local, as all
  * of them did before; these are the routing decisions a backend needs to
- * explain which provider served a turn and why it fell back (audit F07).
- * Values must be numbers, booleans or short ASCII tokens (provider/model ids
- * and closed vocabularies); any other value drops that attribute.
+ * explain which provider served a turn and why it fell back, the chat turn's
+ * phases on its root span, and a tool call's permission wait on its span
+ * (audit F07). Values must be numbers, booleans or short ASCII tokens
+ * (provider/model ids and closed vocabularies); any other value drops that
+ * attribute.
  */
 const EXPORTED_EVENT_ATTRIBUTES: Readonly<Record<string, readonly string[]>> = {
   "routing.plan": [
@@ -78,6 +80,23 @@ const EXPORTED_EVENT_ATTRIBUTES: Readonly<Record<string, readonly string[]>> = {
   "routing.attempt": ["decisionId", "attemptIndex", "providerId", "modelId"],
   "routing.commit": ["decisionId", "attemptIndex", "trigger"],
   "routing.fallback": ["decisionId", "attemptIndex", "providerId", "modelId"],
+  "turn.admitted": ["sinceSubmitMs"],
+  "turn.dispatched": ["sinceSubmitMs"],
+  "turn.first_text": ["sinceSubmitMs"],
+  "turn.first_visible": ["sinceSubmitMs"],
+  "permission.requested": [],
+  "permission.resolved": ["decision", "waitMs"],
+}
+
+/**
+ * Attributes whose value is a closed vocabulary: any other value, even a safe
+ * token, drops the attribute. Listed here rather than imported so a value a
+ * producer adds later stays local until it is reviewed for egress.
+ */
+const EXPORTED_EVENT_VOCABULARIES: Readonly<
+  Record<string, Readonly<Record<string, readonly string[]>>>
+> = {
+  "permission.resolved": { decision: ["allow", "deny", "timeout", "interrupted"] },
 }
 
 const EXPORTED_EVENT_TOKEN = /^[A-Za-z0-9_.:/@+-]{1,128}$/
@@ -696,9 +715,13 @@ function exportedEvents(events: AgentTraceSpan["events"]): AgentTraceSpan["event
     const allowed = EXPORTED_EVENT_ATTRIBUTES[event.name]
     if (!allowed) continue
     const attributes: Record<string, unknown> = {}
+    const vocabularies = EXPORTED_EVENT_VOCABULARIES[event.name]
     for (const key of allowed) {
       const value = exportedEventValue(event.attributes?.[key])
-      if (value !== undefined) attributes[key] = value
+      if (value === undefined) continue
+      const vocabulary = vocabularies?.[key]
+      if (vocabulary && !(typeof value === "string" && vocabulary.includes(value))) continue
+      attributes[key] = value
     }
     kept.push(
       Object.keys(attributes).length > 0

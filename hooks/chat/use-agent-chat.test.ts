@@ -155,6 +155,7 @@ jest.mock("@/lib/perf/chat-turn-performance", () => ({
     beginFinalPersistence: jest.fn(),
     endFinalPersistence: jest.fn(),
     finish: jest.fn(),
+    observeMilestones: jest.fn(() => () => {}),
   },
 }))
 const chatTurnPerformanceMock = (
@@ -1183,6 +1184,15 @@ import {
   __resetRemoteAttachForTests,
   DEFAULT_APPROVAL_BACKSTOP_MS,
 } from "@/lib/companion/remote-attach-registry"
+import {
+  __resetAgentTraceEmitterForTesting,
+  setAgentTraceWriter,
+} from "@cognia/agent-trace/emitter"
+import type { AgentTraceSpan } from "@cognia/agent-trace/types"
+import {
+  __resetToolSpansForTesting,
+  handleSdkEventForToolSpans,
+} from "@cognia/agent-trace/chat-tool-spans"
 import { registerCaptureResponder } from "@/lib/ai/agent/execution/hitl/approval-registry"
 import {
   RouterFusionInfrastructureError,
@@ -7790,6 +7800,77 @@ describe("useAgentChat — actions", () => {
     } finally {
       __resetRemoteAttachForTests()
       jest.useRealTimers()
+    }
+  })
+
+  // Audit F07: the backstop's denial reaches the call's tool span as a
+  // `timeout` the moment it is sent, not as a refusal after the round trip.
+  it("marks the backstop's denial on the tool span as a timeout", async () => {
+    const spans: AgentTraceSpan[] = []
+    __resetAgentTraceEmitterForTesting()
+    __resetToolSpansForTesting()
+    setAgentTraceWriter((span) => spans.push(span))
+    const toolFrame = (type: "assistant" | "user") =>
+      handleSdkEventForToolSpans({
+        sessionId: "sess-1",
+        traceId: "trace-backstop",
+        parentSpanId: "1111222233334444",
+        event:
+          type === "assistant"
+            ? {
+                type,
+                message: { content: [{ type: "tool_use", id: "tu-forgotten", name: "edit" }] },
+              }
+            : {
+                type,
+                message: {
+                  content: [{ type: "tool_result", tool_use_id: "tu-forgotten", is_error: true }],
+                },
+              },
+      })
+    renderHook(useAgentChat)
+    await flush()
+    jest.useFakeTimers()
+    try {
+      toolFrame("assistant")
+      await act(async () => {
+        _messageCallback?.({
+          type: "permission_request",
+          sessionId: "sess-1",
+          requestId: "forgotten-span",
+          toolUseID: "tu-forgotten",
+          toolName: "edit",
+          input: {},
+        })
+      })
+      chatState.activeSessionId = "sess-other"
+      chatState.openSessionIds = ["sess-other"]
+      delete chatState.otherSlices["sess-1"]
+      await act(async () => jest.advanceTimersByTime(DEFAULT_APPROVAL_BACKSTOP_MS))
+      expect(approveToolMock).toHaveBeenCalledWith(
+        "sess-1",
+        "forgotten-span",
+        "deny",
+        "auto-denied: approval timed out",
+        undefined,
+        undefined,
+        { authority: "timeout" }
+      )
+      // The denied call's error result closes the span; the sidecar-side
+      // journal (mocked away here) has not been written.
+      toolFrame("user")
+
+      const resolved = spans
+        .find((span) => span.metadata?.toolUseId === "tu-forgotten")
+        ?.events?.filter((event) => event.name === "permission.resolved")
+      expect(resolved).toHaveLength(1)
+      expect(resolved?.[0].attributes).toMatchObject({ decision: "timeout" })
+    } finally {
+      __resetRemoteAttachForTests()
+      __resetAgentTraceEmitterForTesting()
+      __resetToolSpansForTesting()
+      jest.useRealTimers()
+      chatState.activeSessionId = "sess-1"
     }
   })
 

@@ -25,6 +25,7 @@ import {
   redactAgentEventEnvelope,
 } from "@/lib/ai/agent/execution/event-envelope"
 import { loggers } from "@cognia/logging"
+import { noteToolPermissionResolved } from "@cognia/agent-trace/chat-tool-spans"
 import { isTraceDebugArmed } from "@/lib/observability/debug-session"
 import {
   canonicalEventsFromSdkMessage,
@@ -178,6 +179,12 @@ export function recordChatCanonicalEvents(
   sessionId: string,
   events: readonly CanonicalAgentEvent[]
 ): void {
+  // Every chat resolution path journals here, so this is where the tool
+  // span learns its permission wait ended (audit F07) — log or no log.
+  for (const event of events) {
+    if (event.kind !== "permission-resolved") continue
+    noteToolPermissionResolved({ sessionId, requestId: event.requestId, decision: event.behavior })
+  }
   const log = activeLogs.get(sessionId)
   if (!log || log.closed || events.length === 0) return
   enqueue(log, [...events])

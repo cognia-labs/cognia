@@ -20,6 +20,16 @@ import {
   recordChatCanonicalEvents,
   recordChatSdkMessage,
 } from "./canonical-sink"
+import {
+  __resetAgentTraceEmitterForTesting,
+  setAgentTraceWriter,
+} from "@cognia/agent-trace/emitter"
+import type { AgentTraceSpan } from "@cognia/agent-trace/types"
+import {
+  __resetToolSpansForTesting,
+  handleSdkEventForToolSpans,
+  noteToolPermissionRequested,
+} from "@cognia/agent-trace/chat-tool-spans"
 
 function sdk(message: Record<string, unknown>): SDKMessage {
   return message as unknown as SDKMessage
@@ -279,5 +289,45 @@ describe("closeChatCanonicalLog", () => {
     recordChatCanonicalEvents("s1", [{ kind: "warning", code: "late", message: "m" }])
     await __flushChatCanonicalLogForTesting("s1")
     expect(appendMock).not.toHaveBeenCalled()
+  })
+})
+
+// Audit F07: every chat resolution path (approveTool, the approvals dialog's
+// direct dispatch) journals `permission-resolved` here, so this is the one
+// place the tool span can learn the wait ended — whether or not a log is open.
+describe("recordChatCanonicalEvents → tool span permission wait", () => {
+  beforeEach(() => {
+    __resetAgentTraceEmitterForTesting()
+    __resetToolSpansForTesting()
+  })
+  afterEach(() => {
+    __resetAgentTraceEmitterForTesting()
+    __resetToolSpansForTesting()
+  })
+
+  it("closes the wait on the tool span with the decision, even with no open log", () => {
+    const spans: AgentTraceSpan[] = []
+    setAgentTraceWriter((span) => spans.push(span))
+    const toolEvent = (type: "assistant" | "user") =>
+      handleSdkEventForToolSpans({
+        sessionId: "s1",
+        traceId: "trace-1",
+        parentSpanId: "1111222233334444",
+        event:
+          type === "assistant"
+            ? { type, message: { content: [{ type: "tool_use", id: "toolu_1", name: "Bash" }] } }
+            : { type, message: { content: [{ type: "tool_result", tool_use_id: "toolu_1" }] } },
+      })
+    toolEvent("assistant")
+    noteToolPermissionRequested({ sessionId: "s1", requestId: "req-1", toolUseId: "toolu_1" })
+
+    recordChatCanonicalEvents("s1", [
+      { kind: "permission-resolved", requestId: "req-1", behavior: "deny" },
+    ])
+    toolEvent("user")
+
+    const resolved = spans[0].events?.find((event) => event.name === "permission.resolved")
+    expect(resolved?.attributes).toMatchObject({ decision: "deny" })
+    expect(typeof resolved?.attributes?.waitMs).toBe("number")
   })
 })

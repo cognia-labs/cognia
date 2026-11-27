@@ -170,9 +170,14 @@ logs). `name = "agent-trace-otlp"`, off by default. It extracts spans whose entr
 `data.kind === AGENT_TRACE_SPAN_KIND`, batches (`bufferSize` 32), and POSTs to a configured
 `/v1/traces` endpoint via `spansToOtlp` (see [agent-trace](./agent-trace)). Remote spans are
 metadata-only: the error message, agent name, a hand-off reason and all metadata but `latencyKnown`
-are dropped, and of the span events only the routing decisions travel (`routing.plan`,
+are dropped, and of the span events only the routing decisions (`routing.plan`,
 `routing.attempt`, `routing.commit`, `routing.fallback`, each with an allow-listed set of ids, codes
-and counts). Retry classification is
+and counts), the chat turn's phases (`turn.admitted`, `turn.dispatched`, `turn.first_text`,
+`turn.first_visible`, with `sinceSubmitMs`) and a tool call's permission wait
+(`permission.requested`; `permission.resolved` with `waitMs` and a `decision` from the closed
+vocabulary `allow`, `deny`, `timeout`, `interrupted` — any other value drops the attribute)
+travel. Retry
+classification is
 HTTP-aware — 4xx (except 408/429) is non-retryable; 5xx/timeout retried with
 `delay = min(30s, retryBaseMs * 2^attempt)`. Health is `degraded` when there's no endpoint or a
 `lastError`, else `healthy` (never `offline`). Content capture is PII-gated via `hasNoLeakingPii`.

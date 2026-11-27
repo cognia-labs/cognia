@@ -113,6 +113,20 @@ describe("projectSpanContent", () => {
     expect(projected.metadata).toEqual({ protocol: "acp" })
   })
 
+  // Audit F07: the turn phase and permission wait events are codes and
+  // durations, so the fail-closed projection keeps them whole with content off.
+  it("keeps turn phase and permission wait events whole with content off", () => {
+    const events = [
+      { name: "turn.admitted", at: 10, attributes: { sinceSubmitMs: 4 } },
+      { name: "turn.dispatched", at: 20, attributes: { sinceSubmitMs: 14 } },
+      { name: "turn.first_text", at: 30, attributes: { sinceSubmitMs: 24 } },
+      { name: "turn.first_visible", at: 40, attributes: { sinceSubmitMs: 34 } },
+      { name: "permission.requested", at: 50 },
+      { name: "permission.resolved", at: 60, attributes: { decision: "interrupted", waitMs: 10 } },
+    ]
+    expect(projectSpanContent(span({ events }), off).events).toEqual(events)
+  })
+
   it("keeps PII-clean previews within the cap when content is on", () => {
     const detailed = projectSpanContentDetailed(
       span({ inputPreview: "hello world", outputPreview: "a@b.co is mine" }),

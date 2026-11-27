@@ -74,7 +74,11 @@ import {
 } from "@/lib/background-tasks/job-settlement"
 import { getSubagentApprovalRoute } from "@/lib/ai/agent/execution/delegation/subagent-approval-routes"
 import { resolveRootSessionId } from "@/lib/ai/agent/team/root-session"
-import { approveTool, toolResultDecision } from "@/lib/ai/agent/execution/sidecar-client"
+import {
+  approveTool as dispatchApproveTool,
+  toolResultDecision,
+} from "@/lib/ai/agent/execution/sidecar-client"
+import { answerPermission } from "./permission-answer-span"
 import type { RemoteExecutionContext } from "@/lib/ai/agent/execution/remote-execution"
 import { releaseSkillLoadContext } from "@/lib/skills/runtime-loader"
 import { attachTwinProvenanceToLastAssistant } from "@/lib/twin/export-provenance"
@@ -106,6 +110,8 @@ import { annotateSpan, endSpan, recordEvent } from "@cognia/agent-trace/emitter"
 import {
   clearToolSpansForSession,
   handleSdkEventForToolSpans,
+  noteToolPermissionRequested,
+  noteToolPermissionResolved,
 } from "@cognia/agent-trace/chat-tool-spans"
 import { servedRouteOfResult } from "@/lib/ai/chat/sdk-event-mapper"
 import { emitSystemBusEvent, SystemEvents } from "@/lib/plugin/messaging/message-bus"
@@ -285,6 +291,20 @@ export function drainSteerVia(sessionId: string, sendRef: React.MutableRefObject
       ...(references?.automatedTurn ? { automatedTurn: references.automatedTurn } : {}),
     }).then(() => true)
   })
+}
+
+/**
+ * Every permission answer this module gives — a plugin's firewall, the allow
+ * list, auto-mode, an outbound plan, the unanswered-ask backstops — goes out
+ * through here, so the call's tool span learns the answer (and a backstop's
+ * `timeout`) the moment it is made, before the reply's round trip (audit F07).
+ */
+function approveTool(...args: Parameters<typeof dispatchApproveTool>): Promise<void> {
+  const [sessionId, requestId, decision, , , , attribution] = args
+  return answerPermission(
+    { sessionId, requestId, decision, authority: attribution?.authority },
+    () => dispatchApproveTool(...args)
+  )
 }
 
 /**
@@ -955,6 +975,12 @@ export async function handleEvent(
       useChatStore.getState().markApprovalInterrupted(evt.requestId, evt.sessionId, evt.reason)
       // Nothing is left to deny once the waiter is gone.
       clearApprovalBackstop(evt.sessionId, evt.requestId)
+      // The tool span's permission wait ended unanswered (audit F07).
+      noteToolPermissionResolved({
+        sessionId: evt.sessionId,
+        requestId: evt.requestId,
+        decision: "interrupted",
+      })
       return
     }
     case "explicit_tool_allowed": {
@@ -986,6 +1012,15 @@ export async function handleEvent(
           suppressAlwaysAllowRule: evt.suppressAlwaysAllowRule,
         },
       ])
+      // The call's tool span starts waiting here (audit F07); every exit
+      // below journals the answer, which closes the wait on the span.
+      if (evt.toolUseID) {
+        noteToolPermissionRequested({
+          sessionId: evt.sessionId,
+          requestId: evt.requestId,
+          toolUseId: evt.toolUseID,
+        })
+      }
       // Remember the call for the post-tool (`tool_result_review`) hook.
       rememberChatToolCall(
         evt.toolUseID ?? "",

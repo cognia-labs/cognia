@@ -197,6 +197,7 @@ import { flushProjectEditorEdits } from "@/lib/files/project-editor-bridge"
 import { getGoalRuntime } from "@/lib/goal/runtime"
 import { getLoopRuntime } from "@/lib/loop/runtime"
 import { chatTurnPerformance } from "@/lib/perf/chat-turn-performance"
+import { bindTurnPhaseSpan } from "./turn-phase-span-events"
 import { isCapacitor } from "@/lib/platform/detect"
 import { hasWebCompanionTarget } from "@/lib/platform/web-companion"
 import {
@@ -3801,6 +3802,9 @@ export async function runChatSend(
     if (sendOptions.traceId && sendOptions.spanId) {
       useTaskWorkspaceStore.getState().bindTrace(sessionId, sendOptions.traceId, sendOptions.spanId)
     }
+    // Audit F07: the turn's admission, dispatch, first text and first paint
+    // land on this root span at the instants their measures end.
+    if (sendOptions.spanId) bindTurnPhaseSpan(sessionId, sendOptions.spanId)
     if (sendOptions.spanId && sendOptions.routingPlan) {
       const plan = sendOptions.routingPlan
       recordEvent(sendOptions.spanId, {

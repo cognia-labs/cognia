@@ -12,7 +12,12 @@ import {
   __pendingToolSpanCountForTesting,
   __resetToolSpansForTesting,
   clearToolSpansForSession,
+  __permissionAskCountForTesting,
   handleSdkEventForToolSpans,
+  noteToolPermissionAnswered,
+  noteToolPermissionRequested,
+  noteToolPermissionResolved,
+  withdrawToolPermissionAnswer,
   setToolSpanEventPublisher,
   reapStaleToolSpans,
   toolSpanIdFor,
@@ -741,5 +746,396 @@ describe("handleSdkEventForToolSpans — run_code nested calls", () => {
     captureWriter()
     expect(nested({ tool: "read", state: "running" })).toBe(0)
     expect(nested({ id: "x/1", tool: "read", state: "maybe" })).toBe(0)
+  })
+})
+
+// Audit F07: a tool span's duration folded the person's think time into the
+// tool's own run time — a slow Bash call and a slow click looked alike. The
+// permission wait is now marked on the span.
+describe("tool permission wait", () => {
+  const ROOT = "1111222233334444"
+
+  function openTool(toolUseId = "toolu_p", sessionId = "s1") {
+    handleSdkEventForToolSpans({
+      sessionId,
+      traceId: "trace-1",
+      parentSpanId: ROOT,
+      event: {
+        type: "assistant",
+        message: { content: [{ type: "tool_use", id: toolUseId, name: "Bash", input: {} }] },
+      },
+    })
+  }
+
+  function closeTool(toolUseId = "toolu_p", sessionId = "s1", isError = false) {
+    handleSdkEventForToolSpans({
+      sessionId,
+      traceId: "trace-1",
+      parentSpanId: ROOT,
+      event: {
+        type: "user",
+        message: {
+          content: [
+            { type: "tool_result", tool_use_id: toolUseId, content: "ok", is_error: isError },
+          ],
+        },
+      },
+    })
+  }
+
+  it("marks when the call asked and how it was answered, with the wait", () => {
+    const spans = captureWriter()
+    openTool()
+    noteToolPermissionRequested({
+      sessionId: "s1",
+      requestId: "req-1",
+      toolUseId: "toolu_p",
+      at: 1_000,
+    })
+    noteToolPermissionResolved({
+      sessionId: "s1",
+      requestId: "req-1",
+      decision: "allow",
+      at: 4_250,
+    })
+    closeTool()
+
+    expect(spans).toHaveLength(1)
+    expect(spans[0].events).toEqual([
+      { name: "permission.requested", at: 1_000 },
+      { name: "permission.resolved", at: 4_250, attributes: { decision: "allow", waitMs: 3_250 } },
+    ])
+  })
+
+  it("holds an ask that arrives before its tool span opens", () => {
+    const spans = captureWriter()
+    noteToolPermissionRequested({
+      sessionId: "s1",
+      requestId: "req-1",
+      toolUseId: "toolu_p",
+      at: 1_000,
+    })
+    noteToolPermissionResolved({ sessionId: "s1", requestId: "req-1", decision: "deny", at: 1_400 })
+    openTool()
+    closeTool("toolu_p", "s1", true)
+
+    expect(spans[0].events).toEqual([
+      { name: "permission.requested", at: 1_000 },
+      { name: "permission.resolved", at: 1_400, attributes: { decision: "deny", waitMs: 400 } },
+    ])
+  })
+
+  it("records each event once — a replayed request or a second answer adds nothing", () => {
+    const spans = captureWriter()
+    openTool()
+    noteToolPermissionRequested({
+      sessionId: "s1",
+      requestId: "req-1",
+      toolUseId: "toolu_p",
+      at: 1_000,
+    })
+    noteToolPermissionRequested({
+      sessionId: "s1",
+      requestId: "req-1",
+      toolUseId: "toolu_p",
+      at: 1_200,
+    })
+    noteToolPermissionResolved({
+      sessionId: "s1",
+      requestId: "req-1",
+      decision: "allow",
+      at: 2_000,
+    })
+    noteToolPermissionResolved({ sessionId: "s1", requestId: "req-1", decision: "deny", at: 2_100 })
+    // A snapshot that replays the finished tool_use cannot re-open or re-write it.
+    openTool()
+    closeTool()
+
+    expect(spans[0].events?.map((event) => event.name)).toEqual([
+      "permission.requested",
+      "permission.resolved",
+    ])
+    expect(spans[0].events?.[1].attributes).toEqual({ decision: "allow", waitMs: 1_000 })
+  })
+
+  it("records an interrupted wait and never a negative one", () => {
+    const spans = captureWriter()
+    openTool()
+    noteToolPermissionRequested({
+      sessionId: "s1",
+      requestId: "req-1",
+      toolUseId: "toolu_p",
+      at: 5_000,
+    })
+    noteToolPermissionResolved({
+      sessionId: "s1",
+      requestId: "req-1",
+      decision: "interrupted",
+      at: 4_000,
+    })
+    clearToolSpansForSession("s1", "interrupted")
+
+    expect(spans[0].events).toEqual([
+      { name: "permission.requested", at: 5_000 },
+      {
+        name: "permission.resolved",
+        at: 5_000,
+        attributes: { decision: "interrupted", waitMs: 0 },
+      },
+    ])
+  })
+
+  it("ignores an answer to an ask it never saw, and keeps sessions and calls apart", () => {
+    const spans = captureWriter()
+    openTool("toolu_a", "s1")
+    openTool("toolu_b", "s2")
+    noteToolPermissionResolved({ sessionId: "s1", requestId: "unknown", decision: "allow", at: 10 })
+    noteToolPermissionRequested({
+      sessionId: "s2",
+      requestId: "req-b",
+      toolUseId: "toolu_b",
+      at: 100,
+    })
+    noteToolPermissionResolved({ sessionId: "s1", requestId: "req-b", decision: "allow", at: 200 })
+    closeTool("toolu_a", "s1")
+    closeTool("toolu_b", "s2")
+
+    const byTool = new Map(spans.map((span) => [span.metadata?.toolUseId, span.events]))
+    expect(byTool.get("toolu_a")).toBeUndefined()
+    expect(byTool.get("toolu_b")).toEqual([{ name: "permission.requested", at: 100 }])
+  })
+
+  it("forgets a session's asks when its turn ends", () => {
+    const spans = captureWriter()
+    noteToolPermissionRequested({
+      sessionId: "s1",
+      requestId: "req-1",
+      toolUseId: "toolu_p",
+      at: 1_000,
+    })
+    clearToolSpansForSession("s1")
+    openTool()
+    closeTool()
+
+    expect(spans[0].events).toBeUndefined()
+  })
+
+  // The canonical record follows the answer's round trip; a denied call's
+  // error result can close the span first. The answer noted when it was
+  // given is written then.
+  it("keeps a denial whose error result closes the span before the round trip returns", () => {
+    const spans = captureWriter()
+    openTool()
+    noteToolPermissionRequested({
+      sessionId: "s1",
+      requestId: "req-1",
+      toolUseId: "toolu_p",
+      at: 1_000,
+    })
+    noteToolPermissionAnswered({ sessionId: "s1", requestId: "req-1", decision: "deny", at: 1_800 })
+    closeTool("toolu_p", "s1", true)
+    // The canonical record lands after the span is gone and adds nothing.
+    noteToolPermissionResolved({ sessionId: "s1", requestId: "req-1", decision: "deny", at: 1_950 })
+
+    expect(spans).toHaveLength(1)
+    expect(spans[0].events).toEqual([
+      { name: "permission.requested", at: 1_000 },
+      { name: "permission.resolved", at: 1_800, attributes: { decision: "deny", waitMs: 800 } },
+    ])
+  })
+
+  it("stamps the answer's own instant when the runtime confirms it, once", () => {
+    const spans = captureWriter()
+    openTool()
+    noteToolPermissionRequested({
+      sessionId: "s1",
+      requestId: "req-1",
+      toolUseId: "toolu_p",
+      at: 1_000,
+    })
+    noteToolPermissionAnswered({
+      sessionId: "s1",
+      requestId: "req-1",
+      decision: "allow",
+      at: 1_200,
+    })
+    noteToolPermissionResolved({
+      sessionId: "s1",
+      requestId: "req-1",
+      decision: "allow",
+      at: 1_450,
+    })
+    noteToolPermissionResolved({
+      sessionId: "s1",
+      requestId: "req-1",
+      decision: "allow",
+      at: 1_500,
+    })
+    closeTool()
+
+    expect(spans[0].events?.filter((event) => event.name === "permission.resolved")).toEqual([
+      { name: "permission.resolved", at: 1_200, attributes: { decision: "allow", waitMs: 200 } },
+    ])
+  })
+
+  it("tells the unanswered-ask backstop's timeout apart from a refusal", () => {
+    const spans = captureWriter()
+    openTool()
+    noteToolPermissionRequested({
+      sessionId: "s1",
+      requestId: "req-1",
+      toolUseId: "toolu_p",
+      at: 1_000,
+    })
+    noteToolPermissionAnswered({
+      sessionId: "s1",
+      requestId: "req-1",
+      decision: "timeout",
+      at: 61_000,
+    })
+    // The runtime only knows it was denied.
+    noteToolPermissionResolved({
+      sessionId: "s1",
+      requestId: "req-1",
+      decision: "deny",
+      at: 61_100,
+    })
+    closeTool("toolu_p", "s1", true)
+
+    expect(spans[0].events?.[1]).toEqual({
+      name: "permission.resolved",
+      at: 61_000,
+      attributes: { decision: "timeout", waitMs: 60_000 },
+    })
+  })
+
+  it("records what the runtime took when it disagrees with the noted answer", () => {
+    const spans = captureWriter()
+    openTool()
+    noteToolPermissionRequested({
+      sessionId: "s1",
+      requestId: "req-1",
+      toolUseId: "toolu_p",
+      at: 1_000,
+    })
+    noteToolPermissionAnswered({
+      sessionId: "s1",
+      requestId: "req-1",
+      decision: "allow",
+      at: 1_100,
+    })
+    noteToolPermissionResolved({ sessionId: "s1", requestId: "req-1", decision: "deny", at: 1_300 })
+    closeTool("toolu_p", "s1", true)
+
+    expect(spans[0].events?.[1].attributes).toEqual({ decision: "deny", waitMs: 300 })
+  })
+
+  it("drops an answer whose dispatch failed, but never a later one", () => {
+    const spans = captureWriter()
+    openTool()
+    noteToolPermissionRequested({
+      sessionId: "s1",
+      requestId: "req-1",
+      toolUseId: "toolu_p",
+      at: 1_000,
+    })
+    const failed = noteToolPermissionAnswered({
+      sessionId: "s1",
+      requestId: "req-1",
+      decision: "allow",
+      at: 1_100,
+    })
+    expect(failed).not.toBeNull()
+    const retried = noteToolPermissionAnswered({
+      sessionId: "s1",
+      requestId: "req-1",
+      decision: "deny",
+      at: 1_400,
+    })
+    // The first dispatch's failure lands after the retry was noted.
+    withdrawToolPermissionAnswer({ sessionId: "s1", requestId: "req-1" }, failed!)
+    closeTool("toolu_p", "s1", true)
+    expect(spans[0].events?.[1].attributes).toEqual({ decision: "deny", waitMs: 400 })
+
+    // A failed dispatch with nothing after it leaves the ask open.
+    openTool("toolu_q")
+    noteToolPermissionRequested({
+      sessionId: "s1",
+      requestId: "req-2",
+      toolUseId: "toolu_q",
+      at: 2_000,
+    })
+    const lone = noteToolPermissionAnswered({
+      sessionId: "s1",
+      requestId: "req-2",
+      decision: "allow",
+    })
+    withdrawToolPermissionAnswer({ sessionId: "s1", requestId: "req-2" }, lone!)
+    closeTool("toolu_q")
+    expect(spans[1].events?.map((event) => event.name)).toEqual(["permission.requested"])
+    expect(retried).not.toBeNull()
+  })
+
+  it("closes an ask still open at turn end as interrupted, and a later waiter death is a no-op", () => {
+    const nowSpy = jest.spyOn(Date, "now").mockReturnValue(9_000)
+    try {
+      const spans = captureWriter()
+      openTool()
+      noteToolPermissionRequested({
+        sessionId: "s1",
+        requestId: "req-1",
+        toolUseId: "toolu_p",
+        at: 1_000,
+      })
+      clearToolSpansForSession("s1", "interrupted")
+      // The sidecar's `permission_interrupted` lands after the turn ended.
+      noteToolPermissionResolved({ sessionId: "s1", requestId: "req-1", decision: "interrupted" })
+      noteToolPermissionAnswered({ sessionId: "s1", requestId: "req-1", decision: "deny" })
+
+      expect(spans[0].events).toEqual([
+        { name: "permission.requested", at: 1_000 },
+        {
+          name: "permission.resolved",
+          at: 9_000,
+          attributes: { decision: "interrupted", waitMs: 8_000 },
+        },
+      ])
+      expect(__permissionAskCountForTesting("s1")).toBe(0)
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it("keeps an answer given just before the turn ended", () => {
+    const spans = captureWriter()
+    openTool()
+    noteToolPermissionRequested({
+      sessionId: "s1",
+      requestId: "req-1",
+      toolUseId: "toolu_p",
+      at: 1_000,
+    })
+    noteToolPermissionAnswered({ sessionId: "s1", requestId: "req-1", decision: "deny", at: 1_500 })
+    clearToolSpansForSession("s1", "turn_failed")
+
+    expect(spans[0].events?.[1].attributes).toEqual({ decision: "deny", waitMs: 500 })
+  })
+
+  it("writes only ids, instants and codes — the span event carries no tool input", () => {
+    const spans = captureWriter()
+    openTool()
+    noteToolPermissionRequested({
+      sessionId: "s1",
+      requestId: "req-1",
+      toolUseId: "toolu_p",
+      at: 1,
+    })
+    noteToolPermissionResolved({ sessionId: "s1", requestId: "req-1", decision: "allow", at: 2 })
+    closeTool()
+    for (const event of spans[0].events ?? []) {
+      expect(Object.keys(event.attributes ?? {}).sort()).toEqual(
+        event.name === "permission.resolved" ? ["decision", "waitMs"] : []
+      )
+    }
   })
 })
