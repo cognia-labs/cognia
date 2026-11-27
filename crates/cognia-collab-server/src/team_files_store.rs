@@ -1,0 +1,3835 @@
+//! Storage for team files (ADR-0262 S3): entries, versions, pins, upload
+//! intents, workspace settings and access tokens.
+//!
+//! # One transaction per decision
+//!
+//! Every write that decides on a path (committing an upload, moving, restoring,
+//! promoting a version) takes the workspace's path lock, re-reads what lives at
+//! the paths it touches, and writes in the same transaction. Two people saving
+//! the same path at once therefore resolve as one new version and one
+//! conflict, never as two entries or a lost write.
+//!
+//! # Bytes belong to the object layer
+//!
+//! An upload is reserved and assembled by [`crate::object_layer::ObjectLayer`];
+//! this store records where it will land ([`UploadIntent`]) and, on commit,
+//! marks the object referenced in the same transaction that writes the version.
+//! Deleting the last version that names an object deletes the object, which
+//! queues its bytes for the reaper (migration 0022's trigger, and
+//! `object_layer::memory::delete_object` in memory).
+//!
+//! # What admission gates
+//!
+//! Creating an entry needs the `team-files` feature available; changing one
+//! needs it at least existing-only. Reads, trashing, purging, unpinning and
+//! revoking are never refused by rollout, so an emergency stop still lets
+//! people read and clean up.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use parking_lot::RwLock;
+use serde::Serialize;
+use tokio_postgres::Row;
+
+use crate::admission::{self, Requirement};
+use crate::object_layer::{ObjectPurpose, ObjectRecord, ObjectStatus, QUOTA_EXCEEDED};
+use crate::rollout::FeatureKey;
+use crate::store::{PgStore, StoreError, Tables};
+use crate::team_files::{
+    ancestor_keys, conflict, conflict_body, is_inside, like_prefix, new_id, prunable,
+    PinHolderKind, Precondition, Retention, TeamFileEntry, TeamFileListItem, TeamFileListPage,
+    TeamFilePin, TeamFileSettingsRow, TeamFileToken, TeamFileVersion, TeamFileVersionWithPins,
+    TeamFileView, TeamPath, TokenScope, UploadMethod, DEFAULT_RETENTION_VERSIONS,
+    TOKEN_TOUCH_INTERVAL_MS, TRASH_RETENTION_MS,
+};
+
+const CONTRACT: i32 = admission::COLLAB_PROTOCOL_VERSION as i32;
+/// A trashed entry's own conflict reason: restore it before changing it.
+pub const TRASHED: &str = "trashed";
+/// The policy reason for a path that a folder move would make invalid.
+pub const PATH_INVALID: &str = "path_invalid";
+
+// ── Inputs and outputs ───────────────────────────────────────────────────────
+
+/// Where an upload came from, kept with its version.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UploadSource {
+    pub host_id: Option<String>,
+    pub session_id: Option<String>,
+    pub run_id: Option<String>,
+}
+
+/// Where a reserved upload will be committed, and on what base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadIntent {
+    pub upload_id: String,
+    pub org_id: String,
+    pub workspace_id: String,
+    pub path: TeamPath,
+    pub precondition: Precondition,
+    pub method: UploadMethod,
+    pub token_id: Option<String>,
+    pub source: UploadSource,
+    pub created_by_user_id: String,
+    pub committed_version_id: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl UploadIntent {
+    /// Whether a retried reservation asks for the same commit.
+    fn same_request(&self, other: &UploadIntent) -> bool {
+        self.workspace_id == other.workspace_id
+            && self.path.key == other.path.key
+            && self.precondition == other.precondition
+            && self.method == other.method
+            && self.token_id == other.token_id
+    }
+
+    fn precondition_columns(&self) -> (Option<String>, bool, bool) {
+        match &self.precondition {
+            Precondition::MustNotExist => (None, true, false),
+            Precondition::BaseVersion(base) => (Some(base.clone()), false, false),
+            Precondition::Force => (None, false, true),
+        }
+    }
+}
+
+/// Commit a completed upload. `path` and `precondition` replace the
+/// reservation's, so a conflict can be resolved without sending the bytes again.
+#[derive(Debug, Clone)]
+pub struct CommitUpload {
+    pub org_id: String,
+    pub workspace_id: String,
+    pub upload_id: String,
+    pub object: ObjectRecord,
+    pub path: Option<TeamPath>,
+    pub precondition: Option<Precondition>,
+    /// The workspace's quota; a commit that finds it passed is refused.
+    pub quota_bytes: i64,
+    pub now: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Committed {
+    pub entry: TeamFileEntry,
+    pub version: TeamFileVersion,
+}
+
+/// Make an older version current again, as a new version over the same object.
+#[derive(Debug, Clone)]
+pub struct PromoteVersion {
+    pub org_id: String,
+    pub workspace_id: String,
+    pub entry_id: String,
+    pub version_id: String,
+    /// The current version the caller read; `None` forces.
+    pub base_version_id: Option<String>,
+    pub actor_user_id: String,
+    pub method: UploadMethod,
+    pub token_id: Option<String>,
+    pub now: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct MoveEntry {
+    pub org_id: String,
+    pub workspace_id: String,
+    pub entry_id: String,
+    pub to: TeamPath,
+    /// The revision the caller read; `None` forces.
+    pub base_revision: Option<i64>,
+    pub actor_user_id: String,
+    pub now: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct MoveFolder {
+    pub org_id: String,
+    pub workspace_id: String,
+    pub from: TeamPath,
+    pub to: TeamPath,
+    pub actor_user_id: String,
+    pub now: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderMoved {
+    /// The folder's path after the move, in the case it now has.
+    pub path: String,
+    pub moved: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ListQuery {
+    pub org_id: String,
+    pub workspace_id: String,
+    pub prefix: Option<TeamPath>,
+    pub recursive: bool,
+    pub view: TeamFileView,
+    pub user_id: String,
+    pub cursor: Option<String>,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashPage {
+    pub items: Vec<TeamFileEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmptiedTrash {
+    pub purged: u64,
+    /// Trashed entries a run input still pins; they stay until unpinned.
+    pub skipped_pinned: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct PutSettings {
+    pub org_id: String,
+    pub workspace_id: String,
+    pub quota_bytes: Option<i64>,
+    pub retention: Retention,
+    pub base_revision: i64,
+    pub actor_user_id: String,
+    pub now: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewPin {
+    pub org_id: String,
+    pub workspace_id: String,
+    pub version_id: String,
+    pub holder_kind: PinHolderKind,
+    pub holder_id: String,
+    pub actor_user_id: String,
+    pub now: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewToken {
+    pub id: String,
+    pub org_id: String,
+    pub workspace_id: String,
+    pub issued_by_user_id: String,
+    pub name: String,
+    pub scope: TokenScope,
+    pub token_hash: String,
+    pub expires_at: i64,
+    pub now: i64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TeamFileSweep {
+    pub purged_entries: u64,
+    pub pruned_versions: u64,
+}
+
+#[async_trait]
+pub trait TeamFileStore: Send + Sync {
+    /// Files and folders under a prefix (live entries only).
+    async fn list(&self, query: ListQuery) -> Result<TeamFileListPage, StoreError>;
+    /// One entry, live or trashed.
+    async fn entry(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        entry_id: &str,
+    ) -> Result<TeamFileEntry, StoreError>;
+    /// The live entry at a path key.
+    async fn entry_at(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        path_key: &str,
+    ) -> Result<TeamFileEntry, StoreError>;
+    /// An entry's versions, newest first, with their pins.
+    async fn versions(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        entry_id: &str,
+    ) -> Result<Vec<TeamFileVersionWithPins>, StoreError>;
+    async fn version(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        version_id: &str,
+    ) -> Result<TeamFileVersion, StoreError>;
+    /// Trashed entries, most recently trashed first.
+    async fn trash(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        cursor: Option<(i64, String)>,
+        limit: usize,
+    ) -> Result<TrashPage, StoreError>;
+    /// Whether an upload to `path` on `precondition` would commit today: the
+    /// early answer before any byte is sent. The commit decides again.
+    async fn check_upload(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        path: &TeamPath,
+        precondition: &Precondition,
+    ) -> Result<(), StoreError>;
+    /// Record an upload's intent, or return the one already recorded for it.
+    async fn record_upload(&self, intent: UploadIntent) -> Result<UploadIntent, StoreError>;
+    async fn upload_intent(
+        &self,
+        org_id: &str,
+        upload_id: &str,
+    ) -> Result<UploadIntent, StoreError>;
+    /// Write the completed object as the path's new version. Committing again
+    /// returns the version the first commit wrote.
+    async fn commit_upload(&self, commit: CommitUpload) -> Result<Committed, StoreError>;
+    async fn promote(&self, input: PromoteVersion) -> Result<Committed, StoreError>;
+    async fn move_entry(&self, input: MoveEntry) -> Result<TeamFileEntry, StoreError>;
+    /// Move every live path under `from` to `to`, all or nothing.
+    async fn move_folder(&self, input: MoveFolder) -> Result<FolderMoved, StoreError>;
+    async fn trash_entry(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        entry_id: &str,
+        base_revision: Option<i64>,
+        actor_user_id: &str,
+        now: i64,
+    ) -> Result<TeamFileEntry, StoreError>;
+    /// Trash every live path under a folder; how many.
+    async fn trash_folder(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        folder: &TeamPath,
+        actor_user_id: &str,
+        now: i64,
+    ) -> Result<u64, StoreError>;
+    /// Restore a trashed entry to its path, or to `to`. An occupied target is
+    /// a conflict naming the occupant.
+    async fn restore(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        entry_id: &str,
+        to: Option<TeamPath>,
+        actor_user_id: &str,
+        now: i64,
+    ) -> Result<TeamFileEntry, StoreError>;
+    /// Delete an entry and every version now. Refused while any is pinned.
+    async fn purge(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        entry_id: &str,
+    ) -> Result<(), StoreError>;
+    async fn empty_trash(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+    ) -> Result<EmptiedTrash, StoreError>;
+    async fn settings(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+    ) -> Result<TeamFileSettingsRow, StoreError>;
+    async fn put_settings(&self, input: PutSettings) -> Result<TeamFileSettingsRow, StoreError>;
+    async fn pin(&self, input: NewPin) -> Result<TeamFilePin, StoreError>;
+    /// Remove a pin. `only_created_by` refuses (as forbidden) a pin someone
+    /// else made.
+    async fn unpin(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        version_id: &str,
+        holder_kind: PinHolderKind,
+        holder_id: &str,
+        only_created_by: Option<&str>,
+    ) -> Result<(), StoreError>;
+    async fn issue_token(&self, input: NewToken) -> Result<TeamFileToken, StoreError>;
+    /// A workspace's tokens, newest first; only `issued_by`'s when given.
+    async fn tokens(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        issued_by: Option<&str>,
+    ) -> Result<Vec<TeamFileToken>, StoreError>;
+    /// Revoke a token. `only_issued_by` hides (as not found) another's token.
+    async fn revoke_token(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        token_id: &str,
+        actor_user_id: &str,
+        only_issued_by: Option<&str>,
+        now: i64,
+    ) -> Result<TeamFileToken, StoreError>;
+    async fn token_by_hash(
+        &self,
+        org_id: &str,
+        token_hash: &str,
+    ) -> Result<Option<TeamFileToken>, StoreError>;
+    /// Note a token's use, at most every [`TOKEN_TOUCH_INTERVAL_MS`].
+    async fn touch_token(&self, org_id: &str, token_id: &str, now: i64) -> Result<(), StoreError>;
+    /// One pass over every organization: purge entries trashed longer than
+    /// [`TRASH_RETENTION_MS`] and versions past their workspace's retention,
+    /// never a pinned version nor an entry's current one.
+    async fn sweep(&self, now: i64, limit: i64) -> Result<TeamFileSweep, StoreError>;
+}
+
+fn conflict_error(reason: &str, current: Option<&TeamFileEntry>) -> StoreError {
+    StoreError::Conflict(conflict_body(reason, current))
+}
+
+fn check_precondition(
+    precondition: &Precondition,
+    live: Option<&TeamFileEntry>,
+) -> Result<(), StoreError> {
+    match (precondition, live) {
+        (Precondition::MustNotExist, Some(entry)) => {
+            Err(conflict_error(conflict::EXISTS, Some(entry)))
+        }
+        (Precondition::BaseVersion(_), None) => Err(conflict_error(conflict::MISSING, None)),
+        (Precondition::BaseVersion(base), Some(entry)) if entry.current_version.id != *base => {
+            Err(conflict_error(conflict::VERSION_MISMATCH, Some(entry)))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn check_revision(entry: &TeamFileEntry, base_revision: Option<i64>) -> Result<(), StoreError> {
+    match base_revision {
+        Some(base) if base != entry.revision => {
+            Err(conflict_error(conflict::REVISION_MISMATCH, Some(entry)))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn settings_conflict(current: &TeamFileSettingsRow) -> StoreError {
+    StoreError::Conflict(serde_json::json!({
+        "reason": conflict::REVISION_MISMATCH,
+        "current": {
+            "quotaBytes": current.quota_bytes,
+            "retentionMode": current.retention.mode(),
+            "retentionValue": current.retention.value(),
+            "revision": current.revision,
+        },
+    }))
+}
+
+fn page<T>(
+    mut items: Vec<T>,
+    limit: usize,
+    cursor_of: impl Fn(&T) -> String,
+) -> (Vec<T>, Option<String>) {
+    if items.len() > limit {
+        items.truncate(limit);
+        let next = items.last().map(&cursor_of);
+        (items, next)
+    } else {
+        (items, None)
+    }
+}
+
+/// Paths under `from` moved under `to`, or why not.
+fn rebase_all(
+    moved: &[(String, TeamPath)],
+    from: &TeamPath,
+    to: &TeamPath,
+) -> Result<Vec<(String, TeamPath)>, StoreError> {
+    moved
+        .iter()
+        .map(|(id, path)| {
+            path.rebased(from, to)
+                .map(|new| (id.clone(), new))
+                .map_err(|_| StoreError::Policy(PATH_INVALID.into()))
+        })
+        .collect()
+}
+
+// ── In-memory ────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone)]
+struct EntryRow {
+    id: String,
+    org_id: String,
+    workspace_id: String,
+    path: String,
+    path_key: String,
+    current_version_id: String,
+    revision: i64,
+    trashed_at: Option<i64>,
+    trashed_by_user_id: Option<String>,
+    created_by_user_id: Option<String>,
+    updated_by_user_id: Option<String>,
+    created_at: i64,
+    updated_at: i64,
+}
+
+#[derive(Debug, Clone)]
+struct PinRow {
+    org_id: String,
+    workspace_id: String,
+    pin: TeamFilePin,
+}
+
+/// What migration 0022's tables hold, for the in-memory store. Every caller
+/// holds the shared tables' write lock, which is its transaction.
+#[derive(Default)]
+pub(crate) struct MemoryTeamFiles {
+    entries: HashMap<String, EntryRow>,
+    versions: HashMap<String, TeamFileVersion>,
+    /// `(version, holder kind, holder) -> pin`
+    pins: BTreeMap<(String, &'static str, String), PinRow>,
+    uploads: HashMap<String, UploadIntent>,
+    settings: HashMap<(String, String), TeamFileSettingsRow>,
+    tokens: HashMap<String, TeamFileToken>,
+}
+
+impl MemoryTeamFiles {
+    fn assemble(&self, row: &EntryRow) -> Result<TeamFileEntry, StoreError> {
+        let version = self
+            .versions
+            .get(&row.current_version_id)
+            .cloned()
+            .ok_or_else(|| {
+                StoreError::Corrupt(format!("team file {} has no current version", row.id))
+            })?;
+        Ok(TeamFileEntry {
+            id: row.id.clone(),
+            org_id: row.org_id.clone(),
+            workspace_id: row.workspace_id.clone(),
+            name: row.path.rsplit('/').next().unwrap_or(&row.path).to_owned(),
+            path: row.path.clone(),
+            path_key: row.path_key.clone(),
+            revision: row.revision,
+            trashed_at: row.trashed_at,
+            trashed_by_user_id: row.trashed_by_user_id.clone(),
+            created_by_user_id: row.created_by_user_id.clone(),
+            updated_by_user_id: row.updated_by_user_id.clone(),
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            current_version: version,
+        })
+    }
+
+    fn live<'a, 'b>(
+        &'a self,
+        org_id: &'b str,
+        workspace_id: &'b str,
+    ) -> impl Iterator<Item = &'a EntryRow> + 'b
+    where
+        'a: 'b,
+    {
+        self.entries.values().filter(move |row| {
+            row.org_id == org_id && row.workspace_id == workspace_id && row.trashed_at.is_none()
+        })
+    }
+
+    fn live_at(&self, org_id: &str, workspace_id: &str, key: &str) -> Option<&EntryRow> {
+        self.live(org_id, workspace_id)
+            .find(|row| row.path_key == key)
+    }
+
+    fn row_in(&self, org_id: &str, workspace_id: &str, entry_id: &str) -> Option<&EntryRow> {
+        self.entries
+            .get(entry_id)
+            .filter(|row| row.org_id == org_id && row.workspace_id == workspace_id)
+    }
+
+    /// A live entry (not excluded) that is a file above `key`, or lies under it.
+    fn clash_with(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        key: &str,
+        exclude: &HashSet<String>,
+    ) -> Option<&EntryRow> {
+        let ancestors = ancestor_keys(key);
+        self.live(org_id, workspace_id)
+            .filter(|row| !exclude.contains(&row.id))
+            .find(|row| ancestors.contains(&row.path_key) || is_inside(&row.path_key, key))
+    }
+
+    /// `path` with its first `levels` folders spelled as the deepest existing
+    /// folder (one holding a live entry not excluded) spells them.
+    fn canonical(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        path: &TeamPath,
+        levels: usize,
+        exclude: &HashSet<String>,
+    ) -> TeamPath {
+        let segments: Vec<&str> = path.key.split('/').collect();
+        for depth in (1..=levels.min(segments.len())).rev() {
+            let folder = segments[..depth].join("/");
+            if let Some(example) = self
+                .live(org_id, workspace_id)
+                .filter(|row| !exclude.contains(&row.id))
+                .find(|row| is_inside(&row.path_key, &folder))
+            {
+                return path.with_folder_case(&example.path, depth);
+            }
+        }
+        path.clone()
+    }
+
+    fn entry_pinned(&self, entry_id: &str) -> bool {
+        self.pins.values().any(|pin| {
+            self.versions
+                .get(&pin.pin.version_id)
+                .is_some_and(|version| version.entry_id == entry_id)
+        })
+    }
+
+    fn version_pinned(&self, version_id: &str) -> bool {
+        self.pins
+            .values()
+            .any(|pin| pin.pin.version_id == version_id)
+    }
+}
+
+/// Delete one version; the last version naming an object takes the object.
+fn delete_version(tables: &mut Tables, version_id: &str, now: i64) {
+    let Some(version) = tables.team_files.versions.remove(version_id) else {
+        return;
+    };
+    if !tables
+        .team_files
+        .versions
+        .values()
+        .any(|other| other.object_id == version.object_id)
+    {
+        crate::object_layer::memory::delete_object(tables, &version.object_id, now);
+    }
+}
+
+fn purge_entry(tables: &mut Tables, entry_id: &str, now: i64) {
+    tables.team_files.entries.remove(entry_id);
+    let doomed: Vec<String> = tables
+        .team_files
+        .versions
+        .values()
+        .filter(|version| version.entry_id == entry_id)
+        .map(|version| version.id.clone())
+        .collect();
+    for id in doomed {
+        delete_version(tables, &id, now);
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct InMemoryTeamFileStore {
+    tables: Arc<RwLock<Tables>>,
+}
+
+impl InMemoryTeamFileStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn from_tables(tables: Arc<RwLock<Tables>>) -> Self {
+        Self { tables }
+    }
+
+    pub fn from_store(store: &crate::store::InMemoryStore) -> Self {
+        Self {
+            tables: store.tables.clone(),
+        }
+    }
+}
+
+fn list_page(files: &MemoryTeamFiles, query: &ListQuery) -> Result<TeamFileListPage, StoreError> {
+    let depth = query.prefix.as_ref().map_or(0, TeamPath::depth);
+    let mut items: BTreeMap<String, TeamFileListItem> = BTreeMap::new();
+    for row in files.live(&query.org_id, &query.workspace_id) {
+        if let Some(prefix) = &query.prefix {
+            if !is_inside(&row.path_key, &prefix.key) {
+                continue;
+            }
+        }
+        let entry = files.assemble(row)?;
+        if !query.view.matches(&entry.current_version, &query.user_id) {
+            continue;
+        }
+        let segments: Vec<&str> = row.path.split('/').collect();
+        if query.recursive || segments.len() == depth + 1 {
+            items.insert(
+                row.path_key.clone(),
+                TeamFileListItem::File(Box::new(entry)),
+            );
+        } else {
+            let keys: Vec<&str> = row.path_key.split('/').collect();
+            items
+                .entry(keys[..=depth].join("/"))
+                .or_insert_with(|| TeamFileListItem::Folder {
+                    name: segments[depth].to_owned(),
+                    path: segments[..=depth].join("/"),
+                });
+        }
+    }
+    let after: Vec<TeamFileListItem> = items
+        .into_iter()
+        .filter(|(key, _)| {
+            query
+                .cursor
+                .as_deref()
+                .is_none_or(|cursor| key.as_str() > cursor)
+        })
+        .map(|(_, item)| item)
+        .take(query.limit + 1)
+        .collect();
+    let (items, next_cursor) = page(after, query.limit, TeamFileListItem::sort_key);
+    Ok(TeamFileListPage { items, next_cursor })
+}
+
+#[async_trait]
+impl TeamFileStore for InMemoryTeamFileStore {
+    async fn list(&self, query: ListQuery) -> Result<TeamFileListPage, StoreError> {
+        list_page(&self.tables.read().team_files, &query)
+    }
+
+    async fn entry(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        entry_id: &str,
+    ) -> Result<TeamFileEntry, StoreError> {
+        let tables = self.tables.read();
+        let files = &tables.team_files;
+        let row = files
+            .row_in(org_id, workspace_id, entry_id)
+            .ok_or(StoreError::NotFound)?;
+        files.assemble(row)
+    }
+
+    async fn entry_at(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        path_key: &str,
+    ) -> Result<TeamFileEntry, StoreError> {
+        let tables = self.tables.read();
+        let files = &tables.team_files;
+        let row = files
+            .live_at(org_id, workspace_id, path_key)
+            .ok_or(StoreError::NotFound)?;
+        files.assemble(row)
+    }
+
+    async fn versions(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        entry_id: &str,
+    ) -> Result<Vec<TeamFileVersionWithPins>, StoreError> {
+        let tables = self.tables.read();
+        let files = &tables.team_files;
+        let row = files
+            .row_in(org_id, workspace_id, entry_id)
+            .ok_or(StoreError::NotFound)?;
+        let mut versions: Vec<&TeamFileVersion> = files
+            .versions
+            .values()
+            .filter(|v| v.entry_id == entry_id)
+            .collect();
+        versions.sort_by_key(|version| std::cmp::Reverse(version.entry_revision));
+        Ok(versions
+            .into_iter()
+            .map(|version| TeamFileVersionWithPins {
+                current: version.id == row.current_version_id,
+                pins: files
+                    .pins
+                    .values()
+                    .filter(|pin| pin.pin.version_id == version.id)
+                    .map(|pin| pin.pin.clone())
+                    .collect(),
+                version: version.clone(),
+            })
+            .collect())
+    }
+
+    async fn version(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        version_id: &str,
+    ) -> Result<TeamFileVersion, StoreError> {
+        self.tables
+            .read()
+            .team_files
+            .versions
+            .get(version_id)
+            .filter(|version| version.org_id == org_id && version.workspace_id == workspace_id)
+            .cloned()
+            .ok_or(StoreError::NotFound)
+    }
+
+    async fn trash(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        cursor: Option<(i64, String)>,
+        limit: usize,
+    ) -> Result<TrashPage, StoreError> {
+        let tables = self.tables.read();
+        let files = &tables.team_files;
+        let mut rows: Vec<&EntryRow> = files
+            .entries
+            .values()
+            .filter(|row| {
+                row.org_id == org_id && row.workspace_id == workspace_id && row.trashed_at.is_some()
+            })
+            .filter(|row| {
+                cursor.as_ref().is_none_or(|(at, id)| {
+                    let key = (row.trashed_at.unwrap_or_default(), row.id.as_str());
+                    key < (*at, id.as_str())
+                })
+            })
+            .collect();
+        rows.sort_by(|a, b| b.trashed_at.cmp(&a.trashed_at).then(b.id.cmp(&a.id)));
+        let items = rows
+            .into_iter()
+            .take(limit + 1)
+            .map(|row| files.assemble(row))
+            .collect::<Result<Vec<_>, _>>()?;
+        let (items, next_cursor) = page(items, limit, |entry| {
+            format!("{}:{}", entry.trashed_at.unwrap_or_default(), entry.id)
+        });
+        Ok(TrashPage { items, next_cursor })
+    }
+
+    async fn check_upload(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        path: &TeamPath,
+        precondition: &Precondition,
+    ) -> Result<(), StoreError> {
+        let tables = self.tables.read();
+        let files = &tables.team_files;
+        let live = files
+            .live_at(org_id, workspace_id, &path.key)
+            .map(|row| files.assemble(row))
+            .transpose()?;
+        check_precondition(precondition, live.as_ref())?;
+        if live.is_none() {
+            if let Some(occupant) =
+                files.clash_with(org_id, workspace_id, &path.key, &HashSet::new())
+            {
+                return Err(conflict_error(
+                    conflict::FOLDER_CLASH,
+                    Some(&files.assemble(occupant)?),
+                ));
+            }
+        }
+        let requirement = if live.is_none() {
+            Requirement::New
+        } else {
+            Requirement::Write
+        };
+        admission::memory(
+            &tables,
+            FeatureKey::TeamFiles,
+            org_id,
+            workspace_id,
+            CONTRACT,
+            requirement,
+        )
+    }
+
+    async fn record_upload(&self, intent: UploadIntent) -> Result<UploadIntent, StoreError> {
+        let mut tables = self.tables.write();
+        let uploads = &mut tables.team_files.uploads;
+        if let Some(existing) = uploads.get(&intent.upload_id) {
+            return if existing.same_request(&intent) {
+                Ok(existing.clone())
+            } else {
+                Err(StoreError::Conflict(conflict_body(
+                    conflict::UPLOAD_MISMATCH,
+                    None,
+                )))
+            };
+        }
+        uploads.insert(intent.upload_id.clone(), intent.clone());
+        Ok(intent)
+    }
+
+    async fn upload_intent(
+        &self,
+        org_id: &str,
+        upload_id: &str,
+    ) -> Result<UploadIntent, StoreError> {
+        self.tables
+            .read()
+            .team_files
+            .uploads
+            .get(upload_id)
+            .filter(|intent| intent.org_id == org_id)
+            .cloned()
+            .ok_or(StoreError::NotFound)
+    }
+
+    async fn commit_upload(&self, commit: CommitUpload) -> Result<Committed, StoreError> {
+        let mut guard = self.tables.write();
+        let tables = &mut *guard;
+        let (org, ws) = (commit.org_id.as_str(), commit.workspace_id.as_str());
+        let mut intent = tables
+            .team_files
+            .uploads
+            .get(&commit.upload_id)
+            .filter(|intent| intent.org_id == org && intent.workspace_id == ws)
+            .cloned()
+            .ok_or(StoreError::NotFound)?;
+        if let Some(version_id) = &intent.committed_version_id {
+            let files = &tables.team_files;
+            let version = files
+                .versions
+                .get(version_id)
+                .cloned()
+                .ok_or(StoreError::NotFound)?;
+            let row = files
+                .entries
+                .get(&version.entry_id)
+                .ok_or(StoreError::NotFound)?;
+            return Ok(Committed {
+                entry: files.assemble(row)?,
+                version,
+            });
+        }
+        if let Some(path) = commit.path {
+            intent.path = path;
+        }
+        if let Some(precondition) = commit.precondition {
+            intent.precondition = precondition;
+        }
+        let files = &tables.team_files;
+        let live = files.live_at(org, ws, &intent.path.key).cloned();
+        let live_entry = live.as_ref().map(|row| files.assemble(row)).transpose()?;
+        check_precondition(&intent.precondition, live_entry.as_ref())?;
+        let path = match &live {
+            Some(row) => TeamPath {
+                path: row.path.clone(),
+                key: row.path_key.clone(),
+            },
+            None => {
+                if let Some(occupant) = files.clash_with(org, ws, &intent.path.key, &HashSet::new())
+                {
+                    return Err(conflict_error(
+                        conflict::FOLDER_CLASH,
+                        Some(&files.assemble(occupant)?),
+                    ));
+                }
+                files.canonical(
+                    org,
+                    ws,
+                    &intent.path,
+                    intent.path.depth() - 1,
+                    &HashSet::new(),
+                )
+            }
+        };
+        let requirement = if live.is_none() {
+            Requirement::New
+        } else {
+            Requirement::Write
+        };
+        admission::memory(
+            tables,
+            FeatureKey::TeamFiles,
+            org,
+            ws,
+            CONTRACT,
+            requirement,
+        )?;
+        let usage = crate::object_layer::memory::usage(&tables.objects, org, ws);
+        if usage.byte_count + usage.reserved_bytes > commit.quota_bytes {
+            return Err(StoreError::Policy(QUOTA_EXCEEDED.into()));
+        }
+        let object = &commit.object;
+        let fits = tables
+            .objects
+            .objects
+            .get(&object.id)
+            .is_some_and(|stored| {
+                stored.org_id == org
+                    && stored.workspace_id == ws
+                    && stored.purpose == ObjectPurpose::TeamFile
+                    && stored.status == ObjectStatus::Stored
+                    && stored.byte_length == object.byte_length
+                    && stored.sha256 == object.sha256
+            });
+        if !fits
+            || !crate::object_layer::memory::reference(
+                tables,
+                org,
+                std::slice::from_ref(&object.id),
+                commit.now,
+            )
+        {
+            return Err(StoreError::NotFound);
+        }
+        let version = TeamFileVersion {
+            id: new_id("tfv_"),
+            entry_id: live
+                .as_ref()
+                .map_or_else(|| new_id("tfe_"), |row| row.id.clone()),
+            entry_revision: live.as_ref().map_or(1, |row| row.revision + 1),
+            org_id: org.to_owned(),
+            workspace_id: ws.to_owned(),
+            object_id: object.id.clone(),
+            byte_length: object.byte_length,
+            sha256: object.sha256.clone(),
+            media_type: object.media_type.clone(),
+            uploaded_by_user_id: Some(intent.created_by_user_id.clone()),
+            upload_method: intent.method,
+            token_id: intent.token_id.clone(),
+            source_host_id: intent.source.host_id.clone(),
+            source_session_id: intent.source.session_id.clone(),
+            source_run_id: intent.source.run_id.clone(),
+            promoted_from_version_id: None,
+            created_at: commit.now,
+        };
+        let files = &mut tables.team_files;
+        match live {
+            Some(row) => {
+                let stored = files.entries.get_mut(&row.id).ok_or(StoreError::NotFound)?;
+                stored.current_version_id = version.id.clone();
+                stored.revision += 1;
+                stored.updated_by_user_id = Some(intent.created_by_user_id.clone());
+                stored.updated_at = commit.now;
+            }
+            None => {
+                files.entries.insert(
+                    version.entry_id.clone(),
+                    EntryRow {
+                        id: version.entry_id.clone(),
+                        org_id: org.to_owned(),
+                        workspace_id: ws.to_owned(),
+                        path: path.path.clone(),
+                        path_key: path.key.clone(),
+                        current_version_id: version.id.clone(),
+                        revision: 1,
+                        trashed_at: None,
+                        trashed_by_user_id: None,
+                        created_by_user_id: Some(intent.created_by_user_id.clone()),
+                        updated_by_user_id: Some(intent.created_by_user_id.clone()),
+                        created_at: commit.now,
+                        updated_at: commit.now,
+                    },
+                );
+            }
+        }
+        files.versions.insert(version.id.clone(), version.clone());
+        intent.committed_version_id = Some(version.id.clone());
+        intent.updated_at = commit.now;
+        files.uploads.insert(intent.upload_id.clone(), intent);
+        let entry = files.assemble(&files.entries[&version.entry_id])?;
+        Ok(Committed { entry, version })
+    }
+
+    async fn promote(&self, input: PromoteVersion) -> Result<Committed, StoreError> {
+        let mut guard = self.tables.write();
+        let tables = &mut *guard;
+        let (org, ws) = (input.org_id.as_str(), input.workspace_id.as_str());
+        let files = &tables.team_files;
+        let row = files
+            .row_in(org, ws, &input.entry_id)
+            .ok_or(StoreError::NotFound)?;
+        let entry = files.assemble(row)?;
+        if entry.trashed_at.is_some() {
+            return Err(conflict_error(TRASHED, Some(&entry)));
+        }
+        let source = files
+            .versions
+            .get(&input.version_id)
+            .filter(|version| version.entry_id == entry.id)
+            .cloned()
+            .ok_or(StoreError::NotFound)?;
+        if let Some(base) = &input.base_version_id {
+            check_precondition(&Precondition::BaseVersion(base.clone()), Some(&entry))?;
+        }
+        admission::memory(
+            tables,
+            FeatureKey::TeamFiles,
+            org,
+            ws,
+            CONTRACT,
+            Requirement::Write,
+        )?;
+        let version = TeamFileVersion {
+            id: new_id("tfv_"),
+            entry_revision: entry.revision + 1,
+            uploaded_by_user_id: Some(input.actor_user_id.clone()),
+            upload_method: input.method,
+            token_id: input.token_id.clone(),
+            source_host_id: None,
+            source_session_id: None,
+            source_run_id: None,
+            promoted_from_version_id: Some(source.id.clone()),
+            created_at: input.now,
+            ..source
+        };
+        let files = &mut tables.team_files;
+        let stored = files
+            .entries
+            .get_mut(&entry.id)
+            .ok_or(StoreError::NotFound)?;
+        stored.current_version_id = version.id.clone();
+        stored.revision += 1;
+        stored.updated_by_user_id = Some(input.actor_user_id.clone());
+        stored.updated_at = input.now;
+        files.versions.insert(version.id.clone(), version.clone());
+        let entry = files.assemble(&files.entries[&entry.id])?;
+        Ok(Committed { entry, version })
+    }
+
+    async fn move_entry(&self, input: MoveEntry) -> Result<TeamFileEntry, StoreError> {
+        let mut guard = self.tables.write();
+        let tables = &mut *guard;
+        let (org, ws) = (input.org_id.as_str(), input.workspace_id.as_str());
+        let files = &tables.team_files;
+        let row = files
+            .row_in(org, ws, &input.entry_id)
+            .ok_or(StoreError::NotFound)?;
+        let entry = files.assemble(row)?;
+        if entry.trashed_at.is_some() {
+            return Err(conflict_error(TRASHED, Some(&entry)));
+        }
+        check_revision(&entry, input.base_revision)?;
+        let exclude: HashSet<String> = [entry.id.clone()].into();
+        if input.to.key != entry.path_key {
+            if let Some(occupant) = files.live_at(org, ws, &input.to.key) {
+                return Err(conflict_error(
+                    conflict::PATH_OCCUPIED,
+                    Some(&files.assemble(occupant)?),
+                ));
+            }
+            if let Some(occupant) = files.clash_with(org, ws, &input.to.key, &exclude) {
+                return Err(conflict_error(
+                    conflict::FOLDER_CLASH,
+                    Some(&files.assemble(occupant)?),
+                ));
+            }
+        }
+        let to = files.canonical(org, ws, &input.to, input.to.depth() - 1, &exclude);
+        if to.path == entry.path {
+            return Ok(entry);
+        }
+        admission::memory(
+            tables,
+            FeatureKey::TeamFiles,
+            org,
+            ws,
+            CONTRACT,
+            Requirement::Write,
+        )?;
+        let files = &mut tables.team_files;
+        let stored = files
+            .entries
+            .get_mut(&entry.id)
+            .ok_or(StoreError::NotFound)?;
+        stored.path = to.path;
+        stored.path_key = to.key;
+        stored.revision += 1;
+        stored.updated_by_user_id = Some(input.actor_user_id);
+        stored.updated_at = input.now;
+        files.assemble(&files.entries[&entry.id])
+    }
+
+    async fn move_folder(&self, input: MoveFolder) -> Result<FolderMoved, StoreError> {
+        let mut guard = self.tables.write();
+        let tables = &mut *guard;
+        let (org, ws) = (input.org_id.as_str(), input.workspace_id.as_str());
+        if is_inside(&input.to.key, &input.from.key) {
+            return Err(StoreError::Conflict(conflict_body(
+                conflict::INTO_ITSELF,
+                None,
+            )));
+        }
+        let files = &tables.team_files;
+        let moved: Vec<(String, TeamPath)> = files
+            .live(org, ws)
+            .filter(|row| is_inside(&row.path_key, &input.from.key))
+            .map(|row| {
+                (
+                    row.id.clone(),
+                    TeamPath {
+                        path: row.path.clone(),
+                        key: row.path_key.clone(),
+                    },
+                )
+            })
+            .collect();
+        if moved.is_empty() {
+            return Err(StoreError::NotFound);
+        }
+        let exclude: HashSet<String> = moved.iter().map(|(id, _)| id.clone()).collect();
+        let mut blockers = input.to.ancestor_keys();
+        blockers.push(input.to.key.clone());
+        if let Some(occupant) = files
+            .live(org, ws)
+            .filter(|row| !exclude.contains(&row.id))
+            .find(|row| blockers.contains(&row.path_key))
+        {
+            return Err(conflict_error(
+                conflict::FOLDER_CLASH,
+                Some(&files.assemble(occupant)?),
+            ));
+        }
+        let to = files.canonical(org, ws, &input.to, input.to.depth(), &exclude);
+        let rebased = rebase_all(&moved, &input.from, &to)?;
+        let staying: Vec<&EntryRow> = files
+            .live(org, ws)
+            .filter(|row| !exclude.contains(&row.id) && is_inside(&row.path_key, &to.key))
+            .collect();
+        for (_, new) in &rebased {
+            if let Some(occupant) = staying.iter().find(|row| row.path_key == new.key) {
+                return Err(conflict_error(
+                    conflict::PATH_OCCUPIED,
+                    Some(&files.assemble(occupant)?),
+                ));
+            }
+            if let Some(occupant) = staying.iter().find(|row| {
+                is_inside(&row.path_key, &new.key) || is_inside(&new.key, &row.path_key)
+            }) {
+                return Err(conflict_error(
+                    conflict::FOLDER_CLASH,
+                    Some(&files.assemble(occupant)?),
+                ));
+            }
+        }
+        admission::memory(
+            tables,
+            FeatureKey::TeamFiles,
+            org,
+            ws,
+            CONTRACT,
+            Requirement::Write,
+        )?;
+        let files = &mut tables.team_files;
+        for (id, new) in &rebased {
+            if let Some(row) = files.entries.get_mut(id) {
+                row.path = new.path.clone();
+                row.path_key = new.key.clone();
+                row.revision += 1;
+                row.updated_by_user_id = Some(input.actor_user_id.clone());
+                row.updated_at = input.now;
+            }
+        }
+        Ok(FolderMoved {
+            path: to.path,
+            moved: rebased.len() as u64,
+        })
+    }
+
+    async fn trash_entry(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        entry_id: &str,
+        base_revision: Option<i64>,
+        actor_user_id: &str,
+        now: i64,
+    ) -> Result<TeamFileEntry, StoreError> {
+        let mut tables = self.tables.write();
+        let files = &mut tables.team_files;
+        let row = files
+            .row_in(org_id, workspace_id, entry_id)
+            .ok_or(StoreError::NotFound)?;
+        let entry = files.assemble(row)?;
+        check_revision(&entry, base_revision)?;
+        if entry.trashed_at.is_some() {
+            return Ok(entry);
+        }
+        let stored = files
+            .entries
+            .get_mut(entry_id)
+            .ok_or(StoreError::NotFound)?;
+        stored.trashed_at = Some(now);
+        stored.trashed_by_user_id = Some(actor_user_id.to_owned());
+        stored.revision += 1;
+        stored.updated_by_user_id = Some(actor_user_id.to_owned());
+        stored.updated_at = now;
+        files.assemble(&files.entries[entry_id])
+    }
+
+    async fn trash_folder(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        folder: &TeamPath,
+        actor_user_id: &str,
+        now: i64,
+    ) -> Result<u64, StoreError> {
+        let mut tables = self.tables.write();
+        let files = &mut tables.team_files;
+        let mut count = 0;
+        for row in files.entries.values_mut() {
+            if row.org_id == org_id
+                && row.workspace_id == workspace_id
+                && row.trashed_at.is_none()
+                && is_inside(&row.path_key, &folder.key)
+            {
+                row.trashed_at = Some(now);
+                row.trashed_by_user_id = Some(actor_user_id.to_owned());
+                row.revision += 1;
+                row.updated_by_user_id = Some(actor_user_id.to_owned());
+                row.updated_at = now;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return Err(StoreError::NotFound);
+        }
+        Ok(count)
+    }
+
+    async fn restore(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        entry_id: &str,
+        to: Option<TeamPath>,
+        actor_user_id: &str,
+        now: i64,
+    ) -> Result<TeamFileEntry, StoreError> {
+        let mut guard = self.tables.write();
+        let tables = &mut *guard;
+        let files = &tables.team_files;
+        let row = files
+            .row_in(org_id, workspace_id, entry_id)
+            .ok_or(StoreError::NotFound)?;
+        let entry = files.assemble(row)?;
+        if entry.trashed_at.is_none() {
+            return Ok(entry);
+        }
+        let target = to.unwrap_or_else(|| TeamPath {
+            path: entry.path.clone(),
+            key: entry.path_key.clone(),
+        });
+        if let Some(occupant) = files.live_at(org_id, workspace_id, &target.key) {
+            return Err(conflict_error(
+                conflict::PATH_OCCUPIED,
+                Some(&files.assemble(occupant)?),
+            ));
+        }
+        if let Some(occupant) = files.clash_with(org_id, workspace_id, &target.key, &HashSet::new())
+        {
+            return Err(conflict_error(
+                conflict::FOLDER_CLASH,
+                Some(&files.assemble(occupant)?),
+            ));
+        }
+        let target = files.canonical(
+            org_id,
+            workspace_id,
+            &target,
+            target.depth() - 1,
+            &HashSet::new(),
+        );
+        admission::memory(
+            tables,
+            FeatureKey::TeamFiles,
+            org_id,
+            workspace_id,
+            CONTRACT,
+            Requirement::Write,
+        )?;
+        let files = &mut tables.team_files;
+        let stored = files
+            .entries
+            .get_mut(entry_id)
+            .ok_or(StoreError::NotFound)?;
+        stored.trashed_at = None;
+        stored.trashed_by_user_id = None;
+        stored.path = target.path;
+        stored.path_key = target.key;
+        stored.revision += 1;
+        stored.updated_by_user_id = Some(actor_user_id.to_owned());
+        stored.updated_at = now;
+        files.assemble(&files.entries[entry_id])
+    }
+
+    async fn purge(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        entry_id: &str,
+    ) -> Result<(), StoreError> {
+        let mut guard = self.tables.write();
+        let tables = &mut *guard;
+        let files = &tables.team_files;
+        let row = files
+            .row_in(org_id, workspace_id, entry_id)
+            .ok_or(StoreError::NotFound)?;
+        if files.entry_pinned(entry_id) {
+            return Err(conflict_error(
+                conflict::PINNED,
+                Some(&files.assemble(row)?),
+            ));
+        }
+        purge_entry(tables, entry_id, i64::MIN);
+        Ok(())
+    }
+
+    async fn empty_trash(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+    ) -> Result<EmptiedTrash, StoreError> {
+        let mut guard = self.tables.write();
+        let tables = &mut *guard;
+        let files = &tables.team_files;
+        let trashed: Vec<String> = files
+            .entries
+            .values()
+            .filter(|row| {
+                row.org_id == org_id && row.workspace_id == workspace_id && row.trashed_at.is_some()
+            })
+            .map(|row| row.id.clone())
+            .collect();
+        let (pinned, doomed): (Vec<String>, Vec<String>) =
+            trashed.into_iter().partition(|id| files.entry_pinned(id));
+        for id in &doomed {
+            purge_entry(tables, id, i64::MIN);
+        }
+        Ok(EmptiedTrash {
+            purged: doomed.len() as u64,
+            skipped_pinned: pinned.len() as u64,
+        })
+    }
+
+    async fn settings(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+    ) -> Result<TeamFileSettingsRow, StoreError> {
+        Ok(self
+            .tables
+            .read()
+            .team_files
+            .settings
+            .get(&(org_id.to_owned(), workspace_id.to_owned()))
+            .cloned()
+            .unwrap_or_else(TeamFileSettingsRow::unset))
+    }
+
+    async fn put_settings(&self, input: PutSettings) -> Result<TeamFileSettingsRow, StoreError> {
+        let mut tables = self.tables.write();
+        let key = (input.org_id.clone(), input.workspace_id.clone());
+        let current = tables
+            .team_files
+            .settings
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(TeamFileSettingsRow::unset);
+        if current.revision != input.base_revision {
+            return Err(settings_conflict(&current));
+        }
+        admission::memory(
+            &tables,
+            FeatureKey::TeamFiles,
+            &input.org_id,
+            &input.workspace_id,
+            CONTRACT,
+            Requirement::Write,
+        )?;
+        let saved = TeamFileSettingsRow {
+            quota_bytes: input.quota_bytes,
+            retention: input.retention,
+            revision: current.revision + 1,
+            updated_by_user_id: Some(input.actor_user_id),
+            updated_at: Some(input.now),
+        };
+        tables.team_files.settings.insert(key, saved.clone());
+        Ok(saved)
+    }
+
+    async fn pin(&self, input: NewPin) -> Result<TeamFilePin, StoreError> {
+        let mut tables = self.tables.write();
+        let exists = tables
+            .team_files
+            .versions
+            .get(&input.version_id)
+            .is_some_and(|version| {
+                version.org_id == input.org_id && version.workspace_id == input.workspace_id
+            });
+        if !exists {
+            return Err(StoreError::NotFound);
+        }
+        admission::memory(
+            &tables,
+            FeatureKey::TeamFiles,
+            &input.org_id,
+            &input.workspace_id,
+            CONTRACT,
+            Requirement::Write,
+        )?;
+        let key = (
+            input.version_id.clone(),
+            input.holder_kind.as_str(),
+            input.holder_id.clone(),
+        );
+        let row = tables.team_files.pins.entry(key).or_insert_with(|| PinRow {
+            org_id: input.org_id.clone(),
+            workspace_id: input.workspace_id.clone(),
+            pin: TeamFilePin {
+                version_id: input.version_id.clone(),
+                holder_kind: input.holder_kind,
+                holder_id: input.holder_id.clone(),
+                created_by_user_id: Some(input.actor_user_id.clone()),
+                created_at: input.now,
+            },
+        });
+        Ok(row.pin.clone())
+    }
+
+    async fn unpin(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        version_id: &str,
+        holder_kind: PinHolderKind,
+        holder_id: &str,
+        only_created_by: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let mut tables = self.tables.write();
+        let key = (
+            version_id.to_owned(),
+            holder_kind.as_str(),
+            holder_id.to_owned(),
+        );
+        let pins = &mut tables.team_files.pins;
+        let row = pins
+            .get(&key)
+            .filter(|row| row.org_id == org_id && row.workspace_id == workspace_id)
+            .ok_or(StoreError::NotFound)?;
+        if only_created_by.is_some_and(|user| row.pin.created_by_user_id.as_deref() != Some(user)) {
+            return Err(StoreError::Forbidden);
+        }
+        pins.remove(&key);
+        Ok(())
+    }
+
+    async fn issue_token(&self, input: NewToken) -> Result<TeamFileToken, StoreError> {
+        let mut tables = self.tables.write();
+        admission::memory(
+            &tables,
+            FeatureKey::TeamFiles,
+            &input.org_id,
+            &input.workspace_id,
+            CONTRACT,
+            Requirement::Write,
+        )?;
+        let token = TeamFileToken {
+            id: input.id,
+            org_id: input.org_id,
+            workspace_id: input.workspace_id,
+            issued_by_user_id: input.issued_by_user_id,
+            name: input.name,
+            scope: input.scope,
+            token_hash: input.token_hash,
+            expires_at: input.expires_at,
+            revoked_at: None,
+            revoked_by_user_id: None,
+            last_used_at: None,
+            created_at: input.now,
+        };
+        tables
+            .team_files
+            .tokens
+            .insert(token.id.clone(), token.clone());
+        Ok(token)
+    }
+
+    async fn tokens(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        issued_by: Option<&str>,
+    ) -> Result<Vec<TeamFileToken>, StoreError> {
+        let tables = self.tables.read();
+        let mut tokens: Vec<TeamFileToken> = tables
+            .team_files
+            .tokens
+            .values()
+            .filter(|token| token.org_id == org_id && token.workspace_id == workspace_id)
+            .filter(|token| issued_by.is_none_or(|user| token.issued_by_user_id == user))
+            .cloned()
+            .collect();
+        tokens.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
+        Ok(tokens)
+    }
+
+    async fn revoke_token(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        token_id: &str,
+        actor_user_id: &str,
+        only_issued_by: Option<&str>,
+        now: i64,
+    ) -> Result<TeamFileToken, StoreError> {
+        let mut tables = self.tables.write();
+        let token = tables
+            .team_files
+            .tokens
+            .get_mut(token_id)
+            .filter(|token| token.org_id == org_id && token.workspace_id == workspace_id)
+            .filter(|token| only_issued_by.is_none_or(|user| token.issued_by_user_id == user))
+            .ok_or(StoreError::NotFound)?;
+        if token.revoked_at.is_none() {
+            token.revoked_at = Some(now);
+            token.revoked_by_user_id = Some(actor_user_id.to_owned());
+        }
+        Ok(token.clone())
+    }
+
+    async fn token_by_hash(
+        &self,
+        org_id: &str,
+        token_hash: &str,
+    ) -> Result<Option<TeamFileToken>, StoreError> {
+        Ok(self
+            .tables
+            .read()
+            .team_files
+            .tokens
+            .values()
+            .find(|token| token.org_id == org_id && token.token_hash == token_hash)
+            .cloned())
+    }
+
+    async fn touch_token(&self, org_id: &str, token_id: &str, now: i64) -> Result<(), StoreError> {
+        let mut tables = self.tables.write();
+        if let Some(token) = tables
+            .team_files
+            .tokens
+            .get_mut(token_id)
+            .filter(|token| token.org_id == org_id)
+        {
+            if token
+                .last_used_at
+                .is_none_or(|at| at < now - TOKEN_TOUCH_INTERVAL_MS)
+            {
+                token.last_used_at = Some(now);
+            }
+        }
+        Ok(())
+    }
+
+    async fn sweep(&self, now: i64, limit: i64) -> Result<TeamFileSweep, StoreError> {
+        let mut guard = self.tables.write();
+        let tables = &mut *guard;
+        let limit = limit.max(0) as usize;
+        let mut counts = TeamFileSweep::default();
+        let files = &tables.team_files;
+        let mut expired: Vec<&EntryRow> = files
+            .entries
+            .values()
+            .filter(|row| {
+                row.trashed_at
+                    .is_some_and(|at| at <= now - TRASH_RETENTION_MS)
+            })
+            .filter(|row| !files.entry_pinned(&row.id))
+            .collect();
+        expired.sort_by_key(|row| row.trashed_at);
+        let doomed: Vec<String> = expired
+            .into_iter()
+            .take(limit)
+            .map(|row| row.id.clone())
+            .collect();
+        for id in &doomed {
+            purge_entry(tables, id, now);
+            counts.purged_entries += 1;
+        }
+        let files = &tables.team_files;
+        let mut by_entry: HashMap<&str, Vec<&TeamFileVersion>> = HashMap::new();
+        for version in files.versions.values() {
+            by_entry
+                .entry(version.entry_id.as_str())
+                .or_default()
+                .push(version);
+        }
+        let mut prune = Vec::new();
+        for (entry_id, mut newest_first) in by_entry {
+            let Some(row) = files.entries.get(entry_id) else {
+                continue;
+            };
+            newest_first.sort_by_key(|version| std::cmp::Reverse(version.entry_revision));
+            let versions: Vec<(String, i64)> = newest_first
+                .iter()
+                .map(|version| (version.id.clone(), version.created_at))
+                .collect();
+            let retention = files
+                .settings
+                .get(&(row.org_id.clone(), row.workspace_id.clone()))
+                .map_or(
+                    Retention::Versions(DEFAULT_RETENTION_VERSIONS),
+                    |settings| settings.retention,
+                );
+            let pinned: HashSet<String> = versions
+                .iter()
+                .filter(|(id, _)| files.version_pinned(id))
+                .map(|(id, _)| id.clone())
+                .collect();
+            prune.extend(prunable(
+                &versions,
+                &row.current_version_id,
+                &pinned,
+                retention,
+                now,
+            ));
+        }
+        prune.sort();
+        for id in prune.into_iter().take(limit) {
+            delete_version(tables, &id, now);
+            counts.pruned_versions += 1;
+        }
+        Ok(counts)
+    }
+}
+
+// ── PostgreSQL ───────────────────────────────────────────────────────────────
+
+const ENTRY: &str = "e.id AS e_id, e.org_id AS e_org_id, e.workspace_id AS e_workspace_id, e.path AS e_path, \
+     e.path_key AS e_path_key, e.revision AS e_revision, e.trashed_at AS e_trashed_at, \
+     e.trashed_by_user_id AS e_trashed_by_user_id, e.created_by_user_id AS e_created_by_user_id, \
+     e.updated_by_user_id AS e_updated_by_user_id, e.created_at AS e_created_at, e.updated_at AS e_updated_at";
+const VERSION: &str = "v.id AS v_id, v.entry_id AS v_entry_id, v.entry_revision AS v_entry_revision, v.org_id AS v_org_id, \
+     v.workspace_id AS v_workspace_id, v.object_id AS v_object_id, v.byte_length AS v_byte_length, \
+     v.sha256 AS v_sha256, v.media_type AS v_media_type, v.uploaded_by_user_id AS v_uploaded_by_user_id, \
+     v.upload_method AS v_upload_method, v.token_id AS v_token_id, v.source_host_id AS v_source_host_id, \
+     v.source_session_id AS v_source_session_id, v.source_run_id AS v_source_run_id, \
+     v.promoted_from_version_id AS v_promoted_from_version_id, v.created_at AS v_created_at";
+const FROM_ENTRY: &str =
+    "team_file_entries e JOIN team_file_versions v ON v.id = e.current_version_id";
+const INTENT: &str = "upload_id, org_id, workspace_id, path, path_key, base_version_id, must_not_exist, force, \
+     upload_method, token_id, source_host_id, source_session_id, source_run_id, created_by_user_id, \
+     committed_version_id, created_at, updated_at";
+const TOKEN: &str = "id, org_id, workspace_id, issued_by_user_id, name, scope, token_hash, expires_at, revoked_at, \
+     revoked_by_user_id, last_used_at, created_at";
+const PIN: &str = "version_id, holder_kind, holder_id, created_by_user_id, created_at";
+const SETTINGS: &str =
+    "quota_bytes, retention_mode, retention_value, revision, updated_by_user_id, updated_at";
+/// `$n` the view's name, `$m` the caller: the view's filter on `v`.
+fn view_filter(view_param: usize, user_param: usize) -> String {
+    format!(
+        "(CASE ${view_param}::text \
+           WHEN 'mine' THEN v.uploaded_by_user_id = ${user_param}::text AND v.upload_method <> 'agent' \
+           WHEN 'others' THEN v.uploaded_by_user_id IS DISTINCT FROM ${user_param}::text AND v.upload_method <> 'agent' \
+           WHEN 'agent' THEN v.upload_method = 'agent' \
+           ELSE true END)"
+    )
+}
+
+fn view_name(view: TeamFileView) -> &'static str {
+    match view {
+        TeamFileView::All => "all",
+        TeamFileView::Mine => "mine",
+        TeamFileView::Others => "others",
+        TeamFileView::Agent => "agent",
+    }
+}
+
+fn db(error: impl std::fmt::Display) -> StoreError {
+    StoreError::Database(error.to_string())
+}
+
+fn version_from_row(row: &Row) -> Result<TeamFileVersion, StoreError> {
+    let method: String = row.get("v_upload_method");
+    Ok(TeamFileVersion {
+        id: row.get("v_id"),
+        entry_id: row.get("v_entry_id"),
+        entry_revision: row.get("v_entry_revision"),
+        org_id: row.get("v_org_id"),
+        workspace_id: row.get("v_workspace_id"),
+        object_id: row.get("v_object_id"),
+        byte_length: row.get("v_byte_length"),
+        sha256: row.get("v_sha256"),
+        media_type: row.get("v_media_type"),
+        uploaded_by_user_id: row.get("v_uploaded_by_user_id"),
+        upload_method: UploadMethod::parse(&method)
+            .ok_or_else(|| StoreError::Corrupt(format!("team file upload method {method:?}")))?,
+        token_id: row.get("v_token_id"),
+        source_host_id: row.get("v_source_host_id"),
+        source_session_id: row.get("v_source_session_id"),
+        source_run_id: row.get("v_source_run_id"),
+        promoted_from_version_id: row.get("v_promoted_from_version_id"),
+        created_at: row.get("v_created_at"),
+    })
+}
+
+fn entry_from_row(row: &Row) -> Result<TeamFileEntry, StoreError> {
+    let path: String = row.get("e_path");
+    Ok(TeamFileEntry {
+        id: row.get("e_id"),
+        org_id: row.get("e_org_id"),
+        workspace_id: row.get("e_workspace_id"),
+        name: path.rsplit('/').next().unwrap_or(&path).to_owned(),
+        path,
+        path_key: row.get("e_path_key"),
+        revision: row.get("e_revision"),
+        trashed_at: row.get("e_trashed_at"),
+        trashed_by_user_id: row.get("e_trashed_by_user_id"),
+        created_by_user_id: row.get("e_created_by_user_id"),
+        updated_by_user_id: row.get("e_updated_by_user_id"),
+        created_at: row.get("e_created_at"),
+        updated_at: row.get("e_updated_at"),
+        current_version: version_from_row(row)?,
+    })
+}
+
+fn intent_from_row(row: &Row) -> Result<UploadIntent, StoreError> {
+    let base: Option<String> = row.get("base_version_id");
+    let precondition = Precondition::from_fields(base, row.get("must_not_exist"), row.get("force"))
+        .map_err(StoreError::Corrupt)?;
+    let method: String = row.get("upload_method");
+    Ok(UploadIntent {
+        upload_id: row.get("upload_id"),
+        org_id: row.get("org_id"),
+        workspace_id: row.get("workspace_id"),
+        path: TeamPath {
+            path: row.get("path"),
+            key: row.get("path_key"),
+        },
+        precondition,
+        method: UploadMethod::parse(&method)
+            .ok_or_else(|| StoreError::Corrupt(format!("team file upload method {method:?}")))?,
+        token_id: row.get("token_id"),
+        source: UploadSource {
+            host_id: row.get("source_host_id"),
+            session_id: row.get("source_session_id"),
+            run_id: row.get("source_run_id"),
+        },
+        created_by_user_id: row.get("created_by_user_id"),
+        committed_version_id: row.get("committed_version_id"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+    })
+}
+
+fn token_from_row(row: &Row) -> Result<TeamFileToken, StoreError> {
+    let scope: String = row.get("scope");
+    Ok(TeamFileToken {
+        id: row.get("id"),
+        org_id: row.get("org_id"),
+        workspace_id: row.get("workspace_id"),
+        issued_by_user_id: row.get("issued_by_user_id"),
+        name: row.get("name"),
+        scope: TokenScope::parse(&scope)
+            .ok_or_else(|| StoreError::Corrupt(format!("token scope {scope:?}")))?,
+        token_hash: row.get("token_hash"),
+        expires_at: row.get("expires_at"),
+        revoked_at: row.get("revoked_at"),
+        revoked_by_user_id: row.get("revoked_by_user_id"),
+        last_used_at: row.get("last_used_at"),
+        created_at: row.get("created_at"),
+    })
+}
+
+fn pin_from_row(row: &Row) -> Result<TeamFilePin, StoreError> {
+    let kind: String = row.get("holder_kind");
+    Ok(TeamFilePin {
+        version_id: row.get("version_id"),
+        holder_kind: PinHolderKind::parse(&kind)
+            .ok_or_else(|| StoreError::Corrupt(format!("pin holder {kind:?}")))?,
+        holder_id: row.get("holder_id"),
+        created_by_user_id: row.get("created_by_user_id"),
+        created_at: row.get("created_at"),
+    })
+}
+
+fn settings_from_row(row: &Row) -> Result<TeamFileSettingsRow, StoreError> {
+    let mode: String = row.get("retention_mode");
+    Ok(TeamFileSettingsRow {
+        quota_bytes: row.get("quota_bytes"),
+        retention: Retention::parse(&mode, row.get("retention_value"))
+            .map_err(StoreError::Corrupt)?,
+        revision: row.get("revision"),
+        updated_by_user_id: row.get("updated_by_user_id"),
+        updated_at: Some(row.get("updated_at")),
+    })
+}
+
+type Tx<'a> = tokio_postgres::Transaction<'a>;
+
+impl PgStore {
+    /// Serialize path decisions in one workspace.
+    async fn team_files_lock(&self, tx: &Tx<'_>, org: &str, ws: &str) -> Result<(), StoreError> {
+        tx.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended('cognia.team_files:' || $1 || ':' || $2, 0))",
+            &[&org, &ws],
+        )
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+
+    async fn team_entry_in(
+        &self,
+        tx: &Tx<'_>,
+        org: &str,
+        ws: &str,
+        id: &str,
+        lock: bool,
+    ) -> Result<Option<TeamFileEntry>, StoreError> {
+        let lock = if lock { " FOR UPDATE OF e" } else { "" };
+        tx.query_opt(
+            &format!("SELECT {ENTRY}, {VERSION} FROM {FROM_ENTRY} WHERE e.org_id = $1 AND e.workspace_id = $2 AND e.id = $3{lock}"),
+            &[&org, &ws, &id],
+        )
+        .await
+        .map_err(db)?
+        .as_ref()
+        .map(entry_from_row)
+        .transpose()
+    }
+
+    /// The live entry at `key`. `lock` holds its row, so a concurrent trash
+    /// either lands first (and the path reads as free) or waits.
+    async fn team_live_at(
+        &self,
+        tx: &Tx<'_>,
+        org: &str,
+        ws: &str,
+        key: &str,
+        lock: bool,
+    ) -> Result<Option<TeamFileEntry>, StoreError> {
+        let lock = if lock { " FOR UPDATE OF e" } else { "" };
+        tx.query_opt(
+            &format!(
+                "SELECT {ENTRY}, {VERSION} FROM {FROM_ENTRY} \
+                 WHERE e.org_id = $1 AND e.workspace_id = $2 AND e.path_key = $3 AND e.trashed_at IS NULL{lock}"
+            ),
+            &[&org, &ws, &key],
+        )
+        .await
+        .map_err(db)?
+        .as_ref()
+        .map(entry_from_row)
+        .transpose()
+    }
+
+    /// A live entry (not excluded) that is a file above `key`, or lies under it.
+    async fn team_clash(
+        &self,
+        tx: &Tx<'_>,
+        org: &str,
+        ws: &str,
+        key: &str,
+        exclude: &[String],
+    ) -> Result<Option<TeamFileEntry>, StoreError> {
+        tx.query_opt(
+            &format!(
+                "SELECT {ENTRY}, {VERSION} FROM {FROM_ENTRY} \
+                 WHERE e.org_id = $1 AND e.workspace_id = $2 AND e.trashed_at IS NULL AND e.id <> ALL($3) \
+                   AND (e.path_key = ANY($4) OR e.path_key LIKE $5) LIMIT 1"
+            ),
+            &[&org, &ws, &exclude, &ancestor_keys(key), &like_prefix(key)],
+        )
+        .await
+        .map_err(db)?
+        .as_ref()
+        .map(entry_from_row)
+        .transpose()
+    }
+
+    /// As [`MemoryTeamFiles::canonical`].
+    async fn team_canonical(
+        &self,
+        tx: &Tx<'_>,
+        org: &str,
+        ws: &str,
+        path: &TeamPath,
+        levels: usize,
+        exclude: &[String],
+    ) -> Result<TeamPath, StoreError> {
+        let segments: Vec<&str> = path.key.split('/').collect();
+        for depth in (1..=levels.min(segments.len())).rev() {
+            let folder = segments[..depth].join("/");
+            let example = tx
+                .query_opt(
+                    "SELECT path FROM team_file_entries \
+                     WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NULL AND id <> ALL($3) \
+                       AND path_key LIKE $4 LIMIT 1",
+                    &[&org, &ws, &exclude, &like_prefix(&folder)],
+                )
+                .await
+                .map_err(db)?;
+            if let Some(example) = example {
+                let example: String = example.get("path");
+                return Ok(path.with_folder_case(&example, depth));
+            }
+        }
+        Ok(path.clone())
+    }
+
+    async fn team_entry_pinned(
+        &self,
+        tx: &Tx<'_>,
+        org: &str,
+        entry_id: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(tx
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM team_file_pins p JOIN team_file_versions v ON v.id = p.version_id \
+                 WHERE p.org_id = $1 AND v.entry_id = $2)",
+                &[&org, &entry_id],
+            )
+            .await
+            .map_err(db)?
+            .get(0))
+    }
+
+    async fn team_admit(
+        &self,
+        tx: &Tx<'_>,
+        org: &str,
+        ws: &str,
+        requirement: Requirement,
+    ) -> Result<(), StoreError> {
+        self.admit(tx, FeatureKey::TeamFiles, org, ws, CONTRACT, requirement)
+            .await
+    }
+
+    async fn team_insert_version(
+        &self,
+        tx: &Tx<'_>,
+        version: &TeamFileVersion,
+    ) -> Result<(), StoreError> {
+        tx.execute(
+            "INSERT INTO team_file_versions (id, org_id, workspace_id, entry_id, object_id, byte_length, sha256, \
+               media_type, uploaded_by_user_id, upload_method, token_id, source_host_id, source_session_id, \
+               source_run_id, promoted_from_version_id, created_at, entry_revision) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
+            &[
+                &version.id,
+                &version.org_id,
+                &version.workspace_id,
+                &version.entry_id,
+                &version.object_id,
+                &version.byte_length,
+                &version.sha256,
+                &version.media_type,
+                &version.uploaded_by_user_id,
+                &version.upload_method.as_str(),
+                &version.token_id,
+                &version.source_host_id,
+                &version.source_session_id,
+                &version.source_run_id,
+                &version.promoted_from_version_id,
+                &version.created_at,
+                &version.entry_revision,
+            ],
+        )
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+
+    async fn team_set_current(
+        &self,
+        tx: &Tx<'_>,
+        org: &str,
+        entry_id: &str,
+        version_id: &str,
+        actor: &str,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        tx.execute(
+            "UPDATE team_file_entries SET current_version_id = $3, revision = revision + 1, \
+               updated_by_user_id = $4, updated_at = $5 WHERE org_id = $1 AND id = $2",
+            &[&org, &entry_id, &version_id, &actor, &now],
+        )
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl TeamFileStore for PgStore {
+    async fn list(&self, query: ListQuery) -> Result<TeamFileListPage, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, &query.org_id).await?;
+        let prefix_like = query.prefix.as_ref().map(|prefix| like_prefix(&prefix.key));
+        let limit = (query.limit + 1) as i64;
+        let view = view_name(query.view);
+        let rows = if query.recursive {
+            tx.query(
+                &format!(
+                    "SELECT {ENTRY}, {VERSION} FROM {FROM_ENTRY} \
+                     WHERE e.org_id = $1 AND e.workspace_id = $2 AND e.trashed_at IS NULL \
+                       AND ($3::text IS NULL OR e.path_key LIKE $3) \
+                       AND ($4::text IS NULL OR e.path_key COLLATE \"C\" > $4::text COLLATE \"C\") \
+                       AND {} \
+                     ORDER BY e.path_key COLLATE \"C\" LIMIT $5",
+                    view_filter(6, 7)
+                ),
+                &[
+                    &query.org_id,
+                    &query.workspace_id,
+                    &prefix_like,
+                    &query.cursor,
+                    &limit,
+                    &view,
+                    &query.user_id,
+                ],
+            )
+            .await
+            .map_err(db)?
+        } else {
+            let depth = query.prefix.as_ref().map_or(0, TeamPath::depth) as i32 + 1;
+            let base = query
+                .prefix
+                .as_ref()
+                .map_or_else(String::new, |prefix| format!("{}/", prefix.key));
+            tx.query(
+                &format!(
+                    "WITH children AS ( \
+                       SELECT {ENTRY}, {VERSION}, \
+                              $8::text || split_part(e.path_key, '/', $9) AS child_key, \
+                              split_part(e.path, '/', $9) AS child_name, \
+                              cardinality(string_to_array(e.path_key, '/')) > $9 AS is_folder \
+                       FROM {FROM_ENTRY} \
+                       WHERE e.org_id = $1 AND e.workspace_id = $2 AND e.trashed_at IS NULL \
+                         AND ($3::text IS NULL OR e.path_key LIKE $3) AND {}) \
+                     SELECT DISTINCT ON (child_key COLLATE \"C\") * FROM children \
+                     WHERE ($4::text IS NULL OR child_key COLLATE \"C\" > $4::text COLLATE \"C\") \
+                     ORDER BY child_key COLLATE \"C\", is_folder LIMIT $5",
+                    view_filter(6, 7)
+                ),
+                &[
+                    &query.org_id,
+                    &query.workspace_id,
+                    &prefix_like,
+                    &query.cursor,
+                    &limit,
+                    &view,
+                    &query.user_id,
+                    &base,
+                    &depth,
+                ],
+            )
+            .await
+            .map_err(db)?
+        };
+        tx.commit().await.map_err(db)?;
+        let prefix_path = query.prefix.as_ref().map(|prefix| prefix.path.clone());
+        let items = rows
+            .iter()
+            .map(|row| {
+                if !query.recursive && row.get::<_, bool>("is_folder") {
+                    let name: String = row.get("child_name");
+                    let path = match &prefix_path {
+                        Some(prefix) => format!("{prefix}/{name}"),
+                        None => name.clone(),
+                    };
+                    Ok(TeamFileListItem::Folder { name, path })
+                } else {
+                    entry_from_row(row).map(|entry| TeamFileListItem::File(Box::new(entry)))
+                }
+            })
+            .collect::<Result<Vec<_>, StoreError>>()?;
+        let (items, next_cursor) = page(items, query.limit, TeamFileListItem::sort_key);
+        Ok(TeamFileListPage { items, next_cursor })
+    }
+
+    async fn entry(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        entry_id: &str,
+    ) -> Result<TeamFileEntry, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let entry = self
+            .team_entry_in(&tx, org_id, workspace_id, entry_id, false)
+            .await?;
+        tx.commit().await.map_err(db)?;
+        entry.ok_or(StoreError::NotFound)
+    }
+
+    async fn entry_at(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        path_key: &str,
+    ) -> Result<TeamFileEntry, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let entry = self
+            .team_live_at(&tx, org_id, workspace_id, path_key, false)
+            .await?;
+        tx.commit().await.map_err(db)?;
+        entry.ok_or(StoreError::NotFound)
+    }
+
+    async fn versions(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        entry_id: &str,
+    ) -> Result<Vec<TeamFileVersionWithPins>, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let entry = self
+            .team_entry_in(&tx, org_id, workspace_id, entry_id, false)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        let rows = tx
+            .query(
+                &format!(
+                    "SELECT {VERSION} FROM team_file_versions v WHERE v.org_id = $1 AND v.entry_id = $2 \
+                     ORDER BY v.entry_revision DESC"
+                ),
+                &[&org_id, &entry_id],
+            )
+            .await
+            .map_err(db)?;
+        let pins = tx
+            .query(
+                &format!(
+                    "SELECT {PIN} FROM team_file_pins WHERE org_id = $1 AND version_id IN \
+                     (SELECT id FROM team_file_versions WHERE org_id = $1 AND entry_id = $2) \
+                     ORDER BY created_at, holder_id"
+                ),
+                &[&org_id, &entry_id],
+            )
+            .await
+            .map_err(db)?
+            .iter()
+            .map(pin_from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        tx.commit().await.map_err(db)?;
+        rows.iter()
+            .map(|row| {
+                let version = version_from_row(row)?;
+                Ok(TeamFileVersionWithPins {
+                    current: version.id == entry.current_version.id,
+                    pins: pins
+                        .iter()
+                        .filter(|pin| pin.version_id == version.id)
+                        .cloned()
+                        .collect(),
+                    version,
+                })
+            })
+            .collect()
+    }
+
+    async fn version(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        version_id: &str,
+    ) -> Result<TeamFileVersion, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let row = tx
+            .query_opt(
+                &format!("SELECT {VERSION} FROM team_file_versions v WHERE v.org_id = $1 AND v.workspace_id = $2 AND v.id = $3"),
+                &[&org_id, &workspace_id, &version_id],
+            )
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        row.as_ref()
+            .map(version_from_row)
+            .transpose()?
+            .ok_or(StoreError::NotFound)
+    }
+
+    async fn trash(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        cursor: Option<(i64, String)>,
+        limit: usize,
+    ) -> Result<TrashPage, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let (at, id) = match cursor {
+            Some((at, id)) => (Some(at), Some(id)),
+            None => (None, None),
+        };
+        let rows = tx
+            .query(
+                &format!(
+                    "SELECT {ENTRY}, {VERSION} FROM {FROM_ENTRY} \
+                     WHERE e.org_id = $1 AND e.workspace_id = $2 AND e.trashed_at IS NOT NULL \
+                       AND ($3::bigint IS NULL OR e.trashed_at < $3 OR (e.trashed_at = $3 AND e.id COLLATE \"C\" < $4::text COLLATE \"C\")) \
+                     ORDER BY e.trashed_at DESC, e.id COLLATE \"C\" DESC LIMIT $5"
+                ),
+                &[&org_id, &workspace_id, &at, &id, &((limit + 1) as i64)],
+            )
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        let items = rows
+            .iter()
+            .map(entry_from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        let (items, next_cursor) = page(items, limit, |entry| {
+            format!("{}:{}", entry.trashed_at.unwrap_or_default(), entry.id)
+        });
+        Ok(TrashPage { items, next_cursor })
+    }
+
+    async fn check_upload(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        path: &TeamPath,
+        precondition: &Precondition,
+    ) -> Result<(), StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let live = self
+            .team_live_at(&tx, org_id, workspace_id, &path.key, false)
+            .await?;
+        check_precondition(precondition, live.as_ref())?;
+        if live.is_none() {
+            if let Some(occupant) = self
+                .team_clash(&tx, org_id, workspace_id, &path.key, &[])
+                .await?
+            {
+                return Err(conflict_error(conflict::FOLDER_CLASH, Some(&occupant)));
+            }
+        }
+        let requirement = if live.is_none() {
+            Requirement::New
+        } else {
+            Requirement::Write
+        };
+        self.team_admit(&tx, org_id, workspace_id, requirement)
+            .await?;
+        tx.commit().await.map_err(db)?;
+        Ok(())
+    }
+
+    async fn record_upload(&self, intent: UploadIntent) -> Result<UploadIntent, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, &intent.org_id).await?;
+        let (base, must_not_exist, force) = intent.precondition_columns();
+        let inserted = tx
+            .query_opt(
+                &format!(
+                    "INSERT INTO team_file_uploads ({INTENT}) \
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NULL,$15,$15) \
+                     ON CONFLICT (upload_id) DO NOTHING RETURNING {INTENT}"
+                ),
+                &[
+                    &intent.upload_id,
+                    &intent.org_id,
+                    &intent.workspace_id,
+                    &intent.path.path,
+                    &intent.path.key,
+                    &base,
+                    &must_not_exist,
+                    &force,
+                    &intent.method.as_str(),
+                    &intent.token_id,
+                    &intent.source.host_id,
+                    &intent.source.session_id,
+                    &intent.source.run_id,
+                    &intent.created_by_user_id,
+                    &intent.created_at,
+                ],
+            )
+            .await
+            .map_err(db)?;
+        let stored = match inserted {
+            Some(row) => intent_from_row(&row)?,
+            None => {
+                let row = tx
+                    .query_one(
+                        &format!("SELECT {INTENT} FROM team_file_uploads WHERE org_id = $1 AND upload_id = $2"),
+                        &[&intent.org_id, &intent.upload_id],
+                    )
+                    .await
+                    .map_err(db)?;
+                let existing = intent_from_row(&row)?;
+                if !existing.same_request(&intent) {
+                    return Err(StoreError::Conflict(conflict_body(
+                        conflict::UPLOAD_MISMATCH,
+                        None,
+                    )));
+                }
+                existing
+            }
+        };
+        tx.commit().await.map_err(db)?;
+        Ok(stored)
+    }
+
+    async fn upload_intent(
+        &self,
+        org_id: &str,
+        upload_id: &str,
+    ) -> Result<UploadIntent, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let row = tx
+            .query_opt(
+                &format!(
+                    "SELECT {INTENT} FROM team_file_uploads WHERE org_id = $1 AND upload_id = $2"
+                ),
+                &[&org_id, &upload_id],
+            )
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        row.as_ref()
+            .map(intent_from_row)
+            .transpose()?
+            .ok_or(StoreError::NotFound)
+    }
+
+    async fn commit_upload(&self, commit: CommitUpload) -> Result<Committed, StoreError> {
+        let (org, ws) = (commit.org_id.as_str(), commit.workspace_id.as_str());
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org).await?;
+        let row = tx
+            .query_opt(
+                &format!("SELECT {INTENT} FROM team_file_uploads WHERE org_id = $1 AND upload_id = $2 FOR UPDATE"),
+                &[&org, &commit.upload_id],
+            )
+            .await
+            .map_err(db)?
+            .ok_or(StoreError::NotFound)?;
+        let mut intent = intent_from_row(&row)?;
+        if intent.workspace_id != ws {
+            return Err(StoreError::NotFound);
+        }
+        if let Some(version_id) = &intent.committed_version_id {
+            let version = tx
+                .query_opt(&format!("SELECT {VERSION} FROM team_file_versions v WHERE v.org_id = $1 AND v.id = $2"), &[&org, version_id])
+                .await
+                .map_err(db)?
+                .as_ref()
+                .map(version_from_row)
+                .transpose()?
+                .ok_or(StoreError::NotFound)?;
+            let entry = self
+                .team_entry_in(&tx, org, ws, &version.entry_id, false)
+                .await?
+                .ok_or(StoreError::NotFound)?;
+            tx.commit().await.map_err(db)?;
+            return Ok(Committed { entry, version });
+        }
+        if let Some(path) = commit.path {
+            intent.path = path;
+        }
+        if let Some(precondition) = commit.precondition {
+            intent.precondition = precondition;
+        }
+        self.team_files_lock(&tx, org, ws).await?;
+        let live = self
+            .team_live_at(&tx, org, ws, &intent.path.key, true)
+            .await?;
+        check_precondition(&intent.precondition, live.as_ref())?;
+        let path = match &live {
+            Some(entry) => TeamPath {
+                path: entry.path.clone(),
+                key: entry.path_key.clone(),
+            },
+            None => {
+                if let Some(occupant) = self.team_clash(&tx, org, ws, &intent.path.key, &[]).await?
+                {
+                    return Err(conflict_error(conflict::FOLDER_CLASH, Some(&occupant)));
+                }
+                self.team_canonical(&tx, org, ws, &intent.path, intent.path.depth() - 1, &[])
+                    .await?
+            }
+        };
+        let requirement = if live.is_none() {
+            Requirement::New
+        } else {
+            Requirement::Write
+        };
+        self.team_admit(&tx, org, ws, requirement).await?;
+        let used: i64 = tx
+            .query_one(
+                "SELECT coalesce((SELECT byte_count + reserved_bytes FROM workspace_object_usage \
+                 WHERE org_id = $1 AND workspace_id = $2), 0)::bigint",
+                &[&org, &ws],
+            )
+            .await
+            .map_err(db)?
+            .get(0);
+        if used > commit.quota_bytes {
+            return Err(StoreError::Policy(QUOTA_EXCEEDED.into()));
+        }
+        let object = &commit.object;
+        let referenced = tx
+            .execute(
+                "UPDATE objects SET status = 'referenced', updated_at = $4 \
+                 WHERE org_id = $1 AND workspace_id = $2 AND id = $3 AND purpose = 'team_file' \
+                   AND status = 'stored' AND byte_length = $5 AND sha256 = $6",
+                &[
+                    &org,
+                    &ws,
+                    &object.id,
+                    &commit.now,
+                    &object.byte_length,
+                    &object.sha256,
+                ],
+            )
+            .await
+            .map_err(db)?;
+        if referenced != 1 {
+            return Err(StoreError::NotFound);
+        }
+        let entry_id = live
+            .as_ref()
+            .map_or_else(|| new_id("tfe_"), |entry| entry.id.clone());
+        let version = TeamFileVersion {
+            id: new_id("tfv_"),
+            entry_id: entry_id.clone(),
+            entry_revision: live.as_ref().map_or(1, |entry| entry.revision + 1),
+            org_id: org.to_owned(),
+            workspace_id: ws.to_owned(),
+            object_id: object.id.clone(),
+            byte_length: object.byte_length,
+            sha256: object.sha256.clone(),
+            media_type: object.media_type.clone(),
+            uploaded_by_user_id: Some(intent.created_by_user_id.clone()),
+            upload_method: intent.method,
+            token_id: intent.token_id.clone(),
+            source_host_id: intent.source.host_id.clone(),
+            source_session_id: intent.source.session_id.clone(),
+            source_run_id: intent.source.run_id.clone(),
+            promoted_from_version_id: None,
+            created_at: commit.now,
+        };
+        if live.is_some() {
+            self.team_set_current(
+                &tx,
+                org,
+                &entry_id,
+                &version.id,
+                &intent.created_by_user_id,
+                commit.now,
+            )
+            .await?;
+        } else {
+            tx.execute(
+                "INSERT INTO team_file_entries (id, org_id, workspace_id, path, path_key, current_version_id, \
+                   revision, created_by_user_id, updated_by_user_id, created_at, updated_at) \
+                 VALUES ($1,$2,$3,$4,$5,$6,1,$7,$7,$8,$8)",
+                &[&entry_id, &org, &ws, &path.path, &path.key, &version.id, &intent.created_by_user_id, &commit.now],
+            )
+            .await
+            .map_err(db)?;
+        }
+        self.team_insert_version(&tx, &version).await?;
+        let (base, must_not_exist, force) = intent.precondition_columns();
+        tx.execute(
+            "UPDATE team_file_uploads SET committed_version_id = $3, path = $4, path_key = $5, \
+               base_version_id = $6, must_not_exist = $7, force = $8, updated_at = $9 \
+             WHERE org_id = $1 AND upload_id = $2",
+            &[
+                &org,
+                &intent.upload_id,
+                &version.id,
+                &intent.path.path,
+                &intent.path.key,
+                &base,
+                &must_not_exist,
+                &force,
+                &commit.now,
+            ],
+        )
+        .await
+        .map_err(db)?;
+        let entry = self
+            .team_entry_in(&tx, org, ws, &entry_id, false)
+            .await?
+            .ok_or_else(|| StoreError::Corrupt("committed team file vanished".into()))?;
+        tx.commit().await.map_err(db)?;
+        Ok(Committed { entry, version })
+    }
+
+    async fn promote(&self, input: PromoteVersion) -> Result<Committed, StoreError> {
+        let (org, ws) = (input.org_id.as_str(), input.workspace_id.as_str());
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org).await?;
+        self.team_files_lock(&tx, org, ws).await?;
+        let entry = self
+            .team_entry_in(&tx, org, ws, &input.entry_id, true)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        if entry.trashed_at.is_some() {
+            return Err(conflict_error(TRASHED, Some(&entry)));
+        }
+        let source = tx
+            .query_opt(
+                &format!("SELECT {VERSION} FROM team_file_versions v WHERE v.org_id = $1 AND v.entry_id = $2 AND v.id = $3"),
+                &[&org, &entry.id, &input.version_id],
+            )
+            .await
+            .map_err(db)?
+            .as_ref()
+            .map(version_from_row)
+            .transpose()?
+            .ok_or(StoreError::NotFound)?;
+        if let Some(base) = &input.base_version_id {
+            check_precondition(&Precondition::BaseVersion(base.clone()), Some(&entry))?;
+        }
+        self.team_admit(&tx, org, ws, Requirement::Write).await?;
+        let version = TeamFileVersion {
+            id: new_id("tfv_"),
+            entry_revision: entry.revision + 1,
+            uploaded_by_user_id: Some(input.actor_user_id.clone()),
+            upload_method: input.method,
+            token_id: input.token_id.clone(),
+            source_host_id: None,
+            source_session_id: None,
+            source_run_id: None,
+            promoted_from_version_id: Some(source.id.clone()),
+            created_at: input.now,
+            ..source
+        };
+        self.team_insert_version(&tx, &version).await?;
+        self.team_set_current(
+            &tx,
+            org,
+            &entry.id,
+            &version.id,
+            &input.actor_user_id,
+            input.now,
+        )
+        .await?;
+        let entry = self
+            .team_entry_in(&tx, org, ws, &entry.id, false)
+            .await?
+            .ok_or_else(|| StoreError::Corrupt("promoted team file vanished".into()))?;
+        tx.commit().await.map_err(db)?;
+        Ok(Committed { entry, version })
+    }
+
+    async fn move_entry(&self, input: MoveEntry) -> Result<TeamFileEntry, StoreError> {
+        let (org, ws) = (input.org_id.as_str(), input.workspace_id.as_str());
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org).await?;
+        self.team_files_lock(&tx, org, ws).await?;
+        let entry = self
+            .team_entry_in(&tx, org, ws, &input.entry_id, true)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        if entry.trashed_at.is_some() {
+            return Err(conflict_error(TRASHED, Some(&entry)));
+        }
+        check_revision(&entry, input.base_revision)?;
+        let exclude = vec![entry.id.clone()];
+        if input.to.key != entry.path_key {
+            if let Some(occupant) = self
+                .team_live_at(&tx, org, ws, &input.to.key, false)
+                .await?
+            {
+                return Err(conflict_error(conflict::PATH_OCCUPIED, Some(&occupant)));
+            }
+            if let Some(occupant) = self
+                .team_clash(&tx, org, ws, &input.to.key, &exclude)
+                .await?
+            {
+                return Err(conflict_error(conflict::FOLDER_CLASH, Some(&occupant)));
+            }
+        }
+        let to = self
+            .team_canonical(&tx, org, ws, &input.to, input.to.depth() - 1, &exclude)
+            .await?;
+        if to.path == entry.path {
+            tx.commit().await.map_err(db)?;
+            return Ok(entry);
+        }
+        self.team_admit(&tx, org, ws, Requirement::Write).await?;
+        tx.execute(
+            "UPDATE team_file_entries SET path = $3, path_key = $4, revision = revision + 1, \
+               updated_by_user_id = $5, updated_at = $6 WHERE org_id = $1 AND id = $2",
+            &[
+                &org,
+                &entry.id,
+                &to.path,
+                &to.key,
+                &input.actor_user_id,
+                &input.now,
+            ],
+        )
+        .await
+        .map_err(db)?;
+        let entry = self
+            .team_entry_in(&tx, org, ws, &entry.id, false)
+            .await?
+            .ok_or_else(|| StoreError::Corrupt("moved team file vanished".into()))?;
+        tx.commit().await.map_err(db)?;
+        Ok(entry)
+    }
+
+    async fn move_folder(&self, input: MoveFolder) -> Result<FolderMoved, StoreError> {
+        let (org, ws) = (input.org_id.as_str(), input.workspace_id.as_str());
+        if is_inside(&input.to.key, &input.from.key) {
+            return Err(StoreError::Conflict(conflict_body(
+                conflict::INTO_ITSELF,
+                None,
+            )));
+        }
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org).await?;
+        self.team_files_lock(&tx, org, ws).await?;
+        let moved: Vec<(String, TeamPath)> = tx
+            .query(
+                "SELECT id, path, path_key FROM team_file_entries \
+                 WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NULL AND path_key LIKE $3 \
+                 ORDER BY path_key COLLATE \"C\" FOR UPDATE",
+                &[&org, &ws, &like_prefix(&input.from.key)],
+            )
+            .await
+            .map_err(db)?
+            .iter()
+            .map(|row| (row.get("id"), TeamPath { path: row.get("path"), key: row.get("path_key") }))
+            .collect();
+        if moved.is_empty() {
+            return Err(StoreError::NotFound);
+        }
+        let exclude: Vec<String> = moved.iter().map(|(id, _)| id.clone()).collect();
+        let mut blockers = input.to.ancestor_keys();
+        blockers.push(input.to.key.clone());
+        if let Some(occupant) = tx
+            .query_opt(
+                &format!(
+                    "SELECT {ENTRY}, {VERSION} FROM {FROM_ENTRY} \
+                     WHERE e.org_id = $1 AND e.workspace_id = $2 AND e.trashed_at IS NULL \
+                       AND e.id <> ALL($3) AND e.path_key = ANY($4) LIMIT 1"
+                ),
+                &[&org, &ws, &exclude, &blockers],
+            )
+            .await
+            .map_err(db)?
+        {
+            return Err(conflict_error(
+                conflict::FOLDER_CLASH,
+                Some(&entry_from_row(&occupant)?),
+            ));
+        }
+        let to = self
+            .team_canonical(&tx, org, ws, &input.to, input.to.depth(), &exclude)
+            .await?;
+        let rebased = rebase_all(&moved, &input.from, &to)?;
+        let staying = tx
+            .query(
+                &format!(
+                    "SELECT {ENTRY}, {VERSION} FROM {FROM_ENTRY} \
+                     WHERE e.org_id = $1 AND e.workspace_id = $2 AND e.trashed_at IS NULL \
+                       AND e.id <> ALL($3) AND e.path_key LIKE $4"
+                ),
+                &[&org, &ws, &exclude, &like_prefix(&to.key)],
+            )
+            .await
+            .map_err(db)?
+            .iter()
+            .map(entry_from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        for (_, new) in &rebased {
+            if let Some(occupant) = staying.iter().find(|entry| entry.path_key == new.key) {
+                return Err(conflict_error(conflict::PATH_OCCUPIED, Some(occupant)));
+            }
+            if let Some(occupant) = staying.iter().find(|entry| {
+                is_inside(&entry.path_key, &new.key) || is_inside(&new.key, &entry.path_key)
+            }) {
+                return Err(conflict_error(conflict::FOLDER_CLASH, Some(occupant)));
+            }
+        }
+        self.team_admit(&tx, org, ws, Requirement::Write).await?;
+        // The live-path index is checked row by row, so a move whose new
+        // paths overlap its old ones would trip it halfway: park every key on
+        // a placeholder first.
+        tx.execute(
+            "UPDATE team_file_entries SET path_key = '#moving/' || id WHERE org_id = $1 AND id = ANY($2)",
+            &[&org, &exclude],
+        )
+        .await
+        .map_err(db)?;
+        let ids: Vec<&str> = rebased.iter().map(|(id, _)| id.as_str()).collect();
+        let paths: Vec<&str> = rebased.iter().map(|(_, path)| path.path.as_str()).collect();
+        let keys: Vec<&str> = rebased.iter().map(|(_, path)| path.key.as_str()).collect();
+        tx.execute(
+            "UPDATE team_file_entries e SET path = n.path, path_key = n.key, revision = e.revision + 1, \
+               updated_by_user_id = $5, updated_at = $6 \
+             FROM unnest($2::text[], $3::text[], $4::text[]) AS n(id, path, key) \
+             WHERE e.org_id = $1 AND e.id = n.id",
+            &[&org, &ids, &paths, &keys, &input.actor_user_id, &input.now],
+        )
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(FolderMoved {
+            path: to.path,
+            moved: rebased.len() as u64,
+        })
+    }
+
+    async fn trash_entry(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        entry_id: &str,
+        base_revision: Option<i64>,
+        actor_user_id: &str,
+        now: i64,
+    ) -> Result<TeamFileEntry, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let entry = self
+            .team_entry_in(&tx, org_id, workspace_id, entry_id, true)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        check_revision(&entry, base_revision)?;
+        if entry.trashed_at.is_some() {
+            tx.commit().await.map_err(db)?;
+            return Ok(entry);
+        }
+        tx.execute(
+            "UPDATE team_file_entries SET trashed_at = $3, trashed_by_user_id = $4, revision = revision + 1, \
+               updated_by_user_id = $4, updated_at = $3 WHERE org_id = $1 AND id = $2",
+            &[&org_id, &entry_id, &now, &actor_user_id],
+        )
+        .await
+        .map_err(db)?;
+        let entry = self
+            .team_entry_in(&tx, org_id, workspace_id, entry_id, false)
+            .await?
+            .ok_or_else(|| StoreError::Corrupt("trashed team file vanished".into()))?;
+        tx.commit().await.map_err(db)?;
+        Ok(entry)
+    }
+
+    async fn trash_folder(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        folder: &TeamPath,
+        actor_user_id: &str,
+        now: i64,
+    ) -> Result<u64, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let count = tx
+            .execute(
+                "UPDATE team_file_entries SET trashed_at = $4, trashed_by_user_id = $5, revision = revision + 1, \
+                   updated_by_user_id = $5, updated_at = $4 \
+                 WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NULL AND path_key LIKE $3",
+                &[&org_id, &workspace_id, &like_prefix(&folder.key), &now, &actor_user_id],
+            )
+            .await
+            .map_err(db)?;
+        if count == 0 {
+            return Err(StoreError::NotFound);
+        }
+        tx.commit().await.map_err(db)?;
+        Ok(count)
+    }
+
+    async fn restore(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        entry_id: &str,
+        to: Option<TeamPath>,
+        actor_user_id: &str,
+        now: i64,
+    ) -> Result<TeamFileEntry, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        self.team_files_lock(&tx, org_id, workspace_id).await?;
+        let entry = self
+            .team_entry_in(&tx, org_id, workspace_id, entry_id, true)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        if entry.trashed_at.is_none() {
+            tx.commit().await.map_err(db)?;
+            return Ok(entry);
+        }
+        let target = to.unwrap_or_else(|| TeamPath {
+            path: entry.path.clone(),
+            key: entry.path_key.clone(),
+        });
+        if let Some(occupant) = self
+            .team_live_at(&tx, org_id, workspace_id, &target.key, false)
+            .await?
+        {
+            return Err(conflict_error(conflict::PATH_OCCUPIED, Some(&occupant)));
+        }
+        if let Some(occupant) = self
+            .team_clash(&tx, org_id, workspace_id, &target.key, &[])
+            .await?
+        {
+            return Err(conflict_error(conflict::FOLDER_CLASH, Some(&occupant)));
+        }
+        let target = self
+            .team_canonical(&tx, org_id, workspace_id, &target, target.depth() - 1, &[])
+            .await?;
+        self.team_admit(&tx, org_id, workspace_id, Requirement::Write)
+            .await?;
+        tx.execute(
+            "UPDATE team_file_entries SET trashed_at = NULL, trashed_by_user_id = NULL, path = $3, path_key = $4, \
+               revision = revision + 1, updated_by_user_id = $5, updated_at = $6 WHERE org_id = $1 AND id = $2",
+            &[&org_id, &entry_id, &target.path, &target.key, &actor_user_id, &now],
+        )
+        .await
+        .map_err(db)?;
+        let entry = self
+            .team_entry_in(&tx, org_id, workspace_id, entry_id, false)
+            .await?
+            .ok_or_else(|| StoreError::Corrupt("restored team file vanished".into()))?;
+        tx.commit().await.map_err(db)?;
+        Ok(entry)
+    }
+
+    async fn purge(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        entry_id: &str,
+    ) -> Result<(), StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let entry = self
+            .team_entry_in(&tx, org_id, workspace_id, entry_id, true)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        if self.team_entry_pinned(&tx, org_id, entry_id).await? {
+            return Err(conflict_error(conflict::PINNED, Some(&entry)));
+        }
+        tx.execute(
+            "DELETE FROM team_file_entries WHERE org_id = $1 AND id = $2",
+            &[&org_id, &entry_id],
+        )
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(())
+    }
+
+    async fn empty_trash(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+    ) -> Result<EmptiedTrash, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let pinned_clause = "EXISTS (SELECT 1 FROM team_file_pins p JOIN team_file_versions v ON v.id = p.version_id \
+                             WHERE p.org_id = e.org_id AND v.entry_id = e.id)";
+        let skipped: i64 = tx
+            .query_one(
+                &format!(
+                    "SELECT count(*) FROM team_file_entries e WHERE e.org_id = $1 AND e.workspace_id = $2 \
+                     AND e.trashed_at IS NOT NULL AND {pinned_clause}"
+                ),
+                &[&org_id, &workspace_id],
+            )
+            .await
+            .map_err(db)?
+            .get(0);
+        let purged = tx
+            .execute(
+                &format!(
+                    "DELETE FROM team_file_entries e WHERE e.org_id = $1 AND e.workspace_id = $2 \
+                     AND e.trashed_at IS NOT NULL AND NOT {pinned_clause}"
+                ),
+                &[&org_id, &workspace_id],
+            )
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(EmptiedTrash {
+            purged,
+            skipped_pinned: skipped as u64,
+        })
+    }
+
+    async fn settings(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+    ) -> Result<TeamFileSettingsRow, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let row = tx
+            .query_opt(
+                &format!("SELECT {SETTINGS} FROM workspace_team_file_settings WHERE org_id = $1 AND workspace_id = $2"),
+                &[&org_id, &workspace_id],
+            )
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        row.as_ref()
+            .map(settings_from_row)
+            .transpose()
+            .map(|settings| settings.unwrap_or_else(TeamFileSettingsRow::unset))
+    }
+
+    async fn put_settings(&self, input: PutSettings) -> Result<TeamFileSettingsRow, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, &input.org_id).await?;
+        let current = tx
+            .query_opt(
+                &format!(
+                    "SELECT {SETTINGS} FROM workspace_team_file_settings \
+                     WHERE org_id = $1 AND workspace_id = $2 FOR UPDATE"
+                ),
+                &[&input.org_id, &input.workspace_id],
+            )
+            .await
+            .map_err(db)?
+            .as_ref()
+            .map(settings_from_row)
+            .transpose()?
+            .unwrap_or_else(TeamFileSettingsRow::unset);
+        if current.revision != input.base_revision {
+            return Err(settings_conflict(&current));
+        }
+        self.team_admit(&tx, &input.org_id, &input.workspace_id, Requirement::Write)
+            .await?;
+        // Two first saves race on the primary key: the loser updates nothing
+        // and reads as a conflict below.
+        let row = tx
+            .query_opt(
+                &format!(
+                    "INSERT INTO workspace_team_file_settings (org_id, workspace_id, {SETTINGS}) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+                     ON CONFLICT (org_id, workspace_id) DO UPDATE SET \
+                       quota_bytes = EXCLUDED.quota_bytes, retention_mode = EXCLUDED.retention_mode, \
+                       retention_value = EXCLUDED.retention_value, revision = EXCLUDED.revision, \
+                       updated_by_user_id = EXCLUDED.updated_by_user_id, updated_at = EXCLUDED.updated_at \
+                     WHERE workspace_team_file_settings.revision = $9 \
+                     RETURNING {SETTINGS}"
+                ),
+                &[
+                    &input.org_id,
+                    &input.workspace_id,
+                    &input.quota_bytes,
+                    &input.retention.mode(),
+                    &input.retention.value(),
+                    &(input.base_revision + 1),
+                    &input.actor_user_id,
+                    &input.now,
+                    &input.base_revision,
+                ],
+            )
+            .await
+            .map_err(db)?;
+        let Some(row) = row else {
+            let winner = tx
+                .query_one(
+                    &format!("SELECT {SETTINGS} FROM workspace_team_file_settings WHERE org_id = $1 AND workspace_id = $2"),
+                    &[&input.org_id, &input.workspace_id],
+                )
+                .await
+                .map_err(db)?;
+            return Err(settings_conflict(&settings_from_row(&winner)?));
+        };
+        tx.commit().await.map_err(db)?;
+        settings_from_row(&row)
+    }
+
+    async fn pin(&self, input: NewPin) -> Result<TeamFilePin, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, &input.org_id).await?;
+        let exists = tx
+            .query_opt(
+                "SELECT 1 FROM team_file_versions WHERE org_id = $1 AND workspace_id = $2 AND id = $3 FOR SHARE",
+                &[&input.org_id, &input.workspace_id, &input.version_id],
+            )
+            .await
+            .map_err(db)?
+            .is_some();
+        if !exists {
+            return Err(StoreError::NotFound);
+        }
+        self.team_admit(&tx, &input.org_id, &input.workspace_id, Requirement::Write)
+            .await?;
+        tx.execute(
+            "INSERT INTO team_file_pins (org_id, workspace_id, version_id, holder_kind, holder_id, created_by_user_id, created_at) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (version_id, holder_kind, holder_id) DO NOTHING",
+            &[
+                &input.org_id,
+                &input.workspace_id,
+                &input.version_id,
+                &input.holder_kind.as_str(),
+                &input.holder_id,
+                &input.actor_user_id,
+                &input.now,
+            ],
+        )
+        .await
+        .map_err(db)?;
+        let row = tx
+            .query_one(
+                &format!(
+                    "SELECT {PIN} FROM team_file_pins WHERE org_id = $1 AND version_id = $2 \
+                     AND holder_kind = $3 AND holder_id = $4"
+                ),
+                &[
+                    &input.org_id,
+                    &input.version_id,
+                    &input.holder_kind.as_str(),
+                    &input.holder_id,
+                ],
+            )
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        pin_from_row(&row)
+    }
+
+    async fn unpin(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        version_id: &str,
+        holder_kind: PinHolderKind,
+        holder_id: &str,
+        only_created_by: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let row = tx
+            .query_opt(
+                &format!(
+                    "SELECT {PIN} FROM team_file_pins WHERE org_id = $1 AND workspace_id = $2 AND version_id = $3 \
+                     AND holder_kind = $4 AND holder_id = $5 FOR UPDATE"
+                ),
+                &[&org_id, &workspace_id, &version_id, &holder_kind.as_str(), &holder_id],
+            )
+            .await
+            .map_err(db)?
+            .ok_or(StoreError::NotFound)?;
+        let pin = pin_from_row(&row)?;
+        if only_created_by.is_some_and(|user| pin.created_by_user_id.as_deref() != Some(user)) {
+            return Err(StoreError::Forbidden);
+        }
+        tx.execute(
+            "DELETE FROM team_file_pins WHERE org_id = $1 AND version_id = $2 AND holder_kind = $3 AND holder_id = $4",
+            &[&org_id, &version_id, &holder_kind.as_str(), &holder_id],
+        )
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(())
+    }
+
+    async fn issue_token(&self, input: NewToken) -> Result<TeamFileToken, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, &input.org_id).await?;
+        self.team_admit(&tx, &input.org_id, &input.workspace_id, Requirement::Write)
+            .await?;
+        let row = tx
+            .query_one(
+                &format!(
+                    "INSERT INTO team_file_tokens (id, org_id, workspace_id, issued_by_user_id, name, scope, \
+                       token_hash, expires_at, created_at) \
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING {TOKEN}"
+                ),
+                &[
+                    &input.id,
+                    &input.org_id,
+                    &input.workspace_id,
+                    &input.issued_by_user_id,
+                    &input.name,
+                    &input.scope.as_str(),
+                    &input.token_hash,
+                    &input.expires_at,
+                    &input.now,
+                ],
+            )
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        token_from_row(&row)
+    }
+
+    async fn tokens(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        issued_by: Option<&str>,
+    ) -> Result<Vec<TeamFileToken>, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let rows = tx
+            .query(
+                &format!(
+                    "SELECT {TOKEN} FROM team_file_tokens WHERE org_id = $1 AND workspace_id = $2 \
+                     AND ($3::text IS NULL OR issued_by_user_id = $3) \
+                     ORDER BY created_at DESC, id COLLATE \"C\" DESC"
+                ),
+                &[&org_id, &workspace_id, &issued_by],
+            )
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        rows.iter().map(token_from_row).collect()
+    }
+
+    async fn revoke_token(
+        &self,
+        org_id: &str,
+        workspace_id: &str,
+        token_id: &str,
+        actor_user_id: &str,
+        only_issued_by: Option<&str>,
+        now: i64,
+    ) -> Result<TeamFileToken, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let row = tx
+            .query_opt(
+                &format!(
+                    "UPDATE team_file_tokens SET revoked_at = coalesce(revoked_at, $5), \
+                       revoked_by_user_id = coalesce(revoked_by_user_id, $6) \
+                     WHERE org_id = $1 AND workspace_id = $2 AND id = $3 \
+                       AND ($4::text IS NULL OR issued_by_user_id = $4) RETURNING {TOKEN}"
+                ),
+                &[
+                    &org_id,
+                    &workspace_id,
+                    &token_id,
+                    &only_issued_by,
+                    &now,
+                    &actor_user_id,
+                ],
+            )
+            .await
+            .map_err(db)?
+            .ok_or(StoreError::NotFound)?;
+        tx.commit().await.map_err(db)?;
+        token_from_row(&row)
+    }
+
+    async fn token_by_hash(
+        &self,
+        org_id: &str,
+        token_hash: &str,
+    ) -> Result<Option<TeamFileToken>, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let row = tx
+            .query_opt(
+                &format!(
+                    "SELECT {TOKEN} FROM team_file_tokens WHERE org_id = $1 AND token_hash = $2"
+                ),
+                &[&org_id, &token_hash],
+            )
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        row.as_ref().map(token_from_row).transpose()
+    }
+
+    async fn touch_token(&self, org_id: &str, token_id: &str, now: i64) -> Result<(), StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        tx.execute(
+            "UPDATE team_file_tokens SET last_used_at = $3 WHERE org_id = $1 AND id = $2 \
+             AND (last_used_at IS NULL OR last_used_at < $3 - $4)",
+            &[&org_id, &token_id, &now, &TOKEN_TOUCH_INTERVAL_MS],
+        )
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(())
+    }
+
+    async fn sweep(&self, now: i64, limit: i64) -> Result<TeamFileSweep, StoreError> {
+        let mut client = self.client().await?;
+        // Every organization at once: the sweeper's own door, plus the object
+        // layer's for the objects its deletions release.
+        let tx = self
+            .settings_scoped(
+                &mut client,
+                &[
+                    ("app.team_files_maintenance", "sweep"),
+                    ("app.object_maintenance", "reap"),
+                ],
+            )
+            .await?;
+        let purged_entries = tx
+            .execute(
+                "DELETE FROM team_file_entries WHERE id IN ( \
+                   SELECT e.id FROM team_file_entries e \
+                   WHERE e.trashed_at IS NOT NULL AND e.trashed_at <= $1 \
+                     AND NOT EXISTS (SELECT 1 FROM team_file_pins p JOIN team_file_versions v ON v.id = p.version_id \
+                                     WHERE v.entry_id = e.id) \
+                   ORDER BY e.trashed_at LIMIT $2)",
+                &[&(now - TRASH_RETENTION_MS), &limit],
+            )
+            .await
+            .map_err(db)?;
+        let pruned_versions = tx
+            .execute(
+                "WITH ranked AS ( \
+                   SELECT v.id, v.created_at, e.current_version_id, \
+                          coalesce(s.retention_mode, 'versions') AS mode, \
+                          coalesce(s.retention_value, $3) AS keep, \
+                          row_number() OVER (PARTITION BY v.entry_id ORDER BY v.entry_revision DESC) AS rank \
+                   FROM team_file_versions v \
+                   JOIN team_file_entries e ON e.id = v.entry_id \
+                   LEFT JOIN workspace_team_file_settings s \
+                     ON s.org_id = v.org_id AND s.workspace_id = v.workspace_id) \
+                 DELETE FROM team_file_versions WHERE id IN ( \
+                   SELECT id FROM ranked \
+                   WHERE id <> current_version_id \
+                     AND NOT EXISTS (SELECT 1 FROM team_file_pins p WHERE p.version_id = ranked.id) \
+                     AND ((mode = 'versions' AND rank > keep) \
+                          OR (mode = 'days' AND created_at < $1 - keep * 86400000)) \
+                   ORDER BY id LIMIT $2)",
+                &[&now, &limit, &DEFAULT_RETENTION_VERSIONS],
+            )
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(TeamFileSweep {
+            purged_entries,
+            pruned_versions,
+        })
+    }
+}
+
+/// How often the sweeper runs, and how much one pass takes on.
+pub const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+const SWEEP_BATCH: i64 = 500;
+
+/// Prune versions past retention and purge old trash, every
+/// [`SWEEP_INTERVAL`] until the process stops. The bytes go through the
+/// object layer's reaper.
+pub fn spawn_sweeper(
+    store: Arc<dyn TeamFileStore>,
+    now: Arc<dyn Fn() -> i64 + Send + Sync>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(SWEEP_INTERVAL);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            loop {
+                match store.sweep(now(), SWEEP_BATCH).await {
+                    Ok(counts) => {
+                        if counts.purged_entries > 0 || counts.pruned_versions > 0 {
+                            tracing::info!(
+                                purged_entries = counts.purged_entries,
+                                pruned_versions = counts.pruned_versions,
+                                "team files swept"
+                            );
+                        }
+                        if (counts.purged_entries as i64) < SWEEP_BATCH
+                            && (counts.pruned_versions as i64) < SWEEP_BATCH
+                        {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "team files sweep failed");
+                        break;
+                    }
+                }
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use sha2::{Digest, Sha256};
+
+    use super::*;
+    use crate::object_layer::{InMemoryObjectRecords, ObjectLayer, ObjectLimits, Reservation};
+    use crate::object_storage::ObjectStorage;
+    use crate::store::InMemoryStore;
+    use crate::team_files::{normalize_path, DAY_MS};
+
+    const ORG: &str = "org_acme00000000000000000";
+    const WS: &str = "w";
+    const USER: &str = "usr_aaaaaaaaaaaaaaaaaaaaaaaa";
+
+    struct Fixture {
+        store: Arc<InMemoryStore>,
+        files: InMemoryTeamFileStore,
+        objects: ObjectLayer,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let store = Arc::new(InMemoryStore::new());
+            store.add_workspace(ORG, WS, "Design");
+            let objects = ObjectLayer::new(
+                Arc::new(ObjectStorage::in_memory()),
+                Arc::new(InMemoryObjectRecords::from_store(&store)),
+                ObjectLimits::default(),
+            );
+            let files = InMemoryTeamFileStore::from_store(&store);
+            Self {
+                store,
+                files,
+                objects,
+            }
+        }
+
+        fn object_count(&self) -> i64 {
+            crate::object_layer::memory::usage(&self.store.tables.read().objects, ORG, WS)
+                .object_count
+        }
+
+        /// Reserve, send and complete `body` in the object layer, record its
+        /// intent, then commit it at `now`.
+        async fn put(
+            &self,
+            path: &str,
+            body: &[u8],
+            precondition: Precondition,
+            now: i64,
+        ) -> Result<Committed, StoreError> {
+            let sha = hex::encode(Sha256::digest(body));
+            let upload = self
+                .objects
+                .reserve(
+                    Reservation {
+                        org_id: ORG.into(),
+                        workspace_id: WS.into(),
+                        purpose: ObjectPurpose::TeamFile,
+                        created_by_user_id: USER.into(),
+                        idempotency_key: new_id("key_"),
+                        byte_length: body.len() as i64,
+                        sha256: sha.clone(),
+                        media_type: "text/plain".into(),
+                        quota_bytes: None,
+                    },
+                    now,
+                )
+                .await
+                .unwrap();
+            if !body.is_empty() {
+                self.objects
+                    .put_part(
+                        ORG,
+                        &upload.id,
+                        1,
+                        &sha,
+                        bytes::Bytes::copy_from_slice(body),
+                        now,
+                    )
+                    .await
+                    .unwrap();
+            }
+            let object = self.objects.complete(ORG, &upload.id, now).await.unwrap();
+            let intent = UploadIntent {
+                upload_id: upload.id.clone(),
+                org_id: ORG.into(),
+                workspace_id: WS.into(),
+                path: normalize_path(path).unwrap(),
+                precondition,
+                method: UploadMethod::Person,
+                token_id: None,
+                source: UploadSource::default(),
+                created_by_user_id: USER.into(),
+                committed_version_id: None,
+                created_at: now,
+                updated_at: now,
+            };
+            self.files.record_upload(intent).await.unwrap();
+            self.commit(&upload.id, object, now).await
+        }
+
+        async fn commit(
+            &self,
+            upload_id: &str,
+            object: ObjectRecord,
+            now: i64,
+        ) -> Result<Committed, StoreError> {
+            self.files
+                .commit_upload(CommitUpload {
+                    org_id: ORG.into(),
+                    workspace_id: WS.into(),
+                    upload_id: upload_id.into(),
+                    object,
+                    path: None,
+                    precondition: None,
+                    quota_bytes: i64::MAX,
+                    now,
+                })
+                .await
+        }
+
+        async fn paths(&self) -> Vec<String> {
+            let page = self
+                .files
+                .list(ListQuery {
+                    org_id: ORG.into(),
+                    workspace_id: WS.into(),
+                    prefix: None,
+                    recursive: true,
+                    view: TeamFileView::All,
+                    user_id: USER.into(),
+                    cursor: None,
+                    limit: 100,
+                })
+                .await
+                .unwrap();
+            page.items
+                .iter()
+                .map(|item| match item {
+                    TeamFileListItem::File(entry) => entry.path.clone(),
+                    TeamFileListItem::Folder { path, .. } => format!("{path}/"),
+                })
+                .collect()
+        }
+
+        async fn version_ids(&self, entry_id: &str) -> Vec<String> {
+            let versions = self.files.versions(ORG, WS, entry_id).await.unwrap();
+            versions
+                .into_iter()
+                .map(|version| version.version.id)
+                .collect()
+        }
+    }
+
+    fn reason(error: StoreError) -> String {
+        match error {
+            StoreError::Conflict(body) => body["reason"].as_str().unwrap_or_default().to_owned(),
+            other => panic!("expected a conflict, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn versions_order_by_revision_even_within_one_millisecond_and_a_retry_is_the_same_version(
+    ) {
+        let f = Fixture::new();
+        let first = f
+            .put("Plan.md", b"one", Precondition::MustNotExist, 5)
+            .await
+            .unwrap();
+        let second = f
+            .put(
+                "plan.md",
+                b"two",
+                Precondition::BaseVersion(first.version.id.clone()),
+                5,
+            )
+            .await
+            .unwrap();
+        assert_eq!(second.entry.id, first.entry.id);
+        assert_eq!(
+            second.entry.path, "Plan.md",
+            "a new version keeps the entry's spelling"
+        );
+        assert_eq!(
+            (first.version.entry_revision, second.version.entry_revision),
+            (1, 2)
+        );
+        assert_eq!(
+            f.version_ids(&first.entry.id).await,
+            [second.version.id.clone(), first.version.id.clone()]
+        );
+        assert_eq!(
+            f.files
+                .entry_at(ORG, WS, "plan.md")
+                .await
+                .unwrap()
+                .current_version
+                .id,
+            second.version.id
+        );
+
+        // A stale base conflicts and names what is current.
+        let stale = f
+            .put(
+                "Plan.md",
+                b"three",
+                Precondition::BaseVersion(first.version.id.clone()),
+                6,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(reason(stale), conflict::VERSION_MISMATCH);
+
+        // Committing the same upload again returns the version it wrote.
+        let upload_id = f
+            .files
+            .tables
+            .read()
+            .team_files
+            .uploads
+            .values()
+            .find(|intent| {
+                intent.committed_version_id.as_deref() == Some(second.version.id.as_str())
+            })
+            .map(|intent| intent.upload_id.clone())
+            .unwrap();
+        let object = f
+            .store
+            .tables
+            .read()
+            .objects
+            .objects
+            .get(&second.version.object_id)
+            .cloned()
+            .unwrap();
+        let again = f.commit(&upload_id, object, 7).await.unwrap();
+        assert_eq!(again.version.id, second.version.id);
+        assert_eq!(f.version_ids(&first.entry.id).await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_folder_move_whose_new_paths_overlap_its_old_ones_moves_every_path() {
+        let f = Fixture::new();
+        f.put("a/b/c", b"c", Precondition::MustNotExist, 1)
+            .await
+            .unwrap();
+        f.put("a/b/b/c", b"bc", Precondition::MustNotExist, 1)
+            .await
+            .unwrap();
+        let moved = f
+            .files
+            .move_folder(MoveFolder {
+                org_id: ORG.into(),
+                workspace_id: WS.into(),
+                from: normalize_path("a/b").unwrap(),
+                to: normalize_path("a").unwrap(),
+                actor_user_id: USER.into(),
+                now: 2,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            moved,
+            FolderMoved {
+                path: "a".into(),
+                moved: 2
+            }
+        );
+        assert_eq!(f.paths().await, ["a/b/c", "a/c"]);
+        let at = f.files.entry_at(ORG, WS, "a/b/c").await.unwrap();
+        assert_eq!(
+            at.current_version.byte_length, 2,
+            "the old a/b/b/c now lives at a/b/c"
+        );
+        // Moving a folder into itself is refused, and nothing moves.
+        let into = f
+            .files
+            .move_folder(MoveFolder {
+                org_id: ORG.into(),
+                workspace_id: WS.into(),
+                from: normalize_path("a").unwrap(),
+                to: normalize_path("a/b/x").unwrap(),
+                actor_user_id: USER.into(),
+                now: 3,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(reason(into), conflict::INTO_ITSELF);
+        assert_eq!(f.paths().await, ["a/b/c", "a/c"]);
+    }
+
+    #[tokio::test]
+    async fn a_restore_onto_an_occupied_path_conflicts_with_the_occupant_and_never_renames() {
+        let f = Fixture::new();
+        let old = f
+            .put("notes.txt", b"old", Precondition::MustNotExist, 1)
+            .await
+            .unwrap();
+        f.files
+            .trash_entry(ORG, WS, &old.entry.id, Some(1), USER, 2)
+            .await
+            .unwrap();
+        let occupant = f
+            .put("NOTES.txt", b"new", Precondition::MustNotExist, 3)
+            .await
+            .unwrap();
+        let refused = f
+            .files
+            .restore(ORG, WS, &old.entry.id, None, USER, 4)
+            .await
+            .unwrap_err();
+        match refused {
+            StoreError::Conflict(body) => {
+                assert_eq!(body["reason"], conflict::PATH_OCCUPIED);
+                assert_eq!(body["current"]["id"], occupant.entry.id.as_str());
+            }
+            other => panic!("expected a conflict, got {other:?}"),
+        }
+        let restored = f
+            .files
+            .restore(
+                ORG,
+                WS,
+                &old.entry.id,
+                Some(normalize_path("notes (old).txt").unwrap()),
+                USER,
+                5,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (restored.path.as_str(), restored.trashed_at),
+            ("notes (old).txt", None)
+        );
+        // By key in byte order: a space sorts before the dot.
+        assert_eq!(f.paths().await, ["notes (old).txt", "NOTES.txt"]);
+    }
+
+    #[tokio::test]
+    async fn the_sweep_keeps_current_and_pinned_versions_and_old_trash_a_pin_holds() {
+        let f = Fixture::new();
+        let v1 = f
+            .put("plan.md", b"1", Precondition::MustNotExist, 1)
+            .await
+            .unwrap();
+        let v2 = f
+            .put("plan.md", b"22", Precondition::Force, 2)
+            .await
+            .unwrap();
+        let v3 = f
+            .put("plan.md", b"333", Precondition::Force, 3)
+            .await
+            .unwrap();
+        let other = f
+            .put("other.md", b"o", Precondition::MustNotExist, 4)
+            .await
+            .unwrap();
+        f.files
+            .put_settings(PutSettings {
+                org_id: ORG.into(),
+                workspace_id: WS.into(),
+                quota_bytes: None,
+                retention: Retention::Versions(1),
+                base_revision: 0,
+                actor_user_id: USER.into(),
+                now: 5,
+            })
+            .await
+            .unwrap();
+        f.files
+            .pin(NewPin {
+                org_id: ORG.into(),
+                workspace_id: WS.into(),
+                version_id: v1.version.id.clone(),
+                holder_kind: PinHolderKind::Run,
+                holder_id: "run_1".into(),
+                actor_user_id: USER.into(),
+                now: 5,
+            })
+            .await
+            .unwrap();
+        assert_eq!(f.object_count(), 4);
+        let swept = f.files.sweep(6, 100).await.unwrap();
+        assert_eq!(
+            swept,
+            TeamFileSweep {
+                purged_entries: 0,
+                pruned_versions: 1
+            }
+        );
+        assert_eq!(
+            f.version_ids(&v1.entry.id).await,
+            [v3.version.id.clone(), v1.version.id.clone()]
+        );
+        assert!(f.files.version(ORG, WS, &v2.version.id).await.is_err());
+        assert_eq!(f.object_count(), 3, "the pruned version took its object");
+        // Nothing more to prune on a second pass.
+        assert_eq!(
+            f.files.sweep(7, 100).await.unwrap(),
+            TeamFileSweep::default()
+        );
+
+        // A purge is refused while a version is pinned; old trash goes only
+        // when nothing in it is pinned.
+        assert_eq!(
+            reason(f.files.purge(ORG, WS, &v1.entry.id).await.unwrap_err()),
+            conflict::PINNED
+        );
+        f.files
+            .trash_entry(ORG, WS, &v1.entry.id, None, USER, 10)
+            .await
+            .unwrap();
+        f.files
+            .trash_entry(ORG, WS, &other.entry.id, None, USER, 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            f.files
+                .sweep(10 + TRASH_RETENTION_MS - 1, 100)
+                .await
+                .unwrap(),
+            TeamFileSweep::default()
+        );
+        let swept = f
+            .files
+            .sweep(10 + TRASH_RETENTION_MS + 1, 100)
+            .await
+            .unwrap();
+        assert_eq!(swept.purged_entries, 1);
+        assert!(f.files.entry(ORG, WS, &other.entry.id).await.is_err());
+        assert!(f
+            .files
+            .entry(ORG, WS, &v1.entry.id)
+            .await
+            .unwrap()
+            .trashed_at
+            .is_some());
+        assert_eq!(f.object_count(), 2);
+
+        // Retention by age counts days from each version's creation.
+        let g = Fixture::new();
+        let young = g
+            .put("log.txt", b"a", Precondition::MustNotExist, 10 * DAY_MS)
+            .await
+            .unwrap();
+        g.put("log.txt", b"b", Precondition::Force, 12 * DAY_MS)
+            .await
+            .unwrap();
+        g.files
+            .put_settings(PutSettings {
+                org_id: ORG.into(),
+                workspace_id: WS.into(),
+                quota_bytes: None,
+                retention: Retention::Days(3),
+                base_revision: 0,
+                actor_user_id: USER.into(),
+                now: 12 * DAY_MS,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            g.files
+                .sweep(12 * DAY_MS, 100)
+                .await
+                .unwrap()
+                .pruned_versions,
+            0
+        );
+        assert_eq!(
+            g.files
+                .sweep(13 * DAY_MS + 1, 100)
+                .await
+                .unwrap()
+                .pruned_versions,
+            1
+        );
+        assert_eq!(g.version_ids(&young.entry.id).await.len(), 1);
+    }
+}

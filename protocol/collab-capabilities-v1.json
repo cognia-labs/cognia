@@ -6,7 +6,8 @@
     "shared-chat-execution",
     "canvas-collaboration",
     "org-governance",
-    "environment-binding"
+    "environment-binding",
+    "team-files"
   ],
   "featureStates": {
     "available": "New resources and new runs are admitted.",
@@ -224,7 +225,8 @@
         "state": "read-only",
         "reason": "feature_killed",
         "policyRevision": 2
-      }
+      },
+      { "key": "team-files", "state": "off", "reason": "deployment_disabled", "policyRevision": 0 }
     ],
     "evaluatedAt": 1760918400000
   }

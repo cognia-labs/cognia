@@ -3764,6 +3764,7 @@ async fn object_layer_binds_accounts_and_reaps_under_rls_in_postgres() {
         byte_length: body.len() as i64,
         sha256: object_sha(body),
         media_type: "text/plain".into(),
+        quota_bytes: None,
     };
     let upload = objects.reserve(reservation("team-1", b"team file"), 8).await.unwrap();
     assert_eq!(objects.reserve(reservation("team-1", b"team file"), 9).await.unwrap().id, upload.id);
@@ -3918,5 +3919,893 @@ async fn object_layer_migration_registers_committed_attachments_in_postgres() {
         .unwrap();
     drop((client, store));
     task.await.unwrap();
+    database.cleanup().await;
+}
+
+// ── Team files (ADR-0262 S3) ─────────────────────────────────────────────────
+//
+// Every rule only PostgreSQL can break: path decisions under concurrent
+// commits, the live-path index during a folder move, the quota lock, token
+// standing, the sweeper's cross-tenant door, the pin foreign key and RLS.
+
+struct TeamFilesHttp {
+    state: cognia_collab_server::AppState,
+    org: String,
+    workspace: String,
+}
+
+impl TeamFilesHttp {
+    fn grant(&self, user: &str) -> String {
+        use cognia_tenant_auth::{grant::GrantClaims, OrgId, UserId};
+        let claims = GrantClaims::issue(
+            UserId::parse(user).unwrap(),
+            OrgId::parse(&self.org).unwrap(),
+            None,
+            std::time::Duration::from_secs(300),
+        )
+        .unwrap();
+        format!("Bearer {}", self.state.signer.sign(&claims).unwrap())
+    }
+
+    async fn raw(
+        &self,
+        method: &str,
+        suffix: &str,
+        auth: &str,
+        body: axum::body::Body,
+        headers: &[(&str, String)],
+    ) -> (axum::http::StatusCode, bytes::Bytes) {
+        use tower::ServiceExt;
+        let mut request = axum::http::Request::builder()
+            .method(method)
+            .uri(format!(
+                "/v1/orgs/{}/workspaces/{}/team-files{suffix}",
+                self.org, self.workspace
+            ))
+            .header("authorization", auth);
+        for (name, value) in headers {
+            request = request.header(*name, value.as_str());
+        }
+        let response = cognia_collab_server::router(self.state.clone())
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        (
+            status,
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+    }
+
+    async fn call(
+        &self,
+        method: &str,
+        suffix: &str,
+        auth: &str,
+        body: serde_json::Value,
+    ) -> (axum::http::StatusCode, serde_json::Value) {
+        let (status, bytes) = if body.is_null() {
+            self.raw(method, suffix, auth, axum::body::Body::empty(), &[])
+                .await
+        } else {
+            let headers = [("content-type", "application/json".to_owned())];
+            self.raw(
+                method,
+                suffix,
+                auth,
+                axum::body::Body::from(body.to_string()),
+                &headers,
+            )
+            .await
+        };
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    async fn reserve(
+        &self,
+        auth: &str,
+        path: &str,
+        body: &[u8],
+        base: serde_json::Value,
+        key: &str,
+    ) -> (axum::http::StatusCode, serde_json::Value) {
+        let mut request = serde_json::json!({
+            "path": path,
+            "byteLength": body.len(),
+            "sha256": object_sha(body),
+            "mediaType": "application/octet-stream",
+            "idempotencyKey": key,
+        });
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(base.as_object().unwrap().clone());
+        self.call("POST", "/uploads", auth, request).await
+    }
+
+    /// Sends the whole body as part 1 (every body here is under one part).
+    async fn send(
+        &self,
+        auth: &str,
+        reserved: &serde_json::Value,
+        body: &[u8],
+    ) -> axum::http::StatusCode {
+        if body.is_empty() {
+            return axum::http::StatusCode::OK;
+        }
+        let id = reserved["upload"]["id"].as_str().unwrap();
+        let headers = [("x-cognia-sha256", object_sha(body))];
+        let suffix = format!("/uploads/{id}/parts/1");
+        self.raw(
+            "PUT",
+            &suffix,
+            auth,
+            axum::body::Body::from(body.to_vec()),
+            &headers,
+        )
+        .await
+        .0
+    }
+
+    async fn complete(
+        &self,
+        auth: &str,
+        reserved: &serde_json::Value,
+        body: serde_json::Value,
+    ) -> (axum::http::StatusCode, serde_json::Value) {
+        let id = reserved["upload"]["id"].as_str().unwrap();
+        self.call("POST", &format!("/uploads/{id}/complete"), auth, body)
+            .await
+    }
+
+    async fn upload(
+        &self,
+        auth: &str,
+        path: &str,
+        body: &[u8],
+        base: serde_json::Value,
+        key: &str,
+    ) -> (axum::http::StatusCode, serde_json::Value) {
+        let (status, reserved) = self.reserve(auth, path, body, base, key).await;
+        if status != axum::http::StatusCode::CREATED {
+            return (status, reserved);
+        }
+        assert_eq!(
+            self.send(auth, &reserved, body).await,
+            axum::http::StatusCode::OK
+        );
+        self.complete(auth, &reserved, serde_json::json!({})).await
+    }
+
+    async fn paths(&self, auth: &str, query: &str) -> Vec<String> {
+        let (status, list) = self.call("GET", query, auth, serde_json::Value::Null).await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{list}");
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                format!(
+                    "{}:{}",
+                    item["kind"].as_str().unwrap(),
+                    item["path"].as_str().unwrap()
+                )
+            })
+            .collect()
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a real PostgreSQL instance and two database roles"]
+async fn team_files_hold_their_rules_under_concurrency_and_rls_in_postgres() {
+    use axum::http::StatusCode;
+    use cognia_collab_server::object_layer::{ObjectLayer, ObjectLimits, ObjectRecordStore};
+    use cognia_collab_server::object_storage::ObjectStorage;
+    use cognia_collab_server::team_files::TRASH_RETENTION_MS;
+    use cognia_collab_server::team_files_store::TeamFileStore;
+    use cognia_tenant_auth::{grant::GrantSigner, oidc::TestAuthenticator, OrgRole, WorkspaceRole};
+    use serde_json::{json, Value};
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::Arc;
+
+    let database = TestDatabase::create().await;
+    let admin_url = database.url.clone();
+    let app_url = TestDatabase::url_for(
+        &std::env::var("COLLAB_RLS_APP_DATABASE_URL").expect("COLLAB_RLS_APP_DATABASE_URL"),
+        &database.name,
+    );
+    let admin_store = PgStore::connect_admin(&admin_url, 2).await.unwrap();
+    let owner = bootstrap("tf_owner");
+    let other = bootstrap("tf_other");
+    admin_store.bootstrap_operator(&owner).await.unwrap();
+    admin_store.bootstrap_operator(&other).await.unwrap();
+    let mut people = Vec::new();
+    for (name, role) in [
+        ("tf_member", WorkspaceRole::Member),
+        ("tf_second", WorkspaceRole::Member),
+        ("tf_viewer", WorkspaceRole::Viewer),
+    ] {
+        let mut person = bootstrap(name);
+        person.org_id = owner.org_id.clone();
+        person.logto_organization_id = owner.logto_organization_id.clone();
+        person.workspace_id = owner.workspace_id.clone();
+        admin_store.bootstrap_operator(&person).await.unwrap();
+        admin_store
+            .set_org_member(
+                &owner.org_id,
+                &person.user_id,
+                OrgRole::Member,
+                standing_context(&owner.user_id),
+            )
+            .await
+            .unwrap();
+        admin_store
+            .set_workspace_member(
+                &owner.org_id,
+                &owner.workspace_id,
+                &person.user_id,
+                role,
+                standing_context(&owner.user_id),
+            )
+            .await
+            .unwrap();
+        people.push(person.user_id);
+    }
+    let (member, second, viewer) = (people[0].clone(), people[1].clone(), people[2].clone());
+    let (mut admin, admin_connection) = tokio_postgres::connect(&admin_url, NoTls).await.unwrap();
+    let admin_task = tokio::spawn(async move { admin_connection.await.unwrap() });
+    admin
+        .batch_execute(include_str!("../migrations/0022_team_files.sql"))
+        .await
+        .expect("migration 0022 must apply twice");
+
+    let store = Arc::new(
+        PgStore::connect_with_options(
+            &app_url,
+            8,
+            PgConnectOptions {
+                migration_database_url: Some(&admin_url),
+                ..PgConnectOptions::default()
+            },
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(
+        store.rls_status(),
+        cognia_collab_server::store::RlsStatus::Enforced
+    );
+    let objects = Arc::new(ObjectLayer::new(
+        Arc::new(ObjectStorage::in_memory()),
+        store.clone(),
+        ObjectLimits::default(),
+    ));
+    let clock = Arc::new(AtomicI64::new(1_000_000));
+    let tick = clock.clone();
+    let mut state = cognia_collab_server::AppState::new(
+        store.clone(),
+        GrantSigner::new(&[3; 32]).unwrap(),
+        Arc::new(TestAuthenticator),
+    )
+    .with_team_file_store(store.clone())
+    .with_file_sharing_store(store.clone())
+    .with_objects(objects.clone());
+    state.now = Arc::new(move || tick.load(Ordering::SeqCst));
+    let http = TeamFilesHttp {
+        state,
+        org: owner.org_id.clone(),
+        workspace: owner.workspace_id.clone(),
+    };
+    let owner_auth = http.grant(&owner.user_id);
+    let member_auth = http.grant(&member);
+    let second_auth = http.grant(&second);
+    let viewer_auth = http.grant(&viewer);
+    let usage = || async {
+        ObjectRecordStore::usage(&*store, &owner.org_id, &owner.workspace_id)
+            .await
+            .unwrap()
+    };
+
+    // An upload lands; a later version keeps the entry's spelling; a stale
+    // base conflicts; a retried completion is the same version.
+    let (status, first) = http
+        .upload(
+            &member_auth,
+            "Docs/Plan.md",
+            b"one",
+            json!({"mustNotExist": true}),
+            "plan-1",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let entry_id = first["entry"]["id"].as_str().unwrap().to_owned();
+    let v1 = first["version"]["id"].as_str().unwrap().to_owned();
+    let (status, plan_v2) = http
+        .upload(
+            &member_auth,
+            "docs/plan.md",
+            b"two",
+            json!({"baseVersionId": v1}),
+            "plan-2",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{plan_v2}");
+    assert_eq!(
+        (
+            plan_v2["entry"]["id"].as_str(),
+            plan_v2["entry"]["path"].as_str()
+        ),
+        (Some(entry_id.as_str()), Some("Docs/Plan.md"))
+    );
+    assert_eq!(plan_v2["version"]["entryRevision"], 2);
+    let v2 = plan_v2["version"]["id"].as_str().unwrap().to_owned();
+    let (status, stale) = http
+        .upload(
+            &member_auth,
+            "Docs/Plan.md",
+            b"three",
+            json!({"baseVersionId": v1}),
+            "plan-3",
+        )
+        .await;
+    assert_eq!(
+        (status, stale["reason"].as_str()),
+        (StatusCode::CONFLICT, Some("version_mismatch")),
+        "{stale}"
+    );
+    let (_, reserved) = http
+        .reserve(
+            &member_auth,
+            "retry.bin",
+            b"retry",
+            json!({"mustNotExist": true}),
+            "retry",
+        )
+        .await;
+    assert_eq!(
+        http.send(&member_auth, &reserved, b"retry").await,
+        StatusCode::OK
+    );
+    let (status, done) = http.complete(&member_auth, &reserved, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    let (status, again) = http.complete(&member_auth, &reserved, Value::Null).await;
+    assert_eq!(
+        (status, &again["version"]["id"]),
+        (StatusCode::OK, &done["version"]["id"])
+    );
+    let retry_entry = done["entry"]["id"].as_str().unwrap().to_owned();
+
+    // Two completions racing for one new path (in two spellings): one entry,
+    // one conflict.
+    let (_, left) = http
+        .reserve(
+            &member_auth,
+            "race.txt",
+            b"left",
+            json!({"mustNotExist": true}),
+            "race-l",
+        )
+        .await;
+    let (_, right) = http
+        .reserve(
+            &second_auth,
+            "RACE.txt",
+            b"right",
+            json!({"mustNotExist": true}),
+            "race-r",
+        )
+        .await;
+    assert_eq!(
+        http.send(&member_auth, &left, b"left").await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        http.send(&second_auth, &right, b"right").await,
+        StatusCode::OK
+    );
+    let ((l_status, l_body), (r_status, r_body)) = tokio::join!(
+        http.complete(&member_auth, &left, json!({})),
+        http.complete(&second_auth, &right, json!({}))
+    );
+    let mut outcomes = [l_status, r_status];
+    outcomes.sort();
+    assert_eq!(
+        outcomes,
+        [StatusCode::OK, StatusCode::CONFLICT],
+        "{l_body} {r_body}"
+    );
+    let loser = if l_status == StatusCode::CONFLICT {
+        &l_body
+    } else {
+        &r_body
+    };
+    assert_eq!(loser["reason"], "exists");
+    let race_path = if l_status == StatusCode::OK {
+        "race.txt"
+    } else {
+        "RACE.txt"
+    };
+    // Case clashes, with a file and with a folder, are refused too.
+    let (status, clash) = http
+        .upload(
+            &member_auth,
+            "DOCS/PLAN.MD",
+            b"x",
+            json!({"mustNotExist": true}),
+            "clash",
+        )
+        .await;
+    assert_eq!(
+        (status, clash["reason"].as_str()),
+        (StatusCode::CONFLICT, Some("exists")),
+        "{clash}"
+    );
+    let (status, clash) = http
+        .upload(
+            &member_auth,
+            "docs",
+            b"x",
+            json!({"mustNotExist": true}),
+            "clash-folder",
+        )
+        .await;
+    assert_eq!(
+        (status, clash["reason"].as_str()),
+        (StatusCode::CONFLICT, Some("folder_clash")),
+        "{clash}"
+    );
+
+    // A folder move whose new paths overlap its old ones (a/b/b/c becomes
+    // a/b/c while a/b/c becomes a/c) passes the live-path index.
+    for path in ["a/b/c", "a/b/b/c"] {
+        let (status, body) = http
+            .upload(
+                &member_auth,
+                path,
+                path.as_bytes(),
+                json!({"mustNotExist": true}),
+                path,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let (status, moved) = http
+        .call(
+            "POST",
+            "/folders/move",
+            &member_auth,
+            json!({"from": "a/b", "to": "a"}),
+        )
+        .await;
+    assert_eq!(
+        (status, moved["moved"].as_u64()),
+        (StatusCode::OK, Some(2)),
+        "{moved}"
+    );
+    assert_eq!(
+        http.paths(&member_auth, "?recursive=true&prefix=a").await,
+        ["file:a/b/c", "file:a/c"]
+    );
+    let (status, bytes) = http
+        .raw(
+            "GET",
+            "/content?path=a/b/c",
+            &member_auth,
+            axum::body::Body::empty(),
+            &[],
+        )
+        .await;
+    assert_eq!(
+        (status, bytes.as_ref()),
+        (StatusCode::OK, b"a/b/b/c".as_slice())
+    );
+
+    // Listing derives folders and orders by key in byte order; pages by cursor.
+    let root = vec![
+        "folder:a".to_owned(),
+        "folder:Docs".to_owned(),
+        format!("file:{race_path}"),
+        "file:retry.bin".to_owned(),
+    ];
+    assert_eq!(http.paths(&viewer_auth, "").await, root);
+    let (_, page) = http
+        .call("GET", "?limit=2", &member_auth, Value::Null)
+        .await;
+    let cursor = page["nextCursor"].as_str().unwrap().to_owned();
+    assert_eq!(
+        http.paths(&member_auth, &format!("?limit=2&cursor={cursor}"))
+            .await,
+        root[2..]
+    );
+    // Views filter in SQL.
+    let (status, body) = http
+        .upload(
+            &owner_auth,
+            "agent/out.txt",
+            b"agent",
+            json!({"mustNotExist": true, "source": {"method": "agent", "runId": "run_pg"}}),
+            "agent",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        http.paths(&member_auth, "?recursive=true&view=agent").await,
+        ["file:agent/out.txt"]
+    );
+    assert_eq!(
+        http.paths(&member_auth, "?view=agent").await,
+        ["folder:agent"]
+    );
+    assert!(http
+        .paths(&owner_auth, "?recursive=true&view=mine")
+        .await
+        .is_empty());
+    assert!(http
+        .paths(&owner_auth, "?recursive=true&view=others")
+        .await
+        .contains(&"file:Docs/Plan.md".to_owned()));
+
+    // Two reservations racing for the last room under a quota: one fits.
+    let used = usage().await;
+    let quota = used.byte_count + used.reserved_bytes + 10;
+    let (status, saved) = http
+        .call("PUT", "/settings", &owner_auth, json!({"quotaBytes": quota, "retentionMode": "versions", "retentionValue": 1, "baseRevision": 0}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let ((a, a_body), (b, b_body)) = tokio::join!(
+        http.reserve(
+            &member_auth,
+            "q1.bin",
+            b"123456",
+            json!({"mustNotExist": true}),
+            "q1"
+        ),
+        http.reserve(
+            &second_auth,
+            "q2.bin",
+            b"abcdef",
+            json!({"mustNotExist": true}),
+            "q2"
+        )
+    );
+    let mut outcomes = [a, b];
+    outcomes.sort();
+    assert_eq!(
+        outcomes,
+        [StatusCode::CREATED, StatusCode::FORBIDDEN],
+        "{a_body} {b_body}"
+    );
+    let refused = if a == StatusCode::FORBIDDEN {
+        &a_body
+    } else {
+        &b_body
+    };
+    assert_eq!(refused["reason"], "quota_exceeded");
+    assert_eq!(usage().await.reserved_bytes, used.reserved_bytes + 6);
+    let (status, saved) = http
+        .call("PUT", "/settings", &owner_auth, json!({"quotaBytes": null, "retentionMode": "versions", "retentionValue": 1, "baseRevision": 1}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+
+    // A member removed mid-upload cannot finish.
+    let (status, half) = http
+        .reserve(
+            &second_auth,
+            "half.bin",
+            b"ab",
+            json!({"force": true}),
+            "half",
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{half}");
+    admin_store
+        .remove_workspace_member(
+            &owner.org_id,
+            &owner.workspace_id,
+            &second,
+            standing_context(&owner.user_id),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        http.send(&second_auth, &half, b"ab").await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        http.complete(&second_auth, &half, json!({})).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Tokens: the scope and the issuer's current role decide; revocation ends one.
+    let (status, issued) = http
+        .call(
+            "POST",
+            "/tokens",
+            &member_auth,
+            json!({"name": "ci", "scope": "read_write"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{issued}");
+    let token = format!("Bearer {}", issued["secret"].as_str().unwrap());
+    let (status, uploaded) = http
+        .upload(
+            &token,
+            "ci/build.bin",
+            b"",
+            json!({"mustNotExist": true}),
+            "ci",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{uploaded}");
+    assert_eq!(uploaded["version"]["uploadMethod"], "token");
+    assert_eq!(uploaded["version"]["uploadedByUserId"], member.as_str());
+    assert_eq!(
+        http.call(
+            "POST",
+            "/tokens",
+            &viewer_auth,
+            json!({"name": "ci", "scope": "read_write"})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    admin_store
+        .set_workspace_member(
+            &owner.org_id,
+            &owner.workspace_id,
+            &member,
+            WorkspaceRole::Viewer,
+            standing_context(&owner.user_id),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        http.reserve(&token, "ci/x", b"x", json!({"force": true}), "ci-x")
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        http.call("GET", "", &token, Value::Null).await.0,
+        StatusCode::OK
+    );
+    admin_store
+        .set_workspace_member(
+            &owner.org_id,
+            &owner.workspace_id,
+            &member,
+            WorkspaceRole::Member,
+            standing_context(&owner.user_id),
+        )
+        .await
+        .unwrap();
+    let token_id = issued["token"]["id"].as_str().unwrap();
+    assert_eq!(
+        http.call(
+            "DELETE",
+            &format!("/tokens/{token_id}"),
+            &member_auth,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        http.call("GET", "", &token, Value::Null).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Retention keeps the current and the pinned versions; the rest go, and
+    // their objects leave the usage.
+    let (status, plan_v3) = http
+        .upload(
+            &member_auth,
+            "Docs/Plan.md",
+            b"three",
+            json!({"baseVersionId": v2}),
+            "plan-3b",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{plan_v3}");
+    let v3 = plan_v3["version"]["id"].as_str().unwrap().to_owned();
+    let pin = json!({"holderKind": "run", "holderId": "run_pg"});
+    let (status, pinned) = http
+        .call("POST", &format!("/versions/{v1}/pins"), &member_auth, pin)
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{pinned}");
+    let refused = admin
+        .execute("DELETE FROM team_file_versions WHERE id = $1", &[&v1])
+        .await;
+    assert!(
+        refused.is_err(),
+        "the foreign key refuses to delete a pinned version"
+    );
+    let objects_before = usage().await.object_count;
+    let swept = TeamFileStore::sweep(&*store, clock.load(Ordering::SeqCst), 100)
+        .await
+        .unwrap();
+    assert_eq!(
+        (swept.pruned_versions, swept.purged_entries),
+        (1, 0),
+        "v2 alone: v3 is current and v1 pinned"
+    );
+    let (_, versions) = http
+        .call(
+            "GET",
+            &format!("/entries/{entry_id}/versions"),
+            &member_auth,
+            Value::Null,
+        )
+        .await;
+    let kept: Vec<&str> = versions["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(kept, [v3.as_str(), v1.as_str()]);
+    assert_eq!(usage().await.object_count, objects_before - 1);
+
+    // A purge refuses a pinned entry; old trash is swept unless pinned.
+    let (status, body) = http
+        .call(
+            "DELETE",
+            &format!("/entries/{entry_id}"),
+            &owner_auth,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        (status, body["reason"].as_str()),
+        (StatusCode::CONFLICT, Some("pinned")),
+        "{body}"
+    );
+    for id in [&entry_id, &retry_entry] {
+        let (status, body) = http
+            .call(
+                "POST",
+                &format!("/entries/{id}/trash"),
+                &member_auth,
+                json!({"force": true}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let (_, trash) = http
+        .call("GET", "/trash?limit=1", &member_auth, Value::Null)
+        .await;
+    let cursor = trash["nextCursor"].as_str().unwrap().to_owned();
+    let (_, rest) = http
+        .call(
+            "GET",
+            &format!("/trash?limit=1&cursor={cursor}"),
+            &member_auth,
+            Value::Null,
+        )
+        .await;
+    let mut trashed = vec![
+        trash["items"][0]["id"].as_str().unwrap(),
+        rest["items"][0]["id"].as_str().unwrap(),
+    ];
+    trashed.sort();
+    let mut expected = vec![entry_id.as_str(), retry_entry.as_str()];
+    expected.sort();
+    assert_eq!(trashed, expected);
+    clock.fetch_add(TRASH_RETENTION_MS + 1, Ordering::SeqCst);
+    let swept = TeamFileStore::sweep(&*store, clock.load(Ordering::SeqCst), 100)
+        .await
+        .unwrap();
+    assert_eq!(
+        swept.purged_entries, 1,
+        "the pinned entry stays in the trash"
+    );
+    let (status, kept) = http
+        .call(
+            "GET",
+            &format!("/entries/{entry_id}"),
+            &member_auth,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{kept}");
+    assert!(kept["trashedAt"].is_i64(), "{kept}");
+    assert_eq!(
+        http.call(
+            "GET",
+            &format!("/entries/{retry_entry}"),
+            &member_auth,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    let queued = count_rows(&mut admin, "SELECT count(*) FROM object_reclaims", &[]).await;
+    assert!(
+        queued >= 2,
+        "the pruned version's and the purged entry's objects queue their bytes, got {queued}"
+    );
+
+    // RLS: another tenant sees and writes none of it; only the sweeper's
+    // door crosses tenants.
+    let (mut app, app_connection) = tokio_postgres::connect(&app_url, NoTls).await.unwrap();
+    let app_task = tokio::spawn(async move { app_connection.await.unwrap() });
+    for table in [
+        "team_file_entries",
+        "team_file_versions",
+        "team_file_pins",
+        "team_file_uploads",
+        "workspace_team_file_settings",
+        "team_file_tokens",
+    ] {
+        let sql = format!("SELECT count(*) FROM {table}");
+        assert_eq!(
+            count_rows(&mut app, &sql, &[("app.tenant_id", other.org_id.as_str())]).await,
+            0,
+            "{table}"
+        );
+        assert_eq!(count_rows(&mut app, &sql, &[]).await, 0, "{table} unscoped");
+        assert!(
+            count_rows(&mut app, &sql, &[("app.tenant_id", owner.org_id.as_str())]).await > 0,
+            "{table}"
+        );
+        assert!(
+            count_rows(&mut app, &sql, &[("app.team_files_maintenance", "sweep")]).await > 0,
+            "{table}"
+        );
+    }
+    let forged = {
+        let transaction = app.transaction().await.unwrap();
+        transaction
+            .execute(
+                "SELECT set_config('app.tenant_id', $1, true)",
+                &[&other.org_id],
+            )
+            .await
+            .unwrap();
+        let touched = transaction
+            .execute(
+                "UPDATE team_file_entries SET path = 'stolen' WHERE org_id = $1",
+                &[&owner.org_id],
+            )
+            .await
+            .unwrap();
+        transaction.rollback().await.unwrap();
+        touched
+    };
+    assert_eq!(forged, 0, "a tenant cannot touch another tenant's entries");
+    let other_http = TeamFilesHttp {
+        state: http.state.clone(),
+        org: other.org_id.clone(),
+        workspace: other.workspace_id.clone(),
+    };
+    let other_auth = other_http.grant(&other.user_id);
+    assert!(other_http
+        .paths(&other_auth, "?recursive=true")
+        .await
+        .is_empty());
+    assert_eq!(
+        other_http
+            .call(
+                "GET",
+                &format!("/entries/{entry_id}"),
+                &other_auth,
+                Value::Null
+            )
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+
+    drop((app, admin, http, other_http, store, objects, admin_store));
+    app_task.await.unwrap();
+    admin_task.await.unwrap();
     database.cleanup().await;
 }

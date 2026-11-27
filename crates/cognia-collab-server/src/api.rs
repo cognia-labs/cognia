@@ -83,6 +83,10 @@ pub struct AppState {
     pub session_files_store: Arc<dyn crate::session_files::SessionFileStore>,
     /// Wakes a host's waiting claim when a request becomes claimable.
     pub session_files_hub: Arc<crate::session_files::SessionFilesHub>,
+    /// Team files (ADR-0262 S3): entries, versions, pins, settings, tokens.
+    pub team_file_store: Arc<dyn crate::team_files_store::TeamFileStore>,
+    /// `COLLAB_TEAM_FILES_*`: the rollout gate, size cap and quotas.
+    pub team_files: crate::team_files_api::TeamFilesConfig,
     pub signer: Arc<GrantSigner>,
     /// Verifies the OIDC access token a grant is exchanged for.
     pub oidc: Arc<dyn Authenticator>,
@@ -156,6 +160,13 @@ impl AppState {
             file_sharing_store: Arc::new(crate::file_sharing::InMemoryFileSharingPolicyStore::new()),
             session_files_store,
             session_files_hub: Arc::new(crate::session_files::SessionFilesHub::default()),
+            team_file_store: Arc::new(crate::team_files_store::InMemoryTeamFileStore::from_tables(
+                chat_store.tables.clone(),
+            )),
+            team_files: crate::team_files_api::TeamFilesConfig {
+                enabled: true,
+                ..crate::team_files_api::TeamFilesConfig::default()
+            },
             signer: Arc::new(signer),
             oidc,
             now: Arc::new(|| {
@@ -223,6 +234,19 @@ impl AppState {
         store: Arc<dyn crate::session_files::SessionFileStore>,
     ) -> Self {
         self.session_files_store = store;
+        self
+    }
+
+    pub fn with_team_file_store(
+        mut self,
+        store: Arc<dyn crate::team_files_store::TeamFileStore>,
+    ) -> Self {
+        self.team_file_store = store;
+        self
+    }
+
+    pub fn with_team_files(mut self, config: crate::team_files_api::TeamFilesConfig) -> Self {
+        self.team_files = config;
         self
     }
 
@@ -348,6 +372,11 @@ pub fn router(state: AppState) -> Router {
     } else {
         routes
     };
+    let routes = if state.team_files.enabled {
+        routes.merge(crate::team_files_api::routes())
+    } else {
+        routes
+    };
     routes
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::standing::refuse_suspended_orgs))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::admission::middleware))
@@ -372,6 +401,9 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
     }
     if state.canvas_enabled {
         features.push("canvas");
+    }
+    if state.team_files.enabled {
+        features.push("team-files");
     }
     if state.account_control.enabled {
         features.push("account-bootstrap");
@@ -5647,7 +5679,7 @@ mod tests {
         assert_eq!(org_body["userId"], ada().as_str());
         assert_eq!(org_body["orgRole"], "owner");
         assert_eq!(org_body["actions"], serde_json::json!(cognia_tenant_auth::actions::org_actions_for(Some(OrgRole::Owner))));
-        assert_eq!(org_body["features"].as_array().unwrap().len(), 5);
+        assert_eq!(org_body["features"].as_array().unwrap().len(), crate::rollout::FeatureKey::ALL.len());
         let (_, workspace_body) = call(make_app(None), get(&access_path(&ada()), &service_credential())).await;
         assert_eq!(workspace_body["orgRole"], "owner");
         assert_eq!(workspace_body["features"], org_body["features"]);

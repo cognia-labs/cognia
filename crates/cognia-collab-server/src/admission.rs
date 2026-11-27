@@ -11,9 +11,10 @@ pub(crate) struct Context {
     pub client_contract: Option<u32>,
     chat: bool,
     canvas: bool,
+    team_files: bool,
 }
 impl Default for Context {
-    fn default() -> Self { Self { client_contract: None, chat: true, canvas: true } }
+    fn default() -> Self { Self { client_contract: None, chat: true, canvas: true, team_files: true } }
 }
 tokio::task_local! { static CONTEXT: Context; }
 pub(crate) fn context() -> Context { CONTEXT.try_with(|c| *c).unwrap_or_default() }
@@ -23,6 +24,7 @@ pub(crate) async fn scope<T>(context: Context, future: impl std::future::Future<
 pub(crate) async fn middleware(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let context = Context {
         client_contract: protocol(request.headers()), chat: state.shared_chat_enabled, canvas: state.canvas_enabled,
+        team_files: state.team_files.enabled,
     };
     scope(context, next.run(request)).await
 }
@@ -56,6 +58,7 @@ fn evaluate(policies: &[FeaturePolicy], key: FeatureKey, org: &str, workspace: &
     let master = match key {
         FeatureKey::SharedChat | FeatureKey::SharedChatExecution => c.chat,
         FeatureKey::CanvasCollaboration => c.canvas,
+        FeatureKey::TeamFiles => c.team_files,
         FeatureKey::OrgGovernance | FeatureKey::EnvironmentBinding => true,
     };
     rollout::evaluate(key, policies.iter().find(|p| p.feature_key == key), master, org, Some(workspace), c.client_contract,

@@ -110,6 +110,7 @@ fn evaluate_feature(
     let master = match key {
         FeatureKey::SharedChat | FeatureKey::SharedChatExecution => state.shared_chat_enabled,
         FeatureKey::CanvasCollaboration => state.canvas_enabled,
+        FeatureKey::TeamFiles => state.team_files.enabled,
         FeatureKey::OrgGovernance | FeatureKey::EnvironmentBinding => true,
     };
     rollout::evaluate(key, policy, master, org_id, workspace_id, client_contract, |dependency| {
@@ -148,10 +149,12 @@ mod tests {
         let mut state = state();
         state.shared_chat_enabled = false;
         state.canvas_enabled = false;
+        state.team_files.enabled = false;
         let decisions = project_features(&state, Ok(&[]), "org_alpha", None, None);
         for (index, decision) in decisions.iter().enumerate() {
-            assert_eq!(decision.state, if index < 3 { FeatureState::Off } else { FeatureState::Available });
-            assert_eq!(decision.reason, if index < 3 { Some(FeatureReason::DeploymentDisabled) } else { None });
+            let off = index < 3 || decision.key == FeatureKey::TeamFiles;
+            assert_eq!(decision.state, if off { FeatureState::Off } else { FeatureState::Available });
+            assert_eq!(decision.reason, if off { Some(FeatureReason::DeploymentDisabled) } else { None });
         }
         let mut a = policy();
         a.feature_key = FeatureKey::OrgGovernance;

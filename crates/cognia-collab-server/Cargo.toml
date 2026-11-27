@@ -48,6 +48,8 @@ tokio-postgres-rustls = "0.14"
 tower-http = { workspace = true, features = ["cors", "request-id", "trace"] }
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
+# Team-file paths are compared in NFC (ADR-0262 S3).
+unicode-normalization = "0.1"
 uuid = { workspace = true, features = ["serde", "v4"] }
 
 [dev-dependencies]

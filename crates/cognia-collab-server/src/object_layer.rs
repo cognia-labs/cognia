@@ -63,6 +63,8 @@ const REAPER_BATCH: i64 = 500;
 const MAX_ABORT_ATTEMPTS: i32 = 8;
 const MAX_IDEMPOTENCY_KEY: usize = 200;
 const MAX_MEDIA_TYPE: usize = 255;
+/// The policy reason a reservation over its workspace's quota is refused with.
+pub const QUOTA_EXCEEDED: &str = "quota_exceeded";
 
 // ── Records ──────────────────────────────────────────────────────────────────
 
@@ -315,7 +317,17 @@ pub trait ObjectRecordStore: Send + Sync {
     /// without an object row (bytes written before the object layer had one).
     async fn release_keys(&self, org_id: &str, storage_keys: &[String]) -> Result<(), StoreError>;
 
-    async fn create_upload(&self, upload: ObjectUpload, max_open_per_person: i64) -> Result<UploadCreated, StoreError>;
+    /// Record a new upload, or return the one the caller's idempotency key
+    /// already names. Refuses `too_many_uploads` past the person's limit
+    /// and, given a quota, `quota_exceeded` when the workspace's stored and
+    /// reserved bytes plus this upload would pass it; both checks hold under
+    /// concurrent reservations.
+    async fn create_upload(
+        &self,
+        upload: ObjectUpload,
+        max_open_per_person: i64,
+        quota_bytes: Option<i64>,
+    ) -> Result<UploadCreated, StoreError>;
     async fn upload(&self, org_id: &str, upload_id: &str) -> Result<Option<ObjectUpload>, StoreError>;
     async fn upload_by_idempotency_key(
         &self,
@@ -414,6 +426,18 @@ pub(crate) mod memory {
                 last_error: None,
             },
         );
+    }
+
+    pub(crate) fn usage(
+        tables: &MemoryObjectTables,
+        org_id: &str,
+        workspace_id: &str,
+    ) -> WorkspaceUsage {
+        tables
+            .usage
+            .get(&(org_id.to_owned(), workspace_id.to_owned()))
+            .copied()
+            .unwrap_or_default()
     }
 
     fn usage_mut<'a>(tables: &'a mut MemoryObjectTables, org_id: &str, workspace_id: &str) -> &'a mut WorkspaceUsage {
@@ -598,7 +622,12 @@ impl ObjectRecordStore for InMemoryObjectRecords {
         Ok(())
     }
 
-    async fn create_upload(&self, upload: ObjectUpload, max_open_per_person: i64) -> Result<UploadCreated, StoreError> {
+    async fn create_upload(
+        &self,
+        upload: ObjectUpload,
+        max_open_per_person: i64,
+        quota_bytes: Option<i64>,
+    ) -> Result<UploadCreated, StoreError> {
         let mut tables = self.tables.write();
         let objects = &mut tables.objects;
         if let Some(existing) = objects.uploads.values().find(|existing| {
@@ -619,6 +648,15 @@ impl ObjectRecordStore for InMemoryObjectRecords {
             .count() as i64;
         if open >= max_open_per_person {
             return Err(StoreError::Policy("too_many_uploads".into()));
+        }
+        if let Some(quota) = quota_bytes {
+            let used = objects
+                .usage
+                .get(&(upload.org_id.clone(), upload.workspace_id.clone()))
+                .map_or(0, |usage| usage.byte_count + usage.reserved_bytes);
+            if used + upload.byte_length > quota {
+                return Err(StoreError::Policy(QUOTA_EXCEEDED.into()));
+            }
         }
         let status = upload.status;
         let mut row = upload.clone();
@@ -1089,7 +1127,12 @@ impl ObjectRecordStore for PgStore {
         Ok(())
     }
 
-    async fn create_upload(&self, upload: ObjectUpload, max_open_per_person: i64) -> Result<UploadCreated, StoreError> {
+    async fn create_upload(
+        &self,
+        upload: ObjectUpload,
+        max_open_per_person: i64,
+        quota_bytes: Option<i64>,
+    ) -> Result<UploadCreated, StoreError> {
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, &upload.org_id).await?;
         // One person's reservations serialize on their own lock, so the
@@ -1124,6 +1167,29 @@ impl ObjectRecordStore for PgStore {
             .get(0);
         if open >= max_open_per_person {
             return Err(StoreError::Policy("too_many_uploads".into()));
+        }
+        if let Some(quota) = quota_bytes {
+            // Reservations against one workspace's quota serialize here, so
+            // two concurrent uploads cannot both fit into the same room.
+            // Always taken after the person's lock.
+            tx.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended('cognia.object_quota:' || $1 || ':' || $2, 0))",
+                &[&upload.org_id, &upload.workspace_id],
+            )
+            .await
+            .map_err(db)?;
+            let used: i64 = tx
+                .query_one(
+                    "SELECT coalesce((SELECT byte_count + reserved_bytes FROM workspace_object_usage \
+                     WHERE org_id = $1 AND workspace_id = $2), 0)::bigint",
+                    &[&upload.org_id, &upload.workspace_id],
+                )
+                .await
+                .map_err(db)?
+                .get(0);
+            if used + upload.byte_length > quota {
+                return Err(StoreError::Policy(QUOTA_EXCEEDED.into()));
+            }
         }
         let row = tx
             .query_one(
@@ -1624,6 +1690,10 @@ pub struct Reservation {
     pub byte_length: i64,
     pub sha256: String,
     pub media_type: String,
+    /// Refuse the reservation when the workspace's stored and reserved bytes
+    /// plus this one would pass this many (team files' quota). `None` checks
+    /// no quota.
+    pub quota_bytes: Option<i64>,
 }
 
 /// A `Range` header that names no byte of the object (HTTP 416).
@@ -1902,6 +1972,7 @@ impl ObjectLayer {
         {
             return same_or_conflict(existing);
         }
+        let quota_bytes = reservation.quota_bytes;
         let id = new_id("upl_");
         let object_id = new_id("obj_");
         let storage_key = Self::storage_key(&reservation.org_id, &reservation.workspace_id, reservation.purpose, &object_id);
@@ -1925,7 +1996,11 @@ impl ObjectLayer {
             created_at: now,
             updated_at: now,
         };
-        match self.records.create_upload(upload, self.limits.max_open_uploads_per_person).await {
+        match self
+            .records
+            .create_upload(upload, self.limits.max_open_uploads_per_person, quota_bytes)
+            .await
+        {
             Ok(UploadCreated::Created(upload)) => Ok(upload),
             Ok(UploadCreated::Existing(existing)) => {
                 let _ = self.storage.abort_parts(&storage_key, &storage_upload_id).await;
@@ -2272,6 +2347,7 @@ mod tests {
             byte_length: body.len() as i64,
             sha256: sha(body),
             media_type: "application/octet-stream".into(),
+            quota_bytes: None,
         }
     }
 
@@ -2406,6 +2482,53 @@ mod tests {
                 "{name}: an upload aborted on the spot leaves nothing for the reaper"
             );
             layer.reserve(reservation("third", &body), 16).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_quota_counts_stored_and_reserved_bytes_and_refunds_an_abort() {
+        for (name, layer, _records, _guard) in layers() {
+            let quota = |key: &str, body: &[u8], quota: i64| Reservation {
+                quota_bytes: Some(quota),
+                ..reservation(key, body)
+            };
+            let first = layer
+                .reserve(quota("q1", &content(60, 1), 100), 10)
+                .await
+                .unwrap();
+            // 60 reserved: 41 more would pass 100, 40 fits exactly.
+            let over = layer.reserve(quota("q2", &content(41, 2), 100), 11).await;
+            assert!(
+                matches!(over, Err(ObjectError::Store(StoreError::Policy(reason))) if reason == QUOTA_EXCEEDED),
+                "{name}"
+            );
+            let fits = layer
+                .reserve(quota("q3", &content(40, 3), 100), 12)
+                .await
+                .unwrap();
+            layer.abort(ORG, &fits.id, 13).await.unwrap();
+            // The abort gave its 40 back; a stored object keeps counting.
+            layer
+                .put_part(ORG, &first.id, 1, &sha(&content(60, 1)), content(60, 1), 14)
+                .await
+                .unwrap();
+            layer.complete(ORG, &first.id, 15).await.unwrap();
+            assert!(
+                layer
+                    .reserve(quota("q4", &content(41, 4), 100), 16)
+                    .await
+                    .is_err(),
+                "{name}"
+            );
+            layer
+                .reserve(quota("q5", &content(40, 5), 100), 17)
+                .await
+                .unwrap();
+            // Without a quota nothing is checked.
+            layer
+                .reserve(reservation("q6", &content(500, 6)), 18)
+                .await
+                .unwrap();
         }
     }
 

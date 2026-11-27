@@ -12,6 +12,8 @@ use cognia_collab_server::logto_management::{
 };
 use cognia_collab_server::store::{PgConnectOptions, Store};
 use cognia_collab_server::rollout::{FeatureKey, FeaturePolicy, validate_document};
+use cognia_collab_server::team_files_api::TeamFilesConfig;
+use cognia_collab_server::team_files_store::spawn_sweeper;
 use cognia_collab_server::{router, AppState, PgStore};
 use cognia_tenant_auth::grant::GrantSigner;
 use cognia_tenant_auth::oidc::{OidcAuthenticator, OidcConfig};
@@ -103,6 +105,19 @@ struct Args {
     /// Rollout gate for server-authoritative Canvas documents.
     #[arg(long, env = "COLLAB_CANVAS_ENABLED", default_value_t = false)]
     canvas_enabled: bool,
+    /// Rollout gate for team files (ADR-0262).
+    #[arg(long, env = "COLLAB_TEAM_FILES_ENABLED", default_value_t = false)]
+    team_files_enabled: bool,
+    /// The largest team file; at most `COLLAB_OBJECT_MAX_BYTES`. An org's
+    /// file-sharing policy may set a lower cap.
+    #[arg(long, env = "COLLAB_TEAM_FILE_MAX_BYTES", default_value_t = DEFAULT_MAX_OBJECT_BYTES)]
+    team_file_max_bytes: i64,
+    /// Each workspace's team-files quota until a Maintainer sets one.
+    #[arg(long, env = "COLLAB_TEAM_FILES_DEFAULT_QUOTA_BYTES", default_value_t = cognia_collab_server::team_files::DEFAULT_QUOTA_BYTES)]
+    team_files_default_quota_bytes: i64,
+    /// The highest quota a Maintainer may set.
+    #[arg(long, env = "COLLAB_TEAM_FILES_MAX_QUOTA_BYTES", default_value_t = cognia_collab_server::team_files::DEFAULT_MAX_QUOTA_BYTES)]
+    team_files_max_quota_bytes: i64,
     /// The per-organisation change feed (ADR-0206). On by default: it makes
     /// existing reads fresher and grants nothing new.
     #[arg(long, env = "COLLAB_FEED_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
@@ -358,6 +373,15 @@ async fn main() -> anyhow::Result<()> {
             args.object_max_bytes
         );
     }
+    let team_files = TeamFilesConfig {
+        enabled: args.team_files_enabled,
+        max_file_bytes: args.team_file_max_bytes,
+        default_quota_bytes: args.team_files_default_quota_bytes,
+        max_quota_bytes: args.team_files_max_quota_bytes,
+    };
+    if let Some(reason) = team_files.validate(args.object_max_bytes) {
+        anyhow::bail!(reason);
+    }
     let objects = Arc::new(ObjectLayer::new(
         Arc::new(ObjectStorage::from_settings(&object_store)?),
         store.clone(),
@@ -404,6 +428,8 @@ async fn main() -> anyhow::Result<()> {
         .with_notification_store(store.clone())
         .with_file_sharing_store(store.clone())
         .with_session_files_store(store.clone())
+        .with_team_file_store(store.clone())
+        .with_team_files(team_files)
         .with_chat_store(store)
         .with_objects(objects.clone())
         .with_attachment_max_bytes(args.attachment_max_bytes)
@@ -419,6 +445,10 @@ async fn main() -> anyhow::Result<()> {
     let _retention = cognia_collab_server::standing::spawn_retention(state.clone());
     // ADR-0262 §4: abandoned uploads, orphans and expired bytes go.
     let _reaper = spawn_reaper(objects, state.now.clone());
+    // ADR-0262 §2: versions past retention and month-old trash go.
+    let _team_files_sweeper = team_files
+        .enabled
+        .then(|| spawn_sweeper(state.team_file_store.clone(), state.now.clone()));
     let (allowed_origins, rejected_origins) =
         cognia_collab_server::cors::parse_allowed_origins(args.allowed_origins.as_deref());
     for rejected in &rejected_origins {

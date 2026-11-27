@@ -4,7 +4,8 @@
     "shared-chat-execution": "Shared agent runs",
     "canvas-collaboration": "Canvas collaboration",
     "org-governance": "Organization management",
-    "environment-binding": "Workspace environments"
+    "environment-binding": "Workspace environments",
+    "team-files": "Team files"
   },
   "state": {
     "available": "Available",

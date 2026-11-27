@@ -4,7 +4,8 @@
     "shared-chat-execution": "共享智能体运行",
     "canvas-collaboration": "画布协作",
     "org-governance": "组织管理",
-    "environment-binding": "工作区环境"
+    "environment-binding": "工作区环境",
+    "team-files": "团队文件"
   },
   "state": {
     "available": "可用",

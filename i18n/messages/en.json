@@ -13415,7 +13415,8 @@
       "environment-binding": "Workspace environments",
       "org-governance": "Organization management",
       "shared-chat": "Shared conversations",
-      "shared-chat-execution": "Shared agent runs"
+      "shared-chat-execution": "Shared agent runs",
+      "team-files": "Team files"
     },
     "reason": {
       "client_contract_unsupported": "This app is too old for it. Update Cognia to use it.",

@@ -1,0 +1,942 @@
+//! Team files (ADR-0262 §2–§3, plan S3): paths with immutable versions that a
+//! workspace keeps on the collaboration server.
+//!
+//! # Paths and folders
+//!
+//! Only file paths are stored. A folder is the prefix of a live path, so there
+//! are no empty folders, and moving a folder rewrites every path under it in
+//! one transaction ([`crate::team_files_store::TeamFileStore::move_folder`]).
+//!
+//! A path is NFC, `/`-separated, with no empty, `.` or `..` segment, no
+//! control character and no backslash (which Windows would read as a
+//! separator), at most [`MAX_SEGMENT_BYTES`] per segment, [`MAX_PATH_BYTES`]
+//! in all and [`MAX_DEPTH`] segments deep. Paths are unique without regard to
+//! case, because Windows and macOS fold case: [`TeamPath::key`] is the
+//! lowercase form two live entries may not share, and [`TeamPath::path`]
+//! keeps the case the uploader gave. A new path under an existing folder
+//! takes that folder's case, so a folder never shows two spellings.
+//!
+//! A file and a folder may not share a path either: `reports` cannot be a
+//! file while `reports/q1.pdf` exists.
+//!
+//! # Versions, preconditions and conflicts
+//!
+//! Every write states what it was based on ([`Precondition`]): the version it
+//! read, that the path must not exist yet, or `force`. Metadata writes (move,
+//! trash) name the entry revision they read. A write whose base is stale is a
+//! conflict carrying the current entry; nothing is merged or renamed
+//! automatically. Restoring onto an occupied path is a conflict naming the
+//! occupant; the caller may restore to another path.
+//!
+//! # Who may do what
+//!
+//! Viewers read; Members upload, move, trash and restore; Maintainers purge,
+//! empty the trash and set quota and retention. An access token
+//! ([`TeamFileToken`]) is a principal of its own, bounded by its scope and by
+//! its issuer's current role, and never Manage.
+
+use std::collections::HashSet;
+
+use cognia_tenant_auth::{membership::EffectiveWorkspaceAccess, WorkspaceCapability};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use unicode_normalization::UnicodeNormalization;
+
+/// The longest path, in UTF-8 bytes.
+pub const MAX_PATH_BYTES: usize = 1024;
+/// The longest segment, in UTF-8 bytes (what most file systems allow).
+pub const MAX_SEGMENT_BYTES: usize = 255;
+/// The most segments one path may have.
+pub const MAX_DEPTH: usize = 32;
+/// A trashed entry is purged this long after it was trashed (ADR-0262 §2).
+pub const TRASH_RETENTION_MS: i64 = 30 * DAY_MS;
+/// Versions kept per entry unless the workspace chose otherwise.
+pub const DEFAULT_RETENTION_VERSIONS: i64 = 20;
+pub const MAX_RETENTION_VERSIONS: i64 = 10_000;
+pub const MAX_RETENTION_DAYS: i64 = 36_500;
+/// Each workspace's quota unless a Maintainer set one (ADR-0262 §6).
+pub const DEFAULT_QUOTA_BYTES: i64 = 50 * GIB;
+/// The highest quota a Maintainer may set unless the deployment says otherwise.
+pub const DEFAULT_MAX_QUOTA_BYTES: i64 = 1024 * GIB;
+/// An access token lives this long unless its issuer asks for less.
+pub const DEFAULT_TOKEN_TTL_MS: i64 = 90 * DAY_MS;
+/// No access token lives longer than a year.
+pub const MAX_TOKEN_TTL_MS: i64 = 365 * DAY_MS;
+/// Nor shorter than an hour.
+pub const MIN_TOKEN_TTL_MS: i64 = 60 * 60 * 1000;
+/// A token's last use is written at most this often.
+pub const TOKEN_TOUCH_INTERVAL_MS: i64 = 5 * 60 * 1000;
+/// Every access token starts with this, so a bearer is told apart from a grant.
+pub const TOKEN_PREFIX: &str = "cgtf_";
+pub const MAX_TOKEN_NAME_CHARS: usize = 100;
+pub const DEFAULT_LIST_LIMIT: usize = 200;
+pub const MAX_LIST_LIMIT: usize = 1000;
+/// The longest source id (Host, session, run) an upload may carry.
+pub const MAX_SOURCE_ID_CHARS: usize = 200;
+
+pub const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+const GIB: i64 = 1024 * 1024 * 1024;
+
+// ── Paths ────────────────────────────────────────────────────────────────────
+
+/// A validated path: what is shown, and what uniqueness is decided on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamPath {
+    /// NFC, in the case the uploader gave (or its folders' existing case).
+    pub path: String,
+    /// The lowercase form of [`path`](Self::path).
+    pub key: String,
+}
+
+impl TeamPath {
+    pub fn depth(&self) -> usize {
+        self.path.split('/').count()
+    }
+
+    /// The last segment.
+    pub fn name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or(&self.path)
+    }
+
+    /// Keys of every folder above this path, outermost first.
+    pub fn ancestor_keys(&self) -> Vec<String> {
+        ancestor_keys(&self.key)
+    }
+
+    /// This path with its first `levels` segments spelled as in `existing`,
+    /// a path that shares them case-insensitively.
+    pub fn with_folder_case(&self, existing: &str, levels: usize) -> TeamPath {
+        let mut segments: Vec<&str> = self.path.split('/').collect();
+        let spelled: Vec<&str> = existing.split('/').collect();
+        for (index, segment) in segments
+            .iter_mut()
+            .enumerate()
+            .take(levels.min(spelled.len()))
+        {
+            *segment = spelled[index];
+        }
+        let path = segments.join("/");
+        TeamPath {
+            key: path_key(&path),
+            path,
+        }
+    }
+
+    /// `prefix`'s descendant `self` moved under `target`.
+    pub fn rebased(&self, prefix: &TeamPath, target: &TeamPath) -> Result<TeamPath, PathError> {
+        let rest = self
+            .path
+            .split('/')
+            .skip(prefix.depth())
+            .collect::<Vec<_>>()
+            .join("/");
+        normalize_path(&format!("{}/{rest}", target.path))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PathError {
+    #[error("the path is empty")]
+    Empty,
+    #[error("the path has an empty segment")]
+    EmptySegment,
+    #[error("the path has a `.` or `..` segment")]
+    DotSegment,
+    #[error("the path has a control character")]
+    ControlCharacter,
+    #[error("the path has a backslash")]
+    Backslash,
+    #[error("a segment is longer than {MAX_SEGMENT_BYTES} bytes")]
+    SegmentTooLong,
+    #[error("the path is longer than {MAX_PATH_BYTES} bytes")]
+    TooLong,
+    #[error("the path is deeper than {MAX_DEPTH} segments")]
+    TooDeep,
+}
+
+/// The lowercase form uniqueness is decided on.
+pub fn path_key(path: &str) -> String {
+    path.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// Validate and normalize a file or folder path. Leading and trailing `/` are
+/// dropped; anything else wrong is refused rather than repaired.
+pub fn normalize_path(raw: &str) -> Result<TeamPath, PathError> {
+    let path: String = raw.trim_matches('/').nfc().collect();
+    if path.is_empty() {
+        return Err(PathError::Empty);
+    }
+    if path.len() > MAX_PATH_BYTES {
+        return Err(PathError::TooLong);
+    }
+    let mut depth = 0;
+    for segment in path.split('/') {
+        depth += 1;
+        if segment.is_empty() {
+            return Err(PathError::EmptySegment);
+        }
+        if segment == "." || segment == ".." {
+            return Err(PathError::DotSegment);
+        }
+        if segment.len() > MAX_SEGMENT_BYTES {
+            return Err(PathError::SegmentTooLong);
+        }
+        if segment.chars().any(char::is_control) {
+            return Err(PathError::ControlCharacter);
+        }
+        if segment.contains('\\') {
+            return Err(PathError::Backslash);
+        }
+    }
+    if depth > MAX_DEPTH {
+        return Err(PathError::TooDeep);
+    }
+    Ok(TeamPath {
+        key: path_key(&path),
+        path,
+    })
+}
+
+/// A listing prefix: `None` for the root (empty, or only slashes).
+pub fn normalize_prefix(raw: &str) -> Result<Option<TeamPath>, PathError> {
+    if raw.trim_matches('/').is_empty() {
+        return Ok(None);
+    }
+    normalize_path(raw).map(Some)
+}
+
+/// Keys of every folder above `key`, outermost first.
+pub fn ancestor_keys(key: &str) -> Vec<String> {
+    let segments: Vec<&str> = key.split('/').collect();
+    (1..segments.len())
+        .map(|depth| segments[..depth].join("/"))
+        .collect()
+}
+
+/// Whether `key` lies strictly inside the folder `folder_key`.
+pub fn is_inside(key: &str, folder_key: &str) -> bool {
+    key.len() > folder_key.len() + 1
+        && key.starts_with(folder_key)
+        && key.as_bytes()[folder_key.len()] == b'/'
+}
+
+/// `prefix` escaped for a `LIKE` pattern (backslash is the escape; paths
+/// never contain one).
+pub fn like_prefix(folder_key: &str) -> String {
+    let mut pattern = String::with_capacity(folder_key.len() + 2);
+    for character in folder_key.chars() {
+        if matches!(character, '%' | '_') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    pattern.push_str("/%");
+    pattern
+}
+
+// ── Records ──────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UploadMethod {
+    Person,
+    /// Uploaded by an agent tool (ADR-0262 §8); the *AI generated* view.
+    Agent,
+    /// Uploaded with an access token.
+    Token,
+}
+
+impl UploadMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Person => "person",
+            Self::Agent => "agent",
+            Self::Token => "token",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "person" => Some(Self::Person),
+            "agent" => Some(Self::Agent),
+            "token" => Some(Self::Token),
+            _ => None,
+        }
+    }
+}
+
+/// One immutable version of an entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamFileVersion {
+    pub id: String,
+    pub entry_id: String,
+    /// The entry revision this version made; newer versions have higher ones.
+    pub entry_revision: i64,
+    #[serde(skip_serializing)]
+    pub org_id: String,
+    #[serde(skip_serializing)]
+    pub workspace_id: String,
+    #[serde(skip_serializing)]
+    pub object_id: String,
+    pub byte_length: i64,
+    pub sha256: String,
+    pub media_type: String,
+    pub uploaded_by_user_id: Option<String>,
+    pub upload_method: UploadMethod,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_host_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub promoted_from_version_id: Option<String>,
+    pub created_at: i64,
+}
+
+/// One path and its current version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamFileEntry {
+    pub id: String,
+    #[serde(skip_serializing)]
+    pub org_id: String,
+    pub workspace_id: String,
+    pub path: String,
+    #[serde(skip_serializing)]
+    pub path_key: String,
+    pub name: String,
+    pub revision: i64,
+    pub trashed_at: Option<i64>,
+    pub trashed_by_user_id: Option<String>,
+    pub created_by_user_id: Option<String>,
+    pub updated_by_user_id: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub current_version: TeamFileVersion,
+}
+
+/// A version and the holders keeping it from retention.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamFileVersionWithPins {
+    #[serde(flatten)]
+    pub version: TeamFileVersion,
+    pub current: bool,
+    pub pins: Vec<TeamFilePin>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PinHolderKind {
+    /// A run that takes the version as an input (ADR-0262 §9).
+    Run,
+}
+
+impl PinHolderKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Run => "run",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "run" => Some(Self::Run),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamFilePin {
+    pub version_id: String,
+    pub holder_kind: PinHolderKind,
+    pub holder_id: String,
+    pub created_by_user_id: Option<String>,
+    pub created_at: i64,
+}
+
+/// One line of a listing: a file, or a folder derived from the paths below it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TeamFileListItem {
+    File(Box<TeamFileEntry>),
+    #[serde(rename_all = "camelCase")]
+    Folder {
+        name: String,
+        path: String,
+    },
+}
+
+impl TeamFileListItem {
+    /// What a listing is ordered and paged by.
+    pub fn sort_key(&self) -> String {
+        match self {
+            Self::File(entry) => entry.path_key.clone(),
+            Self::Folder { path, .. } => path_key(path),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamFileListPage {
+    pub items: Vec<TeamFileListItem>,
+    /// Pass back as `cursor` for the next page; absent on the last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// ADR-0223's views inside the team-files location, decided on each entry's
+/// current version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamFileView {
+    #[default]
+    All,
+    /// I uploaded it (myself or with my token), not an agent.
+    Mine,
+    /// Someone else uploaded it, not an agent (*Shared with me*).
+    Others,
+    /// An agent tool uploaded it (*AI generated*).
+    Agent,
+}
+
+impl TeamFileView {
+    pub fn matches(self, version: &TeamFileVersion, user_id: &str) -> bool {
+        let agent = version.upload_method == UploadMethod::Agent;
+        let mine = version.uploaded_by_user_id.as_deref() == Some(user_id);
+        match self {
+            Self::All => true,
+            Self::Mine => mine && !agent,
+            Self::Others => !mine && !agent,
+            Self::Agent => agent,
+        }
+    }
+}
+
+/// What an upload or a promote is based on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Precondition {
+    /// The path must not hold a live entry yet.
+    MustNotExist,
+    /// The live entry's current version must be this one.
+    BaseVersion(String),
+    /// Whatever is there, write over it (`--force`, *Save as new version*).
+    Force,
+}
+
+impl Precondition {
+    /// From the three request fields; exactly one must be given.
+    pub fn from_fields(
+        base_version_id: Option<String>,
+        must_not_exist: bool,
+        force: bool,
+    ) -> Result<Self, String> {
+        match (base_version_id, must_not_exist, force) {
+            (Some(base), false, false) if !base.trim().is_empty() => Ok(Self::BaseVersion(base)),
+            (None, true, false) => Ok(Self::MustNotExist),
+            (None, false, true) => Ok(Self::Force),
+            (None, false, false) => {
+                Err("state the base: baseVersionId, mustNotExist or force".into())
+            }
+            _ => Err("give only one of baseVersionId, mustNotExist and force".into()),
+        }
+    }
+}
+
+/// Why a write conflicted, as the `reason` of a 409.
+pub mod conflict {
+    /// The entry's current version is not the base the write named.
+    pub const VERSION_MISMATCH: &str = "version_mismatch";
+    /// The entry's revision is not the one the write read.
+    pub const REVISION_MISMATCH: &str = "revision_mismatch";
+    /// `mustNotExist`, but the path holds a live entry.
+    pub const EXISTS: &str = "exists";
+    /// A base version was named, but the path holds no live entry.
+    pub const MISSING: &str = "missing";
+    /// The target path holds another live entry.
+    pub const PATH_OCCUPIED: &str = "path_occupied";
+    /// The target is a folder of live files, or lies under a live file.
+    pub const FOLDER_CLASH: &str = "folder_clash";
+    /// A folder cannot move into itself.
+    pub const INTO_ITSELF: &str = "into_itself";
+    /// A run input still names a version of it.
+    pub const PINNED: &str = "pinned";
+    /// The idempotency key already names a different upload.
+    pub const UPLOAD_MISMATCH: &str = "upload_mismatch";
+}
+
+/// The 409 body carried by [`crate::store::StoreError::Conflict`].
+pub fn conflict_body(reason: &str, current: Option<&TeamFileEntry>) -> serde_json::Value {
+    match current {
+        Some(entry) => serde_json::json!({ "reason": reason, "current": entry }),
+        None => serde_json::json!({ "reason": reason }),
+    }
+}
+
+/// Whether a live entry at `existing` blocks writing `incoming`, and why.
+/// The same path is the caller's to decide (a new version, or a conflict).
+pub fn clash(existing_key: &str, incoming_key: &str) -> Option<&'static str> {
+    if is_inside(existing_key, incoming_key) || is_inside(incoming_key, existing_key) {
+        Some(conflict::FOLDER_CLASH)
+    } else {
+        None
+    }
+}
+
+// ── Retention ────────────────────────────────────────────────────────────────
+
+/// How long a workspace keeps old versions (ADR-0262 §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Retention {
+    /// The newest N versions of each entry.
+    Versions(i64),
+    /// Versions younger than N days.
+    Days(i64),
+    All,
+}
+
+impl Default for Retention {
+    fn default() -> Self {
+        Self::Versions(DEFAULT_RETENTION_VERSIONS)
+    }
+}
+
+impl Retention {
+    pub fn mode(self) -> &'static str {
+        match self {
+            Self::Versions(_) => "versions",
+            Self::Days(_) => "days",
+            Self::All => "all",
+        }
+    }
+
+    pub fn value(self) -> Option<i64> {
+        match self {
+            Self::Versions(value) | Self::Days(value) => Some(value),
+            Self::All => None,
+        }
+    }
+
+    pub fn parse(mode: &str, value: Option<i64>) -> Result<Self, String> {
+        match (mode, value) {
+            ("versions", Some(value)) if (1..=MAX_RETENTION_VERSIONS).contains(&value) => {
+                Ok(Self::Versions(value))
+            }
+            ("versions", _) => Err(format!(
+                "retentionValue must be 1..={MAX_RETENTION_VERSIONS} versions"
+            )),
+            ("days", Some(value)) if (1..=MAX_RETENTION_DAYS).contains(&value) => {
+                Ok(Self::Days(value))
+            }
+            ("days", _) => Err(format!(
+                "retentionValue must be 1..={MAX_RETENTION_DAYS} days"
+            )),
+            ("all", None) => Ok(Self::All),
+            ("all", Some(_)) => Err("retentionMode all takes no retentionValue".into()),
+            _ => Err("retentionMode must be versions, days or all".into()),
+        }
+    }
+}
+
+/// The versions of one entry retention may delete. `versions` are newest
+/// first. Never the current version, never a pinned one.
+pub fn prunable(
+    versions: &[(String, i64)],
+    current_version_id: &str,
+    pinned: &HashSet<String>,
+    retention: Retention,
+    now: i64,
+) -> Vec<String> {
+    versions
+        .iter()
+        .enumerate()
+        .filter(|(rank, (id, created_at))| {
+            let expired = match retention {
+                Retention::Versions(keep) => (*rank as i64) >= keep,
+                Retention::Days(days) => *created_at < now - days * DAY_MS,
+                Retention::All => false,
+            };
+            expired && id != current_version_id && !pinned.contains(id)
+        })
+        .map(|(_, (id, _))| id.clone())
+        .collect()
+}
+
+/// A workspace's team-file settings as stored. Absent until a Maintainer
+/// first saves; then [`TeamFileSettingsRow::unset`] applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamFileSettingsRow {
+    pub quota_bytes: Option<i64>,
+    pub retention: Retention,
+    pub revision: i64,
+    pub updated_by_user_id: Option<String>,
+    pub updated_at: Option<i64>,
+}
+
+impl TeamFileSettingsRow {
+    pub fn unset() -> Self {
+        Self {
+            quota_bytes: None,
+            retention: Retention::default(),
+            revision: 0,
+            updated_by_user_id: None,
+            updated_at: None,
+        }
+    }
+}
+
+// ── Access tokens ────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenScope {
+    Read,
+    ReadWrite,
+}
+
+impl TokenScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::ReadWrite => "read_write",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "read" => Some(Self::Read),
+            "read_write" => Some(Self::ReadWrite),
+            _ => None,
+        }
+    }
+
+    fn capability(self) -> WorkspaceCapability {
+        match self {
+            Self::Read => WorkspaceCapability::Read,
+            Self::ReadWrite => WorkspaceCapability::Write,
+        }
+    }
+
+    /// Whether someone with `issuer` access may issue a token of this scope:
+    /// never wider than their own role.
+    pub fn issuable_by(self, issuer: &EffectiveWorkspaceAccess) -> bool {
+        issuer.allows(self.capability())
+    }
+
+    /// What a token of this scope may do today, given its issuer's current
+    /// access: the narrower of the two, never Manage. `None` when the issuer
+    /// no longer reaches the workspace.
+    pub fn effective(
+        self,
+        issuer: Option<&EffectiveWorkspaceAccess>,
+    ) -> Option<WorkspaceCapability> {
+        let issuer = issuer?;
+        let issuer_capability = if issuer.allows(WorkspaceCapability::Write) {
+            WorkspaceCapability::Write
+        } else if issuer.allows(WorkspaceCapability::Read) {
+            WorkspaceCapability::Read
+        } else {
+            return None;
+        };
+        Some(match (self.capability(), issuer_capability) {
+            (WorkspaceCapability::Write, WorkspaceCapability::Write) => WorkspaceCapability::Write,
+            _ => WorkspaceCapability::Read,
+        })
+    }
+}
+
+/// An access token as served. The secret is shown once, at issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamFileToken {
+    pub id: String,
+    #[serde(skip_serializing)]
+    pub org_id: String,
+    pub workspace_id: String,
+    pub issued_by_user_id: String,
+    pub name: String,
+    pub scope: TokenScope,
+    #[serde(skip_serializing)]
+    pub token_hash: String,
+    pub expires_at: i64,
+    pub revoked_at: Option<i64>,
+    pub revoked_by_user_id: Option<String>,
+    pub last_used_at: Option<i64>,
+    pub created_at: i64,
+}
+
+impl TeamFileToken {
+    pub fn usable(&self, now: i64) -> bool {
+        self.revoked_at.is_none() && self.expires_at > now
+    }
+}
+
+/// A fresh secret, and the hash that is stored.
+pub fn generate_token() -> (String, String) {
+    use base64::Engine as _;
+    let mut bytes = [0u8; 32];
+    rand::fill(&mut bytes);
+    let secret = format!(
+        "{TOKEN_PREFIX}{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    );
+    let hash = token_hash(&secret);
+    (secret, hash)
+}
+
+pub fn token_hash(secret: &str) -> String {
+    hex::encode(Sha256::digest(secret.as_bytes()))
+}
+
+pub fn is_token(bearer: &str) -> bool {
+    bearer.starts_with(TOKEN_PREFIX)
+}
+
+/// The id prefixes of team-file rows.
+pub fn new_id(prefix: &str) -> String {
+    format!("{prefix}{}", uuid::Uuid::new_v4().simple())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cognia_tenant_auth::{membership::resolve_workspace_access, OrgRole, WorkspaceRole};
+
+    #[test]
+    fn paths_are_trimmed_nfc_and_keyed_by_lowercase() {
+        let path = normalize_path("/Reports/Q1/Summary.PDF/").unwrap();
+        assert_eq!(path.path, "Reports/Q1/Summary.PDF");
+        assert_eq!(path.key, "reports/q1/summary.pdf");
+        assert_eq!(path.depth(), 3);
+        assert_eq!(path.name(), "Summary.PDF");
+        // "é" as e + combining acute and as one code point name one file.
+        let decomposed = normalize_path("cafe\u{301}.txt").unwrap();
+        let composed = normalize_path("caf\u{e9}.txt").unwrap();
+        assert_eq!(decomposed, composed);
+        assert_eq!(decomposed.path, "caf\u{e9}.txt");
+        assert_eq!(normalize_path("ÄRGER.md").unwrap().key, "ärger.md");
+    }
+
+    #[test]
+    fn unsafe_paths_are_refused_not_repaired() {
+        assert_eq!(normalize_path(""), Err(PathError::Empty));
+        assert_eq!(normalize_path("///"), Err(PathError::Empty));
+        assert_eq!(normalize_path("a//b"), Err(PathError::EmptySegment));
+        assert_eq!(normalize_path("a/../b"), Err(PathError::DotSegment));
+        assert_eq!(normalize_path("./a"), Err(PathError::DotSegment));
+        assert_eq!(normalize_path("a/\u{0}b"), Err(PathError::ControlCharacter));
+        assert_eq!(normalize_path("a\u{7f}"), Err(PathError::ControlCharacter));
+        assert_eq!(normalize_path("a\u{85}"), Err(PathError::ControlCharacter));
+        assert_eq!(normalize_path("a\nb"), Err(PathError::ControlCharacter));
+        assert_eq!(normalize_path("a\\b"), Err(PathError::Backslash));
+        assert_eq!(
+            normalize_path(&"x".repeat(256)),
+            Err(PathError::SegmentTooLong)
+        );
+        assert!(normalize_path(&"x".repeat(255)).is_ok());
+        let long = vec!["x".repeat(200); 6].join("/");
+        assert_eq!(normalize_path(&long), Err(PathError::TooLong));
+        let deep = vec!["d"; 33].join("/");
+        assert_eq!(normalize_path(&deep), Err(PathError::TooDeep));
+        assert!(normalize_path(&vec!["d"; 32].join("/")).is_ok());
+        // Dots inside a name are fine.
+        assert!(normalize_path("a/..b/c.").is_ok());
+    }
+
+    #[test]
+    fn prefixes_folders_and_clashes() {
+        assert_eq!(normalize_prefix("").unwrap(), None);
+        assert_eq!(normalize_prefix("/").unwrap(), None);
+        assert_eq!(normalize_prefix("Docs/").unwrap().unwrap().key, "docs");
+        assert_eq!(
+            ancestor_keys("a/b/c.txt"),
+            vec!["a".to_owned(), "a/b".to_owned()]
+        );
+        assert!(ancestor_keys("c.txt").is_empty());
+        assert!(is_inside("a/b", "a"));
+        assert!(!is_inside("ab/c", "a"));
+        assert!(!is_inside("a", "a"));
+        assert_eq!(
+            clash("reports", "reports/q1.pdf"),
+            Some(conflict::FOLDER_CLASH)
+        );
+        assert_eq!(
+            clash("reports/q1.pdf", "reports"),
+            Some(conflict::FOLDER_CLASH)
+        );
+        assert_eq!(clash("reports.pdf", "reports/q1.pdf"), None);
+        assert_eq!(clash("a/b", "a/b"), None);
+        assert_eq!(like_prefix("50%_off"), "50\\%\\_off/%");
+    }
+
+    #[test]
+    fn folder_case_and_rebasing() {
+        let incoming = normalize_path("docs/Specs/a.md").unwrap();
+        let spelled = incoming.with_folder_case("Docs/specs/b.md", 2);
+        assert_eq!(spelled.path, "Docs/specs/a.md");
+        assert_eq!(spelled.key, incoming.key);
+        let shallow = incoming.with_folder_case("Docs/x.md", 1);
+        assert_eq!(shallow.path, "Docs/Specs/a.md");
+        let from = normalize_path("Docs").unwrap();
+        let to = normalize_path("Archive/2026").unwrap();
+        let moved = normalize_path("Docs/Specs/a.md")
+            .unwrap()
+            .rebased(&from, &to)
+            .unwrap();
+        assert_eq!(moved.path, "Archive/2026/Specs/a.md");
+        let too_deep = normalize_path(&vec!["d"; 31].join("/")).unwrap();
+        let file = normalize_path(&format!("{}/f", too_deep.path)).unwrap();
+        assert_eq!(
+            file.rebased(
+                &too_deep,
+                &normalize_path(&vec!["e"; 32].join("/")).unwrap()
+            ),
+            Err(PathError::TooDeep)
+        );
+    }
+
+    fn version(method: UploadMethod, user: &str) -> TeamFileVersion {
+        TeamFileVersion {
+            id: "v".into(),
+            entry_id: "e".into(),
+            entry_revision: 1,
+            org_id: "o".into(),
+            workspace_id: "w".into(),
+            object_id: "obj".into(),
+            byte_length: 1,
+            sha256: "0".repeat(64),
+            media_type: "text/plain".into(),
+            uploaded_by_user_id: Some(user.into()),
+            upload_method: method,
+            token_id: None,
+            source_host_id: None,
+            source_session_id: None,
+            source_run_id: None,
+            promoted_from_version_id: None,
+            created_at: 1,
+        }
+    }
+
+    #[test]
+    fn views_split_mine_others_and_agent() {
+        let mine = version(UploadMethod::Person, "me");
+        let token = version(UploadMethod::Token, "me");
+        let theirs = version(UploadMethod::Person, "them");
+        let agent = version(UploadMethod::Agent, "me");
+        for (view, expected) in [
+            (TeamFileView::All, [true, true, true, true]),
+            (TeamFileView::Mine, [true, true, false, false]),
+            (TeamFileView::Others, [false, false, true, false]),
+            (TeamFileView::Agent, [false, false, false, true]),
+        ] {
+            let got = [&mine, &token, &theirs, &agent].map(|v| view.matches(v, "me"));
+            assert_eq!(got, expected, "{view:?}");
+        }
+    }
+
+    #[test]
+    fn preconditions_take_exactly_one_base() {
+        assert_eq!(
+            Precondition::from_fields(Some("v1".into()), false, false),
+            Ok(Precondition::BaseVersion("v1".into()))
+        );
+        assert_eq!(
+            Precondition::from_fields(None, true, false),
+            Ok(Precondition::MustNotExist)
+        );
+        assert_eq!(
+            Precondition::from_fields(None, false, true),
+            Ok(Precondition::Force)
+        );
+        assert!(Precondition::from_fields(None, false, false).is_err());
+        assert!(Precondition::from_fields(Some("v1".into()), true, false).is_err());
+        assert!(Precondition::from_fields(Some(" ".into()), false, false).is_err());
+        assert!(Precondition::from_fields(None, true, true).is_err());
+    }
+
+    #[test]
+    fn retention_never_takes_the_current_or_a_pinned_version() {
+        let versions: Vec<(String, i64)> = (0..5)
+            .rev()
+            .map(|i| (format!("v{i}"), i * DAY_MS))
+            .collect();
+        // Newest first: v4 … v0.
+        let none = HashSet::new();
+        assert_eq!(
+            prunable(&versions, "v4", &none, Retention::Versions(2), 10 * DAY_MS),
+            vec!["v2", "v1", "v0"]
+        );
+        let pinned: HashSet<String> = ["v1".to_owned()].into();
+        assert_eq!(
+            prunable(
+                &versions,
+                "v4",
+                &pinned,
+                Retention::Versions(2),
+                10 * DAY_MS
+            ),
+            vec!["v2", "v0"]
+        );
+        // A promoted old version is current: it stays even past the count.
+        assert_eq!(
+            prunable(&versions, "v0", &none, Retention::Versions(1), 10 * DAY_MS),
+            vec!["v3", "v2", "v1"]
+        );
+        assert_eq!(
+            prunable(&versions, "v4", &none, Retention::Days(2), 4 * DAY_MS),
+            vec!["v1", "v0"]
+        );
+        assert!(prunable(&versions, "v4", &none, Retention::All, i64::MAX).is_empty());
+        assert_eq!(
+            Retention::parse("versions", Some(20)),
+            Ok(Retention::Versions(20))
+        );
+        assert!(Retention::parse("versions", None).is_err());
+        assert!(Retention::parse("days", Some(0)).is_err());
+        assert_eq!(Retention::parse("all", None), Ok(Retention::All));
+        assert!(Retention::parse("all", Some(1)).is_err());
+        assert!(Retention::parse("forever", None).is_err());
+    }
+
+    #[test]
+    fn tokens_are_capped_by_scope_and_by_the_issuers_current_role() {
+        let viewer = resolve_workspace_access(None, Some(WorkspaceRole::Viewer)).unwrap();
+        let member = resolve_workspace_access(None, Some(WorkspaceRole::Member)).unwrap();
+        let admin = resolve_workspace_access(Some(OrgRole::Admin), None).unwrap();
+        assert!(TokenScope::Read.issuable_by(&viewer));
+        assert!(!TokenScope::ReadWrite.issuable_by(&viewer));
+        assert!(TokenScope::ReadWrite.issuable_by(&member));
+        assert_eq!(
+            TokenScope::ReadWrite.effective(Some(&admin)),
+            Some(WorkspaceCapability::Write)
+        );
+        assert_eq!(
+            TokenScope::ReadWrite.effective(Some(&member)),
+            Some(WorkspaceCapability::Write)
+        );
+        // Demoted to Viewer: the read-write token now only reads.
+        assert_eq!(
+            TokenScope::ReadWrite.effective(Some(&viewer)),
+            Some(WorkspaceCapability::Read)
+        );
+        assert_eq!(
+            TokenScope::Read.effective(Some(&admin)),
+            Some(WorkspaceCapability::Read)
+        );
+        // Gone from the workspace: the token is dead.
+        assert_eq!(TokenScope::Read.effective(None), None);
+        let (secret, hash) = generate_token();
+        assert!(is_token(&secret));
+        assert_eq!(secret.len(), TOKEN_PREFIX.len() + 43);
+        assert_eq!(token_hash(&secret), hash);
+        assert_ne!(generate_token().0, secret);
+    }
+}

@@ -13415,7 +13415,8 @@
       "environment-binding": "工作区环境",
       "org-governance": "组织管理",
       "shared-chat": "共享对话",
-      "shared-chat-execution": "共享智能体运行"
+      "shared-chat-execution": "共享智能体运行",
+      "team-files": "团队文件"
     },
     "reason": {
       "client_contract_unsupported": "当前应用版本过旧，请更新 Cognia 后使用。",

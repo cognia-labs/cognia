@@ -150,6 +150,10 @@ provider's internal endpoint: the bucket never needs a public endpoint.
 | `COLLAB_S3_PREFIX`                             | Key prefix inside the bucket, for a bucket that also holds other data.                                                                           |
 | `COLLAB_OBJECT_MAX_BYTES`                      | Largest single object in bytes. Default 2 GiB.                                                                                                   |
 | `COLLAB_ATTACHMENT_MAX_BYTES`                  | Largest shared-chat attachment in bytes. Default 50 MiB; it cannot exceed `COLLAB_OBJECT_MAX_BYTES`.                                             |
+| `COLLAB_TEAM_FILES_ENABLED`                    | Serve team files (ADR-0262). Default `false`; `/health` lists `team-files` when on.                                                              |
+| `COLLAB_TEAM_FILE_MAX_BYTES`                   | Largest team file in bytes. Default 2 GiB; it cannot exceed `COLLAB_OBJECT_MAX_BYTES`. An org's file-sharing policy may set a lower cap.         |
+| `COLLAB_TEAM_FILES_DEFAULT_QUOTA_BYTES`        | Each workspace's quota until a Maintainer sets one. Default 50 GiB. Unfinished uploads count until they finish or expire.                        |
+| `COLLAB_TEAM_FILES_MAX_QUOTA_BYTES`            | The highest quota a Maintainer may set. Default 1 TiB.                                                                                           |
 
 Contradictory or half-given settings stop the server at startup with a message
 that names the variables. Examples: a local directory together with an

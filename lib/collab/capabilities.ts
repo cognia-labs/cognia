@@ -42,6 +42,7 @@ export const COLLAB_FEATURE_KEYS = [
   "canvas-collaboration",
   "org-governance",
   "environment-binding",
+  "team-files",
 ] as const
 export type CollabFeatureKey = (typeof COLLAB_FEATURE_KEYS)[number]
 

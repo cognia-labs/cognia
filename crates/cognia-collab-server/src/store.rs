@@ -1150,6 +1150,7 @@ pub(crate) struct Tables {
     pub(crate) chat: crate::chat_store::MemoryTables,
     pub(crate) session_files: crate::session_files::MemoryFileTables,
     pub(crate) objects: crate::object_layer::MemoryObjectTables,
+    pub(crate) team_files: crate::team_files_store::MemoryTeamFiles,
     pub(crate) org_memberships: HashMap<(String, String), OrgRole>,
     /// `org_id -> display name`, for the account membership listing.
     org_names: HashMap<String, String>,
@@ -2980,6 +2981,9 @@ impl PgStore {
             .await?;
         transaction
             .batch_execute(include_str!("../migrations/0021_object_layer.sql"))
+            .await?;
+        transaction
+            .batch_execute(include_str!("../migrations/0022_team_files.sql"))
             .await?;
         if let Some((role, password)) = app_role {
             // PostgreSQL quotes both the identifier and password literal; no

@@ -5,7 +5,9 @@
 //! Whether people in the org may publish conversation files as public
 //! snapshot links, hand out live access, issue network-drive credentials,
 //! allow writes through them, or let an agent share on their behalf — and the
-//! longest each may last. A client never applies it alone: it intersects this
+//! longest each may last; and whether the org's workspaces keep team files
+//! (ADR-0262 §3), with an org cap on one file under the deployment's. A
+//! client never applies it alone: it intersects this
 //! with the person's own local policy field by field, the most restrictive
 //! value winning, so neither side can widen the other.
 //!
@@ -58,6 +60,12 @@ pub struct FileSharingSettings {
     pub allow_agent_sharing: bool,
     pub max_snapshot_ttl_seconds: i64,
     pub max_live_ttl_seconds: i64,
+    /// Team files (ADR-0262 §3). Off: nothing new is written; people can
+    /// still read, trash and purge.
+    pub allow_team_files: bool,
+    /// The largest team file, under the deployment's own cap. `None`: the
+    /// deployment's cap alone.
+    pub max_team_file_bytes: Option<i64>,
 }
 
 impl Default for FileSharingSettings {
@@ -72,6 +80,8 @@ impl Default for FileSharingSettings {
             allow_agent_sharing: false,
             max_snapshot_ttl_seconds: DEFAULT_MAX_SNAPSHOT_TTL_SECONDS,
             max_live_ttl_seconds: DEFAULT_MAX_LIVE_TTL_SECONDS,
+            allow_team_files: true,
+            max_team_file_bytes: None,
         }
     }
 }
@@ -94,6 +104,9 @@ impl FileSharingSettings {
         }
         if self.allow_protocol_credentials && !self.allow_live_grants {
             return Some("allowProtocolCredentials needs allowLiveGrants".into());
+        }
+        if self.max_team_file_bytes.is_some_and(|bytes| bytes <= 0) {
+            return Some("maxTeamFileBytes must be positive".into());
         }
         None
     }
@@ -214,7 +227,8 @@ impl FileSharingPolicyStore for InMemoryFileSharingPolicyStore {
 
 const COLUMNS: &str = "allow_public_snapshots, allow_live_grants, allow_protocol_credentials, \
                        allow_live_write, allow_agent_sharing, max_snapshot_ttl_seconds, \
-                       max_live_ttl_seconds, revision, updated_by, updated_at";
+                       max_live_ttl_seconds, allow_team_files, max_team_file_bytes, revision, \
+                       updated_by, updated_at";
 
 fn db(error: impl std::fmt::Display) -> StoreError {
     StoreError::Database(error.to_string())
@@ -230,6 +244,8 @@ fn from_row(row: &tokio_postgres::Row) -> FileSharingPolicy {
             allow_agent_sharing: row.get("allow_agent_sharing"),
             max_snapshot_ttl_seconds: row.get("max_snapshot_ttl_seconds"),
             max_live_ttl_seconds: row.get("max_live_ttl_seconds"),
+            allow_team_files: row.get("allow_team_files"),
+            max_team_file_bytes: row.get("max_team_file_bytes"),
         },
         revision: row.get("revision"),
         updated_by: Some(row.get("updated_by")),
@@ -291,9 +307,9 @@ impl FileSharingPolicyStore for PgStore {
                     "INSERT INTO org_file_sharing_policies \
                      (org_id, allow_public_snapshots, allow_live_grants, \
                       allow_protocol_credentials, allow_live_write, allow_agent_sharing, \
-                      max_snapshot_ttl_seconds, max_live_ttl_seconds, revision, updated_by, \
-                      updated_at) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+                      max_snapshot_ttl_seconds, max_live_ttl_seconds, allow_team_files, \
+                      max_team_file_bytes, revision, updated_by, updated_at) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
                      ON CONFLICT (org_id) DO UPDATE SET \
                        allow_public_snapshots = EXCLUDED.allow_public_snapshots, \
                        allow_live_grants = EXCLUDED.allow_live_grants, \
@@ -302,10 +318,12 @@ impl FileSharingPolicyStore for PgStore {
                        allow_agent_sharing = EXCLUDED.allow_agent_sharing, \
                        max_snapshot_ttl_seconds = EXCLUDED.max_snapshot_ttl_seconds, \
                        max_live_ttl_seconds = EXCLUDED.max_live_ttl_seconds, \
+                       allow_team_files = EXCLUDED.allow_team_files, \
+                       max_team_file_bytes = EXCLUDED.max_team_file_bytes, \
                        revision = EXCLUDED.revision, \
                        updated_by = EXCLUDED.updated_by, \
                        updated_at = EXCLUDED.updated_at \
-                     WHERE org_file_sharing_policies.revision = $12 \
+                     WHERE org_file_sharing_policies.revision = $14 \
                      RETURNING {COLUMNS}"
                 ),
                 &[
@@ -317,6 +335,8 @@ impl FileSharingPolicyStore for PgStore {
                     &settings.allow_agent_sharing,
                     &settings.max_snapshot_ttl_seconds,
                     &settings.max_live_ttl_seconds,
+                    &settings.allow_team_files,
+                    &settings.max_team_file_bytes,
                     &(base_revision + 1),
                     &actor_user_id,
                     &now,
@@ -363,8 +383,9 @@ async fn get_policy(
     ))
 }
 
-/// Every field is required: a save states the whole policy, so a client that
-/// does not know about a newer switch cannot silently reset it.
+/// The original fields are required: a save states the whole policy. The
+/// team-file fields came later, so a client that predates them omits them,
+/// and an omitted one keeps its current value instead of being reset.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PutPolicyBody {
@@ -375,11 +396,25 @@ struct PutPolicyBody {
     allow_agent_sharing: bool,
     max_snapshot_ttl_seconds: i64,
     max_live_ttl_seconds: i64,
+    #[serde(default)]
+    allow_team_files: Option<bool>,
+    /// Absent: keep. `null`: the deployment's cap alone.
+    #[serde(default, deserialize_with = "present")]
+    max_team_file_bytes: Option<Option<i64>>,
     base_revision: i64,
 }
 
+/// A field that is present, `null` included, as `Some`.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 impl PutPolicyBody {
-    fn settings(&self) -> FileSharingSettings {
+    fn settings(&self, current: &FileSharingSettings) -> FileSharingSettings {
         FileSharingSettings {
             allow_public_snapshots: self.allow_public_snapshots,
             allow_live_grants: self.allow_live_grants,
@@ -388,6 +423,10 @@ impl PutPolicyBody {
             allow_agent_sharing: self.allow_agent_sharing,
             max_snapshot_ttl_seconds: self.max_snapshot_ttl_seconds,
             max_live_ttl_seconds: self.max_live_ttl_seconds,
+            allow_team_files: self.allow_team_files.unwrap_or(current.allow_team_files),
+            max_team_file_bytes: self
+                .max_team_file_bytes
+                .unwrap_or(current.max_team_file_bytes),
         }
     }
 }
@@ -400,16 +439,16 @@ async fn put_policy(
     Json(body): Json<PutPolicyBody>,
 ) -> Result<Json<FileSharingPolicy>, Failure> {
     let (claims, _role) = crate::api::authorize_org_management(&state, &org_id, &headers).await?;
-    let settings = body.settings();
-    if let Some(reason) = settings.validate() {
-        return Err(Failure::BadRequest(reason));
-    }
     if body.base_revision < 0 {
         return Err(Failure::BadRequest(
             "baseRevision must not be negative".into(),
         ));
     }
     let before = effective_policy(state.file_sharing_store.as_ref(), &org_id).await?;
+    let settings = body.settings(&before.settings);
+    if let Some(reason) = settings.validate() {
+        return Err(Failure::BadRequest(reason));
+    }
     let saved = state
         .file_sharing_store
         .put_file_sharing_policy(
@@ -666,5 +705,55 @@ mod tests {
         unknown["allowEverything"] = true.into();
         let (status, _) = call(&state, "PUT", &grant(OWNER), Some(unknown)).await;
         assert!(status.is_client_error());
+
+        let mut negative = put_body(1);
+        negative["maxTeamFileBytes"] = 0.into();
+        let (status, _) = call(&state, "PUT", &grant(OWNER), Some(negative)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn a_save_without_the_team_file_fields_keeps_them() {
+        let (state, grant) = app();
+        let mut body = put_body(0);
+        body["allowTeamFiles"] = false.into();
+        body["maxTeamFileBytes"] = 1_000.into();
+        let (status, saved) = call(&state, "PUT", &grant(OWNER), Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(
+            (
+                saved["allowTeamFiles"].clone(),
+                saved["maxTeamFileBytes"].clone()
+            ),
+            (false.into(), 1_000.into())
+        );
+        // A client from before team files states only the original fields.
+        let mut old = put_body(1);
+        old.as_object_mut().unwrap().remove("allowTeamFiles");
+        old.as_object_mut().unwrap().remove("maxTeamFileBytes");
+        old["allowLiveGrants"] = false.into();
+        let (status, saved) = call(&state, "PUT", &grant(OWNER), Some(old)).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["allowLiveGrants"], false);
+        assert_eq!(
+            (
+                saved["allowTeamFiles"].clone(),
+                saved["maxTeamFileBytes"].clone()
+            ),
+            (false.into(), 1_000.into())
+        );
+        // `null` clears the org cap.
+        let mut cleared = put_body(2);
+        cleared["allowTeamFiles"] = true.into();
+        cleared["maxTeamFileBytes"] = serde_json::Value::Null;
+        let (status, saved) = call(&state, "PUT", &grant(OWNER), Some(cleared)).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(
+            (
+                saved["allowTeamFiles"].clone(),
+                saved["maxTeamFileBytes"].clone()
+            ),
+            (true.into(), serde_json::Value::Null)
+        );
     }
 }

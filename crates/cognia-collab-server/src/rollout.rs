@@ -12,13 +12,21 @@ pub enum FeatureKey {
     CanvasCollaboration,
     OrgGovernance,
     EnvironmentBinding,
+    /// Team files (ADR-0262): the workspace's server-kept files.
+    TeamFiles,
 }
 
 impl FeatureKey {
     // OrgGovernance is client presentation only; EnvironmentBinding is
     // enforced by the Host (P1), which owns its routes and placements.
-    pub const ALL: [Self; 5] = [Self::SharedChat, Self::SharedChatExecution,
-        Self::CanvasCollaboration, Self::OrgGovernance, Self::EnvironmentBinding];
+    pub const ALL: [Self; 6] = [
+        Self::SharedChat,
+        Self::SharedChatExecution,
+        Self::CanvasCollaboration,
+        Self::OrgGovernance,
+        Self::EnvironmentBinding,
+        Self::TeamFiles,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -27,6 +35,7 @@ impl FeatureKey {
             Self::CanvasCollaboration => "canvas-collaboration",
             Self::OrgGovernance => "org-governance",
             Self::EnvironmentBinding => "environment-binding",
+            Self::TeamFiles => "team-files",
         }
     }
 }
