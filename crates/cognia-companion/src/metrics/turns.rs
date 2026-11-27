@@ -27,9 +27,29 @@
 //!
 //! Recording and rendering share one lock, so a scrape is one consistent
 //! snapshot: every histogram's `+Inf` bucket equals its `_count`.
+//!
+//! A settled turn says nothing about one that never settles. So the brain
+//! also reports, through the same command (`{ "inFlight": … }` instead of
+//! `{ "report": … }`), how many of its sends sit in each phase right now and
+//! how long the oldest of each has been there:
+//!
+//! - `cognia_turns_in_flight{phase}`: `accepted` (committed, not yet
+//!   admitted), `admitted` (dispatching, no turn started), `dispatched` (its
+//!   turn running, not settled);
+//! - `cognia_turns_in_flight_oldest_seconds{phase}`: the oldest send's time in
+//!   that phase, still growing between reports, so a stuck turn shows as an
+//!   age that climbs.
+//!
+//! A snapshot replaces the reporting brain's previous one (keyed by its
+//! `reporterId`, a random id it draws once per process), an older `sequence`
+//! than the one held is acknowledged and ignored, and a brain that stops
+//! reporting drops out after [`IN_FLIGHT_TTL`]. At most
+//! [`MAX_IN_FLIGHT_REPORTERS`] brains are held. Neither gauge has a brain,
+//! person or session label.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -79,6 +99,179 @@ pub const PHASE_TOLERANCE_MS: f64 = 1.0;
 /// later reports is counted again; the brain only resends a report shortly
 /// after its first try.
 pub const REMEMBERED_REPORT_IDS: usize = 16_384;
+
+/// The phases a send in flight sits in, in order: the Host committed it and
+/// has not admitted it to a runtime yet; it is being dispatched and no turn
+/// has started; its turn is running and has not settled.
+pub const IN_FLIGHT_PHASES: [&str; 3] = ["accepted", "admitted", "dispatched"];
+
+/// A brain refreshes its snapshot every 15 s while it holds anything in
+/// flight. One not refreshed for this long is dropped: its brain is gone, and
+/// the turns it held are recovery's to settle, not live work.
+pub const IN_FLIGHT_TTL: Duration = Duration::from_secs(60);
+
+/// Brains whose snapshot is held: one on a desktop Host, one per member brain
+/// on a headless Host. Past it the least recently heard one is dropped.
+pub const MAX_IN_FLIGHT_REPORTERS: usize = 1_024;
+
+/// More sends than this in one phase is not a count a brain can hold (it
+/// tracks at most 4,096); a larger value refuses the snapshot.
+pub const MAX_IN_FLIGHT_SENDS: u64 = 100_000;
+
+/// What one brain holds in flight, reported every 15 s while it holds any.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InFlightSnapshot {
+    /// A UUID the brain draws once per process.
+    pub reporter_id: String,
+    /// Increases with every snapshot the brain sends.
+    pub sequence: u64,
+    /// An empty phase is absent; all absent is the brain holding nothing.
+    #[serde(default)]
+    pub phases: InFlightPhases,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InFlightPhases {
+    #[serde(default)]
+    pub accepted: Option<InFlightPhase>,
+    #[serde(default)]
+    pub admitted: Option<InFlightPhase>,
+    #[serde(default)]
+    pub dispatched: Option<InFlightPhase>,
+}
+
+impl InFlightPhases {
+    /// In `IN_FLIGHT_PHASES` order.
+    fn values(&self) -> [Option<InFlightPhase>; 3] {
+        [self.accepted, self.admitted, self.dispatched]
+    }
+}
+
+/// Sends in one phase and how long the oldest has been in it, on the
+/// brain's clock when it sent the snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InFlightPhase {
+    pub count: u64,
+    pub oldest_ms: f64,
+}
+
+/// A checked snapshot: `(count, oldest_ms)` per phase, `(0, 0.0)` when empty.
+#[derive(Debug, Clone, PartialEq)]
+struct CheckedInFlight {
+    reporter: String,
+    sequence: u64,
+    phases: [(u64, f64); 3],
+}
+
+fn check_in_flight(snapshot: &InFlightSnapshot) -> Result<CheckedInFlight, String> {
+    let reporter = uuid::Uuid::parse_str(&snapshot.reporter_id)
+        .map_err(|_| "turn_in_flight_invalid: reporterId must be a UUID".to_string())?
+        .hyphenated()
+        .to_string();
+    let mut phases = [(0, 0.0); 3];
+    for ((slot, name), value) in phases
+        .iter_mut()
+        .zip(IN_FLIGHT_PHASES)
+        .zip(snapshot.phases.values())
+    {
+        let Some(phase) = value else { continue };
+        if phase.count == 0 || phase.count > MAX_IN_FLIGHT_SENDS {
+            return Err(format!(
+                "turn_in_flight_invalid: {name} count {} is out of range",
+                phase.count
+            ));
+        }
+        if !phase.oldest_ms.is_finite() || phase.oldest_ms < 0.0 || phase.oldest_ms > MAX_PHASE_MS {
+            return Err(format!(
+                "turn_in_flight_invalid: {name} oldest {} ms is out of range",
+                phase.oldest_ms
+            ));
+        }
+        *slot = (phase.count, phase.oldest_ms);
+    }
+    Ok(CheckedInFlight {
+        reporter,
+        sequence: snapshot.sequence,
+        phases,
+    })
+}
+
+/// One brain's latest snapshot and when it arrived.
+struct HeldInFlight {
+    sequence: u64,
+    received_at: Instant,
+    phases: [(u64, f64); 3],
+}
+
+/// The latest snapshot of every brain still reporting.
+struct InFlightReporters {
+    by_reporter: HashMap<String, HeldInFlight>,
+    limit: usize,
+}
+
+impl InFlightReporters {
+    fn new(limit: usize) -> Self {
+        Self {
+            by_reporter: HashMap::new(),
+            limit,
+        }
+    }
+
+    /// Holds the snapshot unless the brain already sent a later one; false
+    /// when ignored.
+    fn record(&mut self, snapshot: CheckedInFlight, now: Instant) -> bool {
+        self.by_reporter
+            .retain(|_, held| now.saturating_duration_since(held.received_at) < IN_FLIGHT_TTL);
+        match self.by_reporter.get(&snapshot.reporter) {
+            Some(held) if held.sequence >= snapshot.sequence => return false,
+            Some(_) => {}
+            None if self.by_reporter.len() >= self.limit => {
+                let quietest = self
+                    .by_reporter
+                    .iter()
+                    .min_by_key(|(_, held)| held.received_at)
+                    .map(|(reporter, _)| reporter.clone());
+                if let Some(quietest) = quietest {
+                    self.by_reporter.remove(&quietest);
+                }
+            }
+            None => {}
+        }
+        self.by_reporter.insert(
+            snapshot.reporter,
+            HeldInFlight {
+                sequence: snapshot.sequence,
+                received_at: now,
+                phases: snapshot.phases,
+            },
+        );
+        true
+    }
+
+    /// Per phase at `now`: sends in flight across live brains, and the age in
+    /// milliseconds of the oldest (which kept ageing since its snapshot).
+    fn totals(&self, now: Instant) -> [(u64, f64); 3] {
+        let mut totals = [(0u64, 0f64); 3];
+        for held in self.by_reporter.values() {
+            let since = now.saturating_duration_since(held.received_at);
+            if since >= IN_FLIGHT_TTL {
+                continue;
+            }
+            let aged_ms = since.as_secs_f64() * 1000.0;
+            for (total, (count, oldest_ms)) in totals.iter_mut().zip(held.phases) {
+                if count == 0 {
+                    continue;
+                }
+                total.0 = total.0.saturating_add(count);
+                total.1 = total.1.max(oldest_ms + aged_ms);
+            }
+        }
+        totals
+    }
+}
 
 /// What the brain reports for one settled turn.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -162,7 +355,9 @@ fn check_phase_relations(phases: &[Option<f64>; 5]) -> Result<(), String> {
         ("accepted_to_settled", to_settled),
     ];
     for (index, (earlier, earlier_ms)) in ordered.iter().enumerate() {
-        let Some(earlier_ms) = earlier_ms else { continue };
+        let Some(earlier_ms) = earlier_ms else {
+            continue;
+        };
         for (later, later_ms) in &ordered[index + 1..] {
             if let Some(later_ms) = later_ms {
                 if *earlier_ms > later_ms + PHASE_TOLERANCE_MS {
@@ -287,6 +482,7 @@ struct TurnMetrics {
     turns: [[[u64; FAILURE_CLASSES.len()]; OUTCOMES.len()]; RAILS.len()],
     phases: [PhaseHistogram; PHASES.len()],
     seen: SeenReports,
+    in_flight: InFlightReporters,
 }
 
 impl TurnMetrics {
@@ -299,6 +495,7 @@ impl TurnMetrics {
             turns: [[[0; FAILURE_CLASSES.len()]; OUTCOMES.len()]; RAILS.len()],
             phases: std::array::from_fn(|_| PhaseHistogram::new()),
             seen: SeenReports::new(limit),
+            in_flight: InFlightReporters::new(MAX_IN_FLIGHT_REPORTERS),
         }
     }
 
@@ -317,6 +514,10 @@ impl TurnMetrics {
     }
 
     fn render(&self, out: &mut String) {
+        self.render_at(out, Instant::now());
+    }
+
+    fn render_at(&self, out: &mut String, now: Instant) {
         out.push_str(
             "# HELP cognia_turns_total Settled chat turns by runtime rail, terminal outcome and \
              failure class (ADR-0259 §6).\n",
@@ -362,6 +563,28 @@ impl TurnMetrics {
                 histogram.count
             ));
         }
+        let totals = self.in_flight.totals(now);
+        out.push_str(
+            "# HELP cognia_turns_in_flight Sends the Host's brains hold in each phase now: accepted \
+             (not yet admitted), admitted (no turn started), dispatched (turn running, not settled).\n",
+        );
+        out.push_str("# TYPE cognia_turns_in_flight gauge\n");
+        for (phase, (count, _)) in IN_FLIGHT_PHASES.iter().zip(totals) {
+            out.push_str(&format!(
+                "cognia_turns_in_flight{{phase=\"{phase}\"}} {count}\n"
+            ));
+        }
+        out.push_str(
+            "# HELP cognia_turns_in_flight_oldest_seconds How long the oldest send in each phase has \
+             been in it; 0 when the phase is empty.\n",
+        );
+        out.push_str("# TYPE cognia_turns_in_flight_oldest_seconds gauge\n");
+        for (phase, (_, oldest_ms)) in IN_FLIGHT_PHASES.iter().zip(totals) {
+            out.push_str(&format!(
+                "cognia_turns_in_flight_oldest_seconds{{phase=\"{phase}\"}} {:.3}\n",
+                oldest_ms / 1000.0
+            ));
+        }
     }
 }
 
@@ -388,22 +611,59 @@ pub(super) fn render(out: &mut String) {
     metrics().render(out);
 }
 
-/// `host_turn_observe` on the service plane: `{ "report": TurnReport }`.
-pub fn rpc_turn_observe(args: &Value) -> Result<Value, String> {
-    let report = args
-        .get("report")
-        .ok_or_else(|| "turn_report_invalid: report is required".to_string())?;
-    let report: TurnReport = serde_json::from_value(report.clone())
-        .map_err(|error| format!("turn_report_invalid: {error}"))?;
-    record_turn(&report)?;
+/// Holds one brain's in-flight snapshot, or refuses it whole. One older than
+/// the brain's latest is acknowledged and ignored.
+pub fn record_in_flight(snapshot: &InFlightSnapshot) -> Result<(), String> {
+    let checked = check_in_flight(snapshot)?;
+    metrics().in_flight.record(checked, Instant::now());
+    Ok(())
+}
+
+/// Exactly one of a settled turn's report and an in-flight snapshot.
+fn observe(
+    report: Option<TurnReport>,
+    in_flight: Option<InFlightSnapshot>,
+) -> Result<Value, String> {
+    match (report, in_flight) {
+        (Some(report), None) => record_turn(&report)?,
+        (None, Some(snapshot)) => record_in_flight(&snapshot)?,
+        (None, None) => return Err("turn_report_invalid: report is required".into()),
+        (Some(_), Some(_)) => {
+            return Err(
+                "turn_report_invalid: send a report or an inFlight snapshot, not both".into(),
+            )
+        }
+    }
     Ok(json!({ "ok": true }))
 }
 
-/// `host_turn_observe` over desktop IPC: the same report, the same checks.
+/// `host_turn_observe` on the service plane: `{ "report": TurnReport }` or
+/// `{ "inFlight": InFlightSnapshot }`.
+pub fn rpc_turn_observe(args: &Value) -> Result<Value, String> {
+    let report = args
+        .get("report")
+        .map(|value| {
+            serde_json::from_value::<TurnReport>(value.clone())
+                .map_err(|error| format!("turn_report_invalid: {error}"))
+        })
+        .transpose()?;
+    let in_flight = args
+        .get("inFlight")
+        .map(|value| {
+            serde_json::from_value::<InFlightSnapshot>(value.clone())
+                .map_err(|error| format!("turn_in_flight_invalid: {error}"))
+        })
+        .transpose()?;
+    observe(report, in_flight)
+}
+
+/// `host_turn_observe` over desktop IPC: the same payloads, the same checks.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn host_turn_observe(report: TurnReport) -> Result<Value, String> {
-    record_turn(&report)?;
-    Ok(json!({ "ok": true }))
+pub fn host_turn_observe(
+    report: Option<TurnReport>,
+    in_flight: Option<InFlightSnapshot>,
+) -> Result<Value, String> {
+    observe(report, in_flight)
 }
 
 #[cfg(test)]
@@ -558,7 +818,12 @@ mod tests {
             assert!(metrics.record(check(&report(value)).unwrap()));
         }
         // The oldest was forgotten; the two latest are still deduplicated.
-        let again = |n| check(&report(json!({ "reportId": id(n), "rail": "other", "outcome": "completed" }))).unwrap();
+        let again = |n| {
+            check(&report(
+                json!({ "reportId": id(n), "rail": "other", "outcome": "completed" }),
+            ))
+            .unwrap()
+        };
         assert!(!metrics.record(again(3)));
         assert!(!metrics.record(again(2)));
         assert_eq!(metrics.seen.ids.len(), 2);
@@ -660,7 +925,10 @@ mod tests {
                         "outcome": "completed",
                         "phases": { "acceptedToDispatchedMs": 1.0 }
                     });
-                    metrics.lock().unwrap().record(check(&report(value)).unwrap());
+                    metrics
+                        .lock()
+                        .unwrap()
+                        .record(check(&report(value)).unwrap());
                 }
             });
             barrier.wait();
@@ -668,7 +936,10 @@ mod tests {
             for _ in 0..300 {
                 let text = rendered(&metrics.lock().unwrap());
                 let inf = line_value(&text, "cognia_turn_phase_seconds_bucket{phase=\"accepted_to_dispatched\",le=\"+Inf\"}");
-                let count = line_value(&text, "cognia_turn_phase_seconds_count{phase=\"accepted_to_dispatched\"}");
+                let count = line_value(
+                    &text,
+                    "cognia_turn_phase_seconds_count{phase=\"accepted_to_dispatched\"}",
+                );
                 let total = line_value(&text, "cognia_turns_total{rail=\"builtin\",outcome=\"completed\",failure_class=\"none\"}");
                 inconsistent += usize::from(inf != count || count != total);
             }
@@ -681,12 +952,19 @@ mod tests {
     #[test]
     fn the_rpc_reads_its_report_and_refuses_without_one() {
         assert_eq!(
-            rpc_turn_observe(&json!({ "report": { "reportId": id(900), "rail": "builtin", "outcome": "completed" } })),
+            rpc_turn_observe(
+                &json!({ "report": { "reportId": id(900), "rail": "builtin", "outcome": "completed" } })
+            ),
             Ok(json!({ "ok": true }))
         );
         // The IPC path shares the record: the same id is acknowledged, not counted again.
         assert_eq!(
-            host_turn_observe(report(json!({ "reportId": id(900), "rail": "builtin", "outcome": "completed" }))),
+            host_turn_observe(
+                Some(report(
+                    json!({ "reportId": id(900), "rail": "builtin", "outcome": "completed" })
+                )),
+                None
+            ),
             Ok(json!({ "ok": true }))
         );
         assert!(rpc_turn_observe(&json!({}))
@@ -697,11 +975,297 @@ mod tests {
                 .unwrap_err()
                 .starts_with("turn_report_invalid")
         );
-        assert!(
-            rpc_turn_observe(&json!({ "report": { "rail": "builtin", "outcome": "completed" } }))
-                .unwrap_err()
-                .starts_with("turn_report_invalid")
+        assert!(rpc_turn_observe(
+            &json!({ "report": { "rail": "builtin", "outcome": "completed" } })
+        )
+        .unwrap_err()
+        .starts_with("turn_report_invalid"));
+        assert!(host_turn_observe(
+            Some(report(json!({ "rail": "x", "outcome": "completed" }))),
+            None
+        )
+        .is_err());
+    }
+
+    fn snapshot(value: Value) -> CheckedInFlight {
+        check_in_flight(&serde_json::from_value(value).expect("snapshot parses"))
+            .expect("snapshot is valid")
+    }
+
+    fn gauge(text: &str, series: &str) -> f64 {
+        text.lines()
+            .find_map(|line| line.strip_prefix(series)?.trim().parse().ok())
+            .unwrap_or_else(|| panic!("no {series} in\n{text}"))
+    }
+
+    fn rendered_at(metrics: &TurnMetrics, now: Instant) -> String {
+        let mut text = String::new();
+        metrics.render_at(&mut text, now);
+        text
+    }
+
+    const BRAIN_A: &str = "20000000-0000-4000-8000-000000000001";
+    const BRAIN_B: &str = "20000000-0000-4000-8000-000000000002";
+
+    #[test]
+    fn in_flight_gauges_sum_brains_and_keep_the_oldest_ageing() {
+        let mut metrics = TurnMetrics::new();
+        let start = Instant::now();
+        let text = rendered_at(&metrics, start);
+        for phase in IN_FLIGHT_PHASES {
+            assert_eq!(
+                gauge(
+                    &text,
+                    &format!("cognia_turns_in_flight{{phase=\"{phase}\"}}")
+                ),
+                0.0
+            );
+            assert_eq!(
+                gauge(
+                    &text,
+                    &format!("cognia_turns_in_flight_oldest_seconds{{phase=\"{phase}\"}}")
+                ),
+                0.0
+            );
+        }
+        assert!(text.contains("# TYPE cognia_turns_in_flight gauge"));
+        assert!(text.contains("# TYPE cognia_turns_in_flight_oldest_seconds gauge"));
+
+        assert!(metrics.in_flight.record(
+            snapshot(json!({
+                "reporterId": BRAIN_A,
+                "sequence": 1,
+                "phases": {
+                    "accepted": { "count": 2, "oldestMs": 1_000 },
+                    "dispatched": { "count": 1, "oldestMs": 120_000 }
+                }
+            })),
+            start,
+        ));
+        assert!(metrics.in_flight.record(
+            snapshot(json!({
+                "reporterId": BRAIN_B,
+                "sequence": 7,
+                "phases": { "accepted": { "count": 3, "oldestMs": 4_000 } }
+            })),
+            start,
+        ));
+        let later = start + Duration::from_secs(10);
+        let text = rendered_at(&metrics, later);
+        assert_eq!(
+            gauge(&text, "cognia_turns_in_flight{phase=\"accepted\"}"),
+            5.0
         );
-        assert!(host_turn_observe(report(json!({ "rail": "x", "outcome": "completed" }))).is_err());
+        assert_eq!(
+            gauge(&text, "cognia_turns_in_flight{phase=\"admitted\"}"),
+            0.0
+        );
+        assert_eq!(
+            gauge(&text, "cognia_turns_in_flight{phase=\"dispatched\"}"),
+            1.0
+        );
+        // The oldest is the max across brains, and it kept ageing since its snapshot.
+        assert_eq!(
+            gauge(
+                &text,
+                "cognia_turns_in_flight_oldest_seconds{phase=\"accepted\"}"
+            ),
+            14.0
+        );
+        assert_eq!(
+            gauge(
+                &text,
+                "cognia_turns_in_flight_oldest_seconds{phase=\"admitted\"}"
+            ),
+            0.0
+        );
+        assert_eq!(
+            gauge(
+                &text,
+                "cognia_turns_in_flight_oldest_seconds{phase=\"dispatched\"}"
+            ),
+            130.0
+        );
+    }
+
+    #[test]
+    fn a_snapshot_replaces_its_brains_previous_one_and_an_older_one_is_ignored() {
+        let mut metrics = TurnMetrics::new();
+        let now = Instant::now();
+        let busy = json!({ "accepted": { "count": 4, "oldestMs": 10 } });
+        assert!(metrics.in_flight.record(
+            snapshot(json!({ "reporterId": BRAIN_A, "sequence": 5, "phases": busy.clone() })),
+            now
+        ));
+        // Settled since: the brain's empty snapshot clears what it held.
+        assert!(metrics.in_flight.record(
+            snapshot(json!({ "reporterId": BRAIN_A, "sequence": 6 })),
+            now
+        ));
+        let text = rendered_at(&metrics, now);
+        assert_eq!(
+            gauge(&text, "cognia_turns_in_flight{phase=\"accepted\"}"),
+            0.0
+        );
+        // A late, older snapshot cannot bring the settled sends back.
+        assert!(!metrics.in_flight.record(
+            snapshot(json!({ "reporterId": BRAIN_A, "sequence": 5, "phases": busy.clone() })),
+            now
+        ));
+        assert!(!metrics.in_flight.record(
+            snapshot(json!({ "reporterId": BRAIN_A, "sequence": 6, "phases": busy.clone() })),
+            now
+        ));
+        let text = rendered_at(&metrics, now);
+        assert_eq!(
+            gauge(&text, "cognia_turns_in_flight{phase=\"accepted\"}"),
+            0.0
+        );
+        // The same id in another spelling is the same brain.
+        assert!(!metrics.in_flight.record(
+            snapshot(json!({ "reporterId": BRAIN_A.to_uppercase(), "sequence": 6, "phases": busy.clone() })),
+            now
+        ));
+    }
+
+    #[test]
+    fn a_brain_that_stops_reporting_drops_out() {
+        let mut metrics = TurnMetrics::new();
+        let start = Instant::now();
+        let held = json!({ "dispatched": { "count": 2, "oldestMs": 0 } });
+        metrics.in_flight.record(
+            snapshot(json!({ "reporterId": BRAIN_A, "sequence": 1, "phases": held })),
+            start,
+        );
+        let before = start + IN_FLIGHT_TTL - Duration::from_millis(1);
+        assert_eq!(
+            gauge(
+                &rendered_at(&metrics, before),
+                "cognia_turns_in_flight{phase=\"dispatched\"}"
+            ),
+            2.0
+        );
+        let after = start + IN_FLIGHT_TTL;
+        let text = rendered_at(&metrics, after);
+        assert_eq!(
+            gauge(&text, "cognia_turns_in_flight{phase=\"dispatched\"}"),
+            0.0
+        );
+        assert_eq!(
+            gauge(
+                &text,
+                "cognia_turns_in_flight_oldest_seconds{phase=\"dispatched\"}"
+            ),
+            0.0
+        );
+        // The next record drops it from memory, not only from the scrape.
+        metrics.in_flight.record(
+            snapshot(json!({ "reporterId": BRAIN_B, "sequence": 1 })),
+            after,
+        );
+        assert!(!metrics.in_flight.by_reporter.contains_key(BRAIN_A));
+    }
+
+    #[test]
+    fn the_held_brains_are_bounded() {
+        let mut reporters = InFlightReporters::new(2);
+        let start = Instant::now();
+        let brain = |n: u32| format!("30000000-0000-4000-8000-{n:012}");
+        for n in 0..3u32 {
+            reporters.record(
+                snapshot(json!({
+                    "reporterId": brain(n),
+                    "sequence": 1,
+                    "phases": { "admitted": { "count": 1, "oldestMs": 0 } }
+                })),
+                start + Duration::from_millis(u64::from(n)),
+            );
+        }
+        assert_eq!(reporters.by_reporter.len(), 2);
+        // The least recently heard brain is the one dropped.
+        assert!(!reporters.by_reporter.contains_key(&brain(0)));
+        assert_eq!(reporters.totals(start + Duration::from_millis(3))[1].0, 2);
+        // A brain already held refreshes in place, dropping nobody.
+        reporters.record(
+            snapshot(json!({ "reporterId": brain(1), "sequence": 2 })),
+            start + Duration::from_millis(4),
+        );
+        assert_eq!(reporters.by_reporter.len(), 2);
+        assert!(reporters.by_reporter.contains_key(&brain(2)));
+    }
+
+    #[test]
+    fn a_malformed_snapshot_is_refused_whole() {
+        let refused = |value: Value| -> String {
+            match serde_json::from_value::<InFlightSnapshot>(value) {
+                Ok(parsed) => check_in_flight(&parsed).unwrap_err(),
+                Err(error) => format!("turn_in_flight_invalid: {error}"),
+            }
+        };
+        assert!(refused(json!({ "reporterId": "brain-1", "sequence": 1 }))
+            .contains("reporterId must be a UUID"));
+        assert!(refused(json!({
+            "reporterId": BRAIN_A, "sequence": 1, "phases": { "accepted": { "count": 0, "oldestMs": 0 } }
+        }))
+        .contains("accepted count 0 is out of range"));
+        assert!(refused(json!({
+            "reporterId": BRAIN_A, "sequence": 1,
+            "phases": { "admitted": { "count": MAX_IN_FLIGHT_SENDS + 1, "oldestMs": 0 } }
+        }))
+        .contains("out of range"));
+        assert!(refused(json!({
+            "reporterId": BRAIN_A, "sequence": 1, "phases": { "dispatched": { "count": 1, "oldestMs": -1 } }
+        }))
+        .contains("dispatched oldest -1 ms is out of range"));
+        assert!(refused(json!({
+            "reporterId": BRAIN_A, "sequence": 1,
+            "phases": { "dispatched": { "count": 1, "oldestMs": MAX_PHASE_MS + 1.0 } }
+        }))
+        .contains("out of range"));
+        // A phase or field the Host does not know refuses the snapshot.
+        assert!(refused(json!({
+            "reporterId": BRAIN_A, "sequence": 1, "phases": { "queued": { "count": 1, "oldestMs": 0 } }
+        }))
+        .contains("unknown field"));
+        assert!(
+            refused(json!({ "reporterId": BRAIN_A, "sequence": 1, "sessionId": "s" }))
+                .contains("unknown field")
+        );
+        assert!(refused(json!({ "reporterId": BRAIN_A, "sequence": -1 }))
+            .starts_with("turn_in_flight_invalid"));
+    }
+
+    #[test]
+    fn the_rpc_and_ipc_take_exactly_one_of_a_report_and_a_snapshot() {
+        // A reporter no other test uses: the global record is shared.
+        let reporter = "40000000-0000-4000-8000-000000000001";
+        assert_eq!(
+            rpc_turn_observe(&json!({ "inFlight": { "reporterId": reporter, "sequence": 1 } })),
+            Ok(json!({ "ok": true }))
+        );
+        let ipc: InFlightSnapshot =
+            serde_json::from_value(json!({ "reporterId": reporter, "sequence": 2 }))
+                .expect("snapshot parses");
+        assert_eq!(
+            host_turn_observe(None, Some(ipc)),
+            Ok(json!({ "ok": true }))
+        );
+        assert_eq!(metrics().in_flight.by_reporter[reporter].sequence, 2);
+        assert!(
+            rpc_turn_observe(&json!({ "inFlight": { "reporterId": reporter } }))
+                .unwrap_err()
+                .starts_with("turn_in_flight_invalid")
+        );
+        assert!(rpc_turn_observe(&json!({
+            "report": { "reportId": id(902), "rail": "builtin", "outcome": "completed" },
+            "inFlight": { "reporterId": reporter, "sequence": 3 }
+        }))
+        .unwrap_err()
+        .contains("not both"));
+        assert!(host_turn_observe(None, None)
+            .unwrap_err()
+            .contains("report is required"));
+        // Refused before anything was recorded: the report id is still unseen.
+        assert!(metrics().seen.insert(&id(902)));
     }
 }

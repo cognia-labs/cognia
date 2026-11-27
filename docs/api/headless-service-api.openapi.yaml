@@ -106973,8 +106973,12 @@ paths:
           application/json:
             schema:
               type: object
-              required:
-                - report
+              description: Either one settled turn's report or one brain's in-flight snapshot (ADR-0259 §7); exactly one of the two.
+              oneOf:
+                - required:
+                    - report
+                - required:
+                    - inFlight
               properties:
                 report:
                   type: object
@@ -107027,6 +107031,68 @@ paths:
                           type: number
                           minimum: 0
                           maximum: 604800000
+                      additionalProperties: false
+                  additionalProperties: false
+                inFlight:
+                  type: object
+                  required:
+                    - reporterId
+                    - sequence
+                  properties:
+                    reporterId:
+                      type: string
+                      format: uuid
+                    sequence:
+                      type: integer
+                      minimum: 0
+                    phases:
+                      type: object
+                      properties:
+                        accepted:
+                          type: object
+                          required:
+                            - count
+                            - oldestMs
+                          properties:
+                            count:
+                              type: integer
+                              minimum: 1
+                              maximum: 100000
+                            oldestMs:
+                              type: number
+                              minimum: 0
+                              maximum: 604800000
+                          additionalProperties: false
+                        admitted:
+                          type: object
+                          required:
+                            - count
+                            - oldestMs
+                          properties:
+                            count:
+                              type: integer
+                              minimum: 1
+                              maximum: 100000
+                            oldestMs:
+                              type: number
+                              minimum: 0
+                              maximum: 604800000
+                          additionalProperties: false
+                        dispatched:
+                          type: object
+                          required:
+                            - count
+                            - oldestMs
+                          properties:
+                            count:
+                              type: integer
+                              minimum: 1
+                              maximum: 100000
+                            oldestMs:
+                              type: number
+                              minimum: 0
+                              maximum: 604800000
+                          additionalProperties: false
                       additionalProperties: false
                   additionalProperties: false
               additionalProperties: false

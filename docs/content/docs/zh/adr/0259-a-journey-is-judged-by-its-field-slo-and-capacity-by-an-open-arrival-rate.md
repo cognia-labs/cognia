@@ -99,6 +99,13 @@ Host brain 通过一条仅限服务平面的命令 `host_turn_observe`，把每�
 
 每个 turn 只计一次。报告携带 `reportId`：brain 从结束该 turn 的持久 HostState 变更（Host、channel、generation、序号）派生的 UUID，调用时同时作为幂等键发送。Rust 记住最近的报告 ID，重复的报告只确认、不再计数，因此重试的调用、经 RPC 与 IPC 各发一次的报告或重放的提交都不会多计。各阶段不可能出自同一时钟的报告会被拒收：排队等待加派发等待须等于 accepted → dispatched，各阶段须保持先后顺序。记录与输出共用一把锁，每次抓取中每个直方图的 `+Inf` 桶都等于其 `_count`。桌面 brain 即使正在跟随远端 Host，也通过 IPC 向本机 Host 报告。成员的 brain（`person-brain`）可以发送这一报告，不能发送服务平面的其他命令。
 
+一个永不结束的 turn 永远不会被报告，所以卡住的 turn 在上述指标里看不见。同一条命令因此也接受 `{ "inFlight": … }`（代替 `{ "report": … }`，两者恰取其一），即一个 brain 此刻在途的发送：每个阶段有多少条、其中最早的一条已停留多久。阶段为 `accepted`（已提交、尚未 admitted）、`admitted`（派发中、turn 尚未开始）和 `dispatched`（turn 运行中、尚未 settled）。Rust 把各 brain 的合计输出为两个 gauge：
+
+- `cognia_turns_in_flight{phase}`；
+- `cognia_turns_in_flight_oldest_seconds{phase}`：最早一条在该阶段已停留的时长，两次快照之间仍持续增长，卡住的 turn 表现为不断上升的时长；阶段为空时为 0。
+
+brain 每个进程随机生成一次 `reporterId`，并给快照编号。新快照替换该 brain 之前的快照，比已持有快照更旧的会被确认并忽略。某阶段的数量或最早一条发生变化时发送快照，持有在途发送期间至少每 30 s 发送一次，最后一条结束时再发送一次。brain 每 15 s 检查一次，空闲时不发送。60 s 未收到快照的 brain 会被移除，最多保留 1,024 个 brain。已退出的 brain 留下的 turn 由恢复流程结束，不算在途工作。这两个 gauge 只计入本 brain 的 HostState 服务 accepted 或 admitted 的发送，桌面端自己发起的运行不在其中。
+
 compose 的 observability profile 增加由契约生成的 recording rules 和多窗口燃烧率告警规则（`--check` 保持一致），并增加 Alertmanager 服务。接收方由运营者选择。工单级规则路由到它。寻呼级规则随附发布，默认路由到空接收方，在规则文件头部标为关闭，并由测试固定。
 
 ### 8. 告警发给维护者，目前只开工单级

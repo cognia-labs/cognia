@@ -51,7 +51,9 @@ import {
 import { __setCompanionStorageForTests } from "./companion-storage"
 import {
   __resetHostContractsForTests,
+  forgetHostContract,
   hostContractVerdict,
+  recordHostAllowedRequestHeaders,
   recordHostContract,
 } from "./companion-contract"
 import { COMPANION_CONTRACT_VERSION } from "./command-descriptors"
@@ -1081,6 +1083,63 @@ describe("call() — idempotency key", () => {
     )
     const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit]
     expect(init.headers as Record<string, string>).not.toHaveProperty("traceparent")
+  })
+
+  describe("a cross-origin call, by what the Host's token answer said", () => {
+    const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+
+    /** The device handshake as `companionAuthorizationHeaders` runs it. */
+    function hostAnswering(allowedRequestHeaders: unknown) {
+      __setAuthorizationHeadersProviderForTests(async (config) => {
+        recordHostAllowedRequestHeaders(config.deviceId, allowedRequestHeaders)
+        return { Authorization: "DPoP test.jwt.token", DPoP: "test-proof" }
+      })
+    }
+
+    afterEach(() => forgetHostContract(MOCK_CONFIG.deviceId))
+
+    it.each([
+      ["names no list (built before it)", undefined],
+      [
+        "lists the headers it allowed before traceparent",
+        ["authorization", "dpop", "content-type"],
+      ],
+    ])("withholds traceparent from a Host that %s", async (_label, allowed) => {
+      hostAnswering(allowed)
+      fetchSpy.mockResolvedValue(mockResponse({}, 200))
+      transport = new CompanionTransport()
+      await transport.call("agent_send", { session_id: "s1", prompt: "hi" }, { traceparent })
+      const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit]
+      expect(new URL(url).origin).not.toBe(window.location.origin)
+      expect(init.headers as Record<string, string>).not.toHaveProperty("traceparent")
+    })
+
+    it("sends traceparent to a Host whose preflight allows it, from the first call", async () => {
+      hostAnswering(["authorization", "dpop", "content-type", "idempotency-key", "traceparent"])
+      fetchSpy.mockResolvedValue(mockResponse({}, 200))
+      transport = new CompanionTransport()
+      await transport.call("agent_send", { session_id: "s1", prompt: "hi" }, { traceparent })
+      const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit]
+      expect(new URL(url).origin).not.toBe(window.location.origin)
+      expect((init.headers as Record<string, string>).traceparent).toBe(traceparent)
+    })
+
+    it("follows the Host's latest answer: a rolled-back Host stops getting it", async () => {
+      let allowed = ["traceparent"]
+      __setAuthorizationHeadersProviderForTests(async (config) => {
+        recordHostAllowedRequestHeaders(config.deviceId, allowed)
+        return { Authorization: "DPoP test.jwt.token", DPoP: "test-proof" }
+      })
+      fetchSpy.mockResolvedValue(mockResponse({}, 200))
+      transport = new CompanionTransport()
+      await transport.call("agent_send", { session_id: "s1", prompt: "hi" }, { traceparent })
+      allowed = ["authorization"]
+      await transport.call("agent_send", { session_id: "s1", prompt: "again" }, { traceparent })
+      const sent = fetchSpy.mock.calls.map(
+        (call) => ((call as [string, RequestInit])[1].headers as Record<string, string>).traceparent
+      )
+      expect(sent).toEqual([traceparent, undefined])
+    })
   })
 
   it("does NOT include Idempotency-Key for read-only commands", async () => {

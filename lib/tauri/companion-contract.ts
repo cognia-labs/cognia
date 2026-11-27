@@ -73,6 +73,46 @@ const verdicts = new Map<string, HostContractVerdict>()
 const listeners = new Set<HostContractListener>()
 const brainRefusals = new Map<string, HostBrainRefusal | null>()
 const brainListeners = new Set<HostBrainListener>()
+const allowedRequestHeaders = new Map<string, ReadonlySet<string>>()
+
+const NO_HEADERS: ReadonlySet<string> = new Set()
+
+/**
+ * Read an `allowedRequestHeaders` list the Host sent: the header names, in
+ * lower case, or none for a missing or malformed list.
+ */
+export function parseAllowedRequestHeaders(value: unknown): ReadonlySet<string> {
+  if (!Array.isArray(value)) return NO_HEADERS
+  const names = value
+    .filter((name): name is string => typeof name === "string")
+    .map((name) => name.trim().toLowerCase())
+    .filter((name) => name.length > 0)
+  return names.length > 0 ? new Set(names) : NO_HEADERS
+}
+
+/**
+ * Record which request headers the Host's CORS preflight allows, from the
+ * device token answer (`allowedRequestHeaders`). Only the token carries the
+ * list; other Host answers must not clear it. A Host that sends none predates
+ * the list, so a cross-origin client adds no header outside what it always
+ * sent: that Host's preflight would refuse the whole call.
+ */
+export function recordHostAllowedRequestHeaders(
+  deviceId: string,
+  value: unknown
+): ReadonlySet<string> {
+  const headers = parseAllowedRequestHeaders(value)
+  allowedRequestHeaders.set(deviceId, headers)
+  return headers
+}
+
+/**
+ * Whether the Host of the pairing `deviceId` belongs to said its preflight
+ * allows `name`. False until a device token answer has said so.
+ */
+export function hostAllowsRequestHeader(deviceId: string, name: string): boolean {
+  return allowedRequestHeaders.get(deviceId)?.has(name.toLowerCase()) ?? false
+}
 
 /** Read a `brainRefusal` the Host sent, or null for none or a malformed one. */
 export function parseHostBrainRefusal(value: unknown): HostBrainRefusal | null {
@@ -183,6 +223,7 @@ export function hostContractVerdict(deviceId: string): HostContractVerdict {
 /** Forget a pairing's verdict, for example when it is unpaired. */
 export function forgetHostContract(deviceId: string): void {
   brainRefusals.delete(deviceId)
+  allowedRequestHeaders.delete(deviceId)
   if (verdicts.delete(deviceId)) {
     for (const listener of listeners) listener(deviceId, { state: "unknown" })
   }
@@ -226,4 +267,5 @@ export function __resetHostContractsForTests(): void {
   listeners.clear()
   brainRefusals.clear()
   brainListeners.clear()
+  allowedRequestHeaders.clear()
 }

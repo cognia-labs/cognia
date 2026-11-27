@@ -4,12 +4,15 @@ import {
   __resetHostContractsForTests,
   contractIncompatibleError,
   forgetHostContract,
+  hostAllowsRequestHeader,
   hostContractVerdict,
   isVersionIndependentCommand,
   judgeHostContract,
   onHostBrainChange,
   onHostContractChange,
+  parseAllowedRequestHeaders,
   parseHostBrainRefusal,
+  recordHostAllowedRequestHeaders,
   recordHostBrain,
   recordHostContract,
 } from "./companion-contract"
@@ -129,6 +132,36 @@ describe("companion contract verdict (ADR-0175)", () => {
         ["dev-1", "contract_mismatch"],
         ["dev-1", null],
       ])
+    })
+  })
+
+  describe("the request headers a Host's preflight allows", () => {
+    it("reads a list of names, in lower case, and nothing malformed", () => {
+      expect([...parseAllowedRequestHeaders(["Authorization", " traceparent ", 7, ""])]).toEqual([
+        "authorization",
+        "traceparent",
+      ])
+      expect(parseAllowedRequestHeaders(undefined).size).toBe(0)
+      expect(parseAllowedRequestHeaders("traceparent").size).toBe(0)
+    })
+
+    it("allows a header only once a token answer named it, and until the pairing is forgotten", () => {
+      expect(hostAllowsRequestHeader("dev-1", "traceparent")).toBe(false)
+      // A Host older than the list names none.
+      recordHostAllowedRequestHeaders("dev-1", undefined)
+      expect(hostAllowsRequestHeader("dev-1", "traceparent")).toBe(false)
+      recordHostAllowedRequestHeaders("dev-1", ["content-type", "traceparent"])
+      expect(hostAllowsRequestHeader("dev-1", "TraceParent")).toBe(true)
+      expect(hostAllowsRequestHeader("dev-2", "traceparent")).toBe(false)
+      // Another answer of the Host (a catalog, a whoami) does not clear it.
+      recordHostContract("dev-1", { contractVersion: COMPANION_CONTRACT_VERSION })
+      expect(hostAllowsRequestHeader("dev-1", "traceparent")).toBe(true)
+      // A Host rolled back to an older build says so on its next token.
+      recordHostAllowedRequestHeaders("dev-1", ["content-type"])
+      expect(hostAllowsRequestHeader("dev-1", "traceparent")).toBe(false)
+      recordHostAllowedRequestHeaders("dev-1", ["traceparent"])
+      forgetHostContract("dev-1")
+      expect(hostAllowsRequestHeader("dev-1", "traceparent")).toBe(false)
     })
   })
 })

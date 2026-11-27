@@ -2710,6 +2710,12 @@ function ensurePublicComponents(components, publicNames) {
             server: { $ref: "#/components/schemas/BridgeIdentity" },
           },
         },
+        allowedRequestHeaders: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "The request headers this host's CORS preflight allows, in lower case. A browser or desktop WebView client sends a header outside the safelist (traceparent) only to a host that lists it; a host built before this list omits it, and its preflight would refuse such a call.",
+        },
       },
     },
     BridgeIdentity: {

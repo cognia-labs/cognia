@@ -5195,6 +5195,42 @@ describe("HostStateService", () => {
         }
       })
     })
+
+    it("reports what its observer holds in flight while it runs, and stops with it", async () => {
+      const { turnObserver } = metered()
+      const stopReporter = jest.fn()
+      const startInFlightReporter = jest.fn(() => stopReporter)
+      const service = createHostStateService({
+        ...scope,
+        hostId,
+        ownerId: "brain-a",
+        now: () => 100,
+        dispatchRuntime: jest.fn(async (sent: HostStateAction) => ({
+          correlationId: sent.actionId,
+        })),
+        publish: jest.fn(async () => undefined),
+        turnObserver,
+        startInFlightReporter,
+      })
+      try {
+        await service.start({ now: 0, recover: false })
+        // A second start while running does not start a second reporter.
+        await service.start({ now: 0, recover: false })
+        expect(startInFlightReporter).toHaveBeenCalledTimes(1)
+        expect(startInFlightReporter).toHaveBeenCalledWith(turnObserver)
+        expect(stopReporter).not.toHaveBeenCalled()
+      } finally {
+        await service.stop()
+      }
+      expect(stopReporter).toHaveBeenCalledTimes(1)
+      await service.stop()
+      expect(stopReporter).toHaveBeenCalledTimes(1)
+
+      // Without its background timers (tests), it reports nothing.
+      await service.start({ now: 0, heartbeat: false, recover: false })
+      expect(startInFlightReporter).toHaveBeenCalledTimes(1)
+      await service.stop()
+    })
   })
 })
 

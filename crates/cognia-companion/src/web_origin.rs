@@ -16,6 +16,15 @@ const ALLOWED_METHODS: &str = "GET, POST, PUT, DELETE, OPTIONS";
 /// its span on it (validated there), so a browser client can join the trace.
 const ALLOWED_HEADERS: &str =
     "authorization, dpop, content-type, accept, idempotency-key, traceparent";
+
+/// The request headers a cross-origin caller may send, as a preflight answers
+/// them. The device token answer lists them too (`allowedRequestHeaders`), so
+/// a browser or desktop WebView client learns before it sends one whether
+/// this Host's preflight would refuse it: a Host built before a header joined
+/// the list does not name it, and the client leaves it off.
+pub fn allowed_request_headers() -> Vec<&'static str> {
+    ALLOWED_HEADERS.split(", ").collect()
+}
 const VARY: &str = "Origin, Access-Control-Request-Method, Access-Control-Request-Headers";
 
 #[derive(Clone, Debug, Default)]
@@ -482,6 +491,27 @@ mod tests {
             WebOriginPolicy::from_values(Some("https://web.example"), Some("true"))
                 .allow_private_network
         );
+    }
+
+    #[test]
+    fn the_advertised_headers_are_the_ones_a_preflight_allows() {
+        let advertised = allowed_request_headers();
+        assert!(advertised.contains(&"traceparent"));
+        let mut preflight = HeaderMap::new();
+        preflight.insert(
+            "access-control-request-method",
+            HeaderValue::from_static("POST"),
+        );
+        let requested = advertised.join(", ");
+        preflight.insert(
+            "access-control-request-headers",
+            HeaderValue::from_str(&requested).unwrap(),
+        );
+        assert!(preflight_is_valid(&preflight));
+        for header in &advertised {
+            assert_eq!(header.to_ascii_lowercase(), *header);
+            assert_eq!(header.trim(), *header);
+        }
     }
 
     #[test]

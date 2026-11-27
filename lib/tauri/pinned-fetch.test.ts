@@ -407,9 +407,9 @@ describe("pinnedFetch", () => {
     const scope = globalThis as unknown as { location?: { origin: string } }
     const originalLocation = scope.location
     try {
-      // No document (Node): nothing says the call is same-origin.
+      // No document (a Node brain or CLI): its `fetch` never preflights.
       delete scope.location
-      expect(sendsWithoutCorsPreflight("https://host.example:7443/api/rpc/agent_send")).toBe(false)
+      expect(sendsWithoutCorsPreflight("https://host.example:7443/api/rpc/agent_send")).toBe(true)
       // A browser calling its own origin is never preflighted; another origin
       // would preflight `traceparent` against a Host that may not allow it.
       scope.location = { origin: "https://host.example:7443" }

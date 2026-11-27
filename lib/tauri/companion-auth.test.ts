@@ -17,7 +17,11 @@ import {
   reportedHostName,
   type AuthFetcher,
 } from "./companion-auth"
-import { __resetHostContractsForTests, hostContractVerdict } from "./companion-contract"
+import {
+  __resetHostContractsForTests,
+  hostAllowsRequestHeader,
+  hostContractVerdict,
+} from "./companion-contract"
 import { COMPANION_CONTRACT_VERSION } from "./command-descriptors"
 
 function unsignedToken(payload: Record<string, unknown>): string {
@@ -315,6 +319,7 @@ describe("companion auth lifecycle", () => {
           expiresIn: 300,
           contractVersion: COMPANION_CONTRACT_VERSION,
           catalogHash: "a".repeat(64),
+          allowedRequestHeaders: ["authorization", "DPoP", "traceparent"],
         })
       }
       throw new Error(`unexpected request ${path}`)
@@ -351,6 +356,10 @@ describe("companion auth lifecycle", () => {
       contractVersion: COMPANION_CONTRACT_VERSION,
       catalogHash: "a".repeat(64),
     })
+    // It also named the headers its CORS preflight allows.
+    expect(hostAllowsRequestHeader(config.deviceId, "traceparent")).toBe(true)
+    expect(hostAllowsRequestHeader(config.deviceId, "dpop")).toBe(true)
+    expect(hostAllowsRequestHeader(config.deviceId, "x-unlisted")).toBe(false)
   })
 
   it("registers worker enrollment with only the dedicated worker capability", async () => {
@@ -404,6 +413,8 @@ describe("companion auth lifecycle", () => {
       hostContractVersion: null,
       clientContractVersion: COMPANION_CONTRACT_VERSION,
     })
+    // Nor does it name the headers its preflight allows: none beyond the old set.
+    expect(hostAllowsRequestHeader(registered.deviceId, "traceparent")).toBe(false)
   })
 
   it("rejects a Host mismatch before generating or registering a device", async () => {

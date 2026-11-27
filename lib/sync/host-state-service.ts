@@ -92,6 +92,7 @@ import { announceFileSpaceSessionsChanged } from "@/lib/filespace/lifecycle"
 import { runtimeFailureSource, type TurnFailureSource } from "@/lib/perf/turn-failure-class"
 import {
   hostTurnObserver,
+  startHostTurnInFlightReporter,
   type DispatchedHostTurnRail,
   type HostTurnObserver,
   type HostTurnOutcome,
@@ -919,6 +920,12 @@ export interface HostStateServiceOptions {
    * shared observer by default, which its dispatcher also tells.
    */
   turnObserver?: HostTurnObserver
+  /**
+   * Reports what that observer holds in flight while the service runs with its
+   * heartbeat, until the returned stop. `startHostTurnInFlightReporter` by
+   * default; tests pass their own.
+   */
+  startInFlightReporter?: (observer: HostTurnObserver) => () => void
 }
 
 /**
@@ -1772,8 +1779,13 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
   const maxSnapshotBytes = options.maxSnapshotBytes ?? MAX_HOST_STATE_SNAPSHOT_BYTES
   const maxActionBatch = options.maxActionBatch ?? MAX_HOST_STATE_ACTION_BATCH
   const turns = options.turnObserver ?? hostTurnObserver
+  const startInFlightReporter =
+    options.startInFlightReporter ??
+    ((observer: HostTurnObserver) => startHostTurnInFlightReporter({ observer }))
   let generation: number | null = null
   let heartbeat: ReturnType<typeof setInterval> | null = null
+  /** Stops the in-flight reporter this service started (ADR-0259 §7). */
+  let stopInFlightReporter: (() => void) | null = null
   let recovery: HostStateRecoveryStatus = "recovering"
   /** Actions whose dispatch is running now, so a sweep never sends one twice. */
   const inFlight = new Set<string>()
@@ -1836,6 +1848,11 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
             .catch(() => undefined)
         }, HOST_STATE_LEASE_HEARTBEAT_MS)
       }
+      // A turn that never settles is never reported; what the brain holds in
+      // flight is, every few seconds, for as long as this service runs.
+      if (startOptions.heartbeat !== false && !stopInFlightReporter) {
+        stopInFlightReporter = startInFlightReporter(turns)
+      }
 
       if (startOptions.recover !== false) {
         try {
@@ -1873,6 +1890,8 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
     async stop() {
       if (heartbeat) clearInterval(heartbeat)
       heartbeat = null
+      stopInFlightReporter?.()
+      stopInFlightReporter = null
       generation = null
       recovery = "recovering"
     },

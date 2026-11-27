@@ -2140,6 +2140,11 @@ struct TokenResponse {
     /// stream of failed calls.
     #[serde(skip_serializing_if = "Option::is_none")]
     brain_refusal: Option<super::ws_bridge::BrainRefusal>,
+    /// The request headers this host's CORS preflight allows. A browser or
+    /// desktop WebView client sends one outside the safelist (`traceparent`)
+    /// only to a host that names it here; an older host's preflight would
+    /// refuse the whole call.
+    allowed_request_headers: Vec<&'static str>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -2257,6 +2262,7 @@ async fn token_handler(
         contract_version: super::command_manifest::CONTRACT_VERSION,
         catalog_hash: super::command_manifest::CATALOG_HASH,
         brain_refusal: super::ws_bridge::brain_refusal(),
+        allowed_request_headers: super::web_origin::allowed_request_headers(),
     }))
 }
 
@@ -4194,9 +4200,16 @@ NHOGSfGvImUJsp87eHADUoTcnM3YNw6hlxze9OpZFPC7D4AB8kSk3+6hhQ==
             contract_version: super::super::command_manifest::CONTRACT_VERSION,
             catalog_hash: super::super::command_manifest::CATALOG_HASH,
             brain_refusal: None,
+            allowed_request_headers: super::super::web_origin::allowed_request_headers(),
         })
         .unwrap();
         assert_eq!(body["tokenType"], "DPoP");
+        // A browser or WebView client adds `traceparent` only to a host that
+        // names it here; an older host's preflight would refuse it.
+        assert!(body["allowedRequestHeaders"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("traceparent")));
         assert_eq!(
             body["contractVersion"],
             super::super::command_manifest::CONTRACT_VERSION
@@ -4222,6 +4235,7 @@ NHOGSfGvImUJsp87eHADUoTcnM3YNw6hlxze9OpZFPC7D4AB8kSk3+6hhQ==
             contract_version: super::super::command_manifest::CONTRACT_VERSION,
             catalog_hash: super::super::command_manifest::CATALOG_HASH,
             brain_refusal: super::super::ws_bridge::brain_refusal(),
+            allowed_request_headers: super::super::web_origin::allowed_request_headers(),
         })
         .unwrap();
         super::super::ws_bridge::test_support::clear_refusal_for_testing();

@@ -12,6 +12,7 @@ import {
 } from "./command-descriptors"
 import {
   contractIncompatibleError,
+  hostAllowsRequestHeader,
   hostContractVerdict,
   isVersionIndependentCommand,
   onHostContractChange,
@@ -659,6 +660,16 @@ function requiresNativePinnedWebSocket(config: CompanionConfig): boolean {
   if (!config.serverFingerprint) return false
   if (classifyWsHost(config.baseUrl) !== "ws-lan") return false
   return isTlsBaseUrl(config.baseUrl)
+}
+
+/**
+ * Whether a call to `url` may carry the caller's `traceparent`: where no CORS
+ * preflight can refuse it, or to a Host whose device token answer said its
+ * preflight allows it. A Host built before `traceparent` joined its allowlist
+ * names no such header, and its preflight would fail the whole call.
+ */
+function mayCarryTraceparent(url: string, deviceId: string): boolean {
+  return sendsWithoutCorsPreflight(url) || hostAllowsRequestHeader(deviceId, "traceparent")
 }
 
 /** True when `baseUrl` yields a `wss://` socket — i.e. one with a certificate. */
@@ -1327,11 +1338,6 @@ export class CompanionTransport implements Transport {
       if (idempotencyKey) {
         headers["Idempotency-Key"] = idempotencyKey
       }
-      // Only where no CORS preflight can refuse it: a Host built before
-      // `traceparent` joined its allowlist would fail every cross-origin call.
-      if (traceparent && sendsWithoutCorsPreflight(url)) {
-        headers.traceparent = traceparent
-      }
 
       try {
         return await this.fetchWithRetry<T>(
@@ -1343,7 +1349,8 @@ export class CompanionTransport implements Transport {
           retryable,
           timeoutMs,
           deadlineAt,
-          signal
+          signal,
+          traceparent
         )
       } catch (error) {
         // Fresh pairing negotiates the Host before its signaling controller
@@ -2257,7 +2264,8 @@ export class CompanionTransport implements Transport {
     canRetryRequest: boolean,
     timeoutMs: number,
     deadlineAt: number,
-    signal: AbortSignal
+    signal: AbortSignal,
+    traceparent?: string
   ): Promise<T> {
     let lastError: CompanionError | null = null
     let authRetryUsed = false
@@ -2281,6 +2289,11 @@ export class CompanionTransport implements Transport {
         const headers: Record<string, string> = {
           ...(await authorizationHeadersProvider(initialConfig, "POST", path)),
           ...baseHeaders,
+        }
+        // Decided after the authorization, whose device token answer says
+        // which headers this Host's CORS preflight allows.
+        if (traceparent && mayCarryTraceparent(url, initialConfig.deviceId)) {
+          headers.traceparent = traceparent
         }
         signal.throwIfAborted()
         // Routed through `pinnedFetch` so Capacitor mobile can use the

@@ -34,6 +34,13 @@
  * Every report carries a `reportId` derived from the durable identity of the
  * HostState change that ended it, so the Host counts a report it receives
  * twice (a retried call, a replayed commit) once.
+ *
+ * A turn that never settles is never reported, so the brain also says what it
+ * holds in flight (`startHostTurnInFlightReporter`): every 15 s, how many of
+ * its sends are accepted, admitted or dispatched and not yet settled, and how
+ * long the oldest of each has been in its phase. The Host keeps each brain's
+ * latest snapshot and shows them as `cognia_turns_in_flight` and
+ * `cognia_turns_in_flight_oldest_seconds`.
  */
 import { sha256 } from "@noble/hashes/sha2.js"
 import { utf8ToBytes } from "@noble/hashes/utils.js"
@@ -71,6 +78,33 @@ export interface HostTurnReport {
   /** Exactly when `outcome` is `failed`. */
   failureClass?: TurnFailureClass
   phases: HostTurnPhases
+}
+
+/** The phases a send in flight is in, in order (Rust `IN_FLIGHT_PHASES`). */
+export const HOST_TURN_IN_FLIGHT_PHASES = ["accepted", "admitted", "dispatched"] as const
+export type HostTurnInFlightPhaseName = (typeof HOST_TURN_IN_FLIGHT_PHASES)[number]
+
+/** Sends in one phase and how long the oldest has been in it. */
+export interface HostTurnInFlightPhase {
+  count: number
+  oldestMs: number
+}
+
+/** The `host_turn_observe` `inFlight` payload; Rust refuses any other shape. */
+export interface HostTurnInFlightSnapshot {
+  /** A UUID drawn once per observer, so per brain process. */
+  reporterId: string
+  /** Increases with every snapshot; the Host ignores one older than it holds. */
+  sequence: number
+  /** An empty phase is absent; none is the brain holding nothing in flight. */
+  phases: Partial<Record<HostTurnInFlightPhaseName, HostTurnInFlightPhase>>
+}
+
+/** What an observer holds in flight at `at`, on its monotonic clock. */
+export interface HostTurnInFlight {
+  at: number
+  /** Per non-empty phase: how many, and when the oldest entered it. */
+  phases: Partial<Record<HostTurnInFlightPhaseName, { count: number; since: number }>>
 }
 
 export interface HostTurnDispatch {
@@ -114,6 +148,11 @@ export interface HostTurnObserver {
    * `identity` names the durable change (or attempt) that ended it.
    */
   sendEnded(actionId: string, failure: TurnFailureSource, identity: string): void
+  /**
+   * The sends it tracks that have not ended, by phase: dispatched once its turn
+   * started (or its first text arrived), else admitted, else accepted.
+   */
+  inFlight(): HostTurnInFlight
   /** Sends and turns waiting on their end, for tests. */
   tracked(): number
 }
@@ -141,6 +180,9 @@ export interface HostTurnObserverOptions {
 }
 
 export const MAX_TRACKED_HOST_TURNS = 4_096
+
+/** The Host refuses a phase longer than a week (Rust `MAX_PHASE_MS`). */
+const MAX_PHASE_MS = 7 * 24 * 3_600_000
 
 /** The one method a report needs; called on its transport, never detached. */
 export type HostTurnReportTransport = Pick<Transport, "call">
@@ -176,26 +218,33 @@ async function brainHostTransport(): Promise<HostTurnReportTransport> {
 const FAILURE_LOG_INTERVAL_MS = 60_000
 const failureLog = new Map<string, { loggedAt: number; suppressed: number }>()
 
-/** A lost report is said, once a minute per reason, and never thrown. */
-function noteReportFailure(error: unknown): void {
+const LOST_MESSAGES = {
+  report: "[host-turn] a turn report did not reach the Host; its turn is not counted",
+  inFlight:
+    "[host-turn] an in-flight snapshot did not reach the Host; its gauges keep the previous one",
+} as const
+
+/** A lost report is said, once a minute per kind and reason, and never thrown. */
+function noteReportFailure(kind: keyof typeof LOST_MESSAGES, error: unknown): void {
   const code =
     error && typeof error === "object" && typeof (error as { code?: unknown }).code === "string"
       ? (error as { code: string }).code
       : undefined
   const message = error instanceof Error ? error.message : String(error)
   const reason = code ?? message
+  const key = `${kind}\u001f${reason}`
   const at = Date.now()
-  const seen = failureLog.get(reason)
+  const seen = failureLog.get(key)
   if (seen && at - seen.loggedAt < FAILURE_LOG_INTERVAL_MS) {
     seen.suppressed += 1
     return
   }
   if (!seen && failureLog.size >= 32) failureLog.delete(failureLog.keys().next().value as string)
-  loggers.sync.warn("[host-turn] a turn report did not reach the Host; its turn is not counted", {
+  loggers.sync.warn(LOST_MESSAGES[kind], {
     reason,
     ...(seen?.suppressed ? { alsoLostSinceLastLog: seen.suppressed } : {}),
   })
-  failureLog.set(reason, { loggedAt: at, suppressed: 0 })
+  failureLog.set(key, { loggedAt: at, suppressed: 0 })
 }
 
 /**
@@ -213,7 +262,35 @@ export function reportHostTurn(
     )
     .then(
       () => undefined,
-      (error: unknown) => noteReportFailure(error)
+      (error: unknown) => noteReportFailure("report", error)
+    )
+}
+
+/**
+ * Fire-and-forget, like a turn report. A snapshot names itself by its brain
+ * and sequence, so a transport retry is one call; one that arrives after a
+ * later snapshot is ignored by the Host.
+ */
+export function reportHostTurnInFlight(
+  snapshot: HostTurnInFlightSnapshot,
+  transport?: HostTurnReportTransport
+): Promise<void> {
+  return Promise.resolve()
+    .then(async () => transport ?? (await brainHostTransport()))
+    .then((target) =>
+      target.call(
+        "host_turn_observe",
+        { inFlight: snapshot },
+        {
+          idempotencyKey: hostTurnReportId(
+            `in-flight\u001f${snapshot.reporterId}\u001f${snapshot.sequence}`
+          ),
+        }
+      )
+    )
+    .then(
+      () => undefined,
+      (error: unknown) => noteReportFailure("inFlight", error)
     )
 }
 
@@ -425,6 +502,27 @@ export function createHostTurnObserver(options: HostTurnObserverOptions = {}): H
       finish(send, "failed", failure, identity)
     },
 
+    inFlight() {
+      const at = now()
+      const phases: HostTurnInFlight["phases"] = {}
+      const add = (phase: HostTurnInFlightPhaseName, since: number) => {
+        const held = phases[phase]
+        if (held) {
+          held.count += 1
+          held.since = Math.min(held.since, since)
+        } else {
+          phases[phase] = { count: 1, since }
+        }
+      }
+      for (const send of sends.values()) {
+        const dispatchedAt = send.dispatchedAt ?? send.firstTextAt
+        if (dispatchedAt !== undefined) add("dispatched", dispatchedAt)
+        else if (send.admittedAt !== undefined) add("admitted", send.admittedAt)
+        else if (send.acceptedAt !== undefined) add("accepted", send.acceptedAt)
+      }
+      return { at, phases }
+    },
+
     tracked() {
       return sends.size
     },
@@ -433,3 +531,109 @@ export function createHostTurnObserver(options: HostTurnObserverOptions = {}): H
 
 /** The brain's one observer: its service and its dispatcher share it. */
 export const hostTurnObserver: HostTurnObserver = createHostTurnObserver()
+
+export const HOST_TURN_IN_FLIGHT_INTERVAL_MS = 15_000
+/**
+ * A snapshot the Host could extrapolate (same counts, same oldest sends) is
+ * still sent this often, well inside the Host's 60 s expiry (Rust
+ * `IN_FLIGHT_TTL`), so a brain that is alive never drops out.
+ */
+export const HOST_TURN_IN_FLIGHT_REFRESH_MS = 30_000
+
+export interface HostTurnInFlightReporterOptions {
+  observer?: HostTurnObserver
+  report?: (snapshot: HostTurnInFlightSnapshot) => void
+  intervalMs?: number
+  refreshMs?: number
+  /** Called detached, never as a method. */
+  setIntervalFn?: (callback: () => void, ms: number) => unknown
+  clearIntervalFn?: (handle: unknown) => void
+  /** Defaults to a random UUID per observer. */
+  reporterId?: string
+}
+
+interface InFlightReporterState {
+  reporterId: string
+  sequence: number
+  users: number
+  stop: (() => void) | null
+  last?: { key: string; at: number; empty: boolean }
+}
+
+/** One reporter per observer, however many services start it. */
+const inFlightReporters = new WeakMap<HostTurnObserver, InFlightReporterState>()
+
+/** Counts and the oldest sends' instants: what the Host cannot extrapolate. */
+const inFlightKey = (phases: HostTurnInFlight["phases"]) =>
+  HOST_TURN_IN_FLIGHT_PHASES.map((phase) => {
+    const held = phases[phase]
+    return held ? `${held.count}@${held.since}` : "-"
+  }).join("|")
+
+/**
+ * Report what `observer` holds in flight until the returned stop is called.
+ * A snapshot goes out when the counts or the oldest send of a phase changed,
+ * at least every `refreshMs` while anything is in flight, and once more when
+ * the last send ends; an idle brain sends nothing. The brain's id and sequence
+ * outlive a stop, so a service started again continues them.
+ */
+export function startHostTurnInFlightReporter(
+  options: HostTurnInFlightReporterOptions = {}
+): () => void {
+  const observer = options.observer ?? hostTurnObserver
+  let state = inFlightReporters.get(observer)
+  if (!state) {
+    state = {
+      reporterId: options.reporterId ?? crypto.randomUUID(),
+      sequence: 0,
+      users: 0,
+      stop: null,
+    }
+    inFlightReporters.set(observer, state)
+  }
+  const held = state
+  held.users += 1
+  if (!held.stop) {
+    const report =
+      options.report ??
+      ((snapshot: HostTurnInFlightSnapshot) => {
+        void reportHostTurnInFlight(snapshot)
+      })
+    const refreshMs = options.refreshMs ?? HOST_TURN_IN_FLIGHT_REFRESH_MS
+    const tick = () => {
+      const { at, phases } = observer.inFlight()
+      const empty = HOST_TURN_IN_FLIGHT_PHASES.every((phase) => phases[phase] === undefined)
+      if (empty && (held.last === undefined || held.last.empty)) return
+      const key = inFlightKey(phases)
+      if (held.last && held.last.key === key && at - held.last.at < refreshMs) return
+      const sent: HostTurnInFlightSnapshot["phases"] = {}
+      for (const phase of HOST_TURN_IN_FLIGHT_PHASES) {
+        const value = phases[phase]
+        if (value) {
+          const oldestMs = Math.min(MAX_PHASE_MS, Math.max(0, Math.round(at - value.since)))
+          sent[phase] = { count: value.count, oldestMs }
+        }
+      }
+      held.sequence += 1
+      held.last = { key, at, empty }
+      report({ reporterId: held.reporterId, sequence: held.sequence, phases: sent })
+    }
+    const schedule =
+      options.setIntervalFn ?? ((callback: () => void, ms: number) => setInterval(callback, ms))
+    const cancel =
+      options.clearIntervalFn ??
+      ((handle: unknown) => clearInterval(handle as ReturnType<typeof setInterval>))
+    const handle = schedule(tick, options.intervalMs ?? HOST_TURN_IN_FLIGHT_INTERVAL_MS)
+    held.stop = () => cancel(handle)
+  }
+  let stopped = false
+  return () => {
+    if (stopped) return
+    stopped = true
+    held.users -= 1
+    if (held.users === 0 && held.stop) {
+      held.stop()
+      held.stop = null
+    }
+  }
+}

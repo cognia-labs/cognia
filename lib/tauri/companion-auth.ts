@@ -5,7 +5,11 @@ import { APP_VERSION } from "@/lib/app-version"
 import { requireJwtPayload } from "@/lib/security/jwt-payload"
 import { isLoopbackHostname } from "@/lib/connectivity/loopback-hostname"
 import { parseProblem } from "./companion-problem"
-import { recordHostBrain, recordHostContract } from "./companion-contract"
+import {
+  recordHostAllowedRequestHeaders,
+  recordHostBrain,
+  recordHostContract,
+} from "./companion-contract"
 import { OIDC_ISSUER_KINDS, type OidcIssuerKind } from "@/lib/logto/client"
 
 /** A social sign-in method the deployment enabled at Logto. */
@@ -617,6 +621,9 @@ async function refreshAccessToken(
   // The Host also says here whether its own server refused its brain: the two
   // come from different builds and the Host needs updating (ADR-0224 A10).
   recordHostBrain(config.deviceId, body.brainRefusal)
+  // And which request headers its CORS preflight allows, so a cross-origin
+  // call carries `traceparent` only to a Host that will not refuse it.
+  recordHostAllowedRequestHeaders(config.deviceId, body.allowedRequestHeaders)
   const state = {
     accessToken: body.accessToken,
     jti: claims.jti,
