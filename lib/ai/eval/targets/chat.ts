@@ -186,8 +186,15 @@ export function assembleSampleFromSpans(
     const orchestrationOnly =
       s.metadata?.accountingScope === "aggregate" ||
       ["squad-run", "squad-review", "squad-recovery"].includes(String(s.metadata?.role))
+    // A model call inside a turn (`accountingScope: "component"`) breaks down
+    // a span already counted here: its usage folds into that ancestor, and it
+    // is not another step. Counting it would make the same turn report more
+    // steps, and an unknown-usage verdict, on runtimes that report per call.
+    const component = s.metadata?.accountingScope === "component"
     const billable =
-      !orchestrationOnly && (s.operationName === "chat" || s.operationName === "invoke_agent")
+      !orchestrationOnly &&
+      !component &&
+      (s.operationName === "chat" || s.operationName === "invoke_agent")
     if (billable) {
       if (!contributions.get(s.id)?.usageKnown) partialUsage = true
       if (!contributions.get(s.id)?.costKnown) partialCost = true

@@ -162,6 +162,32 @@ describe("assembleSampleFromSpans", () => {
     expect(sample.usage.inputTokens).toBe(10)
     expect(sample.costUsd).toBe(0.01)
   })
+  // F05: AI SDK turns now carry one `chat` child per model call, marked as a
+  // component of the turn; they must not add steps or flip usage to partial.
+  it("does not count per-call component spans as steps or partial usage", () => {
+    const usage = { inputTokens: 30, outputTokens: 12, cacheCreationTokens: 0, cacheReadTokens: 0 }
+    const root = span({
+      id: "root",
+      operationName: "invoke_agent",
+      endTime: 100,
+      usage,
+      costUsdEstimate: 0.01,
+    })
+    const call = (id: string, inputTokens: number) =>
+      span({
+        id,
+        parentSpanId: "root",
+        startTime: 10,
+        endTime: 40,
+        usage: { inputTokens, outputTokens: 6, cacheCreationTokens: 0, cacheReadTokens: 0 },
+        metadata: { accountingScope: "component", localOnly: true },
+      })
+    const s = assembleSampleFromSpans([root, call("c1", 10), call("c2", 20)], { output: "" })
+    expect(s.stepCount).toBe(1)
+    expect(s.usage).toMatchObject({ inputTokens: 30, outputTokens: 12 })
+    expect(s.metricAvailability).toMatchObject({ usage: "known" })
+  })
+
   it("extracts tool calls in start-time order with args parsed from inputPreview", () => {
     const spans = [
       span({

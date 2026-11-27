@@ -7,7 +7,6 @@
  */
 
 import type { AgentTraceBatchV1 } from "@cognia/agent-trace"
-import type { AgentTraceSpan } from "@/types/agent-trace/span"
 
 import { OtlpHttpTransport, type OtlpHttpTransportOptions } from "./otlp-http-transport"
 
@@ -28,7 +27,6 @@ export interface LangfuseTransportOptions {
   maxPreviewBytes?: number
   requestTimeoutMs?: number
   maxRequestBytes?: number
-  spanFilter?: (span: AgentTraceSpan) => boolean
   /** Route a sanitized AgentTraceBatchV1 through the authenticated Cognia Host. */
   hostIngest: (batch: AgentTraceBatchV1) => Promise<LangfuseHostIngestAnswer>
 }
@@ -113,7 +111,6 @@ export class LangfuseTransport extends OtlpHttpTransport {
         }
         return false
       },
-      spanFilter: options.spanFilter,
       serializeBatch: (spans) =>
         ({
           schemaVersion: 1,

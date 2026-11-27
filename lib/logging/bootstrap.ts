@@ -52,6 +52,7 @@ import {
 import { setPlatformLoggingConfig } from "@/lib/native/native-logging"
 import { setAgentTraceWriter, setAgentTracePendingWriter } from "@cognia/agent-trace/emitter"
 import { spanToLogEntry } from "@cognia/agent-trace/span-to-log-entry"
+import { isLocalOnlySpan } from "@cognia/agent-trace/span-locality"
 import { hasNoLeakingPii } from "@cognia/redact"
 import type { AgentTraceSpan } from "@/types/agent-trace/span"
 import { isTauri } from "@/lib/platform/detect"
@@ -1296,8 +1297,14 @@ function isAgentTraceSpanSink(transport: Transport): boolean {
  * so an unwired transport can't break an instrumented call site. */
 function dispatchSpanToTransports(span: AgentTraceSpan): void {
   const entry = spanToLogEntry(span)
+  // A local mirror of work another process already exports (each model call
+  // of a sidecar AI SDK turn, which the sidecar's own OpenTelemetry pipeline
+  // sends to every destination) goes to the local store only: a renderer
+  // exporter — generic OTLP, Langfuse, PostHog AI — would send it twice.
+  const localOnly = isLocalOnlySpan(span)
   for (const t of getTransports()) {
     if (!isAgentTraceSpanSink(t)) continue
+    if (localOnly && !(t instanceof AgentTraceTransport)) continue
     try {
       void t.log(entry)
       if (t.name === "agent-trace") void t.flush?.()

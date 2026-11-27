@@ -19,7 +19,8 @@
 import { onClaudeMessage } from "@/lib/ai/agent/execution/sidecar-client"
 import { isAgentTraceSpanEvent, type AgentTraceSpanEvent } from "@cognia/agent-config-types"
 import { emitFinishedSpan, providerNameFromId } from "@cognia/agent-trace"
-import type { AgentTraceSpan, SpanOperationName } from "@/types/agent-trace/span"
+import { LOCAL_ONLY_METADATA_KEY } from "@cognia/agent-trace/span-locality"
+import type { AgentTraceSpan, SpanOperationName, SpanUsage } from "@/types/agent-trace/span"
 
 import { parseTraceparent } from "./trace-context"
 
@@ -46,6 +47,25 @@ function operationOf(event: AgentTraceSpanEvent): SpanOperationName {
 export const SIDECAR_SPAN_OUTCOME_ATTRIBUTE = "cognia.span.outcome"
 export const SIDECAR_SPAN_OUTCOME_REASON_ATTRIBUTE = "cognia.span.outcome_reason"
 
+/**
+ * The keys a repatriated MODEL CALL carries (F05; `SPAN_USAGE_ATTRIBUTE`,
+ * `SPAN_ACCOUNTING_SCOPE_ATTRIBUTE`, `SPAN_LOCAL_ATTRIBUTE` in the sidecar's
+ * `local-spans.ts`, written by `sidecar/src/runtimes/ai-sdk/step-spans.ts`).
+ * Like the outcome pair they encode typed span fields the frame does not have,
+ * so they are lifted out of the attributes and never kept as metadata.
+ */
+export const SIDECAR_SPAN_USAGE_ATTRIBUTE = "cognia.span.usage"
+export const SIDECAR_SPAN_ACCOUNTING_SCOPE_ATTRIBUTE = "cognia.accounting.scope"
+export const SIDECAR_SPAN_LOCAL_ATTRIBUTE = "cognia.span.local"
+
+/**
+ * OpenTelemetry GenAI attributes with a typed home on the span. They stay in
+ * the metadata as well: they are real attributes, not wire encodings.
+ */
+const REQUEST_MODEL_ATTRIBUTE = "gen_ai.request.model"
+const RESPONSE_MODEL_ATTRIBUTE = "gen_ai.response.model"
+const FINISH_REASONS_ATTRIBUTE = "gen_ai.response.finish_reasons"
+
 /** Status, finish reason and the remaining attributes of a repatriated span. */
 function settlementOf(event: AgentTraceSpanEvent): {
   status: "ok" | "error" | "incomplete"
@@ -63,6 +83,71 @@ function settlementOf(event: AgentTraceSpanEvent): {
     status: "incomplete",
     ...(typeof reason === "string" && reason.length > 0 ? { finishReasons: [reason] } : {}),
     attributes,
+  }
+}
+
+function tokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+/**
+ * The call's usage, already in `SpanUsage` terms on the wire. A value that is
+ * not a usage block is dropped rather than read as zero: "no usage reported"
+ * and "a call that used nothing" are different facts to the accounting.
+ */
+function usageOf(value: unknown): SpanUsage | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
+  const raw = value as Record<string, unknown>
+  const inputTokens = tokenCount(raw.inputTokens)
+  const outputTokens = tokenCount(raw.outputTokens)
+  if (inputTokens === undefined && outputTokens === undefined) return undefined
+  const fiveMinutes = tokenCount(raw.cacheCreation5mTokens)
+  const oneHour = tokenCount(raw.cacheCreation1hTokens)
+  return {
+    inputTokens: inputTokens ?? 0,
+    outputTokens: outputTokens ?? 0,
+    cacheReadTokens: tokenCount(raw.cacheReadTokens) ?? 0,
+    cacheCreationTokens: tokenCount(raw.cacheCreationTokens) ?? 0,
+    ...(fiveMinutes !== undefined ? { cacheCreation5mTokens: fiveMinutes } : {}),
+    ...(oneHour !== undefined ? { cacheCreation1hTokens: oneHour } : {}),
+  }
+}
+
+const nonEmptyString = (value: unknown): string | undefined =>
+  typeof value === "string" && value.length > 0 ? value : undefined
+
+/** The model-call fields lifted out of the attributes, and what stays as metadata. */
+function modelCallOf(attributes: Record<string, unknown>): {
+  fields: Pick<AgentTraceSpan, "requestModel" | "responseModel" | "usage" | "finishReasons">
+  metadata: Record<string, unknown>
+} {
+  const {
+    [SIDECAR_SPAN_USAGE_ATTRIBUTE]: usage,
+    [SIDECAR_SPAN_ACCOUNTING_SCOPE_ATTRIBUTE]: scope,
+    [SIDECAR_SPAN_LOCAL_ATTRIBUTE]: local,
+    ...metadata
+  } = attributes
+  const requestModel = nonEmptyString(metadata[REQUEST_MODEL_ATTRIBUTE])
+  const responseModel = nonEmptyString(metadata[RESPONSE_MODEL_ATTRIBUTE])
+  const reasons = metadata[FINISH_REASONS_ATTRIBUTE]
+  const finishReasons = Array.isArray(reasons)
+    ? reasons.filter((reason): reason is string => typeof reason === "string" && reason.length > 0)
+    : []
+  const measured = usageOf(usage)
+  return {
+    fields: {
+      ...(requestModel ? { requestModel } : {}),
+      ...(responseModel ? { responseModel } : {}),
+      ...(measured ? { usage: measured } : {}),
+      ...(finishReasons.length > 0 ? { finishReasons } : {}),
+    },
+    metadata: {
+      ...metadata,
+      // Only the scope a model call can honestly claim. A sidecar span cannot
+      // make itself an aggregate of the renderer's spans, or step outside them.
+      ...(scope === "component" ? { accountingScope: "component" } : {}),
+      ...(local === true ? { [LOCAL_ONLY_METADATA_KEY]: true } : {}),
+    },
   }
 }
 
@@ -84,6 +169,8 @@ export function spanFromSidecarEvent(event: AgentTraceSpanEvent): Partial<AgentT
   // `incomplete` — reading every error-free frame as `ok` counted them as
   // successes.
   const settled = settlementOf(event)
+  const call = modelCallOf(settled.attributes)
+  const providerId = event.providerName ?? "anthropic"
   return {
     spanId: event.spanId,
     id: event.spanId,
@@ -93,7 +180,7 @@ export function spanFromSidecarEvent(event: AgentTraceSpanEvent): Partial<AgentT
     ...(typeof event.endTime === "number" ? { endTime: event.endTime } : {}),
     ...(typeof event.durationMs === "number" ? { durationMs: event.durationMs } : {}),
     operationName: operationOf(event),
-    providerName: providerNameFromId(event.providerName ?? "anthropic"),
+    providerName: providerNameFromId(providerId),
     sessionId: event.sessionId ?? "",
     surface: "chat",
     // The sidecar is the RECEIVING side of the renderer → sidecar hop. Marking
@@ -101,13 +188,18 @@ export function spanFromSidecarEvent(event: AgentTraceSpanEvent): Partial<AgentT
     // instead of two unrelated internal spans.
     spanKind: "server",
     status: settled.status,
+    ...call.fields,
+    // Why the span is unfinished outranks how its last call ended.
     ...(settled.finishReasons ? { finishReasons: settled.finishReasons } : {}),
     ...(event.errorType ? { errorType: event.errorType } : {}),
     ...(event.errorMessage ? { errorMessage: event.errorMessage } : {}),
     metadata: {
       origin: "sidecar",
+      // The raw id, as the renderer's own provider spans keep it: the provider
+      // breakdown keys on it, and the resolved name folds custom endpoints.
+      providerId,
       ...(event.name ? { spanName: event.name } : {}),
-      ...settled.attributes,
+      ...call.metadata,
     },
   }
 }

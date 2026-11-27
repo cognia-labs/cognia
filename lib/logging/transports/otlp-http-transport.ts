@@ -140,8 +140,6 @@ export interface OtlpHttpTransportOptions {
   captureContent?: boolean
   /** Destination policy for independently consenting to content by span role. */
   spanContentPolicy?: (span: AgentTraceSpan) => boolean
-  /** Destination-owned semantic filter, evaluated before buffering or dedupe. */
-  spanFilter?: (span: AgentTraceSpan) => boolean
   /** Destination serializer; defaults to the backend-neutral OTLP mapping. */
   serializeBatch?: (spans: AgentTraceSpan[], resource: OtlpResourceMetadata) => unknown
   /** Drop repeated immutable span IDs before they can be exported twice. */
@@ -187,7 +185,6 @@ export class OtlpHttpTransport implements Transport {
       | "resource"
       | "transportName"
       | "spanContentPolicy"
-      | "spanFilter"
       | "serializeBatch"
     >
   > & {
@@ -200,7 +197,6 @@ export class OtlpHttpTransport implements Transport {
   private sleepImpl: (ms: number, signal?: AbortSignal) => Promise<void>
   private randomImpl: () => number
   private spanContentPolicy: ((span: AgentTraceSpan) => boolean) | undefined
-  private spanFilter: ((span: AgentTraceSpan) => boolean) | undefined
   private serializeBatch: (spans: AgentTraceSpan[], resource: OtlpResourceMetadata) => unknown
   private readonly seenSpanIds = new Map<string, true>()
   private lastSuccessAt: string | undefined
@@ -260,7 +256,6 @@ export class OtlpHttpTransport implements Transport {
     this.sleepImpl = options.sleepImpl ?? defaultSleep
     this.randomImpl = options.randomImpl ?? Math.random
     this.spanContentPolicy = options.spanContentPolicy
-    this.spanFilter = options.spanFilter
     this.serializeBatch = options.serializeBatch ?? spansToOtlp
     this.startFlushTimer()
   }
@@ -305,21 +300,18 @@ export class OtlpHttpTransport implements Transport {
     if (patch.fetchImpl) this.fetchImpl = patch.fetchImpl
     if (patch.sleepImpl) this.sleepImpl = patch.sleepImpl
     if (patch.randomImpl) this.randomImpl = patch.randomImpl
-    // PRESENCE, not truthiness. These three are the only options whose absence
-    // is itself a setting: `bootstrap.ts` re-applies `spanFilter: hasAiExecutionHost
-    // ? isNotSidecarAutoObservation : undefined` on every settings change, so a
-    // truthiness guard could install a filter but never take it off again — the
-    // destination then dropped every `chat` / `execute_tool` span for the rest
-    // of the session.
+    // PRESENCE, not truthiness. These two are the only options whose absence is
+    // itself a setting: `updateOptions({ serializeBatch: undefined })` restores
+    // the default serializer and `spanContentPolicy: undefined` drops the
+    // destination's policy. A truthiness guard could install one but never take
+    // it off again.
     if ("spanContentPolicy" in patch) this.spanContentPolicy = patch.spanContentPolicy
-    if ("spanFilter" in patch) this.spanFilter = patch.spanFilter
     if ("serializeBatch" in patch) this.serializeBatch = patch.serializeBatch ?? spansToOtlp
   }
 
   log(entry: StructuredLogEntry): void {
     const span = extractSpanFromEntry(entry)
     if (!span) return
-    if (this.spanFilter && !this.spanFilter(span)) return
     if (this.closed) {
       this.recordDropped("shutdown-discarded", 1)
       return

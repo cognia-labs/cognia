@@ -179,3 +179,93 @@ describe("accountingSpans is idempotent over its own projections", () => {
     expect(projected.map((row) => row.spanId)).toEqual(["root", "mirror"])
   })
 })
+
+// F05: each model call of an AI SDK turn is a `chat` child of the turn root,
+// which already reports the whole turn's usage. Counted beside the root, every
+// token of the turn was counted twice.
+describe("component spans are parts of their parent's measurement", () => {
+  const tokens = (rows: ReturnType<typeof accountingContributions>) =>
+    rows.reduce(
+      (sum, row) => ({
+        input: sum.input + (row.usage?.inputTokens ?? 0),
+        output: sum.output + (row.usage?.outputTokens ?? 0),
+        cacheRead: sum.cacheRead + (row.usage?.cacheReadTokens ?? 0),
+      }),
+      { input: 0, output: 0, cacheRead: 0 }
+    )
+  const step = (id: string, input: number, output: number, cacheRead: number) =>
+    span(id, {
+      parentSpanId: "root",
+      operationName: "chat",
+      usage: {
+        inputTokens: input,
+        outputTokens: output,
+        cacheReadTokens: cacheRead,
+        cacheCreationTokens: 0,
+      },
+      metadata: { accountingScope: "component" },
+    })
+  const turn = {
+    inputTokens: 100,
+    outputTokens: 50,
+    cacheReadTokens: 900,
+    cacheCreationTokens: 0,
+  }
+  const root = span("root", { usage: turn, costUsdEstimate: 0.02 })
+  const steps = [step("s1", 60, 30, 400), step("s2", 40, 20, 500)]
+
+  it("counts the turn's usage once when the root and its model calls are both present", () => {
+    expect(tokens(accountingContributions([root, ...steps]))).toEqual({
+      input: 100,
+      output: 50,
+      cacheRead: 900,
+    })
+    expect(totals([root, ...steps]).cost).toBe(0.02)
+    // The raw values of each call stay inspectable; only the projection clears.
+    const projected = accountingSpans([root, ...steps])
+    expect(projected.find((row) => row.spanId === "s1")?.usage).toBeUndefined()
+    expect(steps[0].usage?.inputTokens).toBe(60)
+    const rows = accountingContributions([root, ...steps])
+    expect(rows.find((row) => row.span.spanId === "s1")?.usageKnown).toBe(true)
+  })
+
+  it("counts the model calls when the root reported nothing", () => {
+    expect(tokens(accountingContributions([span("root"), ...steps]))).toEqual({
+      input: 100,
+      output: 50,
+      cacheRead: 900,
+    })
+  })
+
+  it("keeps only what a partial root measured beyond its calls", () => {
+    const partial = span("root", {
+      usage: { ...turn, inputTokens: 150 },
+      metadata: { usageKnown: false },
+    })
+    expect(tokens(accountingContributions([partial, ...steps])).input).toBe(150)
+  })
+
+  it("folds through the root's provider mirror and leaves sibling charges alone", () => {
+    const mirror = span("provider", {
+      parentSpanId: "root",
+      operationName: "chat",
+      usage: turn,
+      costUsdEstimate: 0.02,
+      metadata: { accountingParentSpanId: "root" },
+    })
+    const embed = span("embed", {
+      parentSpanId: "root",
+      operationName: "embeddings",
+      usage: usage(7),
+      costUsdEstimate: 0.001,
+    })
+    expect(tokens(accountingContributions([root, mirror, ...steps, embed])).input).toBe(107)
+    expect(totals([root, mirror, ...steps, embed]).cost).toBeCloseTo(0.021)
+  })
+
+  it("nests under an aggregate above the root without being counted again", () => {
+    const run = span("run", { usage: usage(500), metadata: { role: "squad-run" } })
+    const child = { ...root, parentSpanId: "run" }
+    expect(tokens(accountingContributions([run, child, ...steps])).input).toBe(500)
+  })
+})

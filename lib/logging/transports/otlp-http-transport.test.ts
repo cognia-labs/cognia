@@ -107,50 +107,28 @@ describe("OtlpHttpTransport buffering & flush", () => {
     await t.close()
   })
 
-  it("lets each destination exclude spans already emitted by another runtime", async () => {
+  it("lets updateOptions take a custom serializer back off again", async () => {
     const bodies: string[] = []
     const t = new OtlpHttpTransport({
       endpoint: "http://collector.local/v1/traces",
       bufferSize: 99,
       flushInterval: 0,
-      spanFilter: (span) => span.operationName !== "chat",
+      serializeBatch: () => ({ custom: true }),
       fetchImpl: jest.fn(async (_url, init) => {
         bodies.push(String(init?.body))
         return makeOkResponse()
       }) as unknown as typeof fetch,
     })
+    // An option whose absence is itself a setting comes off when the patch
+    // names it as `undefined`; a truthiness guard kept the custom serializer.
+    t.updateOptions({ serializeBatch: undefined })
     t.log(makeEntry(makeSpan({ id: "root", operationName: "invoke_agent" })))
-    t.log(makeEntry(makeSpan({ id: "manual-generation", operationName: "chat" })))
 
     await t.close()
 
     const payload = JSON.parse(bodies[0])
+    expect(payload.custom).toBeUndefined()
     expect(payload.resourceSpans[0].scopeSpans[0].spans).toHaveLength(1)
-  })
-
-  it("lets updateOptions take a span filter back off again", async () => {
-    const bodies: string[] = []
-    const t = new OtlpHttpTransport({
-      endpoint: "http://collector.local/v1/traces",
-      bufferSize: 99,
-      flushInterval: 0,
-      spanFilter: (span) => span.operationName !== "chat",
-      fetchImpl: jest.fn(async (_url, init) => {
-        bodies.push(String(init?.body))
-        return makeOkResponse()
-      }) as unknown as typeof fetch,
-    })
-    // `bootstrap.ts` re-applies its whole option object on every settings
-    // change, and passes `spanFilter: undefined` once the AI execution host is
-    // gone. A truthiness guard here left the filter installed forever.
-    t.updateOptions({ spanFilter: undefined })
-    t.log(makeEntry(makeSpan({ id: "root", operationName: "invoke_agent" })))
-    t.log(makeEntry(makeSpan({ id: "manual-generation", operationName: "chat" })))
-
-    await t.close()
-
-    const payload = JSON.parse(bodies[0])
-    expect(payload.resourceSpans[0].scopeSpans[0].spans).toHaveLength(2)
   })
 
   it("silently drops spans when endpoint is empty (degraded transport)", async () => {

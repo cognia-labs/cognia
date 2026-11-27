@@ -133,6 +133,39 @@ Spans are seeded at curated boundaries (the same philosophy as the perf hotspot 
 `sessionId → tool_use_id → spanId`; `mcp__`-prefixed tool names map to provider `cognia.plugin`,
 others to `anthropic`.
 
+### Model calls of an AI SDK turn
+
+One AI SDK turn is a chain of provider calls (a call, its tools, the next call), possibly over
+several legs or routing attempts. Each call is a `chat` child of the turn root, bounded by the
+stream's `start-step` / `finish-step` parts and carrying the call's own usage, requested and served
+model, finish reason, latency and status, never its content:
+
+| Engine | Recorder | Path to the store |
+| --- | --- | --- |
+| Sidecar AI SDK runtime | `sidecar/src/runtimes/ai-sdk/step-spans.ts` | `agent_trace_span` frame → `lib/agent-trace/sidecar-span-bridge.ts` |
+| Standalone (webview) engine | `lib/ai/chat/standalone-step-spans.ts` | `emitFinishedSpan` |
+
+The frame has no typed model-call fields, so the sidecar sends them as attributes the bridge lifts:
+`gen_ai.request.model` / `gen_ai.response.model` / `gen_ai.response.finish_reasons` (kept as
+metadata too) and the wire-only `cognia.span.usage` (already in `SpanUsage` terms: `inputTokens`
+excludes cache reads and writes), `cognia.accounting.scope` and `cognia.span.local`. A call left open
+ends the way its leg did: a Stop is `incomplete` (`aborted`), a thrown error a failure with its
+code only, a stream that ended mid-call `incomplete` (`stream_ended`). In the standalone engine a
+call whose attempt FAILED is not emitted: the attempt's provider span
+(`recordProviderOutcome`) already records that call against its candidate. Tool calls are not
+repatriated, `chat-tool-spans.ts` derives them for every engine.
+
+Two markers keep the calls honest:
+
+- **`metadata.accountingScope: "component"`** (`packages/agent-trace/src/accounting.ts`): the call
+  is one part of its parent's measurement. The root already reports the turn's usage, so a complete
+  root clears its calls, a partial one keeps only what it measured beyond them, and a root that
+  reported nothing leaves them counted. Without it every token of the turn was counted twice.
+- **`metadata.localOnly: true`** (`isLocalOnlySpan`, `packages/agent-trace/src/span-locality.ts`),
+  sidecar calls only: the AI SDK's own spans are what the sidecar exports to its destinations, so
+  this copy stays in the local store. The standalone engine's calls carry no marker; nothing else
+  exports them.
+
 ## Converters
 
 **span → log entry** (`span-to-log-entry.ts:51`) — the log panel never sees a raw span; the full span

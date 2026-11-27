@@ -48,6 +48,7 @@ import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
 
 import { resolveStandaloneProvider } from "./resolve-standalone-provider"
 import { createSdkEventMapper } from "./sdk-event-mapper"
+import { createStandaloneStepSpans } from "./standalone-step-spans"
 import {
   buildStandaloneTools,
   hasUnsupportedStandalonePolicy,
@@ -246,6 +247,9 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
     // a retry after committed output would duplicate visible content.
     let finishRetries = 0
     let retrySameCandidate = false
+    // Every attempt's model calls, numbered across the turn.
+    let attempt = 0
+    const stepCounter = { steps: 0 }
 
     do {
       retrySameCandidate = false
@@ -351,6 +355,19 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
       })
       mapper.reset()
       const attemptStartedAt = Date.now()
+      attempt += 1
+      const steps = createStandaloneStepSpans(
+        {
+          sessionId,
+          traceId: sendOptions.traceId,
+          parentSpanId: sendOptions.spanId,
+          providerId: resolution.providerId,
+          requestModel: modelId ?? "",
+          attempt,
+          fallback: fallbackAttempt,
+        },
+        stepCounter
+      )
 
       try {
         await assertCurrentAudience()
@@ -402,6 +419,7 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
         let committedOutput = false
         for await (const part of result.stream) {
           if (signal.aborted) break
+          steps.observe(part)
           throwStreamPartError(part)
           if (commitsRoutingAttempt(part)) {
             committedOutput = true
@@ -417,6 +435,7 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
             await emit({ type: "event", sessionId, event: env })
           }
         }
+        steps.settle(signal.aborted ? "stopped" : "ended")
 
         if (signal.aborted) {
           // Stopped mid-stream. Seal the partial reply and report what the
@@ -493,6 +512,9 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
         })
         return
       } catch (error) {
+        steps.settle(
+          signal.aborted ? "stopped" : isPluginInterceptorRefusal(error) ? "refused" : "failed"
+        )
         lastError = error
         if (signal.aborted) throw error
         if (isPluginInterceptorRefusal(error)) {

@@ -41,6 +41,7 @@ import type { PendingPluginHooks } from "../../hooks/kernel/types.ts"
 import type { McpToolsOptions } from "../../mcp/client/types.ts"
 import type { createAiSdkToolSearchController } from "../../tools/adapters/ai-sdk-tool-search.ts"
 import { record } from "./messages.ts"
+import { createStepSpanRecorder } from "./step-spans.ts"
 import { createWorkerToolAdmission, FenceDeniedError } from "../../policy/fence/admission.ts"
 export interface DispatchAiSdkOptions {
   provider: string
@@ -960,6 +961,14 @@ export function dispatchAiSdk({
     const turnTelemetry = nextTurnTelemetry
     nextTurnTelemetry = turnTelemetryOf(undefined)
     currentTurnIdentity = { turnId: turnTelemetry.turnId, attemptId: turnTelemetry.attemptId }
+    // Each model call of the turn, as a local `chat` span under its root.
+    const stepSpans = createStepSpanRecorder({
+      emit,
+      sessionId,
+      traceparent: turnTelemetry.traceparent,
+      provider,
+      requestModel: () => model,
+    })
     const settleTurnCompaction = async () => {
       const settled = maybeCompact.settle()
       // Release any unanswered background reservation before awaiting it.
@@ -1658,6 +1667,7 @@ export function dispatchAiSdk({
           )) {
             const evt = record(event)
             if (cancelled) break
+            stepSpans.observe(evt)
             trackExecutingToolCall(executingToolCalls, evt)
             if (evt?.type === "error") {
               if (evt.error instanceof SemanticInterceptionError) throw evt.error
@@ -1691,6 +1701,7 @@ export function dispatchAiSdk({
             }
           }
         } catch (err) {
+          stepSpans.settle({ cancelled, error: err })
           // The watchdog's idle-timeout is routed through the normal error
           // classification (it lands as timeout_after_send). Anything else the
           // iterator throws keeps propagating to the turn-level catch — the
@@ -1701,6 +1712,7 @@ export function dispatchAiSdk({
             throw err
           }
         }
+        stepSpans.settle({ cancelled, error: streamError })
         // Seal this leg's streamed text/reasoning deltas into the canonical full
         // `assistant` snapshot (the deltas above are `stream_event` previews). The
         // renderer replaces the in-progress preview by id. No-op for a leg that

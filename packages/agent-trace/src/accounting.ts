@@ -12,6 +12,15 @@ export interface SpanAccountingContribution {
 const identity = (span: AgentTraceSpan) => `${span.traceId}:${span.spanId}`
 const isAggregate = (span: AgentTraceSpan) =>
   span.metadata?.accountingScope === "aggregate" || span.metadata?.role === "squad-run"
+/**
+ * `metadata.accountingScope: "component"` — one part of its PARENT's
+ * measurement: a single model call inside the agent turn whose root already
+ * reports the turn's usage. Its parent folds it in as an inclusive aggregate
+ * folds a child (a complete parent clears it, a partial one keeps only its
+ * residual, a parent that reported nothing leaves it counted), without making
+ * the parent an aggregate of every OTHER child it has.
+ */
+const isComponent = (span: AgentTraceSpan) => span.metadata?.accountingScope === "component"
 const TOKEN_KEYS = [
   "inputTokens",
   "outputTokens",
@@ -149,6 +158,7 @@ export function accountingContributions(
     let closest: { key: string; depth: number } | undefined
     for (const span of group.members) {
       const seen = new Set<string>()
+      const component = isComponent(span)
       let parentId = span.parentSpanId
       let depth = 0
       while (parentId && !seen.has(parentId)) {
@@ -157,7 +167,8 @@ export function accountingContributions(
         if (!parent) break
         depth += 1
         const parentKey = membership.get(identity(parent))!
-        if (parentKey !== group.key && isAggregate(parent)) {
+        // A component's owner is the first ancestor outside its own mirror group.
+        if (parentKey !== group.key && (component || isAggregate(parent))) {
           if (
             !closest ||
             depth < closest.depth ||

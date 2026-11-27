@@ -23,6 +23,8 @@ import {
   __resetInterceptorRegistryForTesting,
 } from "@/lib/plugin/interceptors/registry"
 import { createInterceptorRegistration } from "@/lib/plugin/interceptors/normalize"
+import type { AgentTraceSpan } from "@cognia/agent-trace"
+import { setAgentTraceWriter } from "@cognia/agent-trace/emitter"
 
 jest.mock("./resolve-standalone-provider", () => ({ resolveStandaloneProvider: jest.fn() }))
 jest.mock("@/lib/ai/provider-consumption", () => ({
@@ -1364,5 +1366,103 @@ describe("providerHttpMetaOf", () => {
     expect(providerHttpMetaOf(cyclic)).toEqual({})
     expect(providerHttpMetaOf("401")).toEqual({})
     expect(providerHttpMetaOf(undefined)).toEqual({})
+  })
+})
+
+// F05: each model call of a standalone turn is a span under the turn root,
+// naming the candidate it went to.
+describe("runStandaloneTurn model-call spans", () => {
+  const TRACE = { traceId: "a".repeat(32), spanId: "b".repeat(16) }
+  let spans: AgentTraceSpan[] = []
+  beforeEach(() => {
+    spans = []
+    setAgentTraceWriter((span) => spans.push(span))
+  })
+  afterEach(() => setAgentTraceWriter(null))
+  const chats = () => spans.filter((span) => span.operationName === "chat")
+  const step = (finishReason: string, input: number, output: number) => [
+    { type: "start-step", request: {}, warnings: [] },
+    { type: "text-delta", text: "answer text" },
+    {
+      type: "finish-step",
+      finishReason,
+      usage: { inputTokens: input, outputTokens: output },
+      response: { modelId: "served-model" },
+    },
+  ]
+
+  it("records the served attempt's calls under the root, and a failed attempt once", async () => {
+    mockResolve.mockImplementation((_settings, providerId) => ({
+      ...resolved,
+      providerId: providerId ?? "anthropic",
+      protocol: providerId === "openai" ? ("openai" as const) : ("anthropic" as const),
+    }))
+    const impl = jest
+      .fn()
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error("rate limited"), { statusCode: 429 })
+      })
+      .mockImplementationOnce(fakeStream([...step("tool-calls", 30, 5), ...step("stop", 20, 9)]))
+
+    await run({
+      sendOptions: {
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        routingPlan: routingPlan(),
+        ...TRACE,
+      } as SendOptions,
+      streamTextImpl: impl as never,
+    }).promise
+
+    // The failed first candidate is the provider outcome's span, not a call span too.
+    expect(mockRecordProviderOutcome).toHaveBeenCalledTimes(1)
+    expect(chats()).toHaveLength(2)
+    for (const span of chats()) {
+      expect(span).toMatchObject({
+        traceId: TRACE.traceId,
+        parentSpanId: TRACE.spanId,
+        providerName: "openai",
+        requestModel: "gpt-5.6",
+        responseModel: "served-model",
+        status: "ok",
+        metadata: {
+          providerId: "openai",
+          accountingScope: "component",
+          attempt: 2,
+          routingFallback: true,
+        },
+      })
+    }
+    expect(chats().map((span) => [span.metadata?.stepIndex, span.usage?.inputTokens])).toEqual([
+      [1, 30],
+      [2, 20],
+    ])
+    expect(JSON.stringify(chats())).not.toContain("answer text")
+  })
+
+  it("ends the call a Stop interrupted as incomplete", async () => {
+    const abort = new AbortController()
+    await runStandaloneTurn({
+      sessionId: "s1",
+      messages: [],
+      sendOptions: { ...TRACE } as SendOptions,
+      emit: (event) => {
+        if (JSON.stringify(event).includes("half")) abort.abort()
+      },
+      signal: abort.signal,
+      streamTextImpl: fakeStream([
+        { type: "start-step" },
+        { type: "text-delta", text: "half" },
+        { type: "text-delta", text: " more" },
+      ]),
+    })
+    expect(chats()).toEqual([
+      expect.objectContaining({ status: "incomplete", finishReasons: ["aborted"] }),
+    ])
+  })
+
+  it("records nothing for a turn without a root to sit under", async () => {
+    await run({ streamTextImpl: fakeStream(step("stop", 1, 1)) }).promise
+    expect(chats()).toHaveLength(0)
   })
 })

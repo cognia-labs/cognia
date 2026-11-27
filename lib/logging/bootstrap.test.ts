@@ -725,6 +725,52 @@ describe("bootstrapLogger persistence + transport attach/detach", () => {
   // Audit A01: the span fan-out walked every transport, so the full span —
   // previews and event text included — landed in `cognia-logs` and at a
   // configured remote log endpoint with content capture and Agent OTLP off.
+  // F05: each model call of a sidecar AI SDK turn is repatriated for the local
+  // waterfall, but the sidecar's own pipeline already exports it remotely.
+  it("keeps a local-only mirror span out of every remote exporter", async () => {
+    localStorage.setItem(
+      "cognia-logging-transports",
+      JSON.stringify({
+        console: false,
+        indexedDB: false,
+        native: false,
+        remote: false,
+        agentTrace: true,
+        agentTraceOtlp: true,
+        agentTraceOtlpConfig: {
+          preset: "custom",
+          endpoint: "http://127.0.0.1:4318/v1/traces",
+          headers: {},
+          serviceName: "test",
+        },
+      })
+    )
+    const { bootstrapLogger } = await import("./bootstrap")
+    bootstrapLogger()
+    const core = await import("@cognia/logging/core")
+    const { emitFinishedSpan } = await import("@cognia/agent-trace/emitter")
+    const local = core.getTransport("agent-trace") as unknown as { log: (entry: unknown) => void }
+    const remote = core.getTransport("agent-trace-otlp") as unknown as {
+      log: (entry: unknown) => void
+    }
+    const localLog = jest.spyOn(local, "log")
+    const remoteLog = jest.spyOn(remote, "log")
+    const base = {
+      operationName: "chat" as const,
+      providerName: "openai",
+      surface: "chat" as const,
+      sessionId: "f05",
+    }
+
+    emitFinishedSpan({ ...base, metadata: { localOnly: true } })
+    expect(localLog).toHaveBeenCalledTimes(1)
+    expect(remoteLog).not.toHaveBeenCalled()
+
+    emitFinishedSpan(base)
+    expect(localLog).toHaveBeenCalledTimes(2)
+    expect(remoteLog).toHaveBeenCalledTimes(1)
+  })
+
   it("never hands an Agent Trace span to an ordinary log sink", async () => {
     const fetchSpy = jest
       .spyOn(globalThis, "fetch")

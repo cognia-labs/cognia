@@ -22,6 +22,28 @@ import { overlay } from "../../shared/overlay.ts"
 export const SPAN_OUTCOME_ATTRIBUTE = "cognia.span.outcome"
 export const SPAN_OUTCOME_REASON_ATTRIBUTE = "cognia.span.outcome_reason"
 
+/**
+ * The rest of the wire contract for a repatriated model call; the frame has no
+ * typed fields for these, so the bridge lifts them out of the attributes:
+ *
+ * - `SPAN_USAGE_ATTRIBUTE`: the call's token usage in the renderer's
+ *   `SpanUsage` terms (`inputTokens` EXCLUDES cache reads and writes, which are
+ *   `cacheReadTokens` / `cacheCreationTokens` beside it).
+ * - `SPAN_ACCOUNTING_SCOPE_ATTRIBUTE`: `"component"` — the call is one part of
+ *   the turn whose root already reports the whole turn's usage, so the
+ *   accounting folds it into the root instead of adding it.
+ * - `SPAN_LOCAL_ATTRIBUTE`: `true` — the span is a local mirror. The AI SDK's
+ *   own spans are what this process exports; the renderer keeps this copy in
+ *   its local store and must not export it again.
+ *
+ * Model ids and finish reasons travel under their OpenTelemetry GenAI names
+ * (`gen_ai.request.model`, `gen_ai.response.model`,
+ * `gen_ai.response.finish_reasons`).
+ */
+export const SPAN_USAGE_ATTRIBUTE = "cognia.span.usage"
+export const SPAN_ACCOUNTING_SCOPE_ATTRIBUTE = "cognia.accounting.scope"
+export const SPAN_LOCAL_ATTRIBUTE = "cognia.span.local"
+
 /** The `agent_trace_span` frame fields, minus `type`. */
 export interface LocalSpan {
   sessionId: unknown
@@ -56,7 +78,7 @@ export interface TraceIterableOptions {
 }
 
 /** How the measured work ended. */
-type IterableEnd =
+export type LocalSpanEnd =
   | { kind: "ok" }
   | { kind: "failed"; errorType: string; errorMessage?: string }
   | { kind: "incomplete"; reason: string }
@@ -89,7 +111,7 @@ function emitLocalSpan(emit: TraceIterableOptions["emit"], span: LocalSpan): voi
 }
 
 /** A thrown error: an abort is a stop (`incomplete`), anything else a failure. */
-function thrownEnd(error: unknown): IterableEnd {
+function thrownEnd(error: unknown): LocalSpanEnd {
   const failure = error as { name?: unknown; message?: unknown }
   if (failure?.name === "AbortError") return { kind: "incomplete", reason: "aborted" }
   return {
@@ -107,15 +129,35 @@ function isResultFrame(item: unknown): boolean {
  * The end of a stream of SDK messages, read off its last `result` frame. Only
  * the failure CODE is kept — a frame's error text can echo the prompt.
  */
-function resultEnd(result: unknown): IterableEnd {
+function resultEnd(result: unknown): LocalSpanEnd {
   const outcome = classifyTurnResult(result)
   if (outcome.kind === "completed") return { kind: "ok" }
   if (outcome.kind === "failed") return { kind: "failed", errorType: outcome.reason }
   return { kind: "incomplete", reason: outcome.reason }
 }
 
+/**
+ * Emit one span whose work the caller measured itself — a model call bounded
+ * by the stream's own step events rather than by an iterable this module
+ * wraps. `end` settles it exactly as {@link traceAsyncIterable} settles its
+ * span. Never throws.
+ */
+export function emitFinishedLocalSpan(
+  emit: TraceIterableOptions["emit"],
+  span: Omit<LocalSpan, "attributes" | "errorType" | "errorMessage" | "durationMs"> & {
+    attributes: Record<string, unknown>
+  },
+  end: LocalSpanEnd
+): void {
+  emitLocalSpan(emit, {
+    ...span,
+    durationMs: Math.max(0, span.endTime - span.startTime),
+    ...endFields(end, span.attributes),
+  })
+}
+
 function endFields(
-  end: IterableEnd,
+  end: LocalSpanEnd,
   attributes: unknown
 ): Pick<LocalSpan, "attributes" | "errorType" | "errorMessage"> {
   if (end.kind === "failed") {
@@ -167,7 +209,7 @@ export function traceAsyncIterable<I extends AsyncIterable<unknown>>(
   const startTime = Date.now()
   const spanId = randomSpanId()
   let ended = false
-  const finish = (end: IterableEnd): void => {
+  const finish = (end: LocalSpanEnd): void => {
     if (ended) return
     ended = true
     const endTime = Date.now()
