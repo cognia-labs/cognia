@@ -15,6 +15,7 @@ import type { MessageReplyTo, SendOptions } from "@cognia/agent-config-types"
 import type { ContextRef } from "@/lib/chat/mentions/types"
 import type { PromptPreambleSummary } from "@/lib/chat/prompt-preamble"
 import type { TurnRoute } from "@/lib/chat/turn-route/types"
+import type { TeamFileRunInput } from "@/types/team-files"
 
 /** Metadata assembled before dispatch that must travel with this exact turn. */
 export interface ComposerTurnMetadata {
@@ -53,6 +54,12 @@ export interface ComposerTurnMetadata {
    * can run; the send path re-checks it before anything is written.
    */
   route?: TurnRoute
+  /**
+   * Team file versions the person picked for this turn (ADR-0262 S6). The
+   * Host that runs it fetches them into the working directory before the
+   * agent starts (`lib/chat/team-file-inputs.ts`).
+   */
+  teamFileInputs?: readonly TeamFileRunInput[]
 }
 
 /** The send options a turn's metadata maps to, absent keys omitted. */
@@ -64,6 +71,7 @@ export type TurnMetadataSendOptions = Pick<
   | "promptPreamble"
   | "citations"
   | "continuationOf"
+  | "teamFileInputs"
 > & {
   /** `route`, under the name the send path's call options use. */
   turnRoute?: TurnRoute
@@ -85,5 +93,8 @@ export function turnMetadataSendOptions(
       ? { citations: turnMetadata.citations }
       : {}),
     ...(turnMetadata?.route ? { turnRoute: turnMetadata.route } : {}),
+    ...(turnMetadata?.teamFileInputs && turnMetadata.teamFileInputs.length > 0
+      ? { teamFileInputs: turnMetadata.teamFileInputs }
+      : {}),
   }
 }

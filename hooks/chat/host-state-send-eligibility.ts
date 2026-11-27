@@ -57,6 +57,11 @@ export interface HostStateSendFacts {
   collaboration: boolean
   /** The standalone engine, which reads the whole transcript itself. */
   standalone: boolean
+  /**
+   * Team files ride the turn (ADR-0262 S6). They are send options the Host
+   * fetches before the agent starts; the intent carries none.
+   */
+  carriesTeamFileInputs: boolean
 }
 
 export function hostStateSendEligible(facts: HostStateSendFacts): boolean {
@@ -84,6 +89,7 @@ export function hostStateSendEligible(facts: HostStateSendFacts): boolean {
     !facts.addressed &&
     !facts.carriesForeignTurns &&
     !facts.collaboration &&
-    !facts.standalone
+    !facts.standalone &&
+    !facts.carriesTeamFileInputs
   )
 }

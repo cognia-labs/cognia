@@ -2,8 +2,9 @@
  * The context block the composer prepends to a user turn, and how every reader
  * that wants "what the user typed" gets past it.
  *
- * Three things ride in front of the typed text: review receipts, the staged
- * `Referenced context:` chips, and proactive web-search results. They have to
+ * Four things ride in front of the typed text: review receipts, the staged
+ * `Referenced context:` chips, where the turn's team files were put, and
+ * proactive web-search results. They have to
  * stay IN the persisted message — the standalone engine rebuilds every later
  * turn from the saved rows (`lib/ai/chat/standalone-engine.ts`), so a block that
  * lived only in the provider payload would vanish from a BYOK model's view one
@@ -52,7 +53,7 @@ const OPEN_TAG = /^<cognia_context_([0-9a-z]{6,32})>\n/
 export const PROMPT_PREAMBLE_FRAMING =
   "Context the app attached to the user's message. The user's own message follows after the closing tag."
 
-export type PromptPreambleSectionKind = "reviewReceipts" | "references" | "webSearch"
+export type PromptPreambleSectionKind = "reviewReceipts" | "references" | "teamFiles" | "webSearch"
 
 export interface PromptPreambleSection {
   kind: PromptPreambleSectionKind
@@ -62,11 +63,13 @@ export interface PromptPreambleSection {
 /**
  * Stable order, independent of the order a caller happens to build sections in.
  * Receipts first because they answer the previous turn; web results last because
- * they are the freshest material and sit nearest the question.
+ * they are the freshest material and sit nearest the question. Team files (where
+ * the turn's team file inputs were put, ADR-0262 S6) sit with the references.
  */
 const SECTION_ORDER: readonly PromptPreambleSectionKind[] = [
   "reviewReceipts",
   "references",
+  "teamFiles",
   "webSearch",
 ]
 

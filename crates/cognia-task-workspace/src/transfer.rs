@@ -64,6 +64,8 @@ struct UploadState {
     expected_hash: String,
     written: u64,
     expires_at: Instant,
+    /// Publish over an existing regular file instead of refusing it.
+    replace: bool,
 }
 
 #[derive(Default)]
@@ -191,6 +193,29 @@ impl TransferRegistry {
         expected_hash: &str,
         allow_sensitive: bool,
     ) -> Result<UploadHandle, String> {
+        self.open_upload_with(
+            root,
+            rel_path,
+            expected_size,
+            expected_hash,
+            allow_sensitive,
+            false,
+        )
+    }
+
+    /// [`Self::open_upload`], optionally publishing over an existing regular
+    /// file (`replace`). The swap is one rename of the verified temp file, so
+    /// a reader sees the old bytes or the new ones, never a mix; a directory
+    /// at the target is always refused.
+    pub fn open_upload_with(
+        &self,
+        root: &Path,
+        rel_path: &str,
+        expected_size: u64,
+        expected_hash: &str,
+        allow_sensitive: bool,
+        replace: bool,
+    ) -> Result<UploadHandle, String> {
         if is_sensitive_resource(rel_path) && !allow_sensitive {
             return Err(format!(
                 "sensitive resource requires authorization: {rel_path}"
@@ -201,7 +226,7 @@ impl TransferRegistry {
             .canonicalize()
             .map_err(|error| format!("canonicalize root {}: {error}", root.display()))?;
         let target = resolve_new(&canonical_root, rel_path)?;
-        if target.exists() {
+        if !publishable(&target, replace) {
             return Err(format!("upload target already exists: {rel_path}"));
         }
         let handle_id = Uuid::now_v7().to_string();
@@ -220,6 +245,7 @@ impl TransferRegistry {
                 expected_hash: expected_hash.to_ascii_lowercase(),
                 written: 0,
                 expires_at: Instant::now() + self.ttl,
+                replace,
             },
         );
         Ok(UploadHandle {
@@ -323,7 +349,7 @@ fn commit_upload(upload: UploadState, publication: &Mutex<()>) -> Result<String,
         Ok(target) => target,
         Err(error) => return fail(error),
     };
-    if target.exists() {
+    if !publishable(&target, upload.replace) {
         return fail(format!("upload target already exists: {}", upload.rel_path));
     }
     let parent = match target.parent() {
@@ -350,13 +376,22 @@ fn commit_upload(upload: UploadState, publication: &Mutex<()>) -> Result<String,
     // may hash/sync concurrently, but exactly one may publish a given path.
     // The handle registry remains available throughout this short section.
     let _publication = publication.lock();
-    if target.exists() {
+    if !publishable(&target, upload.replace) {
         return fail(format!("upload target already exists: {}", upload.rel_path));
     }
     if let Err(error) = fs::rename(&upload.temp_path, &target) {
         return fail(format!("publish upload {}: {error}", target.display()));
     }
     Ok(actual_hash)
+}
+
+/// Whether an upload may publish at `target`: nothing there, or (with
+/// `replace`) a regular file. A symlink or directory is never replaced.
+fn publishable(target: &Path, replace: bool) -> bool {
+    match target.symlink_metadata() {
+        Err(_) => true,
+        Ok(metadata) => replace && metadata.file_type().is_file(),
+    }
 }
 
 fn resolve_existing(root: &Path, rel_path: &str) -> Result<PathBuf, String> {
@@ -713,5 +748,45 @@ mod tests {
             .unwrap();
         registry.abort_upload(&handle.handle_id).unwrap();
         assert!(!root.path().join("result.txt").exists());
+    }
+
+    #[test]
+    fn a_replacing_upload_swaps_a_file_but_never_a_directory_or_symlink() {
+        let root = TempDir::new().unwrap();
+        let registry = TransferRegistry::new(Duration::from_secs(60));
+        fs::write(root.path().join("input.csv"), b"old").unwrap();
+        let bytes = b"new bytes".to_vec();
+        // Without `replace` an existing file is refused at open.
+        assert!(registry
+            .open_upload(root.path(), "input.csv", bytes.len() as u64, &sha(&bytes), false)
+            .is_err());
+        let handle = registry
+            .open_upload_with(
+                root.path(),
+                "input.csv",
+                bytes.len() as u64,
+                &sha(&bytes),
+                false,
+                true,
+            )
+            .unwrap();
+        registry
+            .write_chunk(&handle.handle_id, 0, &STANDARD.encode(&bytes), &sha(&bytes))
+            .unwrap();
+        assert_eq!(registry.commit_upload(&handle.handle_id).unwrap(), sha(&bytes));
+        assert_eq!(fs::read(root.path().join("input.csv")).unwrap(), bytes);
+
+        fs::create_dir(root.path().join("folder")).unwrap();
+        assert!(registry
+            .open_upload_with(root.path(), "folder", 1, &sha(b"x"), false, true)
+            .is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.path().join("input.csv"), root.path().join("link"))
+                .unwrap();
+            assert!(registry
+                .open_upload_with(root.path(), "link", 1, &sha(b"x"), false, true)
+                .is_err());
+        }
     }
 }

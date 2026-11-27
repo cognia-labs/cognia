@@ -116,6 +116,24 @@ export const DIAGNOSTIC_CODES: Readonly<Record<DiagnosticCode, DiagnosticCodeSpe
     actions: [{ kind: "retry" }, { kind: "view-logs" }],
     icon: "clock",
   },
+  // Nothing was sent and the files stay picked; sending them in a new direct
+  // turn is the remedy, so a retry of this send would only refuse again.
+  teamFileInputsUnsupported: {
+    severity: "warning",
+    retryable: false,
+    persistent: false,
+    actions: [{ kind: "dismiss" }],
+    icon: "alert",
+  },
+  // Retryable: a server that was unreachable or a folder that failed may be
+  // fine on the next try; a version that is gone says so in the message.
+  teamFileInputsFailed: {
+    severity: "error",
+    retryable: true,
+    persistent: false,
+    actions: [{ kind: "retry" }, { kind: "dismiss" }],
+    icon: "alert",
+  },
   agentProcessBusy: {
     severity: "error",
     retryable: true,

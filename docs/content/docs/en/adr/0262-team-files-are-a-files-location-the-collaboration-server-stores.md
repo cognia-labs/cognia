@@ -100,13 +100,36 @@ Two sign-ins cover machines without a browser:
 
 ### 8. Agents get team-files tools; credentials stay out of the sandbox
 
-The `team-files` module contributes `tools` for listing, reading, downloading into the workspace, uploading from the workspace and listing versions. They run on the Host as the run's person, and no collaboration credential enters the sandbox.
+The `team-files` module contributes seven `tools`: `team_files_list`, `team_files_read` and `team_files_versions` read; `team_files_download` writes one version into the run's working directory, verified; `team_files_upload`, `team_files_move` and `team_files_trash` write to the workspace. They run on the Host as the run's person, through that person's collaboration session, and no collaboration credential enters the sandbox. A desktop or headless Host offers all seven. A phone and the web app offer the reads only. The standalone CLI offers none, because it has `files`. External agents get the same tools through the tool host.
 
-Reads are allowed. Writes (upload, move, trash) are outbound actions under ADR-0239. Outbound authorization runs in shadow mode by default, and an organization can require approval. There is no purge tool. What a person does in Files or the CLI is not gated.
+Reads are allowed. Writes are outbound actions under ADR-0239. Their recipient is the workspace: a new recipient kind, `workspace` (channel `team-files`, recipient `workspace:<id>`, amended in S6). The write tools name the workspace by its id only, so renaming a workspace cannot step around a fence on it. Outbound authorization runs in shadow mode by default, and an organization can require approval. There is no purge tool. An agent's upload is recorded as one, so the *AI-generated* view lists it. What a person does in Files or the CLI is not gated.
 
 ### 9. A run can take a pinned version as input
 
-When a person starts a run, they may pick team-file versions as inputs. After admission and before the agent starts, the target Host downloads each one, checks its length and SHA-256, and writes it atomically into the run's directory. If any input fails, the agent does not start. While a run names a version, retention does not prune it. This is the case the old plan targeted: the producing Host is offline and another Host continues.
+When a person sends a message, they may attach team-file versions to it, from the composer's attachment menu or from a team file's **Use in chat** in Files. Each one is a file's current version at the time of picking. Reading the workspace is enough, so a Viewer attaches inputs too.
+
+The Host that runs the turn takes them after admission and before the agent starts. That is this window for a local run, or the paired Host the turn is sent to. For each input it pins the version, checks it against the file's version list, downloads it, checks length and SHA-256, and writes it atomically to `<run dir>/.cognia/team-inputs/<workspace>/<path>`. A `.gitignore` of `*` keeps the folder out of the repository. The turn's prompt lists each local path with the location and version it came from. If any input fails, the turn is refused with the reason, the pins it made are removed, and the agent does not start.
+
+A pin is a lease (amended in S6):
+
+- It lasts 24 hours by default, and between 1 minute and 7 days when asked.
+- Pinning again renews it, but only for the pin's own maker.
+- The Host renews its pins every 6 hours while the run lives, and removes them when the run ends.
+- The server sweeps a lapsed pin.
+- Reading the workspace is enough to pin. Removing someone else's pin takes Manage.
+
+While a live pin names a version, retention does not prune it. This is the case the old plan targeted: the producing Host is offline and another Host continues.
+
+The first release covers chat sends only. These refuse a message that carries team files, with the reason:
+
+- a Squad or fusion-routed turn;
+- a steer into a busy turn;
+- a lane with no Host working folder (the standalone CLI, a VS Code participant);
+- an external agent or a delegation on a paired Host;
+- a member's turn on a shared Host, because the Host fetches with its own collaboration session, which is its owner's;
+- a turn the Host does not track as a run, because its pins could not be released.
+
+Edit-and-resend and regenerate send the original message's inputs again. Scheduled, workflow and Bot runs come later.
 
 ### 10. Live sharing stays
 
@@ -145,4 +168,14 @@ Team files is a new rollout feature, `team-files`, off by default. The capabilit
 
 ## Implementation record
 
-Not started. The stages, acceptance runs and fault matrix are in the plan.
+The plan's stages S0 to S6 are on `dev`:
+
+- S0, storage settings and deployment: `f9326f1b2a`.
+- S1, the object layer: `5b13dd0ca9`, `87912738a6`.
+- S2, the Host fixes F01 to F03: `eb51f5bcf6`, `022a59d428`.
+- S3, the server: `81f42586b7`.
+- S4, the CLI and device sign-in: `e3eecadf79`.
+- S5, the Files location: `006c2cb365`.
+- S6, agent tools and run inputs: the commit that records this line.
+
+S7, acceptance on real networks and a real bucket, is still open. Each stage's landing notes are in the plan.

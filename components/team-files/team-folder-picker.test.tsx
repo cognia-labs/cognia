@@ -121,4 +121,37 @@ describe("TeamFolderPicker", () => {
     fireEvent.keyDown(screen.getByTestId("team-folder-picker-new-name"), { key: "Escape" })
     expect(screen.queryByTestId("team-folder-picker-new-name")).toBeNull()
   })
+
+  it("lists and toggles the folder's files when asked to pick files (S6), with no new folder", async () => {
+    const { client } = setup()
+    const selected = new Set<string>()
+    const onToggle = jest.fn((entry: { id: string }) => selected.add(entry.id))
+    function Files() {
+      const [path, setPath] = useState("")
+      return (
+        <TeamFolderPicker
+          client={client}
+          workspaceId={WS}
+          workspaceName="Design"
+          path={path}
+          onPathChange={setPath}
+          files={{ selected, onToggle }}
+        />
+      )
+    }
+    const { rerender } = render(<Files />)
+    const top = await screen.findByTestId("team-folder-picker-file-top.txt")
+    expect(screen.getByTestId("team-folder-picker-folder-Docs")).toBeInTheDocument()
+    expect(screen.queryByTestId("team-folder-picker-new")).toBeNull()
+    expect(top).toHaveAttribute("aria-pressed", "false")
+    fireEvent.click(top)
+    expect(onToggle).toHaveBeenCalledWith(expect.objectContaining({ path: "top.txt" }))
+    rerender(<Files />)
+    expect(screen.getByTestId("team-folder-picker-file-top.txt")).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    )
+    fireEvent.click(screen.getByTestId("team-folder-picker-folder-Docs"))
+    expect(await screen.findByTestId("team-folder-picker-file-Docs/plan.txt")).toBeInTheDocument()
+  })
 })

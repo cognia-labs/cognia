@@ -20,6 +20,7 @@ import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 import type {
   TeamFileEntry,
   TeamFileListItem,
+  TeamFilePin,
   TeamFileToken,
   TeamFileTokenScope,
   TeamFileUpload,
@@ -35,6 +36,8 @@ interface UploadRecord {
   parts: Map<number, { part: TeamFileUploadPart; bytes: Uint8Array }>
   path: string
   precondition: Record<string, unknown>
+  /** Where the upload came from, kept with the version it commits. */
+  source?: { method?: "person" | "agent"; hostId?: string; sessionId?: string; runId?: string }
   committedVersionId?: string
 }
 
@@ -100,6 +103,8 @@ export class FakeTeamFilesServer {
   readonly versions = new Map<string, TeamFileVersion>()
   readonly blobs = new Map<string, Uint8Array>()
   readonly tokens = new Map<string, TokenRecord>()
+  /** `versionId|holderKind|holderId` → pin; a lapsed lease no longer counts. */
+  readonly pins = new Map<string, TeamFilePin>()
   /** Every request, in order: `METHOD path`. */
   readonly requests: string[] = []
   private readonly now: () => number
@@ -374,7 +379,8 @@ export class FakeTeamFilesServer {
     if (token && token.token.workspaceId !== workspaceId)
       return json({ error: "unauthorized" }, 401)
     const rest = match[2] ?? ""
-    const writes = method !== "GET"
+    // A pin changes no bytes: reading is enough (ADR-0262 S6).
+    const writes = method !== "GET" && !/^\/versions\/[^/]+\/pins(\/|$)/.test(rest)
     if (token && writes && token.token.scope === "read") {
       return json({ error: "forbidden", reason: "token_scope" }, 403)
     }
@@ -398,6 +404,9 @@ export class FakeTeamFilesServer {
       if (!record || record.entry.workspaceId !== workspaceId)
         return json({ error: "not found" }, 404)
       return this.entryRoute(workspaceId, record, parts.slice(2), method, url, init, body)
+    }
+    if (parts[0] === "versions" && parts[1] && parts[2] === "pins") {
+      return this.pinRoute(workspaceId, parts[1], parts.slice(3), method, body)
     }
     if (rest === "/folders/move" && method === "POST") {
       const { from, to } = (await body()) as { from: string; to: string }
@@ -461,6 +470,55 @@ export class FakeTeamFilesServer {
       record.token.revokedAt = this.now()
       record.token.revokedByUserId = this.userId
       return json(record.token)
+    }
+    return json({ error: "not found" }, 404)
+  }
+
+  /** Pins still within their lease, for one version. */
+  livePins(versionId: string): TeamFilePin[] {
+    const now = this.now()
+    return [...this.pins.values()].filter(
+      (pin) => pin.versionId === versionId && pin.expiresAt > now
+    )
+  }
+
+  private async pinRoute(
+    workspaceId: string,
+    versionId: string,
+    rest: string[],
+    method: string,
+    body: () => Promise<Record<string, unknown>>
+  ): Promise<Response> {
+    const version = this.versions.get(versionId)
+    const owner = version ? this.entries.get(version.entryId) : undefined
+    if (!owner || owner.entry.workspaceId !== workspaceId) return json({ error: "not found" }, 404)
+    if (rest.length === 0 && method === "POST") {
+      const fields = await body()
+      const holderId = String(fields.holderId ?? "")
+      const ttl = fields.ttlMs === undefined ? 86_400_000 : Number(fields.ttlMs)
+      if (!holderId || fields.holderKind !== "run") return json({ error: "bad pin" }, 422)
+      if (!(ttl >= 60_000 && ttl <= 7 * 86_400_000)) return json({ error: "ttlMs" }, 422)
+      const key = `${versionId}|run|${holderId}`
+      const now = this.now()
+      const existing = this.pins.get(key)
+      const pin: TeamFilePin = existing
+        ? { ...existing, expiresAt: Math.max(existing.expiresAt, now + ttl) }
+        : {
+            versionId,
+            holderKind: "run",
+            holderId,
+            createdByUserId: this.userId,
+            createdAt: now,
+            expiresAt: now + ttl,
+          }
+      this.pins.set(key, pin)
+      return json(pin, 201)
+    }
+    if (rest[0] === "run" && rest[1] && method === "DELETE") {
+      const key = `${versionId}|run|${rest[1]}`
+      if (!this.pins.has(key)) return json({ error: "not found" }, 404)
+      this.pins.delete(key)
+      return json(null, 204)
     }
     return json({ error: "not found" }, 404)
   }
@@ -543,6 +601,9 @@ export class FakeTeamFilesServer {
           baseVersionId: request.baseVersionId,
           force: request.force,
         },
+        ...(request.source && typeof request.source === "object"
+          ? { source: request.source as UploadRecord["source"] }
+          : {}),
       }
       this.uploads.set(record.upload.id, record)
       return json(this.view(record), 201)
@@ -604,9 +665,13 @@ export class FakeTeamFilesServer {
         path,
         this.blobs.get(`upload:${record.upload.id}`)!,
         record.upload.mediaType,
-        token ? "token" : "person",
+        token ? "token" : record.source?.method === "agent" ? "agent" : "person",
         token?.token.id
       )
+      // The server keeps the source ids with the version.
+      if (record.source?.hostId) committed.version.sourceHostId = record.source.hostId
+      if (record.source?.sessionId) committed.version.sourceSessionId = record.source.sessionId
+      if (record.source?.runId) committed.version.sourceRunId = record.source.runId
       record.committedVersionId = committed.version.id
       return json(committed)
     }
@@ -635,6 +700,10 @@ export class FakeTeamFilesServer {
     const entry = record.entry
     if (rest.length === 0 && method === "GET") return json(this.assemble(record))
     if (rest.length === 0 && method === "DELETE") {
+      const pinned = [...this.versions.values()].some(
+        (version) => version.entryId === entry.id && this.livePins(version.id).length > 0
+      )
+      if (pinned) return conflict("pinned", this.assemble(record))
       this.entries.delete(entry.id)
       return json(null, 204)
     }
@@ -659,7 +728,11 @@ export class FakeTeamFilesServer {
       const versions = [...this.versions.values()]
         .filter((v) => v.entryId === entry.id)
         .sort((a, b) => b.entryRevision - a.entryRevision)
-        .map((v) => ({ ...v, current: v.id === entry.currentVersionId, pins: [] }))
+        .map((v) => ({
+          ...v,
+          current: v.id === entry.currentVersionId,
+          pins: this.livePins(v.id),
+        }))
       return json({ versions })
     }
     if (rest[0] === "content" && method === "GET") {

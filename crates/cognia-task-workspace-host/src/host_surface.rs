@@ -1977,6 +1977,50 @@ pub fn task_resource_upload_abort(handle_id: String) -> Result<(), String> {
     service()?.abort_resource_upload(&handle_id)
 }
 
+/// Open a verified, chunked upload into `root` (ADR-0262 S6): the bytes land
+/// at `rel_path` only once their length and SHA-256 match. The caller has
+/// authorized `root` (the companion RPC checks it before calling).
+/// `allow_sensitive` lets a person's explicit choice land at a name such as
+/// `.env`; `replace` publishes over an existing regular file.
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub fn fs_workspace_file_upload_open(
+    root: String,
+    rel_path: String,
+    expected_size: u64,
+    expected_hash: String,
+    allow_sensitive: Option<bool>,
+    replace: Option<bool>,
+) -> Result<UploadHandle, String> {
+    service()?.open_workspace_upload(
+        &root,
+        &rel_path,
+        expected_size,
+        &expected_hash,
+        allow_sensitive.unwrap_or(false),
+        replace.unwrap_or(false),
+    )
+}
+
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub fn fs_workspace_file_upload_write_chunk(
+    handle_id: String,
+    offset: u64,
+    data_base64: String,
+    chunk_hash: String,
+) -> Result<u64, String> {
+    service()?.write_upload_chunk(&handle_id, offset, &data_base64, &chunk_hash)
+}
+
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub fn fs_workspace_file_upload_commit(handle_id: String) -> Result<String, String> {
+    service()?.commit_workspace_upload(&handle_id)
+}
+
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub fn fs_workspace_file_upload_abort(handle_id: String) -> Result<(), String> {
+    service()?.abort_resource_upload(&handle_id)
+}
+
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn task_workspace_apply(
     run_id: String,

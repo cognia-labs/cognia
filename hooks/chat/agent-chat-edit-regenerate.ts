@@ -18,6 +18,7 @@ import { resolveRouteLane } from "@/lib/chat/turn-route/resolve"
 import { snapshotRouteContext } from "@/lib/chat/turn-route/snapshot"
 import { isRoutableSession, readTurnRoute, type TurnRoute } from "@/lib/chat/turn-route/types"
 import { interruptedTurnResumeMessage } from "@/lib/chat/interrupted-turn"
+import { teamFileInputsOfMetadata } from "@/lib/chat/team-file-inputs"
 import { persistMessages } from "@/lib/db/messages"
 import { getSession } from "@/lib/db/sessions"
 import { listWorkSubmissions } from "@/lib/db/work-submissions"
@@ -170,6 +171,9 @@ export async function runEditAndResend(
   // an empty list) also stops the send path from reading whatever chips
   // happen to be staged in the composer right now.
   const promptPreamble = readPromptPreambleSummary(edited.metadata)
+  // The envelope names the team files it was sent with; the resend fetches
+  // the same versions again, into a working copy that may be a new one.
+  const teamFileInputs = teamFileInputsOfMetadata(edited.metadata)
   warnNotResent(notResent)
   await send(carryPromptPreamble(edited.parts, editedContent, attachmentCount), undefined, {
     localAuthorization: LOCAL_PERSON_RUN,
@@ -177,6 +181,7 @@ export async function runEditAndResend(
     ...(editedManifest?.length ? { attachmentManifest: editedManifest } : {}),
     citations: chipCitationsOf(edited.metadata),
     ...(promptPreamble ? { promptPreamble } : {}),
+    ...(teamFileInputs.length > 0 ? { teamFileInputs } : {}),
     resourceContext: resourceContext ?? lastResourceContextRef.current.get(sessionId)?.context,
     // The replacement is a *user* message, created inside `send` itself,
     // so it is tagged there rather than through the assistant-event path
@@ -267,11 +272,14 @@ export async function runRegenerate(
     manifest = rebuilt.manifest
     warnNotResent(rebuilt.unavailable)
   }
+  const teamFileInputs = teamFileInputsOfMetadata(anchor.metadata)
   await send(content, undefined, {
     localAuthorization: LOCAL_PERSON_RUN,
     skipUserAppend: true,
     sessionId,
     ...(manifest?.length ? { attachmentManifest: manifest } : {}),
+    // The turn's team files go again too: its working copy may be a new one.
+    ...(teamFileInputs.length > 0 ? { teamFileInputs } : {}),
     resourceContext: resourceContext ?? lastResourceContextRef.current.get(sessionId)?.context,
     // The replies become siblings, and the next one's slot is armed, only
     // once the send has passed every gate that can refuse it.

@@ -37,14 +37,11 @@ import {
   teamWriteHeldBack,
 } from "@/lib/team-files/files-entries"
 import { createTeamFilesOps, type TeamPendingFolders } from "@/lib/team-files/files-ops"
+import type { TeamWorkspace } from "@/lib/team-files/session"
 import type { TeamFileEntry } from "@/types/team-files"
 
 import { useTeamFilesSession, type TeamFilesSessionDeps } from "./use-team-files-client"
-import {
-  useTeamWorkspaces,
-  type TeamWorkspace,
-  type TeamWorkspacesDeps,
-} from "./use-team-workspaces"
+import { useTeamWorkspaces, type TeamWorkspacesDeps } from "./use-team-workspaces"
 
 /** Re-read on this interval while the place is in view. */
 export const TEAM_FILES_REFRESH_MS = 30_000
@@ -126,7 +123,8 @@ export function teamPlaceCapabilities(
     deleteForever: write ?? (maintainer ? true : TEAM_FILES_HELD_BACK.maintainer),
     organize: TEAM_FILES_HELD_BACK.organize,
     duplicate: TEAM_FILES_HELD_BACK.duplicate,
-    useInChat: TEAM_FILES_HELD_BACK.useInChat,
+    // Stages the current version for the next message (S6); reading is enough.
+    useInChat: true,
   }
 }
 
@@ -232,6 +230,7 @@ export function useTeamFilesBackend(
   )
 
   const capabilities = useMemo(() => teamPlaceCapabilities(workspace, phone), [workspace, phone])
+  const workspaceName = workspace?.name ?? section.workspaceId
 
   const ops = useMemo(
     () =>
@@ -239,6 +238,7 @@ export function useTeamFilesBackend(
         // Until the session resolves (or with none) every call refuses.
         client: session ? session.client : null,
         workspaceId: section.workspaceId,
+        workspaceName,
         capabilities: session
           ? capabilities
           : {
@@ -249,7 +249,7 @@ export function useTeamFilesBackend(
         pending: pendingApi,
         onChanged: () => void read(),
       }),
-    [session, section.workspaceId, capabilities, pendingApi, read]
+    [session, section.workspaceId, workspaceName, capabilities, pendingApi, read]
   )
 
   // A held-back lens lists nothing (the store never lands on one here).

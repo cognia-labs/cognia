@@ -480,10 +480,21 @@ export class TeamFilesClient {
 
   // ── Pins ─────────────────────────────────────────────────────────────────
 
-  pin(workspaceId: string, versionId: string, holderId: string): Promise<TeamFilePin> {
+  /**
+   * Pin a version for a run, or renew the caller's own pin: the lease ends
+   * `ttlMs` from now (the server's default, a day, when absent) and a renewal
+   * never moves it earlier. Reading the workspace is enough.
+   */
+  pin(
+    workspaceId: string,
+    versionId: string,
+    holderId: string,
+    options: { ttlMs?: number } = {}
+  ): Promise<TeamFilePin> {
     return this.post(`${this.base(workspaceId)}/versions/${seg(versionId)}/pins`, {
       holderKind: "run",
       holderId,
+      ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
     })
   }
 

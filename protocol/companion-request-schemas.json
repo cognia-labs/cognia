@@ -10046,6 +10046,88 @@
       },
       "additionalProperties": false
     },
+    "fs_workspace_file_upload_abort": {
+      "type": "object",
+      "required": [
+        "handleId"
+      ],
+      "properties": {
+        "handleId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "fs_workspace_file_upload_commit": {
+      "type": "object",
+      "required": [
+        "handleId"
+      ],
+      "properties": {
+        "handleId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "fs_workspace_file_upload_open": {
+      "type": "object",
+      "required": [
+        "root",
+        "relPath",
+        "expectedSize",
+        "expectedHash"
+      ],
+      "properties": {
+        "root": {
+          "type": "string"
+        },
+        "relPath": {
+          "type": "string"
+        },
+        "expectedSize": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "expectedHash": {
+          "type": "string",
+          "pattern": "^[a-fA-F0-9]{64}$"
+        },
+        "allowSensitive": {
+          "type": "boolean"
+        },
+        "replace": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "fs_workspace_file_upload_write_chunk": {
+      "type": "object",
+      "required": [
+        "handleId",
+        "offset",
+        "dataBase64",
+        "chunkHash"
+      ],
+      "properties": {
+        "handleId": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dataBase64": {
+          "type": "string"
+        },
+        "chunkHash": {
+          "type": "string",
+          "pattern": "^[a-fA-F0-9]{64}$"
+        }
+      },
+      "additionalProperties": false
+    },
     "fs_workspace_roots": {
       "type": "object"
     },

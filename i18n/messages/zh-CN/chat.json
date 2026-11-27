@@ -283,7 +283,8 @@
       "goal": "设定目标",
       "recordSkill": "录制技能",
       "slashCommands": "斜杠命令",
-      "externalServices": "外部服务（{count}）"
+      "externalServices": "外部服务（{count}）",
+      "teamFiles": "团队文件"
     },
     "attachments": {
       "analyzing": "正在解析图片…",
@@ -1000,6 +1001,11 @@
     },
     "stopTooltip": "停止",
     "stopTooltipKeyboard": "停止（Esc）",
+    "teamFiles": {
+      "chipTitle": "{workspace} 中的 {path}。Agent 会在工作文件夹里拿到一份副本。",
+      "remove": "移除 {name}",
+      "tooMany": "一条消息最多带 {max} 个团队文件，其余的没有添加。"
+    },
     "templateParams": {
       "hint": "回车或 Esc 关闭 · Tab 跳到下一个参数",
       "loading": "搜索中…",
@@ -1858,6 +1864,27 @@
     "pendingPromptPiiBlocked": "自动提示词可能包含隐私或凭据类数据，已阻止发送。请新建普通对话，并只提供你明确希望发送的内容。",
     "retry": "重试",
     "sidecarExited": "AI 进程意外停止，本轮已中断。点击重试可继续。",
+    "teamFileInputs": {
+      "aFile": "某个团队文件",
+      "digestMismatch": "{path} 已不是你选的那个版本，请重新选择。",
+      "disabled": "你的组织关闭了团队文件，或其服务器暂停了团队文件。",
+      "failed": "无法获取团队文件：{detail}",
+      "forbidden": "你已无权读取工作区中的 {path}。",
+      "integrity": "{path} 下载不完整，没有写入任何内容。请重试。",
+      "invalid": "无法读取所选的团队文件，请重新选择。",
+      "noFolder": "这个对话没有可放团队文件的工作文件夹。请先绑定文件夹，再重新发送。",
+      "noProvider": "运行这个对话的设备不支持团队文件。",
+      "notFound": "{path} 或你选的版本已不存在。",
+      "signedOut": "运行这个对话的设备没有登录你的组织，无法获取团队文件。",
+      "tooMany": "一条消息最多带 {max} 个团队文件。",
+      "unavailable": "获取 {path} 时连不上协作服务器。请重试。",
+      "writeFailed": "无法把 {path} 写入工作文件夹。"
+    },
+    "teamFileInputsUnsupported": {
+      "busy": "团队文件只能随新消息发送。请等本轮结束后再发送。",
+      "lane": "这个对话的 Agent 运行的位置无法获取团队文件。请发给内置 Agent。",
+      "route": "团队文件不能用于 Squad 或验证运行。请在普通对话轮次中发送。"
+    },
     "title": "发送失败",
     "unflushedEditorBuffers": "本回合开始前有 {count} 个打开的文件未能保存，agent 可能读到过期内容：{files}",
     "workspaceBusy": "另一个回合仍在占用该会话的工作副本。请等它结束，或在正在运行它的设备上发送。",
@@ -2297,6 +2324,7 @@
     "references": "{count, plural, =1 {附加了 1 项引用} other {附加了 # 项引用}}",
     "sections": {
       "reviewReceipts": "评审结果",
+      "teamFiles": "团队文件",
       "webSearch": "联网搜索结果"
     },
     "showText": "查看发给模型的原文"
@@ -2917,6 +2945,7 @@
     "recipientRepository": "仓库 {id}",
     "recipientRepositoryThread": "仓库 {id} #{thread}",
     "recipientSite": "网站 {origin}",
+    "recipientWorkspace": "工作区 {id} 的团队文件",
     "recipientPublic": "公开链接（{tool}）",
     "recipientUnknown": "无法识别的收件人",
     "recipientsLabel": "发送给"

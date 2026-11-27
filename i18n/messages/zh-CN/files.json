@@ -230,6 +230,7 @@
     "team_files_folder_clash": "已有同名的文件夹，且其中有文件。",
     "team_files_forbidden": "你在这个工作区的角色不允许此操作。",
     "team_files_held_back": "团队文件不支持此操作。",
+    "team_files_inputs_full": "那条消息已带满团队文件。",
     "team_files_integrity": "下载的内容与文件不一致，请重试。",
     "team_files_into_itself": "文件夹不能移到自身里面。",
     "team_files_invalid": "服务器认为请求无效。",
@@ -347,7 +348,6 @@
     "team-files-phone": "需在桌面端",
     "team-files-read-only": "团队文件当前只读",
     "team-files-share": "通过工作区共享",
-    "team-files-use-in-chat": "随 Agent 工具提供",
     "team-files-viewer": "查看者只能读取"
   },
   "itemCount": "{count} 项",

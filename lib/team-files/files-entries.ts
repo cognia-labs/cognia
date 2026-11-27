@@ -179,8 +179,6 @@ export const TEAM_FILES_HELD_BACK = {
   organize: { reason: "team-files-organize", remedy: "none" },
   /** "Duplicate": upload it again under another name instead. */
   duplicate: { reason: "team-files-duplicate", remedy: "none" },
-  /** "Use in chat": arrives with the agent tools, which read pinned versions (S6). */
-  useInChat: { reason: "team-files-use-in-chat", remedy: "none" },
   /** Share links: team files are shared by workspace membership. */
   share: { reason: "team-files-share", remedy: "none" },
   /** Canvas documents and templates live in this library, not in a workspace. */

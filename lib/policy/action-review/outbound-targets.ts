@@ -39,12 +39,14 @@ import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/e
  * - `repository`: a GitHub repository (phase 2). The PR or issue a write goes
  *   to is its `thread`, which only matches the origin thread.
  * - `site`: the origin a browser submission sends its request to (phase 2).
+ * - `workspace`: a collaboration workspace's team files (ADR-0262 S6), by the
+ *   workspace id: whoever is a member of it sees what an agent writes there.
  * - `public`: anyone who gets the link (a published Site, a public share).
  *   There is no recipient to authorize, so it is granted per call.
  * - `unknown`: the call's recipient could not be named.
  */
 export type OutboundTargetKind =
-  "conversation" | "person" | "mail" | "repository" | "site" | "public" | "unknown"
+  "conversation" | "person" | "mail" | "repository" | "site" | "workspace" | "public" | "unknown"
 
 export interface OutboundTarget {
   kind: OutboundTargetKind
@@ -278,6 +280,18 @@ export function siteTarget(url: string): OutboundTarget | undefined {
 }
 
 /**
+ * The team files of one workspace, from a `team:<workspace id>/<path>`
+ * location (ADR-0262 S6). The id is taken as given, never a name: the write
+ * tools refuse a workspace named any other way, so one workspace always has
+ * one fingerprint and a fence on it cannot be stepped around by renaming.
+ */
+export function teamWorkspaceTarget(location: string): OutboundTarget | undefined {
+  const match = /^team:([^/\s]+)(?:\/|$)/.exec(location.trim())
+  if (!match) return undefined
+  return { kind: "workspace", channel: "team-files", recipient: `workspace:${match[1]}` }
+}
+
+/**
  * The fingerprint an origin thread is matched on. A conversation matches as
  * itself. A repository matches only through its thread: answering on the PR
  * the request came from is a reply, while another PR of the same repository
@@ -353,6 +367,8 @@ function dedupe(targets: OutboundTarget[]): OutboundTarget[] {
  *   register under any shape; a `conversationKey` argument is used when
  *   present, else the call is `unknown`.
  * - `deploy_site`, `filespace_share`, `filespace_enable_webdav`: `public`.
+ * - `team_files_upload`, `team_files_trash`: the workspace of `location`;
+ *   `team_files_move`: the workspaces of `from` and `to`.
  */
 export function extractOutboundTargets(
   toolName: string,
@@ -391,6 +407,17 @@ export function extractOutboundTargets(
     case "connector_send":
     case "send_message":
       return conversationTargets(singleKey ? [singleKey] : [], tool)
+    case "team_files_upload":
+    case "team_files_trash":
+    case "team_files_move": {
+      const locations = (tool === "team_files_move" ? [args.from, args.to] : [args.location])
+        .map(nonEmptyString)
+        .map((location) => (location ? teamWorkspaceTarget(location) : undefined))
+      // Every named workspace, or one `unknown` when any cannot be named.
+      return locations.every((target) => target !== undefined)
+        ? dedupe(locations as OutboundTarget[])
+        : [unknownTarget(tool)]
+    }
     default:
       // An id added to `OUTBOUND_TOOL_IDS` without an extractor here. The
       // test pins that every listed id is handled, so this is a backstop.
@@ -416,6 +443,8 @@ export function outboundRecipientId(target: Pick<OutboundTarget, "kind" | "recip
       return target.recipient.replace(/^github:(?:github\.com\/)?/, "")
     case "site":
       return target.recipient.replace(/^site:/, "")
+    case "workspace":
+      return target.recipient.replace(/^workspace:/, "")
     case "public":
       return target.recipient.replace(/^public:/, "")
     case "unknown":

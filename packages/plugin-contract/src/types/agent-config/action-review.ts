@@ -356,9 +356,11 @@ export interface ActionReviewGrant {
 /**
  * Who an entry of a configured recipient list is. `repository` (a GitHub
  * repository) and `site` (the origin a browser submission sends to) are the
- * ADR-0239 phase 2 recipients.
+ * ADR-0239 phase 2 recipients; `workspace` is a collaboration workspace whose
+ * team files an agent writes to (ADR-0262 S6).
  */
-export type OutboundRecipientKind = "conversation" | "person" | "mail" | "repository" | "site"
+export type OutboundRecipientKind =
+  "conversation" | "person" | "mail" | "repository" | "site" | "workspace"
 
 export const OUTBOUND_RECIPIENT_KINDS: readonly OutboundRecipientKind[] = [
   "conversation",
@@ -366,18 +368,20 @@ export const OUTBOUND_RECIPIENT_KINDS: readonly OutboundRecipientKind[] = [
   "mail",
   "repository",
   "site",
+  "workspace",
 ]
 
 /**
  * The channel a kind is reached through when it is not a connector adapter:
  * mail through `mail`, a repository through `github`, a site through
- * `browser`. A conversation or a person is reached through its adapter id,
+ * `browser`, a workspace's team files through `team-files`. A conversation or a person is reached through its adapter id,
  * which may not be one of these.
  */
 const FIXED_RECIPIENT_CHANNELS: Partial<Record<OutboundRecipientKind, string>> = {
   mail: "mail",
   repository: "github",
   site: "browser",
+  workspace: "team-files",
 }
 
 const RECIPIENT_PREFIXES: Record<OutboundRecipientKind, string> = {
@@ -386,6 +390,7 @@ const RECIPIENT_PREFIXES: Record<OutboundRecipientKind, string> = {
   mail: "mail:",
   repository: "github:",
   site: "site:",
+  workspace: "workspace:",
 }
 
 /**
@@ -393,7 +398,7 @@ const RECIPIENT_PREFIXES: Record<OutboundRecipientKind, string> = {
  * normalized form: `channel` is the connector adapter id (`mail`, `github` or
  * `browser` for the other kinds) and `recipient` is the kind-prefixed id
  * (`conv:<platform>:<adapterId>:<chat>`, `person:<adapterId>:<member>`,
- * `mail:<address>`, `github:<host>/<owner>/<repo>`, `site:<origin>`). The fingerprint the engine
+ * `mail:<address>`, `github:<host>/<owner>/<repo>`, `site:<origin>`, `workspace:<id>`). The fingerprint the engine
  * matches is derived from these two, so the list stores the recipient itself:
  * a person has to be able to read back whom they allowed.
  */

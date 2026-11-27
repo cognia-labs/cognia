@@ -3527,6 +3527,18 @@
     "task_resource_upload_write_chunk": {
       "to": "task.resource.upload.write_chunk"
     },
+    "fs_workspace_file_upload_abort": {
+      "to": "fs.workspace_file.upload.cancel"
+    },
+    "fs_workspace_file_upload_commit": {
+      "to": "fs.workspace_file.upload.commit"
+    },
+    "fs_workspace_file_upload_open": {
+      "to": "fs.workspace_file.upload.open"
+    },
+    "fs_workspace_file_upload_write_chunk": {
+      "to": "fs.workspace_file.upload.write_chunk"
+    },
     "task_workspace_apply": {
       "to": "task.workspace.apply"
     },

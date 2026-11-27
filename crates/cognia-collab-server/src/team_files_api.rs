@@ -54,6 +54,7 @@ use crate::team_files::{
     TeamFileVersion, TeamFileView, TokenScope, UploadMethod, DEFAULT_LIST_LIMIT,
     DEFAULT_MAX_QUOTA_BYTES, DEFAULT_QUOTA_BYTES, DEFAULT_TOKEN_TTL_MS, MAX_LIST_LIMIT,
     MAX_SOURCE_ID_CHARS, MAX_TOKEN_NAME_CHARS, MAX_TOKEN_TTL_MS, MIN_TOKEN_TTL_MS,
+    DEFAULT_PIN_TTL_MS, MAX_PIN_TTL_MS, MIN_PIN_TTL_MS,
 };
 use crate::team_files_store::{
     CommitUpload, ListQuery, MoveEntry, MoveFolder, NewPin, NewToken, PromoteVersion, PutSettings,
@@ -1876,6 +1877,19 @@ async fn revoke_token(
 struct PinBody {
     holder_kind: PinHolderKind,
     holder_id: String,
+    /// The lease, from now; [`DEFAULT_PIN_TTL_MS`] when absent.
+    #[serde(default)]
+    ttl_ms: Option<i64>,
+}
+
+fn pin_ttl(ttl_ms: Option<i64>) -> Result<i64> {
+    let ttl = ttl_ms.unwrap_or(DEFAULT_PIN_TTL_MS);
+    if !(MIN_PIN_TTL_MS..=MAX_PIN_TTL_MS).contains(&ttl) {
+        return Err(TeamFailure::BadRequest(format!(
+            "ttlMs must be {MIN_PIN_TTL_MS}..={MAX_PIN_TTL_MS}"
+        )));
+    }
+    Ok(ttl)
 }
 
 fn holder_id_ok(holder_id: &str) -> Result<()> {
@@ -1887,6 +1901,11 @@ fn holder_id_ok(holder_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Pin a version for a run, or renew the caller's own pin (ADR-0262 S6).
+///
+/// Reading is enough: a pin changes no bytes, and a Viewer may start a run on
+/// a team file. The lease bounds how long one pin can hold back retention or
+/// a purge; the Host running the run renews it and removes it at the end.
 async fn pin(
     State(state): State<AppState>,
     Path((org_id, workspace_id, version_id)): Path<(String, String, String)>,
@@ -1898,12 +1917,14 @@ async fn pin(
         &headers,
         &org_id,
         &workspace_id,
-        WorkspaceCapability::Write,
+        WorkspaceCapability::Read,
         Bearer::Either,
     )
     .await?;
     require_enabled(&state, &org_id).await?;
     holder_id_ok(&body.holder_id)?;
+    let ttl = pin_ttl(body.ttl_ms)?;
+    let now = (state.now)();
     let pin = state
         .team_file_store
         .pin(NewPin {
@@ -1913,7 +1934,8 @@ async fn pin(
             holder_kind: body.holder_kind,
             holder_id: body.holder_id,
             actor_user_id: caller.user_id.clone(),
-            now: (state.now)(),
+            now,
+            expires_at: now.saturating_add(ttl),
         })
         .await?;
     Ok((StatusCode::CREATED, Json(pin)))
@@ -1930,12 +1952,13 @@ async fn unpin(
     )>,
     headers: HeaderMap,
 ) -> Result<StatusCode> {
+    // Anyone who may pin removes their own pin; someone else's takes Manage.
     let caller = principal(
         &state,
         &headers,
         &org_id,
         &workspace_id,
-        WorkspaceCapability::Write,
+        WorkspaceCapability::Read,
         Bearer::Either,
     )
     .await?;
@@ -3368,6 +3391,126 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
+    #[tokio::test]
+    async fn a_viewer_pins_and_a_pin_is_a_lease_its_maker_renews() {
+        let f = Fixture::new();
+        let viewer = f.grant(VIEWER);
+        let member = f.grant(MEMBER);
+        let owner = f.grant(OWNER);
+        let kept = f.put("input.csv", b"rows").await;
+        let version = kept["version"]["id"].as_str().unwrap().to_owned();
+        let entry = kept["entry"]["id"].as_str().unwrap().to_owned();
+        let at = |pin: &Value| pin["expiresAt"].as_i64().unwrap();
+
+        // A Viewer starts runs on team files, so reading is enough to pin.
+        let (status, pin) = f
+            .call(
+                "POST",
+                &format!("/versions/{version}/pins"),
+                &viewer,
+                json!({"holderKind": "run", "holderId": "run_v", "ttlMs": 60_000}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{pin}");
+        let start = (f.state.now)();
+        assert_eq!(at(&pin), start + 60_000);
+        // Without a lease the default applies; outside the bounds is refused.
+        let (_, default) = f
+            .call(
+                "POST",
+                &format!("/versions/{version}/pins"),
+                &member,
+                json!({"holderKind": "run", "holderId": "run_m"}),
+            )
+            .await;
+        assert_eq!(at(&default), start + DEFAULT_PIN_TTL_MS);
+        for ttl in [MIN_PIN_TTL_MS - 1, MAX_PIN_TTL_MS + 1] {
+            let (status, _) = f
+                .call(
+                    "POST",
+                    &format!("/versions/{version}/pins"),
+                    &viewer,
+                    json!({"holderKind": "run", "holderId": "run_x", "ttlMs": ttl}),
+                )
+                .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "ttl {ttl}");
+        }
+
+        // Its maker renews it; never earlier, and nobody else moves it.
+        f.advance(30_000);
+        let (_, renewed) = f
+            .call(
+                "POST",
+                &format!("/versions/{version}/pins"),
+                &viewer,
+                json!({"holderKind": "run", "holderId": "run_v", "ttlMs": 60_000}),
+            )
+            .await;
+        assert_eq!(at(&renewed), start + 90_000);
+        let (_, shorter) = f
+            .call(
+                "POST",
+                &format!("/versions/{version}/pins"),
+                &viewer,
+                json!({"holderKind": "run", "holderId": "run_v", "ttlMs": MIN_PIN_TTL_MS}),
+            )
+            .await;
+        assert_eq!(at(&shorter), start + 90_000, "a renewal never shortens");
+        let (_, foreign) = f
+            .call(
+                "POST",
+                &format!("/versions/{version}/pins"),
+                &member,
+                json!({"holderKind": "run", "holderId": "run_v", "ttlMs": MAX_PIN_TTL_MS}),
+            )
+            .await;
+        assert_eq!(foreign["createdByUserId"], VIEWER);
+        assert_eq!(at(&foreign), start + 90_000, "someone else's pin keeps its lease");
+
+        // The Viewer removes their own pin.
+        let (status, _) = f
+            .call(
+                "DELETE",
+                &format!("/versions/{version}/pins/run/run_v"),
+                &viewer,
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        // A lapsed pin holds nothing back once the sweeper has been by.
+        let (status, body) = f
+            .call("DELETE", &format!("/entries/{entry}"), &owner, Value::Null)
+            .await;
+        assert_eq!(
+            (status, body["reason"].as_str()),
+            (StatusCode::CONFLICT, Some("pinned"))
+        );
+        f.advance(DEFAULT_PIN_TTL_MS);
+        let swept = f
+            .state
+            .team_file_store
+            .sweep((f.state.now)(), 100)
+            .await
+            .unwrap();
+        assert_eq!(swept.expired_pins, 1);
+        let (_, versions) = f
+            .call(
+                "GET",
+                &format!("/entries/{entry}/versions"),
+                &member,
+                Value::Null,
+            )
+            .await;
+        assert!(versions["versions"][0]["pins"].as_array().unwrap().is_empty());
+        assert_eq!(
+            f.call("DELETE", &format!("/entries/{entry}"), &owner, Value::Null)
+                .await
+                .0,
+            StatusCode::NO_CONTENT
+        );
+    }
+
     async fn token_self(f: &Fixture, auth: &str) -> (StatusCode, Value) {
         let request = Request::builder()
             .method("GET")
@@ -4143,9 +4286,20 @@ mod tests {
         let (_, settings) = f.call("GET", "/settings", &owner, Value::Null).await;
         assert_eq!(settings["usage"]["objectCount"], 3);
 
-        // Days: older than N days goes, the current version never does.
+        // Days: older than N days goes, the current version never does. The
+        // run holding the pin is still going, so it renews its lease.
+        let renew = || async {
+            f.call(
+                "POST",
+                &format!("/versions/{pinned}/pins"),
+                &owner,
+                json!({"holderKind": "run", "holderId": "r"}),
+            )
+            .await
+        };
         f.call("PUT", "/settings", &owner, json!({"quotaBytes": null, "retentionMode": "days", "retentionValue": 1, "baseRevision": 1})).await;
         f.advance(2 * DAY_MS);
+        renew().await;
         let swept = f
             .state
             .team_file_store
@@ -4175,6 +4329,7 @@ mod tests {
             .await;
         }
         f.advance(TRASH_RETENTION_MS - 1);
+        renew().await;
         assert_eq!(
             f.state
                 .team_file_store

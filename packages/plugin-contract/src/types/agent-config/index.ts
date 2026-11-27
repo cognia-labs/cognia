@@ -6864,12 +6864,13 @@ export interface McpRuntimeStatusSnapshot {
 
 /** A recipient as an approval card shows it (ADR-0239). Never written to a receipt. */
 export interface PendingOutboundTarget {
-  kind: "conversation" | "person" | "mail" | "repository" | "site" | "public" | "unknown"
-  /** The connector adapter id, `mail`, `github`, `browser`, or `tool:<name>`. */
+  kind:
+    "conversation" | "person" | "mail" | "repository" | "site" | "workspace" | "public" | "unknown"
+  /** The connector adapter id, `mail`, `github`, `browser`, `team-files`, or `tool:<name>`. */
   channel: string
   /**
    * Normalized recipient (`conv:…`, `person:…`, `mail:…`, `github:<host>/<owner>/<repo>`,
-   * `site:<origin>`, `public:…`, `*`).
+   * `site:<origin>`, `workspace:<id>`, `public:…`, `*`).
    */
   recipient: string
   /**

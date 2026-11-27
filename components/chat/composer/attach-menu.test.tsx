@@ -30,6 +30,11 @@ import { captureScreenshot } from "@/lib/ui/screenshot"
 import { toast } from "sonner"
 import { usePromptInputAttachments } from "@/components/ai-elements/prompt-input"
 import { useChatStore } from "@/stores/chat"
+import { __setPortForTesting } from "@/lib/modules/ports"
+import { useComposerTeamInputsStore } from "@/stores/chat/composer-team-inputs-store"
+import { TEAM_FILE_INPUTS_MAX } from "@/lib/chat/team-file-inputs"
+import type { PickTeamFileInputsDialogProps, TeamFilesPort } from "@/types/modules/ports/team-files"
+import type { TeamFileRunInput } from "@/types/team-files"
 
 const platformMock = usePlatform as jest.Mock
 const pickMock = pickFolder as jest.Mock
@@ -79,6 +84,9 @@ async function clickLabel(label: string | RegExp) {
 
 beforeEach(() => {
   useChatStore.getState().clear()
+  useComposerTeamInputsStore.setState({ inputs: {} })
+  // No team files module unless a test provides one.
+  __setPortForTesting("team-files", null)
   platformMock.mockReturnValue("tauri")
   pickMock.mockReset()
   summarizeMock.mockReset()
@@ -305,4 +313,62 @@ it("updates an open picker when plugin providers are registered and disabled", a
   expect(screen.getByRole("button", { name: "Acme Documents" })).toBeInTheDocument()
   act(() => dispose())
   expect(screen.queryByRole("button", { name: "Acme Documents" })).toBeNull()
+})
+
+describe("ComposerAttachMenu — team files (ADR-0262 S6)", () => {
+  const picked = (path: string): TeamFileRunInput => ({
+    workspaceId: "ws_1",
+    workspaceName: "Design",
+    entryId: `tfe_${path}`,
+    versionId: `tfv_${path}`,
+    path,
+    byteLength: 1,
+    sha256: "a".repeat(64),
+    mediaType: "text/plain",
+  })
+  let dialog: PickTeamFileInputsDialogProps | null = null
+  const port: TeamFilesPort = {
+    Places: () => null,
+    Location: ({ children }) => <>{children}</>,
+    SaveDialog: () => null,
+    PickInputsDialog: (props) => {
+      dialog = props
+      return props.open ? <div data-testid="team-inputs-dialog" /> : null
+    },
+    saveHeldBack: () => null,
+  }
+
+  beforeEach(() => {
+    dialog = null
+    useChatStore.getState().setActiveSession("s1")
+  })
+
+  it("offers no entry while the team files module is off", () => {
+    renderMenu()
+    expect(screen.queryByText("Team files")).toBeNull()
+  })
+
+  it("opens the module's picker and stages what it picks for this conversation", async () => {
+    __setPortForTesting("team-files", port)
+    renderMenu()
+    await clickLabel("Team files")
+    expect(screen.getByTestId("team-inputs-dialog")).toBeInTheDocument()
+    expect(dialog?.limit).toBe(TEAM_FILE_INPUTS_MAX)
+    act(() => dialog!.onPick([picked("a.csv")]))
+    expect(useComposerTeamInputsStore.getState().inputs.s1).toEqual([picked("a.csv")])
+  })
+
+  it("passes only the room left, and says when a pick did not fit", async () => {
+    __setPortForTesting("team-files", port)
+    useComposerTeamInputsStore.getState().add(
+      "s1",
+      Array.from({ length: TEAM_FILE_INPUTS_MAX - 1 }, (_, index) => picked(`f${index}`))
+    )
+    renderMenu()
+    await clickLabel("Team files")
+    expect(dialog?.limit).toBe(1)
+    act(() => dialog!.onPick([picked("x"), picked("y")]))
+    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(useComposerTeamInputsStore.getState().inputs.s1).toHaveLength(TEAM_FILE_INPUTS_MAX)
+  })
 })

@@ -517,6 +517,7 @@ describe("validateOutboundRecipientGrants (ADR-0239)", () => {
         grant({ kind: "mail", channel: "mail", recipient: "mail:a@b.c" }),
         grant({ kind: "repository", channel: "github", recipient: "github:github.com/acme/web" }),
         grant({ kind: "site", channel: "browser", recipient: "site:https://forms.example.com" }),
+        grant({ kind: "workspace", channel: "team-files", recipient: "workspace:ws_1" }),
       ])
     ).toEqual([])
     expect(validateOutboundRecipientGrants([])).toEqual([])
@@ -537,7 +538,7 @@ describe("validateOutboundRecipientGrants (ADR-0239)", () => {
       grant({ kind: "mail", channel: "mail", recipient: "mail:" }),
     ])
     expect(errors).toEqual([
-      "outboundRecipients[0].recipient.kind must be one of conversation, person, mail, repository, site",
+      "outboundRecipients[0].recipient.kind must be one of conversation, person, mail, repository, site, workspace",
       'outboundRecipients[1].recipient.recipient must start with "conv:" and name a recipient',
       'outboundRecipients[2].recipient.channel "mail" is not a connector adapter id',
       'outboundRecipients[3].recipient.recipient must start with "mail:" and name a recipient',
@@ -552,12 +553,16 @@ describe("validateOutboundRecipientGrants (ADR-0239)", () => {
         grant({ kind: "mail", channel: "github", recipient: "mail:a@b.c" }),
         // A connector adapter cannot claim a fixed channel.
         grant({ kind: "conversation", channel: "github", recipient: "conv:x:github:c" }),
+        grant({ kind: "workspace", channel: "browser", recipient: "workspace:ws_1" }),
+        grant({ kind: "conversation", channel: "team-files", recipient: "conv:x:t:c" }),
       ])
     ).toEqual([
       'outboundRecipients[0].recipient.channel must be "github" for a repository recipient',
       'outboundRecipients[1].recipient.recipient must start with "site:" and name a recipient',
       'outboundRecipients[2].recipient.channel must be "mail" for a mail recipient',
       'outboundRecipients[3].recipient.channel "github" is not a connector adapter id',
+      'outboundRecipients[4].recipient.channel must be "team-files" for a workspace recipient',
+      'outboundRecipients[5].recipient.channel "team-files" is not a connector adapter id',
     ])
   })
 

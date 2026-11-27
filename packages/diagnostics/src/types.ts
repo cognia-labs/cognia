@@ -361,6 +361,20 @@ export type DiagnosticCode =
    */
   | "workspaceStopUnconfirmed"
   /**
+   * A message carried team files (ADR-0262 S6) but cannot take them: a
+   * follow-up to a running turn, a Squad or verified run, or an agent lane
+   * that runs where the files cannot be fetched. Nothing was sent; the files
+   * stay picked in the composer.
+   */
+  | "teamFileInputsUnsupported"
+  /**
+   * The Host could not make a turn's team files ready in its working folder
+   * (the version is gone or changed, the person lost access, the server or
+   * the folder failed), so the turn did not start. The message names which
+   * file and why.
+   */
+  | "teamFileInputsFailed"
+  /**
    * An external agent's process id is still registered to a live process
    * (another window of this conversation, a turn still running). The adapter
    * already reclaims ids left behind by a dead renderer, so reaching this means

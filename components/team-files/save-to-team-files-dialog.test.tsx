@@ -4,19 +4,13 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { toast } from "sonner"
 
-import {
-  useTeamFilesSession,
-  type TeamFilesSession,
-} from "@/hooks/team-files/use-team-files-client"
-import {
-  useTeamWorkspaces,
-  type TeamWorkspace,
-  type TeamWorkspacesView,
-} from "@/hooks/team-files/use-team-workspaces"
+import { useTeamFilesSession } from "@/hooks/team-files/use-team-files-client"
+import { useTeamWorkspaces, type TeamWorkspacesView } from "@/hooks/team-files/use-team-workspaces"
 import { filesLocationHref } from "@/lib/files-library/deep-link"
 import { isCapacitor } from "@/lib/platform/detect"
 import { TeamFilesClient } from "@/lib/team-files/client"
 import { TEAM_FILES_SAVE_MAX_BYTES } from "@/lib/team-files/save"
+import type { TeamFilesSession, TeamWorkspace } from "@/lib/team-files/session"
 import { FakeTeamFilesServer } from "@/lib/team-files/testing/fake-team-files-server"
 import type { SaveToTeamFilesSource } from "@/types/modules/ports/team-files"
 

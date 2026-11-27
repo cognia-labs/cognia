@@ -212,6 +212,9 @@ pub struct NewPin {
     pub holder_id: String,
     pub actor_user_id: String,
     pub now: i64,
+    /// When the lease lapses. Pinning again renews the maker's own pin to
+    /// whichever of the two ends is later; someone else's stays as it is.
+    pub expires_at: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -231,6 +234,9 @@ pub struct NewToken {
 pub struct TeamFileSweep {
     pub purged_entries: u64,
     pub pruned_versions: u64,
+    /// Pins whose lease lapsed, removed before anything else so they hold
+    /// back neither retention nor old trash.
+    pub expired_pins: u64,
 }
 
 #[async_trait]
@@ -342,6 +348,7 @@ pub trait TeamFileStore: Send + Sync {
         workspace_id: &str,
     ) -> Result<TeamFileSettingsRow, StoreError>;
     async fn put_settings(&self, input: PutSettings) -> Result<TeamFileSettingsRow, StoreError>;
+    /// Pin a version for a holder, or renew the lease of the caller's own pin.
     async fn pin(&self, input: NewPin) -> Result<TeamFilePin, StoreError>;
     /// Remove a pin. `only_created_by` refuses (as forbidden) a pin someone
     /// else made.
@@ -379,9 +386,10 @@ pub trait TeamFileStore: Send + Sync {
     ) -> Result<Option<TeamFileToken>, StoreError>;
     /// Note a token's use, at most every [`TOKEN_TOUCH_INTERVAL_MS`].
     async fn touch_token(&self, org_id: &str, token_id: &str, now: i64) -> Result<(), StoreError>;
-    /// One pass over every organization: purge entries trashed longer than
-    /// [`TRASH_RETENTION_MS`] and versions past their workspace's retention,
-    /// never a pinned version nor an entry's current one.
+    /// One pass over every organization: drop pins whose lease lapsed, then
+    /// purge entries trashed longer than [`TRASH_RETENTION_MS`] and versions
+    /// past their workspace's retention, never a pinned version nor an
+    /// entry's current one.
     async fn sweep(&self, now: i64, limit: i64) -> Result<TeamFileSweep, StoreError>;
 }
 
@@ -1490,8 +1498,13 @@ impl TeamFileStore for InMemoryTeamFileStore {
                 holder_id: input.holder_id.clone(),
                 created_by_user_id: Some(input.actor_user_id.clone()),
                 created_at: input.now,
+                expires_at: input.expires_at,
             },
         });
+        // Renewal: only the pin's maker moves its lease, and never earlier.
+        if row.pin.created_by_user_id.as_deref() == Some(input.actor_user_id.as_str()) {
+            row.pin.expires_at = row.pin.expires_at.max(input.expires_at);
+        }
         Ok(row.pin.clone())
     }
 
@@ -1634,6 +1647,12 @@ impl TeamFileStore for InMemoryTeamFileStore {
         let tables = &mut *guard;
         let limit = limit.max(0) as usize;
         let mut counts = TeamFileSweep::default();
+        let lapsed = tables.team_files.pins.len();
+        tables
+            .team_files
+            .pins
+            .retain(|_, row| row.pin.expires_at > now);
+        counts.expired_pins = (lapsed - tables.team_files.pins.len()) as u64;
         let files = &tables.team_files;
         let mut expired: Vec<&EntryRow> = files
             .entries
@@ -1720,7 +1739,8 @@ const INTENT: &str = "upload_id, org_id, workspace_id, path, path_key, base_vers
      committed_version_id, created_at, updated_at";
 const TOKEN: &str = "id, org_id, workspace_id, issued_by_user_id, name, scope, token_hash, expires_at, revoked_at, \
      revoked_by_user_id, last_used_at, created_at";
-const PIN: &str = "version_id, holder_kind, holder_id, created_by_user_id, created_at";
+const PIN: &str =
+    "version_id, holder_kind, holder_id, created_by_user_id, created_at, expires_at";
 const SETTINGS: &str =
     "quota_bytes, retention_mode, retention_value, revision, updated_by_user_id, updated_at";
 /// `$n` the view's name, `$m` the caller: the view's filter on `v`.
@@ -1848,6 +1868,7 @@ fn pin_from_row(row: &Row) -> Result<TeamFilePin, StoreError> {
         holder_id: row.get("holder_id"),
         created_by_user_id: row.get("created_by_user_id"),
         created_at: row.get("created_at"),
+        expires_at: row.get("expires_at"),
     })
 }
 
@@ -3062,9 +3083,12 @@ impl TeamFileStore for PgStore {
         }
         self.team_admit(&tx, &input.org_id, &input.workspace_id, Requirement::Write)
             .await?;
+        // Renewal: only the pin's maker moves its lease, and never earlier.
         tx.execute(
-            "INSERT INTO team_file_pins (org_id, workspace_id, version_id, holder_kind, holder_id, created_by_user_id, created_at) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (version_id, holder_kind, holder_id) DO NOTHING",
+            "INSERT INTO team_file_pins (org_id, workspace_id, version_id, holder_kind, holder_id, created_by_user_id, created_at, expires_at) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (version_id, holder_kind, holder_id) DO UPDATE \
+             SET expires_at = greatest(team_file_pins.expires_at, excluded.expires_at) \
+             WHERE team_file_pins.created_by_user_id IS NOT DISTINCT FROM excluded.created_by_user_id",
             &[
                 &input.org_id,
                 &input.workspace_id,
@@ -3073,6 +3097,7 @@ impl TeamFileStore for PgStore {
                 &input.holder_id,
                 &input.actor_user_id,
                 &input.now,
+                &input.expires_at,
             ],
         )
         .await
@@ -3267,6 +3292,13 @@ impl TeamFileStore for PgStore {
                 ],
             )
             .await?;
+        let expired_pins = tx
+            .execute(
+                "DELETE FROM team_file_pins WHERE expires_at <= $1",
+                &[&now],
+            )
+            .await
+            .map_err(db)?;
         let purged_entries = tx
             .execute(
                 "DELETE FROM team_file_entries WHERE id IN ( \
@@ -3305,6 +3337,7 @@ impl TeamFileStore for PgStore {
         Ok(TeamFileSweep {
             purged_entries,
             pruned_versions,
+            expired_pins,
         })
     }
 }
@@ -3328,10 +3361,14 @@ pub fn spawn_sweeper(
             loop {
                 match store.sweep(now(), SWEEP_BATCH).await {
                     Ok(counts) => {
-                        if counts.purged_entries > 0 || counts.pruned_versions > 0 {
+                        if counts.purged_entries > 0
+                            || counts.pruned_versions > 0
+                            || counts.expired_pins > 0
+                        {
                             tracing::info!(
                                 purged_entries = counts.purged_entries,
                                 pruned_versions = counts.pruned_versions,
+                                expired_pins = counts.expired_pins,
                                 "team files swept"
                             );
                         }
@@ -3732,6 +3769,8 @@ mod tests {
                 holder_id: "run_1".into(),
                 actor_user_id: USER.into(),
                 now: 5,
+                // Longer than this test runs: the pin stays put throughout.
+                expires_at: 5 + 2 * TRASH_RETENTION_MS,
             })
             .await
             .unwrap();
@@ -3741,7 +3780,8 @@ mod tests {
             swept,
             TeamFileSweep {
                 purged_entries: 0,
-                pruned_versions: 1
+                pruned_versions: 1,
+                expired_pins: 0,
             }
         );
         assert_eq!(

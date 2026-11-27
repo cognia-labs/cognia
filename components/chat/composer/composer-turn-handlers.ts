@@ -28,6 +28,7 @@ import {
 } from "@/lib/chat/prompt-preamble"
 import { shellJobTranscript } from "@/lib/chat/shell-job-transcript"
 import { sessionStatusOf } from "@/lib/chat/steer-runtime"
+import { formatTeamFileInputsSection } from "@/lib/chat/team-file-inputs"
 import { type ChatTemplateRun } from "@/lib/chat/template/run"
 import { type ComposerTurnMetadata } from "@/lib/chat/turn-metadata"
 import { resolveRouteLane } from "@/lib/chat/turn-route/resolve"
@@ -73,6 +74,10 @@ import {
 } from "@/stores/chat"
 import { useComposerCommandStore } from "@/stores/chat/composer-command-store"
 import { clearComposerTyping } from "@/stores/chat/composer-typing-store"
+import {
+  composerTeamInputsOf,
+  useComposerTeamInputsStore,
+} from "@/stores/chat/composer-team-inputs-store"
 import { roomTargetsOf } from "@/stores/chat/room-target-store"
 import { useProjectStore } from "@/stores/project/project-store"
 import {
@@ -720,6 +725,10 @@ export async function runComposerTurn(
     useChatStore.getState(),
     session?.id ?? null
   )
+  // Team files staged for this message (ADR-0262 S6): the Host that runs the
+  // turn fetches them first, and the envelope tells the agent where they are.
+  // Read from THIS composer's conversation and cleared only once sent.
+  const teamFileInputs = composerTeamInputsOf(session?.id ?? null)
   const turn = composeTurnText(text, [
     {
       kind: "reviewReceipts",
@@ -727,6 +736,7 @@ export async function runComposerTurn(
     },
     { kind: "references", text: referencesSection },
     ...carriedPreambleSections(carriedPreambles),
+    { kind: "teamFiles", text: formatTeamFileInputsSection(teamFileInputs) },
     { kind: "webSearch", text: webSearchSection },
   ])
   const preambleSummary = turn.preamble
@@ -803,6 +813,7 @@ export async function runComposerTurn(
     ...(preambleSummary ? { promptPreamble: preambleSummary } : {}),
     ...(citations.length > 0 ? { citations } : {}),
     ...(route ? { route } : {}),
+    ...(teamFileInputs.length > 0 ? { teamFileInputs: [...teamFileInputs] } : {}),
   }
   const outcome =
     Object.keys(turnMetadata).length > 0
@@ -823,6 +834,7 @@ export async function runComposerTurn(
   clearReferencedPaths(session?.id ?? null)
   clearContextSelections(session?.id ?? null)
   useChatStore.getState().clearCarriedPreambles(session?.id ?? null)
+  if (teamFileInputs.length > 0) useComposerTeamInputsStore.getState().clear(session?.id ?? null)
   // Same lifetime as the chips they describe: the citations rode exactly
   // this message. Cleared AFTER `onSend` so the controller has already read
   // them into `metadata.mentions`.

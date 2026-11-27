@@ -3,6 +3,8 @@ import type { ComposerMemoryTarget } from "@/lib/chat/memory-target"
 import type { SlashCommand } from "@/lib/slash-commands/builtin"
 import type { ChatSession } from "@cognia/agent-config-types"
 
+import { useComposerTeamInputsStore } from "@/stores/chat/composer-team-inputs-store"
+
 import {
   runComposerMemorySubmit,
   runComposerShellSubmit,
@@ -174,5 +176,62 @@ describe("runComposerTurn", () => {
     const ctx = turnContext({ session: session as unknown as ChatSession })
     await expect(runComposerTurn(ctx, "  ", [])).resolves.toBe(false)
     expect(sendManualMessageToConversation).not.toHaveBeenCalled()
+  })
+
+  describe("team files (ADR-0262 S6)", () => {
+    const staged = {
+      workspaceId: "ws_1",
+      workspaceName: "Design",
+      entryId: "tfe_1",
+      versionId: "tfv_1",
+      path: "data/input.csv",
+      byteLength: 12,
+      sha256: "a".repeat(64),
+      mediaType: "text/csv",
+    }
+    function sendContext(onSend: jest.Mock) {
+      return turnContext({
+        onSend,
+        tAttach: t,
+        tWebSearch: t,
+        tRoute: t,
+        tRouteRuntime: t,
+        videoRoute: { available: false },
+        attachmentCitations: { citationsFor: () => [] },
+        clearReferencedPaths: jest.fn(),
+        clearCitedRefs: jest.fn(),
+        clearContextSelections: jest.fn(),
+        setOversizeConfirm: jest.fn(),
+        pushSystemMessage: jest.fn(),
+        readSettings: () => undefined,
+      } as unknown as Partial<TurnCtx>)
+    }
+
+    beforeEach(() => {
+      useComposerTeamInputsStore.setState({ inputs: {} })
+      useComposerTeamInputsStore.getState().add("s1", [staged])
+    })
+
+    it("sends the staged files with the turn, tells the agent where they are, then clears them", async () => {
+      const onSend = jest.fn(async () => true)
+      await expect(runComposerTurn(sendContext(onSend), "use the data", [])).resolves.toBe(true)
+      const [content, , , metadata] = onSend.mock.calls[0] as unknown as [
+        string,
+        unknown,
+        unknown,
+        { teamFileInputs?: unknown; promptPreamble?: { sections: string[] } },
+      ]
+      expect(content).toContain("`.cognia/team-inputs/Design/data/input.csv`")
+      expect(content.endsWith("use the data")).toBe(true)
+      expect(metadata.teamFileInputs).toEqual([staged])
+      expect(metadata.promptPreamble?.sections).toEqual(["teamFiles"])
+      expect(useComposerTeamInputsStore.getState().inputs).toEqual({})
+    })
+
+    it("keeps them staged when the send is refused", async () => {
+      const onSend = jest.fn(async () => false)
+      await expect(runComposerTurn(sendContext(onSend), "use the data", [])).resolves.toBe(false)
+      expect(useComposerTeamInputsStore.getState().inputs.s1).toEqual([staged])
+    })
   })
 })

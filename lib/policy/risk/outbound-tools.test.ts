@@ -30,6 +30,11 @@ describe("outbound tool lists", () => {
       "send_email",
       "send_mail",
       "send_message",
+      // The team files module's writes (ADR-0262 S6): what an agent puts in
+      // a workspace, everyone in it sees.
+      "team_files_move",
+      "team_files_trash",
+      "team_files_upload",
     ])
   })
 

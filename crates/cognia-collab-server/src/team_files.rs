@@ -73,6 +73,13 @@ pub const DEFAULT_LIST_LIMIT: usize = 200;
 pub const MAX_LIST_LIMIT: usize = 1000;
 /// The longest source id (Host, session, run) an upload may carry.
 pub const MAX_SOURCE_ID_CHARS: usize = 200;
+/// A pin lasts this long unless its maker asks for another lease. The Host
+/// running the run renews it well before then (ADR-0262 S6).
+pub const DEFAULT_PIN_TTL_MS: i64 = DAY_MS;
+/// No single lease is longer than a week; a longer run renews.
+pub const MAX_PIN_TTL_MS: i64 = 7 * DAY_MS;
+/// Nor shorter than a minute.
+pub const MIN_PIN_TTL_MS: i64 = 60 * 1000;
 
 pub const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const GIB: i64 = 1024 * 1024 * 1024;
@@ -359,6 +366,8 @@ pub struct TeamFilePin {
     pub holder_id: String,
     pub created_by_user_id: Option<String>,
     pub created_at: i64,
+    /// When the lease lapses unless renewed; the sweeper then removes the pin.
+    pub expires_at: i64,
 }
 
 /// One line of a listing: a file, or a folder derived from the paths below it.

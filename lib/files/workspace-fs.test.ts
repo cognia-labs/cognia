@@ -2,6 +2,8 @@ import Ajv from "ajv"
 import responseSchemas from "@/protocol/companion-response-schemas.json"
 import { transport } from "@/lib/tauri"
 import {
+  abortWorkspaceFileUpload,
+  commitWorkspaceFileUpload,
   copyWorkspaceEntry,
   createWorkspaceDir,
   deleteWorkspaceEntry,
@@ -9,6 +11,7 @@ import {
   listWorkspaceDirPage,
   listWorkspaceRoots,
   isWorkspaceFileConflict,
+  openWorkspaceFileUpload,
   readWorkspaceFile,
   readWorkspaceFileBase64,
   readWorkspaceFileChunk,
@@ -20,6 +23,7 @@ import {
   trashWorkspaceEntry,
   writeWorkspaceFile,
   writeWorkspaceFileChecked,
+  writeWorkspaceFileUploadChunk,
   WorkspaceFileConflictError,
 } from "./workspace-fs"
 import { CompanionError } from "@/lib/tauri/transport-companion"
@@ -353,6 +357,61 @@ describe("mutating wrappers", () => {
   it("propagates transport rejections", async () => {
     jest.spyOn(transport, "call").mockRejectedValueOnce(new Error("path escapes workspace"))
     await expect(deleteWorkspaceEntry("/repo", "../evil")).rejects.toThrow("path escapes workspace")
+  })
+})
+
+describe("verified workspace uploads (ADR-0262 S6)", () => {
+  it("opens with the expected length and hash, and the options only when given", async () => {
+    const callSpy = jest
+      .spyOn(transport, "call")
+      .mockResolvedValue({ handleId: "h1", path: "a.bin", expectedSize: 3, chunkBytes: 65536 })
+    await openWorkspaceFileUpload("/repo", "a.bin", { expectedSize: 3, expectedSha256: "ab" })
+    expect(callSpy).toHaveBeenLastCalledWith("fs_workspace_file_upload_open", {
+      root: "/repo",
+      relPath: "a.bin",
+      expectedSize: 3,
+      expectedHash: "ab",
+    })
+    await openWorkspaceFileUpload("/repo", ".env", {
+      expectedSize: 3,
+      expectedSha256: "ab",
+      allowSensitive: true,
+      replace: false,
+    })
+    expect(callSpy).toHaveBeenLastCalledWith("fs_workspace_file_upload_open", {
+      root: "/repo",
+      relPath: ".env",
+      expectedSize: 3,
+      expectedHash: "ab",
+      allowSensitive: true,
+      replace: false,
+    })
+  })
+
+  it("sends each slice as base64 with its own SHA-256", async () => {
+    const callSpy = jest.spyOn(transport, "call").mockResolvedValueOnce(3)
+    await expect(
+      writeWorkspaceFileUploadChunk("h1", 0, new TextEncoder().encode("abc"))
+    ).resolves.toBe(3)
+    expect(callSpy).toHaveBeenCalledWith("fs_workspace_file_upload_write_chunk", {
+      handleId: "h1",
+      offset: 0,
+      dataBase64: "YWJj",
+      chunkHash: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    })
+  })
+
+  it("commits to the verified hash and aborts by handle", async () => {
+    const callSpy = jest
+      .spyOn(transport, "call")
+      .mockResolvedValueOnce("ba78")
+      .mockResolvedValueOnce(null)
+    await expect(commitWorkspaceFileUpload("h1")).resolves.toBe("ba78")
+    await abortWorkspaceFileUpload("h1")
+    expect(callSpy.mock.calls).toEqual([
+      ["fs_workspace_file_upload_commit", { handleId: "h1" }],
+      ["fs_workspace_file_upload_abort", { handleId: "h1" }],
+    ])
   })
 })
 

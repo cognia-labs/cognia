@@ -1,4 +1,5 @@
 /** @jest-environment jsdom */
+import { PickTeamFileInputsDialog } from "@/components/team-files/pick-team-file-inputs-dialog"
 import { SaveToTeamFilesDialog } from "@/components/team-files/save-to-team-files-dialog"
 import { TeamFilesLocation } from "@/components/team-files/team-files-location"
 import { TeamFilesPlaces } from "@/components/team-files/team-files-places"
@@ -18,10 +19,11 @@ describe("team-files port", () => {
     jest.mocked(isCapacitor).mockReturnValue(false)
   })
 
-  it("provides the sidebar group, the location and the save dialog", () => {
+  it("provides the sidebar group, the location, the save dialog and the input picker", () => {
     expect(port.Places).toBe(TeamFilesPlaces)
     expect(port.Location).toBe(TeamFilesLocation)
     expect(port.SaveDialog).toBe(SaveToTeamFilesDialog)
+    expect(port.PickInputsDialog).toBe(PickTeamFileInputsDialog)
   })
 
   it("lets the desktop save and holds saving back on a phone (rule 7)", () => {

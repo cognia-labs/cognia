@@ -58,6 +58,12 @@ export interface TeamFilePin {
   holderId: string
   createdByUserId: string | null
   createdAt: number
+  /**
+   * When the lease lapses unless renewed (ADR-0262 S6). The Host running the
+   * run renews it while the run goes on and removes it when the run ends; a
+   * lapsed pin is removed by the server's sweeper.
+   */
+  expiresAt: number
 }
 
 export interface TeamFileVersionWithPins extends TeamFileVersion {
@@ -204,4 +210,29 @@ export interface TeamFileUploadSource {
   hostId?: string
   sessionId?: string
   runId?: string
+}
+
+/**
+ * A team file version a person picked for a chat turn (ADR-0262 S6): a run
+ * input. The Host that runs the turn pins the version for the run, fetches it
+ * into the run's working directory under `.cognia/team-inputs/` before the
+ * agent starts, and unpins it when the run ends.
+ *
+ * It rides the turn's send options as `teamFileInputs`
+ * (`lib/chat/team-file-inputs.ts`). The Host acts on the ids; the size and
+ * hash travel so it can refuse a version the server describes differently,
+ * never as a substitute for asking the server.
+ */
+export interface TeamFileRunInput {
+  workspaceId: string
+  /** The workspace's name when it was picked: the folder the file lands under. */
+  workspaceName: string
+  entryId: string
+  versionId: string
+  /** The file's path in the workspace when it was picked. */
+  path: string
+  byteLength: number
+  /** Lowercase hex SHA-256 of the version. */
+  sha256: string
+  mediaType: string
 }

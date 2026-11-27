@@ -95,6 +95,8 @@ export function imRecipientLine(target: PendingOutboundTarget): string {
       return `仓库 / Repository ${id}${target.thread ? ` #${target.thread}` : ""}`
     case "site":
       return `网站 / Site ${id}`
+    case "workspace":
+      return `团队工作区 / Team workspace ${id}`
     case "public":
       return `公开链接 / Public link（${id}）`
     case "unknown":

@@ -694,7 +694,6 @@ describe("a team file (ADR-0262 S5)", () => {
         maxTransferBytes: 2 * 1024 * 1024 * 1024,
         maxPreviewBytes: 50 * 1024 * 1024,
         organize: held("team-files-organize"),
-        useInChat: held("team-files-use-in-chat"),
         write: true,
         deleteForever: true,
         ...capabilities,
@@ -745,9 +744,8 @@ describe("a team file (ADR-0262 S5)", () => {
       "Not for team files yet"
     )
     expect(screen.getByTestId("files-preview-favorite")).toBeDisabled()
-    const use = screen.getByTestId("files-preview-use")
-    expect(use).toBeDisabled()
-    expect(use).toHaveAttribute("title", "Arrives with agent tools")
+    // "Use in chat" stages its current version for the next message (S6).
+    expect(screen.getByTestId("files-preview-use")).not.toBeDisabled()
     expect(screen.getByTestId("files-preview-download")).not.toBeDisabled()
     // It changes by a new version, and the workspace sees it: no share links.
     expect(screen.getByTestId("files-preview-read-only")).toHaveTextContent(

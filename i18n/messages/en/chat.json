@@ -283,7 +283,8 @@
       "goal": "Set a goal",
       "recordSkill": "Record a skill",
       "slashCommands": "Slash commands",
-      "externalServices": "External services ({count})"
+      "externalServices": "External services ({count})",
+      "teamFiles": "Team files"
     },
     "attachments": {
       "analyzing": "Analyzing image…",
@@ -1000,6 +1001,11 @@
     },
     "stopTooltip": "Stop",
     "stopTooltipKeyboard": "Stop (Esc)",
+    "teamFiles": {
+      "chipTitle": "{path} in {workspace}. The agent gets a copy in its working folder.",
+      "remove": "Remove {name}",
+      "tooMany": "At most {max} team files can join one message; the rest were not added."
+    },
     "templateParams": {
       "hint": "Enter or Esc to close · Tab for the next parameter",
       "loading": "Searching…",
@@ -1858,6 +1864,27 @@
     "pendingPromptPiiBlocked": "The automated prompt was blocked because it may contain private or credential-like data. Start a normal chat and share only the details you intend to send.",
     "retry": "Retry",
     "sidecarExited": "The assistant stopped unexpectedly and the turn was interrupted. Retry to continue.",
+    "teamFileInputs": {
+      "aFile": "a team file",
+      "digestMismatch": "{path} is no longer the version you picked. Pick it again.",
+      "disabled": "Team files are turned off for your organization, or paused on its server.",
+      "failed": "Team files could not be fetched: {detail}",
+      "forbidden": "You can no longer read {path} in its workspace.",
+      "integrity": "{path} did not download intact, so nothing was written. Retry.",
+      "invalid": "The picked team files could not be read. Pick them again.",
+      "noFolder": "This conversation has no working folder to put team files in. Bind it to a folder, then send again.",
+      "noProvider": "Team files are not available on the device that runs this conversation.",
+      "notFound": "{path}, or the version of it you picked, is gone.",
+      "signedOut": "The device that runs this conversation is not signed in to your organization, so it cannot fetch team files.",
+      "tooMany": "At most {max} team files can join one message.",
+      "unavailable": "The collaboration server could not be reached for {path}. Retry.",
+      "writeFailed": "{path} could not be written into the working folder."
+    },
+    "teamFileInputsUnsupported": {
+      "busy": "Team files join a new message only. Wait for this turn to finish, then send them.",
+      "lane": "This conversation's agent runs where team files cannot be fetched. Send them to the built-in agent.",
+      "route": "Team files cannot join a Squad or a verified run. Send them in a direct turn."
+    },
     "title": "Failed to send",
     "unflushedEditorBuffers": "{count, plural, one {# open file could not be saved} other {# open files could not be saved}} before this turn, so the agent may read an out-of-date copy: {files}",
     "workspaceBusy": "Another turn is still using this conversation's working copy. Wait for it to finish, or send from the device that is running it.",
@@ -2297,6 +2324,7 @@
     "references": "{count, plural, =1 {1 reference attached} other {# references attached}}",
     "sections": {
       "reviewReceipts": "Review outcomes",
+      "teamFiles": "Team files",
       "webSearch": "Web results"
     },
     "showText": "Show the text the model received"
@@ -2917,6 +2945,7 @@
     "recipientRepository": "Repository {id}",
     "recipientRepositoryThread": "Repository {id} #{thread}",
     "recipientSite": "Site {origin}",
+    "recipientWorkspace": "Team files in workspace {id}",
     "recipientPublic": "A public link ({tool})",
     "recipientUnknown": "A recipient it could not name",
     "recipientsLabel": "Sends to"

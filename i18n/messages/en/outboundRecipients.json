@@ -16,14 +16,16 @@
     "mail": "That is not an email address.",
     "person": "Enter the member's id on this platform.",
     "repository": "That is not a repository. Use owner/repo, host/owner/repo or its URL.",
-    "site": "That is not a web address. Use one starting with https:// or http://."
+    "site": "That is not a web address. Use one starting with https:// or http://.",
+    "workspace": "Enter the workspace's id."
   },
   "kind": {
     "conversation": "Conversation",
     "mail": "Email",
     "person": "Person",
     "repository": "Repository",
-    "site": "Site"
+    "site": "Site",
+    "workspace": "Team workspace"
   },
   "kindLabel": "Recipient kind",
   "known": "Conversations on this device",
@@ -36,7 +38,8 @@
     "mail": "name@example.com",
     "person": "Member id",
     "repository": "owner/repo or a repository URL",
-    "site": "https://example.com"
+    "site": "https://example.com",
+    "workspace": "Workspace id"
   },
   "remove": "Remove {name}",
   "saveFailed": "Could not save the recipient list: {reason}",

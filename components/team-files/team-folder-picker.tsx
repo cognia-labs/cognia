@@ -6,11 +6,23 @@
  * view, and a new folder. A folder is a path prefix, so a new one is kept
  * only by what is saved into it; the picker lists it under its parent until
  * then and says so.
+ *
+ * Given `files`, it also lists the files of the folder in view and toggles
+ * them, for picking a message's team files (S6); a new folder is offered
+ * only with `onCreate`.
  */
 
 import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
-import { ChevronRightIcon, CloudIcon, FolderIcon, FolderPlusIcon, RotateCwIcon } from "lucide-react"
+import {
+  CheckIcon,
+  ChevronRightIcon,
+  CloudIcon,
+  FileIcon,
+  FolderIcon,
+  FolderPlusIcon,
+  RotateCwIcon,
+} from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -19,26 +31,36 @@ import type { TeamFilesClient } from "@/lib/team-files/client"
 import { teamFilesErrorCode } from "@/lib/team-files/files-entries"
 import { teamSavePath } from "@/lib/team-files/save"
 import { cn } from "@/lib/utils"
+import type { TeamFileEntry } from "@/types/team-files"
+
+interface Listed {
+  folders: { name: string; path: string }[]
+  files: TeamFileEntry[]
+}
 
 type FoldersState =
   | { for: string; status: "loading" }
-  | { for: string; status: "ready"; folders: { name: string; path: string }[] }
+  | ({ for: string; status: "ready" } & Listed)
   | { for: string; status: "failed"; code: string }
 
-/** Every subfolder of `path`, across pages. */
-async function listFolders(
+/** Every subfolder and file of `path`, across pages. */
+async function listFolder(
   client: TeamFilesClient,
   workspaceId: string,
   path: string
-): Promise<{ name: string; path: string }[]> {
-  const folders: { name: string; path: string }[] = []
+): Promise<Listed> {
+  const listed: Listed = { folders: [], files: [] }
   for await (const item of client.listAll(workspaceId, {
     ...(path ? { prefix: path } : {}),
     limit: 500,
   })) {
-    if (item.kind === "folder") folders.push({ name: item.name, path: item.path })
+    if (item.kind === "folder") listed.folders.push({ name: item.name, path: item.path })
+    else {
+      const { kind: _kind, ...entry } = item
+      listed.files.push(entry)
+    }
   }
-  return folders
+  return listed
 }
 
 export interface TeamFolderPickerProps {
@@ -49,8 +71,15 @@ export interface TeamFolderPickerProps {
   path: string
   onPathChange: (path: string) => void
   /** Folders made in this picker that hold nothing yet. */
-  created: readonly string[]
-  onCreate: (path: string) => void
+  created?: readonly string[]
+  /** Offer a new folder; absent hides it. */
+  onCreate?: (path: string) => void
+  /** List the folder's files too, and toggle them (S6). */
+  files?: {
+    /** Entry ids picked so far, in any folder. */
+    selected: ReadonlySet<string>
+    onToggle: (entry: TeamFileEntry) => void
+  }
 }
 
 export function TeamFolderPicker({
@@ -59,8 +88,9 @@ export function TeamFolderPicker({
   workspaceName,
   path,
   onPathChange,
-  created,
+  created = [],
   onCreate,
+  files,
 }: TeamFolderPickerProps) {
   const t = useTranslations("teamFiles.picker")
   const tFiles = useTranslations("files")
@@ -76,9 +106,9 @@ export function TeamFolderPicker({
   useEffect(() => {
     if (madeHere) return
     let cancelled = false
-    listFolders(client, workspaceId, path)
-      .then((folders) => {
-        if (!cancelled) setState({ for: readKey, status: "ready", folders })
+    listFolder(client, workspaceId, path)
+      .then((listed) => {
+        if (!cancelled) setState({ for: readKey, status: "ready", ...listed })
       })
       .catch((error: unknown) => {
         if (!cancelled)
@@ -92,11 +122,12 @@ export function TeamFolderPicker({
   }, [readKey, client, reload, madeHere])
 
   const current: FoldersState = madeHere
-    ? { for: readKey, status: "ready", folders: [] }
+    ? { for: readKey, status: "ready", folders: [], files: [] }
     : state.for === readKey
       ? state
       : { for: readKey, status: "loading" }
   const listed = current.status === "ready" ? current.folders : []
+  const listedFiles = files && current.status === "ready" ? current.files : []
   const known = new Set(listed.map((folder) => folder.path.toLowerCase()))
   const fresh = created
     .filter(
@@ -106,7 +137,7 @@ export function TeamFolderPicker({
   const segments = path ? path.split("/") : []
 
   const submitDraft = () => {
-    if (draft === null) return
+    if (draft === null || !onCreate) return
     try {
       const next = teamSavePath(path, draft)
       setDraft(null)
@@ -189,12 +220,12 @@ export function TeamFolderPicker({
               <RotateCwIcon className="size-3.5" aria-hidden />
             </Button>
           </div>
-        ) : listed.length === 0 && fresh.length === 0 ? (
+        ) : listed.length === 0 && fresh.length === 0 && listedFiles.length === 0 ? (
           <p
             className="px-2 py-1.5 text-xs text-muted-foreground"
             data-testid="team-folder-picker-empty"
           >
-            {t("empty")}
+            {files ? t("emptyFolder") : t("empty")}
           </p>
         ) : (
           <ul className="flex flex-col">
@@ -219,11 +250,34 @@ export function TeamFolderPicker({
                 </li>
               )
             })}
+            {listedFiles.map((entry) => {
+              const picked = files?.selected.has(entry.id) ?? false
+              return (
+                <li key={entry.id}>
+                  <button
+                    type="button"
+                    onClick={() => files?.onToggle(entry)}
+                    aria-pressed={picked}
+                    className={cn(
+                      "flex h-8 w-full min-w-0 items-center gap-2 rounded px-2 text-left text-sm hover:bg-accent/60",
+                      picked && "bg-accent/40"
+                    )}
+                    data-testid={`team-folder-picker-file-${entry.path}`}
+                  >
+                    <FileIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                    <span className="truncate">{entry.name}</span>
+                    {picked ? (
+                      <CheckIcon className="ml-auto size-4 shrink-0 text-primary" aria-hidden />
+                    ) : null}
+                  </button>
+                </li>
+              )
+            })}
           </ul>
         )}
       </div>
 
-      {draft === null ? (
+      {!onCreate ? null : draft === null ? (
         <Button
           type="button"
           variant="ghost"

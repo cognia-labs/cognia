@@ -39060,6 +39060,190 @@
       "outputTyped": true
     },
     {
+      "name": "fs_workspace_file_upload_abort",
+      "category": "development",
+      "resource": "workspace-files",
+      "target": "execution",
+      "operation": "write",
+      "capability": "workspace.write",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "fs_workspace_file_upload_abort (workspace.write)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "handleId"
+        ],
+        "properties": {
+          "handleId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "null"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "fs_workspace_file_upload_commit",
+      "category": "development",
+      "resource": "workspace-files",
+      "target": "execution",
+      "operation": "write",
+      "capability": "workspace.write",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "fs_workspace_file_upload_commit (workspace.write)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "handleId"
+        ],
+        "properties": {
+          "handleId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "string"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "fs_workspace_file_upload_open",
+      "category": "development",
+      "resource": "workspace-files",
+      "target": "execution",
+      "operation": "side-effect",
+      "capability": "workspace.write",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "fs_workspace_file_upload_open (workspace.write)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "root",
+          "relPath",
+          "expectedSize",
+          "expectedHash"
+        ],
+        "properties": {
+          "root": {
+            "type": "string"
+          },
+          "relPath": {
+            "type": "string"
+          },
+          "expectedSize": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "expectedHash": {
+            "type": "string",
+            "pattern": "^[a-fA-F0-9]{64}$"
+          },
+          "allowSensitive": {
+            "type": "boolean"
+          },
+          "replace": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "chunkBytes": {
+            "format": "uint",
+            "minimum": 1,
+            "maximum": 65536,
+            "type": "integer"
+          },
+          "expectedSize": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "handleId": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "chunkBytes",
+          "expectedSize",
+          "handleId",
+          "path"
+        ],
+        "type": "object"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "fs_workspace_file_upload_write_chunk",
+      "category": "development",
+      "resource": "workspace-files",
+      "target": "execution",
+      "operation": "write",
+      "capability": "workspace.write",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "fs_workspace_file_upload_write_chunk (workspace.write)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "handleId",
+          "offset",
+          "dataBase64",
+          "chunkHash"
+        ],
+        "properties": {
+          "handleId": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "dataBase64": {
+            "type": "string"
+          },
+          "chunkHash": {
+            "type": "string",
+            "pattern": "^[a-fA-F0-9]{64}$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "integer"
+      },
+      "outputTyped": true
+    },
+    {
       "name": "fs_workspace_roots",
       "category": "development",
       "resource": "workspace-files",
@@ -115720,5 +115904,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "3948f2c1cc1e469186c6af820053fe2730315ab4638d05bc71bb600beb8373de"
+  "catalogHash": "092322a9bf953ecaf9fc9ed7857c865069754d907ce5cea5de5dcc6ad66228e4"
 }

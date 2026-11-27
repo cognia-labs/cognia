@@ -207,6 +207,9 @@ describe("buildToolApprovalSurface — outbound asks (ADR-0239)", () => {
     expect(
       imRecipientLine({ kind: "site", channel: "browser", recipient: "site:https://a.example" })
     ).toBe("网站 / Site https://a.example")
+    expect(
+      imRecipientLine({ kind: "workspace", channel: "team-files", recipient: "workspace:ws_1" })
+    ).toBe("团队工作区 / Team workspace ws_1")
     expect(imRecipientLine({ kind: "unknown", channel: "tool:x", recipient: "*" })).toMatch(
       /could not name/
     )

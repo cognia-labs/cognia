@@ -3,13 +3,15 @@
 // show and save them. The team files module provides it
 // (`lib/team-files/ports/team-files.ts`).
 //
-// Files draws the sidebar group and mounts the location through it, and the
+// Files draws the sidebar group and mounts the location through it, the
 // conversation Files panel and live-shared session files offer "Save to team
-// files" through it, so none of them imports the module. With no provider
-// (the module inactive) there is no team location and no save entry.
+// files" through it, and the composer's `+` menu opens its team file picker
+// (S6) through it, so none of them imports the module. With no provider (the
+// module inactive) there is no team location, no save entry and no picker.
 
 import type { ComponentType, ReactNode } from "react"
 import type { FilesLens, FilesSection, FilesTeamSection } from "@/lib/files-library/types"
+import type { TeamFileRunInput } from "@/types/team-files"
 
 export interface TeamFilesPlacesProps {
   /** The page's current place, so the group can mark the selected workspace. */
@@ -55,6 +57,15 @@ export interface SaveToTeamFilesDialogProps {
   source: SaveToTeamFilesSource | null
 }
 
+export interface PickTeamFileInputsDialogProps {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  /** The picked files' current versions, in pick order. */
+  onPick: (inputs: TeamFileRunInput[]) => void
+  /** How many may be picked at most; the composer passes what is still free. */
+  limit?: number
+}
+
 export interface TeamFilesPort {
   /** The "Team files" group of the Files sidebar: the workspaces, or why there are none. */
   Places: ComponentType<TeamFilesPlacesProps>
@@ -62,6 +73,8 @@ export interface TeamFilesPort {
   Location: ComponentType<TeamFilesLocationProps>
   /** Pick a workspace and folder, then upload `source` there. */
   SaveDialog: ComponentType<SaveToTeamFilesDialogProps>
+  /** Pick team files for a message (ADR-0262 S6). */
+  PickInputsDialog: ComponentType<PickTeamFileInputsDialogProps>
   /**
    * Why this device cannot save to team files (a phone reads them only), or
    * null when it can. Entry points stay listed and say so.

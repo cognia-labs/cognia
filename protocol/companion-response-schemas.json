@@ -21049,6 +21049,18 @@
     "task_resource_upload_write_chunk": {
       "$ref": "#/$defs/IntegerResult"
     },
+    "fs_workspace_file_upload_abort": {
+      "$ref": "#/$defs/NullResult"
+    },
+    "fs_workspace_file_upload_commit": {
+      "$ref": "#/$defs/StringResult"
+    },
+    "fs_workspace_file_upload_open": {
+      "$ref": "#/$defs/UploadHandle"
+    },
+    "fs_workspace_file_upload_write_chunk": {
+      "$ref": "#/$defs/IntegerResult"
+    },
     "task_workspace_apply": {
       "$ref": "#/$defs/ApplyOutcome"
     },

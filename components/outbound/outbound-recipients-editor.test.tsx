@@ -9,6 +9,7 @@ import {
   personTarget,
   repositoryTarget,
   siteTarget,
+  teamWorkspaceTarget,
 } from "@/lib/policy/action-review/outbound-targets"
 import type { OutboundRecipientGrant } from "@cognia/agent-config-types/action-review"
 
@@ -163,6 +164,18 @@ describe("OutboundRecipientsEditor", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add" }))
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2))
     expect(onSave.mock.calls[1][0][0].recipient).toEqual(siteTarget("https://forms.example.com"))
+  })
+
+  it("lists a team workspace by its id, typed bare or as a location (ADR-0262 S6)", async () => {
+    const onSave = setup({ kinds: ["workspace"] })
+    const field = screen.getByLabelText("Workspace id")
+    fireEvent.change(field, { target: { value: "team:" } })
+    fireEvent.click(screen.getByRole("button", { name: "Add" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("Enter the workspace's id.")
+    fireEvent.change(field, { target: { value: "team:ws_1/reports/q3.pdf" } })
+    fireEvent.click(screen.getByRole("button", { name: "Add" }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    expect(onSave.mock.calls[0][0][0].recipient).toEqual(teamWorkspaceTarget("team:ws_1"))
   })
 
   it("shows the origin a typed site is listed as, before adding it", async () => {

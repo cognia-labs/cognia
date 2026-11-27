@@ -212,6 +212,7 @@ describe("team files (ADR-0262 S5)", () => {
     ),
     Location: ({ children }) => <>{children}</>,
     SaveDialog: () => null,
+    PickInputsDialog: () => null,
     saveHeldBack: () => null,
   }
 

@@ -137,6 +137,68 @@ describe("FakeTeamFilesServer", () => {
     await expect(person.tokenSelf()).rejects.toMatchObject({ reason: "token_required" })
   })
 
+  it("leases pins, lets a read token pin and refuses a purge while a pin holds (ADR-0262 S6)", async () => {
+    let now = 1_000
+    const server = new FakeTeamFilesServer({
+      orgId: ORG,
+      workspaces: [{ id: WS, name: "Design" }],
+      now: () => now,
+    })
+    const person = new TeamFilesClient({ transport: server.personTransport(), orgId: ORG })
+    const seeded = server.seed(WS, "in.csv", new Uint8Array([1]))
+    const version = seeded.currentVersion.id
+    const pinned = await person.pin(WS, version, "run_1", { ttlMs: 60_000 })
+    expect(pinned).toMatchObject({ holderId: "run_1", expiresAt: 61_000 })
+    // A renewal moves the lease on, and never earlier.
+    now = 2_000
+    expect((await person.pin(WS, version, "run_1", { ttlMs: 60_000 })).expiresAt).toBe(62_000)
+    now = 1_500
+    expect((await person.pin(WS, version, "run_1", { ttlMs: 60_000 })).expiresAt).toBe(62_000)
+    now = 2_000
+    await expect(person.pin(WS, version, "run_2", { ttlMs: 10 })).rejects.toMatchObject({
+      kind: "invalid",
+    })
+    await expect(person.purge(WS, seeded.id)).rejects.toMatchObject({ reason: "pinned" })
+    expect((await person.versions(WS, seeded.id))[0]!.pins).toHaveLength(1)
+    // A lapsed lease no longer holds anything.
+    now = 62_001
+    expect((await person.versions(WS, seeded.id))[0]!.pins).toEqual([])
+    const read = server.issueToken(WS, "read")
+    const reader = new TeamFilesClient({
+      transport: tokenTransport({
+        baseUrl: "https://collab.fake",
+        token: read.secret,
+        fetchImpl: server.fetch,
+      }),
+      orgId: ORG,
+    })
+    await expect(reader.pin(WS, version, "run_r")).resolves.toMatchObject({ holderId: "run_r" })
+    await reader.unpin(WS, version, "run_r")
+    await expect(reader.unpin(WS, version, "run_r")).rejects.toMatchObject({ kind: "not_found" })
+    await expect(person.purge(WS, seeded.id)).resolves.toBeUndefined()
+  })
+
+  it("keeps an agent upload's source with its version", async () => {
+    const { server, client } = setup()
+    const bytes = new TextEncoder().encode("hi")
+    const { uploadTeamFile, blobByteSource } = await import("../upload")
+    const uploaded = await uploadTeamFile({
+      client,
+      workspaceId: WS,
+      path: "agent.txt",
+      source: blobByteSource(new Blob([bytes])),
+      mediaType: "text/plain",
+      precondition: { kind: "mustNotExist" },
+      origin: { method: "agent", sessionId: "sess_1", runId: "run_1" },
+      retryDelayMs: 0,
+    })
+    expect(server.versions.get(uploaded.committed.version.id)).toMatchObject({
+      uploadMethod: "agent",
+      sourceSessionId: "sess_1",
+      sourceRunId: "run_1",
+    })
+  })
+
   it("answers a signed-in person's collaboration context", async () => {
     const { server } = setup()
     const context = server.collabContext()

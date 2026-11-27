@@ -230,6 +230,7 @@
     "team_files_folder_clash": "A folder with files in it already has that name.",
     "team_files_forbidden": "Your role in this workspace does not allow that.",
     "team_files_held_back": "Not available for team files.",
+    "team_files_inputs_full": "That message already carries as many team files as one can.",
     "team_files_integrity": "The downloaded bytes did not match the file. Try again.",
     "team_files_into_itself": "A folder cannot go inside itself.",
     "team_files_invalid": "The server refused the request as invalid.",
@@ -347,7 +348,6 @@
     "team-files-phone": "On the desktop",
     "team-files-read-only": "Team files are read-only now",
     "team-files-share": "Shared through the workspace",
-    "team-files-use-in-chat": "Arrives with agent tools",
     "team-files-viewer": "Viewers can only read"
   },
   "itemCount": "{count, plural, one {# item} other {# items}}",

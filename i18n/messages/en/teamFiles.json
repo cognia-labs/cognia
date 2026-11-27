@@ -1,9 +1,17 @@
 {
+  "inputs": {
+    "confirm": "{count, plural, =0 {Add to message} one {Add # file to message} other {Add # files to message}}",
+    "description": "Pick files to bring into your next message. The agent gets a copy of each file's current version in its working folder.",
+    "picked": "{count, plural, =0 {No files picked} one {# file picked} other {# files picked}}",
+    "title": "Add team files",
+    "tooMany": "At most {max} team files can join one message."
+  },
   "picker": {
     "badName": "That name cannot be used.",
     "breadcrumbAria": "Folder path",
     "create": "Create",
     "empty": "No folders here.",
+    "emptyFolder": "Nothing in this folder.",
     "failed": "Could not load folders.",
     "loading": "Loading folders…",
     "newBadge": "New",

@@ -250,11 +250,13 @@
       "class": "module",
       "api": [
         "hooks/collab/use-shared-session-members.ts",
+        "lib/collab/capabilities.ts",
         "lib/collab/client.ts",
         "lib/collab/file-host.ts",
         "lib/collab/file-sharing-policy.ts",
         "lib/collab/refresh.ts",
         "lib/collab/runtime-client.ts",
+        "lib/collab/scope-events.ts",
         "lib/collab/shared-session-access.ts"
       ]
     },
@@ -442,7 +444,16 @@
     },
     "files-library": {
       "class": "module",
-      "api": ["lib/files-library/safe-filename.ts"]
+      "api": [
+        "hooks/files-library/files-backend.tsx",
+        "lib/files-library/deep-link.ts",
+        "lib/files-library/ops.ts",
+        "lib/files-library/safe-filename.ts",
+        "lib/files-library/team-section.ts",
+        "lib/files-library/types.ts",
+        "lib/files-library/use-in-chat.ts",
+        "stores/files-library/files-transfer-store.ts"
+      ]
     },
     "fleet": {
       "class": "module",

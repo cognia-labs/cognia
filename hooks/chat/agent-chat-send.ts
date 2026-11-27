@@ -100,6 +100,11 @@ import {
   setSteerMessageState,
   steerArmed,
 } from "@/lib/chat/steer-runtime"
+import {
+  prepareTeamFileInputs,
+  teamFileInputsMessage,
+  withTeamFileInputs,
+} from "@/lib/chat/team-file-inputs"
 import type { SteerOutcome } from "@/lib/execution/steer"
 
 import {
@@ -845,6 +850,24 @@ export async function runChatSend(
     // when the turn settles. Steered, it was refused; queued here, it
     // waited on a drain this client never sees for a turn it does not run.
     const hostQueuesFollowUps = !hostStateActionOfferedHere("turn.steer")
+    if (
+      callOptions?.teamFileInputs?.length &&
+      (st === "streaming" || st === "awaiting_approval" || turnQueued)
+    ) {
+      // A follow-up joins the turn already under way, whose working folder
+      // was filled when it started (ADR-0262 S6): these files would never
+      // reach it. Refused before anything is written; the composer keeps them.
+      dispatchDiagnostic(
+        createDiagnostic("teamFileInputsUnsupported", {
+          source: "chat",
+          message: tInlineErr("teamFileInputsUnsupported.busy"),
+          meta: { sessionId },
+        }),
+        undefined,
+        personalSinkHost.sessionPersonalSinkContext(sessionId)
+      )
+      return rejectSend("team_file_inputs_while_busy")
+    }
     if (!hostQueuesFollowUps && (st === "streaming" || st === "awaiting_approval" || turnQueued)) {
       if (turnRoute) {
         // A live follow-up can only reach the runtime already answering, and
@@ -1390,6 +1413,7 @@ export async function runChatSend(
         ).length > 0,
       collaboration: Boolean(session?.collaboration),
       standalone: isStandaloneChatMode(),
+      carriesTeamFileInputs: (callOptions?.teamFileInputs?.length ?? 0) > 0,
     }) &&
     (await hostStateSessionIntentAvailable(sessionId).catch(() => false))
   // The Host may accept this turn after the final content is built.
@@ -1602,6 +1626,12 @@ export async function runChatSend(
   if (callOptions?.webSearchContext) {
     sendOptions = { ...sendOptions, webSearchContext: callOptions.webSearchContext }
   }
+
+  // Team files (ADR-0262 S6) ride the options to whichever Host runs the
+  // turn. This window fetches them below when it is that Host; a paired Host
+  // fetches them when it admits the turn.
+  const teamFileInputs = callOptions?.teamFileInputs ?? []
+  if (teamFileInputs.length > 0) sendOptions = withTeamFileInputs(sendOptions, teamFileInputs)
 
   // ephemeralSkillIds were consumed by buildSendOptions; clear them so
   // the next turn starts with a fresh attachment set. Keyed by THIS
@@ -1857,6 +1887,14 @@ export async function runChatSend(
     ;(userMsg as { metadata?: Record<string, unknown> }).metadata = {
       ...((userMsg as { metadata?: Record<string, unknown> }).metadata ?? {}),
       templateRun: callOptions.templateRun,
+    }
+  }
+  if (teamFileInputs.length > 0 && !callOptions?.skipUserAppend && !callOptions?.steerDrain) {
+    // Kept on the row so a regenerate fetches the same versions again
+    // (`agent-chat-edit-regenerate.ts`): its working copy may be a new one.
+    ;(userMsg as { metadata?: Record<string, unknown> }).metadata = {
+      ...((userMsg as { metadata?: Record<string, unknown> }).metadata ?? {}),
+      teamFileInputs,
     }
   }
   if (turnRoute) {
@@ -2133,6 +2171,36 @@ export async function runChatSend(
   // A sealed Router + Fusion turn (one the check before the build did not
   // foresee as host-state) is dispatched here, where its run is created:
   // host-state sends never stamp (ADR-0188 B1).
+  // Whether a Squad takes this turn (the branch below the transcript write).
+  // An addressed turn is one direct turn by definition, so it opts out of
+  // the Squad binding (`resolveTurnSquad`: any non-team orchestration on
+  // the turn override beats the session's Squad).
+  const turnComposition =
+    isSessionAside || turnRoute
+      ? {
+          ...(callOptions?.compositionOverride ?? compositionForSession(sessionId)),
+          orchestration: "direct" as const,
+        }
+      : (callOptions?.compositionOverride ?? null)
+  const squadDecision = resolveTurnSquad({
+    turnOverride: turnComposition,
+    session,
+  })
+  // Team files reach a direct turn only (ADR-0262 S6): a Squad or a Router +
+  // Fusion run hands the turn to an executor with no step that fetches them.
+  // Refused before anything is written, so the composer keeps them.
+  if (teamFileInputs.length > 0 && (squadDecision.squadId || sendOptions.routerFusionRun)) {
+    dispatchDiagnostic(
+      createDiagnostic("teamFileInputsUnsupported", {
+        source: "chat",
+        message: tInlineErr("teamFileInputsUnsupported.route"),
+        meta: { sessionId },
+      }),
+      undefined,
+      personalSinkHost.sessionPersonalSinkContext(sessionId)
+    )
+    return rejectSend("team_file_inputs_unsupported")
+  }
   // ADR-0253 §9: on a member's person partition the HostState intent is
   // the only write path. A turn it cannot carry is refused before any
   // row is written; it never falls through to a direct send the Host
@@ -2160,6 +2228,7 @@ export async function runChatSend(
     carriesForeignTurns: Boolean(foreignTurnsContext),
     collaboration: Boolean(session?.collaboration),
     standalone: isStandaloneChatMode(),
+    carriesTeamFileInputs: teamFileInputs.length > 0,
   }
   const hostStateEligible =
     localAuthorization !== undefined &&
@@ -2418,20 +2487,7 @@ export async function runChatSend(
   // follow-up typed mid-run queue as steering instead of starting a second
   // Squad over the top of the first.
   //
-  // An addressed turn is one direct turn by definition, so it opts out of
-  // the Squad binding (`resolveTurnSquad`: any non-team orchestration on
-  // the turn override beats the session's Squad).
-  const turnComposition =
-    isSessionAside || turnRoute
-      ? {
-          ...(callOptions?.compositionOverride ?? compositionForSession(sessionId)),
-          orchestration: "direct" as const,
-        }
-      : (callOptions?.compositionOverride ?? null)
-  const squadDecision = resolveTurnSquad({
-    turnOverride: turnComposition,
-    session,
-  })
+  // `squadDecision` is taken above, before anything is written.
   if (squadDecision.squadId) {
     const squadId = squadDecision.squadId
     try {
@@ -3686,6 +3742,53 @@ export async function runChatSend(
       },
       captureSupport.reason
     )
+  }
+
+  // ── Team file inputs (ADR-0262 S6) ─────────────────────────────────
+  // Fetched into the turn's final working folder before any executor starts,
+  // and pinned until the run ends. A turn a paired Host runs is fetched
+  // there, when the Host admits it; this window does it for its own runs.
+  if (teamFileInputs.length > 0) {
+    const onPairedHost = turnsRunOnPairedHost()
+    if (
+      standaloneEngineTurn ||
+      participantBinding ||
+      (onPairedHost && (manualExternal || delegation))
+    ) {
+      // These run in this window or reach the Host by another path, where
+      // nothing fetches the files first.
+      return await refuseTurn({
+        errorCode: "team_file_inputs_unsupported",
+        finishRun: true,
+        diagnostic: createDiagnostic("teamFileInputsUnsupported", {
+          source: "chat",
+          message: tInlineErr("teamFileInputsUnsupported.lane"),
+          meta: { sessionId },
+        }),
+      })
+    }
+    if (!onPairedHost) {
+      try {
+        await prepareTeamFileInputs({
+          runId: executionRunId,
+          root: sendOptions.cwd,
+          inputs: teamFileInputs,
+        })
+      } catch (error) {
+        return await refuseTurn({
+          errorCode: "team_file_inputs_failed",
+          finishRun: true,
+          diagnostic: createDiagnostic("teamFileInputsFailed", {
+            source: "chat",
+            message: teamFileInputsMessage(error, (key, values) =>
+              tInlineErr(`teamFileInputs.${key}` as "teamFileInputs.failed", values)
+            ),
+            detail: error instanceof Error ? error.message : String(error),
+            meta: { sessionId },
+          }),
+        })
+      }
+    }
   }
 
   // ── External agent branch ──────────────────────────────────────────

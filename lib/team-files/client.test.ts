@@ -239,6 +239,13 @@ describe("TeamFilesClient routes", () => {
       body: { holderKind: "run", holderId: "run_1" },
     },
     {
+      name: "pin with a lease",
+      call: (c) => c.pin(WS, "tfv_1", "run_1", { ttlMs: 600_000 }),
+      method: "POST",
+      path: `${BASE}/versions/tfv_1/pins`,
+      body: { holderKind: "run", holderId: "run_1", ttlMs: 600_000 },
+    },
+    {
       name: "unpin",
       call: (c) => c.unpin(WS, "tfv_1", "run 1"),
       method: "DELETE",

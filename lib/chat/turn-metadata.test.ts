@@ -47,3 +47,20 @@ it("carries the addressed route under the send path's name, and only when set", 
   expect(turnMetadataSendOptions({ route })).toEqual({ turnRoute: route })
   expect("turnRoute" in turnMetadataSendOptions({})).toBe(false)
 })
+
+it("carries the turn's team file inputs only when there are any (ADR-0262 S6)", () => {
+  const teamFileInputs = [
+    {
+      workspaceId: "ws_1",
+      workspaceName: "Design",
+      entryId: "tfe_1",
+      versionId: "tfv_1",
+      path: "a.csv",
+      byteLength: 1,
+      sha256: "a".repeat(64),
+      mediaType: "text/csv",
+    },
+  ]
+  expect(turnMetadataSendOptions({ teamFileInputs })).toEqual({ teamFileInputs })
+  expect(turnMetadataSendOptions({ teamFileInputs: [] })).toEqual({})
+})

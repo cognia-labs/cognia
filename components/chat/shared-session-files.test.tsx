@@ -336,6 +336,7 @@ describe("SharedSessionFiles", () => {
         dialog = props
         return props.open ? <div data-testid="team-save-dialog">{props.source?.name}</div> : null
       },
+      PickInputsDialog: () => null,
       saveHeldBack: () => saveHeldBack,
     })
     async function browse(grants = [grant()]) {

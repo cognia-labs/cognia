@@ -33,7 +33,6 @@ function teamWrapper(capabilities: Partial<FilesCapabilities> = {}) {
         workspaceFiles: true as const,
         organize: { reason: "team-files-organize", remedy: "none" as const },
         duplicate: { reason: "team-files-duplicate", remedy: "none" as const },
-        useInChat: { reason: "team-files-use-in-chat", remedy: "none" as const },
         ...capabilities,
       },
     },
@@ -48,6 +47,7 @@ function teamPort(saveHeldBack: ReturnType<TeamFilesPort["saveHeldBack"]> = null
     Places: () => null,
     Location: ({ children }) => <>{children}</>,
     SaveDialog: () => null,
+    PickInputsDialog: () => null,
     saveHeldBack: () => saveHeldBack,
   }
 }
@@ -309,7 +309,6 @@ it("labels what a team file's first version holds back, and offers no way out of
   })
   await openMenu()
   const held: [RegExp, string][] = [
-    [/^Use in chat/, "Arrives with agent tools"],
     [/^Add to favorites/, "Not for team files yet"],
     [/^Edit tags…/, "Not for team files yet"],
     [/^Duplicate/, "Upload it again under another name"],
@@ -323,7 +322,14 @@ it("labels what a team file's first version holds back, and offers no way out of
   expect(screen.queryByRole("menuitem", { name: /Remove from folder/ })).toBeNull()
   // It is a team file already: nothing to save there.
   expect(screen.queryByRole("menuitem", { name: /Save to team files/ })).toBeNull()
-  for (const name of [/^Rename…/, /^Move to folder…/, /^Move to Trash/, /^Download/]) {
+  // "Use in chat" stages its current version for the next message (S6).
+  for (const name of [
+    /^Use in chat/,
+    /^Rename…/,
+    /^Move to folder…/,
+    /^Move to Trash/,
+    /^Download/,
+  ]) {
     expect(screen.getByRole("menuitem", { name })).not.toHaveAttribute("aria-disabled")
   }
 })

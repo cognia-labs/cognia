@@ -16,14 +16,16 @@
     "mail": "这不是邮箱地址。",
     "person": "请输入该成员在此平台上的 ID。",
     "repository": "这不是仓库。请使用 owner/repo、host/owner/repo 或仓库地址。",
-    "site": "这不是网址。请使用以 https:// 或 http:// 开头的地址。"
+    "site": "这不是网址。请使用以 https:// 或 http:// 开头的地址。",
+    "workspace": "请输入工作区的 ID。"
   },
   "kind": {
     "conversation": "会话",
     "mail": "邮件",
     "person": "成员",
     "repository": "仓库",
-    "site": "站点"
+    "site": "站点",
+    "workspace": "团队工作区"
   },
   "kindLabel": "收件人类型",
   "known": "本设备上的会话",
@@ -36,7 +38,8 @@
     "mail": "name@example.com",
     "person": "成员 ID",
     "repository": "owner/repo 或仓库地址",
-    "site": "https://example.com"
+    "site": "https://example.com",
+    "workspace": "工作区 ID"
   },
   "remove": "移除 {name}",
   "saveFailed": "无法保存收件人名单：{reason}",

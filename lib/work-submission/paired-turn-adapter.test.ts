@@ -309,6 +309,79 @@ describe("admitPairedChatTurn", () => {
     await expect(getDb().workSubmissions.count()).resolves.toBe(0)
   }, 30_000)
 
+  describe("team file inputs (ADR-0262 S6)", () => {
+    const teamInput = {
+      workspaceId: "ws_1",
+      workspaceName: "Design",
+      entryId: "tfe_1",
+      versionId: "tfv_1",
+      path: "data/input.csv",
+      byteLength: 4,
+      sha256: "a".repeat(64),
+      mediaType: "text/csv",
+    }
+
+    it("fetches them into the turn's final folder before the turn starts", async () => {
+      const prepareTeamFileInputs = jest.fn(async () => undefined)
+      const result = await admitPairedChatTurn(
+        request({ options: { cwd: "/host/run", teamFileInputs: [teamInput] } }),
+        deps({ prepareTeamFileInputs })
+      )
+      expect(result).toMatchObject({ admitted: true })
+      expect(prepareTeamFileInputs).toHaveBeenCalledWith({
+        runId: "paired:request-1",
+        root: "/host/run",
+        inputs: [teamInput],
+      })
+      await expect(getWorkSubmission("work:paired:request-1")).resolves.toMatchObject({
+        dispatchState: "dispatched",
+      })
+    }, 30_000)
+
+    it("refuses the turn and seals its submission when they cannot be fetched", async () => {
+      const failure = Object.assign(new Error("the version is gone"), {
+        name: "TeamFileRunInputsFailure",
+        code: "not_found",
+      })
+      const result = await admitPairedChatTurn(
+        request({ options: { cwd: "/host/run", teamFileInputs: [teamInput] } }),
+        deps({ prepareTeamFileInputs: jest.fn(async () => Promise.reject(failure)) })
+      )
+      expect(result).toEqual({
+        admitted: false,
+        refusal: { code: "team_file_inputs_not_found", message: "the version is gone" },
+      })
+      await expect(getWorkSubmission("work:paired:request-1")).resolves.toMatchObject({
+        errorCode: "team_file_inputs_failed",
+      })
+    }, 30_000)
+
+    it("takes them on the owner's tracked turns only, and refuses a malformed list", async () => {
+      const prepareTeamFileInputs = jest.fn(async () => undefined)
+      await expect(
+        admitPairedChatTurn(
+          request({ pairedReader: "member", options: { teamFileInputs: [teamInput] } }),
+          deps({ prepareTeamFileInputs })
+        )
+      ).resolves.toMatchObject({ refusal: { code: "team_file_inputs_owner_only" } })
+      await expect(
+        admitPairedChatTurn(
+          request({ options: { teamFileInputs: [{ ...teamInput, path: "../x" }] } }),
+          deps({ prepareTeamFileInputs })
+        )
+      ).resolves.toMatchObject({ refusal: { code: "team_file_inputs_invalid" } })
+      clearActiveRuntimeTargetContext()
+      await expect(
+        admitPairedChatTurn(
+          request({ options: { teamFileInputs: [teamInput] } }),
+          deps({ prepareTeamFileInputs })
+        )
+      ).resolves.toMatchObject({ refusal: { code: "team_file_inputs_untracked" } })
+      expect(prepareTeamFileInputs).not.toHaveBeenCalled()
+      await expect(getDb().workSubmissions.count()).resolves.toBe(0)
+    }, 30_000)
+  })
+
   it("rejects a malformed bridge request outright", async () => {
     await expect(admitPairedChatTurn(request({ runId: "" }), deps())).rejects.toThrow(
       "paired_turn_invalid_request"

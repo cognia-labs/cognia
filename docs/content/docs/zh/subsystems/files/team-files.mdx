@@ -1,11 +1,11 @@
 ---
 title: 团队文件
-description: "由协作服务保存、带不可变版本的工作区文件，以及在任何机器上读写它们的 cognia-agent files 命令：team: 位置、带版本基准的上传、可续传且校验的传输、CI 用的访问令牌、设备码登录、退出码。ADR-0262。"
+description: "由协作服务保存、带不可变版本的工作区文件，以及在任何机器上读写它们的 cognia-agent files 命令：team: 位置、带版本基准的上传、可续传且校验的传输、CI 用的访问令牌、设备码登录、退出码；Agent 工具，以及给消息附上团队文件。ADR-0262。"
 ---
 
 # 团队文件
 
-<Status variant="beta">CLI 和文件页位置已交付（ADR-0262 S4、S5）；Agent 工具随后提供</Status>
+<Status variant="beta">CLI、文件页位置、Agent 工具和运行输入已交付（ADR-0262 S4 到 S6）；真实网络上的验收尚未进行</Status>
 
 <TLDR>
   团队文件属于组织下的某个工作区，保存在协作服务上，写入它的 Host 下线后依然可取。每次写入都会新增一个不可变版本，
@@ -30,14 +30,70 @@ description: "由协作服务保存、带不可变版本的工作区文件，以
   更大的文件请用 `cognia-agent files download` 下载。预览会列出所有版本，任一版本都可下载（按 SHA-256 校验），
   也可以把旧版本恢复为新版本。
 - **谁能做什么。** 查看者、只读发布状态和手机上都只能读取；彻底删除回收站中的文件需要维护者。首个版本不提供的功能
-  （收藏、标签、智能集合、文件夹颜色、创建副本、分享链接、文档和模板、**在对话中使用**）会以禁用状态显示并写明原因。
-  “在对话中使用”会随 Agent 工具一起提供。
+  （收藏、标签、智能集合、文件夹颜色、创建副本、分享链接、文档和模板）会以禁用状态显示并写明原因。
+- **在对话中使用**会把文件的当前版本附到当前对话的下一条消息上（见[消息里的团队文件](#消息里的团队文件)）。
+  能读就能用，查看者和手机上也可以。
 - **不能跨位置拖动。** 项目和文件夹只能在所属工作区内移动。
 
 **保存到团队文件**会把其他地方的内容复制一份到工作区：文件页中的项目（在其菜单里）、对话“文件”面板里的上传，
 或别人通过实时共享会话分享的文件。选择一个可写的工作区和文件夹（也可以新建），命名后保存。路径上已有文件时，
 对话框会先询问：保存为该文件的新版本，还是以编号名称同时保留两者。保存在传输面板里运行，完成提示可直接打开所在文件夹。
 手机上这个入口以禁用状态显示，并提示“需在桌面端”。
+
+## Agent 工具
+
+在桌面或无界面 Host 上运行的 Agent 有七个团队文件工具。它们以本次运行的用户身份在 Host 上执行，走这个人的协作会话；
+协作服务的凭据不会到达 Agent 或它的沙箱。手机和网页版只提供三个读取工具，独立 CLI 不提供（它有 `files` 命令），
+用户没有登录协作时一个都不提供。外部 Agent 经 tool-host 拿到同一组工具。
+
+| 工具 | 作用 | 授权 |
+| --- | --- | --- |
+| `team_files_list` | 分页列出工作区、文件夹或工作区的回收站 | 允许 |
+| `team_files_read` | 以文本返回文件，最多 256 KiB，超出部分标为截断；拒绝二进制文件 | 允许 |
+| `team_files_versions` | 从新到旧列出文件的各个版本：上传者、是否为当前版本、是否被运行持有 | 允许 |
+| `team_files_download` | 把一个版本写入本次运行的工作目录，按 SHA-256 校验；已有文件默认保留，设了 `overwrite` 才替换 | 允许 |
+| `team_files_upload` | 把工作目录里的文件上传为该路径的新版本或新文件；`mode: create` 在路径已有文件时拒绝 | 外发 |
+| `team_files_move` | 移动或重命名文件、文件夹 | 外发 |
+| `team_files_trash` | 把文件或文件夹移入工作区回收站 | 外发 |
+
+读取工具可以用名称或 ID 指定工作区。写入工具只接受 ID（`team_files_list` 会返回），所以一个工作区永远只对应一个收件方，
+改名绕不过对它设的限制。写入属于 ADR-0239 的外发：工作区里的人都能看到。审批卡片会写明工作区 ID，
+“设置 → 安全”里收件方显示为**团队工作区**。外发授权默认是影子模式，只记录、不拦截。上传的内容与当前版本相同时，不新增版本。
+Agent 的上传按 Agent 上传记录，会出现在“AI 生成”视角里。没有彻底删除文件的工具。
+
+## 消息里的团队文件
+
+一条消息最多可以附 20 个团队文件。在输入框的附件菜单里选**团队文件**：先选工作区，再逐级进入文件夹勾选文件，
+可以跨文件夹、跨工作区选。也可以在文件页里对团队文件点**在对话中使用**。附上的是选择那一刻的当前版本；
+再选一次同一个文件，会换成更新的版本。选中的文件以小标签显示在输入框上方，带工作区名，可以逐个移除。
+
+消息发出后，执行这一轮的 Host 会在 Agent 启动前取回全部文件。本地运行是当前窗口，在配对 Host 上运行的对话就是那台 Host。
+对每个文件，Host 依次：
+
+1. 固定该版本，运行需要它期间，保留策略不会清理；
+2. 用该文件的版本列表核对；
+3. 下载，核对长度和 SHA-256；
+4. 原子写入运行工作目录下的 `.cognia/team-inputs/工作区/路径`，其中“工作区”是以工作区名称命名的文件夹。
+
+目录里放一个内容为 `*` 的 `.gitignore`，不进入仓库。消息的提示卡片里会多出**团队文件**一节，列出每个本地路径及其来源位置和版本，
+Agent 读到的也是这些内容。这些文件是本地副本：要修改团队文件，Agent 用 `team_files_upload`。
+
+任何一个文件失败，这一轮都会被拒绝并说明原因，Agent 不启动。可能的原因有：没有登录、没有权限、文件或版本已不存在、
+内容不符、服务不可用、该工作区未开启团队文件、工作目录写不进去。选中的文件会留在输入框上，再发一次即可重试。编辑后重发和重新生成会再次带上原消息的文件。
+
+固定是 24 小时的租约。运行存活期间，Host 每 6 小时续期一次，运行结束时撤销；没人续期的固定由服务端清理。
+能读工作区就能固定，撤销别人的固定需要 Manage 权限。
+
+第一版只覆盖聊天消息。以下情况会拒绝带团队文件的消息，并说明原因：
+
+- 走 Squad 或融合路由的一轮；
+- 在一轮进行中插话发送的消息；
+- 没有 Host 工作目录的对话，例如独立 CLI、VS Code 参与者；
+- 配对 Host 上的外部 Agent 或委派；
+- 共享 Host 上成员发的消息，因为 Host 以主人的身份取文件；
+- Host 没有作为运行跟踪的一轮。
+
+定时任务、工作流和 Bot 暂时不能使用团队文件。
 
 ## 位置写法
 
@@ -163,8 +219,15 @@ cognia-agent files upload dist/report.pdf team:Design/Reports/
 | 文件卡片、文件夹行、错误码、暂不提供的原因 | `lib/team-files/files-entries.ts` |
 | 文件页的 `team` 操作、保存到团队文件 | `lib/team-files/files-ops.ts`、`lib/team-files/save.ts` |
 | `team-files` 端口（侧栏分组、位置、保存对话框） | `types/modules/ports/team-files.ts`、`lib/team-files/ports/team-files.ts` |
-| 会话、工作区、单个位置的后端 | `hooks/team-files/` |
-| 侧栏分组、位置、保存对话框、文件夹选择器 | `components/team-files/` |
+| 会话、工作区 | `lib/team-files/session.ts` |
+| 单个位置的后端、钩子 | `hooks/team-files/` |
+| Agent 工具 | `lib/team-files/agent-tools.ts` |
+| 经校验写入工作目录 | `lib/team-files/workspace-io.ts`、`lib/files/workspace-fs.ts`（`fs_workspace_file_upload_*`） |
+| 消息里的团队文件：解析、放置、提示词一节 | `lib/chat/team-file-inputs.ts` |
+| 取回、固定租约、撤销（Host 一侧） | `lib/team-files/run-inputs.ts`，端口 `types/modules/ports/team-file-run-inputs.ts` |
+| 输入框里的选择和小标签、选择器 | `stores/chat/composer-team-inputs-store.ts`、`components/chat/composer/team-file-input-chips.tsx`、`components/team-files/pick-team-file-inputs-dialog.tsx` |
+| 外发收件人 `workspace` | `lib/policy/action-review/outbound-targets.ts` 中的 `teamWorkspaceTarget` |
+| 侧栏分组、位置、保存对话框、文件夹和文件选择器 | `components/team-files/` |
 | 命令 | `cli/src/cli/files-command.ts` |
 | 连接、传输、续传记录 | `cli/src/team-files/` |
 | 服务端 | `crates/cognia-collab-server/src/team_files_api.rs` |

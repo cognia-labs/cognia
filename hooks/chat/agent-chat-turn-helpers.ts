@@ -44,6 +44,7 @@ import { createDiagnostic, type CogniaDiagnostic } from "@cognia/diagnostics"
 import { type UIMessage } from "ai"
 import { type AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import { type ChatTemplateRun } from "@/lib/chat/template/run"
+import type { TeamFileRunInput } from "@/types/team-files"
 import { type PromptPreambleSummary } from "@/lib/chat/prompt-preamble"
 import { type ContextRef } from "@/lib/chat/mentions/types"
 import { type TurnRoute } from "@/lib/chat/turn-route/types"
@@ -709,6 +710,10 @@ export interface AgentChatSendCallOptions {
   templateRun?: ChatTemplateRun | null
   /** Search sources resolved by the composer before this turn dispatches. */
   webSearchContext?: SendOptions["webSearchContext"]
+  /** Team file versions to fetch into the run directory before the agent
+   *  starts (ADR-0262 S6, `lib/chat/team-file-inputs.ts`). A new turn only:
+   *  a follow-up to a running turn refuses them. */
+  teamFileInputs?: readonly TeamFileRunInput[]
   /** Explicit user choice after a failed interactive setup. Scheduled
    * runs never expose or honor this bypass. */
   bypassEnvironmentSetup?: boolean

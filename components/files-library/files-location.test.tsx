@@ -28,6 +28,7 @@ function teamPort(): TeamFilesPort {
       </div>
     ),
     SaveDialog: () => null,
+    PickInputsDialog: () => null,
     saveHeldBack: () => null,
   }
 }

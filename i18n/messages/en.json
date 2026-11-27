@@ -8403,6 +8403,7 @@
         "recordSkill": "Record a skill",
         "records": "Reference a record",
         "slashCommands": "Slash commands",
+        "teamFiles": "Team files",
         "trigger": "Attach",
         "turnGroup": "This turn"
       },
@@ -9149,6 +9150,11 @@
         "workspaceOption": "Use workspace {path}",
         "workspaces": "Workspaces on {host}",
         "workspacesUnavailable": "Cannot read this Host's workspaces. Reconnect and reopen the target menu."
+      },
+      "teamFiles": {
+        "chipTitle": "{path} in {workspace}. The agent gets a copy in its working folder.",
+        "remove": "Remove {name}",
+        "tooMany": "At most {max} team files can join one message; the rest were not added."
       },
       "templateParams": {
         "hint": "Enter or Esc to close · Tab for the next parameter",
@@ -10008,6 +10014,27 @@
       "providerConcurrencyCapReached": "This provider is already running its maximum number of concurrent turns. Try again once one finishes, or switch provider.",
       "retry": "Retry",
       "sidecarExited": "The assistant stopped unexpectedly and the turn was interrupted. Retry to continue.",
+      "teamFileInputs": {
+        "aFile": "a team file",
+        "digestMismatch": "{path} is no longer the version you picked. Pick it again.",
+        "disabled": "Team files are turned off for your organization, or paused on its server.",
+        "failed": "Team files could not be fetched: {detail}",
+        "forbidden": "You can no longer read {path} in its workspace.",
+        "integrity": "{path} did not download intact, so nothing was written. Retry.",
+        "invalid": "The picked team files could not be read. Pick them again.",
+        "noFolder": "This conversation has no working folder to put team files in. Bind it to a folder, then send again.",
+        "noProvider": "Team files are not available on the device that runs this conversation.",
+        "notFound": "{path}, or the version of it you picked, is gone.",
+        "signedOut": "The device that runs this conversation is not signed in to your organization, so it cannot fetch team files.",
+        "tooMany": "At most {max} team files can join one message.",
+        "unavailable": "The collaboration server could not be reached for {path}. Retry.",
+        "writeFailed": "{path} could not be written into the working folder."
+      },
+      "teamFileInputsUnsupported": {
+        "busy": "Team files join a new message only. Wait for this turn to finish, then send them.",
+        "lane": "This conversation's agent runs where team files cannot be fetched. Send them to the built-in agent.",
+        "route": "Team files cannot join a Squad or a verified run. Send them in a direct turn."
+      },
       "title": "Failed to send",
       "unflushedEditorBuffers": "{count, plural, one {# open file could not be saved} other {# open files could not be saved}} before this turn, so the agent may read an out-of-date copy: {files}",
       "workspaceBusy": "Another turn is still using this conversation's working copy. Wait for it to finish, or send from the device that is running it.",
@@ -10456,6 +10483,7 @@
       "references": "{count, plural, =1 {1 reference attached} other {# references attached}}",
       "sections": {
         "reviewReceipts": "Review outcomes",
+        "teamFiles": "Team files",
         "webSearch": "Web results"
       },
       "showText": "Show the text the model received"
@@ -11160,6 +11188,7 @@
       "recipientRepositoryThread": "Repository {id} #{thread}",
       "recipientSite": "Site {origin}",
       "recipientUnknown": "A recipient it could not name",
+      "recipientWorkspace": "Team files in workspace {id}",
       "recipientsLabel": "Sends to",
       "supersededNotice": "Superseded by a new instruction — the tool was already denied.",
       "titleFallback": "Allow {tool}?",
@@ -17505,6 +17534,14 @@
         "hint": "The configured supervisor isn't a member of this team any more — pick another one.",
         "label": "Supervisor not on the team"
       },
+      "teamFileInputsFailed": {
+        "hint": "The turn did not start because a team file could not be put in its working folder. The message says which file and why.",
+        "label": "Couldn't fetch team files"
+      },
+      "teamFileInputsUnsupported": {
+        "hint": "This message can't carry team files. Send them with a new message in a direct conversation turn.",
+        "label": "Team files can't join this message"
+      },
       "teamMissing": {
         "hint": "The team this conversation belongs to has been deleted — pick another team, or start a new conversation.",
         "label": "Team no longer exists"
@@ -21308,6 +21345,7 @@
       "team_files_folder_clash": "A folder with files in it already has that name.",
       "team_files_forbidden": "Your role in this workspace does not allow that.",
       "team_files_held_back": "Not available for team files.",
+      "team_files_inputs_full": "That message already carries as many team files as one can.",
       "team_files_integrity": "The downloaded bytes did not match the file. Try again.",
       "team_files_into_itself": "A folder cannot go inside itself.",
       "team_files_invalid": "The server refused the request as invalid.",
@@ -21425,7 +21463,6 @@
       "team-files-phone": "On the desktop",
       "team-files-read-only": "Team files are read-only now",
       "team-files-share": "Shared through the workspace",
-      "team-files-use-in-chat": "Arrives with agent tools",
       "team-files-viewer": "Viewers can only read"
     },
     "itemCount": "{count, plural, one {# item} other {# items}}",
@@ -33536,14 +33573,16 @@
       "mail": "That is not an email address.",
       "person": "Enter the member's id on this platform.",
       "repository": "That is not a repository. Use owner/repo, host/owner/repo or its URL.",
-      "site": "That is not a web address. Use one starting with https:// or http://."
+      "site": "That is not a web address. Use one starting with https:// or http://.",
+      "workspace": "Enter the workspace's id."
     },
     "kind": {
       "conversation": "Conversation",
       "mail": "Email",
       "person": "Person",
       "repository": "Repository",
-      "site": "Site"
+      "site": "Site",
+      "workspace": "Team workspace"
     },
     "kindLabel": "Recipient kind",
     "known": "Conversations on this device",
@@ -33556,7 +33595,8 @@
       "mail": "name@example.com",
       "person": "Member id",
       "repository": "owner/repo or a repository URL",
-      "site": "https://example.com"
+      "site": "https://example.com",
+      "workspace": "Workspace id"
     },
     "remove": "Remove {name}",
     "saveFailed": "Could not save the recipient list: {reason}",
@@ -59348,7 +59388,8 @@
           "mail": "Email",
           "person": "Person",
           "repository": "Repository",
-          "site": "Site"
+          "site": "Site",
+          "workspace": "Team workspace"
         },
         "lastSeen": "last {when}",
         "modeSaveFailed": "Could not save the setting",
@@ -65356,11 +65397,19 @@
     "buttonLabel": "Call Rust greet()"
   },
   "teamFiles": {
+    "inputs": {
+      "confirm": "{count, plural, =0 {Add to message} one {Add # file to message} other {Add # files to message}}",
+      "description": "Pick files to bring into your next message. The agent gets a copy of each file's current version in its working folder.",
+      "picked": "{count, plural, =0 {No files picked} one {# file picked} other {# files picked}}",
+      "title": "Add team files",
+      "tooMany": "At most {max} team files can join one message."
+    },
     "picker": {
       "badName": "That name cannot be used.",
       "breadcrumbAria": "Folder path",
       "create": "Create",
       "empty": "No folders here.",
+      "emptyFolder": "Nothing in this folder.",
       "failed": "Could not load folders.",
       "loading": "Loading folders…",
       "newBadge": "New",

@@ -1,11 +1,11 @@
 ---
 title: Team files
-description: "A workspace's files kept by the collaboration server, with immutable versions, and the cognia-agent files command that reads and writes them from any machine: team: locations, versioned uploads, resumable verified transfers, access tokens for CI, device sign-in, exit codes. ADR-0262."
+description: "A workspace's files kept by the collaboration server, with immutable versions, and the cognia-agent files command that reads and writes them from any machine: team: locations, versioned uploads, resumable verified transfers, access tokens for CI, device sign-in, exit codes; agent tools and team files attached to a message. ADR-0262."
 ---
 
 # Team files
 
-<Status variant="beta">CLI and the Files location shipped (ADR-0262 S4, S5); agent tools follow</Status>
+<Status variant="beta">CLI, the Files location, agent tools and run inputs shipped (ADR-0262 S4 to S6); acceptance on real networks is pending</Status>
 
 <TLDR>
   Team files belong to an org workspace and live on the collaboration server, so they outlast the
@@ -39,8 +39,11 @@ Inside a workspace the page works as it does on your own files, with these diffe
   against its SHA-256) and restores an older one as a new version.
 - **Who may do what.** A Viewer, a read-only rollout and a phone read only; ending trashed files for
   good takes a Maintainer. What the first version does not offer (favorites, tags, smart
-  collections, folder colors, duplicate, share links, documents and templates, **Use in chat**) is
-  shown disabled with the reason. Use in chat arrives with the agent tools.
+  collections, folder colors, duplicate, share links, documents and templates) is shown disabled
+  with the reason.
+- **Use in chat** attaches the file's current version to the next message of the conversation in
+  view (see [Team files in a message](#team-files-in-a-message)). Reading is enough, so a Viewer
+  and a phone can do it too.
 - **Nothing crosses by drag.** Items and folders move only within their workspace.
 
 **Save to team files** puts a copy of something from elsewhere into a workspace: a Files item (its
@@ -49,6 +52,75 @@ session. Pick a writable workspace and a folder (a new one is fine), name the fi
 the path already holds a file the dialog asks first: a new version of it, or both under a numbered
 name. The save runs in the transfer tray, and its toast leads to the folder. A phone shows the
 entry disabled with "On the desktop".
+
+## Agent tools
+
+An agent run on a desktop or headless Host gets seven team files tools. They run on the Host as the
+run's person, through that person's collaboration session; no collaboration credential reaches the
+agent or its sandbox. A phone and the web app offer the three reading tools only, the standalone CLI
+none (it has `files`), and a run whose person is not signed in to collaboration gets none. External
+agents get the same tools through the tool host.
+
+| Tool | What it does | Authorization |
+| --- | --- | --- |
+| `team_files_list` | Lists workspaces, a folder or a workspace's Trash, a page at a time | Allowed |
+| `team_files_read` | Returns a file as text, at most 256 KiB, marked truncated beyond that; refuses a binary file | Allowed |
+| `team_files_versions` | Lists a file's versions, newest first: who uploaded each, whether it is current, whether a run holds it | Allowed |
+| `team_files_download` | Writes one version into the run's working directory, checked against its SHA-256; keeps an existing file unless `overwrite` is set | Allowed |
+| `team_files_upload` | Uploads a file from the working directory as a new version of the path, or as a new file; `mode: create` refuses a path that has one | Outbound |
+| `team_files_move` | Moves or renames a file or a folder | Outbound |
+| `team_files_trash` | Sends a file or a folder to the workspace's Trash | Outbound |
+
+Reading tools name a workspace by its name or id. The writing tools take only the id, which
+`team_files_list` returns, so one workspace always has one recipient and renaming it cannot step
+around a fence. A write is an outbound action under ADR-0239: whoever is in the workspace sees it.
+The approval card names the workspace's id, and Settings → Security lists the recipient as **Team
+workspace**. Outbound authorization runs in shadow mode by default, where writes are recorded and not
+held. An upload whose bytes match the current version adds no version. An agent's upload is
+recorded as one, so the **AI-generated** lens lists it. There is no tool to end a file for good.
+
+## Team files in a message
+
+A message can bring team files with it, up to 20. Pick them from the composer's attachment menu
+under **Team files**: choose a workspace, walk its folders and toggle files, across folders and
+workspaces. Or use **Use in chat** on a team file in Files. Each pick is the file's current version
+at the time of picking; picking the same file again takes the newer version. The picks show as
+chips above the composer, each with its workspace, and can be removed one by one.
+
+When the message is sent, the Host that runs the turn fetches every file before the agent starts.
+That is this window for a local run, or the paired Host the conversation runs on. For each file it:
+
+1. pins the version, so retention keeps it while the run needs it;
+2. checks the version against the file's version list;
+3. downloads it and checks its length and SHA-256;
+4. writes it atomically to `.cognia/team-inputs/WORKSPACE/PATH` in the run's working folder, where
+   `WORKSPACE` is a folder named after the workspace.
+
+A `.gitignore` of `*` keeps the folder out of the repository. The message's prompt card shows a
+**Team files** section listing each local path with the location and version it came from, which is
+also what the agent reads. The files are local copies: the agent changes a team file with
+`team_files_upload`.
+
+If any file fails, the turn is refused with the reason and the agent does not start. The reasons
+are: not signed in, no access, the file or version is gone, the bytes did not match, the server is
+unavailable, team files is off for the workspace, or the working folder could not be written. The picks stay on the composer, so sending
+again retries. Edit-and-resend and regenerate send the original message's files again.
+
+A pin is a lease of 24 hours. The Host renews it every 6 hours while the run lives and removes it
+when the run ends; the server sweeps a pin nobody renewed. Reading a workspace is enough to pin, and
+removing someone else's pin takes Manage.
+
+This first release covers chat messages. These refuse a message that brings team files, and say
+why:
+
+- a Squad or fusion-routed turn;
+- a message sent into a busy turn;
+- a conversation with no Host working folder (the standalone CLI, a VS Code participant);
+- an external agent or a delegation on a paired Host;
+- a member's message on a shared Host, because the Host fetches as its owner;
+- a turn the Host does not track as a run.
+
+Scheduled tasks, workflows and Bots do not take team files yet.
 
 ## Addresses
 
@@ -186,8 +258,15 @@ lists them.
 | Files cards, folder rows, error codes, held-back reasons | `lib/team-files/files-entries.ts` |
 | The `team` Files operations, Save to team files | `lib/team-files/files-ops.ts`, `lib/team-files/save.ts` |
 | The `team-files` port (sidebar group, location, save dialog) | `types/modules/ports/team-files.ts`, `lib/team-files/ports/team-files.ts` |
-| Session, workspaces, a place's backend | `hooks/team-files/` |
-| Sidebar group, location, save dialog, folder picker | `components/team-files/` |
+| Session, workspaces | `lib/team-files/session.ts` |
+| A place's backend, hooks | `hooks/team-files/` |
+| Agent tools | `lib/team-files/agent-tools.ts` |
+| Verified writes into a working folder | `lib/team-files/workspace-io.ts`, `lib/files/workspace-fs.ts` (`fs_workspace_file_upload_*`) |
+| A message's team files: parsing, placement, prompt section | `lib/chat/team-file-inputs.ts` |
+| Fetching, pin leases, release (the Host's side) | `lib/team-files/run-inputs.ts`, port `types/modules/ports/team-file-run-inputs.ts` |
+| Composer picks and chips, the picker | `stores/chat/composer-team-inputs-store.ts`, `components/chat/composer/team-file-input-chips.tsx`, `components/team-files/pick-team-file-inputs-dialog.tsx` |
+| The `workspace` outbound recipient | `teamWorkspaceTarget` in `lib/policy/action-review/outbound-targets.ts` |
+| Sidebar group, location, save dialog, folder and file picker | `components/team-files/` |
 | The command | `cli/src/cli/files-command.ts` |
 | Connection, transfers, resume records | `cli/src/team-files/` |
 | Server | `crates/cognia-collab-server/src/team_files_api.rs` |

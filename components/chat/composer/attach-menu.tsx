@@ -28,7 +28,9 @@
 //
 // Files and screenshots go through the inline attachment model; a folder goes
 // through the native directory dialog into `referencedPaths` (reference model —
-// the agent reads on demand). Large folders prompt a confirm first (warn +
+// the agent reads on demand). Team files (ADR-0262 S6) are picked in the team
+// files module's dialog, reached through its port, and staged for the Host to
+// fetch into the working folder. Large folders prompt a confirm first (warn +
 // confirm, never silently pull a huge tree). Off desktop there is no real
 // filesystem path to reference and no screen to capture, so those branches drop
 // out.
@@ -52,6 +54,7 @@ import {
   ScanTextIcon,
   SlashIcon,
   TargetIcon,
+  UsersIcon,
 } from "lucide-react"
 import { useChatStore, useComposerPermissionMode } from "@/stores/chat"
 import { usePlatform } from "@/hooks/use-platform"
@@ -84,6 +87,12 @@ import { listEntityMentionSources } from "@/lib/chat/mentions/entity-sources"
 import { listExternalCapabilities } from "@/lib/external-services/catalog"
 import { openRecorder } from "@/stores/skills/recorder-store"
 import { useRecorderAvailable } from "@/hooks/skills/use-skill-recorder"
+import { usePort } from "@/hooks/modules/use-port"
+import { TEAM_FILE_INPUTS_MAX } from "@/lib/chat/team-file-inputs"
+import {
+  useComposerTeamInputs,
+  useComposerTeamInputsStore,
+} from "@/stores/chat/composer-team-inputs-store"
 import { useComposerSessionId } from "./composer-session-context"
 import { ComposerMenuCloseProvider } from "./composer-menu-context"
 
@@ -145,6 +154,12 @@ export function ComposerAttachMenu({
   const recorderAvailable = useRecorderAvailable()
   const [pending, setPending] = useState<FolderSummary | null>(null)
   const [open, setOpen] = useState(false)
+  // Team files (ADR-0262 S6): absent while the team files module is off.
+  const teamFiles = usePort("team-files")
+  const stagedTeamFiles = useComposerTeamInputs(composerSessionId)
+  const addTeamFiles = useComposerTeamInputsStore((state) => state.add)
+  const [pickingTeamFiles, setPickingTeamFiles] = useState(false)
+  const teamFilesFree = TEAM_FILE_INPUTS_MAX - stagedTeamFiles.length
   const [view, setView] = useState<MenuView>("root")
 
   // Read at render, not at module load: all three registries are populated by
@@ -315,6 +330,17 @@ export function ComposerAttachMenu({
                   ) : null}
                 </>
               )}
+              {teamFiles ? (
+                <PanelItem
+                  icon={<UsersIcon className="size-4" />}
+                  label={t("attachMenu.teamFiles")}
+                  disabled={teamFilesFree <= 0}
+                  onSelect={() => {
+                    closeMenu()
+                    setPickingTeamFiles(true)
+                  }}
+                />
+              ) : null}
               {/* Both namespaces are reached by typing, so both entries just
                   type. Hidden without a way to type, and without a registered
                   provider / source — an empty submenu teaches nothing. */}
@@ -409,6 +435,18 @@ export function ComposerAttachMenu({
           )}
         </PopoverContent>
       </Popover>
+
+      {teamFiles ? (
+        <teamFiles.PickInputsDialog
+          open={pickingTeamFiles}
+          onOpenChange={setPickingTeamFiles}
+          limit={Math.max(0, teamFilesFree)}
+          onPick={(inputs) => {
+            const skipped = addTeamFiles(composerSessionId, inputs)
+            if (skipped > 0) toast.error(t("teamFiles.tooMany", { max: TEAM_FILE_INPUTS_MAX }))
+          }}
+        />
+      ) : null}
 
       <AlertDialog
         open={pending !== null}

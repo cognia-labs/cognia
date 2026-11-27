@@ -26,13 +26,28 @@
  *
  * Brain-originated sends (the HostState dispatcher) are already admitted by
  * `host-adapter.ts` and never reach here: the server skips the service scope.
+ *
+ * ## Team file inputs
+ *
+ * A turn may carry team file versions the person picked (`teamFileInputs`,
+ * ADR-0262 S6). This Host fetches them into the turn's final working
+ * directory, which the server has already resolved by now, before the turn
+ * is marked started; a failure refuses the turn. Only the owner's turns take
+ * them, because the Host fetches with its own person's collaboration session,
+ * and only a tracked turn, whose end releases their pins.
  */
 
 import type { UIMessage } from "ai"
 import type { ChatSession, SendContent, SendOptions } from "@cognia/agent-config-types"
 
+import {
+  parseTeamFileInputs,
+  prepareTeamFileInputs as defaultPrepareTeamFileInputs,
+  teamFileInputsErrorCode,
+} from "@/lib/chat/team-file-inputs"
 import { claimWorkSubmission } from "@/lib/db/work-submissions"
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
+import type { TeamFileRunInput } from "@/types/team-files"
 
 import { chatSubmissionId } from "./chat-adapter"
 import { startWorkSubmissionLeaseHeartbeat } from "./lease-heartbeat"
@@ -84,6 +99,8 @@ export interface PairedTurnAdapterDeps extends WorkSubmissionServiceDeps {
   isCostBudgetExhausted?: (input: { providerId?: string; projectId?: string }) => Promise<boolean>
   commitUserMessage?: (sessionId: string, message: UIMessage) => Promise<void>
   startHeartbeat?: (submissionId: string) => () => void
+  /** Fetch the turn's team file inputs; defaults to `lib/chat/team-file-inputs.ts`. */
+  prepareTeamFileInputs?: typeof defaultPrepareTeamFileInputs
 }
 
 function refusal(code: string, message: string): PairedTurnAdmission {
@@ -135,6 +152,26 @@ export async function admitPairedChatTurn(
   }
   const messageId = stringField(payload, "messageId") ?? `${runId}:user`
 
+  let teamInputs: TeamFileRunInput[]
+  try {
+    teamInputs = parseTeamFileInputs(
+      (payload.options as Record<string, unknown> | undefined)?.teamFileInputs
+    )
+  } catch (error) {
+    return refusal(
+      `team_file_inputs_${teamFileInputsErrorCode(error)}`,
+      error instanceof Error ? error.message : "The team file inputs are malformed."
+    )
+  }
+  // The Host fetches with its own person's collaboration session, so a
+  // member's turn would read what the owner may read, not the member.
+  if (teamInputs.length > 0 && payload.pairedReader !== "owner") {
+    return refusal(
+      "team_file_inputs_owner_only",
+      "Team files can join only the Host owner's turns."
+    )
+  }
+
   // The owner's turn runs on this Host's provider keys, so this Host's own
   // spending limit applies, as it does to a send typed here — with or without
   // work submissions. Nobody is at the Host to approve an overrun, so a spent
@@ -145,6 +182,13 @@ export async function admitPairedChatTurn(
   }
 
   const active = getActiveRuntimeTargetContext()
+  if (!active && teamInputs.length > 0) {
+    // An untracked turn has no end this Host sees, so nothing would unpin them.
+    return refusal(
+      "team_file_inputs_untracked",
+      "This Host does not track runs, so it cannot hold team files for one."
+    )
+  }
   if (!active)
     return payload.pairedReader === "owner"
       ? { admitted: false, untracked: true }
@@ -330,6 +374,24 @@ export async function admitPairedChatTurn(
     })
     const { enforceRunAuthorityOnSendOptions } = await import("@/lib/execution/run-authority")
     await enforceRunAuthorityOnSendOptions(runId, prepared)
+    if (teamInputs.length > 0) {
+      try {
+        await (deps.prepareTeamFileInputs ?? defaultPrepareTeamFileInputs)({
+          runId,
+          root: prepared.cwd,
+          inputs: teamInputs,
+        })
+      } catch (error) {
+        await settleWorkSubmission(
+          { submissionId, outcome: "failed", errorCode: "team_file_inputs_failed" },
+          deps
+        )
+        return refusal(
+          `team_file_inputs_${teamFileInputsErrorCode(error)}`,
+          error instanceof Error ? error.message : "The team files could not be fetched."
+        )
+      }
+    }
     await markWorkSubmissionStarted(submissionId, now)
     return { admitted: true, submissionId, options: prepared }
   } catch (error) {

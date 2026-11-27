@@ -15,6 +15,7 @@ const plain: HostStateSendFacts = {
   carriesForeignTurns: false,
   collaboration: false,
   standalone: false,
+  carriesTeamFileInputs: false,
 }
 
 describe("hostStateSendEligible", () => {
@@ -44,6 +45,7 @@ describe("hostStateSendEligible", () => {
     ["another runtime's replies", { carriesForeignTurns: true }],
     ["a shared conversation", { collaboration: true }],
     ["the standalone engine", { standalone: true }],
+    ["team files the Host must fetch first", { carriesTeamFileInputs: true }],
   ])("keeps %s on the direct path", (_label, change) => {
     expect(hostStateSendEligible({ ...plain, ...change })).toBe(false)
   })

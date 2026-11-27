@@ -4653,6 +4653,28 @@ async fn team_files_hold_their_rules_under_concurrency_and_rls_in_postgres() {
     assert_eq!(kept, [v3.as_str(), v1.as_str()]);
     assert_eq!(usage().await.object_count, objects_before - 1);
 
+    // A pin is a lease (ADR-0262 S6): one nobody renews lapses, and the next
+    // sweep removes it; the run's own pin, still within its lease, stays.
+    let short = json!({"holderKind": "run", "holderId": "run_short", "ttlMs": 60_000});
+    let (status, body) = http
+        .call("POST", &format!("/versions/{v3}/pins"), &member_auth, short)
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    clock.fetch_add(60_001, Ordering::SeqCst);
+    let swept = TeamFileStore::sweep(&*store, clock.load(Ordering::SeqCst), 100)
+        .await
+        .unwrap();
+    assert_eq!(swept.expired_pins, 1, "only the lapsed lease");
+    assert_eq!(
+        count_rows(
+            &mut admin,
+            "SELECT count(*) FROM team_file_pins WHERE holder_id = 'run_pg'",
+            &[]
+        )
+        .await,
+        1
+    );
+
     // A purge refuses a pinned entry; old trash is swept unless pinned.
     let (status, body) = http
         .call(
@@ -4699,6 +4721,13 @@ async fn team_files_hold_their_rules_under_concurrency_and_rls_in_postgres() {
     expected.sort();
     assert_eq!(trashed, expected);
     clock.fetch_add(TRASH_RETENTION_MS + 1, Ordering::SeqCst);
+    // A run still going renews its lease, so the pin outlives the month.
+    let renew = json!({"holderKind": "run", "holderId": "run_pg"});
+    let (status, renewed) = http
+        .call("POST", &format!("/versions/{v1}/pins"), &member_auth, renew)
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{renewed}");
+    assert!(renewed["expiresAt"].as_i64().unwrap() > clock.load(Ordering::SeqCst));
     let swept = TeamFileStore::sweep(&*store, clock.load(Ordering::SeqCst), 100)
         .await
         .unwrap();

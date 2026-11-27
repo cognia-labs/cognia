@@ -14,7 +14,7 @@ import {
   teamPlaceCapabilities,
   useTeamFilesBackend,
 } from "./use-team-files-backend"
-import { forgetTeamWorkspaces } from "./use-team-workspaces"
+import { forgetTeamWorkspaces } from "@/lib/team-files/session"
 
 const ORG = "org_acme00000000000000000"
 const WS = "ws_design"
@@ -72,7 +72,7 @@ describe("teamPlaceCapabilities", () => {
       deleteForever: true,
       organize: TEAM_FILES_HELD_BACK.organize,
       duplicate: TEAM_FILES_HELD_BACK.duplicate,
-      useInChat: TEAM_FILES_HELD_BACK.useInChat,
+      useInChat: true,
       share: TEAM_FILES_HELD_BACK.share,
       createDocuments: TEAM_FILES_HELD_BACK.createDocuments,
     })

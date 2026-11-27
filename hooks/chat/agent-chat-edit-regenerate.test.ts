@@ -148,6 +148,60 @@ describe("runRegenerate", () => {
   })
 })
 
+describe("team file inputs (ADR-0262 S6)", () => {
+  const teamFileInputs = [
+    {
+      workspaceId: "ws_1",
+      workspaceName: "Design",
+      entryId: "tfe_1",
+      versionId: "tfv_1",
+      path: "a.csv",
+      byteLength: 1,
+      sha256: "a".repeat(64),
+      mediaType: "text/csv",
+    },
+  ]
+  const original = thread[0]!
+
+  beforeEach(() => {
+    chat.sessions.s1!.messages = [
+      { ...original, metadata: { teamFileInputs } } as UIMessage,
+      thread[1]!,
+    ]
+  })
+
+  afterEach(() => {
+    chat.sessions.s1!.messages = thread
+  })
+
+  it("an edit fetches the turn's team files again", async () => {
+    const ctx = context()
+    await runEditAndResend(ctx, "u1", "edited")
+    expect(ctx.send).toHaveBeenCalledWith(
+      expect.anything(),
+      undefined,
+      expect.objectContaining({ teamFileInputs })
+    )
+  })
+
+  it("a regenerate fetches them again too", async () => {
+    const ctx = context()
+    await runRegenerate(ctx, "s1")
+    expect(ctx.send).toHaveBeenCalledWith(
+      expect.anything(),
+      undefined,
+      expect.objectContaining({ teamFileInputs, skipUserAppend: true })
+    )
+  })
+
+  it("a turn sent without any carries none", async () => {
+    chat.sessions.s1!.messages = thread
+    const ctx = context()
+    await runRegenerate(ctx, "s1")
+    expect(jest.mocked(ctx.send).mock.calls[0]![2]).not.toHaveProperty("teamFileInputs")
+  })
+})
+
 describe("runResumeInterrupted", () => {
   const parked: Partial<WorkSubmissionRow> = {
     runId: "run-parked",

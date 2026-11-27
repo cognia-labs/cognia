@@ -8403,6 +8403,7 @@
         "recordSkill": "录制技能",
         "records": "引用记录",
         "slashCommands": "斜杠命令",
+        "teamFiles": "团队文件",
         "trigger": "添加附件",
         "turnGroup": "本轮"
       },
@@ -9149,6 +9150,11 @@
         "workspaceOption": "使用工作区 {path}",
         "workspaces": "{host} 上的工作区",
         "workspacesUnavailable": "无法读取此主机的工作区。请重新连接后再次打开目标菜单。"
+      },
+      "teamFiles": {
+        "chipTitle": "{workspace} 中的 {path}。Agent 会在工作文件夹里拿到一份副本。",
+        "remove": "移除 {name}",
+        "tooMany": "一条消息最多带 {max} 个团队文件，其余的没有添加。"
       },
       "templateParams": {
         "hint": "回车或 Esc 关闭 · Tab 跳到下一个参数",
@@ -10008,6 +10014,27 @@
       "providerConcurrencyCapReached": "该服务商的并发轮次已达上限。请等待其中一轮结束后重试，或更换服务商。",
       "retry": "重试",
       "sidecarExited": "AI 进程意外停止，本轮已中断。点击重试可继续。",
+      "teamFileInputs": {
+        "aFile": "某个团队文件",
+        "digestMismatch": "{path} 已不是你选的那个版本，请重新选择。",
+        "disabled": "你的组织关闭了团队文件，或其服务器暂停了团队文件。",
+        "failed": "无法获取团队文件：{detail}",
+        "forbidden": "你已无权读取工作区中的 {path}。",
+        "integrity": "{path} 下载不完整，没有写入任何内容。请重试。",
+        "invalid": "无法读取所选的团队文件，请重新选择。",
+        "noFolder": "这个对话没有可放团队文件的工作文件夹。请先绑定文件夹，再重新发送。",
+        "noProvider": "运行这个对话的设备不支持团队文件。",
+        "notFound": "{path} 或你选的版本已不存在。",
+        "signedOut": "运行这个对话的设备没有登录你的组织，无法获取团队文件。",
+        "tooMany": "一条消息最多带 {max} 个团队文件。",
+        "unavailable": "获取 {path} 时连不上协作服务器。请重试。",
+        "writeFailed": "无法把 {path} 写入工作文件夹。"
+      },
+      "teamFileInputsUnsupported": {
+        "busy": "团队文件只能随新消息发送。请等本轮结束后再发送。",
+        "lane": "这个对话的 Agent 运行的位置无法获取团队文件。请发给内置 Agent。",
+        "route": "团队文件不能用于 Squad 或验证运行。请在普通对话轮次中发送。"
+      },
       "title": "发送失败",
       "unflushedEditorBuffers": "本回合开始前有 {count} 个打开的文件未能保存，agent 可能读到过期内容：{files}",
       "workspaceBusy": "另一个回合仍在占用该会话的工作副本。请等它结束，或在正在运行它的设备上发送。",
@@ -10456,6 +10483,7 @@
       "references": "{count, plural, =1 {附加了 1 项引用} other {附加了 # 项引用}}",
       "sections": {
         "reviewReceipts": "评审结果",
+        "teamFiles": "团队文件",
         "webSearch": "联网搜索结果"
       },
       "showText": "查看发给模型的原文"
@@ -11160,6 +11188,7 @@
       "recipientRepositoryThread": "仓库 {id} #{thread}",
       "recipientSite": "网站 {origin}",
       "recipientUnknown": "无法识别的收件人",
+      "recipientWorkspace": "工作区 {id} 的团队文件",
       "recipientsLabel": "发送给",
       "supersededNotice": "已被新指令取代——工具调用已被拒绝。",
       "titleFallback": "允许执行 {tool}？",
@@ -17505,6 +17534,14 @@
         "hint": "配置的主管已不在该团队中——请另选一位。",
         "label": "主管不在团队中"
       },
+      "teamFileInputsFailed": {
+        "hint": "有团队文件没能放进工作文件夹，所以本轮没有开始。消息里写明了是哪个文件、原因是什么。",
+        "label": "无法获取团队文件"
+      },
+      "teamFileInputsUnsupported": {
+        "hint": "这条消息不能携带团队文件。请在普通对话中用一条新消息发送它们。",
+        "label": "这条消息不能带团队文件"
+      },
       "teamMissing": {
         "hint": "这段会话所属的团队已被删除——请另选团队，或新建会话。",
         "label": "团队已不存在"
@@ -21308,6 +21345,7 @@
       "team_files_folder_clash": "已有同名的文件夹，且其中有文件。",
       "team_files_forbidden": "你在这个工作区的角色不允许此操作。",
       "team_files_held_back": "团队文件不支持此操作。",
+      "team_files_inputs_full": "那条消息已带满团队文件。",
       "team_files_integrity": "下载的内容与文件不一致，请重试。",
       "team_files_into_itself": "文件夹不能移到自身里面。",
       "team_files_invalid": "服务器认为请求无效。",
@@ -21425,7 +21463,6 @@
       "team-files-phone": "需在桌面端",
       "team-files-read-only": "团队文件当前只读",
       "team-files-share": "通过工作区共享",
-      "team-files-use-in-chat": "随 Agent 工具提供",
       "team-files-viewer": "查看者只能读取"
     },
     "itemCount": "{count} 项",
@@ -33536,14 +33573,16 @@
       "mail": "这不是邮箱地址。",
       "person": "请输入该成员在此平台上的 ID。",
       "repository": "这不是仓库。请使用 owner/repo、host/owner/repo 或仓库地址。",
-      "site": "这不是网址。请使用以 https:// 或 http:// 开头的地址。"
+      "site": "这不是网址。请使用以 https:// 或 http:// 开头的地址。",
+      "workspace": "请输入工作区的 ID。"
     },
     "kind": {
       "conversation": "会话",
       "mail": "邮件",
       "person": "成员",
       "repository": "仓库",
-      "site": "站点"
+      "site": "站点",
+      "workspace": "团队工作区"
     },
     "kindLabel": "收件人类型",
     "known": "本设备上的会话",
@@ -33556,7 +33595,8 @@
       "mail": "name@example.com",
       "person": "成员 ID",
       "repository": "owner/repo 或仓库地址",
-      "site": "https://example.com"
+      "site": "https://example.com",
+      "workspace": "工作区 ID"
     },
     "remove": "移除 {name}",
     "saveFailed": "无法保存收件人名单：{reason}",
@@ -59348,7 +59388,8 @@
           "mail": "邮件",
           "person": "成员",
           "repository": "仓库",
-          "site": "站点"
+          "site": "站点",
+          "workspace": "团队工作区"
         },
         "lastSeen": "最近 {when}",
         "modeSaveFailed": "无法保存该设置",
@@ -65356,11 +65397,19 @@
     "buttonLabel": "调用 Rust greet()"
   },
   "teamFiles": {
+    "inputs": {
+      "confirm": "{count, plural, =0 {添加到消息} other {添加 # 个文件到消息}}",
+      "description": "选择要随下一条消息带上的文件。Agent 会在工作文件夹里拿到每个文件当前版本的副本。",
+      "picked": "{count, plural, =0 {未选择文件} other {已选择 # 个文件}}",
+      "title": "添加团队文件",
+      "tooMany": "一条消息最多带 {max} 个团队文件。"
+    },
     "picker": {
       "badName": "这个名称不能使用。",
       "breadcrumbAria": "文件夹路径",
       "create": "创建",
       "empty": "这里没有文件夹。",
+      "emptyFolder": "此文件夹为空。",
       "failed": "无法读取文件夹。",
       "loading": "正在读取文件夹…",
       "newBadge": "新建",

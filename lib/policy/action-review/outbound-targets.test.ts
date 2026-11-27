@@ -15,9 +15,11 @@ import {
   repositoryOnHost,
   repositoryTarget,
   siteTarget,
+  teamWorkspaceTarget,
   toReviewTarget,
   unknownGithubTarget,
   unknownSiteTarget,
+  type OutboundTarget,
 } from "./outbound-targets"
 
 const GROUP = "lark:bot-a:oc_123"
@@ -191,6 +193,45 @@ describe("extractOutboundTargets", () => {
     }
   })
 
+  it("keys a team files write on its workspace id (ADR-0262 S6)", () => {
+    const design = { kind: "workspace", channel: "team-files", recipient: "workspace:ws_design" }
+    expect(
+      extractOutboundTargets("team_files_upload", {
+        from: "out.csv",
+        location: "team:ws_design/out.csv",
+      })
+    ).toEqual([design])
+    expect(extractOutboundTargets("team_files_trash", { location: "team:ws_design/old/" })).toEqual(
+      [design]
+    )
+    // A move within one workspace is one target; across two (refused by the
+    // tool) both are named.
+    expect(
+      extractOutboundTargets("team_files_move", {
+        from: "team:ws_design/a.csv",
+        to: "team:ws_design/b.csv",
+      })
+    ).toEqual([design])
+    expect(
+      extractOutboundTargets("team_files_move", {
+        from: "team:ws_design/a.csv",
+        to: "team:ws_ops/a.csv",
+      }).map((t) => t.recipient)
+    ).toEqual(["workspace:ws_design", "workspace:ws_ops"])
+    // The same workspace always has the same fingerprint, whatever the path.
+    expect(outboundFingerprint(teamWorkspaceTarget("team:ws_design/x")!)).toBe(
+      outboundFingerprint(teamWorkspaceTarget("team:ws_design")!)
+    )
+    expect(outboundRecipientId(design as OutboundTarget)).toBe("ws_design")
+    // Anything that is not a team location cannot be named.
+    expect(
+      extractOutboundTargets("team_files_upload", { location: "Design/out.csv" })[0]?.kind
+    ).toBe("unknown")
+    expect(
+      extractOutboundTargets("team_files_move", { from: "team:ws_design/a", to: "b" })[0]?.kind
+    ).toBe("unknown")
+  })
+
   it("survives input that is not an object", () => {
     expect(extractOutboundTargets("im_broadcast", null)).toEqual([
       { kind: "unknown", channel: "tool:im_broadcast", recipient: "*" },
@@ -207,9 +248,15 @@ describe("extractOutboundTargets", () => {
       memberIds: ["ou_1"],
       adapterId: "bot-a",
       to: "ada@example.com",
+      location: "team:ws_design/reports/q3.csv",
     }
+    // A move's `to` is a team location, not an address.
+    const moveCall = { from: "team:ws_design/a.csv", to: "team:ws_design/b.csv" }
     for (const tool of OUTBOUND_TOOL_IDS) {
-      const targets = extractOutboundTargets(tool, wellFormed)
+      const targets = extractOutboundTargets(
+        tool,
+        tool === "team_files_move" ? moveCall : wellFormed
+      )
       expect(targets.length).toBeGreaterThan(0)
       expect(targets.every((t) => t.kind !== "unknown")).toBe(true)
     }

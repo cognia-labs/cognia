@@ -37,6 +37,7 @@ export interface PromptPreambleCardProps {
 
 /** Sections that are not references get a word of their own on the header. */
 const EXTRA_SECTIONS: readonly Exclude<PromptPreambleSectionKind, "references">[] = [
+  "teamFiles",
   "webSearch",
   "reviewReceipts",
 ]

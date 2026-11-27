@@ -109,6 +109,12 @@ pub(super) const COMMANDS: &[&str] = &[
     "task_resource_upload_write_chunk",
     "task_resource_upload_commit",
     "task_resource_upload_abort",
+    // A verified, chunked write into an authorized workspace root: team file
+    // run inputs and agent downloads (ADR-0262 S6).
+    "fs_workspace_file_upload_open",
+    "fs_workspace_file_upload_write_chunk",
+    "fs_workspace_file_upload_commit",
+    "fs_workspace_file_upload_abort",
     // A working copy handed to this always-on host (ADR-0224 A11b).
     "code_snapshot_limits_get",
     "code_snapshot_upload_open",
@@ -1466,6 +1472,63 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "task_resource_upload_abort" => {
+            let handle_id: String = required(&args, "handleId")?;
+            run_transfer_io(move || {
+                cognia_task_workspace_host::host_surface::service()?
+                    .abort_resource_upload(&handle_id)
+            })
+            .await
+            .map(|_| Value::Null)
+        }
+        // ADR-0262 S6. The same verified transfer as a task resource upload,
+        // into a root this Host authorizes (as `fs_write_workspace_file`)
+        // rather than a task run's root, and recorded in no run's ledger.
+        "fs_workspace_file_upload_open" => {
+            let root = authorize_workspace_root(host, required(&args, "root")?)?;
+            let rel_path: String = required(&args, "relPath")?;
+            let expected_size: u64 = required(&args, "expectedSize")?;
+            let expected_hash: String = required(&args, "expectedHash")?;
+            let allow_sensitive: Option<bool> = optional(&args, "allowSensitive")?;
+            let replace: Option<bool> = optional(&args, "replace")?;
+            run_transfer_io(move || {
+                cognia_task_workspace_host::host_surface::service()?.open_workspace_upload(
+                    &root,
+                    &rel_path,
+                    expected_size,
+                    &expected_hash,
+                    allow_sensitive.unwrap_or(false),
+                    replace.unwrap_or(false),
+                )
+            })
+            .await
+            .and_then(to_json)
+        }
+        "fs_workspace_file_upload_write_chunk" => {
+            let handle_id: String = required(&args, "handleId")?;
+            let offset: u64 = required(&args, "offset")?;
+            let data_base64: String = required(&args, "dataBase64")?;
+            let chunk_hash: String = required(&args, "chunkHash")?;
+            run_transfer_io(move || {
+                cognia_task_workspace_host::host_surface::service()?.write_upload_chunk(
+                    &handle_id,
+                    offset,
+                    &data_base64,
+                    &chunk_hash,
+                )
+            })
+            .await
+            .and_then(to_json)
+        }
+        "fs_workspace_file_upload_commit" => {
+            let handle_id: String = required(&args, "handleId")?;
+            run_transfer_io(move || {
+                cognia_task_workspace_host::host_surface::service()?
+                    .commit_workspace_upload(&handle_id)
+            })
+            .await
+            .and_then(to_json)
+        }
+        "fs_workspace_file_upload_abort" => {
             let handle_id: String = required(&args, "handleId")?;
             run_transfer_io(move || {
                 cognia_task_workspace_host::host_surface::service()?

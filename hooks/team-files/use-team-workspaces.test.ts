@@ -5,12 +5,9 @@ import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 import { notifyCollabScopeChanged } from "@/lib/collab/scope-events"
 import { FakeTeamFilesServer } from "@/lib/team-files/testing/fake-team-files-server"
 
-import {
-  forgetTeamWorkspaces,
-  loadTeamWorkspaces,
-  TEAM_WORKSPACES_FRESH_MS,
-  useTeamWorkspaces,
-} from "./use-team-workspaces"
+import { forgetTeamWorkspaces } from "@/lib/team-files/session"
+
+import { useTeamWorkspaces } from "./use-team-workspaces"
 
 const ORG = "org_acme00000000000000000"
 
@@ -56,43 +53,6 @@ function setup() {
 }
 
 beforeEach(() => forgetTeamWorkspaces())
-
-describe("loadTeamWorkspaces", () => {
-  it("lists the workspaces with team files, sorted, minus off and hidden, keeping unknown ones", async () => {
-    const { context, fetchCapabilities } = setup()
-    await expect(loadTeamWorkspaces(context, { fetchCapabilities })).resolves.toEqual([
-      { id: "ws_design", name: "Design", role: "maintainer", featureState: "available" },
-      { id: "ws_ops", name: "Ops", role: "viewer", featureState: "read-only" },
-      { id: "ws_unknown", name: "Unknown", role: null, featureState: null },
-    ])
-  })
-
-  it("reuses a fresh list, shares one in flight and reads again once it is old", async () => {
-    const { server, context, fetchCapabilities } = setup()
-    let now = 1_000
-    const deps = { fetchCapabilities, now: () => now }
-    const reads = () => server.requests.filter((request) => request.endsWith("/workspaces")).length
-    await Promise.all([loadTeamWorkspaces(context, deps), loadTeamWorkspaces(context, deps)])
-    expect(reads()).toBe(1)
-    now += TEAM_WORKSPACES_FRESH_MS - 1
-    await loadTeamWorkspaces(context, deps)
-    expect(reads()).toBe(1)
-    now += 2
-    await loadTeamWorkspaces(context, deps)
-    expect(reads()).toBe(2)
-  })
-
-  it("keeps lists of different scopes apart", async () => {
-    const { context, fetchCapabilities } = setup()
-    const other = new FakeTeamFilesServer({ orgId: ORG, workspaces: [{ id: "ws_x", name: "X" }] })
-    const otherContext = { ...other.collabContext(), userId: "usr_someone_else" }
-    await loadTeamWorkspaces(context, { fetchCapabilities })
-    const listed = await loadTeamWorkspaces(otherContext, {
-      fetchCapabilities: async () => ready("available", "member"),
-    })
-    expect(listed.map((workspace) => workspace.id)).toEqual(["ws_x"])
-  })
-})
 
 describe("useTeamWorkspaces", () => {
   it("says signed-out without a collaboration session", async () => {

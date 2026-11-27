@@ -11,14 +11,21 @@
  *   (`pending`) until a file is put in it; renaming or deleting one that holds
  *   nothing never reaches the server.
  * - What the first version does not offer (favorites, tags, collections,
- *   folder colors, duplicate, use in chat, share links) is held back in
- *   `capabilities` and refused here with the same reason.
+ *   folder colors, duplicate, share links) is held back in `capabilities`
+ *   and refused here with the same reason.
+ * - "Use in chat" stages the file's current version as a team file of the
+ *   conversation's next message (S6): the Host that runs the turn fetches
+ *   that version into the working folder before the agent starts.
  */
 
+import type { ChatSession } from "@cognia/agent-config-types"
 import { FilesBackendError, type FilesCapabilities, type FilesOps } from "@/lib/files-library/ops"
 import { parseTeamFolderId, teamFolderId, teamParentPath } from "@/lib/files-library/team-section"
 import type { FilesEntry } from "@/lib/files-library/types"
+import { resolveUseInChatTarget } from "@/lib/files-library/use-in-chat"
 import { mediaTypeForFileName } from "@/lib/utils/media-type"
+import { useComposerTeamInputsStore } from "@/stores/chat/composer-team-inputs-store"
+import type { TeamFileRunInput } from "@/types/team-files"
 
 import type { TeamFilesClient } from "./client"
 import { downloadTeamFile, TeamFileIntegrityError, type TeamFileByteSink } from "./download"
@@ -40,10 +47,16 @@ export interface TeamFilesOpsDeps {
   /** Null until the person's collaboration session resolves (or when there is none): every call refuses. */
   client: TeamFilesClient | null
   workspaceId: string
+  /** The workspace's name: the folder a message's team file lands under. */
+  workspaceName: string
   capabilities: FilesCapabilities
   pending: TeamPendingFolders
   /** Read the place again after a change. */
   onChanged: () => void
+  /** The conversation "Use in chat" stages into; defaults to the active one or a new one. */
+  resolveChatTarget?: (newTitle: string) => Promise<{ session: Pick<ChatSession, "id"> }>
+  /** Stage team files for a conversation's next message; returns how many did not fit. */
+  stageInChat?: (sessionId: string, inputs: TeamFileRunInput[]) => number
 }
 
 /** Collects a download into a `Blob` without copying it twice. */
@@ -161,7 +174,29 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
     deleteCollection: async () => heldBackError(capabilities.organize),
     setFolderStyle: async () => heldBackError(capabilities.organize),
     duplicate: async () => heldBackError(capabilities.duplicate),
-    useInChat: async () => heldBackError(capabilities.useInChat),
+    useInChat: async (entry, newTitle) => {
+      if (capabilities.useInChat !== undefined && capabilities.useInChat !== true) {
+        heldBackError(capabilities.useInChat)
+      }
+      const team = teamOf(entry)
+      const input: TeamFileRunInput = {
+        workspaceId,
+        workspaceName: deps.workspaceName,
+        entryId: team.entryId,
+        versionId: team.version.id,
+        path: team.path,
+        byteLength: team.version.byteLength,
+        sha256: team.version.sha256,
+        mediaType: team.version.mediaType,
+      }
+      const { session } = await (deps.resolveChatTarget ?? resolveUseInChatTarget)(newTitle)
+      const stage =
+        deps.stageInChat ??
+        ((sessionId: string, inputs: TeamFileRunInput[]) =>
+          useComposerTeamInputsStore.getState().add(sessionId, inputs))
+      if (stage(session.id, [input]) > 0) throw new FilesBackendError("team_files_inputs_full")
+      return { sessionId: session.id, how: "attached" }
+    },
 
     moveToFolder: async (entries, folderId) => {
       write()

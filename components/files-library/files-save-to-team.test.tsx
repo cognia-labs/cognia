@@ -46,6 +46,7 @@ const port: TeamFilesPort = {
     dialogProps = props
     return props.open ? <div data-testid="save-dialog">{props.source?.name}</div> : null
   },
+  PickInputsDialog: () => null,
   saveHeldBack: () => null,
 }
 

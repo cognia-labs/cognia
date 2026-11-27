@@ -35,6 +35,7 @@ import {
   personTarget,
   repositoryOnHost,
   siteTarget,
+  teamWorkspaceTarget,
   type OutboundCategory,
   type OutboundTarget,
 } from "@/lib/policy/action-review/outbound-targets"
@@ -93,6 +94,9 @@ function categoryForRecipientKind(kind: OutboundRecipientKind): OutboundCategory
     case "conversation":
     case "person":
     case "mail":
+    // A workspace's team files are held to the messaging mode, as
+    // `outboundCategoryOf` reads the `team-files` channel.
+    case "workspace":
       return "messaging"
   }
 }
@@ -207,6 +211,9 @@ export function OutboundRecipientsEditor({
         return repositoryOnHost(raw, repositoryHost)
       case "site":
         return siteTarget(raw)
+      case "workspace":
+        // A workspace id, or a `team:<id>/…` location naming it.
+        return teamWorkspaceTarget(raw.startsWith("team:") ? raw : `team:${raw}`)
     }
   }
 

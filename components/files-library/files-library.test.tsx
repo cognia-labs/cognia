@@ -430,6 +430,7 @@ describe("in a team files place (ADR-0262 S5)", () => {
         <FilesBackendProvider backend={backend}>{children}</FilesBackendProvider>
       ),
       SaveDialog: () => null,
+      PickInputsDialog: () => null,
       saveHeldBack: () => null,
     }
   }

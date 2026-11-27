@@ -65,6 +65,17 @@ describe("<OutboundRecipients />", () => {
     ])
   })
 
+  it("names a team workspace by its id (ADR-0262 S6)", () => {
+    render(
+      <OutboundRecipients
+        targets={[{ kind: "workspace", channel: "team-files", recipient: "workspace:ws_1" }]}
+      />
+    )
+    expect(screen.getByTestId("outbound-recipient").textContent).toBe(
+      'recipientWorkspace:{"id":"ws_1"}'
+    )
+  })
+
   it("says a deny fences the recipients only when asked to", () => {
     const { rerender } = render(<OutboundRecipients targets={[chat]} />)
     expect(screen.queryByTestId("outbound-deny-fences")).not.toBeInTheDocument()

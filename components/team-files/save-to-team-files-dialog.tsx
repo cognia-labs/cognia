@@ -34,7 +34,8 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { useTeamFilesSession } from "@/hooks/team-files/use-team-files-client"
-import { useTeamWorkspaces, type TeamWorkspace } from "@/hooks/team-files/use-team-workspaces"
+import { useTeamWorkspaces } from "@/hooks/team-files/use-team-workspaces"
+import type { TeamWorkspace } from "@/lib/team-files/session"
 import { filesLocationHref } from "@/lib/files-library/deep-link"
 import { teamParentPath } from "@/lib/files-library/team-section"
 import { isCapacitor } from "@/lib/platform/detect"

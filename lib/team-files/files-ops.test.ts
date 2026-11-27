@@ -18,7 +18,7 @@ const CAPABILITIES: FilesCapabilities = {
   workspaceFiles: TEAM_FILES_HELD_BACK.organize,
   organize: TEAM_FILES_HELD_BACK.organize,
   duplicate: TEAM_FILES_HELD_BACK.duplicate,
-  useInChat: TEAM_FILES_HELD_BACK.useInChat,
+  useInChat: true,
 }
 
 function pendingSet(): TeamPendingFolders & { ids: Set<string> } {
@@ -42,16 +42,21 @@ function setup(capabilities: Partial<FilesCapabilities> = {}, withClient = true)
   const client = new TeamFilesClient({ transport: server.personTransport(), orgId: ORG })
   const pending = pendingSet()
   const onChanged = jest.fn()
+  const resolveChatTarget = jest.fn(async (_title: string) => ({ session: { id: "chat_1" } }))
+  const stageInChat = jest.fn((_sessionId: string, _inputs: unknown[]) => 0)
   const ops = createTeamFilesOps({
     client: withClient ? client : null,
     workspaceId: WS,
+    workspaceName: "Design",
     capabilities: { ...CAPABILITIES, ...capabilities },
     pending,
     onChanged,
+    resolveChatTarget,
+    stageInChat,
   })
   const card = (path: string) =>
     teamFileToFilesEntry(server.live(WS, path)!, { userId: server.userId })
-  return { server, client, pending, onChanged, ops, card }
+  return { server, client, pending, onChanged, ops, card, resolveChatTarget, stageInChat }
 }
 
 const codeOf = async (promise: Promise<unknown>) => {
@@ -192,12 +197,48 @@ describe("createTeamFilesOps", () => {
       ops.deleteCollection("c"),
       ops.setFolderStyle(teamFolderId(WS, "a"), { color: null }),
       ops.duplicate(entry, {} as never),
-      ops.useInChat(entry, "t"),
     ]) {
       expect(await codeOf(call)).toBe("team_files_held_back")
     }
     await expect(ops.artifactFor(entry)).resolves.toBeNull()
     await expect(ops.touch(entry)).resolves.toBeUndefined()
+  })
+
+  describe("use in chat (S6)", () => {
+    it("stages the file's current version for the conversation's next message", async () => {
+      const { ops, server, card, resolveChatTarget, stageInChat } = setup()
+      const seeded = server.seed(WS, "Docs/data.csv", bytesOf("rows"), "text/csv")
+      await expect(ops.useInChat(card("Docs/data.csv"), "New chat")).resolves.toEqual({
+        sessionId: "chat_1",
+        how: "attached",
+      })
+      expect(resolveChatTarget).toHaveBeenCalledWith("New chat")
+      expect(stageInChat).toHaveBeenCalledWith("chat_1", [
+        {
+          workspaceId: WS,
+          workspaceName: "Design",
+          entryId: seeded.id,
+          versionId: seeded.currentVersion.id,
+          path: "Docs/data.csv",
+          byteLength: 4,
+          sha256: seeded.currentVersion.sha256,
+          mediaType: "text/csv",
+        },
+      ])
+    })
+
+    it("says so when the message is full, and refuses a held-back place", async () => {
+      const full = setup()
+      full.stageInChat.mockReturnValue(1)
+      full.server.seed(WS, "a.txt", bytesOf("a"))
+      expect(await codeOf(full.ops.useInChat(full.card("a.txt"), "t"))).toBe(
+        "team_files_inputs_full"
+      )
+      const held = setup({ useInChat: TEAM_FILES_HELD_BACK.phone })
+      held.server.seed(WS, "a.txt", bytesOf("a"))
+      expect(await codeOf(held.ops.useInChat(held.card("a.txt"), "t"))).toBe("team_files_held_back")
+      expect(held.stageInChat).not.toHaveBeenCalled()
+    })
   })
 
   describe("folders", () => {

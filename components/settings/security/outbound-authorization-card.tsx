@@ -224,7 +224,7 @@ export function OutboundAuthorizationCard() {
       <li key={row.fingerprint} className="flex flex-wrap items-center gap-2 text-sm">
         <Badge variant="outline" className="font-normal">
           {t(
-            `kind.${row.target.kind as "conversation" | "person" | "mail" | "repository" | "site"}`
+            `kind.${row.target.kind as "conversation" | "person" | "mail" | "repository" | "site" | "workspace"}`
           )}
         </Badge>
         <span className="min-w-0 truncate" title={row.target.recipient}>

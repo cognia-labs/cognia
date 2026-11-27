@@ -2,8 +2,8 @@
 
 // The ONE row above the textarea, and only for what has NO form in the text.
 //
-// Attachments, @-referenced files and folders, workflow refs and selected
-// artifacts have no textual representation — take their chip away and the user
+// Attachments, @-referenced files and folders, workflow refs, selected
+// artifacts and staged team files have no textual representation — take their chip away and the user
 // cannot see or remove them at all. Everything that IS in the text is shown in
 // the text: a `/command` is a pill on its own token, a link is blue underlined
 // label. Chipping those a second time above the box was pure duplication, and
@@ -33,6 +33,7 @@ import { cn } from "@/lib/utils"
 import { ReferenceChips } from "../reference-chips"
 import { ReplyToChip } from "./reply-to-chip"
 import { CarriedContextChips } from "./carried-context-chip"
+import { TeamFileInputChips } from "./team-file-input-chips"
 import { RoomTargetChip } from "./room-target-picker"
 import { ArtifactSelectionChips } from "./artifact-selection-chips"
 import { WorkflowRefChips } from "./workflow-ref-chips"
@@ -102,6 +103,7 @@ export function ContextChipBar(props: ContextChipBarProps) {
           <ReferenceChips bare />
           <WorkflowRefChips bare />
           <ArtifactSelectionChips bare />
+          <TeamFileInputChips />
           <AttachmentPreview bare {...props} />
           <PreparingImagesChip count={props.preparingImageCount ?? 0} />
         </div>

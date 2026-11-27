@@ -54,6 +54,26 @@ describe("composeTurnText", () => {
     expect(out.text.startsWith(out.preamble)).toBe(true)
   })
 
+  it("puts the team files section between the references and the web results", () => {
+    const out = composeTurnText(
+      "use these",
+      [
+        { kind: "webSearch", text: "web results" },
+        { kind: "teamFiles", text: "Team files the user attached." },
+        { kind: "references", text: "refs" },
+      ],
+      { nonce: NONCE }
+    )
+    expect(out.sections).toEqual(["references", "teamFiles", "webSearch"])
+    expect(promptPreambleInnerText(out.preamble)).toBe(
+      "refs\n\n---\n\nTeam files the user attached.\n\n---\n\nweb results"
+    )
+    expect(stripPromptPreamble(out.text)).toBe("use these")
+    expect(
+      readPromptPreambleSummary({ promptPreamble: { sections: ["teamFiles"], references: [] } })
+    ).toEqual({ sections: ["teamFiles"], references: [] })
+  })
+
   it("sends the envelope alone when only references were staged", () => {
     const out = composeTurnText("   ", [{ kind: "references", text: "ctx" }], { nonce: NONCE })
     expect(out.text).toBe(out.preamble)

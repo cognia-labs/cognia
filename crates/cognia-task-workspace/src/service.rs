@@ -6069,6 +6069,44 @@ impl TaskWorkspaceService {
         self.transfers.abort_upload(handle_id)
     }
 
+    /// A verified upload into a directory the caller has already authorized,
+    /// rather than a task run's execution root: bytes go to a temp file at
+    /// the root in append-only chunks ([`Self::write_upload_chunk`]), and
+    /// [`Self::commit_workspace_upload`] publishes them under `rel_path` only
+    /// if the length and SHA-256 match. Team file run inputs and the agent's
+    /// team file downloads land this way (ADR-0262 S6). Nothing is recorded
+    /// in a run's resource ledger: no run owns the write.
+    pub fn open_workspace_upload(
+        &self,
+        root: &str,
+        rel_path: &str,
+        expected_size: u64,
+        expected_hash: &str,
+        allow_sensitive: bool,
+        replace: bool,
+    ) -> Result<UploadHandle, String> {
+        self.transfers.open_upload_with(
+            Path::new(root),
+            rel_path,
+            expected_size,
+            expected_hash,
+            allow_sensitive,
+            replace,
+        )
+    }
+
+    /// Publish a [`Self::open_workspace_upload`] handle. A task resource
+    /// upload is refused here: it commits with its ledger event through
+    /// [`Self::commit_resource_upload`].
+    pub fn commit_workspace_upload(&self, handle_id: &str) -> Result<String, String> {
+        if self.upload_owners.lock().contains_key(handle_id) {
+            return Err(format!(
+                "task resource upload {handle_id} commits through its task run"
+            ));
+        }
+        self.transfers.commit_upload(handle_id)
+    }
+
     /// Install (or clear) the sink that receives `WorktreeCreate` /
     /// `WorktreeRemove` lifecycle events. The host installs it once at boot;
     /// tests install a recorder.

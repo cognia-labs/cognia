@@ -44,6 +44,8 @@ export function OutboundRecipients({ targets, fenceNotice, className }: Outbound
           : t("recipientRepository", { id })
       case "site":
         return t("recipientSite", { origin: id })
+      case "workspace":
+        return t("recipientWorkspace", { id })
       case "public":
         return t("recipientPublic", { tool: id })
       case "unknown":

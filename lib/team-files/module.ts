@@ -4,20 +4,43 @@ import { defineHostModule } from "@/lib/modules/define"
 // server, with immutable versions. This module is the shared client the
 // CLI's `files` command, the Files location (S5) and the agent tools (S6)
 // build on: the route client and its transports, `team:` locations, and
-// resumable, verified uploads and downloads. A person's requests go through
+// resumable, verified uploads and downloads, plus the person's session
+// (`./session`). A person's requests go through
 // the collaboration module's grant exchange (`lib/collab/client.ts`).
 //
 // It provides the `team-files` port (`types/modules/ports/team-files.ts`):
 // the Files sidebar group and location (`components/team-files/`,
-// `hooks/team-files/`) and "Save to team files", which Files, the
-// conversation Files panel and live-shared session files open through it.
+// `hooks/team-files/`), "Save to team files", which Files, the
+// conversation Files panel and live-shared session files open through it,
+// and the composer's team file picker. It also provides the
+// `team-file-run-inputs` port (`types/modules/ports/team-file-run-inputs.ts`,
+// S6): the Host side of a chat turn's team file inputs, which the chat send
+// path asks for before the agent starts (`./run-inputs`).
 export default defineHostModule({
   id: "team-files",
   kind: "module",
   stage: "beta",
   acceptance: { realSmoke: "pending" },
   dependsOn: ["collab", "files-library"],
-  provides: [{ port: "team-files", load: () => import("./ports/team-files") }],
+  provides: [
+    { port: "team-files", load: () => import("./ports/team-files") },
+    { port: "team-file-run-inputs", load: () => import("./ports/run-inputs") },
+  ],
+  // The agent's tools (S6, `./agent-tools`). Writes reach everyone in the
+  // workspace, so they are outbound (ADR-0239) and ask before each call;
+  // a download writes only into the run's own working directory.
+  tools: {
+    declare: {
+      team_files_list: { consent: "allow", effect: "read" },
+      team_files_read: { consent: "allow", effect: "read" },
+      team_files_versions: { consent: "allow", effect: "read" },
+      team_files_download: { consent: "allow", effect: "write" },
+      team_files_upload: { consent: "ask", effect: "outbound" },
+      team_files_move: { consent: "ask", effect: "outbound", cancellable: false },
+      team_files_trash: { consent: "ask", effect: "outbound", cancellable: false },
+    },
+    load: () => import("./agent-tools"),
+  },
   api: [
     "lib/team-files/client.ts",
     "lib/team-files/download.ts",

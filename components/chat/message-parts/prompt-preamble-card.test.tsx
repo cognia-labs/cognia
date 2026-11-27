@@ -53,6 +53,18 @@ describe("PromptPreambleCard", () => {
     expect(screen.queryByTestId("prompt-preamble-reference")).toBeNull()
   })
 
+  it("names a turn's team files on the header (ADR-0262 S6)", () => {
+    render(
+      <PromptPreambleCard
+        preamble={preamble}
+        summary={{ sections: ["teamFiles"], references: [] }}
+      />
+    )
+    expect(screen.getByTestId("prompt-preamble-section-teamFiles")).toHaveTextContent(
+      "chat.promptPreamble.sections.teamFiles"
+    )
+  })
+
   it("lists the references, linking in-app records, and reveals the exact text on request", () => {
     render(
       <PromptPreambleCard
@@ -131,7 +143,7 @@ describe("message catalogue coverage", () => {
     "plugin",
     "entity",
   ]
-  const extraSections: PromptPreambleSectionKind[] = ["webSearch", "reviewReceipts"]
+  const extraSections: PromptPreambleSectionKind[] = ["teamFiles", "webSearch", "reviewReceipts"]
 
   it.each(Object.entries(catalogues))("%s names every kind and section", (_locale, chat) => {
     for (const kind of selectionKinds) {

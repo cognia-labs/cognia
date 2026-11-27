@@ -300,6 +300,7 @@ pub(super) fn rate_limit_class(descriptor: &CommandDescriptor) -> super::rate_li
             | "plugin_media_close_transfer"
             | "task_resource_download_read_chunk"
             | "task_resource_upload_write_chunk"
+            | "fs_workspace_file_upload_write_chunk"
             | "code_snapshot_upload_write_chunk"
             | "code_result_read_chunk"
             // A screenshot or PDF a browser attaches is up to 320 chunks;
@@ -2301,6 +2302,7 @@ mod tests {
                     | "plugin_media_close_transfer"
                     | "task_resource_download_read_chunk"
                     | "task_resource_upload_write_chunk"
+                    | "fs_workspace_file_upload_write_chunk"
                     | "code_snapshot_upload_write_chunk"
                     | "code_result_read_chunk"
                     | "browser_attachment_upload_chunk"
@@ -2330,6 +2332,7 @@ mod tests {
             "plugin_media_close_transfer",
             "task_resource_download_read_chunk",
             "task_resource_upload_write_chunk",
+            "fs_workspace_file_upload_write_chunk",
             "code_snapshot_upload_write_chunk",
             "code_result_read_chunk",
         ] {
@@ -2350,6 +2353,8 @@ mod tests {
             "plugin_media_export_video",
             "task_resource_upload_open",
             "task_resource_upload_commit",
+            "fs_workspace_file_upload_open",
+            "fs_workspace_file_upload_commit",
         ] {
             assert_eq!(
                 rate_limit_class(super::super::command_manifest::descriptor(command).unwrap()),

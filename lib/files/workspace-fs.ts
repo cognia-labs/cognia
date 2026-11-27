@@ -9,6 +9,10 @@
 // Reads (list/stat/read) are ungated. Writes (create/delete/rename/copy/write)
 // require the remote-control capability when issued from a paired device.
 
+import { encodeBase64 } from "@cognia/plugin-contract/lib/share/encoding"
+import { sha256 } from "@noble/hashes/sha2.js"
+import { bytesToHex } from "@noble/hashes/utils.js"
+
 import { transport } from "@/lib/tauri"
 import type { Transport } from "@/lib/tauri/transport-types"
 import { parseInvokeError } from "@/lib/tauri/command-error"
@@ -308,6 +312,75 @@ export async function readWorkspaceFileChunk(
     offset,
     length,
   })
+}
+
+/** An open, verified upload into a workspace (`fs_workspace_file_upload_open`). */
+export interface WorkspaceFileUploadHandle {
+  handleId: string
+  path: string
+  expectedSize: number
+  /** The largest slice one `fs_workspace_file_upload_write_chunk` takes. */
+  chunkBytes: number
+}
+
+export interface WorkspaceFileUploadOptions {
+  expectedSize: number
+  /** Lowercase hex SHA-256 the whole file must have to be published. */
+  expectedSha256: string
+  /** Land at a name the Host treats as sensitive (`.env`, `*.key`). */
+  allowSensitive?: boolean
+  /** Publish over an existing regular file instead of refusing it. */
+  replace?: boolean
+}
+
+/**
+ * Open a verified, chunked upload into `root`: slices go to a temp file in
+ * order ({@link writeWorkspaceFileUploadChunk}), and
+ * {@link commitWorkspaceFileUpload} renames it to `relPath` only if the
+ * length and SHA-256 match. Nothing appears at `relPath` before then, so a
+ * failed or aborted upload leaves no partial file. The same path checks as
+ * {@link writeWorkspaceFile}; an existing file is refused unless `replace`.
+ */
+export async function openWorkspaceFileUpload(
+  root: string,
+  relPath: string,
+  options: WorkspaceFileUploadOptions
+): Promise<WorkspaceFileUploadHandle> {
+  return transport.call<WorkspaceFileUploadHandle>("fs_workspace_file_upload_open", {
+    root,
+    relPath,
+    expectedSize: options.expectedSize,
+    expectedHash: options.expectedSha256,
+    ...(options.allowSensitive !== undefined ? { allowSensitive: options.allowSensitive } : {}),
+    ...(options.replace !== undefined ? { replace: options.replace } : {}),
+  })
+}
+
+/**
+ * Append one slice (at most the handle's `chunkBytes`) at `offset`, which must
+ * equal what the Host already holds. Resolves to the next offset.
+ */
+export async function writeWorkspaceFileUploadChunk(
+  handleId: string,
+  offset: number,
+  bytes: Uint8Array
+): Promise<number> {
+  return transport.call<number>("fs_workspace_file_upload_write_chunk", {
+    handleId,
+    offset,
+    dataBase64: encodeBase64(bytes),
+    chunkHash: bytesToHex(sha256(bytes)),
+  })
+}
+
+/** Publish the upload; resolves to the verified SHA-256. */
+export async function commitWorkspaceFileUpload(handleId: string): Promise<string> {
+  return transport.call<string>("fs_workspace_file_upload_commit", { handleId })
+}
+
+/** Drop the upload and its temp file. */
+export async function abortWorkspaceFileUpload(handleId: string): Promise<void> {
+  await transport.call<null>("fs_workspace_file_upload_abort", { handleId })
 }
 
 /** Write a text file relative to `root`, creating parent directories. */
