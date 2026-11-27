@@ -4,7 +4,8 @@ import type {
   ThreadHandoffTicket,
 } from "@cognia/agent-config-types/thread-handoff"
 
-import { receiveThreadHandoffAttachments } from "./attachments"
+import { localThreadHandoffAttachmentRefs, receiveThreadHandoffAttachments } from "./attachments"
+import { withLocalFileRefs } from "@/lib/db/message-media-versions"
 import { transport } from "@/lib/tauri/transport-instance"
 import {
   importHandoffSession,
@@ -65,8 +66,12 @@ async function importCanonicalSession(
   envelope: CanonicalSession,
   sessionId: string,
   handoffLock: import("@cognia/agent-config-types").ChatSession["handoffLock"],
-  continuation: ThreadHandoffTicket["continuation"]
+  ticket: ThreadHandoffTicket
 ): Promise<void> {
+  const { continuation } = ticket
+  // File parts point at the bytes the receive verified, which may sit under a
+  // version key rather than the source's key (ADR-0262 S2, audit F03).
+  const attachmentRefs = await localThreadHandoffAttachmentRefs(ticket)
   // The marker is written by the import itself, not patched on afterwards:
   // a retry (the first accept crashed between the import and the ticket
   // transaction) must recognise its own row as a prior handoff, or the
@@ -74,7 +79,12 @@ async function importCanonicalSession(
   const imported = await importHandoffSession({
     sessionId,
     title: envelope.header.title,
-    messages: envelope.turns.map(canonicalTurnToHandoffMessage),
+    messages: envelope.turns.map((turn) => {
+      const message = canonicalTurnToHandoffMessage(turn)
+      return message.parts
+        ? { ...message, parts: withLocalFileRefs(message.parts, attachmentRefs) }
+        : message
+    }),
     historicalState: envelope,
     // Preflight validates these target capabilities. Source machine paths and
     // permission modes must not become target execution authority.
@@ -120,7 +130,7 @@ export async function completeInboundThreadHandoff(
               targetSessionId: sessionId,
               at: now,
             },
-            prepared.ticket.continuation
+            prepared.ticket
           )),
     }
   )

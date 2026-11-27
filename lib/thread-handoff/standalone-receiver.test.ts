@@ -1,10 +1,16 @@
 /** @jest-environment jsdom */
 import "fake-indexeddb/auto"
 import { getDb } from "@/lib/db/schema"
+import { computeSequenceDigest } from "@cognia/agent-config-types/canonical-session"
 import { buildThreadHandoffOffer } from "./orchestrator"
 import { resumeAcceptedThreadHandoff } from "./standalone-receiver"
 import type { ThreadHandoffOfferFrame } from "./orchestrator"
 const mockCall = jest.fn()
+const mockLocalAttachmentRefs = jest.fn()
+jest.mock("./attachments", () => ({
+  ...jest.requireActual("./attachments"),
+  localThreadHandoffAttachmentRefs: (...args: unknown[]) => mockLocalAttachmentRefs(...args),
+}))
 const mockIssueLease = jest.fn().mockResolvedValue({ token: "lease" })
 jest.mock("@/lib/platform/detect", () => ({
   ...jest.requireActual("@/lib/platform/detect"),
@@ -72,6 +78,9 @@ describe("standalone thread handoff receiver", () => {
 
 describe("standalone receiver continuation and recovery", () => {
   beforeEach(async () => {
+    mockLocalAttachmentRefs
+      .mockReset()
+      .mockImplementation(jest.requireActual("./attachments").localThreadHandoffAttachmentRefs)
     await getDb().threadHandoffTickets.clear()
     await getDb().sessions.clear()
     await getDb().messages.clear()
@@ -199,5 +208,123 @@ describe("standalone receiver continuation and recovery", () => {
     await expect(resumeAcceptedThreadHandoff({ ...accepted, state: "aborted" })).rejects.toThrow(
       "thread_handoff_target_not_accepted"
     )
+  })
+
+  describe("attachment media (ADR-0262 S2, audit F03)", () => {
+    const sourceRef = "cognia-media:" + "a".repeat(64)
+    const versionRef = "cognia-media:" + "b".repeat(64)
+
+    async function preparedWithAttachment(ticketId: string) {
+      const offer = await buildThreadHandoffOffer(
+        { id: "source", title: "Thread", createdAt: 1, updatedAt: 1 },
+        { kind: "mobile", hostRef: "phone-1" },
+        100,
+        {
+          ticketId,
+          deployments: [],
+          messages: [{ id: "a", role: "user", parts: [{ type: "text", text: "See image" }] }],
+        }
+      )
+      const turns = offer.envelope.turns.map((turn) => ({
+        ...turn,
+        parts: [
+          {
+            type: "file" as const,
+            uri: sourceRef,
+            name: "image.png",
+            mediaType: "image/png",
+            digest: "d".repeat(64),
+            size: 3,
+          },
+        ],
+      }))
+      const sequenceDigest = computeSequenceDigest(turns)
+      const incoming: ThreadHandoffOfferFrame = {
+        ...offer,
+        envelope: {
+          ...offer.envelope,
+          header: { ...offer.envelope.header, sequenceDigest },
+          turns,
+        },
+        ticket: {
+          ...offer.ticket,
+          role: "target",
+          continuation: { ...offer.ticket.continuation, sequenceDigest },
+          attachments: [
+            {
+              attachmentId: sourceRef,
+              ref: sourceRef,
+              filename: "image.png",
+              mediaType: "image/png",
+              byteLength: 3,
+              digest: "d".repeat(64),
+              carriage: "by-ref",
+            },
+          ],
+        },
+      }
+      const prepared = await prepareInboundThreadHandoff(incoming, "phone-1", {
+        now: () => 150,
+        environment: async () => ({
+          capabilities: ["thread-handoff-v1", "thread-handoff-structured-v1"],
+          hostOperations: [],
+          providerRefs: [],
+          models: [],
+          credentialProfileRefs: [],
+          workspaceRefs: [],
+          attachmentRefs: [sourceRef],
+          protocolVersion: 1,
+          nativeRuntimeAvailable: false,
+        }),
+      })
+      expect(prepared?.preflight.ok).toBe(true)
+      return prepared!
+    }
+
+    const commitSource = jest.fn(async (ticketId: string, proof: { sequenceDigest: string }) => ({
+      proof: {
+        ticketId,
+        state: "committed" as const,
+        sourceHostRef: (await getDb().threadHandoffTickets.get([ticketId, "target"]))!.source
+          .hostRef,
+        sourceSessionId: "source",
+        sequenceDigest: proof.sequenceDigest,
+      },
+    }))
+    const issueLease = jest.fn().mockResolvedValue({ token: "lease" })
+
+    it("imports file parts pointing at the local copy the receive verified", async () => {
+      const prepared = await preparedWithAttachment("media")
+      mockLocalAttachmentRefs.mockResolvedValueOnce(new Map([[sourceRef, versionRef]]))
+      await expect(
+        completeInboundThreadHandoff(prepared, {
+          now: () => 200,
+          issueLease,
+          commitSource: commitSource as never,
+        })
+      ).resolves.toMatchObject({ state: "committed" })
+      expect(mockLocalAttachmentRefs).toHaveBeenCalledWith(
+        expect.objectContaining({ ticketId: "media" })
+      )
+      expect((await getDb().messages.get("handoff-media:a"))?.parts).toEqual(
+        expect.arrayContaining([expect.objectContaining({ type: "file", url: versionRef })])
+      )
+    })
+
+    it("does not import when an attachment has no verified local copy", async () => {
+      const prepared = await preparedWithAttachment("unverified")
+      mockLocalAttachmentRefs.mockRejectedValueOnce(
+        new Error("thread_handoff_attachment_unresolvable")
+      )
+      await expect(
+        completeInboundThreadHandoff(prepared, {
+          now: () => 200,
+          issueLease,
+          commitSource: commitSource as never,
+        })
+      ).rejects.toThrow("thread_handoff_attachment_unresolvable")
+      expect(await getDb().sessions.get("handoff-unverified")).toBeUndefined()
+      expect(await getDb().messages.get("handoff-unverified:a")).toBeUndefined()
+    })
   })
 })

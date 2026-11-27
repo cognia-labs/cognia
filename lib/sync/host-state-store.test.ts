@@ -9,6 +9,13 @@ jest.mock("@/lib/chat/transcript/revision-events", () => ({
 }))
 
 const archiveScratchMock = jest.fn()
+// fake-indexeddb under jsdom does not keep Blobs, so media matching is pinned
+// in `lib/db/message-media-versions.test.ts`; here only its use is checked.
+const mockResolveCanonicalRefs = jest.fn()
+jest.mock("@/lib/db/message-media-versions", () => ({
+  ...jest.requireActual("@/lib/db/message-media-versions"),
+  resolveCanonicalRefs: (...args: unknown[]) => mockResolveCanonicalRefs(...args),
+}))
 jest.mock("@/lib/task-workspace/managed-workspace", () => ({
   archiveSessionScratchWorkspace: (session: unknown) => archiveScratchMock(session),
 }))
@@ -46,6 +53,7 @@ import {
   validateHostStateBusinessAction,
 } from "./host-state-store"
 import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
+import { mediaRef } from "@/lib/db/message-media"
 import { getExecutionBroker } from "@/lib/execution/broker"
 
 const scope = { accountId: "acct-host-state", targetId: "desktop-a", hostId: "host-opaque-a" }
@@ -76,6 +84,11 @@ async function acquireWritableLease(): Promise<Awaited<ReturnType<typeof acquire
 
 describe("HostState durable store", () => {
   beforeEach(async () => {
+    mockResolveCanonicalRefs
+      .mockReset()
+      .mockImplementation(
+        jest.requireActual("@/lib/db/message-media-versions").resolveCanonicalRefs
+      )
     jest.mocked(invalidateTranscriptRuntime).mockReset().mockResolvedValue(undefined)
     archiveScratchMock.mockReset().mockResolvedValue(undefined)
     activateAccountDatabase(scope.accountId, scope.targetId)
@@ -283,6 +296,141 @@ describe("HostState durable store", () => {
       ticketId: "imported-ticket",
     })
     expect((await getDb().sessions.get("imported"))?.sdkSessionId).toBeUndefined()
+  })
+
+  describe("thread-handoff import media (ADR-0262 S2, audit F03)", () => {
+    const sourceHash = "a".repeat(64)
+    const handoffTurns = () => [
+      {
+        turnId: "turn",
+        role: "user" as const,
+        text: "See image",
+        parts: [
+          {
+            type: "file" as const,
+            uri: mediaRef(sourceHash),
+            name: "image.png",
+            mediaType: "image/png",
+          },
+        ],
+      },
+    ]
+    const putTicket = async (ticketId: string, sessionId: string, digest: string) =>
+      getDb().threadHandoffTickets.put({
+        ticketVersion: 1,
+        ticketId,
+        role: "target",
+        state: "preparing",
+        source: {
+          hostRef: "source-host",
+          kind: "desktop",
+          sessionId: "source-session",
+          title: "Thread",
+          messageCount: 1,
+        },
+        target: { hostRef: "target", kind: "cloud", sessionId },
+        transport: "remote-host",
+        project: {},
+        requirements: {
+          capabilities: [],
+          hostOperations: [],
+          providerRefs: [],
+          models: [],
+          credentialProfileRefs: [],
+        },
+        continuation: {
+          sourceRuntime: "cognia",
+          fidelity: "contextual",
+          sequenceDigest: computeSequenceDigest(handoffTurns()),
+        },
+        attachments: [
+          {
+            attachmentId: mediaRef(sourceHash),
+            ref: "cognia-upload:staged",
+            filename: "image.png",
+            mediaType: "image/png",
+            byteLength: 3,
+            digest,
+            carriage: "by-ref",
+          },
+        ],
+        pendingApprovals: [],
+        history: [{ state: "preparing", at: 1 }],
+        createdAt: 1,
+        updatedAt: 1,
+        expiresAt: 1000,
+      })
+    const importAction = (ticketId: string, sessionId: string) =>
+      draftAction({
+        actionId: `thread-handoff:${ticketId}:import`,
+        channel: sessionStateChannel(scope.targetId, sessionId),
+        sessionId,
+        action: {
+          kind: "session.import",
+          envelope: {
+            header: {
+              canonicalVersion: 1,
+              canonicalSessionId: `canonical-${ticketId}`,
+              sourceRuntime: "cognia",
+              importFidelity: "structured",
+              createdAt: new Date(0).toISOString(),
+              updatedAt: new Date(0).toISOString(),
+              turnCount: 1,
+              sequenceDigest: computeSequenceDigest(handoffTurns()),
+            },
+            turns: handoffTurns(),
+          },
+        },
+      })
+    const versionRef = mediaRef("b".repeat(64))
+
+    it("points imported file parts at the local copy the handoff verified", async () => {
+      await acquireWritableLease()
+      await putTicket("versioned", "imported-versioned", "d".repeat(64))
+      mockResolveCanonicalRefs.mockResolvedValueOnce(new Map([[mediaRef(sourceHash), versionRef]]))
+      await commitHostStateAction({
+        action: importAction("versioned", "imported-versioned"),
+        now: 1,
+      })
+      expect(mockResolveCanonicalRefs).toHaveBeenCalledWith([
+        expect.objectContaining({ attachmentId: mediaRef(sourceHash), digest: "d".repeat(64) }),
+      ])
+      const message = await getDb().messages.get("imported-versioned:turn")
+      expect(message?.parts).toEqual(
+        expect.arrayContaining([expect.objectContaining({ type: "file", url: versionRef })])
+      )
+      expect(
+        await getDb().messageMediaRefs.get(["imported-versioned:turn", "b".repeat(64)])
+      ).toMatchObject({ sessionId: "imported-versioned" })
+      expect(
+        await getDb().messageMediaRefs.get(["imported-versioned:turn", sourceHash])
+      ).toBeUndefined()
+    })
+
+    it("refuses the import when an attachment has no verified local copy", async () => {
+      await acquireWritableLease()
+      await putTicket("unverified", "imported-unverified", "d".repeat(64))
+      mockResolveCanonicalRefs.mockResolvedValueOnce(null)
+      await expect(
+        commitHostStateAction({ action: importAction("unverified", "imported-unverified"), now: 1 })
+      ).rejects.toMatchObject({ code: "host_state_attachment_unresolvable" })
+      expect(await getDb().sessions.get("imported-unverified")).toBeUndefined()
+      expect(await getDb().messages.get("imported-unverified:turn")).toBeUndefined()
+    })
+
+    it("does not resolve media for an import that is not a handoff", async () => {
+      await acquireWritableLease()
+      await commitHostStateAction({
+        action: { ...importAction("plain", "imported-plain"), actionId: "plain-import" },
+        now: 1,
+      })
+      expect(mockResolveCanonicalRefs).not.toHaveBeenCalled()
+      expect((await getDb().messages.get("imported-plain:turn"))?.parts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ type: "file", url: mediaRef(sourceHash) }),
+        ])
+      )
+    })
   })
 
   it("commits state and the semantic receipt in one ordered transaction", async () => {

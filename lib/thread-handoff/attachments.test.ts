@@ -13,8 +13,10 @@ import { sha256Bytes } from "@/lib/utils/hash"
 import { mediaRef, putMessageMedia, type MessageMediaRow } from "@/lib/db/message-media"
 import type { CanonicalTurn } from "@cognia/agent-config-types/canonical-session"
 import type { ThreadHandoffTicket } from "@cognia/agent-config-types/thread-handoff"
+import { canonicalVersionHash } from "@/lib/db/message-media-versions"
 import {
   buildThreadHandoffAttachments,
+  localThreadHandoffAttachmentRefs,
   receiveThreadHandoffAttachments,
   verifiedThreadHandoffAttachmentRefs,
   stageRemoteThreadHandoffAttachments,
@@ -24,9 +26,17 @@ const mockMedia = new Map<string, MessageMediaRow>()
 jest.mock("@/lib/db/message-media", () => ({
   ...jest.requireActual("@/lib/db/message-media"),
   getMessageMedia: async (key: string) => mockMedia.get(key.replace("cognia-media:", "")),
+  // Like the real store: a stored canonical is never replaced; only a
+  // thumbnail-only row is filled.
   putMessageMedia: async (row: MessageMediaRow) => {
-    mockMedia.set(row.hash, row)
+    const existing = mockMedia.get(row.hash)
+    if (!existing || (existing.canonicalAvailable === false && row.canonicalAvailable !== false)) {
+      mockMedia.set(row.hash, row)
+    }
     return `cognia-media:${row.hash}`
+  },
+  deleteMessageMedia: async (key: string) => {
+    mockMedia.delete(key.replace("cognia-media:", ""))
   },
 }))
 
@@ -333,4 +343,120 @@ it("promotes verified remote staging bytes to permanent canonical media and reje
   expect(await verifiedThreadHandoffAttachmentRefs(ticket(staged))).toEqual([
     "cognia-upload:uploaded",
   ])
+})
+
+describe("same media key, different canonical bytes (ADR-0262 S2, audit F03)", () => {
+  // The target already keeps its own canonical under the source's key: same
+  // original, a different per-device downscale (or a damaged row).
+  const targetCanonical = new Uint8Array([7, 7, 7])
+  const storeTargetCanonical = () =>
+    putMessageMedia({
+      hash,
+      blob: new Blob([targetCanonical], { type: "image/png" }),
+      mediaType: "image/png",
+      byteSize: 3,
+      width: 1,
+      height: 1,
+      createdAt: 1,
+      lastUsedAt: 1,
+    })
+  const manifestEntry = async () => ({
+    attachmentId: ref,
+    filename: "image.png",
+    mediaType: "image/png",
+    byteLength: 3,
+    digest: await sha256Bytes(bytes),
+    carriage: "by-ref" as const,
+  })
+  const stageUpload = (sessionId: string, staged: Uint8Array = bytes) =>
+    getDb().sessionAttachmentUploads.put({
+      uploadId: "uploaded",
+      sessionId,
+      deviceId: "source-device",
+      name: "image.png",
+      mediaType: "image/png",
+      size: 3,
+      hash: hash,
+      receivedBytes: 3,
+      bytes: staged,
+      status: "committed",
+      createdAt: 1,
+      updatedAt: 1,
+      expiresAt: Date.now() + 1000,
+    })
+  const storedBytes = async (key: string) => [
+    ...new Uint8Array(await mockMedia.get(key)!.blob.arrayBuffer()),
+  ]
+
+  it("verifies staged bytes past a mismatching row and stores them under the version key", async () => {
+    await storeTargetCanonical()
+    const entry = await manifestEntry()
+    const staged = [{ ...entry, ref: "cognia-upload:uploaded" }]
+    await stageUpload(`thread-handoff:ticket:${entry.digest}`)
+    expect(await verifiedThreadHandoffAttachmentRefs(ticket(staged))).toEqual([
+      "cognia-upload:uploaded",
+    ])
+    const versionHash = await canonicalVersionHash(entry.digest)
+    // The session that used the source key keeps its own bytes.
+    expect(await storedBytes(hash)).toEqual([7, 7, 7])
+    expect(await storedBytes(versionHash)).toEqual([1, 2, 3])
+    expect(await localThreadHandoffAttachmentRefs(ticket(staged))).toEqual(
+      new Map([[ref, mediaRef(versionHash)]])
+    )
+    // Staging is single-use; the placed copy keeps the attachment verified.
+    await getDb().sessionAttachmentUploads.clear()
+    expect(await verifiedThreadHandoffAttachmentRefs(ticket(staged))).toEqual([
+      "cognia-upload:uploaded",
+    ])
+  })
+
+  it("does not verify damaged staging bytes and leaves the stored rows untouched", async () => {
+    await storeTargetCanonical()
+    const entry = await manifestEntry()
+    const staged = [{ ...entry, ref: "cognia-upload:uploaded" }]
+    await stageUpload("target", new Uint8Array([1, 2, 4]))
+    expect(await verifiedThreadHandoffAttachmentRefs(ticket(staged))).toEqual([])
+    expect([...mockMedia.keys()]).toEqual([hash])
+    await expect(localThreadHandoffAttachmentRefs(ticket(staged))).rejects.toThrow(
+      "thread_handoff_attachment_unresolvable"
+    )
+  })
+
+  it("receives into the version key, and a restarted receive fetches nothing again", async () => {
+    await storeTargetCanonical()
+    const manifest = [{ ...(await manifestEntry()), ref }]
+    const readBinary = jest.fn().mockResolvedValue({ bytes, mediaType: "image/png" })
+    const transport = { readBinary, call: jest.fn(), subscribe: () => () => {} }
+    await receiveThreadHandoffAttachments(ticket(manifest), transport)
+    await receiveThreadHandoffAttachments(ticket(manifest), transport)
+    expect(readBinary).toHaveBeenCalledTimes(1)
+    const versionHash = await canonicalVersionHash(manifest[0].digest)
+    expect(await storedBytes(hash)).toEqual([7, 7, 7])
+    expect(await storedBytes(versionHash)).toEqual([1, 2, 3])
+    expect(await localThreadHandoffAttachmentRefs(ticket(manifest))).toEqual(
+      new Map([[ref, mediaRef(versionHash)]])
+    )
+  })
+
+  it("replaces a damaged version row on retry instead of trusting it", async () => {
+    await storeTargetCanonical()
+    const manifest = [{ ...(await manifestEntry()), ref }]
+    const versionHash = await canonicalVersionHash(manifest[0].digest)
+    await putMessageMedia({
+      hash: versionHash,
+      blob: new Blob([new Uint8Array([0, 0, 0])], { type: "image/png" }),
+      mediaType: "image/png",
+      byteSize: 3,
+      width: 0,
+      height: 0,
+      createdAt: 1,
+      lastUsedAt: 1,
+    })
+    await receiveThreadHandoffAttachments(ticket(manifest), {
+      readBinary: jest.fn().mockResolvedValue({ bytes, mediaType: "image/png" }),
+      call: jest.fn(),
+      subscribe: () => () => {},
+    })
+    expect(await storedBytes(versionHash)).toEqual([1, 2, 3])
+  })
 })

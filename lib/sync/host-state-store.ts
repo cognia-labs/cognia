@@ -3,6 +3,7 @@ import Dexie from "dexie"
 import { loggers } from "@cognia/logging"
 import { archiveSessionScratchWorkspace } from "@/lib/task-workspace/managed-workspace"
 import { messageMediaRefRows } from "@/lib/db/message-media-refs"
+import { resolveCanonicalRefs, withLocalFileRefs } from "@/lib/db/message-media-versions"
 import { canonicalTurnToHandoffMessage } from "@/lib/chat/import-handoff-session"
 import {
   canonicalHostStateJson,
@@ -181,6 +182,7 @@ export type HostStateStoreErrorCode =
   | "host_state_folder_not_found"
   | "host_state_session_move_refused"
   | "host_state_action_conflict"
+  | "host_state_attachment_unresolvable"
   | "stale_host_generation"
 
 export class HostStateStoreError extends Error {
@@ -520,6 +522,7 @@ export async function commitHostStateAction(
   assertActionChannel(input.action)
   const db = getDb()
   const now = input.now ?? Date.now()
+  const handoffMediaRefs = await threadHandoffImportMediaRefs(input.action)
   const result = await db.transaction(
     "rw",
     [
@@ -677,7 +680,16 @@ export async function commitHostStateAction(
         db.hostStateMeta.put(nextMeta),
         ...(input.rejection || conflict
           ? []
-          : [persistBusinessProjection(db, input.action, event, now, input.sessionSeed)]),
+          : [
+              persistBusinessProjection(
+                db,
+                input.action,
+                event,
+                now,
+                input.sessionSeed,
+                handoffMediaRefs
+              ),
+            ]),
       ])
       return {
         event,
@@ -1252,12 +1264,40 @@ async function persistFolderProjection(action: HostStateAction, now: number): Pr
   }
 }
 
+/** The ticket id of a `thread-handoff:<ticketId>:import` action, or null for any other action. */
+function threadHandoffImportTicketId(action: HostStateAction): string | null {
+  if (action.action.kind !== "session.import") return null
+  if (!action.actionId.startsWith("thread-handoff:") || !action.actionId.endsWith(":import")) {
+    return null
+  }
+  return action.actionId.slice("thread-handoff:".length, -":import".length)
+}
+
+/**
+ * For a thread-handoff import, the local ref each attachment's file parts must
+ * point at (ADR-0262 S2, audit F03): the verified copy may sit under a version
+ * key rather than the source's key. `undefined` for any other action, `null`
+ * when an attachment has no verified local copy (the projection then refuses
+ * the import). Resolved before the ledger transaction, because matching reads
+ * and hashes media, which a Dexie transaction cannot wait on.
+ */
+async function threadHandoffImportMediaRefs(
+  action: HostStateAction
+): Promise<ReadonlyMap<string, string> | null | undefined> {
+  const ticketId = threadHandoffImportTicketId(action)
+  if (!ticketId) return undefined
+  const ticket = await getDb().threadHandoffTickets.get([ticketId, "target"])
+  if (!ticket) return undefined
+  return resolveCanonicalRefs(ticket.attachments)
+}
+
 async function persistBusinessProjection(
   db: ReturnType<typeof getDb>,
   action: HostStateAction,
   event: HostStateAppliedAction,
   now: number,
-  sessionSeed?: HostStateSessionSeed
+  sessionSeed?: HostStateSessionSeed,
+  handoffMediaRefs?: ReadonlyMap<string, string> | null
 ): Promise<void> {
   if (event.outcome !== "applied") return
   if (hostStateIntentTargetsSessionIndex(action.action.kind)) {
@@ -1303,28 +1343,29 @@ async function persistBusinessProjection(
       }
       const canonical = action.action.envelope as CanonicalSession
       const title = canonical.header.title?.trim() || "Imported conversation"
-      const messages: StoredMessage[] = canonical.turns.map((turn, index) => ({
-        id: `${action.sessionId}:${turn.turnId}`,
-        sessionId: action.sessionId!,
-        role: turn.role,
-        parts: canonicalTurnToHandoffMessage(turn).parts!,
-        metadata: canonicalTurnToHandoffMessage(turn).metadata as
-          Record<string, unknown> | undefined,
-        createdAt: now + index,
-      }))
+      const messages: StoredMessage[] = canonical.turns.map((turn, index) => {
+        const message = canonicalTurnToHandoffMessage(turn)
+        return {
+          id: `${action.sessionId}:${turn.turnId}`,
+          sessionId: action.sessionId!,
+          role: turn.role,
+          parts: handoffMediaRefs
+            ? withLocalFileRefs(message.parts!, handoffMediaRefs)
+            : message.parts!,
+          metadata: message.metadata as Record<string, unknown> | undefined,
+          createdAt: now + index,
+        }
+      })
       const seedTranscript = canonical.turns
         .map(
           (turn) =>
             `${turn.role === "assistant" ? "Assistant" : turn.role === "user" ? "User" : "System"}: ${turn.text}`
         )
         .join("\n\n")
-      const handoff =
-        action.actionId.startsWith("thread-handoff:") && action.actionId.endsWith(":import")
-          ? await db.threadHandoffTickets.get([
-              action.actionId.slice("thread-handoff:".length, -":import".length),
-              "target",
-            ])
-          : undefined
+      const handoffTicketId = threadHandoffImportTicketId(action)
+      const handoff = handoffTicketId
+        ? await db.threadHandoffTickets.get([handoffTicketId, "target"])
+        : undefined
       if (
         handoff &&
         (handoff.target.sessionId !== action.sessionId ||
@@ -1332,6 +1373,11 @@ async function persistBusinessProjection(
           handoff.state !== "preparing")
       ) {
         throw new HostStateStoreError("host_state_invalid_action")
+      }
+      // Every file part must point at bytes the handoff verified. A ticket
+      // that appeared after the refs were resolved has none resolved yet.
+      if (handoff && handoff.attachments.length > 0 && !handoffMediaRefs) {
+        throw new HostStateStoreError("host_state_attachment_unresolvable")
       }
       await db.sessions.add({
         id: action.sessionId,

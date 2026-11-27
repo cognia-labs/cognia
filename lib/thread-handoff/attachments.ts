@@ -6,6 +6,12 @@ import type {
 import { readBlobAsArrayBuffer } from "@cognia/ocr/blob-utils"
 import { sha256Bytes } from "@/lib/utils/hash"
 import { getMessageMedia, parseMediaRef, putMessageMedia } from "@/lib/db/message-media"
+import {
+  findCanonicalVersion,
+  placeCanonicalVersion,
+  resolveCanonicalRefs,
+  type CanonicalExpectation,
+} from "@/lib/db/message-media-versions"
 import { resolveAttachmentRef } from "@/lib/db/session-attachment-uploads"
 import { getDb } from "@/lib/db/schema"
 import { uploadSessionAttachment } from "@/lib/companion/attachment-upload-client"
@@ -93,44 +99,67 @@ function handoffAttachmentScope(
   return `thread-handoff:${ticket.ticketId}:${attachment.digest}`
 }
 
+function expectationOf(attachment: ThreadHandoffAttachment): CanonicalExpectation {
+  return {
+    mediaType: attachment.mediaType,
+    byteLength: attachment.byteLength,
+    digest: attachment.digest,
+  }
+}
+
+/**
+ * The local media hash that stands for `attachment`, placing a verified copy
+ * of its staged bytes when nothing local matches yet; null when no candidate
+ * verifies. Every candidate is tried in turn (the source's key, the version
+ * key, the staged upload in the target's scope, then in the ticket's staging
+ * scope): one that exists but does not match never hides the next.
+ */
+async function resolveThreadHandoffAttachment(
+  ticket: ThreadHandoffTicket,
+  attachment: ThreadHandoffAttachment
+): Promise<string | null> {
+  const expected = expectationOf(attachment)
+  const sourceHash = parseMediaRef(attachment.attachmentId)
+  const local = await findCanonicalVersion(sourceHash, expected)
+  if (local) return local
+  if (!attachment.ref || attachment.ref === attachment.attachmentId) return null
+  const scopes = parseMediaRef(attachment.ref)
+    ? [ticket.source.sessionId]
+    : [
+        ticket.target.sessionId ?? ticket.source.sessionId,
+        handoffAttachmentScope(ticket, attachment),
+      ]
+  for (const scope of scopes) {
+    const data = await readAttachment(attachment.ref, scope)
+    if (!data) continue
+    const placed = await placeCanonicalVersion(sourceHash, data.bytes, data.mediaType, expected)
+    if (placed) return placed
+  }
+  return null
+}
+
 export async function verifiedThreadHandoffAttachmentRefs(
   ticket: ThreadHandoffTicket
 ): Promise<string[]> {
   const verified: string[] = []
   for (const attachment of ticket.attachments) {
     if (!attachment.ref) continue
-    const data =
-      (await readAttachment(
-        attachment.attachmentId,
-        ticket.target.sessionId ?? ticket.source.sessionId
-      )) ??
-      (await readAttachment(attachment.ref, ticket.target.sessionId ?? ticket.source.sessionId)) ??
-      (await readAttachment(attachment.ref, handoffAttachmentScope(ticket, attachment)))
-    if (
-      data &&
-      data.bytes.byteLength === attachment.byteLength &&
-      data.mediaType === attachment.mediaType &&
-      (await sha256Bytes(data.bytes)) === attachment.digest
-    ) {
-      const hash = parseMediaRef(attachment.attachmentId)
-      if (hash && attachment.ref !== attachment.attachmentId) {
-        const now = Date.now()
-        await putMessageMedia({
-          hash,
-          mediaType: data.mediaType,
-          blob: new Blob([data.bytes as BlobPart], { type: data.mediaType }),
-          byteSize: data.bytes.byteLength,
-          width: 0,
-          height: 0,
-          canonicalAvailable: true,
-          createdAt: now,
-          lastUsedAt: now,
-        })
-      }
-      verified.push(attachment.ref)
-    }
+    if (await resolveThreadHandoffAttachment(ticket, attachment)) verified.push(attachment.ref)
   }
   return verified
+}
+
+/**
+ * The local ref each attachment's imported file parts must point at, keyed by
+ * `attachmentId`. Throws when an attachment has no verified local copy: the
+ * import would otherwise reference bytes the handoff never checked.
+ */
+export async function localThreadHandoffAttachmentRefs(
+  ticket: ThreadHandoffTicket
+): Promise<Map<string, string>> {
+  const refs = await resolveCanonicalRefs(ticket.attachments)
+  if (!refs) throw new Error("thread_handoff_attachment_unresolvable")
+  return refs
 }
 
 /** The existing authenticated, session-scoped binary transport carries canonical media. */
@@ -138,9 +167,8 @@ export async function receiveThreadHandoffAttachments(
   ticket: ThreadHandoffTicket,
   transport: Transport
 ): Promise<void> {
-  const existing = new Set(await verifiedThreadHandoffAttachmentRefs(ticket))
   for (const attachment of ticket.attachments) {
-    if (attachment.ref && existing.has(attachment.ref)) continue
+    if (await resolveThreadHandoffAttachment(ticket, attachment)) continue
     const hash = parseMediaRef(attachment.ref)
     if (!hash || !transport.readBinary) throw new Error("thread_handoff_attachment_unresolvable")
     const data = await transport.readBinary({
@@ -149,24 +177,13 @@ export async function receiveThreadHandoffAttachments(
       hash,
       variant: "canonical",
     })
-    if (
-      data.bytes.byteLength !== attachment.byteLength ||
-      data.mediaType !== attachment.mediaType ||
-      (await sha256Bytes(data.bytes)) !== attachment.digest
+    const placed = await placeCanonicalVersion(
+      parseMediaRef(attachment.attachmentId),
+      data.bytes,
+      data.mediaType,
+      expectationOf(attachment)
     )
-      throw new Error("thread_handoff_attachment_integrity_failed")
-    const now = Date.now()
-    await putMessageMedia({
-      hash,
-      mediaType: data.mediaType,
-      blob: new Blob([data.bytes as BlobPart], { type: data.mediaType }),
-      byteSize: data.bytes.byteLength,
-      width: 0,
-      height: 0,
-      canonicalAvailable: true,
-      createdAt: now,
-      lastUsedAt: now,
-    })
+    if (!placed) throw new Error("thread_handoff_attachment_integrity_failed")
   }
 }
 
