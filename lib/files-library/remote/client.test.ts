@@ -7,6 +7,7 @@ import {
   newFilesIntentKey,
 } from "./client"
 import { entryToRemote, FILES_REMOTE_MAX_BYTES } from "./types"
+import { sha256Bytes } from "@/lib/utils/hash"
 
 const SHA = "a".repeat(64)
 
@@ -364,6 +365,75 @@ describe("readWorkspaceFile (ADR-0223 §8)", () => {
     await expect(
       createFilesRemoteClient({ call: noVersion.call as never }).readWorkspaceFile(file, 60)
     ).rejects.toMatchObject({ code: "files_remote_invalid_answer" })
+  })
+
+  describe("against the digest the host named (ADR-0262 S2, audit F01/F02)", () => {
+    const digestOf = async (bytes: number[]) => `sha256:${await sha256Bytes(new Uint8Array(bytes))}`
+
+    it("accepts what matches, multibyte text included", async () => {
+      const text = [...new TextEncoder().encode("é中!")]
+      const version = await digestOf(text)
+      const t = transport({
+        files_library_read_chunk: [
+          slice(text.slice(0, 3), text.length, false, version),
+          slice(text.slice(3), text.length, true, version),
+        ],
+      })
+      await expect(
+        createFilesRemoteClient({ call: t.call as never }).readDocumentBytes!(
+          { ...file, key: "artifact:a1", kind: "artifact", byteSize: undefined },
+          60
+        )
+      ).resolves.toEqual(new Uint8Array(text))
+    })
+
+    it("accepts an empty file whose digest is the empty digest", async () => {
+      const t = transport({ files_library_read_chunk: [slice([], 0, true, await digestOf([]))] })
+      await expect(
+        createFilesRemoteClient({ call: t.call as never }).readWorkspaceFile(file, 60)
+      ).resolves.toEqual(new Uint8Array())
+    })
+
+    it("reads again once when what arrived does not match, then accepts a matching read", async () => {
+      const version = await digestOf([1, 2, 3, 4])
+      const t = transport({
+        files_library_read_chunk: [
+          slice([1, 2], 4, false, version),
+          slice([9, 9], 4, true, version),
+          slice([1, 2], 4, false, version),
+          slice([3, 4], 4, true, version),
+        ],
+      })
+      await expect(
+        createFilesRemoteClient({ call: t.call as never }).readWorkspaceFile(file, 60)
+      ).resolves.toEqual(new Uint8Array([1, 2, 3, 4]))
+      expect(t.calls.map((c) => c.args.offset)).toEqual([0, 2, 0, 2])
+    })
+
+    it("refuses with files_remote_integrity_failed when both reads mismatch", async () => {
+      const version = await digestOf([1, 2, 3, 4])
+      const t = transport({ files_library_read_chunk: () => slice([0, 0, 0, 0], 4, true, version) })
+      await expect(
+        createFilesRemoteClient({ call: t.call as never }).readWorkspaceFile(file, 60)
+      ).rejects.toMatchObject({ code: "files_remote_integrity_failed" })
+    })
+
+    it("treats a short read under a digest as a changed read, not a match", async () => {
+      const version = await digestOf([1, 2, 3, 4])
+      const t = transport({ files_library_read_chunk: () => slice([1, 2], 4, true, version) })
+      await expect(
+        createFilesRemoteClient({ call: t.call as never }).readWorkspaceFile(file, 60)
+      ).rejects.toMatchObject({ code: "files_remote_busy" })
+    })
+
+    it("still reads from an older host whose version is not a digest", async () => {
+      const t = transport({
+        files_library_read_chunk: [slice([7, 7], 2, true, "disk:/repo:u:2:1:1:1:1:1")],
+      })
+      await expect(
+        createFilesRemoteClient({ call: t.call as never }).readWorkspaceFile(file, 60)
+      ).resolves.toEqual(new Uint8Array([7, 7]))
+    })
   })
 
   it("refuses what is over the paired ceiling, and raises the host's refusal", async () => {

@@ -57,6 +57,11 @@ export type FilesRemoteErrorCode =
   | "files_remote_text_truncated"
   /** The conversation to use the item in no longer accepts messages. */
   | "files_remote_session_unwritable"
+  /**
+   * What a paired device assembled did not match the digest the host named
+   * for the read, twice (ADR-0262 S2). Raised on the device, never sent.
+   */
+  | "files_remote_integrity_failed"
   /** One of the host's own write errors (`files.errors.*`). */
   | (string & {})
 
@@ -151,9 +156,22 @@ export interface FilesRemoteReadChunk {
   /** The byte length when the slice was read; a change between slices restarts the read. */
   size: number
   eof: boolean
-  /** Version token of the file or document when the slice was read. */
+  /**
+   * Version token of the file or document when the slice was read. A host
+   * that serves every slice of a read from one snapshot sends
+   * `sha256:<hex>` of the whole content ({@link FILES_REMOTE_DIGEST_VERSION_PREFIX}),
+   * which the device checks once it has assembled the bytes; any other token
+   * is only compared between slices.
+   */
   version: string
 }
+
+/**
+ * Prefix of a read version that is the SHA-256 of the whole content the host
+ * snapshotted (ADR-0262 S2, audit F01/F02). The token stays a plain string on
+ * the wire, so older devices keep comparing it between slices.
+ */
+export const FILES_REMOTE_DIGEST_VERSION_PREFIX = "sha256:"
 
 export interface FilesRemoteDuplicate {
   kind: "canvas" | "upload"

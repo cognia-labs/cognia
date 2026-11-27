@@ -30,7 +30,7 @@ import {
 
 import { Button } from "@/components/ui/button"
 import { useFilesOps } from "@/hooks/files-library/files-backend"
-import type { FilesActions } from "@/hooks/files-library/use-files-actions"
+import type { FilesActions, FilesZipConfirm } from "@/hooks/files-library/use-files-actions"
 import { impact } from "@/lib/capacitor/haptics"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
 import type { FilesEntry } from "@/lib/files-library/types"
@@ -44,6 +44,8 @@ export interface FilesMobileBulkBarProps {
   folders: readonly LibraryFolder[]
   trash: boolean
   actions: Pick<FilesActions, "setFavorite" | "exportZip" | "trash" | "restore">
+  /** Asks before a zip leaves out what it could not include (`useFilesZipConfirm`). */
+  confirmPartialExport: FilesZipConfirm
   onSelectAll: () => void
   onClear: () => void
   /** Leave selection mode. */
@@ -100,6 +102,7 @@ export function FilesMobileBulkBar({
   folders,
   trash,
   actions,
+  confirmPartialExport,
   onSelectAll,
   onClear,
   onDone,
@@ -207,7 +210,7 @@ export function FilesMobileBulkBar({
             label={t("mobile.dock.download")}
             icon={DownloadIcon}
             disabled={none}
-            onClick={() => void actions.exportZip(selected, folders)}
+            onClick={() => void actions.exportZip(selected, folders, confirmPartialExport)}
             testId="files-mobile-bulk-export"
           />
           <DockButton

@@ -12,6 +12,12 @@
  * The archive is assembled in memory, so its total size is capped; an export
  * above the cap fails before reading anything rather than exhausting memory
  * halfway.
+ *
+ * Export runs in two steps (ADR-0262 S2, audit F01). `collectFilesZip` reads
+ * every entry it can and names the ones it cannot (too large to move here,
+ * content gone, or a read that failed) without stopping; `packFilesZip` writes
+ * the archive. The page asks the person to confirm a narrower export between
+ * the two, so a zip that lacks some of the selection never reads as complete.
  */
 
 import { zip, type Zippable } from "fflate"
@@ -33,11 +39,29 @@ export class FilesExportError extends Error {
   }
 }
 
-export interface FilesZipResult {
-  blob: Blob
-  /** Entries left out because their content is no longer stored. */
-  missing: FilesEntry[]
+/** Why an entry is left out of an export. */
+export type FilesZipSkipReason =
+  /** Larger than this device may move in one piece; not read. */
+  | "too_large"
+  /** Its content is no longer stored. */
+  | "missing"
+  /** Reading it failed; `code` names why when the error carried one. */
+  | "unreadable"
+
+export interface FilesZipSkipped {
+  entry: FilesEntry
+  reason: FilesZipSkipReason
+  code?: string
+}
+
+/** What `collectFilesZip` read, ready for `packFilesZip`. */
+export interface FilesZipCollection {
+  /** Archive paths and their bytes. */
+  files: Zippable
+  /** How many entries were read. */
   written: number
+  /** The entries that could not be, in selection order. */
+  skipped: FilesZipSkipped[]
 }
 
 /** Media types whose bytes deflate no further. */
@@ -85,28 +109,69 @@ function throwIfZipAborted(signal?: AbortSignal): void {
   }
 }
 
-export async function buildFilesZip(
+export interface FilesZipCollectOptions extends Partial<FilesZipDependencies> {
+  /** Largest entry this device may read in one piece; larger ones are skipped unread. */
+  maxEntryBytes?: number
+}
+
+function errorCodeOf(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | null)?.code
+  return typeof code === "string" && code.length > 0 ? code : undefined
+}
+
+function isAbort(error: unknown): boolean {
+  return (error as { name?: unknown } | null)?.name === "AbortError"
+}
+
+/**
+ * Read every entry that can be read, and name the rest with why. Throws
+ * `files_export_too_large` past `FILES_ZIP_MAX_BYTES`, an abort when
+ * `signal` fires, and, when nothing could be read, the first read error (so
+ * an unreachable host says so) or else `files_export_empty`.
+ */
+export async function collectFilesZip(
   entries: readonly FilesEntry[],
   folders: readonly LibraryFolder[],
-  dependencies: Partial<FilesZipDependencies> = {}
-): Promise<FilesZipResult> {
-  throwIfZipAborted(dependencies.signal)
+  options: FilesZipCollectOptions = {}
+): Promise<FilesZipCollection> {
+  throwIfZipAborted(options.signal)
   if (entries.length === 0) throw new FilesExportError("files_export_empty")
-  const known = entries.reduce((sum, entry) => sum + (entry.byteSize ?? 0), 0)
+  const { maxEntryBytes } = options
+  const oversized = (entry: FilesEntry) =>
+    maxEntryBytes !== undefined && (entry.byteSize ?? 0) > maxEntryBytes
+  const known = entries.reduce(
+    (sum, entry) => (oversized(entry) ? sum : sum + (entry.byteSize ?? 0)),
+    0
+  )
   if (known > FILES_ZIP_MAX_BYTES) throw new FilesExportError("files_export_too_large")
-  const payloadFor = dependencies.payloadFor ?? downloadPayloadFor
+  const payloadFor = options.payloadFor ?? downloadPayloadFor
 
   const files: Zippable = {}
   const taken = new Set<string>()
-  const missing: FilesEntry[] = []
+  const skipped: FilesZipSkipped[] = []
+  let firstReadError: unknown
+  let written = 0
   let total = 0
-  dependencies.onProgress?.({ loadedBytes: 0, totalBytes: known })
+  options.onProgress?.({ loadedBytes: 0, totalBytes: known })
   for (const entry of entries) {
-    throwIfZipAborted(dependencies.signal)
-    const payload = await payloadFor(entry)
-    throwIfZipAborted(dependencies.signal)
+    throwIfZipAborted(options.signal)
+    if (oversized(entry)) {
+      skipped.push({ entry, reason: "too_large" })
+      continue
+    }
+    let payload: FilesDownloadPayload | null
+    try {
+      payload = await payloadFor(entry)
+    } catch (error) {
+      if (isAbort(error) || options.signal?.aborted) throw error
+      firstReadError ??= error
+      const code = errorCodeOf(error)
+      skipped.push({ entry, reason: "unreadable", ...(code ? { code } : {}) })
+      continue
+    }
+    throwIfZipAborted(options.signal)
     if (!payload) {
-      missing.push(entry)
+      skipped.push({ entry, reason: "missing" })
       continue
     }
     total += payload.blob.size
@@ -119,21 +184,28 @@ export async function buildFilesZip(
     taken.add(path.toLowerCase())
     const bytes = new Uint8Array(await payload.blob.arrayBuffer())
     files[path] = [bytes, { level: isCompressed(payload.blob.type) ? 0 : 6 }]
-    dependencies.onProgress?.({
+    written += 1
+    options.onProgress?.({
       loadedBytes: total,
       totalBytes: Math.max(known, total),
     })
   }
-  const written = entries.length - missing.length
-  if (written === 0) throw new FilesExportError("files_export_empty")
-  throwIfZipAborted(dependencies.signal)
-  const archive = await new Promise<Uint8Array>((resolve, reject) => {
-    zip(files, (error, data) => (error ? reject(error) : resolve(data)))
-  })
-  throwIfZipAborted(dependencies.signal)
-  return {
-    blob: new Blob([archive as BlobPart], { type: "application/zip" }),
-    missing,
-    written,
+  if (written === 0) {
+    if (firstReadError !== undefined) throw firstReadError
+    throw new FilesExportError("files_export_empty")
   }
+  return { files, written, skipped }
+}
+
+/** The zip of what `collectFilesZip` read. */
+export async function packFilesZip(
+  collection: FilesZipCollection,
+  signal?: AbortSignal
+): Promise<Blob> {
+  throwIfZipAborted(signal)
+  const archive = await new Promise<Uint8Array>((resolve, reject) => {
+    zip(collection.files, (error, data) => (error ? reject(error) : resolve(data)))
+  })
+  throwIfZipAborted(signal)
+  return new Blob([archive as BlobPart], { type: "application/zip" })
 }

@@ -66,6 +66,8 @@ function actions(): jest.Mocked<FilesActions> {
   } as unknown as jest.Mocked<FilesActions>
 }
 
+const confirmPartialExport = jest.fn(async () => true)
+
 beforeEach(() => useFilesLibraryStore.setState({ moveTarget: null, deleteForeverTarget: null }))
 
 const two = () => [entry(), entry({ key: "artifact:b", sourceId: "b", favoritedAt: 1 })]
@@ -77,6 +79,7 @@ it("renders nothing without a selection", () => {
       folders={[]}
       trash={false}
       actions={actions()}
+      confirmPartialExport={confirmPartialExport}
       onClear={jest.fn()}
     />
   )
@@ -88,7 +91,14 @@ it("favorites, moves, exports, shares and trashes the whole selection", async ()
   const onClear = jest.fn()
   const selected = two()
   render(
-    <FilesBulkBar selected={selected} folders={[]} trash={false} actions={a} onClear={onClear} />
+    <FilesBulkBar
+      selected={selected}
+      folders={[]}
+      trash={false}
+      actions={a}
+      confirmPartialExport={confirmPartialExport}
+      onClear={onClear}
+    />
   )
   expect(screen.getByRole("toolbar", { name: "Selected items" })).toHaveTextContent("2 selected")
   const user = userEvent.setup()
@@ -97,7 +107,7 @@ it("favorites, moves, exports, shares and trashes the whole selection", async ()
   await user.click(screen.getByRole("button", { name: "Move to folder…" }))
   expect(useFilesLibraryStore.getState().moveTarget).toEqual(["artifact:a", "artifact:b"])
   await user.click(screen.getByRole("button", { name: "Download as zip" }))
-  expect(a.exportZip).toHaveBeenCalledWith(selected, [])
+  expect(a.exportZip).toHaveBeenCalledWith(selected, [], confirmPartialExport)
   await user.click(screen.getByRole("button", { name: "Share…" }))
   expect(useFilesLibraryStore.getState().shareTarget).toEqual(["artifact:a", "artifact:b"])
   await user.click(screen.getByRole("button", { name: "Move to Trash" }))
@@ -111,7 +121,14 @@ it("unfavorites when every selected item is a favorite", async () => {
   const a = actions()
   const selected = [entry({ favoritedAt: 1 })]
   render(
-    <FilesBulkBar selected={selected} folders={[]} trash={false} actions={a} onClear={jest.fn()} />
+    <FilesBulkBar
+      selected={selected}
+      folders={[]}
+      trash={false}
+      actions={a}
+      confirmPartialExport={confirmPartialExport}
+      onClear={jest.fn()}
+    />
   )
   await userEvent.setup().click(screen.getByRole("button", { name: "Remove from favorites" }))
   expect(a.setFavorite).toHaveBeenCalledWith(selected, false)
@@ -121,7 +138,16 @@ it("restores or deletes forever in the Trash", async () => {
   const a = actions()
   const onClear = jest.fn()
   const selected = two()
-  render(<FilesBulkBar selected={selected} folders={[]} trash actions={a} onClear={onClear} />)
+  render(
+    <FilesBulkBar
+      selected={selected}
+      folders={[]}
+      trash
+      actions={a}
+      confirmPartialExport={confirmPartialExport}
+      onClear={onClear}
+    />
+  )
   expect(screen.queryByRole("button", { name: "Move to Trash" })).toBeNull()
   const user = userEvent.setup()
   await user.click(screen.getByRole("button", { name: "Delete forever" }))
@@ -138,6 +164,7 @@ it("keeps Share on the bar, disabled, on a paired device", () => {
       folders={[]}
       trash={false}
       actions={actions()}
+      confirmPartialExport={confirmPartialExport}
       onClear={jest.fn()}
     />,
     { wrapper: pairedWrapper() }

@@ -17,7 +17,6 @@ import {
   openWorkspaceFileInConversation,
   workspaceFileRoots,
   readWorkspaceFileBytes,
-  readWorkspaceFileSlice,
 } from "./workspace-files-io"
 
 const location = {
@@ -163,12 +162,6 @@ describe("a pending file whose run root is gone", () => {
     // The probe reads nothing but the size.
     expect(readCapture).toHaveBeenCalledWith("run-1", "docs/plan.md", 0, 0)
     await expect(readWorkspaceFileBytes(pending, {}, deps)).resolves.toEqual(capture)
-    await expect(readWorkspaceFileSlice(pending, 6, 4, deps)).resolves.toEqual({
-      bytes: new Uint8Array([70]),
-      size: 7,
-      eof: true,
-      version: "ledger:run-1:7",
-    })
     await expect(readWorkspaceFileBytes(pending, { maxBytes: 6 }, deps)).rejects.toMatchObject({
       code: "files_workspace_too_large",
     })
@@ -257,19 +250,6 @@ describe("reading a workspace file", () => {
     await expect(readWorkspaceFileBytes(location, {}, disk({}))).rejects.toMatchObject({
       code: "files_workspace_missing",
     })
-    await expect(readWorkspaceFileSlice(location, 0, 4, disk({}))).rejects.toMatchObject({
-      code: "files_workspace_missing",
-    })
-  })
-
-  it("reads one slice for a paired device", async () => {
-    const d = disk({ "/repo|docs/plan.md": bytes }, 1024)
-    await expect(readWorkspaceFileSlice(location, 8, 4, d)).resolves.toEqual({
-      bytes: new Uint8Array([9, 10]),
-      size: 10,
-      eof: true,
-      version: expect.stringMatching(/^disk:\/repo:v1:/),
-    })
   })
 
   it("restarts on an equal-size replacement mid-read instead of splicing versions, and fails if restless", async () => {
@@ -299,6 +279,35 @@ describe("reading a workspace file", () => {
     await expect(readWorkspaceFileBytes(location, {}, restless)).rejects.toEqual(
       new FilesWorkspaceFileError("files_workspace_changed")
     )
+  })
+})
+
+describe("a slice the host saw the file change under (ADR-0262 S2, audit F02)", () => {
+  const bytes = new Uint8Array([1, 2, 3, 4, 5, 6])
+  const hostChanged = new Error(
+    "workspace_file_changed: docs/plan.md kept changing while it was read"
+  )
+
+  it("restarts the whole read instead of failing on the raw host error", async () => {
+    const d = disk({ "/repo|docs/plan.md": bytes }, 4)
+    const orig = d.readChunk.getMockImplementation()!
+    d.readChunk.mockImplementationOnce(orig).mockRejectedValueOnce(hostChanged)
+    await expect(readWorkspaceFileBytes(location, {}, d)).resolves.toEqual(bytes)
+    expect(d.readChunk.mock.calls.map((call) => call[2])).toEqual([0, 4, 0, 4])
+  })
+
+  it("says the file kept changing when every attempt hits it", async () => {
+    const d = disk({ "/repo|docs/plan.md": bytes }, 4)
+    d.readChunk.mockRejectedValue(hostChanged)
+    await expect(readWorkspaceFileBytes(location, {}, d)).rejects.toEqual(
+      new FilesWorkspaceFileError("files_workspace_changed")
+    )
+  })
+
+  it("passes any other host error through unchanged", async () => {
+    const d = disk({ "/repo|docs/plan.md": bytes }, 4)
+    d.readChunk.mockRejectedValue(new Error("read docs/plan.md: permission denied"))
+    await expect(readWorkspaceFileBytes(location, {}, d)).rejects.toThrow("permission denied")
   })
 })
 

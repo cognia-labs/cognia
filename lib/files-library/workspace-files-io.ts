@@ -167,6 +167,12 @@ function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
   return bytes
 }
 
+/**
+ * The marker the host's chunk read puts on a slice the file kept changing
+ * under (`WORKSPACE_FILE_CHANGED` in `crates/cognia-files/src/files.rs`).
+ */
+const HOST_FILE_CHANGED_MARKER = "workspace_file_changed"
+
 /** One slice from wherever the file is read from. */
 async function readSourceChunk(
   source: WorkspaceFileSource,
@@ -176,7 +182,20 @@ async function readSourceChunk(
 ): Promise<WorkspaceFileChunk | ResourceCaptureChunk> {
   const take = Math.min(length, WORKSPACE_CHUNK_READ_MAX_BYTES)
   if (source.from === "disk") {
-    return (deps.readChunk ?? readWorkspaceFileChunk)(source.root, source.relPath, offset, take)
+    try {
+      return await (deps.readChunk ?? readWorkspaceFileChunk)(
+        source.root,
+        source.relPath,
+        offset,
+        take
+      )
+    } catch (error) {
+      // The host would not hand back a slice the file changed under.
+      if (String(error).includes(HOST_FILE_CHANGED_MARKER)) {
+        throw new FilesWorkspaceFileError("files_workspace_changed")
+      }
+      throw error
+    }
   }
   try {
     return await (deps.readCapture ?? readTaskResourceCapture)(
@@ -200,27 +219,6 @@ function sourceVersionOf(
     return `disk:${source.root}:${token && token.length > 0 ? token : `size:${chunk.size}`}`
   }
   return `ledger:${source.runId}:${chunk.size}`
-}
-
-/**
- * A slice of the file's bytes, from where it is now. Throws
- * `files_workspace_missing` when it is gone.
- */
-export async function readWorkspaceFileSlice(
-  location: LibraryItemWorkspaceLocation,
-  offset: number,
-  length: number,
-  deps: WorkspaceFileIoDeps = {}
-): Promise<{ bytes: Uint8Array<ArrayBuffer>; size: number; eof: boolean; version: string }> {
-  const found = await locateWorkspaceFile(location, deps)
-  if (!found) throw new FilesWorkspaceFileError("files_workspace_missing")
-  const chunk = await readSourceChunk(found, offset, length, deps)
-  return {
-    bytes: decodeBase64(chunk.dataBase64),
-    size: chunk.size,
-    eof: chunk.eof,
-    version: sourceVersionOf(found, chunk),
-  }
 }
 
 /** How many attempts `readWorkspaceFileBytes` makes when a file changes mid-read. */
@@ -247,7 +245,16 @@ export async function readWorkspaceFileBytes(
     let expectedVersion: string | undefined
     let changed = false
     for (;;) {
-      const chunk = await readSourceChunk(found, offset, WORKSPACE_CHUNK_READ_MAX_BYTES, deps)
+      let chunk: WorkspaceFileChunk | ResourceCaptureChunk
+      try {
+        chunk = await readSourceChunk(found, offset, WORKSPACE_CHUNK_READ_MAX_BYTES, deps)
+      } catch (error) {
+        if (error instanceof FilesWorkspaceFileError && error.code === "files_workspace_changed") {
+          changed = true
+          break
+        }
+        throw error
+      }
       if (chunk.size > maxBytes) throw new FilesWorkspaceFileError("files_workspace_too_large")
       const chunkVersion = sourceVersionOf(found, chunk)
       if (

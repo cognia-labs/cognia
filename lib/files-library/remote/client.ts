@@ -37,6 +37,7 @@ import {
   base64ToBytes,
   bytesToBase64,
   entryFromRemote,
+  FILES_REMOTE_DIGEST_VERSION_PREFIX,
   FILES_REMOTE_MAX_BYTES,
   FILES_REMOTE_READ_CHUNK_MAX,
   FILES_REMOTE_PAGE_SIZE_DEFAULT,
@@ -246,6 +247,7 @@ export function createFilesRemoteClient(
     if (entry.byteSize !== undefined && entry.byteSize > FILES_REMOTE_MAX_BYTES) {
       throw new FilesRemoteError("files_remote_too_large")
     }
+    let integrityFailed = false
     for (let attempt = 0; attempt < 2; attempt++) {
       const parts: Uint8Array<ArrayBuffer>[] = []
       let offset = 0
@@ -281,16 +283,31 @@ export function createFilesRemoteClient(
           break
         }
       }
-      if (changed) continue
+      if (changed) {
+        integrityFailed = false
+        continue
+      }
       const whole = new Uint8Array(offset)
       let at = 0
       for (const part of parts) {
         whole.set(part, at)
         at += part.byteLength
       }
+      // A host that served the read from one snapshot named its digest: what
+      // arrived must be exactly that (ADR-0262 S2, audit F01/F02). An older
+      // host's token is only compared between slices, above.
+      if (
+        version?.startsWith(FILES_REMOTE_DIGEST_VERSION_PREFIX) &&
+        `${FILES_REMOTE_DIGEST_VERSION_PREFIX}${await sha256Bytes(whole)}` !== version
+      ) {
+        integrityFailed = true
+        continue
+      }
       return whole
     }
-    throw new FilesRemoteError("files_remote_busy")
+    throw new FilesRemoteError(
+      integrityFailed ? "files_remote_integrity_failed" : "files_remote_busy"
+    )
   }
 
   return {

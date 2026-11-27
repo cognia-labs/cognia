@@ -1438,14 +1438,78 @@ pub struct WorkspaceFileChunk {
     pub offset: u64,
     /// How many bytes were read — fewer than asked only at the end of file.
     pub bytes_read: u64,
-    /// The file's size when it was opened for this read.
+    /// The file's size while this slice was read.
     pub size: u64,
     /// Whether this slice reaches the end of the file.
     pub eof: bool,
-    /// File mtime in milliseconds when opened for this read, if available.
+    /// File mtime in milliseconds while this slice was read, if available.
     pub mtime_ms: Option<u64>,
-    /// Deterministic metadata version token of the open file.
+    /// Deterministic metadata version token of the open file, the same before
+    /// and after the slice was read.
     pub version: String,
+}
+
+/// How many times one slice is read again when the file changes under it.
+const CHUNK_STABLE_READ_ATTEMPTS: usize = 3;
+
+/// Marks the error of a slice the file kept changing under. Callers match on
+/// it (`lib/files-library/workspace-files-io.ts`) to restart a whole read
+/// rather than report a raw I/O error.
+pub const WORKSPACE_FILE_CHANGED: &str = "workspace_file_changed";
+
+/// Where [`read_stable_slice`] is, for the hook tests use to change the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SliceStep {
+    BeforeRead,
+    AfterRead,
+}
+
+/// Read `want` bytes at `offset` from an open file, and the metadata they were
+/// read under (ADR-0262 S2, audit F02). The file's version token is taken on
+/// the same handle before and after the read; a slice read while they differ,
+/// or cut short because the file shrank, is read again. A file that keeps
+/// changing is refused with [`WORKSPACE_FILE_CHANGED`] rather than returned
+/// torn. `step` runs around the read; production passes a no-op, tests
+/// change the file there.
+fn read_stable_slice(
+    file: &mut std::fs::File,
+    rel_path: &str,
+    offset: u64,
+    want: u64,
+    mut step: impl FnMut(SliceStep),
+) -> Result<(std::fs::Metadata, Vec<u8>), String> {
+    use std::io::{Seek, SeekFrom};
+    for _ in 0..CHUNK_STABLE_READ_ATTEMPTS {
+        let before = file
+            .metadata()
+            .map_err(|e| format!("stat {}: {}", rel_path, e))?;
+        if before.is_dir() {
+            return Err(format!("{} is a directory", rel_path));
+        }
+        let take = want.min(before.len().saturating_sub(offset));
+        let mut buffer = vec![0u8; take as usize];
+        step(SliceStep::BeforeRead);
+        if take > 0 {
+            file.seek(SeekFrom::Start(offset))
+                .map_err(|e| format!("seek {}: {}", rel_path, e))?;
+            match file.read_exact(&mut buffer) {
+                Ok(()) => {}
+                // Shrank under the read: read again at its new size.
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => continue,
+                Err(e) => return Err(format!("read {}: {}", rel_path, e)),
+            }
+        }
+        step(SliceStep::AfterRead);
+        let after = file
+            .metadata()
+            .map_err(|e| format!("stat {}: {}", rel_path, e))?;
+        if file_version_token(&before) == file_version_token(&after) {
+            return Ok((before, buffer));
+        }
+    }
+    Err(format!(
+        "{WORKSPACE_FILE_CHANGED}: {rel_path} kept changing while it was read"
+    ))
 }
 
 /// Read `length` bytes of a workspace file starting at `offset` — the
@@ -1474,27 +1538,13 @@ pub fn read_workspace_file_chunk(
     allow_sensitive: bool,
 ) -> Result<WorkspaceFileChunk, String> {
     use base64::Engine;
-    use std::io::{Read, Seek, SeekFrom};
     let (root_path, target) = resolve_workspace_target(&root, &rel_path, true)?;
     refuse_sensitive_read(&root_path, &rel_path, &target, allow_sensitive)?;
     let mut file = std::fs::File::open(&target).map_err(|e| format!("open {}: {}", rel_path, e))?;
-    let metadata = file
-        .metadata()
-        .map_err(|e| format!("stat {}: {}", rel_path, e))?;
-    if metadata.is_dir() {
-        return Err(format!("{} is a directory", rel_path));
-    }
-    let size = metadata.len();
     let want = length.min(CHUNK_READ_MAX_BYTES) as u64;
-    let available = size.saturating_sub(offset);
-    let take = want.min(available);
-    let mut buffer = vec![0u8; take as usize];
-    if take > 0 {
-        file.seek(SeekFrom::Start(offset))
-            .map_err(|e| format!("seek {}: {}", rel_path, e))?;
-        file.read_exact(&mut buffer)
-            .map_err(|e| format!("read {}: {}", rel_path, e))?;
-    }
+    let (metadata, buffer) = read_stable_slice(&mut file, &rel_path, offset, want, |_| {})?;
+    let size = metadata.len();
+    let take = buffer.len() as u64;
     let mtime_ms = mtime_ms_of(&metadata);
     let version = file_version_token(&metadata);
     Ok(WorkspaceFileChunk {
@@ -2442,7 +2492,7 @@ fn prune_workspace_trash_in(trash_root: &Path, now_ms: u64, keep_id: &str) {
         ));
     }
     // Newest first so oldest items beyond count or byte budget are evicted.
-    survivors.sort_by(|a, b| b.1.cmp(&a.1));
+    survivors.sort_by_key(|survivor| std::cmp::Reverse(survivor.1));
     let mut acc_bytes: u64 = 0;
     for (index, (_, _, size, dir_path)) in survivors.into_iter().enumerate() {
         acc_bytes = acc_bytes.saturating_add(size);
@@ -5002,6 +5052,88 @@ mod tests {
         assert!(fs_read_workspace_file_chunk(root_str.clone(), "dir".into(), 0, 4).is_err());
         assert!(fs_read_workspace_file_chunk(root_str.clone(), "../escape".into(), 0, 4).is_err());
         assert!(fs_read_workspace_file_chunk(root_str, "missing".into(), 0, 4).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_stable_slice_rereads_a_slice_the_file_changed_under() {
+        let root = make_sandbox("chunk-stable-reread");
+        let path = root.join("data.bin");
+        std::fs::write(&path, [1u8, 2, 3, 4]).unwrap();
+        let mut file = std::fs::File::open(&path).unwrap();
+        let mut rewrites = 0;
+        // Same-size in-place rewrite after the first read; the explicit mtime
+        // keeps the change visible on filesystems with coarse timestamps.
+        let (metadata, bytes) = read_stable_slice(&mut file, "data.bin", 0, 4, |step| {
+            if step != SliceStep::AfterRead {
+                return;
+            }
+            if rewrites == 0 {
+                std::fs::write(&path, [5u8, 6, 7, 8]).unwrap();
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
+                    .unwrap();
+            }
+            rewrites += 1;
+        })
+        .unwrap();
+        assert_eq!(bytes, vec![5, 6, 7, 8]);
+        assert_eq!(metadata.len(), 4);
+        assert_eq!(rewrites, 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_stable_slice_rereads_after_the_file_shrinks_mid_read() {
+        let root = make_sandbox("chunk-stable-shrink");
+        let path = root.join("data.bin");
+        std::fs::write(&path, [1u8, 2, 3, 4, 5, 6]).unwrap();
+        let mut file = std::fs::File::open(&path).unwrap();
+        let mut truncated = false;
+        // Truncated between the stat and the read: the read comes up short.
+        let (metadata, bytes) = read_stable_slice(&mut file, "data.bin", 0, 6, |step| {
+            if step == SliceStep::BeforeRead && !truncated {
+                truncated = true;
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_len(2)
+                    .unwrap();
+            }
+        })
+        .unwrap();
+        assert_eq!(bytes, vec![1, 2]);
+        assert_eq!(metadata.len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_stable_slice_refuses_a_file_that_keeps_changing() {
+        let root = make_sandbox("chunk-stable-churn");
+        let path = root.join("data.bin");
+        std::fs::write(&path, [0u8; 4]).unwrap();
+        let mut file = std::fs::File::open(&path).unwrap();
+        let mut round = 0u64;
+        let error = read_stable_slice(&mut file, "data.bin", 0, 4, |step| {
+            if step != SliceStep::AfterRead {
+                return;
+            }
+            round += 1;
+            std::fs::write(&path, [round as u8; 4]).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(round))
+                .unwrap();
+        })
+        .unwrap_err();
+        assert!(error.starts_with(WORKSPACE_FILE_CHANGED), "{error}");
+        assert_eq!(round, CHUNK_STABLE_READ_ATTEMPTS as u64);
         let _ = std::fs::remove_dir_all(&root);
     }
 

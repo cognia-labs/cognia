@@ -53,6 +53,7 @@ import { FilesBulkBar } from "./files-bulk-bar"
 import { FilesCard } from "./files-card"
 import { FilesDialogs } from "./files-dialogs"
 import { FilesTransferTray } from "./files-transfer-tray"
+import { useFilesZipConfirm } from "./files-zip-confirm"
 import { FilesDndProvider } from "./files-dnd"
 import { FilesDropZone } from "./files-drop-zone"
 import { FilesEmpty } from "./files-empty"
@@ -110,6 +111,9 @@ function FilesLayout() {
 function FilesLibraryBody() {
   const t = useTranslations("files")
   const files = useFilesPage()
+  // Mounted with the page, not the bar: a selection cleared while a zip is
+  // being read must not answer its question with a no.
+  const zipConfirm = useFilesZipConfirm()
   const {
     entries,
     folders,
@@ -277,6 +281,7 @@ function FilesLibraryBody() {
           folders={folders}
           trash={trash}
           actions={actions}
+          confirmPartialExport={zipConfirm.confirmPartial}
           onClear={selection.clear}
         />
         <FilesDropZone
@@ -416,6 +421,7 @@ function FilesLibraryBody() {
         actions={actions}
         onDeleted={selection.clear}
       />
+      {zipConfirm.dialog}
       <FilesTransferTray />
     </FilesDndProvider>
   )

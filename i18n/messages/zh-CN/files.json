@@ -166,6 +166,7 @@
     "files_name_required": "请输入名称。",
     "files_not_attachable": "此项无法在对话中使用。",
     "files_remote_busy": "读取时桌面端的文件库一直在变化。请重试。",
+    "files_remote_integrity_failed": "两次收到的文件都与桌面端读取的内容不一致。请重试。",
     "files_remote_invalid_answer": "桌面端的回复无法识别。请将两端都更新到最新版本。",
     "files_remote_invalid_request": "桌面端未接受该请求。",
     "files_remote_media_unavailable": "当前连接无法传输文件内容。",
@@ -521,7 +522,6 @@
     "deletedForever": "已永久删除 {count} 项。",
     "dropTruncated": "只上传了拖入文件夹中的前 {count} 个文件。",
     "duplicated": "已为「{title}」创建副本。",
-    "exportMissing": "有 {count} 项未导出：内容已不在本设备上。",
     "exported": "已将 {count} 项打包下载。",
     "exporting": "正在准备 {count} 项…",
     "favorited": "已收藏「{title}」。",
@@ -591,5 +591,16 @@
     "grid": "网格",
     "list": "列表",
     "toggleAria": "布局"
+  },
+  "zipConfirm": {
+    "cancel": "取消",
+    "confirm": "导出 {count} 项",
+    "description": "压缩包将只包含其余 {count} 项。",
+    "item": "{name}：{reason}",
+    "more": "还有 {count} 项",
+    "reasonMissing": "内容已不可用。",
+    "reasonTooLarge": "超过 10 MB，无法通过此连接传输。",
+    "reasonUnreadable": "无法读取。",
+    "title": "有 {count} 项无法包含在内"
   }
 }

@@ -166,6 +166,7 @@
     "files_name_required": "Enter a name.",
     "files_not_attachable": "This item can’t be used in a chat.",
     "files_remote_busy": "The desktop’s library kept changing while it was being read. Try again.",
+    "files_remote_integrity_failed": "The file arrived different from what the desktop read, twice. Try again.",
     "files_remote_invalid_answer": "The desktop answered with something Files can’t read. Update both apps.",
     "files_remote_invalid_request": "The desktop didn’t accept that request.",
     "files_remote_media_unavailable": "This connection can’t carry file contents.",
@@ -521,7 +522,6 @@
     "deletedForever": "Deleted {count, plural, one {# item} other {# items}} forever.",
     "dropTruncated": "Only the first {count} files of the dropped folders were uploaded.",
     "duplicated": "Duplicated “{title}”.",
-    "exportMissing": "{count, plural, one {# item was} other {# items were}} left out: the content is no longer on this device.",
     "exported": "Downloaded {count, plural, one {# item} other {# items}} as a zip.",
     "exporting": "Preparing {count, plural, one {# item} other {# items}}…",
     "favorited": "Added “{title}” to favorites.",
@@ -591,5 +591,16 @@
     "grid": "Grid",
     "list": "List",
     "toggleAria": "Layout"
+  },
+  "zipConfirm": {
+    "cancel": "Cancel",
+    "confirm": "{count, plural, =1 {Export # item} other {Export # items}}",
+    "description": "{count, plural, =1 {The zip will hold just the one other item.} other {The zip will hold the other # items only.}}",
+    "item": "{name}: {reason}",
+    "more": "and {count} more",
+    "reasonMissing": "Its content is no longer available.",
+    "reasonTooLarge": "Larger than 10 MB, too large to move on this connection.",
+    "reasonUnreadable": "It couldn’t be read.",
+    "title": "{count, plural, =1 {# item can’t be included} other {# items can’t be included}}"
   }
 }

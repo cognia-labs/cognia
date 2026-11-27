@@ -23,7 +23,7 @@ import {
 
 import { Button } from "@/components/ui/button"
 import { useFilesOps } from "@/hooks/files-library/files-backend"
-import type { FilesActions } from "@/hooks/files-library/use-files-actions"
+import type { FilesActions, FilesZipConfirm } from "@/hooks/files-library/use-files-actions"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { useFilesLibraryStore } from "@/stores/files-library"
@@ -33,6 +33,8 @@ export interface FilesBulkBarProps {
   folders: readonly LibraryFolder[]
   trash: boolean
   actions: Pick<FilesActions, "setFavorite" | "exportZip" | "trash" | "restore">
+  /** Asks before a zip leaves out what it could not include (`useFilesZipConfirm`). */
+  confirmPartialExport: FilesZipConfirm
   onClear: () => void
 }
 
@@ -70,7 +72,14 @@ function BulkButton({
   )
 }
 
-export function FilesBulkBar({ selected, folders, trash, actions, onClear }: FilesBulkBarProps) {
+export function FilesBulkBar({
+  selected,
+  folders,
+  trash,
+  actions,
+  confirmPartialExport,
+  onClear,
+}: FilesBulkBarProps) {
   const t = useTranslations("files")
   const openMove = useFilesLibraryStore((s) => s.openMove)
   const openDeleteForever = useFilesLibraryStore((s) => s.openDeleteForever)
@@ -134,7 +143,7 @@ export function FilesBulkBar({ selected, folders, trash, actions, onClear }: Fil
             <BulkButton
               label={t("bulk.export")}
               icon={DownloadIcon}
-              onClick={() => void actions.exportZip(selected, folders)}
+              onClick={() => void actions.exportZip(selected, folders, confirmPartialExport)}
               testId="files-bulk-export"
             />
             <BulkButton

@@ -43,6 +43,7 @@ function setup(props: Partial<FilesMobileBulkBarProps> = {}) {
       trash: jest.fn(async () => {}),
       restore: jest.fn(async () => {}),
     },
+    confirmPartialExport: jest.fn(async () => true),
     onSelectAll: jest.fn(),
     onClear: jest.fn(),
     onDone: jest.fn(),
@@ -63,7 +64,11 @@ it("counts the selection and acts on all of it", () => {
   fireEvent.click(screen.getByTestId("files-mobile-bulk-favorite"))
   expect(props.actions.setFavorite).toHaveBeenCalledWith(props.selected, true)
   fireEvent.click(screen.getByTestId("files-mobile-bulk-export"))
-  expect(props.actions.exportZip).toHaveBeenCalledWith(props.selected, [])
+  expect(props.actions.exportZip).toHaveBeenCalledWith(
+    props.selected,
+    [],
+    props.confirmPartialExport
+  )
   fireEvent.click(screen.getByTestId("files-mobile-bulk-move"))
   expect(useFilesLibraryStore.getState().moveTarget).toEqual(["artifact:a", "artifact:b"])
   fireEvent.click(screen.getByTestId("files-mobile-bulk-share"))

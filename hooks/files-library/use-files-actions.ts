@@ -36,7 +36,12 @@ import {
 } from "@/lib/document-templates/service"
 import { downloadBlob } from "@/lib/files/download"
 import { FilesDuplicateError } from "@/lib/files-library/duplicate"
-import { buildFilesZip, FilesExportError } from "@/lib/files-library/export-zip"
+import {
+  collectFilesZip,
+  FilesExportError,
+  packFilesZip,
+  type FilesZipSkipped,
+} from "@/lib/files-library/export-zip"
 import { goToSession, openFilesEntry } from "@/lib/files-library/open"
 import { createLocalFilesOps, type FilesOps } from "@/lib/files-library/ops"
 import { FilesRemoteError } from "@/lib/files-library/remote/client"
@@ -89,7 +94,15 @@ export interface FilesActions {
   rename: (entry: FilesEntry, name: string) => Promise<boolean>
   duplicate: (entry: FilesEntry) => Promise<void>
   download: (entry: FilesEntry) => Promise<void>
-  exportZip: (entries: readonly FilesEntry[], folders: readonly LibraryFolder[]) => Promise<void>
+  /**
+   * Zip the entries. When some cannot be included, `confirmPartial` asks
+   * whether to export the rest, and nothing is downloaded on a no.
+   */
+  exportZip: (
+    entries: readonly FilesEntry[],
+    folders: readonly LibraryFolder[],
+    confirmPartial: FilesZipConfirm
+  ) => Promise<void>
   useInChat: (entry: FilesEntry) => Promise<void>
   goToConversation: (sessionId: string) => Promise<void>
   /** Into Files; into `folderId` when a folder is in view. */
@@ -119,6 +132,15 @@ export interface FilesActions {
   }) => Promise<LibrarySmartCollection | null>
   deleteCollection: (collection: LibrarySmartCollection) => Promise<void>
 }
+
+/**
+ * Asks whether to export the `written` entries that were read, without the
+ * `skipped` ones (ADR-0262 S2, audit F01). Resolves true to go ahead.
+ */
+export type FilesZipConfirm = (
+  skipped: readonly FilesZipSkipped[],
+  written: number
+) => Promise<boolean>
 
 /**
  * The page's actions over a library's `FilesOps` — this device's own by
@@ -368,24 +390,30 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
   )
 
   const exportZip = useCallback(
-    async (entries: readonly FilesEntry[], folders: readonly LibraryFolder[]) => {
+    async (
+      entries: readonly FilesEntry[],
+      folders: readonly LibraryFolder[],
+      confirmPartial: FilesZipConfirm
+    ) => {
       if (entries.length === 0) return
-      // Refused by name where items move one piece at a time with a ceiling:
-      // a zip that silently lacked them would read as complete.
-      if (maxBytes !== undefined) {
-        const oversized = entries.filter((entry) => (entry.byteSize ?? 0) > maxBytes)
-        if (oversized.length > 0) {
-          toast.error(
-            t("errors.files_remote_zip_too_large", {
-              name: displayTitle(oversized[0]!, t),
-              more: oversized.length - 1,
-            })
-          )
-          return
-        }
+      // Nothing the device may move here: say so by name instead of asking.
+      if (maxBytes !== undefined && entries.every((entry) => (entry.byteSize ?? 0) > maxBytes)) {
+        toast.error(
+          t("errors.files_remote_zip_too_large", {
+            name: displayTitle(entries[0]!, t),
+            more: entries.length - 1,
+          })
+        )
+        return
       }
       const exportFilename = t("exportFilename")
-      const totalEstimate = entries.reduce((sum, entry) => sum + (entry.byteSize ?? 0), 0)
+      const totalEstimate = entries.reduce(
+        (sum, entry) =>
+          maxBytes !== undefined && (entry.byteSize ?? 0) > maxBytes
+            ? sum
+            : sum + (entry.byteSize ?? 0),
+        0
+      )
       const runExport = async (existingTaskId?: string): Promise<void> => {
         const controller = new AbortController()
         const taskId: string =
@@ -401,22 +429,31 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
         if (existingTaskId) {
           useFilesTransferStore.getState().markRunning(existingTaskId, controller)
         }
-        const toastId = toast.loading(t("toasts.exporting", { count: entries.length }))
+        let toastId: string | number | undefined = toast.loading(
+          t("toasts.exporting", { count: entries.length })
+        )
         try {
-          const result = await buildFilesZip(entries, folders, {
+          const collection = await collectFilesZip(entries, folders, {
             payloadFor: ops.payloadFor,
             signal: controller.signal,
+            maxEntryBytes: maxBytes,
             onProgress: ({ loadedBytes, totalBytes }) =>
               useFilesTransferStore.getState().updateProgress(taskId, loadedBytes, totalBytes),
           })
-          downloadBlob(result.blob, exportFilename)
+          if (collection.skipped.length > 0) {
+            // A zip that silently lacked them would read as complete.
+            toast.dismiss(toastId)
+            toastId = undefined
+            const proceed = await confirmPartial(collection.skipped, collection.written)
+            if (!proceed || controller.signal.aborted) {
+              useFilesTransferStore.getState().cancelTask(taskId)
+              return
+            }
+          }
+          const blob = await packFilesZip(collection, controller.signal)
+          downloadBlob(blob, exportFilename)
           useFilesTransferStore.getState().markCompleted(taskId)
-          toast.success(
-            t("toasts.exported", { count: result.written }),
-            result.missing.length > 0
-              ? { description: t("toasts.exportMissing", { count: result.missing.length }) }
-              : undefined
-          )
+          toast.success(t("toasts.exported", { count: collection.written }))
         } catch (error) {
           if (isAbortError(error) || controller.signal.aborted) {
             useFilesTransferStore.getState().cancelTask(taskId)
@@ -425,7 +462,7 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
           useFilesTransferStore.getState().markFailed(taskId, message(error))
           fail("export", error)
         } finally {
-          toast.dismiss(toastId)
+          if (toastId !== undefined) toast.dismiss(toastId)
         }
       }
       await runExport()

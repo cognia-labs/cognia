@@ -24,10 +24,6 @@ jest.mock("../upload", () => ({
   uploadFileToLibrary: jest.fn(async () => ({ key: "upload:new" })),
 }))
 jest.mock("../use-in-chat", () => ({ bindEntryToSession: jest.fn(async () => undefined) }))
-jest.mock("../workspace-files-io", () => ({
-  ...jest.requireActual("../workspace-files-io"),
-  readWorkspaceFileSlice: jest.fn(),
-}))
 jest.mock("@/lib/db/sessions", () => ({
   createSession: jest.fn(async () => ({ id: "s-new" })),
   getSession: jest.fn(async () => undefined),
@@ -54,9 +50,10 @@ import { duplicateFilesEntry } from "../duplicate"
 import type { FilesEntry } from "../types"
 import { uploadFileToLibrary } from "../upload"
 import { bindEntryToSession } from "../use-in-chat"
-import { FilesWorkspaceFileError, readWorkspaceFileSlice } from "../workspace-files-io"
+import { FilesWorkspaceFileError } from "../workspace-files-io"
 import { dispatchFilesHostCommand, type FilesHostDispatchDeps } from "./host-dispatch"
 import { createFilesIdempotencyLedger } from "./idempotency"
+import { createReadSnapshotCache, FilesReadRefusal, type ReadSnapshotCache } from "./read-snapshots"
 import { FILES_REMOTE_TEXT_MAX, type FilesRemoteListPage } from "./types"
 
 function entry(key: string, overrides: Partial<FilesEntry> = {}): FilesEntry {
@@ -83,6 +80,8 @@ function entry(key: string, overrides: Partial<FilesEntry> = {}): FilesEntry {
 
 let library: FilesEntry[]
 let texts: Record<string, string | null>
+let readSnapshots: ReadSnapshotCache
+const takeWorkspaceSnapshot = jest.fn<Promise<Uint8Array>, [unknown]>()
 
 function deps(over: Partial<FilesHostDispatchDeps> = {}): FilesHostDispatchDeps {
   return {
@@ -90,6 +89,8 @@ function deps(over: Partial<FilesHostDispatchDeps> = {}): FilesHostDispatchDeps 
     loadLibrary: async () => ({ entries: library, imagesTruncated: false }),
     ledger: createFilesIdempotencyLedger(),
     readDocumentText: (e) => texts[e.key] ?? null,
+    readSnapshots,
+    takeWorkspaceSnapshot,
     ...over,
   }
 }
@@ -105,6 +106,8 @@ beforeEach(async () => {
   jest.clearAllMocks()
   library = [entry("artifact:a1"), entry("image:" + "f".repeat(64)), entry("upload:u1")]
   texts = {}
+  readSnapshots = createReadSnapshotCache()
+  takeWorkspaceSnapshot.mockReset()
 })
 
 describe("host refusals", () => {
@@ -241,26 +244,65 @@ describe("a workspace file's bytes (ADR-0223 §8)", () => {
     library = [entry("workspace-file:w1", { workspace }), entry("upload:u1")]
   })
 
-  it("answers a slice of a file the host lists, read where it is now", async () => {
-    ;(readWorkspaceFileSlice as jest.Mock).mockResolvedValueOnce({
-      bytes: new Uint8Array([104, 105]),
-      size: 2,
-      eof: true,
-      version: "disk:/repo:v1",
+  const digestVersion = async (bytes: Uint8Array) => `sha256:${await sha256Bytes(bytes)}`
+
+  it("cuts every slice of one read from one snapshot, versioned by its digest (ADR-0262 S2)", async () => {
+    const v1 = new Uint8Array([104, 105, 33, 33, 33])
+    takeWorkspaceSnapshot.mockResolvedValueOnce(v1)
+    const first = await call("files_library_read_chunk", {
+      key: "workspace-file:w1",
+      offset: 0,
+      length: 2,
     })
-    await expect(
-      call("files_library_read_chunk", { key: "workspace-file:w1", offset: 0, length: 4 })
-    ).resolves.toEqual({
+    expect(first).toEqual({
       ok: true,
       dataBase64: "aGk=",
-      size: 2,
-      eof: true,
-      version: "disk:/repo:v1",
+      size: 5,
+      eof: false,
+      version: await digestVersion(v1),
     })
-    expect(readWorkspaceFileSlice).toHaveBeenCalledWith(workspace, 0, 4)
+    expect(takeWorkspaceSnapshot).toHaveBeenCalledWith(workspace)
+    // The file changes on disk between slices: the read still gets v1 whole.
+    const v2 = new Uint8Array([0, 0, 0, 0, 0])
+    takeWorkspaceSnapshot.mockResolvedValue(v2)
+    await expect(
+      call("files_library_read_chunk", { key: "workspace-file:w1", offset: 2, length: 4 })
+    ).resolves.toEqual({
+      ok: true,
+      dataBase64: btoa("!!!"),
+      size: 5,
+      eof: true,
+      version: first.version,
+    })
+    expect(takeWorkspaceSnapshot).toHaveBeenCalledTimes(1)
+    // The read is done; a new one sees the file as it is now.
+    await expect(
+      call("files_library_read_chunk", { key: "workspace-file:w1", offset: 0, length: 2 })
+    ).resolves.toMatchObject({ version: await digestVersion(v2) })
   })
 
-  it("streams full UTF-8 slices of large artifact and canvas documents with a content version", async () => {
+  it("keeps each device's read apart, and takes a fresh snapshot when a read's is gone", async () => {
+    const v1 = new Uint8Array([1, 2, 3, 4])
+    const v2 = new Uint8Array([5, 6, 7, 8])
+    takeWorkspaceSnapshot.mockResolvedValueOnce(v1).mockResolvedValueOnce(v2)
+    await call("files_library_read_chunk", { key: "workspace-file:w1", offset: 0, length: 2 })
+    // Another device starts its own read of the same file.
+    await call(
+      "files_library_read_chunk",
+      { key: "workspace-file:w1", offset: 0, length: 2, callerDeviceId: "phone-2" },
+      deps()
+    )
+    await expect(
+      call("files_library_read_chunk", { key: "workspace-file:w1", offset: 2, length: 2 })
+    ).resolves.toMatchObject({ version: await digestVersion(v1), dataBase64: btoa("\u0003\u0004") })
+    readSnapshots.clear()
+    takeWorkspaceSnapshot.mockResolvedValueOnce(v2)
+    await expect(
+      call("files_library_read_chunk", { key: "workspace-file:w1", offset: 2, length: 2 })
+    ).resolves.toMatchObject({ version: await digestVersion(v2) })
+  })
+
+  it("streams UTF-8 slices of large documents from one snapshot of the text", async () => {
     library = [entry("artifact:a1", { updatedAt: 7 }), entry("canvas:c1", { updatedAt: 9 })]
     texts["artifact:a1"] = "hello world"
     const first = await call("files_library_read_chunk", {
@@ -268,6 +310,8 @@ describe("a workspace file's bytes (ADR-0223 §8)", () => {
       offset: 0,
       length: 5,
     })
+    // An edit between slices does not splice into the read.
+    texts["artifact:a1"] = "HELLO WORLD"
     const second = await call("files_library_read_chunk", {
       key: "artifact:a1",
       offset: 5,
@@ -278,7 +322,7 @@ describe("a workspace file's bytes (ADR-0223 §8)", () => {
       dataBase64: btoa("hello"),
       size: 11,
       eof: false,
-      version: expect.stringMatching(/^doc:7:11:[0-9a-f]{16}$/),
+      version: await digestVersion(new TextEncoder().encode("hello world")),
     })
     expect(second).toMatchObject({
       ok: true,
@@ -291,6 +335,10 @@ describe("a workspace file's bytes (ADR-0223 §8)", () => {
     await expect(
       call("files_library_read_chunk", { key: "canvas:c1", offset: 0, length: 5 })
     ).resolves.toEqual({ ok: false, code: "files_remote_not_found" })
+    texts["canvas:c1"] = "x".repeat(10 * 1024 * 1024 + 1)
+    await expect(
+      call("files_library_read_chunk", { key: "canvas:c1", offset: 0, length: 5 })
+    ).resolves.toEqual({ ok: false, code: "files_remote_too_large" })
   })
 
   it("never reads a path the device names, nor another kind's bytes", async () => {
@@ -300,19 +348,21 @@ describe("a workspace file's bytes (ADR-0223 §8)", () => {
     await expect(
       call("files_library_read_chunk", { key: "upload:u1", offset: 0 })
     ).resolves.toEqual({ ok: false, code: "files_remote_invalid_request" })
-    expect(readWorkspaceFileSlice).not.toHaveBeenCalled()
+    expect(takeWorkspaceSnapshot).not.toHaveBeenCalled()
   })
 
-  it("refuses a file over the paired ceiling, and says when it is gone", async () => {
-    ;(readWorkspaceFileSlice as jest.Mock).mockResolvedValueOnce({
-      bytes: new Uint8Array(1),
-      size: 10 * 1024 * 1024 + 1,
-      eof: false,
-    })
+  it("refuses a file over the paired ceiling, one that keeps changing, and says when it is gone", async () => {
+    takeWorkspaceSnapshot.mockRejectedValueOnce(new FilesReadRefusal("files_remote_too_large"))
     await expect(
       call("files_library_read_chunk", { key: "workspace-file:w1", offset: 0 })
     ).resolves.toEqual({ ok: false, code: "files_remote_too_large" })
-    ;(readWorkspaceFileSlice as jest.Mock).mockRejectedValueOnce(
+    takeWorkspaceSnapshot.mockRejectedValueOnce(
+      new FilesWorkspaceFileError("files_workspace_changed")
+    )
+    await expect(
+      call("files_library_read_chunk", { key: "workspace-file:w1", offset: 0 })
+    ).resolves.toEqual({ ok: false, code: "files_workspace_changed" })
+    takeWorkspaceSnapshot.mockRejectedValueOnce(
       new FilesWorkspaceFileError("files_workspace_missing")
     )
     await expect(

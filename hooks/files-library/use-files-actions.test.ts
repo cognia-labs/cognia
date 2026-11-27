@@ -84,7 +84,8 @@ jest.mock("@/lib/files-library/export-zip", () => {
   }
   return {
     FilesExportError,
-    buildFilesZip: jest.fn(async () => ({ blob: new Blob(["zip"]), written: 2, missing: [] })),
+    collectFilesZip: jest.fn(async () => ({ files: {}, written: 2, skipped: [] })),
+    packFilesZip: jest.fn(async () => new Blob(["zip"])),
   }
 })
 jest.mock("@/lib/files-library/open", () => ({
@@ -139,7 +140,7 @@ import { SessionAssetError } from "@/lib/db/session-assets"
 import { downloadBlob } from "@/lib/files/download"
 import { downloadPayloadFor } from "@/lib/files-library/download"
 import { duplicateFilesEntry, FilesDuplicateError } from "@/lib/files-library/duplicate"
-import { buildFilesZip, FilesExportError } from "@/lib/files-library/export-zip"
+import { collectFilesZip, FilesExportError, packFilesZip } from "@/lib/files-library/export-zip"
 import { goToSession, openFilesEntry } from "@/lib/files-library/open"
 import { FilesRenameError, renameFilesEntry } from "@/lib/files-library/rename"
 import { purgeTrashedItems } from "@/lib/files-library/trash"
@@ -154,6 +155,7 @@ import {
 } from "@/lib/files-library/use-in-chat"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useFilesLibraryStore } from "@/stores/files-library"
+import { useFilesTransferStore } from "@/stores/files-library/files-transfer-store"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useUIStore } from "@/stores/ui"
 import { createLocalFilesOps, type FilesOps } from "@/lib/files-library/ops"
@@ -491,10 +493,12 @@ describe("download / exportZip", () => {
     { id: "lbf_a", name: "A", parentFolderId: "root", createdAt: 1, updatedAt: 1 },
   ]
 
+  const confirmPartial = jest.fn(async () => true)
+
   it("shows progress, downloads the zip and dismisses the progress toast", async () => {
-    await hook().exportZip([entry(), canvas()], folders)
+    await hook().exportZip([entry(), canvas()], folders, confirmPartial)
     expect(toast.loading).toHaveBeenCalledWith("Preparing 2 items…")
-    expect(buildFilesZip).toHaveBeenCalledWith(
+    expect(collectFilesZip).toHaveBeenCalledWith(
       [expect.anything(), expect.anything()],
       folders,
       expect.objectContaining({
@@ -503,20 +507,52 @@ describe("download / exportZip", () => {
         onProgress: expect.any(Function),
       })
     )
+    expect(confirmPartial).not.toHaveBeenCalled()
+    expect(packFilesZip).toHaveBeenCalled()
     expect(downloadBlob).toHaveBeenCalledWith(expect.any(Blob), "Files.zip")
-    expect(success).toHaveBeenLastCalledWith("Downloaded 2 items as a zip.", undefined)
+    expect(success).toHaveBeenLastCalledWith("Downloaded 2 items as a zip.")
     expect(toast.dismiss).toHaveBeenCalledWith("t1")
   })
 
-  it("names the items left out", async () => {
-    ;(buildFilesZip as jest.Mock).mockResolvedValueOnce({
-      blob: new Blob(["z"]),
-      written: 2,
-      missing: ["canvas:c", "canvas:d"],
+  describe("when some of the selection cannot be included (ADR-0262 S2)", () => {
+    const skipped = [
+      { entry: canvas(), reason: "missing" as const },
+      { entry: entry({ key: "artifact:b" }), reason: "unreadable" as const, code: "x" },
+    ]
+
+    it("asks first, then exports the rest", async () => {
+      ;(collectFilesZip as jest.Mock).mockResolvedValueOnce({ files: {}, written: 2, skipped })
+      confirmPartial.mockResolvedValueOnce(true)
+      await hook().exportZip(
+        [entry(), entry({ key: "artifact:b" }), canvas()],
+        folders,
+        confirmPartial
+      )
+      expect(confirmPartial).toHaveBeenCalledWith(skipped, 2)
+      // The progress toast is gone before the question is asked.
+      expect((toast.dismiss as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
+        confirmPartial.mock.invocationCallOrder[0]!
+      )
+      expect(downloadBlob).toHaveBeenCalledWith(expect.any(Blob), "Files.zip")
+      expect(success).toHaveBeenLastCalledWith("Downloaded 2 items as a zip.")
     })
-    await hook().exportZip([entry(), entry({ key: "artifact:b" }), canvas(), canvas()], folders)
-    expect(success).toHaveBeenLastCalledWith("Downloaded 2 items as a zip.", {
-      description: "2 items were left out: the content is no longer on this device.",
+
+    it("downloads nothing and cancels the transfer when the answer is no", async () => {
+      ;(collectFilesZip as jest.Mock).mockResolvedValueOnce({ files: {}, written: 2, skipped })
+      confirmPartial.mockResolvedValueOnce(false)
+      await hook().exportZip(
+        [entry(), entry({ key: "artifact:b" }), canvas()],
+        folders,
+        confirmPartial
+      )
+      expect(packFilesZip).not.toHaveBeenCalled()
+      expect(downloadBlob).not.toHaveBeenCalled()
+      expect(success).not.toHaveBeenCalled()
+      expect(error).not.toHaveBeenCalled()
+      expect(useFilesTransferStore.getState().tasks[0]).toMatchObject({
+        kind: "export-zip",
+        status: "cancelled",
+      })
     })
   })
 
@@ -527,17 +563,17 @@ describe("download / exportZip", () => {
     ],
     ["files_export_empty", "None of the selected items could be exported."],
   ])("maps %s and still dismisses the progress toast", async (code, message) => {
-    ;(buildFilesZip as jest.Mock).mockRejectedValueOnce(new FilesExportError(code))
-    await hook().exportZip([entry()], [])
+    ;(collectFilesZip as jest.Mock).mockRejectedValueOnce(new FilesExportError(code))
+    await hook().exportZip([entry()], [], confirmPartial)
     expect(error).toHaveBeenCalledWith(message)
     expect(downloadBlob).not.toHaveBeenCalled()
     expect(toast.dismiss).toHaveBeenCalledWith("t1")
   })
 
   it("does nothing for an empty export", async () => {
-    await hook().exportZip([], [])
+    await hook().exportZip([], [], confirmPartial)
     expect(toast.loading).not.toHaveBeenCalled()
-    expect(buildFilesZip).not.toHaveBeenCalled()
+    expect(collectFilesZip).not.toHaveBeenCalled()
   })
 })
 
@@ -830,13 +866,22 @@ describe("on a paired device's library (ADR-0223 §9)", () => {
     expect(ops.payloadFor).not.toHaveBeenCalled()
     expect(error).toHaveBeenLastCalledWith("Larger than 10 MB. Open it on the desktop.")
 
-    await remoteHook(ops).exportZip([entry(), big], [])
-    expect(buildFilesZip).not.toHaveBeenCalled()
+    // A zip skips it unread, and asks before exporting the rest.
+    const confirm = jest.fn(async () => true)
+    await remoteHook(ops).exportZip([entry(), big], [], confirm)
+    expect(collectFilesZip).toHaveBeenLastCalledWith(
+      [expect.anything(), big],
+      [],
+      expect.objectContaining({ maxEntryBytes: TEN_MIB })
+    )
+    ;(collectFilesZip as jest.Mock).mockClear()
+    await remoteHook(ops).exportZip([big], [], confirm)
+    expect(collectFilesZip).not.toHaveBeenCalled()
     expect(error).toHaveBeenLastCalledWith(
       "“huge.mov” is larger than 10 MB. Download it on the desktop."
     )
     const big2 = { ...big, key: "upload:big2", title: "b.mov" }
-    await remoteHook(ops).exportZip([big, big2], [])
+    await remoteHook(ops).exportZip([big, big2], [], confirm)
     expect(error).toHaveBeenLastCalledWith(
       "“huge.mov” and 1 more are larger than 10 MB. Download them on the desktop."
     )
@@ -850,8 +895,12 @@ describe("on a paired device's library (ADR-0223 §9)", () => {
 
   it("zips through the library's own payloads", async () => {
     const ops = remoteOps()
-    await remoteHook(ops).exportZip([entry()], [])
-    expect((buildFilesZip as jest.Mock).mock.calls[0][2]).toEqual(
+    await remoteHook(ops).exportZip(
+      [entry()],
+      [],
+      jest.fn(async () => true)
+    )
+    expect((collectFilesZip as jest.Mock).mock.calls[0][2]).toEqual(
       expect.objectContaining({ payloadFor: ops.payloadFor })
     )
   })

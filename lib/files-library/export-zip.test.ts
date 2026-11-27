@@ -6,7 +6,8 @@ import type { LibraryFolder } from "@/lib/db/files-library-types"
 
 import { downloadPayloadFor } from "./download"
 import {
-  buildFilesZip,
+  collectFilesZip,
+  packFilesZip,
   FILES_ZIP_MAX_BYTES,
   FilesExportError,
   numberedPath,
@@ -93,7 +94,17 @@ describe("zipFolderPath", () => {
   })
 })
 
-describe("buildFilesZip", () => {
+/** Collect then pack, as the page does once nothing needs confirming. */
+async function buildFilesZip(...args: Parameters<typeof collectFilesZip>) {
+  const collection = await collectFilesZip(...args)
+  return {
+    blob: await packFilesZip(collection),
+    written: collection.written,
+    skipped: collection.skipped,
+  }
+}
+
+describe("collectFilesZip + packFilesZip", () => {
   it("writes each entry under its folder path", async () => {
     const entries = [
       entry({ key: "a" }),
@@ -110,7 +121,7 @@ describe("buildFilesZip", () => {
       }),
     })
     expect(result.written).toBe(4)
-    expect(result.missing).toEqual([])
+    expect(result.skipped).toEqual([])
     expect(result.blob.type).toBe("application/zip")
     expect(await unzip(result.blob)).toEqual({
       "a.txt": "A",
@@ -149,8 +160,54 @@ describe("buildFilesZip", () => {
       payloadFor: payloads({ a: { text: "A", filename: "a.txt" } }),
     })
     expect(result.written).toBe(1)
-    expect(result.missing).toEqual([gone])
+    expect(result.skipped).toEqual([{ entry: gone, reason: "missing" }])
     expect(await unzip(result.blob)).toEqual({ "a.txt": "A" })
+  })
+
+  it("skips entries over the per-entry ceiling unread, and leaves them out of the size cap (ADR-0262 S2)", async () => {
+    const big = entry({ key: "big", byteSize: FILES_ZIP_MAX_BYTES })
+    const payloadFor = jest.fn(payloads({ a: { text: "A", filename: "a.txt" } }))
+    const result = await buildFilesZip([entry({ key: "a", byteSize: 1 }), big], [], {
+      payloadFor,
+      maxEntryBytes: 10,
+    })
+    expect(result.skipped).toEqual([{ entry: big, reason: "too_large" }])
+    expect(payloadFor).toHaveBeenCalledTimes(1)
+    expect(await unzip(result.blob)).toEqual({ "a.txt": "A" })
+  })
+
+  it("names an entry whose read failed, with its code, and goes on with the rest", async () => {
+    const flaky = entry({ key: "flaky" })
+    const result = await buildFilesZip([flaky, entry({ key: "a" })], [], {
+      payloadFor: async (e) => {
+        if (e.key === "flaky") {
+          throw Object.assign(new Error("integrity"), { code: "files_remote_integrity_failed" })
+        }
+        return { blob: new Blob(["A"]), filename: "a.txt" }
+      },
+    })
+    expect(result.skipped).toEqual([
+      { entry: flaky, reason: "unreadable", code: "files_remote_integrity_failed" },
+    ])
+    expect(await unzip(result.blob)).toEqual({ "a.txt": "A" })
+    const uncoded = await buildFilesZip([flaky, entry({ key: "a" })], [], {
+      payloadFor: async (e) => {
+        if (e.key === "flaky") throw new Error("boom")
+        return { blob: new Blob(["A"]), filename: "a.txt" }
+      },
+    })
+    expect(uncoded.skipped).toEqual([{ entry: flaky, reason: "unreadable" }])
+  })
+
+  it("raises the first read error when nothing could be read", async () => {
+    const unreachable = Object.assign(new Error("down"), { code: "files_remote_unreachable" })
+    await expect(
+      collectFilesZip([entry({ key: "a" }), entry({ key: "b" })], [], {
+        payloadFor: async () => {
+          throw unreachable
+        },
+      })
+    ).rejects.toBe(unreachable)
   })
 
   it("refuses an empty selection", async () => {
@@ -201,6 +258,17 @@ describe("buildFilesZip", () => {
     const result = await buildFilesZip([e], [])
     expect(payloadMock).toHaveBeenCalledWith(e)
     expect(await unzip(result.blob)).toEqual({ "hi.txt": "hi" })
+  })
+
+  it("does not pack once the export is cancelled", async () => {
+    const collection = await collectFilesZip([entry({ key: "a" })], [], {
+      payloadFor: payloads({ a: { text: "A", filename: "a.txt" } }),
+    })
+    const controller = new AbortController()
+    controller.abort()
+    await expect(packFilesZip(collection, controller.signal)).rejects.toMatchObject({
+      name: "AbortError",
+    })
   })
 
   it("reports byte progress and aborts mid-export when signal is cancelled (G03)", async () => {

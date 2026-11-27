@@ -65,17 +65,19 @@ import { matchesSearch } from "../filter"
 import { renameFilesEntry } from "../rename"
 import { FILES_IMAGE_PAGE_SIZE, loadFilesSources } from "../sources"
 import { extractMatchSnippet, searchFilesBodies } from "../text-index"
-import {
-  hasLocalWorkspaceFiles,
-  loadWorkspaceFileIndex,
-  readWorkspaceFileSlice,
-} from "../workspace-files-io"
+import { hasLocalWorkspaceFiles, loadWorkspaceFileIndex } from "../workspace-files-io"
 import { purgeTrashedItems } from "../trash"
 import { entrySource, type FilesEntry } from "../types"
 import { uploadFileToLibrary } from "../upload"
 import { bindEntryToSession } from "../use-in-chat"
 import { FILES_REMOTE_COMMANDS, FILES_REMOTE_READ_COMMANDS, isFilesRemoteCommand } from "./commands"
 import { createFilesIdempotencyLedger, type FilesIdempotencyLedger } from "./idempotency"
+import {
+  createReadSnapshotCache,
+  documentSnapshot,
+  takeWorkspaceSnapshot,
+  type ReadSnapshotCache,
+} from "./read-snapshots"
 import {
   bytesToBase64,
   encodePageToken,
@@ -141,6 +143,10 @@ export interface FilesHostDispatchDeps {
   /** The text of an artifact or canvas document, or null when it is gone. */
   readDocumentText?: (entry: FilesEntry) => string | null
   resolveAccess?: (entry: FilesEntry) => Promise<FilesEntryAccess>
+  /** Where `files_library_read_chunk` keeps the snapshot a read is cut from. */
+  readSnapshots?: ReadSnapshotCache
+  /** A workspace file's whole content for one read (`takeWorkspaceSnapshot`). */
+  takeWorkspaceSnapshot?: (location: NonNullable<FilesEntry["workspace"]>) => Promise<Uint8Array>
 }
 
 async function loadHostLibrary(imageLimit: number): Promise<FilesHostLibrary> {
@@ -199,9 +205,17 @@ function hostLedger(): FilesIdempotencyLedger {
   return sharedLedger
 }
 
-/** Test helper: drop the process-wide ledger and list snapshot cache. */
+let sharedReadSnapshots: ReadSnapshotCache | null = null
+
+function hostReadSnapshots(): ReadSnapshotCache {
+  if (!sharedReadSnapshots) sharedReadSnapshots = createReadSnapshotCache()
+  return sharedReadSnapshots
+}
+
+/** Test helper: drop the process-wide ledger, list snapshot and read snapshot caches. */
 export function __resetFilesHostLedgerForTesting(): void {
   sharedLedger = null
+  sharedReadSnapshots = null
   listSnapshotGeneration += 1
   listSnapshots = new WeakMap()
 }
@@ -211,6 +225,8 @@ interface Resolved {
   ledger: FilesIdempotencyLedger
   readDocumentText: (entry: FilesEntry) => string | null
   resolveAccess: (entry: FilesEntry) => Promise<FilesEntryAccess>
+  readSnapshots: ReadSnapshotCache
+  takeWorkspaceSnapshot: (location: NonNullable<FilesEntry["workspace"]>) => Promise<Uint8Array>
 }
 
 /** The entries the keys name, in the order given; keys the host lacks are dropped. */
@@ -352,43 +368,40 @@ async function search(
  * One slice of a workspace file off the host's disk (ADR-0223 §8), or one
  * UTF-8 slice of an artifact / canvas document that exceeded
  * `FILES_REMOTE_TEXT_MAX` in `files_library_get`. Only for entries the host
- * itself lists, and only up to `FILES_REMOTE_MAX_BYTES`.
+ * itself lists, and only up to `FILES_REMOTE_MAX_BYTES`. Every slice of one
+ * read comes from one snapshot of the whole content, and carries its SHA-256
+ * as the version (ADR-0262 S2, audit F01/F02; `./read-snapshots`).
  */
 async function readChunk(
   d: Resolved,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  callerDeviceId: string
 ): Promise<FilesRemoteResult<FilesRemoteReadChunk>> {
   const request = parseReadChunkRequest(payload)
   const entry = await resolveEntry(d, payload)
   if (!entry) return refused("files_remote_not_found")
+  let take: () => Promise<Uint8Array>
   if (entry.kind === "workspace-file" && entry.workspace) {
-    const slice = await readWorkspaceFileSlice(entry.workspace, request.offset, request.length)
-    if (slice.size > FILES_REMOTE_MAX_BYTES) return refused("files_remote_too_large")
-    return {
-      ok: true,
-      dataBase64: bytesToBase64(slice.bytes),
-      size: slice.size,
-      eof: slice.eof,
-      version: slice.version,
-    }
+    const location = entry.workspace
+    take = () => d.takeWorkspaceSnapshot(location)
+  } else if (entry.kind === "artifact" || entry.kind === "canvas") {
+    take = async () => documentSnapshot(d.readDocumentText(entry))
+  } else {
+    return refused("files_remote_invalid_request")
   }
-  if (entry.kind === "artifact" || entry.kind === "canvas") {
-    const text = d.readDocumentText(entry)
-    if (text === null) return refused("files_remote_not_found")
-    const encoded = new TextEncoder().encode(text)
-    if (encoded.byteLength > FILES_REMOTE_MAX_BYTES) return refused("files_remote_too_large")
-    const start = Math.min(request.offset, encoded.byteLength)
-    const slice = encoded.subarray(start, Math.min(start + request.length, encoded.byteLength))
-    const hash = (await sha256Hex(text)).slice(0, 16)
-    return {
-      ok: true,
-      dataBase64: bytesToBase64(slice),
-      size: encoded.byteLength,
-      eof: start + slice.byteLength >= encoded.byteLength,
-      version: `doc:${entry.updatedAt}:${encoded.byteLength}:${hash}`,
-    }
+  const slice = await d.readSnapshots.slice(
+    `${callerDeviceId}\u0000${entry.key}`,
+    request.offset,
+    request.length,
+    take
+  )
+  return {
+    ok: true,
+    dataBase64: bytesToBase64(slice.bytes),
+    size: slice.size,
+    eof: slice.eof,
+    version: slice.version,
   }
-  return refused("files_remote_invalid_request")
 }
 
 async function get(
@@ -792,6 +805,9 @@ export async function dispatchFilesHostCommand(
     ledger: deps.ledger ?? hostLedger(),
     readDocumentText: deps.readDocumentText ?? readHostDocumentText,
     resolveAccess: deps.resolveAccess ?? ((entry) => resolveFilesEntryAccess(entry)),
+    readSnapshots: deps.readSnapshots ?? hostReadSnapshots(),
+    takeWorkspaceSnapshot:
+      deps.takeWorkspaceSnapshot ?? ((location) => takeWorkspaceSnapshot(location)),
   }
   let callerDeviceId: string
   try {
@@ -821,7 +837,7 @@ export async function dispatchFilesHostCommand(
       case FILES_REMOTE_COMMANDS.accessGet:
         return await accessGet(d, payload)
       case FILES_REMOTE_COMMANDS.readChunk:
-        return await readChunk(d, payload)
+        return await readChunk(d, payload, callerDeviceId)
       case FILES_REMOTE_COMMANDS.favorite:
         return await favorite(d, payload)
       case FILES_REMOTE_COMMANDS.tagsSet:
