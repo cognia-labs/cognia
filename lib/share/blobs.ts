@@ -22,6 +22,13 @@ import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex } from "@noble/hashes/utils.js"
 
 import {
+  HTTP_RETRY_MAX_ATTEMPTS,
+  abortError,
+  throwIfAborted,
+  withHttpRetry,
+} from "@/lib/network/http-retry"
+
+import {
   SHARE_BLOB_CHUNK_BYTES,
   SHARE_BLOB_CHUNK_OVERHEAD_BYTES,
   decryptShareBlobChunk,
@@ -92,8 +99,7 @@ export const SHARE_BLOB_UPLOAD_CONCURRENCY = 3
 /** Chunks one download fetches ahead of the one it is decrypting. */
 export const SHARE_BLOB_DOWNLOAD_PREFETCH = 2
 /** Attempts per request before a transient failure becomes an error. */
-export const SHARE_BLOB_MAX_ATTEMPTS = 4
-const RETRY_BASE_DELAY_MS = 500
+export const SHARE_BLOB_MAX_ATTEMPTS = HTTP_RETRY_MAX_ATTEMPTS
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 
@@ -101,35 +107,6 @@ interface RetryOptions {
   signal?: AbortSignal
   /** Base backoff; doubled per attempt. Tests pass 0. */
   retryDelayMs?: number
-}
-
-function abortError(): Error {
-  const error = new Error("The operation was aborted")
-  error.name = "AbortError"
-  return error
-}
-
-function throwIfAborted(signal?: AbortSignal): void {
-  if (signal?.aborted) throw abortError()
-}
-
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  if (ms <= 0) return Promise.resolve()
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort)
-      resolve()
-    }, ms)
-    const onAbort = () => {
-      clearTimeout(timer)
-      reject(abortError())
-    }
-    signal?.addEventListener("abort", onAbort, { once: true })
-  })
-}
-
-function isTransientStatus(status: number): boolean {
-  return status === 408 || status === 425 || status === 429 || (status >= 500 && status <= 504)
 }
 
 async function errorText(res: Response): Promise<string> {
@@ -142,30 +119,13 @@ async function errorText(res: Response): Promise<string> {
 }
 
 /**
- * Run `request` until it answers with a non-transient status. Network errors
- * and 408/425/429/5xx are retried with exponential backoff; an abort is not.
+ * Run `request` until it answers with a non-transient status (network errors
+ * and 408/425/429/5xx are retried with backoff, an abort is not). A transient
+ * answer that outlasts the attempts comes back as it is, and every caller
+ * turns a non-ok answer into a {@link ShareBlobRequestError}.
  */
-async function withRetry(
-  request: () => Promise<Response>,
-  options: RetryOptions
-): Promise<Response> {
-  const base = options.retryDelayMs ?? RETRY_BASE_DELAY_MS
-  let lastError: unknown
-  for (let attempt = 0; attempt < SHARE_BLOB_MAX_ATTEMPTS; attempt++) {
-    throwIfAborted(options.signal)
-    if (attempt > 0) await sleep(base * 2 ** (attempt - 1), options.signal)
-    let res: Response
-    try {
-      res = await request()
-    } catch (error) {
-      if (options.signal?.aborted || (error as Error)?.name === "AbortError") throw error
-      lastError = error
-      continue
-    }
-    if (!isTransientStatus(res.status)) return res
-    lastError = new ShareBlobRequestError(res.status, await errorText(res))
-  }
-  throw lastError
+function withRetry(request: () => Promise<Response>, options: RetryOptions): Promise<Response> {
+  return withHttpRetry(request, { ...options, maxAttempts: SHARE_BLOB_MAX_ATTEMPTS })
 }
 
 function blobUrl(baseUrl: string, code: string, blobId: string, tail: string): string {

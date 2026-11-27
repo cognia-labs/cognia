@@ -34,6 +34,7 @@ import { apiCommand as defaultApi } from "./api-command"
 import { dispatchDerived, matchDerived } from "./api-dispatch"
 import { hostCommand as defaultHost } from "./host-command"
 import { bestOfNCommand as defaultBestOfN } from "./best-of-n-command"
+import { filesCommand as defaultFiles } from "./files-command"
 import { KNOWN_COMMANDS } from "./known-commands"
 import { realOutput, type OutputSink } from "./output"
 import { VERSION } from "../version"
@@ -72,6 +73,8 @@ Usage:
   cognia-agent logto <login|status|logout>          Cognia account (default) or Logto session
                      [--provider feishu|github|google|apple] [--switch-account]
                      [--issuer u] [--client-id id] [--resource api] [--scope a,b] [--org id]
+                     [--device]   sign in to a self-hosted Logto with a code approved on
+                                  another device (no browser on this machine)
   cognia-agent account-sync <status|setup|join|recover|approve|deny|devices|
                              revoke|rotate|recovery-key|data> [--name n] [--kit file]
                      [--merge|--replace] [--account id]
@@ -115,6 +118,12 @@ Usage:
                      \`cognia-agent plugin list\` is \`api call plugin_list\`
   cognia-agent host <add|list|use|show|login|remove|path> ...
                      the hosts this CLI can call, and where each value came from
+  cognia-agent files <ls|stat|versions|upload|download|cat|mv|rm|restore|token> ...
+                     a workspace's team files on the collaboration server
+                     (team:<workspace>/<path>); no Host needed. Resumable,
+                     verified transfers; --json and stable exit codes.
+                     \`files host <action>\` is the Host's local Files library
+                     (formerly \`files library-*\`). See cognia-agent files --help
   cognia-agent rpc [--model m] [--provider p] [--backend id]
   Bidirectional JSON-RPC 2.0 host on stdin/stdout (for @cognia/agent)
   cognia-agent worker <enroll|bind|list|remove|connect|daemon|service>
@@ -189,6 +198,7 @@ export interface MainDeps {
   api?: typeof defaultApi
   host?: typeof defaultHost
   bestOfN?: typeof defaultBestOfN
+  files?: typeof defaultFiles
   out?: OutputSink
 }
 
@@ -207,6 +217,7 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
     // never learned to handle `--help` themselves.
     if (args.command === "api") return (deps.api ?? defaultApi)(args, { out, argv })
     if (args.command === "host") return (deps.host ?? defaultHost)(args, { out })
+    if (args.command === "files") return (deps.files ?? defaultFiles)(args, { out, argv })
     const derivedHelp = matchDerived(args)
     if (derivedHelp) return dispatchDerived(args, derivedHelp, { out, argv })
     out.write(HELP)
@@ -296,6 +307,8 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       return (deps.api ?? defaultApi)(args, { out, argv })
     case "host":
       return (deps.host ?? defaultHost)(args, { out })
+    case "files":
+      return (deps.files ?? defaultFiles)(args, { out, argv })
     default: {
       // Derived resource commands are consulted only after every hand-written
       // command has declined, so a protocol group can never take a name this

@@ -13,6 +13,7 @@
 // (`open`) when the share is actually created.
 
 import { walkWorkspaceTree } from "@/lib/files/workspace-walk"
+import { mediaTypeForFileName } from "@/lib/utils/media-type"
 import { statWorkspaceFile } from "@/lib/files/workspace-fs"
 import { getDb } from "@/lib/db/schema"
 import { getSessionAsset } from "@/lib/db/session-assets"
@@ -83,62 +84,8 @@ export class ShareFileSourceUnavailableError extends Error {
   }
 }
 
-const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
-  avif: "image/avif",
-  bmp: "image/bmp",
-  css: "text/css",
-  csv: "text/csv",
-  doc: "application/msword",
-  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  gif: "image/gif",
-  gz: "application/gzip",
-  htm: "text/html",
-  html: "text/html",
-  ico: "image/x-icon",
-  ipynb: "application/json",
-  jpeg: "image/jpeg",
-  jpg: "image/jpeg",
-  js: "text/javascript",
-  json: "application/json",
-  jsx: "text/javascript",
-  log: "text/plain",
-  md: "text/markdown",
-  markdown: "text/markdown",
-  mjs: "text/javascript",
-  mov: "video/quicktime",
-  mp3: "audio/mpeg",
-  mp4: "video/mp4",
-  ogg: "audio/ogg",
-  pdf: "application/pdf",
-  png: "image/png",
-  ppt: "application/vnd.ms-powerpoint",
-  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  py: "text/x-python",
-  rs: "text/x-rust",
-  sh: "text/x-shellscript",
-  svg: "image/svg+xml",
-  tar: "application/x-tar",
-  toml: "text/plain",
-  ts: "text/plain",
-  tsx: "text/plain",
-  txt: "text/plain",
-  wav: "audio/wav",
-  webm: "video/webm",
-  webp: "image/webp",
-  xls: "application/vnd.ms-excel",
-  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  xml: "application/xml",
-  yaml: "text/yaml",
-  yml: "text/yaml",
-  zip: "application/zip",
-}
-
 /** The media type a shared file is served as, from its name. */
-export function mimeForFileName(name: string): string {
-  const dot = name.lastIndexOf(".")
-  if (dot <= 0) return "application/octet-stream"
-  return MIME_BY_EXTENSION[name.slice(dot + 1).toLowerCase()] ?? "application/octet-stream"
-}
+export const mimeForFileName = mediaTypeForFileName
 
 export interface FileSelectionDeps {
   statWorkspaceFile: typeof statWorkspaceFile

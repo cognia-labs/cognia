@@ -1,0 +1,152 @@
+---
+title: Team files
+description: "A workspace's files kept by the collaboration server, with immutable versions, and the cognia-agent files command that reads and writes them from any machine: team: locations, versioned uploads, resumable verified transfers, access tokens for CI, device sign-in, exit codes. ADR-0262."
+---
+
+# Team files
+
+<Status variant="beta">CLI shipped (ADR-0262 S4); the Files location and agent tools follow</Status>
+
+<TLDR>
+  Team files belong to an org workspace and live on the collaboration server, so they outlast the
+  Host that wrote them. Every write adds an immutable version and names the version it builds on,
+  which makes conflicts explicit. `cognia-agent files` works on any machine that can reach the
+  server, with no Host: `team:Design/Docs/plan.md` addresses a file, transfers resume and are checked
+  against SHA-256, and CI uses a workspace-scoped access token.
+</TLDR>
+
+## Addresses
+
+A location is `team:WORKSPACE/PATH`. The workspace is its name (any case) or its id; a name two
+workspaces share is refused with both listed, so use the id. A path ending in `/` is a folder.
+Folders exist only as path prefixes: a folder with no files in it does not exist.
+
+Paths are NFC, compared without regard to case, and keep the case they were first given. The server
+refuses empty, `.` and `..` segments, control characters, backslashes, a segment over 255 bytes, a
+path over 1024 bytes and more than 32 levels.
+
+## Who and where
+
+The command reads the collaboration endpoint every CLI read uses: `--server` and `--org`, else
+`COGNIA_COLLAB_URL` and `COGNIA_COLLAB_ORG_ID`, else `collab` in `~/.cognia/config.json`.
+
+It acts as one of two things:
+
+| | A person | An access token |
+| --- | --- | --- |
+| Credential | the local account's Logto sign-in (`cognia-agent logto login`) | `--token-file FILE`, else `COGNIA_TEAM_FILES_TOKEN` |
+| Scope | every workspace the person belongs to, with their role | one workspace, `read` or `read-write` |
+| Typical use | a person at a terminal | CI, Runners, scripts |
+
+On a machine with no browser, `cognia-agent logto login --device` signs in with a code: it prints a
+page and a code, and the person approves on any other device. It needs Logto 1.38 or later and an
+**Input-limited app / CLI** application (see `deploy/compose/LOGTO.md`), named by `--client-id`, else
+`COGNIA_LOGTO_DEVICE_CLIENT_ID`, else `COGNIA_LOGTO_CLIENT_ID`. The official Cognia account signs in
+through the browser only.
+
+## Commands
+
+| Command | Does |
+| --- | --- |
+| `files ls [team:WORKSPACE[/FOLDER]]` | the workspaces you can reach, or one folder's files and folders (`--recursive`, `--view all\|mine\|others\|agent`) |
+| `files stat team:WORKSPACE/PATH` | a file's entry and current version, or that a folder exists |
+| `files versions team:WORKSPACE/PATH` | every version, the current one marked, with the runs that pin it |
+| `files upload LOCAL... team:WORKSPACE/PATH-OR-FOLDER/` | upload files or directories |
+| `files download team:WORKSPACE/PATH-OR-FOLDER` | download a file (`-o DEST`, `--version-id ID`) or a whole folder |
+| `files cat team:WORKSPACE/PATH` | a file's bytes on standard output, verified |
+| `files mv team:WORKSPACE/FROM team:WORKSPACE/TO` | rename or move a file or a folder within a workspace |
+| `files rm team:WORKSPACE/PATH` | move a file to the trash; a folder needs `--recursive` |
+| `files restore team:WORKSPACE/PATH` | restore the newest trashed copy (`--to PATH`, `--id ENTRY` for another) |
+| `files token issue\|list\|revoke team:WORKSPACE` | manage access tokens (a person only) |
+| `files host ACTION` | the selected Host's local Files library (`files_library_*`) |
+
+Every command takes `--json`: one JSON object on stdout per answer, and on failure one object on
+stderr with the error, its cause, what to do about it and the exit code.
+
+## Uploads build on what is there
+
+An upload reads the path's current version and uploads on top of it. If someone else writes in
+between, the commit is refused as a conflict (exit 3); running the command again builds on the new
+version. With nothing at the path, the upload requires it to stay empty.
+
+- `--force` writes regardless of what is there.
+- `--if-absent` leaves an existing path alone and reports it skipped.
+- Content identical to the current version adds no version; the file is reported unchanged.
+- One file to a path not written as a folder goes to that path, unless the path is an existing
+  folder. Anything else goes into the destination folder, each directory as a folder of its own name
+  (as `cp -r` does). Symbolic links are not followed.
+- A media type comes from the file name; `--type` sets it for a single file.
+
+Uploads move in 16 MiB parts, three at a time. The server already resumes an upload: the same
+target, content and base give the same idempotency key, and the server answers with the upload it
+reserved and the parts it holds. The CLI also keeps a record per unfinished upload in
+`~/.cognia/team-files/uploads/` (mode 0600). With it, a resumed large file is not hashed again, an
+earlier upload of other content to the same path is aborted instead of holding quota, and after a
+conflict `--force` commits the bytes already sent instead of sending them again.
+
+## Downloads are verified
+
+A download names the exact version, so a resume can never splice two of them. Bytes go to
+`DEST.cognia-part` next to a small record of the version. A later run continues from there with a
+`Range` request after hashing the held bytes again. Only bytes whose length and SHA-256 match the
+version are renamed onto the destination.
+
+A local file with other content is not replaced without `--force` (exit 3); an identical one is
+reported unchanged. A folder downloads to `-o DIR` (default: the folder's name), keeping its
+structure.
+
+## Access tokens
+
+```bash
+cognia-agent files token issue team:Design --name ci --scope read-write --expires 30d --output ci.token
+```
+
+The secret is shown once, or written to `--output` with mode 0600 and not shown. Tokens always expire
+(90 days by default, a year at most), and what a token may do is capped by its issuer's role, now
+and later: a person who loses write access takes their tokens' write access with them. A token cannot
+manage tokens. `files ls` with a token shows its workspace and what it may do today.
+
+In CI:
+
+```bash
+export COGNIA_COLLAB_URL=https://collab.example.com
+export COGNIA_COLLAB_ORG_ID=org_...
+export COGNIA_TEAM_FILES_TOKEN="$TEAM_FILES_TOKEN"   # from the CI secret store
+cognia-agent files upload dist/report.pdf team:Design/Reports/
+```
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | done |
+| 1 | failed (server unavailable, bytes that do not match, a local error) |
+| 2 | usage (a bad flag or location, an ambiguous workspace, a folder without `--recursive`) |
+| 3 | conflict (the file changed, the path is taken, a local file is in the way) |
+| 4 | out of quota, or larger than the workspace accepts |
+| 5 | not allowed (role, a read token writing, team files off for the org, a token managing tokens) |
+| 6 | not signed in, or a revoked or expired token |
+| 7 | not found |
+
+A multi-file upload or download carries on past a conflict or a missing file and stops at anything
+that would fail every file (credentials, role, quota, the server). Its summary counts what was not
+attempted.
+
+## `files host`
+
+`cognia-agent files library-*` used to be the generated commands of the selected Host's local Files
+library. They are now `cognia-agent files host library-*`, with the same flags; `files host --help`
+lists them.
+
+## Code map
+
+| Piece | Where |
+| --- | --- |
+| Wire types | `types/team-files/index.ts` |
+| Route client and transports | `lib/team-files/client.ts` |
+| Uploads, downloads | `lib/team-files/upload.ts`, `lib/team-files/download.ts` |
+| Locations, errors | `lib/team-files/location.ts`, `lib/team-files/errors.ts` |
+| Device sign-in | `loginToLogtoWithDeviceCode` in `lib/logto/client.ts` |
+| The command | `cli/src/cli/files-command.ts` |
+| Connection, transfers, resume records | `cli/src/team-files/` |
+| Server | `crates/cognia-collab-server/src/team_files_api.rs` |

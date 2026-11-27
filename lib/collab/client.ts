@@ -2107,6 +2107,18 @@ export class CollabClient {
   }
 
   /**
+   * One request to any org-scoped route (`path` starts with `/v1/orgs/`),
+   * authenticated with this person's grant: exchanged and cached as for every
+   * other call, and retried once with a fresh grant on a 401. The response
+   * comes back unread, for callers that stream bodies or read their own error
+   * shapes (team files, ADR-0262). A caller's `content-type` wins over the
+   * JSON default.
+   */
+  async authorizedRequest(orgId: string, path: string, init: RequestInit = {}): Promise<Response> {
+    return this.request(orgId, path, init)
+  }
+
+  /**
    * Exchange the access token for a grant, reusing a cached one until it is
    * close to expiry.
    */

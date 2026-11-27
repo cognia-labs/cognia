@@ -1,0 +1,180 @@
+{
+  "help": "cognia-agent files — 协作服务上的工作区团队文件\n\n用法：\n  cognia-agent files ls [team:〈工作区〉[/〈文件夹〉]] [--recursive]\n                    [--view all|mine|others|agent]\n                    不写位置时列出你能访问的工作区\n  cognia-agent files stat team:〈工作区〉/〈路径〉\n  cognia-agent files versions team:〈工作区〉/〈路径〉\n  cognia-agent files upload 〈本地路径〉... team:〈工作区〉/〈路径或文件夹/〉\n                    [--force | --if-absent] [--type 〈媒体类型〉]\n                    在当前版本上新建版本，内容相同则跳过；目录按自身名称\n                    上传为文件夹；中断后再次运行会接着传\n  cognia-agent files download team:〈工作区〉/〈路径或文件夹〉 [-o 〈目标〉]\n                    [--version-id 〈ID〉] [--force]   支持续传，并校验每个字节\n  cognia-agent files cat team:〈工作区〉/〈路径〉 [--version-id 〈ID〉]\n  cognia-agent files mv team:〈工作区〉/〈原路径〉 team:〈工作区〉/〈新路径〉\n  cognia-agent files rm team:〈工作区〉/〈路径〉 [--recursive]   移入回收站\n  cognia-agent files restore team:〈工作区〉/〈路径〉 [--to 〈路径〉] [--id 〈条目〉]\n  cognia-agent files token issue team:〈工作区〉 --name 〈名称〉\n                    [--scope read|read-write] [--expires 30d|〈日期〉] [--output 〈文件〉]\n  cognia-agent files token list team:〈工作区〉\n  cognia-agent files token revoke team:〈工作区〉 〈令牌 ID〉\n  cognia-agent files host 〈动作〉 ...   所选 Host 的本地文件库\n                    （原 cognia-agent files library-*）\n\n工作区可以写名称或 ID。以 / 结尾的路径表示文件夹。\n\n身份与地址：\n  --server 〈地址〉 --org 〈组织 ID〉  否则读 COGNIA_COLLAB_URL 和 COGNIA_COLLAB_ORG_ID，\n                                 再否则读 ~/.cognia/config.json 里的 \"collab\"\n  --token-file 〈文件〉             访问令牌（否则读 COGNIA_TEAM_FILES_TOKEN）；\n                                 没有令牌时使用本地账户的登录\n                                 （cognia-agent logto login，无浏览器时加 --device）\n  --account 〈ID〉                 以哪个本地账户行事\n  --json                         每次输出一个 JSON 对象，失败信息写到 stderr\n\n退出码：0 完成，1 失败，2 用法错误，3 冲突，4 超出配额或文件过大，\n5 无权限，6 未登录或令牌失效，7 不存在。\n",
+  "usage": {
+    "unknownVerb": "files：未知命令 \"{verb}\"",
+    "notLocation": "{value} 不是团队文件位置（team:〈工作区〉/〈路径〉）",
+    "needsFile": "{location} 是文件夹；这个命令需要一个文件",
+    "ls": "用法：cognia-agent files ls [team:〈工作区〉[/〈文件夹〉]] [--recursive] [--view all|mine|others|agent]",
+    "view": "--view 只能是 all、mine、others 或 agent，不能是 \"{value}\"",
+    "stat": "用法：cognia-agent files stat team:〈工作区〉/〈路径〉",
+    "versions": "用法：cognia-agent files versions team:〈工作区〉/〈路径〉",
+    "upload": "用法：cognia-agent files upload 〈本地路径〉... team:〈工作区〉/〈路径或文件夹/〉",
+    "forceOrIfAbsent": "--force 和 --if-absent 不能同时使用",
+    "uploadFromTeam": "{value} 是团队文件位置；跨工作区复制请先下载再上传，同一工作区内移动请用 files mv",
+    "noLocal": "{path} 不存在",
+    "notRegular": "{path} 既不是文件也不是目录",
+    "typeOneFile": "--type 只适用于单个文件",
+    "download": "用法：cognia-agent files download team:〈工作区〉/〈路径或文件夹〉 [-o 〈目标〉] [--version-id 〈ID〉]",
+    "cat": "用法：cognia-agent files cat team:〈工作区〉/〈路径〉 [--version-id 〈ID〉]",
+    "mv": "用法：cognia-agent files mv team:〈工作区〉/〈原路径〉 team:〈工作区〉/〈新路径〉",
+    "mvWorkspaces": "files mv 只在同一工作区内移动；复制到其他工作区请先下载再上传",
+    "mvRoot": "不能移动工作区的根目录",
+    "rm": "用法：cognia-agent files rm team:〈工作区〉/〈路径〉 [--recursive]",
+    "rmRoot": "不会把整个工作区移入回收站；请指定一个文件夹",
+    "rmFolder": "{location} 是文件夹；加 --recursive 才会把其中所有文件移入回收站",
+    "restore": "用法：cognia-agent files restore team:〈工作区〉/〈路径〉 [--to 〈路径〉] [--id 〈条目〉]",
+    "restoreWorkspaces": "--to 必须在同一工作区内",
+    "token": "用法：cognia-agent files token issue|list|revoke team:〈工作区〉 ...",
+    "tokenName": "files token issue 需要 --name 〈名称〉",
+    "tokenScope": "--scope 只能是 read 或 read-write，不能是 \"{value}\"",
+    "tokenExpires": "--expires 需要是时长（30d、12h、2w、1y）或日期，且在未来一年以内，不能是 \"{value}\""
+  },
+  "connect": {
+    "noServer": "没有为团队文件配置协作服务",
+    "noOrg": "没有为团队文件配置协作组织",
+    "badConfig": "协作设置无法使用",
+    "badToken": "团队文件访问令牌无法使用",
+    "notSignedIn": "本地账户 {account} 尚未登录"
+  },
+  "error": {
+    "unauthorized": "服务端不接受这组凭据（{message}）",
+    "forbidden": "无权执行：{message}",
+    "tokenScope": "这个访问令牌只能读取",
+    "personRequired": "访问令牌不能执行这个操作，需要已登录工作区的成员来做",
+    "disabled": "组织的文件共享策略关闭了团队文件",
+    "featureUnavailable": "这台服务暂时不提供团队文件（发布状态：{state}）",
+    "quota": "工作区的团队文件配额已用完",
+    "tooLarge": "文件超过工作区允许的大小（上限 {max}）",
+    "tooLargeUnknown": "文件超过工作区允许的大小",
+    "notFound": "不存在，或你无权查看",
+    "rateLimited": "同时进行的上传太多",
+    "invalid": "服务端拒绝了请求：{message}",
+    "unavailable": "服务端未能完成请求：{message}",
+    "localExists": "{dest} 已存在且内容不同",
+    "localDirectory": "{dest} 是一个目录",
+    "integrity": "下载到的内容与该版本的 SHA-256 不符",
+    "sourceChanged": "上传过程中本地文件发生了变化"
+  },
+  "conflict": {
+    "changed": "{path} 在读取之后被服务端更新了（现在是版本 {version}）",
+    "exists": "{path} 已存在",
+    "missing": "作为基准的文件已经不在了",
+    "folderClash": "目标是一个装有文件的文件夹，或位于某个文件之下",
+    "intoItself": "文件夹不能移动到它自己里面",
+    "pinned": "仍有运行在使用它的某个版本",
+    "other": "冲突：{message}"
+  },
+  "fix": {
+    "help": "cognia-agent files --help",
+    "collabEnv": "设置 COGNIA_COLLAB_URL 和 COGNIA_COLLAB_ORG_ID，或传入 --server 和 --org",
+    "collabConfig": "或在 ~/.cognia/config.json 中加入带 \"url\" 和 \"orgId\" 的 \"collab\" 对象",
+    "account": "用 --account 〈ID〉 指定一个本地账户",
+    "token": "传入 --token-file 〈文件〉，或把 COGNIA_TEAM_FILES_TOKEN 设为 cognia-agent files token issue 签发的令牌",
+    "signIn": "cognia-agent logto login --account {account}（没有浏览器的机器加 --device）",
+    "signInAgain": "重新登录：cognia-agent logto login（没有浏览器的机器加 --device）",
+    "signInPerson": "取消 COGNIA_TEAM_FILES_TOKEN 并登录：cognia-agent logto login",
+    "role": "请工作区维护者授予所需的角色",
+    "disabled": "组织管理员可以在文件共享策略中开启团队文件",
+    "featureUnavailable": "稍后再试，或联系服务运维方",
+    "quota": "把文件移入回收站并清空，或请维护者提高配额",
+    "conflictRerun": "再次运行该命令，会在现有内容的基础上操作",
+    "conflictForce": "或加 --force 直接覆盖",
+    "conflictOtherPath": "换一个目标路径",
+    "later": "稍后再试",
+    "retry": "再次运行该命令",
+    "localForce": "加 --force 覆盖，或用 -o 〈目标〉 写到别处",
+    "location": "位置写作 team:〈工作区〉/〈路径〉；以 / 结尾的路径表示文件夹",
+    "ls": "用 cognia-agent files ls team:〈工作区〉/ 查看有哪些内容",
+    "workspaceId": "请用工作区 ID 指定",
+    "workspaces": "cognia-agent files ls 会列出你能访问的工作区",
+    "tokenScope": "改用读写令牌：cognia-agent files token issue team:〈工作区〉 --name 〈名称〉 --scope read-write"
+  },
+  "ls": {
+    "noWorkspaces": "没有你能访问的工作区。",
+    "tokenLine": "  访问令牌 \"{name}\"：{scope}，{expires} 过期",
+    "empty": "{location} 中没有文件。"
+  },
+  "stat": {
+    "folder": "文件夹",
+    "entry": "条目",
+    "revision": "修订 {revision}",
+    "size": "大小",
+    "bytes": "{bytes} 字节",
+    "type": "类型",
+    "version": "版本",
+    "uploaded": "上传于",
+    "created": "创建于"
+  },
+  "method": {
+    "person": "成员",
+    "agent": "智能体",
+    "token": "令牌"
+  },
+  "versions": {
+    "pinned": "被 {count} 个运行固定"
+  },
+  "progress": {
+    "hashing": "正在计算 {name} 的摘要",
+    "sending": "正在上传 {name}",
+    "receiving": "正在下载 {name}"
+  },
+  "upload": {
+    "uploaded": "已上传   {location}（{size}）",
+    "resumed": "已上传   {location}（{size}；其中 {resumed} 此前已在服务端）",
+    "unchanged": "无变化   {location}",
+    "skippedExists": "已跳过   {location}（已存在）",
+    "failed": "失败     {location}：{message}",
+    "skippedLink": "已跳过 {path}：不跟随符号链接",
+    "skippedSpecial": "已跳过 {path}：不是普通文件",
+    "invalidName": "无法上传 {path}：{message}",
+    "nothing": "没有需要上传的内容。",
+    "summary": "已上传 {uploaded}，无变化 {unchanged}，已跳过 {skipped}，失败 {failed}，未执行 {notAttempted}"
+  },
+  "download": {
+    "downloaded": "已下载   {location} -> {dest}（{size}）",
+    "resumed": "已下载   {location} -> {dest}（{size}；从 {resumed} 处续传）",
+    "unchanged": "无变化   {location} -> {dest}",
+    "failed": "失败     {location}：{message}",
+    "unsafe": "已拒绝 {path}：它会落到目标目录之外",
+    "nothing": "没有需要下载的内容。",
+    "summary": "已下载 {downloaded}，无变化 {unchanged}，失败 {failed}，未执行 {notAttempted}"
+  },
+  "notFound": {
+    "file": "{location} 没有文件",
+    "folder": "{location} 什么也没有",
+    "any": "{location} 什么也没有",
+    "version": "{location} 没有版本 {version}",
+    "trashed": "回收站里没有 {location}"
+  },
+  "mv": {
+    "file": "已移动 {from} -> {to}",
+    "folder": "已移动 {from} -> {to}（{count} 个文件）"
+  },
+  "rm": {
+    "file": "已把 {location} 移入回收站（撤销：{restore}）",
+    "folder": "已把 {location} 下的 {count} 个文件移入回收站"
+  },
+  "restore": {
+    "done": "已恢复 {location}（版本 {version}）",
+    "others": "回收站里还有 {count} 个更早的副本；可用 --id 恢复其中之一：{ids}"
+  },
+  "token": {
+    "scopeRead": "只读",
+    "scopeReadWrite": "读写",
+    "none": "{workspace} 没有访问令牌。",
+    "issued": "已为 {workspace} 签发访问令牌 \"{name}\"（{scope}），{expires} 过期。\n  ID：{id}",
+    "secret": "  密钥（只显示这一次）：{secret}",
+    "savedTo": "  密钥已保存到 {path}（0600），不再显示",
+    "usage": "  用法：COGNIA_COLLAB_URL={server} COGNIA_COLLAB_ORG_ID={org} COGNIA_TEAM_FILES_TOKEN=〈密钥〉 cognia-agent files ...",
+    "revoked": "已吊销访问令牌 \"{name}\"（{id}）",
+    "stateActive": "{at} 过期",
+    "stateExpired": "已于 {at} 过期",
+    "stateRevoked": "已于 {at} 吊销",
+    "lastUsed": "最近使用 {at}"
+  },
+  "host": {
+    "help": "cognia-agent files host 〈动作〉 — 所选 Host 的本地文件库\n\n动作：\n  {actions}\n\n每个动作都是一条 API 命令；加 --help 可查看它的字段。\n",
+    "unknown": "files host：未知动作 \"{action}\"",
+    "fix": "cognia-agent files host --help 会列出所有动作"
+  }
+}

@@ -1,4 +1,1 @@
-{
-  "title": "Files",
-  "pages": ["index", "data", "management", "templates", "sharing", "paired", "workspace"]
-}
+{"title": "Files", "pages": ["index", "data", "management", "templates", "sharing", "paired", "team-files", "workspace"]}

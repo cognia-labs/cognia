@@ -1,7 +1,10 @@
 import {
   buildLogtoEndSessionUrl,
+  DEVICE_CODE_GRANT_TYPE,
   LOGTO_NATIVE_CALLBACK_URI,
   loginToLogto,
+  loginToLogtoWithDeviceCode,
+  LogtoDeviceFlowError,
   LogtoRefreshError,
   nativeCallbackUriFor,
   OIDC_NATIVE_CALLBACK_URI,
@@ -555,5 +558,211 @@ describe("toLogtoSessionMetadata", () => {
       scopes: ["openid"],
     })
     expect(JSON.stringify(metadata)).not.toMatch(/AT|RT|IDT/)
+  })
+})
+
+describe("loginToLogtoWithDeviceCode", () => {
+  const DEVICE_DISCOVERY = {
+    ...DISCOVERY,
+    device_authorization_endpoint: "https://logto.test/oidc/device/auth",
+  }
+
+  function jwt(claims: Record<string, unknown>): string {
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url")
+    return `${encode({ alg: "none" })}.${encode(claims)}.sig`
+  }
+
+  /** Discovery, the device endpoint, then the token answers in order. */
+  function deviceFetch(options: {
+    discovery?: Record<string, unknown>
+    device?: { status?: number; body: Record<string, unknown> }
+    tokens: { status?: number; body: Record<string, unknown> }[]
+  }) {
+    const tokens = [...options.tokens]
+    const calls: { url: string; body: URLSearchParams }[] = []
+    const fetchImpl = jest.fn(async (url: string, init?: RequestInit) => {
+      const target = String(url)
+      if (target.includes("/.well-known/openid-configuration")) {
+        return new Response(JSON.stringify(options.discovery ?? DEVICE_DISCOVERY), { status: 200 })
+      }
+      calls.push({ url: target, body: new URLSearchParams(String(init?.body ?? "")) })
+      if (target.endsWith("/device/auth")) {
+        const device = options.device ?? {
+          body: {
+            device_code: "dc-1",
+            user_code: "ABCD-EFGH",
+            verification_uri: "https://logto.test/device",
+            verification_uri_complete: "https://logto.test/device?user_code=ABCD-EFGH",
+            expires_in: 600,
+            interval: 2,
+          },
+        }
+        return new Response(JSON.stringify(device.body), { status: device.status ?? 200 })
+      }
+      const next = tokens.shift() ?? { status: 400, body: { error: "expired_token" } }
+      return new Response(JSON.stringify(next.body), { status: next.status ?? 200 })
+    }) as unknown as typeof fetch
+    return { fetchImpl, calls }
+  }
+
+  const resourceToken = jwt({ sub: "u1", aud: "https://brain.test/api" })
+
+  it("shows the code, polls through pending and slow_down, and returns the session", async () => {
+    const { fetchImpl, calls } = deviceFetch({
+      tokens: [
+        { status: 400, body: { error: "authorization_pending" } },
+        { status: 400, body: { error: "slow_down" } },
+        {
+          body: {
+            access_token: resourceToken,
+            refresh_token: "rt",
+            id_token: "idt",
+            expires_in: 3600,
+            scope: "openid offline_access brain:rpc",
+          },
+        },
+      ],
+    })
+    const shown: unknown[] = []
+    const waits: number[] = []
+    let clock = 1_000
+    const session = await loginToLogtoWithDeviceCode(baseConfig(), {
+      showCode: (code) => {
+        shown.push(code)
+      },
+      sleep: async (ms) => {
+        waits.push(ms)
+        clock += ms
+      },
+      fetchImpl,
+      now: () => clock,
+    })
+    expect(shown).toEqual([
+      {
+        userCode: "ABCD-EFGH",
+        verificationUri: "https://logto.test/device",
+        verificationUriComplete: "https://logto.test/device?user_code=ABCD-EFGH",
+        expiresAt: 601_000,
+      },
+    ])
+    // interval 2 s, then 7 s after the slow_down.
+    expect(waits).toEqual([2_000, 2_000, 7_000])
+    expect(calls[0].body.get("client_id")).toBe("cli-1")
+    expect(calls[0].body.get("resource")).toBe("https://brain.test/api")
+    expect(calls[0].body.get("scope")?.split(" ")).toEqual(
+      expect.arrayContaining(["openid", "offline_access", "brain:rpc"])
+    )
+    expect(calls[1].body.get("grant_type")).toBe(DEVICE_CODE_GRANT_TYPE)
+    expect(calls[1].body.get("device_code")).toBe("dc-1")
+    expect(session).toMatchObject({
+      issuer: "https://logto.test/oidc",
+      clientId: "cli-1",
+      resource: "https://brain.test/api",
+      accessToken: resourceToken,
+      refreshToken: "rt",
+      idToken: "idt",
+      expiresAt: 1_000 + 11_000 + 3_600_000,
+      scopes: ["openid", "offline_access", "brain:rpc"],
+    })
+    expect(session.issuerKind).toBeUndefined()
+  })
+
+  it("refreshes once for the resource token when the first one is opaque or an org token is wanted", async () => {
+    const { fetchImpl, calls } = deviceFetch({
+      tokens: [
+        { body: { access_token: "opaque", refresh_token: "rt-1", id_token: "idt" } },
+        { body: { access_token: resourceToken, refresh_token: "rt-2", expires_in: 60 } },
+      ],
+    })
+    const session = await loginToLogtoWithDeviceCode(baseConfig({ organizationId: "org-9" }), {
+      showCode: () => undefined,
+      sleep: async () => undefined,
+      fetchImpl,
+    })
+    const refresh = calls[2].body
+    expect(refresh.get("grant_type")).toBe("refresh_token")
+    expect(refresh.get("refresh_token")).toBe("rt-1")
+    expect(refresh.get("resource")).toBe("https://brain.test/api")
+    expect(refresh.get("organization_id")).toBe("org-9")
+    expect(session).toMatchObject({
+      accessToken: resourceToken,
+      refreshToken: "rt-2",
+      idToken: "idt",
+      organizationId: "org-9",
+    })
+  })
+
+  it("refuses an issuer without a device endpoint", async () => {
+    const { fetchImpl } = deviceFetch({ discovery: DISCOVERY, tokens: [] })
+    await expect(
+      loginToLogtoWithDeviceCode(baseConfig(), { showCode: () => undefined, fetchImpl })
+    ).rejects.toMatchObject({ name: "LogtoDeviceFlowError", kind: "unsupported" })
+  })
+
+  it("reports a refused device request with the issuer's reason", async () => {
+    const { fetchImpl } = deviceFetch({
+      device: {
+        status: 400,
+        body: { error: "unauthorized_client", error_description: "not a device app" },
+      },
+      tokens: [],
+    })
+    const error = await loginToLogtoWithDeviceCode(baseConfig(), {
+      showCode: () => undefined,
+      fetchImpl,
+    }).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(LogtoDeviceFlowError)
+    expect(error).toMatchObject({ kind: "rejected", oauthError: "unauthorized_client" })
+    expect((error as Error).message).toContain("not a device app")
+  })
+
+  it.each([
+    ["access_denied", "denied"],
+    ["expired_token", "expired"],
+    ["invalid_client", "rejected"],
+  ])("stops on %s", async (oauthError, kind) => {
+    const { fetchImpl } = deviceFetch({ tokens: [{ status: 400, body: { error: oauthError } }] })
+    await expect(
+      loginToLogtoWithDeviceCode(baseConfig(), {
+        showCode: () => undefined,
+        sleep: async () => undefined,
+        fetchImpl,
+      })
+    ).rejects.toMatchObject({ kind, oauthError })
+  })
+
+  it("gives up when the code expires while still pending", async () => {
+    const { fetchImpl } = deviceFetch({
+      device: {
+        body: {
+          device_code: "dc",
+          user_code: "U",
+          verification_uri: "https://logto.test/device",
+          expires_in: 4,
+        },
+      },
+      tokens: Array.from({ length: 5 }, () => ({
+        status: 400,
+        body: { error: "authorization_pending" },
+      })),
+    })
+    let clock = 0
+    await expect(
+      loginToLogtoWithDeviceCode(baseConfig(), {
+        showCode: () => undefined,
+        sleep: async (ms) => {
+          clock += ms
+        },
+        fetchImpl,
+        now: () => clock,
+      })
+    ).rejects.toMatchObject({ kind: "expired" })
+  })
+
+  it("rejects a device answer that lacks the code", async () => {
+    const { fetchImpl } = deviceFetch({ device: { body: { device_code: "dc" } }, tokens: [] })
+    await expect(
+      loginToLogtoWithDeviceCode(baseConfig(), { showCode: () => undefined, fetchImpl })
+    ).rejects.toThrow("lacks device_code, user_code or verification_uri")
   })
 })

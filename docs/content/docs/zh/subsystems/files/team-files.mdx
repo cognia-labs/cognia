@@ -1,0 +1,138 @@
+---
+title: 团队文件
+description: "由协作服务保存、带不可变版本的工作区文件，以及在任何机器上读写它们的 cognia-agent files 命令：team: 位置、带版本基准的上传、可续传且校验的传输、CI 用的访问令牌、设备码登录、退出码。ADR-0262。"
+---
+
+# 团队文件
+
+<Status variant="beta">CLI 已交付（ADR-0262 S4）；文件页位置和 Agent 工具随后提供</Status>
+
+<TLDR>
+  团队文件属于组织下的某个工作区，保存在协作服务上，写入它的 Host 下线后依然可取。每次写入都会新增一个不可变版本，
+  并写明它基于哪个版本，因此冲突是显式的。`cognia-agent files` 在任何能访问协作服务的机器上运行，不需要 Host：
+  `team:Design/Docs/plan.md` 指向一个文件，传输可续传并用 SHA-256 校验，CI 使用限定在一个工作区的访问令牌。
+</TLDR>
+
+## 位置写法
+
+位置写作 `team:WORKSPACE/PATH`。工作区可以写名称（不区分大小写）或 ID；如果两个工作区同名，会报错并列出两者，
+这时请用 ID。以 `/` 结尾的路径表示文件夹。文件夹只以路径前缀的形式存在：里面没有文件的文件夹不存在。
+
+路径按 NFC 规范化，比较时不区分大小写，并保留首次写入时的大小写。服务端拒绝空段、`.` 和 `..` 段、控制字符、
+反斜杠、超过 255 字节的段、超过 1024 字节的路径，以及超过 32 层的深度。
+
+## 身份与地址
+
+命令使用所有 CLI 读取共用的协作地址：`--server` 和 `--org`，否则读 `COGNIA_COLLAB_URL` 和
+`COGNIA_COLLAB_ORG_ID`，再否则读 `~/.cognia/config.json` 里的 `collab`。
+
+它以以下两种身份之一行事：
+
+| | 成员 | 访问令牌 |
+| --- | --- | --- |
+| 凭据 | 本地账户的 Logto 登录（`cognia-agent logto login`） | `--token-file FILE`，否则读 `COGNIA_TEAM_FILES_TOKEN` |
+| 范围 | 该成员所属的全部工作区，按其角色 | 一个工作区，`read` 或 `read-write` |
+| 典型用途 | 在终端前操作的人 | CI、Runner、脚本 |
+
+在没有浏览器的机器上，`cognia-agent logto login --device` 用设备码登录：它打印一个网址和一个代码，由本人在
+任意其他设备上确认。这需要 Logto 1.38 或更高版本，以及一个 **Input-limited app / CLI** 类型的应用（见
+`deploy/compose/LOGTO.md`），应用 ID 依次取 `--client-id`、`COGNIA_LOGTO_DEVICE_CLIENT_ID`、
+`COGNIA_LOGTO_CLIENT_ID`。官方 Cognia 账户只能通过浏览器登录。
+
+## 命令
+
+| 命令 | 作用 |
+| --- | --- |
+| `files ls [team:WORKSPACE[/FOLDER]]` | 列出你能访问的工作区，或某个文件夹下的文件和子文件夹（`--recursive`、`--view all\|mine\|others\|agent`） |
+| `files stat team:WORKSPACE/PATH` | 文件的条目和当前版本，或说明某个文件夹存在 |
+| `files versions team:WORKSPACE/PATH` | 全部版本，标出当前版本，以及固定它的运行 |
+| `files upload LOCAL... team:WORKSPACE/PATH-OR-FOLDER/` | 上传文件或目录 |
+| `files download team:WORKSPACE/PATH-OR-FOLDER` | 下载一个文件（`-o DEST`、`--version-id ID`）或整个文件夹 |
+| `files cat team:WORKSPACE/PATH` | 把文件内容校验后写到标准输出 |
+| `files mv team:WORKSPACE/FROM team:WORKSPACE/TO` | 在同一工作区内重命名或移动文件、文件夹 |
+| `files rm team:WORKSPACE/PATH` | 把文件移入回收站；文件夹需要 `--recursive` |
+| `files restore team:WORKSPACE/PATH` | 恢复回收站里最新的副本（`--to PATH`；用 `--id ENTRY` 恢复其他副本） |
+| `files token issue\|list\|revoke team:WORKSPACE` | 管理访问令牌（只能由成员操作） |
+| `files host ACTION` | 所选 Host 的本地文件库（`files_library_*`） |
+
+所有命令都支持 `--json`：每次在 stdout 输出一个 JSON 对象；失败时在 stderr 输出一个对象，包含错误、原因、
+处理办法和退出码。
+
+## 上传建立在现有内容之上
+
+上传会先读取该路径的当前版本，在它之上新建版本。如果期间有人写入，提交会因冲突被拒绝（退出码 3）；再次运行命令
+会以新版本为基准。路径上没有文件时，上传要求它保持为空。
+
+- `--force` 不管现有内容直接写入。
+- `--if-absent` 不改动已存在的路径，并报告为已跳过。
+- 内容与当前版本相同时不新增版本，报告为无变化。
+- 把单个文件上传到一个不以 `/` 结尾的路径时，写到该路径，除非该路径是已有的文件夹。其余情况都放进目标文件夹，
+  目录按自身名称成为一个文件夹（与 `cp -r` 相同）。不跟随符号链接。
+- 媒体类型由文件名推断；单个文件可以用 `--type` 指定。
+
+上传按 16 MiB 分块，同时传三块。服务端本身就能续传：目标、内容和基准相同，幂等键就相同，服务端会返回它已预留的
+上传以及已收到的分块。CLI 还在 `~/.cognia/team-files/uploads/`（权限 0600）里为每个未完成的上传保存一条记录。
+有了它，续传大文件时不必重新计算摘要；同一路径上内容不同的旧上传会被中止，不再占用配额；冲突之后用 `--force`
+可以直接提交已经传完的字节，不必重传。
+
+## 下载会校验
+
+下载总是指明具体版本，因此续传不会把两个版本拼在一起。字节先写到 `DEST.cognia-part`，旁边记录对应的版本。
+之后再次运行时，先重新计算已有字节的摘要，再用 `Range` 请求接着下载。只有长度和 SHA-256 都与版本一致的内容
+才会被改名到目标位置。
+
+本地已有内容不同的文件时，不加 `--force` 不会覆盖（退出码 3）；内容相同则报告为无变化。文件夹下载到
+`-o DIR`（默认是文件夹名），并保留目录结构。
+
+## 访问令牌
+
+```bash
+cognia-agent files token issue team:Design --name ci --scope read-write --expires 30d --output ci.token
+```
+
+密钥只显示一次；或者用 `--output` 写入权限为 0600 的文件，此时不显示。令牌一定会过期（默认 90 天，最长一年），
+令牌的权限受签发人当前角色限制：签发人失去写权限后，其令牌的写权限也随之失效。令牌不能管理令牌。用令牌运行
+`files ls` 会显示它所属的工作区以及当前允许的操作。
+
+在 CI 中：
+
+```bash
+export COGNIA_COLLAB_URL=https://collab.example.com
+export COGNIA_COLLAB_ORG_ID=org_...
+export COGNIA_TEAM_FILES_TOKEN="$TEAM_FILES_TOKEN"   # 来自 CI 的密钥存储
+cognia-agent files upload dist/report.pdf team:Design/Reports/
+```
+
+## 退出码
+
+| 代码 | 含义 |
+| --- | --- |
+| 0 | 完成 |
+| 1 | 失败（服务不可用、内容校验不符、本地错误） |
+| 2 | 用法错误（参数或位置有误、工作区有歧义、文件夹没加 `--recursive`） |
+| 3 | 冲突（文件已被修改、路径已被占用、本地文件挡路） |
+| 4 | 超出配额，或文件超过工作区允许的大小 |
+| 5 | 无权限（角色不够、只读令牌写入、组织关闭了团队文件、用令牌管理令牌） |
+| 6 | 未登录，或令牌已吊销、已过期 |
+| 7 | 不存在 |
+
+多文件上传或下载遇到冲突或文件缺失时会继续处理其余文件，遇到会让所有文件都失败的问题（凭据、角色、配额、
+服务端）则停止。汇总里会写明未执行的数量。
+
+## `files host`
+
+`cognia-agent files library-*` 原先是所选 Host 本地文件库的生成命令，现在改为
+`cognia-agent files host library-*`，参数不变；`files host --help` 会列出全部动作。
+
+## 代码位置
+
+| 部分 | 位置 |
+| --- | --- |
+| 线上类型 | `types/team-files/index.ts` |
+| 路由客户端与传输层 | `lib/team-files/client.ts` |
+| 上传、下载 | `lib/team-files/upload.ts`、`lib/team-files/download.ts` |
+| 位置、错误 | `lib/team-files/location.ts`、`lib/team-files/errors.ts` |
+| 设备码登录 | `lib/logto/client.ts` 中的 `loginToLogtoWithDeviceCode` |
+| 命令 | `cli/src/cli/files-command.ts` |
+| 连接、传输、续传记录 | `cli/src/team-files/` |
+| 服务端 | `crates/cognia-collab-server/src/team_files_api.rs` |

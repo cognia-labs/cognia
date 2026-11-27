@@ -11916,6 +11916,186 @@
     "useInChatFailed": "Could not start a chat with this template — try again.",
     "used": "{count, plural, =0 {never used} =1 {used once} other {used # times}}"
   },
+  "cliFiles": {
+    "conflict": {
+      "changed": "{path} changed on the server since it was read (now version {version})",
+      "exists": "{path} already exists",
+      "folderClash": "the destination is a folder of files, or lies under a file",
+      "intoItself": "a folder cannot move into itself",
+      "missing": "the file this was based on is gone",
+      "other": "conflict: {message}",
+      "pinned": "a run still uses a version of it"
+    },
+    "connect": {
+      "badConfig": "the collaboration settings cannot be used",
+      "badToken": "the team-files access token cannot be used",
+      "noOrg": "no collaboration org is configured for team files",
+      "noServer": "no collaboration server is configured for team files",
+      "notSignedIn": "local account {account} is not signed in"
+    },
+    "download": {
+      "downloaded": "downloaded {location} -> {dest} ({size})",
+      "failed": "failed     {location}: {message}",
+      "nothing": "Nothing to download.",
+      "resumed": "downloaded {location} -> {dest} ({size}; resumed after {resumed})",
+      "summary": "{downloaded} downloaded, {unchanged} unchanged, {failed} failed, {notAttempted} not attempted",
+      "unchanged": "unchanged  {location} -> {dest}",
+      "unsafe": "refused {path}: it would land outside the destination"
+    },
+    "error": {
+      "disabled": "the organization's file-sharing policy has team files turned off",
+      "featureUnavailable": "team files are not available on this server right now (rollout: {state})",
+      "forbidden": "not allowed: {message}",
+      "integrity": "the downloaded bytes do not match the version's SHA-256",
+      "invalid": "the server refused the request: {message}",
+      "localDirectory": "{dest} is a directory",
+      "localExists": "{dest} already exists with other content",
+      "notFound": "not found, or not visible to you",
+      "personRequired": "access tokens cannot do this; a person signed in to the workspace must",
+      "quota": "the workspace is out of team-files quota",
+      "rateLimited": "too many uploads are open at once",
+      "sourceChanged": "the local file changed while it was being uploaded",
+      "tokenScope": "this access token may only read",
+      "tooLarge": "the file is larger than the workspace accepts ({max} at most)",
+      "tooLargeUnknown": "the file is larger than the workspace accepts",
+      "unauthorized": "the server did not accept these credentials ({message})",
+      "unavailable": "the server could not complete the request: {message}"
+    },
+    "fix": {
+      "account": "pass --account ID naming a local account",
+      "collabConfig": "or add a \"collab\" object with \"url\" and \"orgId\" to ~/.cognia/config.json",
+      "collabEnv": "set COGNIA_COLLAB_URL and COGNIA_COLLAB_ORG_ID, or pass --server and --org",
+      "conflictForce": "or pass --force to write over it",
+      "conflictOtherPath": "choose another destination",
+      "conflictRerun": "run the command again to work on top of what is there now",
+      "disabled": "an organization admin can turn team files on in the file-sharing policy",
+      "featureUnavailable": "try again later, or ask the server's operator",
+      "help": "cognia-agent files --help",
+      "later": "try again in a moment",
+      "localForce": "pass --force to replace it, or -o DEST to write elsewhere",
+      "location": "a location is team:WORKSPACE/PATH; a path ending in / is a folder",
+      "ls": "cognia-agent files ls team:WORKSPACE/ to see what is there",
+      "quota": "move files to the trash and empty it, or ask a Maintainer to raise the quota",
+      "retry": "run the command again",
+      "role": "ask a workspace Maintainer for the role this needs",
+      "signIn": "cognia-agent logto login --account {account} (add --device on a machine without a browser)",
+      "signInAgain": "sign in again: cognia-agent logto login (add --device on a machine without a browser)",
+      "signInPerson": "unset COGNIA_TEAM_FILES_TOKEN and sign in: cognia-agent logto login",
+      "token": "pass --token-file FILE or set COGNIA_TEAM_FILES_TOKEN to a token from cognia-agent files token issue",
+      "tokenScope": "use a read-write token: cognia-agent files token issue team:WORKSPACE --name NAME --scope read-write",
+      "workspaceId": "name the workspace by its id",
+      "workspaces": "cognia-agent files ls lists the workspaces you can reach"
+    },
+    "help": "cognia-agent files — a workspace's team files on the collaboration server\n\nUsage:\n  cognia-agent files ls [team:WORKSPACE[/FOLDER]] [--recursive]\n                    [--view all|mine|others|agent]\n                    without a location: the workspaces you can reach\n  cognia-agent files stat team:WORKSPACE/PATH\n  cognia-agent files versions team:WORKSPACE/PATH\n  cognia-agent files upload LOCAL... team:WORKSPACE/PATH-OR-FOLDER/\n                    [--force | --if-absent] [--type MEDIA-TYPE]\n                    adds a version on top of the current one, skips identical\n                    content, uploads a directory as a folder of its own name,\n                    and resumes where an earlier run stopped\n  cognia-agent files download team:WORKSPACE/PATH-OR-FOLDER [-o DEST]\n                    [--version-id ID] [--force]   resumes, and checks every byte\n  cognia-agent files cat team:WORKSPACE/PATH [--version-id ID]\n  cognia-agent files mv team:WORKSPACE/FROM team:WORKSPACE/TO\n  cognia-agent files rm team:WORKSPACE/PATH [--recursive]   to the trash\n  cognia-agent files restore team:WORKSPACE/PATH [--to PATH] [--id ENTRY]\n  cognia-agent files token issue team:WORKSPACE --name NAME\n                    [--scope read|read-write] [--expires 30d|DATE] [--output FILE]\n  cognia-agent files token list team:WORKSPACE\n  cognia-agent files token revoke team:WORKSPACE TOKEN-ID\n  cognia-agent files host ACTION ...   the selected Host's local Files library\n                    (formerly cognia-agent files library-*)\n\nA workspace is named by its name or its id. A path ending in / is a folder.\n\nWho and where:\n  --server URL --org ORG-ID  else COGNIA_COLLAB_URL and COGNIA_COLLAB_ORG_ID,\n                             else \"collab\" in ~/.cognia/config.json\n  --token-file FILE          an access token (else COGNIA_TEAM_FILES_TOKEN);\n                             without one, the local account's sign-in\n                             (cognia-agent logto login, --device without a browser)\n  --account ID               the local account to act for\n  --json                     one JSON object per answer, failures on stderr\n\nExit codes: 0 done, 1 failed, 2 usage, 3 conflict, 4 quota or too large,\n5 not allowed, 6 not signed in or a dead token, 7 not found.\n",
+    "host": {
+      "fix": "cognia-agent files host --help lists the actions",
+      "help": "cognia-agent files host ACTION — the selected Host's local Files library\n\nActions:\n  {actions}\n\nEach is an API command; add --help to one to see its fields.\n",
+      "unknown": "files host: unknown action \"{action}\""
+    },
+    "ls": {
+      "empty": "{location} has no files.",
+      "noWorkspaces": "No workspaces you can reach.",
+      "tokenLine": "  access token \"{name}\": {scope}, expires {expires}"
+    },
+    "method": {
+      "agent": "agent",
+      "person": "person",
+      "token": "token"
+    },
+    "mv": {
+      "file": "moved {from} -> {to}",
+      "folder": "moved {from} -> {to} ({count} files)"
+    },
+    "notFound": {
+      "any": "nothing at {location}",
+      "file": "no file at {location}",
+      "folder": "nothing at {location}",
+      "trashed": "no trashed file at {location}",
+      "version": "{location} has no version {version}"
+    },
+    "progress": {
+      "hashing": "hashing {name}",
+      "receiving": "downloading {name}",
+      "sending": "uploading {name}"
+    },
+    "restore": {
+      "done": "restored {location} (version {version})",
+      "others": "{count} older trashed copies remain; restore one with --id: {ids}"
+    },
+    "rm": {
+      "file": "moved {location} to the trash (undo: {restore})",
+      "folder": "moved {count} files under {location} to the trash"
+    },
+    "stat": {
+      "bytes": "{bytes} bytes",
+      "created": "created",
+      "entry": "entry",
+      "folder": "folder",
+      "revision": "revision {revision}",
+      "size": "size",
+      "type": "type",
+      "uploaded": "uploaded",
+      "version": "version"
+    },
+    "token": {
+      "issued": "Issued access token \"{name}\" ({scope}) for {workspace}, expires {expires}.\n  id: {id}",
+      "lastUsed": "last used {at}",
+      "none": "No access tokens for {workspace}.",
+      "revoked": "revoked access token \"{name}\" ({id})",
+      "savedTo": "  secret saved to {path} (0600); it is not shown",
+      "scopeRead": "read",
+      "scopeReadWrite": "read-write",
+      "secret": "  secret, shown once: {secret}",
+      "stateActive": "expires {at}",
+      "stateExpired": "expired {at}",
+      "stateRevoked": "revoked {at}",
+      "usage": "  use it with: COGNIA_COLLAB_URL={server} COGNIA_COLLAB_ORG_ID={org} COGNIA_TEAM_FILES_TOKEN=SECRET cognia-agent files ..."
+    },
+    "upload": {
+      "failed": "failed     {location}: {message}",
+      "invalidName": "cannot upload {path}: {message}",
+      "nothing": "Nothing to upload.",
+      "resumed": "uploaded   {location} ({size}; {resumed} were already on the server)",
+      "skippedExists": "skipped    {location} (already exists)",
+      "skippedLink": "skipped {path}: symbolic links are not followed",
+      "skippedSpecial": "skipped {path}: not a regular file",
+      "summary": "{uploaded} uploaded, {unchanged} unchanged, {skipped} skipped, {failed} failed, {notAttempted} not attempted",
+      "unchanged": "unchanged  {location}",
+      "uploaded": "uploaded   {location} ({size})"
+    },
+    "usage": {
+      "cat": "Usage: cognia-agent files cat team:WORKSPACE/PATH [--version-id ID]",
+      "download": "Usage: cognia-agent files download team:WORKSPACE/PATH-OR-FOLDER [-o DEST] [--version-id ID]",
+      "forceOrIfAbsent": "--force and --if-absent cannot be used together",
+      "ls": "Usage: cognia-agent files ls [team:WORKSPACE[/FOLDER]] [--recursive] [--view all|mine|others|agent]",
+      "mv": "Usage: cognia-agent files mv team:WORKSPACE/FROM team:WORKSPACE/TO",
+      "mvRoot": "a workspace's root cannot be moved",
+      "mvWorkspaces": "files mv moves within one workspace; download and upload to copy into another",
+      "needsFile": "{location} names a folder; this command needs a file",
+      "noLocal": "{path} does not exist",
+      "notLocation": "{value} is not a team-files location (team:WORKSPACE/PATH)",
+      "notRegular": "{path} is neither a file nor a directory",
+      "restore": "Usage: cognia-agent files restore team:WORKSPACE/PATH [--to PATH] [--id ENTRY]",
+      "restoreWorkspaces": "--to must be in the same workspace",
+      "rm": "Usage: cognia-agent files rm team:WORKSPACE/PATH [--recursive]",
+      "rmFolder": "{location} is a folder; pass --recursive to move everything in it to the trash",
+      "rmRoot": "refusing to move a whole workspace to the trash; name a folder",
+      "stat": "Usage: cognia-agent files stat team:WORKSPACE/PATH",
+      "token": "Usage: cognia-agent files token issue|list|revoke team:WORKSPACE ...",
+      "tokenExpires": "--expires must be a duration (30d, 12h, 2w, 1y) or a date, in the future and at most a year away, not \"{value}\"",
+      "tokenName": "files token issue needs --name NAME",
+      "tokenScope": "--scope must be read or read-write, not \"{value}\"",
+      "typeOneFile": "--type applies to a single file only",
+      "unknownVerb": "files: unknown command \"{verb}\"",
+      "upload": "Usage: cognia-agent files upload LOCAL... team:WORKSPACE/PATH-OR-FOLDER/",
+      "uploadFromTeam": "{value} is a team-files location; copy between workspaces by downloading and uploading, or move within one with files mv",
+      "versions": "Usage: cognia-agent files versions team:WORKSPACE/PATH",
+      "view": "--view must be all, mine, others or agent, not \"{value}\""
+    },
+    "versions": {
+      "pinned": "pinned by {count} run(s)"
+    }
+  },
   "cliHandoff": {
     "failed": "Failed to import the handed-off session",
     "received": "Session \"{title}\" handed off from the CLI"

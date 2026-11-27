@@ -1,7 +1,13 @@
 /**
  * @jest-environment node
  */
-import type { LogtoClientConfig, LogtoDrivers, LogtoSession } from "@/lib/logto/client"
+import {
+  LogtoDeviceFlowError,
+  type LogtoClientConfig,
+  type LogtoDeviceDrivers,
+  type LogtoDrivers,
+  type LogtoSession,
+} from "@/lib/logto/client"
 
 import type { LogtoSessionFs } from "../config/logto-session"
 
@@ -605,6 +611,141 @@ describe("logtoCommand", () => {
     finish(sampleSession)
     expect(await pending).toBe(1)
     expect(fs.store.has(SESSION_FILE)).toBe(false)
+  })
+
+  describe("login --device", () => {
+    const deviceArgv = [
+      "logto",
+      "login",
+      "--device",
+      "--issuer",
+      "https://logto.test/oidc",
+      "--resource",
+      "https://brain.test/api",
+    ]
+
+    it("shows the code, waits for approval and saves the session like a browser sign-in", async () => {
+      const cap = captureOut()
+      const fs = memFs()
+      const startCallbackServer = jest.fn()
+      const deviceLogin = jest.fn(
+        async (_config: LogtoClientConfig, drivers: LogtoDeviceDrivers) => {
+          await drivers.showCode({
+            userCode: "ABCD-EFGH",
+            verificationUri: "https://logto.test/device",
+            verificationUriComplete: "https://logto.test/device?user_code=ABCD-EFGH",
+            expiresAt: 1_000 + 10 * 60_000,
+          })
+          await drivers.sleep?.(5_000)
+          return sampleSession
+        }
+      )
+      const sleep = jest.fn(async () => undefined)
+
+      const code = await logtoCommand(parseArgv([...deviceArgv, "--org", "org_9"]), {
+        home: HOME,
+        out: cap.sink,
+        sessionFs: fs,
+        deviceLogin,
+        sleep,
+        startCallbackServer: startCallbackServer as never,
+        now: () => 1_000,
+        // The device application, not the native one the browser sign-in uses.
+        env: { COGNIA_LOGTO_CLIENT_ID: "native-1", COGNIA_LOGTO_DEVICE_CLIENT_ID: "device-1" },
+      })
+
+      expect(code).toBe(0)
+      expect(startCallbackServer).not.toHaveBeenCalled()
+      expect(sleep).toHaveBeenCalledWith(5_000)
+      expect(deviceLogin.mock.calls[0][0]).toMatchObject({
+        issuer: "https://logto.test/oidc",
+        clientId: "device-1",
+        resource: "https://brain.test/api",
+        organizationId: "org_9",
+      })
+      expect(cap.text()).toContain("open https://logto.test/device on any device")
+      expect(cap.text()).toContain("    ABCD-EFGH\n")
+      expect(cap.text()).toContain("https://logto.test/device?user_code=ABCD-EFGH")
+      expect(cap.text()).toContain("expires in 10 minutes")
+      expect(cap.text()).toContain("Signed in to Logto as")
+      expect(JSON.parse(fs.store.get(SESSION_FILE)!)).toEqual(sampleSession)
+    })
+
+    it("falls back to COGNIA_LOGTO_CLIENT_ID and lets --client-id win", async () => {
+      const deviceLogin = jest.fn(
+        async (_config: LogtoClientConfig, _drivers: LogtoDeviceDrivers) => sampleSession
+      )
+      const run = (argv: string[], env: Record<string, string>) =>
+        logtoCommand(parseArgv(argv), {
+          home: HOME,
+          out: captureOut().sink,
+          sessionFs: memFs(),
+          deviceLogin,
+          env,
+        })
+      await run(deviceArgv, { COGNIA_LOGTO_CLIENT_ID: "native-1" })
+      await run([...deviceArgv, "--client-id", "flag-1"], {
+        COGNIA_LOGTO_DEVICE_CLIENT_ID: "device-1",
+      })
+      expect(deviceLogin.mock.calls.map(([config]) => config.clientId)).toEqual([
+        "native-1",
+        "flag-1",
+      ])
+    })
+
+    it("refuses the official account, which signs in through the browser", async () => {
+      const cap = captureOut()
+      const deviceLogin = jest.fn()
+      const code = await logtoCommand(parseArgv(["logto", "login", "--device"]), {
+        home: HOME,
+        out: cap.sink,
+        sessionFs: memFs(),
+        deviceLogin: deviceLogin as never,
+        env: {},
+      })
+      expect(code).toBe(2)
+      expect(deviceLogin).not.toHaveBeenCalled()
+      expect(cap.errText()).toContain("--device signs in to a self-hosted Logto deployment only")
+    })
+
+    it("reports a declined or expired code and leaves no sign-in in flight", async () => {
+      const cap = captureOut()
+      const fs = memFs()
+      const code = await logtoCommand(parseArgv([...deviceArgv, "--client-id", "device-1"]), {
+        home: HOME,
+        out: cap.sink,
+        sessionFs: fs,
+        deviceLogin: async () => {
+          throw new LogtoDeviceFlowError("denied", "the sign-in was declined on the other device")
+        },
+        env: {},
+      })
+      expect(code).toBe(1)
+      expect(cap.errText()).toContain("logto login failed: the sign-in was declined")
+      expect(fs.store.has(SESSION_FILE)).toBe(false)
+      expect(fs.store.has(path.join(ACCOUNT_DIR, "logto-login.json"))).toBe(false)
+    })
+
+    it("revokes the tokens of a device sign-in for someone else", async () => {
+      const cap = captureOut()
+      const fs = memFs()
+      const revoke = jest.fn(async () => ({ status: "revoked" as const }))
+      const signIn = (session: LogtoSession) =>
+        logtoCommand(parseArgv([...deviceArgv, "--client-id", "device-1"]), {
+          home: HOME,
+          out: cap.sink,
+          sessionFs: fs,
+          deviceLogin: async () => session,
+          revoke,
+          env: {},
+        })
+      expect(await signIn(sampleSession)).toBe(0)
+      const other = { ...sampleSession, accessToken: jwtFor({ sub: "usr_bob" }) }
+      expect(await signIn(other)).toBe(1)
+      expect(revoke).toHaveBeenCalledWith(other, other.refreshToken, "refresh_token", undefined)
+      expect(revoke).toHaveBeenCalledWith(other, other.accessToken, "access_token", undefined)
+      expect(cap.errText()).toContain("Its tokens were revoked.")
+    })
   })
 
   it("login --switch-account forces the official issuer to authenticate again", async () => {

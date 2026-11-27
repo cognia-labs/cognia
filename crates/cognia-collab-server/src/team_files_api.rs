@@ -119,6 +119,7 @@ pub fn routes() -> Router<AppState> {
     const BASE: &str = "/v1/orgs/{org_id}/workspaces/{workspace_id}/team-files";
     let at = |suffix: &str| format!("{BASE}{suffix}");
     Router::new()
+        .route("/v1/orgs/{org_id}/team-files/token", get(token_self))
         .route(&at(""), get(list))
         .route(&at("/lookup"), get(lookup))
         .route(&at("/content"), get(download_by_path))
@@ -1736,6 +1737,70 @@ async fn issue_token(
     Ok((StatusCode::CREATED, Json(IssuedToken { token, secret })))
 }
 
+/// What an access token is for, as its own bearer may ask: the workspace it
+/// opens (id and name), its scope, and what that scope allows today. A CI job
+/// then needs only the server, the org and the secret; the workspace follows.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TokenSelf {
+    token: TeamFileToken,
+    workspace_name: String,
+    /// The scope narrowed by the issuer's current role.
+    effective_scope: TokenScope,
+}
+
+async fn token_self(
+    State(state): State<AppState>,
+    Path(org_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<TokenSelf>> {
+    let secret = bearer_token(authorization(&headers)).map_err(|_| TeamFailure::Unauthorized)?;
+    if !is_token(secret) {
+        // A person's grant is not a token; there is nothing to describe.
+        return Err(TeamFailure::Forbidden(Some("token_required")));
+    }
+    let now = (state.now)();
+    let token = state
+        .team_file_store
+        .token_by_hash(&org_id, &token_hash(secret))
+        .await?
+        .filter(|token| token.usable(now))
+        .ok_or(TeamFailure::Unauthorized)?;
+    let standing = state
+        .store
+        .membership(&org_id, &token.issued_by_user_id, Some(&token.workspace_id))
+        .await?;
+    let issuer = resolve_workspace_access(standing.org_role, standing.workspace_role);
+    let capability = token
+        .scope
+        .effective(issuer.as_ref())
+        .ok_or(TeamFailure::Unauthorized)?;
+    let workspace_name = state
+        .store
+        .list_workspaces(&org_id, Some(std::slice::from_ref(&token.workspace_id)))
+        .await?
+        .into_iter()
+        .find(|workspace| workspace.id == token.workspace_id)
+        .map(|workspace| workspace.name)
+        .ok_or(TeamFailure::Unauthorized)?;
+    if let Err(error) = state
+        .team_file_store
+        .touch_token(&org_id, &token.id, now)
+        .await
+    {
+        tracing::warn!(%error, token_id = %token.id, "team files: could not note a token's use");
+    }
+    Ok(Json(TokenSelf {
+        token,
+        workspace_name,
+        effective_scope: if capability == WorkspaceCapability::Write {
+            TokenScope::ReadWrite
+        } else {
+            TokenScope::Read
+        },
+    }))
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TokensResponse {
@@ -3301,6 +3366,87 @@ mod tests {
             )
             .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    async fn token_self(f: &Fixture, auth: &str) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method("GET")
+            .uri(format!("/v1/orgs/{ORG}/team-files/token"))
+            .header("authorization", auth)
+            .body(Body::empty())
+            .unwrap();
+        let response = crate::router(f.state.clone())
+            .oneshot(request)
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_token_names_its_workspace_and_what_it_may_do_today() {
+        let f = Fixture::new();
+        let (token, token_id) = f.token(MEMBER, "read_write").await;
+        let (status, body) = token_self(&f, &token).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["token"]["id"], token_id.as_str());
+        assert_eq!(body["token"]["workspaceId"], WS);
+        assert_eq!(body["token"]["scope"], "read_write");
+        assert!(body["token"].get("tokenHash").is_none());
+        assert_eq!(
+            (
+                body["workspaceName"].as_str(),
+                body["effectiveScope"].as_str()
+            ),
+            (Some("Design"), Some("read_write"))
+        );
+        assert!(
+            token_self(&f, &token).await.1["token"]["lastUsedAt"].is_number(),
+            "asking counts as a use"
+        );
+
+        // The issuer's current role narrows it; leaving the workspace ends it.
+        f.store
+            .add_workspace_member(ORG, WS, MEMBER, WorkspaceRole::Viewer);
+        assert_eq!(token_self(&f, &token).await.1["effectiveScope"], "read");
+        f.store.tables.write().workspace_memberships.remove(&(
+            ORG.into(),
+            WS.into(),
+            MEMBER.into(),
+        ));
+        assert_eq!(token_self(&f, &token).await.0, StatusCode::UNAUTHORIZED);
+
+        // A grant is not a token; forged, revoked and expired ones are refused.
+        let (status, body) = token_self(&f, &f.grant(MEMBER)).await;
+        assert_eq!(
+            (status, body["reason"].as_str()),
+            (StatusCode::FORBIDDEN, Some("token_required"))
+        );
+        assert_eq!(
+            token_self(&f, "Bearer cgtf_forged").await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(token_self(&f, "Bearer").await.0, StatusCode::UNAUTHORIZED);
+        let (owner_token, owner_token_id) = f.token(OWNER, "read").await;
+        assert_eq!(token_self(&f, &owner_token).await.0, StatusCode::OK);
+        let revoke = format!("/tokens/{owner_token_id}");
+        assert_eq!(
+            f.call("DELETE", &revoke, &f.grant(OWNER), Value::Null)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            token_self(&f, &owner_token).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        let (later, _) = f.token(OWNER, "read").await;
+        f.advance(DEFAULT_TOKEN_TTL_MS + 1);
+        assert_eq!(token_self(&f, &later).await.0, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

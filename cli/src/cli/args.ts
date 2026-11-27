@@ -74,6 +74,9 @@ export const BOOLEAN_FLAGS = new Set([
   "switch-account",
   // `logto login --rebind` — let another person take the account over.
   "rebind",
+  // `logto login --device` — sign in with a code shown here and approved on
+  // another device.
+  "device",
   // `host remove --keep-on-host` — skip the host-side device revocation.
   "keep-on-host",
   // `--debug` — log the request/response envelope to stderr. Never takes a
@@ -118,6 +121,7 @@ export const GROUPED_COMMANDS = new Set([
   "api",
   "host",
   "prompts",
+  "files",
 ])
 
 const SHORT_ALIAS: Record<string, string> = {

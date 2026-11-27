@@ -200,6 +200,37 @@
 - 文档站的 CLI 页面补中英双语用法。
 - changeset 写明 `cognia-agent files library-*` 改为 `files host library-*` 这一不兼容改动；bump 等级见“待确认”。
 
+**S4 落地情况（2026-11-27）：**
+
+- 共享客户端 `lib/team-files/`（模块 `team-files`，`dependsOn: ["collab"]`）：
+  - 每条路由一个方法。成员走 `CollabClient.authorizedRequest` 的授权票据。授权票据换取失败时，原样转成一个应答，交给客户端统一解读，因此“未登录”不会被当作网络故障反复重试。访问令牌直接放在请求头里发送。
+  - 服务端的拒绝统一成 `TeamFilesError`，`kind` 说明该怎么处理（冲突、超额、无权限等）。
+  - 重试循环从 `lib/share/blobs.ts` 提取到 `lib/network/http-retry.ts`，两处共用。按文件名推断媒体类型的表移到 `lib/utils/media-type.ts`。
+- 服务端新增令牌自查接口 `GET /v1/orgs/{org}/team-files/token`，返回令牌、工作区名称和按签发人当前角色收紧后的范围。CI 只需服务地址、组织 ID 和令牌。
+- 上传：
+  - 默认读取该路径的当前版本，在它之上新建版本；路径为空时要求保持为空。`--force` 直接覆盖，`--if-absent` 跳过已有路径。内容与当前版本相同时不新增版本。
+  - 幂等键由目标、内容和基准算出，服务端据此返回同一个预约和已收到的分块，实现续传。
+  - CLI 在 `~/.cognia/team-files/uploads/` 按上传 ID 记一条 0600 记录，用于三件事：续传时不重算大文件摘要；中止同一路径上内容不同的旧上传；冲突后用 `--force` 直接提交已传完的字节。
+- 下载：总是指明具体版本，先写 `DEST.cognia-part` 并记下版本，用 Range 续传；续传前重新计算已有字节的摘要，长度和 SHA-256 都对上才改名到目标位置。`cat` 直接写到标准输出，校验失败时报错（无法回收已写出的字节）。
+- CLI：
+  - `files` 改为手写命令（加入 `GROUPED_COMMANDS`），它的布尔参数在识别出命令后重新解析一次，不放进全局集合。
+  - 原来的派生命令移到 `files host <动作>`，冲突列表从四个变为五个。
+  - 退出码：0 完成，1 失败，2 用法，3 冲突，4 超额或过大，5 无权限，6 未登录或令牌失效，7 不存在。多文件传输遇到冲突、缺文件继续，遇到凭据、角色、配额、服务端问题停止。
+  - 文案在 `i18n/messages/{en,zh-CN}/cliFiles.json`。ICU 校验不接受 `<…>`，所以英文占位符用大写（`WORKSPACE`），中文用〈〉。
+  - 指定版本的参数是 `--version-id`，因为 `--version` 是 CLI 的全局版本开关。
+- 设备码登录：
+  - `loginToLogtoWithDeviceCode`（RFC 8628）处理 `authorization_pending`、`slow_down`（间隔加 5 秒）、拒绝和过期。首个令牌不是该资源的 JWT，或需要组织令牌时，刷新一次换取。
+  - `logto login --device` 只用于自托管 Logto，应用 ID 依次取 `--client-id`、`COGNIA_LOGTO_DEVICE_CLIENT_ID`、`COGNIA_LOGTO_CLIENT_ID`。
+  - `deploy/compose/LOGTO.md` 补了 Input-limited 应用的配置步骤。
+- 文档：`docs/content/docs/{en,zh}/subsystems/files/team-files.mdx`。
+- 已验证：
+  - 单元测试覆盖客户端、上传、下载、位置、假服务端、CLI 各部分和设备码流程。
+  - 真实冒烟：本地 PostgreSQL 16、本地对象存储、一个最小 OIDC 桩和真实 `cognia-collab-server`。成员身份经真实授权票据交换跑通了全部动词：40/50 MiB 多分块文件，中途杀进程后上传、下载续传，哈希一致。
+  - 同一次冒烟还确认了以下退出码：本地文件挡路和路径被占用（3）、超额（4）、只读令牌写入和令牌管理令牌（5）、令牌吊销（6）、不存在（7）。`files host` 正确转交 API 平面。
+- 未验证：
+  - 真实 Logto 上的设备码登录。本机 Logto 是 1.27，低于 1.38。
+  - 行级权限开启时的令牌自查接口。冒烟用的是特权库角色，接口依赖的存储函数已有 PG 测试覆盖。
+
 ## S5　Files 团队文件位置
 
 - `components/team-files/module.ui.ts` 把位置组“团队文件”贡献到 Files 侧栏。只列出当前用户所属、且已开启该特性的工作区。

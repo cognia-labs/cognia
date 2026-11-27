@@ -380,6 +380,37 @@ describe("CollabClient", () => {
     expect(grantHeader(calls[calls.length - 1])).toBe("Bearer grant-2")
   })
 
+  it("hands a raw org-scoped request back unread, with the grant and the caller's content type", async () => {
+    const { calls, fetchImpl, exchanges } = harness({
+      grantExpiresAt: 10_000,
+      issueStatuses: [401, 409],
+    })
+    const client = new CollabClient({
+      baseUrl: "https://collab.test/",
+      accessToken: async () => "logto-token",
+      fetchImpl,
+      now: () => 0,
+    })
+    const body = new Uint8Array([1, 2, 3])
+    const response = await client.authorizedRequest(ORG, `/v1/orgs/${ORG}/team-files/token`, {
+      method: "PUT",
+      headers: { "content-type": "application/octet-stream", "x-cognia-sha256": "abc" },
+      body,
+    })
+    // A 409 is the caller's to read; only the 401 was retried with a fresh grant.
+    expect(response.status).toBe(409)
+    expect(exchanges()).toBe(2)
+    const last = calls[calls.length - 1]
+    expect(last.url).toBe(`https://collab.test/v1/orgs/${ORG}/team-files/token`)
+    expect(last.init?.headers).toMatchObject({
+      authorization: "Bearer grant-2",
+      "content-type": "application/octet-stream",
+      "x-cognia-sha256": "abc",
+      "x-cognia-collab-protocol": SHARED_CHAT_PROTOCOL_VERSION,
+    })
+    expect(last.init?.body).toBe(body)
+  })
+
   it("stops after one retry rather than looping on a persistent 401", async () => {
     const { fetchImpl, exchanges } = harness({
       grantExpiresAt: 10_000,

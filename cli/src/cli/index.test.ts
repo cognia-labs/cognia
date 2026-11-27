@@ -2,6 +2,8 @@
  * @jest-environment node
  */
 import { main, VERSION } from "./index"
+import type { ParsedArgs } from "./args"
+import type { FilesCommandDeps } from "./files-command"
 import type { OutputSink } from "./output"
 
 function sink() {
@@ -226,6 +228,34 @@ describe("the API plane and derived commands", () => {
       },
     })
     expect(called).toBe(true)
+  })
+
+  it("dispatches files to the team files command with the full argv, help included", async () => {
+    const s = sink()
+    const seen: { subcommand?: string; argv?: string[]; help: boolean }[] = []
+    const files = async (args: ParsedArgs, deps: FilesCommandDeps = {}) => {
+      seen.push({ subcommand: args.subcommand, argv: deps.argv, help: args.help })
+      return 3
+    }
+    expect(
+      await main(["files", "upload", "--force", "a.txt", "team:Design/"], { out: s.out, files })
+    ).toBe(3)
+    expect(await main(["files", "--help"], { out: s.out, files })).toBe(3)
+    expect(seen).toEqual([
+      {
+        subcommand: "upload",
+        argv: ["files", "upload", "--force", "a.txt", "team:Design/"],
+        help: false,
+      },
+      { subcommand: undefined, argv: ["files", "--help"], help: true },
+    ])
+    expect(s.stdout()).not.toMatch(/standalone Cognia coding agent/)
+  })
+
+  it("lists files in the help text", async () => {
+    const s = sink()
+    await main(["--help"], { out: s.out })
+    expect(s.stdout()).toContain("cognia-agent files <ls|stat|versions|upload|download")
   })
 
   it("lets api print its own help instead of the global block", async () => {

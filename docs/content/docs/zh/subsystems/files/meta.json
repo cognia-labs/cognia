@@ -1,4 +1,1 @@
-{
-  "title": "文件",
-  "pages": ["index", "data", "management", "templates", "sharing", "paired", "workspace"]
-}
+{"title": "文件", "pages": ["index", "data", "management", "templates", "sharing", "paired", "team-files", "workspace"]}

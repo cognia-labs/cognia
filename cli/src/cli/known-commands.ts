@@ -34,4 +34,7 @@ export const KNOWN_COMMANDS = new Set([
   "api",
   "host",
   "prompts",
+  // Team files on the collaboration server (ADR-0262). The Host's own
+  // `files_library_*` commands moved under `files host <action>`.
+  "files",
 ])

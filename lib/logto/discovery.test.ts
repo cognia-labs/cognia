@@ -13,6 +13,7 @@ const FULL_DOC = {
   jwks_uri: "https://logto.test/oidc/jwks",
   end_session_endpoint: "https://logto.test/oidc/session/end",
   revocation_endpoint: "https://logto.test/oidc/token/revocation",
+  device_authorization_endpoint: "https://logto.test/oidc/device/auth",
 }
 
 describe("discoverLogtoEndpoints", () => {
@@ -25,6 +26,7 @@ describe("discoverLogtoEndpoints", () => {
     expect(ep.jwksUri).toBe("https://logto.test/oidc/jwks")
     expect(ep.endSessionEndpoint).toBe("https://logto.test/oidc/session/end")
     expect(ep.revocationEndpoint).toBe("https://logto.test/oidc/token/revocation")
+    expect(ep.deviceAuthorizationEndpoint).toBe("https://logto.test/oidc/device/auth")
     const url = (fetchImpl as jest.Mock).mock.calls[0][0]
     expect(url).toBe("https://logto.test/oidc/.well-known/openid-configuration")
   })
@@ -45,6 +47,8 @@ describe("discoverLogtoEndpoints", () => {
     const ep = await discoverLogtoEndpoints("https://logto.test/oidc", fetchImpl)
     expect(ep.issuer).toBe("https://logto.test/oidc")
     expect(ep.jwksUri).toBeUndefined()
+    // An issuer that offers no device flow (Logto before 1.38) says nothing.
+    expect(ep.deviceAuthorizationEndpoint).toBeUndefined()
   })
 
   it("throws when discovery returns a non-2xx status", async () => {

@@ -50,6 +50,18 @@ Logto requires **PostgreSQL 14+** and **Redis**; both are on the `logto` profile
      non-Logto issuer (ADR-0215 §2); Logto clients do not use it yet, but
      registering it now means a later switch needs no console change.
      `pnpm logto:seed` registers both.
+   - **Input-limited app / CLI** (optional; Logto 1.38 or later): the device
+     sign-in, `cognia-agent logto login --device`, for a machine with no
+     browser (a server, a container, a session over SSH). It needs no redirect
+     URI. Note its **App ID** and pass it as `--client-id` or set
+     `COGNIA_LOGTO_DEVICE_CLIENT_ID` (the CLI falls back to
+     `COGNIA_LOGTO_CLIENT_ID`, the native app, which Logto refuses for the
+     device flow). Allow the same API resource as the native app, and
+     organization access if tokens should carry `organization_id`. The CLI
+     prints a page and a code; the person approves on any other device, and
+     the CLI refreshes once for the resource and organization token, as
+     Logto's device flow guide describes. Older Logto versions advertise no
+     `device_authorization_endpoint` and the CLI says so.
    - **SPA app** (web console): add the web redirect URI, e.g.
      `https://console.example.com/logto/callback`.
    - **M2M apps** (optional): one per internal service (brain ↔ share ↔

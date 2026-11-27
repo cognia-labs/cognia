@@ -6,9 +6,10 @@
  * surface is a projection of the generated index rather than a second table
  * anyone has to maintain. Adding a command to the host adds it here.
  *
- * The CLI's own 23 commands always win their bare name. Four protocol groups
- * collide with one (`host`, `lark`, `provider`, `sync`), and those stay
- * reachable through `api call`. A test pins the
+ * The CLI's own commands always win their bare name. Five protocol groups
+ * collide with one (`files`, `host`, `lark`, `provider`, `sync`), and those
+ * stay reachable through `api call` (`files` also through `files host
+ * <action>`). A test pins the
  * collision list, so a future host command that shadows a CLI verb fails the
  * build rather than quietly changing what a familiar command does.
  */

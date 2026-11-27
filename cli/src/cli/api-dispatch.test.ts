@@ -58,12 +58,14 @@ describe("collision policy", () => {
     expect(reserved.has("version")).toBe(true)
   })
 
-  it("shadows exactly the four known collisions", () => {
+  it("shadows exactly the five known collisions", () => {
     // Pinned so a new host command group that collides with a CLI verb fails
     // here rather than silently changing what a familiar command does.
     // `run_*` exists in the protocol manifest but is renderer-IPC only, so it
-    // never reaches a wire and never reaches this surface.
-    expect(shadowedGroups().sort()).toEqual(["host", "lark", "provider", "sync"])
+    // never reaches a wire and never reaches this surface. `files` is the team
+    // files command (ADR-0262); the Host's `files_library_*` moved under
+    // `files host <action>`.
+    expect(shadowedGroups().sort()).toEqual(["files", "host", "lark", "provider", "sync"])
   })
 
   it("never offers a derived group that a hand-written command owns", () => {

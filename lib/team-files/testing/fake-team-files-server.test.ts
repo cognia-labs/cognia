@@ -1,0 +1,197 @@
+import { CollabClient } from "@/lib/collab/client"
+
+import { TeamFilesClient, grantTransport, tokenTransport } from "../client"
+import { FakeTeamFilesServer } from "./fake-team-files-server"
+
+const ORG = "org_acme00000000000000000"
+const WS = "ws_design"
+
+function setup() {
+  const server = new FakeTeamFilesServer({
+    orgId: ORG,
+    workspaces: [
+      { id: WS, name: "Design" },
+      { id: "ws_ops", name: "Ops" },
+    ],
+    partSize: 4,
+  })
+  return {
+    server,
+    client: new TeamFilesClient({ transport: server.personTransport(), orgId: ORG }),
+  }
+}
+
+describe("FakeTeamFilesServer", () => {
+  it("answers a reused idempotency key with its old upload, whatever its state", async () => {
+    const { server, client } = setup()
+    const input = {
+      path: "a.txt",
+      byteLength: 3,
+      sha256: "0".repeat(64),
+      mediaType: "text/plain",
+      idempotencyKey: "k",
+      precondition: { kind: "mustNotExist" } as const,
+    }
+    const first = await client.reserve(WS, input)
+    await client.abortUpload(WS, first.upload.id)
+    const again = await client.reserve(WS, input)
+    expect(again.upload).toMatchObject({ id: first.upload.id, status: "aborted" })
+    expect(server.uploads.size).toBe(1)
+  })
+
+  it("refuses a write without exactly one base, and a stale base", async () => {
+    const { server, client } = setup()
+    server.seed(WS, "Docs/a.txt", new Uint8Array([1]))
+    const reserve = (fields: object) =>
+      client
+        .reserve(WS, {
+          path: "docs/A.txt",
+          byteLength: 1,
+          sha256: "0".repeat(64),
+          mediaType: "text/plain",
+          idempotencyKey: JSON.stringify(fields),
+          precondition: fields as never,
+        })
+        .catch((error: unknown) => error)
+    expect(await reserve({ kind: "mustNotExist" })).toMatchObject({
+      kind: "conflict",
+      reason: "exists",
+    })
+    expect(await reserve({ kind: "baseVersion", versionId: "tfv_old" })).toMatchObject({
+      reason: "version_mismatch",
+    })
+    expect(
+      await client
+        .move(WS, server.live(WS, "docs/a.txt")!.id, "b.txt", { baseRevision: 9 })
+        .catch((error: unknown) => error)
+    ).toMatchObject({ reason: "revision_mismatch" })
+  })
+
+  it("checks each part's digest and the whole file's at completion", async () => {
+    const { client } = setup()
+    const view = await client.reserve(WS, {
+      path: "a.txt",
+      byteLength: 2,
+      sha256: "f".repeat(64),
+      mediaType: "text/plain",
+      idempotencyKey: "k2",
+      precondition: { kind: "force" },
+    })
+    await expect(
+      client.putPart(WS, view.upload.id, 1, new Uint8Array([1, 2]), "0".repeat(64))
+    ).rejects.toMatchObject({ kind: "invalid" })
+    await expect(client.complete(WS, view.upload.id)).rejects.toMatchObject({ kind: "invalid" })
+  })
+
+  it("serves a byte range and refuses one past the end", async () => {
+    const { server, client } = setup()
+    const entry = server.seed(WS, "a.txt", new TextEncoder().encode("abcdef"))
+    const partial = await client.download(WS, entry.id, { fromByte: 2 })
+    expect(partial.status).toBe(206)
+    expect(partial.headers.get("content-range")).toBe("bytes 2-5/6")
+    expect(await partial.text()).toBe("cdef")
+    await expect(client.download(WS, entry.id, { fromByte: 6 })).rejects.toMatchObject({
+      kind: "range",
+    })
+  })
+
+  it("lists one level with derived folders, or everything, paged", async () => {
+    const { server, client } = setup()
+    for (const path of ["readme.md", "Docs/a.md", "Docs/deep/b.md", "images/c.png"]) {
+      server.seed(WS, path, new Uint8Array([1]))
+    }
+    const root = await client.list(WS)
+    expect(root.items.map((item) => `${item.kind}:${item.path}`)).toEqual([
+      "folder:Docs",
+      "folder:images",
+      "file:readme.md",
+    ])
+    const first = await client.list(WS, { recursive: true, limit: 3 })
+    expect(first.items).toHaveLength(3)
+    const rest = await client.list(WS, { recursive: true, cursor: first.nextCursor })
+    expect(rest.items.map((item) => item.path)).toEqual(["readme.md"])
+  })
+
+  it("scopes a token to its workspace and refuses writes to a read token", async () => {
+    const { server } = setup()
+    const read = server.issueToken(WS, "read")
+    const client = new TeamFilesClient({
+      transport: tokenTransport({
+        baseUrl: "https://collab.fake",
+        token: read.secret,
+        fetchImpl: server.fetch,
+      }),
+      orgId: ORG,
+    })
+    expect(await client.tokenSelf()).toMatchObject({
+      workspaceName: "Design",
+      effectiveScope: "read",
+    })
+    expect(await client.list(WS)).toEqual({ items: [] })
+    await expect(client.list("ws_ops")).rejects.toMatchObject({ kind: "unauthorized" })
+    await expect(client.trashFolder(WS, "x")).rejects.toMatchObject({ reason: "token_scope" })
+    await expect(client.tokens(WS)).rejects.toMatchObject({ kind: "forbidden" })
+    read.token.revokedAt = 1
+    await expect(client.list(WS)).rejects.toMatchObject({ kind: "unauthorized" })
+    const person = new TeamFilesClient({ transport: server.personTransport(), orgId: ORG })
+    await expect(person.tokenSelf()).rejects.toMatchObject({ reason: "token_required" })
+  })
+
+  it("exchanges an accepted access token for a grant and lists workspaces, as the collaboration server does", async () => {
+    const { server } = setup()
+    server.acceptedAccessTokens.add("logto-at")
+    const collab = new CollabClient({
+      baseUrl: "https://collab.fake",
+      accessToken: async () => "logto-at",
+      fetchImpl: server.collabFetch,
+    })
+    expect((await collab.listWorkspaces(ORG)).map((workspace) => workspace.name)).toEqual([
+      "Design",
+      "Ops",
+    ])
+    const client = new TeamFilesClient({
+      transport: grantTransport(collab, ORG, "https://collab.fake"),
+      orgId: ORG,
+    })
+    server.seed(WS, "a.txt", new Uint8Array([1]))
+    expect((await client.list(WS)).items.map((item) => item.path)).toEqual(["a.txt"])
+    expect(server.requests.filter((request) => request.includes("/grants"))).toHaveLength(1)
+
+    server.acceptedAccessTokens.clear()
+    const signedOut = new TeamFilesClient({
+      transport: grantTransport(
+        new CollabClient({
+          baseUrl: "https://collab.fake",
+          accessToken: async () => "logto-at",
+          fetchImpl: server.collabFetch,
+        }),
+        ORG,
+        "https://collab.fake"
+      ),
+      orgId: ORG,
+    })
+    await expect(signedOut.list(WS)).rejects.toMatchObject({ kind: "unauthorized" })
+  })
+
+  it("lists the trash newest first, paged, and restores from it", async () => {
+    const { server, client } = setup()
+    const a = server.seed(WS, "a.txt", new Uint8Array([1]))
+    const b = server.seed(WS, "b.txt", new Uint8Array([2]))
+    await client.trash(WS, a.id, { baseRevision: a.revision })
+    await client.trash(WS, b.id, { baseRevision: b.revision })
+    const first = await client.trashList(WS, { limit: 1 })
+    expect(first.items.map((item) => item.path)).toEqual(["b.txt"])
+    const rest = await client.trashList(WS, { cursor: first.nextCursor })
+    expect(rest).toEqual({ items: [expect.objectContaining({ path: "a.txt" })] })
+    await client.restore(WS, a.id)
+    expect((await client.trashList(WS)).items.map((item) => item.path)).toEqual(["b.txt"])
+  })
+
+  it("fails injected requests, matching ones only when asked", async () => {
+    const { server, client } = setup()
+    server.failNext(1, 503, /settings/)
+    await expect(client.list(WS)).resolves.toEqual({ items: [] })
+    server.failNext(1, 500)
+    await expect(client.list(WS)).rejects.toMatchObject({ kind: "unavailable" })
+  })
+})

@@ -350,6 +350,248 @@ async function runLogin(config: LogtoClientConfig, drivers: LogtoDrivers): Promi
   }
 }
 
+// ── Device authorization (RFC 8628) ─────────────────────────────────────────
+
+/** The grant type a device-code token request names. */
+export const DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
+/** RFC 8628 §3.2: poll every 5 s unless the issuer says otherwise. */
+const DEFAULT_DEVICE_POLL_INTERVAL_S = 5
+/** RFC 8628 §3.5: a `slow_down` adds 5 s to the interval. */
+const DEVICE_SLOW_DOWN_S = 5
+
+/** What the person is shown: where to go and what to type there. */
+export interface LogtoDeviceCode {
+  userCode: string
+  verificationUri: string
+  /** The same page with the code filled in, when the issuer offers it. */
+  verificationUriComplete?: string
+  /** When the code stops working (epoch ms). */
+  expiresAt: number
+}
+
+export interface LogtoDeviceDrivers {
+  /** Show the code; the sign-in then finishes on another device. */
+  showCode: (code: LogtoDeviceCode) => void | Promise<void>
+  /** Wait between polls (injected so tests need not). */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+  fetchImpl?: typeof fetch
+  now?: () => number
+}
+
+export type LogtoDeviceFlowFailure =
+  /** The issuer advertises no device authorization endpoint. */
+  | "unsupported"
+  /** The person declined on the other device. */
+  | "denied"
+  /** The code expired before anyone approved it. */
+  | "expired"
+  /** The issuer refused the request (wrong client type, unknown client, …). */
+  | "rejected"
+
+export class LogtoDeviceFlowError extends Error {
+  constructor(
+    readonly kind: LogtoDeviceFlowFailure,
+    message: string,
+    readonly oauthError?: string
+  ) {
+    super(message)
+    this.name = "LogtoDeviceFlowError"
+  }
+}
+
+function defaultDeviceSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason ?? new Error("aborted"))
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal?.reason ?? new Error("aborted"))
+    }
+    signal?.addEventListener("abort", onAbort, { once: true })
+  })
+}
+
+async function readForm(res: Response): Promise<Record<string, unknown>> {
+  try {
+    const parsed = (await res.json()) as unknown
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {}
+  } catch {
+    return {}
+  }
+}
+
+/** Whether an access token is a JWT issued for `resource` (its `aud`). */
+function isResourceJwt(token: string, resource: string): boolean {
+  const payload = token.split(".")[1]
+  if (!payload) return false
+  try {
+    const base64 = payload.replace(/-/g, "+").replace(/_/g, "/")
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4)
+    const claims = JSON.parse(
+      new TextDecoder().decode(Uint8Array.from(atob(padded), (c) => c.charCodeAt(0)))
+    ) as { aud?: unknown }
+    return Array.isArray(claims.aud) ? claims.aud.includes(resource) : claims.aud === resource
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Sign in on a machine with no browser (RFC 8628): the person opens the
+ * verification page on any other device and types the code shown here, while
+ * this polls the token endpoint. `redirectUri` is unused.
+ *
+ * The resource and, for Logto, the organization are asked for the way the
+ * redirect flow asks: the device request names the resource, and when the
+ * first access token is not a JWT for it (or an organization token is
+ * wanted) one refresh with the resource and `organization_id` mints it, as
+ * Logto's device-flow guide describes.
+ */
+export async function loginToLogtoWithDeviceCode(
+  config: LogtoClientConfig,
+  drivers: LogtoDeviceDrivers
+): Promise<LogtoSession> {
+  config.signal?.throwIfAborted()
+  const fetchImpl = drivers.fetchImpl ?? fetch
+  const now = drivers.now ?? Date.now
+  const sleep = drivers.sleep ?? defaultDeviceSleep
+  const endpoints = await discoverLogtoEndpoints(config.issuer, fetchImpl, config.signal)
+  if (!endpoints.deviceAuthorizationEndpoint) {
+    throw new LogtoDeviceFlowError(
+      "unsupported",
+      "this issuer offers no device sign-in (Logto 1.38 or later, with an " +
+        '"Input-limited app / CLI" application)'
+    )
+  }
+  const logto = isLogto(config)
+  const scopes = mergeScopes(config.scopes, logto)
+  const form = (fields: Record<string, string>) => ({
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Accept: "application/json",
+    },
+    body: new URLSearchParams(fields).toString(),
+    ...(config.signal ? { signal: config.signal } : {}),
+  })
+
+  const authorization = await fetchImpl(
+    endpoints.deviceAuthorizationEndpoint,
+    form({ client_id: config.clientId, scope: scopes.join(" "), resource: config.resource })
+  )
+  const granted = await readForm(authorization)
+  if (!authorization.ok) {
+    const error = typeof granted.error === "string" ? granted.error : undefined
+    const description =
+      typeof granted.error_description === "string" ? `: ${granted.error_description}` : ""
+    throw new LogtoDeviceFlowError(
+      "rejected",
+      `device sign-in was refused (${authorization.status}${error ? ` ${error}` : ""})${description}`,
+      error
+    )
+  }
+  const deviceCode = granted.device_code
+  const userCode = granted.user_code
+  const verificationUri = granted.verification_uri ?? granted.verification_url
+  if (
+    typeof deviceCode !== "string" ||
+    typeof userCode !== "string" ||
+    typeof verificationUri !== "string"
+  ) {
+    throw new LogtoDeviceFlowError(
+      "rejected",
+      "the device authorization response lacks device_code, user_code or verification_uri"
+    )
+  }
+  const expiresIn = typeof granted.expires_in === "number" ? granted.expires_in : 600
+  const expiresAt = now() + expiresIn * 1000
+  let interval =
+    typeof granted.interval === "number" && granted.interval > 0
+      ? granted.interval
+      : DEFAULT_DEVICE_POLL_INTERVAL_S
+  await drivers.showCode({
+    userCode,
+    verificationUri,
+    ...(typeof granted.verification_uri_complete === "string"
+      ? { verificationUriComplete: granted.verification_uri_complete }
+      : {}),
+    expiresAt,
+  })
+
+  for (;;) {
+    if (now() >= expiresAt) {
+      throw new LogtoDeviceFlowError("expired", "the sign-in code expired before it was approved")
+    }
+    await sleep(interval * 1000, config.signal)
+    config.signal?.throwIfAborted()
+    const res = await fetchImpl(
+      endpoints.tokenEndpoint,
+      form({
+        grant_type: DEVICE_CODE_GRANT_TYPE,
+        device_code: deviceCode,
+        client_id: config.clientId,
+      })
+    )
+    const body = await readForm(res)
+    if (res.ok && typeof body.access_token === "string") {
+      let session: LogtoSession = {
+        issuer: endpoints.issuer,
+        clientId: config.clientId,
+        resource: config.resource,
+        organizationId: logto ? config.organizationId : undefined,
+        accessToken: body.access_token,
+        refreshToken: typeof body.refresh_token === "string" ? body.refresh_token : undefined,
+        idToken: typeof body.id_token === "string" ? body.id_token : undefined,
+        expiresAt: typeof body.expires_in === "number" ? now() + body.expires_in * 1000 : undefined,
+        scopes: grantedScopes(body, scopes),
+        ...(logto ? {} : { issuerKind: "oidc" as const }),
+      }
+      const needsResourceToken =
+        (logto && Boolean(config.organizationId)) ||
+        !isResourceJwt(session.accessToken, config.resource)
+      if (needsResourceToken && session.refreshToken) {
+        const refreshed = await refreshLogtoToken(config, session.refreshToken, fetchImpl)
+        session = {
+          ...refreshed,
+          idToken: refreshed.idToken ?? session.idToken,
+          scopes: refreshed.scopes.length ? refreshed.scopes : session.scopes,
+        }
+      }
+      return session
+    }
+    const error = typeof body.error === "string" ? body.error : undefined
+    if (error === "authorization_pending") continue
+    if (error === "slow_down") {
+      interval += DEVICE_SLOW_DOWN_S
+      continue
+    }
+    if (error === "access_denied") {
+      throw new LogtoDeviceFlowError(
+        "denied",
+        "the sign-in was declined on the other device",
+        error
+      )
+    }
+    if (error === "expired_token") {
+      throw new LogtoDeviceFlowError(
+        "expired",
+        "the sign-in code expired before it was approved",
+        error
+      )
+    }
+    const description =
+      typeof body.error_description === "string" ? `: ${body.error_description}` : ""
+    throw new LogtoDeviceFlowError(
+      "rejected",
+      `device sign-in failed (${res.status}${error ? ` ${error}` : ""})${description}`,
+      error
+    )
+  }
+}
+
 /**
  * Exchange a refresh token for a fresh access token. The response often omits
  * a new `refresh_token`; in that case the supplied one is preserved.

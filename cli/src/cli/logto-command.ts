@@ -19,6 +19,12 @@
  * says to hand the account over. `status` without `--account` lists every
  * account.
  *
+ * `login --device` signs in to a self-hosted Logto from a machine with no
+ * browser (RFC 8628, Logto 1.38+): it prints a code and a page to open on any
+ * other device, and polls until the person approves there. It needs Logto's
+ * "Input-limited app / CLI" application, named by `--client-id`, else
+ * `COGNIA_LOGTO_DEVICE_CLIENT_ID`, else `COGNIA_LOGTO_CLIENT_ID`.
+ *
  * `login` runs the authorization-code + PKCE flow: it stands up a loopback
  * callback server (`../mcp/oauth-callback-server`), opens the browser
  * (`../mcp/open-browser`), and hands both to the runtime-agnostic
@@ -35,8 +41,10 @@ import os from "node:os"
 
 import {
   loginToLogto as defaultLogin,
+  loginToLogtoWithDeviceCode as defaultDeviceLogin,
   revokeLogtoToken as defaultRevoke,
   type LogtoClientConfig,
+  type LogtoDeviceCode,
   type LogtoDrivers,
 } from "@/lib/logto/client"
 
@@ -87,6 +95,9 @@ export interface LogtoCommandDeps {
   env?: Record<string, string | undefined>
   out?: OutputSink
   login?: typeof defaultLogin
+  deviceLogin?: typeof defaultDeviceLogin
+  /** Wait between device-code polls (tests skip the wait). */
+  sleep?: (ms: number) => Promise<void>
   revoke?: typeof defaultRevoke
   fetchImpl?: typeof fetch
   now?: () => number
@@ -130,11 +141,25 @@ async function loginSub(
   account: LocalAccount,
   dir: AccountSignInDir
 ): Promise<number> {
+  const device = boolFlag(args, "device")
   const issuer = stringFlag(args, "issuer") ?? env.COGNIA_LOGTO_ISSUER
-  const clientId = stringFlag(args, "client-id") ?? env.COGNIA_LOGTO_CLIENT_ID
+  // A device sign-in needs Logto's input-limited application, a different
+  // client from the native one the browser sign-in uses.
+  const clientId =
+    stringFlag(args, "client-id") ??
+    (device ? env.COGNIA_LOGTO_DEVICE_CLIENT_ID : undefined) ??
+    env.COGNIA_LOGTO_CLIENT_ID
   const resource = stringFlag(args, "resource") ?? env.COGNIA_LOGTO_AUDIENCE
   const provider = stringFlag(args, "provider")
   const official = !issuer && !clientId && !resource
+  if (device && official) {
+    out.error(
+      "logto login: --device signs in to a self-hosted Logto deployment only; name its " +
+        '--issuer, --client-id (the "Input-limited app / CLI" application) and --resource, ' +
+        "or sign in to the official Cognia account through the browser"
+    )
+    return 2
+  }
   if (!official && (!issuer || !clientId || !resource)) {
     out.error(
       "logto login: --issuer, --client-id and --resource go together " +
@@ -171,6 +196,17 @@ async function loginSub(
         "sign out of the self-hosted Logto in the browser to change who signs in"
     )
     return 2
+  }
+  if (device) {
+    return deviceLoginSub(deps, out, env, account, dir, rebind, {
+      issuer: issuer!,
+      clientId: clientId!,
+      // Unused by the device flow: nothing is redirected.
+      redirectUri: "",
+      resource: resource!,
+      scopes,
+      organizationId,
+    })
   }
 
   const startCallbackServer = deps.startCallbackServer ?? defaultStartCallback
@@ -219,44 +255,9 @@ async function loginSub(
       },
     }
     const session = await login(config, drivers)
-    const completion = await completeLogtoLogin(dir, attempt, session, sessionFs, {
-      rebind,
-      ...(deps.now ? { now: deps.now } : {}),
+    return await saveSignIn(deps, out, env, account, dir, attempt, session, rebind, () => {
+      settled = true
     })
-    settled = true
-    if (completion.kind !== "saved") {
-      // The tokens were minted for nobody's use now: tell the issuer.
-      const revoke = deps.revoke ?? defaultRevoke
-      if (session.refreshToken)
-        await revoke(session, session.refreshToken, "refresh_token", deps.fetchImpl)
-      await revoke(session, session.accessToken, "access_token", deps.fetchImpl)
-      out.error(refusedLogin(completion, account, env) + " Its tokens were revoked.")
-      return 1
-    }
-    const who = describePerson(completion.person)
-    const where = `${accountName(session)} as ${who} for account ${account.id}`
-    const details =
-      `  resource ${session.resource}${session.organizationId ? `, org ${session.organizationId}` : ""}\n` +
-      `  saved to ${logtoSessionPath(dir)}\n`
-    if (completion.binding === "rebound") {
-      out.write(
-        `Signed in to ${where}. Account ${account.id} now acts for this person instead of ` +
-          `${describePerson(completion.previous!)}.\n` +
-          details +
-          `  A running \`cognia-agent serve\` for this account keeps acting for the previous ` +
-          "person until it restarts; it then rebinds its data and resets its collaboration " +
-          "read cursors.\n" +
-          "  Account sync will not touch this person's space until you choose " +
-          `\`cognia-agent account-sync data --merge\` or \`--replace\` (with --account ${account.id}).\n`
-      )
-      return 0
-    }
-    out.write(
-      `Signed in to ${where}` +
-        (completion.binding === "bound" ? "; the account now acts for this person.\n" : ".\n") +
-        details
-    )
-    return 0
   } catch (err) {
     out.error(`logto login failed: ${(err as Error).message}`)
     return 1
@@ -264,6 +265,113 @@ async function loginSub(
     if (!settled) await abandonLogtoLogin(dir, attempt, sessionFs).catch(() => undefined)
     server.close()
   }
+}
+
+/**
+ * `logto login --device`: show the code, poll until the person approves it on
+ * another device, then save the session as a browser sign-in would.
+ */
+async function deviceLoginSub(
+  deps: LogtoCommandDeps,
+  out: OutputSink,
+  env: Record<string, string | undefined>,
+  account: LocalAccount,
+  dir: AccountSignInDir,
+  rebind: boolean,
+  config: LogtoClientConfig
+): Promise<number> {
+  const deviceLogin = deps.deviceLogin ?? defaultDeviceLogin
+  const now = deps.now ?? Date.now
+  const sessionFs = deps.sessionFs
+  // Recorded before the code is shown, as the browser sign-in does.
+  const attempt = await beginLogtoLogin(dir, sessionFs)
+  let settled = false
+  try {
+    const session = await deviceLogin(config, {
+      showCode: (code) => out.write(deviceCodeText(code, now())),
+      ...(deps.sleep ? { sleep: deps.sleep } : {}),
+      ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+      ...(deps.now ? { now: deps.now } : {}),
+    })
+    return await saveSignIn(deps, out, env, account, dir, attempt, session, rebind, () => {
+      settled = true
+    })
+  } catch (err) {
+    out.error(`logto login failed: ${(err as Error).message}`)
+    return 1
+  } finally {
+    if (!settled) await abandonLogtoLogin(dir, attempt, sessionFs).catch(() => undefined)
+  }
+}
+
+/** What a device sign-in prints: where to go, what to type, and for how long. */
+function deviceCodeText(code: LogtoDeviceCode, now: number): string {
+  const minutes = Math.max(1, Math.round((code.expiresAt - now) / 60_000))
+  return (
+    `To sign in, open ${code.verificationUri} on any device and enter the code:\n\n` +
+    `    ${code.userCode}\n\n` +
+    (code.verificationUriComplete
+      ? `  (or open ${code.verificationUriComplete}, which fills the code in)\n`
+      : "") +
+    `  The code expires in ${minutes} minute${minutes === 1 ? "" : "s"}. Waiting for approval…\n`
+  )
+}
+
+/**
+ * Save a finished sign-in for the account, or revoke its tokens when the
+ * account may not take it (superseded, nobody named, someone else's).
+ * `markSettled` runs once the attempt is resolved either way.
+ */
+async function saveSignIn(
+  deps: LogtoCommandDeps,
+  out: OutputSink,
+  env: Record<string, string | undefined>,
+  account: LocalAccount,
+  dir: AccountSignInDir,
+  attempt: Awaited<ReturnType<typeof beginLogtoLogin>>,
+  session: LogtoSession,
+  rebind: boolean,
+  markSettled: () => void
+): Promise<number> {
+  const sessionFs = deps.sessionFs
+  const completion = await completeLogtoLogin(dir, attempt, session, sessionFs, {
+    rebind,
+    ...(deps.now ? { now: deps.now } : {}),
+  })
+  markSettled()
+  if (completion.kind !== "saved") {
+    // The tokens were minted for nobody's use now: tell the issuer.
+    const revoke = deps.revoke ?? defaultRevoke
+    if (session.refreshToken)
+      await revoke(session, session.refreshToken, "refresh_token", deps.fetchImpl)
+    await revoke(session, session.accessToken, "access_token", deps.fetchImpl)
+    out.error(refusedLogin(completion, account, env) + " Its tokens were revoked.")
+    return 1
+  }
+  const who = describePerson(completion.person)
+  const where = `${accountName(session)} as ${who} for account ${account.id}`
+  const details =
+    `  resource ${session.resource}${session.organizationId ? `, org ${session.organizationId}` : ""}\n` +
+    `  saved to ${logtoSessionPath(dir)}\n`
+  if (completion.binding === "rebound") {
+    out.write(
+      `Signed in to ${where}. Account ${account.id} now acts for this person instead of ` +
+        `${describePerson(completion.previous!)}.\n` +
+        details +
+        `  A running \`cognia-agent serve\` for this account keeps acting for the previous ` +
+        "person until it restarts; it then rebinds its data and resets its collaboration " +
+        "read cursors.\n" +
+        "  Account sync will not touch this person's space until you choose " +
+        `\`cognia-agent account-sync data --merge\` or \`--replace\` (with --account ${account.id}).\n`
+    )
+    return 0
+  }
+  out.write(
+    `Signed in to ${where}` +
+      (completion.binding === "bound" ? "; the account now acts for this person.\n" : ".\n") +
+      details
+  )
+  return 0
 }
 
 /** Why a finished sign-in was not saved for the account. */

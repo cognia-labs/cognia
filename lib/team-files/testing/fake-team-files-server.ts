@@ -1,0 +1,679 @@
+/**
+ * An in-memory team-files server for client tests (not shipped). It answers
+ * the routes `TeamFilesClient` speaks for one org with the rules of
+ * `crates/cognia-collab-server/src/team_files_api.rs`: every write states its
+ * base, a reused idempotency key answers with its old upload whatever its
+ * state, parts carry their digest, completion checks the whole file's digest,
+ * a commit is idempotent, paths are unique case-insensitively, and a byte
+ * range resumes a download.
+ *
+ * It is honest. Tests play a failing network with {@link FakeTeamFilesServer.failNext}
+ * and an odd server by editing its state.
+ */
+
+import { sha256 } from "@noble/hashes/sha2.js"
+import { bytesToHex } from "@noble/hashes/utils.js"
+
+import type {
+  TeamFileEntry,
+  TeamFileListItem,
+  TeamFileToken,
+  TeamFileTokenScope,
+  TeamFileUpload,
+  TeamFileUploadPart,
+  TeamFileVersion,
+} from "@/types/team-files"
+
+import type { TeamFilesTransport } from "../client"
+import { normalizeTeamFolder, normalizeTeamPath, teamPathKey, teamPathName } from "../location"
+
+interface UploadRecord {
+  upload: TeamFileUpload
+  parts: Map<number, { part: TeamFileUploadPart; bytes: Uint8Array }>
+  path: string
+  precondition: Record<string, unknown>
+  committedVersionId?: string
+}
+
+interface EntryRecord {
+  entry: Omit<TeamFileEntry, "currentVersion"> & { currentVersionId: string }
+}
+
+interface TokenRecord {
+  token: TeamFileToken
+  secret: string
+}
+
+export interface FakeTeamFilesServerOptions {
+  orgId: string
+  workspaces: { id: string; name: string }[]
+  /** The person every grant speaks for. */
+  userId?: string
+  partSize?: number
+  now?: () => number
+}
+
+function digest(bytes: Uint8Array): string {
+  return bytesToHex(sha256(bytes))
+}
+
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(status === 204 ? null : JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  })
+}
+
+function conflict(reason: string, current?: TeamFileEntry): Response {
+  return json({ error: "conflict", reason, ...(current ? { current } : {}) }, 409)
+}
+
+function concat(chunks: Uint8Array[]): Uint8Array {
+  const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0)
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.length
+  }
+  return out
+}
+
+async function bodyBytes(init: RequestInit): Promise<Uint8Array> {
+  const body = init.body
+  if (body === undefined || body === null) return new Uint8Array()
+  if (body instanceof Uint8Array) return new Uint8Array(body)
+  if (typeof body === "string") return new TextEncoder().encode(body)
+  return new Uint8Array(await new Response(body as BodyInit).arrayBuffer())
+}
+
+export class FakeTeamFilesServer {
+  readonly orgId: string
+  readonly workspaces: { id: string; name: string }[]
+  readonly userId: string
+  partSize: number
+  readonly uploads = new Map<string, UploadRecord>()
+  readonly entries = new Map<string, EntryRecord>()
+  readonly versions = new Map<string, TeamFileVersion>()
+  readonly blobs = new Map<string, Uint8Array>()
+  readonly tokens = new Map<string, TokenRecord>()
+  /** Every request, in order: `METHOD path`. */
+  readonly requests: string[] = []
+  private readonly now: () => number
+  private sequence = 0
+  private failures: { status: number; match?: RegExp }[] = []
+
+  constructor(options: FakeTeamFilesServerOptions) {
+    this.orgId = options.orgId
+    this.workspaces = options.workspaces
+    this.userId = options.userId ?? "usr_fake000000000000000000"
+    this.partSize = options.partSize ?? 16 * 1024 * 1024
+    let clock = 1_000_000
+    this.now = options.now ?? (() => (clock += 1))
+  }
+
+  /** The next `count` requests (matching `match`, when given) answer `status`. */
+  failNext(count: number, status: number, match?: RegExp): void {
+    for (let index = 0; index < count; index++) this.failures.push({ status, match })
+  }
+
+  private id(prefix: string): string {
+    this.sequence += 1
+    return `${prefix}${String(this.sequence).padStart(4, "0")}`
+  }
+
+  /** A person's transport (any grant). */
+  personTransport(): TeamFilesTransport {
+    return {
+      baseUrl: "https://collab.fake",
+      kind: "person",
+      request: (path, init = {}) => this.handle(path, init, null),
+    }
+  }
+
+  /** A fetch that speaks for whoever's bearer it is given (for `tokenTransport`). */
+  readonly fetch = async (url: string, init: RequestInit = {}): Promise<Response> => {
+    const parsed = new URL(url)
+    const headers = (init.headers ?? {}) as Record<string, string>
+    const bearer = (headers.authorization ?? "").replace(/^Bearer\s+/i, "")
+    return this.handle(`${parsed.pathname}${parsed.search}`, init, bearer || null)
+  }
+
+  /**
+   * The collaboration server as a person's `CollabClient` meets it: a Logto
+   * access token in `acceptedAccessTokens` exchanges for a grant at
+   * `POST /v1/orgs/{org}/grants`, `GET /v1/orgs/{org}/workspaces` lists the
+   * workspaces, and every other request goes to {@link fetch}.
+   */
+  readonly acceptedAccessTokens = new Set<string>()
+  readonly collabFetch = async (url: string, init: RequestInit = {}): Promise<Response> => {
+    const parsed = new URL(url)
+    const method = (init.method ?? "GET").toUpperCase()
+    const headers = (init.headers ?? {}) as Record<string, string>
+    const bearer = (headers.authorization ?? "").replace(/^Bearer\s+/i, "")
+    if (method === "POST" && parsed.pathname === `/v1/orgs/${this.orgId}/grants`) {
+      this.requests.push(`${method} ${parsed.pathname}`)
+      if (!this.acceptedAccessTokens.has(bearer)) return json({ error: "unauthorized" }, 401)
+      return json({
+        grant: `grant_${bearer}`,
+        userId: this.userId,
+        orgId: this.orgId,
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })
+    }
+    if (bearer.startsWith("grant_") && !this.acceptedAccessTokens.has(bearer.slice(6))) {
+      return json({ error: "unauthorized" }, 401)
+    }
+    if (method === "GET" && parsed.pathname === `/v1/orgs/${this.orgId}/workspaces`) {
+      this.requests.push(`${method} ${parsed.pathname}`)
+      return json(
+        this.workspaces.map((workspace) => ({
+          ...workspace,
+          orgId: this.orgId,
+          createdAt: 0,
+          updatedAt: 0,
+        }))
+      )
+    }
+    return this.fetch(url, init)
+  }
+
+  /** Issue a token as the server would, returning its secret. */
+  issueToken(workspaceId: string, scope: TeamFileTokenScope, name = "ci"): TokenRecord {
+    const now = this.now()
+    const record: TokenRecord = {
+      secret: `cgtf_${this.id("secret")}`,
+      token: {
+        id: this.id("tft_"),
+        workspaceId,
+        issuedByUserId: this.userId,
+        name,
+        scope,
+        expiresAt: now + 90 * 24 * 3600 * 1000,
+        revokedAt: null,
+        revokedByUserId: null,
+        lastUsedAt: null,
+        createdAt: now,
+      },
+    }
+    this.tokens.set(record.token.id, record)
+    return record
+  }
+
+  /** The live entry at a path, assembled. */
+  live(workspaceId: string, path: string): TeamFileEntry | null {
+    const key = teamPathKey(path)
+    for (const record of this.entries.values()) {
+      if (
+        record.entry.workspaceId === workspaceId &&
+        record.entry.trashedAt === null &&
+        teamPathKey(record.entry.path) === key
+      ) {
+        return this.assemble(record)
+      }
+    }
+    return null
+  }
+
+  /** The bytes of a live path's current version. */
+  read(workspaceId: string, path: string): Uint8Array | null {
+    const entry = this.live(workspaceId, path)
+    return entry ? (this.blobs.get(entry.currentVersion.id) ?? null) : null
+  }
+
+  /** Put a file straight into the store (test setup). */
+  seed(
+    workspaceId: string,
+    path: string,
+    bytes: Uint8Array,
+    mediaType = "text/plain"
+  ): TeamFileEntry {
+    return this.commit(workspaceId, normalizeTeamPath(path), bytes, mediaType, "person").entry
+  }
+
+  private assemble(record: EntryRecord): TeamFileEntry {
+    const { currentVersionId, ...entry } = record.entry
+    return { ...entry, currentVersion: this.versions.get(currentVersionId)! }
+  }
+
+  private commit(
+    workspaceId: string,
+    path: string,
+    bytes: Uint8Array,
+    mediaType: string,
+    method: TeamFileVersion["uploadMethod"],
+    tokenId?: string
+  ): { entry: TeamFileEntry; version: TeamFileVersion } {
+    const now = this.now()
+    const existing = this.live(workspaceId, path)
+    const record = existing ? this.entries.get(existing.id)! : undefined
+    const entryId = record?.entry.id ?? this.id("tfe_")
+    const revision = (record?.entry.revision ?? 0) + 1
+    const version: TeamFileVersion = {
+      id: this.id("tfv_"),
+      entryId,
+      entryRevision: revision,
+      byteLength: bytes.length,
+      sha256: digest(bytes),
+      mediaType,
+      uploadedByUserId: this.userId,
+      uploadMethod: method,
+      ...(tokenId ? { tokenId } : {}),
+      createdAt: now,
+    }
+    this.versions.set(version.id, version)
+    this.blobs.set(version.id, bytes)
+    if (record) {
+      record.entry.currentVersionId = version.id
+      record.entry.revision = revision
+      record.entry.updatedAt = now
+    } else {
+      this.entries.set(entryId, {
+        entry: {
+          id: entryId,
+          workspaceId,
+          path,
+          name: teamPathName(path),
+          revision,
+          trashedAt: null,
+          trashedByUserId: null,
+          createdByUserId: this.userId,
+          updatedByUserId: this.userId,
+          createdAt: now,
+          updatedAt: now,
+          currentVersionId: version.id,
+        },
+      })
+    }
+    return { entry: this.assemble(this.entries.get(entryId)!), version }
+  }
+
+  private precondition(
+    workspaceId: string,
+    path: string,
+    fields: Record<string, unknown>
+  ): Response | null {
+    const live = this.live(workspaceId, path)
+    const stated = [
+      fields.mustNotExist === true,
+      typeof fields.baseVersionId === "string",
+      fields.force === true,
+    ]
+    if (stated.filter(Boolean).length !== 1) {
+      return json({ error: "state the base: baseVersionId, mustNotExist or force" }, 422)
+    }
+    if (fields.mustNotExist === true && live) return conflict("exists", live)
+    if (typeof fields.baseVersionId === "string") {
+      if (!live) return conflict("missing")
+      if (live.currentVersion.id !== fields.baseVersionId) return conflict("version_mismatch", live)
+    }
+    return null
+  }
+
+  private async handle(path: string, init: RequestInit, bearer: string | null): Promise<Response> {
+    const method = (init.method ?? "GET").toUpperCase()
+    this.requests.push(`${method} ${path}`)
+    const failure = this.failures.findIndex((f) => !f.match || f.match.test(`${method} ${path}`))
+    if (failure >= 0) {
+      const [{ status }] = this.failures.splice(failure, 1)
+      return json({ error: "injected" }, status)
+    }
+    const url = new URL(path, "https://collab.fake")
+    let token: TokenRecord | null = null
+    if (bearer?.startsWith("cgtf_")) {
+      token = [...this.tokens.values()].find((t) => t.secret === bearer) ?? null
+      if (!token || token.token.revokedAt !== null) return json({ error: "unauthorized" }, 401)
+    }
+    if (url.pathname === `/v1/orgs/${this.orgId}/team-files/token`) {
+      if (!token) return json({ error: "forbidden", reason: "token_required" }, 403)
+      const workspace = this.workspaces.find((w) => w.id === token.token.workspaceId)!
+      return json({
+        token: token.token,
+        workspaceName: workspace.name,
+        effectiveScope: token.token.scope,
+      })
+    }
+    const match = url.pathname.match(
+      new RegExp(`^/v1/orgs/${this.orgId}/workspaces/([^/]+)/team-files(/.*)?$`)
+    )
+    if (!match) return json({ error: "not found" }, 404)
+    const workspaceId = decodeURIComponent(match[1])
+    if (!this.workspaces.some((w) => w.id === workspaceId)) return json({ error: "not found" }, 404)
+    if (token && token.token.workspaceId !== workspaceId)
+      return json({ error: "unauthorized" }, 401)
+    const rest = match[2] ?? ""
+    const writes = method !== "GET"
+    if (token && writes && token.token.scope === "read") {
+      return json({ error: "forbidden", reason: "token_scope" }, 403)
+    }
+    const body = async (): Promise<Record<string, unknown>> => {
+      const bytes = await bodyBytes(init)
+      return bytes.length
+        ? (JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>)
+        : {}
+    }
+    const parts = rest.split("/").filter(Boolean).map(decodeURIComponent)
+
+    if (rest === "" && method === "GET") return this.list(workspaceId, url.searchParams)
+    if (rest === "/lookup" && method === "GET") {
+      const entry = this.live(workspaceId, normalizeTeamPath(url.searchParams.get("path") ?? ""))
+      return entry ? json(entry) : json({ error: "not found" }, 404)
+    }
+    if (parts[0] === "uploads")
+      return this.uploadRoute(workspaceId, parts, method, init, body, token)
+    if (parts[0] === "entries" && parts[1]) {
+      const record = this.entries.get(parts[1])
+      if (!record || record.entry.workspaceId !== workspaceId)
+        return json({ error: "not found" }, 404)
+      return this.entryRoute(workspaceId, record, parts.slice(2), method, url, init, body)
+    }
+    if (rest === "/folders/move" && method === "POST") {
+      const { from, to } = (await body()) as { from: string; to: string }
+      const fromKey = teamPathKey(normalizeTeamPath(from))
+      const target = normalizeTeamPath(to)
+      let moved = 0
+      for (const record of this.entries.values()) {
+        const key = teamPathKey(record.entry.path)
+        if (record.entry.workspaceId !== workspaceId || record.entry.trashedAt !== null) continue
+        if (!key.startsWith(`${fromKey}/`)) continue
+        record.entry.path = `${target}${record.entry.path.slice(fromKey.length)}`
+        record.entry.name = teamPathName(record.entry.path)
+        record.entry.revision += 1
+        moved += 1
+      }
+      return moved ? json({ path: target, moved }) : json({ error: "not found" }, 404)
+    }
+    if (rest === "/folders/trash" && method === "POST") {
+      const folder = teamPathKey(normalizeTeamPath(String((await body()).path)))
+      let trashed = 0
+      for (const record of this.entries.values()) {
+        if (record.entry.workspaceId !== workspaceId || record.entry.trashedAt !== null) continue
+        if (!teamPathKey(record.entry.path).startsWith(`${folder}/`)) continue
+        record.entry.trashedAt = this.now()
+        record.entry.revision += 1
+        trashed += 1
+      }
+      return json({ trashed })
+    }
+    if (rest === "/trash" && method === "GET") {
+      const trashed = [...this.entries.values()]
+        .filter((r) => r.entry.workspaceId === workspaceId && r.entry.trashedAt !== null)
+        .map((r) => this.assemble(r))
+        .sort((a, b) => (b.trashedAt ?? 0) - (a.trashedAt ?? 0))
+      const offset = Number(url.searchParams.get("cursor") ?? 0)
+      const limit = Number(url.searchParams.get("limit") ?? 100)
+      const next = offset + limit < trashed.length ? String(offset + limit) : undefined
+      return json({
+        items: trashed.slice(offset, offset + limit),
+        ...(next ? { nextCursor: next } : {}),
+      })
+    }
+    if (rest === "/tokens") {
+      if (token) return json({ error: "forbidden", reason: "person_required" }, 403)
+      if (method === "GET") {
+        return json({
+          tokens: [...this.tokens.values()]
+            .filter((t) => t.token.workspaceId === workspaceId)
+            .map((t) => t.token)
+            .reverse(),
+        })
+      }
+      const { name, scope } = (await body()) as { name: string; scope: TeamFileTokenScope }
+      const issued = this.issueToken(workspaceId, scope, name)
+      return json({ token: issued.token, secret: issued.secret }, 201)
+    }
+    if (parts[0] === "tokens" && parts[1] && method === "DELETE") {
+      if (token) return json({ error: "forbidden", reason: "person_required" }, 403)
+      const record = this.tokens.get(parts[1])
+      if (!record) return json({ error: "not found" }, 404)
+      record.token.revokedAt = this.now()
+      record.token.revokedByUserId = this.userId
+      return json(record.token)
+    }
+    return json({ error: "not found" }, 404)
+  }
+
+  private list(workspaceId: string, params: URLSearchParams): Response {
+    const prefix = normalizeTeamFolder(params.get("prefix") ?? "")
+    const prefixKey = prefix ? `${teamPathKey(prefix)}/` : ""
+    const recursive = params.get("recursive") === "true"
+    const items = new Map<string, TeamFileListItem>()
+    for (const record of this.entries.values()) {
+      const { entry } = record
+      if (entry.workspaceId !== workspaceId || entry.trashedAt !== null) continue
+      const key = teamPathKey(entry.path)
+      if (!key.startsWith(prefixKey)) continue
+      const below = entry.path.slice(prefixKey.length)
+      if (recursive || !below.includes("/")) {
+        items.set(key, { kind: "file", ...this.assemble(record) })
+      } else {
+        const name = below.slice(0, below.indexOf("/"))
+        const folderPath = prefix ? `${prefix}/${name}` : name
+        items.set(teamPathKey(folderPath), { kind: "folder", name, path: folderPath })
+      }
+    }
+    const sorted = [...items.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    const cursor = params.get("cursor")
+    const limit = Number(params.get("limit") ?? 200)
+    const after = cursor ? sorted.filter(([key]) => key > cursor) : sorted
+    const page = after.slice(0, limit)
+    return json({
+      items: page.map(([, item]) => item),
+      ...(after.length > limit ? { nextCursor: page[page.length - 1][0] } : {}),
+    })
+  }
+
+  private async uploadRoute(
+    workspaceId: string,
+    parts: string[],
+    method: string,
+    init: RequestInit,
+    body: () => Promise<Record<string, unknown>>,
+    token: TokenRecord | null
+  ): Promise<Response> {
+    if (parts.length === 1 && method === "POST") {
+      const request = await body()
+      const path = normalizeTeamPath(String(request.path))
+      const key = String(request.idempotencyKey)
+      const existing = [...this.uploads.values()].find((u) => u.upload.idempotencyKey === key)
+      if (existing) return json(this.view(existing), 201)
+      const refused = this.precondition(workspaceId, path, request)
+      if (refused) return refused
+      const now = this.now()
+      const record: UploadRecord = {
+        upload: {
+          id: this.id("up_"),
+          workspaceId,
+          createdByUserId: this.userId,
+          idempotencyKey: key,
+          byteLength: Number(request.byteLength),
+          sha256: String(request.sha256),
+          mediaType: String(request.mediaType),
+          partSize: this.partSize,
+          status: "open",
+          objectId: null,
+          expiresAt: now + 24 * 3600 * 1000,
+          createdAt: now,
+          updatedAt: now,
+        },
+        parts: new Map(),
+        path,
+        precondition: {
+          mustNotExist: request.mustNotExist,
+          baseVersionId: request.baseVersionId,
+          force: request.force,
+        },
+      }
+      this.uploads.set(record.upload.id, record)
+      return json(this.view(record), 201)
+    }
+    const record = this.uploads.get(parts[1])
+    if (!record || record.upload.workspaceId !== workspaceId)
+      return json({ error: "not found" }, 404)
+    if (parts.length === 2 && method === "GET") return json(this.view(record))
+    if (parts.length === 2 && method === "DELETE") {
+      record.upload.status = "aborted"
+      return json(null, 204)
+    }
+    if (parts[2] === "parts" && method === "PUT") {
+      if (record.upload.status !== "open") return json({ error: "not found" }, 404)
+      const partNumber = Number(parts[3])
+      const bytes = await bodyBytes(init)
+      const declared = (init.headers as Record<string, string>)["x-cognia-sha256"]
+      if (declared !== digest(bytes)) return json({ error: "part digest mismatch" }, 422)
+      const part: TeamFileUploadPart = {
+        uploadId: record.upload.id,
+        partNumber,
+        byteLength: bytes.length,
+        sha256: declared,
+        createdAt: this.now(),
+      }
+      record.parts.set(partNumber, { part, bytes })
+      return json(part)
+    }
+    if (parts[2] === "complete" && method === "POST") {
+      if (record.committedVersionId) {
+        const version = this.versions.get(record.committedVersionId)!
+        return json({ entry: this.assemble(this.entries.get(version.entryId)!), version })
+      }
+      const override = await body()
+      if (record.upload.status === "open") {
+        const count = Math.ceil(record.upload.byteLength / record.upload.partSize)
+        const chunks: Uint8Array[] = []
+        for (let number = 1; number <= count; number++) {
+          const held = record.parts.get(number)
+          if (!held) return json({ error: `part ${number} is missing` }, 422)
+          chunks.push(held.bytes)
+        }
+        const whole = concat(chunks)
+        if (whole.length !== record.upload.byteLength || digest(whole) !== record.upload.sha256) {
+          return json({ error: "the bytes do not match the declared SHA-256" }, 422)
+        }
+        record.upload.status = "completed"
+        this.blobs.set(`upload:${record.upload.id}`, whole)
+      }
+      const path = override.path ? normalizeTeamPath(String(override.path)) : record.path
+      const fields =
+        override.mustNotExist || override.baseVersionId || override.force
+          ? override
+          : record.precondition
+      const refused = this.precondition(workspaceId, path, fields)
+      if (refused) return refused
+      const committed = this.commit(
+        workspaceId,
+        path,
+        this.blobs.get(`upload:${record.upload.id}`)!,
+        record.upload.mediaType,
+        token ? "token" : "person",
+        token?.token.id
+      )
+      record.committedVersionId = committed.version.id
+      return json(committed)
+    }
+    return json({ error: "not found" }, 404)
+  }
+
+  private view(record: UploadRecord) {
+    return {
+      upload: record.upload,
+      partCount: Math.ceil(record.upload.byteLength / record.upload.partSize),
+      parts: [...record.parts.values()].map((held) => held.part),
+      path: record.path,
+      ...(record.committedVersionId ? { committedVersionId: record.committedVersionId } : {}),
+    }
+  }
+
+  private async entryRoute(
+    workspaceId: string,
+    record: EntryRecord,
+    rest: string[],
+    method: string,
+    url: URL,
+    init: RequestInit,
+    body: () => Promise<Record<string, unknown>>
+  ): Promise<Response> {
+    const entry = record.entry
+    if (rest.length === 0 && method === "GET") return json(this.assemble(record))
+    if (rest[0] === "versions" && rest.length === 1) {
+      const versions = [...this.versions.values()]
+        .filter((v) => v.entryId === entry.id)
+        .sort((a, b) => b.entryRevision - a.entryRevision)
+        .map((v) => ({ ...v, current: v.id === entry.currentVersionId, pins: [] }))
+      return json({ versions })
+    }
+    if (rest[0] === "content" && method === "GET") {
+      const versionId = url.searchParams.get("version") ?? entry.currentVersionId
+      const version = this.versions.get(versionId)
+      if (!version || version.entryId !== entry.id) return json({ error: "not found" }, 404)
+      const bytes = this.blobs.get(version.id)!
+      const range = ((init.headers ?? {}) as Record<string, string>).range
+      const headers = {
+        "content-type": version.mediaType,
+        "x-cognia-sha256": version.sha256,
+        "x-cognia-byte-length": String(version.byteLength),
+        "x-cognia-version-id": version.id,
+        "accept-ranges": "bytes",
+      }
+      const start = range ? Number(/^bytes=(\d+)-$/.exec(range)?.[1] ?? 0) : 0
+      if (range && start >= bytes.length) {
+        return new Response(null, {
+          status: 416,
+          headers: { "content-range": `bytes */${bytes.length}` },
+        })
+      }
+      const slice = bytes.slice(start)
+      return new Response(slice as unknown as BodyInit, {
+        status: range ? 206 : 200,
+        headers: {
+          ...headers,
+          "content-length": String(slice.length),
+          ...(range
+            ? { "content-range": `bytes ${start}-${bytes.length - 1}/${bytes.length}` }
+            : {}),
+        },
+      })
+    }
+    const revisionBase = (fields: Record<string, unknown>): Response | null => {
+      if (fields.force === true) return null
+      if (typeof fields.baseRevision !== "number") {
+        return json({ error: "state the base: baseRevision or force" }, 422)
+      }
+      return fields.baseRevision === entry.revision
+        ? null
+        : conflict("revision_mismatch", this.assemble(record))
+    }
+    if (rest[0] === "move" && method === "POST") {
+      const fields = await body()
+      const refused = revisionBase(fields)
+      if (refused) return refused
+      const target = normalizeTeamPath(String(fields.path))
+      const occupant = this.live(workspaceId, target)
+      if (occupant && occupant.id !== entry.id) return conflict("exists", occupant)
+      entry.path = target
+      entry.name = teamPathName(target)
+      entry.revision += 1
+      return json(this.assemble(record))
+    }
+    if (rest[0] === "trash" && method === "POST") {
+      const refused = revisionBase(await body())
+      if (refused) return refused
+      entry.trashedAt = this.now()
+      entry.trashedByUserId = this.userId
+      entry.revision += 1
+      return json(this.assemble(record))
+    }
+    if (rest[0] === "restore" && method === "POST") {
+      const fields = await body()
+      const target = fields.path ? normalizeTeamPath(String(fields.path)) : entry.path
+      const occupant = this.live(workspaceId, target)
+      if (occupant) return conflict("path_occupied", occupant)
+      entry.path = target
+      entry.name = teamPathName(target)
+      entry.trashedAt = null
+      entry.trashedByUserId = null
+      entry.revision += 1
+      return json(this.assemble(record))
+    }
+    return json({ error: "not found" }, 404)
+  }
+}

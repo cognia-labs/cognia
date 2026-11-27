@@ -18,6 +18,11 @@ export interface LogtoEndpoints {
   endSessionEndpoint?: string
   /** RFC 7009 token revocation, when the issuer advertises it. */
   revocationEndpoint?: string
+  /**
+   * RFC 8628 device authorization, when the issuer offers it (Logto 1.38 and
+   * later, for an "Input-limited app / CLI" application).
+   */
+  deviceAuthorizationEndpoint?: string
 }
 
 /**
@@ -56,5 +61,9 @@ export async function discoverLogtoEndpoints(
       typeof doc.end_session_endpoint === "string" ? doc.end_session_endpoint : undefined,
     revocationEndpoint:
       typeof doc.revocation_endpoint === "string" ? doc.revocation_endpoint : undefined,
+    deviceAuthorizationEndpoint:
+      typeof doc.device_authorization_endpoint === "string"
+        ? doc.device_authorization_endpoint
+        : undefined,
   }
 }

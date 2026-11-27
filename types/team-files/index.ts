@@ -1,0 +1,207 @@
+/**
+ * Team files on the wire (ADR-0262): the shapes the collaboration server's
+ * `/v1/orgs/{org}/workspaces/{ws}/team-files` routes answer with
+ * (`crates/cognia-collab-server/src/team_files.rs`, `team_files_api.rs`).
+ *
+ * Kept in `types/` so the client (`lib/team-files`), the CLI and, later, the
+ * Files location and the agent tools share one definition.
+ */
+
+/** How a version was uploaded: by a person, an agent tool, or an access token. */
+export type TeamFileUploadMethod = "person" | "agent" | "token"
+
+/** One immutable version of a path. */
+export interface TeamFileVersion {
+  id: string
+  entryId: string
+  /** The entry revision this version made; newer versions have higher ones. */
+  entryRevision: number
+  byteLength: number
+  /** Lowercase hex SHA-256 of the bytes. */
+  sha256: string
+  mediaType: string
+  uploadedByUserId: string | null
+  uploadMethod: TeamFileUploadMethod
+  tokenId?: string
+  sourceHostId?: string
+  sourceSessionId?: string
+  sourceRunId?: string
+  /** The version a promote copied. */
+  promotedFromVersionId?: string
+  createdAt: number
+}
+
+/** One path and its current version. */
+export interface TeamFileEntry {
+  id: string
+  workspaceId: string
+  /** NFC, in the case it was first given (folders keep theirs). */
+  path: string
+  name: string
+  /** Bumped by every change; metadata writes name the revision they read. */
+  revision: number
+  trashedAt: number | null
+  trashedByUserId: string | null
+  createdByUserId: string | null
+  updatedByUserId: string | null
+  createdAt: number
+  updatedAt: number
+  currentVersion: TeamFileVersion
+}
+
+export type TeamFilePinHolderKind = "run"
+
+/** A holder keeping a version from retention and purge. */
+export interface TeamFilePin {
+  versionId: string
+  holderKind: TeamFilePinHolderKind
+  holderId: string
+  createdByUserId: string | null
+  createdAt: number
+}
+
+export interface TeamFileVersionWithPins extends TeamFileVersion {
+  current: boolean
+  pins: TeamFilePin[]
+}
+
+/** One line of a listing: a file, or a folder derived from the paths below it. */
+export type TeamFileListItem =
+  ({ kind: "file" } & TeamFileEntry) | { kind: "folder"; name: string; path: string }
+
+export interface TeamFileListPage {
+  items: TeamFileListItem[]
+  /** Pass back as `cursor` for the next page; absent on the last. */
+  nextCursor?: string
+}
+
+/** ADR-0223's views inside the location, decided on each current version. */
+export type TeamFileView = "all" | "mine" | "others" | "agent"
+
+export type TeamFileUploadStatus = "open" | "completing" | "completed" | "aborted" | "expired"
+
+export interface TeamFileUploadPart {
+  uploadId: string
+  partNumber: number
+  byteLength: number
+  sha256: string
+  createdAt: number
+}
+
+export interface TeamFileUpload {
+  id: string
+  workspaceId: string
+  createdByUserId: string
+  idempotencyKey: string
+  byteLength: number
+  sha256: string
+  mediaType: string
+  /** Every part but the last is exactly this long. */
+  partSize: number
+  status: TeamFileUploadStatus
+  objectId: string | null
+  expiresAt: number
+  createdAt: number
+  updatedAt: number
+}
+
+/** A reserved upload as its uploader sees it, with the parts already received. */
+export interface TeamFileUploadView {
+  upload: TeamFileUpload
+  partCount: number
+  parts: TeamFileUploadPart[]
+  /** The path it will be committed under. */
+  path: string
+  committedVersionId?: string
+}
+
+export interface TeamFileCommitted {
+  entry: TeamFileEntry
+  version: TeamFileVersion
+}
+
+export interface TeamFileFolderMoved {
+  /** The folder's path after the move, in the case it now has. */
+  path: string
+  moved: number
+}
+
+export interface TeamFileTrashPage {
+  items: TeamFileEntry[]
+  nextCursor?: string
+}
+
+export interface TeamFileEmptiedTrash {
+  purged: number
+  /** Trashed entries a run still pins; they stay until unpinned. */
+  skippedPinned: number
+}
+
+export interface TeamFileUsage {
+  byteCount: number
+  objectCount: number
+  reservedBytes: number
+}
+
+export type TeamFileRetentionMode = "versions" | "days" | "all"
+
+export interface TeamFileSettings {
+  /** What a Maintainer set; `null` follows the deployment default. */
+  quotaBytes: number | null
+  effectiveQuotaBytes: number
+  defaultQuotaBytes: number
+  maxQuotaBytes: number
+  retentionMode: TeamFileRetentionMode
+  retentionValue: number | null
+  revision: number
+  updatedByUserId: string | null
+  updatedAt: number | null
+  usage: TeamFileUsage
+  /** The largest file the workspace accepts now (deployment and org caps). */
+  maxFileBytes: number
+  /** The org's file-sharing policy allows team files. */
+  enabled: boolean
+}
+
+export type TeamFileTokenScope = "read" | "read_write"
+
+/** An access token as listed. The secret is shown once, at issue. */
+export interface TeamFileToken {
+  id: string
+  workspaceId: string
+  issuedByUserId: string
+  name: string
+  scope: TeamFileTokenScope
+  expiresAt: number
+  revokedAt: number | null
+  revokedByUserId: string | null
+  lastUsedAt: number | null
+  createdAt: number
+}
+
+export interface TeamFileIssuedToken {
+  token: TeamFileToken
+  /** Send as `Authorization: Bearer <secret>`. Shown once. */
+  secret: string
+}
+
+/** What a token is for, as its own bearer asks (`GET /v1/orgs/{org}/team-files/token`). */
+export interface TeamFileTokenSelf {
+  token: TeamFileToken
+  workspaceName: string
+  /** The scope narrowed by the issuer's current role. */
+  effectiveScope: TeamFileTokenScope
+}
+
+/** What a write is based on. Every write states one. */
+export type TeamFilePrecondition =
+  { kind: "mustNotExist" } | { kind: "baseVersion"; versionId: string } | { kind: "force" }
+
+/** Where an upload came from, kept with its version. */
+export interface TeamFileUploadSource {
+  /** `agent` for an agent tool's upload (the *AI generated* view). */
+  method?: "person" | "agent"
+  hostId?: string
+  sessionId?: string
+  runId?: string
+}
