@@ -3,7 +3,8 @@
 /**
  * Drop files from the system onto the Files page to upload them (ADR-0223).
  * Directories are walked by the composer's own `collectDroppedFiles`, with the
- * same cap; while a folder is in view the uploads are filed in it. Dragging
+ * same cap; while a folder is in view the uploads are filed in it (a team
+ * files folder's uploads go to the server, ADR-0262 S5). Dragging
  * items inside the page is dnd-kit's pointer drag, not HTML drag and drop, so
  * the two never meet.
  */
@@ -16,6 +17,7 @@ import { UploadIcon } from "lucide-react"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import { collectDroppedFileTree, MAX_DROPPED_DIR_FILES } from "@/lib/chat/drop-entries"
 import { ROOT_LIBRARY_FOLDER_ID, type LibraryFolder } from "@/lib/db/files-library-types"
+import { teamSectionFolderId } from "@/lib/files-library/team-section"
 import { cn } from "@/lib/utils"
 import { useFilesLibraryStore } from "@/stores/files-library"
 
@@ -75,9 +77,11 @@ export function FilesDropZone({
         reset()
         const section = useFilesLibraryStore.getState().section
         const folderId =
-          section.kind === "folder" && section.folderId !== ROOT_LIBRARY_FOLDER_ID
-            ? section.folderId
-            : undefined
+          section.kind === "team"
+            ? teamSectionFolderId(section)
+            : section.kind === "folder" && section.folderId !== ROOT_LIBRARY_FOLDER_ID
+              ? section.folderId
+              : undefined
         void collectDroppedFileTree(event.dataTransfer).then((tree) => {
           if (tree.truncated) {
             toast.warning(t("toasts.dropTruncated", { count: MAX_DROPPED_DIR_FILES }))

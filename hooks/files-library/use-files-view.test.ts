@@ -8,7 +8,14 @@ import type { FilesEntry } from "@/lib/files-library/types"
 import { DEFAULT_FILES_VIEW_FILTERS, useFilesLibraryStore } from "@/stores/files-library"
 import { useProjectStore } from "@/stores/project/project-store"
 
-import { FILES_SIDEBAR_RECENTS, useFilesView } from "./use-files-view"
+import { teamFolderId } from "@/lib/files-library/team-section"
+
+import {
+  FILES_SIDEBAR_RECENTS,
+  filesSidebarFacts,
+  placeChildFolders,
+  useFilesView,
+} from "./use-files-view"
 
 const NOW = Date.UTC(2026, 9, 10, 12, 0, 0)
 const DAY = 24 * 60 * 60 * 1000
@@ -257,4 +264,48 @@ it("keeps what a paired host matched inside bodies the entries do not carry", ()
   expect(keys(result.current.visible)).toEqual([])
   rerender({ m: new Set(["artifact:notes"]) })
   expect(keys(result.current.visible)).toEqual(["artifact:notes"])
+})
+
+describe("filesSidebarFacts", () => {
+  it("counts this library's Trash and takes its newest few as recents", () => {
+    const facts = filesSidebarFacts([
+      entry("artifact:old", { updatedAt: NOW - 3 * DAY }),
+      entry("artifact:new", { updatedAt: NOW - DAY }),
+      entry("artifact:gone", { trashedAt: NOW }),
+    ])
+    expect(keys(facts.recents)).toEqual(["artifact:new", "artifact:old"])
+    expect(facts.trashCount).toBe(1)
+    expect(filesSidebarFacts(undefined)).toEqual({ recents: [], trashCount: 0 })
+  })
+})
+
+describe("placeChildFolders (ADR-0262 S5)", () => {
+  const folders = [
+    folder("lbf_a", "root"),
+    folder("lbf_b", "lbf_a"),
+    folder(teamFolderId("ws_a", ""), ""),
+    folder(teamFolderId("ws_a", "Docs"), teamFolderId("ws_a", "")),
+    folder(teamFolderId("ws_a", "Docs/Old"), teamFolderId("ws_a", "Docs")),
+  ]
+
+  it("lists a local folder's children and a team folder's", () => {
+    expect(
+      placeChildFolders(folders, { kind: "folder", folderId: "lbf_a" }).map((f) => f.id)
+    ).toEqual(["lbf_b"])
+    expect(
+      placeChildFolders(folders, { kind: "team", workspaceId: "ws_a", path: "" }).map((f) => f.id)
+    ).toEqual([teamFolderId("ws_a", "Docs")])
+    expect(
+      placeChildFolders(folders, { kind: "team", workspaceId: "ws_a", path: "Docs" }).map(
+        (f) => f.id
+      )
+    ).toEqual([teamFolderId("ws_a", "Docs/Old")])
+  })
+
+  it("lists no folders in a team Trash or outside a folder place", () => {
+    expect(
+      placeChildFolders(folders, { kind: "team", workspaceId: "ws_a", path: "", trash: true })
+    ).toEqual([])
+    expect(placeChildFolders(folders, { kind: "all" })).toEqual([])
+  })
 })

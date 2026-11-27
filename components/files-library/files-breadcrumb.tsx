@@ -5,10 +5,14 @@
  * the path back up to "All folders" with the current folder's menu beside it.
  * The header uses `useFilesPlaceTitle` for its title; the breadcrumb renders
  * only inside a folder.
+ *
+ * A team files place (ADR-0262 S5) reads as its workspace and the path below
+ * it; the team backend lists the workspace root as a folder named after the
+ * workspace, and every folder on the way down.
  */
 
 import { useTranslations } from "next-intl"
-import { ChevronRightIcon, LayoutGridIcon, MoreHorizontalIcon } from "lucide-react"
+import { ChevronRightIcon, CloudIcon, LayoutGridIcon, MoreHorizontalIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -23,7 +27,8 @@ import {
   type LibrarySmartCollection,
 } from "@/lib/db/files-library-types"
 import { libraryFolderPath } from "@/lib/files-library/folder-tree"
-import type { FilesSection } from "@/lib/files-library/types"
+import { teamFolderId } from "@/lib/files-library/team-section"
+import type { FilesSection, FilesTeamSection } from "@/lib/files-library/types"
 import { cn } from "@/lib/utils"
 import { useFilesLibraryStore } from "@/stores/files-library"
 
@@ -41,10 +46,22 @@ export function useFilesPlaceTitle(
   return placeTitle(section, folders, t, collections)
 }
 
+/** A team workspace's name: its root folder's, as the team backend lists it. */
+function teamWorkspaceName(
+  section: FilesTeamSection,
+  folders: readonly LibraryFolder[],
+  t: (key: string) => string
+): string {
+  return (
+    folders.find((folder) => folder.id === teamFolderId(section.workspaceId, ""))?.name ??
+    t("team.groupLabel")
+  )
+}
+
 export function placeTitle(
   section: FilesSection,
   folders: readonly LibraryFolder[],
-  t: (key: string) => string,
+  t: (key: string, values?: Record<string, string>) => string,
   collections: readonly LibrarySmartCollection[] = []
 ): string {
   switch (section.kind) {
@@ -64,6 +81,11 @@ export function placeTitle(
         collections.find((collection) => collection.id === section.collectionId)?.name ??
         t("places.collections")
       )
+    case "team": {
+      const workspace = teamWorkspaceName(section, folders, t)
+      if (section.trash === true) return t("team.trashTitle", { workspace })
+      return section.path ? (section.path.split("/").at(-1) ?? workspace) : workspace
+    }
   }
 }
 
@@ -106,6 +128,9 @@ export function FilesBreadcrumb({
   const t = useTranslations("files")
   const section = useFilesLibraryStore((s) => s.section)
   const setSection = useFilesLibraryStore((s) => s.setSection)
+  if (section.kind === "team") {
+    return <TeamBreadcrumb section={section} folders={folders} actions={actions} />
+  }
   if (section.kind !== "folder") return null
   const path = libraryFolderPath(folders, section.folderId)
   const current = path.at(-1)
@@ -146,6 +171,77 @@ export function FilesBreadcrumb({
             >
               <FilesFolderGlyph folder={folder} className="size-3.5" />
               <span className="truncate">{folder.name}</span>
+            </button>
+          </span>
+        )
+      })}
+      {current ? <CurrentFolderMenu folder={current} actions={actions} /> : null}
+    </nav>
+  )
+}
+
+/** A team place's path: its workspace, then each folder down to the one in view. */
+function TeamBreadcrumb({
+  section,
+  folders,
+  actions,
+}: {
+  section: FilesTeamSection
+  folders: readonly LibraryFolder[]
+  actions: Pick<FilesActions, "setFolderStyle">
+}) {
+  const t = useTranslations("files")
+  const setSection = useFilesLibraryStore((s) => s.setSection)
+  const segments = section.trash === true || !section.path ? [] : section.path.split("/")
+  const current =
+    segments.length > 0
+      ? folders.find((folder) => folder.id === teamFolderId(section.workspaceId, section.path))
+      : undefined
+  const open = (path: string) =>
+    setSection({ kind: "team", workspaceId: section.workspaceId, path })
+
+  return (
+    <nav
+      aria-label={t("folders.breadcrumbAria")}
+      className="flex min-w-0 items-center gap-1 overflow-x-auto text-sm text-muted-foreground"
+      data-testid="files-breadcrumb"
+    >
+      <button
+        type="button"
+        onClick={() => open("")}
+        aria-current={segments.length === 0 && section.trash !== true ? "page" : undefined}
+        className={cn(
+          "inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 whitespace-nowrap hover:text-foreground",
+          segments.length === 0 && "font-medium text-foreground"
+        )}
+        data-testid="files-breadcrumb-team-root"
+      >
+        <CloudIcon className="size-3.5" aria-hidden />
+        {teamWorkspaceName(section, folders, t)}
+      </button>
+      {section.trash === true ? (
+        <span className="flex shrink-0 items-center gap-1">
+          <ChevronRightIcon className="size-3.5 shrink-0" aria-hidden />
+          <span className="px-1 py-0.5 font-medium text-foreground">{t("places.trash")}</span>
+        </span>
+      ) : null}
+      {segments.map((segment, index) => {
+        const last = index === segments.length - 1
+        const path = segments.slice(0, index + 1).join("/")
+        return (
+          <span key={path} className="flex min-w-0 shrink-0 items-center gap-1">
+            <ChevronRightIcon className="size-3.5 shrink-0" aria-hidden />
+            <button
+              type="button"
+              onClick={() => open(path)}
+              aria-current={last ? "page" : undefined}
+              className={cn(
+                "inline-flex max-w-[12rem] items-center gap-1 rounded px-1 py-0.5 hover:text-foreground",
+                last && "font-medium text-foreground"
+              )}
+              data-testid={`files-breadcrumb-team-${path}`}
+            >
+              <span className="truncate">{segment}</span>
             </button>
           </span>
         )

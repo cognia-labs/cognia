@@ -43,9 +43,10 @@ import {
   type FilesZipSkipped,
 } from "@/lib/files-library/export-zip"
 import { goToSession, openFilesEntry } from "@/lib/files-library/open"
-import { createLocalFilesOps, type FilesOps } from "@/lib/files-library/ops"
+import { createLocalFilesOps, FilesBackendError, type FilesOps } from "@/lib/files-library/ops"
 import { FilesRemoteError } from "@/lib/files-library/remote/client"
 import { FilesRenameError } from "@/lib/files-library/rename"
+import { parseTeamFolderId, rebaseTeamSection } from "@/lib/files-library/team-section"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { FilesUseInChatError } from "@/lib/files-library/use-in-chat"
 import { FilesWorkspaceFileError } from "@/lib/files-library/workspace-files-io"
@@ -70,7 +71,8 @@ function errorKey(error: unknown): string {
     error instanceof SessionAssetError ||
     error instanceof DocumentTemplateError ||
     error instanceof FilesRemoteError ||
-    error instanceof FilesWorkspaceFileError
+    error instanceof FilesWorkspaceFileError ||
+    error instanceof FilesBackendError
   ) {
     return error.code
   }
@@ -368,11 +370,68 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
     [ops, select, t, fail]
   )
 
+  /**
+   * A team file comes over the network, maybe large: it runs as a
+   * cancellable, retryable task in the transfer center (ADR-0262 S5).
+   */
+  const trackedTeamDownload = useCallback(
+    async (entry: FilesEntry) => {
+      const name = displayTitle(entry, t)
+      async function attempt(existingTaskId?: string): Promise<void> {
+        const controller = new AbortController()
+        const taskId: string =
+          existingTaskId ??
+          useFilesTransferStore.getState().enqueueTask({
+            kind: "team-download",
+            name,
+            totalBytes: entry.byteSize ?? 0,
+            status: "running",
+            abortController: controller,
+            retryFn: (): Promise<void> => attempt(taskId),
+          })
+        if (existingTaskId) useFilesTransferStore.getState().markRunning(existingTaskId, controller)
+        try {
+          const payload = await ops.payloadFor(entry, {
+            signal: controller.signal,
+            onProgress: ({ loadedBytes, totalBytes }) =>
+              useFilesTransferStore.getState().updateProgress(taskId, loadedBytes, totalBytes),
+          })
+          if (!payload) {
+            useFilesTransferStore.getState().markFailed(taskId, t("errors.files_source_missing"))
+            toast.error(t("errors.files_source_missing"))
+            return
+          }
+          downloadBlob(payload.blob, payload.filename)
+          useFilesTransferStore.getState().markCompleted(taskId)
+        } catch (error) {
+          if (isAbortError(error) || controller.signal.aborted) {
+            useFilesTransferStore.getState().cancelTask(taskId)
+            return
+          }
+          useFilesTransferStore.getState().markFailed(taskId, message(error))
+          fail("download", error)
+        }
+      }
+      await attempt()
+    },
+    [ops, t, message, fail]
+  )
+
   const download = useCallback(
     async (entry: FilesEntry) => {
       try {
         if (maxBytes !== undefined && (entry.byteSize ?? 0) > maxBytes) {
-          toast.error(t("errors.files_remote_too_large"))
+          toast.error(
+            t(
+              ops.mode === "team"
+                ? "errors.team_files_page_too_large"
+                : "errors.files_remote_too_large"
+            )
+          )
+          return
+        }
+        if (ops.mode === "team") {
+          await trackedTeamDownload(entry)
           return
         }
         const payload = await ops.payloadFor(entry)
@@ -386,7 +445,7 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
         fail("download", error)
       }
     },
-    [ops, maxBytes, t, touch, fail]
+    [ops, maxBytes, t, touch, fail, trackedTeamDownload]
   )
 
   const exportZip = useCallback(
@@ -515,7 +574,7 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
         const taskId =
           existingTaskId ??
           useFilesTransferStore.getState().enqueueTask({
-            kind: "upload",
+            kind: ops.mode === "team" ? "team-upload" : "upload",
             name: file.name || "file",
             totalBytes: file.size,
             status: "running",
@@ -529,7 +588,11 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
           useFilesTransferStore.getState().markRunning(existingTaskId, controller)
         }
         if (maxBytes !== undefined && file.size > maxBytes) {
-          const reason = t("errors.files_remote_too_large")
+          const reason = t(
+            ops.mode === "team"
+              ? "errors.team_files_page_too_large"
+              : "errors.files_remote_too_large"
+          )
           useFilesTransferStore.getState().markFailed(taskId, reason)
           toast.error(t("toasts.uploadFailed", { name: file.name, reason }))
           return false
@@ -719,6 +782,16 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
     async (folderId: string, parentId: string) => {
       try {
         await ops.moveFolder(folderId, parentId)
+        // A team folder's id is its path: the place in view may have moved with it.
+        const from = parseTeamFolderId(folderId)
+        const into = parseTeamFolderId(parentId)
+        if (from && into) {
+          const name = from.path.split("/").at(-1) ?? ""
+          const to = into.path ? `${into.path}/${name}` : name
+          const store = useFilesLibraryStore.getState()
+          const next = rebaseTeamSection(store.section, from.workspaceId, from.path, to)
+          if (next) store.setSection(next)
+        }
         toast.success(t("toasts.folderMoved"))
       } catch (error) {
         fail("move-folder", error)

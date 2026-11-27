@@ -4,6 +4,10 @@
  * A folder's actions (ADR-0223): new subfolder, rename, color, icon, delete.
  * One model for the sidebar tree's right-click menu, its "⋯" button and the
  * folder view's own menu (`FilesMenuNodes`).
+ *
+ * What the library holds back stays listed and says why (CLAUDE.md rule 7):
+ * colors and icons in a team files place (ADR-0262 S5), and every change where
+ * changes are held back (a phone reading team files, a Viewer).
  */
 
 import { useTranslations } from "next-intl"
@@ -21,11 +25,14 @@ import {
   LIBRARY_FOLDER_ICONS,
   type LibraryFolder,
 } from "@/lib/db/files-library-types"
+import { useFilesOps } from "@/hooks/files-library/files-backend"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
+import { heldBackOf, type FilesHeldBack } from "@/lib/files-library/ops"
 import { cn } from "@/lib/utils"
 import { useFilesLibraryStore } from "@/stores/files-library"
 
 import { FOLDER_ICON_GLYPHS, FOLDER_SWATCH_CLASSES } from "./files-folder-glyph"
+import { useFilesHeldBackHint } from "./files-held-back"
 import type { FilesMenuNode } from "./files-menu"
 
 export function useFilesFolderMenu(
@@ -37,6 +44,12 @@ export function useFilesFolderMenu(
   const openMoveFolder = useFilesLibraryStore((s) => s.openMoveFolder)
   const openDeleteFolder = useFilesLibraryStore((s) => s.openDeleteFolder)
   const setFolderExpanded = useFilesLibraryStore((s) => s.setFolderExpanded)
+  const { capabilities } = useFilesOps()
+  const hint = useFilesHeldBackHint()
+  const gate = (heldBack: FilesHeldBack | null) =>
+    heldBack ? { disabled: true, hint: hint(heldBack) } : {}
+  const write = gate(heldBackOf(capabilities.write))
+  const organize = gate(heldBackOf(capabilities.organize))
 
   return [
     {
@@ -44,6 +57,7 @@ export function useFilesFolderMenu(
       id: "new-subfolder",
       label: t("folders.newSubfolder"),
       icon: FolderPlusIcon,
+      ...write,
       onSelect: () => {
         setFolderExpanded(folder.id, true)
         openFolderDialog({ mode: "create", parentId: folder.id })
@@ -54,6 +68,7 @@ export function useFilesFolderMenu(
       id: "rename",
       label: t("folders.rename"),
       icon: PencilIcon,
+      ...write,
       onSelect: () => openFolderDialog({ mode: "rename", folderId: folder.id, name: folder.name }),
     },
     {
@@ -61,6 +76,7 @@ export function useFilesFolderMenu(
       id: "move",
       label: t("folders.move"),
       icon: FolderInputIcon,
+      ...write,
       onSelect: () => openMoveFolder(folder.id),
     },
     {
@@ -68,6 +84,7 @@ export function useFilesFolderMenu(
       id: "color",
       label: t("folders.color"),
       icon: PaletteIcon,
+      ...organize,
       children: [
         {
           type: "item",
@@ -94,6 +111,7 @@ export function useFilesFolderMenu(
       id: "icon",
       label: t("folders.icon"),
       icon: ShapesIcon,
+      ...organize,
       children: LIBRARY_FOLDER_ICONS.map((icon): FilesMenuNode => ({
         type: "item",
         id: `icon-${icon}`,
@@ -111,6 +129,7 @@ export function useFilesFolderMenu(
       label: t("folders.delete"),
       icon: Trash2Icon,
       destructive: true,
+      ...write,
       onSelect: () => openDeleteFolder(folder.id),
     },
   ]

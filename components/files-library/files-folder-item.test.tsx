@@ -62,3 +62,52 @@ it("a row spans the list columns and opens the folder", () => {
   fireEvent.click(row)
   expect(useFilesLibraryStore.getState().section).toEqual({ kind: "folder", folderId: "lbf_a" })
 })
+
+describe("team folders (ADR-0262 S5)", () => {
+  const teamFolder: LibraryFolder = {
+    id: "team-folder:ws_a:Docs",
+    name: "Docs",
+    parentFolderId: "team-folder:ws_a:",
+    createdAt: 1,
+    updatedAt: NOW,
+  }
+
+  it("opens a team folder as its team place, without an item count", async () => {
+    render(<FilesFolderTile folder={teamFolder} itemCount={0} actions={actions} now={NOW} />)
+    const tile = screen.getByRole("button", { name: "Open folder Docs" })
+    expect(tile).not.toHaveTextContent("items")
+    await userEvent.setup().click(tile)
+    expect(useFilesLibraryStore.getState().section).toEqual({
+      kind: "team",
+      workspaceId: "ws_a",
+      path: "Docs",
+    })
+  })
+
+  it("says a folder made on the page is kept once a file is in it", () => {
+    render(
+      <FilesFolderTile folder={teamFolder} itemCount={0} actions={actions} now={NOW} pending />
+    )
+    expect(screen.getByTestId("files-folder-pending-team-folder:ws_a:Docs")).toHaveTextContent(
+      "Kept once a file is in it"
+    )
+  })
+
+  it("draws no change time in a list row: a team folder has none of its own", () => {
+    render(
+      <Table>
+        <TableBody>
+          <FilesFolderRow
+            folder={{ ...teamFolder, updatedAt: 0 }}
+            itemCount={0}
+            actions={actions}
+            now={NOW}
+          />
+        </TableBody>
+      </Table>
+    )
+    const row = screen.getByRole("row", { name: "Open folder Docs" })
+    expect(row).not.toHaveTextContent("ago")
+    expect(row).toHaveTextContent("Folder")
+  })
+})

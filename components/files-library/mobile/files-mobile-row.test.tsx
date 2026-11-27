@@ -17,6 +17,10 @@ jest.mock("@/lib/capacitor/haptics", () => ({ impact: jest.fn(async () => undefi
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { FilesMobileRow, type FilesMobileRowProps } from "./files-mobile-row"
+import { __setPortForTesting } from "@/lib/modules/ports"
+
+// No team files provider: the real one would read the account (ADR-0262 S5).
+beforeEach(() => __setPortForTesting("team-files", null))
 
 const NOW = Date.UTC(2026, 8, 21, 12)
 

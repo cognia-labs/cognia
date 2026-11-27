@@ -11,8 +11,21 @@ describe("the team-files manifest", () => {
     ])
   })
 
-  it("depends on the collaboration module for a person's grant", () => {
-    expect(teamFilesModule.dependsOn).toEqual(["collab"])
+  it("depends on the collaboration module for a person's grant, and on Files for its location", () => {
+    expect(teamFilesModule.dependsOn).toEqual(["collab", "files-library"])
+  })
+
+  it("provides the team-files port the Files page and the save entries reach it through", async () => {
+    expect(teamFilesModule.provides).toEqual([{ port: "team-files", load: expect.any(Function) }])
+    const loaded = (await teamFilesModule.provides![0]!.load()) as { port: unknown }
+    expect(loaded.port).toEqual(
+      expect.objectContaining({
+        Places: expect.any(Function),
+        Location: expect.any(Function),
+        SaveDialog: expect.any(Function),
+        saveHeldBack: expect.any(Function),
+      })
+    )
   })
 
   it("is beta, with no runtime, tools, settings or navigation yet", () => {

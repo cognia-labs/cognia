@@ -4,6 +4,10 @@
  * Move one or more entries into a folder, to the Folders root, or out of
  * Folders. Filing keeps an item past its conversation; taking it out drops
  * that unless it is also a favorite.
+ *
+ * In a team files place (ADR-0262 S5) the choices are that workspace's root
+ * and the folders the place has listed (the way down and the folder in view's
+ * subfolders); a team file has no "out of Folders".
  */
 
 import { useState } from "react"
@@ -24,12 +28,24 @@ import { Label } from "@/components/ui/label"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import { ROOT_LIBRARY_FOLDER_ID, type LibraryFolder } from "@/lib/db/files-library-types"
 import { flattenLibraryFolders, libraryFolderDescendants } from "@/lib/files-library/folder-tree"
-import type { FilesEntry } from "@/lib/files-library/types"
+import { teamFolderId } from "@/lib/files-library/team-section"
+import type { FilesEntry, FilesSection } from "@/lib/files-library/types"
 import { useFilesLibraryStore } from "@/stores/files-library"
 
 import { FilesFolderGlyph } from "./files-folder-glyph"
 
 const NONE = "__none__"
+
+/** The folder a place's move choices start from, and what its root reads. */
+function moveRoot(
+  section: FilesSection,
+  folders: readonly LibraryFolder[],
+  rootLabel: string
+): { id: string; label: string; team: boolean } {
+  if (section.kind !== "team") return { id: ROOT_LIBRARY_FOLDER_ID, label: rootLabel, team: false }
+  const id = teamFolderId(section.workspaceId, "")
+  return { id, label: folders.find((folder) => folder.id === id)?.name ?? rootLabel, team: true }
+}
 
 export interface FilesMoveDialogProps {
   entries: readonly FilesEntry[]
@@ -41,14 +57,15 @@ export function FilesMoveDialog({ entries, folders, actions }: FilesMoveDialogPr
   const t = useTranslations("files")
   const target = useFilesLibraryStore((s) => s.moveTarget)
   const close = useFilesLibraryStore((s) => s.closeMove)
+  const section = useFilesLibraryStore((s) => s.section)
+  const root = moveRoot(section, folders, t("moveDialog.root"))
   const open = target !== null
   const moving = entries.filter((entry) => target?.includes(entry.key))
-  const initial =
-    moving.length === 1 ? (moving[0]!.folderId ?? ROOT_LIBRARY_FOLDER_ID) : ROOT_LIBRARY_FOLDER_ID
+  const initial = moving.length === 1 ? (moving[0]!.folderId ?? root.id) : root.id
   const [choice, setChoice] = useState<{ for: string; value: string } | null>(null)
   const key = target?.join("\n") ?? ""
   const value = choice?.for === key ? choice.value : initial
-  const flat = flattenLibraryFolders(folders)
+  const flat = flattenLibraryFolders(folders, root.id)
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : close())}>
@@ -64,12 +81,7 @@ export function FilesMoveDialog({ entries, folders, actions }: FilesMoveDialogPr
           onValueChange={(next) => setChoice({ for: key, value: next })}
           className="max-h-72 gap-1 overflow-y-auto"
         >
-          <FolderOption
-            id={ROOT_LIBRARY_FOLDER_ID}
-            label={t("moveDialog.root")}
-            depth={0}
-            icon="root"
-          />
+          <FolderOption id={root.id} label={root.label} depth={0} icon="root" />
           {flat.map(({ folder, depth }) => (
             <FolderOption
               key={folder.id}
@@ -83,7 +95,9 @@ export function FilesMoveDialog({ entries, folders, actions }: FilesMoveDialogPr
           {flat.length === 0 ? (
             <p className="px-2 py-1 text-xs text-muted-foreground">{t("moveDialog.empty")}</p>
           ) : null}
-          <FolderOption id={NONE} label={t("moveDialog.none")} depth={0} icon="none" />
+          {root.team ? null : (
+            <FolderOption id={NONE} label={t("moveDialog.none")} depth={0} icon="none" />
+          )}
         </RadioGroup>
         <DialogFooter>
           <Button variant="outline" onClick={close}>
@@ -158,14 +172,18 @@ export function FilesMoveFolderDialog({ folders, actions }: FilesMoveFolderDialo
   const targetId = useFilesLibraryStore((s) => s.moveFolderTarget)
   const close = useFilesLibraryStore((s) => s.closeMoveFolder)
   const setFolderExpanded = useFilesLibraryStore((s) => s.setFolderExpanded)
+  const section = useFilesLibraryStore((s) => s.section)
+  const root = moveRoot(section, folders, t("moveFolderDialog.root"))
   const moving = targetId ? folders.find((folder) => folder.id === targetId) : undefined
-  const initial = moving?.parentFolderId ?? ROOT_LIBRARY_FOLDER_ID
+  const initial = moving?.parentFolderId ?? root.id
   const [choice, setChoice] = useState<{ for: string; value: string } | null>(null)
   const key = targetId ?? ""
   const value = choice?.for === key ? choice.value : initial
   const excluded = moving ? libraryFolderDescendants(folders, moving.id) : new Set<string>()
   if (moving) excluded.add(moving.id)
-  const eligible = flattenLibraryFolders(folders).filter(({ folder }) => !excluded.has(folder.id))
+  const eligible = flattenLibraryFolders(folders, root.id).filter(
+    ({ folder }) => !excluded.has(folder.id)
+  )
 
   return (
     <Dialog open={targetId !== null} onOpenChange={(next) => (next ? undefined : close())}>
@@ -185,8 +203,8 @@ export function FilesMoveFolderDialog({ folders, actions }: FilesMoveFolderDialo
           className="max-h-72 gap-1 overflow-y-auto"
         >
           <FolderOption
-            id={ROOT_LIBRARY_FOLDER_ID}
-            label={t("moveFolderDialog.root")}
+            id={root.id}
+            label={root.label}
             depth={0}
             icon="root"
             prefix="files-move-folder"
@@ -215,7 +233,7 @@ export function FilesMoveFolderDialog({ folders, actions }: FilesMoveFolderDialo
             onClick={() => {
               if (!moving) return
               close()
-              if (value !== ROOT_LIBRARY_FOLDER_ID) setFolderExpanded(value, true)
+              if (value !== root.id) setFolderExpanded(value, true)
               void actions.moveFolder(moving.id, value)
             }}
             data-testid="files-move-folder-confirm"

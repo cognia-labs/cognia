@@ -22,7 +22,10 @@
  *
  * Which library it manages is the backend mounted here: this device's own,
  * or — on a device paired to a desktop — the host's, read and changed over
- * `files_library_*` (`useRemoteFilesBackend`). The layouts do not branch on it.
+ * `files_library_*` (`useRemoteFilesBackend`). A team files place (ADR-0262
+ * S5) mounts the collaboration server's folder over it (`FilesLocation`),
+ * while the sidebar keeps drawing the page's own library. The layouts do not
+ * branch on which backend they draw.
  */
 
 import { useMemo } from "react"
@@ -33,15 +36,21 @@ import { FeaturePageHeader } from "@/components/feature-shell/feature-page-heade
 import { FeaturePageShell } from "@/components/feature-shell/feature-page-shell"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { FilesBackendProvider, useLocalFilesBackend } from "@/hooks/files-library/files-backend"
+import {
+  FilesHomeBackendProvider,
+  useLocalFilesBackend,
+  type FilesBackend,
+} from "@/hooks/files-library/files-backend"
 import { useFilesKeyboard } from "@/hooks/files-library/use-files-keyboard"
+import { useFilesDeepLink } from "@/hooks/files-library/use-files-deep-link"
 import { useFilesPage } from "@/hooks/files-library/use-files-page"
 import { useRemoteFilesBackend } from "@/hooks/files-library/use-remote-files-backend"
 import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { normalizeLibraryTags } from "@/lib/db/files-library-types"
 import { isFilesLens } from "@/lib/files-library/deep-link"
-import { FILES_LENSES, type FilesEntry } from "@/lib/files-library/types"
+import { heldBackOf } from "@/lib/files-library/ops"
+import type { FilesEntry } from "@/lib/files-library/types"
 import {
   FILES_SIDEBAR_MAX_PX,
   FILES_SIDEBAR_MIN_PX,
@@ -58,7 +67,9 @@ import { FilesDndProvider } from "./files-dnd"
 import { FilesDropZone } from "./files-drop-zone"
 import { FilesEmpty } from "./files-empty"
 import { FilesFolderTile } from "./files-folder-item"
+import { useFilesLensOptions } from "./files-lens-tabs"
 import { FilesListTable } from "./files-list-table"
+import { FilesLocation } from "./files-location"
 import { FilesNewMenu } from "./files-new-menu"
 import { FilesPreviewPane } from "./files-preview-pane"
 import { FilesRemoteNotice } from "./files-remote-notice"
@@ -82,20 +93,25 @@ export function FilesLibrary() {
 }
 
 function LocalFilesLibrary() {
-  const backend = useLocalFilesBackend()
-  return (
-    <FilesBackendProvider backend={backend}>
-      <FilesLayout />
-    </FilesBackendProvider>
-  )
+  return <FilesLibraryOver home={useLocalFilesBackend()} />
 }
 
 function RemoteFilesLibrary() {
-  const backend = useRemoteFilesBackend()
+  return <FilesLibraryOver home={useRemoteFilesBackend()} />
+}
+
+/** The page over its home library, with the place in view's backend mounted inside. */
+function FilesLibraryOver({ home }: { home: FilesBackend }) {
+  // The URL follows the place from here, above the body: entering or leaving a
+  // team place remounts the body, which would read the old URL back as a
+  // fresh deep link and undo the move (ADR-0262 S5).
+  useFilesDeepLink()
   return (
-    <FilesBackendProvider backend={backend}>
-      <FilesLayout />
-    </FilesBackendProvider>
+    <FilesHomeBackendProvider backend={home}>
+      <FilesLocation>
+        <FilesLayout />
+      </FilesLocation>
+    </FilesHomeBackendProvider>
   )
 }
 
@@ -141,6 +157,7 @@ function FilesLibraryBody() {
   const setSearch = useFilesLibraryStore((s) => s.setSearch)
   const setLens = useFilesLibraryStore((s) => s.setLens)
   const placeTitle = useFilesPlaceTitle(folders, collections)
+  const lensOptions = useFilesLensOptions()
   const availableTags = useMemo(
     () => normalizeLibraryTags((entries ?? []).flatMap((entry) => entry.tags ?? [])),
     [entries]
@@ -171,7 +188,7 @@ function FilesLibraryBody() {
         )
       }
       title={placeTitle}
-      description={t("description")}
+      description={section.kind === "team" ? t("team.description") : t("description")}
       breadcrumb={<FilesBreadcrumb folders={folders} actions={actions} />}
       summary={visible ? t("itemCount", { count: visible.length }) : undefined}
       // The Trash has no lenses, so it draws no tab row.
@@ -179,10 +196,11 @@ function FilesLibraryBody() {
         trash
           ? undefined
           : {
-              items: FILES_LENSES.map((id) => ({
-                value: id,
-                label: t(`lenses.${id}`),
-                testId: `files-lens-${id}`,
+              items: lensOptions.map((option) => ({
+                value: option.id,
+                label: option.label,
+                testId: `files-lens-${option.id}`,
+                ...(option.heldBack ? { disabled: true, badge: option.heldBack } : {}),
               })),
               value: lens,
               onValueChange: (value) => {
@@ -207,7 +225,9 @@ function FilesLibraryBody() {
                 label: t("trash.empty"),
                 icon: Trash2Icon,
                 destructive: true,
-                disabled: view.trashCount === 0,
+                disabled:
+                  view.trashCount === 0 ||
+                  heldBackOf(files.ops.capabilities.deleteForever) !== null,
                 onSelect: () => setEmptyTrashOpen(true),
                 testId: "files-empty-trash",
               },
@@ -241,11 +261,12 @@ function FilesLibraryBody() {
           label: t("sidebar.aria"),
           content: (
             <FilesSidebar
-              folders={folders}
-              collections={collections}
-              recents={view.recents}
-              trashCount={view.trashCount}
-              actions={actions}
+              folders={files.sidebar.folders}
+              collections={files.sidebar.collections}
+              recents={files.sidebar.recents}
+              trashCount={files.sidebar.trashCount}
+              actions={files.sidebar.actions}
+              away={files.sidebar.away}
             />
           ),
           defaultSize: `${sidebarWidthPx}px`,
@@ -287,7 +308,7 @@ function FilesLibraryBody() {
         <FilesDropZone
           actions={actions}
           folders={folders}
-          disabled={trash}
+          disabled={trash || heldBackOf(files.ops.capabilities.write) !== null}
           className="flex min-h-0 flex-1 flex-col"
         >
           <div
@@ -345,6 +366,7 @@ function FilesLibraryBody() {
                           itemCount={folderItemCounts.get(folder.id) ?? 0}
                           actions={actions}
                           now={view.now}
+                          pending={files.pendingFolderIds.has(folder.id)}
                         />
                       </li>
                     ))}
@@ -373,6 +395,7 @@ function FilesLibraryBody() {
                 entries={page}
                 folders={childFolders}
                 folderItemCounts={folderItemCounts}
+                pendingFolderIds={files.pendingFolderIds}
                 totalInView={visible.length}
                 selectedCount={selection.selected.size}
                 isSelected={selection.isSelected}

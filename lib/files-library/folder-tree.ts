@@ -47,7 +47,11 @@ export interface FlatLibraryFolder {
 }
 
 /** Depth-first flattening for the move-to-folder picker. */
-export function flattenLibraryFolders(folders: readonly LibraryFolder[]): FlatLibraryFolder[] {
+export function flattenLibraryFolders(
+  folders: readonly LibraryFolder[],
+  /** Where the walk starts: this library's root, or a team workspace's (ADR-0262 S5). */
+  rootId: string = ROOT_LIBRARY_FOLDER_ID
+): FlatLibraryFolder[] {
   const out: FlatLibraryFolder[] = []
   const seen = new Set<string>()
   const walk = (parentId: string, depth: number) => {
@@ -59,7 +63,7 @@ export function flattenLibraryFolders(folders: readonly LibraryFolder[]): FlatLi
       walk(folder.id, depth + 1)
     }
   }
-  walk(ROOT_LIBRARY_FOLDER_ID, 0)
+  walk(rootId, 0)
   return out
 }
 

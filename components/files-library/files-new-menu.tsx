@@ -7,7 +7,10 @@
  * inside it; anywhere else they land at the top level.
  *
  * Where the library holds document creation back (a paired device, ADR-0223
- * §9), both document entries stay listed, disabled, saying to use the desktop.
+ * §9; a team files place, ADR-0262 S5), both document entries stay listed,
+ * disabled, saying where to make one instead or why not. In a team place,
+ * uploads and new folders go into the folder in view; where changes are held
+ * back (a phone, a Viewer) those entries are disabled and say so too.
  */
 
 import { useRef } from "react"
@@ -39,7 +42,11 @@ import { useFilesOps } from "@/hooks/files-library/files-backend"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import { entriesFromRelativeFiles } from "@/lib/chat/drop-entries"
 import { ROOT_LIBRARY_FOLDER_ID, type LibraryFolder } from "@/lib/db/files-library-types"
+import { heldBackOf } from "@/lib/files-library/ops"
+import { teamSectionFolderId } from "@/lib/files-library/team-section"
 import { useFilesLibraryStore } from "@/stores/files-library"
+
+import { useFilesHeldBackHint } from "./files-held-back"
 
 const DIRECTORY_INPUT_ATTRS: Record<string, string> = {
   webkitdirectory: "",
@@ -63,8 +70,22 @@ export function FilesNewMenu({
   const folderInputRef = useRef<HTMLInputElement>(null)
   const section = useFilesLibraryStore((s) => s.section)
   const openFolderDialog = useFilesLibraryStore((s) => s.openFolderDialog)
-  const folderId = section.kind === "folder" ? section.folderId : ROOT_LIBRARY_FOLDER_ID
-  const createHeldBack = useFilesOps().capabilities.createDocuments !== true
+  // A team place's folder is where its uploads and new folders go, its root included.
+  const folderId =
+    section.kind === "folder"
+      ? section.folderId
+      : section.kind === "team"
+        ? teamSectionFolderId(section)
+        : ROOT_LIBRARY_FOLDER_ID
+  const { capabilities } = useFilesOps()
+  const hint = useFilesHeldBackHint()
+  const createHeldBack = heldBackOf(capabilities.createDocuments)
+  const writeHeldBack = heldBackOf(capabilities.write)
+  const createHint = createHeldBack
+    ? createHeldBack.remedy === "desktop"
+      ? t("remote.createOnDesktopHint")
+      : hint(createHeldBack)
+    : undefined
   const targetFolderId = folderId === ROOT_LIBRARY_FOLDER_ID ? undefined : folderId
 
   return (
@@ -128,44 +149,40 @@ export function FilesNewMenu({
         <DropdownMenuContent align="end">
           <DropdownMenuItem
             onSelect={() => inputRef.current?.click()}
+            disabled={writeHeldBack !== null}
+            title={writeHeldBack ? hint(writeHeldBack) : undefined}
             data-testid="files-new-upload"
           >
             <UploadIcon aria-hidden />
             {t("new.upload")}
+            <HeldBackShortcut heldBack={writeHeldBack} />
           </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() => folderInputRef.current?.click()}
+            disabled={writeHeldBack !== null}
+            title={writeHeldBack ? hint(writeHeldBack) : undefined}
             data-testid="files-new-upload-folder"
           >
             <FolderUpIcon aria-hidden />
             {t("new.uploadFolder")}
+            <HeldBackShortcut heldBack={writeHeldBack} />
           </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() => actions.newCanvasDocument()}
-            disabled={createHeldBack}
-            title={createHeldBack ? t("remote.createOnDesktopHint") : undefined}
+            disabled={createHeldBack !== null}
+            title={createHint}
             data-testid="files-new-canvas"
           >
             <PenLineIcon aria-hidden />
             {t("new.canvas")}
-            {createHeldBack ? (
-              <DropdownMenuShortcut className="tracking-normal">
-                {t("remote.onDesktop")}
-              </DropdownMenuShortcut>
-            ) : null}
+            <HeldBackShortcut heldBack={createHeldBack} />
           </DropdownMenuItem>
           {createHeldBack ? (
             templates.enabled ? (
-              <DropdownMenuItem
-                disabled
-                title={t("remote.createOnDesktopHint")}
-                data-testid="files-new-from-template"
-              >
+              <DropdownMenuItem disabled title={createHint} data-testid="files-new-from-template">
                 <LayoutTemplateIcon aria-hidden />
                 {t("new.fromTemplate")}
-                <DropdownMenuShortcut className="tracking-normal">
-                  {t("remote.onDesktop")}
-                </DropdownMenuShortcut>
+                <HeldBackShortcut heldBack={createHeldBack} />
               </DropdownMenuItem>
             ) : null
           ) : templates.enabled && templates.options && templates.options.length > 0 ? (
@@ -190,13 +207,28 @@ export function FilesNewMenu({
           ) : null}
           <DropdownMenuItem
             onSelect={() => openFolderDialog({ mode: "create", parentId: folderId })}
+            disabled={writeHeldBack !== null}
+            title={writeHeldBack ? hint(writeHeldBack) : undefined}
             data-testid="files-new-folder"
           >
             <FolderPlusIcon aria-hidden />
             {t("new.folder")}
+            <HeldBackShortcut heldBack={writeHeldBack} />
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
     </>
+  )
+}
+
+/** The short "where instead" label a held-back entry carries at its end. */
+function HeldBackShortcut({ heldBack }: { heldBack: ReturnType<typeof heldBackOf> }) {
+  const t = useTranslations("files")
+  const hint = useFilesHeldBackHint()
+  if (!heldBack) return null
+  return (
+    <DropdownMenuShortcut className="tracking-normal">
+      {heldBack.remedy === "desktop" ? t("remote.onDesktop") : hint(heldBack)}
+    </DropdownMenuShortcut>
   )
 }

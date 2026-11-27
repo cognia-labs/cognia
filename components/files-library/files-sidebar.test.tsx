@@ -9,6 +9,8 @@ import type { FilesEntry } from "@/lib/files-library/types"
 import { useFilesLibraryStore } from "@/stores/files-library"
 import { FilesBackendProvider } from "@/hooks/files-library/files-backend"
 import { createLocalFilesOps, LOCAL_FILES_CAPABILITIES } from "@/lib/files-library/ops"
+import { __resetPortsForTesting, __setPortForTesting } from "@/lib/modules/ports"
+import type { TeamFilesPort } from "@/types/modules/ports/team-files"
 import { FilesSidebar } from "./files-sidebar"
 
 function entry(key: string, title: string): FilesEntry {
@@ -34,7 +36,11 @@ const folders: LibraryFolder[] = [
   { id: "lbf_a", name: "Specs", parentFolderId: "root", createdAt: 1, updatedAt: 1 },
 ]
 
-beforeEach(() => useFilesLibraryStore.setState({ section: { kind: "all" }, folderDialog: null }))
+beforeEach(() => {
+  useFilesLibraryStore.setState({ section: { kind: "all" }, folderDialog: null })
+  // No team files provider unless a test gives one: the real one would read the account.
+  __setPortForTesting("team-files", null)
+})
 
 function renderSidebar(recents: FilesEntry[] = [], trashCount = 0) {
   const actions = { preview: jest.fn(), setFolderStyle: jest.fn() }
@@ -187,5 +193,59 @@ describe("the Workspace files group (ADR-0223 §8)", () => {
     expect(state.search).toBe("architecture")
     expect(state.lens).toBe("mine")
     expect(state.filters.tags).toEqual(["spec"])
+  })
+})
+
+describe("team files (ADR-0262 S5)", () => {
+  afterEach(() => __resetPortsForTesting())
+
+  const placesPort: TeamFilesPort = {
+    Places: ({ select, touch }) => (
+      <button
+        type="button"
+        data-testid="team-places"
+        data-touch={String(touch)}
+        onClick={() => select({ kind: "team", workspaceId: "ws_a", path: "" })}
+      >
+        Team
+      </button>
+    ),
+    Location: ({ children }) => <>{children}</>,
+    SaveDialog: () => null,
+    saveHeldBack: () => null,
+  }
+
+  it("draws the team files module's places under the folders", async () => {
+    __setPortForTesting("team-files", placesPort)
+    renderSidebar()
+    await userEvent.setup().click(await screen.findByTestId("team-places"))
+    expect(useFilesLibraryStore.getState().section).toEqual({
+      kind: "team",
+      workspaceId: "ws_a",
+      path: "",
+    })
+  })
+
+  it("draws no team group without a provider", () => {
+    __setPortForTesting("team-files", null)
+    renderSidebar()
+    expect(screen.queryByTestId("team-places")).toBeNull()
+  })
+
+  it("only navigates while a team place is in view: no new folder, recents open from All", async () => {
+    __setPortForTesting("team-files", null)
+    useFilesLibraryStore.setState({ section: { kind: "team", workspaceId: "ws_a", path: "" } })
+    const actions = { preview: jest.fn(), setFolderStyle: jest.fn() }
+    const recent = entry("artifact:a", "Parser")
+    render(
+      <FilesSidebar folders={folders} recents={[recent]} trashCount={0} actions={actions} away />
+    )
+    expect(screen.queryByRole("button", { name: "New folder" })).toBeNull()
+    await userEvent.setup().click(screen.getByRole("button", { name: "Open Parser" }))
+    expect(useFilesLibraryStore.getState()).toMatchObject({
+      section: { kind: "all" },
+      selectedKey: "artifact:a",
+    })
+    expect(actions.preview).not.toHaveBeenCalled()
   })
 })

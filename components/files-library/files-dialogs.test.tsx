@@ -24,6 +24,7 @@ jest.mock("./files-folder-dialog", () => ({ FilesFolderDialog: mockStub("folder"
 jest.mock("./files-delete-folder-dialog", () => ({
   FilesDeleteFolderDialog: mockStub("deleteFolder"),
 }))
+jest.mock("./files-save-to-team", () => ({ FilesSaveToTeamDialog: mockStub("saveToTeam") }))
 
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
@@ -59,6 +60,7 @@ it("mounts every Files dialog once, each with what it reads", () => {
     "trash",
     "folder",
     "deleteFolder",
+    "saveToTeam",
   ]) {
     expect(screen.getAllByTestId(`dialog-${name}`)).toHaveLength(1)
   }
@@ -69,6 +71,7 @@ it("mounts every Files dialog once, each with what it reads", () => {
   expect(mockReceived.share).toMatchObject({ entries, folders })
   expect(mockReceived.trash).toMatchObject({ entries, actions, onDeleted })
   expect(mockReceived.deleteFolder).toMatchObject({ folders })
+  expect(mockReceived.saveToTeam).toMatchObject({ entries })
 })
 
 it("saves normalized tags and creates a Smart Collection from the current query", async () => {

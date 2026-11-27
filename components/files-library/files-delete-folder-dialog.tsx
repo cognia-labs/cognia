@@ -19,6 +19,7 @@ import { Label } from "@/components/ui/label"
 import { useFilesOps } from "@/hooks/files-library/files-backend"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
 import { folderDescendants } from "@/lib/files-library/dnd"
+import { parseTeamFolderId, rebaseTeamSection } from "@/lib/files-library/team-section"
 import { folderErrorKey } from "./files-folder-dialog"
 import { useFilesLibraryStore } from "@/stores/files-library"
 
@@ -26,6 +27,10 @@ import { useFilesLibraryStore } from "@/stores/files-library"
  * Delete a folder. By default its contents move up a level; the checkbox also
  * removes its subfolders and takes their items out of Folders. Never deletes
  * an item.
+ *
+ * A team files folder (ADR-0262 S5) is a path prefix, so there is no level to
+ * move its files up to: the folder and every file under it go to the
+ * workspace's Trash, which the dialog says instead of offering the checkbox.
  */
 export function FilesDeleteFolderDialog({ folders }: { folders: readonly LibraryFolder[] }) {
   const t = useTranslations("files")
@@ -34,6 +39,7 @@ export function FilesDeleteFolderDialog({ folders }: { folders: readonly Library
   const setSection = useFilesLibraryStore((s) => s.setSection)
   const ops = useFilesOps()
   const folder = folders.find((candidate) => candidate.id === target)
+  const team = target ? parseTeamFolderId(target) : null
   const [cascade, setCascade] = useState(false)
 
   return (
@@ -54,19 +60,23 @@ export function FilesDeleteFolderDialog({ folders }: { folders: readonly Library
           <AlertDialogTitle className="[overflow-wrap:anywhere]">
             {t("deleteFolderDialog.title", { name: folder?.name ?? "" })}
           </AlertDialogTitle>
-          <AlertDialogDescription>{t("deleteFolderDialog.description")}</AlertDialogDescription>
+          <AlertDialogDescription>
+            {team ? t("team.deleteFolderDescription") : t("deleteFolderDialog.description")}
+          </AlertDialogDescription>
         </AlertDialogHeader>
-        <div className="flex items-start gap-2">
-          <Checkbox
-            id="files-delete-folder-cascade"
-            checked={cascade}
-            onCheckedChange={(checked) => setCascade(checked === true)}
-            data-testid="files-delete-folder-cascade"
-          />
-          <Label htmlFor="files-delete-folder-cascade" className="font-normal leading-snug">
-            {t("deleteFolderDialog.cascade")}
-          </Label>
-        </div>
+        {team ? null : (
+          <div className="flex items-start gap-2">
+            <Checkbox
+              id="files-delete-folder-cascade"
+              checked={cascade}
+              onCheckedChange={(checked) => setCascade(checked === true)}
+              data-testid="files-delete-folder-cascade"
+            />
+            <Label htmlFor="files-delete-folder-cascade" className="font-normal leading-snug">
+              {t("deleteFolderDialog.cascade")}
+            </Label>
+          </div>
+        )}
         <AlertDialogFooter>
           <AlertDialogCancel>{t("deleteFolderDialog.cancel")}</AlertDialogCancel>
           <AlertDialogAction
@@ -82,6 +92,11 @@ export function FilesDeleteFolderDialog({ folders }: { folders: readonly Library
                 .deleteFolder(folder.id, cascade ? "cascade" : "reparent")
                 .then(() => {
                   const section = useFilesLibraryStore.getState().section
+                  if (team) {
+                    const next = rebaseTeamSection(section, team.workspaceId, team.path, null)
+                    if (next) setSection(next)
+                    return
+                  }
                   if (section.kind === "folder" && gone.has(section.folderId)) {
                     setSection({ kind: "folder", folderId: parent })
                   }

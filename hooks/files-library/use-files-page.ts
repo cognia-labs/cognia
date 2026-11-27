@@ -19,16 +19,25 @@ import type { LibraryFolder, LibrarySmartCollection } from "@/lib/db/files-libra
 import { extractMatchSnippet } from "@/lib/files-library/text-index"
 import { matchesLens, matchesProject, matchesSection } from "@/lib/files-library/filter"
 import type { FilesOps } from "@/lib/files-library/ops"
-import type { FilesEntry, FilesLens, FilesSection } from "@/lib/files-library/types"
+import {
+  isTrashSection,
+  type FilesEntry,
+  type FilesLens,
+  type FilesSection,
+} from "@/lib/files-library/types"
 import { hasLocalWorkspaceFiles } from "@/lib/files-library/workspace-files-io"
 import { useFilesLibraryStore } from "@/stores/files-library"
 import { useProjectStore } from "@/stores/project/project-store"
 
-import { useFilesBackendContext, useLocalFilesBackend, type FilesSource } from "./files-backend"
+import {
+  useFilesBackendContext,
+  useFilesHomeBackend,
+  useLocalFilesBackend,
+  type FilesBackend,
+} from "./files-backend"
 import { useFilesActions, type FilesActions } from "./use-files-actions"
-import { useFilesDeepLink } from "./use-files-deep-link"
 import { useFilesSelection, type FilesSelection } from "./use-files-selection"
-import { useFilesView, type FilesView } from "./use-files-view"
+import { filesSidebarFacts, useFilesView, type FilesView } from "./use-files-view"
 
 /** Items rendered per "Show more" step; keeps a large library's first paint cheap. */
 export const FILES_PAGE_SIZE = 60
@@ -36,9 +45,26 @@ export const FILES_PAGE_SIZE = 60
 const NO_COLLECTIONS: LibrarySmartCollection[] = []
 const NO_SNIPPETS: ReadonlyMap<string, string> = new Map()
 
+/**
+ * What the sidebar draws: the page's own library (its folders, collections,
+ * newest few and Trash) and actions over it, even while a team place has
+ * its own backend mounted (ADR-0262 S5).
+ */
+export interface FilesSidebarModel {
+  folders: LibraryFolder[]
+  collections: LibrarySmartCollection[]
+  recents: FilesEntry[]
+  trashCount: number
+  actions: FilesActions
+  /** The page is in a place with its own backend (a team folder), not the home library. */
+  away: boolean
+}
+
 export interface FilesPage {
   /** Every aggregated entry (undefined while the first load runs). */
   entries: FilesEntry[] | undefined
+  /** The sidebar's library: the home one, wherever the page is. */
+  sidebar: FilesSidebarModel
   folders: LibraryFolder[]
   collections: LibrarySmartCollection[]
   actions: FilesActions
@@ -87,7 +113,11 @@ export interface FilesPage {
    * workspace files whose disk contents cannot be searched from this device.
    */
   searchBounded: boolean
+  /** Folders that exist only on this page until something is put in them. */
+  pendingFolderIds: ReadonlySet<string>
 }
+
+const NO_PENDING: ReadonlySet<string> = new Set()
 
 /**
  * The page model over the backend `FilesLibrary` mounted. Without one it reads
@@ -96,19 +126,38 @@ export interface FilesPage {
  */
 export function useFilesPage(): FilesPage {
   const mounted = useFilesBackendContext()
+  const home = useFilesHomeBackend()
   // Mounted either way (hooks keep their order); it reads only when needed.
   const local = useLocalFilesBackend({ enabled: mounted === null })
-  const { source, ops } = mounted ?? local
-  return useFilesPageOver(source, ops)
+  const backend = mounted ?? local
+  return useFilesPageOver(backend, home ?? backend)
 }
 
-function useFilesPageOver(source: FilesSource, ops: FilesOps): FilesPage {
+function useFilesPageOver(backend: FilesBackend, home: FilesBackend): FilesPage {
+  const { source, ops } = backend
   const { entries, imagesTruncated, loadMoreImages, folders } = source
   const collections = source.collections ?? NO_COLLECTIONS
   const actions = useFilesActions(ops)
+  const away = home !== backend
+  // Always called (hook order); over the home ops it is the sidebar's.
+  const homeActions = useFilesActions(home.ops)
+  const homeEntries = home.source.entries
+  const homeFolders = home.source.folders
+  const homeCollections = home.source.collections ?? NO_COLLECTIONS
+  const sidebarFacts = useMemo(() => filesSidebarFacts(homeEntries), [homeEntries])
+  const sidebar = useMemo<FilesSidebarModel>(
+    () => ({
+      folders: homeFolders,
+      collections: homeCollections,
+      recents: sidebarFacts.recents,
+      trashCount: sidebarFacts.trashCount,
+      actions: away ? homeActions : actions,
+      away,
+    }),
+    [homeFolders, homeCollections, sidebarFacts, away, homeActions, actions]
+  )
   const view = useFilesView(entries, folders, source.contentMatches)
   const selection = useFilesSelection(view.visible)
-  useFilesDeepLink()
 
   const section = useFilesLibraryStore((s) => s.section)
   const lens = useFilesLibraryStore((s) => s.lens)
@@ -165,7 +214,7 @@ function useFilesPageOver(source: FilesSource, ops: FilesOps): FilesPage {
     return entries.some(
       (entry) =>
         matchesSection(entry, section, lens) &&
-        (section.kind === "trash" || matchesLens(entry, lens)) &&
+        (isTrashSection(section) || matchesLens(entry, lens)) &&
         matchesProject(entry, projectScope, activeProjectId) &&
         ((entry.kind === "workspace-file" && !canSearchWorkspaceContent) ||
           ((entry.kind === "upload" || entry.kind === "session-upload") && !entry.excerpt))
@@ -201,6 +250,7 @@ function useFilesPageOver(source: FilesSource, ops: FilesOps): FilesPage {
 
   return {
     entries,
+    sidebar,
     folders,
     collections,
     actions,
@@ -208,7 +258,7 @@ function useFilesPageOver(source: FilesSource, ops: FilesOps): FilesPage {
     selection,
     section,
     lens,
-    trash: section.kind === "trash",
+    trash: isTrashSection(section),
     page,
     hasMore,
     showMore,
@@ -228,6 +278,7 @@ function useFilesPageOver(source: FilesSource, ops: FilesOps): FilesPage {
     ops,
     searchBounded,
     searchSnippets,
+    pendingFolderIds: source.pendingFolderIds ?? NO_PENDING,
     ...(source.refresh ? { refresh: source.refresh } : {}),
     ...(source.error ? { error: source.error } : {}),
     ...(source.searchError ? { searchError: source.searchError } : {}),

@@ -60,3 +60,23 @@ it("carries the folder's own menu on a 44px button", async () => {
   await user.click(await screen.findByTestId("files-folder-action-rename"))
   expect(useFilesLibraryStore.getState().folderDialog).toMatchObject({ mode: "rename" })
 })
+
+it("opens a team folder as its team place, without an item count (ADR-0262 S5)", () => {
+  render(
+    <ul>
+      <FilesMobileFolderRow
+        folder={{ ...folder, id: "team-folder:ws_a:Docs", name: "Docs" }}
+        itemCount={0}
+        actions={{ setFolderStyle: jest.fn(async () => {}) }}
+        now={NOW}
+      />
+    </ul>
+  )
+  expect(screen.queryByText("0 items")).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "Open folder Docs" }))
+  expect(useFilesLibraryStore.getState().section).toEqual({
+    kind: "team",
+    workspaceId: "ws_a",
+    path: "Docs",
+  })
+})

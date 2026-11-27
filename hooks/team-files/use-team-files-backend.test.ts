@@ -1,0 +1,223 @@
+import { File as NodeFile } from "node:buffer"
+
+import { act, renderHook, waitFor } from "@testing-library/react"
+
+import type { OrgCapabilities, OrgCapabilitiesResult } from "@/lib/collab/capabilities"
+import { teamFolderId } from "@/lib/files-library/team-section"
+import type { FilesLens, FilesTeamSection } from "@/lib/files-library/types"
+import { TEAM_FILES_HELD_BACK } from "@/lib/team-files/files-entries"
+import { FakeTeamFilesServer } from "@/lib/team-files/testing/fake-team-files-server"
+
+import {
+  TEAM_FILES_PAGE_MAX_BYTES,
+  TEAM_FILES_PREVIEW_MAX_BYTES,
+  teamPlaceCapabilities,
+  useTeamFilesBackend,
+} from "./use-team-files-backend"
+import { forgetTeamWorkspaces } from "./use-team-workspaces"
+
+const ORG = "org_acme00000000000000000"
+const WS = "ws_design"
+const bytes = (text: string) => new TextEncoder().encode(text)
+
+function capabilities(state: string, role: string | null) {
+  return async (): Promise<OrgCapabilitiesResult> => ({
+    status: "ready",
+    capabilities: {
+      features: { "team-files": { state } },
+      standing: { workspaceRole: role },
+    } as unknown as OrgCapabilities,
+  })
+}
+
+function setup(role: string | null = "member", state = "available") {
+  const server = new FakeTeamFilesServer({ orgId: ORG, workspaces: [{ id: WS, name: "Design" }] })
+  const context = server.collabContext()
+  const deps = {
+    resolveContext: async () => context,
+    fetchCapabilities: capabilities(state, role),
+    phone: false,
+    refreshIntervalMs: 60_000,
+  }
+  return { server, deps }
+}
+
+const place = (path = "", trash = false): FilesTeamSection => ({
+  kind: "team",
+  workspaceId: WS,
+  path,
+  ...(trash ? { trash: true } : {}),
+})
+
+beforeEach(() => forgetTeamWorkspaces())
+
+describe("teamPlaceCapabilities", () => {
+  const workspace = (
+    role: "maintainer" | "member" | "viewer" | null,
+    featureState = "available" as const
+  ) => ({
+    id: WS,
+    name: "Design",
+    role,
+    featureState,
+  })
+
+  it("previews in place under the page's ceilings and holds back what the first version lacks", () => {
+    const caps = teamPlaceCapabilities(workspace("maintainer"), false)
+    expect(caps).toMatchObject({
+      open: "preview",
+      maxTransferBytes: TEAM_FILES_PAGE_MAX_BYTES,
+      maxPreviewBytes: TEAM_FILES_PREVIEW_MAX_BYTES,
+      write: true,
+      deleteForever: true,
+      organize: TEAM_FILES_HELD_BACK.organize,
+      duplicate: TEAM_FILES_HELD_BACK.duplicate,
+      useInChat: TEAM_FILES_HELD_BACK.useInChat,
+      share: TEAM_FILES_HELD_BACK.share,
+      createDocuments: TEAM_FILES_HELD_BACK.createDocuments,
+    })
+    expect(TEAM_FILES_PREVIEW_MAX_BYTES).toBe(50 * 1024 * 1024)
+    expect(TEAM_FILES_PAGE_MAX_BYTES).toBe(2 * 1024 * 1024 * 1024)
+  })
+
+  it("leaves ending files for good to a Maintainer", () => {
+    expect(teamPlaceCapabilities(workspace("member"), false)).toMatchObject({
+      write: true,
+      deleteForever: TEAM_FILES_HELD_BACK.maintainer,
+    })
+  })
+
+  it("reads only for a Viewer, in a read-only rollout and on a phone", () => {
+    expect(teamPlaceCapabilities(workspace("viewer"), false)).toMatchObject({
+      write: TEAM_FILES_HELD_BACK.viewer,
+      deleteForever: TEAM_FILES_HELD_BACK.viewer,
+    })
+    expect(teamPlaceCapabilities(workspace("maintainer", "read-only" as never), false).write).toBe(
+      TEAM_FILES_HELD_BACK.readOnly
+    )
+    expect(teamPlaceCapabilities(workspace("maintainer"), true).write).toBe(
+      TEAM_FILES_HELD_BACK.phone
+    )
+  })
+
+  it("lets the server decide when the role is unknown", () => {
+    expect(teamPlaceCapabilities(undefined, false)).toMatchObject({
+      write: true,
+      deleteForever: true,
+    })
+    expect(teamPlaceCapabilities(workspace(null), false)).toMatchObject({
+      write: true,
+      deleteForever: true,
+    })
+  })
+})
+
+describe("useTeamFilesBackend", () => {
+  it("lists the folder in view with its subfolders and the folder chain", async () => {
+    const { server, deps } = setup()
+    server.seed(WS, "Docs/plan.pdf", bytes("p"), "application/pdf")
+    server.seed(WS, "Docs/Old/x.txt", bytes("x"))
+    server.seed(WS, "top.txt", bytes("t"))
+    const { result } = renderHook(() => useTeamFilesBackend(place("Docs"), "suggested", deps))
+    expect(result.current.source.entries).toBeUndefined()
+    await waitFor(() => expect(result.current.source.entries).toHaveLength(1))
+    expect(result.current.source.entries![0]).toMatchObject({
+      title: "plan.pdf",
+      folderId: teamFolderId(WS, "Docs"),
+    })
+    expect(result.current.source.folders.map((folder) => [folder.id, folder.name])).toEqual([
+      [teamFolderId(WS, ""), "Design"],
+      [teamFolderId(WS, "Docs"), "Docs"],
+      [teamFolderId(WS, "Docs/Old"), "Old"],
+    ])
+    expect(result.current.ops.mode).toBe("team")
+  })
+
+  it("lists the workspace's Trash", async () => {
+    const { server, deps } = setup()
+    const entry = server.seed(WS, "Docs/a.txt", bytes("a"))
+    server.seed(WS, "b.txt", bytes("b"))
+    server.entries.get(entry.id)!.entry.trashedAt = 5
+    const { result } = renderHook(() => useTeamFilesBackend(place("", true), "suggested", deps))
+    await waitFor(() => expect(result.current.source.entries).toHaveLength(1))
+    expect(result.current.source.entries![0]).toMatchObject({ title: "a.txt", trashedAt: 5 })
+  })
+
+  it.each<[FilesLens, string[]]>([
+    ["suggested", ["agent.txt", "mine.txt", "theirs.txt"]],
+    ["mine", ["mine.txt"]],
+    ["shared", ["theirs.txt"]],
+    ["ai", ["agent.txt"]],
+  ])("asks the server for the %s lens's view", async (lens, names) => {
+    const { server, deps } = setup()
+    server.seed(WS, "mine.txt", bytes("1"))
+    server.seed(WS, "theirs.txt", bytes("2"), "text/plain", { userId: "usr_other" })
+    server.seed(WS, "agent.txt", bytes("3"), "text/plain", { method: "agent" })
+    const { result } = renderHook(() => useTeamFilesBackend(place(), lens, deps))
+    await waitFor(() => expect(result.current.source.entries).toBeDefined())
+    expect(result.current.source.entries!.map((entry) => entry.title).sort()).toEqual(names)
+  })
+
+  it("says signed-out without a collaboration session and refuses changes", async () => {
+    const deps = {
+      resolveContext: async () => null,
+      phone: false,
+      refreshIntervalMs: 60_000,
+    }
+    const { result } = renderHook(() => useTeamFilesBackend(place(), "suggested", deps))
+    await waitFor(() => expect(result.current.source.error).toBe("team_files_signed_out"))
+    expect(result.current.source.entries).toBeUndefined()
+    expect(result.current.ops.capabilities.write).toBe(TEAM_FILES_HELD_BACK.readOnly)
+  })
+
+  it("reports a failed read as a worded code and recovers on the next read", async () => {
+    const { server, deps } = setup()
+    server.seed(WS, "a.txt", bytes("a"))
+    server.failNext(1, 403, /team-files\?/)
+    const { result } = renderHook(() => useTeamFilesBackend(place(), "suggested", deps))
+    await waitFor(() => expect(result.current.source.error).toBe("team_files_forbidden"))
+    await act(() => result.current.source.refresh!())
+    expect(result.current.source.error).toBeUndefined()
+    expect(result.current.source.entries).toHaveLength(1)
+  })
+
+  it("reads again when the window regains focus", async () => {
+    const { server, deps } = setup()
+    const { result } = renderHook(() => useTeamFilesBackend(place(), "suggested", deps))
+    await waitFor(() => expect(result.current.source.entries).toEqual([]))
+    server.seed(WS, "late.txt", bytes("l"))
+    act(() => {
+      window.dispatchEvent(new Event("focus"))
+    })
+    await waitFor(() => expect(result.current.source.entries).toHaveLength(1))
+  })
+
+  it("shows a folder made on the page as pending until a file lands in it", async () => {
+    const { deps } = setup()
+    const { result } = renderHook(() => useTeamFilesBackend(place(), "suggested", deps))
+    await waitFor(() => expect(result.current.source.entries).toEqual([]))
+    await waitFor(() => expect(result.current.ops.capabilities.write).toBe(true))
+    let id = ""
+    await act(async () => {
+      id = await result.current.ops.createFolder("Plans", teamFolderId(WS, ""))
+    })
+    expect(result.current.source.folders.some((folder) => folder.id === id)).toBe(true)
+    expect(result.current.source.pendingFolderIds?.has(id)).toBe(true)
+
+    await act(() =>
+      // jsdom's File has no `arrayBuffer`; a browser's (and Node's) does.
+      result.current.ops.upload(new NodeFile(["x"], "a.txt") as unknown as File, { folderId: id })
+    )
+    await waitFor(() => expect(result.current.source.pendingFolderIds?.has(id)).toBe(false))
+    // The folder is real now: the server lists it.
+    expect(result.current.source.folders.some((folder) => folder.id === id)).toBe(true)
+  })
+
+  it("holds changes back for a Viewer", async () => {
+    const { deps } = setup("viewer")
+    const { result } = renderHook(() => useTeamFilesBackend(place(), "suggested", deps))
+    await waitFor(() =>
+      expect(result.current.ops.capabilities.write).toBe(TEAM_FILES_HELD_BACK.viewer)
+    )
+  })
+})

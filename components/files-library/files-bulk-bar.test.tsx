@@ -174,3 +174,73 @@ it("keeps Share on the bar, disabled, on a paired device", () => {
   expect(share).toHaveAttribute("title", "Share links are made on the desktop app.")
   expect(screen.getByRole("button", { name: "Move to Trash" })).not.toBeDisabled()
 })
+
+describe("in a team files place (ADR-0262 S5)", () => {
+  type Held = { reason: string; remedy: "none" | "desktop" }
+  function teamWrapper(over: { write?: true | Held; deleteForever?: true | Held } = {}) {
+    const backend = {
+      source: { entries: [], imagesTruncated: false, loadMoreImages: () => {}, folders: [] },
+      ops: {
+        ...createRemoteFilesOps({ client: {} as never, imageLimit: () => 60, onChanged: () => {} }),
+        mode: "team" as const,
+        capabilities: {
+          createDocuments: { reason: "team-files-documents", remedy: "none" as const },
+          share: { reason: "team-files-share", remedy: "none" as const },
+          open: "preview" as const,
+          workspaceFiles: true as const,
+          organize: { reason: "team-files-organize", remedy: "none" as const },
+          write: over.write ?? true,
+          deleteForever: over.deleteForever ?? true,
+        },
+      },
+    }
+    return function Team({ children }: { children: React.ReactNode }) {
+      return <FilesBackendProvider backend={backend}>{children}</FilesBackendProvider>
+    }
+  }
+  const bar = (trash = false) => (
+    <FilesBulkBar
+      selected={two()}
+      folders={[]}
+      trash={trash}
+      actions={actions()}
+      confirmPartialExport={confirmPartialExport}
+      onClear={jest.fn()}
+    />
+  )
+
+  it("holds favorites and share back with their reasons, and moves and trashes", () => {
+    render(bar(), { wrapper: teamWrapper() })
+    const favorite = screen.getByRole("button", { name: "Add to favorites" })
+    expect(favorite).toBeDisabled()
+    expect(favorite).toHaveAttribute("title", "Not for team files yet")
+    expect(screen.getByRole("button", { name: "Share…" })).toHaveAttribute(
+      "title",
+      "Shared through the workspace"
+    )
+    expect(screen.getByRole("button", { name: "Move to folder…" })).not.toBeDisabled()
+    expect(screen.getByRole("button", { name: "Move to Trash" })).not.toBeDisabled()
+  })
+
+  it("lets a Viewer only download", () => {
+    render(bar(), {
+      wrapper: teamWrapper({ write: { reason: "team-files-viewer", remedy: "none" } }),
+    })
+    for (const name of ["Move to folder…", "Move to Trash"]) {
+      const button = screen.getByRole("button", { name })
+      expect(button).toBeDisabled()
+      expect(button).toHaveAttribute("title", "Viewers can only read")
+    }
+    expect(screen.getByRole("button", { name: "Download as zip" })).not.toBeDisabled()
+  })
+
+  it("leaves Delete forever in the team Trash to a Maintainer", () => {
+    render(bar(true), {
+      wrapper: teamWrapper({ deleteForever: { reason: "team-files-maintainer", remedy: "none" } }),
+    })
+    const deleteForever = screen.getByRole("button", { name: "Delete forever" })
+    expect(deleteForever).toBeDisabled()
+    expect(deleteForever).toHaveAttribute("title", "Needs a Maintainer")
+    expect(screen.getByRole("button", { name: "Restore" })).not.toBeDisabled()
+  })
+})

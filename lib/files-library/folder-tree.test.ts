@@ -40,4 +40,18 @@ describe("folder-tree", () => {
     expect([...libraryFolderDescendants(folders, "a")].sort()).toEqual(["a1", "a2"])
     expect([...libraryFolderDescendants(folders, "b")]).toEqual([])
   })
+
+  it("walks from another root, such as a team workspace's (ADR-0262 S5)", () => {
+    const team = [
+      folder("team-folder:ws_a:", "Design", ""),
+      folder("team-folder:ws_a:Docs", "Docs", "team-folder:ws_a:"),
+      folder("team-folder:ws_a:Docs/Old", "Old", "team-folder:ws_a:Docs"),
+    ]
+    expect(
+      flattenLibraryFolders(team, "team-folder:ws_a:").map((f) => [f.folder.id, f.depth])
+    ).toEqual([
+      ["team-folder:ws_a:Docs", 0],
+      ["team-folder:ws_a:Docs/Old", 1],
+    ])
+  })
 })

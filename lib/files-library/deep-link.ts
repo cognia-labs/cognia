@@ -2,8 +2,10 @@
  * `/files` URLs (ADR-0223): `?section=` names the place, `?tab=` the lens and
  * `?item=` the entry whose preview opens.
  *
- * Sections serialize as `all`, `recent`, `trash`, `group:<group>` and
- * `folder:<id>`. ADR-0200 used `?tab=` for five tabs that mixed places with
+ * Sections serialize as `all`, `recent`, `trash`, `group:<group>`,
+ * `folder:<id>`, `collection:<id>`, and for a team files folder (ADR-0262 S5)
+ * `team:<workspace>:<path>` or `team-trash:<workspace>`, both parts
+ * URI-encoded. ADR-0200 used `?tab=` for five tabs that mixed places with
  * lenses; those links still resolve — `recent`, `folders`, `images` and `all`
  * name a place, `favorites` is still a lens — and the page rewrites them to
  * the canonical form.
@@ -40,6 +42,18 @@ export function serializeFilesSection(section: FilesSection): string {
       return `folder:${section.folderId}`
     case "collection":
       return `collection:${section.collectionId}`
+    case "team":
+      return section.trash === true
+        ? `team-trash:${encodeURIComponent(section.workspaceId)}`
+        : `team:${encodeURIComponent(section.workspaceId)}:${encodeURIComponent(section.path)}`
+  }
+}
+
+function decoded(value: string): string | undefined {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return undefined
   }
 }
 
@@ -59,6 +73,18 @@ export function parseFilesSection(value: string | null | undefined): FilesSectio
   if (value.startsWith("collection:")) {
     const collectionId = value.slice("collection:".length)
     return collectionId ? { kind: "collection", collectionId } : undefined
+  }
+  if (value.startsWith("team-trash:")) {
+    const workspaceId = decoded(value.slice("team-trash:".length))
+    return workspaceId ? { kind: "team", workspaceId, path: "", trash: true } : undefined
+  }
+  if (value.startsWith("team:")) {
+    const rest = value.slice("team:".length)
+    const colon = rest.indexOf(":")
+    if (colon <= 0) return undefined
+    const workspaceId = decoded(rest.slice(0, colon))
+    const path = decoded(rest.slice(colon + 1))
+    return workspaceId && path !== undefined ? { kind: "team", workspaceId, path } : undefined
   }
   return undefined
 }

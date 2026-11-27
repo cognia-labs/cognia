@@ -10,6 +10,10 @@ import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { FilesListTable, type FilesListTableProps } from "./files-list-table"
+import { __setPortForTesting } from "@/lib/modules/ports"
+
+// No team files provider: the real one would read the account (ADR-0262 S5).
+beforeEach(() => __setPortForTesting("team-files", null))
 
 function entry(overrides: Partial<FilesEntry> = {}): FilesEntry {
   return {
@@ -139,4 +143,12 @@ it("clears when everything is selected, and reads Deleted in the Trash", async (
 it("disables select-all for an empty view", () => {
   renderTable({ entries: [], totalInView: 0 })
   expect(screen.getByRole("checkbox", { name: "Select all" })).toBeDisabled()
+})
+
+it("says a folder made on the page is kept once a file is in it (ADR-0262 S5)", () => {
+  const teamFolder = { ...folder, id: "team-folder:ws_a:New", name: "New" }
+  renderTable({ folders: [teamFolder], pendingFolderIds: new Set([teamFolder.id]) })
+  expect(screen.getByTestId("files-folder-pending-team-folder:ws_a:New")).toHaveTextContent(
+    "Kept once a file is in it"
+  )
 })

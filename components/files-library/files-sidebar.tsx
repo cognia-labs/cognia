@@ -5,6 +5,12 @@
  * files held back, and labelled so, where this device has none), Recents,
  * the folder tree and the Trash. Folders and the Trash accept drops; Recents
  * lists the newest few and "Show more" opens the Recents place.
+ *
+ * The team files workspaces (ADR-0262 S5) are drawn by the team files module
+ * through its port, under the folder tree. Everything else is the page's own
+ * library: while a team place is in view (`away`) those places only navigate.
+ * Opening a recent item goes back to All first, and the folder and collection
+ * menus are not offered, because the page's dialogs act on the place in view.
  */
 
 import type { ComponentType } from "react"
@@ -33,8 +39,9 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { useFilesOps } from "@/hooks/files-library/files-backend"
+import { useFilesHomeBackend, useFilesOps } from "@/hooks/files-library/files-backend"
 import { displayTitle, type FilesActions } from "@/hooks/files-library/use-files-actions"
+import { usePort } from "@/hooks/modules/use-port"
 import {
   ROOT_LIBRARY_FOLDER_ID,
   type LibraryFolder,
@@ -75,6 +82,8 @@ export interface FilesSidebarProps {
    * touch target.
    */
   touch?: boolean
+  /** A team files place is in view: this library's places only navigate. */
+  away?: boolean
 }
 
 /** Row height: the desktop column, or the phone's place sheet. */
@@ -218,14 +227,27 @@ export function FilesSidebar({
   trashCount,
   actions,
   touch = false,
+  away = false,
 }: FilesSidebarProps) {
   const t = useTranslations("files")
   const section = useFilesLibraryStore((s) => s.section)
   const setSection = useFilesLibraryStore((s) => s.setSection)
+  const select = useFilesLibraryStore((s) => s.select)
   const openFolderDialog = useFilesLibraryStore((s) => s.openFolderDialog)
   const openCollectionDialog = useFilesLibraryStore((s) => s.openCollectionDialog)
   const applyCollection = useFilesLibraryStore((s) => s.applyCollection)
-  const { workspaceFiles } = useFilesOps().capabilities
+  const placeOps = useFilesOps()
+  const { workspaceFiles } = (useFilesHomeBackend()?.ops ?? placeOps).capabilities
+  const teamFiles = usePort("team-files")
+  const openRecent = (entry: FilesEntry) => {
+    if (!away) {
+      actions.preview(entry)
+      return
+    }
+    // The item is this library's, not the team place's: go back, then show it.
+    setSection({ kind: "all" })
+    select(entry.key)
+  }
 
   return (
     <nav
@@ -270,7 +292,7 @@ export function FilesSidebar({
                 <li key={entry.key}>
                   <button
                     type="button"
-                    onClick={() => actions.preview(entry)}
+                    onClick={() => openRecent(entry)}
                     className={cn(
                       "flex w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60",
                       rowHeight(touch)
@@ -301,16 +323,20 @@ export function FilesSidebar({
 
         <SectionLabel
           action={
-            <Button
-              variant="ghost"
-              size="icon"
-              className={touch ? "size-10" : "size-6"}
-              aria-label={t("folders.newFolder")}
-              onClick={() => openFolderDialog({ mode: "create", parentId: ROOT_LIBRARY_FOLDER_ID })}
-              data-testid="files-sidebar-new-folder"
-            >
-              <FolderPlusIcon className="size-3.5" aria-hidden />
-            </Button>
+            away ? undefined : (
+              <Button
+                variant="ghost"
+                size="icon"
+                className={touch ? "size-10" : "size-6"}
+                aria-label={t("folders.newFolder")}
+                onClick={() =>
+                  openFolderDialog({ mode: "create", parentId: ROOT_LIBRARY_FOLDER_ID })
+                }
+                data-testid="files-sidebar-new-folder"
+              >
+                <FolderPlusIcon className="size-3.5" aria-hidden />
+              </Button>
+            )
           }
         >
           {t("places.folders")}
@@ -321,20 +347,27 @@ export function FilesSidebar({
           parentId={ROOT_LIBRARY_FOLDER_ID}
           actions={actions}
           touch={touch}
+          navigateOnly={away}
         />
+
+        {teamFiles ? (
+          <teamFiles.Places section={section} select={setSection} touch={touch} />
+        ) : null}
 
         <SectionLabel
           action={
-            <Button
-              variant="ghost"
-              size="icon"
-              className={touch ? "size-10" : "size-6"}
-              aria-label={t("collections.new")}
-              onClick={() => openCollectionDialog({ mode: "create" })}
-              data-testid="files-sidebar-new-collection"
-            >
-              <BookmarkPlusIcon className="size-3.5" aria-hidden />
-            </Button>
+            away ? undefined : (
+              <Button
+                variant="ghost"
+                size="icon"
+                className={touch ? "size-10" : "size-6"}
+                aria-label={t("collections.new")}
+                onClick={() => openCollectionDialog({ mode: "create" })}
+                data-testid="files-sidebar-new-collection"
+              >
+                <BookmarkPlusIcon className="size-3.5" aria-hidden />
+              </Button>
+            )
           }
         >
           {t("places.collections")}
@@ -372,48 +405,50 @@ export function FilesSidebar({
                     <BookmarkIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
                     <span className="truncate">{collection.name}</span>
                   </button>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className={cn(
-                          touch
-                            ? "size-9"
-                            : "size-6 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
-                        )}
-                        aria-label={t("collections.menu", { name: collection.name })}
-                        data-testid={`files-collection-menu-${collection.id}`}
-                      >
-                        <MoreHorizontalIcon className="size-3.5" aria-hidden />
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      <DropdownMenuItem
-                        onSelect={() =>
-                          openCollectionDialog({
-                            mode: "edit",
-                            collectionId: collection.id,
-                            name: collection.name,
-                          })
-                        }
-                        data-testid={`files-collection-edit-${collection.id}`}
-                      >
-                        <PencilIcon className="size-4" aria-hidden />
-                        {t("collections.saveCurrent")}
-                      </DropdownMenuItem>
-                      {actions.deleteCollection ? (
-                        <DropdownMenuItem
-                          className="text-destructive focus:text-destructive"
-                          onSelect={() => void actions.deleteCollection?.(collection)}
-                          data-testid={`files-collection-delete-${collection.id}`}
+                  {away ? null : (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className={cn(
+                            touch
+                              ? "size-9"
+                              : "size-6 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                          )}
+                          aria-label={t("collections.menu", { name: collection.name })}
+                          data-testid={`files-collection-menu-${collection.id}`}
                         >
-                          <Trash2Icon className="size-4" aria-hidden />
-                          {t("collections.delete")}
+                          <MoreHorizontalIcon className="size-3.5" aria-hidden />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem
+                          onSelect={() =>
+                            openCollectionDialog({
+                              mode: "edit",
+                              collectionId: collection.id,
+                              name: collection.name,
+                            })
+                          }
+                          data-testid={`files-collection-edit-${collection.id}`}
+                        >
+                          <PencilIcon className="size-4" aria-hidden />
+                          {t("collections.saveCurrent")}
                         </DropdownMenuItem>
-                      ) : null}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
+                        {actions.deleteCollection ? (
+                          <DropdownMenuItem
+                            className="text-destructive focus:text-destructive"
+                            onSelect={() => void actions.deleteCollection?.(collection)}
+                            data-testid={`files-collection-delete-${collection.id}`}
+                          >
+                            <Trash2Icon className="size-4" aria-hidden />
+                            {t("collections.delete")}
+                          </DropdownMenuItem>
+                        ) : null}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
                 </li>
               )
             })}

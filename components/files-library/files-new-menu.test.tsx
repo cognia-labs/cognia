@@ -152,3 +152,64 @@ it("keeps the document entries listed but inert on a paired device", async () =>
   )
   expect(screen.getByRole("menuitem", { name: "Folder" })).not.toHaveAttribute("aria-disabled")
 })
+
+describe("in a team files place (ADR-0262 S5)", () => {
+  function teamWrapper(write: true | { reason: string; remedy: "none" | "desktop" } = true) {
+    const backend = {
+      source: { entries: [], imagesTruncated: false, loadMoreImages: () => {}, folders: [] },
+      ops: {
+        ...createRemoteFilesOps({ client: {} as never, imageLimit: () => 60, onChanged: () => {} }),
+        mode: "team" as const,
+        capabilities: {
+          createDocuments: { reason: "team-files-documents", remedy: "none" as const },
+          share: { reason: "team-files-share", remedy: "none" as const },
+          open: "preview" as const,
+          workspaceFiles: true as const,
+          write,
+        },
+      },
+    }
+    return function Team({ children }: { children: React.ReactNode }) {
+      return <FilesBackendProvider backend={backend}>{children}</FilesBackendProvider>
+    }
+  }
+
+  beforeEach(() =>
+    useFilesLibraryStore.setState({ section: { kind: "team", workspaceId: "ws_a", path: "Docs" } })
+  )
+
+  it("uploads into the team folder in view and makes new folders there", async () => {
+    const a = actions()
+    render(<FilesNewMenu actions={a} />, { wrapper: teamWrapper() })
+    const file = new File(["x"], "a.md")
+    fireEvent.change(screen.getByLabelText("Choose files to upload"), { target: { files: [file] } })
+    expect(a.upload).toHaveBeenCalledWith([file], "team-folder:ws_a:Docs")
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: "New" }))
+    await user.click(screen.getByRole("menuitem", { name: "Folder" }))
+    expect(useFilesLibraryStore.getState().folderDialog).toEqual({
+      mode: "create",
+      parentId: "team-folder:ws_a:Docs",
+    })
+  })
+
+  it("keeps documents inert, saying where to make them (rule 7)", async () => {
+    render(<FilesNewMenu actions={actions()} />, { wrapper: teamWrapper() })
+    await userEvent.setup().click(screen.getByRole("button", { name: "New" }))
+    const canvas = screen.getByRole("menuitem", { name: /^Canvas document/ })
+    expect(canvas).toHaveAttribute("aria-disabled", "true")
+    expect(canvas).toHaveTextContent("Create documents in your own files")
+  })
+
+  it("keeps uploads and folders inert, with the reason, for a Viewer", async () => {
+    render(<FilesNewMenu actions={actions()} />, {
+      wrapper: teamWrapper({ reason: "team-files-viewer", remedy: "none" }),
+    })
+    await userEvent.setup().click(screen.getByRole("button", { name: "New" }))
+    for (const name of [/^Upload files/, /^Folder/]) {
+      const item = screen.getByRole("menuitem", { name })
+      expect(item).toHaveAttribute("aria-disabled", "true")
+      expect(item).toHaveTextContent("Viewers can only read")
+    }
+  })
+})

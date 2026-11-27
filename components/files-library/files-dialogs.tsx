@@ -3,8 +3,9 @@
 /**
  * The Files page's dialogs (ADR-0223), mounted once per page whichever layout
  * draws it. Each opens from a target in the Files store (move, rename, save as
- * template, share, delete forever / empty Trash, folder create / rename,
- * folder delete), so a menu item anywhere on the page only sets the target.
+ * template, share, save to team files, delete forever / empty Trash, folder
+ * create / rename, folder delete), so a menu item anywhere on the page only
+ * sets the target.
  */
 
 import { useState } from "react"
@@ -39,6 +40,7 @@ import { FilesFolderDialog } from "./files-folder-dialog"
 import { FilesMoveDialog, FilesMoveFolderDialog } from "./files-move-dialog"
 import { FilesRenameDialog } from "./files-rename-dialog"
 import { FilesSaveTemplateDialog } from "./files-save-template-dialog"
+import { FilesSaveToTeamDialog } from "./files-save-to-team"
 import { FilesShareDialog } from "./files-share-dialog"
 import { FilesTrashDialogs } from "./files-trash-dialogs"
 
@@ -319,6 +321,7 @@ export function FilesDialogs({ entries, folders, actions, onDeleted }: FilesDial
       <FilesRenameDialog entries={entries} actions={actions} />
       <FilesSaveTemplateDialog entries={entries} />
       <FilesShareDialog entries={entries} folders={folders} />
+      <FilesSaveToTeamDialog entries={entries} />
       <FilesTrashDialogs entries={entries} actions={actions} onDeleted={onDeleted} />
       <FilesFolderDialog />
       <FilesMoveFolderDialog folders={folders} actions={actions} />

@@ -10,6 +10,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
+import { FilesBackendProvider } from "@/hooks/files-library/files-backend"
+import { createLocalFilesOps } from "@/lib/files-library/ops"
 import { useFilesLibraryStore } from "@/stores/files-library"
 import { useFilesFolderMenu } from "./files-folder-menu"
 import { FilesMenuNodes } from "./files-menu"
@@ -101,4 +103,68 @@ it("picks a color (marking the current one) and an icon", async () => {
   await user.click(screen.getByRole("menuitem", { name: "Icon" }))
   fireEvent.click(await screen.findByTestId("f-icon-folder"))
   expect(setFolderStyle).toHaveBeenLastCalledWith("lbf_a", { icon: null })
+})
+
+describe("a team folder (ADR-0262 S5)", () => {
+  type Held = { reason: string; remedy: "none" | "desktop" }
+  const teamFolder: LibraryFolder = {
+    id: "team-folder:ws_a:Docs",
+    name: "Docs",
+    parentFolderId: "team-folder:ws_a:",
+    createdAt: 1,
+    updatedAt: 1,
+  }
+  function TeamMenu({ write = true }: { write?: true | Held }) {
+    const backend = {
+      source: { entries: [], imagesTruncated: false, loadMoreImages: () => {}, folders: [] },
+      ops: {
+        ...createLocalFilesOps(),
+        mode: "team" as const,
+        capabilities: {
+          ...createLocalFilesOps().capabilities,
+          organize: { reason: "team-files-organize", remedy: "none" as const },
+          write,
+        },
+      },
+    }
+    return (
+      <FilesBackendProvider backend={backend}>
+        <TeamNodes />
+      </FilesBackendProvider>
+    )
+  }
+  function TeamNodes() {
+    const nodes = useFilesFolderMenu(teamFolder, { setFolderStyle: jest.fn() })
+    return (
+      <DropdownMenu>
+        <DropdownMenuTrigger>open</DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <FilesMenuNodes nodes={nodes} kind="dropdown" testIdPrefix="f" />
+        </DropdownMenuContent>
+      </DropdownMenu>
+    )
+  }
+
+  it("holds color and icon back with the reason, and renames", async () => {
+    render(<TeamMenu />)
+    const user = await open()
+    const color = screen.getByTestId("f-color")
+    expect(color).toHaveAttribute("aria-disabled", "true")
+    expect(color).toHaveTextContent("Not for team files yet")
+    await user.click(screen.getByRole("menuitem", { name: "Rename folder" }))
+    expect(useFilesLibraryStore.getState().folderDialog).toMatchObject({
+      mode: "rename",
+      folderId: "team-folder:ws_a:Docs",
+    })
+  })
+
+  it("keeps every change inert for a Viewer", async () => {
+    render(<TeamMenu write={{ reason: "team-files-viewer", remedy: "none" }} />)
+    await open()
+    for (const name of [/^New subfolder/, /^Rename folder/, /^Move folder/, /^Delete folder/]) {
+      const item = screen.getByRole("menuitem", { name })
+      expect(item).toHaveAttribute("aria-disabled", "true")
+      expect(item).toHaveTextContent("Viewers can only read")
+    }
+  })
 })

@@ -13,6 +13,7 @@ export default defineHostModule({
     "collab",
     "context-workbench",
     "data",
+    "modules",
     "share",
     "terminal",
   ],
@@ -43,6 +44,9 @@ export default defineHostModule({
   // cannot import this module (it depends on the artifact module the dock
   // lives in).
   provides: [{ port: "conversation-file-links", load: () => import("./file-links-port") }],
+  // "Save to team files" on a conversation's uploads (ADR-0262 S5); without
+  // the team files module the button is not drawn.
+  requires: ["team-files?"],
   // The agent's tools over the calling conversation's files (ADR-0222 §9).
   // Reading and taking access away are allowed; giving access away asks on
   // every call and is outbound. None of the runners honour a cancel signal.

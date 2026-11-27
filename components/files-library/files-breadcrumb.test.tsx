@@ -5,6 +5,7 @@ import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import type { LibraryFolder } from "@/lib/db/files-library-types"
+import { teamFolderId } from "@/lib/files-library/team-section"
 import { useFilesLibraryStore } from "@/stores/files-library"
 import { FilesBreadcrumb, placeTitle } from "./files-breadcrumb"
 
@@ -48,4 +49,49 @@ it("walks back up the path and offers the current folder's menu", async () => {
   expect(useFilesLibraryStore.getState().section).toEqual({ kind: "folder", folderId: "a" })
   await user.click(screen.getByTestId("files-breadcrumb-root"))
   expect(useFilesLibraryStore.getState().section).toEqual({ kind: "folder", folderId: "root" })
+})
+
+describe("a team files place (ADR-0262 S5)", () => {
+  const teamFolders = [
+    folder(teamFolderId("ws_a", ""), "Design", ""),
+    folder(teamFolderId("ws_a", "Docs"), "Docs", teamFolderId("ws_a", "")),
+    folder(teamFolderId("ws_a", "Docs/Old"), "Old", teamFolderId("ws_a", "Docs")),
+  ]
+
+  it("names a team place by its folder, its workspace and its Trash", () => {
+    const tt = (key: string, values?: Record<string, string>) =>
+      values ? `t:${key}:${JSON.stringify(values)}` : `t:${key}`
+    expect(placeTitle({ kind: "team", workspaceId: "ws_a", path: "Docs" }, teamFolders, tt)).toBe(
+      "Docs"
+    )
+    expect(placeTitle({ kind: "team", workspaceId: "ws_a", path: "" }, teamFolders, tt)).toBe(
+      "Design"
+    )
+    expect(
+      placeTitle({ kind: "team", workspaceId: "ws_a", path: "", trash: true }, teamFolders, tt)
+    ).toBe('t:team.trashTitle:{"workspace":"Design"}')
+  })
+
+  it("walks a team path from its workspace", async () => {
+    useFilesLibraryStore.setState({
+      section: { kind: "team", workspaceId: "ws_a", path: "Docs/Old" },
+    })
+    render(<FilesBreadcrumb folders={teamFolders} actions={{ setFolderStyle: jest.fn() }} />)
+    expect(screen.getByRole("navigation", { name: "Folder path" })).toHaveTextContent(
+      "DesignDocsOld"
+    )
+    const user = userEvent.setup()
+    await user.click(screen.getByTestId("files-breadcrumb-team-Docs"))
+    expect(useFilesLibraryStore.getState().section).toEqual({
+      kind: "team",
+      workspaceId: "ws_a",
+      path: "Docs",
+    })
+    await user.click(screen.getByTestId("files-breadcrumb-team-root"))
+    expect(useFilesLibraryStore.getState().section).toEqual({
+      kind: "team",
+      workspaceId: "ws_a",
+      path: "",
+    })
+  })
 })

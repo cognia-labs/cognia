@@ -58,3 +58,13 @@ describe("useFilesTransferStore", () => {
     expect(isAbortError(null)).toBe(false)
   })
 })
+
+it("tracks team files transfers under their own kinds (ADR-0262 S5)", () => {
+  const store = useFilesTransferStore.getState()
+  const up = store.enqueueTask({ kind: "team-upload", name: "a.pdf", totalBytes: 4 })
+  const down = store.enqueueTask({ kind: "team-download", name: "b.pdf", totalBytes: 4 })
+  const kinds = Object.fromEntries(
+    useFilesTransferStore.getState().tasks.map((task) => [task.id, task.kind])
+  )
+  expect(kinds).toEqual({ [up]: "team-upload", [down]: "team-download" })
+})

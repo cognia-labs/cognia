@@ -20,7 +20,8 @@ import {
   sortFilesEntries,
 } from "@/lib/files-library/filter"
 import { childLibraryFolders } from "@/lib/files-library/folder-tree"
-import type { FilesEntry } from "@/lib/files-library/types"
+import { teamSectionFolderId } from "@/lib/files-library/team-section"
+import type { FilesEntry, FilesSection } from "@/lib/files-library/types"
 import { useFilesLibraryStore } from "@/stores/files-library"
 import { useProjectStore } from "@/stores/project/project-store"
 
@@ -38,6 +39,38 @@ function useMinuteClock(): number {
     return () => clearInterval(timer)
   }, [])
   return now
+}
+
+/** What the sidebar shows of a library: its newest few and how full its Trash is. */
+export interface FilesSidebarFacts {
+  recents: FilesEntry[]
+  trashCount: number
+}
+
+/** The sidebar's facts over a library's entries (nothing trashed or removed in Recents). */
+export function filesSidebarFacts(entries: readonly FilesEntry[] | undefined): FilesSidebarFacts {
+  if (!entries) return { recents: [], trashCount: 0 }
+  let trashed = 0
+  const live: FilesEntry[] = []
+  for (const entry of entries) {
+    if (entry.trashedAt !== undefined) trashed += 1
+    // The Recents place's own rule: an unkept, unopened workspace file waits in its group.
+    else if (matchesSection(entry, RECENT_SECTION)) live.push(entry)
+  }
+  live.sort((a, b) => entryRecency(b) - entryRecency(a) || a.key.localeCompare(b.key))
+  return { recents: live.slice(0, FILES_SIDEBAR_RECENTS), trashCount: trashed }
+}
+
+/** The subfolders a place shows: a local folder's children, or a team folder's. */
+export function placeChildFolders(
+  folders: readonly LibraryFolder[],
+  section: FilesSection
+): LibraryFolder[] {
+  if (section.kind === "folder") return childLibraryFolders(folders, section.folderId)
+  if (section.kind === "team" && section.trash !== true) {
+    return childLibraryFolders(folders, teamSectionFolderId(section))
+  }
+  return []
 }
 
 export interface FilesView {
@@ -95,23 +128,9 @@ export function useFilesView(
     contentMatches,
   ])
 
-  const childFolders = useMemo(
-    () => (section.kind === "folder" ? childLibraryFolders(folders, section.folderId) : []),
-    [folders, section]
-  )
+  const childFolders = useMemo(() => placeChildFolders(folders, section), [folders, section])
 
-  const { recents, trashCount } = useMemo(() => {
-    if (!entries) return { recents: [], trashCount: 0 }
-    let trashed = 0
-    const live: FilesEntry[] = []
-    for (const entry of entries) {
-      if (entry.trashedAt !== undefined) trashed += 1
-      // The Recents place's own rule: an unkept, unopened workspace file waits in its group.
-      else if (matchesSection(entry, RECENT_SECTION)) live.push(entry)
-    }
-    live.sort((a, b) => entryRecency(b) - entryRecency(a) || a.key.localeCompare(b.key))
-    return { recents: live.slice(0, FILES_SIDEBAR_RECENTS), trashCount: trashed }
-  }, [entries])
+  const { recents, trashCount } = useMemo(() => filesSidebarFacts(entries), [entries])
 
   return {
     visible,

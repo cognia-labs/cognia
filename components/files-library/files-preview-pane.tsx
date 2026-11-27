@@ -8,7 +8,9 @@
  * Content comes through the page's backend (`useFilesOps`): on a paired device
  * it is the host's, read on demand, and the preview is where "Open" lands —
  * read-only, with the way to the conversation instead (§9). An item larger
- * than the device may move says so rather than loading.
+ * than the device may move says so rather than loading. A team file (ADR-0262
+ * S5) lists its versions, and what its first version holds back (tags,
+ * favorites, use in chat) stays drawn and says why.
  */
 
 import { useCallback, useEffect, useState } from "react"
@@ -44,7 +46,7 @@ import { getSessionsByIds } from "@/lib/db/sessions"
 import { EMPTY_FILES_ENTRY_ACCESS, type FilesEntryAccess } from "@/lib/files-library/access"
 import { goToSession } from "@/lib/files-library/open"
 import { getProviderDisplayName } from "@/lib/ai/icons"
-import type { FilesOps } from "@/lib/files-library/ops"
+import { heldBackOf, type FilesOps } from "@/lib/files-library/ops"
 import { FilesRemoteError } from "@/lib/files-library/remote/client"
 import { entryKindLabelKey, type FilesEntry } from "@/lib/files-library/types"
 import { formatBytes } from "@/lib/storage/usage"
@@ -54,7 +56,9 @@ import { useFilesLibraryStore } from "@/stores/files-library"
 import { useRouter } from "next/navigation"
 import { thumbnailHash } from "@/lib/files-library/thumbnail"
 import type { Artifact } from "@/types/artifact/artifact"
+import { useFilesHeldBackHint } from "./files-held-back"
 import { FilesImageThumb } from "./files-image-thumb"
+import { FilesVersionSection } from "./files-version-section"
 
 export interface FilesPreviewPaneProps {
   entry: FilesEntry
@@ -82,6 +86,9 @@ export function FilesPreviewPane({
   const title = displayTitle(entry, t)
   const ops = useFilesOps()
   const openTags = useFilesLibraryStore((s) => s.openTags)
+  const hint = useFilesHeldBackHint()
+  const organizeHeldBack = heldBackOf(ops.capabilities.organize)
+  const useInChatHeldBack = heldBackOf(ops.capabilities.useInChat)
   // Open lands here where the item's own surface is another device's.
   const readOnly = ops.capabilities.open === "preview"
   const sessions = useClientLiveQuery(
@@ -125,7 +132,8 @@ export function FilesPreviewPane({
             className="mx-4 mb-4 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground"
             data-testid="files-preview-read-only"
           >
-            {t("remote.readOnly")}
+            {/* A team file changes by a new version, never in place (ADR-0262 S5). */}
+            {entry.team ? t("team.readOnlyPreview") : t("remote.readOnly")}
           </p>
         ) : null}
 
@@ -193,19 +201,28 @@ export function FilesPreviewPane({
           <section className="mx-4 mb-4" data-testid="files-preview-tags-section">
             <div className="mb-1.5 flex items-center justify-between gap-2">
               <h3 className="text-xs font-medium text-muted-foreground">{t("preview.tags")}</h3>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-6 px-2 text-xs"
-                onClick={() => openTags([entry.key])}
-                data-testid="files-preview-edit-tags"
-              >
-                <TagIcon className="size-3" aria-hidden />
-                {t("actions.editTags")}
-              </Button>
+              {organizeHeldBack ? null : (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-xs"
+                  onClick={() => openTags([entry.key])}
+                  data-testid="files-preview-edit-tags"
+                >
+                  <TagIcon className="size-3" aria-hidden />
+                  {t("actions.editTags")}
+                </Button>
+              )}
             </div>
-            {entry.tags && entry.tags.length > 0 ? (
+            {organizeHeldBack ? (
+              <p
+                className="text-xs text-muted-foreground"
+                data-testid="files-preview-tags-held-back"
+              >
+                {hint(organizeHeldBack)}
+              </p>
+            ) : entry.tags && entry.tags.length > 0 ? (
               <div className="flex flex-wrap gap-1">
                 {entry.tags.map((tag) => (
                   <Badge key={tag} variant="secondary" className="text-[11px]">
@@ -223,7 +240,11 @@ export function FilesPreviewPane({
           <DocumentVersionSection entry={entry} readOnly={readOnly} />
         ) : null}
 
-        {entry.trashedAt === undefined ? (
+        {entry.team && ops.listVersions ? <FilesVersionSection entry={entry} ops={ops} /> : null}
+
+        {entry.trashedAt === undefined && entry.team ? (
+          <TeamAccessSection />
+        ) : entry.trashedAt === undefined ? (
           <AccessSection entry={entry} ops={ops} readOnly={readOnly} />
         ) : null}
 
@@ -284,6 +305,8 @@ export function FilesPreviewPane({
             size="sm"
             variant="outline"
             onClick={() => void actions.useInChat(entry)}
+            disabled={useInChatHeldBack !== null}
+            title={useInChatHeldBack ? hint(useInChatHeldBack) : undefined}
             data-testid="files-preview-use"
           >
             <MessageSquarePlusIcon aria-hidden />
@@ -303,6 +326,8 @@ export function FilesPreviewPane({
             variant="ghost"
             onClick={() => void actions.toggleFavorite(entry)}
             aria-pressed={entry.favoritedAt !== undefined}
+            disabled={organizeHeldBack !== null}
+            title={organizeHeldBack ? hint(organizeHeldBack) : undefined}
             data-testid="files-preview-favorite"
           >
             <StarIcon
@@ -332,6 +357,10 @@ function TrashFooter({
   const t = useTranslations("files")
   const format = useFormatter()
   const openDeleteForever = useFilesLibraryStore((s) => s.openDeleteForever)
+  const { capabilities } = useFilesOps()
+  const hint = useFilesHeldBackHint()
+  const writeHeldBack = heldBackOf(capabilities.write)
+  const deleteHeldBack = heldBackOf(capabilities.deleteForever)
   return (
     <div
       className={cn("flex flex-col gap-2 border-t p-3", touch && TOUCH_FOOTER)}
@@ -349,6 +378,8 @@ function TrashFooter({
         <Button
           size="sm"
           onClick={() => void actions.restore([entry])}
+          disabled={writeHeldBack !== null}
+          title={writeHeldBack ? hint(writeHeldBack) : undefined}
           data-testid="files-preview-restore"
         >
           <RotateCcwIcon aria-hidden />
@@ -359,6 +390,8 @@ function TrashFooter({
           variant="outline"
           className="text-destructive hover:text-destructive"
           onClick={() => openDeleteForever([entry.key])}
+          disabled={deleteHeldBack !== null}
+          title={deleteHeldBack ? hint(deleteHeldBack) : undefined}
           data-testid="files-preview-delete-forever"
         >
           <Trash2Icon aria-hidden />
@@ -406,9 +439,9 @@ function GeneratedDetails({ generated }: { generated: NonNullable<FilesEntry["ge
   )
 }
 
-/** Bigger than the device may move (a paired device's ceiling). */
+/** Bigger than the device may preview (a paired device's ceiling, a team file's preview ceiling). */
 function overCeiling(entry: FilesEntry, ops: FilesOps): boolean {
-  const max = ops.capabilities.maxTransferBytes
+  const max = ops.capabilities.maxPreviewBytes ?? ops.capabilities.maxTransferBytes
   return max !== undefined && (entry.byteSize ?? 0) > max
 }
 
@@ -424,7 +457,7 @@ function PreviewBody({ entry, title, ops }: { entry: FilesEntry; title: string; 
       />
     )
   }
-  if (overCeiling(entry, ops)) return <TooLarge />
+  if (overCeiling(entry, ops)) return <TooLarge team={ops.mode === "team"} />
   if (entry.kind === "artifact") {
     return ops.mode === "remote" ? (
       <RemoteArtifactPreview entry={entry} ops={ops} />
@@ -557,11 +590,12 @@ function BlobPreview({ entry, ops }: { entry: FilesEntry; ops: FilesOps }) {
   return <FilePartPreview url={state.url} mediaType={state.mediaType} filename={state.filename} />
 }
 
-function TooLarge() {
-  const t = useTranslations("files.remote")
+/** A team file over the preview ceiling is still downloadable; a paired device's is not. */
+function TooLarge({ team = false }: { team?: boolean }) {
+  const t = useTranslations("files")
   return (
     <p className="text-sm text-muted-foreground" data-testid="files-preview-too-large">
-      {t("tooLarge")}
+      {team ? t("team.previewTooLarge") : t("remote.tooLarge")}
     </p>
   )
 }
@@ -660,6 +694,20 @@ function DocumentVersionSection({ entry, readOnly }: { entry: FilesEntry; readOn
       ) : (
         <p className="text-xs text-muted-foreground">{t("unavailable")}</p>
       )}
+    </section>
+  )
+}
+
+/** Who sees a team file: its workspace, by membership (ADR-0262 S5). */
+function TeamAccessSection() {
+  const t = useTranslations("files")
+  return (
+    <section className="mx-4 mb-4" data-testid="files-preview-team-access">
+      <div className="mb-1.5 flex items-center gap-1.5">
+        <ShieldCheckIcon className="size-3.5 text-muted-foreground" aria-hidden />
+        <h3 className="text-xs font-medium text-muted-foreground">{t("preview.access.title")}</h3>
+      </div>
+      <p className="text-xs text-muted-foreground">{t("team.access")}</p>
     </section>
   )
 }

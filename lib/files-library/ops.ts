@@ -1,12 +1,14 @@
 /**
  * What the Files page does to a library, apart from how it says so
- * (ADR-0223). Two implementations, one interface:
+ * (ADR-0223). Three implementations, one interface:
  *
  *  - **local** — this device's own database: the writers in
  *    `lib/db/files-library-*` and `lib/files-library/*`, exactly what the page
  *    always ran.
  *  - **remote** (`remote/remote-ops.ts`) — a paired device managing the host's
  *    library over `files_library_*` (§9).
+ *  - **team** — one folder of a team files workspace on the collaboration
+ *    server (ADR-0262 S5), mounted by the team files module for a team place.
  *
  * The page's actions (`hooks/files-library/use-files-actions.ts`) sequence
  * these and speak to the user; neither of them knows which library it is.
@@ -66,8 +68,30 @@ import {
  */
 export interface FilesHeldBack {
   reason: string
-  /** Where the person can do it instead. */
-  remedy: "desktop"
+  /**
+   * Where the person can do it instead: the desktop app, or nowhere yet (a
+   * first version that does not offer it; the label says so).
+   */
+  remedy: "desktop" | "none"
+}
+
+/**
+ * A backend's refusal in the page's terms: `code` names a `files.errors.*`
+ * message. A mounted backend (team files) throws it so the page's actions
+ * say why without knowing which backend failed.
+ */
+export class FilesBackendError extends Error {
+  readonly code: string
+  constructor(code: string, options?: { cause?: unknown }) {
+    super(code, options)
+    this.name = "FilesBackendError"
+    this.code = code
+  }
+}
+
+/** The held-back reason of a capability, or null when the library can. */
+export function heldBackOf(capability: true | FilesHeldBack | undefined): FilesHeldBack | null {
+  return capability === undefined || capability === true ? null : capability
 }
 
 export interface FilesCapabilities {
@@ -86,11 +110,59 @@ export interface FilesCapabilities {
   /** Largest file one upload, download, preview or zip item may move; none = no ceiling. */
   maxTransferBytes?: number
   /**
+   * Largest file the preview reads, when lower than `maxTransferBytes` (a team
+   * file is downloaded up to its ceiling but previewed only when small).
+   */
+  maxPreviewBytes?: number
+  /**
    * The Workspace files group (ADR-0223 §8). Held back where no task-workspace
    * ledger or disk is in reach: a browser or a phone using its own library.
    * A paired device lists the host's.
    */
   workspaceFiles: true | FilesHeldBack
+  /**
+   * Changing what is there: uploads, new folders, rename, move, Trash and
+   * restore. Absent: the library can. Held back on a phone reading team files,
+   * and for a Viewer of a team workspace (ADR-0262 S5).
+   */
+  write?: true | FilesHeldBack
+  /** Ending trashed items for good. Absent: the library can. A team workspace needs a Maintainer. */
+  deleteForever?: true | FilesHeldBack
+  /**
+   * Favorites, tags, smart collections and folder colors and icons. Absent:
+   * the library can. Team files hold them back in their first version.
+   */
+  organize?: true | FilesHeldBack
+  /** "Duplicate". Absent: the library can. */
+  duplicate?: true | FilesHeldBack
+  /**
+   * "Use in chat". Absent: the library can. Team files hold it back until the
+   * agent tools read pinned versions (ADR-0262 S6).
+   */
+  useInChat?: true | FilesHeldBack
+}
+
+/** One version of a file, newest first in a listing (team files, ADR-0262). */
+export interface FilesVersion {
+  id: string
+  byteLength: number
+  sha256: string
+  mediaType: string
+  createdAt: number
+  /** Who uploaded it: a person's id, or null for one no longer known. */
+  uploadedBy: string | null
+  method: "person" | "agent" | "token"
+  /** The older version this one restored ("Restore as new version"). */
+  promotedFrom?: string
+  current: boolean
+  /** Runs holding the version; a pinned version is never cleaned up. */
+  pinnedBy: number
+}
+
+/** Byte progress and cancellation for a read that can be long (a team download). */
+export interface FilesTransferOptions {
+  signal?: AbortSignal
+  onProgress?: (progress: { loadedBytes: number; totalBytes: number }) => void
 }
 
 /** Why this device lists no workspace files of its own. */
@@ -126,7 +198,7 @@ export interface FilesDuplicateOutcome {
 }
 
 export interface FilesOps {
-  mode: "local" | "remote"
+  mode: "local" | "remote" | "team"
   capabilities: FilesCapabilities
   setFavorite(entries: readonly FilesEntry[], favorite: boolean): Promise<void>
   setTags(entries: readonly FilesEntry[], tags: readonly string[]): Promise<void>
@@ -148,8 +220,15 @@ export interface FilesOps {
       onProgress?: (progress: { uploadedBytes: number; totalBytes: number }) => void
     }
   ): Promise<void>
-  /** The bytes "Download", the zip and the preview hand over; null when the source is gone. */
-  payloadFor(entry: FilesEntry): Promise<FilesDownloadPayload | null>
+  /**
+   * The bytes "Download", the zip and the preview hand over; null when the
+   * source is gone. A team library reads them over the network and honors
+   * `options`; the others answer at once.
+   */
+  payloadFor(
+    entry: FilesEntry,
+    options?: FilesTransferOptions
+  ): Promise<FilesDownloadPayload | null>
   /** An artifact to preview, or null when it is gone. */
   artifactFor(entry: FilesEntry): Promise<Artifact | null>
   /** Put the item into a conversation's next message (or bind it to the conversation). */
@@ -172,6 +251,16 @@ export interface FilesOps {
   accessFor?(entry: FilesEntry): Promise<FilesEntryAccess>
   /** Revoke a snapshot share link on the desktop owner. */
   revokeSharedLink?(code: string): Promise<void>
+  /** Every version of a file, newest first (team files). */
+  listVersions?(entry: FilesEntry): Promise<FilesVersion[]>
+  /** One version's bytes, checked against its digest (team files). */
+  downloadVersion?(
+    entry: FilesEntry,
+    version: FilesVersion,
+    options?: FilesTransferOptions
+  ): Promise<FilesDownloadPayload>
+  /** Make an older version current again, as a new version (team files). */
+  promoteVersion?(entry: FilesEntry, version: FilesVersion): Promise<void>
 }
 
 /** This device's own library. */
@@ -221,7 +310,7 @@ export function createLocalFilesOps(): FilesOps {
       })
       options.onProgress?.({ uploadedBytes: file.size, totalBytes: file.size })
     },
-    payloadFor: downloadPayloadFor,
+    payloadFor: (entry) => downloadPayloadFor(entry),
     artifactFor: async (entry) =>
       entry.kind === "artifact"
         ? (useArtifactStore.getState().artifacts[entry.sourceId] ?? null)

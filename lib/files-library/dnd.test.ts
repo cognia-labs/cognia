@@ -9,6 +9,7 @@ import {
   resolveFilesDrop,
   snapChipToPointer,
 } from "./dnd"
+import { teamFolderId } from "./team-section"
 import type { FilesEntry } from "./types"
 
 function folder(id: string, parentFolderId = "root"): LibraryFolder {
@@ -241,5 +242,127 @@ describe("snapChipToPointer", () => {
         transform,
       })
     ).toBe(transform)
+  })
+})
+
+describe("resolveFilesDrop across team files (ADR-0262 S5)", () => {
+  const team = (workspaceId: string, path: string) => ({
+    folderId: teamFolderId(
+      workspaceId,
+      path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ""
+    ),
+    team: {
+      workspaceId,
+      entryId: path,
+      path,
+      revision: 1,
+      version: { id: "v", byteLength: 1, sha256: "a".repeat(64), mediaType: "text/plain" },
+    },
+  })
+  const teamFolder = (workspaceId: string, path: string): LibraryFolder => ({
+    id: teamFolderId(workspaceId, path),
+    name: path.split("/").at(-1) || workspaceId,
+    parentFolderId: path
+      ? teamFolderId(workspaceId, path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "")
+      : "",
+    createdAt: 1,
+    updatedAt: 1,
+  })
+  const teamContext = {
+    entries: new Map<string, Pick<FilesEntry, "folderId" | "trashedAt" | "team">>([
+      ["team:a", team("ws_a", "a.txt")],
+      ["team:b", team("ws_b", "b.txt")],
+      ["local", {}],
+    ]),
+    folders: [
+      ...folders,
+      teamFolder("ws_a", ""),
+      teamFolder("ws_a", "Docs"),
+      teamFolder("ws_a", "Docs/Old"),
+      teamFolder("ws_a", "Media"),
+      teamFolder("ws_b", "Docs"),
+    ],
+  }
+
+  it("moves team items within their workspace only", () => {
+    expect(
+      resolveFilesDrop(
+        { type: "items", keys: ["team:a", "team:b", "local"] },
+        { type: "folder", folderId: teamFolderId("ws_a", "Docs") },
+        teamContext
+      )
+    ).toEqual({ action: "move-items", keys: ["team:a"], folderId: teamFolderId("ws_a", "Docs") })
+  })
+
+  it("never moves a team item into this library, its Trash included, nor a local item into a team folder", () => {
+    expect(
+      resolveFilesDrop(
+        { type: "items", keys: ["team:a"] },
+        { type: "folder", folderId: "a" },
+        teamContext
+      )
+    ).toEqual({ action: "none" })
+    expect(
+      resolveFilesDrop({ type: "items", keys: ["team:a"] }, { type: "trash" }, teamContext)
+    ).toEqual({
+      action: "none",
+    })
+    expect(
+      resolveFilesDrop(
+        { type: "items", keys: ["local"] },
+        { type: "folder", folderId: teamFolderId("ws_a", "Docs") },
+        teamContext
+      )
+    ).toEqual({ action: "none" })
+  })
+
+  it("moves a team folder within its workspace, never into itself or below it", () => {
+    const docs = teamFolderId("ws_a", "Docs")
+    expect(
+      resolveFilesDrop(
+        { type: "folder", folderId: docs },
+        { type: "folder", folderId: teamFolderId("ws_a", "Media") },
+        teamContext
+      )
+    ).toEqual({ action: "move-folder", folderId: docs, parentId: teamFolderId("ws_a", "Media") })
+    expect(
+      resolveFilesDrop(
+        { type: "folder", folderId: docs },
+        { type: "folder", folderId: teamFolderId("ws_a", "Docs/Old") },
+        teamContext
+      )
+    ).toEqual({ action: "none" })
+    // A path under it that is not listed is still below it.
+    expect(
+      resolveFilesDrop(
+        { type: "folder", folderId: docs },
+        { type: "folder", folderId: teamFolderId("ws_a", "Docs/Unlisted") },
+        teamContext
+      )
+    ).toEqual({ action: "none" })
+  })
+
+  it("never moves a folder between a workspace and this library or another workspace", () => {
+    expect(
+      resolveFilesDrop(
+        { type: "folder", folderId: teamFolderId("ws_a", "Docs") },
+        { type: "folder", folderId: "d" },
+        teamContext
+      )
+    ).toEqual({ action: "none" })
+    expect(
+      resolveFilesDrop(
+        { type: "folder", folderId: "d" },
+        { type: "folder", folderId: teamFolderId("ws_a", "Media") },
+        teamContext
+      )
+    ).toEqual({ action: "none" })
+    expect(
+      resolveFilesDrop(
+        { type: "folder", folderId: teamFolderId("ws_b", "Docs") },
+        { type: "folder", folderId: teamFolderId("ws_a", "Media") },
+        teamContext
+      )
+    ).toEqual({ action: "none" })
   })
 })

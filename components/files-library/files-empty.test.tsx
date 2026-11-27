@@ -83,3 +83,22 @@ describe("the Workspace files group (ADR-0223 §8)", () => {
     )
   })
 })
+
+describe("a team files place (ADR-0262 S5)", () => {
+  const team = { kind: "team" as const, workspaceId: "ws_a", path: "" }
+
+  it("words an empty team folder, its Trash and each people lens", () => {
+    expect(filesEmptyCopy(team, "suggested", false)).toBe("team")
+    expect(filesEmptyCopy({ ...team, trash: true }, "mine", false)).toBe("teamTrash")
+    expect(filesEmptyCopy(team, "mine", false)).toBe("teamMine")
+    expect(filesEmptyCopy(team, "ai", false)).toBe("teamAi")
+    expect(filesEmptyCopy(team, "shared", false)).toBe("teamShared")
+    expect(filesEmptyCopy(team, "suggested", true)).toBe("search")
+  })
+
+  it("says everyone in the workspace sees what lands there", () => {
+    render(<FilesEmpty section={team} lens="suggested" filtered={false} onClear={jest.fn()} />)
+    expect(screen.getByText("This folder is empty")).toBeInTheDocument()
+    expect(screen.getByText(/Everyone in the workspace can see them/)).toBeInTheDocument()
+  })
+})

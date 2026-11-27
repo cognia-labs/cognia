@@ -162,3 +162,50 @@ describe("sameFilesSection", () => {
     expect(sameFilesSection({ kind: "recent" }, { kind: "trash" })).toBe(false)
   })
 })
+
+describe("team files places (ADR-0262 S5)", () => {
+  it("serializes a team folder and a team Trash with their parts encoded", () => {
+    expect(
+      serializeFilesSection({ kind: "team", workspaceId: "ws:a", path: "Q1/plan & notes" })
+    ).toBe("team:ws%3Aa:Q1%2Fplan%20%26%20notes")
+    expect(
+      serializeFilesSection({ kind: "team", workspaceId: "ws_a", path: "", trash: true })
+    ).toBe("team-trash:ws_a")
+  })
+
+  it("round-trips team places, the workspace root included", () => {
+    const sections: FilesSection[] = [
+      { kind: "team", workspaceId: "ws_a", path: "" },
+      { kind: "team", workspaceId: "ws:a", path: "Q1/plan & notes" },
+      { kind: "team", workspaceId: "ws_a", path: "", trash: true },
+    ]
+    for (const section of sections) {
+      expect(parseFilesSection(serializeFilesSection(section))).toEqual(section)
+    }
+  })
+
+  it("rejects team places without a workspace or with broken escapes", () => {
+    expect(parseFilesSection("team:")).toBeUndefined()
+    expect(parseFilesSection("team::Docs")).toBeUndefined()
+    expect(parseFilesSection("team-trash:")).toBeUndefined()
+    expect(parseFilesSection("team:%E0%A4%A:Docs")).toBeUndefined()
+  })
+
+  it("links to a team folder", () => {
+    expect(
+      filesLocationHref({ section: { kind: "team", workspaceId: "ws_a", path: "Docs" } })
+    ).toBe("/files?section=team%3Aws_a%3ADocs")
+    expect(
+      sameFilesSection(
+        { kind: "team", workspaceId: "ws_a", path: "Docs" },
+        { kind: "team", workspaceId: "ws_a", path: "Docs" }
+      )
+    ).toBe(true)
+    expect(
+      sameFilesSection(
+        { kind: "team", workspaceId: "ws_a", path: "" },
+        { kind: "team", workspaceId: "ws_a", path: "", trash: true }
+      )
+    ).toBe(false)
+  })
+})

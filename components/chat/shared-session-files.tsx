@@ -14,6 +14,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { useFormatter, useNow, useTranslations } from "next-intl"
 import {
   ArrowUpIcon,
+  CloudUploadIcon,
   DownloadIcon,
   FileIcon,
   FolderIcon,
@@ -48,6 +49,7 @@ import {
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Spinner } from "@/components/ui/spinner"
+import { usePort } from "@/hooks/modules/use-port"
 import type { CollabClient, CollabFileGrant, CollabFileHost } from "@/lib/collab/client"
 import {
   deleteMemberPath,
@@ -64,6 +66,7 @@ import {
   type MemberFileEntry,
   type SharedFilesTarget,
 } from "@/lib/collab/file-requests"
+import { SAVE_SOURCE_FAILURE, type SaveToTeamFilesSource } from "@/types/modules/ports/team-files"
 import { downloadBlob } from "@/lib/files/download"
 
 /** Refusal codes with their own sentence; anything else reads as `unknown`. */
@@ -226,6 +229,28 @@ export function SharedSessionFiles({
     } finally {
       setBusy(false)
     }
+  }
+
+  // "Save to team files" (ADR-0262 S5): the file's bytes, read through the
+  // host when the save runs, so its host must be online then.
+  const teamFiles = usePort("team-files")
+  const [saveSource, setSaveSource] = useState<SaveToTeamFilesSource | null>(null)
+  const saveHeldBack = teamFiles ? teamFiles.saveHeldBack() : null
+  const saveToTeam = (entry: MemberFileEntry) => {
+    if (!browsing) return
+    const grantId = browsing.grant.id
+    const path = joinMemberPath(browsing.path, entry.name)
+    setSaveSource({
+      name: entry.name,
+      byteSize: entry.size,
+      read: async () => {
+        try {
+          return await readMemberFile(target, grantId, path)
+        } catch (error) {
+          throw new Error(describe(errorCode(error)), { cause: SAVE_SOURCE_FAILURE })
+        }
+      },
+    })
   }
 
   const download = async (entry: MemberFileEntry) => {
@@ -513,6 +538,30 @@ export function SharedSessionFiles({
                         <DownloadIcon className="size-3" />
                       </Button>
                     ) : null}
+                    {!entry.isDir &&
+                    teamFiles &&
+                    browsing.grant.permissions.includes("download") ? (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="size-6"
+                        aria-label={t("saveToTeam", { name: entry.name })}
+                        title={
+                          saveHeldBack
+                            ? saveHeldBack.remedy === "desktop"
+                              ? t("saveToTeamOnDesktop")
+                              : t("saveToTeamUnavailable")
+                            : t("saveToTeam", { name: entry.name })
+                        }
+                        disabled={
+                          busy || saveHeldBack !== null || entry.size > MAX_MEMBER_TRANSFER_BYTES
+                        }
+                        onClick={() => saveToTeam(entry)}
+                        data-testid={`shared-files-save-to-team-${entry.name}`}
+                      >
+                        <CloudUploadIcon className="size-3" />
+                      </Button>
+                    ) : null}
                     {canWrite(browsing.grant) ? (
                       <>
                         <Button
@@ -616,6 +665,15 @@ export function SharedSessionFiles({
           </form>
         </DialogContent>
       </Dialog>
+      {teamFiles ? (
+        <teamFiles.SaveDialog
+          open={saveSource !== null}
+          onOpenChange={(next) => {
+            if (!next) setSaveSource(null)
+          }}
+          source={saveSource}
+        />
+      ) : null}
     </section>
   )
 }

@@ -14,6 +14,10 @@ import { Table, TableBody } from "@/components/ui/table"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { FilesRow, type FilesRowProps } from "./files-row"
+import { __setPortForTesting } from "@/lib/modules/ports"
+
+// No team files provider: the real one would read the account (ADR-0262 S5).
+beforeEach(() => __setPortForTesting("team-files", null))
 
 function entry(overrides: Partial<FilesEntry> = {}): FilesEntry {
   return {

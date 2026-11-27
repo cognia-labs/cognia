@@ -9,7 +9,9 @@
  *
  * A tap opens the folder; "⋯" (44px) carries the folder's own menu — new
  * subfolder, rename, color, icon, delete. Folders are not selectable and not
- * dragged here; re-parenting a folder is a desktop gesture.
+ * dragged here; re-parenting a folder is a desktop gesture. A team files folder
+ * (ADR-0262 S5) opens its team place and shows no item count (a listing holds
+ * one folder).
  */
 
 import { useLocale, useTranslations } from "next-intl"
@@ -23,6 +25,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
+import { folderSection, parseTeamFolderId } from "@/lib/files-library/team-section"
 import { relativeCompact } from "@/lib/notifications/functional-toast/relative-time"
 import { useFilesLibraryStore } from "@/stores/files-library"
 
@@ -51,7 +54,7 @@ export function FilesMobileFolderRow({
   const nodes = useFilesFolderMenu(folder, actions)
   const open = () => {
     setFolderExpanded(folder.id, true)
-    setSection({ kind: "folder", folderId: folder.id })
+    setSection(folderSection(folder.id))
   }
 
   return (
@@ -72,13 +75,17 @@ export function FilesMobileFolderRow({
         <span className="min-w-0 flex-1 space-y-0.5">
           <span className="flex min-w-0 items-center gap-1.5">
             <span className="truncate text-sm font-medium">{folder.name}</span>
-            <span className="ml-auto shrink-0 pl-2 text-[11px] text-muted-foreground tabular-nums">
-              {relativeCompact(Math.min(folder.updatedAt, now), now, locale)}
+            {parseTeamFolderId(folder.id) ? null : (
+              <span className="ml-auto shrink-0 pl-2 text-[11px] text-muted-foreground tabular-nums">
+                {relativeCompact(Math.min(folder.updatedAt, now), now, locale)}
+              </span>
+            )}
+          </span>
+          {parseTeamFolderId(folder.id) ? null : (
+            <span className="block text-[11px] text-muted-foreground">
+              {t("folders.itemCount", { count: itemCount })}
             </span>
-          </span>
-          <span className="block text-[11px] text-muted-foreground">
-            {t("folders.itemCount", { count: itemCount })}
-          </span>
+          )}
         </span>
         <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
       </button>

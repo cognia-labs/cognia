@@ -96,6 +96,10 @@ import { useProjectStore } from "@/stores/project/project-store"
 import { FilesBackendProvider, type FilesBackend } from "@/hooks/files-library/files-backend"
 import { createRemoteFilesOps } from "@/lib/files-library/remote/remote-ops"
 import { FilesMobileLibrary } from "./files-mobile-library"
+import { __setPortForTesting } from "@/lib/modules/ports"
+
+// No team files provider: the real one would read the account (ADR-0262 S5).
+beforeEach(() => __setPortForTesting("team-files", null))
 
 function entry(key: string, overrides: Partial<FilesEntry> = {}): FilesEntry {
   return {
@@ -355,4 +359,73 @@ it("has no pull to refresh over this device's own live library", () => {
   entriesState.entries = [entry("artifact:a")]
   render(<FilesMobileLibrary />)
   expect(screen.queryByTestId("pull-to-refresh")).toBeNull()
+})
+
+describe("in a team files place (ADR-0262 S5)", () => {
+  const held = (reason: string, remedy: "none" | "desktop" = "none") => ({ reason, remedy })
+  function renderTeam(trash = false) {
+    const team: FilesBackend = {
+      source: {
+        entries: [
+          entry("team:ws_a:e1", {
+            kind: "upload",
+            title: "plan.pdf",
+            ...(trash ? { trashedAt: 5 } : {}),
+            team: {
+              workspaceId: "ws_a",
+              entryId: "e1",
+              path: "Docs/plan.pdf",
+              revision: 1,
+              version: { id: "v1", byteLength: 1, sha256: "a".repeat(64), mediaType: "application/pdf" },
+            },
+          }),
+        ],
+        imagesTruncated: false,
+        loadMoreImages: jest.fn(),
+        folders: [
+          { id: "team-folder:ws_a:", name: "Design", parentFolderId: "", createdAt: 1, updatedAt: 1 },
+          {
+            id: "team-folder:ws_a:Docs",
+            name: "Docs",
+            parentFolderId: "team-folder:ws_a:",
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+      },
+      ops: {
+        ...createRemoteFilesOps({ client: {} as never, imageLimit: () => 60, onChanged: () => {} }),
+        mode: "team",
+        capabilities: {
+          createDocuments: held("team-files-documents"),
+          share: held("team-files-share"),
+          open: "preview",
+          workspaceFiles: true,
+          write: held("team-files-phone", "desktop"),
+          deleteForever: held("team-files-phone", "desktop"),
+        },
+      },
+    }
+    useFilesLibraryStore.setState({
+      section: { kind: "team", workspaceId: "ws_a", path: trash ? "" : "Docs", ...(trash ? { trash: true } : {}) },
+    })
+    render(
+      <FilesBackendProvider backend={team}>
+        <FilesMobileLibrary />
+      </FilesBackendProvider>
+    )
+  }
+
+  it("lists the team folder's files with its path above", () => {
+    entriesState.entries = [entry("artifact:local")]
+    renderTeam()
+    expect(list().getByText("plan.pdf")).toBeInTheDocument()
+    expect(list().queryByText("artifact:local")).toBeNull()
+    expect(screen.getByTestId("files-breadcrumb")).toHaveTextContent("DesignDocs")
+  })
+
+  it("keeps Empty Trash inert on a phone", () => {
+    renderTeam(true)
+    expect(screen.getByRole("button", { name: "Empty Trash" })).toBeDisabled()
+  })
 })

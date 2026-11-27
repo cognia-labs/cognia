@@ -21,7 +21,9 @@ import type { FilesOps } from "@/lib/files-library/ops"
 import type { FilesEntry } from "@/lib/files-library/types"
 import {
   FilesBackendProvider,
+  FilesHomeBackendProvider,
   useFilesBackendContext,
+  useFilesHomeBackend,
   useFilesMediaLoader,
   useFilesOps,
   useLocalFilesBackend,
@@ -87,4 +89,43 @@ it("reads the local library live, or not at all when told", () => {
   renderHook(() => useLocalFilesBackend({ enabled: false }))
   expect(entriesHook).toHaveBeenLastCalledWith({ enabled: false })
   expect(foldersHook).toHaveBeenLastCalledWith({ enabled: false })
+})
+
+describe("FilesHomeBackendProvider (ADR-0262 S5)", () => {
+  const backend = (mode: FilesOps["mode"]): FilesBackend => ({
+    source: { entries: [], imagesTruncated: false, loadMoreImages: jest.fn(), folders: [] },
+    ops: { mode } as FilesOps,
+  })
+
+  it("is the page's backend and its home until a place mounts its own", () => {
+    const home = backend("local")
+    const team = backend("team")
+    const { result: atHome } = renderHook(
+      () => ({ home: useFilesHomeBackend(), current: useFilesBackendContext() }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <FilesHomeBackendProvider backend={home}>{children}</FilesHomeBackendProvider>
+        ),
+      }
+    )
+    expect(atHome.current).toEqual({ home, current: home })
+
+    const { result: away } = renderHook(
+      () => ({ home: useFilesHomeBackend(), ops: useFilesOps() }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <FilesHomeBackendProvider backend={home}>
+            <FilesBackendProvider backend={team}>{children}</FilesBackendProvider>
+          </FilesHomeBackendProvider>
+        ),
+      }
+    )
+    expect(away.current.home).toBe(home)
+    expect(away.current.ops.mode).toBe("team")
+  })
+
+  it("has no home outside a page", () => {
+    const { result } = renderHook(() => useFilesHomeBackend())
+    expect(result.current).toBeNull()
+  })
 })

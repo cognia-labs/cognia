@@ -6,12 +6,18 @@ import { defineHostModule } from "@/lib/modules/define"
 // build on: the route client and its transports, `team:` locations, and
 // resumable, verified uploads and downloads. A person's requests go through
 // the collaboration module's grant exchange (`lib/collab/client.ts`).
+//
+// It provides the `team-files` port (`types/modules/ports/team-files.ts`):
+// the Files sidebar group and location (`components/team-files/`,
+// `hooks/team-files/`) and "Save to team files", which Files, the
+// conversation Files panel and live-shared session files open through it.
 export default defineHostModule({
   id: "team-files",
   kind: "module",
   stage: "beta",
   acceptance: { realSmoke: "pending" },
-  dependsOn: ["collab"],
+  dependsOn: ["collab", "files-library"],
+  provides: [{ port: "team-files", load: () => import("./ports/team-files") }],
   api: [
     "lib/team-files/client.ts",
     "lib/team-files/download.ts",

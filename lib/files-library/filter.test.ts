@@ -624,3 +624,60 @@ describe("workspace files keep to their own group (ADR-0223 §8)", () => {
     ).toEqual(["w-trash"])
   })
 })
+
+describe("team files (ADR-0262 S5)", () => {
+  const team = (key: string, path: string, extra: Partial<FilesEntry> = {}) =>
+    entry({
+      key,
+      kind: "upload",
+      updatedAt: Number(key.replace(/\D/g, "") || 1),
+      team: {
+        workspaceId: "ws_a",
+        entryId: key,
+        path,
+        revision: 1,
+        version: { id: `v-${key}`, byteLength: 1, sha256: "a".repeat(64), mediaType: "text/plain" },
+      },
+      ...extra,
+    })
+  const atRoot = team("t1", "a.txt")
+  const inDocs = team("t2", "Docs/b.txt", { creator: "ai", sharedWithMe: true })
+  const deeper = team("t3", "Docs/Old/c.txt")
+  const trashed = team("t4", "Docs/d.txt", { trashedAt: 9 })
+  const otherWorkspace = { ...team("t5", "a.txt"), team: { ...atRoot.team!, workspaceId: "ws_b" } }
+  const local = entry({ key: "local", folderId: "root" })
+  const all = [atRoot, inDocs, deeper, trashed, otherWorkspace, local]
+  const inSection = (section: FilesSection) =>
+    all.filter((e) => matchesSection(e, section)).map((e) => e.key)
+
+  it("a team place shows its workspace's files in the folder in view, not below it", () => {
+    expect(inSection({ kind: "team", workspaceId: "ws_a", path: "" })).toEqual(["t1"])
+    expect(inSection({ kind: "team", workspaceId: "ws_a", path: "Docs" })).toEqual(["t2"])
+    expect(inSection({ kind: "team", workspaceId: "ws_b", path: "" })).toEqual(["t5"])
+  })
+
+  it("a team Trash shows its workspace's trashed files, whatever their folder", () => {
+    expect(inSection({ kind: "team", workspaceId: "ws_a", path: "", trash: true })).toEqual(["t4"])
+  })
+
+  it("no local place ever shows a team file", () => {
+    expect(inSection({ kind: "all" })).toEqual(["local"])
+    expect(inSection({ kind: "trash" })).toEqual([])
+    expect(inSection({ kind: "folder", folderId: "root" })).toEqual(["local"])
+  })
+
+  it("leaves the lens to the server for a team listing", () => {
+    for (const lens of ["favorites", "mine", "ai", "shared"] as const) {
+      expect(matchesLens(atRoot, lens)).toBe(true)
+    }
+  })
+
+  it("lists a team folder by last change: it has no suggestion ranking", () => {
+    const teamQuery = query({ section: { kind: "team", workspaceId: "ws_a", path: "" } })
+    const listed = filterFilesEntries(
+      [atRoot, team("t9", "z.txt"), team("t5x", "m.txt")],
+      teamQuery
+    )
+    expect(keys(sortFilesEntries(listed, null, teamQuery))).toEqual(["t9", "t5x", "t1"])
+  })
+})

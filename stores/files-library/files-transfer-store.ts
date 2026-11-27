@@ -7,7 +7,12 @@
 
 import { create } from "zustand"
 
-export type FilesTransferKind = "upload" | "export-zip"
+/**
+ * `team-upload` / `team-download` move a team file to or from the
+ * collaboration server (ADR-0262 S5): the page's uploads and downloads in a
+ * team place, and "Save to team files".
+ */
+export type FilesTransferKind = "upload" | "export-zip" | "team-upload" | "team-download"
 
 export type FilesTransferStatus = "queued" | "running" | "completed" | "failed" | "cancelled"
 

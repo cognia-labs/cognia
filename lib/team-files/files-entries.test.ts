@@ -1,0 +1,260 @@
+import { FilesBackendError } from "@/lib/files-library/ops"
+import { teamFolderId } from "@/lib/files-library/team-section"
+import type { TeamFileEntry, TeamFileVersionWithPins } from "@/types/team-files"
+
+import { TeamFilesError } from "./errors"
+import {
+  inFilesTerms,
+  sortVersionsNewestFirst,
+  TEAM_FILES_HELD_BACK,
+  teamFileToFilesEntry,
+  teamFilesErrorCode,
+  teamFolderChain,
+  teamFolderRow,
+  teamVersionToFilesVersion,
+  teamWriteHeldBack,
+} from "./files-entries"
+
+const ME = "usr_me"
+
+function entry(
+  overrides: Partial<TeamFileVersionWithPins> = {},
+  path = "Docs/plan.pdf"
+): TeamFileEntry {
+  return {
+    id: "tfe_1",
+    workspaceId: "ws_a",
+    path,
+    name: path.split("/").at(-1)!,
+    revision: 3,
+    trashedAt: null,
+    trashedByUserId: null,
+    createdByUserId: ME,
+    updatedByUserId: ME,
+    createdAt: 100,
+    updatedAt: 200,
+    currentVersion: {
+      id: "tfv_9",
+      entryId: "tfe_1",
+      entryRevision: 3,
+      byteLength: 42,
+      sha256: "ab".repeat(32),
+      mediaType: "application/pdf",
+      uploadedByUserId: ME,
+      uploadMethod: "person",
+      createdAt: 200,
+      ...overrides,
+    },
+  }
+}
+
+describe("teamFileToFilesEntry", () => {
+  it("draws a team file as an upload card in its parent's team folder", () => {
+    const card = teamFileToFilesEntry(entry(), { userId: ME })
+    expect(card).toMatchObject({
+      key: "team:ws_a:tfe_1",
+      kind: "upload",
+      sourceId: "tfe_1",
+      title: "plan.pdf",
+      mediaType: "application/pdf",
+      byteSize: 42,
+      sharedWithMe: false,
+      creator: "user",
+      folderId: teamFolderId("ws_a", "Docs"),
+      ownedByFiles: false,
+      contentHash: "ab".repeat(32),
+      team: {
+        workspaceId: "ws_a",
+        entryId: "tfe_1",
+        path: "Docs/plan.pdf",
+        revision: 3,
+        version: {
+          id: "tfv_9",
+          byteLength: 42,
+          sha256: "ab".repeat(32),
+          mediaType: "application/pdf",
+        },
+      },
+    })
+    expect(card.trashedAt).toBeUndefined()
+  })
+
+  it("puts a file at the root in the workspace root folder", () => {
+    expect(teamFileToFilesEntry(entry({}, "a.txt"), { userId: ME }).folderId).toBe(
+      teamFolderId("ws_a", "")
+    )
+  })
+
+  it("reads shared and AI the way the server's views do", () => {
+    // others: a person other than me.
+    expect(
+      teamFileToFilesEntry(entry({ uploadedByUserId: "usr_bo" }), { userId: ME })
+    ).toMatchObject({
+      sharedWithMe: true,
+      creator: "user",
+    })
+    // A person no longer known still counts as someone else.
+    expect(
+      teamFileToFilesEntry(entry({ uploadedByUserId: null }), { userId: ME }).sharedWithMe
+    ).toBe(true)
+    // agent: never "shared", whoever ran it.
+    expect(
+      teamFileToFilesEntry(entry({ uploadMethod: "agent", uploadedByUserId: "usr_bo" }), {
+        userId: ME,
+      })
+    ).toMatchObject({ sharedWithMe: false, creator: "ai" })
+  })
+
+  it("carries the Trash time of a trashed file", () => {
+    const trashed = { ...entry(), trashedAt: 500 }
+    expect(teamFileToFilesEntry(trashed, { userId: ME }).trashedAt).toBe(500)
+  })
+})
+
+describe("team folder rows", () => {
+  it("names the root after the workspace and chains every folder down to the path", () => {
+    const chain = teamFolderChain("ws_a", "Design", "a/b", 7)
+    expect(chain.map((folder) => [folder.id, folder.name, folder.parentFolderId])).toEqual([
+      [teamFolderId("ws_a", ""), "Design", ""],
+      [teamFolderId("ws_a", "a"), "a", teamFolderId("ws_a", "")],
+      [teamFolderId("ws_a", "a/b"), "b", teamFolderId("ws_a", "a")],
+    ])
+    expect(teamFolderChain("ws_a", "Design", "", 7)).toHaveLength(1)
+  })
+
+  it("gives a row its parent's id", () => {
+    expect(teamFolderRow("ws_a", "x/y", "y", 1).parentFolderId).toBe(teamFolderId("ws_a", "x"))
+  })
+})
+
+describe("versions", () => {
+  const version = (id: string, createdAt: number, extra: Partial<TeamFileVersionWithPins> = {}) =>
+    ({
+      ...entry().currentVersion,
+      id,
+      createdAt,
+      current: false,
+      pins: [],
+      ...extra,
+    }) as TeamFileVersionWithPins
+
+  it("maps a version with its pins, promotion and current flag", () => {
+    expect(
+      teamVersionToFilesVersion(
+        version("tfv_2", 5, {
+          current: true,
+          promotedFromVersionId: "tfv_1",
+          pins: [{ holderId: "a" }, { holderId: "b" }] as TeamFileVersionWithPins["pins"],
+        })
+      )
+    ).toEqual({
+      id: "tfv_2",
+      byteLength: 42,
+      sha256: "ab".repeat(32),
+      mediaType: "application/pdf",
+      createdAt: 5,
+      uploadedBy: ME,
+      method: "person",
+      promotedFrom: "tfv_1",
+      current: true,
+      pinnedBy: 2,
+    })
+    expect(teamVersionToFilesVersion(version("tfv_1", 1)).promotedFrom).toBeUndefined()
+  })
+
+  it("sorts newest first, by id on a tie", () => {
+    const sorted = sortVersionsNewestFirst(
+      [version("tfv_1", 1), version("tfv_3", 3), version("tfv_2a", 2), version("tfv_2b", 2)].map(
+        teamVersionToFilesVersion
+      )
+    )
+    expect(sorted.map((v) => v.id)).toEqual(["tfv_3", "tfv_2b", "tfv_2a", "tfv_1"])
+  })
+})
+
+describe("teamFilesErrorCode", () => {
+  const failure = (kind: TeamFilesError["kind"], reason?: string) =>
+    new TeamFilesError("x", { status: 409, kind, ...(reason ? { reason } : {}) })
+
+  it("words each server refusal", () => {
+    expect(teamFilesErrorCode(failure("forbidden"))).toBe("team_files_forbidden")
+    expect(teamFilesErrorCode(failure("quota"))).toBe("team_files_quota")
+    expect(teamFilesErrorCode(failure("range"))).toBe("team_files_unavailable")
+    expect(teamFilesErrorCode(failure("conflict"))).toBe("team_files_conflict")
+    expect(teamFilesErrorCode(failure("conflict", "version_mismatch"))).toBe("team_files_conflict")
+  })
+
+  it("gives conflicts with their own wording their code", () => {
+    expect(teamFilesErrorCode(failure("conflict", "exists"))).toBe("team_files_path_taken")
+    expect(teamFilesErrorCode(failure("conflict", "path_occupied"))).toBe("team_files_path_taken")
+    expect(teamFilesErrorCode(failure("conflict", "folder_clash"))).toBe("team_files_folder_clash")
+    expect(teamFilesErrorCode(failure("conflict", "into_itself"))).toBe("team_files_into_itself")
+    expect(teamFilesErrorCode(failure("conflict", "pinned"))).toBe("team_files_pinned")
+  })
+
+  it("keeps a Files code and reads anything else as unavailable", () => {
+    expect(teamFilesErrorCode(new FilesBackendError("team_files_bad_name"))).toBe(
+      "team_files_bad_name"
+    )
+    expect(teamFilesErrorCode(new TypeError("network"))).toBe("team_files_unavailable")
+  })
+})
+
+describe("inFilesTerms", () => {
+  it("passes a result through", async () => {
+    await expect(inFilesTerms(async () => 7)).resolves.toBe(7)
+  })
+
+  it("turns a failure into a worded Files error that keeps the cause", async () => {
+    const cause = new TeamFilesError("x", { status: 403, kind: "forbidden" })
+    const error = await inFilesTerms(async () => {
+      throw cause
+    }).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(FilesBackendError)
+    expect((error as FilesBackendError).code).toBe("team_files_forbidden")
+    expect((error as FilesBackendError).cause).toBe(cause)
+  })
+
+  it("lets a cancel through as itself", async () => {
+    const abort = new DOMException("stop", "AbortError")
+    await expect(
+      inFilesTerms(async () => {
+        throw abort
+      })
+    ).rejects.toBe(abort)
+  })
+})
+
+describe("teamWriteHeldBack", () => {
+  it("holds changes back on a phone, in a read-only rollout and for a Viewer", () => {
+    expect(teamWriteHeldBack({ phone: true, role: "maintainer", featureState: "available" })).toBe(
+      TEAM_FILES_HELD_BACK.phone
+    )
+    expect(teamWriteHeldBack({ phone: false, role: "member", featureState: "read-only" })).toBe(
+      TEAM_FILES_HELD_BACK.readOnly
+    )
+    expect(teamWriteHeldBack({ phone: false, role: "member", featureState: "off" })).toBe(
+      TEAM_FILES_HELD_BACK.readOnly
+    )
+    expect(teamWriteHeldBack({ phone: false, role: "viewer", featureState: "available" })).toBe(
+      TEAM_FILES_HELD_BACK.viewer
+    )
+  })
+
+  it("lets members and maintainers change files, and an unknown role try (the server decides)", () => {
+    expect(
+      teamWriteHeldBack({ phone: false, role: "member", featureState: "available" })
+    ).toBeNull()
+    expect(
+      teamWriteHeldBack({ phone: false, role: "maintainer", featureState: "existing-only" })
+    ).toBeNull()
+    expect(teamWriteHeldBack({ phone: false, role: null, featureState: null })).toBeNull()
+  })
+
+  it("labels every held-back reason with a desktop remedy only for the phone (rule 7)", () => {
+    for (const [key, held] of Object.entries(TEAM_FILES_HELD_BACK)) {
+      expect(held.reason.startsWith("team-files-")).toBe(true)
+      expect(held.remedy).toBe(key === "phone" ? "desktop" : "none")
+    }
+  })
+})

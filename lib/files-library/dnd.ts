@@ -6,11 +6,16 @@
  *   they go to the Trash. Dragging a selected item drags the whole selection.
  * - A folder onto another folder re-parents it — never into itself or its own
  *   subtree, and never as a no-op onto the parent it already has.
+ * - Team files (ADR-0262 S5) stay in their workspace: team items and folders
+ *   move only onto that workspace's folders, and nothing crosses between a
+ *   team place and this library (the sidebar's folders and Trash are this
+ *   library's). "Save to team files" is the way across.
  * - Anything else does nothing.
  */
 
 import { ROOT_LIBRARY_FOLDER_ID, type LibraryFolder } from "@/lib/db/files-library-types"
 
+import { parseTeamFolderId } from "./team-section"
 import type { FilesEntry } from "./types"
 
 export type FilesDragData =
@@ -57,19 +62,29 @@ export function folderDescendants(
   return out
 }
 
+/** The team workspace a drop target belongs to, or null for this library's. */
+function targetWorkspace(target: FilesDropTarget): string | null {
+  return target.type === "folder" ? (parseTeamFolderId(target.folderId)?.workspaceId ?? null) : null
+}
+
 export function resolveFilesDrop(
   drag: FilesDragData,
   target: FilesDropTarget | null,
   context: {
-    entries: ReadonlyMap<string, Pick<FilesEntry, "folderId" | "trashedAt">>
+    entries: ReadonlyMap<string, Pick<FilesEntry, "folderId" | "trashedAt" | "team">>
     folders: readonly LibraryFolder[]
   }
 ): FilesDropOutcome {
   if (!target) return { action: "none" }
+  const workspace = targetWorkspace(target)
   if (drag.type === "items") {
     const live = drag.keys.filter((key) => {
       const entry = context.entries.get(key)
-      return entry !== undefined && entry.trashedAt === undefined
+      return (
+        entry !== undefined &&
+        entry.trashedAt === undefined &&
+        (entry.team?.workspaceId ?? null) === workspace
+      )
     })
     if (target.type === "trash") {
       return live.length > 0 ? { action: "trash-items", keys: live } : { action: "none" }
@@ -84,6 +99,15 @@ export function resolveFilesDrop(
   if (!folder) return { action: "none" }
   if (target.folderId === folder.id || folder.parentFolderId === target.folderId) {
     return { action: "none" }
+  }
+  const dragged = parseTeamFolderId(folder.id)
+  if ((dragged?.workspaceId ?? null) !== workspace) return { action: "none" }
+  if (dragged) {
+    // A team folder's subtree is every path under it, listed or not.
+    const into = parseTeamFolderId(target.folderId)!.path
+    return into === dragged.path || into.startsWith(`${dragged.path}/`)
+      ? { action: "none" }
+      : { action: "move-folder", folderId: folder.id, parentId: target.folderId }
   }
   if (
     target.folderId !== ROOT_LIBRARY_FOLDER_ID &&

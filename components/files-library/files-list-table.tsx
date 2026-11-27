@@ -32,6 +32,8 @@ export interface FilesListTableProps {
   /** Subfolders of the folder in view, drawn above the items. */
   folders: readonly LibraryFolder[]
   folderItemCounts: ReadonlyMap<string, number>
+  /** Folders made on this page that exist only here until something is put in them. */
+  pendingFolderIds?: ReadonlySet<string>
   /** How many items the view holds — what select-all selects. */
   totalInView: number
   selectedCount: number
@@ -53,6 +55,7 @@ export function FilesListTable({
   entries,
   folders,
   folderItemCounts,
+  pendingFolderIds,
   totalInView,
   selectedCount,
   isSelected,
@@ -130,6 +133,7 @@ export function FilesListTable({
               itemCount={folderItemCounts.get(folder.id) ?? 0}
               actions={actions}
               now={now}
+              pending={pendingFolderIds?.has(folder.id) === true}
             />
           ))}
           {entries.map((entry) => (

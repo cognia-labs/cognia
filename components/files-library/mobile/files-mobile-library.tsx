@@ -43,6 +43,7 @@ import { useFilesPage } from "@/hooks/files-library/use-files-page"
 import { normalizeLibraryTags } from "@/lib/db/files-library-types"
 import { serializeFilesSection } from "@/lib/files-library/deep-link"
 import type { FilesEntry } from "@/lib/files-library/types"
+import { heldBackOf } from "@/lib/files-library/ops"
 import { useFilesLibraryStore } from "@/stores/files-library"
 
 import { FilesBreadcrumb, useFilesPlaceTitle } from "../files-breadcrumb"
@@ -191,7 +192,9 @@ export function FilesMobileLibrary() {
             <Button
               variant="outline"
               className="h-10 shrink-0 text-destructive hover:text-destructive"
-              disabled={view.trashCount === 0}
+              disabled={
+                view.trashCount === 0 || heldBackOf(files.ops.capabilities.deleteForever) !== null
+              }
               onClick={() => setEmptyTrashOpen(true)}
               data-testid="files-empty-trash"
             >
@@ -201,7 +204,7 @@ export function FilesMobileLibrary() {
             <FilesNewMenu actions={actions} folders={folders} compact />
           )}
         </div>
-        {section.kind === "folder" ? (
+        {section.kind === "folder" || section.kind === "team" ? (
           <div className="flex min-h-9 items-center px-1">
             <FilesBreadcrumb folders={folders} actions={actions} />
           </div>
@@ -346,11 +349,12 @@ export function FilesMobileLibrary() {
           <SheetTitle className="sr-only">{t("sidebar.aria")}</SheetTitle>
           <SheetDescription className="sr-only">{t("mobile.placesDescription")}</SheetDescription>
           <FilesSidebar
-            folders={folders}
-            collections={collections}
-            recents={view.recents}
-            trashCount={view.trashCount}
-            actions={actions}
+            folders={files.sidebar.folders}
+            collections={files.sidebar.collections}
+            recents={files.sidebar.recents}
+            trashCount={files.sidebar.trashCount}
+            actions={files.sidebar.actions}
+            away={files.sidebar.away}
             touch
           />
         </SheetContent>

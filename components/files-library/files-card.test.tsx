@@ -13,6 +13,10 @@ jest.mock("./files-image-thumb", () => ({
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { FilesCard, type FilesCardProps } from "./files-card"
+import { __setPortForTesting } from "@/lib/modules/ports"
+
+// No team files provider: the real one would read the account (ADR-0262 S5).
+beforeEach(() => __setPortForTesting("team-files", null))
 
 function entry(overrides: Partial<FilesEntry> = {}): FilesEntry {
   return {

@@ -6,6 +6,8 @@ import { fireEvent, render, screen } from "@testing-library/react"
 jest.mock("@/lib/capacitor/haptics", () => ({ impact: jest.fn(async () => undefined) }))
 
 import { impact } from "@/lib/capacitor/haptics"
+import { FilesBackendProvider } from "@/hooks/files-library/files-backend"
+import { createLocalFilesOps } from "@/lib/files-library/ops"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { useFilesLibraryStore } from "@/stores/files-library"
 import { FilesMobileBulkBar, type FilesMobileBulkBarProps } from "./files-mobile-bulk-bar"
@@ -127,4 +129,65 @@ it("turns Select all into Clear when the whole view is selected", () => {
   expect(button).toHaveTextContent("Clear")
   fireEvent.click(button)
   expect(props.onClear).toHaveBeenCalled()
+})
+
+describe("reading team files on a phone (ADR-0262 S5)", () => {
+  const held = (reason: string, remedy: "none" | "desktop" = "none") => ({ reason, remedy })
+  function team(trash = false) {
+    const backend = {
+      source: { entries: [], imagesTruncated: false, loadMoreImages: () => {}, folders: [] },
+      ops: {
+        ...createLocalFilesOps(),
+        mode: "team" as const,
+        capabilities: {
+          createDocuments: held("team-files-documents"),
+          share: held("team-files-share"),
+          open: "preview" as const,
+          workspaceFiles: true as const,
+          organize: held("team-files-organize"),
+          write: held("team-files-phone", "desktop"),
+          deleteForever: held("team-files-phone", "desktop"),
+        },
+      },
+    }
+    const props: FilesMobileBulkBarProps = {
+      selected: [entry("team:ws_a:e1")],
+      visibleCount: 3,
+      folders: [],
+      trash,
+      actions: {
+        setFavorite: jest.fn(async () => {}),
+        exportZip: jest.fn(async () => {}),
+        trash: jest.fn(async () => {}),
+        restore: jest.fn(async () => {}),
+      },
+      confirmPartialExport: jest.fn(async () => true),
+      onSelectAll: jest.fn(),
+      onClear: jest.fn(),
+      onDone: jest.fn(),
+    }
+    render(
+      <FilesBackendProvider backend={backend}>
+        <FilesMobileBulkBar {...props} />
+      </FilesBackendProvider>
+    )
+  }
+
+  it("downloads only: changes say to use the desktop, favorites say why not", () => {
+    team()
+    for (const id of ["files-mobile-bulk-move", "files-mobile-bulk-trash"]) {
+      expect(screen.getByTestId(id)).toBeDisabled()
+      expect(screen.getByTestId(id)).toHaveTextContent("On the desktop")
+    }
+    expect(screen.getByTestId("files-mobile-bulk-favorite")).toHaveTextContent(
+      "Not for team files yet"
+    )
+    expect(screen.getByTestId("files-mobile-bulk-export")).not.toBeDisabled()
+  })
+
+  it("restores and deletes only from the desktop in the Trash", () => {
+    team(true)
+    expect(screen.getByTestId("files-mobile-bulk-restore")).toBeDisabled()
+    expect(screen.getByTestId("files-mobile-bulk-delete-forever")).toBeDisabled()
+  })
 })

@@ -23,6 +23,7 @@ import { useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
+  CloudUploadIcon,
   DownloadIcon,
   ExternalLinkIcon,
   FileIcon,
@@ -42,6 +43,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/u
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
+import { usePort } from "@/hooks/modules/use-port"
 import { useConversationFileSpace } from "@/hooks/filespace/use-conversation-filespace"
 import { useLiveFileShare } from "@/hooks/filespace/use-live-file-share"
 import { getSessionAsset } from "@/lib/db/session-assets"
@@ -71,6 +73,7 @@ import type {
   FileSpaceMountStatusReason,
   FileSpacePath,
 } from "@/types/filespace"
+import { SAVE_SOURCE_FAILURE, type SaveToTeamFilesSource } from "@/types/modules/ports/team-files"
 
 export interface ConversationFilesPanelProps {
   sessionId: string | null
@@ -98,6 +101,8 @@ export function ConversationFilesPanel({ sessionId }: ConversationFilesPanelProp
   const [highlight, setHighlight] = useState<FileSpacePath | null>(null)
   const [shareRequest, setShareRequest] = useState<ShareRequest | null>(null)
   const [liveRequest, setLiveRequest] = useState<LiveShareRequest | null>(null)
+  const [saveSource, setSaveSource] = useState<SaveToTeamFilesSource | null>(null)
+  const teamFiles = usePort("team-files")
   const listRef = useRef<HTMLDivElement>(null)
   // A shared conversation's members are a possible audience for a live share.
   const sharedScope =
@@ -214,6 +219,22 @@ export function ConversationFilesPanel({ sessionId }: ConversationFilesPanelProp
     ? (paths: FileSpacePath[]) =>
         setLiveRequest((previous) => ({ seq: (previous?.seq ?? 0) + 1, paths }))
     : undefined
+  // "Save to team files" (ADR-0262 S5): the upload's bytes, read when the save runs.
+  const saveHeldBack = teamFiles ? teamFiles.saveHeldBack() : null
+  const saveToTeam = teamFiles
+    ? (entry: FileSpaceDexieEntry) =>
+        setSaveSource({
+          name: entry.path.slice(entry.path.lastIndexOf("/") + 1),
+          byteSize: entry.size,
+          read: async () => {
+            const source = await getSessionAsset(sessionId, entry.sourceId)
+            if (!source) {
+              throw new Error(t("toast.downloadUnavailable"), { cause: SAVE_SOURCE_FAILURE })
+            }
+            return source.blob
+          },
+        })
+    : undefined
   const download = (entry: FileSpaceDexieEntry) => {
     void getSessionAsset(sessionId, entry.sourceId)
       .then((source) => {
@@ -307,6 +328,18 @@ export function ConversationFilesPanel({ sessionId }: ConversationFilesPanelProp
                 entry.sourceAvailable && shareLive ? () => shareLive([entry.path]) : undefined
               }
               onCopyLink={() => copyLink(entry.path)}
+              {...(saveToTeam
+                ? {
+                    saveToTeam: {
+                      onSave: entry.sourceAvailable ? () => saveToTeam(entry) : undefined,
+                      heldBack: saveHeldBack
+                        ? saveHeldBack.remedy === "desktop"
+                          ? t("teamFiles.saveOnDesktop")
+                          : t("teamFiles.saveUnavailable")
+                        : undefined,
+                    },
+                  }
+                : {})}
             />
           ))}
         </Section>
@@ -370,6 +403,16 @@ export function ConversationFilesPanel({ sessionId }: ConversationFilesPanelProp
             initialSelection: shareRequest.initialSelection,
             required: true,
           }}
+        />
+      ) : null}
+
+      {teamFiles ? (
+        <teamFiles.SaveDialog
+          open={saveSource !== null}
+          onOpenChange={(next) => {
+            if (!next) setSaveSource(null)
+          }}
+          source={saveSource}
         />
       ) : null}
     </div>
@@ -518,6 +561,7 @@ function EntryRow({
   onShare,
   onShareLive,
   onCopyLink,
+  saveToTeam,
 }: {
   entry: FileSpaceDexieEntry
   icon: React.ReactNode
@@ -528,6 +572,8 @@ function EntryRow({
   /** Absent where the host does not offer live sharing for this row. */
   onShareLive?: () => void
   onCopyLink: () => void
+  /** "Save to team files" (ADR-0262 S5); absent without the team files module. */
+  saveToTeam?: { onSave?: () => void; heldBack?: string }
 }) {
   const t = useTranslations("filespace")
   const displayName = entry.path.slice(entry.path.lastIndexOf("/") + 1)
@@ -552,11 +598,33 @@ function EntryRow({
       </div>
       <div className="flex shrink-0 items-center">
         {primaryAction}
+        {saveToTeam ? <SaveToTeamButton {...saveToTeam} /> : null}
         <ShareButton onShare={onShare} />
         {onShareLive ? <ShareLiveButton onShareLive={onShareLive} /> : null}
         <CopyLinkButton onCopy={onCopyLink} />
       </div>
     </li>
+  )
+}
+
+/** Save the row to team files; disabled when unreadable or held back here (a phone). */
+function SaveToTeamButton({ onSave, heldBack }: { onSave?: () => void; heldBack?: string }) {
+  const t = useTranslations("filespace")
+  const label = heldBack ?? t("teamFiles.save")
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon"
+      className="size-7"
+      disabled={!onSave || heldBack !== undefined}
+      aria-label={t("teamFiles.save")}
+      title={label}
+      onClick={onSave}
+      data-testid="filespace-save-to-team"
+    >
+      <CloudUploadIcon className="size-3.5" />
+    </Button>
   )
 }
 

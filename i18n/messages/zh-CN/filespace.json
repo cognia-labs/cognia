@@ -83,5 +83,10 @@
       "sessionChanged": "文件打开前你已切换到其他对话。"
     },
     "shareUnavailable": "无法加载此会话以进行分享。"
+  },
+  "teamFiles": {
+    "save": "保存到团队文件",
+    "saveOnDesktop": "请在桌面端保存到团队文件",
+    "saveUnavailable": "此处无法保存到团队文件"
   }
 }

@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -16,6 +17,11 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { useFilesOps } from "@/hooks/files-library/files-backend"
 import { ROOT_LIBRARY_FOLDER_ID } from "@/lib/db/files-library-types"
+import {
+  parseTeamFolderId,
+  rebaseTeamSection,
+  teamParentPath,
+} from "@/lib/files-library/team-section"
 import { useFilesLibraryStore } from "@/stores/files-library"
 
 /** The `files.errors.*` key for a folder write's refusal. */
@@ -28,6 +34,10 @@ export function folderErrorKey(error: unknown, has: (key: string) => boolean): s
 /**
  * Create a folder (at the top level or inside another), or rename one, in
  * the library the page manages (this device's, or a paired host's).
+ *
+ * In a team files place (ADR-0262 S5) a new folder exists only on this page
+ * until something is put in it, and the dialog says so. Renaming the team
+ * folder in view keeps the view on it at its new path.
  */
 export function FilesFolderDialog() {
   const t = useTranslations("files")
@@ -54,6 +64,14 @@ export function FilesFolderDialog() {
         if (dialog.parentId !== ROOT_LIBRARY_FOLDER_ID) setFolderExpanded(dialog.parentId, true)
       } else {
         await ops.renameFolder(dialog.folderId, name)
+        const team = parseTeamFolderId(dialog.folderId)
+        if (team) {
+          const parent = teamParentPath(team.path)
+          const to = parent ? `${parent}/${name.trim()}` : name.trim()
+          const store = useFilesLibraryStore.getState()
+          const next = rebaseTeamSection(store.section, team.workspaceId, team.path, to)
+          if (next) store.setSection(next)
+        }
       }
       close()
       setDraft(null)
@@ -80,6 +98,11 @@ export function FilesFolderDialog() {
                 ? t("folderDialog.renameTitle")
                 : t("folderDialog.createTitle")}
             </DialogTitle>
+            {dialog?.mode === "create" && parseTeamFolderId(dialog.parentId) ? (
+              <DialogDescription data-testid="files-folder-team-hint">
+                {t("team.newFolderHint")}
+              </DialogDescription>
+            ) : null}
           </DialogHeader>
           <div className="flex flex-col gap-2">
             <Label htmlFor="files-folder-name">{t("folderDialog.nameLabel")}</Label>

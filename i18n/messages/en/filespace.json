@@ -83,5 +83,10 @@
       "sessionChanged": "You switched conversations before the file could open."
     },
     "shareUnavailable": "This conversation could not be loaded for sharing."
+  },
+  "teamFiles": {
+    "save": "Save to team files",
+    "saveOnDesktop": "Save to team files on the desktop",
+    "saveUnavailable": "Saving to team files is not available here"
   }
 }

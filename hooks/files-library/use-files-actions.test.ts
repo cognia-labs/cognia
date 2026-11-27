@@ -953,3 +953,119 @@ it("names untitled entries by kind", () => {
   expect(displayTitle({ title: "", kind: "image" }, t)).toBe("t:untitled.image")
   expect(displayTitle({ title: "x", kind: "image" }, t)).toBe("x")
 })
+
+describe("in a team files place (ADR-0262 S5)", () => {
+  const GIB = 1024 * 1024 * 1024
+
+  function teamOps(over: Partial<FilesOps> = {}): FilesOps {
+    return {
+      ...createLocalFilesOps(),
+      mode: "team",
+      capabilities: {
+        ...createLocalFilesOps().capabilities,
+        open: "preview",
+        maxTransferBytes: 2 * GIB,
+      },
+      touch: jest.fn(async () => {}),
+      payloadFor: jest.fn(async (_entry, options) => {
+        options?.onProgress?.({ loadedBytes: 1, totalBytes: 1 })
+        return { blob: new Blob(["x"]), filename: "plan.pdf" }
+      }),
+      upload: jest.fn(async () => {}),
+      moveFolder: jest.fn(async () => {}),
+      ...over,
+    }
+  }
+  const teamHook = (ops: FilesOps) => renderHook(() => useFilesActions(ops)).result.current
+  const teamFile = () =>
+    entry({ key: "team:ws_a:e1", kind: "upload", sourceId: "e1", title: "plan.pdf", byteSize: 10 })
+
+  beforeEach(() => useFilesTransferStore.getState().reset())
+
+  it("downloads a team file as a team-download task with progress", async () => {
+    const ops = teamOps()
+    await teamHook(ops).download(teamFile())
+    expect(ops.payloadFor).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "team:ws_a:e1" }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+    expect(downloadBlob).toHaveBeenCalledWith(expect.any(Blob), "plan.pdf")
+    expect(useFilesTransferStore.getState().tasks[0]).toMatchObject({
+      kind: "team-download",
+      name: "plan.pdf",
+      status: "completed",
+      loadedBytes: 1,
+    })
+  })
+
+  it("fails the task with the reason, and a retry runs it again", async () => {
+    let fail = true
+    const ops = teamOps({
+      payloadFor: jest.fn(async () => {
+        if (fail) throw new Error("network down")
+        return { blob: new Blob(["x"]), filename: "plan.pdf" }
+      }),
+    })
+    await teamHook(ops).download(teamFile())
+    const task = useFilesTransferStore.getState().tasks[0]!
+    expect(task.status).toBe("failed")
+    fail = false
+    await act(() => useFilesTransferStore.getState().retryTask(task.id))
+    expect(useFilesTransferStore.getState().tasks[0]).toMatchObject({
+      id: task.id,
+      status: "completed",
+    })
+  })
+
+  it("ends as cancelled when the task is cancelled", async () => {
+    const ops = teamOps({
+      payloadFor: jest.fn(
+        (_entry, options) =>
+          new Promise((_resolve, reject) => {
+            options?.signal?.addEventListener("abort", () =>
+              reject(new DOMException("stop", "AbortError"))
+            )
+          })
+      ),
+    })
+    const running = teamHook(ops).download(teamFile())
+    await Promise.resolve()
+    useFilesTransferStore.getState().cancelTask(useFilesTransferStore.getState().tasks[0]!.id)
+    await running
+    expect(useFilesTransferStore.getState().tasks[0]!.status).toBe("cancelled")
+    expect(downloadBlob).not.toHaveBeenCalled()
+  })
+
+  it("points a file above the page's ceiling at the command line", async () => {
+    const ops = teamOps()
+    await teamHook(ops).download(entry({ ...teamFile(), byteSize: 3 * GIB }))
+    expect(ops.payloadFor).not.toHaveBeenCalled()
+    expect(error).toHaveBeenCalledWith(
+      "Files over 2 GiB download with the command line: cognia-agent files download."
+    )
+  })
+
+  it("uploads into a team folder as team-upload tasks", async () => {
+    const ops = teamOps()
+    await teamHook(ops).upload([new File(["x"], "a.txt")], "team-folder:ws_a:Docs")
+    expect(ops.upload).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "a.txt" }),
+      expect.objectContaining({ folderId: "team-folder:ws_a:Docs" })
+    )
+    expect(useFilesTransferStore.getState().tasks[0]).toMatchObject({ kind: "team-upload" })
+  })
+
+  it("follows the place in view when its team folder moves", async () => {
+    useFilesLibraryStore.setState({
+      section: { kind: "team", workspaceId: "ws_a", path: "Docs/Sub" },
+    })
+    const ops = teamOps()
+    await teamHook(ops).moveFolder("team-folder:ws_a:Docs", "team-folder:ws_a:Archive")
+    expect(ops.moveFolder).toHaveBeenCalledWith("team-folder:ws_a:Docs", "team-folder:ws_a:Archive")
+    expect(useFilesLibraryStore.getState().section).toEqual({
+      kind: "team",
+      workspaceId: "ws_a",
+      path: "Archive/Docs/Sub",
+    })
+  })
+})

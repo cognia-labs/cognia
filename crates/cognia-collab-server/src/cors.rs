@@ -102,6 +102,10 @@ pub fn cors_layer(origins: &[HeaderValue]) -> Option<CorsLayer> {
                 header::HeaderName::from_static("x-cognia-collab-protocol"),
                 header::HeaderName::from_static("x-cognia-run-token"),
                 header::HeaderName::from_static("x-cognia-attachment-ticket"),
+                // Team files (ADR-0262): each upload part states its digest,
+                // and a broken download resumes from a byte offset.
+                header::HeaderName::from_static("x-cognia-sha256"),
+                header::RANGE,
             ])
             .expose_headers([
                 header::ETAG,
@@ -109,6 +113,12 @@ pub fn cors_layer(origins: &[HeaderValue]) -> Option<CorsLayer> {
                 // The org file-sharing policy revision an export authorization
                 // was decided under (ADR-0222).
                 header::HeaderName::from_static("x-cognia-file-policy-revision"),
+                // A team file's content response: where a resumed range starts,
+                // and the version, digest and length the bytes must match.
+                header::CONTENT_RANGE,
+                header::HeaderName::from_static("x-cognia-sha256"),
+                header::HeaderName::from_static("x-cognia-byte-length"),
+                header::HeaderName::from_static("x-cognia-version-id"),
             ])
             .max_age(Duration::from_secs(600)),
     )
@@ -154,5 +164,83 @@ mod tests {
         assert!(cors_layer(&[]).is_none());
         let (accepted, _) = parse_allowed_origins(Some("https://app.example.com"));
         assert!(cors_layer(&accepted).is_some());
+    }
+
+    /// A browser's Files page uploads team file parts with their digest and
+    /// resumes downloads by range, then reads where the range starts and what
+    /// the bytes must match (ADR-0262 S5).
+    #[tokio::test]
+    async fn team_file_transfers_pass_the_preflight_and_expose_their_headers() {
+        use axum::{body::Body, http::Request, routing::get, Router};
+        use tower::ServiceExt;
+
+        let (accepted, _) = parse_allowed_origins(Some("https://app.example.com"));
+        let app = Router::new()
+            .route(
+                "/content",
+                get(|| async {
+                    (
+                        [
+                            (header::CONTENT_RANGE, "bytes 4-9/10"),
+                            (header::HeaderName::from_static("x-cognia-sha256"), "ab"),
+                        ],
+                        "bytes",
+                    )
+                })
+                .put(|| async { "ok" }),
+            )
+            .layer(cors_layer(&accepted).unwrap());
+
+        let preflight = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::OPTIONS)
+                    .uri("/content")
+                    .header(header::ORIGIN, "https://app.example.com")
+                    .header(header::ACCESS_CONTROL_REQUEST_METHOD, "PUT")
+                    .header(
+                        header::ACCESS_CONTROL_REQUEST_HEADERS,
+                        "authorization,content-type,x-cognia-sha256,range",
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let allowed = preflight
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_HEADERS)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        for name in ["authorization", "content-type", "x-cognia-sha256", "range"] {
+            assert!(allowed.contains(name), "{name} is not allowed: {allowed}");
+        }
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/content")
+                    .header(header::ORIGIN, "https://app.example.com")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let exposed = response
+            .headers()
+            .get(header::ACCESS_CONTROL_EXPOSE_HEADERS)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        for name in [
+            "content-range",
+            "x-cognia-sha256",
+            "x-cognia-byte-length",
+            "x-cognia-version-id",
+        ] {
+            assert!(exposed.contains(name), "{name} is not exposed: {exposed}");
+        }
     }
 }

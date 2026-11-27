@@ -1,0 +1,302 @@
+import { FilesBackendError, type FilesCapabilities } from "@/lib/files-library/ops"
+import { teamFolderId } from "@/lib/files-library/team-section"
+
+import { TeamFilesClient } from "./client"
+import { TEAM_FILES_HELD_BACK, teamFileToFilesEntry } from "./files-entries"
+import { createTeamFilesOps, type TeamPendingFolders } from "./files-ops"
+import { FakeTeamFilesServer } from "./testing/fake-team-files-server"
+
+const ORG = "org_acme00000000000000000"
+const WS = "ws_design"
+
+const bytesOf = (text: string) => new TextEncoder().encode(text)
+
+const CAPABILITIES: FilesCapabilities = {
+  createDocuments: TEAM_FILES_HELD_BACK.createDocuments,
+  share: TEAM_FILES_HELD_BACK.share,
+  open: "preview",
+  workspaceFiles: TEAM_FILES_HELD_BACK.organize,
+  organize: TEAM_FILES_HELD_BACK.organize,
+  duplicate: TEAM_FILES_HELD_BACK.duplicate,
+  useInChat: TEAM_FILES_HELD_BACK.useInChat,
+}
+
+function pendingSet(): TeamPendingFolders & { ids: Set<string> } {
+  const ids = new Set<string>()
+  return {
+    ids,
+    has: (id) => ids.has(id),
+    add: (id) => void ids.add(id),
+    remove: (id) => void ids.delete(id),
+    settle: (path) => {
+      for (const id of [...ids]) {
+        const folder = decodeURIComponent(id.slice(id.lastIndexOf(":") + 1))
+        if (path === folder || path.startsWith(`${folder}/`)) ids.delete(id)
+      }
+    },
+  }
+}
+
+function setup(capabilities: Partial<FilesCapabilities> = {}, withClient = true) {
+  const server = new FakeTeamFilesServer({ orgId: ORG, workspaces: [{ id: WS, name: "Design" }] })
+  const client = new TeamFilesClient({ transport: server.personTransport(), orgId: ORG })
+  const pending = pendingSet()
+  const onChanged = jest.fn()
+  const ops = createTeamFilesOps({
+    client: withClient ? client : null,
+    workspaceId: WS,
+    capabilities: { ...CAPABILITIES, ...capabilities },
+    pending,
+    onChanged,
+  })
+  const card = (path: string) =>
+    teamFileToFilesEntry(server.live(WS, path)!, { userId: server.userId })
+  return { server, client, pending, onChanged, ops, card }
+}
+
+const codeOf = async (promise: Promise<unknown>) => {
+  const error = await promise.catch((caught: unknown) => caught)
+  expect(error).toBeInstanceOf(FilesBackendError)
+  return (error as FilesBackendError).code
+}
+
+describe("createTeamFilesOps", () => {
+  it("is the team mode with the capabilities it was given", () => {
+    const { ops } = setup()
+    expect(ops.mode).toBe("team")
+    expect(ops.capabilities.open).toBe("preview")
+  })
+
+  describe("upload", () => {
+    it("puts a new file in the folder, reporting progress, and settles pending folders on its way", async () => {
+      const { server, ops, pending, onChanged } = setup()
+      const folderId = teamFolderId(WS, "New")
+      pending.add(folderId)
+      const progress: number[] = []
+      await ops.upload(new File(["hello"], "a.txt", { type: "text/plain" }), {
+        folderId,
+        onProgress: ({ uploadedBytes }) => progress.push(uploadedBytes),
+      })
+      expect(new TextDecoder().decode(server.read(WS, "New/a.txt")!)).toBe("hello")
+      expect(progress[0]).toBe(0)
+      expect(progress.at(-1)).toBe(5)
+      expect(pending.ids.has(folderId)).toBe(false)
+      expect(onChanged).toHaveBeenCalled()
+    })
+
+    it("builds a new version on what is there", async () => {
+      const { server, ops } = setup()
+      const first = server.seed(WS, "a.txt", bytesOf("one"))
+      await ops.upload(new File(["two"], "a.txt"), { folderId: teamFolderId(WS, "") })
+      const live = server.live(WS, "a.txt")!
+      expect(live.id).toBe(first.id)
+      expect(live.currentVersion.id).not.toBe(first.currentVersion.id)
+      expect(new TextDecoder().decode(server.read(WS, "a.txt")!)).toBe("two")
+    })
+
+    it("refuses a folder of another workspace and a name that is not one segment", async () => {
+      const { ops } = setup()
+      expect(
+        await codeOf(
+          ops.upload(new File(["x"], "a.txt"), { folderId: teamFolderId("ws_other", "") })
+        )
+      ).toBe("team_files_other_workspace")
+      expect(
+        await codeOf(ops.upload(new File(["x"], "a\\b.txt"), { folderId: teamFolderId(WS, "") }))
+      ).toBe("team_files_bad_name")
+    })
+
+    it("is refused where changes are held back, before any request", async () => {
+      const { ops, server } = setup({ write: TEAM_FILES_HELD_BACK.viewer })
+      expect(await codeOf(ops.upload(new File(["x"], "a.txt"), {}))).toBe("team_files_held_back")
+      expect(server.requests).toEqual([])
+    })
+  })
+
+  it("refuses every call while there is no session", async () => {
+    const { ops } = setup({}, false)
+    expect(await codeOf(ops.upload(new File(["x"], "a.txt"), {}))).toBe("team_files_signed_out")
+  })
+
+  describe("rename, move and trash", () => {
+    it("renames in place, naming the revision it read", async () => {
+      const { server, ops, card, onChanged } = setup()
+      server.seed(WS, "Docs/a.txt", bytesOf("a"))
+      await ops.rename(card("Docs/a.txt"), "b.txt")
+      expect(server.live(WS, "Docs/b.txt")).not.toBeNull()
+      expect(server.live(WS, "Docs/a.txt")).toBeNull()
+      expect(onChanged).toHaveBeenCalledTimes(1)
+    })
+
+    it("reports a change made elsewhere as a conflict instead of overwriting it", async () => {
+      const { server, ops, card } = setup()
+      server.seed(WS, "a.txt", bytesOf("a"))
+      const stale = card("a.txt")
+      server.seed(WS, "a.txt", bytesOf("changed"))
+      expect(await codeOf(ops.rename(stale, "b.txt"))).toBe("team_files_conflict")
+    })
+
+    it("words a taken path", async () => {
+      const { server, ops, card } = setup()
+      server.seed(WS, "a.txt", bytesOf("a"))
+      server.seed(WS, "b.txt", bytesOf("b"))
+      expect(await codeOf(ops.rename(card("a.txt"), "B.txt"))).toBe("team_files_path_taken")
+    })
+
+    it("moves files into a folder under their own names", async () => {
+      const { server, ops, card } = setup()
+      server.seed(WS, "a.txt", bytesOf("a"))
+      server.seed(WS, "b.txt", bytesOf("b"))
+      await ops.moveToFolder([card("a.txt"), card("b.txt")], teamFolderId(WS, "Archive"))
+      expect(server.live(WS, "Archive/a.txt")).not.toBeNull()
+      expect(server.live(WS, "Archive/b.txt")).not.toBeNull()
+    })
+
+    it("trashes, restores and purges", async () => {
+      const { server, client, ops, card } = setup()
+      const seeded = server.seed(WS, "a.txt", bytesOf("a"))
+      await ops.trash([card("a.txt")])
+      expect(server.live(WS, "a.txt")).toBeNull()
+      const trashed = teamFileToFilesEntry(await client.entry(WS, seeded.id), {
+        userId: server.userId,
+      })
+      expect(trashed.trashedAt).toBeDefined()
+      await ops.restore([trashed])
+      expect(server.live(WS, "a.txt")).not.toBeNull()
+      await expect(ops.purge([card("a.txt")])).resolves.toEqual({ retired: 0 })
+      expect(server.entries.has(seeded.id)).toBe(false)
+    })
+
+    it("holds purge back for anyone but a Maintainer", async () => {
+      const { server, ops, card } = setup({ deleteForever: TEAM_FILES_HELD_BACK.maintainer })
+      server.seed(WS, "a.txt", bytesOf("a"))
+      expect(await codeOf(ops.purge([card("a.txt")]))).toBe("team_files_held_back")
+    })
+
+    it("refuses an item that is not a team file", async () => {
+      const { ops, server, card } = setup()
+      server.seed(WS, "a.txt", bytesOf("a"))
+      const { team: _team, ...local } = card("a.txt")
+      expect(await codeOf(ops.rename(local, "b.txt"))).toBe("team_files_not_team")
+    })
+  })
+
+  it("holds back what the first version does not offer (rule 7)", async () => {
+    const { ops, server, card } = setup()
+    server.seed(WS, "a.txt", bytesOf("a"))
+    const entry = card("a.txt")
+    for (const call of [
+      ops.setFavorite([entry], true),
+      ops.setTags([entry], ["x"]),
+      ops.saveCollection({ name: "x", query: {} as never }),
+      ops.deleteCollection("c"),
+      ops.setFolderStyle(teamFolderId(WS, "a"), { color: null }),
+      ops.duplicate(entry, {} as never),
+      ops.useInChat(entry, "t"),
+    ]) {
+      expect(await codeOf(call)).toBe("team_files_held_back")
+    }
+    await expect(ops.artifactFor(entry)).resolves.toBeNull()
+    await expect(ops.touch(entry)).resolves.toBeUndefined()
+  })
+
+  describe("folders", () => {
+    it("keeps a new folder on the page until a file lands in it", async () => {
+      const { ops, pending, server } = setup()
+      const id = await ops.createFolder("Plans", teamFolderId(WS, ""))
+      expect(id).toBe(teamFolderId(WS, "Plans"))
+      expect(pending.ids.has(id)).toBe(true)
+      expect(server.requests).toEqual([])
+
+      await ops.renameFolder(id, "Roadmap")
+      expect(pending.ids.has(teamFolderId(WS, "Roadmap"))).toBe(true)
+      await ops.moveFolder(teamFolderId(WS, "Roadmap"), teamFolderId(WS, "Q1"))
+      expect(pending.ids.has(teamFolderId(WS, "Q1/Roadmap"))).toBe(true)
+      await ops.deleteFolder(teamFolderId(WS, "Q1/Roadmap"), "trash-contents" as never)
+      expect(pending.ids.size).toBe(0)
+      expect(server.requests).toEqual([])
+    })
+
+    it("renames, moves and trashes a folder that holds files on the server", async () => {
+      const { ops, server } = setup()
+      server.seed(WS, "Docs/a.txt", bytesOf("a"))
+      await ops.renameFolder(teamFolderId(WS, "Docs"), "Papers")
+      expect(server.live(WS, "Papers/a.txt")).not.toBeNull()
+      await ops.moveFolder(teamFolderId(WS, "Papers"), teamFolderId(WS, "Old"))
+      expect(server.live(WS, "Old/Papers/a.txt")).not.toBeNull()
+      // Moving into its own parent changes nothing.
+      const before = server.requests.length
+      await ops.moveFolder(teamFolderId(WS, "Old/Papers"), teamFolderId(WS, "Old"))
+      expect(server.requests.length).toBe(before)
+      await ops.deleteFolder(teamFolderId(WS, "Old/Papers"), "trash-contents" as never)
+      expect(server.live(WS, "Old/Papers/a.txt")).toBeNull()
+    })
+
+    it("refuses a folder name with a slash", async () => {
+      const { ops } = setup()
+      expect(await codeOf(ops.createFolder("a/b", teamFolderId(WS, "")))).toBe(
+        "team_files_bad_name"
+      )
+    })
+  })
+
+  describe("bytes and versions", () => {
+    it("downloads the current version, verified, under the file's name", async () => {
+      const { ops, server, card } = setup()
+      server.seed(WS, "Docs/a.txt", bytesOf("hello"), "text/plain")
+      const progress: number[] = []
+      const payload = await ops.payloadFor(card("Docs/a.txt"), {
+        onProgress: ({ loadedBytes }) => progress.push(loadedBytes),
+      })
+      expect(payload!.filename).toBe("a.txt")
+      expect(payload!.blob.type).toBe("text/plain")
+      expect(await payload!.blob.text()).toBe("hello")
+      expect(progress.at(-1)).toBe(5)
+    })
+
+    it("words a digest mismatch as an integrity failure", async () => {
+      const { ops, server, card } = setup()
+      server.seed(WS, "a.txt", bytesOf("hello"))
+      const entry = card("a.txt")
+      server.blobs.set(entry.team!.version.id, bytesOf("HELLO"))
+      expect(await codeOf(ops.payloadFor(entry))).toBe("team_files_integrity")
+    })
+
+    it("lists versions newest first, downloads an older one and promotes it", async () => {
+      const { ops, server, card, onChanged } = setup()
+      server.seed(WS, "a.txt", bytesOf("one"))
+      server.seed(WS, "a.txt", bytesOf("two"))
+      const entry = card("a.txt")
+      const versions = await ops.listVersions!(entry)
+      expect(versions).toHaveLength(2)
+      expect(versions[0]!.current).toBe(true)
+      const older = versions[1]!
+      expect(await (await ops.downloadVersion!(entry, older)).blob.text()).toBe("one")
+
+      await ops.promoteVersion!(entry, older)
+      expect(new TextDecoder().decode(server.read(WS, "a.txt")!)).toBe("one")
+      const after = await ops.listVersions!(card("a.txt"))
+      expect(after).toHaveLength(3)
+      expect(after[0]!.promotedFrom).toBe(older.id)
+      expect(onChanged).toHaveBeenCalled()
+    })
+
+    it("reports a promote over a version it did not read as a conflict", async () => {
+      const { ops, server, card } = setup()
+      server.seed(WS, "a.txt", bytesOf("one"))
+      server.seed(WS, "a.txt", bytesOf("two"))
+      const stale = card("a.txt")
+      const [, older] = await ops.listVersions!(stale)
+      server.seed(WS, "a.txt", bytesOf("three"))
+      expect(await codeOf(ops.promoteVersion!(stale, older!))).toBe("team_files_conflict")
+    })
+
+    it("holds promote back where changes are held back", async () => {
+      const { ops, server, card } = setup({ write: TEAM_FILES_HELD_BACK.phone })
+      server.seed(WS, "a.txt", bytesOf("one"))
+      const entry = card("a.txt")
+      const [version] = await ops.listVersions!(entry)
+      expect(await codeOf(ops.promoteVersion!(entry, version!))).toBe("team_files_held_back")
+    })
+  })
+})

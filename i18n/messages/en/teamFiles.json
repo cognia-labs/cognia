@@ -1,0 +1,48 @@
+{
+  "picker": {
+    "badName": "That name cannot be used.",
+    "breadcrumbAria": "Folder path",
+    "create": "Create",
+    "empty": "No folders here.",
+    "failed": "Could not load folders.",
+    "loading": "Loading folders…",
+    "newBadge": "New",
+    "newFolder": "New folder",
+    "newFolderHint": "A new folder is kept once you save a file into it.",
+    "newFolderName": "Folder name",
+    "retry": "Retry"
+  },
+  "places": {
+    "failed": "Could not load team files.",
+    "label": "Team files",
+    "loading": "Loading team files",
+    "none": "No workspace has team files on.",
+    "readOnly": "Read-only",
+    "retry": "Retry",
+    "signIn": "Sign in",
+    "signedOut": "Sign in to your organization’s account to see team files.",
+    "trash": "Trash"
+  },
+  "save": {
+    "back": "Back",
+    "cancel": "Cancel",
+    "confirm": "Save",
+    "conflictDescription": "Save it as a new version of that file, or keep both under a numbered name.",
+    "conflictTitle": "{name} is already there",
+    "description": "Choose a workspace and folder for {name}.",
+    "failed": "Could not save {name}: {reason}",
+    "folder": "Folder",
+    "heldBackPhone": "Team files are read-only on a phone. Save from the desktop app.",
+    "keepBoth": "Keep both",
+    "name": "File name",
+    "newVersion": "Save as new version",
+    "noWorkspace": "You cannot save to any workspace: team files are read-only or you are a Viewer.",
+    "open": "Show",
+    "retry": "Retry",
+    "saved": "Saved {name} to {workspace}",
+    "savedVersion": "Saved {name} to {workspace} as a new version",
+    "saving": "Saving {name} to {workspace}…",
+    "title": "Save to team files",
+    "workspace": "Workspace"
+  }
+}

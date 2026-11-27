@@ -4,7 +4,9 @@
  * What an empty Files view says (ADR-0223). A search or filter that hid
  * everything offers to clear it; the Trash, a lens and each kind of place
  * explain what would appear there. The Workspace files group says what lands
- * in it, or, where this device lists none, that the desktop app does.
+ * in it, or, where this device lists none, that the desktop app does. A team
+ * files folder (ADR-0262 S5) has its own copy: the folder, each server view,
+ * and the workspace's Trash.
  */
 
 import { useTranslations } from "next-intl"
@@ -13,6 +15,7 @@ import {
   BookmarkIcon,
   BotIcon,
   ClockIcon,
+  CloudIcon,
   FolderOpenIcon,
   HardDriveIcon,
   SearchXIcon,
@@ -50,6 +53,11 @@ export type FilesEmptyCopy =
   | "workspace"
   | "workspaceHeldBack"
   | "all"
+  | "team"
+  | "teamTrash"
+  | "teamMine"
+  | "teamAi"
+  | "teamShared"
 
 const ICONS: Record<FilesEmptyCopy, LucideIcon> = {
   search: SearchXIcon,
@@ -66,7 +74,18 @@ const ICONS: Record<FilesEmptyCopy, LucideIcon> = {
   workspace: HardDriveIcon,
   workspaceHeldBack: HardDriveIcon,
   all: FolderOpenIcon,
+  team: CloudIcon,
+  teamTrash: Trash2Icon,
+  teamMine: UserIcon,
+  teamAi: BotIcon,
+  teamShared: Users2Icon,
 }
+
+const TEAM_LENS_COPY = {
+  mine: "teamMine",
+  ai: "teamAi",
+  shared: "teamShared",
+} as const satisfies Partial<Record<FilesLens, FilesEmptyCopy>>
 
 /**
  * Which copy an empty view gets: failed search first, filters next, then the
@@ -82,6 +101,10 @@ export function filesEmptyCopy(
   if (filtered && searchFailed) return "searchFailed"
   if (filtered) return "search"
   if (section.kind === "trash") return "trash"
+  if (section.kind === "team") {
+    if (section.trash === true) return "teamTrash"
+    return lens in TEAM_LENS_COPY ? TEAM_LENS_COPY[lens as keyof typeof TEAM_LENS_COPY] : "team"
+  }
   const workspace = section.kind === "group" && section.group === "workspace"
   if (workspace && workspaceHeldBack) return "workspaceHeldBack"
   if (lens !== "suggested") return lens

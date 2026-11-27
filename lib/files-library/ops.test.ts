@@ -40,6 +40,8 @@ import {
   FILES_WORKSPACE_FILES_HELD_BACK,
   LOCAL_FILES_CAPABILITIES,
   localFilesCapabilities,
+  FilesBackendError,
+  heldBackOf,
 } from "./ops"
 import { purgeTrashedItems } from "./trash"
 import type { FilesEntry } from "./types"
@@ -138,5 +140,32 @@ describe("local Files ops", () => {
     expect(await ops.useInChat(file, "x")).toEqual({ sessionId: "s9", how: "attached" })
     ;(attachEntryToSession as jest.Mock).mockResolvedValueOnce("bound")
     expect(await ops.useInChat(file, "x")).toEqual({ sessionId: "s9", how: "bound" })
+  })
+})
+
+describe("held-back capabilities and backend errors (ADR-0262 S5)", () => {
+  it("reads a capability as held back only when it names a reason", () => {
+    const held = { reason: "team-files-viewer", remedy: "none" as const }
+    expect(heldBackOf(held)).toBe(held)
+    expect(heldBackOf(true)).toBeNull()
+    // Absent means the library can.
+    expect(heldBackOf(undefined)).toBeNull()
+  })
+
+  it("carries a Files error code and its cause", () => {
+    const cause = new Error("409")
+    const error = new FilesBackendError("team_files_conflict", { cause })
+    expect(error).toBeInstanceOf(Error)
+    expect(error.name).toBe("FilesBackendError")
+    expect(error.code).toBe("team_files_conflict")
+    expect(error.message).toBe("team_files_conflict")
+    expect(error.cause).toBe(cause)
+  })
+
+  it("names the team mode and offers versions only where a library keeps them", () => {
+    const local = createLocalFilesOps()
+    expect(local.mode).toBe("local")
+    expect(local.listVersions).toBeUndefined()
+    expect(local.promoteVersion).toBeUndefined()
   })
 })

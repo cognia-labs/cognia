@@ -25,4 +25,9 @@ describe("the filespace manifest", () => {
     expect(typeof toolFamily.surface).toBe("function")
     expect(typeof toolFamily.run).toBe("function")
   })
+
+  it("asks for team files, and copes without them (ADR-0262 S5)", () => {
+    expect(filespaceModule.requires).toContain("team-files?")
+    expect(filespaceModule.dependsOn).toContain("modules")
+  })
 })

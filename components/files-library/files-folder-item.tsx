@@ -5,6 +5,10 @@
  * in the list. Opening it (click, Enter) moves the view into it; it accepts
  * dropped items and folders, can itself be dragged, and right-click or "⋯"
  * opens the same folder menu as the sidebar tree.
+ *
+ * A team files folder (ADR-0262 S5) opens its team place. Its item count is
+ * not known (a listing holds one folder), so it shows none; a folder made
+ * here that holds nothing yet says it is kept only once something is put in.
  */
 
 import type { ReactNode } from "react"
@@ -21,6 +25,7 @@ import {
 import { TableCell, TableRow } from "@/components/ui/table"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
+import { folderSection, parseTeamFolderId } from "@/lib/files-library/team-section"
 import { relativeCompact } from "@/lib/notifications/functional-toast/relative-time"
 import { HOVER_REVEAL_CONTROL_CLASS } from "@/lib/ui/hover-reveal"
 import { cn } from "@/lib/utils"
@@ -37,6 +42,33 @@ export interface FilesFolderItemProps {
   itemCount: number
   actions: Pick<FilesActions, "setFolderStyle">
   now: number
+  /** Made on this page and still empty: it exists only here until something is put in it. */
+  pending?: boolean
+}
+
+/** The line under a folder's name: its item count, or what is special about it. */
+function FolderMeta({
+  folder,
+  itemCount,
+  pending,
+}: Pick<FilesFolderItemProps, "folder" | "itemCount" | "pending">) {
+  const t = useTranslations("files")
+  if (pending) {
+    return (
+      <span
+        className="text-xs text-muted-foreground"
+        data-testid={`files-folder-pending-${folder.id}`}
+      >
+        {t("folders.pendingHint")}
+      </span>
+    )
+  }
+  if (parseTeamFolderId(folder.id)) return null
+  return (
+    <span className="text-xs text-muted-foreground">
+      {t("folders.itemCount", { count: itemCount })}
+    </span>
+  )
 }
 
 function useFolderItem(folder: LibraryFolder, actions: Pick<FilesActions, "setFolderStyle">) {
@@ -47,7 +79,7 @@ function useFolderItem(folder: LibraryFolder, actions: Pick<FilesActions, "setFo
   const drag = useFilesFolderDrag(folder.id)
   const open = () => {
     setFolderExpanded(folder.id, true)
-    setSection({ kind: "folder", folderId: folder.id })
+    setSection(folderSection(folder.id))
   }
   return { menu, drop, drag, open }
 }
@@ -105,7 +137,7 @@ function WithContextMenu({
 }
 
 /** The grid's folder tile. */
-export function FilesFolderTile({ folder, itemCount, actions }: FilesFolderItemProps) {
+export function FilesFolderTile({ folder, itemCount, actions, pending }: FilesFolderItemProps) {
   const t = useTranslations("files")
   const { menu, drop, drag, open } = useFolderItem(folder, actions)
   return (
@@ -139,8 +171,8 @@ export function FilesFolderTile({ folder, itemCount, actions }: FilesFolderItemP
         <FilesFolderGlyph folder={folder} className="size-5" />
         <div className="min-w-0 flex-1">
           <p className="truncate font-medium">{folder.name}</p>
-          <p className="text-xs text-muted-foreground">
-            {t("folders.itemCount", { count: itemCount })}
+          <p className="leading-none">
+            <FolderMeta folder={folder} itemCount={itemCount} pending={pending} />
           </p>
         </div>
         <FolderMenuButton folder={folder} nodes={menu} />
@@ -150,7 +182,7 @@ export function FilesFolderTile({ folder, itemCount, actions }: FilesFolderItemP
 }
 
 /** The list's folder row; it spans the item columns it has nothing for. */
-export function FilesFolderRow({ folder, itemCount, actions, now }: FilesFolderItemProps) {
+export function FilesFolderRow({ folder, itemCount, actions, now, pending }: FilesFolderItemProps) {
   const t = useTranslations("files")
   const locale = useLocale()
   const { menu, drop, drag, open } = useFolderItem(folder, actions)
@@ -189,18 +221,23 @@ export function FilesFolderRow({ folder, itemCount, actions, now }: FilesFolderI
               <FilesFolderGlyph folder={folder} className="size-5" />
             </div>
             <span className="min-w-0 truncate font-medium">{folder.name}</span>
-            <span className="shrink-0 text-xs text-muted-foreground">
-              {t("folders.itemCount", { count: itemCount })}
+            <span className="shrink-0">
+              <FolderMeta folder={folder} itemCount={itemCount} pending={pending} />
             </span>
           </div>
         </TableCell>
         <TableCell className="hidden @xl/files:table-cell" />
-        <TableCell
-          className="w-28 text-muted-foreground tabular-nums"
-          title={new Date(folder.updatedAt).toLocaleString(locale)}
-        >
-          {relativeCompact(Math.min(folder.updatedAt, now), now, locale)}
-        </TableCell>
+        {parseTeamFolderId(folder.id) ? (
+          // A team folder is a path: its last change is not known (ADR-0262 S5).
+          <TableCell className="w-28" />
+        ) : (
+          <TableCell
+            className="w-28 text-muted-foreground tabular-nums"
+            title={new Date(folder.updatedAt).toLocaleString(locale)}
+          >
+            {relativeCompact(Math.min(folder.updatedAt, now), now, locale)}
+          </TableCell>
+        )}
         <TableCell className="hidden @2xl/files:table-cell" />
         <TableCell className="hidden text-muted-foreground @3xl/files:table-cell">
           {t("formats.folder")}

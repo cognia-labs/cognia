@@ -101,3 +101,15 @@ it("ignores drops while disabled and drags without files", () => {
   expect(screen.queryByTestId("files-drop-overlay")).toBeNull()
   expect(collect).not.toHaveBeenCalled()
 })
+
+it("uploads dropped files into the team folder in view (ADR-0262 S5)", async () => {
+  useFilesLibraryStore.setState({ section: { kind: "team", workspaceId: "ws_a", path: "Docs" } })
+  const upload = jest.fn(async () => {})
+  render(
+    <FilesDropZone actions={{ upload }}>
+      <p>body</p>
+    </FilesDropZone>
+  )
+  fireEvent.drop(screen.getByTestId("files-drop-zone"), { dataTransfer: transfer })
+  await waitFor(() => expect(upload).toHaveBeenCalledWith([file], "team-folder:ws_a:Docs"))
+})

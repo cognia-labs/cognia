@@ -43,3 +43,16 @@ it("selects the next lens with ArrowRight and keeps a checked lens selected", as
   expect(favorites).toBeChecked()
   expect(useFilesLibraryStore.getState().lens).toBe("favorites")
 })
+
+it("in a team place reads Suggested as All and holds Favorites back with its reason (ADR-0262 S5, rule 7)", async () => {
+  useFilesLibraryStore.setState({ section: { kind: "team", workspaceId: "ws_a", path: "" } })
+  render(<FilesLensTabs />)
+  expect(screen.getByRole("radio", { name: "All" })).toHaveAttribute("aria-checked", "true")
+  expect(screen.queryByRole("radio", { name: "Suggested" })).toBeNull()
+  const favorites = screen.getByRole("radio", { name: /Favorites/ })
+  expect(favorites).toBeDisabled()
+  expect(favorites).toHaveAttribute("data-held-back", "true")
+  expect(favorites).toHaveTextContent("Not yet")
+  await userEvent.setup().click(screen.getByRole("radio", { name: "Mine" }))
+  expect(useFilesLibraryStore.getState().lens).toBe("mine")
+})

@@ -5,6 +5,10 @@
  * (remembered per device), each a place to go, a target to drop items or
  * folders on, and a folder to drag. Right-click or "⋯" opens the folder's
  * menu.
+ *
+ * While the page is in a team files place (ADR-0262 S5) the tree only
+ * navigates (`navigateOnly`): its folders are this library's, and the page's
+ * dialogs and drops act on the team place in view.
  */
 
 import { useTranslations } from "next-intl"
@@ -39,6 +43,8 @@ export interface FilesFolderTreeProps {
   actions: Pick<FilesActions, "setFolderStyle">
   /** The phone's place sheet: 44px rows and controls. */
   touch?: boolean
+  /** Folders open as places only: no menu, no drag (a team place is in view). */
+  navigateOnly?: boolean
 }
 
 export function FilesFolderTree({
@@ -47,6 +53,7 @@ export function FilesFolderTree({
   depth = 0,
   actions,
   touch = false,
+  navigateOnly = false,
 }: FilesFolderTreeProps) {
   if (depth >= MAX_DEPTH) return null
   const children = childLibraryFolders(folders, parentId)
@@ -61,6 +68,7 @@ export function FilesFolderTree({
           depth={depth}
           actions={actions}
           touch={touch}
+          navigateOnly={navigateOnly}
         />
       ))}
     </ul>
@@ -73,12 +81,14 @@ function FilesFolderTreeNode({
   depth,
   actions,
   touch,
+  navigateOnly,
 }: {
   folder: LibraryFolder
   folders: readonly LibraryFolder[]
   depth: number
   actions: Pick<FilesActions, "setFolderStyle">
   touch: boolean
+  navigateOnly: boolean
 }) {
   const t = useTranslations("files")
   const section = useFilesLibraryStore((s) => s.section)
@@ -94,14 +104,14 @@ function FilesFolderTreeNode({
   return (
     <li role="treeitem" aria-expanded={hasChildren ? expanded : undefined} aria-selected={current}>
       <ContextMenu>
-        <ContextMenuTrigger asChild>
+        <ContextMenuTrigger asChild disabled={navigateOnly}>
           <div
             ref={(node) => {
               drop.setNodeRef(node)
-              drag.setNodeRef(node)
+              if (!navigateOnly) drag.setNodeRef(node)
             }}
-            {...drag.attributes}
-            {...drag.listeners}
+            {...(navigateOnly ? {} : drag.attributes)}
+            {...(navigateOnly ? {} : drag.listeners)}
             // dnd-kit's attributes claim a button role; the row's own button is
             // the control, the wrapper is only the drag handle.
             role={undefined}
@@ -146,26 +156,28 @@ function FilesFolderTreeNode({
               <FilesFolderGlyph folder={folder} open={current || expanded} />
               <span className="truncate">{folder.name}</span>
             </button>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className={cn(
-                    HOVER_REVEAL_CONTROL_CLASS,
-                    touch ? "size-10" : "size-6",
-                    "group-focus-within:opacity-100"
-                  )}
-                  aria-label={t("folders.menu", { name: folder.name })}
-                  data-testid={`files-tree-menu-${folder.id}`}
-                >
-                  <MoreHorizontalIcon className="size-3.5" aria-hidden />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start">
-                <FilesMenuNodes nodes={menu} kind="dropdown" testIdPrefix="files-folder-action" />
-              </DropdownMenuContent>
-            </DropdownMenu>
+            {navigateOnly ? null : (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className={cn(
+                      HOVER_REVEAL_CONTROL_CLASS,
+                      touch ? "size-10" : "size-6",
+                      "group-focus-within:opacity-100"
+                    )}
+                    aria-label={t("folders.menu", { name: folder.name })}
+                    data-testid={`files-tree-menu-${folder.id}`}
+                  >
+                    <MoreHorizontalIcon className="size-3.5" aria-hidden />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  <FilesMenuNodes nodes={menu} kind="dropdown" testIdPrefix="files-folder-action" />
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
           </div>
         </ContextMenuTrigger>
         <ContextMenuContent>
@@ -179,6 +191,7 @@ function FilesFolderTreeNode({
           depth={depth + 1}
           actions={actions}
           touch={touch}
+          navigateOnly={navigateOnly}
         />
       ) : null}
     </li>

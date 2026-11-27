@@ -680,3 +680,117 @@ it("lists active snapshot shares and live FileSpace grants and revokes shares on
     expect(screen.queryByTestId("files-preview-share-link-sh_live")).not.toBeInTheDocument()
   )
 })
+
+describe("a team file (ADR-0262 S5)", () => {
+  const held = (reason: string) => ({ reason, remedy: "none" as const })
+  function team(capabilities: Partial<FilesOps["capabilities"]> = {}) {
+    const ops = {
+      mode: "team",
+      capabilities: {
+        createDocuments: held("team-files-documents"),
+        share: held("team-files-share"),
+        open: "preview",
+        workspaceFiles: true,
+        maxTransferBytes: 2 * 1024 * 1024 * 1024,
+        maxPreviewBytes: 50 * 1024 * 1024,
+        organize: held("team-files-organize"),
+        useInChat: held("team-files-use-in-chat"),
+        write: true,
+        deleteForever: true,
+        ...capabilities,
+      },
+      payloadFor: jest.fn(async () => ({
+        blob: new Blob(["# team"], { type: "text/markdown" }),
+        filename: "notes.md",
+      })),
+      listVersions: jest.fn(async () => []),
+      downloadVersion: jest.fn(),
+      promoteVersion: jest.fn(),
+    } as unknown as FilesOps
+    const backend = {
+      source: { entries: [], imagesTruncated: false, loadMoreImages: () => {}, folders: [] },
+      ops,
+    } as unknown as FilesBackend
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <FilesBackendProvider backend={backend}>{children}</FilesBackendProvider>
+    )
+    return { ops, wrapper }
+  }
+  const teamEntry = (overrides: Partial<FilesEntry> = {}) =>
+    entry({
+      key: "team:ws_a:e1",
+      sessionIds: [],
+      ownedByFiles: false,
+      team: {
+        workspaceId: "ws_a",
+        entryId: "e1",
+        path: "notes.md",
+        revision: 1,
+        version: { id: "v1", byteLength: 12, sha256: "a".repeat(64), mediaType: "text/markdown" },
+      },
+      ...overrides,
+    })
+
+  it("reads its bytes from the workspace, lists its versions and holds back tags, favorites and use in chat", async () => {
+    const { ops, wrapper } = team()
+    render(<FilesPreviewPane entry={teamEntry()} actions={actions()} onClose={jest.fn()} />, {
+      wrapper,
+    })
+    expect(await screen.findByTestId("file-part-preview")).toBeInTheDocument()
+    expect(ops.payloadFor).toHaveBeenCalled()
+    expect(screen.getByTestId("files-preview-team-versions")).toBeInTheDocument()
+    await waitFor(() => expect(ops.listVersions).toHaveBeenCalled())
+    expect(screen.queryByTestId("files-preview-edit-tags")).toBeNull()
+    expect(screen.getByTestId("files-preview-tags-held-back")).toHaveTextContent(
+      "Not for team files yet"
+    )
+    expect(screen.getByTestId("files-preview-favorite")).toBeDisabled()
+    const use = screen.getByTestId("files-preview-use")
+    expect(use).toBeDisabled()
+    expect(use).toHaveAttribute("title", "Arrives with agent tools")
+    expect(screen.getByTestId("files-preview-download")).not.toBeDisabled()
+    // It changes by a new version, and the workspace sees it: no share links.
+    expect(screen.getByTestId("files-preview-read-only")).toHaveTextContent(
+      "A preview. To change it, upload a new version."
+    )
+    expect(screen.getByTestId("files-preview-team-access")).toHaveTextContent(
+      "Everyone in this workspace can see it."
+    )
+    expect(screen.queryByTestId("files-preview-access-section")).toBeNull()
+  })
+
+  it("previews only small files: above 50 MiB it says to download, without reading", () => {
+    const { ops, wrapper } = team()
+    render(
+      <FilesPreviewPane
+        entry={teamEntry({ byteSize: 50 * 1024 * 1024 + 1 })}
+        actions={actions()}
+        onClose={jest.fn()}
+      />,
+      { wrapper }
+    )
+    expect(screen.getByTestId("files-preview-too-large")).toHaveTextContent(
+      "Too large to preview. Download it to open."
+    )
+    expect(ops.payloadFor).not.toHaveBeenCalled()
+  })
+
+  it("in the workspace's Trash leaves Delete forever to a Maintainer and Restore to non-Viewers", () => {
+    const { wrapper } = team({
+      write: held("team-files-viewer"),
+      deleteForever: held("team-files-viewer"),
+    })
+    render(
+      <FilesPreviewPane
+        entry={teamEntry({ trashedAt: 5 })}
+        actions={actions()}
+        onClose={jest.fn()}
+      />,
+      { wrapper }
+    )
+    const restore = screen.getByTestId("files-preview-restore")
+    expect(restore).toBeDisabled()
+    expect(restore).toHaveAttribute("title", "Viewers can only read")
+    expect(screen.getByTestId("files-preview-delete-forever")).toBeDisabled()
+  })
+})

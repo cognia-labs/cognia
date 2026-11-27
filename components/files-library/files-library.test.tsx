@@ -81,6 +81,13 @@ import { DEFAULT_FILES_VIEW_FILTERS, useFilesLibraryStore } from "@/stores/files
 import { useProjectStore } from "@/stores/project/project-store"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { FILES_PAGE_SIZE, FilesLibrary } from "./files-library"
+import { __setPortForTesting } from "@/lib/modules/ports"
+import { FilesBackendProvider, type FilesBackend } from "@/hooks/files-library/files-backend"
+import { createLocalFilesOps } from "@/lib/files-library/ops"
+import type { TeamFilesPort } from "@/types/modules/ports/team-files"
+
+// No team files provider: the real one would read the account (ADR-0262 S5).
+beforeEach(() => __setPortForTesting("team-files", null))
 
 // The header's icon buttons carry tooltips, which need the app's provider.
 const render = (ui: React.ReactElement) => rtlRender(ui, { wrapper: TooltipProvider })
@@ -365,5 +372,111 @@ describe("on a device paired to a desktop (ADR-0223 §9)", () => {
     expect(screen.queryByLabelText("Loading files")).not.toBeInTheDocument()
     await act(async () => fireEvent.click(screen.getByTestId("files-remote-retry")))
     expect(refresh).toHaveBeenCalled()
+  })
+})
+
+describe("in a team files place (ADR-0262 S5)", () => {
+  const held = (reason: string) => ({ reason, remedy: "none" as const })
+  function teamPort(capabilities: Record<string, unknown> = {}): TeamFilesPort {
+    const entries = [
+      entry("team:ws_a:e1", {
+        kind: "upload",
+        title: "plan.pdf",
+        team: {
+          workspaceId: "ws_a",
+          entryId: "e1",
+          path: "plan.pdf",
+          revision: 1,
+          version: {
+            id: "v1",
+            byteLength: 1,
+            sha256: "a".repeat(64),
+            mediaType: "application/pdf",
+          },
+        },
+      }),
+    ]
+    const backend: FilesBackend = {
+      source: {
+        entries,
+        imagesTruncated: false,
+        loadMoreImages: jest.fn(),
+        folders: [
+          {
+            id: "team-folder:ws_a:",
+            name: "Design",
+            parentFolderId: "",
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+      },
+      ops: {
+        ...createLocalFilesOps(),
+        mode: "team",
+        capabilities: {
+          createDocuments: held("team-files-documents"),
+          share: held("team-files-share"),
+          open: "preview",
+          workspaceFiles: true,
+          organize: held("team-files-organize"),
+          ...capabilities,
+        },
+      },
+    }
+    return {
+      Places: () => <div data-testid="team-places" />,
+      Location: ({ children }) => (
+        <FilesBackendProvider backend={backend}>{children}</FilesBackendProvider>
+      ),
+      SaveDialog: () => null,
+      saveHeldBack: () => null,
+    }
+  }
+
+  it("draws the workspace's files, names the place after it and reads Suggested as All", () => {
+    entriesState.entries = [entry("artifact:local")]
+    folderState.folders = [
+      { id: "lbf_a", name: "Specs", parentFolderId: "root", createdAt: 1, updatedAt: 1 },
+    ]
+    __setPortForTesting("team-files", teamPort())
+    useFilesLibraryStore.setState({ section: { kind: "team", workspaceId: "ws_a", path: "" } })
+    render(<FilesLibrary />)
+    expect(grid().getByText("plan.pdf")).toBeInTheDocument()
+    expect(grid().queryByText("artifact:local")).toBeNull()
+    expect(screen.getByRole("heading", { name: "Design" })).toBeInTheDocument()
+    expect(
+      screen.getByText("Files everyone in this workspace can see, kept with every version.")
+    ).toBeInTheDocument()
+    expect(screen.getByTestId("files-lens-suggested")).toHaveTextContent("All")
+    expect(screen.getByTestId("files-lens-favorites")).toBeDisabled()
+    // The sidebar stays on this device's library, with the team places in it.
+    expect(screen.getByRole("tree")).toHaveTextContent("Specs")
+    expect(screen.getByTestId("team-places")).toBeInTheDocument()
+  })
+
+  it("leaves a team place for All even before the URL catches up", async () => {
+    __setPortForTesting("team-files", teamPort())
+    // The link that opened the team place; the router has not replaced it yet.
+    params = new URLSearchParams("section=team%3Aws_a%3A")
+    render(<FilesLibrary />)
+    expect(useFilesLibraryStore.getState().section).toEqual({
+      kind: "team",
+      workspaceId: "ws_a",
+      path: "",
+    })
+    await userEvent.setup().click(screen.getByTestId("files-place-all"))
+    // The body remounts over this library; it must not read the old link back.
+    expect(useFilesLibraryStore.getState().section).toEqual({ kind: "all" })
+    expect(router.replace).toHaveBeenLastCalledWith("/files")
+  })
+
+  it("leaves Empty Trash in the workspace's Trash to a Maintainer", () => {
+    __setPortForTesting("team-files", teamPort({ deleteForever: held("team-files-maintainer") }))
+    useFilesLibraryStore.setState({
+      section: { kind: "team", workspaceId: "ws_a", path: "", trash: true },
+    })
+    render(<FilesLibrary />)
+    expect(screen.getByRole("button", { name: "Empty Trash" })).toBeDisabled()
   })
 })

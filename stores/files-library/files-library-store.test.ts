@@ -71,6 +71,30 @@ describe("files library store", () => {
     expect(useFilesLibraryStore.getState().expandedFolderIds).toEqual(["lbf_b"])
   })
 
+  it("opens a team place on All instead of Favorites, which it holds back (ADR-0262 S5)", () => {
+    const s = useFilesLibraryStore.getState()
+    s.setLens("favorites")
+    s.setSection({ kind: "team", workspaceId: "ws_a", path: "" })
+    expect(useFilesLibraryStore.getState().lens).toBe("suggested")
+    s.setLens("favorites")
+    expect(useFilesLibraryStore.getState().lens).toBe("suggested")
+    s.setLens("mine")
+    expect(useFilesLibraryStore.getState().lens).toBe("mine")
+    // Back in this library, Favorites works again.
+    s.setSection({ kind: "all" })
+    s.setLens("favorites")
+    expect(useFilesLibraryStore.getState().lens).toBe("favorites")
+  })
+
+  it("opens and closes Save to team files for one item", () => {
+    const s = useFilesLibraryStore.getState()
+    expect(useFilesLibraryStore.getState().saveToTeamTarget).toBeNull()
+    s.openSaveToTeam("upload:a1")
+    expect(useFilesLibraryStore.getState().saveToTeamTarget).toBe("upload:a1")
+    s.closeSaveToTeam()
+    expect(useFilesLibraryStore.getState().saveToTeamTarget).toBeNull()
+  })
+
   it("opens and closes every dialog target", () => {
     const s = useFilesLibraryStore.getState()
     s.openMove(["a", "b"])

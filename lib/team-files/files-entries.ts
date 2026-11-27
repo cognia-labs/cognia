@@ -1,0 +1,210 @@
+/**
+ * Team files as the Files page draws them (ADR-0262 S5): a listing's files
+ * become `FilesEntry` cards marked `team`, its folders become `LibraryFolder`
+ * rows with team folder ids, and the server's refusals become `files.errors.*`
+ * codes. Pure; the location's backend (`hooks/team-files/`) feeds it.
+ */
+
+import type { LibraryFolder } from "@/lib/db/files-library-types"
+import { FilesBackendError, type FilesHeldBack, type FilesVersion } from "@/lib/files-library/ops"
+import { teamEntryKey, teamFolderId, teamParentPath } from "@/lib/files-library/team-section"
+import type { FilesEntry } from "@/lib/files-library/types"
+import type { WorkspaceRole } from "@/types/identity"
+import type { TeamFileEntry, TeamFileVersionWithPins } from "@/types/team-files"
+
+import { isTeamFilesError, type TeamFilesErrorKind } from "./errors"
+
+/** Who is looking: their user id decides "mine" and "shared with me". */
+export interface TeamFilesViewer {
+  userId: string
+}
+
+/** A team file as a Files card. Its folder is its parent path's team folder. */
+export function teamFileToFilesEntry(entry: TeamFileEntry, viewer: TeamFilesViewer): FilesEntry {
+  const version = entry.currentVersion
+  const parent = teamParentPath(entry.path)
+  const byAgent = version.uploadMethod === "agent"
+  return {
+    key: teamEntryKey(entry.workspaceId, entry.id),
+    kind: "upload",
+    sourceId: entry.id,
+    title: entry.name,
+    sourceTitle: entry.name,
+    mediaType: version.mediaType,
+    byteSize: version.byteLength,
+    projectIds: [],
+    sessionIds: [],
+    // "Shared with me" as the server's `others` view reads it: a person other
+    // than the viewer (or one no longer known) uploaded the current version.
+    sharedWithMe: !byAgent && version.uploadedByUserId !== viewer.userId,
+    creator: byAgent ? "ai" : "user",
+    originAlive: true,
+    createdAt: entry.createdAt,
+    updatedAt: entry.updatedAt,
+    folderId: teamFolderId(entry.workspaceId, parent),
+    ownedByFiles: false,
+    hidden: false,
+    ...(entry.trashedAt !== null ? { trashedAt: entry.trashedAt } : {}),
+    contentHash: version.sha256,
+    team: {
+      workspaceId: entry.workspaceId,
+      entryId: entry.id,
+      path: entry.path,
+      revision: entry.revision,
+      version: {
+        id: version.id,
+        byteLength: version.byteLength,
+        sha256: version.sha256,
+        mediaType: version.mediaType,
+      },
+    },
+    searchText: `${entry.name}\n${version.mediaType}`.toLowerCase(),
+  }
+}
+
+/** A team folder as a `LibraryFolder`: its id names the workspace and path. */
+export function teamFolderRow(
+  workspaceId: string,
+  path: string,
+  name: string,
+  updatedAt: number
+): LibraryFolder {
+  return {
+    id: teamFolderId(workspaceId, path),
+    name,
+    // The workspace root has no parent among the page's folders.
+    parentFolderId: path ? teamFolderId(workspaceId, teamParentPath(path)) : "",
+    createdAt: updatedAt,
+    updatedAt,
+  }
+}
+
+/**
+ * The folders on the way down to `path`: the workspace root (named after the
+ * workspace) and every folder above and at `path`. The breadcrumb, the move
+ * dialog and the header title read them.
+ */
+export function teamFolderChain(
+  workspaceId: string,
+  workspaceName: string,
+  path: string,
+  now: number
+): LibraryFolder[] {
+  const chain = [teamFolderRow(workspaceId, "", workspaceName, now)]
+  if (!path) return chain
+  const segments = path.split("/")
+  for (let index = 0; index < segments.length; index++) {
+    chain.push(
+      teamFolderRow(workspaceId, segments.slice(0, index + 1).join("/"), segments[index]!, now)
+    )
+  }
+  return chain
+}
+
+/** A version as the preview's version list shows it. */
+export function teamVersionToFilesVersion(version: TeamFileVersionWithPins): FilesVersion {
+  return {
+    id: version.id,
+    byteLength: version.byteLength,
+    sha256: version.sha256,
+    mediaType: version.mediaType,
+    createdAt: version.createdAt,
+    uploadedBy: version.uploadedByUserId,
+    method: version.uploadMethod,
+    ...(version.promotedFromVersionId ? { promotedFrom: version.promotedFromVersionId } : {}),
+    current: version.current,
+    pinnedBy: version.pins.length,
+  }
+}
+
+/** Newest first, as the version list reads. */
+export function sortVersionsNewestFirst(versions: readonly FilesVersion[]): FilesVersion[] {
+  return [...versions].sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
+}
+
+const ERROR_CODES: Record<TeamFilesErrorKind, string> = {
+  unauthorized: "team_files_unauthorized",
+  forbidden: "team_files_forbidden",
+  quota: "team_files_quota",
+  disabled: "team_files_disabled",
+  feature_unavailable: "team_files_feature_unavailable",
+  not_found: "team_files_not_found",
+  conflict: "team_files_conflict",
+  too_large: "team_files_too_large",
+  invalid: "team_files_invalid",
+  rate_limited: "team_files_rate_limited",
+  range: "team_files_unavailable",
+  unavailable: "team_files_unavailable",
+}
+
+/** Conflict reasons with their own wording (`crates/cognia-collab-server/src/team_files.rs`). */
+const CONFLICT_CODES: Record<string, string> = {
+  exists: "team_files_path_taken",
+  path_occupied: "team_files_path_taken",
+  folder_clash: "team_files_folder_clash",
+  into_itself: "team_files_into_itself",
+  pinned: "team_files_pinned",
+}
+
+/** The `files.errors.*` code of a team files failure; anything else reads as unavailable. */
+export function teamFilesErrorCode(error: unknown): string {
+  if (error instanceof FilesBackendError) return error.code
+  if (isTeamFilesError(error)) {
+    if (error.kind === "conflict" && error.reason && CONFLICT_CODES[error.reason]) {
+      return CONFLICT_CODES[error.reason]!
+    }
+    return ERROR_CODES[error.kind]
+  }
+  return "team_files_unavailable"
+}
+
+/** Run a team files call; its failure comes out as a `FilesBackendError` the page can word. */
+export async function inFilesTerms<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call()
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error
+    if (error instanceof FilesBackendError) throw error
+    throw new FilesBackendError(teamFilesErrorCode(error), { cause: error })
+  }
+}
+
+/**
+ * What a team place holds back (CLAUDE.md rule 7, ADR-0262 S5). Each is
+ * labeled where its entry point is drawn (`files.heldBack.<reason>`) and
+ * pinned by a test.
+ */
+export const TEAM_FILES_HELD_BACK = {
+  /** Favorites, tags, smart collections, folder colors: not in the first version. */
+  organize: { reason: "team-files-organize", remedy: "none" },
+  /** "Duplicate": upload it again under another name instead. */
+  duplicate: { reason: "team-files-duplicate", remedy: "none" },
+  /** "Use in chat": arrives with the agent tools, which read pinned versions (S6). */
+  useInChat: { reason: "team-files-use-in-chat", remedy: "none" },
+  /** Share links: team files are shared by workspace membership. */
+  share: { reason: "team-files-share", remedy: "none" },
+  /** Canvas documents and templates live in this library, not in a workspace. */
+  createDocuments: { reason: "team-files-documents", remedy: "none" },
+  /** A phone reads team files only. */
+  phone: { reason: "team-files-phone", remedy: "desktop" },
+  /** A Viewer of the workspace reads only. */
+  viewer: { reason: "team-files-viewer", remedy: "none" },
+  /** The rollout stopped changes (read-only state). */
+  readOnly: { reason: "team-files-read-only", remedy: "none" },
+  /** Ending trashed files for good takes a Maintainer. */
+  maintainer: { reason: "team-files-maintainer", remedy: "none" },
+} as const satisfies Record<string, FilesHeldBack>
+
+/** Why changes are held back for this person here, or null when they may change files. */
+export function teamWriteHeldBack(input: {
+  phone: boolean
+  role: WorkspaceRole | null
+  featureState: "available" | "existing-only" | "read-only" | "off" | null
+}): FilesHeldBack | null {
+  if (input.phone) return TEAM_FILES_HELD_BACK.phone
+  if (input.featureState === "read-only" || input.featureState === "off") {
+    return TEAM_FILES_HELD_BACK.readOnly
+  }
+  if (input.role === "viewer") return TEAM_FILES_HELD_BACK.viewer
+  return null
+}

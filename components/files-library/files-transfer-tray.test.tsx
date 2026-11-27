@@ -48,3 +48,17 @@ it("stays hidden when empty and supports cancelling, retrying, and clearing fini
   await user.click(screen.getByTestId("files-transfer-clear-finished"))
   expect(screen.queryByTestId("files-transfer-tray")).toBeNull()
 })
+
+it("marks team uploads and downloads with their own icon and label (ADR-0262 S5)", () => {
+  render(<FilesTransferTray />)
+  act(() => {
+    useFilesTransferStore
+      .getState()
+      .enqueueTask({ kind: "team-upload", name: "up.pdf", totalBytes: 10, status: "running" })
+    useFilesTransferStore
+      .getState()
+      .enqueueTask({ kind: "team-download", name: "down.pdf", totalBytes: 10, status: "running" })
+  })
+  expect(screen.getByLabelText("Team files upload")).toBeInTheDocument()
+  expect(screen.getByLabelText("Team files download")).toBeInTheDocument()
+})

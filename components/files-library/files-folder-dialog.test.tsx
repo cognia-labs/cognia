@@ -107,3 +107,41 @@ it("creates in the library the page manages, mapping the host's refusals", async
   expect(createFolder).toHaveBeenLastCalledWith("Host", "root")
   expect(create).not.toHaveBeenCalled()
 })
+
+describe("in a team files place (ADR-0262 S5)", () => {
+  it("says a new team folder stays on the page until a file is put in it", async () => {
+    const createFolder = jest.fn(async () => "team-folder:ws_a:Docs/New")
+    useFilesLibraryStore.setState({
+      folderDialog: { mode: "create", parentId: "team-folder:ws_a:Docs" },
+      section: { kind: "team", workspaceId: "ws_a", path: "Docs" },
+    })
+    render(<FilesFolderDialog />, { wrapper: withOps({ createFolder }) })
+    expect(screen.getByTestId("files-folder-team-hint")).toHaveTextContent(
+      "A team folder exists only while it holds a file."
+    )
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText("Name"), "New{Enter}")
+    await waitFor(() => expect(createFolder).toHaveBeenCalledWith("New", "team-folder:ws_a:Docs"))
+  })
+
+  it("follows the place in view to its new path after a rename", async () => {
+    const renameFolder = jest.fn(async () => {})
+    useFilesLibraryStore.setState({
+      folderDialog: { mode: "rename", folderId: "team-folder:ws_a:Docs", name: "Docs" },
+      section: { kind: "team", workspaceId: "ws_a", path: "Docs/Old" },
+    })
+    render(<FilesFolderDialog />, { wrapper: withOps({ renameFolder }) })
+    const user = userEvent.setup()
+    const input = screen.getByLabelText("Name")
+    await user.clear(input)
+    await user.type(input, "Papers{Enter}")
+    await waitFor(() =>
+      expect(useFilesLibraryStore.getState().section).toEqual({
+        kind: "team",
+        workspaceId: "ws_a",
+        path: "Papers/Old",
+      })
+    )
+    expect(renameFolder).toHaveBeenCalledWith("team-folder:ws_a:Docs", "Papers")
+  })
+})

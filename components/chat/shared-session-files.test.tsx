@@ -31,6 +31,13 @@ import {
 } from "@/lib/collab/file-requests"
 import { downloadBlob } from "@/lib/files/download"
 
+import { __setPortForTesting } from "@/lib/modules/ports"
+import {
+  SAVE_SOURCE_FAILURE,
+  type SaveToTeamFilesDialogProps,
+  type TeamFilesPort,
+} from "@/types/modules/ports/team-files"
+
 import { SharedSessionFiles } from "./shared-session-files"
 
 const listMock = listMemberFolder as jest.Mock
@@ -70,6 +77,8 @@ const online: CollabFileHost = { registered: true, hostLabel: "Studio Mac", onli
 
 beforeEach(() => {
   jest.clearAllMocks()
+  // No team files provider unless a test gives one (ADR-0262 S5).
+  __setPortForTesting("team-files", null)
   listMock.mockResolvedValue({
     entries: [
       { name: "nested", isDir: true, size: 0, modifiedAt: 1 },
@@ -314,5 +323,77 @@ describe("SharedSessionFiles", () => {
     failing.listFileGrants.mockRejectedValue(new Error("down"))
     render(<SharedSessionFiles client={failing} orgId="org_1" sessionId="ses_1" role="member" />)
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the shared files.")
+  })
+
+  describe("Save to team files (ADR-0262 S5)", () => {
+    let dialog: SaveToTeamFilesDialogProps | null = null
+    const port = (
+      saveHeldBack: ReturnType<TeamFilesPort["saveHeldBack"]> = null
+    ): TeamFilesPort => ({
+      Places: () => null,
+      Location: ({ children }) => <>{children}</>,
+      SaveDialog: (props) => {
+        dialog = props
+        return props.open ? <div data-testid="team-save-dialog">{props.source?.name}</div> : null
+      },
+      saveHeldBack: () => saveHeldBack,
+    })
+    async function browse(grants = [grant()]) {
+      const user = userEvent.setup()
+      render(
+        <SharedSessionFiles
+          client={client(online, grants)}
+          orgId="org_1"
+          sessionId="ses_1"
+          role="member"
+        />
+      )
+      await user.click(await screen.findByRole("button", { name: "Browse" }))
+      await screen.findByTestId("shared-files-entry-a.txt")
+      return user
+    }
+
+    beforeEach(() => {
+      dialog = null
+    })
+
+    it("saves a shared file, read through its host when the save runs", async () => {
+      __setPortForTesting("team-files", port())
+      const blob = new Blob(["alpha"])
+      ;(readMemberFile as jest.Mock).mockResolvedValueOnce(blob)
+      const user = await browse()
+      await user.click(screen.getByTestId("shared-files-save-to-team-a.txt"))
+      expect(screen.getByTestId("team-save-dialog")).toHaveTextContent("a.txt")
+      expect(readMemberFile).not.toHaveBeenCalled()
+      await expect(dialog!.source!.read(new AbortController().signal)).resolves.toBe(blob)
+      expect(readMemberFile).toHaveBeenCalledWith(expect.anything(), "fg_1", "/workspace/src/a.txt")
+    })
+
+    it("words a host that could not hand the bytes over as the save's reason", async () => {
+      __setPortForTesting("team-files", port())
+      ;(readMemberFile as jest.Mock).mockRejectedValueOnce(new MemberFileError("host_unavailable"))
+      const user = await browse()
+      await user.click(screen.getByTestId("shared-files-save-to-team-a.txt"))
+      const error = await dialog!.source!.read(new AbortController().signal).then(
+        () => new Error("expected the read to fail"),
+        (caught: unknown) => caught as Error
+      )
+      expect(error.cause).toBe(SAVE_SOURCE_FAILURE)
+      expect(error.message).toBe("The device holding the files did not answer. It may be offline.")
+    })
+
+    it("offers no save where the share does not allow downloads", async () => {
+      __setPortForTesting("team-files", port())
+      await browse([grant({ permissions: ["read"] })])
+      expect(screen.queryByTestId("shared-files-save-to-team-a.txt")).toBeNull()
+    })
+
+    it("keeps the save inert on a phone, saying to save from the desktop (rule 7)", async () => {
+      __setPortForTesting("team-files", port({ reason: "team-files-phone", remedy: "desktop" }))
+      await browse()
+      const button = screen.getByTestId("shared-files-save-to-team-a.txt")
+      expect(button).toBeDisabled()
+      expect(button.getAttribute("title")).toMatch(/desktop/i)
+    })
   })
 })

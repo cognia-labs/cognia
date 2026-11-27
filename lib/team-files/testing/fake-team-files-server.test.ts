@@ -137,6 +137,51 @@ describe("FakeTeamFilesServer", () => {
     await expect(person.tokenSelf()).rejects.toMatchObject({ reason: "token_required" })
   })
 
+  it("answers a signed-in person's collaboration context", async () => {
+    const { server } = setup()
+    const context = server.collabContext()
+    expect(context).toMatchObject({
+      orgId: ORG,
+      userId: server.userId,
+      localAccountId: "acct_fake",
+    })
+    expect(
+      (await context.client.listWorkspaces(ORG)).map((workspace) => workspace.id)
+    ).toHaveLength(2)
+  })
+
+  it("filters a listing by view on the current version, as the server does", async () => {
+    const { server, client } = setup()
+    server.seed(WS, "mine.txt", new Uint8Array([1]))
+    server.seed(WS, "theirs.txt", new Uint8Array([2]), "text/plain", { userId: "usr_other" })
+    server.seed(WS, "agent.txt", new Uint8Array([3]), "text/plain", { method: "agent" })
+    const names = async (view: "all" | "mine" | "others" | "agent") =>
+      (await client.list(WS, { view })).items.map((item) => item.name)
+    expect(await names("all")).toEqual(["agent.txt", "mine.txt", "theirs.txt"])
+    expect(await names("mine")).toEqual(["mine.txt"])
+    expect(await names("others")).toEqual(["theirs.txt"])
+    expect(await names("agent")).toEqual(["agent.txt"])
+  })
+
+  it("purges an entry and promotes an older version against the current one", async () => {
+    const { server, client } = setup()
+    const first = server.seed(WS, "a.txt", new Uint8Array([1]))
+    server.seed(WS, "a.txt", new Uint8Array([2]))
+    const current = server.live(WS, "a.txt")!.currentVersion.id
+    await expect(
+      client.promote(WS, first.id, first.currentVersion.id, {
+        baseVersionId: first.currentVersion.id,
+      })
+    ).rejects.toMatchObject({ kind: "conflict", reason: "version_mismatch" })
+    const promoted = await client.promote(WS, first.id, first.currentVersion.id, {
+      baseVersionId: current,
+    })
+    expect(promoted.version.promotedFromVersionId).toBe(first.currentVersion.id)
+    expect([...server.read(WS, "a.txt")!]).toEqual([1])
+    await client.purge(WS, first.id)
+    expect(server.live(WS, "a.txt")).toBeNull()
+  })
+
   it("exchanges an accepted access token for a grant and lists workspaces, as the collaboration server does", async () => {
     const { server } = setup()
     server.acceptedAccessTokens.add("logto-at")

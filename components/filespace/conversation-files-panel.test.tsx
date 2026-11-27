@@ -54,6 +54,13 @@ import { writeClipboardText } from "@/lib/tauri/clipboard"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
 
+import { __setPortForTesting } from "@/lib/modules/ports"
+import {
+  SAVE_SOURCE_FAILURE,
+  type SaveToTeamFilesDialogProps,
+  type TeamFilesPort,
+} from "@/types/modules/ports/team-files"
+
 import { ConversationFilesPanel } from "./conversation-files-panel"
 
 // `TooltipProvider` is mounted once in `app/layout.tsx`.
@@ -141,6 +148,8 @@ const UNSUPPORTED = {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  // No team files provider unless a test gives one (ADR-0262 S5).
+  __setPortForTesting("team-files", null)
   useFileSpacePanelStore.setState({ focus: null })
   ;(useLiveFileShare as jest.Mock).mockReturnValue(UNSUPPORTED)
   ;(useClientLiveQuery as jest.Mock).mockImplementation(
@@ -462,6 +471,70 @@ describe("ConversationFilesPanel", () => {
         expect.objectContaining({ sharedScope: null })
       )
       expect(liveButton("filespace-mount-workspace")).toBeNull()
+    })
+  })
+
+  describe("Save to team files (ADR-0262 S5)", () => {
+    let dialog: SaveToTeamFilesDialogProps | null = null
+    const port = (
+      saveHeldBack: ReturnType<TeamFilesPort["saveHeldBack"]> = null
+    ): TeamFilesPort => ({
+      Places: () => null,
+      Location: ({ children }) => <>{children}</>,
+      SaveDialog: (props) => {
+        dialog = props
+        return props.open ? <div data-testid="team-save-dialog">{props.source?.name}</div> : null
+      },
+      saveHeldBack: () => saveHeldBack,
+    })
+    const saveButton = (id: string) =>
+      screen
+        .getByTestId(`filespace-entry-${id}`)
+        .querySelector<HTMLButtonElement>('[data-testid="filespace-save-to-team"]')
+
+    beforeEach(() => {
+      dialog = null
+    })
+
+    it("offers no save without a team files provider", () => {
+      useSpace.mockReturnValue(loaded())
+      render(<ConversationFilesPanel sessionId="s1" />, { wrapper })
+      expect(saveButton("asset-1")).toBeNull()
+    })
+
+    it("saves an upload's original, read only when the save runs", async () => {
+      __setPortForTesting("team-files", port())
+      const blob = new Blob(["%PDF"])
+      ;(getSessionAsset as jest.Mock).mockResolvedValueOnce({ blob, filename: "report.pdf" })
+      useSpace.mockReturnValue(loaded())
+      render(<ConversationFilesPanel sessionId="s1" />, { wrapper })
+      expect(saveButton("asset-2")).toBeDisabled()
+      fireEvent.click(saveButton("asset-1")!)
+      expect(screen.getByTestId("team-save-dialog")).toHaveTextContent("report.pdf")
+      expect(dialog!.source).toMatchObject({ name: "report.pdf", byteSize: 2048 })
+      expect(getSessionAsset).not.toHaveBeenCalled()
+      await expect(dialog!.source!.read(new AbortController().signal)).resolves.toBe(blob)
+      expect(getSessionAsset).toHaveBeenCalledWith("s1", "asset-1")
+
+      ;(getSessionAsset as jest.Mock).mockResolvedValueOnce(undefined)
+      const error = await dialog!.source!.read(new AbortController().signal).then(
+        () => new Error("expected the read to fail"),
+        (caught: unknown) => caught as Error
+      )
+      expect(error.message).toBe("toast.downloadUnavailable")
+      expect(error.cause).toBe(SAVE_SOURCE_FAILURE)
+
+      act(() => dialog!.onOpenChange(false))
+      expect(screen.queryByTestId("team-save-dialog")).toBeNull()
+    })
+
+    it("keeps the save inert on a phone, saying to save from the desktop (rule 7)", () => {
+      __setPortForTesting("team-files", port({ reason: "team-files-phone", remedy: "desktop" }))
+      useSpace.mockReturnValue(loaded())
+      render(<ConversationFilesPanel sessionId="s1" />, { wrapper })
+      const button = saveButton("asset-1")!
+      expect(button).toBeDisabled()
+      expect(button).toHaveAttribute("title", "teamFiles.saveOnDesktop")
     })
   })
 })

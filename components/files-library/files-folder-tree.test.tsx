@@ -82,3 +82,19 @@ it("sizes rows and controls for touch, down the whole tree", () => {
     expect(screen.getByTestId(`files-tree-menu-${id}`)).toHaveClass("size-10")
   }
 })
+
+it("only navigates while a team place is in view: no menu, no right-click menu (ADR-0262 S5)", async () => {
+  render(
+    <FilesFolderTree
+      folders={folders}
+      parentId="root"
+      actions={{ setFolderStyle: jest.fn() }}
+      navigateOnly
+    />
+  )
+  expect(screen.queryByRole("button", { name: "Folder actions for Specs" })).toBeNull()
+  fireEvent.contextMenu(screen.getByTestId("files-tree-folder-c"))
+  expect(screen.queryByRole("menuitem")).toBeNull()
+  await userEvent.setup().click(screen.getByTestId("files-tree-open-a"))
+  expect(useFilesLibraryStore.getState().section).toEqual({ kind: "folder", folderId: "a" })
+})

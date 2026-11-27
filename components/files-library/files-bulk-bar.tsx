@@ -23,10 +23,13 @@ import {
 
 import { Button } from "@/components/ui/button"
 import { useFilesOps } from "@/hooks/files-library/files-backend"
+import { heldBackOf, type FilesHeldBack } from "@/lib/files-library/ops"
 import type { FilesActions, FilesZipConfirm } from "@/hooks/files-library/use-files-actions"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { useFilesLibraryStore } from "@/stores/files-library"
+
+import { useFilesHeldBackHint } from "./files-held-back"
 
 export interface FilesBulkBarProps {
   selected: readonly FilesEntry[]
@@ -86,7 +89,13 @@ export function FilesBulkBar({
   const openShare = useFilesLibraryStore((s) => s.openShare)
   const openTags = useFilesLibraryStore((s) => s.openTags)
   const { capabilities } = useFilesOps()
+  const hint = useFilesHeldBackHint()
   if (selected.length === 0) return null
+  /** The held-back label of a button, when this library holds its action back. */
+  const gate = (heldBack: FilesHeldBack | null) => (heldBack ? { heldBack: hint(heldBack) } : {})
+  const writeHeldBack = heldBackOf(capabilities.write)
+  const organizeHeldBack = heldBackOf(capabilities.organize)
+  const shareHeldBack = heldBackOf(capabilities.share)
   const keys = selected.map((entry) => entry.key)
   const allFavorite = selected.every((entry) => entry.favoritedAt !== undefined)
 
@@ -111,6 +120,7 @@ export function FilesBulkBar({
                 onClear()
               }}
               testId="files-bulk-restore"
+              {...gate(writeHeldBack)}
             />
             <BulkButton
               label={t("actions.deleteForever")}
@@ -118,6 +128,7 @@ export function FilesBulkBar({
               destructive
               onClick={() => openDeleteForever(keys)}
               testId="files-bulk-delete-forever"
+              {...gate(heldBackOf(capabilities.deleteForever))}
             />
           </>
         ) : (
@@ -127,18 +138,21 @@ export function FilesBulkBar({
               icon={allFavorite ? StarOffIcon : StarIcon}
               onClick={() => void actions.setFavorite(selected, !allFavorite)}
               testId="files-bulk-favorite"
+              {...gate(organizeHeldBack)}
             />
             <BulkButton
               label={t("actions.editTags")}
               icon={TagIcon}
               onClick={() => openTags(keys)}
               testId="files-bulk-tags"
+              {...gate(organizeHeldBack)}
             />
             <BulkButton
               label={t("actions.moveToFolder")}
               icon={FolderInputIcon}
               onClick={() => openMove(keys)}
               testId="files-bulk-move"
+              {...gate(writeHeldBack)}
             />
             <BulkButton
               label={t("bulk.export")}
@@ -151,7 +165,14 @@ export function FilesBulkBar({
               icon={Share2Icon}
               onClick={() => openShare(keys)}
               testId="files-bulk-share"
-              {...(capabilities.share !== true ? { heldBack: t("remote.shareOnDesktopHint") } : {})}
+              {...(shareHeldBack
+                ? {
+                    heldBack:
+                      shareHeldBack.remedy === "desktop"
+                        ? t("remote.shareOnDesktopHint")
+                        : hint(shareHeldBack),
+                  }
+                : {})}
             />
             <BulkButton
               label={t("actions.trash")}
@@ -162,6 +183,7 @@ export function FilesBulkBar({
                 onClear()
               }}
               testId="files-bulk-trash"
+              {...gate(writeHeldBack)}
             />
           </>
         )}

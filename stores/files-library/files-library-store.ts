@@ -92,6 +92,8 @@ interface FilesLibraryState {
   saveTemplateTarget: string | null
   /** Entry keys the share dialog shares as one link. */
   shareTarget: string[] | null
+  /** Entry key "Save to team files" uploads (ADR-0262 S5). */
+  saveToTeamTarget: string | null
   /** Entry keys the tag editor dialog acts on. */
   tagTarget: string[] | null
   /** Smart Collection create / edit dialog target. */
@@ -127,6 +129,8 @@ interface FilesLibraryState {
   closeSaveTemplate: () => void
   openShare: (keys: string[]) => void
   closeShare: () => void
+  openSaveToTeam: (key: string) => void
+  closeSaveToTeam: () => void
   openTags: (keys: string[]) => void
   closeTags: () => void
   openCollectionDialog: (dialog: Exclude<FilesCollectionDialog, null>) => void
@@ -168,6 +172,7 @@ export const useFilesLibraryStore = create<FilesLibraryState>()(
       deleteFolderTarget: null,
       saveTemplateTarget: null,
       shareTarget: null,
+      saveToTeamTarget: null,
       tagTarget: null,
       collectionDialog: null,
 
@@ -186,8 +191,17 @@ export const useFilesLibraryStore = create<FilesLibraryState>()(
           }
         }),
       setTemplatesCollapsed: (templatesCollapsed) => set({ templatesCollapsed }),
-      setSection: (section) => set({ section, selectedKey: null }),
-      setLens: (lens) => set({ lens }),
+      setSection: (section) =>
+        set((state) => ({
+          section,
+          selectedKey: null,
+          // A team place holds Favorites back (ADR-0262 S5): open it on All instead.
+          ...(section.kind === "team" && state.lens === "favorites"
+            ? { lens: DEFAULT_FILES_LENS }
+            : {}),
+        })),
+      setLens: (lens) =>
+        set((state) => (state.section.kind === "team" && lens === "favorites" ? {} : { lens })),
       setSearch: (search) => set({ search }),
       setFilters: (patch) => set((state) => ({ filters: { ...state.filters, ...patch } })),
       resetFilters: () => set({ filters: DEFAULT_FILES_VIEW_FILTERS, search: "" }),
@@ -209,6 +223,8 @@ export const useFilesLibraryStore = create<FilesLibraryState>()(
       closeSaveTemplate: () => set({ saveTemplateTarget: null }),
       openShare: (keys) => set({ shareTarget: keys }),
       closeShare: () => set({ shareTarget: null }),
+      openSaveToTeam: (saveToTeamTarget) => set({ saveToTeamTarget }),
+      closeSaveToTeam: () => set({ saveToTeamTarget: null }),
       openTags: (keys) => set({ tagTarget: keys }),
       closeTags: () => set({ tagTarget: null }),
       openCollectionDialog: (collectionDialog) => set({ collectionDialog }),

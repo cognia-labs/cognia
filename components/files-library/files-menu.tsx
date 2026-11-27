@@ -44,7 +44,16 @@ export type FilesMenuNode =
       current?: boolean
     }
   | { type: "separator"; id: string }
-  | { type: "submenu"; id: string; label: string; icon?: LucideIcon; children: FilesMenuNode[] }
+  | {
+      type: "submenu"
+      id: string
+      label: string
+      icon?: LucideIcon
+      children: FilesMenuNode[]
+      /** Drawn as a disabled entry that does not open, with `hint` saying why. */
+      disabled?: boolean
+      hint?: string
+    }
 
 export type FilesMenuKind = "dropdown" | "context"
 
@@ -84,6 +93,15 @@ export function FilesMenuNodes({
         if (node.type === "separator") return <kit.Separator key={node.id} />
         if (node.type === "submenu") {
           const Icon = node.icon
+          if (node.disabled) {
+            return (
+              <kit.Item key={node.id} disabled data-testid={`${testIdPrefix}-${node.id}`}>
+                {Icon ? <Icon aria-hidden /> : null}
+                {node.label}
+                {node.hint ? <kit.Shortcut>{node.hint}</kit.Shortcut> : null}
+              </kit.Item>
+            )
+          }
           return (
             <kit.Sub key={node.id}>
               <kit.SubTrigger data-testid={`${testIdPrefix}-${node.id}`}>

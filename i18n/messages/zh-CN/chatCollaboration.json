@@ -189,7 +189,10 @@
       "confirm": "移除设备",
       "done": "已移除共享设备",
       "failed": "无法移除共享设备，请重试。"
-    }
+    },
+    "saveToTeam": "把 {name} 保存到团队文件",
+    "saveToTeamOnDesktop": "请在桌面端保存到团队文件",
+    "saveToTeamUnavailable": "此处无法保存到团队文件"
   },
   "shareModeLabel": "分享方式",
   "shareModeFromNow": "从现在开始分享",

@@ -11,12 +11,17 @@
  * to their own group: All and the lenses over it never show one the person
  * has not kept. A favorited one shows under Favorites, a filed one in its
  * folder, and Recents shows those and any one opened from Files.
+ *
+ * Team files (ADR-0262 S5) show only in their own location: a team place
+ * lists the folder the server listed, already filtered by the lens, and no
+ * local place ever shows a team file.
  */
 
 import { entryRecency, isImageMediaType } from "./aggregate"
 import { filesFormatOf, FILES_FORMATS, type FilesFormat } from "./format"
 import { suggestionScore } from "./suggest"
 import {
+  isTrashSection,
   isVideoEntry,
   type FilesEntry,
   type FilesLens,
@@ -172,6 +177,8 @@ export function matchesSize(entry: Pick<FilesEntry, "byteSize">, size: FilesSize
  * Shared with me is everything that came from someone else's conversation.
  */
 export function matchesLens(entry: FilesEntry, lens: FilesLens): boolean {
+  // The server applied the lens to a team listing (`teamViewForLens`).
+  if (entry.team) return true
   switch (lens) {
     case "suggested":
       return true
@@ -195,6 +202,7 @@ export function matchesSection(
   section: FilesSection,
   lens: FilesLens = "suggested"
 ): boolean {
+  if (section.kind === "team" || entry.team) return matchesTeamSection(entry, section)
   if (section.kind === "trash") return entry.trashedAt !== undefined
   if (entry.trashedAt !== undefined || entry.hidden) return false
   switch (section.kind) {
@@ -219,6 +227,16 @@ export function matchesSection(
   }
 }
 
+/** A team place shows its workspace's files in that folder (or its Trash); nothing else does. */
+function matchesTeamSection(entry: FilesEntry, section: FilesSection): boolean {
+  if (section.kind !== "team" || !entry.team) return false
+  if (entry.team.workspaceId !== section.workspaceId) return false
+  if (section.trash === true) return entry.trashedAt !== undefined
+  if (entry.trashedAt !== undefined) return false
+  const slash = entry.team.path.lastIndexOf("/")
+  return (slash < 0 ? "" : entry.team.path.slice(0, slash)) === section.path
+}
+
 export function filterFilesEntries(
   entries: readonly FilesEntry[],
   query: FilesQuery
@@ -228,7 +246,7 @@ export function filterFilesEntries(
   return entries.filter(
     (entry) =>
       matchesSection(entry, query.section, query.lens) &&
-      (query.section.kind === "trash" || matchesLens(entry, query.lens)) &&
+      (isTrashSection(query.section) || matchesLens(entry, query.lens)) &&
       (formats === null || formats.has(filesFormatOf(entry))) &&
       matchesTags(entry, filters.tags) &&
       matchesModified(entry, filters.modified, query.now) &&
@@ -281,16 +299,21 @@ function ascending(
 }
 
 /**
- * The order a view uses when no column header was clicked: the Trash by when
- * an item went in, Suggested by score, Favorites by when an item was
+ * The order a view uses when no column header was clicked: a Trash by when
+ * an item went in, Suggested by score (outside a team folder), Favorites by when an item was
  * favorited, everything else (Recents included) by last activity — newest
  * first in all of them.
  */
 function defaultOrder(query: Pick<FilesQuery, "section" | "lens" | "now">) {
-  if (query.section.kind === "trash") {
+  if (isTrashSection(query.section)) {
     return (a: FilesEntry, b: FilesEntry) => (b.trashedAt ?? 0) - (a.trashedAt ?? 0)
   }
-  if (query.section.kind !== "recent" && query.lens === "suggested") {
+  // A team folder has no suggestion ranking: its "All" lists by last change.
+  if (
+    query.section.kind !== "recent" &&
+    query.section.kind !== "team" &&
+    query.lens === "suggested"
+  ) {
     const scores = new Map<string, number>()
     const score = (entry: FilesEntry) => {
       let value = scores.get(entry.key)
@@ -323,7 +346,7 @@ export function sortFilesEntries(
     const order = defaultOrder(query)
     return [...entries].sort((a, b) => order(a, b) || tieBreak(a, b))
   }
-  const base = ascending(sort.key, query.section.kind === "trash")
+  const base = ascending(sort.key, isTrashSection(query.section))
   const sign = sort.dir === "asc" ? 1 : -1
   return [...entries].sort((a, b) => sign * base(a, b) || tieBreak(a, b))
 }

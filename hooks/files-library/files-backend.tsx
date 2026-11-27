@@ -3,11 +3,16 @@
 /**
  * Which library the Files page manages, and how (ADR-0223).
  *
- * `FilesLibrary` mounts one backend for the page: this device's own database
+ * `FilesLibrary` mounts the page's home backend: this device's own database
  * (`useLocalFilesBackend`) or, on a paired device, the host's library over
- * `files_library_*` (`useRemoteFilesBackend`, §9). Everything below reads it
- * from here — the page model, its actions, the folder dialogs, thumbnails and
- * the preview — so neither layout knows which one it is drawing.
+ * `files_library_*` (`useRemoteFilesBackend`, §9). A place may mount its own
+ * backend over it (ADR-0262 S5): a team files folder is the collaboration
+ * server's, mounted by the team files module. Everything below the nearest
+ * provider reads it from here — the page model, its actions, the folder
+ * dialogs, thumbnails and the preview — so neither layout knows which one it
+ * is drawing. The sidebar alone reads the home backend
+ * (`useFilesHomeBackend`): its places, folders and Trash are this library's
+ * wherever the page is.
  */
 
 import {
@@ -58,6 +63,11 @@ export interface FilesSource {
   refresh?: () => Promise<void>
   /** The last read failed; the page offers Retry. */
   error?: string
+  /**
+   * Folders made here that hold nothing yet and so exist only on this page
+   * (a team folder is a path prefix, ADR-0262 S5); the page labels them.
+   */
+  pendingFolderIds?: ReadonlySet<string>
 }
 
 export interface FilesBackend {
@@ -71,6 +81,27 @@ export interface FilesBackend {
 }
 
 const FilesBackendContext = createContext<FilesBackend | null>(null)
+const FilesHomeBackendContext = createContext<FilesBackend | null>(null)
+
+/** The page's own library, under every place's backend (see the header). */
+export function FilesHomeBackendProvider({
+  backend,
+  children,
+}: {
+  backend: FilesBackend
+  children: ReactNode
+}) {
+  return (
+    <FilesHomeBackendContext.Provider value={backend}>
+      <FilesBackendContext.Provider value={backend}>{children}</FilesBackendContext.Provider>
+    </FilesHomeBackendContext.Provider>
+  )
+}
+
+/** The page's home backend, or null outside a page (then the nearest backend is it). */
+export function useFilesHomeBackend(): FilesBackend | null {
+  return useContext(FilesHomeBackendContext)
+}
 
 export function FilesBackendProvider({
   backend,

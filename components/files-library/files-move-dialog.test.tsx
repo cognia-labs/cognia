@@ -106,3 +106,53 @@ it("moves a folder while hiding itself and its descendants from valid destinatio
   expect(useFilesLibraryStore.getState().moveFolderTarget).toBeNull()
   expect(useFilesLibraryStore.getState().expandedFolderIds).toContain("lbf_c")
 })
+
+describe("in a team files place (ADR-0262 S5)", () => {
+  const teamFolders: LibraryFolder[] = [
+    { id: "team-folder:ws_a:", name: "Design", parentFolderId: "", createdAt: 1, updatedAt: 1 },
+    {
+      id: "team-folder:ws_a:Docs",
+      name: "Docs",
+      parentFolderId: "team-folder:ws_a:",
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    {
+      id: "team-folder:ws_a:Media",
+      name: "Media",
+      parentFolderId: "team-folder:ws_a:",
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  ]
+
+  it("offers the workspace root and its folders, with no way out of Folders", async () => {
+    const moveToFolder = jest.fn(async () => {})
+    const entries = [entry("team:ws_a:e1", "team-folder:ws_a:Docs")]
+    useFilesLibraryStore.setState({
+      moveTarget: ["team:ws_a:e1"],
+      section: { kind: "team", workspaceId: "ws_a", path: "Docs" },
+    })
+    const user = userEvent.setup()
+    render(<FilesMoveDialog entries={entries} folders={teamFolders} actions={{ moveToFolder }} />)
+    expect(screen.queryByLabelText("Take out of Folders")).toBeNull()
+    expect(screen.getByLabelText("Design")).toBeInTheDocument()
+    await user.click(screen.getByLabelText("Media"))
+    await user.click(screen.getByRole("button", { name: "Move" }))
+    expect(moveToFolder).toHaveBeenCalledWith(entries, "team-folder:ws_a:Media")
+  })
+
+  it("moves a team folder under another folder of the workspace", async () => {
+    const moveFolder = jest.fn(async () => {})
+    useFilesLibraryStore.setState({
+      moveFolderTarget: "team-folder:ws_a:Docs",
+      section: { kind: "team", workspaceId: "ws_a", path: "" },
+    })
+    const user = userEvent.setup()
+    render(<FilesMoveFolderDialog folders={teamFolders} actions={{ moveFolder }} />)
+    expect(screen.queryByLabelText("Docs")).toBeNull()
+    await user.click(screen.getByLabelText("Media"))
+    await user.click(screen.getByTestId("files-move-folder-confirm"))
+    expect(moveFolder).toHaveBeenCalledWith("team-folder:ws_a:Docs", "team-folder:ws_a:Media")
+  })
+})

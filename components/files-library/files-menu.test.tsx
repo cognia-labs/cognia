@@ -82,3 +82,34 @@ it("renders the same model as a context menu", async () => {
   await userEvent.setup().click(await screen.findByTestId("c-rename"))
   expect(onRename).toHaveBeenCalled()
 })
+
+it("draws a held-back submenu as a disabled entry with its reason, which does not open", async () => {
+  const user = userEvent.setup()
+  render(
+    <DropdownMenu>
+      <DropdownMenuTrigger>open</DropdownMenuTrigger>
+      <DropdownMenuContent>
+        <FilesMenuNodes
+          nodes={[
+            {
+              type: "submenu",
+              id: "color",
+              label: "Color",
+              disabled: true,
+              hint: "Not for team files yet",
+              children: [{ type: "item", id: "red", label: "Red", onSelect: jest.fn() }],
+            },
+          ]}
+          kind="dropdown"
+          testIdPrefix="m"
+        />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+  await user.click(screen.getByRole("button", { name: "open" }))
+  const color = screen.getByTestId("m-color")
+  expect(color).toHaveAttribute("aria-disabled", "true")
+  expect(color).toHaveTextContent("ColorNot for team files yet")
+  await user.click(color)
+  expect(screen.queryByTestId("m-red")).toBeNull()
+})

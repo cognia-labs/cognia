@@ -5,7 +5,7 @@ description: "A workspace's files kept by the collaboration server, with immutab
 
 # Team files
 
-<Status variant="beta">CLI shipped (ADR-0262 S4); the Files location and agent tools follow</Status>
+<Status variant="beta">CLI and the Files location shipped (ADR-0262 S4, S5); agent tools follow</Status>
 
 <TLDR>
   Team files belong to an org workspace and live on the collaboration server, so they outlast the
@@ -14,6 +14,41 @@ description: "A workspace's files kept by the collaboration server, with immutab
   server, with no Host: `team:Design/Docs/plan.md` addresses a file, transfers resume and are checked
   against SHA-256, and CI uses a workspace-scoped access token.
 </TLDR>
+
+## In the Files page
+
+Each workspace with team files on is a place in the Files sidebar, under **Team files**, with its
+Trash beneath it once selected. The group says how to sign in when there is no collaboration
+session, offers Retry when the list cannot be read, and says so when no workspace has team files
+on. A workspace whose rollout is read-only is labeled.
+
+Inside a workspace the page works as it does on your own files, with these differences:
+
+- **Lenses.** The server applies them: **All** (where your own files show Suggested) lists the
+  folder in view, **Mine** and **Shared with me** are files whose current version you, or someone
+  else, uploaded, and **AI-generated** are files an agent uploaded. Favorites is shown but not
+  offered yet.
+- **Folders.** A folder is a path, so a new folder stays on the page, marked "Kept once a file is in
+  it", until something is uploaded into it. A folder shows no item count or change time of its own.
+  Deleting a folder sends it and every file in it to the workspace's Trash.
+- **Changes** name the revision they read: a rename, move or trash made over someone else's change
+  is reported as a conflict, never applied on top of it. An upload builds on the current version.
+- **Preview and download.** A file previews up to 50 MiB and downloads up to 2 GiB, both as tasks
+  in the transfer tray that can be cancelled and retried. Larger files download with
+  `cognia-agent files download`. The preview lists every version, downloads any of them (checked
+  against its SHA-256) and restores an older one as a new version.
+- **Who may do what.** A Viewer, a read-only rollout and a phone read only; ending trashed files for
+  good takes a Maintainer. What the first version does not offer (favorites, tags, smart
+  collections, folder colors, duplicate, share links, documents and templates, **Use in chat**) is
+  shown disabled with the reason. Use in chat arrives with the agent tools.
+- **Nothing crosses by drag.** Items and folders move only within their workspace.
+
+**Save to team files** puts a copy of something from elsewhere into a workspace: a Files item (its
+menu), an upload in a conversation's Files panel, or a file someone shares with a live-shared
+session. Pick a writable workspace and a folder (a new one is fine), name the file, and save. When
+the path already holds a file the dialog asks first: a new version of it, or both under a numbered
+name. The save runs in the transfer tray, and its toast leads to the folder. A phone shows the
+entry disabled with "On the desktop".
 
 ## Addresses
 
@@ -147,6 +182,12 @@ lists them.
 | Uploads, downloads | `lib/team-files/upload.ts`, `lib/team-files/download.ts` |
 | Locations, errors | `lib/team-files/location.ts`, `lib/team-files/errors.ts` |
 | Device sign-in | `loginToLogtoWithDeviceCode` in `lib/logto/client.ts` |
+| Team place ids, sections, lenses (Files' side) | `lib/files-library/team-section.ts` |
+| Files cards, folder rows, error codes, held-back reasons | `lib/team-files/files-entries.ts` |
+| The `team` Files operations, Save to team files | `lib/team-files/files-ops.ts`, `lib/team-files/save.ts` |
+| The `team-files` port (sidebar group, location, save dialog) | `types/modules/ports/team-files.ts`, `lib/team-files/ports/team-files.ts` |
+| Session, workspaces, a place's backend | `hooks/team-files/` |
+| Sidebar group, location, save dialog, folder picker | `components/team-files/` |
 | The command | `cli/src/cli/files-command.ts` |
 | Connection, transfers, resume records | `cli/src/team-files/` |
 | Server | `crates/cognia-collab-server/src/team_files_api.rs` |

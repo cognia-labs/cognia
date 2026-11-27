@@ -189,7 +189,10 @@
       "confirm": "Remove device",
       "done": "Removed the sharing device",
       "failed": "Could not remove the sharing device. Try again."
-    }
+    },
+    "saveToTeam": "Save {name} to team files",
+    "saveToTeamOnDesktop": "Save to team files on the desktop",
+    "saveToTeamUnavailable": "Saving to team files is not available here"
   },
   "shareModeLabel": "How to share",
   "shareModeFromNow": "Share from now on",

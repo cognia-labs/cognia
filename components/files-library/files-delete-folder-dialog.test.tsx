@@ -90,3 +90,40 @@ it("deletes in the library the page manages", async () => {
   expect(deleteFolder).toHaveBeenCalledWith("lbf_a", "reparent")
   expect(remove).not.toHaveBeenCalled()
 })
+
+describe("a team folder (ADR-0262 S5)", () => {
+  const teamFolders: LibraryFolder[] = [
+    {
+      id: "team-folder:ws_a:Docs",
+      name: "Docs",
+      parentFolderId: "team-folder:ws_a:",
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  ]
+
+  it("sends the folder and its files to the workspace's Trash and shows its parent", async () => {
+    const deleteFolder = jest.fn(async () => {})
+    useFilesLibraryStore.setState({
+      deleteFolderTarget: "team-folder:ws_a:Docs",
+      section: { kind: "team", workspaceId: "ws_a", path: "Docs/Old" },
+    })
+    render(<FilesDeleteFolderDialog folders={teamFolders} />, {
+      wrapper: withOps({ deleteFolder }),
+    })
+    expect(screen.getByRole("alertdialog")).toHaveTextContent(
+      "The folder and every file in it go to the workspace’s Trash"
+    )
+    // No "move contents up": a team folder is a path, its files go with it.
+    expect(screen.queryByRole("checkbox")).toBeNull()
+    await userEvent.setup().click(screen.getByRole("button", { name: "Delete folder" }))
+    expect(deleteFolder).toHaveBeenCalledWith("team-folder:ws_a:Docs", "reparent")
+    await waitFor(() =>
+      expect(useFilesLibraryStore.getState().section).toEqual({
+        kind: "team",
+        workspaceId: "ws_a",
+        path: "",
+      })
+    )
+  })
+})

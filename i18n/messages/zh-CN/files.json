@@ -12,6 +12,7 @@
     "rename": "重命名…",
     "restore": "恢复",
     "saveAsTemplate": "另存为模板…",
+    "saveToTeam": "保存到团队文件…",
     "share": "分享…",
     "trash": "移到回收站",
     "unfavorite": "取消收藏",
@@ -133,6 +134,26 @@
       "description": "别人分享给你的协作对话中的内容会显示在这里。",
       "title": "还没有与你共享的内容"
     },
+    "team": {
+      "description": "上传文件或拖到这里，工作区里的所有人都能看到。",
+      "title": "此文件夹为空"
+    },
+    "teamAi": {
+      "description": "当前版本由 Agent 上传的文件会显示在这里。",
+      "title": "这里没有 AI 生成的文件"
+    },
+    "teamMine": {
+      "description": "当前版本由你上传的文件会显示在这里。",
+      "title": "这里没有你的文件"
+    },
+    "teamShared": {
+      "description": "当前版本由其他人上传的文件会显示在这里。",
+      "title": "这里没有他人的文件"
+    },
+    "teamTrash": {
+      "description": "删除的团队文件会在这里保留 30 天。",
+      "title": "回收站是空的"
+    },
     "trash": {
       "description": "移到回收站的内容会保留 30 天，之后永久删除。",
       "title": "回收站是空的"
@@ -202,6 +223,29 @@
     "session_asset_scope_changed": "保存文件时账户发生了切换。",
     "session_asset_session_missing": "该对话已不存在。",
     "session_asset_too_large": "文件超过 500 MB。",
+    "team_files_bad_name": "这个名称不能使用：不要包含斜杠，且不超过 255 字节。",
+    "team_files_conflict": "这个文件已被他人修改，请重试。",
+    "team_files_disabled": "你的组织已关闭团队文件。",
+    "team_files_feature_unavailable": "这台服务器暂停了团队文件。",
+    "team_files_folder_clash": "已有同名的文件夹，且其中有文件。",
+    "team_files_forbidden": "你在这个工作区的角色不允许此操作。",
+    "team_files_held_back": "团队文件不支持此操作。",
+    "team_files_integrity": "下载的内容与文件不一致，请重试。",
+    "team_files_into_itself": "文件夹不能移到自身里面。",
+    "team_files_invalid": "服务器认为请求无效。",
+    "team_files_not_found": "这个文件或文件夹已不存在。",
+    "team_files_not_team": "这个条目不是团队文件。",
+    "team_files_other_workspace": "团队文件只能在所属工作区内移动。",
+    "team_files_page_too_large": "超过 2 GiB 的文件请用命令行下载：cognia-agent files download。",
+    "team_files_path_taken": "已有同名的文件或文件夹。",
+    "team_files_pinned": "仍有运行在使用这个文件，无法永久删除。",
+    "team_files_quota": "工作区空间已满。请删除文件，或请维护者扩容。",
+    "team_files_rate_limited": "同时上传的文件太多，请等部分完成后再试。",
+    "team_files_signed_out": "登录组织账户后可查看团队文件。",
+    "team_files_source_changed": "上传过程中文件发生了变化，请重试。",
+    "team_files_too_large": "文件超过了这个工作区允许的大小。",
+    "team_files_unauthorized": "组织账户的登录已过期，请重新登录。",
+    "team_files_unavailable": "协作服务暂不可用，请稍后重试。",
     "unknown": "出了点问题，请重试。"
   },
   "exportFilename": "文件.zip",
@@ -276,6 +320,7 @@
     "newFolder": "新建文件夹",
     "newSubfolder": "新建子文件夹",
     "open": "打开文件夹「{name}」",
+    "pendingHint": "放入文件后才会保存",
     "rename": "重命名文件夹",
     "root": "全部文件夹",
     "subfolders": "子文件夹"
@@ -291,6 +336,19 @@
     "image": "图片",
     "other": "其他",
     "video": "视频"
+  },
+  "heldBack": {
+    "notOffered": "此处不可用",
+    "team-files-documents": "请在自己的文件中新建文档",
+    "team-files-duplicate": "请用其他名称重新上传",
+    "team-files-favorites": "团队文件暂不支持收藏",
+    "team-files-maintainer": "需要维护者",
+    "team-files-organize": "团队文件暂不支持",
+    "team-files-phone": "需在桌面端",
+    "team-files-read-only": "团队文件当前只读",
+    "team-files-share": "通过工作区共享",
+    "team-files-use-in-chat": "随 Agent 工具提供",
+    "team-files-viewer": "查看者只能读取"
   },
   "itemCount": "{count} 项",
   "kinds": {
@@ -308,7 +366,9 @@
     "favorites": "收藏",
     "mine": "我的",
     "shared": "与我共享",
-    "suggested": "推荐"
+    "suggested": "推荐",
+    "teamAll": "全部",
+    "teamHeldBack": "暂不支持"
   },
   "loadMore": "显示更多",
   "loadOlderImages": "加载更早的图片",
@@ -502,6 +562,17 @@
     "suggestions": "已有标签",
     "title": "编辑标签"
   },
+  "team": {
+    "access": "工作区里的所有人都能看到。团队文件不提供分享链接。",
+    "deleteFolderDescription": "这个文件夹和其中的全部文件会移到工作区的回收站，30 天内可以恢复。",
+    "description": "工作区里所有人都能看到的文件，每个版本都会保留。",
+    "groupLabel": "团队文件",
+    "newFolderHint": "团队文件夹只有在里面有文件时才存在。这个文件夹会先留在本页，放入文件后才会保存。",
+    "previewTooLarge": "文件过大，无法预览，请下载后打开。",
+    "readOnlyPreview": "这是预览。如需修改，请上传新版本。",
+    "trashTitle": "回收站 · {workspace}",
+    "unavailable": "此处无法使用团队文件，已回到“全部”。"
+  },
   "templates": {
     "collapse": "隐藏模板",
     "create": "用「{name}」新建文档",
@@ -554,6 +625,12 @@
     "collapse": "收起传输面板",
     "dismissItem": "移除 {name}",
     "expand": "展开传输面板",
+    "kinds": {
+      "export-zip": "导出压缩包",
+      "team-download": "团队文件下载",
+      "team-upload": "团队文件上传",
+      "upload": "上传"
+    },
     "retryItem": "重试 {name}",
     "status": {
       "cancelled": "已取消",
@@ -587,6 +664,23 @@
     "workspace-file": "未命名文件"
   },
   "untitledDocument": "未命名文档",
+  "versions": {
+    "current": "当前",
+    "download": "下载这个版本",
+    "downloadName": "{title}（版本 {id}）",
+    "method": {
+      "agent": "由 Agent 上传",
+      "person": "由成员上传",
+      "token": "通过访问令牌上传"
+    },
+    "pinned": "{count, plural, other {被 # 个运行固定}}",
+    "pinnedHint": "有运行正在使用这个版本，运行结束前会一直保留。",
+    "promote": "恢复为新版本",
+    "promoted": "旧版本已作为新版本恢复为当前版本。",
+    "promotedFrom": "由旧版本恢复",
+    "retry": "重试",
+    "title": "版本"
+  },
   "view": {
     "grid": "网格",
     "list": "列表",

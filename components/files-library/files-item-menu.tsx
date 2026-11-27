@@ -12,12 +12,19 @@
  *   "Remove from Files" and "Delete".
  *
  * What the library holds back here (a paired device: sharing, and saving a
- * template) stays listed, disabled, with where to do it instead (ADR-0223 §9).
+ * template; a team files place: favorites, tags, duplicate, sharing and use
+ * in chat, and every change on a phone or for a Viewer) stays listed,
+ * disabled, with where to do it instead or why (ADR-0223 §9, ADR-0262 S5).
+ *
+ * "Save to team files" (ADR-0262 S5) is offered on this library's items when
+ * the team files module is active; it opens the module's dialog through its
+ * port, from the page's dialog host.
  */
 
 import type { ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import {
+  CloudUploadIcon,
   CopyIcon,
   DownloadIcon,
   EyeIcon,
@@ -45,12 +52,15 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { useFilesOps } from "@/hooks/files-library/files-backend"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
+import { usePort } from "@/hooks/modules/use-port"
 import { hasDocumentDraft } from "@/lib/files-library/document-draft"
+import { heldBackOf } from "@/lib/files-library/ops"
 import { isFilesShareAvailable } from "@/lib/files-library/share"
 import { isUnifiedTemplatePlatformEnabled } from "@/lib/templates/feature-flags"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { useFilesLibraryStore } from "@/stores/files-library"
 
+import { useFilesHeldBackHint } from "./files-held-back"
 import { FilesMenuNodes, type FilesMenuNode } from "./files-menu"
 
 export function useFilesItemMenu(entry: FilesEntry, actions: FilesActions): FilesMenuNode[] {
@@ -61,10 +71,20 @@ export function useFilesItemMenu(entry: FilesEntry, actions: FilesActions): File
   const openSaveTemplate = useFilesLibraryStore((s) => s.openSaveTemplate)
   const openShare = useFilesLibraryStore((s) => s.openShare)
   const openTags = useFilesLibraryStore((s) => s.openTags)
+  const openSaveToTeam = useFilesLibraryStore((s) => s.openSaveToTeam)
   const { capabilities } = useFilesOps()
-  const shareHeldBack = capabilities.share !== true
-  const createHeldBack = capabilities.createDocuments !== true
-  const onDesktop = t("remote.onDesktop")
+  const teamFiles = usePort("team-files")
+  const hint = useFilesHeldBackHint()
+  const shareHeldBack = heldBackOf(capabilities.share)
+  const createHeldBack = heldBackOf(capabilities.createDocuments)
+  const writeHeldBack = heldBackOf(capabilities.write)
+  const organizeHeldBack = heldBackOf(capabilities.organize)
+  const duplicateHeldBack = heldBackOf(capabilities.duplicate)
+  const useInChatHeldBack = heldBackOf(capabilities.useInChat)
+  const deleteForeverHeldBack = heldBackOf(capabilities.deleteForever)
+  /** Disabled with its reason as the hint, when held back. */
+  const gate = (heldBack: ReturnType<typeof heldBackOf>) =>
+    heldBack ? { disabled: true, hint: hint(heldBack) } : {}
 
   if (entry.trashedAt !== undefined) {
     return [
@@ -80,6 +100,7 @@ export function useFilesItemMenu(entry: FilesEntry, actions: FilesActions): File
         id: "restore",
         label: t("actions.restore"),
         icon: RotateCcwIcon,
+        ...gate(writeHeldBack),
         onSelect: () => void actions.restore([entry]),
       },
       { type: "separator", id: "sep-delete" },
@@ -89,6 +110,7 @@ export function useFilesItemMenu(entry: FilesEntry, actions: FilesActions): File
         label: t("actions.deleteForever"),
         icon: Trash2Icon,
         destructive: true,
+        ...gate(deleteForeverHeldBack),
         onSelect: () => openDeleteForever([entry.key]),
       },
     ]
@@ -115,6 +137,7 @@ export function useFilesItemMenu(entry: FilesEntry, actions: FilesActions): File
       id: "use-in-chat",
       label: t("actions.useInChat"),
       icon: MessageSquarePlusIcon,
+      ...gate(useInChatHeldBack),
       onSelect: () => void actions.useInChat(entry),
     },
     { type: "separator", id: "sep-organize" },
@@ -123,6 +146,7 @@ export function useFilesItemMenu(entry: FilesEntry, actions: FilesActions): File
       id: "favorite",
       label: favorite ? t("actions.unfavorite") : t("actions.favorite"),
       icon: favorite ? StarOffIcon : StarIcon,
+      ...gate(organizeHeldBack),
       onSelect: () => void actions.toggleFavorite(entry),
     },
     {
@@ -130,6 +154,7 @@ export function useFilesItemMenu(entry: FilesEntry, actions: FilesActions): File
       id: "tags",
       label: t("actions.editTags"),
       icon: TagIcon,
+      ...gate(organizeHeldBack),
       onSelect: () => openTags([entry.key]),
     },
     {
@@ -137,10 +162,12 @@ export function useFilesItemMenu(entry: FilesEntry, actions: FilesActions): File
       id: "move",
       label: t("actions.moveToFolder"),
       icon: FolderInputIcon,
+      ...gate(writeHeldBack),
       onSelect: () => openMove([entry.key]),
     },
   ]
-  if (entry.folderId !== undefined) {
+  // A team file's folder is its path: there is no "out of the folder" for it.
+  if (entry.folderId !== undefined && !entry.team) {
     nodes.push({
       type: "item",
       id: "unfile",
@@ -156,6 +183,7 @@ export function useFilesItemMenu(entry: FilesEntry, actions: FilesActions): File
       label: t("actions.rename"),
       icon: PencilIcon,
       hint: "F2",
+      ...gate(writeHeldBack),
       onSelect: () => openRename(entry.key),
     },
     {
@@ -163,6 +191,7 @@ export function useFilesItemMenu(entry: FilesEntry, actions: FilesActions): File
       id: "duplicate",
       label: t("actions.duplicate"),
       icon: CopyIcon,
+      ...gate(duplicateHeldBack),
       onSelect: () => void actions.duplicate(entry),
     },
     ...(hasDocumentDraft(entry) && isUnifiedTemplatePlatformEnabled()
@@ -172,8 +201,7 @@ export function useFilesItemMenu(entry: FilesEntry, actions: FilesActions): File
             id: "save-template",
             label: t("actions.saveAsTemplate"),
             icon: LayoutTemplateIcon,
-            disabled: createHeldBack,
-            ...(createHeldBack ? { hint: onDesktop } : {}),
+            ...gate(createHeldBack),
             onSelect: () => openSaveTemplate(entry.key),
           } satisfies FilesMenuNode,
         ]
@@ -185,13 +213,25 @@ export function useFilesItemMenu(entry: FilesEntry, actions: FilesActions): File
       icon: DownloadIcon,
       onSelect: () => void actions.download(entry),
     },
+    ...(teamFiles && !entry.team
+      ? [
+          {
+            type: "item",
+            id: "save-to-team",
+            label: t("actions.saveToTeam"),
+            icon: CloudUploadIcon,
+            ...gate(teamFiles.saveHeldBack()),
+            onSelect: () => openSaveToTeam(entry.key),
+          } satisfies FilesMenuNode,
+        ]
+      : []),
     {
       type: "item",
       id: "share",
       label: t("actions.share"),
       icon: Share2Icon,
-      disabled: shareHeldBack || !isFilesShareAvailable(entry),
-      ...(shareHeldBack ? { hint: onDesktop } : {}),
+      disabled: shareHeldBack !== null || !isFilesShareAvailable(entry),
+      ...(shareHeldBack ? { hint: hint(shareHeldBack) } : {}),
       onSelect: () => openShare([entry.key]),
     },
     { type: "separator", id: "sep-trash" },
@@ -201,6 +241,7 @@ export function useFilesItemMenu(entry: FilesEntry, actions: FilesActions): File
       label: t("actions.trash"),
       icon: Trash2Icon,
       destructive: true,
+      ...gate(writeHeldBack),
       onSelect: () => void actions.trash([entry]),
     }
   )

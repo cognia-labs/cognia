@@ -12,6 +12,7 @@
     "rename": "Rename…",
     "restore": "Restore",
     "saveAsTemplate": "Save as template…",
+    "saveToTeam": "Save to team files…",
     "share": "Share…",
     "trash": "Move to Trash",
     "unfavorite": "Remove from favorites",
@@ -133,6 +134,26 @@
       "description": "Items from collaboration conversations others shared with you show up here.",
       "title": "Nothing shared with you"
     },
+    "team": {
+      "description": "Upload files or drop them here. Everyone in the workspace can see them.",
+      "title": "This folder is empty"
+    },
+    "teamAi": {
+      "description": "Files whose current version an agent uploaded show up here.",
+      "title": "Nothing AI-generated here"
+    },
+    "teamMine": {
+      "description": "Files whose current version you uploaded show up here.",
+      "title": "Nothing of yours here"
+    },
+    "teamShared": {
+      "description": "Files whose current version someone else uploaded show up here.",
+      "title": "Nothing from others here"
+    },
+    "teamTrash": {
+      "description": "Deleted team files stay here for 30 days.",
+      "title": "The Trash is empty"
+    },
     "trash": {
       "description": "Items you move to the Trash stay here for 30 days, then go for good.",
       "title": "The Trash is empty"
@@ -202,6 +223,29 @@
     "session_asset_scope_changed": "The account changed while the file was being saved.",
     "session_asset_session_missing": "The conversation no longer exists.",
     "session_asset_too_large": "The file is larger than 500 MB.",
+    "team_files_bad_name": "That name cannot be used. Avoid slashes and keep it under 255 bytes.",
+    "team_files_conflict": "Someone changed this file in the meantime. Try again.",
+    "team_files_disabled": "Your organization has turned team files off.",
+    "team_files_feature_unavailable": "Team files are paused on this server.",
+    "team_files_folder_clash": "A folder with files in it already has that name.",
+    "team_files_forbidden": "Your role in this workspace does not allow that.",
+    "team_files_held_back": "Not available for team files.",
+    "team_files_integrity": "The downloaded bytes did not match the file. Try again.",
+    "team_files_into_itself": "A folder cannot go inside itself.",
+    "team_files_invalid": "The server refused the request as invalid.",
+    "team_files_not_found": "That file or folder is gone.",
+    "team_files_not_team": "That item is not a team file.",
+    "team_files_other_workspace": "Team files move only within their workspace.",
+    "team_files_page_too_large": "Files over 2 GiB download with the command line: cognia-agent files download.",
+    "team_files_path_taken": "Something else already has that name.",
+    "team_files_pinned": "A run is still using this file, so it cannot be deleted for good.",
+    "team_files_quota": "The workspace is out of space. Delete files or ask a Maintainer for more.",
+    "team_files_rate_limited": "Too many uploads at once. Wait for some to finish.",
+    "team_files_signed_out": "Sign in to your organization’s account to see team files.",
+    "team_files_source_changed": "The file changed while it was being uploaded. Try again.",
+    "team_files_too_large": "The file is larger than this workspace accepts.",
+    "team_files_unauthorized": "Your sign-in to the organization has expired. Sign in again.",
+    "team_files_unavailable": "The collaboration server is unavailable. Try again later.",
     "unknown": "Something went wrong. Try again."
   },
   "exportFilename": "Files.zip",
@@ -276,6 +320,7 @@
     "newFolder": "New folder",
     "newSubfolder": "New subfolder",
     "open": "Open folder {name}",
+    "pendingHint": "Kept once a file is in it",
     "rename": "Rename folder",
     "root": "All folders",
     "subfolders": "Subfolders"
@@ -291,6 +336,19 @@
     "image": "Image",
     "other": "Other",
     "video": "Video"
+  },
+  "heldBack": {
+    "notOffered": "Not available here",
+    "team-files-documents": "Create documents in your own files",
+    "team-files-duplicate": "Upload it again under another name",
+    "team-files-favorites": "Team files have no favorites yet",
+    "team-files-maintainer": "Needs a Maintainer",
+    "team-files-organize": "Not for team files yet",
+    "team-files-phone": "On the desktop",
+    "team-files-read-only": "Team files are read-only now",
+    "team-files-share": "Shared through the workspace",
+    "team-files-use-in-chat": "Arrives with agent tools",
+    "team-files-viewer": "Viewers can only read"
   },
   "itemCount": "{count, plural, one {# item} other {# items}}",
   "kinds": {
@@ -308,7 +366,9 @@
     "favorites": "Favorites",
     "mine": "Mine",
     "shared": "Shared with me",
-    "suggested": "Suggested"
+    "suggested": "Suggested",
+    "teamAll": "All",
+    "teamHeldBack": "Not yet"
   },
   "loadMore": "Show more",
   "loadOlderImages": "Load older images",
@@ -502,6 +562,17 @@
     "suggestions": "Existing tags",
     "title": "Edit tags"
   },
+  "team": {
+    "access": "Everyone in this workspace can see it. Share links are not offered for team files.",
+    "deleteFolderDescription": "The folder and every file in it go to the workspace’s Trash, where they can be restored for 30 days.",
+    "description": "Files everyone in this workspace can see, kept with every version.",
+    "groupLabel": "Team files",
+    "newFolderHint": "A team folder exists only while it holds a file. This one stays on this page until you put something in it.",
+    "previewTooLarge": "Too large to preview. Download it to open.",
+    "readOnlyPreview": "A preview. To change it, upload a new version.",
+    "trashTitle": "Trash · {workspace}",
+    "unavailable": "Team files are not available here, so Files went back to All."
+  },
   "templates": {
     "collapse": "Hide templates",
     "create": "New document from {name}",
@@ -554,6 +625,12 @@
     "collapse": "Collapse transfers",
     "dismissItem": "Dismiss {name}",
     "expand": "Expand transfers",
+    "kinds": {
+      "export-zip": "Zip export",
+      "team-download": "Team files download",
+      "team-upload": "Team files upload",
+      "upload": "Upload"
+    },
     "retryItem": "Retry {name}",
     "status": {
       "cancelled": "Cancelled",
@@ -587,6 +664,23 @@
     "workspace-file": "Untitled file"
   },
   "untitledDocument": "Untitled document",
+  "versions": {
+    "current": "Current",
+    "download": "Download this version",
+    "downloadName": "{title} (version {id})",
+    "method": {
+      "agent": "Uploaded by an agent",
+      "person": "Uploaded by a person",
+      "token": "Uploaded with an access token"
+    },
+    "pinned": "{count, plural, one {Pinned by # run} other {Pinned by # runs}}",
+    "pinnedHint": "A run uses this version, so it is kept until the run ends.",
+    "promote": "Restore as a new version",
+    "promoted": "The older version is current again, as a new version.",
+    "promotedFrom": "Restored from an older version",
+    "retry": "Retry",
+    "title": "Versions"
+  },
   "view": {
     "grid": "Grid",
     "list": "List",

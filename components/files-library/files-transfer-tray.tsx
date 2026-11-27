@@ -2,8 +2,9 @@
 
 /**
  * Session-scoped Files transfer tray (G03): surfaces per-file upload and zip
- * export progress, cancellation, retry on failed/cancelled items, and quick
- * cleanup of finished items without persisting `File` blobs in IndexedDB.
+ * export progress, team file uploads and downloads (ADR-0262 S5),
+ * cancellation, retry on failed/cancelled items, and quick cleanup of
+ * finished items without persisting `File` blobs in IndexedDB.
  */
 
 import { useTranslations } from "next-intl"
@@ -13,6 +14,8 @@ import {
   CheckCircle2Icon,
   ChevronDownIcon,
   ChevronUpIcon,
+  CloudDownloadIcon,
+  CloudUploadIcon,
   Loader2Icon,
   RotateCcwIcon,
   UploadIcon,
@@ -24,7 +27,32 @@ import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
 import { formatBytes } from "@/lib/storage/usage"
 import { cn } from "@/lib/utils"
-import { useFilesTransferStore, type FilesTransferTask } from "@/stores/files-library"
+import {
+  useFilesTransferStore,
+  type FilesTransferKind,
+  type FilesTransferTask,
+} from "@/stores/files-library"
+
+const KIND_ICONS: Record<FilesTransferKind, typeof UploadIcon> = {
+  upload: UploadIcon,
+  "export-zip": ArchiveIcon,
+  "team-upload": CloudUploadIcon,
+  "team-download": CloudDownloadIcon,
+}
+
+/** What the row moves: a file in, a zip out, or a team file up or down. */
+function TransferKindIcon({ kind }: { kind: FilesTransferKind }) {
+  const t = useTranslations("files.transfers")
+  const Icon = KIND_ICONS[kind]
+  return (
+    <Icon
+      className="size-3.5 shrink-0 text-muted-foreground"
+      role="img"
+      aria-label={t(`kinds.${kind}`)}
+      data-testid={`files-transfer-kind-${kind}`}
+    />
+  )
+}
 
 export function FilesTransferTray({ touch = false }: { touch?: boolean } = {}) {
   const t = useTranslations("files.transfers")
@@ -158,11 +186,7 @@ function TransferRow({
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          {task.kind === "export-zip" ? (
-            <ArchiveIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-          ) : (
-            <UploadIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-          )}
+          <TransferKindIcon kind={task.kind} />
           <span className="truncate font-medium" title={task.name}>
             {task.name}
           </span>

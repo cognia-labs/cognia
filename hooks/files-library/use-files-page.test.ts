@@ -35,7 +35,7 @@ import { DEFAULT_FILES_VIEW_FILTERS, useFilesLibraryStore } from "@/stores/files
 import { useProjectStore } from "@/stores/project/project-store"
 import { localFilesCapabilities, type FilesOps } from "@/lib/files-library/ops"
 import { PAIRED_FILES_CAPABILITIES } from "@/lib/files-library/remote/remote-ops"
-import { FilesBackendProvider, type FilesBackend } from "./files-backend"
+import { FilesBackendProvider, FilesHomeBackendProvider, type FilesBackend } from "./files-backend"
 import { FILES_PAGE_SIZE, useFilesPage } from "./use-files-page"
 
 function entry(key: string, overrides: Partial<FilesEntry> = {}): FilesEntry {
@@ -84,9 +84,11 @@ beforeEach(() => {
   })
 })
 
-it("reads the URL and reports a first load as nothing yet, not empty", () => {
+it("reports a first load as nothing yet, not empty, and leaves the URL to the page", () => {
   const { result } = renderHook(() => useFilesPage())
-  expect(deepLink).toHaveBeenCalled()
+  // The page above the body follows the URL: the body remounts on entering a
+  // team place and must not read the old URL back (ADR-0262 S5).
+  expect(deepLink).not.toHaveBeenCalled()
   expect(result.current.entries).toBeUndefined()
   expect(result.current.page).toEqual([])
   expect(result.current.empty).toBe(false)
@@ -256,5 +258,71 @@ describe("over a mounted backend (ADR-0223 §9)", () => {
     expect(result.current.ops.capabilities).toEqual(localFilesCapabilities())
     expect(result.current.refresh).toBeUndefined()
     expect(result.current.error).toBeUndefined()
+  })
+})
+
+describe("in a place with its own backend (ADR-0262 S5)", () => {
+  it("draws the place's entries but keeps the sidebar on the home library, navigate-only", () => {
+    const homeOps = { mode: "local", capabilities: localFilesCapabilities() } as FilesOps
+    const teamOps = { mode: "team", capabilities: localFilesCapabilities() } as FilesOps
+    const home: FilesBackend = {
+      source: {
+        entries: [entry("artifact:home"), entry("artifact:trashed", { trashedAt: 5 })],
+        imagesTruncated: false,
+        loadMoreImages: jest.fn(),
+        folders: [{ id: "lbf_a", name: "A", parentFolderId: "root", createdAt: 1, updatedAt: 1 }],
+      },
+      ops: homeOps,
+    }
+    const team: FilesBackend = {
+      source: {
+        entries: [entry("team:ws_a:e1", { kind: "upload" })],
+        imagesTruncated: false,
+        loadMoreImages: jest.fn(),
+        folders: [],
+        pendingFolderIds: new Set(["team-folder:ws_a:New"]),
+      },
+      ops: teamOps,
+    }
+    function Nested({ children }: { children: ReactNode }) {
+      return createElement(
+        FilesHomeBackendProvider,
+        { backend: home } as ComponentProps<typeof FilesHomeBackendProvider>,
+        createElement(
+          FilesBackendProvider,
+          { backend: team } as ComponentProps<typeof FilesBackendProvider>,
+          children
+        )
+      )
+    }
+    useFilesLibraryStore.setState({ section: { kind: "team", workspaceId: "ws_a", path: "" } })
+    const { result } = renderHook(() => useFilesPage(), { wrapper: Nested })
+    expect(result.current.ops).toBe(teamOps)
+    expect(result.current.sidebar.away).toBe(true)
+    expect(result.current.sidebar.folders.map((folder) => folder.id)).toEqual(["lbf_a"])
+    expect(result.current.sidebar.trashCount).toBe(1)
+    expect(result.current.sidebar.recents.map((e) => e.key)).toEqual(["artifact:home"])
+    // The sidebar's actions run on the home library.
+    expect(actionsFor).toHaveBeenCalledWith(homeOps)
+    expect(actionsFor).toHaveBeenCalledWith(teamOps)
+    expect(result.current.pendingFolderIds?.has("team-folder:ws_a:New")).toBe(true)
+  })
+
+  it("is at home on the page's own library", () => {
+    const homeOps = { mode: "local", capabilities: localFilesCapabilities() } as FilesOps
+    const home: FilesBackend = {
+      source: { entries: [], imagesTruncated: false, loadMoreImages: jest.fn(), folders: [] },
+      ops: homeOps,
+    }
+    function Home({ children }: { children: ReactNode }) {
+      return createElement(
+        FilesHomeBackendProvider,
+        { backend: home } as ComponentProps<typeof FilesHomeBackendProvider>,
+        children
+      )
+    }
+    const { result } = renderHook(() => useFilesPage(), { wrapper: Home })
+    expect(result.current.sidebar.away).toBe(false)
+    expect(result.current.sidebar.actions).toBe(actions)
   })
 })

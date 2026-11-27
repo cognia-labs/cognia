@@ -23,6 +23,24 @@ export type FilesSection =
   | { kind: "collection"; collectionId: string }
   | { kind: "recent" }
   | { kind: "trash" }
+  | FilesTeamSection
+
+/**
+ * A folder of a team files workspace (ADR-0262 S5), or its Trash. Team files
+ * live only here: All, Recents, the type groups and search never list them.
+ * `path` is the normalized folder path, `""` for the workspace root.
+ */
+export interface FilesTeamSection {
+  kind: "team"
+  workspaceId: string
+  path: string
+  trash?: boolean
+}
+
+/** A Trash place: this library's own, or a team workspace's. */
+export function isTrashSection(section: FilesSection): boolean {
+  return section.kind === "trash" || (section.kind === "team" && section.trash === true)
+}
 
 /**
  * The sidebar's type groups, by what an item is rather than its file format.
@@ -157,8 +175,26 @@ export interface FilesEntry {
   generated?: FilesGeneratedVideo
   /** Set on a workspace file (ADR-0223 §8): where it lives on the host's disk. */
   workspace?: FilesWorkspaceFile
+  /**
+   * Set on a team file (ADR-0262 S5): the collaboration server keeps it, not
+   * this library. Its `kind` reads as `upload` (a file) and its key is
+   * `teamEntryKey`; nothing local carries it.
+   */
+  team?: FilesTeamFile
   /** Lower-cased haystack for search: title, media type and a bounded body excerpt. */
   searchText: string
+}
+
+/** Where a team file lives and which version the card shows. */
+export interface FilesTeamFile {
+  workspaceId: string
+  entryId: string
+  /** The file's full path in its workspace. */
+  path: string
+  /** Bumped by every change; renames, moves and trashing name it. */
+  revision: number
+  /** The current version: what Download, the preview and a new upload build on. */
+  version: { id: string; byteLength: number; sha256: string; mediaType: string }
 }
 
 /** What a generated video's job recorded about it. */

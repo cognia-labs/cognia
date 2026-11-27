@@ -14,6 +14,9 @@
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex } from "@noble/hashes/utils.js"
 
+import { CollabClient } from "@/lib/collab/client"
+import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
+
 import type {
   TeamFileEntry,
   TeamFileListItem,
@@ -178,6 +181,24 @@ export class FakeTeamFilesServer {
     return this.fetch(url, init)
   }
 
+  /**
+   * A signed-in person's collaboration context over {@link collabFetch}, as
+   * `resolveCurrentCollabContext` answers it (hook and component tests).
+   */
+  collabContext(accessToken = "logto-at"): CurrentCollabContext {
+    this.acceptedAccessTokens.add(accessToken)
+    return {
+      localAccountId: "acct_fake",
+      orgId: this.orgId,
+      userId: this.userId,
+      client: new CollabClient({
+        baseUrl: "https://collab.fake",
+        accessToken: async () => accessToken,
+        fetchImpl: this.collabFetch,
+      }),
+    }
+  }
+
   /** Issue a token as the server would, returning its secret. */
   issueToken(workspaceId: string, scope: TeamFileTokenScope, name = "ci"): TokenRecord {
     const now = this.now()
@@ -226,9 +247,20 @@ export class FakeTeamFilesServer {
     workspaceId: string,
     path: string,
     bytes: Uint8Array,
-    mediaType = "text/plain"
+    mediaType = "text/plain",
+    by: { method?: TeamFileVersion["uploadMethod"]; userId?: string | null } = {}
   ): TeamFileEntry {
-    return this.commit(workspaceId, normalizeTeamPath(path), bytes, mediaType, "person").entry
+    const committed = this.commit(
+      workspaceId,
+      normalizeTeamPath(path),
+      bytes,
+      mediaType,
+      by.method ?? "person"
+    )
+    if (by.userId === undefined) return committed.entry
+    // Someone else's upload: the version names them.
+    committed.version.uploadedByUserId = by.userId
+    return this.assemble(this.entries.get(committed.entry.id)!)
   }
 
   private assemble(record: EntryRecord): TeamFileEntry {
@@ -437,10 +469,18 @@ export class FakeTeamFilesServer {
     const prefix = normalizeTeamFolder(params.get("prefix") ?? "")
     const prefixKey = prefix ? `${teamPathKey(prefix)}/` : ""
     const recursive = params.get("recursive") === "true"
+    const view = params.get("view") ?? "all"
     const items = new Map<string, TeamFileListItem>()
     for (const record of this.entries.values()) {
       const { entry } = record
       if (entry.workspaceId !== workspaceId || entry.trashedAt !== null) continue
+      // The server's view filter on the current version (`team_files_store.rs`).
+      const current = this.versions.get(entry.currentVersionId)!
+      const agent = current.uploadMethod === "agent"
+      const mine = current.uploadedByUserId === this.userId
+      if (view === "mine" && (!mine || agent)) continue
+      if (view === "others" && (mine || agent)) continue
+      if (view === "agent" && !agent) continue
       const key = teamPathKey(entry.path)
       if (!key.startsWith(prefixKey)) continue
       const below = entry.path.slice(prefixKey.length)
@@ -594,6 +634,27 @@ export class FakeTeamFilesServer {
   ): Promise<Response> {
     const entry = record.entry
     if (rest.length === 0 && method === "GET") return json(this.assemble(record))
+    if (rest.length === 0 && method === "DELETE") {
+      this.entries.delete(entry.id)
+      return json(null, 204)
+    }
+    if (rest[0] === "versions" && rest[2] === "promote" && method === "POST") {
+      const fields = await body()
+      if (fields.force !== true && fields.baseVersionId !== entry.currentVersionId) {
+        return conflict("version_mismatch", this.assemble(record))
+      }
+      const from = this.versions.get(rest[1]!)
+      if (!from || from.entryId !== entry.id) return json({ error: "not found" }, 404)
+      const committed = this.commit(
+        workspaceId,
+        entry.path,
+        this.blobs.get(from.id)!,
+        from.mediaType,
+        "person"
+      )
+      committed.version.promotedFromVersionId = from.id
+      return json(committed)
+    }
     if (rest[0] === "versions" && rest.length === 1) {
       const versions = [...this.versions.values()]
         .filter((v) => v.entryId === entry.id)

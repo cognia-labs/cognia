@@ -30,12 +30,15 @@ import {
 
 import { Button } from "@/components/ui/button"
 import { useFilesOps } from "@/hooks/files-library/files-backend"
+import { heldBackOf, type FilesHeldBack } from "@/lib/files-library/ops"
 import type { FilesActions, FilesZipConfirm } from "@/hooks/files-library/use-files-actions"
 import { impact } from "@/lib/capacitor/haptics"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { cn } from "@/lib/utils"
 import { useFilesLibraryStore } from "@/stores/files-library"
+
+import { useFilesHeldBackHint } from "../files-held-back"
 
 export interface FilesMobileBulkBarProps {
   selected: readonly FilesEntry[]
@@ -112,7 +115,20 @@ export function FilesMobileBulkBar({
   const openDeleteForever = useFilesLibraryStore((s) => s.openDeleteForever)
   const openShare = useFilesLibraryStore((s) => s.openShare)
   const openTags = useFilesLibraryStore((s) => s.openTags)
-  const shareHeldBack = useFilesOps().capabilities.share !== true
+  const { capabilities } = useFilesOps()
+  const hint = useFilesHeldBackHint()
+  const shareHeldBack = heldBackOf(capabilities.share)
+  const writeHeldBack = heldBackOf(capabilities.write)
+  const organizeHeldBack = heldBackOf(capabilities.organize)
+  const deleteHeldBack = heldBackOf(capabilities.deleteForever)
+  /** Disabled with where to do it instead (or why not), when the library holds it back. */
+  const gate = (heldBack: FilesHeldBack | null, none: boolean) =>
+    heldBack
+      ? {
+          disabled: true,
+          hint: heldBack.remedy === "desktop" ? t("remote.onDesktop") : hint(heldBack),
+        }
+      : { disabled: none }
   const count = selected.length
   const none = count === 0
   const allChecked = count > 0 && count >= visibleCount
@@ -159,7 +175,7 @@ export function FilesMobileBulkBar({
           <DockButton
             label={t("actions.restore")}
             icon={RotateCcwIcon}
-            disabled={none}
+            {...gate(writeHeldBack, none)}
             onClick={() => {
               void actions.restore(selected)
               onDone()
@@ -170,7 +186,7 @@ export function FilesMobileBulkBar({
             label={t("actions.deleteForever")}
             icon={Trash2Icon}
             destructive
-            disabled={none}
+            {...gate(deleteHeldBack, none)}
             onClick={() => openDeleteForever(keys)}
             testId="files-mobile-bulk-delete-forever"
           />
@@ -180,31 +196,30 @@ export function FilesMobileBulkBar({
           <DockButton
             label={allFavorite ? t("mobile.dock.unfavorite") : t("mobile.dock.favorite")}
             icon={allFavorite ? StarOffIcon : StarIcon}
-            disabled={none}
+            {...gate(organizeHeldBack, none)}
             onClick={() => void actions.setFavorite(selected, !allFavorite)}
             testId="files-mobile-bulk-favorite"
           />
           <DockButton
             label={t("mobile.dock.tags")}
             icon={TagIcon}
-            disabled={none}
+            {...gate(organizeHeldBack, none)}
             onClick={() => openTags(keys)}
             testId="files-mobile-bulk-tags"
           />
           <DockButton
             label={t("mobile.dock.move")}
             icon={FolderInputIcon}
-            disabled={none}
+            {...gate(writeHeldBack, none)}
             onClick={() => openMove(keys)}
             testId="files-mobile-bulk-move"
           />
           <DockButton
             label={t("mobile.dock.share")}
             icon={Share2Icon}
-            disabled={none || shareHeldBack}
+            {...gate(shareHeldBack, none)}
             onClick={() => openShare(keys)}
             testId="files-mobile-bulk-share"
-            {...(shareHeldBack ? { hint: t("remote.onDesktop") } : {})}
           />
           <DockButton
             label={t("mobile.dock.download")}
@@ -217,7 +232,7 @@ export function FilesMobileBulkBar({
             label={t("mobile.dock.trash")}
             icon={Trash2Icon}
             destructive
-            disabled={none}
+            {...gate(writeHeldBack, none)}
             onClick={() => {
               void actions.trash(selected)
               onDone()

@@ -13,8 +13,63 @@ import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { useFilesLibraryStore } from "@/stores/files-library"
 import { FilesBackendProvider } from "@/hooks/files-library/files-backend"
+import { createLocalFilesOps, type FilesCapabilities } from "@/lib/files-library/ops"
 import { createRemoteFilesOps } from "@/lib/files-library/remote/remote-ops"
+import { __resetPortsForTesting, __setPortForTesting } from "@/lib/modules/ports"
+import type { TeamFilesPort } from "@/types/modules/ports/team-files"
 import { FilesItemContextMenu, FilesItemMenu } from "./files-item-menu"
+
+/** A team files place's backend: what its first version and this person hold back. */
+function teamWrapper(capabilities: Partial<FilesCapabilities> = {}) {
+  const backend = {
+    source: { entries: [], imagesTruncated: false, loadMoreImages: () => {}, folders: [] },
+    ops: {
+      ...createLocalFilesOps(),
+      mode: "team" as const,
+      capabilities: {
+        createDocuments: { reason: "team-files-documents", remedy: "none" as const },
+        share: { reason: "team-files-share", remedy: "none" as const },
+        open: "preview" as const,
+        workspaceFiles: true as const,
+        organize: { reason: "team-files-organize", remedy: "none" as const },
+        duplicate: { reason: "team-files-duplicate", remedy: "none" as const },
+        useInChat: { reason: "team-files-use-in-chat", remedy: "none" as const },
+        ...capabilities,
+      },
+    },
+  }
+  return function Team({ children }: { children: React.ReactNode }) {
+    return <FilesBackendProvider backend={backend}>{children}</FilesBackendProvider>
+  }
+}
+
+function teamPort(saveHeldBack: ReturnType<TeamFilesPort["saveHeldBack"]> = null): TeamFilesPort {
+  return {
+    Places: () => null,
+    Location: ({ children }) => <>{children}</>,
+    SaveDialog: () => null,
+    saveHeldBack: () => saveHeldBack,
+  }
+}
+
+function teamEntry(): FilesEntry {
+  return entry({
+    key: "team:w1:e1",
+    kind: "upload",
+    sourceId: "e1",
+    title: "plan.md",
+    sourceTitle: "plan.md",
+    sessionIds: [],
+    folderId: "team-folder:w1:Docs",
+    team: {
+      workspaceId: "w1",
+      entryId: "e1",
+      path: "Docs/plan.md",
+      revision: 3,
+      version: { id: "v1", byteLength: 10, sha256: "a".repeat(64), mediaType: "text/markdown" },
+    },
+  })
+}
 
 function pairedWrapper() {
   const backend = {
@@ -71,8 +126,12 @@ function actions(): jest.Mocked<FilesActions> {
   } as unknown as jest.Mocked<FilesActions>
 }
 
+afterEach(() => __resetPortsForTesting())
+
 beforeEach(() => {
   mockTemplatesEnabled = true
+  // No team files module unless a test provides one.
+  __setPortForTesting("team-files", null)
   useFilesLibraryStore.setState({
     moveTarget: null,
     renameTarget: null,
@@ -223,4 +282,61 @@ it("keeps Share and Save as template listed but inert on a paired device, saying
   expect(useFilesLibraryStore.getState().shareTarget).toBeNull()
   // Everything else still works against the host.
   expect(screen.getByRole("menuitem", { name: "Duplicate" })).not.toHaveAttribute("aria-disabled")
+})
+
+it("offers Save to team files on this library's items when the module is active", async () => {
+  __setPortForTesting("team-files", teamPort())
+  useFilesLibraryStore.setState({ saveToTeamTarget: null })
+  render(<FilesItemMenu entry={entry()} title="Parser" actions={actions()} />)
+  const user = await openMenu()
+  await user.click(screen.getByRole("menuitem", { name: "Save to team files…" }))
+  expect(useFilesLibraryStore.getState().saveToTeamTarget).toBe("artifact:a")
+})
+
+it("keeps Save to team files listed but inert on a phone, saying where to save", async () => {
+  __setPortForTesting("team-files", teamPort({ reason: "team-files-phone", remedy: "desktop" }))
+  render(<FilesItemMenu entry={entry()} title="Parser" actions={actions()} />)
+  await openMenu()
+  const save = screen.getByRole("menuitem", { name: /^Save to team files…/ })
+  expect(save).toHaveAttribute("aria-disabled", "true")
+  expect(save).toHaveTextContent("On the desktop")
+})
+
+it("labels what a team file's first version holds back, and offers no way out of its folder", async () => {
+  __setPortForTesting("team-files", teamPort())
+  render(<FilesItemMenu entry={teamEntry()} title="Parser" actions={actions()} />, {
+    wrapper: teamWrapper(),
+  })
+  await openMenu()
+  const held: [RegExp, string][] = [
+    [/^Use in chat/, "Arrives with agent tools"],
+    [/^Add to favorites/, "Not for team files yet"],
+    [/^Edit tags…/, "Not for team files yet"],
+    [/^Duplicate/, "Upload it again under another name"],
+    [/^Share…/, "Shared through the workspace"],
+  ]
+  for (const [name, reason] of held) {
+    const item = screen.getByRole("menuitem", { name })
+    expect(item).toHaveAttribute("aria-disabled", "true")
+    expect(item).toHaveTextContent(reason)
+  }
+  expect(screen.queryByRole("menuitem", { name: /Remove from folder/ })).toBeNull()
+  // It is a team file already: nothing to save there.
+  expect(screen.queryByRole("menuitem", { name: /Save to team files/ })).toBeNull()
+  for (const name of [/^Rename…/, /^Move to folder…/, /^Move to Trash/, /^Download/]) {
+    expect(screen.getByRole("menuitem", { name })).not.toHaveAttribute("aria-disabled")
+  }
+})
+
+it("keeps every change inert for a Viewer of the workspace", async () => {
+  render(<FilesItemMenu entry={teamEntry()} title="Parser" actions={actions()} />, {
+    wrapper: teamWrapper({ write: { reason: "team-files-viewer", remedy: "none" } }),
+  })
+  await openMenu()
+  for (const name of [/^Rename…/, /^Move to folder…/, /^Move to Trash/]) {
+    const item = screen.getByRole("menuitem", { name })
+    expect(item).toHaveAttribute("aria-disabled", "true")
+    expect(item).toHaveTextContent("Viewers can only read")
+  }
+  expect(screen.getByRole("menuitem", { name: /^Download/ })).not.toHaveAttribute("aria-disabled")
 })
