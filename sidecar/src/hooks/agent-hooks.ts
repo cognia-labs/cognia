@@ -1,11 +1,9 @@
 import type { HookDeps, HookCallback, HookMap, HooksConfig } from "./kernel/types.ts"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
-import { resolveToolProvenance } from "./tool-provenance.ts"
-import { SUPPORTED_EVENTS, hookMatchTarget } from "./events.ts"
-import { resolveAgentIdentity } from "./matcher.ts"
-import { groupsForEvent, runGroups } from "./run-groups.ts"
+import { SUPPORTED_EVENTS } from "./events.ts"
+import { groupsForEvent } from "./run-groups.ts"
 import { mapDecisionToOutput } from "./sdk-output.ts"
-import { buildHookFirePayload, buildHookAuditPayload } from "./timeline.ts"
+import { runSettingsHookEvent } from "./settings-event.ts"
 import { HOOK_PII_BLOCK_REASON } from "./kernel/types.ts"
 export {
   SUPPORTED_EVENTS,
@@ -13,24 +11,21 @@ export {
   HOOK_EVENTS_WITHOUT_MATCHERS,
   hookMatchTarget,
 } from "./events.ts"
-export { matcherMatches, resolveAgentIdentity, agentsMatch } from "./matcher.ts"
-export { extractDecision, parseZeroExitOutput, mergeOutcome } from "./kernel/decision.ts"
-export { runCommandHandler } from "./handlers/command.ts"
-export { runWebhookHandler } from "./handlers/webhook.ts"
+export { resolveAgentIdentity } from "./matcher.ts"
+export {
+  matcherMatches,
+  agentsMatch,
+  extractDecision,
+  parseZeroExitOutput,
+  mergeOutcome,
+} from "@cognia/hooks-kernel"
 export { runGroups } from "./run-groups.ts"
+export { runSettingsHookEvent } from "./settings-event.ts"
 export { mapDecisionToOutput } from "./sdk-output.ts"
 export { hookFireOutcome, buildHookFirePayload, buildHookAuditPayload } from "./timeline.ts"
 export { HOOK_PII_BLOCK_REASON } from "./kernel/types.ts"
 
 // --- SDK hooks-object assembly ----------------------------------------------
-
-function safeStringify(value: unknown): string | undefined {
-  try {
-    return JSON.stringify(value)
-  } catch {
-    return "{}"
-  }
-}
 
 function makeEventCallback(
   eventName: string,
@@ -38,54 +33,8 @@ function makeEventCallback(
   deps: HookDeps
 ): HookCallback {
   return async (input, _toolUseId, ctx) => {
-    const groups = groupsForEvent(hooksConfig, eventName)
-    if (groups.length === 0) return {}
-    // Merged BEFORE the payload is serialized so a hook script reads
-    // `agent_kind` / `agent_ref` as top-level fields, exactly as the Rust rail
-    // emits them.
-    const agentIdentity = resolveAgentIdentity(input, deps)
-    // `tool_provenance` joins the identity fields: resolved host-side from the
-    // tool name + the session's plugin manifest, metadata only (never args).
-    // Merged BEFORE serialization for the same reason `agent_kind` is — a hook
-    // script reads it as a top-level field. Absent when the event carries no
-    // resolvable tool name.
-    const toolProvenance = resolveToolProvenance(input?.tool_name, {
-      pluginTools: deps?.pluginTools,
-      mcpDeclaredBy: deps?.mcpDeclaredBy,
-    })
-    const identifiedInput = {
-      ...input,
-      ...agentIdentity,
-      ...(toolProvenance ? { tool_provenance: toolProvenance } : {}),
-    }
-    const target = hookMatchTarget(eventName, identifiedInput)
-    const payloadJson = safeStringify(identifiedInput)!
-    const hookDepth =
-      input?.hook_origin === "hook" ? Math.max(1, Number(input?.hook_recursion_depth ?? 1) || 1) : 0
-    const dec = await runGroups(groups, target, payloadJson, ctx?.signal, deps?.cwd, {
-      eventName,
-      provider: deps?.provider ?? "claude",
-      sessionId: deps?.sessionId,
-      agentIdentity,
-      hookDepth,
-      // Plugin-handler round-trip seam (`{ type: "plugin" }`).
-      emitRaw: deps?.emit,
-      pendingPluginHookCalls: deps?.pendingPluginHookCalls,
-      newId: deps?.newId,
-      executeNativeHandler: deps?.executeNativeHandler,
-      personalEgressFenced: deps?.personalEgressFenced,
-      beginPersonalEgress: deps?.beginPersonalEgress,
-      onAudit:
-        typeof deps?.emitAudit === "function"
-          ? (audit) => deps.emitAudit!(buildHookAuditPayload(deps?.sessionId, audit))
-          : undefined,
-    })
-    if (dec.warnings.length > 0 && typeof deps?.log === "function") {
-      // Host log signature: (level, message).
-      for (const w of dec.warnings) deps.log("warn", `agent-hook ${eventName}: ${w}`)
-    }
-    const fire = buildHookFirePayload(deps?.sessionId, eventName, input?.tool_name ?? null, dec)
-    if (fire && typeof deps?.emit === "function") deps.emit(fire)
+    const dec = await runSettingsHookEvent(eventName, hooksConfig, deps, input, ctx?.signal)
+    if (!dec) return {}
     const output = mapDecisionToOutput(eventName, dec)
     return hasNoLeakingPiiDeep(output)
       ? output

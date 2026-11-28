@@ -23,7 +23,8 @@ import { buildSubprocessEnv } from "./subprocess-env.ts"
 
 import { foldSystemPrompt, thinkingFromBudget } from "./system-prompt.ts"
 import { createAnthropicCanUseTool } from "../../policy/permission/sdk-can-use-tool.ts"
-import { splitToolName } from "../../policy/tool-catalog/names.ts"
+import { PLUGIN_TOOLS_SERVER_NAME, splitToolName } from "../../policy/tool-catalog/names.ts"
+import { restorePluginToolName } from "../../policy/tool-catalog/plugin-aliases.ts"
 import { toolNameCandidates } from "../../tools/adapters/allow-list.ts"
 import {
   enforceAnthropicPermissionChannel,
@@ -35,6 +36,8 @@ import { buildAgentHooks, mergeHookMaps } from "../../hooks/agent-hooks.ts"
 import { buildLedgerToolHooks } from "./ledger.ts"
 import { buildProfileToolHooks } from "./profile-hooks.ts"
 import { createNativeHookExecutor } from "../../hooks/native-executor.ts"
+import { callOneMcpTool } from "../../mcp/client/call-tool.ts"
+import { runBudgetGuardFor } from "../common/run-budget.ts"
 
 import { applyEmbeddedClaudeExecutable } from "./executable.ts"
 import {
@@ -45,6 +48,7 @@ import {
 } from "./sdk-options.ts"
 import { sessionStoreFromSendOptions } from "./session-store.ts"
 import { createWorkerToolAdmission, FenceDeniedError } from "../../policy/fence/admission.ts"
+import { createWorkspaceTrustGate } from "../../policy/workspace-trust.ts"
 
 /** Native loading canonicalizes paths; the permission decision still uses the id. */
 function sameNativeReference(reference: string, loaded: string): boolean {
@@ -214,6 +218,10 @@ export function buildAnthropicOptions({
   onFenceDenied,
 }: OptionsContext & { onFenceDenied?: (error: FenceDeniedError) => void }) {
   personalEgressState(sendOptions)
+  // The Host's word on the turn's folders (ADR-0040, 2026-11-24 amendment):
+  // asked by the mandatory PreToolUse hook before every mutating call, and by
+  // the settings hooks before they run a project or local group.
+  const trustGate = createWorkspaceTrustGate({ hostRpc, sendOptions })
   const workerAdmission =
     sendOptions.workerToolAdmission === true
       ? createWorkerToolAdmission({
@@ -298,6 +306,26 @@ export function buildAnthropicOptions({
     allowedTools: modelAllowedTools,
     maxBudgetUsd: sdkMaxBudgetUsd,
     ...(workerAdmission ? { workerToolAdmission: workerAdmission } : {}),
+    // ADR-0040 D14: model hooks draw on this turn's hold, an agent hook gets
+    // the run's final tool surface, and an mcp_tool hook calls its one tool.
+    ...(runBudgetGuardFor(sendOptions) ? { turnBudget: runBudgetGuardFor(sendOptions) } : {}),
+    parentToolSurface: () => ({
+      ...(options.tools !== undefined ? { tools: options.tools } : {}),
+      ...(Array.isArray(options.disallowedTools)
+        ? { disallowedTools: options.disallowedTools as string[] }
+        : {}),
+    }),
+    callMcpTool: ({ server, tool, input, signal }) =>
+      callOneMcpTool({
+        mcpServers: mergedMcpServers as Record<string, unknown> | undefined,
+        server,
+        tool,
+        input,
+        signal,
+        contentSafety: sendOptions.contentSafety,
+        workerToolAdmission: workerAdmission,
+        log: (level, message) => log(level, message),
+      }),
   })
 
   // Allowlist construction — only fields listed below reach the SDK. This is
@@ -324,6 +352,7 @@ export function buildAnthropicOptions({
     profileApprovals,
     explicitSeen,
     workerToolAdmission: workerAdmission,
+    hostRpc,
   })
   surface.setNestedToolAuthorizer(async (name, input, extra, validateInput) => {
     const { server, bare } = splitToolName(name)
@@ -457,6 +486,9 @@ export function buildAnthropicOptions({
           beginPersonalEgressOperation(sendOptions, unproven, toolUseId),
         pendingPluginHookCalls,
         newId: () => randomUUID(),
+        // A folder revoked mid-turn stops its project and local hooks at the
+        // next dispatch (D08); a hook already running finishes.
+        ...(trustGate ? { projectContentAllowed: () => trustGate.projectContentAllowed() } : {}),
       }),
       buildLedgerToolHooks({
         gate: ledgerGate,
@@ -579,10 +611,24 @@ export function buildAnthropicOptions({
   options = enforceNativeRunAuthority(options, sendOptions)
   // Mandatory hook remains outside overlays and covers SDK-preallowed tools.
   const inFlight = new Map<string, () => void>()
+  // Restricted Mode, asked of the Host at every call in every mode (ADR-0040,
+  // 2026-11-24 amendment, D08): bypassPermissions and allow rules never reach
+  // `canUseTool`, a PreToolUse deny binds them.
   const personalHook: HookCallback = async (input, toolUseId, hookContext) => {
     const authorityDecision = await runAuthorityHook(input, toolUseId, hookContext)
     if ("hookSpecificOutput" in authorityDecision) return authorityDecision
     const name = "tool_name" in input ? input.tool_name : ""
+    const untrusted = await trustGate?.denial(
+      restorePluginToolName(pluginToolNameAliases, PLUGIN_TOOLS_SERVER_NAME, name)
+    )
+    if (untrusted)
+      return {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: untrusted,
+        },
+      }
     if (personalToolDenied(name, sendOptions, BUILTIN_TOOL_NAMES))
       return {
         hookSpecificOutput: {

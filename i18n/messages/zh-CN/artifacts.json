@@ -166,7 +166,9 @@
     "widenSelectionHint": "前后各多包含一轮",
     "reDiffAlreadyApplied": "当前内容已包含此提案。",
     "reDiffConflicted": "此提案的所有修改都与你的编辑重叠。请丢弃它，或重新请求修订。",
-    "reDiffPartial": "{count, plural, other {有 # 处修改与你的编辑重叠，已略去。}}"
+    "reDiffPartial": "{count, plural, other {有 # 处修改与你的编辑重叠，已略去。}}",
+    "applyAndPublish": "应用修改并发布到桌面",
+    "publishedToApp": "已应用并发布。应用下次打开时运行新版本。"
   },
   "runnable": "可运行",
   "runtimeStates": {
@@ -369,5 +371,11 @@
     "discard": "放弃我的修改"
   },
   "canvasInOtherWorkspace": "此产物关联的 Canvas 文档属于另一个工作区，无法在这里打开。",
-  "canvasCopyHere": "在这里创建副本"
+  "canvasCopyHere": "在这里创建副本",
+  "installedApps": {
+    "title": "{count, plural, other {将同时卸载 # 个 Artifact 应用}}",
+    "body": "应用的系统入口和已保存的数据会一并删除。",
+    "inline": "{count, plural, other {删除数据会同时卸载 # 个 Artifact 应用（{names}）及其已保存的数据。}}",
+    "uninstallFailed": "{count, plural, other {无法卸载 {names}，应用及其 Artifact 已保留。请在“设置 → Artifact 应用”中重试。}}"
+  }
 }

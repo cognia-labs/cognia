@@ -60,3 +60,26 @@ test("adds a refusing step even when the loop prepares nothing, and nothing with
   const untouched = {}
   assert.equal(withRunBudgetStep(undefined, untouched), untouched)
 })
+
+test("a model-backed hook reserves from the turn's hold and settles what it used (D14)", async () => {
+  const { createRunBudgetGuard, runBudgetGuardFor } = await import("./run-budget.ts")
+  const guard = createRunBudgetGuard({ tokens: 1000 })
+  guard.observe({ input_tokens: 400 })
+  const hold = await guard.reserve()
+  assert.deepEqual(hold, { amount: 600 })
+  let sibling: unknown
+  const waiting = guard.reserve().then((value) => (sibling = value))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(sibling, undefined)
+  guard.settle(hold as { amount: number }, 100)
+  await waiting
+  assert.deepEqual(sibling, { amount: 500 })
+  // A hook that stopped without a report is charged its whole hold.
+  guard.settle(sibling as { amount: number }, undefined)
+  assert.equal(guard.spent(), true)
+  assert.equal(await guard.reserve(), "exhausted")
+
+  const sendOptions = { runBudget: { tokens: 10 } }
+  assert.equal(runBudgetGuardFor(sendOptions), runBudgetGuardFor(sendOptions))
+  assert.equal(runBudgetGuardFor({}), undefined)
+})

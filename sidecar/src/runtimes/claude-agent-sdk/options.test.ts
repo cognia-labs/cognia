@@ -595,6 +595,54 @@ test("mandatory PreToolUse denies preallowed Bash and WebFetch after a Host fenc
   session.closeInput()
 })
 
+test("mandatory PreToolUse asks the Host about trust and denies a preallowed mutator in an untrusted folder", async () => {
+  const asked: unknown[] = []
+  const { options, session } = captureClaudeRuntime(
+    {
+      toolSurface: "full",
+      permissionMode: "bypassPermissions",
+      allowedTools: ["Bash", "Read"],
+      cwd: "/untrusted/repo",
+    },
+    () => ({ async *[Symbol.asyncIterator]() {}, interrupt() {}, close() {} }),
+    {
+      hostRpc: {
+        async call(method: string, params: unknown) {
+          asked.push({ method, params })
+          return { restricted: true, folders: [{ path: "/untrusted/repo", restricted: true }] }
+        },
+      } as never,
+    }
+  )
+  const hook = options.hooks?.PreToolUse?.[0]?.hooks[0]
+  assert.ok(hook)
+  const run = (name: string) =>
+    hook(
+      {
+        hook_event_name: "PreToolUse",
+        session_id: "test-session",
+        transcript_path: "",
+        cwd: "/untrusted/repo",
+        tool_name: name,
+        tool_input: {},
+        tool_use_id: name,
+      },
+      name,
+      { signal: new AbortController().signal }
+    )
+  const denied = (await run("Bash")) as {
+    hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string }
+  }
+  assert.equal(denied.hookSpecificOutput?.permissionDecision, "deny")
+  assert.match(denied.hookSpecificOutput?.permissionDecisionReason ?? "", /Restricted Mode/)
+  assert.deepEqual(asked, [
+    { method: "workspaceTrust.check", params: { roots: ["/untrusted/repo"] } },
+  ])
+  assert.deepEqual(await run("Read"), {}, "read-only tools run in an untrusted folder")
+  assert.equal(asked.length, 1, "a read-only tool never asks the Host")
+  session.closeInput()
+})
+
 test("H3: real native bridge self-admission uses relay identity and waits for siblings", async () => {
   let finishQuery!: () => void
   const running = new Promise<void>((resolve) => {

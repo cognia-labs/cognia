@@ -601,10 +601,15 @@ export function wrapMcpToolWithGate(
     return toolDef
   }
   const originalExecute = toolDef.execute.bind(toolDef)
-  const review = async (toolCallId: string | undefined, output: unknown, isError: boolean) => {
+  const review = async (
+    toolCallId: string | undefined,
+    output: unknown,
+    isError: boolean,
+    input: unknown
+  ) => {
     if (typeof reviewToolOutput !== "function") return output
     try {
-      const updated = await reviewToolOutput(namespaced, toolCallId, output, isError)
+      const updated = await reviewToolOutput(namespaced, toolCallId, output, isError, input)
       return updated === undefined || updated === null ? output : updated
     } catch {
       return output // fail-open: a broken reviewer never loses a tool result
@@ -626,7 +631,7 @@ export function wrapMcpToolWithGate(
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
         const reviewed = prepareModelToolOutput(
-          await review(options?.toolCallId, msg, true),
+          await review(options?.toolCallId, msg, true, effective),
           injectionProtection
         )
         throw reviewed === msg ? err : new Error(String(reviewed))
@@ -634,7 +639,7 @@ export function wrapMcpToolWithGate(
       // Rewrite at the EXECUTE layer so the model actually sees the reviewed
       // output (a fullStream-level rewrite is display-only).
       return prepareModelToolOutput(
-        await review(options?.toolCallId, out, false),
+        await review(options?.toolCallId, out, false, effective),
         injectionProtection
       )
     },

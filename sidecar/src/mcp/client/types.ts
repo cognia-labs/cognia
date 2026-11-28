@@ -47,11 +47,13 @@ export type McpPermissionGate = (
   input: Record<string, unknown>,
   signal?: AbortSignal
 ) => Promise<Record<string, unknown>>
+/** `input` is what the call ran with, for a settings `PostToolUse` hook's `tool_input`. */
 export type McpOutputReviewer = (
   name: string,
   id: string | undefined,
   output: unknown,
-  isError: boolean
+  isError: boolean,
+  input?: unknown
 ) => Promise<unknown>
 export interface McpToolsOptions {
   contentSafety?: { injectionProtection: boolean }

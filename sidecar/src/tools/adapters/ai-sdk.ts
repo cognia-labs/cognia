@@ -31,6 +31,7 @@ import { awaitPluginToolResponse } from "../plugin/proxy.ts"
 import { jsonSchemaPropToZod } from "../plugin/json-schema-zod.ts"
 import { parseToolArgs } from "../kernel/args.ts"
 import { createToolPermissionGate } from "../../policy/permission/ai-sdk-gate.ts"
+import type { ToolLifecycleHooks } from "../../shared/tool-lifecycle-hooks.ts"
 import { createPreMutationReporter } from "../middleware/file-checkpoint.ts"
 import { createDoomLoopGuard } from "../../policy/doom-loop.ts"
 import { prepareModelToolOutput as assertModelSafeToolOutput } from "../../policy/content-safety.ts"
@@ -69,12 +70,17 @@ export interface TurnIdentity {
   attemptId?: string | undefined
 }
 
-/** The PostToolUse review: the updated output, or undefined/null to pass it through. */
+/**
+ * The post-call review: the updated output, or undefined/null to pass it
+ * through. `input` is what the call ran with (the gate's resolved input), for
+ * a settings `PostToolUse` hook's `tool_input`.
+ */
 export type ToolOutputReview = (
   namespaced: string,
   toolCallId: string | undefined,
   output: unknown,
-  isError: boolean
+  isError: boolean,
+  input?: unknown
 ) => unknown
 
 /** The send-spec fields the adapter reads, beyond what the permission gate reads. */
@@ -164,11 +170,12 @@ async function applyOutputReview(
   namespaced: string,
   toolCallId: string | undefined,
   output: unknown,
-  isError: boolean
+  isError: boolean,
+  input: unknown
 ): Promise<unknown> {
   if (typeof review !== "function") return output
   try {
-    const updated = await review(namespaced, toolCallId, output, isError)
+    const updated = await review(namespaced, toolCallId, output, isError, input)
     return updated === undefined || updated === null ? output : updated
   } catch {
     return output // fail-open: a broken reviewer never loses a tool result
@@ -228,7 +235,8 @@ function builtinDefToAiSdkTool(
           namespaced,
           options?.toolCallId,
           msg,
-          true
+          true,
+          effective
         )
         const safe = String(assertModelSafeToolOutput(reviewed, injectionProtection))
         throw reviewed === msg && safe === msg ? err : new Error(safe)
@@ -240,7 +248,8 @@ function builtinDefToAiSdkTool(
           namespaced,
           options?.toolCallId,
           msg,
-          true
+          true,
+          effective
         )
         const safe = String(assertModelSafeToolOutput(reviewed, injectionProtection))
         // A nested `run_code` call keeps the reviewed error as an envelope with
@@ -263,7 +272,8 @@ function builtinDefToAiSdkTool(
         namespaced,
         options?.toolCallId,
         out,
-        false
+        false,
+        effective
       )
       return assertModelSafeToolOutput(reviewed, injectionProtection)
     },
@@ -381,7 +391,8 @@ function pluginToolToAiSdkTool(
           namespaced,
           options?.toolCallId,
           msg,
-          true
+          true,
+          effective
         )
         const safe = assertModelSafeToolOutput(reviewed, injectionProtection)
         throw new Error(String(safe))
@@ -400,7 +411,8 @@ function pluginToolToAiSdkTool(
         namespaced,
         options?.toolCallId,
         out,
-        false
+        false,
+        effective
       )
       return assertModelSafeToolOutput(reviewed, injectionProtection)
     },
@@ -432,6 +444,7 @@ export function buildAiSdkTools({
   reviewToolOutput,
   verificationBudget,
   workerToolAdmission,
+  lifecycleHooks,
   turnIdentity,
 }: {
   sendOptions: AiSdkToolSendOptions
@@ -452,6 +465,8 @@ export function buildAiSdkTools({
   reviewToolOutput?: ToolOutputReview | undefined
   verificationBudget?: VerificationBudget | undefined
   workerToolAdmission?: WorkerToolAdmission | undefined
+  /** The session's settings.json `PreToolUse` hooks, run by the permission gate. */
+  lifecycleHooks?: Pick<ToolLifecycleHooks, "preToolUse"> | null | undefined
   /**
    * The current turn's id and attempt, for a caller that builds the tools once
    * and keeps them across turns. Without it they are read from `sendOptions`.
@@ -475,6 +490,8 @@ export function buildAiSdkTools({
     pendingApprovals,
     sendOptions,
     doomGuard,
+    hostRpc,
+    lifecycleHooks,
   })
   // A host that rewinds files gets the original bytes of every target after
   // the gate allows a call and before the tool runs; earlier would snapshot

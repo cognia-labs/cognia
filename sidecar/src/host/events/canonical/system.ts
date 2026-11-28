@@ -287,15 +287,29 @@ function map_informational(evt: Record<string, unknown>): CanonicalEvent[] {
     }),
   ]
 }
+const HOOK_ENTRY_STAGES = ["unmatched", "skipped", "ran"] as const
+
+function hookEntryStage(value: unknown): (typeof HOOK_ENTRY_STAGES)[number] | undefined {
+  return HOOK_ENTRY_STAGES.find((stage) => stage === value)
+}
+
+/** One entry's record for one fire (F09): `hookId` is the entry's stable id. */
 function map_hook_audit(evt: Record<string, unknown>): CanonicalEvent[] {
+  const stage = asString(evt.stage)
   return [
     compact({
       kind: "hook",
       phase: "completed",
-      hookId: String(evt.hookId ?? ""),
+      hookId: String(evt.entryId ?? ""),
       hookName: String(evt.handlerType ?? "unknown"),
       hookEvent: String(evt.hookEvent ?? ""),
-      outcome: evt.outcome === "blocked" || evt.outcome === "warning" ? "error" : "success",
+      // An entry whose group did not apply settled nothing.
+      outcome:
+        stage === "unmatched"
+          ? undefined
+          : evt.outcome === "blocked" || evt.outcome === "warning"
+            ? "error"
+            : "success",
       blocked: evt.outcome === "blocked" ? true : undefined,
       blockReason: asString(evt.blockReason),
       provider: asString(evt.provider),
@@ -304,6 +318,13 @@ function map_hook_audit(evt: Record<string, unknown>): CanonicalEvent[] {
       latencyMs: asNumber(evt.latencyMs),
       redacted: evt.redacted === true ? true : undefined,
       error: asString(evt.error),
+      stage: hookEntryStage(stage),
+      source: asString(evt.source),
+      unmatchedBy: asString(evt.unmatchedBy),
+      skippedBecause: asString(evt.skippedBecause),
+      result: asString(evt.result),
+      failure: asString(evt.failure),
+      effect: asString(evt.effect),
     }),
   ]
 }

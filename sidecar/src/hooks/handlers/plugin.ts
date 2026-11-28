@@ -1,3 +1,4 @@
+import { hookFailure } from "@cognia/hooks-kernel"
 import { awaitPending } from "../../shared/pending.ts"
 import {
   asRecord,
@@ -12,6 +13,12 @@ export interface PluginHookDeps {
   sessionId?: string
   pendingPluginHookCalls?: PendingPluginHooks
   newId?: () => string
+  /**
+   * The run's cancellation (F34): a cancelled run sends no round trip, and one
+   * cancelled while it waits stops waiting, so a late answer finds nothing to
+   * settle and is dropped.
+   */
+  signal?: AbortSignal
 }
 
 /**
@@ -85,6 +92,7 @@ export function awaitPluginHookResponse(
  */
 export function pluginHookOutcome(raw: unknown, label: string): HookOutcome {
   const response = asRecord(raw)
+  if (response?.cancelled) return hookFailure.aborted()
   if (!response || response.timedOut) {
     return { warning: `plugin hook ${label} timed out` }
   }
@@ -136,6 +144,8 @@ export async function runPluginHookHandler(
     return { warning: `plugin hook ${label} has no renderer to run on` }
   }
 
+  if (deps.signal?.aborted) return hookFailure.aborted()
+
   let payload
   try {
     payload = JSON.parse(payloadJson)
@@ -149,18 +159,25 @@ export async function runPluginHookHandler(
       ? handler.timeout * 1000
       : PLUGIN_HOOK_TIMEOUT_MS
   const promise = awaitPluginHookResponse(pending, execId, timeoutMs)
+  const signal = deps.signal
+  const onAbort = () => pending.get(execId)?.resolve({ cancelled: true })
+  signal?.addEventListener("abort", onAbort, { once: true })
   try {
-    deps.emit({
-      type: "plugin_hook_exec",
-      sessionId: deps.sessionId,
-      execId,
-      pluginId,
-      hookId,
-      payload,
-    })
-  } catch (e) {
-    pending.delete(execId)
-    return { warning: `plugin hook ${label} could not be dispatched: ${errorMessage(e)}` }
+    try {
+      deps.emit({
+        type: "plugin_hook_exec",
+        sessionId: deps.sessionId,
+        execId,
+        pluginId,
+        hookId,
+        payload,
+      })
+    } catch (e) {
+      pending.delete(execId)
+      return { warning: `plugin hook ${label} could not be dispatched: ${errorMessage(e)}` }
+    }
+    return pluginHookOutcome(await promise, label)
+  } finally {
+    signal?.removeEventListener("abort", onAbort)
   }
-  return pluginHookOutcome(await promise, label)
 }

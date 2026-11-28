@@ -6,12 +6,8 @@ import http from "node:http"
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
-import {
-  mapDecisionToOutput,
-  runCommandHandler,
-  runGroups,
-  runWebhookHandler,
-} from "./agent-hooks.ts"
+import { hookEntryIds, runCommandHandler, runHttpHandler } from "@cognia/hooks-kernel"
+import { mapDecisionToOutput, runGroups } from "./agent-hooks.ts"
 import { nodeCmd } from "../../test-support/hook-command.ts"
 
 test("native handler PermissionRequest denial is enforced before later allows", async () => {
@@ -47,7 +43,11 @@ test("plugin and command hooks retain event-specific SDK decisions", async () =>
   const command = nodeCmd(
     `process.stdout.write(JSON.stringify(${JSON.stringify(output).replaceAll('"', "'")}))`
   )
-  const commandResult = await runCommandHandler(command, 2, "{}", undefined, process.cwd())
+  const commandResult = await runCommandHandler(command, {
+    timeout: 2,
+    payloadJson: "{}",
+    cwd: process.cwd(),
+  })
   assert.deepEqual(mapDecisionToOutput("PermissionRequest", commandResult), output)
   const pendingPluginHookCalls = new Map()
   const pluginResult = await runGroups(
@@ -81,14 +81,26 @@ test("malformed and failing hook transports produce bounded warnings", async () 
   assert.equal(result.warnings.length, 3)
   assert.equal(audits.length, 3)
   assert.match(
-    (await runWebhookHandler("http://127.0.0.1:0", undefined, 1, "{}")).warning!,
-    /failed/
+    (
+      await runHttpHandler("http://127.0.0.1:0", {
+        timeout: 1,
+        payloadJson: "{}",
+      })
+    ).warning!,
+    /hook endpoint could not be reached/
   )
-  assert.match((await runCommandHandler("", 1, "{}", undefined)).warning!, /spawn failed/)
+  assert.match(
+    (await runCommandHandler("", { timeout: 1, payloadJson: "{}" })).warning!,
+    /hook could not be started/
+  )
   const controller = new AbortController()
-  const pending = runCommandHandler(nodeCmd("setTimeout(()=>{},1000)"), 3, "{}", controller.signal)
+  const pending = runCommandHandler(nodeCmd("setTimeout(()=>{},1000)"), {
+    timeout: 3,
+    payloadJson: "{}",
+    signal: controller.signal,
+  })
   controller.abort()
-  assert.equal((await pending).warning!, "hook aborted")
+  assert.equal((await pending).warning!, "hook was cancelled")
 })
 
 test("async command handlers never block and are never awaited", async () => {
@@ -116,19 +128,13 @@ test("async command handlers never block and are never awaited", async () => {
 })
 
 test("a managed async hook can never fail closed into a block", async () => {
-  // policyClass "managed" promotes warnings to blocks — but an async handler
+  // A managed source promotes failures to blocks — but an async handler
   // reports no decision, so even a managed async hook stays non-blocking.
   const dec = await runGroups(
     [
       {
-        hooks: [
-          {
-            type: "command",
-            command: nodeCmd("process.exit(2)"),
-            async: true,
-            policyClass: "managed",
-          },
-        ],
+        source: "managed",
+        hooks: [{ type: "command", command: nodeCmd("process.exit(2)"), async: true }],
       },
     ],
     "Bash",
@@ -161,6 +167,75 @@ test("async exit failures surface through the audit channel, not the decision", 
   assert.ok(failure, "expected an audit entry for the async exit")
   assert.match(failure.error!, /exited with code 7/)
   assert.equal(failure.handlerType, "command")
+  assert.equal(failure.policyClass, "user")
+})
+
+test("every configured entry reports under its stable id, unmatched ones too (F09)", async () => {
+  const audits: HookAudit[] = []
+  const groups = [
+    {
+      matcher: "Read",
+      source: "user" as const,
+      origin: "/home/u/.claude/settings.json",
+      hooks: [{ type: "command", command: nodeCmd("process.exit(0)") }],
+    },
+    {
+      source: "managed" as const,
+      origin: "/etc/managed.json",
+      hooks: [{ type: "command", command: nodeCmd("process.exit(2)") }],
+    },
+  ]
+  const dec = await runGroups(groups, "Bash", "{}", undefined, process.cwd(), {
+    eventName: "PreToolUse",
+    provider: "ai-sdk",
+    onAudit: (a) => audits.push(a),
+  })
+  assert.ok(dec.block)
+  const ids = hookEntryIds("PreToolUse", groups)
+  const [unmatched, ran] = [
+    audits.find((a) => a.entryId === ids[0]![0]),
+    audits.find((a) => a.entryId === ids[1]![0]),
+  ]
+  assert.equal(unmatched?.stage, "unmatched")
+  assert.equal(unmatched?.unmatchedBy, "matcher")
+  assert.equal(unmatched?.outcome, undefined)
+  assert.equal(ran?.stage, "ran")
+  assert.equal(ran?.result, "blocked")
+  assert.equal(ran?.effect, "applied")
+  assert.equal(ran?.policyClass, "managed")
+  assert.equal(ran?.provider, "ai-sdk")
+  // The frame becomes a canonical event a shared run streams: no file path.
+  assert.ok(audits.every((a) => !JSON.stringify(a).includes("settings.json")))
+})
+
+test("a detached failure's audit names the policy of the entry it came from", async () => {
+  const audits: HookAudit[] = []
+  await runGroups(
+    [
+      {
+        source: "builtin",
+        hooks: [{ type: "command", command: nodeCmd("process.exit(7)"), async: true }],
+      },
+    ],
+    "Bash",
+    "{}",
+    undefined,
+    process.cwd(),
+    { eventName: "PreToolUse", sessionId: "s", onAudit: (a) => audits.push(a) }
+  )
+  for (let i = 0; i < 50 && !audits.some((a) => a.outcome === "warning"); i++) {
+    await new Promise((r) => setTimeout(r, 20))
+  }
+  const failure = audits.find((a) => a.outcome === "warning")
+  assert.ok(failure, "expected an audit entry for the async exit")
+  assert.equal(failure.policyClass, "managed")
+  // A second record for the entry whose first said it was detached.
+  const dispatched = audits.find((a) => a.result === "detached")
+  assert.ok(dispatched, "expected the dispatch record")
+  assert.ok(dispatched.entryId.startsWith("hk_"))
+  assert.equal(failure.entryId, dispatched.entryId)
+  assert.equal(failure.source, "builtin")
+  assert.equal(failure.effect, "none")
 })
 
 test("async handlers still receive the event payload on stdin", async () => {
@@ -266,9 +341,9 @@ test("runGroups: missing native adapters warn while unknown handler types stay i
   )
   assert.equal(dec.block, undefined)
   assert.deepEqual(dec.warnings, [
-    "hook prompt runtime adapter unavailable",
-    "hook mcp_tool runtime adapter unavailable",
-    "hook agent runtime adapter unavailable",
+    "hook type prompt cannot run on this runner",
+    "hook type mcp_tool cannot run on this runner",
+    "hook type agent cannot run on this runner",
   ])
 })
 
@@ -340,7 +415,7 @@ test("runGroups: redacts lifecycle payloads before model-backed handlers", async
 test("runGroups: managed hook failures fail closed while user hooks stay open", async () => {
   const executeNativeHandler = async () => ({ warning: "provider unavailable" })
   const managed = await runGroups(
-    [{ hooks: [{ type: "agent", prompt: "review", policyClass: "managed" }] }],
+    [{ source: "managed", hooks: [{ type: "agent", prompt: "review" }] }],
     "",
     "{}",
     undefined,
@@ -373,7 +448,7 @@ test("runGroups: a crashing native adapter follows the same failure policy", asy
       },
     }
   )
-  assert.deepEqual(dec.warnings, ["hook prompt failed: boom"])
+  assert.deepEqual(dec.warnings, ["hook crashed: prompt adapter: boom"])
   assert.equal(dec.block, undefined)
 })
 

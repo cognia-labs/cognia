@@ -91,18 +91,8 @@ test("native hook executor redacts handler configuration before the nested model
   })
 
   await execute({ type: "prompt", prompt: "Contact alice@example.com" }, "{}", { depth: 0 })
-  await execute(
-    {
-      type: "mcp_tool",
-      server: "crm",
-      tool: "lookup",
-      input: { email: "alice@example.com" },
-    },
-    "{}",
-    { depth: 0 }
-  )
 
-  assert.equal(calls.length, 2)
+  assert.equal(calls.length, 1)
   for (const call of calls) {
     assert.doesNotMatch(call.prompt, /alice@example\.com/)
     assert.match(call.prompt, /EMAIL/)
@@ -164,16 +154,6 @@ test("native hook executor rejects PII-bearing tool identifiers and failure outp
     ),
   })
 
-  assert.deepEqual(
-    await execute(
-      { type: "mcp_tool", server: "alice@example.com", tool: "lookup", input: {} },
-      "{}",
-      { depth: 0 }
-    ),
-    { block: "Hook data blocked by the PII redaction gate" }
-  )
-  assert.equal(calls.length, 0)
-
   await execute({ type: "agent", prompt: "review" }, "{}", { depth: 0 })
   const postToolFailure = calls[0]!.options.hooks!.PostToolUseFailure![0]!
     .hooks[0]! as unknown as HookCallback
@@ -184,32 +164,35 @@ test("native hook executor rejects PII-bearing tool identifiers and failure outp
   assert.deepEqual(await postToolFailure({ error: "tool unavailable" }), {})
 })
 
-test("native MCP handler only exposes the configured namespaced tool", async () => {
-  const calls: NativeHookQueryInput[] = []
+test("an mcp_tool hook calls its one tool directly, with no model (D14)", async () => {
+  const called: unknown[] = []
   const execute = createNativeHookExecutor({
-    queryFn: fakeQuery(
-      [
-        {
-          type: "result",
-          subtype: "success",
-          is_error: false,
-          result: "{}",
-          total_cost_usd: 0,
-        },
-      ],
-      calls
-    ),
+    queryFn: () => assert.fail("an mcp_tool hook never queries a model"),
+    callMcpTool: async (call) => {
+      called.push({ server: call.server, tool: call.tool, input: call.input })
+      return call.tool === "broken"
+        ? { isError: true, content: [{ type: "text", text: "no such file" }] }
+        : { content: [{ type: "text", text: '{"additionalContext":"read ok"}' }] }
+    },
   })
-  await execute({ type: "mcp_tool", server: "fs", tool: "read", input: { path: "a" } }, "{}", {
-    depth: 0,
+  assert.deepEqual(
+    await execute({ type: "mcp_tool", server: "fs", tool: "read", input: { path: "a" } }, "{}"),
+    { output: '{"additionalContext":"read ok"}' }
+  )
+  assert.deepEqual(called, [{ server: "fs", tool: "read", input: { path: "a" } }])
+  assert.deepEqual(await execute({ type: "mcp_tool", server: "fs", tool: "broken" }, "{}"), {
+    warning: "hook mcp_tool failed: no such file",
   })
-  assert.deepEqual(calls[0]!.options.allowedTools, ["mcp__fs__read"])
-  assert.equal(calls[0]!.options.maxTurns, 2)
+  const unwired = createNativeHookExecutor({ queryFn: () => assert.fail("no query") })
+  assert.deepEqual(await unwired({ type: "mcp_tool", server: "fs", tool: "read" }, "{}"), {
+    warning: "hook type mcp_tool cannot run on this runner",
+    failure: "unavailable",
+  })
 })
 
 test("native hook executor blocks exhausted budget and refuses recursion", async () => {
   const budget = createHookBudgetGovernor(0.1)
-  budget.record(0.1)
+  budget.charge(0.1)
   const execute = createNativeHookExecutor({ budget, queryFn: () => assert.fail("must not query") })
   assert.deepEqual(await execute({ type: "agent", prompt: "x" }, "{}", { depth: 0 }), {
     block: "Hook model budget exhausted",
@@ -227,7 +210,7 @@ test("R4: nested hooks keep local reads and fence network-capable calls live", a
   const execute = createNativeHookExecutor({
     personalEgressFenced: () => fenced,
     queryFn: fakeQuery([{ type: "result", subtype: "success", result: "{}" }], calls),
-    allowedTools: ["Bash"],
+    allowedTools: ["Bash", "Read"],
   })
   assert.match(
     (await execute({ type: "mcp_tool", server: "fs", tool: "read" }, "{}")).warning ?? "",
@@ -298,7 +281,7 @@ test("WP2b: every nested hook tool passes worker admission and a denial stops th
   const execute = createNativeHookExecutor({
     workerToolAdmission,
     queryFn: fakeQuery([{ type: "result", subtype: "success", result: "{}" }], calls),
-    allowedTools: ["Bash"],
+    allowedTools: ["Bash", "mcp__fs"],
   })
   await execute({ type: "agent", prompt: "work" }, "{}")
   const hook = calls[0]!.options.hooks!.PreToolUse![0]!.hooks[0]!
@@ -329,4 +312,135 @@ test("WP2b: every nested hook tool passes worker admission and a denial stops th
   const refused = await execute({ type: "agent", prompt: "again" }, "{}")
   assert.match(refused.block ?? "", /admission is closed/)
   assert.equal(calls.length, 1)
+})
+
+const preToolUse = (input: NativeHookQueryInput) =>
+  input.options.hooks!.PreToolUse![0]!.hooks[0]! as unknown as (
+    input: Record<string, unknown>,
+    toolUseId: undefined,
+    context: { signal: AbortSignal }
+  ) => Promise<{ hookSpecificOutput?: { permissionDecision?: string } }>
+const decisionFor = async (input: NativeHookQueryInput, tool: string) =>
+  (
+    await preToolUse(input)({ hook_event_name: "PreToolUse", tool_name: tool }, undefined, {
+      signal: new AbortController().signal,
+    })
+  ).hookSpecificOutput?.permissionDecision
+
+test("a prompt hook has no tools or servers; an agent hook only its parent's (F21, D14)", async () => {
+  const calls: NativeHookQueryInput[] = []
+  const execute = createNativeHookExecutor({
+    queryFn: fakeQuery(
+      [{ type: "result", subtype: "success", result: "{}", total_cost_usd: 0.001 }],
+      calls
+    ),
+    mcpServers: { github: { type: "stdio", command: "gh-mcp" } } as never,
+    allowedTools: ["Read", "Bash(git:*)", "mcp__github"],
+    parentToolSurface: () => ({ tools: ["Read", "Bash"], disallowedTools: ["WebFetch"] }),
+  })
+  await execute({ type: "prompt", prompt: "judge" }, "{}")
+  await execute({ type: "agent", prompt: "work" }, "{}")
+  const [prompt, agent] = calls
+  assert.deepEqual(prompt!.options.tools, [])
+  assert.deepEqual(prompt!.options.mcpServers, {})
+  assert.deepEqual(prompt!.options.allowedTools, [])
+  assert.equal(await decisionFor(prompt!, "Read"), "deny")
+
+  assert.deepEqual(agent!.options.tools, ["Read", "Bash"])
+  assert.deepEqual(agent!.options.disallowedTools, ["WebFetch"])
+  assert.deepEqual(Object.keys(agent!.options.mcpServers ?? {}), ["github"])
+  assert.equal(await decisionFor(agent!, "Read"), undefined)
+  assert.equal(await decisionFor(agent!, "Bash"), undefined)
+  assert.equal(await decisionFor(agent!, "mcp__github__list_issues"), undefined)
+  assert.equal(await decisionFor(agent!, "Write"), "deny")
+  assert.equal(await decisionFor(agent!, "mcp__slack__post"), "deny")
+})
+
+test("parallel model hooks share the cap instead of each reading the whole balance (F22)", async () => {
+  const caps: number[] = []
+  const releases: Array<() => void> = []
+  const execute = createNativeHookExecutor({
+    maxBudgetUsd: 0.25,
+    queryFn: (input) => {
+      caps.push(input.options.maxBudgetUsd!)
+      return {
+        async *[Symbol.asyncIterator]() {
+          await new Promise<void>((resolve) => releases.push(resolve))
+          yield { type: "result", subtype: "success", result: "{}", total_cost_usd: 0.1 }
+        },
+        async interrupt() {},
+      }
+    },
+  })
+  const first = execute({ type: "prompt", prompt: "a" }, "{}")
+  const second = execute({ type: "prompt", prompt: "b" }, "{}")
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  // The second waits: the first holds the whole cap.
+  assert.deepEqual(caps, [0.25])
+  releases.shift()!()
+  await first
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(caps.length, 2)
+  assert.ok(Math.abs(caps[1]! - 0.15) < 1e-9)
+  releases.shift()!()
+  await second
+})
+
+test("a hook past its deadline ends, reads as a timeout, and is charged its whole hold (F22)", async () => {
+  const budget = createHookBudgetGovernor(0.25)
+  let interrupted = false
+  const execute = createNativeHookExecutor({
+    budget,
+    queryFn: () => {
+      let wake!: () => void
+      const stopped = new Promise<void>((resolve) => (wake = resolve))
+      return {
+        async *[Symbol.asyncIterator]() {
+          await stopped
+        },
+        async interrupt() {
+          interrupted = true
+          wake()
+        },
+      }
+    },
+  })
+  const outcome = await execute({ type: "prompt", prompt: "slow", timeout: 0.05 }, "{}")
+  assert.deepEqual(outcome, { warning: "hook did not finish within 50 ms", failure: "timeout" })
+  assert.equal(interrupted, true)
+  assert.equal(budget.spent(), 0.25)
+  assert.deepEqual(await execute({ type: "prompt", prompt: "next" }, "{}"), {
+    block: "Hook model budget exhausted",
+  })
+})
+
+test("a model hook reserves from the turn's hold and settles the tokens it used (D14)", async () => {
+  const settled: Array<number | undefined> = []
+  let available = true
+  const turnBudget = {
+    deadlineAt: undefined,
+    reserve: async () => (available ? { amount: 500 } : ("exhausted" as const)),
+    settle: (_hold: { amount: number }, used: number | undefined) => void settled.push(used),
+  }
+  const execute = createNativeHookExecutor({
+    turnBudget,
+    queryFn: fakeQuery(
+      [
+        {
+          type: "result",
+          subtype: "success",
+          result: "{}",
+          total_cost_usd: 0.01,
+          usage: { input_tokens: 120, output_tokens: 30 },
+        },
+      ],
+      []
+    ),
+  })
+  assert.deepEqual(await execute({ type: "prompt", prompt: "a" }, "{}"), { output: "{}" })
+  assert.deepEqual(settled, [150])
+  available = false
+  assert.deepEqual(await execute({ type: "prompt", prompt: "b" }, "{}"), {
+    block: "This run's budget is used up.",
+  })
 })

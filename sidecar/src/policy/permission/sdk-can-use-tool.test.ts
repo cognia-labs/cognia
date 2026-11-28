@@ -642,3 +642,40 @@ test("an approved profile-hook handoff also rechecks worker authority", async ()
   assert.equal((await authorize("Bash", {}, { toolUseID: "approved" })).behavior, "deny")
   assert.equal(calls, 1)
 })
+
+// --- Workspace trust (ADR-0040, 2026-11-24 amendment, D08) ------------------
+
+test("canUseTool asks the Host about trust before the ladder and again after an approval", async () => {
+  let restricted = false
+  let asked = 0
+  const pending = new Map<string, PendingApproval>()
+  const gate = createAnthropicCanUseTool({
+    sendOptions: { permissionMode: "default", cwd: "/repo" },
+    sessionId: "s1",
+    emit: (frame) => {
+      // The folder is revoked while the person decides.
+      restricted = true
+      queueMicrotask(() => pending.get(frame.requestId as string)?.resolve({ behavior: "allow" }))
+    },
+    log: () => {},
+    pendingApprovals: pending,
+    pluginToolNameAliases: new Map(),
+    doomGuard: createDoomLoopGuard(),
+    hostRpc: {
+      async call(_method: string, params: unknown) {
+        asked += 1
+        const { roots } = params as { roots: string[] }
+        return { restricted, folders: roots.map((path) => ({ path, restricted })) }
+      },
+    },
+  })
+  const answer = await gate("mcp__cognia-tools__write", { path: "a" }, { toolUseID: "tu-1" })
+  assert.equal(answer.behavior, "deny")
+  assert.match(String((answer as { message?: string }).message), /Restricted Mode/)
+  assert.equal(asked, 2)
+
+  // Already restricted: denied before anyone is asked.
+  const before = await gate("Bash", { command: "ls" }, { toolUseID: "tu-2" })
+  assert.equal(before.behavior, "deny")
+  assert.equal(pending.size, 0)
+})

@@ -13,6 +13,10 @@ import {
   SemanticInterceptionError,
 } from "../../hooks/semantic-consumers.ts"
 import { createOutputReviewer } from "./output-review.ts"
+import { composeToolOutputReview } from "../../shared/tool-lifecycle-hooks.ts"
+import { createAiSdkSettingsHooks } from "../../hooks/ai-sdk-lifecycle.ts"
+import type { HooksConfig } from "../../hooks/kernel/types.ts"
+import { createWorkspaceTrustGate } from "../../policy/workspace-trust.ts"
 import { createCompactor, manualCompactOutcomeEvent } from "./compaction.ts"
 import type { ToolSet } from "ai"
 import type { SendOptions, Prompt } from "../../shared/wire/inbound.ts"
@@ -522,6 +526,34 @@ export function dispatchAiSdk({
   // (compaction) round-trip through the renderer against this map; settled by
   // `claude-host.mjs` from the `plugin_hook_response` frame.
   const pendingPluginHookCalls: PendingPluginHooks = new Map()
+  // The settings.json lifecycle hooks (ADR-0040, D12). The Agent SDK fires them
+  // itself; `streamText` has no hook system, so this rail fires them at its own
+  // seams through the same runner (`hooks/ai-sdk-lifecycle.ts`). Null when none
+  // of the events this rail fires has a configured group. A folder revoked
+  // mid-session stops its project and local groups at the next dispatch (D08).
+  const settingsHookTrust = createWorkspaceTrustGate({ hostRpc, sendOptions })
+  const settingsHooks = createAiSdkSettingsHooks(sendOptions.hooks as HooksConfig | undefined, {
+    sdkSessionId,
+    permissionMode: () => sendOptions.permissionMode,
+    sessionId,
+    cwd: sendOptions.cwd,
+    provider: "ai-sdk",
+    agentKind: sendOptions.agentKind,
+    agentRef: sendOptions.agentRef,
+    pluginTools: sendOptions.pluginTools,
+    mcpDeclaredBy: sendOptions.mcpDeclaredBy,
+    emit: (frame) => emit({ ...frame }),
+    emitAudit: (frame) => emit({ ...frame }),
+    log,
+    personalEgressFenced: () => personalEgressState(sendOptions).fenced,
+    beginPersonalEgress: (unproven, toolUseId) =>
+      beginPersonalEgressOperation(sendOptions, unproven, toolUseId),
+    pendingPluginHookCalls,
+    newId: () => randomUUID(),
+    ...(settingsHookTrust
+      ? { projectContentAllowed: () => settingsHookTrust.projectContentAllowed() }
+      : {}),
+  })
   // Tool-permission approvals round-trip the same way (`permission_request` →
   // `permission_response`), resolved by claude-host against this Map.
   const pendingApprovals = new Map<string, PendingApproval>()
@@ -702,6 +734,14 @@ export function dispatchAiSdk({
       return sendOptions.remoteExecutionContext
     },
   })
+  // What every tool result passes through before the model reads it: the
+  // plugin review (when enabled), then the settings PostToolUse hooks and any
+  // PreToolUse context held for the call.
+  const toolOutputReview = composeToolOutputReview(
+    toolResultReviewEnabled ? reviewToolOutput : undefined,
+    settingsHooks,
+    log
+  )
 
   // Build a flat conversation from accumulated user/assistant turns.
   // `systemPrompt` and `appendSystemPrompt` CONCATENATE (matching the
@@ -809,6 +849,7 @@ export function dispatchAiSdk({
   const maybeCompact = createCompactor({
     isObservedReadOutput: (path, output) =>
       toolSession.readTracker.isObservedOutput?.(path, output) === true,
+    settingsHooks,
     state: {
       get model() {
         return model
@@ -905,6 +946,89 @@ export function dispatchAiSdk({
           },
         })
       : undefined
+
+  /**
+   * Close a turn. A turn that ended in an error (not one the person stopped)
+   * also fires the settings `StopFailure` hooks; they only observe, so they
+   * never hold the turn's end.
+   */
+  function endTurn(frame: Record<string, unknown>) {
+    emit(frame)
+    if (
+      settingsHooks?.has("StopFailure") &&
+      typeof frame.error === "string" &&
+      !frame.interrupted
+    ) {
+      void settingsHooks.stopFailure(frame.error)
+    }
+  }
+
+  // SessionStart fires once, before the session's first admitted turn; its
+  // context rides that turn's prompt (and waits for the next one when the
+  // first prompt is refused).
+  let sessionStartFired = false
+  let pendingSessionContext: string | undefined
+
+  /** The text of a user message, for `UserPromptSubmit`'s `prompt`. */
+  function userMessageText(message: ConversationMessage): string {
+    const content = (message as { content?: unknown }).content
+    if (typeof content === "string") return content
+    if (!Array.isArray(content)) return ""
+    return content
+      .map((part) =>
+        part && typeof part === "object" && (part as { type?: unknown }).type === "text"
+          ? String((part as { text?: unknown }).text ?? "")
+          : ""
+      )
+      .filter((text) => text.length > 0)
+      .join("\n")
+  }
+
+  /**
+   * Run the settings hooks that shape a turn before the model sees it.
+   * `UserPromptSubmit` can refuse the prompt — it is taken back out of the
+   * conversation, so the model never reads it — or add context, which joins
+   * the prompt as its own text block, the way Claude Code adds hook context.
+   */
+  async function admitTurnPrompt(signal: AbortSignal): Promise<{ blocked?: string }> {
+    if (!settingsHooks) return {}
+    const context: string[] = []
+    if (!sessionStartFired) {
+      sessionStartFired = true
+      if (settingsHooks.has("SessionStart")) {
+        const restored = conversation
+          .slice(0, -1)
+          .some((message) => message.role === "user" || message.role === "assistant")
+        const started = await settingsHooks.sessionStart(restored ? "resume" : "startup", signal)
+        pendingSessionContext = started.additionalContext
+      }
+    }
+    const last = conversation[conversation.length - 1]
+    if (!last || last.role !== "user") return {}
+    if (settingsHooks.has("UserPromptSubmit")) {
+      const submitted = await settingsHooks.userPromptSubmit(userMessageText(last), signal)
+      if (submitted.block !== undefined) {
+        conversation.pop()
+        return { blocked: submitted.block }
+      }
+      if (submitted.additionalContext) context.push(submitted.additionalContext)
+    }
+    if (pendingSessionContext) {
+      context.unshift(pendingSessionContext)
+      pendingSessionContext = undefined
+    }
+    if (context.length > 0) {
+      const extra = { type: "text" as const, text: context.join("\n\n") }
+      const content = (last as { content?: unknown }).content
+      ;(last as { content: unknown }).content =
+        typeof content === "string"
+          ? [{ type: "text", text: content }, extra]
+          : Array.isArray(content)
+            ? [...content, extra]
+            : [extra]
+    }
+    return {}
+  }
 
   async function runTurn() {
     // A user send can arrive while an idle manual compaction is awaiting its
@@ -1169,6 +1293,21 @@ export function dispatchAiSdk({
       // Only a latched denial refuses the turn; a lease renewed since the last
       // turn's deadline is checked by each tool's admission.
       workerAdmission?.assertOpen()
+      // The settings hooks that run before the model sees the prompt. A refused
+      // prompt ends the turn as refused (never as a finished answer): the hook
+      // notice already says why.
+      const admission = await admitTurnPrompt(abortController.signal)
+      if (admission.blocked !== undefined) {
+        endTurn({
+          type: "session_ended",
+          sessionId,
+          error: `A UserPromptSubmit hook blocked the prompt: ${admission.blocked}`,
+          code: "hook_blocked",
+          reason: "hook_blocked",
+          conversationSnapshot: conversation,
+        })
+        return
+      }
       const semantics = createSemanticConsumers({
         sessionId,
         sendOptions,
@@ -1233,9 +1372,10 @@ export function dispatchAiSdk({
             doomGuard: toolDoomGuard,
             // Plugin tool calls name the turn they run in, not the first one.
             turnIdentity: () => currentTurnIdentity,
-            // PostToolUse rewrite at the execute layer (opt-in) — see
-            // `reviewToolOutput` above.
-            ...(toolResultReviewEnabled ? { reviewToolOutput } : {}),
+            // Settings PreToolUse hooks, run by the permission gate.
+            lifecycleHooks: settingsHooks,
+            // PostToolUse rewrite at the execute layer — see `toolOutputReview`.
+            ...(toolOutputReview ? { reviewToolOutput: toolOutputReview } : {}),
           })
 
           // External MCP servers (parity with the Anthropic path, which passes
@@ -1260,13 +1400,15 @@ export function dispatchAiSdk({
                 pendingApprovals,
                 sendOptions: agentScopedSendOptions,
                 doomGuard: mcpDoomGuard,
+                hostRpc,
+                lifecycleHooks: settingsHooks,
               })
               const mcp = await buildAiSdkMcpTools({
                 workerToolAdmission: workerAdmission,
                 contentSafety: sendOptions.contentSafety,
                 mcpServers: sendOptions.mcpServers,
                 gate: async (...args) => record(await mcpGate(...args)),
-                ...(toolResultReviewEnabled ? { reviewToolOutput } : {}),
+                ...(toolOutputReview ? { reviewToolOutput: toolOutputReview } : {}),
                 // A routed `@agent` narrows the allowlist to its own tools and
                 // unions its deny-list (parity with the built-in tool path above).
                 allowedTools: agentScopedSendOptions.allowedTools,
@@ -1392,6 +1534,8 @@ export function dispatchAiSdk({
       // Unknown finishReasons keep the loop going — bounded so a provider that
       // always ends "other" can't spin the turn forever (opencode v1.18.21).
       let unknownFinishContinues = 0
+      // Legs a settings Stop hook asked for after the model had finished.
+      let stopHookContinues = 0
       // How the last model leg ended, for the turn's `result` frame: an
       // abnormal finish (`error`, or an unknown reason still producing after
       // the bounded continues) is a failed turn, never a `success`.
@@ -1819,7 +1963,7 @@ export function dispatchAiSdk({
             : []
           flushAdapter(failedEvents)
           const failedResult = failedEvents.find((event) => record(event)?.type === "result")
-          emit({
+          endTurn({
             type: "session_ended",
             sessionId,
             ...(failedResult ? { result: failedResult } : {}),
@@ -2009,6 +2153,26 @@ export function dispatchAiSdk({
           }
           continue
         }
+        // A settings Stop hook may keep a finished turn going: its reason is
+        // the next instruction, and the next fire says the turn already
+        // continues for a hook (`stop_hook_active`), Claude Code's contract.
+        // The turn's step budget still bounds the loop.
+        if (finishReason === "stop" && settingsHooks?.has("Stop")) {
+          const stopped = await settingsHooks.stop(
+            { stopHookActive: stopHookContinues > 0, lastAssistantMessage: legText },
+            abortController.signal
+          )
+          if (stopped.block !== undefined && !cancelled) {
+            stopHookContinues += 1
+            stepsUsed += legStepsCharged
+            if (stepsUsed >= maxStepsBudget) {
+              cappedWhileBusy = true
+              break
+            }
+            conversation.push({ role: "user", content: `Stop hook feedback: ${stopped.block}` })
+            continue
+          }
+        }
         break
       }
 
@@ -2058,7 +2222,7 @@ export function dispatchAiSdk({
       // Claude rail does, so every consumer settles off one terminal decision.
       const resultFrame = finishEvents.find((event) => record(event)?.type === "result")
       if (workerFenceError) {
-        emit({
+        endTurn({
           type: "session_ended",
           sessionId,
           error: workerFenceError.message,
@@ -2070,7 +2234,7 @@ export function dispatchAiSdk({
       } else if (ledgerRefusal) {
         // Router + Fusion refused the next call (budget, limit, deadline). What
         // was produced so far is kept; the turn ends explicitly, never silently.
-        emit({
+        endTurn({
           ...refusalSessionEnded(sessionId, ledgerRefusal),
           result: resultFrame,
           conversationSnapshot: conversation,
@@ -2078,7 +2242,7 @@ export function dispatchAiSdk({
       } else if (cancelled) {
         // A Stop that let the leg drain instead of throwing: the turn was
         // interrupted, not completed, and is reported as such.
-        emit({
+        endTurn({
           type: "session_ended",
           sessionId,
           interrupted: true,
@@ -2095,7 +2259,7 @@ export function dispatchAiSdk({
         // above — forward the real HTTP status + Retry-After so the renderer
         // classifies off authoritative data.
         const msg = terminalErrorMessage(turnError)
-        emit({
+        endTurn({
           type: "session_ended",
           sessionId,
           error: msg,
@@ -2107,7 +2271,7 @@ export function dispatchAiSdk({
         // The provider ended the reply on `error`, or kept ending it on a
         // reason the SDK cannot map. What streamed is kept, and the turn is a
         // failure rather than a finished answer.
-        emit({
+        endTurn({
           type: "session_ended",
           sessionId,
           error: abnormalFinish,
@@ -2115,7 +2279,7 @@ export function dispatchAiSdk({
           conversationSnapshot: conversation,
         })
       } else {
-        emit({
+        endTurn({
           type: "session_ended",
           sessionId,
           result: resultFrame,
@@ -2161,7 +2325,7 @@ export function dispatchAiSdk({
           : []
         flushAdapter(partialEvents)
         const partialResult = partialEvents.find((event) => record(event)?.type === "result")
-        emit({
+        endTurn({
           type: "session_ended",
           sessionId,
           conversationSnapshot: conversation,
@@ -2175,7 +2339,7 @@ export function dispatchAiSdk({
             : { interrupted: true }),
         })
       } else {
-        emit({
+        endTurn({
           type: "session_ended",
           sessionId,
           error: terminalErrorMessage(err),
@@ -2248,6 +2412,9 @@ export function dispatchAiSdk({
       } catch (error) {
         log("error", `ai-sdk runtime disposal unconfirmed: ${errorToMessage(error)}`)
       }
+      // The session's settings SessionEnd hooks observe its end; awaited so a
+      // hook's audit lands before the host retires the session.
+      if (settingsHooks?.has("SessionEnd")) await settingsHooks.sessionEnd("other")
       // Signal the host to retire this multi-turn session entry. Per-turn
       // `session_ended` events keep the session alive (so context accumulates);
       // this fires exactly once, when the loop genuinely ends.

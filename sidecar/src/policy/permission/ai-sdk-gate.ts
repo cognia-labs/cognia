@@ -10,9 +10,16 @@ import { randomUUID } from "node:crypto"
 import { personalToolDenied, personalEgressState } from "../personal-egress.ts"
 import { PERSONAL_EGRESS_DENIAL } from "@cognia/agent-contracts/personal-egress"
 
+import type { HostRpcClient } from "../../platform/host-rpc.ts"
 import { buildPluginAccessMap } from "../confinement/classify.ts"
 import type { DoomLoopGuard } from "../doom-loop.ts"
 import { BUILTIN_SERVER_NAME } from "../tool-catalog/catalog.ts"
+import { createWorkspaceTrustGate } from "../workspace-trust.ts"
+import {
+  attachPreToolContext,
+  type PreToolHookVerdict,
+  type ToolLifecycleHooks,
+} from "../../shared/tool-lifecycle-hooks.ts"
 import { PLUGIN_TOOLS_SERVER_NAME, splitToolName } from "../tool-catalog/names.ts"
 import { awaitApproval } from "./approval.ts"
 import type { PendingApproval } from "./approval.ts"
@@ -143,6 +150,10 @@ export interface ToolPermissionGateOptions {
   pendingApprovals?: Map<string, PendingApproval> | undefined
   sendOptions?: PermissionSendOptions | undefined
   doomGuard?: Pick<DoomLoopGuard, "check"> | null | undefined
+  /** The Host channel the workspace trust check asks (../workspace-trust.ts). */
+  hostRpc?: Pick<HostRpcClient, "call"> | null | undefined
+  /** The session's settings.json `PreToolUse` hooks, run before the ladder decides. */
+  lifecycleHooks?: Pick<ToolLifecycleHooks, "preToolUse"> | null | undefined
 }
 
 export type ToolPermissionGate = (
@@ -163,6 +174,10 @@ export type ToolPermissionGate = (
  * are read on every call, so a `claude_set_mode` or a later turn's TTL takes
  * effect on the next tool call. The ruleset and the grant lists are the ones
  * the session started with.
+ *
+ * Workspace trust is asked of the Host on every mutating call, before the
+ * ladder and again after an approval (a revocation can land while a person
+ * decides): an untrusted folder denies whatever mode or grant says.
  */
 export function createToolPermissionGate({
   emit,
@@ -170,7 +185,10 @@ export function createToolPermissionGate({
   pendingApprovals,
   sendOptions,
   doomGuard,
+  hostRpc,
+  lifecycleHooks,
 }: ToolPermissionGateOptions): ToolPermissionGate {
+  const trustGate = createWorkspaceTrustGate({ hostRpc, sendOptions })
   const ruleset = sendOptions?.permissionRuleset
   const suppress = Array.isArray(sendOptions?.suppressApprovalForTools)
     ? (sendOptions.suppressApprovalForTools as unknown[])
@@ -205,6 +223,11 @@ export function createToolPermissionGate({
   if (sendOptions) personalEgressState(sendOptions)
   return async function gate(toolName, input, signal, validateInput) {
     if (personalToolDenied(toolName, sendOptions ?? {})) throw new Error(PERSONAL_EGRESS_DENIAL)
+    // No Host channel, no trust check, and no extra tick before the call runs.
+    if (trustGate) {
+      const untrusted = await trustGate.denial(toolName)
+      if (untrusted) throw new Error(untrusted)
+    }
     const call = (effectiveInput = input) => ({
       toolName,
       input: effectiveInput,
@@ -229,30 +252,66 @@ export function createToolPermissionGate({
         explicitTools,
       },
     })
-    const outcome = decidePermission(AI_SDK_RAIL, call())
-    if (outcome.kind === "allow") {
-      // Shadow mode: the call runs as before, and the host hears about it.
-      if (explicitToolObserved(toolName, explicitTools, input) && typeof emit === "function") {
-        emit(explicitToolAllowedFrame(sessionId, toolName, input))
+    // The settings.json PreToolUse hooks speak first, as on the Agent SDK rail:
+    // a deny ends the call, a rewrite is what the ladder judges, and an allow
+    // or ask steers only the prompt step below.
+    let candidate = input
+    let hookPermission: PreToolHookVerdict["permission"]
+    let hookContext: string | undefined
+    if (lifecycleHooks) {
+      const hooked = await lifecycleHooks.preToolUse({ toolName, input }, signal)
+      if (hooked.deny !== undefined) throw new Error(`hook denied: ${hooked.deny}`)
+      if (hooked.updatedInput !== undefined) {
+        candidate = validateInput ? validateInput(hooked.updatedInput) : hooked.updatedInput
       }
-      return input
+      hookPermission = hooked.permission
+      hookContext = hooked.additionalContext
     }
+    // The context reaches the model with the result of the call it was given for.
+    const resolved = (effective: unknown) => {
+      if (hookContext) attachPreToolContext(effective, hookContext)
+      return effective
+    }
+    const outcome = decidePermission(AI_SDK_RAIL, call(candidate))
     if (outcome.kind === "deny") throw denialError(outcome.reason, toolName)
-    // Only "ask" is left, and the approval-channel step only asks when both
-    // the emitter and the pending map exist.
+    if (outcome.kind === "allow" && hookPermission !== "ask") {
+      // Shadow mode: the call runs as before, and the host hears about it.
+      if (explicitToolObserved(toolName, explicitTools, candidate) && typeof emit === "function") {
+        emit(explicitToolAllowedFrame(sessionId, toolName, candidate))
+      }
+      return resolved(candidate)
+    }
+    // A hook asked for approval of a call the ladder would have let through:
+    // it needs someone to ask, and without one it does not run.
+    if (outcome.kind === "allow" && !canPrompt) {
+      throw new Error(`hook asked for approval of ${toolName}, and this run cannot ask anyone`)
+    }
+    // Only an ask is left — the ladder's (it only asks when both the emitter
+    // and the pending map exist) or a hook's.
     const requestId = randomUUID()
     const verdict = profileVerdict(profile, toolName, pluginClasses)
     const alwaysAsk =
       verdict.kind === "always-ask" ||
       toolPermissionDecision(toolName, sendOptions?.toolPermissionRules) === "ask" ||
-      explicitToolMustAsk(toolName, explicitTools, input)
+      explicitToolMustAsk(toolName, explicitTools, candidate)
+    // A hook's allow answers an ordinary ask, never one the person must answer
+    // themselves: an always-ask profile or rule, an outbound tool (ADR-0239), a
+    // plugin tool that asks on every call.
+    if (
+      outcome.kind === "ask" &&
+      hookPermission === "allow" &&
+      !alwaysAsk &&
+      !requiresPerCallApproval(toolName, perCallApproval)
+    ) {
+      return resolved(candidate)
+    }
     const permissionClass = requestPermissionClass(
       verdict,
       profile,
       toolName,
       pluginClasses,
       explicitTools,
-      input
+      candidate
     )
     emit!({
       type: "permission_request",
@@ -260,7 +319,7 @@ export function createToolPermissionGate({
       requestId,
       toolName,
       displayName: toolName,
-      input,
+      input: candidate,
       ...(requiresPerCallApproval(toolName, approvalRequired) ? { requiresApproval: true } : {}),
       ...(alwaysAsk || requiresPerCallApproval(toolName, perCallApproval)
         ? { requiresPerCallApproval: true, suppressAlwaysAllowRule: true, defaultToNo: true }
@@ -276,7 +335,7 @@ export function createToolPermissionGate({
       pendingApprovals: approvals!,
       requestId,
       entry: {
-        input,
+        input: candidate,
         ...(alwaysAsk || requiresPerCallApproval(toolName, perCallApproval)
           ? { suppressAlwaysAllowRule: true }
           : {}),
@@ -295,8 +354,13 @@ export function createToolPermissionGate({
     if (decision && decision.behavior === "deny") {
       throw new Error((decision.message as string | undefined) ?? `denied: ${toolName}`)
     }
-    const updated = decision && decision.updatedInput !== undefined ? decision.updatedInput : input
+    const updated =
+      decision && decision.updatedInput !== undefined ? decision.updatedInput : candidate
     if (personalToolDenied(toolName, sendOptions ?? {})) throw new Error(PERSONAL_EGRESS_DENIAL)
+    if (trustGate) {
+      const revoked = await trustGate.denial(toolName)
+      if (revoked) throw new Error(revoked)
+    }
     const effective = validateInput ? validateInput(updated) : updated
     // Approval cannot grant authority over a rewritten target. Do not climb
     // the approval/doom steps again: only this rail's mandatory denials are
@@ -307,6 +371,6 @@ export function createToolPermissionGate({
       call(effective)
     )
     if (reason) throw denialError(reason, toolName)
-    return effective
+    return resolved(effective)
   }
 }

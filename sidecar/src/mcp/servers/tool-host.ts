@@ -6,6 +6,11 @@ import type { AiSdkToolSendOptions } from "../../tools/adapters/ai-sdk.ts"
 import type { PendingApproval } from "../../policy/permission/approval.ts"
 import type { PluginToolResponse } from "../../tools/plugin/proxy.ts"
 import type { HostRpcCaller } from "../../tools/state/host-background-shells.ts"
+import {
+  composeToolOutputReview,
+  type ToolHostSettingsHooksFactory,
+  type ToolOutputReviewFn,
+} from "../../shared/tool-lifecycle-hooks.ts"
 
 interface HostResponse extends PluginToolResponse {
   updatedInput?: unknown
@@ -90,6 +95,12 @@ export interface ToolHostOptions {
   leaseTtlMs?: number
   reviewTimeoutMs?: number
   buildTools?: typeof buildAiSdkTools
+  /**
+   * The settings hooks a lease's tools pass (ADR-0040, D12): built by the host
+   * layer from the hooks the Host put on the lease's send options. Absent, or
+   * `null` for a lease, and the tools run with none.
+   */
+  settingsHooks?: ToolHostSettingsHooksFactory
 }
 import { createToolSessionContext } from "../../tools/session.ts"
 // Session-owned MCP projection of the existing Cognia tool execution pipeline.
@@ -147,6 +158,7 @@ export function createToolHostManager({
   leaseTtlMs = 300_000,
   reviewTimeoutMs = 30_000,
   buildTools = buildAiSdkTools,
+  settingsHooks,
 }: ToolHostOptions) {
   const leases = new Map<string, Lease>()
   // Final owner outcome contains no process IDs; repeated stop cannot erase unknown.
@@ -596,6 +608,15 @@ export function createToolHostManager({
           // belong to the lease id, which `retired` never readmits.
           executorId: active.id,
         })
+      // The Host's PreToolUse / PostToolUse hooks hold every call the lease runs
+      // for the agent, as they hold the built-in agent's own calls.
+      const lifecycleHooks =
+        settingsHooks?.({
+          hooks: (sendOptions as { hooks?: unknown }).hooks,
+          sessionId: active.owner,
+          ...(typeof sendOptions.cwd === "string" ? { cwd: sendOptions.cwd } : {}),
+          sendOptions,
+        }) ?? null
       const common: Omit<Parameters<typeof buildAiSdkTools>[0], "sendOptions"> = {
         emit: (frame) => {
           const event = frame as HostFrame
@@ -636,10 +657,12 @@ export function createToolHostManager({
         ...active.toolSession.toolContext(),
         pendingApprovals: active.approvals,
         pendingPluginToolCalls: active.plugins,
+        lifecycleHooks,
       }
       active.emit = common.emit
+      let pluginReview: ToolOutputReviewFn | undefined
       if (sendOptions.toolResultReviewEnabled === true) {
-        common.reviewToolOutput = async (toolName, toolUseId, result, isError) => {
+        pluginReview = async (toolName, toolUseId, result, isError) => {
           const reviewId = randomUUID()
           const pending = awaitPluginToolResponse(
             active.reviews,
@@ -660,6 +683,8 @@ export function createToolHostManager({
           return ((await pending) as HostResponse)?.updatedResult
         }
       }
+      const review = composeToolOutputReview(pluginReview, lifecycleHooks, log)
+      if (review) common.reviewToolOutput = review
       active.tools = {
         [SERVERS[0]]: buildTools({ ...common, sendOptions: { ...sendOptions, pluginTools: [] } }),
         [SERVERS[1]]: buildTools({

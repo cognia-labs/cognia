@@ -46,12 +46,15 @@ function mapLegacyDecisionToOutput(eventName: string, dec: HookOutcome): HookOut
     }
     const hso: HookSpecificOutput = { hookEventName: eventName }
     let enriched = false
-    if (dec.updatedInput !== undefined) {
-      hso.permissionDecision = dec.permissionDecision ?? "allow"
-      hso.updatedInput = dec.updatedInput
-      enriched = true
-    } else if (dec.permissionDecision !== undefined) {
+    // A rewrite alone is not an approval: Claude Code keeps "updatedInput
+    // with no decision" apart from an explicit allow, which can skip the
+    // permission prompt. Only a hook that said allow, ask or defer says so.
+    if (dec.permissionDecision !== undefined) {
       hso.permissionDecision = dec.permissionDecision
+      enriched = true
+    }
+    if (dec.updatedInput !== undefined) {
+      hso.updatedInput = dec.updatedInput
       enriched = true
     }
     if (dec.additionalContext !== undefined) {

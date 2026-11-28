@@ -29,6 +29,7 @@ import {
 import { keepRecoverableRefs } from "../../shared/text/recoverable-ref.ts"
 import { planStrategy } from "../../context/strategies.ts"
 import { queryPreCompactDecision } from "../../hooks/pre-compact.ts"
+import type { AiSdkSettingsHooks } from "../../hooks/ai-sdk-lifecycle.ts"
 import { runPluginHookHandler, PLUGIN_HOOK_BROADCAST } from "../../hooks/handlers/plugin.ts"
 import { capToolResults } from "../../context/tool-result-cap.ts"
 import { unpairedToolCallIds, toolPairUnits } from "../../context/tool-message-pairing.ts"
@@ -117,6 +118,8 @@ export interface CompactorOptions {
   isCancelled(): boolean
   /** Session-owned receipts from actual built-in read execution, not result prose. */
   isObservedReadOutput?(path: string, output: string): boolean
+  /** The session's settings.json hooks; `PreCompact` observes each compaction. */
+  settingsHooks?: Pick<AiSdkSettingsHooks, "has" | "preCompact"> | null
 }
 /**
  * Why a manual compaction ended without a `compact_boundary`. `failed` means
@@ -276,6 +279,7 @@ export function createCompactor({
   streamTextOverride,
   isCancelled,
   isObservedReadOutput,
+  settingsHooks,
 }: CompactorOptions) {
   // Render the to-be-summarized slice as plain transcript for the summary call.
   function renderForSummary(messages: ConversationMessage[]) {
@@ -417,6 +421,14 @@ export function createCompactor({
       (sendOptions.agentRef === "Plan" || sendOptions.agentRef === "Explore") &&
       comp.useAISummarization !== false
     const signal = job.controller.signal
+    // ── PreCompact settings hooks ──────────────────────────────────────────
+    // Observe only: on Claude Code a PreCompact hook cannot stop a compaction
+    // either. (A plugin's PreCompact below can decline it; that is the plugin
+    // contract, not settings.json.)
+    if (settingsHooks?.has("PreCompact")) {
+      await settingsHooks.preCompact(force ? "manual" : "auto", focus)
+      signal.throwIfAborted()
+    }
     // ── PreCompact plugin hook ─────────────────────────────────────────────
     // Gives plugins a chance to skip compaction, inject context, or override
     // the strategy over the plugin-hook round-trip. Falls back gracefully when

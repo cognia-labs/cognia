@@ -15,7 +15,12 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { createFeatureCallHandler, discoverOpenCodeV2Service } from "./index.ts"
+import {
+  createFeatureCallHandler,
+  discoverOpenCodeV2Service,
+  toolHostSettingsHooks,
+} from "./index.ts"
+import { nodeCmd } from "../../../test-support/hook-command.ts"
 
 function deferred() {
   let resolve!: (value: unknown) => void
@@ -747,4 +752,54 @@ test("remote tool host results and failures retain their originating device", as
   assert.equal(events[1]?.type, "feature_call_error")
   assert.deepEqual(events[1]?.remoteExecutionContext, remoteExecutionContext)
   await handler.close()
+})
+
+test("a tool-host lease runs the Host's settings hooks as the agent's session (D12)", async () => {
+  const factory = toolHostSettingsHooks(undefined)
+  const sendOptions = { cwd: tmpdir(), permissionMode: "acceptEdits" }
+  assert.equal(factory({ hooks: undefined, sessionId: "chat-owner", sendOptions }), null)
+  assert.equal(factory({ hooks: { PreToolUse: [] }, sessionId: "chat-owner", sendOptions }), null)
+
+  const dir = await mkdtemp(join(tmpdir(), "tool-host-hooks-"))
+  try {
+    const file = join(dir, "payload.json")
+    const hooks = factory({
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: "^mcp__.*",
+            hooks: [
+              {
+                type: "command",
+                command: nodeCmd(
+                  `require('fs').writeFileSync('${file}', require('fs').readFileSync(0));process.stderr.write('not here');process.exit(2)`
+                ),
+              },
+            ],
+          },
+        ],
+      },
+      sessionId: "chat-owner",
+      cwd: sendOptions.cwd,
+      sendOptions,
+    })
+    assert.ok(hooks)
+    assert.equal(hooks.has("PreToolUse"), true)
+    assert.equal(hooks.has("PostToolUse"), false)
+    const verdict = await hooks.preToolUse({
+      toolName: "mcp__cognia-tools__read",
+      input: { file_path: "/etc/hosts" },
+    })
+    assert.equal(verdict.deny, "not here")
+    const { readFile } = await import("node:fs/promises")
+    const payload = JSON.parse(await readFile(file, "utf8"))
+    assert.equal(payload.hook_event_name, "PreToolUse")
+    assert.equal(payload.session_id, "chat-owner")
+    assert.equal(payload.cwd, sendOptions.cwd)
+    assert.equal(payload.permission_mode, "acceptEdits")
+    assert.equal(payload.tool_name, "mcp__cognia-tools__read")
+    assert.deepEqual(payload.tool_input, { file_path: "/etc/hosts" })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

@@ -1014,7 +1014,8 @@ test("a throwing reviewer fails open (original output preserved)", async () => {
       "mcp__cognia-tools__x",
       "id",
       "original",
-      false
+      false,
+      { path: "x" }
     ),
     "original"
   )

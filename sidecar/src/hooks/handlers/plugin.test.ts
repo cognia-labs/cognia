@@ -185,3 +185,34 @@ test("exposes a stable broadcast sentinel and timeout", () => {
   assert.equal(PLUGIN_HOOK_BROADCAST, "*")
   assert.equal(PLUGIN_HOOK_TIMEOUT_MS, 5_000)
 })
+
+test("a cancelled run sends no round trip and drops a late answer (F34)", async () => {
+  const handler = { type: "plugin", pluginId: "p1", hookId: "onStop" }
+  const before = harness({ result: { block: "late" } })
+  const cancelled = new AbortController()
+  cancelled.abort()
+  assert.deepEqual(
+    await runPluginHookHandler(handler, "{}", {
+      emit: before.emit,
+      pendingPluginHookCalls: before.pending,
+      newId: before.newId,
+      signal: cancelled.signal,
+    }),
+    { warning: "hook was cancelled", failure: "aborted" }
+  )
+  assert.equal(before.emitted.length, 0)
+
+  const waiting = harness("never")
+  const controller = new AbortController()
+  const run = runPluginHookHandler(handler, "{}", {
+    emit: waiting.emit,
+    pendingPluginHookCalls: waiting.pending,
+    newId: waiting.newId,
+    signal: controller.signal,
+  })
+  assert.equal(waiting.emitted.length, 1)
+  controller.abort()
+  assert.deepEqual(await run, { warning: "hook was cancelled", failure: "aborted" })
+  // The entry is gone, so the renderer's late answer settles nothing.
+  assert.equal(waiting.pending.has(waiting.emitted[0]!.execId), false)
+})

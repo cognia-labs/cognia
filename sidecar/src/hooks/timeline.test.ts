@@ -27,8 +27,9 @@ test("buildHookFirePayload: matches the Rust envelope shape, null on no-op", () 
 
 test("buildHookAuditPayload creates a persistence-ready system event", () => {
   const payload = buildHookAuditPayload("s", {
-    hookId: "h",
+    entryId: "hk_0123456789abcdef",
     hookEvent: "Stop",
+    stage: "ran",
     provider: "claude",
     handlerType: "command",
     policyClass: "user",
@@ -38,5 +39,6 @@ test("buildHookAuditPayload creates a persistence-ready system event", () => {
   })
   assert.equal(payload.sessionId, "s")
   assert.equal(payload.event.subtype, "hook_audit")
+  assert.equal(payload.event.entryId, "hk_0123456789abcdef")
   assert.equal(payload.event.latencyMs, 2)
 })

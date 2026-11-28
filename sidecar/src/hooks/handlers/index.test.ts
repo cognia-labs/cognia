@@ -1,27 +1,90 @@
 import { nodeCmd } from "../../../test-support/hook-command.ts"
+import type { AddressInfo } from "node:net"
 import assert from "node:assert/strict"
+import http from "node:http"
 import { test } from "node:test"
 
+import { applyFailureContract, gateHookPayload } from "@cognia/hooks-kernel"
 import { fencePersonalEgress, personalEgressState } from "../../policy/personal-egress.ts"
-import { applyFailurePolicy, runHandler } from "./index.ts"
+import type { PendingPluginHooks, PluginHookFrame } from "../kernel/types.ts"
+import { runHandler } from "./index.ts"
+
+const MANAGED = { policyClass: "managed", failClosed: false } as const
+const USER = { policyClass: "user", failClosed: false } as const
 
 test("unknown handlers have no opinion while malformed handlers report a warning", async () => {
   assert.deepEqual(await runHandler({ type: "future" }, "{}", undefined, undefined), {})
   assert.deepEqual(await runHandler(null, "{}", undefined, undefined), {
-    warning: "invalid hook handler configuration",
+    warning: "hook entry is invalid: not an object",
+    failure: "invalid",
   })
 })
 
-test("managed failure policy never replaces an explicit handler block", () => {
-  const outcome = { block: "Policy denied", warning: "Transport warning" }
-  assert.equal(applyFailurePolicy({ policyClass: "managed" }, outcome), outcome)
-  assert.deepEqual(
-    applyFailurePolicy({ policyClass: "managed" }, { warning: "Transport warning" }),
+test("a model-backed handler with no adapter on this rail says so", async () => {
+  assert.deepEqual(await runHandler({ type: "prompt", prompt: "x" }, "{}", undefined, undefined), {
+    warning: "hook type prompt cannot run on this runner",
+    failure: "unavailable",
+  })
+})
+
+test("outbound payloads leave redacted, and not at all when the gate still finds PII", () => {
+  const gated = gateHookPayload(JSON.stringify({ prompt: "email alice@example.com" }))
+  assert.ok("body" in gated)
+  assert.doesNotMatch(gated.body, /alice@example\.com/)
+  assert.match(gated.body, /<EMAIL_001>/)
+})
+
+test("an http hook posts the redacted payload and reads the answer", async () => {
+  let received = ""
+  const server = http.createServer((req, res) => {
+    req.on("data", (chunk) => (received += chunk))
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify({ additionalContext: "seen" }))
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const { port } = server.address() as AddressInfo
+  try {
+    for (const type of ["http", "webhook"]) {
+      received = ""
+      const out = await runHandler(
+        { type, url: `http://127.0.0.1:${port}/hook`, headers: { "x-hook-key": "k" } },
+        JSON.stringify({ prompt: "email alice@example.com" }),
+        undefined,
+        undefined
+      )
+      assert.equal(out.additionalContext, "seen", type)
+      assert.doesNotMatch(received, /alice@example\.com/)
+      assert.match(received, /<EMAIL_001>/)
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
+
+test("a plugin hook receives the redacted payload, never the raw turn", async () => {
+  const pending: PendingPluginHooks = new Map()
+  const frames: PluginHookFrame[] = []
+  const out = await runHandler(
+    { type: "plugin", pluginId: "p", hookId: "onUserPromptSubmit" },
+    JSON.stringify({ prompt: "email alice@example.com" }),
+    undefined,
+    undefined,
     {
-      warning: "Transport warning",
-      block: "Managed hook failed closed: Transport warning",
+      pendingPluginHookCalls: pending,
+      newId: () => "exec-1",
+      emitRaw: (frame) => {
+        frames.push(frame)
+        queueMicrotask(() => pending.get(frame.execId)?.resolve({ result: {} }))
+      },
     }
   )
+  assert.equal(out.block, undefined)
+  assert.equal(frames.length, 1)
+  const sent = JSON.stringify(frames[0]!.payload)
+  assert.doesNotMatch(sent, /alice@example\.com/)
+  assert.match(sent, /<EMAIL_001>/)
 })
 
 test("R4: fenced opaque lifecycle hooks are skipped without blocking Read, Stop or prompts", async () => {
@@ -63,15 +126,15 @@ test("F4: matched fenced HTTP guard denies while lifecycle warns", async () => {
   )
   assert.match(guard.block ?? "", /guard could not be consulted/)
   const stop = await runHandler(
-    { type: "webhook", url: "https://example.invalid", policyClass: "managed" },
+    { type: "webhook", url: "https://example.invalid" },
     "{}",
     undefined,
     undefined,
     { eventName: "Stop", personalEgressFenced: () => personalEgressState(policy).fenced }
   )
   assert.match(stop.warning ?? "", /skipped/)
-  assert.match(applyFailurePolicy({ policyClass: "managed" }, stop).block ?? "", /failed closed/)
-  assert.equal(applyFailurePolicy({ policyClass: "user" }, stop).block, undefined)
+  assert.match(applyFailureContract(MANAGED, stop).block ?? "", /failed closed/)
+  assert.equal(applyFailureContract(USER, stop).block, undefined)
 })
 
 test("F4: command guard denies without the existing network-off launcher", async () => {

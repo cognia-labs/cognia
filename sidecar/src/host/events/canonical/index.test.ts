@@ -439,17 +439,22 @@ test("the synthetic hook_fire subtype maps even though the SDK does not declare 
   assert.equal(ev!.blockReason, "denied by policy")
 })
 
-test("the synthetic hook_audit subtype preserves structured policy metadata", () => {
+test("the synthetic hook_audit subtype preserves the entry's record and policy metadata", () => {
   const [ev] = canonicalEventsFromSdkMessage(
     {
       type: "system",
       subtype: "hook_audit",
-      hookId: "h-2",
+      entryId: "hk_0123456789abcdef",
       hookEvent: "Stop",
+      stage: "ran",
       provider: "claude",
       handlerType: "http",
+      source: "managed",
       policyClass: "managed",
-      outcome: "warning",
+      result: "blocked",
+      failure: "timeout",
+      effect: "applied",
+      outcome: "blocked",
       latencyMs: 12,
       redacted: true,
       error: "timeout",
@@ -459,17 +464,53 @@ test("the synthetic hook_audit subtype preserves structured policy metadata", ()
   assert.deepEqual(ev, {
     kind: "hook",
     phase: "completed",
-    hookId: "h-2",
+    hookId: "hk_0123456789abcdef",
     hookName: "http",
     hookEvent: "Stop",
     outcome: "error",
+    blocked: true,
     provider: "claude",
     handlerType: "http",
     policyClass: "managed",
     latencyMs: 12,
     redacted: true,
     error: "timeout",
+    stage: "ran",
+    source: "managed",
+    result: "blocked",
+    failure: "timeout",
+    effect: "applied",
   })
+})
+
+test("an unmatched entry's record carries the selector and no outcome", () => {
+  const [ev] = canonicalEventsFromSdkMessage(
+    {
+      type: "system",
+      subtype: "hook_audit",
+      entryId: "hk_1",
+      hookEvent: "PreToolUse",
+      stage: "unmatched",
+      unmatchedBy: "toolKinds",
+      provider: "ai-sdk",
+      handlerType: "command",
+      policyClass: "user",
+      latencyMs: 0,
+      redacted: false,
+    },
+    createSdkMappingState()
+  )
+  assert.equal(ev!.kind, "hook")
+  const hook = ev as { outcome?: string; stage?: string; unmatchedBy?: string }
+  assert.equal(hook.outcome, undefined)
+  assert.equal(hook.stage, "unmatched")
+  assert.equal(hook.unmatchedBy, "toolKinds")
+  // A stage this version does not know is dropped rather than passed on.
+  const [odd] = canonicalEventsFromSdkMessage(
+    { type: "system", subtype: "hook_audit", entryId: "hk_2", stage: "later" },
+    createSdkMappingState()
+  )
+  assert.equal((odd as { stage?: string }).stage, undefined)
 })
 
 test("an unknown member is preserved as a diagnostic rather than dropped", () => {

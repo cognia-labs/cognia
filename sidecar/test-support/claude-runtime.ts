@@ -1,12 +1,13 @@
 import type { Options } from "@anthropic-ai/claude-agent-sdk"
 import type { SendOptions } from "../src/shared/wire/inbound.ts"
-import type { RuntimeDeps } from "../src/runtimes/claude-agent-sdk/runtime-types.ts"
+import type { DispatchParams, RuntimeDeps } from "../src/runtimes/claude-agent-sdk/runtime-types.ts"
 import { dispatchAnthropic } from "../src/runtimes/claude-agent-sdk/index.ts"
 
 /** Inspect the real dispatcher with a local, injected SDK query. */
 export function captureClaudeRuntime(
   sendOptions: SendOptions,
-  query: NonNullable<RuntimeDeps["query"]>
+  query: NonNullable<RuntimeDeps["query"]>,
+  { hostRpc }: { hostRpc?: DispatchParams["hostRpc"] } = {}
 ) {
   let options!: Options
   const events: Record<string, unknown>[] = []
@@ -19,6 +20,7 @@ export function captureClaudeRuntime(
         events.push(event)
       },
       log() {},
+      ...(hostRpc ? { hostRpc } : {}),
     },
     {
       query: (params) => {

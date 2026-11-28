@@ -4,7 +4,8 @@ import {
 } from "../../policy/personal-egress.ts"
 import type { PumpContext } from "./runtime-types.ts"
 import { randomUUID } from "node:crypto"
-import { createRunBudgetGuard, RunBudgetSpentError, type StepUsage } from "../common/run-budget.ts"
+import { runBudgetGuardFor, RunBudgetSpentError } from "../common/run-budget.ts"
+import type { StepUsage } from "../../shared/usage-tokens.ts"
 import { classifyTurnResult } from "@cognia/agent-config-types/turn-outcome"
 
 import { PLUGIN_TOOLS_SERVER_NAME } from "../../policy/tool-catalog/names.ts"
@@ -61,7 +62,7 @@ export function startAnthropicPump({
   }
   // ADR-0243 hold: the SDK sizes its own requests, so a spent hold or a passed
   // deadline interrupts the query before it takes another step.
-  const budget = sendOptions.runBudget ? createRunBudgetGuard(sendOptions.runBudget) : undefined
+  const budget = runBudgetGuardFor(sendOptions)
   // The SDK answers this interrupt with the same `aborted_*` frame as a Stop,
   // so the reason is recorded first: the turn then ends on the spent budget,
   // as the AI SDK rail's `RunBudgetSpentError` ends it.

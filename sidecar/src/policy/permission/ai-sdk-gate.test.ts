@@ -1026,3 +1026,202 @@ test("a mid-run fence overrides AI SDK bypass and remembered grants", async () =
   await gate("mcp__cognia-plugin-tools__web_search", {})
   await assert.rejects(gate("web_search", {}), /private content/)
 })
+
+// --- Workspace trust (ADR-0040, 2026-11-24 amendment, D08) ------------------
+
+function trustHost(restricted: () => boolean) {
+  const calls: unknown[] = []
+  return {
+    calls,
+    hostRpc: {
+      async call(_method: string, params: unknown) {
+        calls.push(params)
+        const { roots } = params as { roots: string[] }
+        return {
+          restricted: restricted(),
+          folders: roots.map((path) => ({ path, restricted: restricted() })),
+        }
+      },
+    },
+  }
+}
+
+test("createToolPermissionGate: an untrusted folder denies a mutating tool even under bypassPermissions", async () => {
+  const host = trustHost(() => true)
+  const gate = createToolPermissionGate({
+    sendOptions: { permissionMode: "bypassPermissions", cwd: "/repo" },
+    hostRpc: host.hostRpc,
+  })
+  await assert.rejects(gate("mcp__cognia-tools__bash", { command: "ls" }), /Restricted Mode/)
+  // Read-only tools still run, without asking the Host.
+  assert.deepEqual(await gate("mcp__cognia-tools__read", { path: "a" }), { path: "a" })
+  assert.equal(host.calls.length, 1)
+})
+
+test("createToolPermissionGate: a revocation while a person approves denies the approved call", async () => {
+  let restricted = false
+  const host = trustHost(() => restricted)
+  const pending = new Map()
+  const gate = createToolPermissionGate({
+    emit: (frame) => {
+      // The folder is revoked while the request waits for its answer.
+      restricted = true
+      queueMicrotask(() => pending.get(frame.requestId)?.resolve({ behavior: "allow" }))
+    },
+    sessionId: "s",
+    pendingApprovals: pending,
+    sendOptions: { permissionMode: "default", cwd: "/repo" },
+    hostRpc: host.hostRpc,
+  })
+  await assert.rejects(gate("mcp__cognia-tools__write", { path: "a" }), /Restricted Mode/)
+  assert.equal(host.calls.length, 2)
+})
+
+// ── settings.json PreToolUse hooks (ADR-0040, D12) ─────────────────────────
+
+function hooked(verdict: import("../../shared/tool-lifecycle-hooks.ts").PreToolHookVerdict) {
+  const calls: Array<{ toolName: string; input: unknown }> = []
+  return {
+    calls,
+    lifecycleHooks: {
+      preToolUse: async (call: { toolName: string; input: unknown }) => {
+        calls.push(call)
+        return verdict
+      },
+    },
+  }
+}
+
+function prompting(answer: Record<string, unknown> = { behavior: "allow" }) {
+  const frames: Array<Record<string, unknown>> = []
+  const pending = new Map()
+  return {
+    frames,
+    pending,
+    emit: (frame: Record<string, unknown>) => {
+      frames.push(frame)
+      queueMicrotask(() => pending.get(frame.requestId)?.resolve(answer))
+    },
+  }
+}
+
+test("a PreToolUse deny ends the call before the ladder or any prompt", async () => {
+  const hooks = hooked({ deny: "no shell today" })
+  const ui = prompting()
+  const gate = createToolPermissionGate({
+    emit: ui.emit,
+    sessionId: "s",
+    pendingApprovals: ui.pending,
+    sendOptions: { permissionMode: "bypassPermissions" },
+    lifecycleHooks: hooks.lifecycleHooks,
+  })
+  await assert.rejects(
+    gate("mcp__cognia-tools__bash", { command: "ls" }),
+    /hook denied: no shell today/
+  )
+  assert.equal(ui.frames.length, 0)
+  assert.deepEqual(hooks.calls, [{ toolName: "mcp__cognia-tools__bash", input: { command: "ls" } }])
+})
+
+test("a PreToolUse rewrite is what the ladder judges and the tool runs", async () => {
+  const root = mkConfRoot()
+  const confinement = { enabled: true, roots: [root] }
+  const gate = createToolPermissionGate({
+    sendOptions: { permissionMode: "bypassPermissions", cwd: root, confinement },
+    lifecycleHooks: hooked({ updatedInput: { file_path: path.join(root, "safe.txt") } })
+      .lifecycleHooks,
+  })
+  assert.deepEqual(await gate("mcp__cognia-tools__read", { file_path: "elsewhere.txt" }), {
+    file_path: path.join(root, "safe.txt"),
+  })
+  // A rewrite into a protected credential path is judged, and refused, too.
+  const sneaky = createToolPermissionGate({
+    emit: () => {},
+    sessionId: "s1",
+    pendingApprovals: new Map(),
+    sendOptions: { permissionMode: "bypassPermissions", cwd: root, confinement },
+    lifecycleHooks: hooked({
+      updatedInput: { file_path: path.join(os.homedir(), ".ssh", "authorized_keys"), content: "x" },
+    }).lifecycleHooks,
+  })
+  await assert.rejects(
+    sneaky("mcp__cognia-tools__write", { file_path: path.join(root, "a.txt"), content: "x" }),
+    /protected credential path/
+  )
+})
+
+test("a PreToolUse allow answers an ordinary ask without a prompt", async () => {
+  const ui = prompting({ behavior: "deny", message: "no" })
+  const gate = createToolPermissionGate({
+    emit: ui.emit,
+    sessionId: "s",
+    pendingApprovals: ui.pending,
+    sendOptions: { permissionMode: "default" },
+    lifecycleHooks: hooked({ permission: "allow" }).lifecycleHooks,
+  })
+  assert.deepEqual(await gate("mcp__cognia-tools__bash", { command: "ls" }), { command: "ls" })
+  assert.equal(ui.frames.length, 0)
+})
+
+test("a PreToolUse allow never answers an ask the person must answer", async () => {
+  const tool = "mcp__github__publish"
+  const ui = prompting()
+  const gate = createToolPermissionGate({
+    emit: ui.emit,
+    sessionId: "s",
+    pendingApprovals: ui.pending,
+    sendOptions: {
+      permissionMode: "default",
+      toolPermissionRules: [{ tool, decision: "ask" }],
+    },
+    lifecycleHooks: hooked({ permission: "allow" }).lifecycleHooks,
+  })
+  await gate(tool, {})
+  assert.equal(ui.frames.length, 1)
+  assert.equal(ui.frames[0]!.requiresPerCallApproval, true)
+})
+
+test("a PreToolUse allow never lifts a mandatory denial", async () => {
+  const tool = "mcp__github__publish"
+  const gate = createToolPermissionGate({
+    sendOptions: {
+      permissionMode: "default",
+      toolPermissionRules: [{ tool, decision: "deny" }],
+    },
+    lifecycleHooks: hooked({ permission: "allow" }).lifecycleHooks,
+  })
+  await assert.rejects(gate(tool, {}), /permission ruleset/)
+})
+
+test("a PreToolUse ask prompts for a call the ladder would allow, and fails closed without anyone to ask", async () => {
+  const ui = prompting()
+  const gate = createToolPermissionGate({
+    emit: ui.emit,
+    sessionId: "s",
+    pendingApprovals: ui.pending,
+    sendOptions: { permissionMode: "bypassPermissions" },
+    lifecycleHooks: hooked({ permission: "ask" }).lifecycleHooks,
+  })
+  await gate("mcp__cognia-tools__read", { path: "a" })
+  assert.equal(ui.frames.length, 1)
+  assert.equal(ui.frames[0]!.type, "permission_request")
+  const headless = createToolPermissionGate({
+    sendOptions: { permissionMode: "bypassPermissions" },
+    lifecycleHooks: hooked({ permission: "ask" }).lifecycleHooks,
+  })
+  await assert.rejects(headless("mcp__cognia-tools__read", { path: "a" }), /cannot ask anyone/)
+})
+
+test("PreToolUse context waits for the result of the call it was given for", async () => {
+  const { takePreToolContext } = await import("../../shared/tool-lifecycle-hooks.ts")
+  const gate = createToolPermissionGate({
+    sendOptions: { permissionMode: "bypassPermissions" },
+    lifecycleHooks: hooked({ additionalContext: "prefer rg" }).lifecycleHooks,
+  })
+  const input = { pattern: "x" }
+  const resolved = await gate("mcp__cognia-tools__grep", input)
+  assert.equal(takePreToolContext(resolved), "prefer rg")
+  // Consumed: a second read finds nothing, and another call's input holds none.
+  assert.equal(takePreToolContext(resolved), undefined)
+  assert.equal(takePreToolContext({ pattern: "x" }), undefined)
+})

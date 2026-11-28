@@ -158,16 +158,33 @@ test("mapDecisionToOutput: PreToolUse deny / rewrite / ask / context / noop", ()
       permissionDecisionReason: "no",
     },
   })
+  // A rewrite alone stays undecided: it must not become an allow that could
+  // skip the permission prompt.
   assert.deepEqual(
     mapDecisionToOutput("PreToolUse", { updatedInput: { command: "ls" }, warnings: [] }),
     {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
-        permissionDecision: "allow",
         updatedInput: { command: "ls" },
       },
     }
   )
+  for (const decision of ["allow", "ask", "defer"] as const) {
+    assert.deepEqual(
+      mapDecisionToOutput("PreToolUse", {
+        permissionDecision: decision,
+        updatedInput: { command: "ls" },
+        warnings: [],
+      }),
+      {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: decision,
+          updatedInput: { command: "ls" },
+        },
+      }
+    )
+  }
   assert.equal(
     mapDecisionToOutput("PreToolUse", { permissionDecision: "ask", warnings: [] })
       .hookSpecificOutput!.permissionDecision,

@@ -95,11 +95,16 @@ interface PiExtensionApi {
 // Policy (data only — see lib/ai/agent/external/runtimes/pi/pi-permission.ts)
 // ---------------------------------------------------------------------------
 
-type PiToolDecision = "allow" | "ask" | "deny"
+/** `check` is asked like `ask`; the host answers it once its hooks pass (D24). */
+type PiToolDecision = "allow" | "check" | "ask" | "deny"
 interface PiToolPolicy {
   mode: string
   decisions: Record<string, PiToolDecision>
   fallback: PiToolDecision
+}
+
+function isDecision(value: unknown): value is PiToolDecision {
+  return value === "allow" || value === "check" || value === "ask" || value === "deny"
 }
 
 /** Mirror of `decodePiToolPolicy`: unreadable input becomes deny-everything. */
@@ -111,14 +116,9 @@ function readPolicy(raw: string | undefined): PiToolPolicy {
     if (!parsed || typeof parsed !== "object" || typeof parsed.decisions !== "object") return closed
     const decisions: Record<string, PiToolDecision> = {}
     for (const [tool, decision] of Object.entries(parsed.decisions ?? {})) {
-      if (decision === "allow" || decision === "ask" || decision === "deny") {
-        decisions[tool] = decision
-      }
+      if (isDecision(decision)) decisions[tool] = decision
     }
-    const fallback =
-      parsed.fallback === "allow" || parsed.fallback === "ask" || parsed.fallback === "deny"
-        ? parsed.fallback
-        : "deny"
+    const fallback = isDecision(parsed.fallback) ? parsed.fallback : "deny"
     return { mode: String(parsed.mode ?? "unknown"), decisions, fallback }
   } catch {
     return closed
@@ -300,7 +300,8 @@ export default function cogniaPiExtension(pi: PiExtensionApi): void {
         return { block: true, reason: `Blocked by Cognia (${policy.mode} mode)` }
       }
 
-      // "ask" — with no UI to ask through, the safe reading is refusal.
+      // "ask" or "check" — with no UI to ask through, the safe reading is
+      // refusal: a "check" call must not run before the host's hooks saw it.
       if (ctx.hasUI === false) {
         return { block: true, reason: "Cognia could not ask for approval" }
       }

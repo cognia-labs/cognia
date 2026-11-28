@@ -1,36 +1,7 @@
 import type { HookInput, HookDeps, AgentIdentity } from "./kernel/types.ts"
 
-// --- Matcher (port of crates/cognia-hooks/src/lib.rs:matcher_matches) -----------
-
-/**
- * Test whether a hook group's matcher applies to `target`.
- *   - omitted / "*" / empty → match all
- *   - alphanumeric + `_` + `|` → exact-string-or-pipe-set match
- *   - anything else → JS regex (unanchored)
- */
-const matcherRegexCache = new Map<string, RegExp | null>()
-
-export function matcherMatches(matcher: unknown, target: string, narrowExactSet = false) {
-  if (matcher == null) return true
-  const m = String(matcher).trim()
-  if (m === "" || m === "*") return true
-  const exactPattern = narrowExactSet ? /^[A-Za-z0-9_|]+$/ : /^[A-Za-z0-9_\-, |]+$/
-  if (exactPattern.test(m)) {
-    const separator = narrowExactSet ? /\|/ : /[|,]/
-    return m.split(separator).some((alt) => alt.trim() === target)
-  }
-  // Compiled once per pattern — this runs for every tool call of the session.
-  let re = matcherRegexCache.get(m)
-  if (re === undefined) {
-    try {
-      re = new RegExp(m)
-    } catch {
-      re = null
-    }
-    matcherRegexCache.set(m, re)
-  }
-  return re ? re.test(target) : false
-}
+// The matcher itself (`matcherMatches`, `agentsMatch`) is @cognia/hooks-kernel's;
+// what stays here is the part only the sidecar knows: the SDK's identity fields.
 
 /**
  * Resolve the agent identity for one hook fire.
@@ -55,21 +26,4 @@ export function resolveAgentIdentity(
     ...(kind ? { agent_kind: kind } : {}),
     ...(agentRef ? { agent_ref: agentRef } : {}),
   }
-}
-
-/**
- * Test a group's `agents` selector against the resolved identity. Absent
- * selector → match all, so every pre-existing config is untouched. A present
- * selector matches when it applies to EITHER `agent_kind` or `agent_ref`.
- *
- * An unidentified event never matches a present selector: a hook that asked to
- * be narrowed must not fire on a turn whose agent we cannot name.
- */
-export function agentsMatch(selector: unknown, identity?: AgentIdentity) {
-  if (selector == null) return true
-  const sel = String(selector).trim()
-  if (sel === "" || sel === "*") return true
-  return [identity?.agent_kind, identity?.agent_ref]
-    .filter((v): v is string => typeof v === "string" && v.length > 0)
-    .some((target) => matcherMatches(sel, target))
 }

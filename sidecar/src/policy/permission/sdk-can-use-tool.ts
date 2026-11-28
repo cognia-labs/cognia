@@ -9,6 +9,7 @@ import { BUILTIN_TOOL_NAMES } from "@anthropic-ai/claude-agent-sdk"
 // renderer may answer with a rewritten input.
 
 import { randomUUID } from "node:crypto"
+import type { HostRpcClient } from "../../platform/host-rpc.ts"
 import { FenceDeniedError, type WorkerToolAdmission } from "../fence/admission.ts"
 import { personalToolDenied, personalEgressState } from "../personal-egress.ts"
 import { PERSONAL_EGRESS_DENIAL } from "@cognia/agent-contracts/personal-egress"
@@ -18,6 +19,7 @@ import type { DoomLoopGuard } from "../doom-loop.ts"
 import { BUILTIN_SERVER_NAME } from "../tool-catalog/catalog.ts"
 import { PLUGIN_TOOLS_SERVER_NAME, qualifiedToolName } from "../tool-catalog/names.ts"
 import { restorePluginToolName } from "../tool-catalog/plugin-aliases.ts"
+import { createWorkspaceTrustGate } from "../workspace-trust.ts"
 import { awaitApproval } from "./approval.ts"
 import type { ApprovalAnswer, PendingApproval } from "./approval.ts"
 import {
@@ -232,6 +234,8 @@ export interface AnthropicCanUseToolOptions {
    */
   explicitSeen?: Set<string>
   workerToolAdmission?: WorkerToolAdmission | undefined
+  /** The Host channel the workspace trust check asks (../workspace-trust.ts). */
+  hostRpc?: Pick<HostRpcClient, "call"> | null | undefined
 }
 
 /**
@@ -251,6 +255,7 @@ export function createAnthropicCanUseTool({
   profileApprovals,
   explicitSeen,
   workerToolAdmission,
+  hostRpc,
 }: AnthropicCanUseToolOptions): (
   modelToolName: string,
   input: Record<string, unknown>,
@@ -442,9 +447,30 @@ export function createAnthropicCanUseTool({
       },
     })
   }
-  if (!workerToolAdmission) return authorize
+  // Workspace trust (ADR-0040, 2026-11-24 amendment, D08): the Host is asked
+  // before the ladder and again once a call is allowed, since an approval can
+  // wait while the folder is revoked. Top-level SDK calls are also checked by
+  // the mandatory PreToolUse hook; this covers the nested calls `run_code`
+  // brokers, which reach no hook.
+  const trustGate = createWorkspaceTrustGate({ hostRpc, sendOptions })
+  const trusted: typeof authorize = trustGate
+    ? async (name, input, ctx) => {
+        const toolName = restorePluginToolName(
+          pluginToolNameAliases,
+          PLUGIN_TOOLS_SERVER_NAME,
+          name
+        )
+        const before = await trustGate.denial(toolName)
+        if (before) return { behavior: "deny", message: before }
+        const answer = await authorize(name, input, ctx)
+        if (answer.behavior !== "allow") return answer
+        const after = await trustGate.denial(toolName)
+        return after ? { behavior: "deny", message: after } : answer
+      }
+    : authorize
+  if (!workerToolAdmission) return trusted
   return async (name, input, ctx) => {
-    const answer = await authorize(name, input, ctx)
+    const answer = await trusted(name, input, ctx)
     if (answer.behavior !== "allow") return answer
     try {
       // SDK 0.3.305 / CLI 2.1.305 runs PreToolUse before its permission

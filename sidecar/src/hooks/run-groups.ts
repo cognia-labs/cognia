@@ -1,8 +1,14 @@
-import type { HookOutcome, HookGroup, HooksConfig, HookDeps, HookDecision } from "./kernel/types.ts"
-import { matcherMatches, agentsMatch } from "./matcher.ts"
-import { emptyDecision, extractDecision, mergeOutcome } from "./kernel/decision.ts"
-import { runHandler, applyFailurePolicy } from "./handlers/index.ts"
-import { handlerPolicyClass } from "./kernel/types.ts"
+import {
+  policyForEntry,
+  redactHookText,
+  runHookGroups,
+  type HookEntryAudit,
+  type HookOutcome,
+} from "@cognia/hooks-kernel"
+import type { HookAudit, HookGroup, HookDeps, HookDecision } from "./kernel/types.ts"
+import { runHandler } from "./handlers/index.ts"
+
+export { groupsForEvent } from "@cognia/hooks-kernel"
 
 function auditOutcome(outcome: HookOutcome) {
   if (outcome?.block) return "blocked"
@@ -11,33 +17,48 @@ function auditOutcome(outcome: HookOutcome) {
   return "allowed"
 }
 
+/** Handler kinds whose payload leaves the sidecar redacted. */
+const REDACTED_HANDLER_TYPES = new Set(["http", "webhook", "prompt", "agent", "mcp_tool", "plugin"])
+
 /**
- * Groups configured for `eventName` that actually contain a handler.
- *
- * The emptiness filter used to be implicit: only three events were supported,
- * so a `Stop: [{ hooks: [] }]` entry was skipped for the wrong reason. Now that
- * every event is supported, "configured but empty" has to be rejected on its
- * own terms — registering a callback for it would run the whole matcher and
- * decision path on every fire to arrive at no decision.
+ * One entry's record as the audit frame carries it (F09): every entry of the
+ * event, under its stable id; the text of an entry that applied is redacted as
+ * it settles, because the frame leaves before the fold's own PII gate (F24).
  */
-export function groupsForEvent(
-  hooksConfig: HooksConfig | undefined,
-  eventName: string
-): HookGroup[] {
-  const arr = hooksConfig ? hooksConfig[eventName] : undefined
-  if (!Array.isArray(arr)) return []
-  return arr.filter((g) => Array.isArray(g?.hooks) && g.hooks.length > 0)
+export function hookAuditOf(
+  deps: HookDeps,
+  record: HookEntryAudit,
+  outcome?: HookOutcome
+): HookAudit {
+  const handlerType = record.handlerType ?? "unknown"
+  return {
+    entryId: record.entryId,
+    hookEvent: record.event || deps.eventName || "unknown",
+    stage: record.stage,
+    provider: deps.provider ?? "unknown",
+    handlerType,
+    ...(record.source ? { source: record.source } : {}),
+    // Decided by where the entry came from, as the runner decided it (D04).
+    policyClass: policyForEntry(record.source, undefined).policyClass,
+    ...(record.unmatchedBy ? { unmatchedBy: record.unmatchedBy } : {}),
+    ...(record.skippedBecause ? { skippedBecause: record.skippedBecause } : {}),
+    ...(record.result ? { result: record.result } : {}),
+    ...(record.failure ? { failure: record.failure } : {}),
+    ...(record.effect ? { effect: record.effect } : {}),
+    ...(outcome ? { outcome: auditOutcome(outcome) } : {}),
+    latencyMs: record.latencyMs ?? 0,
+    redacted: REDACTED_HANDLER_TYPES.has(handlerType),
+    ...(outcome?.block !== undefined ? { blockReason: redactHookText(outcome.block) } : {}),
+    ...(outcome?.warning !== undefined ? { error: redactHookText(outcome.warning) } : {}),
+  }
 }
 
 /**
- * Run every matching handler for an event, folding into one decision.
- *
- * Handlers run in PARALLEL (matching Claude Code, where N matching hooks cost
- * max(runtime) not sum — this sits inside the canUseTool-blocking path), but
- * outcomes are merged in ARRAY order so the result is deterministic: first
- * block in config order wins, last mutation in config order wins.
+ * Run every matching handler for an event, folding into one decision — the
+ * shared kernel's runner, with the sidecar's handler kinds (plugin and
+ * model-backed hooks, the personal-egress fence) and its audit envelope.
  */
-export async function runGroups(
+export function runGroups(
   groups: readonly (HookGroup | null)[],
   target: string | null,
   payloadJson: string,
@@ -45,69 +66,24 @@ export async function runGroups(
   cwd?: string,
   deps: HookDeps = {}
 ): Promise<HookDecision> {
-  const pending: Promise<HookOutcome>[] = []
-  let handlerIndex = 0
-  for (const group of groups) {
-    if (!group || typeof group !== "object") continue
-    if (
-      target !== null &&
-      !matcherMatches(
-        group.matcher,
-        target,
-        deps.eventName === "FileChanged" || deps.eventName === "StopFailure"
-      )
-    )
-      continue
-    // Orthogonal to `matcher`: `matcher` narrows by tool, `agents` by producer.
-    // Applies to EVERY event, including the matcher-less ones.
-    if (!agentsMatch(group.agents, deps.agentIdentity)) continue
-    for (const handler of Array.isArray(group.hooks) ? group.hooks : []) {
-      const effectiveHandler =
-        deps.eventName === "PreModelSwitch" && handler?.timeout === undefined
-          ? { ...handler, timeout: 30 }
-          : handler
-      const index = handlerIndex++
-      const startedAt = Date.now()
-      pending.push(
-        runHandler(effectiveHandler, payloadJson, signal, cwd, deps).then((rawOutcome) => {
-          const normalized = rawOutcome?.pluginResult ?? rawOutcome
-          const merged = {
-            ...rawOutcome,
-            ...extractDecision(normalized),
-          }
-          // `async` handlers are fire-and-forget: the detached path only ever
-          // reports `{}` or `{ warning }`, and a managed policyClass must not
-          // promote that spawn warning into a block — an async hook can never
-          // participate in the decision.
-          const outcome =
-            handler?.type === "command" && handler?.async === true
-              ? merged
-              : applyFailurePolicy(handler, merged)
-          if (deps.eventName === "PreModelSwitch" && /timed out/.test(outcome.warning ?? ""))
-            outcome.block = "Model switch hook timed out"
-          deps.onAudit?.({
-            hookId: `${deps.sessionId ?? "session"}:${deps.eventName ?? "event"}:${startedAt}:${index}`,
-            hookEvent: deps.eventName ?? "unknown",
-            provider: deps.provider ?? "unknown",
-            handlerType: handler?.type ?? "unknown",
-            policyClass: handlerPolicyClass(handler),
-            outcome: auditOutcome(outcome),
-            latencyMs: Math.max(0, Date.now() - startedAt),
-            redacted: ["http", "webhook", "prompt", "agent", "mcp_tool", "plugin"].includes(
-              handler?.type ?? "unknown"
-            ),
-            blockReason: outcome?.block,
-            error: outcome?.warning,
-          })
-          return outcome
-        })
-      )
-    }
-  }
-  const dec = emptyDecision()
-  for (const outcome of await Promise.all(pending)) {
-    if (dec.block !== undefined) break // first block (in config order) wins
-    mergeOutcome(dec, outcome)
-  }
-  return dec
+  return runHookGroups({
+    eventName: deps.eventName ?? "",
+    groups,
+    target,
+    identity: deps.agentIdentity,
+    ...(deps.toolKind ? { toolKind: deps.toolKind } : {}),
+    execute: (handler, { group, policy, entryId }) =>
+      runHandler(handler, payloadJson, signal, cwd, {
+        ...deps,
+        handlerPolicy: policy,
+        ...(entryId ? { entryId } : {}),
+        ...(group.source ? { entrySource: group.source } : {}),
+      }),
+    // The Host's merge tagged every group with its source (D04); a file
+    // cannot raise its own authority.
+    policyOf: (handler, group) => policyForEntry(group.source, handler),
+    ...(deps.onAudit
+      ? { onEntry: (record, outcome) => deps.onAudit!(hookAuditOf(deps, record, outcome)) }
+      : {}),
+  })
 }

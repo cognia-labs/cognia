@@ -563,6 +563,38 @@ test("native policy remains fail-closed, serialized, and cancellable alongside p
   await Promise.all([pending, reading])
 })
 
+test("a check decision waits on the host's hooks like an ask, and never runs unseen (D24)", async () => {
+  assert.equal(
+    __readPolicyForTests('{"decisions":{"read":"check"},"fallback":"check"}').decisions.read,
+    "check"
+  )
+  const saved = process.env.COGNIA_TOOLHOST_PI_POLICY
+  process.env.COGNIA_TOOLHOST_PI_POLICY = JSON.stringify({
+    mode: "bypassPermissions",
+    decisions: { read: "check" },
+    fallback: "check",
+  })
+  const f = fakePi()
+  try {
+    cogniaPiExtension(f.pi)
+  } finally {
+    if (saved === undefined) delete process.env.COGNIA_TOOLHOST_PI_POLICY
+    else process.env.COGNIA_TOOLHOST_PI_POLICY = saved
+  }
+  const call = f.handlers.get("tool_call")![0]
+  const asked: string[] = []
+  f.ctx.ui.confirm = async (title: string) => {
+    asked.push(title)
+    return true
+  }
+  assert.equal(await call({ toolName: "read", input: { path: "README.md" } }, f.ctx), undefined)
+  assert.equal(asked.length, 1)
+  assert.match(asked[0]!, /"tool":"read"/)
+  f.ctx.ui.confirm = async () => false
+  assert.equal((await call({ toolName: "read" }, f.ctx)).block, true)
+  assert.equal((await call({ toolName: "read" }, { ...f.ctx, hasUI: false })).block, true)
+})
+
 test("Pi cancellation aborts the official MCP request promptly", async (t) => {
   let called = false
   const f = await fixture(t, {

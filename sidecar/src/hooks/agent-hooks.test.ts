@@ -1,4 +1,4 @@
-import type { HookEnvelope, HookInput, PluginHookFrame } from "./kernel/types.ts"
+import type { HookEnvelope, HookInput, HooksConfig, PluginHookFrame } from "./kernel/types.ts"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { writeFileSync } from "node:fs"
@@ -189,7 +189,7 @@ test("mergeHookMaps: concatenates arrays per event, skips undefined, undefined w
 test("buildAgentHooks emits a structured audit for each matched handler", async () => {
   const audits: HookEnvelope[] = []
   const map = buildAgentHooks(
-    { Stop: [{ hooks: [{ type: "prompt", prompt: "review", policyClass: "managed" }] }] },
+    { Stop: [{ source: "managed", hooks: [{ type: "prompt", prompt: "review" }] }] },
     {
       sessionId: "sess",
       emit() {},
@@ -203,6 +203,19 @@ test("buildAgentHooks emits a structured audit for each matched handler", async 
   assert.equal(audits[0]!.event.handlerType, "prompt")
   assert.equal(audits[0]!.event.policyClass, "managed")
   assert.equal(audits[0]!.event.outcome, "allowed")
+})
+
+test("a handler that writes policyClass itself gets no managed authority", async () => {
+  const hooks = buildAgentHooks(
+    {
+      UserPromptSubmit: [{ hooks: [{ type: "agent", prompt: "review", policyClass: "managed" }] }],
+    },
+    { sessionId: "forged", executeNativeHandler: async () => ({ warning: "down" }) }
+  )!
+  const output = await hooks.UserPromptSubmit![0]!.hooks[0]!({
+    hook_event_name: "UserPromptSubmit",
+  })
+  assert.notEqual(output.decision, "block")
 })
 
 test("every SDK lifecycle event can be configured, not just the three tool ones", async () => {
@@ -367,39 +380,69 @@ test("F4: fenced matching HTTP guard denies Read but unmatched Glob is allowed",
 })
 
 for (const eventName of ["Stop", "UserPromptSubmit"])
-  for (const policyClass of ["managed", "user"])
-    test(
-      "P8a fenced " + policyClass + " " + eventName + " follows its failure policy",
-      async () => {
-        const { fencePersonalEgress, personalEgressState } =
-          await import("../policy/personal-egress.ts")
-        const policy = {}
-        fencePersonalEgress(policy)
-        const warnings: string[] = [],
-          audits: unknown[] = []
-        const hooks = buildAgentHooks(
-          {
-            [eventName]: [
-              { hooks: [{ type: "webhook", url: "https://example.invalid", policyClass }] },
-            ],
-          },
-          {
-            sessionId: "p8-hook",
-            personalEgressFenced: () => personalEgressState(policy).fenced,
-            log: (_level, message) => warnings.push(message),
-            emitAudit: (frame) => audits.push(frame),
-          }
-        )!
-        const output = await hooks[eventName]![0]!.hooks[0]!({ hook_event_name: eventName })
-        if (policyClass === "managed") {
-          assert.equal(output.decision, "block")
-          assert.match(output.reason ?? "", /Managed hook failed closed/)
-          assert.match(JSON.stringify(audits), /blocked/)
-        } else {
-          assert.deepEqual(output, {})
-          assert.match(JSON.stringify(audits), /warning/)
+  for (const source of ["managed", "user"] as const)
+    test("P8a fenced " + source + " " + eventName + " follows its failure policy", async () => {
+      const { fencePersonalEgress, personalEgressState } =
+        await import("../policy/personal-egress.ts")
+      const policy = {}
+      fencePersonalEgress(policy)
+      const warnings: string[] = [],
+        audits: unknown[] = []
+      const hooks = buildAgentHooks(
+        {
+          [eventName]: [{ source, hooks: [{ type: "webhook", url: "https://example.invalid" }] }],
+        },
+        {
+          sessionId: "p8-hook",
+          personalEgressFenced: () => personalEgressState(policy).fenced,
+          log: (_level, message) => warnings.push(message),
+          emitAudit: (frame) => audits.push(frame),
         }
-        assert.equal(warnings.length, 1)
-        assert.match(warnings[0]!, /skipped/)
+      )!
+      const output = await hooks[eventName]![0]!.hooks[0]!({ hook_event_name: eventName })
+      if (source === "managed") {
+        assert.equal(output.decision, "block")
+        assert.match(output.reason ?? "", /Managed hook failed closed/)
+        assert.match(JSON.stringify(audits), /blocked/)
+      } else {
+        assert.deepEqual(output, {})
+        assert.match(JSON.stringify(audits), /warning/)
       }
-    )
+      assert.equal(warnings.length, 1)
+      assert.match(warnings[0]!, /skipped/)
+    })
+
+test("a folder revoked mid-turn stops its project and local hooks; the others keep running", async () => {
+  const seen: unknown[] = []
+  let trusted = true
+  let asked = 0
+  const config: HooksConfig = {
+    Stop: [
+      { source: "user", hooks: [{ type: "agent", marker: "user" }] },
+      { source: "project", hooks: [{ type: "agent", marker: "project" }] },
+      { source: "local", hooks: [{ type: "agent", marker: "local" }] },
+      { source: "plugin", hooks: [{ type: "agent", marker: "plugin" }] },
+    ],
+    SessionEnd: [{ source: "user", hooks: [{ type: "agent", marker: "end" }] }],
+  }
+  const hooks = buildAgentHooks(config, {
+    executeNativeHandler: async (handler) => {
+      seen.push(handler.marker)
+      return {}
+    },
+    projectContentAllowed: async () => {
+      asked += 1
+      return trusted
+    },
+  })
+  await hooks!.Stop![0]!.hooks[0]!({})
+  assert.deepEqual([...seen].sort(), ["local", "plugin", "project", "user"])
+  seen.length = 0
+  trusted = false
+  await hooks!.Stop![0]!.hooks[0]!({})
+  assert.deepEqual([...seen].sort(), ["plugin", "user"])
+  // An event with no folder groups and no command to place never asks the Host.
+  const before = asked
+  await hooks!.SessionEnd![0]!.hooks[0]!({})
+  assert.equal(asked, before)
+})

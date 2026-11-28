@@ -28,6 +28,19 @@ export const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = Object.freeze(
   )
 )
 
+/**
+ * Bare names of the built-in tools that need approval (`requiresApproval`):
+ * every mutating or executing tool. Restricted Mode denies these in an
+ * untrusted folder (../workspace-trust.ts).
+ */
+export const MUTATING_TOOL_NAMES: ReadonlySet<string> = Object.freeze(
+  new Set(
+    data.categories.flatMap((c) =>
+      c.tools.filter((t) => t.requiresApproval === true).map((t) => t.name)
+    )
+  )
+)
+
 /** The SDK-qualified name of a built-in tool: `mcp__cognia-tools__<tool>`. */
 export function namespacedName(toolName: string): string {
   return qualifiedToolName(BUILTIN_SERVER_NAME, toolName)

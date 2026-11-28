@@ -32,6 +32,8 @@
       "@cognia/content-safety/*": ["../packages/content-safety/src/*"],
       "@cognia/redact": ["../packages/redact/src/index.ts"],
       "@cognia/redact/*": ["../packages/redact/src/*"],
+      "@cognia/hooks-kernel": ["../packages/hooks-kernel/src/index.ts"],
+      "@cognia/hooks-kernel/*": ["../packages/hooks-kernel/src/*"],
       "@cognia/agent-config-types": ["../packages/agent-config-types/src/index.ts"],
       "@cognia/agent-config-types/*": ["../packages/agent-config-types/src/*"],
       "@cognia/agent-contracts": ["../packages/agent-contracts/src/index.ts"],

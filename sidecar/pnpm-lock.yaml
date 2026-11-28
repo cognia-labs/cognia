@@ -69,6 +69,9 @@ importers:
       '@cognia/content-safety':
         specifier: link:../packages/content-safety
         version: link:../packages/content-safety
+      '@cognia/hooks-kernel':
+        specifier: link:../packages/hooks-kernel
+        version: link:../packages/hooks-kernel
       '@cognia/provider-routing':
         specifier: link:../packages/provider-routing
         version: link:../packages/provider-routing

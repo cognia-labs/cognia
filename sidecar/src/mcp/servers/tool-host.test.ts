@@ -480,6 +480,47 @@ test("the authenticated MCP boundary checks final results and errors using the c
   }
 })
 
+test("the Host's settings hooks hold every call a lease runs for the agent (D12)", async (t) => {
+  const leases: Array<{ hooks: unknown; sessionId: string; cwd?: string }> = []
+  let denyReads = true
+  const { host, client } = await setup(t, {
+    settingsHooks: (lease) => {
+      leases.push({ hooks: lease.hooks, sessionId: lease.sessionId, cwd: lease.cwd })
+      return {
+        has: () => true,
+        preToolUse: async ({ toolName }) =>
+          denyReads && toolName === "mcp__cognia-tools__read" ? { deny: "no reads today" } : {},
+        postToolUse: async () => ({ feedback: "Hook feedback: audited" }),
+      }
+    },
+  })
+  assert.deepEqual(leases[0], {
+    hooks: undefined,
+    sessionId: identity.ownerSessionId,
+    cwd: options.cwd,
+  })
+  const builtins = await client(0)
+  const denied = await builtins
+    .callTool({ name: "read", arguments: { file_path: `${process.cwd()}/package.json` } })
+    .catch((error: unknown) => ({ error: String(error) }))
+  assert.match(JSON.stringify(denied), /hook denied: no reads today/)
+
+  denyReads = false
+  const hooks = { PostToolUse: [{ hooks: [{ type: "command", command: "true" }] }] }
+  await host.stop({ ...identity, pause: true })
+  // Plan mode lets the read run without a prompt no one here would answer.
+  await host.start({
+    ...identity,
+    sendOptions: { ...options, permissionMode: "plan", hooks } as typeof options,
+  })
+  assert.deepEqual(leases.at(-1)?.hooks, hooks)
+  const read = await builtins.callTool({
+    name: "read",
+    arguments: { file_path: `${process.cwd()}/package.json` },
+  })
+  assert.match(JSON.stringify(read), /Hook feedback: audited/)
+})
+
 test("round trips approval and plugin execution with exact owner scope", async (t) => {
   let processOwner: string | undefined
   const { host, client, event } = await setup(t, {

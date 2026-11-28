@@ -67,6 +67,10 @@ import { buildBedrockProviderOptions, discoverBedrockModels } from "../../provid
 import { discoverMcpServer as defaultDiscoverMcpServer } from "../../mcp/client/discovery.ts"
 import { toLanguageModelUsage } from "../../providers/usage-normalize.ts"
 import { createToolHostManager } from "../../mcp/servers/tool-host.ts"
+import { createAiSdkSettingsHooks } from "../../hooks/ai-sdk-lifecycle.ts"
+import type { HooksConfig } from "../../hooks/kernel/types.ts"
+import { createWorkspaceTrustGate } from "../../policy/workspace-trust.ts"
+import type { ToolHostSettingsHooksFactory } from "../../shared/tool-lifecycle-hooks.ts"
 
 function modelInput(message: FeatureCallMessage): ModelSettings {
   const credentials = message.credentials ?? {}
@@ -293,7 +297,11 @@ export function createFeatureCallHandler({
       sessionId: string
     }
   >()
-  const toolHosts = createToolHostManager({ emit: publish, hostRpc })
+  const toolHosts = createToolHostManager({
+    emit: publish,
+    hostRpc,
+    settingsHooks: toolHostSettingsHooks(hostRpc),
+  })
 
   async function call(message: FeatureCallMessage) {
     const emit: typeof publish = (event) =>
@@ -502,5 +510,29 @@ export function createFeatureCallHandler({
     handleProtocolAdapterMessage,
     activeCount: () => active.size,
     close: () => toolHosts.close(),
+  }
+}
+
+/**
+ * The settings hooks a tool-host lease's tools pass (ADR-0040, D12): the
+ * hooks the Host put on the lease's send options (it replaces whatever the
+ * caller sent), run as the AI SDK rail runs them, on behalf of the external
+ * agent the lease serves. A folder's hooks stop once its trust is revoked.
+ */
+export function toolHostSettingsHooks(
+  hostRpc: FeatureCallOptions["hostRpc"]
+): ToolHostSettingsHooksFactory {
+  return ({ hooks, sessionId, cwd, sendOptions }) => {
+    const trust = createWorkspaceTrustGate({ hostRpc, sendOptions })
+    return createAiSdkSettingsHooks(hooks as HooksConfig | undefined, {
+      sdkSessionId: sessionId,
+      sessionId,
+      ...(cwd ? { cwd } : {}),
+      provider: "tool-host",
+      agentKind: "external",
+      permissionMode: () =>
+        typeof sendOptions.permissionMode === "string" ? sendOptions.permissionMode : undefined,
+      ...(trust ? { projectContentAllowed: () => trust.projectContentAllowed() } : {}),
+    })
   }
 }

@@ -35,6 +35,7 @@
     "@cognia/provider-types": "link:../packages/provider-types",
     "@cognia/content-safety": "link:../packages/content-safety",
     "@cognia/redact": "link:../packages/redact",
+    "@cognia/hooks-kernel": "link:../packages/hooks-kernel",
     "@langfuse/otel": "5.11.1",
     "@langfuse/vercel-ai-sdk": "5.11.1",
     "@modelcontextprotocol/sdk": "^1.32.1",

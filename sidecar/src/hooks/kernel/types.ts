@@ -1,79 +1,61 @@
-/** Hook wire boundaries are open records; known decision fields stay typed. */
-export interface HookInput extends Record<string, unknown> {
-  tool_name?: string
-  tool_input?: unknown
-  agent_id?: string
-  agent_type?: string
-  hook_origin?: string
-  hook_recursion_depth?: unknown
-}
-export interface HookSpecificOutput extends Record<string, unknown> {
-  hookEventName?: string
-  decision?: { behavior?: string; message?: string; [key: string]: unknown }
-  permissionDecision?: string
-  permissionDecisionReason?: string
-  additionalContext?: string
-  updatedInput?: unknown
-  updatedToolOutput?: unknown
-  updatedMCPToolOutput?: unknown
-  classifierContext?: unknown
-}
-export interface HookOutput extends Record<string, unknown> {
-  hookSpecificOutput?: HookSpecificOutput
-  decision?: string
-  reason?: string
-  continue?: unknown
-}
-export interface HookOutcome extends HookOutput {
-  personalEgressSkipped?: boolean
-  warnings?: string[]
-  block?: string
-  warning?: string
-  additionalContext?: string
-  updatedInput?: unknown
-  updatedToolOutput?: unknown
-  permissionDecision?: "ask" | "allow"
-  sdkOutput?: HookOutput
-  pluginResult?: Record<string, unknown>
-  output?: string
-}
-export interface HookDecision extends HookOutcome {
-  warnings: string[]
-  classifierContextBound?: boolean
-}
-export interface HookHandler extends Record<string, unknown> {
-  type?: string
-  command?: string
-  async?: boolean
-  timeout?: number
-  url?: string
-  headers?: Record<string, string>
-  pluginId?: string
-  hookId?: string
-  model?: string
-  prompt?: string
-  server?: string
-  tool?: string
-  input?: unknown
-  policyClass?: string
-}
-export interface HookGroup {
-  matcher?: string
-  agents?: string
-  hooks?: (HookHandler | null)[]
-}
-export type HooksConfig = Record<string, HookGroup[]>
-export interface AgentIdentity {
-  agent_kind?: string
-  agent_ref?: string
-}
+/**
+ * The sidecar's own hook records: what the Claude SDK and AI SDK runtimes hand
+ * the hook layer (`HookDeps`), the plugin round-trip frames and the SDK's
+ * callback shapes. Everything a runner shares with the CLI — the boundary
+ * records, the matcher, the decision contract, the failure contract and the
+ * handlers — is `@cognia/hooks-kernel` (ADR-0040, 2026-11-24 amendment, D11).
+ */
+import type {
+  AgentIdentity,
+  HandlerPolicy,
+  HookEntryAudit,
+  HookHandler,
+  HookInput,
+  HookOutcome,
+  HookOutput,
+} from "@cognia/hooks-kernel"
+
+export type {
+  AgentIdentity,
+  HandlerPolicy,
+  HookDecision,
+  HookGroup,
+  HookHandler,
+  HookInput,
+  HookOutcome,
+  HookOutput,
+  HookSpecificOutput,
+  HooksConfig,
+} from "@cognia/hooks-kernel"
+export {
+  HOOK_PII_BLOCK_REASON,
+  asRecord,
+  errorMessage,
+  fencedHookOutcome,
+} from "@cognia/hooks-kernel"
+
+/**
+ * One configured entry's record for one fire (F09), as the sidecar reports it:
+ * the kernel's `HookEntryAudit` under the entry's stable id, plus the runtime,
+ * the policy class and the entry's PII-gated text. The entry's origin path
+ * stays out: the frame becomes a canonical event, which a shared run streams.
+ */
 export interface HookAudit {
-  hookId: string
+  entryId: string
   hookEvent: string
+  stage: HookEntryAudit["stage"]
   provider: string
   handlerType: string
+  source?: HookEntryAudit["source"]
   policyClass: "managed" | "user"
-  outcome: "blocked" | "warning" | "context" | "allowed"
+  unmatchedBy?: HookEntryAudit["unmatchedBy"]
+  skippedBecause?: HookEntryAudit["skippedBecause"]
+  result?: HookEntryAudit["result"]
+  failure?: HookEntryAudit["failure"]
+  /** As this runner sees it; the renderer refines it by the runtime's capability cell. */
+  effect?: HookEntryAudit["effect"]
+  /** Absent for an entry whose group did not apply. */
+  outcome?: "blocked" | "warning" | "context" | "allowed"
   latencyMs: number
   redacted: boolean
   blockReason?: string
@@ -106,6 +88,8 @@ export interface HookDeps {
   agentKind?: string
   agentRef?: string
   agentIdentity?: AgentIdentity
+  /** The fire's `tool_kind`, for `toolKinds` selectors (D18). */
+  toolKind?: string
   hookDepth?: number
   pluginTools?: readonly { name?: unknown; pluginId?: unknown; manifestPath?: unknown }[]
   mcpDeclaredBy?: Record<string, string>
@@ -115,6 +99,17 @@ export interface HookDeps {
   personalEgressFenced?: () => boolean
   beginPersonalEgress?: (processUnproven: boolean, toolUseId?: string) => () => void
   finishDetachedPersonalEgress?: () => void
+  /** The policy of the entry being run (`policyForEntry`), for its audit. */
+  handlerPolicy?: HandlerPolicy
+  /** The stable id of the entry being run (F09), for its later records. */
+  entryId?: string
+  /** The source of the entry being run, for its later records. */
+  entrySource?: HookEntryAudit["source"]
+  /**
+   * Whether the turn's folder is still trusted, asked of the Host before a
+   * project or local group runs (ADR-0040, 2026-11-24 amendment, D08).
+   */
+  projectContentAllowed?: () => Promise<boolean>
   emitRaw?: (frame: PluginHookFrame) => void
   emit?: (frame: PluginHookFrame | HookEnvelope) => void
   emitAudit?: (frame: HookEnvelope) => void
@@ -136,30 +131,3 @@ export interface HookMatcher {
   hooks: HookCallback[]
 }
 export type HookMap = Record<string, HookMatcher[]>
-export const HOOK_PII_BLOCK_REASON = "Hook data blocked by the PII redaction gate"
-export function handlerPolicyClass(handler: HookHandler | null | undefined): "managed" | "user" {
-  return handler?.policyClass === "managed" ? "managed" : "user"
-}
-export function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object"
-    ? (value as Record<string, unknown>)
-    : undefined
-}
-export function errorMessage(value: unknown): unknown {
-  return asRecord(value)?.message ?? value
-}
-
-/** A missing policy consultation can deny a tool, never block another lifecycle event. */
-export function fencedHookOutcome(
-  eventName: string | undefined,
-  handlerType: string | undefined
-): HookOutcome {
-  const warning = `Hook ${handlerType ?? "unknown"} skipped: personal egress is fenced`
-  return {
-    warning,
-    personalEgressSkipped: true,
-    ...(eventName === "PreToolUse"
-      ? { block: `${warning}; the guard could not be consulted` }
-      : {}),
-  }
-}
