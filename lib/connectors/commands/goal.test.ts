@@ -45,6 +45,7 @@ jest.mock("@/lib/goal/runtime", () => {
 
 import {
   handleGoalCommand,
+  retargetConnectorGoalDriversForSession,
   startConnectorGoalDriver,
   __isConnectorGoalDriverRunningForTesting,
   __resetConnectorGoalDriversForTesting,
@@ -292,6 +293,45 @@ describe("startConnectorGoalDriver", () => {
       })
     )
     expect(__isConnectorGoalDriverRunningForTesting("g1")).toBe(false)
+  })
+
+  it("retargets live goal turn replies and permission requests after cross-channel /resume (F8)", async () => {
+    const enqueue = jest.fn().mockResolvedValue({})
+    let emitTurn!: () => Promise<void>
+    const run = jest.fn(
+      async (opts: { onTurn: (t: string, i: number, g: unknown) => Promise<void> }) => {
+        await new Promise<void>((resolve) => {
+          emitTurn = async () => {
+            await opts.onTurn("resumed progress update", 1, {})
+            resolve()
+          }
+        })
+        return { status: "completed", turns: 1 }
+      }
+    )
+    startConnectorGoalDriver(driverArgs({ sessionId: "s-retarget", goalId: "g-retarget" }), {
+      run: run as never,
+      enqueue,
+    })
+    await tick()
+
+    const moved = retargetConnectorGoalDriversForSession("s-retarget", {
+      adapterId: "lark-dm",
+      conversationKey: "lark:lark-dm:owner",
+      conversationRef: { platform: "lark", adapterId: "lark-dm" },
+      initiatorUserId: "ou_owner",
+    })
+    expect(moved).toBe(1)
+
+    await emitTurn()
+    await tick()
+    expect(enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        adapterId: "lark-dm",
+        conversationKey: "lark:lark-dm:owner",
+        authorization: { kind: "origin-reply", inboundConversationKey: "lark:lark-dm:owner" },
+      })
+    )
   })
 
   it("injects the connector PII-gated sender into every headless turn", async () => {

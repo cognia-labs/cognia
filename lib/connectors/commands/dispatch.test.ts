@@ -3,7 +3,12 @@
  * All Dexie / enqueue deps are injected so the dispatcher runs in isolation.
  */
 
-import { maybeHandleControlCommand, isCommandAllowed, type ControlCommandDeps } from "./dispatch"
+import {
+  __resetCrossChannelSessionSnapshotsForTesting,
+  maybeHandleControlCommand,
+  isCommandAllowed,
+  type ControlCommandDeps,
+} from "./dispatch"
 import type { NormalizedInboundEvent, ChannelKind } from "@/types/connectors/event"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
 import type { ResolvedBinding } from "../policy-resolve"
@@ -1610,5 +1615,71 @@ describe("verified Host-owner cross-channel continuation (F8)", () => {
     })
     expect(resumeH.audits.map((a) => a.kind)).toContain("session.cross_channel_resumed")
     expect(resumeH.enqueued[0].text).toContain("[Desktop] Q4 Roadmap")
+  })
+
+  it("pins /resume #1 to the exact session shown by /sessions all even after live list reordering (F8)", async () => {
+    __resetCrossChannelSessionSnapshotsForTesting()
+    const shownFirst = session("shown_first", "Shown first")
+    const movedToTop = session("now_first", "New first")
+    const entry = (s: ChatSession) => ({
+      session: s,
+      originKind: "desktop" as const,
+      originLabel: "Desktop",
+    })
+    const list = jest
+      .fn()
+      .mockResolvedValueOnce([entry(shownFirst), entry(movedToTop)])
+      .mockResolvedValueOnce([entry(movedToTop), entry(shownFirst)])
+    const rebind = jest.fn(async (_ev, target: ChatSession) => target)
+    const migrateContinuity = jest.fn(async () => ({
+      migratedRunIds: ["execution:goal:g1"],
+      retargetedGoalDriverCount: 1,
+      migratedApprovalCount: 1,
+    }))
+    const auditEntries: Array<{ kind: string; fields?: Record<string, unknown> }> = []
+    const h = harness()
+    const deps = {
+      ...h.deps,
+      audit: jest.fn(async (entry) => {
+        auditEntries.push({ kind: entry.kind, fields: entry.fields })
+        return h.deps.audit!(entry)
+      }),
+      isVerifiedHostOwner: async () => true,
+      listContinuableSessions: list,
+      rebindCrossChannelSession: rebind,
+      migrateCrossChannelContinuity: migrateContinuity,
+    }
+    const adapter = makeAdapter()
+
+    await maybeHandleControlCommand(
+      makeEvent({ plainText: "/sessions all" }),
+      adapter,
+      undefined,
+      RESOLVED,
+      deps
+    )
+    expect(h.enqueued[0].text).toContain("#1. [Desktop] Shown first")
+
+    await maybeHandleControlCommand(
+      makeEvent({ plainText: "/resume #1" }),
+      adapter,
+      undefined,
+      RESOLVED,
+      deps
+    )
+    expect(rebind).toHaveBeenCalledWith(expect.anything(), shownFirst)
+    expect(migrateContinuity).toHaveBeenCalledWith(expect.anything(), shownFirst)
+    expect(
+      auditEntries.find((a) => a.kind === "session.cross_channel_resumed")?.fields
+    ).toMatchObject({
+      sessionId: "shown_first",
+      migratedRunCount: 1,
+      retargetedGoalDriverCount: 1,
+      migratedApprovalCount: 1,
+    })
+    expect(h.patches[0]).toEqual({
+      patch: { activeSessionId: "shown_first" },
+      sessionId: "shown_first",
+    })
   })
 })

@@ -152,8 +152,46 @@ export interface ConnectorGoalDriverDeps {
   readOverride?: typeof readForResolution
 }
 
-/** Goal ids with a live driver — guards against double-driving one goal. */
-const runningDrivers = new Set<string>()
+export interface ConnectorGoalDriverRoute {
+  adapterId: string
+  conversationKey: string
+  conversationRef: NormalizedInboundEvent["conversationRef"]
+  initiatorUserId?: string
+  deliveryTarget?: ConversationDeliveryTarget
+}
+
+interface ActiveConnectorGoalDriver {
+  sessionId: string
+  route: ConnectorGoalDriverRoute
+}
+
+/** Goal ids with a live driver and their mutable delivery route — guards against double-driving and enables cross-channel `/resume` retargeting (F8). */
+const runningDrivers = new Map<string, ActiveConnectorGoalDriver>()
+
+/** Retarget an active IM goal driver to a new private DM after cross-channel `/resume` (F8). */
+export function retargetConnectorGoalDriver(
+  goalId: string,
+  next: ConnectorGoalDriverRoute
+): boolean {
+  const active = runningDrivers.get(goalId)
+  if (!active) return false
+  active.route = { ...next }
+  return true
+}
+
+/** Retarget all active IM goal drivers belonging to `sessionId` (F8). */
+export function retargetConnectorGoalDriversForSession(
+  sessionId: string,
+  next: ConnectorGoalDriverRoute
+): number {
+  let updated = 0
+  for (const active of runningDrivers.values()) {
+    if (active.sessionId !== sessionId) continue
+    active.route = { ...next }
+    updated += 1
+  }
+  return updated
+}
 
 /**
  * Start (idempotently) a headless driver for `goalId`. Each completed turn's
@@ -177,7 +215,17 @@ export function startConnectorGoalDriver(
   deps: ConnectorGoalDriverDeps = {}
 ): void {
   if (runningDrivers.has(args.goalId)) return
-  runningDrivers.add(args.goalId)
+  const activeDriver: ActiveConnectorGoalDriver = {
+    sessionId: args.sessionId,
+    route: {
+      adapterId: args.adapterId,
+      conversationKey: args.conversationKey,
+      conversationRef: args.conversationRef,
+      ...(args.initiatorUserId ? { initiatorUserId: args.initiatorUserId } : {}),
+      ...(args.deliveryTarget ? { deliveryTarget: args.deliveryTarget } : {}),
+    },
+  }
+  runningDrivers.set(args.goalId, activeDriver)
 
   const enqueue = deps.enqueue ?? enqueueOutbound
   const makeResponder = deps.makeResponder ?? makeImPermissionResponder
@@ -185,20 +233,19 @@ export function startConnectorGoalDriver(
   const controller = new AbortController()
   const signal = deps.signal ?? controller.signal
 
-  // Built per request so the conversation's approval mode is read fresh, as
-  // `runtime.ts` reads it per turn: a `/mode yolo|prompt` sent mid-goal
-  // applies to the next tool. An unreadable override falls back to asking.
-  // No `runId`: goal turns have no durable execution run to carry an
-  // interrupt. TTL is the registry default, as for an ordinary turn.
+  // Built per request so the conversation's approval mode and active route are
+  // read fresh: `/mode yolo|prompt` or cross-channel `/resume` mid-goal applies
+  // immediately to the next tool approval and progress update.
   const onPermissionRequest: GoalPermissionResponder = async (request, unattended) => {
-    const override = await readOverride(args.conversationKey).catch(() => undefined)
+    const route = activeDriver.route
+    const override = await readOverride(route.conversationKey).catch(() => undefined)
     return makeResponder({
       sessionId: args.sessionId,
-      adapterId: args.adapterId,
-      conversationKey: args.conversationKey,
-      conversationRef: args.conversationRef,
-      ...(args.deliveryTarget ? { deliveryTarget: args.deliveryTarget } : {}),
-      ...(args.initiatorUserId ? { initiatorUserId: args.initiatorUserId } : {}),
+      adapterId: route.adapterId,
+      conversationKey: route.conversationKey,
+      conversationRef: route.conversationRef,
+      ...(route.deliveryTarget ? { deliveryTarget: route.deliveryTarget } : {}),
+      ...(route.initiatorUserId ? { initiatorUserId: route.initiatorUserId } : {}),
       approvalMode: override?.approvalMode,
       signal,
       onUnanswered: unattended,
@@ -206,12 +253,13 @@ export function startConnectorGoalDriver(
   }
 
   const post = async (text: string): Promise<unknown> => {
+    const route = activeDriver.route
     if (!hasNoLeakingPii(text)) {
       await appendAudit({
-        adapterId: args.adapterId,
+        adapterId: route.adapterId,
         kind: "adapter.error",
         at: Date.now(),
-        conversationKey: args.conversationKey,
+        conversationKey: route.conversationKey,
         reason: "pii_blocked",
         message: "connector goal output rejected by PII gate before enqueue",
       })
@@ -219,15 +267,16 @@ export function startConnectorGoalDriver(
     }
     return enqueue({
       personalContext: personalSinkHost.sessionPersonalSinkContext(args.sessionId),
-      adapterId: args.adapterId,
-      conversationKey: args.conversationKey,
+      adapterId: route.adapterId,
+      conversationKey: route.conversationKey,
       request: {
-        conversationRef: args.conversationRef,
+        conversationRef: route.conversationRef,
+        ...(route.deliveryTarget ? { deliveryTarget: route.deliveryTarget } : {}),
         segments: [{ type: "text", text }],
         metadata: { idempotencyKey: newIdempotencyKey() },
       },
       source: "ai-run",
-      authorization: { kind: "origin-reply", inboundConversationKey: args.conversationKey },
+      authorization: { kind: "origin-reply", inboundConversationKey: route.conversationKey },
     })
   }
 
@@ -249,8 +298,8 @@ export function startConnectorGoalDriver(
         sendTurn: (sessionId, prompt, options, captureOptions) =>
           safeSendPrompt(sessionId, prompt, options, {
             ...captureOptions,
-            adapterId: args.adapterId,
-            conversationKey: args.conversationKey,
+            adapterId: activeDriver.route.adapterId,
+            conversationKey: activeDriver.route.conversationKey,
           }),
         onTurn: async (text) => {
           if (text.trim()) await post(text)

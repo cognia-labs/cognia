@@ -247,7 +247,32 @@ export function makeImPermissionResponder(
       return { decision: "allow" }
     }
 
-    // 2. Project the approval card + record one binding per button.
+    // 2. Resolve active route (if the session was resumed onto a private DM mid-run,
+    //    route new tool approval cards to that private DM, F8) and project card + bindings.
+    let activeAdapterId = ctx.adapterId
+    let activeConversationKey = ctx.conversationKey
+    let activeConversationRef = ctx.conversationRef
+    let activeDeliveryTarget = ctx.deliveryTarget
+    if (ctx.sessionId) {
+      try {
+        const { getDb } = await import("@/lib/db/schema")
+        const liveSession = await getDb().sessions.get(ctx.sessionId)
+        const binding = liveSession?.platformBinding
+        if (
+          binding &&
+          binding.scopeKind === "private" &&
+          binding.conversationKey &&
+          binding.conversationKey !== ctx.conversationKey
+        ) {
+          activeAdapterId = binding.adapterId
+          activeConversationKey = binding.conversationKey
+          activeConversationRef = binding.conversationRef
+          activeDeliveryTarget = binding.deliveryTarget ?? activeDeliveryTarget
+        }
+      } catch {
+        // Keep the initial channel binding when Dexie is unavailable in unit tests.
+      }
+    }
     const bindingId = newIdempotencyKey().slice(0, 8)
     const interruptId = ctx.runId ? `tool-interrupt:${ctx.runId}:${req.requestId}` : undefined
     if (ctx.runId && interruptId) {
@@ -264,7 +289,7 @@ export function makeImPermissionResponder(
         createdAt: Date.now(),
       })
     }
-    const surfaceId = `tool_approve:${ctx.conversationKey}:${bindingId}`
+    const surfaceId = `tool_approve:${activeConversationKey}:${bindingId}`
     // Shadow mode (`enforced: false`) never reaches here with recipients:
     // the outbound policy only attaches them to an ask it enforces.
     const outbound = req.outbound?.enforced ? req.outbound : undefined
@@ -321,10 +346,10 @@ export function makeImPermissionResponder(
           )
         }
         void audit({
-          adapterId: ctx.adapterId,
+          adapterId: activeAdapterId,
           kind: "tool_approve.expired",
           at: Date.now(),
-          conversationKey: ctx.conversationKey,
+          conversationKey: activeConversationKey,
           fields: { toolName: req.toolName, requestId: req.requestId },
         }).catch(() => undefined)
       },
@@ -352,11 +377,11 @@ export function makeImPermissionResponder(
       await Promise.all(
         buttons.map((b) =>
           recordBinding({
-            adapterId: ctx.adapterId,
+            adapterId: activeAdapterId,
             actionId: b.actionId,
             surfaceId,
             componentId: b.componentId,
-            conversationKey: ctx.conversationKey,
+            conversationKey: activeConversationKey,
             kind: "tool_approve",
             payload: {
               sessionId: ctx.sessionId,
@@ -378,16 +403,16 @@ export function makeImPermissionResponder(
               "tool approval run unavailable"
             )
           : personalSinkHost.sessionPersonalSinkContext(ctx.sessionId),
-        adapterId: ctx.adapterId,
-        conversationKey: ctx.conversationKey,
+        adapterId: activeAdapterId,
+        conversationKey: activeConversationKey,
         request: {
-          conversationRef: ctx.conversationRef,
-          ...(ctx.deliveryTarget ? { deliveryTarget: ctx.deliveryTarget } : {}),
+          conversationRef: activeConversationRef,
+          ...(activeDeliveryTarget ? { deliveryTarget: activeDeliveryTarget } : {}),
           segments: [buildA2UISegment(surfaceId, surface)],
           metadata: { idempotencyKey: newIdempotencyKey() },
         },
         source: "ai-run",
-        authorization: { kind: "system-notice", inboundConversationKey: ctx.conversationKey },
+        authorization: { kind: "system-notice", inboundConversationKey: activeConversationKey },
       })
       approvalJobId = approvalJob?.id
     } catch {
@@ -407,10 +432,10 @@ export function makeImPermissionResponder(
       return { decision: "deny", message: "failed to surface approval card" }
     }
     await audit({
-      adapterId: ctx.adapterId,
+      adapterId: activeAdapterId,
       kind: "tool_approve.requested",
       at: Date.now(),
-      conversationKey: ctx.conversationKey,
+      conversationKey: activeConversationKey,
       fields: { toolName: req.toolName, requestId: req.requestId },
     }).catch(() => undefined)
 
@@ -423,9 +448,9 @@ export function makeImPermissionResponder(
             "legacy approval run unavailable"
           )
         : personalSinkHost.sessionPersonalSinkContext(ctx.sessionId),
-      adapterId: ctx.adapterId,
-      conversationKey: ctx.conversationKey,
-      conversationRef: ctx.conversationRef,
+      adapterId: activeAdapterId,
+      conversationKey: activeConversationKey,
+      conversationRef: activeConversationRef,
       surfaceId,
       jobId: approvalJobId,
       state: expired ? "expired" : decision.decision === "allow" ? "approved" : "denied",

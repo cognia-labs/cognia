@@ -125,6 +125,7 @@ export async function startTeamRunFromIM(
           return makeImPlanApprovalDelegate({
             runId,
             teamId,
+            ...(input.sessionId ? { sessionId: input.sessionId } : {}),
             objective: input.goal.trim() || teamId,
             adapterId: input.adapterId,
             conversationKey: input.conversationKey,

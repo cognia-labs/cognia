@@ -62,6 +62,7 @@ const ADAPTER = "cai_1"
 interface StubLarkApi {
   get?: (path: string) => Promise<unknown>
   post?: (path: string, body?: unknown) => Promise<unknown>
+  patch?: (path: string, body?: unknown) => Promise<unknown>
 }
 
 const OWNER = {
@@ -82,6 +83,9 @@ function runWith(api: StubLarkApi) {
     },
     post: async () => {
       throw new Error("unstubbed post")
+    },
+    patch: async () => {
+      throw new Error("unstubbed patch")
     },
     ...api,
   }
@@ -323,7 +327,7 @@ describe("larkDocsProvider.matchRef", () => {
 
 describe("larkDocsProvider.search", () => {
   it("demands the user identity the Feishu search endpoint requires", async () => {
-    runWith({ post: async () => ({ docs_entities: [] }) })
+    runWith({ post: async () => ({ res_units: [] }) })
     await larkDocsProvider.search?.("q", {
       credentialContext: {
         localAuthorization: jest.requireActual("@/lib/execution/acting-authority").LOCAL_PERSON_RUN,
@@ -337,13 +341,33 @@ describe("larkDocsProvider.search", () => {
     )
   })
 
-  it("returns typed refs for readable kinds", async () => {
+  it("returns typed refs with tenant URLs for readable kinds", async () => {
     runWith({
       post: async () => ({
-        docs_entities: [
-          { docs_token: "doxcn1", docs_type: "doc", title: "Spec" },
-          { docs_token: "shtcn1", docs_type: "sheet", title: "Budget" },
-          { docs_token: "sli1", docs_type: "slides", title: "Deck" },
+        res_units: [
+          {
+            title_highlighted: "<h>Spec</h>",
+            entity_type: "DOC",
+            result_meta: {
+              doc_types: "DOC",
+              token: "doxcn1",
+              url: "https://acme.feishu.cn/docs/doxcn12345678901234",
+            },
+          },
+          {
+            title_highlighted: "Budget",
+            entity_type: "DOC",
+            result_meta: {
+              doc_types: "SHEET",
+              token: "shtcn1",
+              url: "https://acme.feishu.cn/sheets/shtcn12345678901234",
+            },
+          },
+          {
+            title_highlighted: "Deck",
+            entity_type: "DOC",
+            result_meta: { doc_types: "SLIDES", token: "sli1" },
+          },
         ],
       }),
     })
@@ -357,8 +381,21 @@ describe("larkDocsProvider.search", () => {
         limit: 10,
       })
     ).toEqual([
-      { providerId: "lark", kind: "doc", sourceType: "doc", id: "doxcn1", title: "Spec" },
-      { providerId: "lark", kind: "sheet", id: "shtcn1", title: "Budget" },
+      {
+        providerId: "lark",
+        kind: "doc",
+        sourceType: "doc",
+        id: "doxcn12345678901234",
+        title: "Spec",
+        url: "https://acme.feishu.cn/docs/doxcn12345678901234",
+      },
+      {
+        providerId: "lark",
+        kind: "sheet",
+        id: "shtcn12345678901234",
+        title: "Budget",
+        url: "https://acme.feishu.cn/sheets/shtcn12345678901234",
+      },
     ])
   })
 
@@ -413,7 +450,16 @@ describe("larkDocsProvider.fetch — documents", () => {
       runWith({
         get,
         post: async () => ({
-          docs_entities: [{ docs_token: token, docs_type: sourceType, title: "Search hit" }],
+          res_units: [
+            {
+              title_highlighted: "Search hit",
+              entity_type: "DOC",
+              result_meta: {
+                doc_types: sourceType.toUpperCase(),
+                token,
+              },
+            },
+          ],
         }),
       })
       fetchDocMock.mockImplementation(

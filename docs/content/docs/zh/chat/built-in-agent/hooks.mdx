@@ -9,9 +9,10 @@ Cognia 从 `settings.json` 加载兼容 Claude Code 的生命周期 Hooks。内�
 
 <TLDR>
   运行时能力必须有证据。固定版本 Claude Agent SDK 暴露 **33 个事件**和五种处理器。
-  Codex 安装会先探测本机 schema，再注册审计过的 **11 事件**上限。用户 Hook 失败时
+  Codex 安装会先探测本机 schema，再注册审计过的 **14 事件**上限。用户 Hook 失败时
   fail-open 并产生诊断；受管 Hook fail-closed。所有出站或模型驱动处理器都经过脱敏与
-  残余 PII 门禁，每个匹配处理器都会发出结构化规范审计事件。
+  残余 PII 门禁；每次触发时，事件下每条已配置条目都以稳定 id 报告一条记录：未匹配、
+  已跳过或已运行，以及它的决定是否生效。
 </TLDR>
 
 <StatGrid>
@@ -50,7 +51,7 @@ SDK callback 是内置执行的唯一 owner。Cognia 不会先在 Rust 预执行
 
 ### Worktree 生命周期事件
 
-`WorktreeCreate` 与 `WorktreeRemove` 由 Cognia 自身产生，而不是 SDK（ADR-0111 决策 9）：受管 worktree 注册表在 worktree 变为 Active 时、以及被丢弃或清理时触发它们；共享的 git 命令层则为 Agent Team 分配器和源代码管理面板触发。载荷包含 `worktree_path`、`workspace_root`、`branch`、`owner_type`、`owner_ref`、`source`，移除时另有 `reason`。它们是观察型事件 —— 钩子无法阻止 worktree 的创建或移除。
+`WorktreeCreate` 与 `WorktreeRemove` 由 Cognia 自身产生，而不是 SDK（ADR-0111 决策 9），并且在持有该 worktree 的 Host 上触发：受管 worktree 注册表在 worktree 变为 Active 时、以及被丢弃或清理时触发它们；在源代码管理面板中手动添加或移除 worktree 时，无论操作来自桌面端还是配对客户端，都由 Host 自己的 worktree 命令触发。载荷包含 `worktree_path`、`workspace_root`、`workspace_id`、`branch`、`base`、`owner_type`、`owner_ref`、`source` 和 `reason`，手动移除时另有 `force`。它们是观察型事件 —— 钩子无法阻止 worktree 的创建或移除。
 
 ### Codex
 
@@ -60,9 +61,11 @@ SDK callback 是内置执行的唯一 owner。Cognia 不会先在 Rust 预执行
 codex app-server generate-json-schema --out <temporary-directory>
 ```
 
-然后递归提取 `HookEventName.enum`，并与审计过的上限求交集：
+然后递归提取 `HookEventName.enum`，并与审计过的上限求交集，即 `hooks/codex-hook-events.json` 中的 14 个事件：
 
-`PreToolUse`、`PermissionRequest`、`PostToolUse`、`PreCompact`、`PostCompact`、`SessionStart`、`SessionEnd`、`UserPromptSubmit`、`SubagentStart`、`SubagentStop`、`Stop`。
+`SessionStart`、`UserPromptSubmit`、`PreModelRequest`、`PostModelRequest`、`PreToolUse`、`PostToolUse`、`PermissionRequest`、`Stop`、`Interrupt`、`SessionEnd`、`SubagentStart`、`SubagentStop`、`PreCompact`、`PostCompact`。
+
+`hooks.json` 的键是 PascalCase，而较新的 Codex schema 用 camelCase 拼写枚举，因此比较时忽略大小写。其中三个没有 Cognia 对应事件（`PreModelRequest`、`PostModelRequest`、`Interrupt`），只更新灵动岛的会话状态。只有当转发脚本存在、与当前版本写出的内容一致且可执行时，安装才显示为已安装；否则显示为过期，下次安装时重写。
 
 探测失败会产生 degraded 能力报告，并且不注册未经证明的事件。脚本和 `hooks.json` 写入是事务性的：配置合并/写入失败时恢复旧脚本字节，外部 handlers 保持不变。
 
@@ -117,7 +120,21 @@ codex app-server generate-json-schema --out <temporary-directory>
 
 ## 规范审计
 
-每个匹配处理器都会发出结构化记录，包含 Hook id、事件、provider、处理器类型、策略类别、结果、延迟、脱敏状态以及阻断/错误详情。SDK mapper 将它存为 `kind: "hook"`、`phase: "completed"` 的规范事件。UI 提示和日志只是派生诊断。
+一条已配置条目是某个事件的某个分组中的一个处理器。它的 id 是 `hk_` 加上 64 位 FNV-1a 哈希，哈希覆盖决定它何时以及如何运行的全部内容：事件、分组的来源、origin、`matcher`、`agents`、`toolKinds`，以及去掉 header 值的处理器本身，因此 id 不会携带密钥。同一条目在每个进程、每个运行器和每次重启后都得到同一个 id；改过的条目是另一条条目，完全相同的第二条得到 `~2`。TypeScript 内核与 Rust 运行器用同一算法计算，由 `hooks/entry-id-conformance.json` 固定。
+
+每次触发都会为该事件的每条已配置条目报告一条记录：
+
+| 阶段 | 含义 | 附加字段 |
+| --- | --- | --- |
+| `unmatched` | 分组不适用于本次触发 | `unmatchedBy`：`matcher`、`toolKinds` 或 `agents` |
+| `skipped` | 处理器无法在此运行 | `skippedBecause`：`unavailable`（该运行器不支持的类型）、`fenced`（个人出站隔离）或 `invalid`；若其策略仍然阻断，则带 `result` |
+| `ran` | 处理器已运行 | `result`（`blocked`、`asked`、`allowed`、`rewrote`、`context`、`failed`、`detached`、`none`）、`failure`、延迟 |
+
+`effect` 表示决定是否在事件运行的地方生效：`applied`；`observed` 表示该运行时无法执行这个决定（例如只接受上下文的事件上的改写，或 Host 只报告的事件上的任何决定）；`none` 表示没有做出决定。它读取的是设置页覆盖卡片所用的同一张能力表。
+
+记录包含条目的来源、策略类别和处理器类型；除经过 PII 门禁的阻断原因或警告外不含任何 Hook 输出，也从不包含条目的 origin 路径。内置 Agent 的记录是 `kind: "hook"`、`phase: "completed"` 的规范事件，`hookId` 即条目 id。Host 运行器（外部 Agent、`/goal` 评审包装、CLI）的记录随决定一并返回。所有记录都作为追踪 span 出现在 **日志 → 追踪** 中，所以无论由哪个运行器执行，“为什么我的 Hook 没触发？”都只有一个答案。UI 提示和日志只是派生诊断。
+
+CLI 的 `/hooks` 面板与其运行器使用同一个解析器读取 Hook：受管、用户、项目（仅限受信任文件夹）、本地和插件范围，以及内置 Hook。它为每条条目列出一行，使用同一个 id，并注明条目来自哪个文件或插件；同时说明该事件上的 Hook 能在 CLI 当前驱动的 Agent 上改变什么（内置 Claude Agent SDK 或 AI SDK 运行时，或所选外部 Agent 在能力表中的那一行）。
 
 ## 外部 Agent
 

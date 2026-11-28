@@ -39,6 +39,10 @@ import {
   rebindConversationToSession,
 } from "@/lib/connectors/session-bindings"
 import { isVerifiedHostOwnerPlatformUser } from "@/lib/db/platform-identities"
+import {
+  migrateSessionContinuityToPrivateDm,
+  type CrossChannelContinuityMigrationResult,
+} from "@/lib/connectors/cross-channel-continuity"
 import { redeemHostOwnerBindCode } from "@/lib/connectors/identity-bind-code"
 import { getCharacter, listCharacters } from "@/lib/db/characters"
 import { resolveTeamByNameOrId } from "@/lib/connectors/team-dispatch"
@@ -95,6 +99,29 @@ const LEGACY_MODE_ALIASES: Readonly<Record<ConnectorMode, ImModePresetId>> = {
 }
 const REASONING_LEVELS: ReadonlySet<string> = new Set(["low", "medium", "high", "xhigh", "max"])
 
+interface CrossChannelSessionSnapshot {
+  capturedAt: number
+  items: Array<{
+    sessionId: string
+    originKind: "desktop" | "im"
+    originLabel: string
+    continuityState?: string
+  }>
+}
+
+const CROSS_CHANNEL_SNAPSHOT_TTL_MS = 15 * 60_000
+const crossChannelSnapshots = new Map<string, CrossChannelSessionSnapshot>()
+
+function crossChannelSnapshotKey(event: NormalizedInboundEvent): string {
+  const actor = event.sender.remoteUserId || event.sender.id || "unknown"
+  return `${event.conversationKey}::${actor}`
+}
+
+/** Clear cached `/sessions all` numbered snapshots — tests only. */
+export function __resetCrossChannelSessionSnapshotsForTesting(): void {
+  crossChannelSnapshots.clear()
+}
+
 export interface ControlCommandDeps {
   cancelAutomations?: (adapterId: string, conversationKey: string, cutoff: number) => Promise<void>
   retainAutomations?: (conversationKey: string) => Promise<void>
@@ -137,6 +164,10 @@ export interface ControlCommandDeps {
   redeemBindCode?: typeof redeemHostOwnerBindCode
   listContinuableSessions?: typeof listCrossChannelContinuableSessions
   rebindCrossChannelSession?: typeof rebindConversationToSession
+  migrateCrossChannelContinuity?: (
+    event: NormalizedInboundEvent,
+    session: ChatSession
+  ) => Promise<CrossChannelContinuityMigrationResult>
 }
 
 async function loadAgentTopicStatus(
@@ -621,6 +652,15 @@ export async function maybeHandleControlCommand(
           return true
         }
         const entries = await listContinuableSessions(10)
+        crossChannelSnapshots.set(crossChannelSnapshotKey(event), {
+          capturedAt: at,
+          items: entries.map((entry) => ({
+            sessionId: entry.session.id,
+            originKind: entry.originKind,
+            originLabel: entry.originLabel,
+            ...(entry.continuityState ? { continuityState: entry.continuityState } : {}),
+          })),
+        })
         const activeId = active?.id
         await reply(
           R.renderCrossChannelSessions(
@@ -782,16 +822,54 @@ export async function maybeHandleControlCommand(
 
       const entries = await listContinuableSessions(20)
       const numericMatch = /^#?(\d+)$/.exec(arg.trim())
-      const matchedEntry = numericMatch
-        ? entries[Number(numericMatch[1]) - 1]
-        : (entries.find((e) => e.session.id === arg || e.session.id.startsWith(arg)) ??
-          entries.find((e) => e.session.title.toLowerCase().includes(arg.toLowerCase())))
+      let matchedEntry: (typeof entries)[number] | undefined
+      if (numericMatch) {
+        const index = Number(numericMatch[1]) - 1
+        const snapKey = crossChannelSnapshotKey(event)
+        const snap = crossChannelSnapshots.get(snapKey)
+        if (snap && at - snap.capturedAt <= CROSS_CHANNEL_SNAPSHOT_TTL_MS) {
+          // Pin `#N` to the exact sessionId shown by `/sessions all` even if
+          // other sessions received activity and reordered the live list (F8).
+          const slot = snap.items[index]
+          if (slot) {
+            matchedEntry = entries.find((e) => e.session.id === slot.sessionId)
+            if (!matchedEntry) {
+              const stored = await getDb()
+                .sessions.get(slot.sessionId)
+                .catch(() => undefined)
+              if (stored && !stored.agentTurnOwner && stored.archivedAt == null) {
+                matchedEntry = {
+                  session: stored,
+                  originKind: slot.originKind,
+                  originLabel: slot.originLabel,
+                  ...(slot.continuityState ? { continuityState: slot.continuityState } : {}),
+                }
+              }
+            }
+          }
+        } else {
+          matchedEntry = entries[index]
+        }
+      } else {
+        matchedEntry =
+          entries.find((e) => e.session.id === arg || e.session.id.startsWith(arg)) ??
+          entries.find((e) => e.session.title.toLowerCase().includes(arg.toLowerCase()))
+      }
       if (!matchedEntry) {
         await replyFixed(R.renderResumeNotFound(arg), "applied")
         return true
       }
 
       const rebound = await rebindCrossChannelSession(event, matchedEntry.session)
+      const migrateContinuity =
+        deps.migrateCrossChannelContinuity ??
+        ((ev: NormalizedInboundEvent, sess: ChatSession) =>
+          migrateSessionContinuityToPrivateDm(ev, sess, { enqueue }))
+      const continuity = await migrateContinuity(event, rebound).catch(() => ({
+        migratedRunIds: [] as string[],
+        retargetedGoalDriverCount: 0,
+        migratedApprovalCount: 0,
+      }))
       await patchOverride(event.conversationKey, { activeSessionId: rebound.id }, rebound.id)
       if (active && active.id !== rebound.id) clearSessionBypass(active.id)
       active = rebound
@@ -803,6 +881,9 @@ export async function maybeHandleControlCommand(
         fields: {
           sessionId: rebound.id,
           originLabel: matchedEntry.originLabel,
+          migratedRunCount: continuity.migratedRunIds.length,
+          retargetedGoalDriverCount: continuity.retargetedGoalDriverCount,
+          migratedApprovalCount: continuity.migratedApprovalCount,
         },
       })
       await reply(

@@ -123,6 +123,8 @@ export interface ImPlanApprovalContext {
    */
   runId: string
   teamId: string
+  /** Optional session owning this run so migrated private DMs receive future plan cards (F8). */
+  sessionId?: string
   objective: string
   adapterId: string
   conversationKey: string
@@ -170,11 +172,38 @@ export function makeImPlanApprovalDelegate(
   const audit = ctx.audit ?? appendAudit
 
   return async (request: PlanApprovalRequest): Promise<ApprovalDecision> => {
+    // If the session was resumed onto another private DM while the team planned,
+    // route the plan approval card to the active private DM binding (F8).
+    let activeAdapterId = ctx.adapterId
+    let activeConversationKey = ctx.conversationKey
+    let activeConversationRef = ctx.conversationRef
+    let activeDeliveryTarget = ctx.deliveryTarget
+    if (ctx.sessionId) {
+      try {
+        const { getDb } = await import("@/lib/db/schema")
+        const liveSession = await getDb().sessions.get(ctx.sessionId)
+        const binding = liveSession?.platformBinding
+        if (
+          binding &&
+          binding.scopeKind === "private" &&
+          binding.conversationKey &&
+          binding.conversationKey !== ctx.conversationKey
+        ) {
+          activeAdapterId = binding.adapterId
+          activeConversationKey = binding.conversationKey
+          activeConversationRef = binding.conversationRef
+          activeDeliveryTarget = binding.deliveryTarget ?? activeDeliveryTarget
+        }
+      } catch {
+        // Keep the initial channel binding when Dexie is unavailable in unit tests.
+      }
+    }
+
     // One registry key per REVISION: a re-plan is a new question, and reusing
     // the key would let a stale press answer the plan that replaced it.
     const requestId = `plan-approval:${ctx.runId}:${request.revision}`
     const bindingId = newIdempotencyKey().slice(0, 8)
-    const surfaceId = `plan_approve:${ctx.conversationKey}:${bindingId}`
+    const surfaceId = `plan_approve:${activeConversationKey}:${bindingId}`
     const surface = buildPlanApprovalSurface({
       bindingId,
       objective: ctx.objective,
@@ -209,10 +238,10 @@ export function makeImPlanApprovalDelegate(
       onExpire: () => {
         expired = true
         void audit({
-          adapterId: ctx.adapterId,
+          adapterId: activeAdapterId,
           kind: "plan_approve.expired",
           at: Date.now(),
-          conversationKey: ctx.conversationKey,
+          conversationKey: activeConversationKey,
           fields: { runId: ctx.runId, revision: request.revision },
         }).catch(() => undefined)
       },
@@ -221,11 +250,11 @@ export function makeImPlanApprovalDelegate(
       await Promise.all(
         buttons.map((button) =>
           recordBinding({
-            adapterId: ctx.adapterId,
+            adapterId: activeAdapterId,
             actionId: button.actionId,
             surfaceId,
             componentId: button.componentId,
-            conversationKey: ctx.conversationKey,
+            conversationKey: activeConversationKey,
             kind: "plan_approve",
             payload: {
               runId: ctx.runId,
@@ -241,16 +270,16 @@ export function makeImPlanApprovalDelegate(
       )
       const approvalJob = await enqueue({
         personalContext: { executionRunId: ctx.runId },
-        adapterId: ctx.adapterId,
-        conversationKey: ctx.conversationKey,
+        adapterId: activeAdapterId,
+        conversationKey: activeConversationKey,
         request: {
-          conversationRef: ctx.conversationRef,
-          ...(ctx.deliveryTarget ? { deliveryTarget: ctx.deliveryTarget } : {}),
+          conversationRef: activeConversationRef,
+          ...(activeDeliveryTarget ? { deliveryTarget: activeDeliveryTarget } : {}),
           segments: [buildA2UISegment(surfaceId, surface)],
           metadata: { idempotencyKey: newIdempotencyKey() },
         },
         source: "ai-run",
-        authorization: { kind: "system-notice", inboundConversationKey: ctx.conversationKey },
+        authorization: { kind: "system-notice", inboundConversationKey: activeConversationKey },
       })
       approvalJobId = approvalJob?.id
     } catch (error) {
@@ -262,10 +291,10 @@ export function makeImPlanApprovalDelegate(
       })
       await pending
       await audit({
-        adapterId: ctx.adapterId,
+        adapterId: activeAdapterId,
         kind: "adapter.error",
         at: Date.now(),
-        conversationKey: ctx.conversationKey,
+        conversationKey: activeConversationKey,
         reason: "plan_approval_card_failed",
         message: error instanceof Error ? error.message : String(error),
         fields: { runId: ctx.runId },
@@ -273,10 +302,10 @@ export function makeImPlanApprovalDelegate(
       return { outcome: "reject", feedback: "plan approval card could not be delivered" }
     }
     await audit({
-      adapterId: ctx.adapterId,
+      adapterId: activeAdapterId,
       kind: "plan_approve.requested",
       at: Date.now(),
-      conversationKey: ctx.conversationKey,
+      conversationKey: activeConversationKey,
       fields: { runId: ctx.runId, teamId: ctx.teamId, revision: request.revision },
     }).catch(() => undefined)
 
@@ -286,9 +315,9 @@ export function makeImPlanApprovalDelegate(
         { executionRunId: ctx.runId },
         "legacy approval run unavailable"
       ),
-      adapterId: ctx.adapterId,
-      conversationKey: ctx.conversationKey,
-      conversationRef: ctx.conversationRef,
+      adapterId: activeAdapterId,
+      conversationKey: activeConversationKey,
+      conversationRef: activeConversationRef,
       surfaceId,
       jobId: approvalJobId,
       state: expired ? "expired" : decision.decision === "allow" ? "approved" : "denied",
