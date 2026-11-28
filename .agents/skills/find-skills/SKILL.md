@@ -3,7 +3,7 @@ name: find-skills
 description: >-
   Discover an existing project, installed, or installable skill for a requested
   capability. Use when the user asks whether a skill exists, wants to extend
-  Codex, or needs a reusable workflow not covered by the current skill set.
+  the agent, or needs a reusable workflow not covered by the current skill set.
 ---
 
 # Find Skills
@@ -17,7 +17,7 @@ Prefer the closest trusted skill and avoid installing duplicate capability.
 2. **Search locally first.** Check the current session's available skills and
    `.agents/skills/`. Read only the candidate descriptions, then the selected
    `SKILL.md`. A project-native skill wins over a generic external equivalent.
-3. **Check installed user skills.** Search the configured Codex skill roots
+3. **Check installed user skills.** Search the configured agent skill roots
    before looking online. Distinguish a missing skill from a missing MCP/app or
    ordinary general-purpose work.
 4. **Search the ecosystem when still missing.** Use a current skills catalog or

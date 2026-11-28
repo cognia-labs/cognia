@@ -1,43 +1,40 @@
 ---
 name: dexie-migration
-description: Add or revise Cognia's Dexie schema safely. Use when a change needs a table, index, schema version, or IndexedDB backfill in lib/db/schema.ts; covers concurrent version claims, upgrade callbacks, consumers, and required tests.
+description: Change Cognia's Dexie (IndexedDB) schema in lib/db/schema.ts safely. Use whenever a change needs a new table, index, dropped table, or schema version bump — covers CURRENT_SCHEMA, concurrent version claims, the data-governance catalog, consumers, and required tests.
 ---
 
-# Dexie Schema Migration
+# Dexie Schema Change
 
-`lib/db/schema.ts` is the single authority. Versions are append-only and
-monotonic; shipped version blocks are immutable.
+`lib/db/schema.ts` declares the whole store set once, as `CURRENT_SCHEMA` at
+`CURRENT_SCHEMA_VERSION`, on top of a frozen `SCHEMA_V240` baseline.
 
 ## Workflow
 
-1. **Read the live schema and tests.** Search every `this.version(` in
-   `lib/db/schema.ts`; the highest registered number is the base. Inspect the
-   nearest migration and its test before designing the next one. Treat docs and
-   remembered version numbers as hints only.
-2. **Claim against the current tree.** Run `rtk git status --short --
-   lib/db/schema.ts lib/db/schema.test.ts` and `rtk git diff --
-   lib/db/schema.ts`. Re-read the highest version immediately before editing;
-   shared-tree work can claim it while you investigate. Use the next unused
-   integer and record the version in the migration test name.
-3. **Append a new `this.version(N)` block.**
-   - New tables/indexes: `.stores({ ... })` listing ONLY changed tables
-     (Dexie merges unchanged ones).
-   - Data backfill / reshaping: chain `.upgrade(async (tx) => { ... })`.
-     Upgrade callbacks must be idempotent-safe and handle records created by
-     every earlier version.
-   - Preserve every shipped block. Correct an old schema with a new version.
-4. **Update `lib/db/schema.test.ts`** in the same change. For an additive
-   schema change, assert the new table/index opens at the claimed version. For
-   an upgrade callback, seed the immediately preceding shape, open the current
-   `CogniaDB`, and assert both transformed and unaffected records.
-5. **Update consumers** (`lib/db/*.ts` table accessors, types) and their
-   co-located tests. Coverage stays ≥90%.
-6. **Verify**: `rtk pnpm test -- lib/db/schema.test.ts`, the changed consumer
-   tests, `rtk pnpm typecheck`, and `rtk pnpm test:coverage` before completion.
+1. **Read the current version** from `CURRENT_SCHEMA_VERSION` in
+   `lib/db/schema.ts`. Docs and memory lag; the constant is the only source.
+2. **Check for concurrent claims.** Other sessions and branches take the next
+   number too. Before claiming, check `git status --short -- lib/db/schema.ts
+   lib/db/schema.test.ts`, `git diff dev -- lib/db/schema.ts`, and any sibling
+   branch you know is in flight; if a collision is plausible, claim N+1 and say
+   why.
+3. **Edit `CURRENT_SCHEMA` and bump `CURRENT_SCHEMA_VERSION`.** An edit without
+   a bump is silently ignored on existing databases. Drop a table by setting
+   it to `null`, never by deleting the key. Add a new table to
+   `CORE_TABLE_NAMES` in `lib/data-governance/table-catalog.ts`, then run
+   `pnpm db:governance:write`.
+4. **Data backfills:** `CLAUDE.md` says local data is not migrated, though
+   `schema.ts` still carries legacy `.upgrade()` steps (v240–v242). Ask the
+   user before adding a new backfill.
+5. **Update `lib/db/schema.test.ts`** in the same change (the version
+   assertion and any shape tests).
+6. **Update consumers** (`lib/db/*.ts` table accessors, types) and their
+   co-located tests.
+7. **Verify**: `pnpm test -- lib/db` and `pnpm typecheck`.
 
 ## Notes
 
 - Table accessor modules live in `lib/db/` (one file per domain). Reuse the
   existing patterns there; don't invent a new access layer.
-- If an ADR records the affected schema contract, update its English and
-  Chinese copies when the implementation changes that contract.
+- If the schema change updates a contract recorded in an ADR, update its
+  English and Chinese copies (and mention the new version number in the ADR's
+  schema column; only update `CLAUDE.md` when asked).

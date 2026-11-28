@@ -1,10 +1,11 @@
 ---
 name: doubt-driven
 description: >-
-  Adversarially review a non-trivial Cognia decision before it hardens. Use for
-  存疑, 质疑, 证伪, 交叉审查, or doubt; especially at static-export boundaries,
-  outbound model/embedding calls, Dexie migrations, runtime wiring, Rust/Tauri
-  concurrency, and irreversible protocol or storage decisions.
+  In-flight adversarial fresh-context review of a non-trivial Cognia decision
+  before it hardens. Use for 存疑, 质疑, 证伪, 交叉审查, doubt, or 让我确认这个决定对不对;
+  especially at static-export boundaries, outbound model/embedding calls, Dexie
+  schema bumps, runtime wiring, Rust/Tauri concurrency, and irreversible
+  protocol or storage decisions.
 ---
 
 # Doubt-Driven (cognia-next)
@@ -37,7 +38,7 @@ A decision is non-trivial when at least one holds. In this repo especially:
   detached `tokio` task that hangs `cargo test`, a tuple return that serializes
   as a JSON array, an unregistered command.
 - **A claim the compiler can't check** — "this is thread-safe", "this stays in
-  sync across the three shells", "this matches the ADR", "coverage still ≥90%".
+  sync across the three shells", "this matches the ADR".
 - **Irreversible blast radius** — data migration, keyring layout, public/wire
   protocol, anything shipped to installed desktop clients.
 
@@ -86,14 +87,16 @@ conclusions validated back.
   - If an evidence ledger exists (`docs/evidence/`, `evidence-driven-dev`):
     the Problem frame, the C (constraint) items, and the claims with their
     "Refuted by" column. Never pass its Decisions or design rationale.
-  - The relevant English/Chinese **ADR** and the current implementation.
+  - The relevant English/Chinese **ADR** (see the Subsystem Map in `CLAUDE.md`)
+    and the current implementation.
   - `output: "export"` holds — no server-only path in bundled code.
   - Every outbound model call passes `hasNoLeakingPii`.
-  - New user-facing strings are i18n-wired in **both** `en` and `zh-CN`.
-  - New source under `components/ hooks/ lib/ stores/ src-tauri/src/` ships a
-    co-located test; coverage ≥90%.
-  - Dexie bumps use the next unused registered version from
-    `lib/db/schema.ts`, re-checked against the live tree.
+  - New user-facing strings are i18n-wired in **both** `en` and `zh-CN` split
+    sources (`i18n/messages/{en,zh-CN}/**`).
+  - New source under `components/ hooks/ lib/ stores/ src-tauri/src/` (see
+    `AGENTS.md` / `CLAUDE.md` test rules) ships a co-located test.
+  - Dexie bumps increment `CURRENT_SCHEMA_VERSION` in `lib/db/schema.ts`
+    (re-checked against the live tree; never `db.verno + 1`).
   - Rust: no `parking_lot` guard across `.await`; no detached task in tests.
 
 ### 3. DOUBT — spawn the fresh-context reviewer
@@ -106,11 +109,11 @@ adversarial fresh-context reviewers; use one when its lens fits, else a
 | ----------------------------------------- | ---------------------------------- |
 | outbound LLM/embed/connector send         | `pii-gate-auditor`                 |
 | new module/command/plugin/initializer     | `wiring-auditor`                   |
-| `src-tauri/` Rust                         | `tauri-rust-reviewer`             |
+| `src-tauri/` or `crates/` Rust            | `tauri-rust-reviewer`             |
 | routes / deps / Node-ish imports          | `static-export-auditor`           |
 | new/changed source needing tests          | `test-gap-auditor`                |
 | `.tsx` / `i18n/messages/*`                | `i18n-reviewer`                   |
-| general correctness / logic / boundaries  | `default` (adversarial)           |
+| general correctness / logic / boundaries  | `general-purpose` / `default` (adversarial) |
 
 Adversarial prompt — **pass ARTIFACT + CONTRACT only, never the CLAIM**
 (your conclusion biases the reviewer toward agreement):
@@ -141,12 +144,13 @@ review, before RECONCILE, ask the user **in Chinese**:
   in code will truncate or execute). Run **read-only** so a prompt-injection
   payload in the artifact can't touch the workspace:
   ```bash
-  rtk codex exec --sandbox read-only -C . - < "$doubt_prompt"
-  rtk gemini --approval-mode plan -p "" < "$doubt_prompt" # verify flags first
+  codex exec --sandbox read-only -C . - < "$doubt_prompt"
+  gemini --approval-mode plan -p "" < "$doubt_prompt" # verify flags first
   ```
-  Create `$doubt_prompt` with `rtk mktemp -t cognia-doubt.XXXXXX` and remove it
-  after the review. Each invocation is its own authorization; re-confirm every
-  time.
+  Create `$doubt_prompt` with `mktemp -t cognia-doubt.XXXXXX` and remove it
+  after the review. Note: RTK's hook rewrites dev commands but not these
+  external CLIs — run them directly. Each invocation is its own authorization;
+  re-confirm every time.
 - If it's missing/fails: say so, offer manual/skip — never silently fall back.
 - If they skip: acknowledge ("单模型结果，继续") and proceed.
 - **Non-interactive** (CI, `/loop`, autonomous): skip and announce

@@ -46,9 +46,19 @@ TS bridge `lib/ai/agent/external/agent-hooks.ts`, and for the **goal judge** and
 | `PreCompact` | CLI `App` `compact` effect | just before the context window is trimmed |
 | `CwdChanged` | CLI `App` `addDir` effect | after `/add-dir` changes the agent's readable roots |
 
+## Worktree lifecycle — firing on the Host (ADR-0111 decision 9, ADR-0040 F33)
+
+| Event | Source | Payload |
+|---|---|---|
+| `WorktreeCreate` | managed Registry (`crates/cognia-task-workspace/src/lifecycle.rs`, sink installed in `crates/cognia-task-workspace-host/src/host_surface.rs`) after a worktree is locked and Active; the Host's manual `git_worktree_add` (same file), which the source-control panel and paired clients reach through `lib/git/commands.ts:gitWorktreeAdd` | `worktree_path`, `workspace_root`, `workspace_id` (null for a manual one), `branch`, `base` (a `WorkspaceBaseSpec`), `owner_type` (`session`/`team`/`user`/…), `owner_ref`, `source` (`managed-registry` / `worktree-panel` / `git-command`) |
+| `WorktreeRemove` | Registry discard/prune; the Host's manual `git_worktree_remove` (`gitWorktreeRemove`) | same, plus `reason` (`discard`, `prune`, `cleanup`, `user`, `remove`) and, for a manual removal, `force` |
+
+Both are session-scoped observational events (`block` ignored). `session_id`
+is the owning chat session for session-owned worktrees and empty for
+user-driven ones. Never fired for materialized shadows of non-Git roots.
+
 ## Still dormant (no trigger source — do NOT wire a hook here)
 
-`WorktreeCreate`, `WorktreeRemove` (no worktree command in the CLI yet),
 `FileChanged`, `Elicitation`, `ElicitationResult`, `UserPromptExpansion`,
 `TeammateIdle`. These round-trip through settings but never fire; the settings
 UI badges them "no trigger source yet". Add a source before relying on them.
@@ -59,7 +69,7 @@ UI badges them "no trigger source yet". Add a source before relying on them.
 - **Tool events** (`PreToolUse`, `PostToolUse*`, `PermissionRequest/Denied`):
   `tool_name`, `tool_input` (and `tool_response` / `is_error` on results).
 - **`UserPromptSubmit`:** `prompt`; goal/team firer also threads `phase`,
-  `goalId` / `teamId`, and (goal/loop turns) `tokensUsed`.
+  `goalId` / `teamId`.
 - **Context-injecting events** (`SessionStart`, `InstructionsLoaded`): emit
   `{"hookSpecificOutput":{"hookEventName":"<event>","additionalContext":"…"}}`.
 
@@ -68,6 +78,4 @@ UI badges them "no trigger source yet". Add a source before relying on them.
 See the mirrored catalogs in `lib/ai/agent/execution/hooks/builtin-hooks.ts` and
 `crates/cognia-hooks/src/builtin.rs`, plus `hooks/builtin/`:
 
-- `auto-context-loader.mjs` — injects `.cognia/agent-context.md` (SessionStart + UserPromptSubmit; default ON).
-- `cost-quota-guard.mjs` — denies a turn over the session token budget (UserPromptSubmit; default OFF).
 - `pii-safety-guard.mjs` — blocks obvious PII/credentials (UserPromptSubmit + PreToolUse; default OFF).

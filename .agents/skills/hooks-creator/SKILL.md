@@ -25,7 +25,7 @@ contracts, runtimes, and audiences.
 | Author as | A self-contained `*.mjs` script + mirrored TS/Rust registry entries (or a user `settings.json` entry) | A `@hook("event")` handler in a plugin's TS/Python entry |
 | Can block? | Yes — `PreToolUse` / `UserPromptSubmit` (non-zero exit / `permissionDecision: deny`) | Depends on the hook (pipeline hooks transform; observers don't) |
 | Runs in | Desktop (Rust) + CLI (Node). Web/mobile: command hooks no-op | Anywhere the plugin is loaded |
-| Best for | Repo/policy guards, context loaders, budget gates shipped with the product | Plugin-specific reactions to app events |
+| Best for | Repo/policy guards shipped with the product | Plugin-specific reactions to app events |
 
 **Decision rule:** if the user wants behavior that ships *with cognia* and gates
 or augments *any* agent turn (deny a tool, inject context, enforce a budget),
@@ -55,7 +55,7 @@ The contract, identical across the Rust and CLI runners:
 - **Input:** one JSON object on **stdin**. Read it with
   `JSON.parse(readFileSync(0, "utf8"))`. Useful fields: `hook_event_name`,
   `cwd`, `session_id`, and for tool events `tool_name` + `tool_input`; the
-  runtime also threads event-specific fields (e.g. `prompt`, `tokensUsed`).
+  runtime also threads event-specific fields (e.g. `prompt`).
 - **To allow:** `process.exit(0)` (optionally with no output).
 - **To block** (only meaningful on `PreToolUse` / `UserPromptSubmit`): write the
   human reason to **stderr** and `process.exit(2)`. Both runtimes treat exit 2
@@ -69,10 +69,13 @@ The contract, identical across the Rust and CLI runners:
   `{"hookSpecificOutput":{"hookEventName":"<event>","additionalContext":"…"}}`
   to stdout and exit 0.
 
-**Fail open.** A misconfigured or absent dependency must never lock the user out
-of their own agent — soft-allow (exit 0) on any ambiguity. See
-`cost-quota-guard.mjs`: an unparseable budget exits 0, not 2. Cap any injected
-context so a runaway file can't blow the prompt budget.
+**Fail closed when you guard.** A built-in that can block is protective, so it
+fails closed (ADR-0040, 2026-11-24 amendment): whenever it cannot finish its
+check — a timeout, a check that cannot start, an invalid rule, an unreadable
+rules source or payload — it blocks (exit 2) with a reason that says which way
+it failed. Only "nothing is configured" allows. See `command-auth-gate.mjs`.
+A built-in never loads repository text into the prompt: project instructions
+reach the agent through `AGENTS.md` / `CLAUDE.md` / `.cognia/instructions/`.
 
 ### 2. Register it in both shell catalogs
 
@@ -92,13 +95,12 @@ Add the TypeScript entry in this shape:
   matcher: "Edit|Write",     // optional, tool-scoped events only
   script: "my-guard.mjs",    // filename in hooks/builtin/
   description: "One-line: what it does.",
-  defaultEnabled: false,     // guards default OFF; harmless context loaders ON
+  defaultEnabled: false,     // every built-in is an opt-in guard
 }
 ```
 
-`defaultEnabled`: a hook that can **block** should default `false` (opt-in) so a
-fresh install never unexpectedly denies a turn; a purely additive hook (only
-adds context when a file exists) may default `true`. The registry resolves each
+`defaultEnabled`: every built-in is a guard and defaults `false` (opt-in) so a
+fresh install never unexpectedly denies a turn. The registry resolves each
 id through `builtinHookOverrides` (id → enabled), so users keep final control.
 
 ### 3. Verify the existing merge seams
@@ -111,7 +113,7 @@ id through `builtinHookOverrides` (id → enabled), so users keep final control.
 - **Override field:** `builtinHookOverrides` exists in the CLI config schema and
   the desktop settings; the Settings → Hooks "Built-in hooks" list toggles it.
 
-### 4. Test it (required — coverage gate ≥90%)
+### 4. Test it (required — co-located tests)
 
 - Add spawn-smoke cases to `lib/ai/agent/execution/hooks/builtin-hooks.test.ts`: run the
   script with `execFileSync(process.execPath, [scriptPath], { input })` and
@@ -121,7 +123,7 @@ id through `builtinHookOverrides` (id → enabled), so users keep final control.
 - Extend the Rust tests in `crates/cognia-hooks/src/builtin.rs` so catalog parity,
   defaults, overrides, and command construction stay covered.
 - Run `rtk pnpm test -- lib/ai/agent/execution/hooks/builtin-hooks.test.ts` and
-  `rtk cargo test --manifest-path src-tauri/Cargo.toml hooks::builtin`.
+  `rtk cargo test -p cognia-hooks builtin`.
 
 ---
 
@@ -130,7 +132,7 @@ id through `builtinHookOverrides` (id → enabled), so users keep final control.
 When the hook belongs to a plugin reacting to an app/agent event.
 
 - **TypeScript:** register handlers in the plugin's entry; the author-facing
-  types live in `plugin-sdk/typescript/src/hooks/index.ts` (`PluginHooks`,
+  types live in `packages/plugin-sdk/src/hooks/index.ts` (`PluginHooks`,
   `PreToolUseResult`, `PromptSubmitContext`, …). Dispatch happens in
   `lib/plugin/messaging/hooks-system.ts`.
 - **Python:** decorate with `@hook("onMessageSend")` etc. from
@@ -151,15 +153,16 @@ and isolated — a throwing handler is recorded, not allowed to break the run.
 If you're adding lifecycle hooks around an autonomous LLM call that runs
 *outside* the main agent stream (a judge, a planner, an eval), don't hand-roll
 event firing — reuse the firer seam:
-`lib/Codex/hooks/lifecycle-firer.ts` (`firePreCallHooks` / `firePostCallHooks`,
+`lib/ai/agent/execution/hooks/lifecycle-firer.ts` (`firePreCallHooks` / `firePostCallHooks`,
 `defaultLifecycleFirer`). See how `lib/goal/judge.ts` and
-`lib/ai/agent/agent-team-runtime-deps.ts` bracket their calls. The CLI backs the
+`lib/squads/agent-team-runtime-deps.ts` bracket their calls. The CLI backs the
 same interface with `cli/src/tui/runtime/lifecycle-firer.ts`.
 
 ## Before you call it done
 
 - The event you chose actually fires (catalog) — a hook on a dormant event is dead code.
-- Co-located tests cover allow / block / inject; `rtk pnpm test:coverage` stays ≥90%.
-- Any new user-facing string (settings label, toast) has en + zh keys;
-  `rtk pnpm lint:i18n` passes.
+- Co-located tests cover allow / block / inject.
+- Any new user-facing string (settings label, toast) has en + zh keys in the
+  split sources under `i18n/messages/{en,zh-CN}/**`; `pnpm i18n:build` and
+  `pnpm lint:i18n` pass.
 - Run the `preflight` skill — the `wiring-auditor` confirms the hook is reachable, not built-but-dormant.

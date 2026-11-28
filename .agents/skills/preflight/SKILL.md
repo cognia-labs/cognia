@@ -31,11 +31,11 @@ the file list. Skip an auditor only when its trigger set is empty:
 
 | Auditor (subagent_type)  | Run when the diff touches…                                  |
 | ------------------------ | ----------------------------------------------------------- |
-| `test-gap-auditor`       | anything under `components/ hooks/ lib/ stores/ src-tauri/` |
-| `i18n-reviewer`          | any `.tsx` or `i18n/messages/*.json`                        |
+| `test-gap-auditor`       | anything under `components/ hooks/ lib/ stores/ src-tauri/` (see `AGENTS.md` / `CLAUDE.md` test rules) |
+| `i18n-reviewer`          | any `.tsx` or anything under `i18n/messages/`               |
 | `static-export-auditor`  | `app/`, `next.config.ts`, `package.json` deps, or new Node-ish imports in bundled code |
-| `tauri-rust-reviewer`    | anything under `src-tauri/`                                  |
-| `pii-gate-auditor`       | `lib/Codex/ lib/ai/ lib/connectors/ lib/twin/ lib/memory/ lib/vector/ sidecar/` or any new outbound call |
+| `tauri-rust-reviewer`    | anything under `src-tauri/` or `crates/`                    |
+| `pii-gate-auditor`       | `lib/claude/ lib/ai/ lib/connectors/ lib/twin/ lib/memory/ lib/vector/ sidecar/` or any new outbound call |
 | `wiring-auditor`         | any NEW module/component/command/plugin/initializer/setting — verifies it is reachable at runtime |
 
 When unsure whether an auditor applies, run it — a clean "no findings" is
@@ -65,13 +65,14 @@ risks; don't drop them.
 Audits don't replace the real gates. Finish with:
 
 ```bash
-rtk pnpm typecheck
-rtk pnpm lint
-rtk pnpm lint:i18n
-rtk pnpm i18n:sort:check
-rtk pnpm test -- <changed-test-files>
-rtk pnpm test:coverage
-rtk cargo test --manifest-path src-tauri/Cargo.toml # when src-tauri changed
+pnpm typecheck
+pnpm lint
+pnpm lint:i18n
+pnpm i18n:sort:check
+pnpm test -- <changed-test-files>        # narrow first
+pnpm audit:colocated-tests
+cargo test --manifest-path src-tauri/Cargo.toml # when src-tauri/ or crates/ changed
 ```
 
+Coverage is opt-in: run `pnpm test:coverage` only when explicitly requested.
 Report gate output verbatim — no "should pass".

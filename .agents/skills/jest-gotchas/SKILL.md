@@ -47,23 +47,27 @@ Use the narrowest applicable pattern, then prove it with the changed test file.
 
 ## ESLint rules that block common test/impl patterns
 
-7. **React compiler lint** — outside vendored `components/ui/` and
-   `components/ai-elements/`, prefer render-derived state, inject clocks, write
-   refs in effects/handlers, and hoist nested components. The vendored paths
-   have explicit relaxations in `eslint.config.mjs`; application code does not.
+7. **React compiler lint (`set-state-in-effect`, `no-Date.now`, ref-write,
+   inner-component-in-render)** — synchronous `setState` inside `useEffect` is
+   blocked by the local ESLint config (and runs in `lint-staged` on commit).
+   Outside vendored `components/ui/` and `components/ai-elements/` (which have
+   explicit relaxations in `eslint.config.mjs`), prefer render-derived state,
+   inject clocks, write refs in effects/handlers, and hoist nested components.
 
 ## Runner traps
 
-8. **`pnpm test -- --coverage` treats flags as test-name patterns** (runs
-   nothing useful). Coverage is `pnpm test:coverage` only.
-9. **Single file**: `rtk pnpm test -- path/to/file.test.ts`. Narrow first; the
-    full suite is the final gate.
+8. **Coverage is opt-in (`pnpm test:coverage` only).** Run `pnpm test:coverage`
+   only when the user explicitly requests a coverage check. Note that
+   `pnpm test -- --coverage` treats flags as test-name patterns and runs nothing
+   useful.
+9. **Single file**: `pnpm test -- path/to/file.test.ts`. Narrow first; the full
+   suite is the final gate.
 10. **Stale background tsc** — a long-running `tsc --watch`/background check
-    can report errors from a previous tree state; re-run `rtk pnpm typecheck`
+    can report errors from a previous tree state; re-run `pnpm typecheck` fresh
     before trusting failures you didn't cause.
 11. **ESM dependency parse errors** — add only the failing package to the
     pnpm-aware negative lookahead in `jest.config.ts#transformIgnorePatterns`;
     copy the existing scoped-package forms instead of replacing the pattern.
-12. **Coverage exemptions** — exclude a genuinely type-only barrel beside the
-    existing `collectCoverageFrom` exceptions in `jest.config.ts`; runtime
-    constants or guards still require tests.
+12. **Coverage exemptions** — pure type-only barrels go in the
+    `collectCoverageFrom` exclusion list in `jest.config.ts` (V8 reports 0% for
+    them); runtime constants or guards still require tests.

@@ -40,8 +40,8 @@ installed versions before every change; use `node_modules/ai/docs/` and
 6. **Test at the seam.** Inject or mock `generateText`/`streamText`, the model,
    clock, and transport. Cover provider failure, abort/cancellation, empty
    output, usage accounting, and the successful path relevant to the feature.
-7. **Verify.** Run focused tests, `rtk pnpm typecheck`, `rtk pnpm lint`, and
-   `rtk pnpm test:coverage` before completion.
+7. **Verify.** Run focused tests, `pnpm typecheck`, and `pnpm lint`; run
+   `pnpm test:coverage` only when a coverage check is explicitly requested.
 
 ## API-specific guidance
 

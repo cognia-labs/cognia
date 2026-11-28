@@ -29,11 +29,13 @@ left gaps in node-config-registry).
    `executor-coverage.test.ts` — it fails on any kind without an executor.
 5. **Inspector config** — add the form/schema mapping under
    `components/workflow/editor/inspector/` and the explicit entry in
-   `node-config-registry.tsx`. Verify with its co-located test; every new kind
-   must resolve deliberately, including kinds that use the generic form.
-6. **i18n** — node label/description keys in BOTH
-   `i18n/messages/en.json` and `zh-CN.json` (catalog i18n was a whole audit
-   theme once). `lib/workflow/i18n/` holds the wiring.
+   `node-config-registry.tsx`. Verify with `node-config-registry.test.tsx`
+   (known to have pre-existing `pattern.*` gaps — don't add to them); every new
+   kind must resolve deliberately, including kinds that use the generic form.
+6. **i18n** — node label/description keys in the split sources for BOTH
+   locales (`i18n/messages/{en,zh-CN}/**`), then run `pnpm i18n:build`; the
+   aggregate `en.json` / `zh-CN.json` are generated. `lib/workflow/i18n/`
+   holds the wiring.
 7. **Tests** — co-located executor test (happy path + error path + param
    validation). If the node calls Tauri/sidecar, mock at the transport
    seam, not the executor.
@@ -41,13 +43,18 @@ left gaps in node-config-registry).
 ## Triggers (extra steps on top)
 
 Trigger-type nodes additionally register their source in
-`lib/workflow/triggers/registry.ts` and must wire the matching runtime
-subscription/bridge. Extend the registry parity test and exercise one real
-dispatch path so a catalog-only trigger cannot ship dormant.
+`lib/workflow/triggers/registry.ts`, must wire the matching runtime
+subscription/bridge, and must survive the trigger-normalizer — it DROPS fields
+not in its allowlist, so new trigger config fields must be added to the
+normalizer too (this silently ate fields before). Extend the registry parity
+test and exercise one real dispatch path so a catalog-only trigger cannot ship
+dormant.
 
 ## Known traps
 
-- Expression access uses `$node['id']`; follow the current expression tests.
+- `.out` wrapper: expression access is `$node['id']` direct — there is a
+  latent `.out`-wrapper inconsistency; follow what existing nodes do, don't
+  "fix" it in passing.
 - `honorPinData` is opt-in for editor execution; production-style runs leave
   it false.
 - `runSingleNode` uses `seedOutputs`/`restrictToStepIds` — reuse it for
