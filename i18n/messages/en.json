@@ -4907,6 +4907,120 @@
       "resolved": "Resolved"
     }
   },
+  "artifactApp": {
+    "agentDeletion": {
+      "description": "The agent wants to delete the artifact that “{name}” runs. Deleting it uninstalls the app and deletes the data it saved.",
+      "keep": "Keep the app",
+      "title": "Delete an installed app's artifact?",
+      "uninstall": "Uninstall and delete"
+    },
+    "errors": {
+      "already_installed": "This artifact is already installed as an app.",
+      "busy": "The app changed in the meantime. Try again.",
+      "empty": "The artifact is empty.",
+      "entry_failed": "The app entry couldn't be created. Try again, or repair it in Settings → Artifact Apps.",
+      "fallback_missing": "The earlier version is no longer stored.",
+      "invalid_file": "That isn't an Artifact App data file.",
+      "invalid_name": "Give the app a name.",
+      "no_fallback": "There is no earlier version to go back to.",
+      "not_installed": "That app is no longer installed.",
+      "not_standalone": "Apps can be installed only on this computer, not on a connected Host.",
+      "other_app": "That file belongs to another app.",
+      "quota_exceeded": "That data is larger than an app may store.",
+      "source_changed": "The artifact changed while you were confirming. Review it and try again.",
+      "source_missing": "The artifact no longer exists.",
+      "too_large": "The artifact is too large to install.",
+      "unknown": "Something went wrong. Try again.",
+      "unsupported_kind": "Only HTML and React artifacts can be installed."
+    },
+    "install": {
+      "cancel": "Cancel",
+      "colorLabel": "Colour {color}",
+      "confirm": "Install",
+      "description": "The app gets its own icon and window and keeps its data on this computer. It runs the version you install now; later changes reach it only when you publish them.",
+      "glyphLabel": "Letter or emoji",
+      "iconLabel": "Icon",
+      "installing": "Installing…",
+      "nameLabel": "Name",
+      "success": "“{name}” is installed.",
+      "title": "Install as an Artifact App",
+      "upload": "Upload image…",
+      "uploadFailed": "That image couldn't be read.",
+      "uploadTooLarge": "That image is larger than 2 MB.",
+      "useTile": "Use a tile"
+    },
+    "menu": {
+      "disabled": "Disabled until republished",
+      "finishInstall": "Finish installing",
+      "finishUninstall": "Finish uninstalling",
+      "install": "Install as app…",
+      "installedAs": "Installed as “{name}”",
+      "manage": "Manage Artifact Apps…",
+      "publish": "Publish changes to the app…",
+      "trigger": "App",
+      "triggerLabel": "Artifact App actions"
+    },
+    "publish": {
+      "cancel": "Cancel",
+      "confirm": "Publish",
+      "description": "Publishing switches the app to the artifact as it is now. A window that is already open keeps its version until it is reopened.",
+      "hideTrial": "Hide the trial",
+      "published": "The app runs version {version}",
+      "publishing": "Publishing…",
+      "source": "The artifact is at version {version}",
+      "success": "Published. “{name}” runs the new version next time it opens.",
+      "title": "Publish to “{name}”",
+      "trial": "Try it with a copy of the app's data",
+      "trialHint": "Anything the trial saves is thrown away.",
+      "upToDate": "The app already runs this version."
+    },
+    "section": {
+      "actions": "Actions for {name}",
+      "cancel": "Cancel",
+      "description": "HTML and React artifacts you installed on this computer. Each runs the version you published and keeps its own data.",
+      "emptyDescription": "Open an HTML or React artifact and choose App → Install as app.",
+      "emptyTitle": "No Artifact Apps yet",
+      "exportData": "Export data…",
+      "exportDone": "Data exported.",
+      "finishInstall": "Finish installing",
+      "finishUninstall": "Finish uninstalling",
+      "importConfirm": "Replace data",
+      "importData": "Import data…",
+      "importDescription": "{count, plural, one {The file holds # saved key. It replaces everything the app has saved; an open window is closed first.} other {The file holds # saved keys. They replace everything the app has saved; an open window is closed first.}}",
+      "importDone": "Data imported.",
+      "importTitle": "Replace “{name}”'s data?",
+      "publish": "Publish changes…",
+      "publishedVersion": "Runs version {version}",
+      "repair": "Repair the app entry",
+      "repairDone": "The app entry was recreated.",
+      "rollbackCode": "Roll back the code",
+      "rollbackCodeAndData": "Roll back the code and data",
+      "rollbackDone": "Rolled back. The app runs the earlier version next time it opens.",
+      "sourceAhead": "The artifact has unpublished changes",
+      "sourceMissing": "The artifact is no longer available",
+      "state": {
+        "disabled": "Disabled",
+        "installed": "Installed",
+        "installing": "Installing",
+        "removing": "Uninstalling"
+      },
+      "title": "Artifact Apps",
+      "unavailable": {
+        "build": "This build doesn't offer Artifact Apps. Apps installed earlier stay listed here and can be exported or uninstalled.",
+        "platform": "Artifact Apps run only in the Cognia desktop app.",
+        "platform-pending": "Artifact Apps aren't available on this operating system yet."
+      },
+      "uninstall": "Uninstall…",
+      "uninstallConfirm": "Uninstall",
+      "uninstallDescription": "This removes the app's entry and deletes the data it saved. The artifact itself stays in its conversation.",
+      "uninstallDone": "“{name}” was uninstalled.",
+      "uninstallTitle": "Uninstall “{name}”?"
+    },
+    "settingsSection": {
+      "description": "Artifacts installed on this computer, each with its own icon and window",
+      "label": "Artifact Apps"
+    }
+  },
   "artifactCreateButton": {
     "asChart": "As Chart",
     "asCode": "As Code",
@@ -5059,6 +5173,12 @@
     "filterByType": "Filter by type",
     "fullscreen": "Fullscreen",
     "generating": "Generating…",
+    "installedApps": {
+      "body": "{count, plural, one {The app's entry and its saved data are removed.} other {The apps' entries and their saved data are removed.}}",
+      "inline": "{count, plural, one {Deleting the data also uninstalls the Artifact App {names} and its saved data.} other {Deleting the data also uninstalls # Artifact Apps ({names}) and their saved data.}}",
+      "title": "{count, plural, one {This also uninstalls an Artifact App} other {This also uninstalls # Artifact Apps}}",
+      "uninstallFailed": "{count, plural, one {Couldn't uninstall {names}, so it and its artifact were kept. Try again in Settings → Artifact Apps.} other {Couldn't uninstall # apps ({names}), so they and their artifacts were kept. Try again in Settings → Artifact Apps.}}"
+    },
     "manualSave": "Manual save v{version}",
     "mermaidTypes": {
       "classDiagram": "Class Diagram",
@@ -5091,6 +5211,7 @@
       "acceptedCount": "{accepted}/{total} accepted",
       "addToChat": "Add to chat",
       "applyAccepted": "Apply accepted",
+      "applyAndPublish": "Apply and publish to the app",
       "commentOnSelection": "Comment on selection",
       "discard": "Discard",
       "editTargetBadge": "Edit target",
@@ -5106,6 +5227,7 @@
       "previewToolbarAria": "Referenced content controls",
       "promoteSelectionAria": "Make {title} the edit target",
       "proposed": "Proposed",
+      "publishedToApp": "Applied and published. The app runs the new version next time it opens.",
       "reDiff": "Re-diff against current",
       "reDiffAlreadyApplied": "The current text already includes this proposal.",
       "reDiffConflicted": "Every change in this proposal overlaps your edits. Discard it, or ask for a new revision.",
@@ -9828,12 +9950,16 @@
     },
     "hookNotice": {
       "outcome": {
+        "blockNotDelivered": "deny not delivered",
         "blocked": "blocked",
         "context": "context injected",
+        "observed": "observed only",
         "warning": "warning"
       },
       "section": {
         "context": "Injected context",
+        "notDelivered": "The deny could not be delivered to the agent, so the turn was stopped instead.",
+        "observed": "This agent only reports this event to hooks, so the block or context was not applied.",
         "reason": "Reason"
       },
       "toggle": "Toggle hook details"
@@ -11523,7 +11649,7 @@
       },
       "description": "This project ships configuration that can run commands on your machine. Trust it only if you wrote it or recognise the source.",
       "dontRun": "Don't run",
-      "revokeHint": "You can revoke this trust later from Settings → Hooks.",
+      "revokeHint": "You can revoke this trust later from Settings → Workspace Trust. The CLI and every agent on this Host follow the same trust.",
       "saving": "Saving…",
       "title": "Trust this workspace?",
       "trust": "Trust workspace",
@@ -12940,18 +13066,37 @@
     "data": {
       "agents": "Agent selector: {value}",
       "busy": "Finish or stop the current response before changing or reloading hooks.",
-      "configured": "Configuration inventory, not execution history. Reload after editing; changes apply to a fresh agent context on the next message.",
       "editFailed": "Could not finish editing {path}. Check your /editor configuration.",
       "edited": "Editor closed: {path}. Press Ctrl+R to validate and reload hooks.",
+      "effects": {
+        "ask": "Ask",
+        "deny": "Block",
+        "inject": "Add context",
+        "none": "No effect",
+        "observe": "Observe only",
+        "rewrite": "Rewrite"
+      },
       "empty": "No user hooks configured. Edit a source file to add hooks.",
+      "entry": "Entry id: {id}",
       "event": "Event: {event}",
-      "external": "Configuration inventory. External agents do not receive Cognia SDK lifecycle hooks. Local CLI events can still run command hooks; the external agent may also have its own hook configuration.",
       "invalid": "Ignored invalid source {path}: {error}",
       "invalidObject": "Expected a JSON object.",
+      "inventory": "What this CLI runs for {agent}: every managed, user, project, local, plugin and built-in hook, as the runner reads them. This is configuration, not execution history; each fire's per-entry records are in the trace. Reload after editing; changes apply to a fresh agent context on the next message.",
       "matcher": "Matcher: {value}",
-      "otherProvider": "Configured hooks only. The current non-Anthropic built-in provider does not run the SDK lifecycle-hook pipeline.",
+      "reach": "On {agent}: {effects}",
+      "reasons": {
+        "approvalRequestsOnly": "Only the calls the agent asks about wait for the hook.",
+        "noApprovalChannel": "No tool call reaches Cognia before it runs.",
+        "noSeam": "This agent has no point where the event happens.",
+        "noToolEvents": "This agent reports no tool calls.",
+        "observeOnly": "Cognia learns of it afterwards, so a decision changes nothing."
+      },
       "reloadFailed": "Could not reload hooks: {error}",
       "reloaded": "Hooks reloaded. The next message starts a fresh agent context; the visible transcript remains.",
+      "runtimes": {
+        "ai-sdk": "Built-in agent (AI SDK)",
+        "claude-agent-sdk": "Built-in agent (Claude Agent SDK)"
+      },
       "saveFailed": "Could not save hook configuration. The setting was not changed.",
       "script": "Bundled script: {path}",
       "source": "Source: {path}",
@@ -12966,8 +13111,11 @@
       "search": "Search name, event, source or command",
       "sources": {
         "builtin": "Built-in",
-        "claude": "Claude settings",
-        "cognia": "Cognia"
+        "local": "Local",
+        "managed": "Managed",
+        "plugin": "Plugin",
+        "project": "Project",
+        "user": "User"
       },
       "title": "Configured hooks ({count})"
     }
@@ -13109,17 +13257,8 @@
         "description": "Syntax-highlight inline tool/file output (Bash / PS / file reads).",
         "label": "Syntax-highlight output"
       },
-      "hook:auto-context-loader": {
-        "description": "Inject .cognia/agent-context.md as standing context at session start."
-      },
-      "hook:auto-context-loader-prompt": {
-        "description": "Inject .cognia/agent-context.md as standing context on every prompt."
-      },
       "hook:command-auth-gate": {
         "description": "Deny a shell command when its rule's `ensure` credential check fails — rules come from .cognia/command-auth.json / COGNIA_COMMAND_AUTH_RULES."
-      },
-      "hook:cost-quota-guard": {
-        "description": "Deny a turn once the session token budget is exceeded."
       },
       "hook:pii-safety-guard": {
         "description": "Block a prompt that carries obvious PII / credentials."
@@ -13446,6 +13585,91 @@
     "attachToChat": "Attach to chat",
     "attachUnavailable": "The composer is unavailable or this authorization expired. Open the conversation and try again.",
     "chooseAccount": "Choose the account to read with",
+    "comments": {
+      "anchorBanner": {
+        "backToComments": "Back to comments",
+        "dismiss": "Clear highlight",
+        "label": "Selected comment anchor",
+        "matchedAtLine": "Matched near line {line}",
+        "notFound": "Could not locate the exact quote in this snapshot. Refresh the snapshot or open the original document."
+      },
+      "anchorKind": {
+        "block": "Block anchor",
+        "cell-range": "Cell range",
+        "embedded": "Embedded resource",
+        "text-range": "Text range",
+        "whole": "Whole document"
+      },
+      "anchorPrecision": {
+        "embedded-parent": "Embedded parent",
+        "exact": "Exact anchor",
+        "quote-only": "Quote only",
+        "whole": "Document-level"
+      },
+      "anchorState": {
+        "active": "Anchored",
+        "deleted": "Anchor deleted",
+        "stale": "Anchor stale"
+      },
+      "empty": "No comments match this filter.",
+      "filters": {
+        "all": "All",
+        "label": "Comment filter",
+        "open": "Open",
+        "resolved": "Resolved"
+      },
+      "locateInSnapshot": "Locate in snapshot",
+      "newComment": {
+        "anchorPlaceholder": "Optional anchor block ID",
+        "placeholder": "Write a new comment…",
+        "submit": "Post comment"
+      },
+      "openOriginal": "Open original",
+      "receipt": {
+        "bodyStatus": "Body: {status}",
+        "commentStatus": "Comment: {status}",
+        "dismiss": "Dismiss",
+        "partialSuccess": "Partial success: document edit applied, but the comment update did not save.",
+        "stateCode": "API state: {state}",
+        "statuses": {
+          "applied": "Applied",
+          "failed": "Failed",
+          "not-requested": "Not requested"
+        }
+      },
+      "reopen": "Reopen",
+      "replyAction": {
+        "reopen": "Reopened",
+        "resolve": "Resolved"
+      },
+      "replyDisabledResolved": "Resolved comments must be reopened before replying.",
+      "replyDisabledWhole": "Whole-document comments on this platform do not accept replies.",
+      "replyPlaceholder": "Write a reply…",
+      "replySubmit": "Reply",
+      "resolve": "Resolve",
+      "revision": "Revision {revision}",
+      "states": {
+        "error": "Comments could not be loaded.",
+        "idle": "Choose Refresh to load comments.",
+        "loading": "Loading comments…",
+        "ready": "{count} comment threads",
+        "refreshing": "Refreshing comments…",
+        "unsupported": "This provider does not support cloud comments."
+      },
+      "status": {
+        "open": "Open",
+        "resolved": "Resolved"
+      },
+      "suggestEdit": {
+        "comment": "Optional comment for this suggestion…",
+        "endIndex": "End index (optional)",
+        "insertText": "Suggested text…",
+        "startIndex": "Start index",
+        "submit": "Send suggestion",
+        "toggle": "Suggest edit"
+      },
+      "writeScopeMissing": "This account only has read access for comments. Reauthorize in Settings to post, reply, resolve, or suggest edits."
+    },
     "copyFailed": "Could not copy the link.",
     "copyLink": "Copy link",
     "errors": {
@@ -13554,6 +13778,7 @@
     "title": "Cloud document",
     "truncated": "This snapshot was truncated.",
     "views": {
+      "comments": "Comments",
       "label": "Document view",
       "live": "Live original",
       "snapshot": "Content snapshot"
@@ -17265,6 +17490,10 @@
         "hint": "The request was malformed — check the parameters and model name.",
         "label": "Invalid request"
       },
+      "managedHookUnenforceable": {
+        "hint": "This machine's managed settings set a hook guard this agent cannot enforce, so it was not started. Use an agent that can enforce it, or ask your administrator.",
+        "label": "Managed hook can't be enforced"
+      },
       "managedPolicyRefused": {
         "hint": "The managed policy disallows this sandbox or approval mode. Choose an allowed mode or contact your administrator.",
         "label": "Managed policy refused"
@@ -17620,6 +17849,7 @@
     },
     "recoveryHint": {
       "adjustPermissionMode": "Adjust the agent's permission mode, or approve the action it asked for.",
+      "askAdministratorAboutManagedHooks": "Ask whoever manages this machine's settings whether the guard can be narrowed for this agent.",
       "checkCommandAndArgs": "Check the agent's command and startup arguments.",
       "checkDiagnosticsAndRetry": "Check the run diagnostics, then retry with a narrower request.",
       "completeSetupThenRetry": "Finish this agent's setup, then retry the connection.",
@@ -17635,6 +17865,7 @@
       "shareRuntimeState": "Switch the agent to share the runtime's own state, then reconnect.",
       "startOnAProcessCapableRuntime": "Run this agent where a process can start: the desktop app, or a paired Host.",
       "switchToAcp": "Switch the agent's protocol to ACP.",
+      "useAgentThatEnforcesManagedHooks": "Use an agent that asks before each tool call, such as Claude Code or the built-in agent.",
       "useAllowedSandboxOrApproval": "Choose a sandbox mode or approval policy this Codex's managed configuration permits.",
       "useOfficialWorkflow": "Use this product's own official workflow for this surface.",
       "useSupportedOperations": "Stick to the operations this endpoint supports."
@@ -18098,7 +18329,7 @@
       "googleConnectionsFailed": "Could not load Google connections. Try again when the Host is available.",
       "googleReauthorize": "Reauthorize",
       "googleRevokeUnavailable": "revocation unavailable",
-      "googleScopes": "Read-only access to Drive, Docs and Sheets.",
+      "googleScopes": "Drive read-only plus Docs and Sheets comment and suggestion access.",
       "googleSecretClear": "Clear saved secret",
       "googleSecretSave": "Save secret",
       "googleSecretSaveFailed": "Could not update the saved secret: {reason}",
@@ -23880,7 +24111,20 @@
   },
   "inbox": {
     "activeDelegations": {
+      "actionFailed": "Could not apply run control. Open the cockpit to inspect.",
       "count": "{count, plural, one {# run} other {# runs}}",
+      "manageAria": "Manage active background runs",
+      "pause": "Pause",
+      "resume": "Resume",
+      "status": {
+        "paused": "Paused",
+        "queued": "Queued",
+        "recovery_required": "Needs recovery",
+        "running": "Running",
+        "waiting": "Waiting"
+      },
+      "stepsProgress": "{completed} / {total} steps completed",
+      "stop": "Stop",
       "tooltip": "{count, plural, one {# run started from this conversation is still going. Open the cockpit to steer or stop it.} other {# runs started from this conversation are still going. Open the cockpit to steer or stop them.}}"
     },
     "activity": {
@@ -24121,6 +24365,8 @@
       "jumpFailed": "The linked message could not be opened.",
       "loading": "Loading…",
       "openConversations": "Open conversations",
+      "pairHost": "Connect device",
+      "pairHostDescription": "Connect this browser to the host running your Feishu bot to view synced conversations.",
       "unavailableDescription": "This link is invalid, or the conversation has been deleted or has not synced to this device.",
       "unavailableTitle": "Conversation unavailable"
     },
@@ -24232,6 +24478,30 @@
         "adapterDisabled": "Adapter health: disabled — enable the connection in Settings → Connections.",
         "adapterMissing": "Adapter health: connection record not loaded on this device.",
         "adapterReady": "Adapter & credentials: enabled and healthy.",
+        "adapterStarting": "Adapter health: starting — waiting for a live heartbeat before unattended runs.",
+        "adapterUnknown": "Adapter health: enabled, but health is unverified — no recent heartbeat or delivery recorded yet.",
+        "checks": {
+          "mcp_cache_expired": "MCP tool ({name}): discovered tool cache expired — re-verify connection.",
+          "mcp_error": "MCP tool ({name}): last check failed ({code}).",
+          "mcp_ready": "MCP tool ({name}): ready ({count, plural, =1 {1 tool verified} other {# tools verified}}).",
+          "mcp_reauth_required": "MCP tool ({name}): credential rejected — re-authenticate before delegating.",
+          "mcp_secret_missing": "MCP tool ({name}): required keyring credential is missing.",
+          "mcp_untrusted": "MCP tool ({name}): pending trust approval — approve before unattended delegation.",
+          "mcp_unverified": "MCP tool ({name}): not yet discovered — run a connection check to verify tools.",
+          "skills_configured": "Built-in skills: {count, plural, =1 {1 skill rule allowed} other {# skill rules allowed}}.",
+          "skills_whitelist_empty": "Built-in skills: whitelist is empty — no built-in skills are allowed.",
+          "target_direct_missing_model": "Execution target: no model or provider configured for direct runs.",
+          "target_direct_ready": "Execution target: direct agent ({model}).",
+          "target_team_missing": "Execution target: bound Agent Team not found — pick a team in Routing.",
+          "target_team_ready": "Execution target: Agent Team ({name}).",
+          "target_workflow_missing": "Execution target: bound Workflow has no active production deployment.",
+          "target_workflow_ready": "Execution target: Workflow ({name}).",
+          "vendor_auth_disabled": "Skill credentials ({name}): connection is disabled.",
+          "vendor_auth_missing_credentials": "Skill credentials ({name}): app credentials are missing from the keyring.",
+          "vendor_auth_ready": "Skill credentials ({name}): user authorization verified.",
+          "vendor_auth_unconfigured": "Skill credentials ({name}): connection is not configured.",
+          "vendor_auth_user_reauth": "Skill credentials ({name}): user authorization missing or expired — re-authenticate in Settings → Connections."
+        },
         "hostLocal": "Runtime host: local window — background delegation runs only while this desktop app stays open.",
         "hostRemote": "Runtime host: always-on host ({host}).",
         "reauthRequired": "Adapter & credentials: credential rejected — re-authenticate in Settings → Connections.",
@@ -24598,8 +24868,7 @@
         "silent": "Silent"
       },
       "unavailable": {
-        "assistant_inline_only": "Bound team or workflow runs in background as Delegate; unbind it first to answer inline.",
-        "delegate_needs_target": "Needs a team or workflow bound first."
+        "assistant_inline_only": "Bound team or workflow runs in background as Delegate; unbind it first to answer inline."
       }
     },
     "needsMe": {
@@ -26311,9 +26580,13 @@
       "feature_disabled": "Message import is not enabled for this workspace.",
       "forbidden": "You don't have access to this conversation.",
       "import_failed": "The import failed. Please try again.",
+      "intent_expired": "This request expired before completing. Please try again.",
+      "membership_check_failed": "Could not verify your group membership right now. Check the bot's group permissions and try again.",
       "membership_denied": "You are not a member of that chat.",
       "no_messages_selected": "No importable messages were selected.",
       "resolve_failed": "Could not verify this link. Please try again.",
+      "session_expired": "Your Feishu session expired. Reopen this entry to sign in again.",
+      "surface_disabled": "This Feishu group entry has been disabled by the workspace administrator.",
       "timeout": "Verification timed out. Please try again.",
       "trigger_detail_failed": "Couldn't read the selected messages from Feishu. Try the shortcut again.",
       "trigger_missing": "No message selection was passed in — open this page via the Feishu message shortcut.",
@@ -35609,6 +35882,14 @@
         "planner_llm": "Generated from an objective",
         "team_projection": "From the team task graph"
       },
+      "start": {
+        "completed": "Every step of this plan is already done, so nothing was started.",
+        "failed": "The plan could not start: a step the rest depend on has failed.",
+        "missing": "This plan no longer exists, so nothing was started.",
+        "notStarted": "The plan was approved but no step was started. Open the Tasks panel to see where it stands.",
+        "paused": "A hook paused the plan before its first step. Fix the hook, then resume the plan from the Tasks panel.",
+        "pausedWithReason": "A hook paused the plan before its first step: {reason}. Fix the hook, then resume the plan from the Tasks panel."
+      },
       "title": "Review plan"
     },
     "approvalBlocked": {
@@ -38479,6 +38760,32 @@
       },
       "builtinUnavailable": "While this built-in plugin is skipped, the features it provides are unavailable.",
       "error": "The startup policy was not changed: {error}",
+      "host": {
+        "body": {
+          "brainParked": {
+            "refused": "The Host refused to run this Brain build. Plugins and scheduled work wait until the Host is updated.",
+            "safeBootFailed": "It failed to start in safe boot too, so the Host stopped restarting it. Plugins and scheduled work wait until an operator restarts it on the Host."
+          },
+          "safeBoot": "This start skips every plugin that is not built in and holds interrupted work until safe boot is turned off on the Host.",
+          "safeBootNext": "Safe boot was turned on after this start began. This start is unaffected; the next one skips every plugin that is not built in.",
+          "untrusted": "Its startup policy file could not be read safely, so every start skips the plugins that are not built in and holds interrupted work until someone resets the file on the Host.",
+          "userPluginsHeld": "This start skips every plugin that is not built in. They load again at the Host's next start."
+        },
+        "heldReplays": "{count, plural, =1 {1 interrupted task waits} other {# interrupted tasks wait}} for someone to resume them on the Host.",
+        "readOnly": "Shown from the Host. Change it there: on its own plugin page or tray, or with `cognia-server recovery` on a server.",
+        "title": {
+          "brainParked": "The Host's Brain is stopped",
+          "safeBoot": "The Host is in safe boot",
+          "safeBootNext": "The Host enters safe boot at its next start",
+          "untrusted": "The Host's startup policy cannot be trusted",
+          "userPluginsHeld": "The Host skipped its plugins this start"
+        },
+        "unavailable": {
+          "malformed": "The Host's startup report could not be read, so held plugins are not shown here.",
+          "outdated": "This Host is too old to report which plugins its start holds. Update it to see them here."
+        }
+      },
+      "readOnly": "This is the paired Host's startup policy. Change it on the Host: on its plugin page or tray, or with `cognia-server recovery` on a server.",
       "title": {
         "launchArg": "Skipped by a launch option",
         "pendingQuarantine": "Waiting for your decision",
@@ -42640,6 +42947,7 @@
       "dismiss": "Dismiss",
       "dismissed": "Dismissed",
       "dispatchFailed": "The accepted task is saved, but dispatch needs to be retried or resumed by this host.",
+      "external": "External signal",
       "failed": "Could not finish this decision. Check the task status before retrying.",
       "history": "Report history",
       "historyOption": "{date} — {verdict}",
@@ -42677,6 +42985,14 @@
     "settings": {
       "enabled": "Enable radar",
       "enabledDesc": "Auto-generate reports and nudge via the pet.",
+      "externalSourceNames": {
+        "gmail": "Gmail (unread mail)",
+        "google-calendar": "Google Calendar",
+        "lark": "Lark Calendar & Tasks",
+        "outlook": "Outlook / Microsoft 365"
+      },
+      "externalSourcesDesc": "Choose which connected external sources contribute read-only schedule, mail, and task summaries. Raw messages are never copied into reports.",
+      "externalSourcesTitle": "External Radar sources",
       "intervalDays": "Min interval (days)",
       "personalSourcesAction": "Configure sources",
       "personalSourcesDesc": "Connect Lark, Gmail, Google Calendar, or Outlook so your assistant can inspect schedules, mail, and tasks.",
@@ -50420,8 +50736,7 @@
         "source_system-default": "System default",
         "source_target-managed": "Managed by target",
         "title": "Conversation behavior",
-        "unavailable_assistant_inline_only": "Bound team or workflow runs in background as Delegate; unbind it first to answer inline.",
-        "unavailable_delegate_needs_target": "Needs a team or workflow bound first."
+        "unavailable_assistant_inline_only": "Bound team or workflow runs in background as Delegate; unbind it first to answer inline."
       },
       "cannedResponses": {
         "addButton": "Add canned response",
@@ -51528,6 +51843,7 @@
         "detectedVersion": "Detected CLI v{version}",
         "docsLink": "Setup guide",
         "hostRequiredNotice": "Personal data source setup and CLI/MCP verification require the desktop app or a paired runtime host.",
+        "includeInRadarLabel": "Include in Attention Radar summaries",
         "larkSetupHint": "Lark Calendar and Tasks use the built-in lark-cli integration. Sign in on the host terminal, then click Verify:",
         "openOutboundPolicy": "Outbound policy",
         "outboundGovernanceHint": "External sends (send_email, send_mail, reply_email, forward_email, send_calendar_invite) are governed by Outbound Recipient Authorization.",
@@ -51556,9 +51872,11 @@
         "status": {
           "desktop_required": "Host required",
           "disabled": "Disabled",
+          "missing_tools": "Missing tools",
           "ready": "Ready",
           "reauth_required": "Re-auth needed",
-          "unconfigured": "Not configured"
+          "unconfigured": "Not configured",
+          "unreachable": "Unreachable"
         },
         "subtitle": "Connect calendar, mail, and task sources for your personal assistant and Attention Radar.",
         "title": "Personal data sources",
@@ -51566,6 +51884,7 @@
           "saveFailed": "Could not save personal source configuration.",
           "saved": "{name} saved and enabled"
         },
+        "verifiedToolsCount": "{count} read-only tools verified",
         "verifyAction": "Verify"
       },
       "pluginConnector": {
@@ -53104,9 +53423,9 @@
           "skill": "Skills",
           "system": "System",
           "team": "Teams",
-          "trustedWorkspace": "Trusted workspaces",
           "ttsKey": "TTS keys",
-          "vector": "Vector store"
+          "vector": "Vector store",
+          "workspaceApproval": "Workspace approvals"
         },
         "clearCategory": "Clear this category",
         "cleared": "{count, plural, =0 {Nothing cleared} =1 {1 row cleared} other {# rows cleared}}",
@@ -53479,7 +53798,7 @@
             "skillResources": "skillResources",
             "skills": "skills",
             "teams": "teams",
-            "trustedWorkspaces": "trustedWorkspaces"
+            "workspaceApprovals": "Workspace approvals"
           },
           "title": "Storage usage",
           "totalRows": "{count, plural, =1 {# row} other {# rows}} across all tables.",
@@ -54752,13 +55071,34 @@
         "running": "Listening on 127.0.0.1:{port}."
       },
       "opencode": {
-        "desc": "Install a plugin into ~/.config/opencode/plugin. Observe sessions and approve/deny permissions from the island.",
+        "desc": "Install a plugin into OpenCode 2's plugins folder (~/.config/opencode/plugins, or $OPENCODE_CONFIG_DIR). Observe sessions, approve or deny permissions and send prompts from the island. OpenCode questions show as waiting but must be answered in OpenCode.",
+        "install": {
+          "versionUnknown": "Couldn't read the OpenCode version. Check that the opencode command runs, then try again.",
+          "versionUnsupported": "OpenCode {version} isn't supported. The Fleet plugin needs OpenCode 2."
+        },
         "label": "OpenCode plugin",
         "outbox": {
           "corrupt": "The durable command queue is corrupt; controls are disabled.",
           "repair": "Repair queue",
           "repaired": "OpenCode command queue repaired.",
-          "unavailable": "The durable command queue is unavailable; controls are disabled."
+          "unavailable": "The durable command queue is unavailable; controls are disabled.",
+          "unconfirmed": {
+            "desc": "Cognia couldn't confirm these prompts reached OpenCode. Resend one that's missing from the session, or discard it.",
+            "discard": "Discard",
+            "discardLabel": "Discard the unconfirmed prompt for session {session}",
+            "discarded": "Prompt discarded.",
+            "empty": "(empty prompt)",
+            "failed": "Couldn't update the prompt: {detail}",
+            "meta": "Session {session} · {time} · {reason}",
+            "reason": {
+              "conflict": "OpenCode already holds this message in another session",
+              "unknown": "Delivery outcome unknown"
+            },
+            "resend": "Resend",
+            "resendLabel": "Resend the unconfirmed prompt for session {session}",
+            "resent": "Prompt queued again.",
+            "title": "Unconfirmed prompts"
+          }
         }
       },
       "saved": "Fleet settings updated.",
@@ -55349,23 +55689,11 @@
     "hooks": {
       "addGroup": "Add group",
       "builtin": {
-        "description": "Hooks that ship with cognia, merged under your own. Toggle any off; guards default off.",
+        "description": "Hooks that ship with cognia, merged under your own. Each one is a guard and stays off until you turn it on.",
         "items": {
-          "auto-context-loader": {
-            "desc": "Inject .cognia/agent-context.md as standing context at session start.",
-            "label": "Auto context (session)"
-          },
-          "auto-context-loader-prompt": {
-            "desc": "Inject .cognia/agent-context.md as standing context on every prompt.",
-            "label": "Auto context (prompt)"
-          },
           "command-auth-gate": {
             "desc": "Deny a shell command when its rule's `ensure` credential check fails — rules come from .cognia/command-auth.json / COGNIA_COMMAND_AUTH_RULES.",
             "label": "Command auth gate"
-          },
-          "cost-quota-guard": {
-            "desc": "Deny a turn once the session token budget is exceeded.",
-            "label": "Token budget guard"
           },
           "pii-safety-guard": {
             "desc": "Block a prompt that carries obvious PII or credentials.",
@@ -55380,6 +55708,7 @@
             "label": "Tool provenance guard"
           }
         },
+        "loadError": "Couldn't read your settings, so the toggles are locked: {detail}",
         "off": "Off",
         "on": "On",
         "saveError": "Couldn't update built-in hooks: {detail}",
@@ -55387,12 +55716,14 @@
         "summaryAria": "{enabled} of {total} enabled",
         "title": "Built-in hooks"
       },
+      "busy": "Another Cognia window or process is saving this file. Try again in a moment.",
       "confirmSwitch": {
         "cancel": "Keep editing",
         "description": "You have unsaved hook edits in the current scope. Switching scope will discard them.",
         "discard": "Discard & switch",
         "title": "Discard unsaved changes?"
       },
+      "conflict": "This file changed somewhere else since it was opened, so nothing was saved. Reload to see the current version; unsaved edits here are discarded.",
       "coverage": {
         "description": "Every other agent surface — chat, teammates, connector replies, scheduled runs, workflow agent nodes, plan steps and issue runs — passes through the hook runtime. These three call the model provider directly from the renderer, so no hook fires for them.",
         "surfaces": {
@@ -55411,7 +55742,7 @@
         },
         "title": "Not covered by lifecycle hooks"
       },
-      "description": "Run shell commands or send webhooks at lifecycle events. Stored in ~/.claude/settings.json (User scope) or .claude/settings.json under a project. The full settings document round-trips — unrelated keys are preserved.",
+      "description": "Run shell commands or send webhooks at lifecycle events. Stored in ~/.claude/settings.json (User scope) or .claude/settings.json under a project. Saving changes only the events you edited; everything else in the file stays as it is.",
       "eventListLabel": "Events",
       "group": {
         "addHandler": "Add handler",
@@ -55484,14 +55815,47 @@
       "noGroupsForEvent": "No groups configured for {event}. Click \"Add group\" to attach a matcher.",
       "noTriggerBadge": "No trigger source yet",
       "noTriggerNote": "This event is recognised and saved, but the runtime has no trigger source for it yet — hooks configured here will not fire.",
+      "reach": {
+        "description": "What a hook on this event can do on each agent Cognia runs, from the capability table each integration declares.",
+        "effects": {
+          "ask": "Ask",
+          "deny": "Block",
+          "inject": "Add context",
+          "observe": "Observe only",
+          "rewrite": "Rewrite"
+        },
+        "none": "Doesn't fire",
+        "owner": {
+          "host": "run by Cognia",
+          "provider": "run by the agent",
+          "sdk": "run by the SDK"
+        },
+        "reasons": {
+          "approvalRequestsOnly": "Only the calls the agent asks about wait for the hook.",
+          "noApprovalChannel": "No tool call reaches Cognia before it runs.",
+          "noSeam": "This agent has no point where the event happens.",
+          "noToolEvents": "This agent reports no tool calls.",
+          "observeOnly": "Cognia learns of it afterwards, so a decision changes nothing."
+        },
+        "runtimes": {
+          "ai-sdk": "Built-in agent (AI SDK)",
+          "claude-agent-sdk": "Built-in agent (Claude Agent SDK)"
+        },
+        "summary": "Fires on {firing} of {total} agents · can block on {blocking}",
+        "title": "Where this event takes effect",
+        "toggle": "Show every agent"
+      },
+      "reload": "Reload",
       "revert": "Revert",
-      "runtimeSummary": "Runtime hooks execute through the configured host environment.",
+      "runtimeSummary": "Built-in agent: Claude Agent SDK {version}, {count} events",
       "save": "Save",
       "saveError": "Save failed: {detail}",
       "saved": "Saved.",
       "saving": "Saving…",
       "scope": {
+        "folder": "Folder: {path}",
         "local": "Local",
+        "noFolder": "Open a conversation in a project folder to edit its project and local hooks.",
         "project": "Project",
         "user": "User"
       },
@@ -61407,15 +61771,18 @@
       }
     },
     "workspaceTrust": {
-      "description": "Agents can run Bash, edit files and drive Computer-Use inside a workspace's folders. Trust a folder before allowing that; untrusted workspaces run in Restricted Mode (read-only tools only).",
-      "enabledHint": "When off, every workspace is treated as trusted and no Restricted Mode is applied.",
+      "changeFailed": "The Host did not take that change: {error}",
+      "description": "Agents can run Bash, edit files and drive Computer-Use inside a workspace's folders. Trust a folder before allowing that; untrusted workspaces run in Restricted Mode (read-only tools only). Trust is kept on the Host, so the desktop, the CLI and every agent run on it follow the same list.",
+      "enabledHint": "When off, project content runs in every folder on this Host and no Restricted Mode is applied, for the desktop, the CLI and every agent run.",
       "enabledLabel": "Enable Workspace Trust",
+      "fileBroken": "The Host's trust file cannot be used ({error}), so every folder runs in Restricted Mode. Fix or remove the file to change trust.",
+      "filePath": "Kept in {path} on the Host.",
+      "hostUnavailable": "The Host's trust list could not be read: {error}",
       "noTrusted": "No folders trusted yet.",
       "promptOnSwitchHint": "Ask to trust as soon as you switch to an untrusted workspace, instead of waiting for the first message.",
       "promptOnSwitchLabel": "Prompt when switching workspaces",
       "revoke": "Revoke",
       "title": "Workspace Trust",
-      "trustedAt": "Trusted {date}",
       "trustedFoldersLabel": "Trusted folders"
     }
   },
