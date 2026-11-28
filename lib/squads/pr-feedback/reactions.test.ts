@@ -160,7 +160,13 @@ function makeEngine(over: { maxPerHour?: number; busyWindowMs?: number } = {}) {
     maxPerHour: over.maxPerHour ?? 100,
     busyWindowMs: over.busyWindowMs,
   })
-  const ctx = { memberId: "m1", deliver: (n: PrNudge) => captured.push(n) }
+  const ctx = {
+    memberId: "m1",
+    deliver: (n: PrNudge) => {
+      captured.push(n)
+      return true
+    },
+  }
   return {
     engine,
     captured,
@@ -174,23 +180,23 @@ function makeEngine(over: { maxPerHour?: number; busyWindowMs?: number } = {}) {
 const ELEVEN_MIN = 11 * 60_000
 
 describe("PrReactionEngine", () => {
-  it("delivers a CI nudge once, dedups identical feedback, re-fires on a new commit", () => {
+  it("delivers a CI nudge once, dedups identical feedback, re-fires on a new commit", async () => {
     const { engine, captured, ctx, advance } = makeEngine()
-    engine.react(mkObs({ ci: failingCi("c1") }), ctx)
-    engine.react(mkObs({ ci: failingCi("c1") }), ctx) // identical → dedup
+    await engine.react(mkObs({ ci: failingCi("c1") }), ctx)
+    await engine.react(mkObs({ ci: failingCi("c1") }), ctx) // identical → dedup
     expect(captured).toHaveLength(1)
     expect(captured[0].generation).toBe(1)
 
     advance(ELEVEN_MIN) // clear the per-member cooldown
-    engine.react(mkObs({ ci: failingCi("c2") }), ctx) // new commit → new sig
+    await engine.react(mkObs({ ci: failingCi("c2") }), ctx) // new commit → new sig
     expect(captured).toHaveLength(2)
     expect(captured[1].generation).toBe(2)
   })
 
-  it("caps a review key at REVIEW_MAX_NUDGE distinct signatures", () => {
+  it("caps a review key at REVIEW_MAX_NUDGE distinct signatures", async () => {
     const { engine, captured, ctx, advance } = makeEngine()
     for (let i = 0; i < REVIEW_MAX_NUDGE + 2; i++) {
-      engine.react(
+      await engine.react(
         mkObs({
           review: {
             decision: "changes_requested",
@@ -213,29 +219,32 @@ describe("PrReactionEngine", () => {
     expect(captured).toHaveLength(REVIEW_MAX_NUDGE)
   })
 
-  it("respects the per-member hourly cap", () => {
+  it("respects the per-member hourly cap", async () => {
     const { engine, captured, ctx, advance } = makeEngine({ maxPerHour: 2 })
     // Three distinct PRs failing CI; the 3rd is rate-limited within the hour.
     for (const url of ["p/1", "p/2", "p/3"]) {
-      engine.react(mkObs({ pr: { ...mkObs().pr, url }, ci: failingCi() }), ctx)
+      await engine.react(mkObs({ pr: { ...mkObs().pr, url }, ci: failingCi() }), ctx)
       advance(ELEVEN_MIN)
     }
     expect(captured).toHaveLength(2)
   })
 
-  it("defers while the member is busy (recent tool activity)", () => {
+  it("defers while the member is busy (recent tool activity)", async () => {
     const { engine, captured } = makeEngine({ busyWindowMs: 60_000 })
-    engine.react(mkObs({ ci: failingCi() }), {
+    await engine.react(mkObs({ ci: failingCi() }), {
       memberId: "m1",
       lastToolActivityAt: 1_000_000 - 100,
-      deliver: (n) => captured.push(n),
+      deliver: (n) => {
+        captured.push(n)
+        return true
+      },
     })
     expect(captured).toHaveLength(0)
   })
 
-  it("redacts PII in the outbound message", () => {
+  it("redacts PII in the outbound message", async () => {
     const { engine, captured, ctx } = makeEngine()
-    engine.react(
+    await engine.react(
       mkObs({
         review: {
           decision: "changes_requested",
@@ -260,19 +269,42 @@ describe("PrReactionEngine", () => {
     expect(captured[0].message).toContain("<EMAIL")
   })
 
-  it("hydrates persisted dedup state so it does not re-nudge, and round-trips export", () => {
+  it("hydrates persisted dedup state so it does not re-nudge, and round-trips export", async () => {
     const first = makeEngine()
-    first.engine.react(mkObs({ ci: failingCi("c1") }), first.ctx)
+    await first.engine.react(mkObs({ ci: failingCi("c1") }), first.ctx)
     const sig = first.engine.exportSignature()
     expect(sig.seen?.["ci:https://gh/acme/app/pull/5"]).toBeDefined()
 
     const second = makeEngine()
     second.engine.hydrate(sig)
-    second.engine.react(mkObs({ ci: failingCi("c1") }), second.ctx) // same sig → suppressed
+    await second.engine.react(mkObs({ ci: failingCi("c1") }), second.ctx) // same sig → suppressed
     expect(second.captured).toHaveLength(0)
   })
 
-  it("hydrate is idempotent and keeps the higher attempt count", () => {
+  it("records nothing for a refused delivery, so the same feedback is offered again", async () => {
+    const { engine, captured } = makeEngine()
+    let accept = false
+    const ctx = {
+      memberId: "m1",
+      deliver: (n: PrNudge) => {
+        captured.push(n)
+        return accept
+      },
+    }
+    const refused = await engine.react(mkObs({ ci: failingCi("c1") }), ctx)
+    expect(refused.delivered).toEqual([])
+    expect(refused.refused).toHaveLength(1)
+    expect(engine.exportSignature()).toEqual({ seen: {}, attempts: {} })
+
+    accept = true
+    const taken = await engine.react(mkObs({ ci: failingCi("c1") }), ctx)
+    expect(taken.delivered).toHaveLength(1)
+    expect(taken.delivered[0].generation).toBe(1)
+    expect(captured).toHaveLength(2)
+    expect(engine.exportSignature().seen?.["ci:https://gh/acme/app/pull/5"]).toBeDefined()
+  })
+
+  it("hydrate is idempotent and keeps the higher attempt count", async () => {
     const { engine } = makeEngine()
     engine.hydrate({ seen: { k: "v" }, attempts: { k: 1 } })
     engine.hydrate({ seen: { k: "other" }, attempts: { k: 3 } }) // existing seen wins, higher attempts wins
@@ -281,7 +313,7 @@ describe("PrReactionEngine", () => {
     expect(out.attempts).toEqual({ k: 3 })
   })
 
-  it("hydrate tolerates undefined", () => {
+  it("hydrate tolerates undefined", async () => {
     const { engine } = makeEngine()
     expect(() => engine.hydrate(undefined)).not.toThrow()
   })

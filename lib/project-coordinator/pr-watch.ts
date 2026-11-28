@@ -41,7 +41,7 @@ export interface ThreadPrBinding extends PrWatchTarget {
 }
 
 /** Octokits are per deployment and repository: `acme/app` may exist on both. */
-function clientKey(binding: Pick<ThreadPrBinding, "repo" | "host">): string {
+function clientKey(binding: { repo: string; host?: Pick<GithubHost, "id"> }): string {
   return `${(binding.host ?? GITHUB_DOT_COM).id}:${binding.repo}`
 }
 
@@ -51,7 +51,8 @@ export interface PrWatchDeps {
   fetch: typeof fetchPrObservation
   persist: (record: PrObservationRecord<ThreadPrBinding>) => Promise<void>
   loadSignature: PrFeedbackDeps<ThreadPrBinding>["loadSignature"]
-  deliver: (binding: ThreadPrBinding, nudge: PrNudge) => void
+  /** Whether the thread took the nudge; a refused one stays pending (see `PrReactionContext.deliver`). */
+  deliver: (binding: ThreadPrBinding, nudge: PrNudge) => Promise<boolean>
   onError: (binding: ThreadPrBinding, error: unknown) => void
   timers: Pick<PrFeedbackDeps, "now" | "setTimer" | "clearTimer">
   pollIntervalMs: number
@@ -106,8 +107,15 @@ export async function persistThreadPr(
   })
 }
 
-/** Deliver a nudge into the thread, or leave it to the board, per the project's preference. */
-export function deliverThreadNudge(
+/**
+ * Deliver a nudge into the thread, or leave it to the board, per the
+ * project's preference. Resolves whether the thread took it: with auto-fix
+ * off, or when the thread refuses the message (paused project, a send the
+ * runtime turned down), it was not delivered and stays pending, so it is
+ * offered again later — and after a restart — instead of being recorded as
+ * already sent.
+ */
+export async function deliverThreadNudge(
   binding: ThreadPrBinding,
   nudge: PrNudge,
   deps: {
@@ -117,9 +125,9 @@ export function deliverThreadNudge(
     autoFix: (projectId) => resolveCoordinatorConfig(getProject(projectId)).preferences.autoFixPr,
     send: sendToThread,
   }
-): void {
-  if (!deps.autoFix(binding.projectId)) return
-  void deps.send(binding.sessionId, nudge.message)
+): Promise<boolean> {
+  if (!deps.autoFix(binding.projectId)) return false
+  return deps.send(binding.sessionId, nudge.message)
 }
 
 function defaultDeps(): PrWatchDeps {
@@ -228,9 +236,18 @@ export class ProjectPrWatch {
     this.bindings.clear()
   }
 
-  /** The GitHub client resolved for a repository, for one-off actions (merge, create PR). */
-  octokitFor(repo: string): OctokitLike | undefined {
-    return this.octokits.get(repo)
+  /**
+   * The GitHub client resolved for a repository on its deployment, for
+   * one-off actions (merge, create PR). Keyed exactly as `track` stored it:
+   * the same `owner/name` can exist on github.com and on an Enterprise server.
+   */
+  octokitFor(repo: string, host?: Pick<GithubHost, "id">): OctokitLike | undefined {
+    return this.octokits.get(clientKey({ repo, host }))
+  }
+
+  /** The deployment a tracked thread's repository lives on, when it is watched. */
+  hostOf(threadId: string): GithubHost | undefined {
+    return this.bindings.get(threadId)?.host
   }
 }
 

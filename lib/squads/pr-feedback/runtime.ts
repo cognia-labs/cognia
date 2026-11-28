@@ -110,7 +110,7 @@ export function buildTeamPrFeedback(params: BuildTeamPrFeedbackParams): TeamPrFe
   const nameOf = (memberId: string): string =>
     teammates.find((t) => t.id === memberId)?.name ?? memberId
 
-  const deliver = (binding: TeammatePrBinding, nudge: PrNudge): void => {
+  const deliver = (binding: TeammatePrBinding, nudge: PrNudge): boolean => {
     notify({
       level: "info",
       title: "PR feedback routed",
@@ -131,6 +131,8 @@ export function buildTeamPrFeedback(params: BuildTeamPrFeedbackParams): TeamPrFe
         generation: nudge.generation,
       },
     })
+    // Both sinks take the nudge synchronously; a throw is the refusal.
+    return true
   }
 
   const persist = async (record: PrObservationRecord): Promise<void> => {

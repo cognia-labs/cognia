@@ -120,7 +120,10 @@ function makeController(over: Partial<PrFeedbackDeps>) {
     persist: (r) => {
       persisted.push(r)
     },
-    deliver: (_b, n) => captured.push(n),
+    deliver: (_b, n) => {
+      captured.push(n)
+      return true
+    },
     ...over,
   }
   const controller = new PrFeedbackController(deps)
@@ -219,6 +222,101 @@ describe("PrFeedbackController", () => {
     // The reviewer mock returns the same verdict signature both times, so the
     // second is deduped by the shared engine ledger — one review nudge total.
     expect(captured.filter((n) => n.category === "review")).toHaveLength(1)
+    controller.dispose()
+  })
+
+  it("keeps a refused nudge pending: unrecorded, and offered again while the PR is unchanged", async () => {
+    let accept = false
+    const offered: PrNudge[] = []
+    let call = 0
+    const { controller, persisted, tick } = makeController({
+      fetch: async () => {
+        call += 1
+        return call === 1
+          ? failingObs()
+          : failingObs({ changed: { metadata: false, ci: false, review: false } })
+      },
+      deliver: async (_b, n) => {
+        offered.push(n)
+        return accept
+      },
+    })
+    controller.track(binding)
+    await tick() // refused
+    expect(offered).toHaveLength(1)
+    // Not recorded as seen: a restart would offer it again.
+    expect(persisted[0].signature.seen ?? {}).toEqual({})
+    expect(persisted[0].signature.attempts ?? {}).toEqual({})
+
+    await tick() // unchanged PR, but the nudge is still owed → offered again
+    expect(offered).toHaveLength(2)
+    accept = true
+    await tick() // taken now, and recorded once
+    expect(offered).toHaveLength(3)
+    expect(persisted.at(-1)!.signature.seen?.["ci:https://gh/acme/app/pull/5"]).toBe(
+      "build:s1:boom"
+    )
+    await tick() // delivered and unchanged → nothing more
+    expect(offered).toHaveLength(3)
+    expect(offered.map((n) => n.generation)).toEqual([1, 1, 1])
+    controller.dispose()
+  })
+
+  it("re-offers a refused reviewer verdict without running the reviewer again", async () => {
+    const reviewer = jest.fn(async (): Promise<NudgeIntent | null> => ({
+      key: "review:https://gh/acme/app/pull/5:ao:run-1",
+      sig: "s1",
+      message: "AO reviewer requests changes",
+      maxAttempts: 3,
+      category: "review",
+    }))
+    let accept = false
+    const taken: PrNudge[] = []
+    const { controller, tick } = makeController({
+      reviewer,
+      fetch: async () => mkObs({ changed: { metadata: false, ci: false, review: false } }),
+      deliver: async (_b, n) => {
+        if (accept) taken.push(n)
+        return accept
+      },
+    })
+    controller.track(binding)
+    await tick() // first observation: reviewer runs, its verdict is refused
+    accept = true
+    await tick()
+    expect(reviewer).toHaveBeenCalledTimes(1)
+    expect(taken.map((n) => n.category)).toEqual(["review"])
+    controller.dispose()
+  })
+
+  it("retries a nudge whose delivery threw, and reports the throw", async () => {
+    const onError = jest.fn()
+    let fail = true
+    const taken: PrNudge[] = []
+    let call = 0
+    const { controller, tick } = makeController({
+      onError,
+      fetch: async () => {
+        call += 1
+        return call === 1
+          ? failingObs()
+          : failingObs({ changed: { metadata: false, ci: false, review: false } })
+      },
+      deliver: async (_b, n) => {
+        if (fail) throw new Error("sink down")
+        taken.push(n)
+        return true
+      },
+    })
+    controller.track(binding)
+    await tick()
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ memberId: "m1" }),
+      expect.objectContaining({ message: "sink down" })
+    )
+    fail = false
+    await tick()
+    expect(taken).toHaveLength(1)
     controller.dispose()
   })
 

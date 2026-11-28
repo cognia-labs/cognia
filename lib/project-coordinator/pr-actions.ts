@@ -46,8 +46,12 @@ export function availablePrActions(
   }
 }
 
-function requireOctokit(watch: ProjectPrWatch, repo: string): OctokitLike {
-  const octokit = watch.octokitFor(repo)
+function requireOctokit(
+  watch: ProjectPrWatch,
+  repo: string,
+  host: { id: string } | undefined
+): OctokitLike {
+  const octokit = watch.octokitFor(repo, host)
   if (!octokit) throw new Error(`No GitHub access for ${repo}`)
   return octokit
 }
@@ -63,7 +67,9 @@ export async function mergeThreadPr(
 ): Promise<void> {
   const pr = thread.projectThread?.prRef
   if (!pr?.number) throw new Error("This thread has no pull request to merge")
-  const octokit = requireOctokit(watch, pr.repo)
+  // The watcher resolved this thread's client on the repository's own
+  // deployment; the stored PR reference names the repository only.
+  const octokit = requireOctokit(watch, pr.repo, thread.id ? watch.hostOf(thread.id) : undefined)
   await record({
     targets: [repositoryTarget(pr.repo)],
     operation: "github.mergePr",
@@ -97,7 +103,7 @@ export async function createThreadPr(
   if (!branch || !worktreePath) throw new Error("This thread has no branch to publish")
   const repo = await deps.resolveBase(worktreePath)
   if (!repo) throw new Error("The thread's repository is not on github.com")
-  const octokit = requireOctokit(deps.watch, repo.fullName)
+  const octokit = requireOctokit(deps.watch, repo.fullName, repo.host)
   await (deps.record ?? recordHumanGithubWrite)({
     targets: [repositoryOnHost(repo.fullName, repo.host?.id)],
     operation: "github.openPr",

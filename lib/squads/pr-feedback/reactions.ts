@@ -10,7 +10,8 @@
  *   - Then a merge conflict.
  *   - `sendOnce` de-dups by a per-key signature (identical feedback never
  *     re-fires; a new commit / new comment does), caps attempts per key, and is
- *     restart-persistent via {@link PrReactionSignature}.
+ *     restart-persistent via {@link PrReactionSignature}. Only a delivery the
+ *     recipient accepted is recorded; a refused one stays pending.
  *
  * Two safety passes AO also performs, adapted to this repo:
  *   - {@link sanitizeControlChars} strips terminal escapes from attacker-
@@ -72,8 +73,23 @@ export interface PrReactionContext {
   memberId: string
   /** Last tool-activity timestamp for the busy-signal guard. */
   lastToolActivityAt?: number
-  /** Delivers a passed nudge (notifier + team mailbox). Called before recording. */
-  deliver: (nudge: PrNudge) => void
+  /**
+   * Delivers a passed nudge (notifier + team mailbox, or the thread) and says
+   * whether the recipient took it. Called before recording, and only a nudge
+   * it accepted is recorded: a refused one is not seen, not counted against
+   * its cap and not in the rate history, so it is offered again on the next
+   * pass and after a restart instead of being suppressed as already sent.
+   * A throw is a refusal that also reaches the caller.
+   */
+  deliver: (nudge: PrNudge) => boolean | Promise<boolean>
+}
+
+/** What one reaction pass did. */
+export interface PrReaction {
+  /** Nudges the recipient accepted (and that are now recorded). */
+  delivered: PrNudge[]
+  /** Nudges that passed every guard but whose delivery was refused; still pending. */
+  refused: PrNudge[]
 }
 
 /**
@@ -177,7 +193,7 @@ export class PrReactionEngine {
   }
 
   /** React to one observation. Returns the nudges actually delivered. */
-  react(obs: PrObservation, ctx: PrReactionContext): PrNudge[] {
+  react(obs: PrObservation, ctx: PrReactionContext): Promise<PrReaction> {
     return this.reactIntents(buildNudgeIntents(obs), ctx)
   }
 
@@ -186,16 +202,19 @@ export class PrReactionEngine {
    * PII pipeline as observation-derived nudges. Used by the internal reviewer to
    * route a `changes_requested` verdict through one shared ledger.
    */
-  reactIntents(intents: NudgeIntent[], ctx: PrReactionContext): PrNudge[] {
-    const delivered: PrNudge[] = []
+  async reactIntents(intents: NudgeIntent[], ctx: PrReactionContext): Promise<PrReaction> {
+    const reaction: PrReaction = { delivered: [], refused: [] }
     for (const intent of intents) {
-      const nudge = this.sendOnce(intent, ctx)
-      if (nudge) delivered.push(nudge)
+      const outcome = await this.sendOnce(intent, ctx)
+      if (outcome) reaction[outcome.accepted ? "delivered" : "refused"].push(outcome.nudge)
     }
-    return delivered
+    return reaction
   }
 
-  private sendOnce(intent: NudgeIntent, ctx: PrReactionContext): PrNudge | null {
+  private async sendOnce(
+    intent: NudgeIntent,
+    ctx: PrReactionContext
+  ): Promise<{ nudge: PrNudge; accepted: boolean } | null> {
     const { key, sig, message, maxAttempts, category } = intent
 
     // Exact-content dedup (persisted): identical feedback never re-fires.
@@ -232,8 +251,9 @@ export class PrReactionEngine {
 
     // Order: deliver → mutate in-memory → (observer persists). Delivering first
     // means a later persist failure degrades to at most one extra nudge rather
-    // than silently dropping a real one (AO's ordering rationale).
-    ctx.deliver(nudge)
+    // than silently dropping a real one (AO's ordering rationale). A refused
+    // delivery records nothing, so the same feedback is offered again.
+    if (!(await ctx.deliver(nudge))) return { nudge, accepted: false }
 
     const now = this.deps.now()
     this.seen.set(key, sig)
@@ -246,6 +266,6 @@ export class PrReactionEngine {
       sentAt: now,
       nextRetryAt: computeNextRetryAt(generation, now, ctx.memberId),
     })
-    return nudge
+    return { nudge, accepted: true }
   }
 }

@@ -4,7 +4,8 @@ jest.mock("@/lib/git/commands", () => ({ gitPush: jest.fn(async () => undefined)
 
 import { gitPush } from "@/lib/git/commands"
 import { repositoryTarget } from "@/lib/policy/action-review/outbound-targets"
-import type { ProjectPrWatch } from "./pr-watch"
+import { GITHUB_DOT_COM, parseGithubHost, type GithubHost } from "@/lib/github/host"
+import { ProjectPrWatch, type PrWatchDeps } from "./pr-watch"
 import { availablePrActions, createThreadPr, mergeThreadPr, pushThreadBranch } from "./pr-actions"
 
 const withPr = {
@@ -38,7 +39,7 @@ describe("availablePrActions", () => {
 })
 
 function watch(octokit?: unknown): ProjectPrWatch {
-  return { octokitFor: () => octokit } as unknown as ProjectPrWatch
+  return { octokitFor: () => octokit, hostOf: () => undefined } as unknown as ProjectPrWatch
 }
 
 describe("mergeThreadPr", () => {
@@ -137,5 +138,107 @@ describe("pushThreadBranch", () => {
       branch: "thread/x",
       setUpstream: true,
     })
+  })
+})
+
+describe("against the real watcher", () => {
+  const ghes = parseGithubHost("https://ghe.acme.io")!
+
+  /** A watcher that tracked `thread` on `host`, with one client per deployment. */
+  async function watched(host: GithubHost) {
+    const clients = new Map<string, { request: jest.Mock }>()
+    const clientFor = (on: GithubHost | undefined) => {
+      const id = (on ?? GITHUB_DOT_COM).id
+      if (!clients.has(id)) {
+        clients.set(id, {
+          request: jest.fn(async (route: string) =>
+            route.startsWith("GET")
+              ? { status: 200, data: [], headers: {} }
+              : route.startsWith("PUT")
+                ? { status: 200, data: { merged: true }, headers: {} }
+                : {
+                    status: 201,
+                    data: { number: 9, html_url: "https://x/o/n/pull/9" },
+                    headers: {},
+                  }
+          ),
+        })
+      }
+      return clients.get(id)!
+    }
+    const deps: PrWatchDeps = {
+      resolveRepo: (async () => ({
+        fullName: "o/n",
+        host,
+        defaultBranch: "main",
+        defaultBranchSource: "remoteHead",
+        defaultBranchExists: true,
+      })) as unknown as PrWatchDeps["resolveRepo"],
+      resolveOctokit: async (_repo, on) => clientFor(on),
+      fetch: jest.fn() as unknown as PrWatchDeps["fetch"],
+      persist: async () => undefined,
+      loadSignature: async () => undefined,
+      deliver: async () => false,
+      onError: () => undefined,
+      // No poll ever fires: these cases exercise the actions, not the loop.
+      timers: { now: () => 1, setTimer: () => ({ cancelled: false }), clearTimer: () => undefined },
+      pollIntervalMs: 1000,
+    }
+    const watch = new ProjectPrWatch(deps)
+    const thread = {
+      ...withPr,
+      id: "t",
+      projectId: "p1",
+      title: "Fix login",
+      executionContext: { ...withPr.executionContext, projectRoot: "/repo" },
+    } as ChatSession
+    await expect(watch.track(thread)).resolves.toBe(true)
+    return { watch, thread, clientFor }
+  }
+
+  it.each([
+    ["github.com", GITHUB_DOT_COM],
+    ["an Enterprise server", ghes],
+  ])("merges with the client the watcher authenticated on %s", async (_label, host) => {
+    const { watch, thread, clientFor } = await watched(host)
+    await mergeThreadPr(
+      thread,
+      watch,
+      jest.fn(async () => undefined)
+    )
+    expect(clientFor(host).request).toHaveBeenCalledWith(
+      "PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge",
+      expect.objectContaining({ owner: "o", repo: "n", pull_number: 7 })
+    )
+  })
+
+  it.each([
+    ["github.com", GITHUB_DOT_COM],
+    ["an Enterprise server", ghes],
+  ])("opens the pull request with the client the watcher authenticated on %s", async (_l, host) => {
+    const { watch, thread, clientFor } = await watched(host)
+    const pr = await createThreadPr(thread, {
+      watch,
+      push: jest.fn(async () => undefined),
+      resolveBase: async () => ({ fullName: "o/n", defaultBranch: "main", host }),
+      record: jest.fn(async () => undefined),
+    })
+    expect(pr).toMatchObject({ number: 9 })
+    expect(clientFor(host).request).toHaveBeenCalledWith(
+      "POST /repos/{owner}/{repo}/pulls",
+      expect.objectContaining({ head: "thread/x", base: "main" })
+    )
+  })
+
+  it("never borrows another deployment's client for the same repository name", async () => {
+    const { watch, thread } = await watched(ghes)
+    await expect(
+      createThreadPr(thread, {
+        watch,
+        push: jest.fn(async () => undefined),
+        resolveBase: async () => ({ fullName: "o/n", defaultBranch: "main" }),
+        record: jest.fn(async () => undefined),
+      })
+    ).rejects.toThrow(/No GitHub access for o\/n/)
   })
 })

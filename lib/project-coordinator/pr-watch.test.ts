@@ -72,7 +72,7 @@ function setup(over: Partial<PrWatchDeps> = {}) {
     fetch: jest.fn(async () => obs()) as unknown as PrWatchDeps["fetch"],
     persist: jest.fn(async () => undefined),
     loadSignature: async () => undefined,
-    deliver: jest.fn(),
+    deliver: jest.fn(async () => true),
     onError: jest.fn(),
     timers: {
       now: () => 5,
@@ -217,11 +217,71 @@ describe("deliverThreadNudge", () => {
   }
   const binding: ThreadPrBinding = { sessionId: "t1", projectId: "p1", repo: "o/n", branch: "b" }
 
-  it("sends the nudge into the thread only with auto-fix on", () => {
+  it("sends the nudge into the thread only with auto-fix on", async () => {
     const send = jest.fn(async () => true)
-    deliverThreadNudge(binding, nudge, { autoFix: () => false, send })
+    // Left to the board: not delivered, so it stays pending.
+    await expect(deliverThreadNudge(binding, nudge, { autoFix: () => false, send })).resolves.toBe(
+      false
+    )
     expect(send).not.toHaveBeenCalled()
-    deliverThreadNudge(binding, nudge, { autoFix: () => true, send })
+    await expect(deliverThreadNudge(binding, nudge, { autoFix: () => true, send })).resolves.toBe(
+      true
+    )
     expect(send).toHaveBeenCalledWith("t1", "CI failed")
+  })
+
+  it("reports a send the thread refused as undelivered", async () => {
+    const send = jest.fn(async () => false)
+    await expect(deliverThreadNudge(binding, nudge, { autoFix: () => true, send })).resolves.toBe(
+      false
+    )
+  })
+
+  it("does not record refused CI feedback as seen, so a restart offers it again", async () => {
+    const failing = (): PrObservation => ({
+      ...obs(),
+      ci: {
+        summary: "failing",
+        headSha: "s1",
+        failedChecks: [
+          { name: "build", status: "completed", conclusion: "failure", commitHash: "s1" },
+        ],
+      },
+    })
+    const sends: string[] = []
+    let saved: ThreadPrBinding | undefined
+    let signature: Parameters<PrWatchDeps["persist"]>[0]["signature"] | undefined
+    const run = (accept: boolean) =>
+      setup({
+        fetch: jest.fn(async () => failing()) as unknown as PrWatchDeps["fetch"],
+        persist: async (record) => {
+          saved = record.binding
+          signature = record.signature
+        },
+        loadSignature: async () => signature,
+        deliver: (b, n) =>
+          deliverThreadNudge(b, n, {
+            autoFix: () => true,
+            send: async (threadId) => {
+              sends.push(threadId)
+              return accept
+            },
+          }),
+      })
+    const first = run(false)
+    await first.watch.track(thread("t1"))
+    await first.flush()
+    expect(sends).toEqual(["t1"])
+    expect(saved?.sessionId).toBe("t1")
+    expect(signature?.seen ?? {}).toEqual({})
+    first.watch.dispose()
+
+    // Restart: the persisted ledger does not suppress the feedback.
+    const second = run(true)
+    await second.watch.track(thread("t1"))
+    await second.flush()
+    expect(sends).toEqual(["t1", "t1"])
+    expect(Object.keys(signature?.seen ?? {})).toHaveLength(1)
+    second.watch.dispose()
   })
 })

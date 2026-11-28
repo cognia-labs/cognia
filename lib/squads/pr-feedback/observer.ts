@@ -48,8 +48,12 @@ export interface PrFeedbackDeps<B extends PrWatchTarget = TeammatePrBinding> {
   fetch: (binding: B, prev: PrObservation | undefined) => Promise<PrObservation>
   /** Persist a changed observation record. */
   persist: (record: PrObservationRecord<B>) => void | Promise<void>
-  /** Deliver a passed nudge (notifier + team mailbox). */
-  deliver: (binding: B, nudge: PrNudge) => void
+  /**
+   * Deliver a passed nudge (notifier + team mailbox, or the thread) and say
+   * whether it was accepted. A refused nudge is not recorded and is offered
+   * again on the next poll, even when the PR itself did not change.
+   */
+  deliver: (binding: B, nudge: PrNudge) => boolean | Promise<boolean>
   /** Hydrate the persisted dedup ledger for a binding (restart-safe). */
   loadSignature?: (
     binding: B
@@ -77,6 +81,10 @@ interface TrackState<B extends PrWatchTarget> {
   hydrated: boolean
   lastReviewedSha: string | null
   pollCount: number
+  /** A nudge passed every guard but its delivery was refused: offer it again. */
+  undelivered: boolean
+  /** The reviewer's verdict for the current head, while its delivery is refused. */
+  pendingReview?: NudgeIntent
 }
 
 interface SettleWaiter {
@@ -156,6 +164,7 @@ export class PrFeedbackController<B extends PrWatchTarget = TeammatePrBinding> {
       hydrated: false,
       lastReviewedSha: null,
       pollCount: 0,
+      undelivered: false,
     }
     this.states.set(key, state)
     this.schedule(state, 0) // immediate first poll
@@ -221,13 +230,21 @@ export class PrFeedbackController<B extends PrWatchTarget = TeammatePrBinding> {
   }
 
   private async process(state: TrackState<B>, obs: PrObservation): Promise<void> {
-    const changed = !state.prev || obs.changed.metadata || obs.changed.ci || obs.changed.review
+    const changed =
+      !state.prev ||
+      obs.changed.metadata ||
+      obs.changed.ci ||
+      obs.changed.review ||
+      state.undelivered
     // Remember the discovered PR url so persistence keys stay stable.
     if (obs.pr.url && !state.binding.prUrl) {
       state.binding = { ...state.binding, prUrl: obs.pr.url }
     }
     state.prev = obs
     if (!changed) return
+    // Until this pass has offered every nudge, assume one is still owed: a
+    // delivery that throws is retried on the next poll, not forgotten.
+    state.undelivered = true
 
     const ctx = {
       memberId: this.deps.identify(state.binding).recipient,
@@ -236,7 +253,8 @@ export class PrFeedbackController<B extends PrWatchTarget = TeammatePrBinding> {
     }
 
     // Observation-derived nudges (CI / review / conflict).
-    state.engine.react(obs, ctx)
+    const reaction = await state.engine.react(obs, ctx)
+    let refused = reaction.refused.length > 0
 
     // Internal reviewer: at most once per new head commit for an open PR.
     if (
@@ -248,9 +266,18 @@ export class PrFeedbackController<B extends PrWatchTarget = TeammatePrBinding> {
       obs.pr.headSha !== state.lastReviewedSha
     ) {
       state.lastReviewedSha = obs.pr.headSha
-      const intent = await this.deps.reviewer(state.binding, obs)
-      if (intent) state.engine.reactIntents([intent], ctx)
+      state.pendingReview = (await this.deps.reviewer(state.binding, obs)) ?? undefined
     }
+    if (state.pendingReview && (obs.pr.merged || obs.pr.closed || obs.pr.draft)) {
+      state.pendingReview = undefined
+    }
+    if (state.pendingReview) {
+      // Reviewed once per head; its verdict is re-offered until it is taken.
+      const review = await state.engine.reactIntents([state.pendingReview], ctx)
+      if (review.refused.length > 0) refused = true
+      else state.pendingReview = undefined
+    }
+    state.undelivered = refused
 
     await this.deps.persist({
       binding: state.binding,

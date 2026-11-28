@@ -87,15 +87,16 @@ describe("deriveThreadState", () => {
     ).toBe("ready-for-review")
   })
 
-  it("resolved wins over everything", () => {
-    expect(
-      deriveThreadState(
-        input(
-          { projectThread: { ...input().thread.projectThread!, resolvedAt: 1 } },
-          { status: "streaming" }
-        )
-      )
-    ).toBe("resolved")
+  it("resolved wins over everything but an open question", () => {
+    const resolved = { projectThread: { ...input().thread.projectThread!, resolvedAt: 1 } }
+    expect(deriveThreadState(input(resolved, { status: "streaming" }))).toBe("resolved")
+    expect(deriveThreadState(input(resolved, { pr: "ci_failed" }))).toBe("resolved")
+  })
+
+  it("never hides a pending approval behind the resolved marker", () => {
+    const resolved = { projectThread: { ...input().thread.projectThread!, resolvedAt: 1 } }
+    expect(deriveThreadState(input(resolved, { pendingApprovals: 1 }))).toBe("waiting")
+    expect(deriveThreadState(input(resolved, { status: "awaiting_approval" }))).toBe("waiting")
   })
 
   it("orders every state on the board", () => {
@@ -108,6 +109,19 @@ describe("shouldAutoResolve", () => {
   it("resolves a quiet thread after a week", () => {
     expect(shouldAutoResolve(input(stale))).toBe(true)
     expect(shouldAutoResolve(input({ updatedAt: NOW - THREAD_AUTO_RESOLVE_MS + 1 }))).toBe(false)
+  })
+  it("never sweeps a thread waiting on a person, however old", () => {
+    const blocked = {
+      ...stale,
+      projectThread: { ...input().thread.projectThread!, declaredState: "blocked" as const },
+    }
+    expect(shouldAutoResolve(input(blocked, { now: NOW + 52 * THREAD_AUTO_RESOLVE_MS }))).toBe(
+      false
+    )
+    // Awaiting approval with nothing in the local queue is still a person's turn.
+    expect(shouldAutoResolve(input(stale, { status: "awaiting_approval" }))).toBe(false)
+    expect(shouldAutoResolve(input(stale, { status: "error" }))).toBe(false)
+    expect(shouldAutoResolve(input({ ...stale, attachedChild: child("interrupted") }))).toBe(false)
   })
   it("never resolves work in flight, a pending ask, or an already-resolved thread", () => {
     expect(shouldAutoResolve(input(stale, { status: "streaming" }))).toBe(false)

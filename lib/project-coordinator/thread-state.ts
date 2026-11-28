@@ -52,8 +52,10 @@ const LANDING_PR: ReadonlySet<PrDerivedStatus> = new Set(["approved", "mergeable
 
 export function deriveThreadState(input: ThreadStateInput): ThreadBoardState {
   const { thread, status, pendingApprovals, pr } = input
-  if (thread.projectThread?.resolvedAt !== undefined) return "resolved"
+  // An open question outranks the resolved marker: a resolved thread that is
+  // still waiting on a person's answer must show it, not hide it.
   if (status === "awaiting_approval" || pendingApprovals > 0) return "waiting"
+  if (thread.projectThread?.resolvedAt !== undefined) return "resolved"
   if (status === "streaming") return "working"
   const lifecycle = thread.attachedChild?.status
   if (lifecycle === "staged") return "staged"
@@ -70,10 +72,15 @@ export function deriveThreadState(input: ThreadStateInput): ThreadBoardState {
   return "idle"
 }
 
-/** Resolve a thread automatically: nothing in flight and a week without activity. */
+/**
+ * Resolve a thread automatically: nothing in flight and a week without
+ * activity. A thread that is waiting on a person (an approval, a declared
+ * block, a failed or interrupted turn) is never swept, however old: resolving
+ * it would take unresolved human work off the board.
+ */
 export function shouldAutoResolve(input: ThreadStateInput): boolean {
   const state = deriveThreadState(input)
-  if (state === "resolved" || state === "working") return false
+  if (state === "resolved" || state === "working" || state === "waiting") return false
   if (input.pendingApprovals > 0) return false
   return input.now - input.thread.updatedAt >= THREAD_AUTO_RESOLVE_MS
 }
