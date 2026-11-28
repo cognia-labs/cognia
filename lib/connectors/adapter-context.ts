@@ -148,7 +148,8 @@ export function buildAdapterContext(input: BuildAdapterContextInput): AdapterCon
       if (
         options?.requireAcceptance ||
         event.platform === "wechat-personal" ||
-        event.platform === "wechat-oa"
+        event.platform === "wechat-oa" ||
+        event.platform === "lark"
       ) {
         if (signal.aborted) throw new DOMException("Adapter stopped", "AbortError")
         await bus.dispatchInboundFull(event, { requireAcceptance: true })

@@ -1,7 +1,8 @@
 "use client"
 
 /** Compatibility entry point. Every IM session opens in the shared chat workspace. */
-import { Suspense, useEffect } from "react"
+import { Suspense, useEffect, useState } from "react"
+import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
@@ -12,6 +13,11 @@ import { useSessions } from "@/hooks/chat/use-sessions"
 import { focusSession } from "@/lib/chat/focus-session"
 import { resolveConversationLinkSession } from "@/lib/connectors/session-bindings"
 import { buildSessionHref } from "@/lib/chat/message-permalink"
+import { isTauri } from "@/lib/tauri"
+import { hasStoredWebPairing, hasWebCompanionTarget } from "@/lib/platform/web-companion"
+import { runSyncDown } from "@/lib/sync/companion-sync"
+
+const SYNC_WAIT_TIMEOUT_MS = 6_000
 
 function ConversationInner() {
   const params = useSearchParams()
@@ -21,6 +27,10 @@ function ConversationInner() {
   const t = useTranslations("inbox.conversation")
   const router = useRouter()
   const { select } = useSessions()
+  const lookupKey = `${conversationKey}|${sessionId ?? ""}|${messageId ?? ""}`
+  const isPairedWeb = !isTauri() && (hasStoredWebPairing() || hasWebCompanionTarget())
+  const isUnpairedWeb = !isTauri() && !isPairedWeb
+  const [settledLookupKey, setSettledLookupKey] = useState<string | null>(null)
   const session = useLiveQuery(
     async () =>
       (await resolveConversationLinkSession(conversationKey, { sessionId, messageId })) ?? null,
@@ -32,6 +42,40 @@ function ConversationInner() {
     focusSession(session, session.id, select)
     router.replace(`/${buildSessionHref(session.id, messageId)}`)
   }, [conversationKey, session, messageId, router, select])
+
+  // When a paired browser lands on a freshly created or newly opened group
+  // session before the background sync pull has arrived locally, run one
+  // bounded sync pull before showing "Conversation unavailable" (F05).
+  useEffect(() => {
+    if (!conversationKey || session !== null || !isPairedWeb || settledLookupKey === lookupKey) {
+      return
+    }
+    let cancelled = false
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+      controller.abort()
+      if (!cancelled) setSettledLookupKey(lookupKey)
+    }, SYNC_WAIT_TIMEOUT_MS)
+    void runSyncDown({ signal: controller.signal })
+      .catch(() => undefined)
+      .finally(() => {
+        clearTimeout(timer)
+        if (!cancelled) setSettledLookupKey(lookupKey)
+      })
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [conversationKey, session, isPairedWeb, settledLookupKey, lookupKey])
+
+  const waitingForSync = Boolean(
+    conversationKey && session === null && isPairedWeb && settledLookupKey !== lookupKey
+  )
+
+  if (waitingForSync) {
+    return <PageLoading title={t("loading")} />
+  }
 
   if (!conversationKey || session === null) {
     return (
@@ -45,11 +89,18 @@ function ConversationInner() {
         <StateCard.Empty
           className="flex-none"
           title={t("unavailableTitle")}
-          description={t("unavailableDescription")}
+          description={isUnpairedWeb ? t("pairHostDescription") : t("unavailableDescription")}
         />
-        <Button variant="outline" onClick={() => router.replace("/")}>
-          {t("openConversations")}
-        </Button>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          {isUnpairedWeb && (
+            <Button asChild>
+              <Link href="/pair">{t("pairHost")}</Link>
+            </Button>
+          )}
+          <Button variant="outline" onClick={() => router.replace("/")}>
+            {t("openConversations")}
+          </Button>
+        </div>
       </div>
     )
   }

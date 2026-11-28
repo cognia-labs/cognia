@@ -239,8 +239,39 @@ describe("handleLarkIntentFrame", () => {
     )
     expect(deps.call).toHaveBeenCalledWith("lark_result_complete", {
       requestId: "req_1",
-      result: { conversationKey: "lark:lk-1:oc_9", surface: "chat_tab" },
+      result: {
+        conversationKey: "lark:lk-1:oc_9",
+        sessionId: expect.any(String),
+        surface: "chat_tab",
+      },
     })
+  })
+
+  it("denies resolve_surface with surface_disabled when the corresponding surface flag was turned off (F10)", async () => {
+    const deps = makeDeps({
+      getAdapter: jest.fn(async () => ({
+        id: "lk-1",
+        type: "lark",
+        enabled: true,
+        settings: { larkChatTab: false },
+      })) as unknown as LarkIntentDependencies["getAdapter"],
+    })
+    await handleLarkIntentFrame(
+      {
+        kind: "resolve_surface",
+        requestId: "req_off",
+        adapterId: "lk-1",
+        chatId: "oc_9",
+        surface: "chat_tab",
+        verifiedIdentity: { openId: "ou_1" },
+      },
+      deps
+    )
+    expect(deps.call).toHaveBeenCalledWith("lark_result_complete", {
+      requestId: "req_off",
+      error: "surface_disabled",
+    })
+    expect(deps.tenantRequest).not.toHaveBeenCalled()
   })
 
   it("records a session sighting with the principal once resolve_surface resolves it", async () => {
@@ -361,7 +392,11 @@ describe("handleLarkIntentFrame", () => {
     expect(deps.touchSession).not.toHaveBeenCalled()
     expect(deps.call).toHaveBeenCalledWith("lark_result_complete", {
       requestId: "req_s4",
-      result: { conversationKey: "lark:lk-1:oc_9", surface: undefined },
+      result: {
+        conversationKey: "lark:lk-1:oc_9",
+        sessionId: expect.any(String),
+        surface: undefined,
+      },
     })
   })
 
@@ -798,7 +833,11 @@ describe("installLarkIntentHandler", () => {
 
     expect(deps.call).toHaveBeenCalledWith("lark_result_complete", {
       requestId: "req_ok",
-      result: { conversationKey: "lark:lk-1:oc_1", surface: "chat_tab" },
+      result: {
+        conversationKey: "lark:lk-1:oc_1",
+        sessionId: expect.any(String),
+        surface: "chat_tab",
+      },
     })
   })
 })

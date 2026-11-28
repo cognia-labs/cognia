@@ -27,10 +27,17 @@
  * companion listener simply never receives these frames.
  */
 
-import { buildConversationKey } from "@/types/connectors/event"
+import { buildConversationKey, type NormalizedInboundEvent } from "@/types/connectors/event"
 import { transport } from "@/lib/tauri"
 import { connectorsKeyringGet } from "@/lib/connectors/tauri/commands"
 import { markEntryContextConsumed, touchWebSession } from "@/lib/db/lark-entry"
+import { getDb } from "@/lib/db/schema"
+import { stampConnectorConversationPrincipal } from "@/lib/db/connector-conversation-state"
+import {
+  createPlatformSession,
+  findActiveSessionForConversation,
+  listSessionsByConversationChat,
+} from "@/lib/connectors/session-bindings"
 import { appendAudit } from "@/lib/connectors/audit"
 import {
   larkTenantRequest,
@@ -93,6 +100,97 @@ export interface LarkIntentDependencies {
   runAdmin: typeof runPrincipalAdminIntent
   resolvePrincipal: typeof resolveConnectorPrincipal
   getAdapter: typeof getAdapterInstance
+  /**
+   * Resolve an existing group/thread session or idempotently create a bound
+   * session for an authorized Chat Tab / group-menu open (F05).
+   */
+  ensureSurfaceSession?: (input: {
+    adapterId: string
+    chatId: string
+    openId: string
+    principalId?: string
+    accountId?: string
+  }) => Promise<{ conversationKey: string; sessionId?: string }>
+}
+
+function surfaceSessionSeed(
+  adapterId: string,
+  chatId: string,
+  openId: string
+): NormalizedInboundEvent {
+  const conversationKey = buildConversationKey("lark", adapterId, chatId)
+  return {
+    platform: "lark",
+    adapterId,
+    selfId: "",
+    messageId: `surface:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
+    conversationKey,
+    conversationRef: {
+      platform: "lark",
+      adapterId,
+      channelId: chatId,
+      channelKind: "group",
+    },
+    sender: {
+      id: `lark:${adapterId}:${openId}`,
+      platform: "lark",
+      adapterId,
+      remoteUserId: openId,
+      displayName: undefined,
+      avatarUrl: undefined,
+    },
+    channel: { id: conversationKey, kind: "group", platformChannelId: chatId },
+    segments: [],
+    plainText: "",
+    mentions: { selfMentioned: false, users: [] },
+    timestamp: Date.now(),
+    raw: {},
+    kind: "create",
+  }
+}
+
+async function defaultEnsureSurfaceSession(input: {
+  adapterId: string
+  chatId: string
+  openId: string
+  principalId?: string
+  accountId?: string
+}): Promise<{ conversationKey: string; sessionId?: string }> {
+  const baseKey = buildConversationKey("lark", input.adapterId, input.chatId)
+  try {
+    const db = getDb()
+    const override = await db.conversationOverrides.where("conversationKey").equals(baseKey).first()
+    const existing = await findActiveSessionForConversation(baseKey, override)
+    if (existing) {
+      return {
+        conversationKey: existing.platformConversationKey ?? baseKey,
+        sessionId: existing.id,
+      }
+    }
+    const chatSessions = await listSessionsByConversationChat(baseKey)
+    if (chatSessions[0]) {
+      return {
+        conversationKey: chatSessions[0].platformConversationKey ?? baseKey,
+        sessionId: chatSessions[0].id,
+      }
+    }
+    const created = await createPlatformSession(
+      surfaceSessionSeed(input.adapterId, input.chatId, input.openId),
+      undefined
+    )
+    if (input.principalId && input.accountId && created.platformConversationKey) {
+      await stampConnectorConversationPrincipal(created.platformConversationKey, {
+        accountId: input.accountId,
+        principalId: input.principalId,
+      }).catch(() => undefined)
+    }
+    return {
+      conversationKey: created.platformConversationKey ?? baseKey,
+      sessionId: created.id,
+    }
+  } catch {
+    return { conversationKey: baseKey }
+  }
 }
 
 async function credsFor(
@@ -276,7 +374,35 @@ export async function handleLarkIntentFrame(
       await deps.call("lark_result_complete", { requestId, error: "intent_malformed" })
       return
     }
+    if (frame.surface && frame.surface !== "chat_tab" && frame.surface !== "group_menu") {
+      await deps.call("lark_result_complete", { requestId, error: "intent_malformed" })
+      return
+    }
     try {
+      const adapterRow = await deps.getAdapter(adapterId).catch(() => undefined)
+      // Re-verify adapter & surface toggles on every open so stale links left
+      // behind by a failed platform DELETE cannot bypass a disabled surface (F10).
+      const adapterDisabled = Boolean(
+        adapterRow &&
+        (adapterRow.enabled === false || (adapterRow.type && adapterRow.type !== "lark"))
+      )
+      const ssoDisabled = !isLarkFeatureEnabled("larkWebSso", adapterRow)
+      const surfaceDisabled =
+        (frame.surface === "chat_tab" && !isLarkFeatureEnabled("larkChatTab", adapterRow)) ||
+        (frame.surface === "group_menu" && !isLarkFeatureEnabled("larkGroupMenu", adapterRow))
+      if (adapterDisabled || ssoDisabled || surfaceDisabled) {
+        await deps
+          .audit({
+            adapterId,
+            kind: "entry.denied",
+            at: Date.now(),
+            reason: "surface_disabled",
+            fields: { chatId, surface: frame.surface },
+          })
+          .catch(() => undefined)
+        await deps.call("lark_result_complete", { requestId, error: "surface_disabled" })
+        return
+      }
       // Principal BEFORE membership. Chat membership says "you are in this
       // room"; it says nothing about whether Cognia still serves you. Without
       // this a disabled or unlinked principal — or one belonging to another
@@ -285,7 +411,7 @@ export async function handleLarkIntentFrame(
       // that resolved the principal.
       const resolution = await deps.resolvePrincipal({
         platform: "lark",
-        adapterRow: (await deps.getAdapter(adapterId).catch(() => undefined)) ?? { settings: {} },
+        adapterRow: adapterRow ?? { settings: {} },
         remoteUserId: openId,
         identityScope: {
           tenantKey: frame.verifiedIdentity?.tenantKey,
@@ -330,10 +456,22 @@ export async function handleLarkIntentFrame(
         await deps.call("lark_result_complete", { requestId, error: "membership_denied" })
         return
       }
-      const conversationKey = buildConversationKey("lark", adapterId, chatId)
+      const ensureSession = deps.ensureSurfaceSession ?? defaultEnsureSurfaceSession
+      const landed = await ensureSession({
+        adapterId,
+        chatId,
+        openId,
+        ...(resolution.status === "resolved"
+          ? { principalId: resolution.principal.id, accountId: resolution.accountId }
+          : {}),
+      })
       await deps.call("lark_result_complete", {
         requestId,
-        result: { conversationKey, surface: frame.surface },
+        result: {
+          conversationKey: landed.conversationKey,
+          ...(landed.sessionId ? { sessionId: landed.sessionId } : {}),
+          surface: frame.surface,
+        },
       })
     } catch {
       await deps

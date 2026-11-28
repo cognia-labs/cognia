@@ -15,14 +15,17 @@ import { useTranslations } from "next-intl"
 import { Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
+  ensureLarkShortcutSession,
   parseShortcutLaunch,
   runLarkEntryFlow,
 } from "@/lib/connectors/adapters/lark/web/intent-client"
 import {
   configureLarkJsSdk,
   getLarkTriggerDetail,
+  LarkJsSdkAuthError,
   loadLarkJsSdkScript,
 } from "@/lib/connectors/adapters/lark/web/jssdk"
+import { buildLarkLoginUrl } from "@/lib/connectors/adapters/lark/web/session"
 
 const KNOWN_ERROR_CODES = new Set([
   "adapter_missing",
@@ -30,13 +33,29 @@ const KNOWN_ERROR_CODES = new Set([
   "trigger_detail_failed",
   "no_messages_selected",
   "membership_denied",
+  "membership_check_failed",
   "feature_disabled",
   "forbidden",
   "unbound",
+  "session_expired",
+  "intent_expired",
   "timeout",
   // `+`-menu branch: the launch query carried no chat context.
   "chat_missing",
 ])
+
+function normalizeShortcutErrorCode(code: string): string {
+  if (code === "principal_unbound") return "unbound"
+  if (
+    code === "principal_principal_disabled" ||
+    code === "principal_tenant_disabled" ||
+    code === "principal_cross_account"
+  ) {
+    return "forbidden"
+  }
+  if (code === "no_importable_messages") return "no_messages_selected"
+  return KNOWN_ERROR_CODES.has(code) ? code : "import_failed"
+}
 
 type ViewState =
   | { phase: "preparing" }
@@ -58,20 +77,40 @@ function LarkShortcutInner() {
     const run = async () => {
       const search = window.location.search
       const returnTo = `${window.location.pathname}${search}`
-      // JSSDK bootstrap is best-effort: when Feishu pre-injects the SDK the
-      // load resolves instantly; a failed config surfaces later as
-      // trigger_detail_failed with a precise message.
       const launch = parseShortcutLaunch(search)
-      try {
-        await loadLarkJsSdkScript()
-        if (launch.adapterId) {
+
+      // Message shortcuts need a valid SSO session BEFORE configuring JSSDK
+      // (which calls `/integrations/lark/jssdk/config` with the Bearer token)
+      // and BEFORE invoking `tt.getBlockActionSourceDetail` (F03).
+      // `+`-menu launches only need chatId + SSO and skip JSSDK completely (F14).
+      if (launch.triggerId) {
+        const auth = ensureLarkShortcutSession({ search, returnTo })
+        if (auth.kind === "login") {
+          setState({ phase: "login" })
+          window.location.assign(auth.loginUrl)
+          return
+        }
+        if (auth.kind === "error") {
+          setState({ phase: "error", code: normalizeShortcutErrorCode(auth.code) })
+          return
+        }
+        try {
+          await loadLarkJsSdkScript()
           await configureLarkJsSdk({
-            adapterId: launch.adapterId,
+            adapterId: auth.adapterId,
             url: `${window.location.origin}${window.location.pathname}${search}`,
           })
+        } catch (err) {
+          if (err instanceof LarkJsSdkAuthError) {
+            const apiBase = (process.env.NEXT_PUBLIC_COGNIA_LARK_API_BASE ?? "")
+              .trim()
+              .replace(/\/+$/, "")
+            setState({ phase: "login" })
+            window.location.assign(buildLarkLoginUrl(apiBase, auth.adapterId, returnTo))
+            return
+          }
+          // Continue — getLarkTriggerDetail reports the actionable failure.
         }
-      } catch {
-        // Continue — getLarkTriggerDetail reports the actionable failure.
       }
       // Both the message shortcut and the `+` menu open this page; only the
       // shortcut carries a trigger code, so the flow is chosen from the
@@ -84,7 +123,9 @@ function LarkShortcutInner() {
       })
       if (outcome.kind === "navigate") {
         setState({ phase: "done" })
-        router.replace(`/inbox/c?key=${encodeURIComponent(outcome.conversationKey)}`)
+        const nextParams = new URLSearchParams({ key: outcome.conversationKey })
+        if (outcome.sessionId) nextParams.set("sessionId", outcome.sessionId)
+        router.replace(`/inbox/c?${nextParams.toString()}`)
         return
       }
       if (outcome.kind === "login") {
@@ -94,7 +135,7 @@ function LarkShortcutInner() {
       }
       setState({
         phase: "error",
-        code: KNOWN_ERROR_CODES.has(outcome.code) ? outcome.code : "import_failed",
+        code: normalizeShortcutErrorCode(outcome.code),
       })
     }
     void run()

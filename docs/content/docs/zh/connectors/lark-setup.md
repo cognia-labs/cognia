@@ -59,7 +59,7 @@ description: "创建飞书（Lark）机器人应用，并通过连接器适配�
 
 仍在 **事件与回调** 订阅页面：
 
-- **Verification Token**：复制 "Verification Token" 下显示的令牌。此项为必填。
+- **Verification Token**（仅 Webhook 必填）：如果你使用 **Webhook** 传输方式，请复制 "Verification Token" 下显示的令牌；使用**长连接**时无需填写。
 - **Encrypt Key**（可选）：如果你想要对载荷加密，开启 **启用 Encrypt Key** 并复制生成的密钥。请妥善保存——解密入站事件时需要用到它。
 
 > **注意**：如果启用了 Encrypt Key，cognia-next 将使用你提供的密钥通过
@@ -105,7 +105,7 @@ description: "创建飞书（Lark）机器人应用，并通过连接器适配�
 | ---------------------- | ---------------------------------- |
 | **App ID**             | 来自凭证与基础信息的 `cli_...`     |
 | **App Secret**         | 来自凭证与基础信息的 App Secret    |
-| **Verification Token** | 来自事件订阅的令牌                 |
+| **Verification Token** | （仅 Webhook 必填）来自事件订阅的令牌 |
 | **Encrypt Key**        | （可选）来自事件订阅的 Encrypt Key |
 | **传输方式**           | "长连接"（推荐）或 "Webhook"       |
 
@@ -118,7 +118,7 @@ description: "创建飞书（Lark）机器人应用，并通过连接器适配�
 
 ## 7. 解析机器人自身的 open_id
 
-适配器使用 `selfBotOpenId` 来检测机器人何时被提及。cognia-next 会在启动时通过飞书 API 解析它。如果无法解析机器人的 open_id，提及检测会回退为检查事件头中的 `app_id`。
+适配器使用 `selfBotOpenId` 来检测机器人何时被提及。cognia-next 会在启动时通过飞书 API 解析并按当前 `App ID` 缓存它；更换 App 后会自动失效并重新解析。如果无法解析机器人的 `open_id`，不会回退到事件头中的 `app_id`，群聊中的 `@` 提及检测会暂停，直到启动重新解析成功或手动点击 **刷新机器人身份**。
 
 你也可以通过以下调用查询机器人的 open_id：
 
@@ -142,7 +142,7 @@ Authorization: Bearer <tenant_access_token>
 4. 在 cognia-next 中打开 **设置 → 连接 → 飞书 → 快捷指令**，添加一行，把 `event_key` 映射到一个动作：
    - **提示词** —— 发送给助手的自由文本（例如 `总结我的未读消息`）。
    - **斜杠命令** —— 一条命令行（例如 `/agenda today`）。
-5. 此后在飞书中点击该菜单，就会在与机器人的单聊里触发一次助手回复。未映射的 `event_key` 会回退为它的标签 / 原始 key 作为提示词，因此点击不会被静默丢弃。
+5. 此后在飞书中点击该菜单，就会在与机器人的单聊里触发一次助手回复。预置的 `cognia.*` 键（如 `cognia.new_task`、`cognia.status`、`cognia.help`、`cognia.open_workbench`）开箱即用，也可被自定义条目覆盖；其他未映射的 `event_key` **不会**回退为提示词发送给模型，而是直接回复固定的双语“未配置”提示并记录 `menu.unknown_key` 审计，避免拼写错误被误送进会话。
 
 机器人菜单是开发者后台中的静态配置，且主要用于机器人单聊。只应放置 `status`、`new`、`help` 等固定命令，不能把它描述为话题级动态进度面；话题中的持久进度由 CardKit 卡片承载。
 
@@ -213,7 +213,7 @@ cognia-next 可以用一张交互卡片欢迎用户，并在收到 `/help` 时�
 
 ## 10. 以我的身份发送（用户 OAuth）
 
-默认情况下机器人以自身身份回复。**以我的身份发送** 通过 OAuth 2.0 授权码流程，让回复改为以_你本人_ 的飞书身份发出。此功能可选——不启用机器人也完全可用，且当授权过期时会自动回退到机器人身份。
+默认情况下机器人以自身身份回复。**以我的身份发送** 通过 OAuth 2.0 授权码流程，让针对你本人的回复改为以_你本人_ 的飞书身份发出。此功能可选——不启用机器人也完全可用。开启后，如果你的用户授权过期或刷新失败，针对你本人的回复会以 `identity_reauthorization_required` 停止投递并保存为草稿等待重新授权，**不会**自动回退到机器人身份（其他成员的会话仍以机器人身份回复）。
 
 由于飞书只接受 **http/https** 重定向地址（`cognia://` 之类的自定义 scheme 无法在后台登记），cognia-next 通过与 webhook 相同的 Cloudflared 隧道中转回调：`https://<你的隧道域名>/oauth/lark/callback` 会把结果回跳到桌面应用。
 
@@ -230,7 +230,7 @@ cognia-next 可以用一张交互卡片欢迎用户，并在收到 `/help` 时�
 4. **连接。** 点击 **连接账号**，浏览器打开飞书授权页；确认后中转会把你带回 cognia-next，显示 **已连接为 \<姓名\>**。
 5. **开启开关。** 打开 **以我的身份发送回复**。
 
-该流程使用 PKCE（`S256`）——verifier 不会离开你的设备——并自动刷新用户令牌，刷新失败时回退到机器人身份。
+该流程使用 PKCE（`S256`）——verifier 不会离开你的设备——并自动刷新用户令牌。如果刷新失败或授权已失效，针对你本人的出站回复会停止投递并保存为草稿，提示你重新连接账号，而不会悄悄回退到机器人身份。
 
 ---
 
@@ -247,7 +247,7 @@ cognia-next 可以用一张交互卡片欢迎用户，并在收到 `/help` 时�
 | 入群后没有欢迎卡片                       | 订阅 `im.chat.member.bot.added_v1`；并在"帮助与欢迎"中确认已开启欢迎卡片     |
 | 交互卡片显示为纯文本                     | 授予 `cardkit:card:write` 权限并重新发布应用版本                             |
 | "连接账号" 失败 / `redirect_uri unmatch` | 重定向地址未登记到安全设置，或隧道域名已变——请用命名隧道并登记完全一致的地址 |
-| "以我的身份发送" 仍以机器人身份发出      | 未授予/审批 `offline_access` + `im:message` + `im:message.send_as_user`，或授权已过期——请重新连接账号    |
+| "以我的身份发送" 未发出并转为草稿 / 提示需重新授权 | 未授予或审批 `offline_access` + `im:message` + `im:message.send_as_user`，或授权已过期导致停止投递——请重新连接账号；其他非本人成员的会话仍以机器人身份回复 |
 
 来源（核对日期 2026-10-01）：[message receive](https://open.feishu.cn/document/server-docs/im-v1/message/events/receive), [history](https://open.feishu.cn/document/server-docs/im-v1/message/list), [card callbacks](https://open.feishu.cn/document/feishu-cards/card-callback-communication).
 

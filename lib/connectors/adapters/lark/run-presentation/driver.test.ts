@@ -1089,14 +1089,33 @@ describe("Lark run presentation driver", () => {
       (element: { element_id?: string }) => element.element_id === "run_actions"
     )
     expect(actions).toMatchObject({ tag: "column_set", flex_mode: "flow" })
-    expect(actions.columns.map((column: { width: string }) => column.width)).toEqual([
-      "auto",
-      "auto",
-    ])
+    expect(actions.columns.map((column: { width: string }) => column.width)).toEqual(["auto"])
     expect(actions.columns[0].elements[0]).toMatchObject({
       text: { content: "停止" },
       type: "danger",
       icon: { token: "stop_outlined" },
+    })
+    // Steer renders as a top-level Card 2.0 form with an input and submit button (F06).
+    const steerForm = card.body.elements.find(
+      (element: { element_id?: string }) => element.element_id === "run_steer_form"
+    )
+    expect(steerForm).toMatchObject({
+      tag: "form",
+      name: "run_steer_form",
+      elements: [
+        expect.objectContaining({ tag: "input", name: "steerMessage" }),
+        expect.objectContaining({
+          tag: "button",
+          form_action_type: "submit",
+          text: { tag: "plain_text", content: "调整" },
+          behaviors: [
+            expect.objectContaining({
+              type: "callback",
+              value: expect.objectContaining({ action: "steer", runId: "run-1", revision: 1 }),
+            }),
+          ],
+        }),
+      ],
     })
 
     calls.length = 0
@@ -1404,6 +1423,35 @@ describe("Lark run presentation driver", () => {
         platformMessageId: "om-bot-progress",
         items: expect.arrayContaining([expect.objectContaining({ action: "stop" })]),
       })
+    )
+  })
+
+  it("caps push_follow_up at 3 tap items and excludes prefix-only steer bubbles while retaining typed steer matching (F15)", async () => {
+    const calls: Array<{ path: string; body: unknown }> = []
+    const driver = createLarkRunPresentationDriver(async (_method, path, body) => {
+      calls.push({ path, body })
+      if (path === "/cardkit/v1/cards") return { data: { card_id: "card-f15" } }
+      if (path === "/im/v1/messages?receive_id_type=chat_id") {
+        return { data: { message_id: "om-bot-f15" } }
+      }
+      return { data: {} }
+    })
+
+    const opened = await driver.open(directTarget, {
+      ...snapshot(1),
+      allowedActions: ["pause", "stop", "steer", "open_details"],
+    })
+    const followUp = calls.find((call) => call.path.endsWith("/push_follow_up"))
+    const sent = (followUp?.body as { follow_ups: Array<{ content: string }> }).follow_ups
+    expect(sent.length).toBeLessThanOrEqual(3)
+    expect(sent.map((item) => item.content)).toEqual(["Pause", "Stop", "View status"])
+    expect(sent.some((item) => item.content.startsWith("steer"))).toBe(false)
+    // Persisted followUpControl still retains the prefix item for typed `steer: ...` messages.
+    const storedItems = (
+      opened.opaqueState?.followUpControl as { items: Array<{ action: string; match?: string }> }
+    ).items
+    expect(storedItems).toContainEqual(
+      expect.objectContaining({ action: "steer", match: "prefix" })
     )
   })
 

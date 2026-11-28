@@ -450,10 +450,39 @@ async fn webhook_handler(
                 return resp;
             }
             if adapter_type == "lark" && super::lark_callback_reply::is_card_callback(&payload) {
+                if let Some(map) = payload.as_object_mut() {
+                    map.remove(super::lark_callback_reply::CALLBACK_ID_FIELD);
+                    map.remove(super::lark_callback_reply::INGEST_ACK_ID_FIELD);
+                }
                 let (callback_id, reply) = super::lark_callback_reply::register();
                 payload[super::lark_callback_reply::CALLBACK_ID_FIELD] = callback_id.into();
                 emitter.emit_webhook(&adapter_id, &payload);
                 return Json(reply.receive().await).into_response();
+            }
+            if adapter_type == "lark" && payload.is_object() {
+                let replay_key = payload
+                    .get("header")
+                    .and_then(|h| h.get("event_id"))
+                    .and_then(|v| v.as_str())
+                    .map(|event_id| format!("lark:{adapter_id}:{event_id}"));
+                if let Some(map) = payload.as_object_mut() {
+                    map.remove(super::lark_callback_reply::CALLBACK_ID_FIELD);
+                    map.remove(super::lark_callback_reply::INGEST_ACK_ID_FIELD);
+                }
+                let (ack_id, reply) = super::lark_callback_reply::register();
+                payload[super::lark_callback_reply::INGEST_ACK_ID_FIELD] = ack_id.into();
+                emitter.emit_webhook(&adapter_id, &payload);
+                return if reply.receive_ack().await {
+                    ok_response()
+                } else {
+                    if let Some(key) = replay_key {
+                        super::replay_guard::global().remove(&key);
+                    }
+                    error_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Lark event was not durably persisted before ACK deadline",
+                    )
+                };
             }
             emitter.emit_webhook(&adapter_id, &payload);
             ok_response()
@@ -2486,6 +2515,26 @@ mod tests {
         super::super::keyring::delete(adapter_id, "verificationToken").unwrap();
     }
 
+    struct LarkIngestAckEmitter {
+        events: Mutex<Vec<(String, serde_json::Value)>>,
+        ack: Option<bool>,
+    }
+
+    impl EventEmitter for LarkIngestAckEmitter {
+        fn emit(&self, topic: &str, payload: serde_json::Value) {
+            if let Some(ack) = self.ack {
+                let id = payload[super::super::lark_callback_reply::INGEST_ACK_ID_FIELD]
+                    .as_str()
+                    .expect("ordinary lark event carries ingest ack id");
+                assert!(super::super::lark_callback_reply::respond(
+                    id,
+                    serde_json::json!({ "ack": ack })
+                ));
+            }
+            self.events.lock().push((topic.to_string(), payload));
+        }
+    }
+
     #[tokio::test]
     async fn lark_ordinary_event_still_returns_ok_true() {
         let adapter_id = "lark-event-http";
@@ -2493,7 +2542,11 @@ mod tests {
 
         let state = ConnectorsState::new();
         register(&state, adapter_id, "lark");
-        let (app, emitter) = test_router_with(state);
+        let emitter = Arc::new(LarkIngestAckEmitter {
+            events: Mutex::new(Vec::new()),
+            ack: Some(true),
+        });
+        let app = build_router(state, emitter.clone());
 
         let now_ms = chrono::Utc::now().timestamp_millis();
         let body = lark_event_body("vtok-evt", "evt-http-1", now_ms);
@@ -2501,6 +2554,51 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(body_string(resp).await, r#"{"ok":true}"#);
         assert_eq!(emitter.events.lock().len(), 1);
+
+        super::super::keyring::delete(adapter_id, "verificationToken").unwrap();
+    }
+
+    #[tokio::test]
+    async fn lark_ordinary_event_nack_and_timeout_return_503() {
+        let adapter_id = "lark-event-nack-http";
+        super::super::keyring::set(adapter_id, "verificationToken", "vtok-evt").unwrap();
+
+        let now_ms = chrono::Utc::now().timestamp_millis();
+
+        let state = ConnectorsState::new();
+        register(&state, adapter_id, "lark");
+        let nack_emitter = Arc::new(LarkIngestAckEmitter {
+            events: Mutex::new(Vec::new()),
+            ack: Some(false),
+        });
+        let app = build_router(state, nack_emitter);
+        let body = lark_event_body("vtok-evt", "evt-http-nack", now_ms);
+        let resp = post_webhook(app, &format!("/webhook/lark/{adapter_id}"), vec![], body).await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // Retrying the SAME event_id after a 503 NACK must NOT be rejected as a
+        // duplicate replay — replay_guard must have rolled back the key (F01).
+        let state = ConnectorsState::new();
+        register(&state, adapter_id, "lark");
+        let retry_ack_emitter = Arc::new(LarkIngestAckEmitter {
+            events: Mutex::new(Vec::new()),
+            ack: Some(true),
+        });
+        let app = build_router(state, retry_ack_emitter);
+        let body = lark_event_body("vtok-evt", "evt-http-nack", now_ms);
+        let resp = post_webhook(app, &format!("/webhook/lark/{adapter_id}"), vec![], body).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let state = ConnectorsState::new();
+        register(&state, adapter_id, "lark");
+        let timeout_emitter = Arc::new(LarkIngestAckEmitter {
+            events: Mutex::new(Vec::new()),
+            ack: None,
+        });
+        let app = build_router(state, timeout_emitter);
+        let body = lark_event_body("vtok-evt", "evt-http-timeout", now_ms);
+        let resp = post_webhook(app, &format!("/webhook/lark/{adapter_id}"), vec![], body).await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
 
         super::super::keyring::delete(adapter_id, "verificationToken").unwrap();
     }

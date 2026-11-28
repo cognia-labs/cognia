@@ -13,6 +13,9 @@ use uuid::Uuid;
 /// Leave transport overhead inside Feishu's fixed three-second callback limit.
 pub const REPLY_BUDGET: Duration = Duration::from_millis(2_500);
 pub const CALLBACK_ID_FIELD: &str = "_cognia_callback_id";
+/// Correlation field attached to ordinary Lark events so Rust waits for durable
+/// TS persistence before acknowledging the event to Feishu (F01).
+pub const INGEST_ACK_ID_FIELD: &str = "_cognia_ingest_ack_id";
 const MAX_PENDING_REPLIES: usize = 1_024;
 
 struct Entry {
@@ -40,6 +43,17 @@ impl PendingReply {
             .ok()
             .and_then(Result::ok)
             .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    /// Wait for an explicit durable-ingest acknowledgement (`{"ack": true}`)
+    /// before the reply deadline. Returns `false` on NACK, timeout, or drop.
+    pub async fn receive_ack(mut self) -> bool {
+        tokio::time::timeout_at(self.deadline, &mut self.receiver)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|value| value.get("ack").and_then(Value::as_bool))
+            .unwrap_or(false)
     }
 }
 
@@ -192,5 +206,20 @@ mod tests {
         assert!(!is_card_callback(
             &serde_json::json!({"header": {"event_type": "im.message.receive_v1"}})
         ));
+    }
+
+    #[tokio::test]
+    async fn lark_ingest_ack_distinguishes_accept_nack_and_timeout() {
+        let (ack_id, ack_receiver) = register();
+        assert!(respond(&ack_id, serde_json::json!({"ack": true})));
+        assert!(ack_receiver.receive_ack().await);
+
+        let (nack_id, nack_receiver) = register();
+        assert!(respond(&nack_id, serde_json::json!({"ack": false})));
+        assert!(!nack_receiver.receive_ack().await);
+
+        let (timeout_id, timeout_receiver) = register();
+        assert!(!timeout_receiver.receive_ack().await);
+        assert!(!respond(&timeout_id, serde_json::json!({"ack": true})));
     }
 }

@@ -37,20 +37,34 @@ export interface ShortcutLaunch {
  * either as a direct param or inside `bdp_launch_query` (JSON or nested
  * query-string — both observed encodings are accepted).
  */
+function nonEmpty(value: string | null | undefined): string | undefined {
+  const trimmed = value?.trim()
+  return trimmed ? trimmed : undefined
+}
+
+function pickChatId(get: (key: string) => string | null | undefined): string | undefined {
+  return (
+    nonEmpty(get("chat_id")) ??
+    nonEmpty(get("open_chat_id")) ??
+    nonEmpty(get("openChatId")) ??
+    nonEmpty(get("chatId"))
+  )
+}
+
 export function parseShortcutLaunch(search: string): ShortcutLaunch {
   const params = new URLSearchParams(search)
   const launch: ShortcutLaunch = {
-    triggerId: params.get("__trigger_id__") ?? undefined,
-    adapterId: params.get("adapter_id") ?? undefined,
-    chatId: params.get("chat_id") ?? undefined,
+    triggerId: nonEmpty(params.get("__trigger_id__")),
+    adapterId: nonEmpty(params.get("adapter_id")),
+    chatId: pickChatId((key) => params.get(key)),
   }
   const blob = params.get("bdp_launch_query")
   // The `+` menu carries no trigger code — only chat context — so the blob is
-  // scanned for BOTH, and each field only when the direct param was absent.
+  // scanned for BOTH, and each field only when the direct param was absent (F14).
   if (blob && (!launch.triggerId || !launch.chatId)) {
     const readNested = (get: (key: string) => string | undefined): void => {
-      launch.triggerId = launch.triggerId ?? get("__trigger_id__")
-      launch.chatId = launch.chatId ?? get("chat_id") ?? get("open_chat_id") ?? get("openChatId")
+      launch.triggerId = launch.triggerId ?? nonEmpty(get("__trigger_id__"))
+      launch.chatId = launch.chatId ?? pickChatId(get)
     }
     try {
       const parsed = JSON.parse(blob) as Record<string, unknown>
@@ -120,6 +134,49 @@ function resolveApiBase(explicit?: string): string {
   return (process.env.NEXT_PUBLIC_COGNIA_LARK_API_BASE ?? "").trim().replace(/\/+$/, "")
 }
 
+function readAdapterSession(adapterId: string): string | null {
+  const exact = getLarkWebSession(Date.now(), adapterId)
+  if (exact) return exact
+  // Legacy / un-scoped test tokens without an `adapter_id` claim still work;
+  // tokens explicitly belonging to another adapter are rejected so cross-app
+  // switches re-authenticate instead of hitting 403 (F12).
+  const fallback = getLarkWebSession()
+  if (!fallback) return null
+  const claim = decodeJwtPayload(fallback)?.adapter_id
+  if (typeof claim === "string" && claim && claim !== adapterId) {
+    clearLarkWebSession()
+    return null
+  }
+  return fallback
+}
+
+/**
+ * Ensure a valid Feishu SSO session exists for the shortcut/entry launch
+ * BEFORE attempting JSSDK config or privileged WebView APIs (F03/F12).
+ */
+export function ensureLarkShortcutSession(options: {
+  search: string
+  returnTo: string
+  apiBase?: string
+}):
+  | { kind: "ready"; adapterId: string; session: string }
+  | { kind: "login"; loginUrl: string }
+  | { kind: "error"; code: string } {
+  captureLarkSessionFromLocation()
+  const launch = parseShortcutLaunch(options.search)
+  const adapterId = resolveLaunchAdapterId(launch)
+  if (!adapterId) return { kind: "error", code: "adapter_missing" }
+  const session = readAdapterSession(adapterId)
+  if (!session) {
+    const apiBase = resolveApiBase(options.apiBase)
+    return {
+      kind: "login",
+      loginUrl: buildLarkLoginUrl(apiBase, adapterId, options.returnTo),
+    }
+  }
+  return { kind: "ready", adapterId, session }
+}
+
 /** POST one intent with the SSO session; bounce to login when absent. */
 export async function submitLarkIntent(
   options: SubmitIntentOptions
@@ -128,7 +185,7 @@ export async function submitLarkIntent(
   const apiBase = resolveApiBase(options.apiBase)
 
   captureLarkSessionFromLocation()
-  const session = getLarkWebSession()
+  const session = readAdapterSession(options.adapterId)
   if (!session) {
     return {
       kind: "login",
@@ -144,7 +201,7 @@ export async function submitLarkIntent(
   }).catch(() => null)
   if (!response) return { kind: "error", code: "submit_failed" }
   if (response.status === 401) {
-    clearLarkWebSession()
+    clearLarkWebSession(options.adapterId)
     return {
       kind: "login",
       loginUrl: buildLarkLoginUrl(apiBase, options.adapterId, options.returnTo),
@@ -166,6 +223,7 @@ export type LarkIntentResult =
 
 export interface PollIntentOptions {
   requestId: string
+  adapterId?: string
   apiBase?: string
   fetchFn?: typeof fetch
   pollIntervalMs?: number
@@ -177,7 +235,7 @@ export interface PollIntentOptions {
 export async function pollLarkIntent(options: PollIntentOptions): Promise<LarkIntentResult> {
   const fetchFn = options.fetchFn ?? (globalThis.fetch as typeof fetch | undefined)
   const apiBase = resolveApiBase(options.apiBase)
-  const session = getLarkWebSession()
+  const session = options.adapterId ? readAdapterSession(options.adapterId) : getLarkWebSession()
   if (!fetchFn || !session) return { kind: "error", code: "poll_failed" }
   const interval = options.pollIntervalMs ?? 1000
   const budget = options.pollBudgetMs ?? 30_000
@@ -192,7 +250,7 @@ export async function pollLarkIntent(options: PollIntentOptions): Promise<LarkIn
     ).catch(() => null)
     if (!response) continue
     if (response.status === 401) {
-      clearLarkWebSession()
+      clearLarkWebSession(options.adapterId)
       return { kind: "error", code: "session_expired" }
     }
     if (response.status === 403) return { kind: "error", code: "forbidden" }
@@ -356,6 +414,7 @@ async function submitAndPoll(
 
   const result = await pollLarkIntent({
     requestId: submitted.requestId,
+    adapterId,
     apiBase: options.apiBase,
     fetchFn: options.fetchFn,
     pollIntervalMs: options.pollIntervalMs,
@@ -402,13 +461,17 @@ export async function runLarkEntryFlow(options: ShortcutFlowOptions): Promise<Sh
   return launch.triggerId ? runShortcutImportFlow(options) : runPlusCreateFlow(options)
 }
 
-/** Full message-shortcut flow: launch query → JSSDK → submit → poll. */
+/** Full message-shortcut flow: SSO session → launch query → JSSDK → submit → poll (F03). */
 export async function runShortcutImportFlow(
   options: ShortcutFlowOptions
 ): Promise<ShortcutFlowOutcome> {
+  const auth = ensureLarkShortcutSession({
+    search: options.search,
+    returnTo: options.returnTo,
+    apiBase: options.apiBase,
+  })
+  if (auth.kind !== "ready") return auth
   const launch = parseShortcutLaunch(options.search)
-  const adapterId = resolveLaunchAdapterId(launch)
-  if (!adapterId) return { kind: "error", code: "adapter_missing" }
   if (!launch.triggerId) return { kind: "error", code: "trigger_missing" }
 
   let detail: unknown
@@ -425,8 +488,8 @@ export async function runShortcutImportFlow(
 
   return submitAndPoll(
     "/shortcut/import",
-    { adapterId, chatId, messageIds: refs.messageIds, triggerId: launch.triggerId },
-    adapterId,
+    { adapterId: auth.adapterId, chatId, messageIds: refs.messageIds, triggerId: launch.triggerId },
+    auth.adapterId,
     options
   )
 }

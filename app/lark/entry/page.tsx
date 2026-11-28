@@ -40,7 +40,9 @@ function LarkEntryInner() {
       returnTo: `${window.location.pathname}${window.location.search}`,
     }).then((outcome) => {
       if (outcome.kind === "navigate") {
-        router.replace(`/inbox/c?key=${encodeURIComponent(outcome.conversationKey)}`)
+        const nextParams = new URLSearchParams({ key: outcome.conversationKey })
+        if (outcome.sessionId) nextParams.set("sessionId", outcome.sessionId)
+        router.replace(`/inbox/c?${nextParams.toString()}`)
         return
       }
       if (outcome.kind === "login") {

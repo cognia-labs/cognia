@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 
 import "fake-indexeddb/auto"
+import { LarkApiError } from "@cognia/feishu-protocol"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { ensureChatSurface, getChatSurface } from "@/lib/db/lark-chat-surfaces"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
@@ -122,7 +123,7 @@ describe("removeChatSurface", () => {
     expect((await getChatSurface(ADAPTER_ID, "oc_3", "chat_tab"))?.status).toBe("removed")
   })
 
-  it("still retires the row when the platform delete fails, and says so", async () => {
+  it("still retires the row on terminal platform delete errors (e.g. bot not in chat)", async () => {
     await seed("oc_4", "chat_tab", "tab_1")
     const deps = makeDeps({
       request: jest.fn(async () => {
@@ -140,6 +141,52 @@ describe("removeChatSurface", () => {
     expect((await getChatSurface(ADAPTER_ID, "oc_4", "chat_tab"))?.status).toBe("removed")
     const audit = (deps as never as { audit: jest.Mock }).audit.mock.calls[0][0]
     expect(audit).toMatchObject({ kind: "chat_tab.removed", reason: "platform_delete_failed" })
+  })
+
+  it("keeps row in error backoff and retains platformSurfaceId on transient delete failure (F10)", async () => {
+    await seed("oc_5", "chat_tab", "tab_5")
+    const deps = makeDeps({
+      request: jest.fn(async () => {
+        throw Object.assign(new Error("503 upstream unavailable"), { status: 503 })
+      }),
+    })
+
+    const ok = await removeChatSurface(
+      ctx,
+      { chatId: "oc_5", surfaceType: "chat_tab", platformSurfaceId: "tab_5" },
+      deps
+    )
+
+    expect(ok).toBe(false)
+    const row = await getChatSurface(ADAPTER_ID, "oc_5", "chat_tab")
+    expect(row?.status).toBe("error")
+    expect(row?.platformSurfaceId).toBe("tab_5")
+    expect(row?.nextAttemptAt).toBeGreaterThan(1_700_000_000_000)
+    const audit = (deps as never as { audit: jest.Mock }).audit.mock.calls[0][0]
+    expect(audit).toMatchObject({
+      kind: "chat_tab.sync_failed",
+      reason: "platform_delete_failed",
+    })
+  })
+
+  it("marks row blocked when delete fails with missing write scope (F10)", async () => {
+    await seed("oc_6", "group_menu", "menu_6")
+    const deps = makeDeps({
+      request: jest.fn(async () => {
+        throw new LarkApiError({ status: 403, code: 99991672, message: "permission denied" })
+      }),
+    })
+
+    const ok = await removeChatSurface(
+      ctx,
+      { chatId: "oc_6", surfaceType: "group_menu", platformSurfaceId: "menu_6" },
+      deps
+    )
+
+    expect(ok).toBe(false)
+    const row = await getChatSurface(ADAPTER_ID, "oc_6", "group_menu")
+    expect(row?.status).toBe("blocked")
+    expect(row?.platformSurfaceId).toBe("menu_6")
   })
 })
 

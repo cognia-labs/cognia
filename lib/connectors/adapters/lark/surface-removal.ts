@@ -19,15 +19,28 @@
 import { getAdapterInstance } from "@/lib/db/adapter-instances"
 import { appendAudit } from "@/lib/connectors/audit"
 import type { LarkChatSurfaceRow, LarkChatSurfaceType } from "@/lib/db/connector-types"
-import { listChatSurfaces, setChatSurfaceStatus } from "@/lib/db/lark-chat-surfaces"
+import {
+  listChatSurfaces,
+  markChatSurfaceBlocked,
+  markChatSurfaceError,
+  setChatSurfaceStatus,
+} from "@/lib/db/lark-chat-surfaces"
 import { isLarkFeatureEnabled } from "@/lib/connectors/feature-flags"
-import { larkTenantRequest, type LarkCredentials, type LarkTenantRequest } from "./http"
-import type { SurfaceReconcileContext } from "./chat-tabs"
+import {
+  classifyScopeError,
+  larkTenantRequest,
+  type LarkCredentials,
+  type LarkTenantRequest,
+} from "./http"
+import { CHAT_TAB_WRITE_SCOPE, type SurfaceReconcileContext } from "./chat-tabs"
+import { GROUP_MENU_WRITE_SCOPE } from "./group-menu"
 
 export interface SurfaceRemovalDependencies {
   request: LarkTenantRequest
   getAdapter: typeof getAdapterInstance
   setStatus: typeof setChatSurfaceStatus
+  markError: typeof markChatSurfaceError
+  markBlocked: typeof markChatSurfaceBlocked
   list: typeof listChatSurfaces
   audit: typeof appendAudit
   now: () => number
@@ -39,11 +52,45 @@ function withDefaults(overrides: Partial<SurfaceRemovalDependencies>): SurfaceRe
       larkTenantRequest(creds, method, path, body, purpose, options),
     getAdapter: getAdapterInstance,
     setStatus: setChatSurfaceStatus,
+    markError: markChatSurfaceError,
+    markBlocked: markChatSurfaceBlocked,
     list: listChatSurfaces,
     audit: appendAudit,
     now: Date.now,
     ...overrides,
   }
+}
+
+/**
+ * Distinguish permanent "already gone / unreachable chat" errors from
+ * transient failures (5xx, 429, network timeout, credential hiccups) so
+ * failed platform deletions stay retryable instead of silently retiring
+ * as `removed` (F10).
+ */
+function isTerminalDeleteError(err: unknown): boolean {
+  const status =
+    typeof err === "object" && err !== null && "status" in err
+      ? Number((err as { status?: unknown }).status)
+      : undefined
+  if (status === 404) return true
+  const code =
+    typeof err === "object" && err !== null && "code" in err
+      ? Number((err as { code?: unknown }).code)
+      : undefined
+  if (code !== undefined && [230002, 232001, 232002, 232003, 232025].includes(code)) return true
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase()
+  return (
+    msg.includes("not found") ||
+    msg.includes("not exist") ||
+    msg.includes("already deleted") ||
+    msg.includes("bot is not in") ||
+    msg.includes("not in the chat") ||
+    msg.includes("not in chat") ||
+    msg.includes("dissolved") ||
+    msg.includes("disbanded") ||
+    msg.includes("p2p") ||
+    msg.includes("unsupported chat")
+  )
 }
 
 /**
@@ -102,10 +149,52 @@ export async function removeChatSurface(
     try {
       const creds = await ctx.resolveCreds()
       await removePlatformSurface(deps, creds, row.chatId, row.surfaceType, row.platformSurfaceId)
-    } catch {
-      // Already gone, bot removed from the chat, or scope withdrawn — the
-      // local row still moves to `removed` so the sweep stops touching it.
+    } catch (err) {
       ok = false
+      const writeScope =
+        row.surfaceType === "chat_tab" ? CHAT_TAB_WRITE_SCOPE : GROUP_MENU_WRITE_SCOPE
+      const scopeErr = classifyScopeError(err, writeScope)
+      if (scopeErr) {
+        await deps.markBlocked(
+          ctx.adapterId,
+          row.chatId,
+          row.surfaceType,
+          scopeErr.message,
+          deps.now()
+        )
+        await deps
+          .audit({
+            adapterId: ctx.adapterId,
+            kind: "chat_tab.sync_failed",
+            at: deps.now(),
+            reason: scopeErr.message,
+            fields: {
+              chatId: row.chatId,
+              surfaceType: row.surfaceType,
+              operation: "remove",
+              terminal: true,
+            },
+          })
+          .catch(() => undefined)
+        return false
+      }
+      if (!isTerminalDeleteError(err)) {
+        // Transient platform/network failure: keep `platformSurfaceId` and park
+        // with exponential backoff so subsequent sweeps retry removal (F10).
+        const reason = err instanceof Error ? err.message : String(err)
+        await deps.markError(ctx.adapterId, row.chatId, row.surfaceType, reason, deps.now())
+        await deps
+          .audit({
+            adapterId: ctx.adapterId,
+            kind: "chat_tab.sync_failed",
+            at: deps.now(),
+            reason: "platform_delete_failed",
+            message: reason,
+            fields: { chatId: row.chatId, surfaceType: row.surfaceType, operation: "remove" },
+          })
+          .catch(() => undefined)
+        return false
+      }
     }
   }
   await deps.setStatus(ctx.adapterId, row.chatId, row.surfaceType, "removed", deps.now())

@@ -541,3 +541,86 @@ export async function notifyCallbackDenied(
     },
   }).catch(() => undefined)
 }
+
+const RUN_CONTROL_REJECT_NOTICE: Record<string, string> = {
+  invalid_command: [
+    "The control request was invalid (for example, steer text was empty) and was not applied.",
+    "该操作参数无效（例如调整内容为空），未生效。",
+  ].join("\n"),
+  forbidden: ["You are not allowed to control this run.", "你没有权限操作此次运行。"].join("\n"),
+  revision_conflict: [
+    "This run card is out of date — the action was not applied. Please use the latest card.",
+    "当前运行卡片已过期，操作未生效，请使用最新卡片重试。",
+  ].join("\n"),
+  interrupt_resolved: [
+    "This approval or prompt was already handled.",
+    "该审批或确认已处理完成，无需重复操作。",
+  ].join("\n"),
+  interrupt_not_found: [
+    "This approval or prompt is no longer pending.",
+    "该审批或确认已失效。",
+  ].join("\n"),
+  interrupt_stale: ["This approval or prompt has expired.", "该审批或确认已过期。"].join("\n"),
+  steer_degraded: [
+    "Live steering is temporarily unavailable for this run; send a follow-up message instead.",
+    "当前运行暂无法实时调整，请直接发送一条补充消息。",
+  ].join("\n"),
+  source_rejected: [
+    "This run can no longer accept that action (it may have already finished).",
+    "当前运行已无法接受该操作（可能已结束）。",
+  ].join("\n"),
+  run_not_found: ["The target run could not be found.", "未找到对应的运行记录，操作未生效。"].join(
+    "\n"
+  ),
+  unsupported: ["This run does not support the requested action.", "当前运行不支持该操作。"].join(
+    "\n"
+  ),
+}
+
+/**
+ * Notify the conversation when an asynchronously executed run-control callback
+ * returns `{ accepted: false, reason }` so users never see a silent failure (F06).
+ */
+export async function notifyRunControlRejected(
+  event: ConnectorCallbackEvent,
+  conversationKey: string,
+  reason = "source_rejected",
+  overrides: { enqueue?: typeof enqueueOutbound } = {}
+): Promise<void> {
+  const enqueue = overrides.enqueue ?? enqueueOutbound
+  const text =
+    RUN_CONTROL_REJECT_NOTICE[reason] ??
+    [
+      "The control was not accepted. View the latest run status and try again.",
+      "操作未被接受，请查看最新运行状态后重试。",
+    ].join("\n")
+  const parsed = tryParseKey(conversationKey)
+  await enqueue({
+    personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
+    adapterId: event.adapterId,
+    conversationKey,
+    request: {
+      ...(event.deliveryTarget ? { deliveryTarget: event.deliveryTarget } : {}),
+      conversationRef: event.deliveryTarget?.conversationRef ?? {
+        platform: event.platform,
+        adapterId: event.adapterId,
+        channelId: parsed?.remoteChatId ?? conversationKey,
+        ...(parsed?.threadId
+          ? {
+              threadTs: parsed.threadId,
+              ...(event.platform === "lark" && event.originatingMessageId
+                ? { threadId: parsed.threadId, threadRootMessageId: event.originatingMessageId }
+                : {}),
+            }
+          : {}),
+      },
+      segments: [{ type: "text", text }],
+      metadata: { idempotencyKey: `cb-run-rejected:${event.triggerId}` },
+    },
+    source: "ai-run",
+    authorization: {
+      kind: "system-notice",
+      inboundConversationKey: event.conversationKey ?? conversationKey,
+    },
+  }).catch(() => undefined)
+}

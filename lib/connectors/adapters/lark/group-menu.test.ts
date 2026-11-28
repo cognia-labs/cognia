@@ -10,6 +10,21 @@ const ADAPTER_ID = "lark-menu-tree-1"
 const CHAT_ID = "oc_group_1"
 const URL = "https://cognia.example/lark/entry?surface=tok_menu"
 
+function makeOwnedMenuUrl(
+  base = "https://cognia.example",
+  claims: Record<string, unknown> = {
+    scope: "lark_surface",
+    adapter_id: ADAPTER_ID,
+    cid: CHAT_ID,
+    sfc: "group_menu",
+    tk: "tk_1",
+    app: "cli_1",
+  }
+): string {
+  const payload = Buffer.from(JSON.stringify(claims)).toString("base64url")
+  return `${base}/lark/entry?surface=hdr.${payload}.sig`
+}
+
 function adapterRow(settings: Record<string, unknown> = { larkGroupMenu: true }) {
   return {
     id: ADAPTER_ID,
@@ -62,8 +77,9 @@ describe("reconcileGroupMenuSurface", () => {
                       {
                         chat_menu_top_level_id: "menu_old",
                         chat_menu_item: {
+                          action_type: "REDIRECT_LINK",
                           name: "Cognia",
-                          redirect_link: { common_url: "https://old" },
+                          redirect_link: { common_url: makeOwnedMenuUrl() },
                         },
                       },
                     ]
@@ -129,7 +145,14 @@ describe("reconcileGroupMenuSurface", () => {
         data: {
           menu_tree: {
             chat_menu_top_levels: [
-              { chat_menu_top_level_id: "menu_9", chat_menu_item: { name: "Cognia" } },
+              {
+                chat_menu_top_level_id: "menu_9",
+                chat_menu_item: {
+                  action_type: "REDIRECT_LINK",
+                  name: "Cognia",
+                  redirect_link: { common_url: URL },
+                },
+              },
             ],
           },
         },
@@ -152,8 +175,9 @@ describe("reconcileGroupMenuSurface", () => {
                 {
                   chat_menu_top_level_id: "menu_old",
                   chat_menu_item: {
+                    action_type: "REDIRECT_LINK",
                     name: "Cognia",
-                    redirect_link: { common_url: "https://stale" },
+                    redirect_link: { common_url: makeOwnedMenuUrl("https://cognia.example") },
                   },
                 },
               ],
@@ -171,6 +195,65 @@ describe("reconcileGroupMenuSurface", () => {
     expect(await reconcileGroupMenuSurface(ctx, CHAT_ID, d)).toBe("synced")
     const stored = await getChatSurface(ADAPTER_ID, CHAT_ID, "group_menu")
     expect(stored?.platformSurfaceId).toBe("menu_old")
+  })
+
+  it("never overwrites a human-created Cognia menu pointing to an unrelated URL (F11)", async () => {
+    const calls: Array<{ method: string; path: string }> = []
+    const request = jest.fn(async (_c: unknown, method: string, path: string) => {
+      calls.push({ method, path })
+      if (method === "GET") {
+        return {
+          data: {
+            menu_tree: {
+              chat_menu_top_levels: [
+                {
+                  chat_menu_top_level_id: "menu_human",
+                  chat_menu_item: {
+                    action_type: "REDIRECT_LINK",
+                    name: "Cognia",
+                    redirect_link: { common_url: "https://wiki.example/cognia" },
+                  },
+                },
+              ],
+            },
+          },
+        }
+      }
+      expect(method).toBe("POST")
+      expect(path).toBe(`/im/v1/chats/${CHAT_ID}/menu_tree`)
+      return {
+        data: {
+          menu_tree: {
+            chat_menu_top_levels: [
+              {
+                chat_menu_top_level_id: "menu_human",
+                chat_menu_item: {
+                  action_type: "REDIRECT_LINK",
+                  name: "Cognia",
+                  redirect_link: { common_url: "https://wiki.example/cognia" },
+                },
+              },
+              {
+                chat_menu_top_level_id: "menu_cognia_new",
+                chat_menu_item: {
+                  action_type: "REDIRECT_LINK",
+                  name: "Cognia",
+                  redirect_link: { common_url: URL },
+                },
+              },
+            ],
+          },
+        },
+      }
+    })
+    const d = deps({ request })
+    expect(await reconcileGroupMenuSurface(ctx, CHAT_ID, d)).toBe("synced")
+    expect(calls).toEqual([
+      { method: "GET", path: `/im/v1/chats/${CHAT_ID}/menu_tree` },
+      { method: "POST", path: `/im/v1/chats/${CHAT_ID}/menu_tree` },
+    ])
+    const stored = await getChatSurface(ADAPTER_ID, CHAT_ID, "group_menu")
+    expect(stored?.platformSurfaceId).toBe("menu_cognia_new")
   })
 
   it("audits sync_failed with the group_menu surfaceType on API failure", async () => {

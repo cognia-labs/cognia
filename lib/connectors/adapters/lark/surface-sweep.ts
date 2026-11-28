@@ -26,6 +26,7 @@ import {
 import { reconcileChatTabSurface } from "./chat-tabs"
 import { reconcileGroupMenuSurface } from "./group-menu"
 import { seedLarkChatSurfaces } from "./chat-seed"
+import { removeChatSurface } from "./surface-removal"
 import type { SurfaceReconcileContext, SurfaceReconcileDependencies } from "./chat-tabs"
 
 export interface SurfaceSweepDependencies {
@@ -33,6 +34,7 @@ export interface SurfaceSweepDependencies {
   listDue: typeof listDueChatSurfaces
   reconcileTab: typeof reconcileChatTabSurface
   reconcileMenu: typeof reconcileGroupMenuSurface
+  removeSurface: typeof removeChatSurface
   seed: typeof seedLarkChatSurfaces
 }
 
@@ -42,15 +44,17 @@ function sweepDeps(overrides: Partial<SurfaceSweepDependencies>): SurfaceSweepDe
     listDue: listDueChatSurfaces,
     reconcileTab: reconcileChatTabSurface,
     reconcileMenu: reconcileGroupMenuSurface,
+    removeSurface: removeChatSurface,
     seed: seedLarkChatSurfaces,
     ...overrides,
   }
 }
 
 /**
- * Reconcile every due surface for one adapter. Skips the Dexie scan
- * entirely when both surface flags are off. Serial on purpose: a fleet of
- * chats sharing one tenant token should not burst-write the platform API.
+ * Reconcile every due surface for one adapter. When a surface flag is turned
+ * off, due rows for that surface are withdrawn (retrying transient platform
+ * delete failures under exponential backoff, F10). Serial on purpose: a fleet
+ * of chats sharing one tenant token should not burst-write the platform API.
  */
 export async function sweepLarkChatSurfaces(
   ctx: SurfaceReconcileContext,
@@ -62,25 +66,36 @@ export async function sweepLarkChatSurfaces(
   const tabsOn = isLarkFeatureEnabled("larkChatTab", adapterRow)
   const menusOn = isLarkFeatureEnabled("larkGroupMenu", adapterRow)
   const counts = { synced: 0, errors: 0, skipped: 0 }
-  if (!tabsOn && !menusOn) return counts
 
-  // Discover chats that have no desired-state row yet. Never fatal: a missing
-  // `im:chat:readonly` scope must not stop the rows we already know about
-  // from reconciling.
-  await deps
-    .seed({ adapterId: ctx.adapterId, resolveCreds: ctx.resolveCreds })
-    .catch(() => undefined)
+  // Discover chats that have no desired-state row yet when at least one
+  // surface flag is active. Never fatal: a missing `im:chat:readonly` scope
+  // must not stop the rows we already know about from reconciling.
+  if (tabsOn || menusOn) {
+    await deps
+      .seed({ adapterId: ctx.adapterId, resolveCreds: ctx.resolveCreds })
+      .catch(() => undefined)
+  }
 
   const due = await deps.listDue(ctx.adapterId)
+  if (!tabsOn && !menusOn && due.length === 0) return counts
+
   for (const row of due) {
+    const enabled = row.surfaceType === "chat_tab" ? tabsOn : menusOn
+    if (!enabled) {
+      if (row.platformSurfaceId) {
+        const removed = await deps.removeSurface(ctx, row)
+        if (removed) counts.synced += 1
+        else counts.errors += 1
+      } else {
+        await deps.removeSurface(ctx, row)
+        counts.skipped += 1
+      }
+      continue
+    }
     const result =
       row.surfaceType === "chat_tab"
-        ? tabsOn
-          ? await deps.reconcileTab(ctx, row.chatId, reconcileOverrides)
-          : "skipped"
-        : menusOn
-          ? await deps.reconcileMenu(ctx, row.chatId, reconcileOverrides)
-          : "skipped"
+        ? await deps.reconcileTab(ctx, row.chatId, reconcileOverrides)
+        : await deps.reconcileMenu(ctx, row.chatId, reconcileOverrides)
     if (result === "synced") counts.synced += 1
     else if (result === "error" || result === "blocked") counts.errors += 1
     else counts.skipped += 1

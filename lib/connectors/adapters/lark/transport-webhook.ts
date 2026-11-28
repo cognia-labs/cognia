@@ -13,11 +13,21 @@
  */
 
 import { connectorListen as listen } from "@/lib/connectors/events"
-import { unpackLarkTransportEvent, type LarkEventEnvelope, type LarkTransportEvent } from "./parse"
+import {
+  isLarkCardCallbackEnvelope,
+  unpackLarkTransportEvent,
+  type LarkEventEnvelope,
+  type LarkTransportEvent,
+} from "./parse"
 
 export interface LarkWebhookOptions {
   adapterId: string
   signal: AbortSignal
+  /**
+   * Fast-path handler for interactive card callbacks (F07) so card clicks
+   * never wait behind slow ordinary inbound messages.
+   */
+  onCardCallback?: (event: LarkTransportEvent) => void
 }
 
 /**
@@ -36,7 +46,15 @@ export async function* startLarkWebhookTransport(
 
   const unlisten = await listen<LarkEventEnvelope>(eventName, (event) => {
     if (done) return
-    queue.push(unpackLarkTransportEvent(event.payload))
+    const unpacked = unpackLarkTransportEvent(event.payload)
+    if (
+      opts.onCardCallback &&
+      (unpacked.callbackId || isLarkCardCallbackEnvelope(unpacked.envelope))
+    ) {
+      opts.onCardCallback(unpacked)
+      return
+    }
+    queue.push(unpacked)
     resolve?.()
     resolve = null
   })

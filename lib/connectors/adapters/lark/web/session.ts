@@ -11,8 +11,16 @@
 import { decodeJwtPayload } from "@/lib/security/jwt-payload"
 
 export const LARK_WEB_SESSION_STORAGE_KEY = "cognia-lark-web-session-v1"
+const LARK_WEB_SESSION_MAP_KEY = "cognia-lark-web-sessions-by-adapter-v1"
 
 const FRAGMENT_PARAM = "lark_session"
+
+/**
+ * In-memory fallback used ONLY when `window.sessionStorage` is blocked or throws
+ * (e.g. restricted WebViews, F12). Cleared by `clearLarkWebSession()`.
+ */
+let fallbackSessionToken: string | null = null
+const fallbackSessionsByAdapter = new Map<string, string>()
 
 /**
  * Unverified base64url payload decode — claim EXTRACTION only, never trust.
@@ -20,6 +28,30 @@ const FRAGMENT_PARAM = "lark_session"
  * exactly one implementation, in `lib/security/jwt-payload.ts`.
  */
 export { decodeJwtPayload }
+
+function isTokenLive(token: string | null | undefined, now: number): token is string {
+  if (!token) return false
+  const payload = decodeJwtPayload(token)
+  const exp = typeof payload?.exp === "number" ? payload.exp : 0
+  return exp * 1000 > now
+}
+
+function tokenAdapterId(token: string): string | undefined {
+  const value = decodeJwtPayload(token)?.adapter_id
+  return typeof value === "string" && value ? value : undefined
+}
+
+function readStoredMap(): Record<string, string> {
+  try {
+    const raw = window.sessionStorage.getItem(LARK_WEB_SESSION_MAP_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {}
+    return parsed as Record<string, string>
+  } catch {
+    return {}
+  }
+}
 
 /**
  * Capture a session token from `location.hash`, persist it, and strip the
@@ -32,11 +64,25 @@ export function captureLarkSessionFromLocation(): string | null {
   const params = new URLSearchParams(hash)
   const token = params.get(FRAGMENT_PARAM)
   if (!token) return null
+  const adapterId = tokenAdapterId(token)
+  let stored = false
   try {
     window.sessionStorage.setItem(LARK_WEB_SESSION_STORAGE_KEY, token)
+    if (adapterId) {
+      const map = readStoredMap()
+      map[adapterId] = token
+      window.sessionStorage.setItem(LARK_WEB_SESSION_MAP_KEY, JSON.stringify(map))
+    }
+    stored = true
   } catch {
-    // Storage unavailable (private-mode quota) — the in-URL token still
-    // works for this navigation via the returned value.
+    // Storage unavailable (private-mode / restricted WebView, F12) — keep an
+    // in-memory fallback so stripping the fragment does not trigger an SSO loop.
+    fallbackSessionToken = token
+    if (adapterId) fallbackSessionsByAdapter.set(adapterId, token)
+  }
+  if (stored) {
+    fallbackSessionToken = null
+    if (adapterId) fallbackSessionsByAdapter.delete(adapterId)
   }
   params.delete(FRAGMENT_PARAM)
   const remainder = params.toString()
@@ -45,28 +91,83 @@ export function captureLarkSessionFromLocation(): string | null {
   return token
 }
 
-/** Stored session token, dropped when its `exp` claim has passed. */
-export function getLarkWebSession(now = Date.now()): string | null {
+/**
+ * Stored session token, dropped when its `exp` claim has passed.
+ * When `expectedAdapterId` is supplied, resolves the matching adapter's session
+ * (from primary storage, per-adapter storage, or the restricted-WebView memory
+ * fallback) and returns `null` if no matching session exists (F12).
+ */
+export function getLarkWebSession(now = Date.now(), expectedAdapterId?: string): string | null {
   if (typeof window === "undefined") return null
-  let token: string | null = null
+  let primary: string | null = null
+  let storageFailed = false
   try {
-    token = window.sessionStorage.getItem(LARK_WEB_SESSION_STORAGE_KEY)
+    primary = window.sessionStorage.getItem(LARK_WEB_SESSION_STORAGE_KEY)
   } catch {
+    storageFailed = true
+  }
+
+  if (expectedAdapterId) {
+    if (isTokenLive(primary, now) && tokenAdapterId(primary) === expectedAdapterId) {
+      return primary
+    }
+    if (!storageFailed) {
+      const fromMap = readStoredMap()[expectedAdapterId]
+      if (isTokenLive(fromMap, now) && tokenAdapterId(fromMap) === expectedAdapterId) {
+        return fromMap
+      }
+    }
+    const fromMemoryMap = fallbackSessionsByAdapter.get(expectedAdapterId)
+    if (isTokenLive(fromMemoryMap, now) && tokenAdapterId(fromMemoryMap) === expectedAdapterId) {
+      return fromMemoryMap
+    }
+    if (
+      isTokenLive(fallbackSessionToken, now) &&
+      tokenAdapterId(fallbackSessionToken) === expectedAdapterId
+    ) {
+      return fallbackSessionToken
+    }
     return null
   }
-  if (!token) return null
-  const payload = decodeJwtPayload(token)
-  const exp = typeof payload?.exp === "number" ? payload.exp : 0
-  if (exp * 1000 <= now) {
+
+  const candidate = primary ?? fallbackSessionToken
+  if (!candidate) return null
+  if (!isTokenLive(candidate, now)) {
     clearLarkWebSession()
     return null
   }
-  return token
+  return candidate
 }
 
-export function clearLarkWebSession(): void {
+export function clearLarkWebSession(adapterId?: string): void {
+  if (adapterId) {
+    fallbackSessionsByAdapter.delete(adapterId)
+    if (
+      fallbackSessionToken &&
+      (!tokenAdapterId(fallbackSessionToken) || tokenAdapterId(fallbackSessionToken) === adapterId)
+    ) {
+      fallbackSessionToken = null
+    }
+    try {
+      const primary = window.sessionStorage.getItem(LARK_WEB_SESSION_STORAGE_KEY)
+      if (primary && (!tokenAdapterId(primary) || tokenAdapterId(primary) === adapterId)) {
+        window.sessionStorage.removeItem(LARK_WEB_SESSION_STORAGE_KEY)
+      }
+      const map = readStoredMap()
+      if (adapterId in map) {
+        delete map[adapterId]
+        window.sessionStorage.setItem(LARK_WEB_SESSION_MAP_KEY, JSON.stringify(map))
+      }
+    } catch {
+      // ignore
+    }
+    return
+  }
+  fallbackSessionToken = null
+  fallbackSessionsByAdapter.clear()
   try {
     window.sessionStorage.removeItem(LARK_WEB_SESSION_STORAGE_KEY)
+    window.sessionStorage.removeItem(LARK_WEB_SESSION_MAP_KEY)
   } catch {
     // ignore
   }

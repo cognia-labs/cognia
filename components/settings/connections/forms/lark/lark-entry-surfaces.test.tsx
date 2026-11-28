@@ -13,8 +13,31 @@ jest.mock("next-intl", () => ({
   },
 }))
 
+const mockNeedsTransport = jest.fn(() => false)
 jest.mock("@/lib/connectors/tauri/commands", () => ({
   connectorsKeyringGet: jest.fn(async () => "secret"),
+}))
+jest.mock("@/lib/connectors/device-plane", () => ({
+  connectorCommandsNeedTransport: () => mockNeedsTransport(),
+}))
+
+const mockListHostSurfaces = jest.fn(
+  async (_adapterId: string): Promise<Array<Record<string, unknown>>> => []
+)
+const mockResyncHostSurfaces = jest.fn(
+  async (
+    _adapterId: string
+  ): Promise<{
+    counts: { synced: number; errors: number; skipped: number }
+    surfaces: Array<Record<string, unknown>>
+  }> => ({
+    counts: { synced: 3, errors: 0, skipped: 0 },
+    surfaces: [],
+  })
+)
+jest.mock("@/lib/connectors/host-instance-writer", () => ({
+  listHostLarkChatSurfaces: (adapterId: string) => mockListHostSurfaces(adapterId),
+  resyncHostLarkChatSurfaces: (adapterId: string) => mockResyncHostSurfaces(adapterId),
 }))
 
 jest.mock("@/lib/db/adapter-instances", () => {
@@ -54,6 +77,12 @@ async function seedAdapter(settings: Record<string, unknown> = {}) {
 
 describe("LarkEntrySurfaces", () => {
   beforeEach(async () => {
+    mockNeedsTransport.mockReturnValue(false)
+    mockListHostSurfaces.mockReset().mockResolvedValue([])
+    mockResyncHostSurfaces
+      .mockReset()
+      .mockResolvedValue({ counts: { synced: 3, errors: 0, skipped: 0 }, surfaces: [] })
+    jest.mocked(resyncLarkChatSurfaces).mockClear()
     await getDb().delete()
     __resetDbForTesting()
   })
@@ -229,5 +258,48 @@ describe("LarkEntrySurfaces", () => {
     await seedAdapter()
     render(<LarkEntrySurfaces adapterId={ADAPTER_ID} />)
     expect(await screen.findByText("surfacesEmpty")).toBeInTheDocument()
+  })
+
+  it("reads surfaces and runs resync through Host RPC on paired Web (F09)", async () => {
+    mockNeedsTransport.mockReturnValue(true)
+    mockListHostSurfaces.mockResolvedValueOnce([
+      {
+        adapterId: ADAPTER_ID,
+        chatId: "oc_remote_1",
+        surfaceType: "chat_tab",
+        status: "synced",
+        urlVersion: 1,
+        attempt: 0,
+        updatedAt: 1,
+      },
+    ])
+    mockResyncHostSurfaces.mockResolvedValueOnce({
+      counts: { synced: 1, errors: 0, skipped: 0 },
+      surfaces: [
+        {
+          adapterId: ADAPTER_ID,
+          chatId: "oc_remote_1",
+          surfaceType: "chat_tab",
+          status: "synced",
+          urlVersion: 1,
+          attempt: 0,
+          updatedAt: 2,
+        },
+      ],
+    })
+    await seedAdapter({ larkChatTab: true })
+    const user = userEvent.setup({ delay: null })
+    render(<LarkEntrySurfaces adapterId={ADAPTER_ID} />)
+
+    const rowItem = await screen.findByTestId("lark-surface-oc_remote_1-chat_tab")
+    expect(rowItem).toHaveTextContent("oc_remote_1")
+    expect(mockListHostSurfaces).toHaveBeenCalledWith(ADAPTER_ID)
+
+    await user.click(screen.getByTestId("lark-surfaces-resync"))
+    await waitFor(() => expect(mockResyncHostSurfaces).toHaveBeenCalledWith(ADAPTER_ID))
+    expect(resyncLarkChatSurfaces).not.toHaveBeenCalled()
+    expect(
+      await screen.findByText('resyncDone:{"synced":1,"errors":0,"skipped":0}')
+    ).toBeInTheDocument()
   })
 })

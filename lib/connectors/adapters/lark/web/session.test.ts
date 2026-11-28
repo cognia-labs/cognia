@@ -63,14 +63,18 @@ describe("lark web session", () => {
     // No fragment at all → null capture.
     expect(captureLarkSessionFromLocation()).toBeNull()
 
-    // Quota/private-mode storage failure: capture still returns the token.
-    const token = fakeJwt({ exp: Math.floor(Date.now() / 1000) + 3600 })
+    // Quota/private-mode storage failure: capture still returns the token AND
+    // getLarkWebSession falls back to in-memory cache so WebView never SSO-loops (F12).
+    const token = fakeJwt({ exp: Math.floor(Date.now() / 1000) + 3600, adapter_id: "lk-mem" })
     window.location.hash = `#lark_session=${token}`
     const setSpy = jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new Error("quota")
     })
     expect(captureLarkSessionFromLocation()).toBe(token)
+    expect(getLarkWebSession(Date.now(), "lk-mem")).toBe(token)
+    expect(getLarkWebSession()).toBe(token)
     setSpy.mockRestore()
+    clearLarkWebSession()
 
     // Stored token without an exp claim reads as expired → dropped.
     window.sessionStorage.setItem(LARK_WEB_SESSION_STORAGE_KEY, fakeJwt({ scope: "lark_web" }))

@@ -237,7 +237,21 @@ export async function resolveConversationLinkSession(
     .where("conversationKey")
     .equals(conversationKey)
     .first()
-  return findActiveSessionForConversation(conversationKey, override)
+  const active = await findActiveSessionForConversation(conversationKey, override)
+  if (active) return active
+  // Group tabs and group menus open with the 3-part base chat key even when
+  // all conversations in the group live in threads (F05). Fall back to the
+  // newest session for that chat rather than reporting "Conversation unavailable".
+  try {
+    const parsed = parseConversationKey(conversationKey)
+    if (parsed.platform === "lark" && !parsed.threadId) {
+      const chatSessions = await listSessionsByConversationChat(conversationKey)
+      return chatSessions[0]
+    }
+  } catch {
+    // Non-parseable key — leave undefined.
+  }
+  return undefined
 }
 
 /**

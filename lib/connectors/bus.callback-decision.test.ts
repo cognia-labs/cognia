@@ -12,7 +12,11 @@ import { getBus, __resetBusForTesting } from "./bus"
 import { appendAudit } from "./audit"
 import { isRecordedInbound, recordAndCheckInbound } from "./dedup"
 import { resolveCallbackBinding } from "./adapters/_shared/a2ui-mapper"
-import { authorizeConnectorCallback, notifyCallbackDenied } from "./callback-authorization"
+import {
+  authorizeConnectorCallback,
+  notifyCallbackDenied,
+  notifyRunControlRejected,
+} from "./callback-authorization"
 import { applyToolApprovalCallback } from "./hitl/tool-approval"
 import { applyPlanApprovalCallback } from "./hitl/plan-approval"
 import { applyAskUserCallback } from "./hitl/ask-user-question"
@@ -54,6 +58,7 @@ jest.mock("./callback-authorization", () => ({
   isHostRunControlCard: jest.fn(async () => true),
   authorizeConnectorCallback: jest.fn(),
   notifyCallbackDenied: jest.fn(),
+  notifyRunControlRejected: jest.fn(async () => undefined),
   resolveLarkCallbackConversation: jest.fn(async () => null),
 }))
 jest.mock("./hitl/approval-card-state", () => ({ settleApprovalCard: jest.fn() }))
@@ -461,6 +466,49 @@ describe("ConnectorBus callback decisions", () => {
       }
     }
   )
+
+  it("rejects steer without steerMessage synchronously instead of replying Sent (F06)", async () => {
+    const onDecision = jest.fn()
+    await getBus().dispatchConnectorCallback(
+      event({
+        surfaceId: "",
+        payload: { runId: "run", action: "steer", revision: 1 },
+      }),
+      { onDecision }
+    )
+    expect(onDecision).toHaveBeenCalledTimes(1)
+    expect(onDecision).toHaveBeenCalledWith({ status: "failed" })
+    expect(executeRunControlCommand).not.toHaveBeenCalled()
+  })
+
+  it("notifies the conversation and audits when async executeRunControlCommand returns accepted: false (F06)", async () => {
+    const onDecision = jest.fn()
+    jest.mocked(executeRunControlCommand).mockResolvedValueOnce({
+      accepted: false,
+      reason: "revision_conflict",
+      currentRevision: 4,
+    })
+    await getBus().dispatchConnectorCallback(
+      event({
+        surfaceId: "",
+        payload: { runId: "run", action: "pause", revision: 1 },
+      }),
+      { onDecision }
+    )
+    await waitFor(() =>
+      expect(notifyRunControlRejected).toHaveBeenCalledWith(
+        expect.objectContaining({ triggerId: "button-click" }),
+        "lark:lark-bot:chat",
+        "revision_conflict"
+      )
+    )
+    expect(appendAudit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "callback.handler_failed",
+        reason: "revision_conflict",
+      })
+    )
+  })
 
   it("does not accept an issue callback refused by sender policy", async () => {
     const onDecision = jest.fn()

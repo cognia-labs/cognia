@@ -141,16 +141,20 @@ fn ping_frame(service: i32) -> Frame {
     }
 }
 
-/// Turn an inbound DATA frame into its ack: echo the frame with the 200
-/// Response payload + a `biz_rt` header. The SDK keeps the same `seqid` by
-/// mutating the original frame, which is what we do here.
-fn build_ack(mut frame: Frame, biz_rt_ms: i64) -> Frame {
+/// Turn an inbound DATA frame into its ack: echo the frame with the given HTTP
+/// status code Response payload + a `biz_rt` header. The SDK keeps the same
+/// `seqid` by mutating the original frame, which is what we do here.
+fn build_ack_with_code(mut frame: Frame, biz_rt_ms: i64, code: u16) -> Frame {
     frame.set_header(H_BIZ_RT, biz_rt_ms.to_string());
-    let resp = serde_json::json!({ "code": 200, "headers": {}, "data": null });
+    let resp = serde_json::json!({ "code": code, "headers": {}, "data": null });
     frame.payload = serde_json::to_vec(&resp).unwrap_or_default();
     frame.payload_encoding = String::new();
     frame.payload_type = String::new();
     frame
+}
+
+fn build_ack(frame: Frame, biz_rt_ms: i64) -> Frame {
+    build_ack_with_code(frame, biz_rt_ms, 200)
 }
 
 fn build_callback_ack(frame: Frame, biz_rt_ms: i64, reply: serde_json::Value) -> Frame {
@@ -366,6 +370,18 @@ fn is_live(handle_id: &str) -> bool {
 /// keyring). Returns a stable handle id. The connection self-reconnects with
 /// back-off until `close(id)` is called.
 pub async fn open(emitter: Arc<dyn EventEmitter>, adapter_id: String) -> Result<String, String> {
+    open_with_handle(emitter, adapter_id, Uuid::new_v4().to_string()).await
+}
+
+/// Open a Lark long connection using a caller-preallocated UUID handle so the
+/// TS consumer can register `/event` and `/close` listeners before dialing
+/// (eliminating the open-before-subscribe drop window, F01).
+pub async fn open_with_handle(
+    emitter: Arc<dyn EventEmitter>,
+    adapter_id: String,
+    handle_id: String,
+) -> Result<String, String> {
+    Uuid::parse_str(&handle_id).map_err(|_| "Lark WS handle id must be a UUID".to_string())?;
     let app_id = super::keyring::get(&adapter_id, "appId")?.unwrap_or_default();
     let app_secret = super::keyring::get(&adapter_id, "appSecret")?.unwrap_or_default();
     if app_id.is_empty() || app_secret.is_empty() {
@@ -375,13 +391,15 @@ pub async fn open(emitter: Arc<dyn EventEmitter>, adapter_id: String) -> Result<
         return Err("Lark appId/appSecret not configured in keyring".into());
     }
 
-    let handle_id = Uuid::new_v4().to_string();
     log::info!("[lark-ws] open requested adapter={adapter_id} handle={handle_id}");
     let cancel = Arc::new(Notify::new());
-    handles()
-        .lock()
-        .unwrap()
-        .insert(handle_id.clone(), cancel.clone());
+    {
+        let mut live = handles().lock().unwrap();
+        if live.contains_key(&handle_id) {
+            return Err(format!("Lark WS handle id already in use: {handle_id}"));
+        }
+        live.insert(handle_id.clone(), cancel.clone());
+    }
 
     let hid = handle_id.clone();
     tokio::spawn(async move {
@@ -673,6 +691,10 @@ async fn handle_frame(
             let envelope = envelope
                 .as_mut()
                 .expect("card callback has a JSON envelope");
+            if let Some(map) = envelope.as_object_mut() {
+                map.remove(lark_callback_reply::CALLBACK_ID_FIELD);
+                map.remove(lark_callback_reply::INGEST_ACK_ID_FIELD);
+            }
             envelope[lark_callback_reply::CALLBACK_ID_FIELD] = callback_id.into();
             emitter.emit(
                 &format!("connectors://lark-ws/{handle_id}/event"),
@@ -692,6 +714,36 @@ async fn handle_frame(
             return;
         }
         if msg_type == T_EVENT || msg_type == T_CARD {
+            if let Some(ref mut obj) = envelope {
+                if let Some(map) = obj.as_object_mut() {
+                    map.remove(lark_callback_reply::CALLBACK_ID_FIELD);
+                    map.remove(lark_callback_reply::INGEST_ACK_ID_FIELD);
+                    let (ack_id, reply) = lark_callback_reply::register();
+                    map.insert(
+                        lark_callback_reply::INGEST_ACK_ID_FIELD.to_string(),
+                        ack_id.into(),
+                    );
+                    log::info!(
+                        "[lark-ws] {handle_id} event frame received (type={msg_type}) → emitting (awaiting durable ack)"
+                    );
+                    emitter.emit(
+                        &format!("connectors://lark-ws/{handle_id}/event"),
+                        serde_json::Value::String(obj.to_string()),
+                    );
+                    let tx = tx.clone();
+                    tokio::spawn(async move {
+                        let accepted = tokio::select! {
+                            _ = tx.closed() => return,
+                            accepted = reply.receive_ack() => accepted,
+                        };
+                        let code = if accepted { 200 } else { 500 };
+                        let ack =
+                            build_ack_with_code(frame, started.elapsed().as_millis() as i64, code);
+                        let _ = tx.send(Message::Binary(ack.encode_to_vec().into())).await;
+                    });
+                    return;
+                }
+            }
             if let Ok(json) = String::from_utf8(payload) {
                 log::info!(
                     "[lark-ws] {handle_id} event frame received (type={msg_type}) → emitting"
@@ -740,6 +792,16 @@ mod tests {
         let envelope: serde_json::Value =
             serde_json::from_str(events[0].1.as_str().unwrap()).unwrap();
         envelope[lark_callback_reply::CALLBACK_ID_FIELD]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    fn emitted_ingest_ack_id(emitter: &RecordingEmitter, index: usize) -> String {
+        let events = emitter.events.lock();
+        let envelope: serde_json::Value =
+            serde_json::from_str(events[index].1.as_str().unwrap()).unwrap();
+        envelope[lark_callback_reply::INGEST_ACK_ID_FIELD]
             .as_str()
             .unwrap()
             .to_string()
@@ -796,12 +858,20 @@ mod tests {
             ..Default::default()
         };
         handle_frame(&emitter, "lark-card", ordinary, &mut reassembler, &tx).await;
-        let immediate_ack = receive_ack(&mut rx).await;
-        assert_eq!(immediate_ack.seqid, 18);
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&immediate_ack.payload).unwrap()["data"],
-            serde_json::Value::Null
+        assert!(
+            rx.try_recv().is_err(),
+            "ordinary event ack waits for durable TS ingest ack"
         );
+        assert!(lark_callback_reply::respond(
+            &emitted_ingest_ack_id(&emitter, 1),
+            serde_json::json!({ "ack": true })
+        ));
+        let ordinary_ack = receive_ack(&mut rx).await;
+        assert_eq!(ordinary_ack.seqid, 18);
+        let ordinary_payload =
+            serde_json::from_slice::<serde_json::Value>(&ordinary_ack.payload).unwrap();
+        assert_eq!(ordinary_payload["code"], 200);
+        assert_eq!(ordinary_payload["data"], serde_json::Value::Null);
 
         let response = serde_json::json!({"toast": {"type": "success", "content": "Approved"}});
         assert!(lark_callback_reply::respond(
@@ -935,17 +1005,84 @@ mod tests {
 
         handle_frame(&emitter, "handle-1", frame, &mut reassembler, &tx).await;
 
-        assert_eq!(
-            emitter.events.lock().as_slice(),
-            &[(
-                "connectors://lark-ws/handle-1/event".to_string(),
-                serde_json::Value::String(r#"{"event":"message"}"#.to_string()),
-            )]
-        );
+        let ack_id = {
+            let events = emitter.events.lock();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].0, "connectors://lark-ws/handle-1/event");
+            let parsed: serde_json::Value =
+                serde_json::from_str(events[0].1.as_str().unwrap()).unwrap();
+            assert_eq!(parsed["event"], "message");
+            parsed[lark_callback_reply::INGEST_ACK_ID_FIELD]
+                .as_str()
+                .expect("ingest ack id stamped")
+                .to_string()
+        };
         assert!(
-            rx.recv().await.is_some(),
-            "data frame must still be acknowledged"
+            rx.try_recv().is_err(),
+            "ordinary event must not ACK before TS confirms persistence"
         );
+        assert!(lark_callback_reply::respond(
+            &ack_id,
+            serde_json::json!({ "ack": true })
+        ));
+        let ack = receive_ack(&mut rx).await;
+        let ack_body: serde_json::Value = serde_json::from_slice(&ack.payload).unwrap();
+        assert_eq!(ack_body["code"], 200);
+    }
+
+    #[tokio::test]
+    async fn event_frame_nack_and_timeout_send_500_ack() {
+        let emitter = RecordingEmitter::default();
+        let mut reassembler = Reassembler::default();
+        let (tx, mut rx) = mpsc::channel(2);
+        let nack_frame = Frame {
+            seqid: 21,
+            method: METHOD_DATA,
+            headers: vec![Header {
+                key: H_TYPE.into(),
+                value: T_EVENT.into(),
+            }],
+            payload: br#"{"event":"nack"}"#.to_vec(),
+            ..Default::default()
+        };
+        handle_frame(&emitter, "handle-nack", nack_frame, &mut reassembler, &tx).await;
+        assert!(lark_callback_reply::respond(
+            &emitted_ingest_ack_id(&emitter, 0),
+            serde_json::json!({ "ack": false })
+        ));
+        let ack = receive_ack(&mut rx).await;
+        assert_eq!(ack.seqid, 21);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&ack.payload).unwrap()["code"],
+            500
+        );
+
+        let timeout_frame = Frame {
+            seqid: 22,
+            method: METHOD_DATA,
+            headers: vec![Header {
+                key: H_TYPE.into(),
+                value: T_EVENT.into(),
+            }],
+            payload: br#"{"event":"timeout"}"#.to_vec(),
+            ..Default::default()
+        };
+        handle_frame(&emitter, "handle-nack", timeout_frame, &mut reassembler, &tx).await;
+        let ack = receive_ack(&mut rx).await;
+        assert_eq!(ack.seqid, 22);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&ack.payload).unwrap()["code"],
+            500
+        );
+    }
+
+    #[tokio::test]
+    async fn open_with_handle_rejects_invalid_uuid() {
+        let emitter = Arc::new(RecordingEmitter::default());
+        let err = open_with_handle(emitter, "adapter-invalid".into(), "not-a-uuid".into())
+            .await
+            .unwrap_err();
+        assert!(err.contains("UUID"));
     }
 
     #[test]

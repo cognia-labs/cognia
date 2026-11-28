@@ -516,6 +516,57 @@ describe("execution run presentation projection", () => {
     expect(saved.some((row) => row.presentationState?.pendingMutation)).toBe(true)
   })
 
+  it("keeps terminal CardKit fallback retryable for pendingMutation without blocking freeze (F16)", async () => {
+    const saved: ExecutionRunBinding[] = []
+    const pendingMutation = { sequence: 9, uuid: "mutation-term", operation: "replace_card" }
+    const terminalBinding: ExecutionRunBinding = {
+      ...binding,
+      platformMessageId: "om-card-1",
+      deliveryMode: "native",
+    }
+    const terminalSnapshot: RunProjectionSnapshot = {
+      ...snapshot,
+      revision: 5,
+      status: "completed",
+      allowedActions: [],
+    }
+    const driver: RunPresentationDriver = {
+      capabilities: { interactiveControls: true },
+      open: jest.fn(),
+      update: jest.fn(),
+      finish: jest.fn(async (_ref, _snap, options) => {
+        await options?.checkpoint?.({ opaqueState: { pendingMutation } })
+        throw new Error("transient cardkit 500")
+      }),
+    }
+
+    const projected = await projectExecutionRunBinding(terminalBinding, terminalSnapshot, {
+      resolveDriver: () => driver,
+      deliverFallback: jest.fn(async (current) => ({
+        ref: {
+          platformMessageId: current.platformMessageId,
+          opaqueState: current.presentationState,
+        },
+        deliveryMode: "card-edit" as const,
+        delivered: true,
+      })),
+      saveBinding: async (row) => void saved.push(row),
+      recordDegraded: jest.fn(),
+      checkPersonal: async () => true,
+      nativeEnabled: () => true,
+    })
+
+    // Stays degraded so heartbeat/startup can replay the pending CardKit update.
+    expect(projected.status).toBe("degraded")
+    expect(projected.presentationState).toMatchObject({
+      pendingMutation,
+      terminalFallbackDelivered: true,
+      terminalReplayAttempts: 0,
+    })
+    // Does not block final-answer freeze for 30s because fallback already landed.
+    expect(areExecutionRunPresentationsFrozen([projected])).toBe(true)
+  })
+
   it("freezes an agent card without duplicating the authoritative final reply", async () => {
     const driver: RunPresentationDriver = {
       capabilities: {

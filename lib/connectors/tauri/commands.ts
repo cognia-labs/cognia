@@ -564,10 +564,15 @@ export async function connectorsResetAllWs(): Promise<number> {
 
 /**
  * Open a Lark long connection for `adapterId`. Returns the stable handle id.
+ * When `handleId` is pre-allocated by the caller, listeners can be attached
+ * before Rust starts connecting (closing the open-before-subscribe window).
  * The connection self-reconnects until `connectorsLarkWsClose` is called.
  */
-export async function connectorsLarkWsOpen(adapterId: string): Promise<string> {
-  return invoker<string>("connectors_lark_ws_open", { adapterId })
+export async function connectorsLarkWsOpen(adapterId: string, handleId?: string): Promise<string> {
+  return invoker<string>("connectors_lark_ws_open", {
+    adapterId,
+    ...(handleId ? { handleId } : {}),
+  })
 }
 
 /** Complete a pending card callback on either Lark transport. */

@@ -127,6 +127,38 @@ describe("startLarkWebhookTransport", () => {
     await gen.return(undefined)
   })
 
+  it("bypasses the serial queue for card callbacks when onCardCallback is provided (F07)", async () => {
+    const ctrl = new AbortController()
+    let listener!: (event: { payload: unknown }) => void
+    mockListen.mockImplementation(async (_eventName, fn) => {
+      listener = fn
+      return jest.fn()
+    })
+    const fast: string[] = []
+    const gen = startLarkWebhookTransport({
+      adapterId: "lark-fast",
+      signal: ctrl.signal,
+      onCardCallback: (event) => fast.push(event.callbackId ?? "none"),
+    })
+    const next = gen.next()
+    await Promise.resolve()
+
+    listener({ payload: { ...makeEnvelope("om_1"), _cognia_ingest_ack_id: "ack-wh-1" } })
+    listener({
+      payload: {
+        schema: "2.0",
+        header: { event_id: "evt_c", event_type: "card.action.trigger" },
+        event: {},
+        _cognia_callback_id: "cb-wh-1",
+      },
+    })
+
+    expect(fast).toEqual(["cb-wh-1"])
+    expect((await next).value?.ingestAckId).toBe("ack-wh-1")
+    ctrl.abort()
+    await gen.return(undefined)
+  })
+
   it("stops cleanly when signal is aborted", async () => {
     const ctrl = new AbortController()
     const unlistenMock = jest.fn()

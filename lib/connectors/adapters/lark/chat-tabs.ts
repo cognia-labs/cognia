@@ -127,9 +127,79 @@ export function isTerminalSurfaceRefusal(err: unknown, requiredScope: string): b
   const message = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase()
   return (
     message.includes("p2p") ||
+    message.includes("topic") ||
+    message.includes("chat_mode") ||
     message.includes("not support") ||
-    message.includes("unsupported chat")
+    message.includes("unsupported chat") ||
+    message.includes("not a group")
   )
+}
+
+/**
+ * Identify whether a platform tab/menu URL was minted by THIS Cognia adapter
+ * for this chat and surface type, so a missing `platformSurfaceId` never
+ * adopts or overwrites a human-created item that happens to be named "Cognia" (F11).
+ */
+export function isCogniaOwnedSurfaceUrl(
+  candidateUrl: string | undefined,
+  expected: {
+    desiredUrl: string
+    storedDesiredUrl?: string
+    adapterId: string
+    chatId: string
+    surfaceType: "chat_tab" | "group_menu"
+    tenantKey?: string
+    appId?: string
+  }
+): boolean {
+  if (!candidateUrl) return false
+  if (candidateUrl === expected.desiredUrl) return true
+  if (expected.storedDesiredUrl && candidateUrl === expected.storedDesiredUrl) return true
+  try {
+    const parsed = new URL(candidateUrl)
+    const allowedOrigins = new Set<string>()
+    try {
+      allowedOrigins.add(new URL(expected.desiredUrl).origin)
+    } catch {
+      /* ignore invalid desiredUrl */
+    }
+    if (expected.storedDesiredUrl) {
+      try {
+        allowedOrigins.add(new URL(expected.storedDesiredUrl).origin)
+      } catch {
+        /* ignore invalid storedDesiredUrl */
+      }
+    }
+    if (allowedOrigins.size > 0 && !allowedOrigins.has(parsed.origin)) return false
+    if (!/\/lark\/entry\/?$/.test(parsed.pathname)) return false
+    const surfaceToken = parsed.searchParams.get("surface")
+    if (!surfaceToken) return false
+    const parts = surfaceToken.split(".")
+    if (parts.length !== 3) return false
+    const padded = parts[1].replace(/-/g, "+").replace(/_/g, "/")
+    const json =
+      typeof Buffer !== "undefined"
+        ? Buffer.from(padded, "base64").toString("utf8")
+        : atob(padded.padEnd(padded.length + ((4 - (padded.length % 4)) % 4), "="))
+    const payload = JSON.parse(json) as Record<string, unknown>
+    if (
+      payload.scope !== "lark_surface" ||
+      payload.adapter_id !== expected.adapterId ||
+      payload.cid !== expected.chatId ||
+      payload.sfc !== expected.surfaceType
+    ) {
+      return false
+    }
+    if (expected.tenantKey && payload.tk !== undefined && payload.tk !== expected.tenantKey) {
+      return false
+    }
+    if (expected.appId && payload.app !== undefined && payload.app !== expected.appId) {
+      return false
+    }
+    return true
+  } catch {
+    return false
+  }
 }
 
 interface LarkChatTabRecord {
@@ -239,9 +309,20 @@ export async function reconcileChatTabSurface(
     try {
       const creds = await ctx.resolveCreds()
       const tabs = await listChatTabs(deps, creds, chatId)
+      const isOwnedTab = (tab: LarkChatTabRecord) =>
+        (!tab.tab_type || tab.tab_type === "url") &&
+        isCogniaOwnedSurfaceUrl(tab.tab_content?.url, {
+          desiredUrl: url,
+          storedDesiredUrl: storedRow?.desiredUrl,
+          adapterId: ctx.adapterId,
+          chatId,
+          surfaceType: "chat_tab",
+          tenantKey: identity.tenantKey,
+          appId: identity.appId,
+        })
       const existing =
         tabs.find((tab) => tab.tab_id && tab.tab_id === storedRow?.platformSurfaceId) ??
-        tabs.find((tab) => tab.tab_name === COGNIA_TAB_NAME)
+        tabs.find(isOwnedTab)
 
       let tabId = existing?.tab_id
       if (existing?.tab_content?.url === url) {
@@ -271,7 +352,13 @@ export async function reconcileChatTabSurface(
           { chat_tabs: [{ tab_name: COGNIA_TAB_NAME, tab_type: "url", tab_content: { url } }] },
           "service-data"
         )) as { data?: { chat_tabs?: LarkChatTabRecord[] } } | null
-        tabId = created?.data?.chat_tabs?.find((tab) => tab.tab_name === COGNIA_TAB_NAME)?.tab_id
+        const createdTabs = created?.data?.chat_tabs ?? []
+        tabId =
+          createdTabs.find((tab) => tab.tab_content?.url === url)?.tab_id ??
+          createdTabs.find(isOwnedTab)?.tab_id ??
+          (createdTabs.length === 1 && createdTabs[0].tab_name === COGNIA_TAB_NAME
+            ? createdTabs[0].tab_id
+            : undefined)
       }
 
       await deps.markSynced(ctx.adapterId, chatId, "chat_tab", {

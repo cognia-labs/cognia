@@ -9,10 +9,20 @@
  * config`) before privileged APIs like `getBlockActionSourceDetail`.
  */
 
-import { getLarkWebSession } from "./session"
+import { clearLarkWebSession, getLarkWebSession } from "./session"
 
 export const LARK_JSSDK_SCRIPT_URL =
   "https://lf1-cdn-tos.bytegoofy.com/goofy/lark/op/h5-js-sdk-1.5.35.js"
+export const DEFAULT_LARK_JSSDK_TIMEOUT_MS = 8_000
+
+/** Thrown when `/integrations/lark/jssdk/config` rejects the SSO session with 401 (F03). */
+export class LarkJsSdkAuthError extends Error {
+  readonly code = "session_expired" as const
+  constructor() {
+    super("jssdk session expired")
+    this.name = "LarkJsSdkAuthError"
+  }
+}
 
 interface LarkH5Sdk {
   config: (options: {
@@ -78,17 +88,19 @@ export interface ConfigureJsSdkOptions {
   url: string
   apiBase?: string
   fetchFn?: typeof fetch
+  /** Timeout for `h5sdk.ready` / config callbacks; default 8000ms (F14). */
+  timeoutMs?: number
 }
 
 /**
  * Fetch signature parameters from the companion and run `h5sdk.config`.
- * Resolves once the SDK reports ready; rejects on any failure.
+ * Resolves once the SDK reports ready; rejects on timeout or any failure.
  */
 export async function configureLarkJsSdk(options: ConfigureJsSdkOptions): Promise<void> {
   const sdk = h5sdk()
   if (!sdk) throw new Error("h5sdk unavailable")
   const fetchFn = options.fetchFn ?? (globalThis.fetch as typeof fetch | undefined)
-  const session = getLarkWebSession()
+  const session = getLarkWebSession(Date.now(), options.adapterId) ?? getLarkWebSession()
   if (!fetchFn || !session) throw new Error("jssdk config prerequisites missing")
 
   const apiBase = (options.apiBase ?? process.env.NEXT_PUBLIC_COGNIA_LARK_API_BASE ?? "")
@@ -98,6 +110,10 @@ export async function configureLarkJsSdk(options: ConfigureJsSdkOptions): Promis
   const response = await fetchFn(`${apiBase}/integrations/lark/jssdk/config?${query.toString()}`, {
     headers: { Authorization: `Bearer ${session}` },
   })
+  if (response.status === 401) {
+    clearLarkWebSession(options.adapterId)
+    throw new LarkJsSdkAuthError()
+  }
   if (response.status !== 200) throw new Error("jssdk config request failed")
   const config = (await response.json()) as {
     appId: string
@@ -106,28 +122,53 @@ export async function configureLarkJsSdk(options: ConfigureJsSdkOptions): Promis
     signature: string
   }
 
+  const timeoutMs = options.timeoutMs ?? DEFAULT_LARK_JSSDK_TIMEOUT_MS
   await new Promise<void>((resolve, reject) => {
-    sdk.error((err) => reject(new Error(`h5sdk error: ${JSON.stringify(err)}`)))
+    let settled = false
+    const finish = (err?: Error) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (err) reject(err)
+      else resolve()
+    }
+    const timer = setTimeout(() => finish(new Error("h5sdk config timeout")), timeoutMs)
+    sdk.error((err) => finish(new Error(`h5sdk error: ${JSON.stringify(err)}`)))
     sdk.config({
       ...config,
       jsApiList: ["getBlockActionSourceDetail"],
-      onFail: (err) => reject(new Error(`h5sdk config failed: ${JSON.stringify(err)}`)),
+      onFail: (err) => finish(new Error(`h5sdk config failed: ${JSON.stringify(err)}`)),
     })
-    sdk.ready(() => resolve())
+    sdk.ready(() => finish())
   })
 }
 
 /** Exchange a message-shortcut trigger code for the selected messages. */
-export function getLarkTriggerDetail(triggerCode: string): Promise<unknown> {
+export function getLarkTriggerDetail(
+  triggerCode: string,
+  timeoutMs = DEFAULT_LARK_JSSDK_TIMEOUT_MS
+): Promise<unknown> {
   const api = tt()
   if (!api?.getBlockActionSourceDetail) {
     return Promise.reject(new Error("tt.getBlockActionSourceDetail unavailable"))
   }
   return new Promise((resolve, reject) => {
+    let settled = false
+    const finish = (err?: Error, value?: unknown) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (err) reject(err)
+      else resolve(value)
+    }
+    const timer = setTimeout(
+      () => finish(new Error("getBlockActionSourceDetail timeout")),
+      timeoutMs
+    )
     api.getBlockActionSourceDetail({
       triggerCode,
-      success: resolve,
-      fail: (err) => reject(new Error(`getBlockActionSourceDetail failed: ${JSON.stringify(err)}`)),
+      success: (detail) => finish(undefined, detail),
+      fail: (err) => finish(new Error(`getBlockActionSourceDetail failed: ${JSON.stringify(err)}`)),
     })
   })
 }

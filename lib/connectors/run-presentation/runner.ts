@@ -358,7 +358,8 @@ export async function projectExecutionRunBinding(
 
   const driver = deps.nativeEnabled(binding) ? deps.resolveDriver(binding) : undefined
   let latestBinding = binding
-  if (driver && binding.deliveryMode === "native") {
+  const hasPendingNativeMutation = Boolean(binding.presentationState?.pendingMutation)
+  if (driver && (binding.deliveryMode === "native" || hasPendingNativeMutation)) {
     try {
       const checkpoint = async (checkpointRef: RunPresentationRef) => {
         latestBinding = {
@@ -395,10 +396,18 @@ export async function projectExecutionRunBinding(
         if (!(await deps.checkPersonal(binding, snapshot))) return withholdPersonal()
         await deps.deliverMilestone?.(binding, projectedSnapshot)
       }
+      const cleanedState = ref.opaqueState
+        ? {
+            ...ref.opaqueState,
+            terminalFallbackDelivered: undefined,
+            terminalReplayAttempts: undefined,
+          }
+        : latestBinding.presentationState
       const next: ExecutionRunBinding = {
         ...latestBinding,
+        deliveryMode: "native",
         ...(ref.platformMessageId ? { platformMessageId: ref.platformMessageId } : {}),
-        ...(ref.opaqueState ? { presentationState: ref.opaqueState } : {}),
+        ...(cleanedState ? { presentationState: cleanedState } : {}),
         lastProjectedRevision: snapshot.revision,
         status: TERMINAL.has(snapshot.status) ? "finished" : "active",
         updatedAt: Date.now(),
@@ -417,13 +426,32 @@ export async function projectExecutionRunBinding(
   }
   const fallback = await deps.deliverFallback(latestBinding, projectedSnapshot)
   const fallbackRef = fallback.ref
+  const isTerminal = TERMINAL.has(snapshot.status)
+  const needsTerminalNativeReplay =
+    isTerminal &&
+    Boolean((fallbackRef.opaqueState ?? latestBinding.presentationState)?.pendingMutation)
+  const mergedState = {
+    ...(fallbackRef.opaqueState ?? latestBinding.presentationState),
+    ...(needsTerminalNativeReplay
+      ? {
+          terminalFallbackDelivered: true,
+          terminalReplayAttempts:
+            typeof latestBinding.presentationState?.terminalReplayAttempts === "number"
+              ? latestBinding.presentationState.terminalReplayAttempts
+              : 0,
+        }
+      : {}),
+  }
   const next: ExecutionRunBinding = {
     ...latestBinding,
     ...(fallbackRef.platformMessageId ? { platformMessageId: fallbackRef.platformMessageId } : {}),
-    ...(fallbackRef.opaqueState ? { presentationState: fallbackRef.opaqueState } : {}),
+    ...(Object.keys(mergedState).length > 0 ? { presentationState: mergedState } : {}),
     deliveryMode: fallback.deliveryMode,
     lastProjectedRevision: snapshot.revision,
-    status: TERMINAL.has(snapshot.status) ? "finished" : "degraded",
+    // Keep terminal degraded projections with an unacknowledged CardKit
+    // pendingMutation retryable by the heartbeat instead of abandoning them
+    // as finished (F16). `terminalFallbackDelivered` lets freeze proceed.
+    status: isTerminal && !needsTerminalNativeReplay ? "finished" : "degraded",
     updatedAt: Date.now(),
   }
   await deps.saveBinding(next)
@@ -729,10 +757,20 @@ async function projectLatest(bindingId: string): Promise<void> {
   return projection
 }
 
+const MAX_TERMINAL_NATIVE_REPLAY_ATTEMPTS = 12
+
+function isBindingFrozen(binding: ExecutionRunBinding): boolean {
+  return (
+    binding.status === "finished" ||
+    binding.status === "disabled" ||
+    (binding.status === "degraded" && binding.presentationState?.terminalFallbackDelivered === true)
+  )
+}
+
 export function areExecutionRunPresentationsFrozen(
   bindings: readonly ExecutionRunBinding[]
 ): boolean {
-  return bindings.every((binding) => binding.status === "finished" || binding.status === "disabled")
+  return bindings.every(isBindingFrozen)
 }
 
 /**
@@ -756,7 +794,7 @@ export async function waitForExecutionRunPresentationFreeze(
     }
     const projection = Promise.all(
       bindings
-        .filter((binding) => binding.status !== "finished" && binding.status !== "disabled")
+        .filter((binding) => !isBindingFrozen(binding))
         .map((binding) => projectLatest(binding.id))
     )
     const completed = await Promise.race([
@@ -780,9 +818,7 @@ export async function waitForExecutionRunPresentationFreeze(
 async function disableAndDrainRunProjections(
   bindings: readonly ExecutionRunBinding[]
 ): Promise<void> {
-  const pending = bindings.filter(
-    (binding) => binding.status !== "finished" && binding.status !== "disabled"
-  )
+  const pending = bindings.filter((binding) => !isBindingFrozen(binding))
   await Promise.all(
     pending.map((binding) =>
       updateExecutionRunBinding(binding.id, {
@@ -854,7 +890,103 @@ async function runHeartbeatExecutionRunBinding(bindingId: string): Promise<void>
     return
   }
   const snapshot = (await getDb().executionRuns.get(binding.runId))?.latestSnapshot
-  if (!snapshot || TERMINAL.has(snapshot.status)) return
+  if (!snapshot) return
+  const isTerminal = TERMINAL.has(snapshot.status)
+  const hasPendingNativeMutation = Boolean(binding.presentationState?.pendingMutation)
+  if (isTerminal) {
+    if (binding.status !== "degraded" || !hasPendingNativeMutation) return
+    const driver = defaultDependencies.nativeEnabled(binding)
+      ? defaultDependencies.resolveDriver(binding)
+      : undefined
+    if (!driver || !binding.platformMessageId) {
+      await defaultDependencies.saveBinding({
+        ...binding,
+        status: "finished",
+        presentationState: {
+          ...binding.presentationState,
+          terminalFallbackDelivered: undefined,
+        },
+        updatedAt: Date.now(),
+      })
+      return
+    }
+    const attempts =
+      typeof binding.presentationState?.terminalReplayAttempts === "number"
+        ? binding.presentationState.terminalReplayAttempts
+        : 0
+    if (attempts >= MAX_TERMINAL_NATIVE_REPLAY_ATTEMPTS) {
+      await defaultDependencies.recordDegraded(binding, "terminal_replay_exhausted")
+      await defaultDependencies.saveBinding({
+        ...binding,
+        status: "finished",
+        presentationState: {
+          ...binding.presentationState,
+          terminalFallbackDelivered: undefined,
+        },
+        updatedAt: Date.now(),
+      })
+      return
+    }
+    let latestBinding = binding
+    try {
+      const contextualSnapshot: RunProjectionSnapshot = {
+        ...snapshot,
+        ...(!snapshot.locale && binding.locale ? { locale: binding.locale } : {}),
+        elapsedMs: Math.max(0, Date.now() - snapshot.startedAt),
+        connectorQueueDepth: await countPendingConnectorInboundJobs(binding.conversationKey),
+      }
+      const projected = projectImSafeSnapshot(contextualSnapshot)
+      if (projected.redacted) {
+        await defaultDependencies.recordDegraded(binding, "pii_gate_blocked")
+      }
+      const checkpoint = async (checkpointRef: RunPresentationRef) => {
+        latestBinding = {
+          ...latestBinding,
+          ...(checkpointRef.platformMessageId
+            ? { platformMessageId: checkpointRef.platformMessageId }
+            : {}),
+          ...(checkpointRef.opaqueState ? { presentationState: checkpointRef.opaqueState } : {}),
+          updatedAt: Date.now(),
+        }
+        await defaultDependencies.saveBinding(latestBinding)
+      }
+      if (!(await defaultDependencies.checkPersonal(latestBinding, snapshot))) {
+        await defaultDependencies.deliverPersonalNotice?.(latestBinding)
+        return
+      }
+      const ref = await driver.finish(presentationRef(latestBinding), projected.snapshot, {
+        checkpoint,
+      })
+      await defaultDependencies.saveBinding({
+        ...latestBinding,
+        deliveryMode: "native",
+        ...(ref.platformMessageId ? { platformMessageId: ref.platformMessageId } : {}),
+        presentationState: {
+          ...(ref.opaqueState ?? latestBinding.presentationState),
+          terminalFallbackDelivered: undefined,
+          terminalReplayAttempts: undefined,
+        },
+        lastProjectedRevision: snapshot.revision,
+        status: "finished",
+        updatedAt: Date.now(),
+      })
+    } catch (error) {
+      const nextAttempts = attempts + 1
+      await defaultDependencies.recordDegraded(latestBinding, errorMessage(error))
+      await defaultDependencies.saveBinding({
+        ...latestBinding,
+        status: nextAttempts >= MAX_TERMINAL_NATIVE_REPLAY_ATTEMPTS ? "finished" : "degraded",
+        presentationState: {
+          ...latestBinding.presentationState,
+          terminalFallbackDelivered:
+            nextAttempts >= MAX_TERMINAL_NATIVE_REPLAY_ATTEMPTS ? undefined : true,
+          terminalReplayAttempts: nextAttempts,
+        },
+        updatedAt: Date.now(),
+      })
+    }
+    return
+  }
   if (!(await defaultDependencies.checkPersonal(binding, snapshot))) {
     if (!binding.presentationState?.personalWithheld)
       await defaultDependencies.deliverPersonalNotice?.(binding)

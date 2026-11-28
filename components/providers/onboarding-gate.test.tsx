@@ -116,31 +116,38 @@ describe("OnboardingGate", () => {
     }
   )
 
-  it.each(["/lark/workbench", "/lark/workbench/", "/lark/workbench.html"])(
-    "lets the workbench capture its SSO fragment before first-run routing at %s",
-    (route) => {
-      pathname = route
-      window.history.replaceState(null, "", `${route}?adapter_id=lk-1#lark_session=token`)
-      gate.mockReturnValue({ status: "enter", shell: "web" })
-      const { rerender } = render(
-        <OnboardingGate>
-          <p>entry</p>
-        </OnboardingGate>
-      )
-      expect(screen.getByText("entry")).toBeInTheDocument()
-      expect(replace).not.toHaveBeenCalled()
-      expect(window.location.hash).toBe("#lark_session=token")
-      pathname = "/"
-      rerender(
-        <OnboardingGate>
-          <p>app</p>
-        </OnboardingGate>
-      )
-      expect(replace).toHaveBeenCalledWith("/onboarding")
-      expect(screen.queryByText("app")).not.toBeInTheDocument()
-      window.history.replaceState(null, "", "/")
-    }
-  )
+  it.each([
+    "/lark/workbench",
+    "/lark/workbench/",
+    "/lark/workbench.html",
+    "/lark/entry",
+    "/lark/entry/",
+    "/lark/entry.html",
+    "/lark/shortcut",
+    "/lark/shortcut/",
+    "/lark/shortcut.html",
+  ])("lets the workbench capture its SSO fragment before first-run routing at %s", (route) => {
+    pathname = route
+    window.history.replaceState(null, "", `${route}?adapter_id=lk-1#lark_session=token`)
+    gate.mockReturnValue({ status: "enter", shell: "web" })
+    const { rerender } = render(
+      <OnboardingGate>
+        <p>entry</p>
+      </OnboardingGate>
+    )
+    expect(screen.getByText("entry")).toBeInTheDocument()
+    expect(replace).not.toHaveBeenCalled()
+    expect(window.location.hash).toBe("#lark_session=token")
+    pathname = "/"
+    rerender(
+      <OnboardingGate>
+        <p>app</p>
+      </OnboardingGate>
+    )
+    expect(replace).toHaveBeenCalledWith("/onboarding")
+    expect(screen.queryByText("app")).not.toBeInTheDocument()
+    window.history.replaceState(null, "", "/")
+  })
 
   // ADR-0037, "The anonymous visitor": reading a share needs no setup, and
   // the redirect would leave the page and drop the `#k=` key with it.

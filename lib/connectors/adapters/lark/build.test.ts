@@ -205,6 +205,82 @@ describe("buildLarkAdapter", () => {
     const cred = await callArgs.appId()
     expect(cred).toMatch(/^CRED-/)
   })
+
+  it("re-probes bot/v3/info when keyring appId changes from cached selfBotOpenIdAppId (F08)", async () => {
+    mockInvoke.mockImplementation(async (cmd: string, args: unknown) => {
+      if (cmd === "connectors_keyring_get") {
+        const account = (args as { credential?: string })?.credential
+        return account === "appId" ? "cli_app_new" : "secret_new"
+      }
+      if (cmd === "connectors_http_request") {
+        const url = (args as { req?: { url?: string } })?.req?.url ?? ""
+        if (url.includes("tenant_access_token")) return makeLarkTatResp()
+        return makeLarkBotInfoResp("ou_new_bot_open_id")
+      }
+      return null
+    })
+
+    const row = makeRow({
+      id: "lk-switched",
+      type: "lark",
+      settings: {
+        selfBotOpenId: "ou_old_bot_open_id",
+        selfBotOpenIdAppId: "cli_app_old",
+      },
+    })
+    await buildLarkAdapter(row)
+
+    const callArgs = mockCreateLarkAdapter.mock.calls[0][0] as { selfBotOpenId: string }
+    expect(callArgs.selfBotOpenId).toBe("ou_new_bot_open_id")
+    expect(updateAdapterInstance).toHaveBeenCalledWith(
+      "lk-switched",
+      expect.objectContaining({
+        settings: expect.objectContaining({
+          selfBotOpenId: "ou_new_bot_open_id",
+          selfBotOpenIdAppId: "cli_app_new",
+        }),
+      })
+    )
+  })
+
+  it("clears stale selfBotOpenId rather than reusing old app identity when re-probe fails (F08)", async () => {
+    const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {})
+    mockInvoke.mockImplementation(async (cmd: string, args: unknown) => {
+      if (cmd === "connectors_keyring_get") {
+        const account = (args as { credential?: string })?.credential
+        return account === "appId" ? "cli_app_new" : "secret_new"
+      }
+      if (cmd === "connectors_http_request") {
+        const url = (args as { req?: { url?: string } })?.req?.url ?? ""
+        if (url.includes("tenant_access_token")) return makeLarkTatResp()
+        throw new Error("probe down")
+      }
+      return null
+    })
+
+    const row = makeRow({
+      id: "lk-switched-fail",
+      type: "lark",
+      settings: {
+        selfBotOpenId: "ou_old_bot_open_id",
+        selfBotOpenIdAppId: "cli_app_old",
+      },
+    })
+    await buildLarkAdapter(row)
+
+    const callArgs = mockCreateLarkAdapter.mock.calls[0][0] as { selfBotOpenId: string }
+    expect(callArgs.selfBotOpenId).toBe("")
+    expect(updateAdapterInstance).toHaveBeenCalledWith(
+      "lk-switched-fail",
+      expect.objectContaining({
+        settings: expect.objectContaining({
+          selfBotOpenId: undefined,
+          selfBotOpenIdAppId: undefined,
+        }),
+      })
+    )
+    warnSpy.mockRestore()
+  })
 })
 
 it("labels registry self-bot discovery as adapter administration", async () => {

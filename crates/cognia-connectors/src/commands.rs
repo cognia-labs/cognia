@@ -395,9 +395,13 @@ pub async fn connectors_onebot_send(adapter_id: String, call_json: String) -> Re
 pub async fn connectors_lark_ws_open(
     app: tauri::AppHandle,
     adapter_id: String,
+    handle_id: Option<String>,
 ) -> Result<String, String> {
     let emitter = std::sync::Arc::new(super::axum_app::AppHandleEmitter(app));
-    super::lark_ws::open(emitter, adapter_id).await
+    match handle_id {
+        Some(handle_id) => super::lark_ws::open_with_handle(emitter, adapter_id, handle_id).await,
+        None => super::lark_ws::open(emitter, adapter_id).await,
+    }
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]

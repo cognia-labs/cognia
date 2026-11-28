@@ -163,6 +163,7 @@ import { recordConnectorMetric } from "./metrics"
 import {
   authorizeConnectorCallback,
   notifyCallbackDenied,
+  notifyRunControlRejected,
   resolveLarkCallbackConversation,
   isHostRunControlCard,
 } from "./callback-authorization"
@@ -277,8 +278,32 @@ const RESPOND_VIA_ECHO_DEPS: RespondViaEchoDeps = {
  */
 let inboundSeq = 0
 
+export interface InboundAcceptanceHooks {
+  /** Fired right after durable persistence (or terminal non-job handling) commits. */
+  onAccepted?: () => void
+  /** Best-effort post-acceptance enrichment (e.g. network media download) before OCR/turn. */
+  afterAccepted?: () => Promise<void>
+}
+
+const inboundAcceptanceHooks = new WeakMap<NormalizedInboundEvent, InboundAcceptanceHooks>()
+
+/**
+ * Attach lifecycle hooks to an inbound event without altering the plugin-contract
+ * `AdapterContext.emit` signature. Consumed once inside `ConnectorBus.runInboundPipeline`.
+ */
+export function registerInboundAcceptanceHook(
+  event: NormalizedInboundEvent,
+  hooks: InboundAcceptanceHooks
+): void {
+  inboundAcceptanceHooks.set(event, hooks)
+}
+
 export class ConnectorBus {
   private adapters = new Map<string, PlatformAdapter>()
+  private inboundMediaEnrichers = new Map<
+    string,
+    (event: NormalizedInboundEvent) => Promise<void>
+  >()
   private inboundHandler: BusInboundHandler | null = null
   /**
    * Passive inbound observers (plugin `ctx.connectors.onInbound`). Notified
@@ -484,6 +509,22 @@ export class ConnectorBus {
    * that assert on turn or fan-out side-effects must
    * `await flushInboundTurns()` after dispatching.
    */
+  /**
+   * Register a best-effort inbound media enricher for an adapter so both live
+   * post-ACK delivery and crash-recovered `connectorInboundJobs` replays
+   * download platform attachments without blocking the transport ACK (F01).
+   */
+  registerInboundMediaEnricher(
+    adapterId: string,
+    enricher: (event: NormalizedInboundEvent) => Promise<void>
+  ): void {
+    this.inboundMediaEnrichers.set(adapterId, enricher)
+  }
+
+  unregisterInboundMediaEnricher(adapterId: string): void {
+    this.inboundMediaEnrichers.delete(adapterId)
+  }
+
   async dispatchInboundFull(
     event: NormalizedInboundEvent,
     options: { requireAcceptance?: boolean } = {}
@@ -745,17 +786,33 @@ export class ConnectorBus {
       return
     this.notifyInboundObservers(event)
 
+    const acceptHooks = inboundAcceptanceHooks.get(event)
+    if (acceptHooks) inboundAcceptanceHooks.delete(event)
+    let acceptedSignaled = false
+    const notifyAccepted = () => {
+      if (acceptedSignaled) return
+      acceptedSignaled = true
+      try {
+        acceptHooks?.onAccepted?.()
+      } catch {
+        // Best-effort ACK callback must not break the inbound pipeline.
+      }
+    }
+
     // ── Edit / Delete / System short-circuit ─────────────────────────────────
     if (event.kind === "edit") {
       await this.applyMessageEdit(event, now)
+      notifyAccepted()
       return
     }
     if (event.kind === "delete") {
       await this.applyMessageDelete(event, now)
+      notifyAccepted()
       return
     }
     if (event.kind === "system") {
       await this.applySystemEvent(event, now)
+      notifyAccepted()
       return
     }
 
@@ -772,6 +829,10 @@ export class ConnectorBus {
         historyOnly: canonical !== undefined,
       })
       inboundJob = ensured.job
+      // Durable commit has succeeded (or was already recorded): ACK the
+      // transport immediately so slow downstream media/OCR never breaches
+      // platform ACK budgets (F01).
+      notifyAccepted()
       if (!ensured.inserted) {
         await appendAudit({
           adapterId: event.adapterId,
@@ -795,6 +856,8 @@ export class ConnectorBus {
         "inbound",
         event.conversationKey
       )
+    } else {
+      notifyAccepted()
     }
     if (!inboundJob) {
       await appendAudit({
@@ -957,6 +1020,18 @@ export class ConnectorBus {
         reason: admission.reason,
       })
       return
+    }
+
+    // Post-acceptance media enrichment runs after durable persistence (so
+    // platform ACK budgets are unaffected by attachment downloads) and also
+    // runs during crash recovery if the host stopped before enrichment finished.
+    if (acceptHooks?.afterAccepted) {
+      await acceptHooks.afterAccepted().catch(() => undefined)
+    } else if (recoveredJob) {
+      const enricher = this.inboundMediaEnrichers.get(event.adapterId)
+      if (enricher) {
+        await enricher(event).catch(() => undefined)
+      }
     }
 
     // Enrich only admitted media under the current conversation and adapter policy.
@@ -3305,10 +3380,15 @@ export class ConnectorBus {
     event: ConnectorCallbackEvent,
     options?: { onDecision?: (decision: ConnectorCallbackDecision) => void }
   ): Promise<"terminal" | "retry"> {
-    // A copied run action on another message must not consume the real card's click.
+    // A copied run action on another message must not consume the real card's click,
+    // and an unauthorized member's click must not poison dedup for the legitimate actor.
     const dedupId =
       typeof event.payload?.runId === "string" && event.originatingMessageId
-        ? JSON.stringify([event.triggerId, event.originatingMessageId])
+        ? JSON.stringify([
+            event.triggerId,
+            event.originatingMessageId,
+            event.user?.remoteUserId ?? event.user?.id ?? "",
+          ])
         : event.triggerId
     const flightKey = `${event.adapterId}:${dedupId}`
     let terminal = false
@@ -3595,10 +3675,27 @@ export class ConnectorBus {
     }
 
     if (isRunControl) {
-      if (typeof event.payload?.steerMessage === "string") {
+      const steerMessage =
+        typeof event.payload?.steerMessage === "string" ? event.payload.steerMessage.trim() : ""
+      if (runAction === "steer" && !steerMessage) {
+        decide({ status: "failed" })
+        await appendAudit({
+          adapterId: event.adapterId,
+          kind: "callback.handler_failed",
+          at: Date.now(),
+          conversationKey: resolvedConversationKey ?? undefined,
+          reason: "invalid_command",
+          message: "steer requires non-empty steerMessage",
+          fields: { triggerId: event.triggerId, runId, action: runAction },
+        }).catch(() => undefined)
+        // Non-terminal so an accidental empty submit never bricks subsequent
+        // non-empty steer submissions on the same revision (F06).
+        return false
+      }
+      if (steerMessage) {
         const currentAdapter = await getAdapterInstance(event.adapterId)
         const safety = inspectConnectorText(
-          event.payload.steerMessage,
+          steerMessage,
           currentAdapter?.promptInjectionProtection !== false
         )
         if (safety.action !== "allow") {
@@ -3618,10 +3715,59 @@ export class ConnectorBus {
           return false
         }
       }
+      // Fast local precondition check before emitting the synchronous toast so
+      // stale cards, finished runs, and already-resolved interrupts return
+      // `{ status: "expired" }` instead of a misleading `"Sent"` toast (F06).
+      const existingRun = await getDb()
+        .executionRuns.get(runId)
+        .catch(() => undefined)
+      if (existingRun) {
+        const isTerminalRun =
+          existingRun.status === "completed" ||
+          existingRun.status === "failed" ||
+          existingRun.status === "cancelled"
+        let precheckReject: string | null = null
+        if (isTerminalRun && runAction !== "retry" && runAction !== "open_details") {
+          precheckReject = "source_rejected"
+        } else if (
+          runAction !== "retry" &&
+          runAction !== "open_details" &&
+          typeof existingRun.currentRevision === "number" &&
+          existingRun.currentRevision !== runRevision
+        ) {
+          precheckReject = "revision_conflict"
+        } else if (runAction === "approve" || runAction === "deny") {
+          const requestedInterruptId =
+            typeof event.payload?.interruptId === "string" ? event.payload.interruptId : ""
+          const pendingInterruptId = existingRun.latestSnapshot?.pendingInterrupt?.id
+          if (!requestedInterruptId || pendingInterruptId !== requestedInterruptId) {
+            precheckReject = "interrupt_resolved"
+          }
+        }
+        if (precheckReject) {
+          decide({ status: "expired" })
+          await appendAudit({
+            adapterId: event.adapterId,
+            kind: "callback.handler_failed",
+            at: Date.now(),
+            conversationKey: resolvedConversationKey ?? undefined,
+            reason: precheckReject,
+            fields: {
+              triggerId: event.triggerId,
+              runId,
+              action: runAction,
+              expectedRevision: runRevision,
+              currentRevision: existingRun.currentRevision,
+            },
+          }).catch(() => undefined)
+          return true
+        }
+      }
       decide({ status: "accepted", kind: "run_control", action: runAction })
       // Return to the transport immediately so CardKit can ACK well inside
       // its three-second deadline. Durable execution and card refresh happen
-      // asynchronously from the journal update.
+      // asynchronously from the journal update; any domain rejection is
+      // audited and surfaced to the conversation (F06).
       void (async () => {
         try {
           const { executeRunControlCommand } = await import("@/lib/execution/run-control")
@@ -3629,7 +3775,7 @@ export class ConnectorBus {
           const operatorIds = Array.isArray(configuredOperators)
             ? configuredOperators.filter((value): value is string => typeof value === "string")
             : []
-          await executeRunControlCommand(
+          const result = await executeRunControlCommand(
             {
               runId,
               action: runAction as import("@/types/execution/run").RunControlAction,
@@ -3643,13 +3789,29 @@ export class ConnectorBus {
               ...(typeof event.payload?.interruptId === "string"
                 ? { interruptId: event.payload.interruptId }
                 : {}),
-              ...(typeof event.payload?.steerMessage === "string" &&
-              event.payload.steerMessage.trim()
-                ? { steerMessage: event.payload.steerMessage.trim() }
-                : {}),
+              ...(steerMessage ? { steerMessage } : {}),
             },
             { operatorIds }
           )
+          if (result && !result.accepted) {
+            await appendAudit({
+              adapterId: event.adapterId,
+              kind: "callback.handler_failed",
+              at: Date.now(),
+              conversationKey: resolvedConversationKey ?? undefined,
+              reason: result.reason ?? "run_control_rejected",
+              fields: {
+                triggerId: event.triggerId,
+                runId,
+                action: runAction,
+                currentRevision: result.currentRevision,
+                ...(result.degradedReason ? { degradedReason: result.degradedReason } : {}),
+              },
+            }).catch(() => undefined)
+            if (resolvedConversationKey) {
+              await notifyRunControlRejected(event, resolvedConversationKey, result.reason)
+            }
+          }
         } catch (err) {
           decide({ status: "failed" })
           await appendAudit({
@@ -3660,7 +3822,12 @@ export class ConnectorBus {
             reason: err instanceof Error ? err.name : "unknown",
             message: err instanceof Error ? err.message : String(err),
             fields: { triggerId: event.triggerId, runId, action: runAction },
-          })
+          }).catch(() => undefined)
+          if (resolvedConversationKey) {
+            await notifyRunControlRejected(event, resolvedConversationKey, "source_rejected").catch(
+              () => undefined
+            )
+          }
         }
       })()
       return true

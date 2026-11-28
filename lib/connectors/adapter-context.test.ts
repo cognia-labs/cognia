@@ -65,11 +65,11 @@ describe("buildAdapterContext", () => {
     const bus = makeBus()
     const ac = new AbortController()
     const ctx = buildAdapterContext({
-      adapterId: "lark-1",
+      adapterId: "tg-1",
       signal: ac.signal,
       bus,
     })
-    const event = makeEvent()
+    const event = { ...makeEvent(), platform: "telegram" as const, adapterId: "tg-1" }
     await ctx.emit(event)
     expect(
       (bus as unknown as { dispatchInboundFull: jest.Mock }).dispatchInboundFull
@@ -88,7 +88,7 @@ describe("buildAdapterContext", () => {
     expect(ctx.signal).toBe(ac.signal)
   })
 
-  it.each(["wechat-personal", "wechat-oa"] as const)(
+  it.each(["wechat-personal", "wechat-oa", "lark"] as const)(
     "requires durable acceptance for %s and rejects an aborted receiver",
     async (platform) => {
       const bus = makeBus()

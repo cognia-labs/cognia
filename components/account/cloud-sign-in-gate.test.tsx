@@ -211,18 +211,25 @@ describe("CloudSignInGate", () => {
     }
   })
 
-  it.each(["/lark/workbench", "/lark/workbench/", "/lark/workbench.html"])(
-    "lets the Feishu entry choose personal or team authentication at %s",
-    (pathname) => {
-      window.history.replaceState(null, "", `${pathname}#lark_session=token`)
-      const d = deps({ pathname })
-      renderGate(d)
-      expect(screen.getByTestId("app")).toBeInTheDocument()
-      expect(d.discover).not.toHaveBeenCalled()
-      expect(window.location.hash).toBe("#lark_session=token")
-      window.history.replaceState(null, "", "/")
-    }
-  )
+  it.each([
+    "/lark/workbench",
+    "/lark/workbench/",
+    "/lark/workbench.html",
+    "/lark/entry",
+    "/lark/entry/",
+    "/lark/entry.html",
+    "/lark/shortcut",
+    "/lark/shortcut/",
+    "/lark/shortcut.html",
+  ])("lets the Feishu entry choose personal or team authentication at %s", (pathname) => {
+    window.history.replaceState(null, "", `${pathname}#lark_session=token`)
+    const d = deps({ pathname })
+    renderGate(d)
+    expect(screen.getByTestId("app")).toBeInTheDocument()
+    expect(d.discover).not.toHaveBeenCalled()
+    expect(window.location.hash).toBe("#lark_session=token")
+    window.history.replaceState(null, "", "/")
+  })
 
   // ADR-0037, "The anonymous visitor": a share link is readable without any
   // account, and a web sign-in round-trips through the identity provider,

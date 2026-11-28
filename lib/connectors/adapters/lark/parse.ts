@@ -155,15 +155,33 @@ export interface LarkEventEnvelope {
 export interface LarkTransportEvent {
   envelope: LarkEventEnvelope
   callbackId?: string
+  /** Correlation id for ordinary-event durable-ingest ACK (F01). */
+  ingestAckId?: string
+}
+
+export function isLarkCardCallbackEnvelope(envelope: LarkEventEnvelope): boolean {
+  const eventType = envelope?.header?.event_type
+  return (
+    eventType === "im.interactive_message.action_triggered_v1" ||
+    eventType === "card.action.trigger"
+  )
 }
 
 export function unpackLarkTransportEvent(
-  payload: LarkEventEnvelope & { _cognia_callback_id?: unknown }
+  payload: LarkEventEnvelope & {
+    _cognia_callback_id?: unknown
+    _cognia_ingest_ack_id?: unknown
+  }
 ): LarkTransportEvent {
-  const { _cognia_callback_id: callbackId, ...envelope } = payload
+  const {
+    _cognia_callback_id: callbackId,
+    _cognia_ingest_ack_id: ingestAckId,
+    ...envelope
+  } = payload
   return {
     envelope,
     ...(typeof callbackId === "string" && callbackId ? { callbackId } : {}),
+    ...(typeof ingestAckId === "string" && ingestAckId ? { ingestAckId } : {}),
   }
 }
 
@@ -1059,7 +1077,10 @@ export function parseLarkInteractiveCallback(
     onInvalid?.("missing_operator")
     return null
   }
-  const triggerId = action.value?.actionId ?? envelope.header.event_id
+  const triggerId =
+    action.value?.action === "steer"
+      ? (envelope.header.event_id ?? action.value?.actionId)
+      : (action.value?.actionId ?? envelope.header.event_id)
   if (typeof triggerId !== "string" || !triggerId) {
     onInvalid?.("missing_trigger_id")
     return null
@@ -1087,7 +1108,7 @@ export function parseLarkInteractiveCallback(
       value = JSON.stringify(payload.values)
     } else {
       actionType = "submit"
-      payload =
+      const formFields =
         action.value?.formNames === true
           ? Object.fromEntries(
               Object.entries(action.form_value).map(([name, submitted]) => {
@@ -1107,6 +1128,18 @@ export function parseLarkInteractiveCallback(
               })
             )
           : action.form_value
+      // Card-native run-control form (e.g. steer input + submit button, F06):
+      // carry trusted control metadata strictly from `action.value` so user
+      // form fields can never spoof `runId`, `action`, `revision`, or `interruptId`.
+      if (typeof action.value?.runId === "string" && typeof action.value?.action === "string") {
+        const steerRaw = formFields.steerMessage
+        payload = {
+          ...action.value,
+          ...(typeof steerRaw === "string" ? { steerMessage: steerRaw } : {}),
+        }
+      } else {
+        payload = formFields
+      }
     }
   } else if (action.tag === "multi_select_static" || action.tag === "multi_select_person") {
     actionType = "select"
@@ -1130,6 +1163,12 @@ export function parseLarkInteractiveCallback(
   } else if (action.tag === "input") {
     actionType = "input"
     value = action.input_value ?? ""
+    if (typeof action.value?.runId === "string" && typeof action.value?.action === "string") {
+      payload = {
+        ...action.value,
+        steerMessage: value,
+      }
+    }
   } else if (action.tag === "checkbox" || typeof action.checked === "boolean") {
     // Legacy checkbox tag or a Card 2.0 native checker element.
     actionType = "checkbox"

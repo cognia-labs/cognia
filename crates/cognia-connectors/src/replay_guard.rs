@@ -67,6 +67,15 @@ impl ReplayGuard {
         true
     }
 
+    /// Remove `key` from the seen set so a platform retry after a NACK/503 is
+    /// accepted instead of rejected as a duplicate replay (F01).
+    pub fn remove(&self, key: &str) {
+        let mut g = self.inner.lock();
+        if g.seen.remove(key) {
+            g.order.retain(|item| item != key);
+        }
+    }
+
     /// Test helper: number of retained keys.
     #[cfg(test)]
     pub fn len(&self) -> usize {
@@ -95,6 +104,16 @@ mod tests {
         let g = ReplayGuard::new();
         assert!(g.check_and_record("lark:a:evt-1".to_string()));
         assert!(!g.check_and_record("lark:a:evt-1".to_string()));
+    }
+
+    #[test]
+    fn remove_allows_retry_after_failed_ingest() {
+        let g = ReplayGuard::new();
+        assert!(g.check_and_record("lark:a:evt-retry".to_string()));
+        assert!(!g.check_and_record("lark:a:evt-retry".to_string()));
+        g.remove("lark:a:evt-retry");
+        assert!(g.check_and_record("lark:a:evt-retry".to_string()));
+        assert_eq!(g.len(), 1);
     }
 
     #[test]

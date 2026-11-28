@@ -19,7 +19,7 @@
 
 import type { AdapterInstanceRemoteWriter } from "@/lib/db/adapter-instance-remote-writer"
 import type { AdapterInstancePatch } from "@/lib/db/adapter-instances"
-import type { AdapterInstanceRow } from "@/lib/db/connector-types"
+import type { AdapterInstanceRow, LarkChatSurfaceRow } from "@/lib/db/connector-types"
 import { getDb } from "@/lib/db/schema"
 import {
   credentialConsentCode,
@@ -145,5 +145,56 @@ export function createHostAdapterInstanceWriter(
     },
 
     pendingStarts: () => pending,
+  }
+}
+
+/**
+ * Read Lark Chat Tab / group-menu surface rows directly from the paired Host's
+ * Dexie via `adapter_instance_mutate` (F09).
+ */
+export async function listHostLarkChatSurfaces(
+  adapterId: string,
+  overrides: Partial<HostAdapterInstanceWriterDeps> = {}
+): Promise<LarkChatSurfaceRow[]> {
+  const deps = { ...defaultDeps, ...overrides }
+  const state = await deps.ensureLease()
+  const token = deps.leaseToken()
+  if (state !== "held" || !token) throw new HostConnectorWriteRefusedError(deps.consentCode())
+  const result = await deps.call<{ surfaces?: LarkChatSurfaceRow[] }>(ADAPTER_INSTANCE_MUTATE, {
+    operation: "lark_surfaces_list",
+    id: adapterId,
+    operationId: deps.newOperationId(),
+    adminLease: token,
+  })
+  return Array.isArray(result?.surfaces) ? result.surfaces : []
+}
+
+/**
+ * Trigger a full Lark chat-surface resync on the paired Host so Host keyring,
+ * internal `lark_entry_issue`, and Host HTTP execute in the right process (F09).
+ */
+export async function resyncHostLarkChatSurfaces(
+  adapterId: string,
+  overrides: Partial<HostAdapterInstanceWriterDeps> = {}
+): Promise<{
+  counts: { synced: number; errors: number; skipped: number }
+  surfaces: LarkChatSurfaceRow[]
+}> {
+  const deps = { ...defaultDeps, ...overrides }
+  const state = await deps.ensureLease()
+  const token = deps.leaseToken()
+  if (state !== "held" || !token) throw new HostConnectorWriteRefusedError(deps.consentCode())
+  const result = await deps.call<{
+    counts?: { synced: number; errors: number; skipped: number }
+    surfaces?: LarkChatSurfaceRow[]
+  }>(ADAPTER_INSTANCE_MUTATE, {
+    operation: "lark_surfaces_resync",
+    id: adapterId,
+    operationId: deps.newOperationId(),
+    adminLease: token,
+  })
+  return {
+    counts: result?.counts ?? { synced: 0, errors: 0, skipped: 0 },
+    surfaces: Array.isArray(result?.surfaces) ? result.surfaces : [],
   }
 }

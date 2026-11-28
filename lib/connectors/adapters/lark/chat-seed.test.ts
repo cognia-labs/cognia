@@ -148,13 +148,24 @@ describe("seedLarkChatSurfaces", () => {
     expect(await getChatSurface("lk-1", "oc_p2p", "chat_tab")).toBeDefined()
   })
 
-  it("treats a chat with no chat_mode as a group (topic chats included)", async () => {
-    const { request } = pagedRequest([[{ chat_id: "oc_1" }]])
-    await seedLarkChatSurfaces(seedInput(), {
+  it("only seeds group_menu for explicit ordinary group chats (skips topic and missing chat_mode, F11)", async () => {
+    const { request } = pagedRequest([
+      [
+        { chat_id: "oc_group", chat_mode: "group" },
+        { chat_id: "oc_topic", chat_mode: "topic" },
+        { chat_id: "oc_unknown" },
+      ],
+    ])
+    const result = await seedLarkChatSurfaces(seedInput(), {
       request: request as never,
-      getAdapter: async () => adapterRow({ larkGroupMenu: true, larkChatTab: false }),
+      getAdapter: async () => adapterRow({ larkGroupMenu: true, larkChatTab: true }),
     })
-    expect(await getChatSurface("lk-1", "oc_1", "group_menu")).toBeDefined()
+    // 3 chat_tabs + 1 group_menu (only for oc_group).
+    expect(result).toEqual({ chats: 3, seeded: 4 })
+    expect(await getChatSurface("lk-1", "oc_group", "group_menu")).toBeDefined()
+    expect(await getChatSurface("lk-1", "oc_topic", "group_menu")).toBeUndefined()
+    expect(await getChatSurface("lk-1", "oc_unknown", "group_menu")).toBeUndefined()
+    expect(await getChatSurface("lk-1", "oc_topic", "chat_tab")).toBeDefined()
   })
 
   it("skips items with no chat_id", async () => {

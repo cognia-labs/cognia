@@ -100,6 +100,8 @@ interface LarkCardState {
   target: RunPresentationTarget
   pendingMutation?: PendingCardMutation
   hasActions: boolean
+  hasSteerForm: boolean
+  presentedSteerRevision?: number
 }
 
 function isSafePendingMutation(
@@ -174,12 +176,7 @@ function cotOpaqueState(ref: RunPresentationRef | undefined): LarkCotOpaqueState
   return { status: "disabled", reason: "invalid_state" }
 }
 
-interface FollowUpControlItem {
-  action: RunControlAction | "status"
-  content: string
-  localizedContent: string
-  interruptId?: string
-}
+import type { FollowUpControlItem } from "@/lib/connectors/follow-up-control"
 
 interface FollowUpControlState {
   platformMessageId: string
@@ -337,43 +334,83 @@ function cardJson(
           return url.href
         })()
       : runUrl
-  const actions = snapshot.allowedActions
-    .filter((action) => action !== "open_details" || detailsUrl)
+  const nonSteerActions = snapshot.allowedActions
+    .filter((action) => action !== "steer" && (action !== "open_details" || detailsUrl))
     .slice(0, 5)
-    .map((action) =>
-      larkButton({
-        text:
-          action === "open_details" && snapshot.workflowGraph
-            ? i18n.fullWorkflow
-            : actionLabel[action],
-        type: ACTION_LOOK[action].type as Parameters<typeof larkButton>[0]["type"],
-        icon: ACTION_LOOK[action].icon,
-        behaviors:
-          action === "open_details"
-            ? [
-                {
-                  type: "open_url",
-                  default_url: detailsUrl!,
+  const canSteer = snapshot.allowedActions.includes("steer")
+  const actions = nonSteerActions.map((action) =>
+    larkButton({
+      text:
+        action === "open_details" && snapshot.workflowGraph
+          ? i18n.fullWorkflow
+          : actionLabel[action],
+      type: ACTION_LOOK[action].type as Parameters<typeof larkButton>[0]["type"],
+      icon: ACTION_LOOK[action].icon,
+      behaviors:
+        action === "open_details"
+          ? [
+              {
+                type: "open_url",
+                default_url: detailsUrl!,
+              },
+            ]
+          : [
+              {
+                type: "callback",
+                value: {
+                  actionId: `run:${safeRunId}:${action}:${snapshot.revision}`,
+                  surfaceId: `execution-run:${safeRunId}`,
+                  componentId: `run-action-${action}`,
+                  action,
+                  runId: safeRunId,
+                  revision: snapshot.revision,
+                  ...(snapshot.pendingInterrupt
+                    ? { interruptId: safeStableActivityId(snapshot.pendingInterrupt.id) }
+                    : {}),
                 },
-              ]
-            : [
-                {
-                  type: "callback",
-                  value: {
-                    actionId: `run:${safeRunId}:${action}:${snapshot.revision}`,
-                    surfaceId: `execution-run:${safeRunId}`,
-                    componentId: `run-action-${action}`,
-                    action,
-                    runId: safeRunId,
-                    revision: snapshot.revision,
-                    ...(snapshot.pendingInterrupt
-                      ? { interruptId: safeStableActivityId(snapshot.pendingInterrupt.id) }
-                      : {}),
-                  },
+              },
+            ],
+    })
+  )
+  const steerForm = canSteer
+    ? {
+        tag: "form",
+        name: "run_steer_form",
+        element_id: "run_steer_form",
+        elements: [
+          {
+            tag: "input",
+            name: "steerMessage",
+            element_id: "run_steer_input",
+            width: "fill",
+            placeholder: {
+              tag: "plain_text",
+              content: zh ? "输入调整指令…" : "Type steer instructions…",
+            },
+          },
+          {
+            tag: "button",
+            name: "run_steer_submit",
+            text: { tag: "plain_text", content: actionLabel.steer },
+            type: ACTION_LOOK.steer.type,
+            form_action_type: "submit",
+            behaviors: [
+              {
+                type: "callback",
+                value: {
+                  actionId: `run:${safeRunId}:steer:${snapshot.revision}`,
+                  surfaceId: `execution-run:${safeRunId}`,
+                  componentId: "run-action-steer",
+                  action: "steer",
+                  runId: safeRunId,
+                  revision: snapshot.revision,
                 },
-              ],
-      })
-    )
+              },
+            ],
+          },
+        ],
+      }
+    : undefined
   return {
     schema: "2.0",
     config: {
@@ -423,6 +460,7 @@ function cardJson(
               ...larkCardPanelStyle(presentation),
             },
         ...(actions.length > 0 ? [larkButtonRow(actions, { element_id: ACTIONS_ELEMENT_ID })] : []),
+        ...(steerForm ? [steerForm] : []),
       ],
     },
   }
@@ -672,6 +710,11 @@ function state(ref: RunPresentationRef): LarkCardState {
       : {}),
     hasActions:
       typeof ref.opaqueState?.hasActions === "boolean" ? ref.opaqueState.hasActions : false,
+    hasSteerForm:
+      typeof ref.opaqueState?.hasSteerForm === "boolean" ? ref.opaqueState.hasSteerForm : false,
+    ...(typeof ref.opaqueState?.presentedSteerRevision === "number"
+      ? { presentedSteerRevision: ref.opaqueState.presentedSteerRevision }
+      : {}),
   }
 }
 
@@ -997,6 +1040,22 @@ export function createLarkRunPresentationDriver(
       expiresAt: createdAt + 600_000,
       items: followUpItems(snapshot),
     }
+    const pushableItems = followUpControl.items
+      .filter((item) => item.match !== "prefix")
+      .slice(0, 3)
+    if (pushableItems.length === 0) {
+      const acknowledged = {
+        ...ref,
+        opaqueState: {
+          ...ref.opaqueState,
+          pendingFollowUpControl: undefined,
+          followUpFallbackReason: undefined,
+          followUpControl,
+        },
+      }
+      await checkpoint?.(acknowledged)
+      return acknowledged
+    }
     const pendingRef: RunPresentationRef = {
       ...ref,
       opaqueState: { ...ref.opaqueState, pendingFollowUpControl: followUpControl },
@@ -1007,7 +1066,7 @@ export function createLarkRunPresentationDriver(
         "POST",
         `/im/v1/messages/${encodeURIComponent(platformMessageId)}/push_follow_up`,
         {
-          follow_ups: followUpControl.items.map((item) => ({
+          follow_ups: pushableItems.map((item) => ({
             content: item.content,
             i18n_contents: [
               { language: "zh_cn", content: item.localizedContent },
@@ -1094,7 +1153,11 @@ export function createLarkRunPresentationDriver(
         [CARD_CREATED_AT_KEY]: now(),
         elementIds: { summary: SUMMARY_ELEMENT_ID, actions: ACTIONS_ELEMENT_ID },
         target,
-        hasActions: snapshot.allowedActions.length > 0,
+        hasActions: snapshot.allowedActions.some((action) => action !== "steer"),
+        hasSteerForm: snapshot.allowedActions.includes("steer"),
+        presentedSteerRevision: snapshot.allowedActions.includes("steer")
+          ? snapshot.revision
+          : undefined,
         presentedStatus: snapshot.status,
         presentedGraph: graphSignature(snapshot),
         presentedActivityCount: larkActivityCount(snapshot),
@@ -1163,7 +1226,7 @@ export function createLarkRunPresentationDriver(
           element: summaryElement(snapshot, cotActive, presentation, current.elementIds.summary),
         })
       }
-      if (snapshot.allowedActions.length > 0) {
+      if (snapshot.allowedActions.some((action) => action !== "steer")) {
         batchElements.push({
           operation: "update_actions",
           element: actionsElement(snapshot, options.webEntryBaseUrl, cotActive, presentation),
@@ -1345,7 +1408,17 @@ export function createLarkRunPresentationDriver(
             }
           : {}),
         pendingMutation: undefined,
-        hasActions: snapshot.allowedActions.length > 0,
+        hasActions: matchesDesired
+          ? snapshot.allowedActions.some((action) => action !== "steer")
+          : current.hasActions,
+        hasSteerForm: matchesDesired
+          ? snapshot.allowedActions.includes("steer")
+          : current.hasSteerForm,
+        presentedSteerRevision: matchesDesired
+          ? snapshot.allowedActions.includes("steer")
+            ? snapshot.revision
+            : undefined
+          : current.presentedSteerRevision,
       },
     }
     await checkpoint?.(acknowledged)
@@ -1412,7 +1485,10 @@ export function createLarkRunPresentationDriver(
         ) ||
         ref.opaqueState?.presentedLayout !== CARD_LAYOUT_VERSION ||
         ref.opaqueState?.presentedPreferences !== JSON.stringify(presentation) ||
-        current.hasActions !== snapshot.allowedActions.length > 0 ||
+        current.hasActions !== snapshot.allowedActions.some((action) => action !== "steer") ||
+        (ref.opaqueState?.hasSteerForm === true) !== snapshot.allowedActions.includes("steer") ||
+        (snapshot.allowedActions.includes("steer") &&
+          ref.opaqueState?.presentedSteerRevision !== snapshot.revision) ||
         ref.opaqueState?.presentedStatus !== snapshot.status ||
         (ref.opaqueState?.presentedGraph ?? "") !== graphSignature(snapshot) ||
         (cotOpaqueState(ref)?.status !== "active" &&

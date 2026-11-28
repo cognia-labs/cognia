@@ -2,6 +2,7 @@ import { LarkApiError } from "@cognia/feishu-protocol"
 import {
   LARK_SLASH_COMMANDS_PATH,
   larkSlashCommandManifest,
+  removeLarkSlashCommands,
   syncLarkSlashCommands,
   type LarkSlashRequest,
 } from "./slash-commands"
@@ -80,6 +81,7 @@ describe("syncLarkSlashCommands", () => {
       created: ["new"],
       updated: ["status"],
       unchanged: ["help"],
+      deleted: [],
       failed: [],
     })
     expect(calls).toEqual([
@@ -134,6 +136,67 @@ describe("syncLarkSlashCommands", () => {
     expect(result.created).toEqual(["help", "new"])
     expect(result.failed).toEqual([
       { command: "status", reason: expect.stringContaining("already exists") },
+    ])
+  })
+
+  it("prunes previously managed commands removed from the manifest without touching custom commands (F13)", async () => {
+    const calls: Array<[string, string]> = []
+    const request: LarkSlashRequest = async (method, path) => {
+      calls.push([method, path])
+      if (method === "GET") {
+        return {
+          code: 0,
+          data: {
+            items: [
+              { command_id: "c-legacy", command: "legacy", description: { default_value: "old" } },
+              {
+                command_id: "c-custom",
+                command: "deploy",
+                description: { default_value: "custom" },
+              },
+            ],
+          },
+        }
+      }
+      return { code: 0, data: {} }
+    }
+
+    const result = await syncLarkSlashCommands(request, [help], {
+      previouslyManaged: ["help", "legacy"],
+    })
+    expect(result.created).toEqual(["help"])
+    expect(result.deleted).toEqual(["legacy"])
+    expect(calls).toContainEqual(["DELETE", `${LARK_SLASH_COMMANDS_PATH}/c-legacy`])
+    expect(calls).not.toContainEqual(["DELETE", `${LARK_SLASH_COMMANDS_PATH}/c-custom`])
+  })
+})
+
+describe("removeLarkSlashCommands", () => {
+  it("deletes Cognia-managed commands while preserving operator custom commands (F13)", async () => {
+    const calls: Array<[string, string]> = []
+    const request: LarkSlashRequest = async (method, path) => {
+      calls.push([method, path])
+      if (method === "GET") {
+        return {
+          code: 0,
+          data: {
+            items: [
+              { command_id: "c-help", command: "help" },
+              { command_id: "c-status", command: "status" },
+              { command_id: "c-own", command: "deploy" },
+            ],
+          },
+        }
+      }
+      return { code: 0, data: {} }
+    }
+
+    const result = await removeLarkSlashCommands(request, { managedNames: ["help", "status"] })
+    expect(result).toEqual({ deleted: ["help", "status"], failed: [] })
+    expect(calls).toEqual([
+      ["GET", LARK_SLASH_COMMANDS_PATH],
+      ["DELETE", `${LARK_SLASH_COMMANDS_PATH}/c-help`],
+      ["DELETE", `${LARK_SLASH_COMMANDS_PATH}/c-status`],
     ])
   })
 })

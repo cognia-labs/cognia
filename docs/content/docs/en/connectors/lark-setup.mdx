@@ -61,7 +61,8 @@ Click **Save**.
 
 Still on the **Event subscriptions** page:
 
-- **Verification Token**: Copy the token shown under "Verification Token". This is required.
+- **Verification Token** (required for Webhook only): If you use **Webhook** transport, copy the
+  token shown under "Verification Token". Long connection does not require it.
 - **Encrypt Key** (optional): If you want payload encryption, toggle **Enable Encrypt Key** and
   copy the generated key. Store it securely — it is required to decrypt incoming events.
 
@@ -109,7 +110,7 @@ Click **Apply permissions** and wait for approval (self-service for custom apps 
 | ---------------------- | ----------------------------------------------- |
 | **App ID**             | `cli_...` from App credentials                  |
 | **App Secret**         | App Secret from App credentials                 |
-| **Verification Token** | Token from Event subscriptions                  |
+| **Verification Token** | (Webhook only) Token from Event subscriptions   |
 | **Encrypt Key**        | (Optional) Encrypt Key from Event subscriptions |
 | **Transport**          | "Long connection" (recommended) or "Webhook"    |
 
@@ -129,8 +130,10 @@ Click **Apply permissions** and wait for approval (self-service for custom apps 
 ## 7. Resolving the Bot's Own open_id
 
 The adapter uses `selfBotOpenId` to detect when the bot is mentioned. cognia-next resolves this
-at startup via the Lark API. If the bot's open_id cannot be resolved, mention detection falls back
-to checking the `app_id` in event headers.
+at startup via the Lark API and scopes the cached ID to the current `App ID`, invalidating it
+automatically when you switch apps. If the bot's `open_id` cannot be resolved, there is **no**
+fallback to checking `app_id` in event headers — group `@`-mention detection stays disabled until
+startup resolution succeeds or you trigger **Refresh bot identity**.
 
 You can also find your bot's open_id by calling:
 
@@ -159,9 +162,11 @@ you choose, then runs an assistant turn when the menu is clicked.
    a row mapping the `event_key` to an action:
    - **Prompt** — free text sent to the assistant (e.g. `Summarize my unread messages`).
    - **Slash command** — a command line (e.g. `/agenda today`).
-5. Clicking the menu in Lark now drives an assistant reply in that 1:1 chat. An
-   `event_key` with no mapping falls back to its label / raw key as the prompt, so
-   the click is never silently dropped.
+5. Clicking the menu in Lark now drives an assistant reply in that 1:1 chat. Built-in `cognia.*`
+   keys (`cognia.new_task`, `cognia.status`, `cognia.help`, `cognia.open_workbench`) work out of
+   the box and can be overridden by explicit rows. Any other unmapped `event_key` is **never**
+   forwarded to the model as a prompt; instead, cognia-next answers with a fixed bilingual
+   "not configured" notice and logs a `menu.unknown_key` audit event so typos fail visibly.
 
 Bot menus are static developer-console configuration and are mainly useful in
 direct bot chats. Keep them to commands such as `status`, `new`, and `help`;
@@ -310,9 +315,12 @@ adapter's detail panel). The welcome card is on by default.
 
 ## 10. Send as Me (User OAuth)
 
-By default the bot replies under its own identity. **Send as me** lets replies go out under
-_your_ Lark identity instead, via an OAuth 2.0 authorization-code flow. This is optional — the
-bot works fully without it, and falls back to the bot identity if the authorization ever expires.
+By default the bot replies under its own identity. **Send as me** lets replies for your own turns
+go out under _your_ Lark identity instead, via an OAuth 2.0 authorization-code flow. This is
+optional — the bot works fully without it. When enabled, if your user authorization expires or
+cannot be refreshed, delivery for your turns stops with `identity_reauthorization_required` and
+saves the reply as a draft rather than silently falling back to the bot identity (turns for other
+members continue replying as the bot).
 
 Because Feishu only accepts **http/https** redirect URLs (custom app schemes like `cognia://`
 cannot be registered in the console), cognia-next relays the callback through the same Cloudflared
@@ -341,7 +349,9 @@ into the desktop app.
 5. **Enable.** Toggle **Send replies as me** on.
 
 The flow uses PKCE (`S256`) — the verifier never leaves your device — and refreshes the user token
-automatically, falling back to the bot identity if a refresh fails.
+automatically. If a refresh fails or the authorization expires, delivery for your turns stops and
+saves the reply as a draft until you reconnect your account instead of falling back to the bot
+identity.
 
 ---
 
@@ -358,7 +368,7 @@ automatically, falling back to the bot identity if a refresh fails.
 | No welcome card on join                          | Subscribe `im.chat.member.bot.added_v1`; ensure Welcome card is enabled under Help & Welcome                                       |
 | Interactive cards render as plain text           | Grant the `cardkit:card:write` scope and re-release the app version                                                                |
 | "Connect account" fails / `redirect_uri unmatch` | The redirect URL isn't registered in Security Settings, or the tunnel host changed — use a named tunnel and register the exact URL |
-| "Send as me" still sends as the bot              | `offline_access` + `im:message` + `im:message.send_as_user` not granted/approved, or the authorization expired — reconnect the account                         |
+| "Send as me" stops delivery / saves as draft     | `offline_access` + `im:message` + `im:message.send_as_user` not granted/approved, or authorization expired (`identity_reauthorization_required`) — reconnect the account; turns for other members continue replying as the bot |
 
 Sources verified 2026-10-01: [message receive](https://open.feishu.cn/document/server-docs/im-v1/message/events/receive), [history](https://open.feishu.cn/document/server-docs/im-v1/message/list), [card callbacks](https://open.feishu.cn/document/feishu-cards/card-callback-communication).
 

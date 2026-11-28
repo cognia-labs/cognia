@@ -139,9 +139,80 @@ describe("startLarkLongConn", () => {
     ctrl.abort()
     await collectorDone
 
-    expect(mockOpen).toHaveBeenCalledWith("lark-1")
+    expect(mockOpen).toHaveBeenCalledWith("lark-1", expect.any(String))
     expect(yielded).toEqual(["om_001", "om_002"])
   }, 10000)
+
+  it("registers listeners before calling connectorsLarkWsOpen so early frames are never dropped (F01)", async () => {
+    const order: string[] = []
+    let eventHandler: ((event: { payload: string }) => void) | null = null
+    installSeam(
+      jest.fn().mockImplementation(async (topic: string, handler: unknown) => {
+        order.push(`listen:${topic}`)
+        if (topic.endsWith("/event")) {
+          eventHandler = handler as (event: { payload: string }) => void
+        }
+        return jest.fn()
+      })
+    )
+    mockOpen.mockImplementation(async (_adapterId: string, handleId: string) => {
+      order.push(`open:${handleId}`)
+      // Simulate a frame arriving synchronously during open before open resolves.
+      eventHandler?.({ payload: JSON.stringify(makeLarkEnvelope("om_early")) })
+      return handleId
+    })
+
+    const ctrl = new AbortController()
+    const gen = startLarkLongConn({
+      adapterId: "lark-1",
+      signal: ctrl.signal,
+      _generateHandleId: () => "11111111-1111-4111-8111-111111111111",
+    })
+    const first = await gen.next()
+    expect(first.done).toBe(false)
+    expect(first.value?.envelope.event.message?.message_id).toBe("om_early")
+    expect(order).toEqual([
+      "listen:connectors://lark-ws/11111111-1111-4111-8111-111111111111/event",
+      "listen:connectors://lark-ws/11111111-1111-4111-8111-111111111111/close",
+      "open:11111111-1111-4111-8111-111111111111",
+    ])
+    ctrl.abort()
+    await gen.return(undefined)
+  })
+
+  it("dispatches card callbacks via onCardCallback without queuing behind ordinary messages (F07)", async () => {
+    const session = createFakeWsSession()
+    installSeam(session.listenImpl)
+    mockOpen.mockImplementation(async (_adapterId: string, handleId: string) => handleId)
+
+    const fastCallbacks: string[] = []
+    const ctrl = new AbortController()
+    const gen = startLarkLongConn({
+      adapterId: "lark-1",
+      signal: ctrl.signal,
+      onCardCallback: (event) => {
+        fastCallbacks.push(event.callbackId ?? "none")
+      },
+    })
+    const firstNext = gen.next()
+    await session.waitForListeners()
+
+    // Push an ordinary message first (never consumed yet), then a card callback.
+    session.push({ ...makeLarkEnvelope("om_slow"), _cognia_ingest_ack_id: "ack-1" })
+    session.push({
+      schema: "2.0",
+      header: { event_id: "evt_card", event_type: "card.action.trigger" },
+      event: {},
+      _cognia_callback_id: "cb-fast",
+    })
+
+    // Card callback must fire immediately without calling gen.next() a second time.
+    expect(fastCallbacks).toEqual(["cb-fast"])
+    const yielded = await firstNext
+    expect(yielded.value?.ingestAckId).toBe("ack-1")
+    ctrl.abort()
+    await gen.return(undefined)
+  })
 
   it("subscribes through the swappable seam, not Tauri's listen", async () => {
     // The headless brain swaps this seam for a `/ws/events` listener. If the
@@ -149,6 +220,7 @@ describe("startLarkLongConn", () => {
     // listener sees nothing and Feishu silently stops delivering on cloud.
     const session = createFakeWsSession()
     installSeam(session.listenImpl)
+    mockOpen.mockImplementation(async (_adapterId: string, handleId: string) => handleId)
 
     const ctrl = new AbortController()
     const collectorDone = (async () => {
@@ -156,6 +228,7 @@ describe("startLarkLongConn", () => {
         adapterId: "lark-1",
         signal: ctrl.signal,
         _backoffBaseMs: 1,
+        _generateHandleId: () => "lark-handle-id",
       })) {
         // drain
       }
@@ -172,11 +245,7 @@ describe("startLarkLongConn", () => {
     ])
   }, 10000)
 
-  it("releases the Rust handle when subscribing rejects", async () => {
-    // The regression: `listen` used to be awaited OUTSIDE the try/finally that
-    // closes the handle, so a rejection left a live, authenticated,
-    // self-reconnecting Feishu socket in Rust with no consumer and no path
-    // that would ever close it.
+  it("never opens a leaked Rust handle when subscribing rejects", async () => {
     installSeam(jest.fn().mockRejectedValue(new Error("no __TAURI_INTERNALS__")))
 
     const ctrl = new AbortController()
@@ -192,19 +261,17 @@ describe("startLarkLongConn", () => {
       })()
     ).rejects.toThrow("no __TAURI_INTERNALS__")
 
-    expect(mockOpen).toHaveBeenCalledWith("lark-1")
-    expect(mockClose).toHaveBeenCalledWith("lark-handle-id")
+    expect(mockOpen).not.toHaveBeenCalled()
+    expect(mockClose).not.toHaveBeenCalled()
   }, 10000)
 
-  it("releases the Rust handle when the second subscribe rejects", async () => {
-    // Half-subscribed is the nastier variant: the /event listener is live, so
-    // the failure looks like a working connection right up until nothing
-    // arrives.
+  it("cleans up the first listener and never opens Rust when the second subscribe rejects", async () => {
     let call = 0
+    const unlistenFirst = jest.fn()
     installSeam(
       jest.fn().mockImplementation(async () => {
         call += 1
-        if (call === 1) return jest.fn()
+        if (call === 1) return unlistenFirst
         throw new Error("close-channel subscribe failed")
       })
     )
@@ -222,7 +289,9 @@ describe("startLarkLongConn", () => {
       })()
     ).rejects.toThrow("close-channel subscribe failed")
 
-    expect(mockClose).toHaveBeenCalledWith("lark-handle-id")
+    expect(unlistenFirst).toHaveBeenCalledTimes(1)
+    expect(mockOpen).not.toHaveBeenCalled()
+    expect(mockClose).not.toHaveBeenCalled()
   }, 10000)
 
   it("closes the Rust handle when the signal aborts", async () => {
@@ -242,6 +311,7 @@ describe("startLarkLongConn", () => {
     })()
 
     await session.waitForListeners()
+    await new Promise((r) => setTimeout(r, 10))
     ctrl.abort()
     await collectorDone
 

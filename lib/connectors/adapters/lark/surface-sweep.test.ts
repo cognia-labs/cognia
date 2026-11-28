@@ -43,14 +43,46 @@ describe("sweepLarkChatSurfaces", () => {
     __resetDbForTesting()
   })
 
-  it("returns immediately without scanning when both surface flags are off", async () => {
+  it("skips seeding and returns zero counts when both surface flags are off and nothing is due", async () => {
+    const seed = jest.fn(async () => ({ chats: 0, seeded: 0 }))
     const listDue = jest.fn(async () => [])
     const counts = await sweepLarkChatSurfaces(ctx, {
       getAdapter: jest.fn(async () => adapterRow({ larkChatTab: false, larkGroupMenu: false })),
+      seed,
       listDue,
     } as never)
     expect(counts).toEqual({ synced: 0, errors: 0, skipped: 0 })
-    expect(listDue).not.toHaveBeenCalled()
+    expect(seed).not.toHaveBeenCalled()
+    expect(listDue).toHaveBeenCalledWith(ADAPTER_ID)
+  })
+
+  it("retries due withdrawal for disabled surfaces that still have a platformSurfaceId (F10)", async () => {
+    await ensureChatSurface({
+      adapterId: ADAPTER_ID,
+      chatId: "oc_disabled",
+      surfaceType: "chat_tab",
+      urlVersion: 1,
+    })
+    const existing = await getChatSurface(ADAPTER_ID, "oc_disabled", "chat_tab")
+    await getDb().larkChatSurfaces.put({
+      ...existing!,
+      platformSurfaceId: "tab_leftover",
+      status: "error",
+      nextAttemptAt: 0,
+    })
+    const removeSurface = jest.fn(async () => true)
+    const seed = jest.fn(async () => ({ chats: 0, seeded: 0 }))
+    const counts = await sweepLarkChatSurfaces(ctx, {
+      getAdapter: jest.fn(async () => adapterRow({ larkChatTab: false, larkGroupMenu: false })),
+      seed,
+      removeSurface,
+    } as never)
+    expect(seed).not.toHaveBeenCalled()
+    expect(removeSurface).toHaveBeenCalledWith(
+      ctx,
+      expect.objectContaining({ chatId: "oc_disabled", platformSurfaceId: "tab_leftover" })
+    )
+    expect(counts).toEqual({ synced: 1, errors: 0, skipped: 0 })
   })
 
   it("routes due rows to the reconciler matching their surfaceType", async () => {

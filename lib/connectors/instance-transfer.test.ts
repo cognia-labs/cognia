@@ -24,8 +24,37 @@ import {
 } from "./instance-transfer"
 
 const mockKeyringDelete = jest.fn(async (_id: string, _credential: string) => undefined)
+const mockKeyringGet = jest.fn(async (_id: string, credential: string) =>
+  credential === "appId" ? "cli_host" : "secret_host"
+)
 jest.mock("@/lib/connectors/tauri/commands", () => ({
   connectorsKeyringDelete: (id: string, credential: string) => mockKeyringDelete(id, credential),
+  connectorsKeyringGet: (id: string, credential: string) => mockKeyringGet(id, credential),
+}))
+
+const mockResyncSurfaces = jest.fn(async (..._args: unknown[]) => ({
+  synced: 1,
+  errors: 0,
+  skipped: 0,
+}))
+jest.mock("@/lib/connectors/adapters/lark/surface-sweep", () => ({
+  resyncLarkChatSurfaces: (...args: unknown[]) => mockResyncSurfaces(...args),
+}))
+
+const mockRemoveDisabledSurfaces = jest.fn(async (..._args: unknown[]) => ({
+  removed: 1,
+  failed: 0,
+}))
+jest.mock("@/lib/connectors/adapters/lark/surface-removal", () => ({
+  removeDisabledLarkSurfaces: (...args: unknown[]) => mockRemoveDisabledSurfaces(...args),
+}))
+
+const mockRemoveSlashCommands = jest.fn(async (..._args: unknown[]) => ({
+  removed: ["new"],
+  failed: [],
+}))
+jest.mock("@/lib/connectors/adapters/lark/slash-commands", () => ({
+  removeLarkSlashCommands: (...args: unknown[]) => mockRemoveSlashCommands(...args),
 }))
 
 const dbFixture = createDbTestFixture()
@@ -286,6 +315,91 @@ describe("removing a moved instance (take-back)", () => {
       id: "cai_laptop",
       removed: true,
     })
+  })
+})
+
+describe("Lark surface Host RPC operations (F09/F13)", () => {
+  beforeEach(() => {
+    mockResyncSurfaces.mockClear()
+    mockRemoveDisabledSurfaces.mockClear()
+    mockRemoveSlashCommands.mockClear()
+  })
+
+  it("lists and resyncs Lark chat surfaces on the Host and rejects non-lark adapters", async () => {
+    const lark = await createAdapterInstance(
+      portableAdapterInstance(localRow({ type: "lark" })) as unknown as AdapterInstanceInput
+    )
+    const tg = await createAdapterInstance(
+      portableAdapterInstance(localRow({ type: "telegram" })) as unknown as AdapterInstanceInput
+    )
+    const { ensureChatSurface } = await import("@/lib/db/lark-chat-surfaces")
+    await ensureChatSurface({
+      adapterId: lark.id,
+      chatId: "oc_host_1",
+      surfaceType: "chat_tab",
+      urlVersion: 1,
+    })
+
+    const listed = (await mutateAdapterInstanceOnHost({
+      operation: "lark_surfaces_list",
+      operationId: OPERATION,
+      id: lark.id,
+    })) as { id: string; surfaces: Array<{ chatId: string }> }
+    expect(listed.id).toBe(lark.id)
+    expect(listed.surfaces.map((s) => s.chatId)).toEqual(["oc_host_1"])
+
+    const resynced = (await mutateAdapterInstanceOnHost({
+      operation: "lark_surfaces_resync",
+      operationId: OTHER_OPERATION,
+      id: lark.id,
+    })) as { id: string; counts: { synced: number }; surfaces: Array<{ chatId: string }> }
+    expect(mockResyncSurfaces).toHaveBeenCalledWith(expect.objectContaining({ adapterId: lark.id }))
+    expect(resynced.counts).toEqual({ synced: 1, errors: 0, skipped: 0 })
+    expect(resynced.surfaces).toHaveLength(1)
+
+    await expect(
+      mutateAdapterInstanceOnHost({
+        operation: "lark_surfaces_list",
+        operationId: OPERATION,
+        id: tg.id,
+      })
+    ).rejects.toThrow(/adapter_type_mismatch/)
+  })
+
+  it("triggers Host-side surface and native slash withdrawal when configure turns flags off", async () => {
+    const lark = await createAdapterInstance(
+      portableAdapterInstance(
+        localRow({
+          type: "lark",
+          settings: {
+            larkChatTab: true,
+            larkNativeSlash: true,
+            larkManagedSlashCommands: ["new", "status"],
+          },
+        })
+      ) as unknown as AdapterInstanceInput
+    )
+    await mutateAdapterInstanceOnHost({
+      operation: "configure",
+      operationId: OPERATION,
+      id: lark.id,
+      patch: {
+        settings: {
+          larkChatTab: false,
+          larkNativeSlash: false,
+          larkManagedSlashCommands: ["new", "status"],
+        },
+      },
+    })
+    expect(mockRemoveDisabledSurfaces).toHaveBeenCalledWith(
+      expect.objectContaining({ adapterId: lark.id })
+    )
+    expect(mockRemoveSlashCommands).toHaveBeenCalledWith(expect.any(Function), {
+      managedNames: ["new", "status"],
+    })
+    const after = await getAdapterInstance(lark.id)
+    expect(after?.settings?.larkManagedSlashCommands).toEqual([])
+    expect(after?.settings?.larkSlashRevokePending).toBe(false)
   })
 })
 

@@ -154,10 +154,10 @@ Single chats only; two action types are used:
 | 打开工作台 Open workbench | 推送事件 | `cognia.open_workbench` |
 
 Reserved `cognia.*` keys resolve without adapter configuration; adapter rows
-shadow them. The reserved batch is gated by the **Command menu batch**
-(`larkNativeSlash`) flag on the adapter — until it is enabled, reserved
-clicks answer the same "not configured" notice as unknown keys
-(adapter-configured rows are never gated). The workbench link additionally
+shadow them. These static bot-menu built-ins are independent of the **Native
+slash commands** (`larkNativeSlash`) flag, which exclusively controls
+publishing and revoking Feishu's `/open-apis/application/v7/app_slash_commands`
+entries. The workbench link additionally
 mints a personal single-use entry link when **Web SSO** + the principal
 registry are on; otherwise it falls back to the bare web base URL. Unknown
 keys always answer with a fixed bilingual notice (audit `menu.unknown_key`)

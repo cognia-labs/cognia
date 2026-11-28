@@ -115,6 +115,47 @@ describe("lark-chat-surfaces", () => {
     expect(await listDueChatSurfaces("lk-1", T0 + 61_000)).toHaveLength(1)
   })
 
+  it("preserves error backoff when ensureChatSurface sees an unchanged target (F10)", async () => {
+    const input = {
+      adapterId: "lk-1",
+      chatId: "oc_1",
+      surfaceType: "chat_tab" as const,
+      urlVersion: 1,
+      desiredUrl: "https://x/lark/entry?surface=a",
+      now: T0,
+    }
+    await ensureChatSurface(input)
+    await markChatSurfaceError("lk-1", "oc_1", "chat_tab", "rate_limited", T0)
+    const afterErr = await getChatSurface("lk-1", "oc_1", "chat_tab")
+    expect(afterErr?.status).toBe("error")
+    expect(afterErr?.attempt).toBe(1)
+    expect(afterErr?.nextAttemptAt).toBe(T0 + 30_000)
+
+    // Re-seeding or retrying with a newly-minted `?surface=` JWT on the same
+    // origin/path must NOT bypass exponential backoff (F10).
+    await ensureChatSurface({
+      ...input,
+      desiredUrl: "https://x/lark/entry?surface=a_refreshed_iat",
+      now: T0 + 5_000,
+    })
+    const unchanged = await getChatSurface("lk-1", "oc_1", "chat_tab")
+    expect(unchanged?.status).toBe("error")
+    expect(unchanged?.attempt).toBe(1)
+    expect(unchanged?.nextAttemptAt).toBe(T0 + 30_000)
+    expect(await listDueChatSurfaces("lk-1", T0 + 10_000)).toHaveLength(0)
+
+    // Changing webEntryBaseUrl origin DOES re-arm immediately with attempt reset.
+    await ensureChatSurface({
+      ...input,
+      desiredUrl: "https://y/lark/entry?surface=b",
+      now: T0 + 6_000,
+    })
+    const rearmed = await getChatSurface("lk-1", "oc_1", "chat_tab")
+    expect(rearmed?.status).toBe("pending")
+    expect(rearmed?.attempt).toBe(0)
+    expect(rearmed?.nextAttemptAt).toBeUndefined()
+  })
+
   it("treats stale synced rows as due and removed rows as never due", async () => {
     await ensureChatSurface({
       adapterId: "lk-1",

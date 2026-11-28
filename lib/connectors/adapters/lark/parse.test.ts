@@ -1182,6 +1182,43 @@ it("supports native person selectors from authored Card 2.0 payloads", () => {
   expect(cb).toMatchObject({ actionType: "select", value: "ou_owner" })
 })
 
+it("merges Card 2.0 steer form input with signed action.value without allowing form spoofing (F06)", () => {
+  const cb = parseLarkInteractiveCallback("adp_lk", "BOT", {
+    schema: "2.0",
+    header: { event_id: "evt_steer", event_type: "card.action.trigger" },
+    event: {
+      operator: { open_id: "ou_user" },
+      context: { open_message_id: "om_card_1", open_chat_id: "oc_chat_1" },
+      action: {
+        tag: "button",
+        form_value: {
+          steerMessage: "focus on tests first",
+          action: "stop",
+          runId: "spoofed-run",
+          revision: 999,
+        },
+        value: {
+          actionId: "run:run-1:steer:2",
+          surfaceId: "execution-run:run-1",
+          componentId: "run-action-steer",
+          action: "steer",
+          runId: "run-1",
+          revision: 2,
+        },
+      },
+    },
+  } as unknown as LarkEventEnvelope)
+  expect(cb).toMatchObject({
+    actionType: "submit",
+    payload: {
+      action: "steer",
+      runId: "run-1",
+      revision: 2,
+      steerMessage: "focus on tests first",
+    },
+  })
+})
+
 it.each([
   [undefined, "missing_action"],
   [{ action: { tag: "button" } }, "missing_operator"],

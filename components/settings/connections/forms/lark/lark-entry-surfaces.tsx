@@ -12,7 +12,7 @@
  *     button driving `resyncLarkChatSurfaces`.
  */
 
-import { useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
 import { RefreshCwIcon } from "lucide-react"
@@ -25,8 +25,15 @@ import { Switch } from "@/components/ui/switch"
 import { getDb } from "@/lib/db/schema"
 import { patchAdapterInstanceSettings } from "@/lib/db/adapter-instances"
 import { connectorsKeyringGet } from "@/lib/connectors/tauri/commands"
+import { connectorCommandsNeedTransport } from "@/lib/connectors/device-plane"
+import {
+  listHostLarkChatSurfaces,
+  resyncHostLarkChatSurfaces,
+} from "@/lib/connectors/host-instance-writer"
 import { resyncLarkChatSurfaces } from "@/lib/connectors/adapters/lark/surface-sweep"
 import { removeDisabledLarkSurfaces } from "@/lib/connectors/adapters/lark/surface-removal"
+import { removeLarkSlashCommands } from "@/lib/connectors/adapters/lark/slash-commands"
+import { larkTenantRequest } from "@/lib/connectors/adapters/lark/http"
 import {
   isLarkFeatureEnabled,
   type LarkBooleanFeatureFlag,
@@ -83,6 +90,9 @@ export function LarkEntrySurfaces({ adapterId }: LarkEntrySurfacesProps) {
     | { phase: "failed" }
   >({ phase: "idle" })
 
+  const isRemoteHost = connectorCommandsNeedTransport()
+  const [remoteSurfaces, setRemoteSurfaces] = useState<LarkChatSurfaceRow[]>([])
+
   const row = useLiveQuery<AdapterInstanceRow | undefined>(
     () =>
       typeof window === "undefined"
@@ -90,14 +100,39 @@ export function LarkEntrySurfaces({ adapterId }: LarkEntrySurfacesProps) {
         : getDb().adapterInstances.get(adapterId),
     [adapterId]
   )
-  const surfaces =
+  const localSurfaces =
     useLiveQuery<LarkChatSurfaceRow[]>(
       () =>
-        typeof window === "undefined"
+        typeof window === "undefined" || isRemoteHost
           ? Promise.resolve([])
           : getDb().larkChatSurfaces.where("adapterId").equals(adapterId).toArray(),
-      [adapterId]
+      [adapterId, isRemoteHost]
     ) ?? []
+
+  const refreshRemoteSurfaces = useCallback(async () => {
+    if (!isRemoteHost) return
+    try {
+      const rows = await listHostLarkChatSurfaces(adapterId)
+      setRemoteSurfaces(rows)
+    } catch {
+      // Non-fatal: lease may not be granted yet; user can retry via Resync.
+    }
+  }, [adapterId, isRemoteHost])
+
+  useEffect(() => {
+    if (!isRemoteHost) return
+    let cancelled = false
+    void listHostLarkChatSurfaces(adapterId)
+      .then((rows) => {
+        if (!cancelled) setRemoteSurfaces(rows)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [adapterId, isRemoteHost])
+
+  const surfaces = isRemoteHost ? remoteSurfaces : localSurfaces
 
   const settings = row?.settings ?? {}
   const webBase = typeof settings.webEntryBaseUrl === "string" ? settings.webEntryBaseUrl : ""
@@ -124,8 +159,14 @@ export function LarkEntrySurfaces({ adapterId }: LarkEntrySurfacesProps) {
   const runResync = async () => {
     setResyncState({ phase: "running" })
     try {
-      const counts = await resyncLarkChatSurfaces(surfaceCtx)
-      setResyncState({ phase: "done", ...counts })
+      if (isRemoteHost) {
+        const { counts, surfaces: updated } = await resyncHostLarkChatSurfaces(adapterId)
+        setRemoteSurfaces(updated)
+        setResyncState({ phase: "done", ...counts })
+      } else {
+        const counts = await resyncLarkChatSurfaces(surfaceCtx)
+        setResyncState({ phase: "done", ...counts })
+      }
     } catch {
       setResyncState({ phase: "failed" })
     }
@@ -133,13 +174,45 @@ export function LarkEntrySurfaces({ adapterId }: LarkEntrySurfacesProps) {
 
   /**
    * Turning a surface flag off must also take the published tab / menu down.
-   * Leaving it up would keep a public entry point live in every chat after the
-   * operator decided to withdraw it — the flag only stops us re-syncing it.
+   * On paired Web, the Host executes withdrawal inside `adapter_instance_mutate`
+   * so internal `lark_entry_issue` / Host HTTP run in the right process (F09).
    */
   const patchSurfaceFlag = async (flag: LarkBooleanFeatureFlag, checked: boolean) => {
     await patchSettings({ [flag]: checked })
     if (checked) return
+    if (isRemoteHost) {
+      await refreshRemoteSurfaces()
+      return
+    }
     await removeDisabledLarkSurfaces(surfaceCtx).catch(() => undefined)
+  }
+
+  /**
+   * Turning native `/` commands off revokes Cognia-managed commands on Feishu
+   * while marking `larkSlashRevokePending` so restarts converge if offline (F13).
+   */
+  const patchNativeSlashFlag = async (checked: boolean) => {
+    if (checked) {
+      await patchSettings({ larkNativeSlash: true, larkSlashRevokePending: false })
+      return
+    }
+    await patchSettings({ larkNativeSlash: false, larkSlashRevokePending: true })
+    if (isRemoteHost) return
+    const creds = await surfaceCtx.resolveCreds().catch(() => ({ appId: "", appSecret: "" }))
+    if (!creds.appId || !creds.appSecret) return
+    const prevManaged = Array.isArray(settings.larkManagedSlashCommands)
+      ? settings.larkManagedSlashCommands.filter((v): v is string => typeof v === "string")
+      : undefined
+    const removed = await removeLarkSlashCommands(
+      (method, path, body) => larkTenantRequest(creds, method, path, body, "adapter-admin"),
+      { managedNames: prevManaged }
+    ).catch(() => null)
+    if (removed && removed.failed.length === 0) {
+      await patchSettings({
+        larkManagedSlashCommands: [],
+        larkSlashRevokePending: false,
+      }).catch(() => undefined)
+    }
   }
 
   return (
@@ -234,7 +307,9 @@ export function LarkEntrySurfaces({ adapterId }: LarkEntrySurfacesProps) {
                   onCheckedChange={(checked) =>
                     flag === "larkChatTab" || flag === "larkGroupMenu"
                       ? void patchSurfaceFlag(flag, checked)
-                      : void patchSettings({ [flag]: checked })
+                      : flag === "larkNativeSlash"
+                        ? void patchNativeSlashFlag(checked)
+                        : void patchSettings({ [flag]: checked })
                   }
                   aria-label={t(`flag.${flag}`)}
                   data-testid={`lark-flag-${flag}`}

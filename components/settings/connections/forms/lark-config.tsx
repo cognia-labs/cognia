@@ -429,12 +429,16 @@ export function LarkConfigDialog({ open, onOpenChange, row, onCreated }: LarkCon
     try {
       let adapterId: string
       const transportMode = transport === "long-connection" ? "gateway" : "webhook"
+      const appIdChanged = !isNew && credentials.intent("appId") !== "unchanged"
       const nextSettings: LarkPersistedSettings = {
         transport,
         quickCommands,
         sendAsUser,
         redirectUri: redirectUri.trim() || undefined,
         cardPresentation: normalizeLarkCardPresentation(cardPresentation),
+        // Changing the Lark App ID invalidates the cached app-scoped bot
+        // open_id so the restarted adapter re-probes `/bot/v3/info` (F08).
+        ...(appIdChanged ? { selfBotOpenId: undefined, selfBotOpenIdAppId: undefined } : {}),
       }
 
       if (isNew) {
@@ -470,6 +474,11 @@ export function LarkConfigDialog({ open, onOpenChange, row, onCreated }: LarkCon
         // explicitly pass quietHours when it has changed so an existing row
         // doesn't get wiped accidentally.
         update.quietHours = quietHours ?? undefined
+        if (appIdChanged) {
+          update.lastWhoamiResult = undefined
+          update.selfIdentity = undefined
+          setSelfBotOpenId(null)
+        }
         await updateAdapterInstance(adapterId, update)
         // Merge into the latest stored settings so OAuth and other settings
         // panels cannot be overwritten by this dialog's opening snapshot.

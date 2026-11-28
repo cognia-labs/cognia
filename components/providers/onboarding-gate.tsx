@@ -43,9 +43,12 @@ export function OnboardingGate({ children }: { children: ReactNode }) {
   // Pairing is a step of first-run setup. Redirecting it back into the flow
   // prevents an unpaired phone from ever satisfying the flow's pairing gate.
   const onPairRoute = /^\/pair(?:\/|\.html)?$/.test(pathname ?? "")
-  // Let the entry capture its Feishu session before a first-run redirect.
+  // Let Feishu web entries (/lark/workbench, /lark/entry, /lark/shortcut)
+  // capture their SSO session and launch params before any first-run redirect (F02).
   // Entering the normal app afterwards still requires onboarding.
-  const onLarkWorkbench = /^\/lark\/workbench(?:\/|\.html)?$/.test(pathname ?? "")
+  const onLarkWorkbench = /^\/lark\/(?:workbench|entry|shortcut)(?:\/|\.html)?$/.test(
+    pathname ?? ""
+  )
   // Reading a share needs no setup (ADR-0037, "The anonymous visitor"), and the
   // redirect would leave the page and drop the `#k=` key with it, so a first-run
   // account that opens a link reads it. Entering the app afterwards still goes

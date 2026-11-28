@@ -4,6 +4,8 @@ import {
   ADAPTER_INSTANCE_MUTATE,
   HostConnectorWriteRefusedError,
   createHostAdapterInstanceWriter,
+  listHostLarkChatSurfaces,
+  resyncHostLarkChatSurfaces,
   type HostAdapterInstanceWriterDeps,
 } from "./host-instance-writer"
 
@@ -149,5 +151,49 @@ describe("createHostAdapterInstanceWriter", () => {
   it("applies where the connector keychain is the Host's", () => {
     expect(setup({ applies: () => false }).writer.applies()).toBe(false)
     expect(setup().writer.applies()).toBe(true)
+  })
+
+  it("lists and resyncs Lark surfaces on the Host via adapter_instance_mutate (F09)", async () => {
+    const call = jest.fn(async (_cmd: string, args: Record<string, unknown>) =>
+      args.operation === "lark_surfaces_list"
+        ? {
+            id: args.id,
+            surfaces: [{ adapterId: "lark-1", chatId: "oc_1", surfaceType: "chat_tab" }],
+          }
+        : {
+            id: args.id,
+            counts: { synced: 2, errors: 0, skipped: 0 },
+            surfaces: [
+              { adapterId: "lark-1", chatId: "oc_1", surfaceType: "chat_tab", status: "synced" },
+            ],
+          }
+    )
+    const deps: Partial<HostAdapterInstanceWriterDeps> = {
+      applies: () => true,
+      call: call as unknown as HostAdapterInstanceWriterDeps["call"],
+      ensureLease: async () => "held",
+      leaseToken: () => "lease-1",
+      consentCode: () => null,
+      newOperationId: () => "op-surface",
+    }
+
+    const listed = await listHostLarkChatSurfaces("lark-1", deps)
+    expect(call).toHaveBeenNthCalledWith(1, ADAPTER_INSTANCE_MUTATE, {
+      operation: "lark_surfaces_list",
+      id: "lark-1",
+      operationId: "op-surface",
+      adminLease: "lease-1",
+    })
+    expect(listed).toHaveLength(1)
+
+    const resynced = await resyncHostLarkChatSurfaces("lark-1", deps)
+    expect(call).toHaveBeenNthCalledWith(2, ADAPTER_INSTANCE_MUTATE, {
+      operation: "lark_surfaces_resync",
+      id: "lark-1",
+      operationId: "op-surface",
+      adminLease: "lease-1",
+    })
+    expect(resynced.counts).toEqual({ synced: 2, errors: 0, skipped: 0 })
+    expect(resynced.surfaces).toHaveLength(1)
   })
 })

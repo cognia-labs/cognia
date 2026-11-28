@@ -265,6 +265,20 @@ export const adapterInstanceMutationSchema = z.discriminatedUnion("operation", [
     })
     .strict(),
   z.object({ operation: z.literal("remove"), operationId: z.string().uuid(), id }).strict(),
+  z
+    .object({
+      operation: z.literal("lark_surfaces_list"),
+      operationId: z.string().uuid(),
+      id,
+    })
+    .strict(),
+  z
+    .object({
+      operation: z.literal("lark_surfaces_resync"),
+      operationId: z.string().uuid(),
+      id,
+    })
+    .strict(),
 ])
 export type AdapterInstanceMutation = z.infer<typeof adapterInstanceMutationSchema>
 
@@ -354,6 +368,34 @@ export async function mutateAdapterInstanceOnHost(raw: unknown) {
     return { id: input.id, removed: true }
   }
 
+  if (input.operation === "lark_surfaces_list" || input.operation === "lark_surfaces_resync") {
+    const existing = await getAdapterInstance(input.id)
+    if (!existing) throw new Error(`adapter_instance_missing: no connector with id ${input.id}`)
+    if (existing.type !== "lark") {
+      throw new Error(`adapter_type_mismatch: connector ${input.id} is not a lark adapter`)
+    }
+    assertRunsHere("connector-instance", existing.owner)
+    const { listChatSurfaces } = await import("@/lib/db/lark-chat-surfaces")
+    if (input.operation === "lark_surfaces_list") {
+      const surfaces = await listChatSurfaces(existing.id)
+      return { id: existing.id, surfaces }
+    }
+    const { connectorsKeyringGet } = await import("@/lib/connectors/tauri/commands")
+    const { resyncLarkChatSurfaces } = await import("@/lib/connectors/adapters/lark/surface-sweep")
+    const counts = await resyncLarkChatSurfaces({
+      adapterId: existing.id,
+      resolveCreds: async () => {
+        const [appId, appSecret] = await Promise.all([
+          connectorsKeyringGet(existing.id, "appId"),
+          connectorsKeyringGet(existing.id, "appSecret"),
+        ])
+        return { appId: appId ?? "", appSecret: appSecret ?? "" }
+      },
+    })
+    const surfaces = await listChatSurfaces(existing.id)
+    return { id: existing.id, counts, surfaces }
+  }
+
   const existing = await getAdapterInstance(input.id)
   if (!existing) throw new Error(`adapter_instance_missing: no connector with id ${input.id}`)
   const { outboundRecipients, ...patch } = pickPortable(input.patch) as AdapterInstancePatch & {
@@ -373,5 +415,64 @@ export async function mutateAdapterInstanceOnHost(raw: unknown) {
     )
   const updated = await getAdapterInstance(input.id)
   if (!updated) throw new Error(`adapter_instance_missing: no connector with id ${input.id}`)
-  return projectAdapterInstanceForDevice(updated)
+  // When a paired client turns Lark chat tabs, group menus, or native `/`
+  // commands off (enabled → disabled transition, or pending slash revoke),
+  // execute platform withdrawal on the Host immediately (F09/F13).
+  if (updated.type === "lark" && patch.settings && typeof patch.settings === "object") {
+    const { isLarkFeatureEnabled } = await import("@/lib/connectors/feature-flags")
+    const tabTurnedOff =
+      isLarkFeatureEnabled("larkChatTab", existing) && !isLarkFeatureEnabled("larkChatTab", updated)
+    const menuTurnedOff =
+      isLarkFeatureEnabled("larkGroupMenu", existing) &&
+      !isLarkFeatureEnabled("larkGroupMenu", updated)
+    const surfaceTurnedOff = tabTurnedOff || menuTurnedOff
+    const slashTurnedOff =
+      (isLarkFeatureEnabled("larkNativeSlash", existing) &&
+        !isLarkFeatureEnabled("larkNativeSlash", updated)) ||
+      (!isLarkFeatureEnabled("larkNativeSlash", updated) &&
+        updated.settings?.larkSlashRevokePending === true)
+    if (surfaceTurnedOff || slashTurnedOff) {
+      const { connectorsKeyringGet } = await import("@/lib/connectors/tauri/commands")
+      const resolveCreds = async () => {
+        const [appId, appSecret] = await Promise.all([
+          connectorsKeyringGet(updated.id, "appId"),
+          connectorsKeyringGet(updated.id, "appSecret"),
+        ])
+        return { appId: appId ?? "", appSecret: appSecret ?? "" }
+      }
+      if (surfaceTurnedOff) {
+        const { removeDisabledLarkSurfaces } =
+          await import("@/lib/connectors/adapters/lark/surface-removal")
+        await removeDisabledLarkSurfaces({ adapterId: updated.id, resolveCreds }).catch(
+          () => undefined
+        )
+      }
+      if (slashTurnedOff) {
+        const { removeLarkSlashCommands } =
+          await import("@/lib/connectors/adapters/lark/slash-commands")
+        const { larkTenantRequest } = await import("@/lib/connectors/adapters/lark/http")
+        const creds = await resolveCreds().catch(() => ({ appId: "", appSecret: "" }))
+        if (creds.appId && creds.appSecret) {
+          const prevManaged = Array.isArray(updated.settings?.larkManagedSlashCommands)
+            ? (updated.settings.larkManagedSlashCommands as unknown[]).filter(
+                (v): v is string => typeof v === "string"
+              )
+            : undefined
+          const removed = await removeLarkSlashCommands(
+            (method, path, body) => larkTenantRequest(creds, method, path, body, "adapter-admin"),
+            { managedNames: prevManaged }
+          ).catch(() => null)
+          if (removed && removed.failed.length === 0) {
+            const { patchAdapterInstanceSettings } = await import("@/lib/db/adapter-instances")
+            await patchAdapterInstanceSettings(updated.id, {
+              larkManagedSlashCommands: [],
+              larkSlashRevokePending: false,
+            }).catch(() => undefined)
+          }
+        }
+      }
+    }
+  }
+  const finalRow = (await getAdapterInstance(input.id)) ?? updated
+  return projectAdapterInstanceForDevice(finalRow)
 }

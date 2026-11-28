@@ -227,9 +227,9 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
   const ungated =
     isDevLocalAccountEnabled() ||
     (process.env.NEXT_PUBLIC_E2E === "1" && process.env.NEXT_PUBLIC_E2E_CLOUD_GATE !== "1") ||
-    // This entry handles Feishu SSO itself, then requests the existing host
-    // pairing or team sign-in according to the mode the user opens.
-    /^\/lark\/workbench(?:\/|\.html)?$/.test(pathname ?? "") ||
+    // Feishu web entries handle Feishu SSO themselves before navigating into
+    // paired host / team surfaces, so cloud sign-in must not intercept them (F02).
+    /^\/lark\/(?:workbench|entry|shortcut)(?:\/|\.html)?$/.test(pathname ?? "") ||
     // A share link is readable without any account (ADR-0037, "The anonymous
     // visitor"), and a web sign-in round-trips through the identity provider,
     // which comes back without the link's `#k=` key.

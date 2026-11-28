@@ -57,13 +57,13 @@ import {
 import { applyTenantKeyBackfill } from "./tenant-key-backfill"
 import { isLarkFeatureEnabled } from "@/lib/connectors/feature-flags"
 import { recordConnectorMetric } from "@/lib/connectors/metrics"
-import { handleMenuDisabledKey, handleMenuLink, handleMenuUnknownKey } from "./menu-actions"
+import { handleMenuLink, handleMenuUnknownKey } from "./menu-actions"
 import { reconcileChatTabSurface } from "./chat-tabs"
 import { reconcileGroupMenuSurface } from "./group-menu"
 import { sweepLarkChatSurfaces } from "./surface-sweep"
 import { bootstrapFeishuRegistry } from "@/lib/connectors/adapters/lark/principal/bootstrap"
-import { getAdapterInstance } from "@/lib/db/adapter-instances"
-import { getBus } from "@/lib/connectors/bus"
+import { getAdapterInstance, patchAdapterInstanceSettings } from "@/lib/db/adapter-instances"
+import { getBus, registerInboundAcceptanceHook } from "@/lib/connectors/bus"
 import type { LarkEventEnvelope } from "./parse"
 import type { IMQuickCommand } from "@/lib/connectors/quick-commands"
 import { normalizeQuickCommandList } from "@/lib/connectors/quick-commands"
@@ -88,7 +88,11 @@ import { isLarkResultTemplatePayload } from "./result-card"
 import { createLarkEphemeral } from "./ephemeral"
 import { enrichLarkInboundMedia } from "./inbound-media"
 import { createLarkPresence } from "./presence"
-import { syncLarkSlashCommands } from "./slash-commands"
+import {
+  larkSlashCommandManifest,
+  removeLarkSlashCommands,
+  syncLarkSlashCommands,
+} from "./slash-commands"
 import { startLarkLongConn } from "./transport-long-conn"
 import { startLarkWebhookTransport } from "./transport-webhook"
 import { parseConversationKey } from "@/types/connectors/event"
@@ -527,22 +531,81 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
         })
     )
 
+    const enrichEventMedia = (event: NormalizedInboundEvent) =>
+      enrichLarkInboundMedia(event, { getAccessToken: () => getTat("service-data") })
+    getBus().registerInboundMediaEnricher?.(opts.id, enrichEventMedia)
+
     // Feishu's `/` panel lists what `slash-commands.ts` registers. Same
     // fire-and-forget contract: an app without the slash-command scopes keeps
     // working, typed commands included, and says why once in the log.
     void (async () => {
       const row = await getAdapterInstance(opts.id).catch(() => undefined)
-      if (!isLarkFeatureEnabled("larkNativeSlash", row)) return
-      const result = await syncLarkSlashCommands((method, path, body) =>
-        doRequest("adapter-admin", method, path, body)
+      const settings = (row?.settings ?? {}) as {
+        larkManagedSlashCommands?: unknown
+        larkSlashRevokePending?: unknown
+      }
+      const previouslyManaged = Array.isArray(settings.larkManagedSlashCommands)
+        ? settings.larkManagedSlashCommands.filter((v): v is string => typeof v === "string")
+        : undefined
+      if (!isLarkFeatureEnabled("larkNativeSlash", row)) {
+        const shouldRevoke =
+          (previouslyManaged && previouslyManaged.length > 0) ||
+          settings.larkSlashRevokePending === true
+        if (!shouldRevoke) return
+        const removed = await removeLarkSlashCommands(
+          (method, path, body) => doRequest("adapter-admin", method, path, body),
+          {
+            managedNames: previouslyManaged,
+          }
+        )
+        if (removed.failed.length === 0) {
+          await patchAdapterInstanceSettings(opts.id, {
+            larkManagedSlashCommands: [],
+            larkSlashRevokePending: false,
+          }).catch(() => undefined)
+        }
+        if (removed.deleted.length > 0 || removed.failed.length > 0) {
+          loggers.network.info("[lark] slash commands revoked", {
+            id: opts.id,
+            deleted: removed.deleted.length,
+            failed: removed.failed,
+          })
+        }
+        return
+      }
+      const manifest = larkSlashCommandManifest()
+      const result = await syncLarkSlashCommands(
+        (method, path, body) => doRequest("adapter-admin", method, path, body),
+        manifest,
+        { previouslyManaged }
       )
-      const changed = result.created.length + result.updated.length
+      const failedSet = new Set(result.failed.map((item) => item.command))
+      const syncedNames = manifest
+        .map((item) => item.command)
+        .filter((name) => !failedSet.has(name))
+      const retainedStale = (previouslyManaged ?? []).filter(
+        (name) => failedSet.has(name) && !syncedNames.includes(name)
+      )
+      const nextManaged = [...syncedNames, ...retainedStale]
+      const managedChanged =
+        !previouslyManaged ||
+        previouslyManaged.length !== nextManaged.length ||
+        previouslyManaged.some((name, idx) => name !== nextManaged[idx]) ||
+        settings.larkSlashRevokePending === true
+      if (managedChanged) {
+        await patchAdapterInstanceSettings(opts.id, {
+          larkManagedSlashCommands: nextManaged,
+          larkSlashRevokePending: false,
+        }).catch(() => undefined)
+      }
+      const changed = result.created.length + result.updated.length + result.deleted.length
       if (changed > 0 || result.failed.length > 0) {
         loggers.network.info("[lark] slash commands synced", {
           id: opts.id,
           created: result.created.length,
           updated: result.updated.length,
           unchanged: result.unchanged.length,
+          deleted: result.deleted.length,
           failed: result.failed,
         })
       }
@@ -590,12 +653,21 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
         void connectorsLarkCallbackRespond(
           callbackId,
           decision ? { toast: larkCallbackToast(decision, locale) } : {}
-        ).catch((error: unknown) => {
-          loggers.network.warn("[lark] callback reply failed", {
-            adapterId: opts.id,
-            error: error instanceof Error ? error.message : String(error),
+        )
+          .then((delivered) => {
+            if (delivered === false) {
+              loggers.network.warn("[lark] callback reply expired before delivery", {
+                adapterId: opts.id,
+                callbackId,
+              })
+            }
           })
-        })
+          .catch((error: unknown) => {
+            loggers.network.warn("[lark] callback reply failed", {
+              adapterId: opts.id,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          })
       }
       // Release Rust before its 2.5s budget even if storage/routing is stalled.
       if (callbackId) timer = setTimeout(() => respond(), 2_200)
@@ -620,166 +692,244 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
       callbackTasks.add(task)
     }
 
-    /**
-     * Shared envelope dispatcher — handles both the long-connection and
-     * webhook paths. Interactive-card callbacks (G3.4) go through the
-     * ConnectorBus callback channel; everything else flows to
-     * `ctx.emit` as a normalised message event.
-     */
-    const dispatchEnvelope = async (
+    const dispatchCardCallbackEnvelope = (
       envelope: LarkEventEnvelope,
       callbackId?: string
-    ): Promise<void> => {
-      // Any envelope — even one that gets gated or fails to parse — proves
-      // the transport is connected and delivering.
+    ): void => {
       markInboundActivity()
-      // Record the sender's tenant on first sight (external-group awareness).
       void maybeBackfillTenantKey(envelope)
       loggers.network.info("[lark] inbound envelope", {
         id: opts.id,
         eventType: envelope.header?.event_type,
       })
-      // Interactive card callbacks — route to the callback channel. Both
-      // the legacy v1 event name and the Card 2.0 `card.action.trigger`
-      // callback are accepted; `parseLarkInteractiveCallback` normalises
-      // the two payload shapes.
-      if (
-        envelope.header?.event_type === "im.interactive_message.action_triggered_v1" ||
-        envelope.header?.event_type === "card.action.trigger" ||
-        callbackId
-      ) {
-        const callback = parseLarkInteractiveCallback(
-          opts.id,
-          opts.selfBotOpenId,
-          envelope,
-          (reason) => {
-            loggers.network.warn("[lark] invalid interactive callback", {
-              adapterId: opts.id,
-              eventId: envelope.header?.event_id,
-              reason,
-            })
-          }
-        )
-        if (callback) {
-          lastActivityAt = Date.now()
-          const locale = (envelope.event as { operator?: { locale?: unknown } }).operator?.locale
-          dispatchLarkCallback(
-            callback,
-            callbackId,
-            typeof locale === "string" ? locale : undefined
-          )
-        } else if (callbackId) {
-          // Malformed/unsupported callbacks still get visible feedback.
-          void connectorsLarkCallbackRespond(callbackId, {
-            toast: larkCallbackToast({ status: "failed" }),
-          }).catch((error: unknown) => {
+      const callback = parseLarkInteractiveCallback(
+        opts.id,
+        opts.selfBotOpenId,
+        envelope,
+        (reason) => {
+          loggers.network.warn("[lark] invalid interactive callback", {
+            adapterId: opts.id,
+            eventId: envelope.header?.event_id,
+            reason,
+          })
+        }
+      )
+      if (callback) {
+        lastActivityAt = Date.now()
+        const locale = (envelope.event as { operator?: { locale?: unknown } }).operator?.locale
+        dispatchLarkCallback(callback, callbackId, typeof locale === "string" ? locale : undefined)
+      } else if (callbackId) {
+        // Malformed/unsupported callbacks still get visible feedback.
+        void connectorsLarkCallbackRespond(callbackId, {
+          toast: larkCallbackToast({ status: "failed" }),
+        })
+          .then((delivered) => {
+            if (delivered === false) {
+              loggers.network.warn("[lark] callback reply expired before delivery", {
+                adapterId: opts.id,
+                callbackId,
+              })
+            }
+          })
+          .catch((error: unknown) => {
             loggers.network.warn("[lark] callback reply failed", {
               adapterId: opts.id,
               error: error instanceof Error ? error.message : String(error),
             })
           })
-        }
-        return
       }
-      // Bot-menu (快捷指令) clicks — mapped keys run the same gate → bus →
-      // ai-run path as a regular message; link / unknown outcomes are
-      // terminal at the adapter (URL reply / bilingual notice + audit) and
-      // never reach the model (plan 2026-07-24 P4.2).
-      if (envelope.header?.event_type === "application.bot.menu_v6") {
-        const outcome = parseLarkBotMenuEvent(
-          opts.id,
-          opts.selfBotOpenId,
-          envelope,
-          opts.quickCommands,
-          { replyInThread: opts.replyInThread !== false }
-        )
-        if (!outcome) return
-        lastActivityAt = Date.now()
-        // Row read is per-click so web-entry-base / flag edits apply without
-        // an adapter restart; lookup failure degrades to the global defaults.
-        // Configured mapped commands skip the read entirely (hot path).
-        const needsAdapterRow = outcome.kind !== "mapped" || outcome.builtIn
-        const adapterRow = needsAdapterRow
-          ? await getAdapterInstance(opts.id).catch(() => undefined)
-          : undefined
-        // Reserved cognia.* built-ins are the "command menu batch" — gated
-        // per adapter (larkNativeSlash). Adapter-configured rows are never
-        // gated. Gated-off clicks get a terminal disabled notice without
-        // polluting the unknown-key audit/metric.
-        if (
-          outcome.kind !== "unknown" &&
-          outcome.builtIn &&
-          !isLarkFeatureEnabled("larkNativeSlash", adapterRow)
-        ) {
-          await handleMenuDisabledKey(opts.id, {
-            openId: outcome.openId,
-            eventId: outcome.eventId,
-            ...(outcome.chatId ? { chatId: outcome.chatId } : {}),
-          })
-          return
-        }
-        if (outcome.kind === "mapped") {
-          if (!(await gateInboundEvent(opts.id, outcome.event))) return
-          if (outcome.builtIn) recordConnectorMetric("lark_native_slash_total")
-          await ctx.emit(outcome.event)
-          return
-        }
-        if (outcome.kind === "link") {
-          await handleMenuLink(opts.id, adapterRow ?? undefined, outcome)
-        } else {
-          await handleMenuUnknownKey(opts.id, outcome)
-        }
-        return
-      }
-      // Bot newly added to a chat → seed/reconcile its Cognia surfaces
-      // (flag-gated inside the reconcilers; failures audit + back off).
-      // Falls through — the member_added system event still parses below.
-      if (envelope.header?.event_type === "im.chat.member.bot.added_v1") {
-        const addedChatId = (envelope.event as { chat_id?: string } | undefined)?.chat_id
-        if (addedChatId) {
-          const surfaceCtx = { adapterId: opts.id, resolveCreds: resolveCredentials }
-          const logSurfaceError = (surface: string) => (err: unknown) =>
-            loggers.network.warn("[lark] chat-surface reconcile failed", {
-              id: opts.id,
-              surface,
-              error: err instanceof Error ? err.message : String(err),
-            })
-          void reconcileChatTabSurface(surfaceCtx, addedChatId).catch(logSurfaceError("chat_tab"))
-          void reconcileGroupMenuSurface(surfaceCtx, addedChatId).catch(
-            logSurfaceError("group_menu")
-          )
-        }
-      }
-      const event = parseLarkEventEnvelope(opts.id, opts.selfBotOpenId, envelope, {
-        replyInThread: opts.replyInThread !== false,
+    }
+
+    /**
+     * Shared envelope dispatcher — handles both the long-connection and
+     * webhook paths. Interactive-card callbacks (G3.4) go through the
+     * ConnectorBus callback channel (and bypass the serial queue via
+     * `onCardCallback`, F07); everything else flows to `ctx.emit` with
+     * durable-ingest ACK (F01).
+     */
+    const inFlightDispatches = new Set<Promise<void>>()
+    const runEnvelopeWithAckGate = async (
+      envelope: LarkEventEnvelope,
+      callbackId?: string,
+      ingestAckId?: string
+    ): Promise<void> => {
+      let releaseAckGate!: () => void
+      const ackGate = new Promise<void>((resolve) => {
+        releaseAckGate = resolve
       })
-      if (!event) {
-        const eventType = envelope.header?.event_type
-        const fields = { id: opts.id, eventType }
-        if (LARK_INFORMATIONAL_EVENTS.has(eventType ?? "")) {
-          loggers.network.debug("[lark] inbound envelope not parsed into an event", fields)
-        } else {
-          loggers.network.warn("[lark] inbound envelope not parsed into an event", fields)
+      const task = dispatchEnvelope(envelope, callbackId, ingestAckId, releaseAckGate).finally(
+        () => {
+          releaseAckGate()
+          inFlightDispatches.delete(task)
         }
+      )
+      inFlightDispatches.add(task)
+      // Advance the transport loop as soon as durable acceptance fires (or the
+      // envelope exits early) so slow attachment downloads / OCR on message N
+      // cannot starve message N+1's 2.5s Rust ACK budget (F01).
+      await Promise.race([ackGate, task])
+    }
+
+    const dispatchEnvelope = async (
+      envelope: LarkEventEnvelope,
+      callbackId?: string,
+      ingestAckId?: string,
+      onAckSettled?: () => void
+    ): Promise<void> => {
+      if (
+        envelope.header?.event_type === "im.interactive_message.action_triggered_v1" ||
+        envelope.header?.event_type === "card.action.trigger" ||
+        callbackId
+      ) {
+        onAckSettled?.()
+        dispatchCardCallbackEnvelope(envelope, callbackId)
         return
       }
-      // v45 (im-refactored-crayon) — gate inbound `create` messages on
-      // the operator-configured at-strategy + chat allow/blocklist
-      // before the bus is invoked. Helper audits `inbound.policy_blocked`
-      // on deny and fails open on Dexie read errors.
-      if (!(await gateInboundEvent(opts.id, event))) {
-        loggers.network.warn("[lark] inbound event blocked by gate (at-strategy / allowlist)", {
+
+      let ackSent = false
+      const ackOnce = (accepted: boolean) => {
+        if (ackSent) return
+        ackSent = true
+        onAckSettled?.()
+        if (!ingestAckId) return
+        void connectorsLarkCallbackRespond(ingestAckId, { ack: accepted }).catch(
+          (error: unknown) => {
+            loggers.network.warn("[lark] ingest ack reply failed", {
+              adapterId: opts.id,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          }
+        )
+      }
+
+      try {
+        // Any envelope — even one that gets gated or fails to parse — proves
+        // the transport is connected and delivering.
+        markInboundActivity()
+        // Record the sender's tenant on first sight (external-group awareness).
+        void maybeBackfillTenantKey(envelope)
+        loggers.network.info("[lark] inbound envelope", {
           id: opts.id,
+          eventType: envelope.header?.event_type,
         })
-        return
+        // Bot-menu (快捷指令) clicks — mapped keys run the same gate → bus →
+        // ai-run path as a regular message; link / unknown outcomes are
+        // terminal at the adapter (URL reply / bilingual notice + audit) and
+        // never reach the model (plan 2026-07-24 P4.2). Static bot-menu
+        // built-ins (`cognia.*`) are decoupled from `larkNativeSlash` (F13).
+        if (envelope.header?.event_type === "application.bot.menu_v6") {
+          const outcome = parseLarkBotMenuEvent(
+            opts.id,
+            opts.selfBotOpenId,
+            envelope,
+            opts.quickCommands,
+            { replyInThread: opts.replyInThread !== false }
+          )
+          if (!outcome) {
+            ackOnce(true)
+            return
+          }
+          lastActivityAt = Date.now()
+          const needsAdapterRow = outcome.kind === "link"
+          const adapterRow = needsAdapterRow
+            ? await getAdapterInstance(opts.id).catch(() => undefined)
+            : undefined
+          if (outcome.kind === "mapped") {
+            if (!(await gateInboundEvent(opts.id, outcome.event))) {
+              ackOnce(true)
+              return
+            }
+            if (outcome.builtIn) recordConnectorMetric("lark_native_slash_total")
+            registerInboundAcceptanceHook(outcome.event, {
+              onAccepted: () => ackOnce(true),
+            })
+            await ctx.emit(outcome.event, { requireAcceptance: true })
+            ackOnce(true)
+            return
+          }
+          if (outcome.kind === "link") {
+            await handleMenuLink(opts.id, adapterRow ?? undefined, outcome)
+          } else {
+            await handleMenuUnknownKey(opts.id, outcome)
+          }
+          ackOnce(true)
+          return
+        }
+        // Bot newly added to a chat → seed/reconcile its Cognia surfaces
+        // (flag-gated inside the reconcilers; failures audit + back off).
+        // Falls through — the member_added system event still parses below.
+        if (envelope.header?.event_type === "im.chat.member.bot.added_v1") {
+          const addedChatId = (envelope.event as { chat_id?: string } | undefined)?.chat_id
+          if (addedChatId) {
+            const surfaceCtx = { adapterId: opts.id, resolveCreds: resolveCredentials }
+            const logSurfaceError = (surface: string) => (err: unknown) =>
+              loggers.network.warn("[lark] chat-surface reconcile failed", {
+                id: opts.id,
+                surface,
+                error: err instanceof Error ? err.message : String(err),
+              })
+            void reconcileChatTabSurface(surfaceCtx, addedChatId).catch(logSurfaceError("chat_tab"))
+            void reconcileGroupMenuSurface(surfaceCtx, addedChatId).catch(
+              logSurfaceError("group_menu")
+            )
+          }
+        }
+        const event = parseLarkEventEnvelope(opts.id, opts.selfBotOpenId, envelope, {
+          replyInThread: opts.replyInThread !== false,
+        })
+        if (!event) {
+          const eventType = envelope.header?.event_type
+          const fields = { id: opts.id, eventType }
+          if (LARK_INFORMATIONAL_EVENTS.has(eventType ?? "")) {
+            loggers.network.debug("[lark] inbound envelope not parsed into an event", fields)
+          } else {
+            loggers.network.warn("[lark] inbound envelope not parsed into an event", fields)
+          }
+          ackOnce(true)
+          return
+        }
+        // v45 (im-refactored-crayon) — gate inbound `create` messages on
+        // the operator-configured at-strategy + chat allow/blocklist
+        // before the bus is invoked. Helper audits `inbound.policy_blocked`
+        // on deny and fails open on Dexie read errors.
+        if (!(await gateInboundEvent(opts.id, event))) {
+          loggers.network.warn("[lark] inbound event blocked by gate (at-strategy / allowlist)", {
+            id: opts.id,
+          })
+          ackOnce(true)
+          return
+        }
+        lastActivityAt = Date.now()
+        loggers.network.info("[lark] inbound event passed gate → emit to bus", { id: opts.id })
+        // Persist first, ACK immediately on durable commit, then download rich
+        // media so slow image/file fetches never breach Feishu's 3s ACK limit (F01).
+        let enrichedByBus = false
+        let busAccepted = false
+        registerInboundAcceptanceHook(event, {
+          onAccepted: () => {
+            busAccepted = true
+            ackOnce(true)
+          },
+          afterAccepted: async () => {
+            enrichedByBus = true
+            await enrichEventMedia(event)
+          },
+        })
+        await ctx.emit(event, { requireAcceptance: true })
+        ackOnce(true)
+        // Only fall back to direct enrichment when ctx.emit bypassed
+        // ConnectorBus (e.g. unit-test mocks); deduped/blocked events handled
+        // by ConnectorBus must not spend TAT quota downloading attachments.
+        if (!enrichedByBus && !busAccepted) {
+          await enrichEventMedia(event)
+        }
+      } catch (err) {
+        ackOnce(false)
+        loggers.network.warn("[lark] inbound dispatch failed before durable acceptance", {
+          id: opts.id,
+          error: err instanceof Error ? err.message : String(err),
+        })
       }
-      lastActivityAt = Date.now()
-      loggers.network.info("[lark] inbound event passed gate → emit to bus", { id: opts.id })
-      // Second pass: download inbound rich media (image / file bytes) so the
-      // model + inbound OCR see actual content rather than a bare platform key.
-      // Best-effort and self-contained — never blocks or fails the dispatch.
-      await enrichLarkInboundMedia(event, { getAccessToken: () => getTat("service-data") })
-      await ctx.emit(event)
     }
 
     if (opts.transport === "long-connection") {
@@ -788,10 +938,13 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
           const generator = startLarkLongConn({
             adapterId: opts.id,
             signal,
+            onCardCallback: ({ envelope, callbackId }) => {
+              dispatchCardCallbackEnvelope(envelope, callbackId)
+            },
           })
-          for await (const { envelope, callbackId } of generator) {
+          for await (const { envelope, callbackId, ingestAckId } of generator) {
             if (signal.aborted) break
-            await dispatchEnvelope(envelope, callbackId)
+            await runEnvelopeWithAckGate(envelope, callbackId, ingestAckId)
           }
           if (!stopCalled) {
             healthState = "down"
@@ -817,10 +970,13 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
           const generator = startLarkWebhookTransport({
             adapterId: opts.id,
             signal,
+            onCardCallback: ({ envelope, callbackId }) => {
+              dispatchCardCallbackEnvelope(envelope, callbackId)
+            },
           })
-          for await (const { envelope, callbackId } of generator) {
+          for await (const { envelope, callbackId, ingestAckId } of generator) {
             if (signal.aborted) break
-            await dispatchEnvelope(envelope, callbackId)
+            await runEnvelopeWithAckGate(envelope, callbackId, ingestAckId)
           }
           if (!stopCalled) {
             healthState = "down"
@@ -838,6 +994,7 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
 
   async function stop(): Promise<void> {
     stopCalled = true
+    getBus().unregisterInboundMediaEnricher?.(opts.id)
     abortController?.abort()
     abortController = null
     healthState = "down"

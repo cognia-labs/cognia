@@ -16,6 +16,21 @@ const ADAPTER_ID = "lark-tabs-1"
 const CHAT_ID = "oc_chat_1"
 const URL = "https://cognia.example/lark/entry?surface=tok_1"
 
+function makeOwnedSurfaceUrl(
+  base = "https://cognia.example",
+  claims: Record<string, unknown> = {
+    scope: "lark_surface",
+    adapter_id: ADAPTER_ID,
+    cid: CHAT_ID,
+    sfc: "chat_tab",
+    tk: "tk_1",
+    app: "cli_1",
+  }
+): string {
+  const payload = Buffer.from(JSON.stringify(claims)).toString("base64url")
+  return `${base}/lark/entry?surface=hdr.${payload}.sig`
+}
+
 function adapterRow(overrides: Partial<AdapterInstanceRow> = {}): AdapterInstanceRow {
   return {
     id: ADAPTER_ID,
@@ -65,7 +80,8 @@ describe("reconcileChatTabSurface", () => {
                         {
                           tab_id: "tab_old",
                           tab_name: "Cognia",
-                          tab_content: { url: "https://old" },
+                          tab_type: "url",
+                          tab_content: { url: makeOwnedSurfaceUrl() },
                         },
                       ]
                     : [],
@@ -150,7 +166,12 @@ describe("reconcileChatTabSurface", () => {
         return {
           data: {
             chat_tabs: [
-              { tab_id: "tab_old", tab_name: "Cognia", tab_content: { url: "https://old" } },
+              {
+                tab_id: "tab_old",
+                tab_name: "Cognia",
+                tab_type: "url",
+                tab_content: { url: makeOwnedSurfaceUrl() },
+              },
             ],
           },
         }
@@ -167,6 +188,99 @@ describe("reconcileChatTabSurface", () => {
     expect(calls).toHaveLength(2)
     const stored = await getChatSurface(ADAPTER_ID, CHAT_ID, "chat_tab")
     expect(stored?.platformSurfaceId).toBe("tab_old")
+  })
+
+  it("never overwrites a human-created Cognia tab pointing to an unrelated URL (F11)", async () => {
+    const calls: Array<{ path: string; body?: unknown }> = []
+    const request = jest.fn(async (_c: unknown, _m: string, path: string, body?: unknown) => {
+      calls.push({ path, body })
+      if (path.endsWith("/list_tabs")) {
+        return {
+          data: {
+            chat_tabs: [
+              {
+                tab_id: "tab_human",
+                tab_name: "Cognia",
+                tab_type: "url",
+                tab_content: { url: "https://docs.example/team-cognia-notes" },
+              },
+            ],
+          },
+        }
+      }
+      expect(path).toBe(`/im/v1/chats/${CHAT_ID}/chat_tabs`)
+      return {
+        data: {
+          chat_tabs: [
+            {
+              tab_id: "tab_human",
+              tab_name: "Cognia",
+              tab_content: { url: "https://docs.example/team-cognia-notes" },
+            },
+            {
+              tab_id: "tab_cognia_new",
+              tab_name: "Cognia",
+              tab_type: "url",
+              tab_content: { url: URL },
+            },
+          ],
+        },
+      }
+    })
+    const d = deps({ request })
+    expect(await reconcileChatTabSurface(ctx, CHAT_ID, d)).toBe("synced")
+    expect(calls.map((c) => c.path)).toEqual([
+      `/im/v1/chats/${CHAT_ID}/chat_tabs/list_tabs`,
+      `/im/v1/chats/${CHAT_ID}/chat_tabs`,
+    ])
+    const stored = await getChatSurface(ADAPTER_ID, CHAT_ID, "chat_tab")
+    expect(stored?.platformSurfaceId).toBe("tab_cognia_new")
+  })
+
+  it("never overwrites a Cognia tab belonging to a different origin/environment (F11)", async () => {
+    const calls: string[] = []
+    const request = jest.fn(async (_c: unknown, _m: string, path: string) => {
+      calls.push(path)
+      if (path.endsWith("/list_tabs")) {
+        return {
+          data: {
+            chat_tabs: [
+              {
+                tab_id: "tab_staging",
+                tab_name: "Cognia",
+                tab_type: "url",
+                tab_content: { url: makeOwnedSurfaceUrl("https://staging.example") },
+              },
+            ],
+          },
+        }
+      }
+      return {
+        data: {
+          chat_tabs: [
+            {
+              tab_id: "tab_staging",
+              tab_name: "Cognia",
+              tab_content: { url: "https://staging.example/lark/entry?surface=x" },
+            },
+            {
+              tab_id: "tab_prod_new",
+              tab_name: "Cognia",
+              tab_type: "url",
+              tab_content: { url: URL },
+            },
+          ],
+        },
+      }
+    })
+    const d = deps({ request })
+    expect(await reconcileChatTabSurface(ctx, CHAT_ID, d)).toBe("synced")
+    expect(calls).toEqual([
+      `/im/v1/chats/${CHAT_ID}/chat_tabs/list_tabs`,
+      `/im/v1/chats/${CHAT_ID}/chat_tabs`,
+    ])
+    const stored = await getChatSurface(ADAPTER_ID, CHAT_ID, "chat_tab")
+    expect(stored?.platformSurfaceId).toBe("tab_prod_new")
   })
 
   it("writes nothing when the platform already matches the desired URL", async () => {
@@ -212,9 +326,11 @@ describe("isTerminalSurfaceRefusal", () => {
     expect(isTerminalSurfaceRefusal(err, CHAT_TAB_WRITE_SCOPE)).toBe(true)
   })
 
-  it("treats a group-only refusal as terminal so p2p chats stop retrying", () => {
+  it("treats a group-only or topic refusal as terminal so unsupported chats stop retrying", () => {
     expect(isTerminalSurfaceRefusal(new Error("p2p chat is not supported"), "s")).toBe(true)
     expect(isTerminalSurfaceRefusal(new Error("unsupported chat type"), "s")).toBe(true)
+    expect(isTerminalSurfaceRefusal(new Error("topic group does not support menu"), "s")).toBe(true)
+    expect(isTerminalSurfaceRefusal(new Error("invalid chat_mode"), "s")).toBe(true)
   })
 
   it("leaves transient failures retryable", () => {

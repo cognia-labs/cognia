@@ -45,10 +45,27 @@ export interface EnsureChatSurfaceInput {
   now?: number
 }
 
+function normalizeTargetUrl(url: string | undefined): string | undefined {
+  if (!url) return undefined
+  try {
+    const parsed = new URL(url)
+    // Surface URLs carry a short-lived signed JWT (`?surface=...`) whose `iat`
+    // ticks every second. Comparing origin + pathname prevents normal retries
+    // from falsely looking like a target change and resetting backoff (F10).
+    if (parsed.searchParams.has("surface") && /\/lark\/entry\/?$/.test(parsed.pathname)) {
+      return `${parsed.origin}${parsed.pathname.replace(/\/$/, "")}`
+    }
+    return url
+  } catch {
+    return url
+  }
+}
+
 function unchangedTarget(existing: LarkChatSurfaceRow, input: EnsureChatSurfaceInput): boolean {
+  const nextUrl = input.desiredUrl ?? existing.desiredUrl
   return (
     existing.urlVersion === input.urlVersion &&
-    existing.desiredUrl === (input.desiredUrl ?? existing.desiredUrl)
+    normalizeTargetUrl(existing.desiredUrl) === normalizeTargetUrl(nextUrl)
   )
 }
 
@@ -65,15 +82,17 @@ export async function ensureChatSurface(
         desiredUrl: input.desiredUrl ?? existing.desiredUrl,
         tenantKey: input.tenantKey ?? existing.tenantKey,
         appId: input.appId ?? existing.appId,
-        // A changed layout version or URL re-arms the reconcile loop. A
-        // `blocked` row does NOT re-arm on an unchanged target: the platform
-        // refusal (missing scope, group-only surface in a p2p chat) survives
-        // every retry, so only a new URL — or an explicit resync — clears it.
+        // A changed layout version or URL re-arms the reconcile loop. When the
+        // target is unchanged, preserve `synced`, `blocked`, AND `error` so
+        // periodic chat seeding never resets exponential backoff (F10).
         status: unchangedTarget(existing, input)
-          ? existing.status === "synced" || existing.status === "blocked"
+          ? existing.status === "synced" ||
+            existing.status === "blocked" ||
+            existing.status === "error"
             ? existing.status
             : "pending"
           : "pending",
+        ...(unchangedTarget(existing, input) ? {} : { attempt: 0, nextAttemptAt: undefined }),
         updatedAt: now,
       }
     : {

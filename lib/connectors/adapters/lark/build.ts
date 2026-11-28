@@ -32,6 +32,8 @@ export async function buildLarkAdapter(row: AdapterInstanceRow): Promise<Platfor
   const settings = (row.settings ?? {}) as {
     transport?: "long-connection" | "webhook"
     selfBotOpenId?: string
+    /** App ID that produced `selfBotOpenId` (F08 — prevents cross-app cache reuse). */
+    selfBotOpenIdAppId?: string
     /**
      * Persisted Dexie rows may carry the legacy `eventKey` shape from
      * before the cross-adapter rename to `triggerKey`. We pass through
@@ -50,11 +52,22 @@ export async function buildLarkAdapter(row: AdapterInstanceRow): Promise<Platfor
   const appSecret = appSecretRaw ?? ""
 
   // Resolve the bot's own open_id to enable accurate self-mention detection.
-  let selfBotOpenId = settings.selfBotOpenId ?? ""
+  // Only trust a cached open_id when it matches the current keyring appId (F08).
+  const cachedOpenId = settings.selfBotOpenId ?? ""
+  const cachedAppId = settings.selfBotOpenIdAppId ?? ""
+  const whoamiAppId =
+    (row.lastWhoamiResult as { appId?: string; openId?: string } | undefined)?.appId ?? ""
+  const whoamiOpenId =
+    (row.lastWhoamiResult as { appId?: string; openId?: string } | undefined)?.openId ?? ""
+  const cacheMatchesApp =
+    Boolean(cachedOpenId) &&
+    (!appId ||
+      cachedAppId === appId ||
+      (!cachedAppId && whoamiAppId === appId && whoamiOpenId === cachedOpenId))
+  const appSwitched = Boolean(cachedOpenId) && Boolean(appId) && !cacheMatchesApp
+  let selfBotOpenId = cacheMatchesApp ? cachedOpenId : ""
 
-  // Skip the probe when we already have a cached open_id; the
-  // `refreshSelfBotOpenId` affordance is the canonical way to flush a
-  // stale cache.
+  // Probe when we lack a valid open_id for the current appId.
   if (!selfBotOpenId) {
     try {
       const tat = await getTenantToken({ appId, appSecret }, "adapter-admin")
@@ -69,12 +82,16 @@ export async function buildLarkAdapter(row: AdapterInstanceRow): Promise<Platfor
       }
       if (parsed.code === 0 && parsed.bot?.open_id) {
         selfBotOpenId = parsed.bot.open_id
-        // Persist the resolved open_id back to the row so subsequent
-        // cold starts skip this probe. Best-effort — a Dexie write
-        // failure must not break adapter startup.
+        // Persist the resolved open_id + owning appId back to the row so
+        // subsequent cold starts skip this probe while still invalidating on
+        // future App ID rotations. Best-effort.
         try {
           await updateAdapterInstance(row.id, {
-            settings: { ...settings, selfBotOpenId },
+            settings: {
+              ...settings,
+              selfBotOpenId,
+              ...(appId ? { selfBotOpenIdAppId: appId } : {}),
+            },
           })
         } catch (err) {
           console.warn(
@@ -87,6 +104,20 @@ export async function buildLarkAdapter(row: AdapterInstanceRow): Promise<Platfor
       // Non-fatal: selfBotOpenId will be empty; adapter still starts but mention
       // detection may miss cases where the bot is addressed without an explicit @.
       console.warn(`[adapter-registry] bot/v3/info failed for Lark adapter ${row.id}`)
+    }
+    if (!selfBotOpenId && appSwitched) {
+      // Never retain the previous App's open_id when switching apps and re-probe fails.
+      try {
+        await updateAdapterInstance(row.id, {
+          settings: {
+            ...settings,
+            selfBotOpenId: undefined,
+            selfBotOpenIdAppId: undefined,
+          },
+        })
+      } catch {
+        // Best-effort cache clear.
+      }
     }
   }
 
@@ -188,7 +219,11 @@ export async function refreshSelfBotOpenId(adapterId: string): Promise<RefreshSe
       }
     }
     const openId = parsed.bot.open_id
-    const nextSettings = { ...(row.settings ?? {}), selfBotOpenId: openId }
+    const nextSettings = {
+      ...(row.settings ?? {}),
+      selfBotOpenId: openId,
+      selfBotOpenIdAppId: appId,
+    }
     await updateAdapterInstance(adapterId, { settings: nextSettings })
     return { ok: true, openId }
   } catch (err) {

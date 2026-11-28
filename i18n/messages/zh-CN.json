@@ -4907,6 +4907,120 @@
       "resolved": "已解决"
     }
   },
+  "artifactApp": {
+    "agentDeletion": {
+      "description": "代理想要删除“{name}”运行的 Artifact。删除会卸载这个应用，并删除它保存的数据。",
+      "keep": "保留应用",
+      "title": "删除已安装应用的 Artifact？",
+      "uninstall": "卸载并删除"
+    },
+    "errors": {
+      "already_installed": "这个 Artifact 已经安装为应用。",
+      "busy": "应用在此期间发生了变化，请重试。",
+      "empty": "Artifact 是空的。",
+      "entry_failed": "无法创建应用入口。请重试，或在“设置 → Artifact 应用”中修复。",
+      "fallback_missing": "早期版本已不再保存。",
+      "invalid_file": "这不是 Artifact 应用的数据文件。",
+      "invalid_name": "请为应用命名。",
+      "no_fallback": "没有可以回到的早期版本。",
+      "not_installed": "这个应用已不再安装。",
+      "not_standalone": "应用只能安装在这台电脑上，不能安装到已连接的 Host。",
+      "other_app": "这个文件属于另一个应用。",
+      "quota_exceeded": "数据超过了应用可保存的上限。",
+      "source_changed": "确认期间 Artifact 发生了变化，请检查后重试。",
+      "source_missing": "这个 Artifact 已不存在。",
+      "too_large": "Artifact 太大，无法安装。",
+      "unknown": "出了点问题，请重试。",
+      "unsupported_kind": "只有 HTML 和 React Artifact 可以安装。"
+    },
+    "install": {
+      "cancel": "取消",
+      "colorLabel": "颜色 {color}",
+      "confirm": "安装",
+      "description": "应用有自己的图标和窗口，数据保存在这台电脑上。它运行现在安装的版本，之后的改动要发布后才会生效。",
+      "glyphLabel": "字母或表情",
+      "iconLabel": "图标",
+      "installing": "正在安装…",
+      "nameLabel": "名称",
+      "success": "“{name}”已安装。",
+      "title": "安装为 Artifact 应用",
+      "upload": "上传图片…",
+      "uploadFailed": "无法读取这张图片。",
+      "uploadTooLarge": "图片超过 2 MB。",
+      "useTile": "使用色块"
+    },
+    "menu": {
+      "disabled": "已停用，重新发布后恢复",
+      "finishInstall": "完成安装",
+      "finishUninstall": "完成卸载",
+      "install": "安装为应用…",
+      "installedAs": "已安装为“{name}”",
+      "manage": "管理 Artifact 应用…",
+      "publish": "将改动发布到应用…",
+      "trigger": "应用",
+      "triggerLabel": "Artifact 应用操作"
+    },
+    "publish": {
+      "cancel": "取消",
+      "confirm": "发布",
+      "description": "发布后，应用切换到 Artifact 当前的内容。已经打开的窗口保持原版本，重新打开后才会更新。",
+      "hideTrial": "收起试运行",
+      "published": "应用运行版本 {version}",
+      "publishing": "正在发布…",
+      "source": "Artifact 当前为版本 {version}",
+      "success": "已发布。“{name}”下次打开时运行新版本。",
+      "title": "发布到“{name}”",
+      "trial": "用一份应用数据副本试运行",
+      "trialHint": "试运行中保存的内容都会丢弃。",
+      "upToDate": "应用已经在运行这个版本。"
+    },
+    "section": {
+      "actions": "“{name}”的操作",
+      "cancel": "取消",
+      "description": "你在这台电脑上安装的 HTML 和 React Artifact。每个应用运行你发布的版本，并保留自己的数据。",
+      "emptyDescription": "打开一个 HTML 或 React Artifact，选择“应用 → 安装为应用”。",
+      "emptyTitle": "还没有 Artifact 应用",
+      "exportData": "导出数据…",
+      "exportDone": "数据已导出。",
+      "finishInstall": "完成安装",
+      "finishUninstall": "完成卸载",
+      "importConfirm": "替换数据",
+      "importData": "导入数据…",
+      "importDescription": "{count, plural, other {文件包含 # 个已保存的键，会替换应用保存的全部数据；打开的窗口会先关闭。}}",
+      "importDone": "数据已导入。",
+      "importTitle": "替换“{name}”的数据？",
+      "publish": "发布改动…",
+      "publishedVersion": "运行版本 {version}",
+      "repair": "修复应用入口",
+      "repairDone": "应用入口已重新创建。",
+      "rollbackCode": "回滚代码",
+      "rollbackCodeAndData": "回滚代码和数据",
+      "rollbackDone": "已回滚。应用下次打开时运行之前的版本。",
+      "sourceAhead": "Artifact 有未发布的改动",
+      "sourceMissing": "Artifact 已不可用",
+      "state": {
+        "disabled": "已停用",
+        "installed": "已安装",
+        "installing": "正在安装",
+        "removing": "正在卸载"
+      },
+      "title": "Artifact 应用",
+      "unavailable": {
+        "build": "当前版本不提供 Artifact 应用。之前安装的应用仍列在这里，可以导出数据或卸载。",
+        "platform": "Artifact 应用只能在 Cognia 桌面端运行。",
+        "platform-pending": "当前操作系统暂不支持 Artifact 应用。"
+      },
+      "uninstall": "卸载…",
+      "uninstallConfirm": "卸载",
+      "uninstallDescription": "这会移除应用入口，并删除它保存的数据。Artifact 本身仍保留在原对话中。",
+      "uninstallDone": "“{name}”已卸载。",
+      "uninstallTitle": "卸载“{name}”？"
+    },
+    "settingsSection": {
+      "description": "安装在这台电脑上的 Artifact，各有自己的图标和窗口",
+      "label": "Artifact 应用"
+    }
+  },
   "artifactCreateButton": {
     "asChart": "作为图表",
     "asCode": "作为代码",
@@ -5059,6 +5173,12 @@
     "filterByType": "按类型筛选",
     "fullscreen": "全屏",
     "generating": "正在生成…",
+    "installedApps": {
+      "body": "应用的系统入口和已保存的数据会一并删除。",
+      "inline": "{count, plural, other {删除数据会同时卸载 # 个 Artifact 应用（{names}）及其已保存的数据。}}",
+      "title": "{count, plural, other {将同时卸载 # 个 Artifact 应用}}",
+      "uninstallFailed": "{count, plural, other {无法卸载 {names}，应用及其 Artifact 已保留。请在“设置 → Artifact 应用”中重试。}}"
+    },
     "manualSave": "手动保存 v{version}",
     "mermaidTypes": {
       "classDiagram": "类图",
@@ -5091,6 +5211,7 @@
       "acceptedCount": "已接受 {accepted}/{total}",
       "addToChat": "添加到对话",
       "applyAccepted": "应用已接受",
+      "applyAndPublish": "应用修改并发布到桌面",
       "commentOnSelection": "对选区添加注释",
       "discard": "丢弃",
       "editTargetBadge": "编辑目标",
@@ -5106,6 +5227,7 @@
       "previewToolbarAria": "引用内容工具栏",
       "promoteSelectionAria": "把 {title} 设为编辑目标",
       "proposed": "提案",
+      "publishedToApp": "已应用并发布。应用下次打开时运行新版本。",
       "reDiff": "与当前重新比对",
       "reDiffAlreadyApplied": "当前内容已包含此提案。",
       "reDiffConflicted": "此提案的所有修改都与你的编辑重叠。请丢弃它，或重新请求修订。",
@@ -9828,12 +9950,16 @@
     },
     "hookNotice": {
       "outcome": {
+        "blockNotDelivered": "拒绝未送达",
         "blocked": "已拦截",
         "context": "已注入上下文",
+        "observed": "仅观察",
         "warning": "警告"
       },
       "section": {
         "context": "注入的上下文",
+        "notDelivered": "无法把拒绝结果送达 Agent，因此已改为停止本轮。",
+        "observed": "该 Agent 的这个事件只会通知 Hook，拦截或上下文没有生效。",
         "reason": "原因"
       },
       "toggle": "展开/折叠 Hook 详情"
@@ -11523,7 +11649,7 @@
       },
       "description": "该项目附带可在你机器上执行命令的配置。仅在你自己编写或确认来源可信时才信任。",
       "dontRun": "不运行",
-      "revokeHint": "可在「设置 → Hooks」中随时撤销该信任。",
+      "revokeHint": "可在「设置 → 工作区信任」中随时撤销该信任。CLI 和此 Host 上的所有智能体都遵循同一份信任。",
       "saving": "保存中…",
       "title": "信任此工作区？",
       "trust": "信任工作区",
@@ -12940,18 +13066,37 @@
     "data": {
       "agents": "Agent 匹配：{value}",
       "busy": "请先等待当前回复完成或停止回复，再修改或重新加载 Hook。",
-      "configured": "这是配置清单，不是执行记录。编辑后请重新加载；下条消息将使用新的 Agent 上下文。",
       "editFailed": "无法完成编辑：{path}。请检查 /editor 配置。",
       "edited": "编辑器已关闭：{path}。按 Ctrl+R 校验并重新加载钩子。",
+      "effects": {
+        "ask": "询问",
+        "deny": "拦截",
+        "inject": "添加上下文",
+        "none": "不生效",
+        "observe": "仅观察",
+        "rewrite": "改写"
+      },
       "empty": "未配置用户 Hook。编辑配置文件以添加 Hook。",
+      "entry": "条目 id：{id}",
       "event": "事件：{event}",
-      "external": "此处展示配置。外部 Agent 不会接收 Cognia SDK 生命周期钩子；CLI 本地事件仍可能运行 command 钩子，外部 Agent 也可能有独立的钩子配置。",
       "invalid": "已忽略无效配置 {path}：{error}",
       "invalidObject": "配置必须是 JSON 对象。",
+      "inventory": "此 CLI 为 {agent} 运行的 Hook：受管、用户、项目、本地、插件和内置 Hook，与运行器读取的完全一致。这是配置清单，不是执行记录；每次触发的逐条目记录在追踪中。编辑后请重新加载；下条消息将使用新的 Agent 上下文。",
       "matcher": "工具匹配：{value}",
-      "otherProvider": "这里只展示配置。当前非 Anthropic 内置提供方未运行 SDK 生命周期 Hook 链路。",
+      "reach": "在 {agent} 上：{effects}",
+      "reasons": {
+        "approvalRequestsOnly": "只有 Agent 主动询问的调用才会等待 Hook。",
+        "noApprovalChannel": "工具调用在执行前不会经过 Cognia。",
+        "noSeam": "该 Agent 没有发生此事件的位置。",
+        "noToolEvents": "该 Agent 不报告工具调用。",
+        "observeOnly": "Cognia 事后才得知，决定不会改变任何结果。"
+      },
       "reloadFailed": "重新加载 Hook 失败：{error}",
       "reloaded": "Hook 已重新加载。下条消息将使用新的 Agent 上下文，已显示的对话记录保留。",
+      "runtimes": {
+        "ai-sdk": "内置 Agent（AI SDK）",
+        "claude-agent-sdk": "内置 Agent（Claude Agent SDK）"
+      },
       "saveFailed": "无法保存钩子配置，设置未更改。",
       "script": "内置脚本：{path}",
       "source": "来源：{path}",
@@ -12966,8 +13111,11 @@
       "search": "搜索名称、事件、来源或命令",
       "sources": {
         "builtin": "内置",
-        "claude": "Claude 配置",
-        "cognia": "Cognia"
+        "local": "本地",
+        "managed": "受管",
+        "plugin": "插件",
+        "project": "项目",
+        "user": "用户"
       },
       "title": "已配置的 Hook（{count}）"
     }
@@ -13109,17 +13257,8 @@
         "description": "对内联工具和文件输出进行语法高亮（Bash / PS / 文件读取）。",
         "label": "输出语法高亮"
       },
-      "hook:auto-context-loader": {
-        "description": "会话开始时注入 .cognia/agent-context.md 作为持续上下文。"
-      },
-      "hook:auto-context-loader-prompt": {
-        "description": "每次提示时注入 .cognia/agent-context.md 作为持续上下文。"
-      },
       "hook:command-auth-gate": {
         "description": "当 shell 命令命中的规则其 `ensure` 凭证检查未通过时拒绝执行 — 规则来自 .cognia/command-auth.json / COGNIA_COMMAND_AUTH_RULES。"
-      },
-      "hook:cost-quota-guard": {
-        "description": "会话 token 预算耗尽后拒绝新的对话轮次。"
       },
       "hook:pii-safety-guard": {
         "description": "阻止包含明显个人敏感信息或凭据的提示词。"
@@ -13446,6 +13585,91 @@
     "attachToChat": "附加到聊天",
     "attachUnavailable": "输入框不可用或授权已过期。请打开此会话后重试。",
     "chooseAccount": "选择用于读取的账号",
+    "comments": {
+      "anchorBanner": {
+        "backToComments": "返回评论",
+        "dismiss": "清除定位",
+        "label": "当前定位的评论锚点",
+        "matchedAtLine": "已在第 {line} 行附近匹配到引文",
+        "notFound": "未能在当前快照中定位到对应引文，请刷新快照或跳回原文查看。"
+      },
+      "anchorKind": {
+        "block": "正文块锚点",
+        "cell-range": "单元格范围",
+        "embedded": "内嵌资源",
+        "text-range": "正文范围",
+        "whole": "全文评论"
+      },
+      "anchorPrecision": {
+        "embedded-parent": "内嵌父级定位",
+        "exact": "精确锚点",
+        "quote-only": "仅引文定位",
+        "whole": "全文级"
+      },
+      "anchorState": {
+        "active": "锚点有效",
+        "deleted": "锚点正文已删除",
+        "stale": "锚点已过期"
+      },
+      "empty": "当前筛选下没有评论。",
+      "filters": {
+        "all": "全部",
+        "label": "评论筛选",
+        "open": "未解决",
+        "resolved": "已解决"
+      },
+      "locateInSnapshot": "在快照中定位",
+      "newComment": {
+        "anchorPlaceholder": "可选：锚点块 ID",
+        "placeholder": "输入新评论…",
+        "submit": "发表评论"
+      },
+      "openOriginal": "跳回原站",
+      "receipt": {
+        "bodyStatus": "正文：{status}",
+        "commentStatus": "评论：{status}",
+        "dismiss": "关闭",
+        "partialSuccess": "部分成功：正文修改已生效，但附带评论未保存。",
+        "stateCode": "接口状态：{state}",
+        "statuses": {
+          "applied": "已生效",
+          "failed": "失败",
+          "not-requested": "未请求"
+        }
+      },
+      "reopen": "重新打开",
+      "replyAction": {
+        "reopen": "已重新打开",
+        "resolve": "已解决"
+      },
+      "replyDisabledResolved": "已解决的评论需先重新打开后才能回复。",
+      "replyDisabledWhole": "该平台的全文评论不支持回复。",
+      "replyPlaceholder": "输入回复内容…",
+      "replySubmit": "回复",
+      "resolve": "标记解决",
+      "revision": "文档版本 {revision}",
+      "states": {
+        "error": "无法加载评论。",
+        "idle": "点击刷新以加载评论。",
+        "loading": "正在加载评论…",
+        "ready": "共 {count} 条评论线程",
+        "refreshing": "正在刷新评论…",
+        "unsupported": "此文档提供商暂不支持云端评论。"
+      },
+      "status": {
+        "open": "未解决",
+        "resolved": "已解决"
+      },
+      "suggestEdit": {
+        "comment": "可选：附带评论说明…",
+        "endIndex": "结束索引（可选）",
+        "insertText": "建议插入或替换的正文…",
+        "startIndex": "起始索引",
+        "submit": "发送建议",
+        "toggle": "提交修改建议"
+      },
+      "writeScopeMissing": "当前账号仅具有评论只读权限，如需发表、回复、解决或提交建议，请在设置中重新授权。"
+    },
     "copyFailed": "无法复制链接。",
     "copyLink": "复制链接",
     "errors": {
@@ -13554,6 +13778,7 @@
     "title": "云文档",
     "truncated": "此快照已截断。",
     "views": {
+      "comments": "评论",
       "label": "文档视图",
       "live": "实时原文",
       "snapshot": "内容快照"
@@ -17265,6 +17490,10 @@
         "hint": "请求格式有误——请检查参数和模型名称。",
         "label": "请求无效"
       },
+      "managedHookUnenforceable": {
+        "hint": "本机的受管设置包含一项此智能体无法执行的 Hook 守卫，因此未启动它。请改用能执行该守卫的智能体，或联系管理员。",
+        "label": "受管 Hook 无法执行"
+      },
       "managedPolicyRefused": {
         "hint": "受管策略不允许此沙箱或审批模式。请选择允许的模式，或联系管理员。",
         "label": "受管策略拒绝"
@@ -17620,6 +17849,7 @@
     },
     "recoveryHint": {
       "adjustPermissionMode": "调整智能体的权限模式，或批准它请求的操作。",
+      "askAdministratorAboutManagedHooks": "请联系管理本机设置的人员，确认能否为此智能体收窄该守卫。",
       "checkCommandAndArgs": "检查智能体的启动命令和参数。",
       "checkDiagnosticsAndRetry": "查看运行诊断，然后缩小请求范围后重试。",
       "completeSetupThenRetry": "完成该智能体的配置，然后重试连接。",
@@ -17635,6 +17865,7 @@
       "shareRuntimeState": "将该 Agent 切换为与运行时共享状态后重新连接。",
       "startOnAProcessCapableRuntime": "在能启动进程的地方运行这个 agent：桌面端应用，或一台已配对的 Host。",
       "switchToAcp": "将该智能体的协议切换为 ACP。",
+      "useAgentThatEnforcesManagedHooks": "改用每次调用工具前都会询问的智能体，例如 Claude Code 或内置智能体。",
       "useAllowedSandboxOrApproval": "改用此 Codex 受管配置允许的沙盒模式或审批策略。",
       "useOfficialWorkflow": "请使用该产品自身的官方流程。",
       "useSupportedOperations": "请仅使用该端点支持的操作。"
@@ -18098,7 +18329,7 @@
       "googleConnectionsFailed": "无法加载 Google 连接。请在宿主可用后重试。",
       "googleReauthorize": "重新授权",
       "googleRevokeUnavailable": "无法吊销授权",
-      "googleScopes": "仅申请 Drive、Docs、Sheets 的只读权限。",
+      "googleScopes": "申请 Drive 只读权限以及 Docs、Sheets 的评论与建议读写权限。",
       "googleSecretClear": "清除已保存的密钥",
       "googleSecretSave": "保存密钥",
       "googleSecretSaveFailed": "无法更新已保存的密钥：{reason}",
@@ -23880,7 +24111,20 @@
   },
   "inbox": {
     "activeDelegations": {
+      "actionFailed": "无法执行运行控制，请前往运行台查看详情。",
       "count": "{count, plural, other {# 个运行中}}",
+      "manageAria": "管理后台运行任务",
+      "pause": "暂停",
+      "resume": "恢复",
+      "status": {
+        "paused": "已暂停",
+        "queued": "排队中",
+        "recovery_required": "待恢复",
+        "running": "运行中",
+        "waiting": "等待确认"
+      },
+      "stepsProgress": "已完成 {completed} / {total} 步",
+      "stop": "停止",
       "tooltip": "{count, plural, other {本会话发起的 # 个任务还在跑。打开运行台可以干预或停止。}}"
     },
     "activity": {
@@ -24121,6 +24365,8 @@
       "jumpFailed": "无法打开链接的消息。",
       "loading": "加载中…",
       "openConversations": "打开对话列表",
+      "pairHost": "连接设备",
+      "pairHostDescription": "请先将此浏览器配对到运行飞书机器人的主机设备，以查看同步的对话。",
       "unavailableDescription": "链接无效，或该对话已被删除、尚未同步到此设备。",
       "unavailableTitle": "对话暂不可用"
     },
@@ -24232,6 +24478,30 @@
         "adapterDisabled": "连接与凭据：当前适配器已禁用，请先在「设置 → 连接」中启用。",
         "adapterMissing": "连接与凭据：本设备尚未加载到该适配器记录。",
         "adapterReady": "连接与凭据：已启用且健康。",
+        "adapterStarting": "连接与凭据：适配器正在启动，等待首次在线心跳确认。",
+        "adapterUnknown": "连接与凭据：已启用，但尚无近期心跳或收发记录，健康状态未验证。",
+        "checks": {
+          "mcp_cache_expired": "MCP 工具（{name}）：工具探测缓存已过期，请重新验证连接。",
+          "mcp_error": "MCP 工具（{name}）：最近一次检查失败（{code}）。",
+          "mcp_ready": "MCP 工具（{name}）：已就绪（已验证 {count} 个工具）。",
+          "mcp_reauth_required": "MCP 工具（{name}）：凭据已被拒绝，委托前请重新认证。",
+          "mcp_secret_missing": "MCP 工具（{name}）：密钥链中缺少所需凭据。",
+          "mcp_untrusted": "MCP 工具（{name}）：尚未通过信任审批，后台委托前请先批准。",
+          "mcp_unverified": "MCP 工具（{name}）：尚未完成握手探测，请先测试连接验证可用工具。",
+          "skills_configured": "内置技能：已允许 {count} 条技能规则。",
+          "skills_whitelist_empty": "内置技能：白名单为空，当前不允许任何内置技能。",
+          "target_direct_missing_model": "执行目标：尚未配置单 Agent 可用的模型与供应商。",
+          "target_direct_ready": "执行目标：单 Agent（{model}）。",
+          "target_team_missing": "执行目标：未找到绑定的 Agent 团队，请在「路由」中重新选择。",
+          "target_team_ready": "执行目标：Agent 团队（{name}）。",
+          "target_workflow_missing": "执行目标：绑定的工作流缺少已启用的生产部署。",
+          "target_workflow_ready": "执行目标：工作流（{name}）。",
+          "vendor_auth_disabled": "技能凭据（{name}）：连接已禁用。",
+          "vendor_auth_missing_credentials": "技能凭据（{name}）：密钥链中缺少应用凭据。",
+          "vendor_auth_ready": "技能凭据（{name}）：用户授权已验证。",
+          "vendor_auth_unconfigured": "技能凭据（{name}）：尚未配置连接。",
+          "vendor_auth_user_reauth": "技能凭据（{name}）：用户授权缺失或已过期，请前往「设置 → 连接」重新授权。"
+        },
         "hostLocal": "运行宿主：本地窗口——后台委托仅在当前桌面端保持打开期间持续运行。",
         "hostRemote": "运行宿主：常驻宿主（{host}）。",
         "reauthRequired": "连接与凭据：凭据已被平台拒绝，请前往「设置 → 连接」重新认证。",
@@ -24598,8 +24868,7 @@
         "silent": "静默"
       },
       "unavailable": {
-        "assistant_inline_only": "绑定团队或工作流时固定走后台「委派」；如需在会话内直接回答，请先解绑。",
-        "delegate_needs_target": "需要先绑定团队或工作流。"
+        "assistant_inline_only": "绑定团队或工作流时固定走后台「委派」；如需在会话内直接回答，请先解绑。"
       }
     },
     "needsMe": {
@@ -26311,9 +26580,13 @@
       "feature_disabled": "当前工作区未启用消息导入。",
       "forbidden": "你没有访问该会话的权限。",
       "import_failed": "导入失败，请重试。",
+      "intent_expired": "本次操作请求已过期，请重试。",
+      "membership_check_failed": "暂时无法校验你的群成员身份，请检查机器人群权限后重试。",
       "membership_denied": "你不是该群聊的成员。",
       "no_messages_selected": "没有可导入的消息。",
       "resolve_failed": "链接校验失败，请重试。",
+      "session_expired": "你的飞书登录会话已过期，请重新打开此入口以重新登录。",
+      "surface_disabled": "管理员已关闭此飞书群入口。",
       "timeout": "校验超时，请重试。",
       "trigger_detail_failed": "无法从飞书读取所选消息，请重试快捷操作。",
       "trigger_missing": "未收到消息选择，请通过飞书消息快捷操作打开本页。",
@@ -35609,6 +35882,14 @@
         "planner_llm": "由目标生成",
         "team_projection": "来自团队任务图"
       },
+      "start": {
+        "completed": "这个计划的所有步骤都已完成，因此没有开始执行。",
+        "failed": "计划无法开始：其余步骤依赖的某个步骤已失败。",
+        "missing": "这个计划已不存在，因此没有开始执行。",
+        "notStarted": "计划已批准，但没有开始任何步骤。打开任务面板查看它的状态。",
+        "paused": "一个 Hook 在第一步之前暂停了计划。修复该 Hook 后，在任务面板中继续执行计划。",
+        "pausedWithReason": "一个 Hook 在第一步之前暂停了计划：{reason}。修复该 Hook 后，在任务面板中继续执行计划。"
+      },
       "title": "审阅计划"
     },
     "approvalBlocked": {
@@ -38479,6 +38760,32 @@
       },
       "builtinUnavailable": "此内置插件被跳过期间，它提供的功能不可用。",
       "error": "启动策略未更改：{error}",
+      "host": {
+        "body": {
+          "brainParked": {
+            "refused": "Host 拒绝运行这个版本的 Brain。插件和定时任务会等到 Host 更新后再运行。",
+            "safeBootFailed": "它在安全启动下仍然启动失败，Host 已停止重启它。插件和定时任务会等到管理员在 Host 上重新启动它。"
+          },
+          "safeBoot": "本次启动跳过所有非内置插件，并暂停被中断的任务，直到在 Host 上关闭安全启动。",
+          "safeBootNext": "安全启动是在本次启动开始之后才开启的。本次启动不受影响，下次启动会跳过所有非内置插件。",
+          "untrusted": "它的启动策略文件无法安全读取，因此每次启动都会跳过所有非内置插件，并暂停被中断的任务，直到有人在 Host 上重置该文件。",
+          "userPluginsHeld": "本次启动跳过所有非内置插件，Host 下次启动时它们会重新加载。"
+        },
+        "heldReplays": "有 {count} 个被中断的任务等待在 Host 上恢复。",
+        "readOnly": "以上内容来自 Host。请在 Host 上更改：在它自己的插件页或托盘菜单，或在服务器上运行 `cognia-server recovery`。",
+        "title": {
+          "brainParked": "Host 的 Brain 已停止",
+          "safeBoot": "Host 处于安全启动",
+          "safeBootNext": "Host 下次启动将进入安全启动",
+          "untrusted": "Host 的启动策略不可信",
+          "userPluginsHeld": "Host 本次启动跳过了插件"
+        },
+        "unavailable": {
+          "malformed": "无法读取 Host 的启动报告，因此这里不显示被暂停的插件。",
+          "outdated": "这个 Host 版本过旧，无法报告本次启动暂停了哪些插件。更新后即可在这里看到。"
+        }
+      },
+      "readOnly": "这是已配对 Host 的启动策略。请在 Host 上更改：在它的插件页或托盘菜单，或在服务器上运行 `cognia-server recovery`。",
       "title": {
         "launchArg": "被启动参数跳过",
         "pendingQuarantine": "等待你的决定",
@@ -42640,6 +42947,7 @@
       "dismiss": "忽略",
       "dismissed": "已忽略",
       "dispatchFailed": "已保存接受的任务，但需要重试调度或由本主机恢复。",
+      "external": "外部信号",
       "failed": "未能完成此决定，请先检查任务状态再重试。",
       "history": "报告历史",
       "historyOption": "{date} — {verdict}",
@@ -42677,6 +42985,14 @@
     "settings": {
       "enabled": "启用雷达",
       "enabledDesc": "自动生成报告并通过桌宠提示。",
+      "externalSourceNames": {
+        "gmail": "Gmail（待回复邮件）",
+        "google-calendar": "Google Calendar（日程）",
+        "lark": "飞书日历与任务",
+        "outlook": "Outlook / Microsoft 365"
+      },
+      "externalSourcesDesc": "按数据源勾选是否将只读日程、待回复邮件与外部任务摘要纳入注意力雷达。不会把邮件或日程原文副本保存到报告中。",
+      "externalSourcesTitle": "纳入雷达的外部数据源",
       "intervalDays": "最小间隔（天）",
       "personalSourcesAction": "配置数据源",
       "personalSourcesDesc": "接入飞书日历与任务、Gmail、Google Calendar 或 Outlook，让助理可读取日程、邮件与待办变化。",
@@ -50420,8 +50736,7 @@
         "source_system-default": "系统默认值",
         "source_target-managed": "由执行目标管理",
         "title": "会话行为",
-        "unavailable_assistant_inline_only": "绑定团队或工作流时固定走后台「委派」；如需在会话内直接回答，请先解绑。",
-        "unavailable_delegate_needs_target": "需要先绑定团队或工作流。"
+        "unavailable_assistant_inline_only": "绑定团队或工作流时固定走后台「委派」；如需在会话内直接回答，请先解绑。"
       },
       "cannedResponses": {
         "addButton": "添加快捷回复",
@@ -51528,6 +51843,7 @@
         "detectedVersion": "已检测到 CLI v{version}",
         "docsLink": "配置指南",
         "hostRequiredNotice": "个人数据源配置及 CLI / MCP 连通性探测需要桌面端或已配对的常驻宿主。",
+        "includeInRadarLabel": "纳入注意力雷达摘要",
         "larkSetupHint": "飞书日历与任务复用内置 lark-cli 工具链。请在宿主终端完成登录后点击「探测验证」：",
         "openOutboundPolicy": "查看外发授权策略",
         "outboundGovernanceHint": "对外写入工具（send_email、send_mail、reply_email、forward_email、send_calendar_invite）统一受「出站收件人授权」策略约束。",
@@ -51556,9 +51872,11 @@
         "status": {
           "desktop_required": "需桌面宿主",
           "disabled": "已停用",
+          "missing_tools": "缺少只读工具",
           "ready": "已就绪",
           "reauth_required": "需重新认证",
-          "unconfigured": "未配置"
+          "unconfigured": "未配置",
+          "unreachable": "无法连接"
         },
         "subtitle": "为个人助理与注意力雷达接入日历、邮件与个人待办数据源。",
         "title": "个人数据源",
@@ -51566,6 +51884,7 @@
           "saveFailed": "保存个人数据源配置失败。",
           "saved": "已保存并启用 {name}"
         },
+        "verifiedToolsCount": "已验证 {count} 项只读工具",
         "verifyAction": "探测验证"
       },
       "pluginConnector": {
@@ -53104,9 +53423,9 @@
           "skill": "技能",
           "system": "系统",
           "team": "团队",
-          "trustedWorkspace": "可信工作区",
           "ttsKey": "TTS 密钥",
-          "vector": "向量库"
+          "vector": "向量库",
+          "workspaceApproval": "工作区批准"
         },
         "clearCategory": "清理此类别",
         "cleared": "{count, plural, =0 {未清理任何条目} =1 {已清理 1 条} other {已清理 # 条}}",
@@ -53479,7 +53798,7 @@
             "skillResources": "技能资源",
             "skills": "技能",
             "teams": "团队",
-            "trustedWorkspaces": "受信工作区"
+            "workspaceApprovals": "工作区批准"
           },
           "title": "存储用量",
           "totalRows": "全部表合计 {count} 行。",
@@ -54752,13 +55071,34 @@
         "running": "正在监听 127.0.0.1:{port}。"
       },
       "opencode": {
-        "desc": "在 ~/.config/opencode/plugin 安装插件。可在灵动岛上观察会话并批准/拒绝权限。",
+        "desc": "在 OpenCode 2 的插件目录（~/.config/opencode/plugins，或 $OPENCODE_CONFIG_DIR）安装插件。可在灵动岛上观察会话、批准/拒绝权限并发送提示。OpenCode 的提问会显示为等待输入，但需在 OpenCode 中回答。",
+        "install": {
+          "versionUnknown": "无法读取 OpenCode 版本。请确认 opencode 命令可以运行后重试。",
+          "versionUnsupported": "不支持 OpenCode {version}。Fleet 插件需要 OpenCode 2。"
+        },
         "label": "OpenCode 插件",
         "outbox": {
           "corrupt": "持久化命令队列已损坏，控制功能已停用。",
           "repair": "修复队列",
           "repaired": "OpenCode 命令队列已修复。",
-          "unavailable": "持久化命令队列不可用，控制功能已停用。"
+          "unavailable": "持久化命令队列不可用，控制功能已停用。",
+          "unconfirmed": {
+            "desc": "Cognia 无法确认这些提示已送达 OpenCode。若会话中没有某条提示，可重新发送；否则可将其丢弃。",
+            "discard": "丢弃",
+            "discardLabel": "丢弃会话 {session} 中未确认的提示",
+            "discarded": "提示已丢弃。",
+            "empty": "（空提示）",
+            "failed": "无法更新该提示：{detail}",
+            "meta": "会话 {session} · {time} · {reason}",
+            "reason": {
+              "conflict": "OpenCode 已在另一个会话中持有此消息",
+              "unknown": "送达结果未知"
+            },
+            "resend": "重发",
+            "resendLabel": "重新发送会话 {session} 中未确认的提示",
+            "resent": "提示已重新排队。",
+            "title": "未确认的提示"
+          }
         }
       },
       "saved": "舰队设置已更新。",
@@ -55349,23 +55689,11 @@
     "hooks": {
       "addGroup": "新建分组",
       "builtin": {
-        "description": "随 cognia 自带的 Hook,合并在你自己的 Hook 之下。可逐个关闭;防护类默认关闭。",
+        "description": "随 cognia 自带的 Hook,合并在你自己的 Hook 之下。每一项都是防护规则,开启前不会生效。",
         "items": {
-          "auto-context-loader": {
-            "desc": "会话开始时注入 .cognia/agent-context.md 作为常驻上下文。",
-            "label": "自动上下文(会话)"
-          },
-          "auto-context-loader-prompt": {
-            "desc": "每次提交提示时注入 .cognia/agent-context.md 作为常驻上下文。",
-            "label": "自动上下文(每轮)"
-          },
           "command-auth-gate": {
             "desc": "当 shell 命令命中的规则其 `ensure` 凭证检查未通过时拒绝执行 — 规则来自 .cognia/command-auth.json / COGNIA_COMMAND_AUTH_RULES。",
             "label": "命令鉴权守卫"
-          },
-          "cost-quota-guard": {
-            "desc": "会话 Token 用量超过预算后拦截本轮。",
-            "label": "Token 预算守卫"
           },
           "pii-safety-guard": {
             "desc": "拦截携带明显 PII 或凭据的提示。",
@@ -55380,6 +55708,7 @@
             "label": "工具来源守卫"
           }
         },
+        "loadError": "无法读取你的设置，开关已锁定：{detail}",
         "off": "关",
         "on": "开",
         "saveError": "更新内置 Hook 失败:{detail}",
@@ -55387,12 +55716,14 @@
         "summaryAria": "已启用 {enabled}/{total}",
         "title": "内置 Hook"
       },
+      "busy": "另一个 Cognia 窗口或进程正在保存这个文件，请稍后再试。",
       "confirmSwitch": {
         "cancel": "继续编辑",
         "description": "当前作用域有未保存的 hook 编辑,切换作用域会丢弃这些改动。",
         "discard": "放弃并切换",
         "title": "放弃未保存的更改?"
       },
+      "conflict": "这个文件在打开后被其他地方修改过，因此没有保存。重新加载以查看当前版本；这里未保存的修改会被丢弃。",
       "coverage": {
         "description": "其他所有 Agent 场景（聊天、队友、连接器回复、定时任务、工作流 Agent 节点、计划步骤、Issue 执行）都会经过 Hook 运行时。下面这三处直接在渲染端调用模型服务商，因此不会触发任何 Hook。",
         "surfaces": {
@@ -55411,7 +55742,7 @@
         },
         "title": "生命周期 Hook 未覆盖的范围"
       },
-      "description": "在生命周期事件触发时运行 shell 命令或调用 webhook。配置写入 ~/.claude/settings.json (用户作用域) 或项目下的 .claude/settings.json。整份配置原样回写,未识别的字段会被保留。",
+      "description": "在生命周期事件触发时运行 shell 命令或调用 webhook。配置写入 ~/.claude/settings.json (用户作用域) 或项目下的 .claude/settings.json。保存时只修改你编辑过的事件，文件里的其他内容保持不变。",
       "eventListLabel": "事件",
       "group": {
         "addHandler": "新建处理器",
@@ -55484,14 +55815,47 @@
       "noGroupsForEvent": "{event} 事件下还没有任何分组,点击\"新建分组\"添加 matcher。",
       "noTriggerBadge": "暂无触发源",
       "noTriggerNote": "该事件可被识别并保存,但运行时暂无对应的触发源——在此配置的 hook 不会被触发。",
+      "reach": {
+        "description": "此事件上的 Hook 在 Cognia 运行的每个 Agent 上能做什么，依据各集成声明的能力表。",
+        "effects": {
+          "ask": "询问",
+          "deny": "拦截",
+          "inject": "添加上下文",
+          "observe": "仅观察",
+          "rewrite": "改写"
+        },
+        "none": "不会触发",
+        "owner": {
+          "host": "由 Cognia 执行",
+          "provider": "由 Agent 执行",
+          "sdk": "由 SDK 执行"
+        },
+        "reasons": {
+          "approvalRequestsOnly": "只有 Agent 主动询问的调用才会等待 Hook。",
+          "noApprovalChannel": "工具调用在执行前不会经过 Cognia。",
+          "noSeam": "该 Agent 没有发生此事件的位置。",
+          "noToolEvents": "该 Agent 不报告工具调用。",
+          "observeOnly": "Cognia 事后才得知，决定不会改变任何结果。"
+        },
+        "runtimes": {
+          "ai-sdk": "内置 Agent（AI SDK）",
+          "claude-agent-sdk": "内置 Agent（Claude Agent SDK）"
+        },
+        "summary": "在 {total} 个 Agent 中的 {firing} 个上触发 · {blocking} 个可拦截",
+        "title": "此事件在哪里生效",
+        "toggle": "显示全部 Agent"
+      },
+      "reload": "重新加载",
       "revert": "还原",
-      "runtimeSummary": "运行时 Hook 会通过已配置的宿主环境执行。",
+      "runtimeSummary": "内置 Agent：Claude Agent SDK {version}，{count} 个事件",
       "save": "保存",
       "saveError": "保存失败：{detail}",
       "saved": "已保存。",
       "saving": "正在保存…",
       "scope": {
+        "folder": "目录：{path}",
         "local": "本地",
+        "noFolder": "在项目目录中打开一个会话后，才能编辑它的项目和本地 Hook。",
         "project": "项目",
         "user": "用户"
       },
@@ -61407,15 +61771,18 @@
       }
     },
     "workspaceTrust": {
-      "description": "智能体可以在工作区的文件夹内运行 Bash、编辑文件并驱动计算机操作。在允许之前请先信任该文件夹；未受信任的工作区以受限模式运行（仅只读工具）。",
-      "enabledHint": "关闭后，所有工作区都视为受信任，不再应用受限模式。",
+      "changeFailed": "主机未接受此更改：{error}",
+      "description": "智能体可以在工作区的文件夹内运行 Bash、编辑文件并驱动计算机操作。在允许之前请先信任该文件夹；未受信任的工作区以受限模式运行（仅只读工具）。信任保存在主机上，桌面端、CLI 和主机上的每次智能体运行都遵循同一份列表。",
+      "enabledHint": "关闭后，此主机上的每个文件夹都会运行项目内容，不再应用受限模式，对桌面端、CLI 和每次智能体运行都生效。",
       "enabledLabel": "启用工作区信任",
+      "fileBroken": "主机的信任文件无法使用（{error}），所有文件夹都以受限模式运行。修复或删除该文件后才能更改信任。",
+      "filePath": "保存在主机的 {path}。",
+      "hostUnavailable": "无法读取主机的信任列表：{error}",
       "noTrusted": "尚未信任任何文件夹。",
       "promptOnSwitchHint": "一旦切换到未受信任的工作区就提示信任，而非等到首次发消息。",
       "promptOnSwitchLabel": "切换工作区时提示",
       "revoke": "撤销",
       "title": "工作区信任",
-      "trustedAt": "信任于 {date}",
       "trustedFoldersLabel": "已信任的文件夹"
     }
   },

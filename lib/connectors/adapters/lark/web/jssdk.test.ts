@@ -101,4 +101,14 @@ describe("loadLarkJsSdkScript", () => {
     script!.dispatchEvent(new Event("error"))
     await expect(again).rejects.toThrow("failed to load")
   })
+
+  it("times out getLarkTriggerDetail when tt never invokes success or fail (F14)", async () => {
+    ;(globalThis as { tt?: unknown }).tt = {
+      getBlockActionSourceDetail: () => {
+        // Deliberately never calls success or fail.
+      },
+    }
+    await expect(getLarkTriggerDetail("trig-hang", 20)).rejects.toThrow("timeout")
+    delete (globalThis as { tt?: unknown }).tt
+  })
 })

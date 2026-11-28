@@ -101,7 +101,7 @@ interface RegisteredLarkSlashCommand {
 }
 
 export type LarkSlashRequest = (
-  method: "GET" | "POST" | "PATCH",
+  method: "GET" | "POST" | "PATCH" | "DELETE",
   path: string,
   body?: unknown
 ) => Promise<unknown>
@@ -110,7 +110,30 @@ export interface LarkSlashSyncResult {
   created: string[]
   updated: string[]
   unchanged: string[]
+  deleted: string[]
   failed: Array<{ command: string; reason: string }>
+}
+
+export interface LarkSlashRemoveResult {
+  deleted: string[]
+  failed: Array<{ command: string; reason: string }>
+}
+
+export interface SyncLarkSlashOptions {
+  /**
+   * Command names previously published by Cognia. Any name present here that
+   * is no longer in `manifest` will be pruned via DELETE while leaving
+   * operator-defined custom commands untouched (F13).
+   */
+  previouslyManaged?: readonly string[]
+}
+
+export interface RemoveLarkSlashOptions {
+  /**
+   * Command names owned by Cognia to revoke. Defaults to the current built-in
+   * manifest names when omitted (legacy installs before managed-list tracking).
+   */
+  managedNames?: readonly string[]
 }
 
 function errorText(error: unknown): string {
@@ -137,7 +160,8 @@ function matches(registered: RegisteredLarkSlashCommand, wanted: LarkSlashComman
  */
 export async function syncLarkSlashCommands(
   request: LarkSlashRequest,
-  manifest: LarkSlashCommand[] = larkSlashCommandManifest()
+  manifest: LarkSlashCommand[] = larkSlashCommandManifest(),
+  options: SyncLarkSlashOptions = {}
 ): Promise<LarkSlashSyncResult> {
   let listed: { data?: { items?: RegisteredLarkSlashCommand[] } } | null
   try {
@@ -150,7 +174,15 @@ export async function syncLarkSlashCommands(
     if (item.command) registered.set(item.command, item)
   }
 
-  const result: LarkSlashSyncResult = { created: [], updated: [], unchanged: [], failed: [] }
+  const result: LarkSlashSyncResult = {
+    created: [],
+    updated: [],
+    unchanged: [],
+    deleted: [],
+    failed: [],
+  }
+  let writeScopeBlocked = false
+  const wantedNames = new Set(manifest.map((item) => item.command))
   for (const wanted of manifest) {
     const existing = registered.get(wanted.command)
     try {
@@ -172,6 +204,72 @@ export async function syncLarkSlashCommands(
     } catch (error) {
       const scope = classifyScopeError(error, LARK_SLASH_WRITE_SCOPE)
       result.failed.push({ command: wanted.command, reason: errorText(scope ?? error) })
+      if (scope) {
+        writeScopeBlocked = true
+        break
+      }
+    }
+  }
+
+  if (!writeScopeBlocked && options.previouslyManaged?.length) {
+    for (const staleName of new Set(options.previouslyManaged)) {
+      if (wantedNames.has(staleName)) continue
+      const existing = registered.get(staleName)
+      if (!existing) continue
+      if (!existing.command_id) {
+        result.failed.push({ command: staleName, reason: "registered without a command_id" })
+        continue
+      }
+      try {
+        await request(
+          "DELETE",
+          `${LARK_SLASH_COMMANDS_PATH}/${encodeURIComponent(existing.command_id)}`
+        )
+        result.deleted.push(staleName)
+      } catch (error) {
+        const scope = classifyScopeError(error, LARK_SLASH_WRITE_SCOPE)
+        result.failed.push({ command: staleName, reason: errorText(scope ?? error) })
+        if (scope) break
+      }
+    }
+  }
+  return result
+}
+
+/**
+ * Revoke Cognia-managed slash commands from Feishu when `larkNativeSlash` is
+ * turned off, leaving operator-defined custom commands untouched (F13).
+ */
+export async function removeLarkSlashCommands(
+  request: LarkSlashRequest,
+  options: RemoveLarkSlashOptions = {}
+): Promise<LarkSlashRemoveResult> {
+  const targets = new Set(
+    options.managedNames !== undefined
+      ? options.managedNames
+      : CONTROL_COMMAND_SPECS.map((spec) => spec.name)
+  )
+  const result: LarkSlashRemoveResult = { deleted: [], failed: [] }
+  if (targets.size === 0) return result
+
+  let listed: { data?: { items?: RegisteredLarkSlashCommand[] } } | null
+  try {
+    listed = (await request("GET", LARK_SLASH_COMMANDS_PATH)) as typeof listed
+  } catch (error) {
+    throw classifyScopeError(error, LARK_SLASH_READ_SCOPE) ?? error
+  }
+  for (const item of listed?.data?.items ?? []) {
+    if (!item.command || !targets.has(item.command)) continue
+    if (!item.command_id) {
+      result.failed.push({ command: item.command, reason: "registered without a command_id" })
+      continue
+    }
+    try {
+      await request("DELETE", `${LARK_SLASH_COMMANDS_PATH}/${encodeURIComponent(item.command_id)}`)
+      result.deleted.push(item.command)
+    } catch (error) {
+      const scope = classifyScopeError(error, LARK_SLASH_WRITE_SCOPE)
+      result.failed.push({ command: item.command, reason: errorText(scope ?? error) })
       if (scope) break
     }
   }

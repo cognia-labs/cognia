@@ -26,6 +26,7 @@ import dmTextFixture from "./fixtures/dm-text.json"
 
 jest.mock("@/lib/connectors/bus", () => ({
   getBus: () => ({ dispatchConnectorCallback: mockDispatchCallback }),
+  registerInboundAcceptanceHook: jest.fn(),
 }))
 const mockDispatchCallback = jest.fn()
 
@@ -439,6 +440,42 @@ describe("createLarkAdapter", () => {
     expect(list[1].req.method).toBe("GET")
     expect(create[1].req.method).toBe("POST")
     await on.stop()
+
+    // Turning larkNativeSlash OFF revokes previously managed commands via DELETE (F13).
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "connectors_keyring_get") return null
+      if (cmd !== "connectors_http_request") return undefined
+      const req = (args as { req: { url: string; method?: string } }).req
+      if (req.url.includes("tenant_access_token")) return makeTatOkResp("t-slash-del")
+      if (req.method === "GET") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            code: 0,
+            data: {
+              items: [
+                { command_id: "c-help", command: "help" },
+                { command_id: "c-custom", command: "deploy" },
+              ],
+            },
+          }),
+        }
+      }
+      return { status: 200, headers: {}, body: JSON.stringify({ code: 0, data: {} }) }
+    })
+    mockInvoke.mockClear()
+    mockGetAdapterInstance.mockResolvedValue({
+      id: "lark-1",
+      settings: { larkNativeSlash: false, larkManagedSlashCommands: ["help"] },
+    })
+    const revoke = makeAdapter()
+    await revoke.start(makeCtx().ctx)
+    for (let i = 0; i < 20 && slashCalls().length < 2; i++) await drain()
+    const methods = slashCalls().map(([, args]) => args.req?.method)
+    expect(methods).toEqual(["GET", "DELETE"])
+    expect(slashCalls()[1][1].req?.url).toContain("/c-help")
+    await revoke.stop()
   })
 
   it("skips registry seeding when the adapter row is missing", async () => {
@@ -1073,7 +1110,7 @@ describe("createLarkAdapter", () => {
     })
   }, 15000)
 
-  it("gates reserved cognia.* built-ins on the larkNativeSlash batch flag", async () => {
+  it("keeps reserved cognia.* static bot menu built-ins working even when larkNativeSlash is off (F13)", async () => {
     const menuActions = jest.requireMock("./menu-actions") as {
       handleMenuUnknownKey: jest.Mock
       handleMenuDisabledKey: jest.Mock
@@ -1086,7 +1123,7 @@ describe("createLarkAdapter", () => {
         event_key: "cognia.new_task",
       },
     }
-    const makeAdapter = (id: string) =>
+    const makeMenuAdapter = (id: string) =>
       createLarkAdapter({
         id,
         displayName: "Menu Test Bot",
@@ -1097,36 +1134,14 @@ describe("createLarkAdapter", () => {
         transport: "long-connection",
       })
 
-    // Flag OFF (explicit — the batch ships on now): the recognized reserved
-    // click terminates as disabled rather than reaching the dispatcher.
     process.env.COGNIA_LARK_NATIVE_SLASH = "0"
-    menuActions.handleMenuUnknownKey.mockClear()
-    menuActions.handleMenuDisabledKey.mockClear()
-    let session = createFakeLongConnSession()
-    mockListen.mockImplementation(session.listenImpl)
-    let adapter = makeAdapter("lark-menu-batch-off")
-    let { ctx, emitted } = makeCtx()
-    await adapter.start(ctx)
-    await session.waitForListeners()
-    session.push(reservedClick)
-    await new Promise((r) => setTimeout(r, 30))
-    await adapter.stop()
-    expect(emitted).toHaveLength(0)
-    expect(menuActions.handleMenuUnknownKey).not.toHaveBeenCalled()
-    expect(menuActions.handleMenuDisabledKey).toHaveBeenCalledWith(
-      "lark-menu-batch-off",
-      expect.objectContaining({ openId: "ou_user_777", eventId: "evt_menu_3" })
-    )
-
-    // Flag on (env layer): the reserved slash runs through the normal path.
-    process.env.COGNIA_LARK_NATIVE_SLASH = "1"
     try {
       menuActions.handleMenuUnknownKey.mockClear()
       menuActions.handleMenuDisabledKey.mockClear()
-      session = createFakeLongConnSession()
+      const session = createFakeLongConnSession()
       mockListen.mockImplementation(session.listenImpl)
-      adapter = makeAdapter("lark-menu-batch-on")
-      ;({ ctx, emitted } = makeCtx())
+      const adapter = makeMenuAdapter("lark-menu-batch-off")
+      const { ctx, emitted } = makeCtx()
       await adapter.start(ctx)
       await session.waitForListeners()
       session.push(reservedClick)
@@ -1139,6 +1154,111 @@ describe("createLarkAdapter", () => {
     } finally {
       delete process.env.COGNIA_LARK_NATIVE_SLASH
     }
+  }, 15000)
+
+  it("acks ordinary events after durable emit, nacks on emit failure, and never blocks card callbacks behind slow messages (F01/F07)", async () => {
+    const session = createFakeLongConnSession()
+    mockListen.mockImplementation(session.listenImpl)
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "connectors_lark_ws_open") {
+        return (args as { handleId?: string })?.handleId ?? "lark-ws-f01"
+      }
+      if (cmd === "connectors_lark_callback_respond") return true
+      return undefined
+    })
+
+    let releaseSlowEmit!: () => void
+    const slowEmitPromise = new Promise<void>((resolve) => {
+      releaseSlowEmit = resolve
+    })
+    const { ctx } = makeCtx()
+    let emitCount = 0
+    ctx.emit = jest.fn(async () => {
+      emitCount += 1
+      if (emitCount === 1) {
+        await slowEmitPromise
+      } else {
+        throw new Error("dexie_write_failed")
+      }
+    })
+
+    const adapter = makeAdapter("long-connection")
+    await adapter.start(ctx)
+    await session.waitForListeners()
+
+    // 1. Push a slow ordinary message (blocks the serial inbound queue).
+    session.push({
+      schema: "2.0",
+      header: { event_id: "evt_slow_1", event_type: "im.message.receive_v1" },
+      event: {
+        sender: { sender_id: { open_id: "ou_u1" } },
+        message: {
+          message_id: "om_slow_1",
+          chat_id: "oc_c1",
+          chat_type: "p2p",
+          message_type: "text",
+          content: JSON.stringify({ text: "hello" }),
+        },
+      },
+      _cognia_ingest_ack_id: "ack-slow-1",
+    })
+    await new Promise((r) => setTimeout(r, 15))
+    // Before ctx.emit settles, Rust has NOT received { ack: true } yet!
+    const ackCallsBefore = mockInvoke.mock.calls.filter(
+      ([cmd, args]) =>
+        cmd === "connectors_lark_callback_respond" &&
+        (args as { callbackId?: string })?.callbackId === "ack-slow-1"
+    )
+    expect(ackCallsBefore).toHaveLength(0)
+
+    // 2. While the slow message is still blocked, push a card callback — it must
+    //    bypass the serial queue immediately (F07).
+    mockDispatchCallback.mockClear()
+    session.push({
+      schema: "2.0",
+      header: { event_id: "evt_cb_fast", event_type: "card.action.trigger" },
+      event: {
+        operator: { open_id: "ou_u1" },
+        context: { open_message_id: "om_card_1", open_chat_id: "oc_c1" },
+        action: { tag: "button", value: { actionId: "act-1", surfaceId: "s-1" } },
+      },
+      _cognia_callback_id: "cb-fast-1",
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    // Card callback was dispatched immediately even though the slow ordinary message is still blocked!
+    expect(mockDispatchCallback).toHaveBeenCalledTimes(1)
+
+    // 3. Release slow message → ACK true sent.
+    releaseSlowEmit()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(mockInvoke).toHaveBeenCalledWith("connectors_lark_callback_respond", {
+      callbackId: "ack-slow-1",
+      response: { ack: true },
+    })
+
+    // 4. Push second ordinary message whose emit throws → NACK { ack: false } sent (F01).
+    session.push({
+      schema: "2.0",
+      header: { event_id: "evt_fail_2", event_type: "im.message.receive_v1" },
+      event: {
+        sender: { sender_id: { open_id: "ou_u1" } },
+        message: {
+          message_id: "om_fail_2",
+          chat_id: "oc_c1",
+          chat_type: "p2p",
+          message_type: "text",
+          content: JSON.stringify({ text: "boom" }),
+        },
+      },
+      _cognia_ingest_ack_id: "ack-fail-2",
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(mockInvoke).toHaveBeenCalledWith("connectors_lark_callback_respond", {
+      callbackId: "ack-fail-2",
+      response: { ack: false },
+    })
+
+    await adapter.stop()
   }, 15000)
 
   it("send() acquires TAT and calls Lark API", async () => {

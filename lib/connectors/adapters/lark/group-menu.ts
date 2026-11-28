@@ -24,6 +24,7 @@ import { getChatSurface } from "@/lib/db/lark-chat-surfaces"
 import { classifyScopeError, type LarkCredentials } from "./http"
 import {
   COGNIA_TAB_NAME,
+  isCogniaOwnedSurfaceUrl,
   isTerminalSurfaceRefusal,
   resolveSurfaceIdentity,
   runSurfaceLocked,
@@ -143,12 +144,24 @@ export async function reconcileGroupMenuSurface(
     try {
       const creds = await ctx.resolveCreds()
       const topLevels = await getMenuTree(deps, creds, chatId)
+      const isOwnedMenu = (item: LarkTopLevelMenuRecord) =>
+        (!item.chat_menu_item?.action_type ||
+          item.chat_menu_item.action_type === "REDIRECT_LINK") &&
+        isCogniaOwnedSurfaceUrl(item.chat_menu_item?.redirect_link?.common_url, {
+          desiredUrl: url,
+          storedDesiredUrl: storedRow?.desiredUrl,
+          adapterId: ctx.adapterId,
+          chatId,
+          surfaceType: "group_menu",
+          tenantKey: identity.tenantKey,
+          appId: identity.appId,
+        })
       const existing =
         topLevels.find(
           (item) =>
             item.chat_menu_top_level_id &&
             item.chat_menu_top_level_id === storedRow?.platformSurfaceId
-        ) ?? topLevels.find((item) => item.chat_menu_item?.name === COGNIA_TAB_NAME)
+        ) ?? topLevels.find(isOwnedMenu)
 
       let menuId = existing?.chat_menu_top_level_id
       if (existing?.chat_menu_item?.redirect_link?.common_url === url) {
@@ -173,9 +186,14 @@ export async function reconcileGroupMenuSurface(
         )) as {
           data?: { menu_tree?: { chat_menu_top_levels?: LarkTopLevelMenuRecord[] } }
         } | null
-        menuId = created?.data?.menu_tree?.chat_menu_top_levels?.find(
-          (item) => item.chat_menu_item?.name === COGNIA_TAB_NAME
-        )?.chat_menu_top_level_id
+        const createdLevels = created?.data?.menu_tree?.chat_menu_top_levels ?? []
+        menuId =
+          createdLevels.find((item) => item.chat_menu_item?.redirect_link?.common_url === url)
+            ?.chat_menu_top_level_id ??
+          createdLevels.find(isOwnedMenu)?.chat_menu_top_level_id ??
+          (createdLevels.length === 1 && createdLevels[0].chat_menu_item?.name === COGNIA_TAB_NAME
+            ? createdLevels[0].chat_menu_top_level_id
+            : undefined)
       }
 
       await deps.markSynced(ctx.adapterId, chatId, "group_menu", {

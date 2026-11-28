@@ -26,7 +26,11 @@ export type LarkEntryOutcome =
         | "entry_missing"
         | "entry_expired"
         | "entry_consumed"
+        | "feature_disabled"
         | "forbidden"
+        | "membership_check_failed"
+        | "session_expired"
+        | "surface_disabled"
         | "unbound"
         | "resolve_failed"
         | "timeout"
@@ -57,6 +61,44 @@ function deniedCode(status: number, body: { error?: string }): LarkEntryOutcome 
   return { kind: "error", code: "resolve_failed" }
 }
 
+function sessionMatchesTokenContext(
+  session: string,
+  tokenPayload: Record<string, unknown> | null
+): boolean {
+  const sessionPayload = decodeJwtPayload(session)
+  if (!sessionPayload || !tokenPayload) return true
+  const tokenAdapter = typeof tokenPayload.adapter_id === "string" ? tokenPayload.adapter_id : ""
+  const sessionAdapter =
+    typeof sessionPayload.adapter_id === "string" ? sessionPayload.adapter_id : ""
+  if (tokenAdapter && sessionAdapter && tokenAdapter !== sessionAdapter) return false
+  const tokenApp = typeof tokenPayload.app === "string" ? tokenPayload.app : ""
+  const sessionApp = typeof sessionPayload.app === "string" ? sessionPayload.app : ""
+  if (tokenApp && sessionApp && tokenApp !== sessionApp) return false
+  const tokenTenant = typeof tokenPayload.tk === "string" ? tokenPayload.tk : ""
+  const sessionTenant = typeof sessionPayload.tk === "string" ? sessionPayload.tk : ""
+  if (tokenTenant && sessionTenant && tokenTenant !== sessionTenant) return false
+  return true
+}
+
+function mapPollError(error: string | undefined): LarkEntryOutcome {
+  if (!error) return { kind: "error", code: "resolve_failed" }
+  if (error === "principal_unbound") return { kind: "error", code: "unbound" }
+  if (error === "surface_disabled") return { kind: "error", code: "surface_disabled" }
+  if (error === "feature_disabled") return { kind: "error", code: "feature_disabled" }
+  if (error === "membership_check_failed") {
+    return { kind: "error", code: "membership_check_failed" }
+  }
+  if (
+    error === "membership_denied" ||
+    error === "principal_principal_disabled" ||
+    error === "principal_tenant_disabled" ||
+    error === "principal_cross_account"
+  ) {
+    return { kind: "error", code: "forbidden" }
+  }
+  return { kind: "error", code: "resolve_failed" }
+}
+
 export async function resolveLarkEntry(
   options: ResolveLarkEntryOptions
 ): Promise<LarkEntryOutcome> {
@@ -70,16 +112,30 @@ export async function resolveLarkEntry(
   const token = entryToken ?? surfaceToken
   if (!token) return { kind: "error", code: "entry_missing" }
 
+  const tokenPayload = decodeJwtPayload(token)
+  const tokenAdapterId =
+    typeof tokenPayload?.adapter_id === "string" && tokenPayload.adapter_id
+      ? tokenPayload.adapter_id
+      : undefined
+
   captureLarkSessionFromLocation()
-  const session = getLarkWebSession()
+  let session = getLarkWebSession(Date.now(), tokenAdapterId) ?? getLarkWebSession()
+  if (session && !sessionMatchesTokenContext(session, tokenPayload)) {
+    // WebView switched Feishu apps/tenants within the same tab (F12): drop the
+    // mismatched session and re-authenticate against the target app.
+    clearLarkWebSession()
+    session = null
+  }
   if (!session) {
     // The adapter id rides inside the (unverified) token payload purely so
     // the login bounce can target the right Lark app.
-    const adapterId = decodeJwtPayload(token)?.adapter_id
-    if (typeof adapterId !== "string" || !adapterId) {
+    if (!tokenAdapterId) {
       return { kind: "error", code: "resolve_failed" }
     }
-    return { kind: "login", loginUrl: buildLarkLoginUrl(apiBase, adapterId, options.returnTo) }
+    return {
+      kind: "login",
+      loginUrl: buildLarkLoginUrl(apiBase, tokenAdapterId, options.returnTo),
+    }
   }
 
   if (!fetchFn) return { kind: "error", code: "resolve_failed" }
@@ -96,12 +152,14 @@ export async function resolveLarkEntry(
   if (response.status === 401) {
     // Session rejected server-side (expiry skew, secret rotation) — drop it
     // and restart via login.
-    clearLarkWebSession()
-    const adapterId = decodeJwtPayload(token)?.adapter_id
-    if (typeof adapterId !== "string" || !adapterId) {
+    clearLarkWebSession(tokenAdapterId)
+    if (!tokenAdapterId) {
       return { kind: "error", code: "resolve_failed" }
     }
-    return { kind: "login", loginUrl: buildLarkLoginUrl(apiBase, adapterId, options.returnTo) }
+    return {
+      kind: "login",
+      loginUrl: buildLarkLoginUrl(apiBase, tokenAdapterId, options.returnTo),
+    }
   }
 
   const body = (await response.json().catch(() => ({}))) as {
@@ -112,11 +170,19 @@ export async function resolveLarkEntry(
     error?: string
   }
 
+  if (response.status === 403 && body.error === "surface_tenant_mismatch" && tokenAdapterId) {
+    clearLarkWebSession()
+    return {
+      kind: "login",
+      loginUrl: buildLarkLoginUrl(apiBase, tokenAdapterId, options.returnTo),
+    }
+  }
+
   if (response.status === 200 && body.status === "done" && body.conversationKey) {
     return { kind: "navigate", conversationKey: body.conversationKey, sessionId: body.sessionId }
   }
   if (response.status === 202 && body.requestId) {
-    return pollIntent({ ...options, apiBase, fetchFn }, session, body.requestId)
+    return pollIntent({ ...options, apiBase, fetchFn }, session, body.requestId, tokenAdapterId)
   }
   return deniedCode(response.status, body)
 }
@@ -124,7 +190,8 @@ export async function resolveLarkEntry(
 async function pollIntent(
   options: ResolveLarkEntryOptions & { apiBase: string; fetchFn: typeof fetch },
   session: string,
-  requestId: string
+  requestId: string,
+  adapterId?: string
 ): Promise<LarkEntryOutcome> {
   const interval = options.pollIntervalMs ?? 1000
   const budget = options.pollBudgetMs ?? 30_000
@@ -139,18 +206,26 @@ async function pollIntent(
       })
       .catch(() => null)
     if (!response) continue
+    if (response.status === 401) {
+      clearLarkWebSession(adapterId)
+      return { kind: "error", code: "session_expired" }
+    }
     const body = (await response.json().catch(() => ({}))) as {
       status?: string
-      result?: { conversationKey?: string }
+      result?: { conversationKey?: string; sessionId?: string }
       error?: string
     }
     if (body.status === "done" && body.result?.conversationKey) {
-      return { kind: "navigate", conversationKey: body.result.conversationKey }
+      return {
+        kind: "navigate",
+        conversationKey: body.result.conversationKey,
+        ...(typeof body.result.sessionId === "string" && body.result.sessionId
+          ? { sessionId: body.result.sessionId }
+          : {}),
+      }
     }
     if (body.status === "error") {
-      return body.error === "membership_denied"
-        ? { kind: "error", code: "forbidden" }
-        : { kind: "error", code: "resolve_failed" }
+      return mapPollError(body.error)
     }
   }
   return { kind: "error", code: "timeout" }
