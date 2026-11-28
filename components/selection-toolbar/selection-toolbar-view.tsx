@@ -75,7 +75,7 @@ import {
   type SelectionSpeechPayload,
   type SelectionToolbarAction,
 } from "@/lib/tauri/selection-toolbar"
-import { asRegionPickError } from "@/lib/tauri/region-picker"
+import { asRegionPickError, listenRegionPickerCapabilities } from "@/lib/tauri/region-picker"
 import { classifySelection, type SelectionClassification } from "@/lib/selection/classify-selection"
 import {
   defaultSearchEngine,
@@ -512,11 +512,20 @@ export function SelectionToolbarView() {
   useEffect(() => {
     if (!candidateKey) return
     let alive = true
+    let unlisten: (() => void) | null = null
     void getRegionPickerCapabilitiesFromToolbar().then((capabilities) => {
       if (alive) setRegionPickerSupported(capabilities.supported)
     })
+    // The Settings switch can change while the toolbar is up.
+    void listenRegionPickerCapabilities((capabilities) => {
+      if (alive) setRegionPickerSupported(capabilities.supported)
+    }).then((stop) => {
+      if (alive) unlisten = stop
+      else safeUnlisten(stop)
+    })
     return () => {
       alive = false
+      if (unlisten) safeUnlisten(unlisten)
     }
   }, [candidateKey])
 

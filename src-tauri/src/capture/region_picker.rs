@@ -39,6 +39,8 @@ use tauri::{
 use crate::automation::kill_switch::KILL_SWITCH_EVENT;
 use crate::automation::platform::shared::desktop_space;
 use crate::automation::region_pick::geometry::CssPoint;
+use crate::automation::region_pick::metrics::{HostMemorySampler, HoverOutcome, SessionMetrics};
+use crate::automation::region_pick::rollout::RegionPickerPreferences;
 use crate::automation::region_pick::session::{CancelOutcome, ResultMeta, Ticket};
 use crate::automation::region_pick::{
     ConfirmRequest, HoverReply, PickCapabilities, PickError, PickSource, RegionPicker, SessionView,
@@ -56,6 +58,9 @@ pub const SESSION_EVENT: &str = "region-picker://session";
 pub const ENDED_EVENT: &str = "region-picker://ended";
 /// To `main`: a confirmed selection is waiting. Payload: [`ResultNotice`].
 pub const RESULT_EVENT: &str = "region-picker://result";
+/// To `main` and the selection toolbar: the switches changed, so entry points
+/// appear or disappear. Payload: [`PickCapabilities`].
+pub const CAPABILITIES_EVENT: &str = "region-picker://capabilities";
 
 const PANEL_ROLE: OverlayPanelRole = OverlayPanelRole::RegionPicker;
 /// Time for the window server to take a just-hidden window off the screen
@@ -71,6 +76,8 @@ const RELEASE_GRACE: Duration = Duration::from_millis(1500);
 /// this long ends the session.
 const BLUR_GRACE: Duration = Duration::from_millis(400);
 const WATCH_TICK: Duration = Duration::from_millis(300);
+/// Watchdog ticks between host memory samples (plan §6 诊断).
+const MEMORY_SAMPLE_EVERY: u32 = 3;
 /// Nobody frames a region for this long; an overlay still up is stuck.
 const MAX_SESSION: Duration = Duration::from_secs(10 * 60);
 
@@ -91,6 +98,8 @@ pub enum EndReason {
     FocusLost,
     /// [`MAX_SESSION`] elapsed.
     TimedOut,
+    /// The picker was switched off in Settings while the session ran.
+    Disabled,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -141,7 +150,13 @@ struct LiveSession {
     panel_generation: u64,
     restore: Restore,
     monitors: MonitorSignature,
+    /// When the start request reached the host: the reveal latency counts
+    /// from here.
     started_at: Instant,
+    /// The overlay asked to follow the pointer to another display and has not
+    /// shown it yet.
+    follow_requested_at: Option<Instant>,
+    metrics: SessionMetrics,
 }
 
 struct PendingRelease {
@@ -448,7 +463,7 @@ fn end_session<R: Runtime>(
         let _ = app.emit_to(EventTarget::webview_window(MAIN_LABEL), ENDED_EVENT, notice);
     }
     log::info!(
-        "region picker: session end platform={} source={:?} reason={:?} code={} duration_ms={}",
+        "region picker: session end platform={} source={:?} reason={:?} code={} duration_ms={} {}",
         std::env::consts::OS,
         live.ticket.source,
         reason,
@@ -457,6 +472,7 @@ fn end_session<R: Runtime>(
             .map(error_code)
             .unwrap_or_else(|| "none".into()),
         live.started_at.elapsed().as_millis(),
+        live.metrics.summary(),
     );
 
     *state.release.lock() = Some(PendingRelease {
@@ -511,9 +527,29 @@ fn notify_refused<R: Runtime>(app: &AppHandle<R>, source: PickSource, error: &Pi
 fn spawn_watchdog<R: Runtime>(app: &AppHandle<R>, session_id: String) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        let mut memory = HostMemorySampler::new();
+        let mut tick: u32 = 0;
         loop {
             tokio::time::sleep(WATCH_TICK).await;
+            tick = tick.wrapping_add(1);
             let state = app.state::<RegionPickerState>();
+            // Outside the lock: a refresh walks the process table. About once
+            // a second is enough to see the session's peak.
+            let resident = if tick % MEMORY_SAMPLE_EVERY == 0 {
+                memory.sample()
+            } else {
+                None
+            };
+            if let Some(bytes) = resident {
+                if let Some(session) = state
+                    .live
+                    .lock()
+                    .as_mut()
+                    .filter(|session| session.ticket.session_id == session_id)
+                {
+                    session.metrics.host_memory(bytes);
+                }
+            }
             let now = Instant::now();
             let (ticket, view_generation, revealed_generation, view_since, revealed_at, seen, monitors, started_at) = {
                 let live = state.live.lock();
@@ -607,6 +643,48 @@ pub fn region_picker_capabilities(state: State<'_, RegionPickerState>) -> PickCa
     state.picker.capabilities()
 }
 
+/// Save the Settings switches (plan §6 回滚). `main` only. Entry points in
+/// `main` and the selection toolbar hear [`CAPABILITIES_EVENT`]; a session
+/// running when the picker is switched off ends, and switching it on
+/// pre-warms the overlay so the first session is not a cold one.
+///
+/// Async, so it runs on the runtime rather than the main thread: saving
+/// syncs the file to disk, which can stall on a busy disk.
+#[tauri::command]
+pub async fn region_picker_set_preferences(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, RegionPickerState>,
+    preferences: RegionPickerPreferences,
+) -> Result<PickCapabilities, PickError> {
+    require_label(window.label(), MAIN_LABEL)?;
+    let picker = Arc::clone(&state.picker);
+    let capabilities =
+        tauri::async_runtime::spawn_blocking(move || picker.set_preferences(preferences))
+            .await
+            .map_err(|error| PickError::PreferencesFailed {
+                message: format!("save task: {error}"),
+            })??;
+    if capabilities.supported {
+        // Off this command's reply path: building the webview takes a while.
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move { prewarm(&handle) });
+    } else if let Some(ticket) = state.picker.cancel_any() {
+        end_session(&app, &ticket.session_id, EndReason::Disabled, None);
+    }
+    for label in CAPABILITIES_AUDIENCE {
+        let _ = app.emit_to(
+            EventTarget::webview_window(label),
+            CAPABILITIES_EVENT,
+            capabilities.clone(),
+        );
+    }
+    Ok(capabilities)
+}
+
+/// The windows whose entry points follow the switches.
+const CAPABILITIES_AUDIENCE: [&str; 2] = [MAIN_LABEL, SELECTION_TOOLBAR_LABEL];
+
 /// Open the picker. Returns the session id once the overlay is on its way;
 /// the frozen display appears when the overlay has decoded it.
 #[tauri::command]
@@ -617,6 +695,7 @@ pub async fn region_picker_start(
     toolbar: State<'_, SelectionToolbarState>,
     source: PickSource,
 ) -> Result<String, PickError> {
+    let requested_at = Instant::now();
     if !start_allowed(window.label(), source) {
         return Err(PickError::Forbidden);
     }
@@ -650,6 +729,15 @@ pub async fn region_picker_start(
             }
         }
     }
+    // The windows above were just put away; the settle wait for them starts
+    // now, and the baseline memory sample is taken inside it, so it does not
+    // add to the time until the frozen display shows.
+    let settle_from = Instant::now();
+    let mut metrics = SessionMetrics::default();
+    // Before the frozen frame is allocated.
+    if let Some(bytes) = HostMemorySampler::new().sample() {
+        metrics.host_memory(bytes);
+    }
     *state.live.lock() = Some(LiveSession {
         ticket: ticket.clone(),
         view: None,
@@ -660,16 +748,20 @@ pub async fn region_picker_start(
         panel_generation: crate::pet_window::begin_overlay_panel_open(PANEL_ROLE),
         restore,
         monitors: monitor_signature(&app),
-        started_at: Instant::now(),
+        started_at: requested_at,
+        follow_requested_at: None,
+        metrics,
     });
-    tokio::time::sleep(HIDE_SETTLE).await;
+    tokio::time::sleep(HIDE_SETTLE.saturating_sub(settle_from.elapsed())).await;
 
     let picker = Arc::clone(&state.picker);
     let freeze_ticket = ticket.clone();
+    let freeze_started = Instant::now();
     let frozen = tauri::async_runtime::spawn_blocking(move || picker.freeze(&freeze_ticket))
         .await
         .map_err(|error| PickError::capture_failed(format!("freeze task: {error}")))
         .and_then(|result| result);
+    let freeze_took = freeze_started.elapsed();
     let view = match frozen {
         Ok(view) => view,
         Err(error) => {
@@ -694,6 +786,11 @@ pub async fn region_picker_start(
         let mut live = state.live.lock();
         match live.as_mut() {
             Some(session) if session.ticket.session_id == ticket.session_id => {
+                session.metrics.froze(
+                    freeze_took,
+                    view.display.pixel_width,
+                    view.display.pixel_height,
+                );
                 session.view = Some(view.clone());
                 session.view_since = Instant::now();
             }
@@ -743,6 +840,14 @@ pub fn region_picker_frame(
         return Err(PickError::Stale);
     }
     let (bytes, _mime) = state.picker.frame(&session_id)?;
+    if let Some(session) = state
+        .live
+        .lock()
+        .as_mut()
+        .filter(|session| session.ticket.session_id == session_id)
+    {
+        session.metrics.overlay_frame(bytes.len());
+    }
     Ok(tauri::ipc::Response::new(bytes.as_ref().clone()))
 }
 
@@ -778,8 +883,18 @@ pub fn region_picker_overlay_ready(
         .as_mut()
         .filter(|session| session.ticket.session_id == session_id)
     {
+        let now = Instant::now();
+        if session.revealed_generation.is_none() {
+            session
+                .metrics
+                .revealed_first(now.saturating_duration_since(session.started_at));
+        } else if let Some(asked) = session.follow_requested_at.take() {
+            session
+                .metrics
+                .follow_revealed(now.saturating_duration_since(asked));
+        }
         session.revealed_generation = Some(display_generation);
-        session.revealed_at = Some(Instant::now());
+        session.revealed_at = Some(now);
     }
     Ok(())
 }
@@ -802,10 +917,26 @@ pub async fn region_picker_hit_test(
             display_generation,
         });
     }
-    Ok(state
+    let asked = Instant::now();
+    let reply = state
         .picker
         .hover(&session_id, display_generation, seq, CssPoint { x, y })
-        .await)
+        .await;
+    let outcome = match &reply {
+        HoverReply::Element { .. } => HoverOutcome::Element,
+        HoverReply::Window { .. } => HoverOutcome::Window,
+        HoverReply::None { .. } => HoverOutcome::Nothing,
+        HoverReply::Superseded { .. } | HoverReply::Stale { .. } => HoverOutcome::Dropped,
+    };
+    if let Some(session) = state
+        .live
+        .lock()
+        .as_mut()
+        .filter(|session| session.ticket.session_id == session_id)
+    {
+        session.metrics.hovered(outcome, asked.elapsed());
+    }
+    Ok(reply)
 }
 
 /// The pointer left the overlay before a press: freeze the display it is on
@@ -818,6 +949,7 @@ pub async fn region_picker_follow_cursor(
     session_id: String,
 ) -> Result<Option<SessionView>, PickError> {
     require_label(window.label(), REGION_PICKER_LABEL)?;
+    let asked = Instant::now();
     let picker = Arc::clone(&state.picker);
     let id = session_id.clone();
     let view = tauri::async_runtime::spawn_blocking(move || picker.follow_cursor(&id))
@@ -829,6 +961,10 @@ pub async fn region_picker_follow_cursor(
             .as_mut()
             .filter(|session| session.ticket.session_id == session_id)
             .ok_or(PickError::Stale)?;
+        session
+            .metrics
+            .frozen(view.display.pixel_width, view.display.pixel_height);
+        session.follow_requested_at = Some(asked);
         session.view = Some(view.clone());
         session.view_since = Instant::now();
     }
@@ -847,7 +983,17 @@ pub async fn region_picker_confirm(
     require_label(window.label(), REGION_PICKER_LABEL)?;
     let session_id = request.session_id.clone();
     let epoch = cognia_companion_security::host_identity::account_binding_epoch();
-    match state.picker.confirm(request, epoch).await {
+    let asked = Instant::now();
+    let confirmed = state.picker.confirm(request, epoch).await;
+    if let Some(session) = state
+        .live
+        .lock()
+        .as_mut()
+        .filter(|session| session.ticket.session_id == session_id)
+    {
+        session.metrics.confirmed(asked.elapsed());
+    }
+    match confirmed {
         Ok(meta) => {
             end_session(&app, &session_id, EndReason::Completed, None);
             let _ = app.emit_to(
@@ -1023,6 +1169,7 @@ mod tests {
             "region_picker_pending_results",
             "region_picker_result",
             "region_picker_take_result",
+            "region_picker_set_preferences",
         ] {
             assert!(!overlay.contains(&forbidden.to_string()), "{forbidden}");
         }
@@ -1039,9 +1186,24 @@ mod tests {
             "region_picker_cancel",
             "region_picker_take_result",
             "region_picker_frame",
+            "region_picker_set_preferences",
         ] {
             assert!(!toolbar.contains(&forbidden.to_string()), "{forbidden}");
         }
+    }
+
+    #[test]
+    fn the_switches_are_set_from_main_and_heard_where_entry_points_live() {
+        assert_eq!(require_label(MAIN_LABEL, MAIN_LABEL), Ok(()));
+        assert_eq!(
+            require_label(SELECTION_TOOLBAR_LABEL, MAIN_LABEL),
+            Err(PickError::Forbidden)
+        );
+        assert_eq!(CAPABILITIES_AUDIENCE, [MAIN_LABEL, SELECTION_TOOLBAR_LABEL]);
+        assert_eq!(
+            serde_json::to_value(EndReason::Disabled).unwrap(),
+            serde_json::json!("disabled")
+        );
     }
 
     #[test]

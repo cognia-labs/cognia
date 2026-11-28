@@ -31045,6 +31045,23 @@
       "outputSchema": "#/components/schemas/RpcResult"
     },
     {
+      "name": "region_picker_set_preferences",
+      "resource": "desktop.region_picker.preferences",
+      "verb": "set",
+      "arm": "region_picker_set_preferences",
+      "target": "client",
+      "operation": "side-effect",
+      "capability": "client.local",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "required",
+      "transports": ["internal"],
+      "pagination": "none",
+      "longRunning": false,
+      "inputSchema": "#/components/schemas/RpcArgs",
+      "outputSchema": "#/components/schemas/RpcResult"
+    },
+    {
       "name": "region_picker_start",
       "resource": "desktop.region_picker",
       "verb": "start",

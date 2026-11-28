@@ -38,7 +38,7 @@ use super::super::reference::{
     DesktopElementReference, ReferenceApp, ReferenceIdentity, ReferenceWindow,
     trim_reference_value,
 };
-use super::super::{PermissionState, PickCapabilities, PickError};
+use super::super::{PermissionState, PlatformCapabilities, PickError};
 use crate::automation::platform::shared::element_locator::{ElementLocator, LocatorBackend};
 use crate::automation::platform::uia::locator::{
     automation_id, bounds, class_name, control_type_name, locator_for_element_in_window, name,
@@ -64,8 +64,8 @@ const CLASS_CAPACITY: usize = 256;
 /// The desktop itself (wallpaper and icons) is not a window anyone means.
 const DESKTOP_CLASSES: [&str; 2] = ["Progman", "WorkerW"];
 
-pub fn capabilities() -> PickCapabilities {
-    PickCapabilities {
+pub fn capabilities() -> PlatformCapabilities {
+    PlatformCapabilities {
         supported: true,
         platform: "windows".into(),
         // Windows asks for neither: any desktop app may capture the screen

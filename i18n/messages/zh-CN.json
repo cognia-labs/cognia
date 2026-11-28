@@ -42720,9 +42720,11 @@
       "accountChanged": "账户已切换，框选已关闭。",
       "busy": "已经有一个框选正在进行。",
       "captureFailed": "无法截取屏幕。",
+      "disabled": "框选区域已在设置中关闭。",
       "displayChanged": "显示器发生变化，框选已关闭。",
       "focusLost": "其他窗口抢占了焦点，框选已关闭。",
       "killSwitch": "自动化已紧急停止，框选已关闭。",
+      "openAppSettings": "打开设置",
       "openSettings": "打开系统设置",
       "screenRecording": "Cognia 需要屏幕录制权限才能截取屏幕。",
       "timedOut": "框选打开时间过长，已关闭。",
@@ -42739,6 +42741,19 @@
       "targetChanged": "控件已移动或变化，请重新选择。",
       "tooLarge": "选区太大，无法作为附件。请选择更小的区域。"
     },
+    "fixture": {
+      "clipped": "校准卡：选区切掉了卡片的部分边缘（{sides}）。可见部分全部一致；框住整张卡片才能完成检查。",
+      "colorDrift": "彩色色块最大偏差 {drift}（显示器色彩管理所致，不计入判定）。",
+      "fail": "校准卡：有 {count} 个需精确一致的像素不一致。截图被重采样、错位，或混入了遮罩；明细见日志。",
+      "pass": "校准卡：所有需精确一致的像素都一致（卡片位于图中 {x}, {y}）。",
+      "scaled": "校准卡：截图比例为 {scale}×，不是显示器的原始像素。",
+      "side": {
+        "bottom": "下",
+        "left": "左",
+        "right": "右",
+        "top": "上"
+      }
+    },
     "hint": {
       "elementSnapOff": "为 Cognia 开启辅助功能权限后，可吸附到单个控件",
       "escape": "按 Esc 取消",
@@ -42747,6 +42762,20 @@
       "wholeDisplay": "点击选中整个屏幕，或拖动框选区域"
     },
     "overlayLabel": "框选屏幕区域",
+    "settings": {
+      "accessibilityNeeded": "请为 Cognia 开启辅助功能权限，才能吸附到控件。",
+      "defaultOffNote": "在 {platform} 上通过实机验收前默认关闭。",
+      "description": "冻结当前屏幕后吸附窗口或控件，或拖出一块区域，作为图片或控件引用加入聊天。",
+      "elementSnap": "吸附到控件",
+      "elementSnapHint": "关闭后仍可吸附窗口和自由框选。",
+      "enabled": "启用框选区域",
+      "followsDefault": "跟随本平台默认值（{state}）",
+      "resetDefaults": "恢复默认",
+      "saveFailed": "设置未能保存，没有任何改动。",
+      "stateOff": "关闭",
+      "stateOn": "开启",
+      "title": "框选区域"
+    },
     "size": "{width} × {height}",
     "toolbar": {
       "addElementReference": "作为控件引用添加",

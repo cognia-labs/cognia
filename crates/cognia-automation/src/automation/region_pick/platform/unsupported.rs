@@ -1,18 +1,20 @@
 //! Linux (and any other target): the region picker is not available.
 //!
 //! Intentionally dormant on all three axes (CLAUDE.md rule 7): documented here
-//! and on `PickCapabilities.supported`, every entry point is hidden when it is
-//! `false`, and `capabilities_report_unsupported` pins it.
+//! and on `PlatformCapabilities.supported` (surfaced as
+//! `PickCapabilities.platformSupported`), every entry point and the Settings
+//! switches are hidden when it is `false`, and `capabilities_report_unsupported`
+//! pins it.
 
 use super::super::frame::FrozenFrame;
 use super::super::geometry::{DesktopPoint, DisplayGeometry, WindowSnapshot};
 use super::super::pins::{LivePin, PinLookupFailure};
 use super::super::probe::{ElementHit, ElementProbe};
 use super::super::reference::DesktopElementReference;
-use super::super::{PermissionState, PickCapabilities, PickError};
+use super::super::{PermissionState, PlatformCapabilities, PickError};
 
-pub fn capabilities() -> PickCapabilities {
-    PickCapabilities {
+pub fn capabilities() -> PlatformCapabilities {
+    PlatformCapabilities {
         supported: false,
         platform: std::env::consts::OS.to_string(),
         screen_recording: PermissionState::NotRequired,

@@ -5,17 +5,25 @@
  *
  * - Registers `chat.captureDesktopRegion`, the command the global shortcut
  *   (Settings → Shortcuts, unbound by default) and the command palette run,
- *   on a desktop that supports the picker. Linux and every non-desktop shell
- *   never register it (plan D2).
+ *   while the picker is available: on macOS and Windows once its Settings
+ *   switch is on (unregistered again when it is turned off), never on Linux
+ *   or a non-desktop shell (plan D2).
  * - Takes every confirmed result into the chat (`deliverRegionPickResult`),
  *   including the ones confirmed while this window was not listening: it
  *   catches up on mount.
  * - Says why a session ended when the user should know — a missing
  *   permission (with a way to System Settings), a failed capture, a session
- *   the kill switch, an account switch or a display change closed.
+ *   the kill switch, an account switch, a display change or the Settings
+ *   switch closed, a start refused because the picker is switched off (with
+ *   a way to the switch).
+ * - Development builds only: shows what the hand-test fixture's calibration
+ *   card says about a capture of it (`pnpm smoke:region-picker:fixture`,
+ *   plan §7 A5). Production builds never read a capture back.
  *
- * Mounted from `DesktopOnlyInitializers`, so it exists only in the main
- * desktop window; the host sends results and end notices to `main` alone.
+ * Mounted from `DesktopOnlyInitializers` outside its desktop-tools bundle, so
+ * it exists in the main desktop window on every route, including the
+ * development build's lazy boot profile; the host sends results and end
+ * notices to `main` alone.
  */
 
 import { useEffect, useRef } from "react"
@@ -28,10 +36,12 @@ import {
   deliverRegionPickResult,
   startDesktopRegionCapture,
 } from "@/lib/chat/desktop-region-delivery"
+import { fixtureMismatchTotal, type FixtureReport } from "@/lib/chat/region-capture-fixture-check"
+import { useRegionPickerCapabilities } from "@/hooks/chat/use-region-picker-capabilities"
 import { registerCommand } from "@/lib/plugin/commands/registry"
+import { settingsHref } from "@/lib/settings/deep-link"
 import { showMainWindow } from "@/lib/tauri/overlay-windows"
 import {
-  getRegionPickerCapabilities,
   listenRegionPickerEnded,
   listenRegionPickerResult,
   pendingRegionPickerResults,
@@ -39,9 +49,50 @@ import {
 } from "@/lib/tauri/region-picker"
 import { repairSelectionToolbarPermission } from "@/lib/tauri/selection-toolbar"
 
-type Translate = (key: string) => string
+type Translate = (key: string, values?: Record<string, string | number>) => string
 
-function reportEnded(notice: RegionPickerEndedNotice, t: Translate): void {
+/** Where the region picker's switches are (`components/settings/region-picker-switches.tsx`). */
+export const REGION_PICKER_SETTINGS_HREF = settingsHref("desktop", "region-picker")
+
+/**
+ * Whether captures are read back for the hand-test fixture's calibration
+ * card. Off in production builds, where nothing decodes a capture after
+ * delivery; the test pins both builds.
+ */
+export const FIXTURE_CHECKS = process.env.NODE_ENV !== "production"
+
+/** The fixture card's verdict, as a toast (development builds). */
+export function reportFixture(report: FixtureReport, t: Translate): void {
+  const drift =
+    report.colorDrift === null
+      ? undefined
+      : { description: t("fixture.colorDrift", { drift: report.colorDrift }) }
+  switch (report.verdict) {
+    case "pass":
+      toast.success(t("fixture.pass", { x: report.cardX, y: report.cardY }), drift)
+      return
+    case "clipped":
+      toast.warning(
+        t("fixture.clipped", {
+          sides: report.clippedSides.map((side) => t(`fixture.side.${side}`)).join(", "),
+        }),
+        drift
+      )
+      return
+    case "scaled":
+      toast.error(t("fixture.scaled", { scale: report.scale }))
+      return
+    case "fail":
+      toast.error(t("fixture.fail", { count: fixtureMismatchTotal(report) }), drift)
+      return
+  }
+}
+
+function reportEnded(
+  notice: RegionPickerEndedNotice,
+  t: Translate,
+  openSettings: () => void
+): void {
   const error = notice.error
   switch (notice.reason) {
     case "completed":
@@ -62,11 +113,21 @@ function reportEnded(notice: RegionPickerEndedNotice, t: Translate): void {
     case "timedOut":
       toast.message(t("ended.timedOut"))
       return
+    case "disabled":
+      toast.message(t("ended.disabled"))
+      return
     case "failed":
       break
   }
   if (error?.code === "busy") {
     toast.message(t("ended.busy"))
+    return
+  }
+  if (error?.code === "disabled") {
+    // A start raced the switch being turned off (a stale toolbar, a shortcut).
+    toast.message(t("ended.disabled"), {
+      action: { label: t("ended.openAppSettings"), onClick: openSettings },
+    })
     return
   }
   // A failure the user has to act on: bring the window forward, since the
@@ -120,6 +181,11 @@ export function RegionCaptureInitializer() {
       try {
         const outcome = await deliverRegionPickResult(resultId, {
           navigateToChat: () => routerRef.current.push("/"),
+          onFixtureReport: FIXTURE_CHECKS
+            ? (report) => {
+                if (alive) reportFixture(report, tRef.current)
+              }
+            : undefined,
         })
         if (!alive || outcome.kind === "gone") return
         void showMainWindow()
@@ -142,7 +208,11 @@ export function RegionCaptureInitializer() {
 
     void listenRegionPickerResult((notice) => void deliver(notice.resultId)).then(keep)
     void listenRegionPickerEnded((notice) => {
-      if (alive) reportEnded(notice, tRef.current)
+      if (!alive) return
+      reportEnded(notice, tRef.current, () => {
+        void showMainWindow()
+        routerRef.current.push(REGION_PICKER_SETTINGS_HREF)
+      })
     }).then(keep)
     void pendingRegionPickerResults()
       .then((pending) => {
@@ -150,25 +220,25 @@ export function RegionCaptureInitializer() {
       })
       .catch(() => {})
 
-    // The command exists only where the picker does.
-    void getRegionPickerCapabilities().then((capabilities) => {
-      if (!alive || !capabilities.supported) return
-      keep(
-        registerCommand({
-          id: CAPTURE_DESKTOP_REGION_COMMAND_ID,
-          pluginId: null,
-          category: "Chat",
-          title: tRef.current("command.title"),
-          handler: () => startDesktopRegionCapture(),
-        })
-      )
-    })
-
     return () => {
       alive = false
       for (const unlisten of unlisteners) unlisten()
     }
   }, [])
+
+  // The command exists only while the picker does: it follows the Settings
+  // switch, which the hook hears as it changes.
+  const available = useRegionPickerCapabilities()?.supported === true
+  useEffect(() => {
+    if (!available) return
+    return registerCommand({
+      id: CAPTURE_DESKTOP_REGION_COMMAND_ID,
+      pluginId: null,
+      category: "Chat",
+      title: tRef.current("command.title"),
+      handler: () => startDesktopRegionCapture(),
+    })
+  }, [available])
 
   return null
 }

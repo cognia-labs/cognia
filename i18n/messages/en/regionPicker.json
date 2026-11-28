@@ -41,11 +41,40 @@
     "accountChanged": "The screen selection closed because the account changed.",
     "displayChanged": "The screen selection closed because the displays changed.",
     "focusLost": "The screen selection closed because another window took focus.",
-    "timedOut": "The screen selection closed after staying open too long."
+    "timedOut": "The screen selection closed after staying open too long.",
+    "disabled": "Screen region capture is turned off in Settings.",
+    "openAppSettings": "Open Settings"
   },
   "delivery": {
     "refused": "The screenshot wasn't added to the message.",
     "reselect": "Select again",
     "failed": "The screenshot couldn't be added to the message."
+  },
+  "settings": {
+    "title": "Screen region capture",
+    "description": "Freeze the screen, then snap to a window or control or drag an area, and add it to a chat as an image or a control reference.",
+    "defaultOffNote": "Off by default on {platform} until it has been tested on real hardware.",
+    "enabled": "Turn on screen region capture",
+    "elementSnap": "Snap to individual controls",
+    "elementSnapHint": "When this is off, you can still snap to windows and drag an area.",
+    "followsDefault": "Follows the default for this platform ({state})",
+    "stateOn": "on",
+    "stateOff": "off",
+    "accessibilityNeeded": "Allow Accessibility access for Cognia to snap to controls.",
+    "resetDefaults": "Use defaults",
+    "saveFailed": "The setting couldn't be saved. Nothing was changed."
+  },
+  "fixture": {
+    "pass": "Fixture card: every exact pixel matches (card at {x}, {y} in the image).",
+    "fail": "Fixture card: {count} exact pixels differ. The capture was resampled, shifted or has the overlay in it; the log has the breakdown.",
+    "scaled": "Fixture card: captured at {scale}× instead of the display's own pixels.",
+    "clipped": "Fixture card: the selection cut the card ({sides}). Everything visible matches; capture the whole card to finish the check.",
+    "colorDrift": "Colored swatches drifted by up to {drift} (display color management, not judged).",
+    "side": {
+      "top": "top",
+      "right": "right",
+      "bottom": "bottom",
+      "left": "left"
+    }
   }
 }

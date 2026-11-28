@@ -188,9 +188,9 @@ const ChatCopilotInitializer = dynamic(
   () => import("./chat-copilot-initializer").then((m) => m.ChatCopilotInitializer),
   { ssr: false }
 )
-// The desktop region picker's main-window half: its command, and taking each
-// confirmed selection into the chat. Desktop-only because the picker freezes
-// and reads the native display.
+// The desktop region picker's main-window half: its command, taking each
+// confirmed selection into the chat, and saying why a session ended.
+// Desktop-only because the picker freezes and reads the native display.
 const RegionCaptureInitializer = dynamic(
   () => import("./region-capture-initializer").then((m) => m.RegionCaptureInitializer),
   { ssr: false }
@@ -256,6 +256,12 @@ export function DesktopOnlyInitializers() {
       {/* Consent must be reachable from chat/workflow calls before a desktop
           tools route is opened. This only subscribes to the gated broker. */}
       <ConsentOverlay />
+      {/* The region picker starts from the composer, the selection toolbar
+          and a global shortcut on any route, and the host sends its results
+          and end notices here alone. Its listener and command must be awake
+          in the main boot profile too, or a capture waits undelivered and
+          its end notice is lost until a desktop-tools route opens. */}
+      <RegionCaptureInitializer />
       {requested ? (
         <>
           <CodexUsageSchedulerInitializer />
@@ -279,7 +285,6 @@ export function DesktopOnlyInitializers() {
           <UsageDockInitializer />
           <IslandInitializer />
           <ChatCopilotInitializer />
-          <RegionCaptureInitializer />
           <SessionImportWatchInitializer />
           <BrowserDownloadsInitializer />
           <SitesInitializer />

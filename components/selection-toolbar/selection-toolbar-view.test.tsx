@@ -140,9 +140,16 @@ beforeEach(() => {
   regionCapabilitiesMock.mockResolvedValue({
     supported: false,
     platform: "linux",
+    platformSupported: false,
     screenRecording: "notRequired",
     accessibility: "notRequired",
     elementSnap: false,
+    rollout: {
+      enabled: false,
+      elementSnap: false,
+      defaults: { enabled: false, elementSnap: false },
+      preferences: {},
+    },
   })
   regionStartMock.mockResolvedValue("session-1")
 })
@@ -150,9 +157,16 @@ beforeEach(() => {
 const SUPPORTED_REGION_PICKER = {
   supported: true,
   platform: "macos",
+  platformSupported: true,
   screenRecording: "granted",
   accessibility: "granted",
   elementSnap: true,
+  rollout: {
+    enabled: true,
+    elementSnap: true,
+    defaults: { enabled: false, elementSnap: false },
+    preferences: { enabled: true, elementSnap: true },
+  },
 }
 
 describe("SelectionToolbarView", () => {
@@ -170,12 +184,38 @@ describe("SelectionToolbarView", () => {
 
     it("says where to look when the host refuses to start", async () => {
       regionCapabilitiesMock.mockResolvedValue(SUPPORTED_REGION_PICKER)
-      regionStartMock.mockRejectedValue({ code: "permissionRequired", permission: "screenRecording" })
+      regionStartMock.mockRejectedValue({
+        code: "permissionRequired",
+        permission: "screenRecording",
+      })
       render(<SelectionToolbarView />)
       await screen.findByRole("button", { name: "copy" })
       fireEvent.click(await screen.findByRole("button", { name: "more" }))
       fireEvent.click(await screen.findByRole("menuitem", { name: /captureRegion/ }))
       expect(await screen.findByText("errors.captureRegionPermission")).toBeInTheDocument()
+    })
+
+    it("disappears when the picker is switched off in Settings while the toolbar is up", async () => {
+      regionCapabilitiesMock.mockResolvedValue(SUPPORTED_REGION_PICKER)
+      render(<SelectionToolbarView />)
+      await screen.findByRole("button", { name: "copy" })
+      expect(await screen.findByRole("button", { name: "more" })).toBeInTheDocument()
+      await waitFor(() => expect(listeners.has("region-picker://capabilities")).toBe(true))
+      await act(async () => {
+        listeners.get("region-picker://capabilities")!({
+          payload: {
+            ...SUPPORTED_REGION_PICKER,
+            supported: false,
+            elementSnap: false,
+            rollout: {
+              ...SUPPORTED_REGION_PICKER.rollout,
+              enabled: false,
+              preferences: { enabled: false },
+            },
+          },
+        })
+      })
+      await waitFor(() => expect(screen.queryByRole("button", { name: "more" })).toBeNull())
     })
 
     it("never appears where the picker is dormant", async () => {

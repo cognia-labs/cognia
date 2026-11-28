@@ -860,6 +860,7 @@ pub fn run() {
             browser::remote_console::remote_desktop_open_app,
             capture::get_foreground_app,
             capture::region_picker::region_picker_capabilities,
+            capture::region_picker::region_picker_set_preferences,
             capture::region_picker::region_picker_start,
             capture::region_picker::region_picker_session,
             capture::region_picker::region_picker_frame,

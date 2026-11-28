@@ -60,6 +60,8 @@
     "tauri:debug:agent:stop": "node scripts/tauri/agent-debug.mjs stop",
     "tauri:debug:agent:test": "node --test scripts/tauri/agent-debug.test.mjs scripts/tauri/agent-debug-client.test.mjs && jest scripts/tauri/agent-debug.injected.test.ts --runInBand",
     "smoke:automation:macos": "node scripts/smoke/desktop-automation-macos.mjs",
+    "smoke:region-picker:fixture": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/smoke/region-picker-fixture.mjs",
+    "smoke:region-picker:fixture:test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test scripts/smoke/region-picker-fixture.test.mjs",
     "tauri:dev:bundled": "node scripts/dev/tauri.mjs dev",
     "tauri:dev:cached": "cross-env COGNIA_TURBOPACK_CACHE=1 node scripts/dev/tauri.mjs dev",
     "tauri:dev:full": "node scripts/dev/tauri.mjs dev -- --profile dev-full",

@@ -14,7 +14,13 @@
  * The result is taken from the host exactly once; a result that is already
  * gone (taken by a racing delivery, expired, revoked by the kill switch or an
  * account switch) is reported as such and nothing is staged.
+ *
+ * Each delivery logs how long it took from the stored result to the draft
+ * (plan §6 诊断, numbers only; the crop before it is the host's `confirm_ms`). In development builds the image is also
+ * read back for the hand-test fixture's calibration card (plan §7 A5).
  */
+
+import { loggers } from "@cognia/logging"
 
 import { useChatStore } from "@/stores/chat"
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
@@ -28,6 +34,11 @@ import {
 
 import { composerDestinationSession, resolveComposerDestination } from "./composer-destinations"
 import { desktopElementSelection } from "./desktop-element-selection"
+import {
+  checkFixtureCaptureBytes,
+  fixtureMismatchTotal,
+  type FixtureReport,
+} from "./region-capture-fixture-check"
 import { startNewSession } from "./start-session"
 
 export type RegionDeliveryOutcome =
@@ -59,6 +70,16 @@ export function startDesktopRegionCapture(): void {
 export interface RegionDeliveryDeps {
   /** Show the chat route, so the conversation's composer mounts. */
   navigateToChat: () => void
+  /** The clock for the confirm-to-draft figure; `Date.now` by default. */
+  now?: () => number
+  /**
+   * Development builds only: told what the hand-test fixture's calibration
+   * card says about the image (`pnpm smoke:region-picker:fixture`). Without
+   * it the image is never read back, which is the case in production builds
+   * (`RegionCaptureInitializer` passes it only outside them, and its test
+   * pins that). Not called for images without the card.
+   */
+  onFixtureReport?: (report: FixtureReport) => void
 }
 
 const EXTENSIONS: Record<string, string> = {
@@ -72,7 +93,9 @@ function pad(value: number): string {
 }
 
 /** `screen-region-2026-11-28-14-03-22.png`, in local time. */
-export function regionCaptureFileName(meta: Pick<RegionPickerResultMeta, "capturedAt" | "mime">): string {
+export function regionCaptureFileName(
+  meta: Pick<RegionPickerResultMeta, "capturedAt" | "mime">
+): string {
   const at = new Date(meta.capturedAt)
   const stamp = [
     at.getFullYear(),
@@ -100,6 +123,34 @@ function isGone(error: unknown): boolean {
   return asRegionPickError(error)?.code === "stale"
 }
 
+/** Read the image back for the fixture card, off the delivery's path. */
+function readFixtureCard(
+  bytes: ArrayBuffer,
+  mime: string,
+  onReport: (report: FixtureReport) => void
+): void {
+  void checkFixtureCaptureBytes(bytes, mime)
+    .then((report) => {
+      if (!report) return
+      loggers.chat.info("region picker: fixture card", {
+        verdict: report.verdict,
+        scale: report.scale,
+        cardX: report.cardX,
+        cardY: report.cardY,
+        mismatched: fixtureMismatchTotal(report),
+        ...report.mismatches,
+        colorDrift: report.colorDrift,
+        clipped: report.clippedSides.join(","),
+      })
+      onReport(report)
+    })
+    .catch((error: unknown) => {
+      loggers.chat.warn("region picker: the fixture card could not be read", {
+        error: error instanceof Error ? error.name : "unknown",
+      })
+    })
+}
+
 export async function deliverRegionPickResult(
   resultId: string,
   deps: RegionDeliveryDeps
@@ -110,9 +161,29 @@ export async function deliverRegionPickResult(
     meta = await getRegionPickerResult(resultId)
     bytes = await takeRegionPickerResult(resultId)
   } catch (error) {
-    if (isGone(error)) return { kind: "gone" }
+    if (isGone(error)) {
+      loggers.chat.info("region picker: result delivered", { outcome: "gone" })
+      return { kind: "gone" }
+    }
     throw error
   }
+  if (deps.onFixtureReport) readFixtureCard(bytes, meta.mime, deps.onFixtureReport)
+  const outcome = await stage(meta, bytes, deps)
+  const now = deps.now ?? Date.now
+  loggers.chat.info("region picker: result delivered", {
+    outcome: outcome.kind,
+    // `capturedAt` is when the host stored the confirmed crop (wall clock);
+    // the host's end line has the crop itself as `confirm_ms`.
+    confirmToDraftMs: Math.max(0, now() - meta.capturedAt),
+  })
+  return outcome
+}
+
+async function stage(
+  meta: RegionPickerResultMeta,
+  bytes: ArrayBuffer,
+  deps: RegionDeliveryDeps
+): Promise<RegionDeliveryOutcome> {
   const file = new File([bytes], regionCaptureFileName(meta), {
     type: meta.mime,
     lastModified: meta.capturedAt,

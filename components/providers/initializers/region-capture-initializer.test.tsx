@@ -32,6 +32,10 @@ const capabilitiesMock = jest.fn()
 const pendingMock = jest.fn()
 jest.mock("@/lib/tauri/region-picker", () => ({
   getRegionPickerCapabilities: () => capabilitiesMock(),
+  listenRegionPickerCapabilities: async (handler: (payload: unknown) => void) => {
+    listeners.set("capabilities", handler)
+    return () => listeners.delete("capabilities")
+  },
   pendingRegionPickerResults: () => pendingMock(),
   listenRegionPickerResult: async (handler: (payload: unknown) => void) => {
     listeners.set("result", handler)
@@ -51,14 +55,34 @@ import {
   getCommand,
 } from "@/lib/plugin/commands/registry"
 
-import { RegionCaptureInitializer } from "./region-capture-initializer"
+import {
+  FIXTURE_CHECKS,
+  REGION_PICKER_SETTINGS_HREF,
+  RegionCaptureInitializer,
+  reportFixture,
+} from "./region-capture-initializer"
 
 const supported = {
   supported: true,
   platform: "macos",
+  platformSupported: true,
   screenRecording: "granted",
   accessibility: "granted",
   elementSnap: true,
+  rollout: {
+    enabled: true,
+    elementSnap: true,
+    defaults: { enabled: false, elementSnap: false },
+    preferences: { enabled: true, elementSnap: true },
+  },
+}
+
+/** macOS before the switch is turned on: the platform default. */
+const switchedOff = {
+  ...supported,
+  supported: false,
+  elementSnap: false,
+  rollout: { ...supported.rollout, enabled: false, elementSnap: false, preferences: {} },
 }
 
 beforeEach(() => {
@@ -73,7 +97,11 @@ beforeEach(() => {
 
 async function mounted() {
   const utils = render(<RegionCaptureInitializer />)
-  await waitFor(() => expect(listeners.has("result") && listeners.has("ended")).toBe(true))
+  await waitFor(() =>
+    expect(listeners.has("result") && listeners.has("ended") && listeners.has("capabilities")).toBe(
+      true
+    )
+  )
   await act(async () => {})
   return utils
 }
@@ -89,8 +117,22 @@ describe("RegionCaptureInitializer", () => {
   })
 
   it("registers nothing where the picker is dormant", async () => {
-    capabilitiesMock.mockResolvedValue({ ...supported, supported: false, platform: "linux" })
+    capabilitiesMock.mockResolvedValue({
+      ...switchedOff,
+      platform: "linux",
+      platformSupported: false,
+    })
     await mounted()
+    expect(getCommand("chat.captureDesktopRegion")).toBeUndefined()
+  })
+
+  it("follows the Settings switch: registered when turned on, gone when turned off", async () => {
+    capabilitiesMock.mockResolvedValue(switchedOff)
+    await mounted()
+    expect(getCommand("chat.captureDesktopRegion")).toBeUndefined()
+    await act(async () => listeners.get("capabilities")!(supported))
+    expect(getCommand("chat.captureDesktopRegion")).toBeDefined()
+    await act(async () => listeners.get("capabilities")!(switchedOff))
     expect(getCommand("chat.captureDesktopRegion")).toBeUndefined()
   })
 
@@ -103,10 +145,45 @@ describe("RegionCaptureInitializer", () => {
   it("delivers each result and brings the window forward", async () => {
     await mounted()
     await act(async () => listeners.get("result")!({ resultId: "r1", source: "shortcut" }))
-    expect(deliverMock).toHaveBeenCalledWith("r1", expect.objectContaining({ navigateToChat: expect.any(Function) }))
+    expect(deliverMock).toHaveBeenCalledWith(
+      "r1",
+      expect.objectContaining({ navigateToChat: expect.any(Function) })
+    )
     expect(showMainWindowMock).toHaveBeenCalled()
     deliverMock.mock.calls[0]![1].navigateToChat()
     expect(pushMock).toHaveBeenCalledWith("/")
+  })
+
+  it("shows the hand-test fixture's verdict in development builds", async () => {
+    expect(FIXTURE_CHECKS).toBe(true)
+    await mounted()
+    await act(async () => listeners.get("result")!({ resultId: "r1", source: "shortcut" }))
+    const { onFixtureReport } = deliverMock.mock.calls[0]![1]
+    onFixtureReport({
+      verdict: "pass",
+      scale: 1,
+      cardX: 0,
+      cardY: 0,
+      mismatches: { border: 0, background: 0, barcode: 0, checker: 0, black: 0, gray: 0 },
+      colorDrift: null,
+      clippedSides: [],
+    })
+    expect(toast.success).toHaveBeenCalledWith("fixture.pass", undefined)
+  })
+
+  it("never reads captures back in production builds", () => {
+    const previous = process.env.NODE_ENV
+    Object.assign(process.env, { NODE_ENV: "production" })
+    try {
+      jest.isolateModules(() => {
+        const production = jest.requireActual<typeof import("./region-capture-initializer")>(
+          "./region-capture-initializer"
+        )
+        expect(production.FIXTURE_CHECKS).toBe(false)
+      })
+    } finally {
+      Object.assign(process.env, { NODE_ENV: previous })
+    }
   })
 
   it("catches up on results confirmed while it was not listening, once each", async () => {
@@ -171,6 +248,7 @@ describe("RegionCaptureInitializer", () => {
       ["displayChanged", "ended.displayChanged"],
       ["focusLost", "ended.focusLost"],
       ["timedOut", "ended.timedOut"],
+      ["disabled", "ended.disabled"],
     ])("explains a session closed by %s without raising the window", async (reason, key) => {
       await mounted()
       await ended(reason)
@@ -200,6 +278,24 @@ describe("RegionCaptureInitializer", () => {
       expect(toast.error).toHaveBeenCalledWith("ended.unsupported")
     })
 
+    it("leads a start refused by the switch to the switch", async () => {
+      await mounted()
+      await act(async () =>
+        listeners.get("ended")!({
+          sessionId: null,
+          source: "shortcut",
+          reason: "failed",
+          error: { code: "disabled" },
+        })
+      )
+      expect(toast.message).toHaveBeenCalledWith("ended.disabled", expect.anything())
+      expect(toast.error).not.toHaveBeenCalled()
+      ;(toast.message as jest.Mock).mock.calls[0]![1].action.onClick()
+      expect(showMainWindowMock).toHaveBeenCalled()
+      expect(pushMock).toHaveBeenCalledWith(REGION_PICKER_SETTINGS_HREF)
+      expect(REGION_PICKER_SETTINGS_HREF).toBe("/settings?section=desktop&focus=region-picker")
+    })
+
     it("treats a busy picker as information and a failed capture as an error", async () => {
       await mounted()
       await ended("failed", { code: "busy" })
@@ -207,5 +303,42 @@ describe("RegionCaptureInitializer", () => {
       await ended("failed", { code: "captureFailed", message: "the overlay did not load" })
       expect(toast.error).toHaveBeenCalledWith("ended.captureFailed")
     })
+  })
+})
+
+describe("reportFixture", () => {
+  const t = (key: string, values?: Record<string, string | number>) =>
+    values ? `${key}:${JSON.stringify(values)}` : key
+  const exact = { border: 0, background: 0, barcode: 0, checker: 0, black: 0, gray: 0 }
+  const base = { scale: 1, cardX: 4, cardY: 6, mismatches: exact, colorDrift: 12, clippedSides: [] }
+
+  beforeEach(() => jest.clearAllMocks())
+
+  it("passes with the card's place, and the swatch drift as a note", () => {
+    reportFixture({ ...base, verdict: "pass" }, t)
+    expect(toast.success).toHaveBeenCalledWith('fixture.pass:{"x":4,"y":6}', {
+      description: 'fixture.colorDrift:{"drift":12}',
+    })
+  })
+
+  it("counts the differing pixels of a failed card", () => {
+    reportFixture(
+      { ...base, verdict: "fail", mismatches: { ...exact, checker: 40, background: 2 } },
+      t
+    )
+    expect(toast.error).toHaveBeenCalledWith('fixture.fail:{"count":42}', expect.anything())
+  })
+
+  it("names the scale of a scaled capture and the cut sides of a clipped one", () => {
+    reportFixture({ ...base, verdict: "scaled", scale: 0.5, mismatches: null, colorDrift: null }, t)
+    expect(toast.error).toHaveBeenCalledWith('fixture.scaled:{"scale":0.5}')
+    reportFixture(
+      { ...base, verdict: "clipped", clippedSides: ["right", "bottom"], colorDrift: null },
+      t
+    )
+    expect(toast.warning).toHaveBeenCalledWith(
+      'fixture.clipped:{"sides":"fixture.side.right, fixture.side.bottom"}',
+      undefined
+    )
   })
 })

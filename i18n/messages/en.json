@@ -42720,9 +42720,11 @@
       "accountChanged": "The screen selection closed because the account changed.",
       "busy": "A screen selection is already open.",
       "captureFailed": "The screen couldn't be captured.",
+      "disabled": "Screen region capture is turned off in Settings.",
       "displayChanged": "The screen selection closed because the displays changed.",
       "focusLost": "The screen selection closed because another window took focus.",
       "killSwitch": "The screen selection closed because automation was stopped.",
+      "openAppSettings": "Open Settings",
       "openSettings": "Open System Settings",
       "screenRecording": "Cognia needs Screen Recording permission to capture the screen.",
       "timedOut": "The screen selection closed after staying open too long.",
@@ -42739,6 +42741,19 @@
       "targetChanged": "The control moved or changed. Select it again.",
       "tooLarge": "The selection is too large to attach. Select a smaller area."
     },
+    "fixture": {
+      "clipped": "Fixture card: the selection cut the card ({sides}). Everything visible matches; capture the whole card to finish the check.",
+      "colorDrift": "Colored swatches drifted by up to {drift} (display color management, not judged).",
+      "fail": "Fixture card: {count} exact pixels differ. The capture was resampled, shifted or has the overlay in it; the log has the breakdown.",
+      "pass": "Fixture card: every exact pixel matches (card at {x}, {y} in the image).",
+      "scaled": "Fixture card: captured at {scale}× instead of the display's own pixels.",
+      "side": {
+        "bottom": "bottom",
+        "left": "left",
+        "right": "right",
+        "top": "top"
+      }
+    },
     "hint": {
       "elementSnapOff": "Allow Accessibility access for Cognia to snap to individual controls",
       "escape": "Press Esc to cancel",
@@ -42747,6 +42762,20 @@
       "wholeDisplay": "Click to select the whole screen, or drag to select an area"
     },
     "overlayLabel": "Select a region of the screen",
+    "settings": {
+      "accessibilityNeeded": "Allow Accessibility access for Cognia to snap to controls.",
+      "defaultOffNote": "Off by default on {platform} until it has been tested on real hardware.",
+      "description": "Freeze the screen, then snap to a window or control or drag an area, and add it to a chat as an image or a control reference.",
+      "elementSnap": "Snap to individual controls",
+      "elementSnapHint": "When this is off, you can still snap to windows and drag an area.",
+      "enabled": "Turn on screen region capture",
+      "followsDefault": "Follows the default for this platform ({state})",
+      "resetDefaults": "Use defaults",
+      "saveFailed": "The setting couldn't be saved. Nothing was changed.",
+      "stateOff": "off",
+      "stateOn": "on",
+      "title": "Screen region capture"
+    },
     "size": "{width} × {height}",
     "toolbar": {
       "addElementReference": "Add as control reference",

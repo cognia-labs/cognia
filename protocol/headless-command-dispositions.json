@@ -1118,11 +1118,13 @@
         "region_picker_release",
         "region_picker_result",
         "region_picker_session",
+        "region_picker_set_preferences",
         "region_picker_start",
         "region_picker_take_result"
       ],
       "commandReasons": {
         "region_picker_capabilities": "Reports whether THIS desktop can freeze its own displays and read its own windows' accessibility tree, and whether its OS granted screen recording. A remote caller's answer would describe the wrong machine.",
+        "region_picker_set_preferences": "Turns THIS desktop's region picker and its control snapping on or off; the switches are stored on this machine and gate its own overlay and accessibility reads. A remote caller would be switching another person's desktop.",
         "region_picker_start": "Freezes the display under this machine's pointer and covers it with an overlay window for the person sitting at it. There is no pointer, display or person on the caller's side.",
         "region_picker_session": "The overlay window's read of its own session; answers only the `region-picker` webview label.",
         "region_picker_frame": "Returns the frozen screen image to the overlay window that draws it, and only to that webview label. Handing a screen image of this machine to a remote caller is exactly what the picker must never do.",

@@ -4457,6 +4457,9 @@
     "region_picker_session": {
       "to": "desktop.region_picker.session.get"
     },
+    "region_picker_set_preferences": {
+      "to": "desktop.region_picker.preferences.set"
+    },
     "region_picker_start": {
       "to": "desktop.region_picker.start"
     },

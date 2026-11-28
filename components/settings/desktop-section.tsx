@@ -28,6 +28,7 @@ import { TraySection } from "./tray-section"
 import { UsageDockCard } from "./usage-dock/usage-dock-card"
 import { TrayPanelSettings } from "./tray-panel/tray-panel-settings"
 import { SelectionToolbarSettings } from "./selection-toolbar-settings"
+import { RegionPickerSwitches } from "./region-picker-switches"
 import { BrowserLocalSettings } from "./browser/browser-local-settings"
 
 /**
@@ -345,6 +346,8 @@ export function DesktopSection() {
       </section>
 
       <SelectionToolbarSettings />
+
+      <RegionPickerSwitches />
 
       <section className="space-y-3 rounded-md border p-4">
         <div className="flex items-start justify-between gap-4">

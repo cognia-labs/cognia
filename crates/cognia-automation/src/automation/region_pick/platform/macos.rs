@@ -38,7 +38,7 @@ use super::super::reference::{
     DesktopElementReference, ReferenceApp, ReferenceIdentity, ReferenceWindow,
     trim_reference_value,
 };
-use super::super::{PermissionState, PickCapabilities, PickError, PickPermission, frozen_png};
+use super::super::{PermissionState, PlatformCapabilities, PickError, PickPermission, frozen_png};
 use crate::automation::platform::ax::locator::{
     locator_for_element_in_window, resolve_locator, window_locator,
 };
@@ -62,9 +62,9 @@ const WINDOW_MATCH_TOLERANCE: f64 = 2.0;
 const MIN_WINDOW_SIDE: i32 = 8;
 const SECURE_TEXT_FIELD: &str = "AXSecureTextField";
 
-pub fn capabilities() -> PickCapabilities {
+pub fn capabilities() -> PlatformCapabilities {
     let accessibility = raw::is_trusted();
-    PickCapabilities {
+    PlatformCapabilities {
         supported: true,
         platform: "macos".into(),
         screen_recording: if screen_capture_permitted() {

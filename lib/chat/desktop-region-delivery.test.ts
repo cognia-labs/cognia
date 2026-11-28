@@ -33,6 +33,14 @@ jest.mock("@/stores/chat/composer-intent-store", () => ({
   useComposerIntentStore: { getState: () => ({ stage: stageIntent }) },
 }))
 
+const checkBytesMock = jest.fn()
+jest.mock("./region-capture-fixture-check", () => ({
+  ...jest.requireActual("./region-capture-fixture-check"),
+  checkFixtureCaptureBytes: (...args: unknown[]) => checkBytesMock(...args),
+}))
+
+import { loggers } from "@cognia/logging"
+
 import type { RegionPickerResultMeta } from "@/lib/tauri/region-picker"
 
 import {
@@ -71,9 +79,13 @@ function meta(overrides: Partial<RegionPickerResultMeta> = {}): RegionPickerResu
 }
 
 const navigateToChat = jest.fn()
+let info: jest.SpyInstance
+let warn: jest.SpyInstance
 
 beforeEach(() => {
   jest.clearAllMocks()
+  info = jest.spyOn(loggers.chat, "info").mockImplementation(() => undefined)
+  warn = jest.spyOn(loggers.chat, "warn").mockImplementation(() => undefined)
   activeSessionId = null
   getResultMock.mockResolvedValue(meta())
   takeResultMock.mockResolvedValue(new Uint8Array([1, 2, 3]).buffer)
@@ -179,6 +191,90 @@ describe("deliverRegionPickResult", () => {
   it("rethrows anything else", async () => {
     getResultMock.mockRejectedValue(new Error("ipc down"))
     await expect(deliverRegionPickResult("r1", { navigateToChat })).rejects.toThrow("ipc down")
+  })
+
+  it("logs how long the result took to reach the draft, in numbers only", async () => {
+    const capturedAt = meta().capturedAt
+    resolveMock.mockReturnValue({ acceptFiles: jest.fn(async (files: File[]) => files) })
+    sessionOfMock.mockReturnValue("chat-1")
+    await deliverRegionPickResult("r1", { navigateToChat, now: () => capturedAt + 85 })
+    expect(info).toHaveBeenCalledWith("region picker: result delivered", {
+      outcome: "staged",
+      confirmToDraftMs: 85,
+    })
+
+    info.mockClear()
+    activeSessionId = "chat-2"
+    resolveMock.mockReturnValue(undefined)
+    // A host clock ahead of this one does not log a negative figure.
+    await deliverRegionPickResult("r1", { navigateToChat, now: () => capturedAt - 40 })
+    expect(info).toHaveBeenCalledWith("region picker: result delivered", {
+      outcome: "queued",
+      confirmToDraftMs: 0,
+    })
+
+    info.mockClear()
+    takeResultMock.mockRejectedValue({ code: "stale" })
+    await deliverRegionPickResult("r1", { navigateToChat })
+    expect(info).toHaveBeenCalledWith("region picker: result delivered", { outcome: "gone" })
+  })
+
+  it("does not read the image back unless asked to (production builds)", async () => {
+    activeSessionId = "chat-2"
+    await deliverRegionPickResult("r1", { navigateToChat })
+    expect(checkBytesMock).not.toHaveBeenCalled()
+  })
+
+  it("reads the hand-test fixture's card back and reports it, beside the delivery", async () => {
+    const report = {
+      verdict: "fail",
+      scale: 1,
+      cardX: 3,
+      cardY: 4,
+      mismatches: { border: 0, background: 12, barcode: 0, checker: 7, black: 0, gray: 0 },
+      colorDrift: 9,
+      clippedSides: ["right"],
+    }
+    checkBytesMock.mockResolvedValue(report)
+    activeSessionId = "chat-2"
+    const onFixtureReport = jest.fn()
+    await deliverRegionPickResult("r1", { navigateToChat, onFixtureReport })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(checkBytesMock).toHaveBeenCalledWith(expect.any(ArrayBuffer), "image/png")
+    expect(onFixtureReport).toHaveBeenCalledWith(report)
+    expect(info).toHaveBeenCalledWith("region picker: fixture card", {
+      verdict: "fail",
+      scale: 1,
+      cardX: 3,
+      cardY: 4,
+      mismatched: 19,
+      border: 0,
+      background: 12,
+      barcode: 0,
+      checker: 7,
+      black: 0,
+      gray: 0,
+      colorDrift: 9,
+      clipped: "right",
+    })
+    // The image still reached the draft.
+    expect(stageIntent).toHaveBeenCalledTimes(1)
+  })
+
+  it("stays quiet for ordinary captures and when the read-back fails", async () => {
+    const onFixtureReport = jest.fn()
+    activeSessionId = "chat-2"
+    checkBytesMock.mockResolvedValue(null)
+    await deliverRegionPickResult("r1", { navigateToChat, onFixtureReport })
+    checkBytesMock.mockRejectedValue(new TypeError("no decoder"))
+    await expect(
+      deliverRegionPickResult("r1", { navigateToChat, onFixtureReport })
+    ).resolves.toMatchObject({ kind: "queued" })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(onFixtureReport).not.toHaveBeenCalled()
+    expect(warn).toHaveBeenCalledWith("region picker: the fixture card could not be read", {
+      error: "TypeError",
+    })
   })
 })
 

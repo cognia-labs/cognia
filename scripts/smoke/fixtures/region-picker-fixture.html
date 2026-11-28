@@ -1,0 +1,582 @@
+<!doctype html>
+<!--
+  Region picker hand-test fixture (region picker plan §7 A2/A3/A5/A8, §8 P0).
+
+  Generated into .cache/region-picker-fixture/ by
+  `pnpm smoke:region-picker:fixture`, which replaces the FIXTURE_CARD
+  placeholder below with the calibration card from
+  lib/chat/region-capture-fixture-check.ts. Do not open this template directly.
+
+  - A3: a counter target that records every press, release and click it
+    receives during an armed run. Under the picker's overlay it must receive
+    none.
+  - A5: the calibration card, drawn one card pixel per screen pixel. A
+    development build of Cognia reads a capture of it back and says whether
+    it came back exactly.
+  - A8: a control that can be moved, renamed, destroyed and rebuilt, a text
+    field, a password field, and a second window of the same process.
+  - A2: display facts, a running clock and a moving bar, so a frozen frame is
+    easy to tell from a live one.
+-->
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Region picker fixture</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font:
+          14px/1.45 -apple-system,
+          "Segoe UI",
+          system-ui,
+          sans-serif;
+        color: #1a1a1a;
+        background: #f3f4f6;
+      }
+      body {
+        margin: 0;
+        padding: 16px 20px 40px;
+      }
+      h1 {
+        font-size: 18px;
+        margin: 0 0 4px;
+      }
+      h2 {
+        font-size: 15px;
+        margin: 0 0 8px;
+      }
+      p {
+        margin: 4px 0;
+      }
+      .muted {
+        color: #555;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: minmax(360px, 1fr) minmax(360px, 1fr);
+        gap: 16px;
+      }
+      section {
+        background: #fff;
+        border: 1px solid #d0d4da;
+        border-radius: 8px;
+        padding: 12px 14px;
+      }
+      code,
+      .mono {
+        font-family: ui-monospace, "SF Mono", Consolas, monospace;
+        font-size: 12px;
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+        font-size: 12px;
+      }
+      th,
+      td {
+        border-bottom: 1px solid #e5e7eb;
+        padding: 3px 6px;
+        text-align: left;
+        vertical-align: top;
+      }
+      button,
+      select,
+      input {
+        font: inherit;
+      }
+      .row {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        flex-wrap: wrap;
+        margin: 6px 0;
+      }
+      .pass {
+        color: #0a7d2c;
+        font-weight: 600;
+      }
+      .fail {
+        color: #b42318;
+        font-weight: 600;
+      }
+      .armed {
+        outline: 3px solid #f59e0b;
+      }
+      #clock {
+        font:
+          600 28px ui-monospace,
+          "SF Mono",
+          Consolas,
+          monospace;
+      }
+      #sweep {
+        position: relative;
+        height: 10px;
+        background: #e5e7eb;
+        border-radius: 5px;
+        overflow: hidden;
+      }
+      #sweep-bar {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 60px;
+        height: 10px;
+        background: #2563eb;
+      }
+      #card-host {
+        position: relative;
+        display: inline-block;
+        padding: 12px;
+        background: #fff;
+      }
+      #card {
+        display: block;
+        image-rendering: pixelated;
+      }
+      #target {
+        user-select: none;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        height: 150px;
+        border-radius: 10px;
+        background: #fde68a;
+        border: 2px solid #b45309;
+        font-size: 18px;
+        font-weight: 600;
+        color: #78350f;
+      }
+      #a8-stage {
+        position: relative;
+        height: 170px;
+        border: 1px dashed #9ca3af;
+        border-radius: 6px;
+      }
+      #a8-stage button.a8-target {
+        position: absolute;
+        padding: 8px 14px;
+      }
+      #second-banner {
+        display: none;
+        background: #e0e7ff;
+        padding: 6px 10px;
+        border-radius: 6px;
+        margin-bottom: 8px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="second-banner">
+      第二个窗口（同一浏览器进程）：用来测 A8「同一 PID 的两个相似窗口」。
+    </div>
+    <h1>Region picker fixture</h1>
+    <p class="muted">
+      清单在终端里（<code>pnpm smoke:region-picker:fixture</code> 的输出）。P0 计时用
+      <code>pnpm smoke:region-picker:fixture --report</code> 从桌面日志读出。
+    </p>
+
+    <div class="grid">
+      <section id="a2">
+        <h2>A2 冻结与显示器</h2>
+        <div id="clock">--:--:--.---</div>
+        <div id="sweep"><div id="sweep-bar"></div></div>
+        <p class="mono" id="display-facts"></p>
+        <p class="muted">
+          冻结后，遮罩里的时钟和蓝条应当静止；对比时钟读数可以看出冻结的时刻。把本窗口拖到负坐标副屏或
+          Retina 屏上再测一次。
+        </p>
+      </section>
+
+      <section id="a5">
+        <h2>A5 校准卡</h2>
+        <div id="card-host"><canvas id="card"></canvas></div>
+        <p class="mono" id="card-facts"></p>
+        <p class="muted">
+          框住整张卡片（可以吸附到它，也可以自由框出带边距的矩形），点「添加图片」。开发版 Cognia
+          会自动读回并提示结果：通过、像素不一致、比例不对，或选区切到了卡片。
+        </p>
+      </section>
+
+      <section id="a3">
+        <h2>A3 输入隔离</h2>
+        <div id="target" role="button" aria-label="Counter target">计数目标 · Counter target</div>
+        <table id="live-counts">
+          <tbody></tbody>
+        </table>
+        <div class="row">
+          <label
+            >场景
+            <select id="scenario">
+              <option value="click">点击（遮罩上单击目标上方）</option>
+              <option value="drag">拖动（在目标上方拖出选区）</option>
+              <option value="cross-display-release">跨屏抬起（按下后拖到另一块屏再松开）</option>
+              <option value="cancel-while-holding">
+                按住鼠标时取消（按住不放，按 Esc，再松开）
+              </option>
+              <option value="right-click">右键</option>
+              <option value="wheel">滚轮</option>
+              <option value="other">其他</option>
+            </select>
+          </label>
+          <button id="arm" type="button">开始一轮（A）</button>
+          <button id="finish" type="button" disabled>结束本轮（Enter）</button>
+        </div>
+        <p class="muted" id="run-state">
+          未开始。开始一轮后打开框选（快捷键、滑词工具栏或聊天附件菜单），在计数目标上方完成该场景，结束会话；之后用
+          ⌘Tab / Alt+Tab 回到本窗口（不要点计数目标），按 Enter 结束本轮。
+        </p>
+        <table id="runs">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>场景</th>
+              <th>结果</th>
+              <th>按下 / 抬起 / 点击</th>
+              <th>其他</th>
+              <th>失焦</th>
+              <th>时长</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+        <div class="row">
+          <button id="copy-runs" type="button">复制结果 JSON</button>
+          <button id="clear-runs" type="button">清空结果</button>
+          <span id="copy-state" class="muted"></span>
+        </div>
+      </section>
+
+      <section id="a8">
+        <h2>A8 控件引用</h2>
+        <div id="a8-stage"></div>
+        <div class="row">
+          <button id="a8-move" type="button">移动</button>
+          <button id="a8-rename" type="button">改名</button>
+          <button id="a8-destroy" type="button">销毁</button>
+          <button id="a8-rebuild" type="button">重建（新控件，同名同位置）</button>
+          <button id="a8-second" type="button">打开第二个窗口</button>
+        </div>
+        <div class="row">
+          <label>文本框 <input id="a8-text" value="fixture value 42" /></label>
+          <label>密码框 <input id="a8-password" type="password" value="not-for-the-model" /></label>
+        </div>
+        <p class="mono" id="a8-facts"></p>
+        <p class="muted">
+          把「A8
+          目标」作为控件引用加入草稿，让智能体读取界面状态或点击它：点击次数会增加。然后分别移动、改名、销毁、重建它，或在第二个窗口里重选，再让智能体读取，应报告引用失效（changed
+          / notFound）。密码框的值不应出现在引用说明里。
+        </p>
+      </section>
+    </div>
+
+    <script id="fixture-card" type="application/json">
+      /*FIXTURE_CARD*/
+    </script>
+    <script>
+      "use strict"
+      const $ = (id) => document.getElementById(id)
+      const pad = (value, size = 2) => String(value).padStart(size, "0")
+      const STORAGE_KEY = "cognia.regionPickerFixture.runs"
+      const second = location.hash === "#second"
+      if (second) $("second-banner").style.display = "block"
+
+      // ---- A2: clock, sweep and display facts -------------------------------
+      function tick() {
+        const now = new Date()
+        $("clock").textContent =
+          `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}.${pad(now.getMilliseconds(), 3)}`
+        const track = $("sweep").clientWidth - 60
+        $("sweep-bar").style.transform =
+          `translateX(${(performance.now() / 4) % Math.max(1, track)}px)`
+        requestAnimationFrame(tick)
+      }
+      requestAnimationFrame(tick)
+
+      function displayFacts() {
+        $("display-facts").textContent =
+          `devicePixelRatio=${devicePixelRatio} screen=${screen.width}×${screen.height} ` +
+          `window=(${screenX}, ${screenY}) ${outerWidth}×${outerHeight}`
+      }
+      setInterval(displayFacts, 500)
+      displayFacts()
+
+      // ---- A5: the calibration card, one card pixel per screen pixel --------
+      const cardSpec = JSON.parse($("fixture-card").textContent)
+      const canvas = $("card")
+      canvas.width = cardSpec.width
+      canvas.height = cardSpec.height
+      {
+        const bytes = Uint8ClampedArray.from(atob(cardSpec.rgba), (char) => char.charCodeAt(0))
+        // putImageData writes the pixels as they are: no smoothing, no transform.
+        canvas
+          .getContext("2d")
+          .putImageData(new ImageData(bytes, cardSpec.width, cardSpec.height), 0, 0)
+      }
+
+      function placeCard() {
+        const ratio = devicePixelRatio
+        canvas.style.width = `${cardSpec.width / ratio}px`
+        canvas.style.height = `${cardSpec.height / ratio}px`
+        // Snap the card's corner onto a device pixel, or the compositor
+        // resamples it.
+        canvas.style.transform = ""
+        const rect = canvas.getBoundingClientRect()
+        const dx = Math.round(rect.left * ratio) - rect.left * ratio
+        const dy = Math.round(rect.top * ratio) - rect.top * ratio
+        canvas.style.transform = `translate(${dx / ratio}px, ${dy / ratio}px)`
+        const placed = canvas.getBoundingClientRect()
+        const aligned =
+          Math.abs(placed.left * ratio - Math.round(placed.left * ratio)) < 0.01 &&
+          Math.abs(placed.top * ratio - Math.round(placed.top * ratio)) < 0.01 &&
+          Math.abs(placed.width * ratio - cardSpec.width) < 0.01
+        $("card-facts").textContent =
+          `card=${cardSpec.width}×${cardSpec.height} device px · css=${(cardSpec.width / ratio).toFixed(3)}×` +
+          `${(cardSpec.height / ratio).toFixed(3)} · ${aligned ? "aligned to device pixels" : "NOT aligned: zoom to 100% or move the window"}`
+      }
+      let ratioQuery
+      function watchRatio() {
+        ratioQuery?.removeEventListener("change", onRatioChange)
+        ratioQuery = matchMedia(`(resolution: ${devicePixelRatio}dppx)`)
+        ratioQuery.addEventListener("change", onRatioChange)
+      }
+      function onRatioChange() {
+        placeCard()
+        watchRatio()
+      }
+      watchRatio()
+      addEventListener("resize", placeCard)
+      addEventListener("scroll", placeCard, { passive: true })
+      placeCard()
+
+      // ---- A3: the counter target and armed runs ----------------------------
+      const COUNTED = [
+        "pointerdown",
+        "pointerup",
+        "mousedown",
+        "mouseup",
+        "click",
+        "dblclick",
+        "auxclick",
+        "contextmenu",
+        "wheel",
+      ]
+      const PRESS = new Set(["pointerdown", "mousedown"])
+      const RELEASE = new Set(["pointerup", "mouseup"])
+      const CLICK = new Set(["click", "dblclick", "auxclick", "contextmenu"])
+      const live = Object.fromEntries([...COUNTED, "pointermove"].map((type) => [type, 0]))
+      let run = null
+      const runs = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]")
+
+      function renderLive() {
+        $("live-counts").tBodies[0].innerHTML = Object.entries(live)
+          .map(
+            ([type, count]) =>
+              `<tr><td class="mono">${type}</td><td class="mono">${count}</td></tr>`
+          )
+          .join("")
+      }
+      const target = $("target")
+      for (const type of [...COUNTED, "pointermove"]) {
+        target.addEventListener(
+          type,
+          (event) => {
+            live[type] += 1
+            if (run) {
+              run.events.push({
+                type,
+                at: Math.round(performance.now() - run.startedAt),
+                button: "button" in event ? event.button : null,
+                pageFocused: document.hasFocus(),
+              })
+            }
+            renderLive()
+          },
+          { passive: type !== "contextmenu" }
+        )
+      }
+      // The target is not a real button, so keys cannot "click" it.
+      target.addEventListener("contextmenu", (event) => event.preventDefault())
+
+      addEventListener("blur", () =>
+        run?.focus.push({ kind: "blur", at: Math.round(performance.now() - run.startedAt) })
+      )
+      addEventListener("focus", () =>
+        run?.focus.push({ kind: "focus", at: Math.round(performance.now() - run.startedAt) })
+      )
+
+      function arm() {
+        if (run) return
+        for (const type of Object.keys(live)) live[type] = 0
+        run = {
+          scenario: $("scenario").value,
+          window: second ? "second" : "first",
+          startedAt: performance.now(),
+          startedAtIso: new Date().toISOString(),
+          devicePixelRatio,
+          screen: { x: screenX, y: screenY },
+          events: [],
+          focus: [],
+        }
+        target.classList.add("armed")
+        $("arm").disabled = true
+        $("finish").disabled = false
+        $("run-state").textContent =
+          `第 ${runs.length + 1} 轮进行中（${$("scenario").selectedOptions[0].text}）。做完后回到本窗口按 Enter。`
+        renderLive()
+      }
+
+      function finish() {
+        if (!run) return
+        const count = (types) => run.events.filter((event) => types.has(event.type)).length
+        const press = count(PRESS)
+        const release = count(RELEASE)
+        const click = count(CLICK)
+        const wheel = run.events.filter((event) => event.type === "wheel").length
+        const moves = run.events.filter((event) => event.type === "pointermove").length
+        const blurs = run.focus.filter((entry) => entry.kind === "blur").length
+        runs.push({
+          index: runs.length + 1,
+          scenario: run.scenario,
+          window: run.window,
+          startedAt: run.startedAtIso,
+          durationMs: Math.round(performance.now() - run.startedAt),
+          devicePixelRatio: run.devicePixelRatio,
+          screen: run.screen,
+          press,
+          release,
+          click,
+          wheel,
+          pointerMoves: moves,
+          blurs,
+          // Every press, release, click or wheel the target received.
+          leaked: run.events.filter((event) => event.type !== "pointermove"),
+          focus: run.focus,
+          verdict: press + release + click + wheel === 0 ? "pass" : "fail",
+        })
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(runs))
+        run = null
+        target.classList.remove("armed")
+        $("arm").disabled = false
+        $("finish").disabled = true
+        $("run-state").textContent = "本轮已记录。可以选下一个场景再开始。"
+        renderRuns()
+      }
+
+      function renderRuns() {
+        $("runs").tBodies[0].innerHTML = runs
+          .map(
+            (entry) => `<tr>
+            <td>${entry.index}</td>
+            <td>${entry.scenario}${entry.window === "second" ? "（第二窗口）" : ""}</td>
+            <td class="${entry.verdict}">${entry.verdict === "pass" ? "通过" : "失败"}</td>
+            <td class="mono">${entry.press} / ${entry.release} / ${entry.click}</td>
+            <td class="mono">wheel=${entry.wheel} moves=${entry.pointerMoves}</td>
+            <td class="mono">${entry.blurs > 0 ? "是" : "否"}</td>
+            <td class="mono">${(entry.durationMs / 1000).toFixed(1)}s</td>
+          </tr>`
+          )
+          .join("")
+      }
+
+      $("arm").addEventListener("click", arm)
+      $("finish").addEventListener("click", finish)
+      addEventListener("keydown", (event) => {
+        if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement)
+          return
+        if (event.key === "a" || event.key === "A") {
+          event.preventDefault()
+          arm()
+        } else if (event.key === "Enter") {
+          event.preventDefault()
+          finish()
+        }
+      })
+      $("copy-runs").addEventListener("click", async () => {
+        const text = JSON.stringify(
+          { fixture: "region-picker", userAgent: navigator.userAgent, runs },
+          null,
+          2
+        )
+        try {
+          await navigator.clipboard.writeText(text)
+          $("copy-state").textContent = `已复制 ${runs.length} 轮`
+        } catch {
+          $("copy-state").textContent = "无法写剪贴板，结果已打印到控制台"
+          console.log(text)
+        }
+      })
+      $("clear-runs").addEventListener("click", () => {
+        runs.length = 0
+        localStorage.removeItem(STORAGE_KEY)
+        renderRuns()
+      })
+      renderLive()
+      renderRuns()
+
+      // ---- A8: a control to move, rename, destroy and rebuild ---------------
+      const SPOTS = [
+        [16, 16],
+        [220, 24],
+        [60, 110],
+        [300, 100],
+      ]
+      const a8 = { spot: 0, renamed: false, clicks: 0, generation: 0, element: null }
+      function a8Facts() {
+        $("a8-facts").textContent = a8.element
+          ? `A8 目标 第 ${a8.generation} 代 · 位置 ${a8.spot + 1} · ${a8.renamed ? "已改名" : "原名"} · 被点击 ${a8.clicks} 次`
+          : `A8 目标已销毁（第 ${a8.generation} 代）· 被点击 ${a8.clicks} 次`
+      }
+      function place() {
+        const [left, top] = SPOTS[a8.spot]
+        a8.element.style.left = `${left}px`
+        a8.element.style.top = `${top}px`
+        a8.element.textContent = a8.renamed ? "A8 target (renamed)" : "A8 target"
+      }
+      function build() {
+        a8.generation += 1
+        const element = document.createElement("button")
+        element.type = "button"
+        element.className = "a8-target"
+        element.addEventListener("click", () => {
+          a8.clicks += 1
+          a8Facts()
+        })
+        a8.element = element
+        place()
+        $("a8-stage").append(element)
+        a8Facts()
+      }
+      $("a8-move").addEventListener("click", () => {
+        if (!a8.element) return
+        a8.spot = (a8.spot + 1) % SPOTS.length
+        place()
+        a8Facts()
+      })
+      $("a8-rename").addEventListener("click", () => {
+        if (!a8.element) return
+        a8.renamed = !a8.renamed
+        place()
+        a8Facts()
+      })
+      $("a8-destroy").addEventListener("click", () => {
+        a8.element?.remove()
+        a8.element = null
+        a8Facts()
+      })
+      $("a8-rebuild").addEventListener("click", () => {
+        a8.element?.remove()
+        build()
+      })
+      $("a8-second").addEventListener("click", () => {
+        window.open(
+          `${location.href.split("#")[0]}#second`,
+          "_blank",
+          "popup,width=1100,height=860"
+        )
+      })
+      build()
+    </script>
+  </body>
+</html>

@@ -8,11 +8,13 @@ import { DesktopOnlyInitializers } from "./desktop-only-initializers"
 jest.mock("next/dynamic", () => (loader: () => unknown) => {
   const consent = String(loader).includes("consent-overlay")
   const lsp = String(loader).includes("editor-lsp-runtime-initializer")
+  const regionCapture = String(loader).includes("region-capture-initializer")
   const Stub = () => (
     <span
       data-testid="desktop-child"
       data-consent-overlay={consent || undefined}
       data-lsp={lsp || undefined}
+      data-region-capture={regionCapture || undefined}
     />
   )
   Stub.displayName = "MockDesktopChild"
@@ -104,7 +106,22 @@ describe("DesktopOnlyInitializers", () => {
     await act(async () => {
       container = render(<DesktopOnlyInitializers />).container
     })
-    expect(container.querySelectorAll('[data-testid="desktop-child"]')).toHaveLength(3)
+    // Tray panel, glance publisher, consent overlay and the region picker.
+    expect(container.querySelectorAll('[data-testid="desktop-child"]')).toHaveLength(4)
+  })
+
+  it("takes region picker results and end notices before any desktop-tools route", async () => {
+    isTauriMock.mockReturnValue(true)
+    mockDesktopRequested = false
+    let container!: HTMLElement
+    await act(async () => {
+      container = render(<DesktopOnlyInitializers />).container
+    })
+    expect(container.querySelectorAll('[data-region-capture="true"]')).toHaveLength(1)
+    mockDesktopRequested = true
+    const { container: full } = render(<DesktopOnlyInitializers />)
+    // Mounted once, not again inside the desktop-tools bundle.
+    expect(full.querySelectorAll('[data-region-capture="true"]')).toHaveLength(1)
   })
 
   it("can receive consent before any desktop-tools route has been opened", async () => {

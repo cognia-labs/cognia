@@ -967,6 +967,7 @@ commands.allow = [
   "region_picker_release",
   "region_picker_result",
   "region_picker_session",
+  "region_picker_set_preferences",
   "region_picker_start",
   "region_picker_take_result",
   "remote_console_close",

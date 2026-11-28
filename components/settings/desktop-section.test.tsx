@@ -119,6 +119,10 @@ jest.mock("./browser/browser-local-settings", () => ({
 jest.mock("./selection-toolbar-settings", () => ({
   SelectionToolbarSettings: () => <div data-testid="selection-toolbar-settings" />,
 }))
+// Separately tested (region-picker-switches.test.tsx); only its mount is asserted here.
+jest.mock("./region-picker-switches", () => ({
+  RegionPickerSwitches: () => <div data-testid="region-picker-switches" />,
+}))
 
 // Host mode has its own suites (`hooks/platform/use-hosting-state.test.ts`,
 // `lib/tauri/host-mode.test.ts`); here only the block's behaviour is pinned,
@@ -272,6 +276,7 @@ it("renders the three close-behavior options", async () => {
   expect(screen.getByText("settings.desktop.closeBehaviorTray")).toBeInTheDocument()
   expect(screen.getByText("settings.desktop.closeBehaviorQuit")).toBeInTheDocument()
   expect(screen.getByTestId("selection-toolbar-settings")).toBeInTheDocument()
+  expect(screen.getByTestId("region-picker-switches")).toBeInTheDocument()
 })
 
 it("persists the chosen behavior when a radio is selected", async () => {

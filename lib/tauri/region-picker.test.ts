@@ -10,12 +10,15 @@ import {
   getRegionPickerCapabilities,
   getRegionPickerResult,
   getRegionPickerSession,
+  listenRegionPickerCapabilities,
   listenRegionPickerEnded,
   listenRegionPickerResult,
   listenRegionPickerSession,
   MAIN_COMMANDS,
   OVERLAY_COMMANDS,
   pendingRegionPickerResults,
+  readRegionPickerCapabilities,
+  REGION_PICKER_CAPABILITIES_EVENT,
   REGION_PICKER_ENDED_EVENT,
   REGION_PICKER_RESULT_EVENT,
   REGION_PICKER_SESSION_EVENT,
@@ -24,6 +27,7 @@ import {
   regionPickerHitTest,
   regionPickerOverlayReady,
   releaseRegionPicker,
+  setRegionPickerPreferences,
   startRegionPicker,
   takeRegionPickerResult,
 } from "./region-picker"
@@ -34,6 +38,22 @@ jest.mock("@tauri-apps/api/event", () => ({ listen: jest.fn() }))
 
 const invokeMock = jest.mocked(invoke)
 const listenMock = jest.mocked(listen)
+
+/** A Windows desktop with both switches turned on in Settings. */
+const SWITCHED_ON = {
+  supported: true,
+  platform: "windows",
+  platformSupported: true,
+  screenRecording: "notRequired",
+  accessibility: "notRequired",
+  elementSnap: true,
+  rollout: {
+    enabled: true,
+    elementSnap: true,
+    defaults: { enabled: false, elementSnap: false },
+    preferences: { enabled: true, elementSnap: true },
+  },
+}
 
 beforeEach(() => {
   invokeMock.mockReset()
@@ -51,12 +71,17 @@ describe("asRegionPickError", () => {
       "noTarget",
       "selectionTooSmall",
       "forbidden",
+      "disabled",
     ]) {
       expect(asRegionPickError({ code })).toEqual({ code })
     }
-    expect(asRegionPickError({ code: "permissionRequired", permission: "screenRecording" })).toEqual(
-      { code: "permissionRequired", permission: "screenRecording" }
-    )
+    expect(asRegionPickError({ code: "preferencesFailed", message: "read-only" })).toEqual({
+      code: "preferencesFailed",
+      message: "read-only",
+    })
+    expect(
+      asRegionPickError({ code: "permissionRequired", permission: "screenRecording" })
+    ).toEqual({ code: "permissionRequired", permission: "screenRecording" })
     expect(asRegionPickError({ code: "captureFailed", message: "boom" })).toEqual({
       code: "captureFailed",
       message: "boom",
@@ -83,6 +108,7 @@ describe("regionPickErrorKeepsSession", () => {
     expect(regionPickErrorKeepsSession("permissionRequired")).toBe(false)
     expect(regionPickErrorKeepsSession("unsupported")).toBe(false)
     expect(regionPickErrorKeepsSession("forbidden")).toBe(false)
+    expect(regionPickErrorKeepsSession("disabled")).toBe(false)
   })
 })
 
@@ -105,6 +131,7 @@ describe("the overlay's command table", () => {
     expect(overlay).not.toContain(MAIN_COMMANDS.result)
     expect(overlay).not.toContain(MAIN_COMMANDS.pendingResults)
     expect(overlay).not.toContain(MAIN_COMMANDS.start)
+    expect(overlay).not.toContain(MAIN_COMMANDS.setPreferences)
   })
 })
 
@@ -147,15 +174,60 @@ describe("main window calls", () => {
     await expect(getRegionPickerCapabilities()).resolves.toMatchObject({ supported: false })
     invokeMock.mockResolvedValueOnce({ supported: true, platform: "macos" })
     await expect(getRegionPickerCapabilities()).resolves.toMatchObject({ supported: false })
-    const good = {
+    // A reply from before the switches existed has no rollout: unsupported.
+    invokeMock.mockResolvedValueOnce({
       supported: true,
       platform: "windows",
       screenRecording: "notRequired",
       accessibility: "notRequired",
       elementSnap: true,
-    }
-    invokeMock.mockResolvedValueOnce(good)
-    await expect(getRegionPickerCapabilities()).resolves.toEqual(good)
+    })
+    await expect(getRegionPickerCapabilities()).resolves.toMatchObject({ supported: false })
+    invokeMock.mockResolvedValueOnce(SWITCHED_ON)
+    await expect(getRegionPickerCapabilities()).resolves.toEqual(SWITCHED_ON)
+  })
+
+  it("saves the switches and returns what is now in force", async () => {
+    invokeMock.mockResolvedValueOnce(SWITCHED_ON)
+    await expect(setRegionPickerPreferences({ enabled: true, elementSnap: true })).resolves.toEqual(
+      SWITCHED_ON
+    )
+    expect(invokeMock).toHaveBeenCalledWith("region_picker_set_preferences", {
+      preferences: { enabled: true, elementSnap: true },
+    })
+    invokeMock.mockRejectedValueOnce({ code: "preferencesFailed", message: "read-only" })
+    await expect(setRegionPickerPreferences({})).rejects.toEqual({
+      code: "preferencesFailed",
+      message: "read-only",
+    })
+  })
+
+  it("tells this window's listeners from the reply, without waiting for the broadcast", async () => {
+    listenMock.mockResolvedValue(jest.fn())
+    const onChange = jest.fn()
+    const stop = await listenRegionPickerCapabilities(onChange)
+    invokeMock.mockResolvedValueOnce(SWITCHED_ON)
+    await setRegionPickerPreferences({ enabled: true, elementSnap: true })
+    expect(onChange).toHaveBeenCalledWith(SWITCHED_ON)
+    stop()
+    invokeMock.mockResolvedValueOnce(SWITCHED_ON)
+    await setRegionPickerPreferences({ enabled: true, elementSnap: true })
+    expect(onChange).toHaveBeenCalledTimes(1)
+  })
+
+  it("hears the switches change and reads the payload like a capability reply", async () => {
+    let handler: ((event: { payload: unknown }) => void) | undefined
+    listenMock.mockImplementation(async (name, listener) => {
+      if (name === REGION_PICKER_CAPABILITIES_EVENT)
+        handler = listener as (event: { payload: unknown }) => void
+      return jest.fn()
+    })
+    const onChange = jest.fn()
+    await listenRegionPickerCapabilities(onChange)
+    handler!({ payload: SWITCHED_ON })
+    handler!({ payload: { supported: true } })
+    expect(onChange).toHaveBeenNthCalledWith(1, SWITCHED_ON)
+    expect(onChange).toHaveBeenNthCalledWith(2, expect.objectContaining({ supported: false }))
   })
 
   it("listens to the result and ended events and unwraps their payloads", async () => {
@@ -245,6 +317,55 @@ describe("overlay calls", () => {
   })
 })
 
+describe("readRegionPickerCapabilities", () => {
+  it("never shows more than the platform has, whatever the reply claims", () => {
+    const claimed = readRegionPickerCapabilities({
+      ...SWITCHED_ON,
+      platform: "linux",
+      platformSupported: false,
+    })
+    expect(claimed.supported).toBe(false)
+    expect(claimed.elementSnap).toBe(false)
+  })
+
+  it("keeps the switch state for Settings when the picker is off", () => {
+    const off = readRegionPickerCapabilities({
+      ...SWITCHED_ON,
+      supported: false,
+      elementSnap: false,
+      rollout: {
+        enabled: false,
+        elementSnap: false,
+        defaults: { enabled: false, elementSnap: false },
+        preferences: {},
+      },
+    })
+    expect(off).toMatchObject({ supported: false, platformSupported: true })
+    expect(off.rollout).toEqual({
+      enabled: false,
+      elementSnap: false,
+      defaults: { enabled: false, elementSnap: false },
+      preferences: {},
+    })
+  })
+
+  it("refuses a malformed switch state", () => {
+    for (const rollout of [
+      undefined,
+      { enabled: true },
+      { enabled: true, elementSnap: true, defaults: {}, preferences: {} },
+      {
+        enabled: true,
+        elementSnap: true,
+        defaults: { enabled: false, elementSnap: false },
+        preferences: { enabled: "yes" },
+      },
+    ]) {
+      expect(readRegionPickerCapabilities({ ...SWITCHED_ON, rollout }).supported).toBe(false)
+    }
+  })
+})
+
 describe("off Tauri", () => {
   beforeEach(() => {
     jest.resetModules()
@@ -261,10 +382,20 @@ describe("off Tauri", () => {
     await expect(bridge.getRegionPickerCapabilities()).resolves.toEqual({
       supported: false,
       platform: "web",
+      platformSupported: false,
       screenRecording: "notRequired",
       accessibility: "notRequired",
       elementSnap: false,
+      rollout: {
+        enabled: false,
+        elementSnap: false,
+        defaults: { enabled: false, elementSnap: false },
+        preferences: {},
+      },
     })
+    const unlisten = await bridge.listenRegionPickerCapabilities(() => {})
+    unlisten()
+    expect(listenMock).not.toHaveBeenCalled()
     await expect(bridge.startRegionPicker("composer")).rejects.toEqual({ code: "unsupported" })
     await bridge.cancelRegionPicker("s1")
     await expect(bridge.pendingRegionPickerResults()).resolves.toEqual([])

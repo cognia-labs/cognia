@@ -21,12 +21,18 @@
 //!
 //! Linux is not supported in this version: [`capabilities`] reports
 //! `supported: false` and the shell hides every entry point.
+//!
+//! On macOS and Windows the picker and its control snapping are behind two
+//! switches ([`rollout`]) that default to off until each platform passes
+//! native acceptance; [`RegionPicker::capabilities`] applies them.
 
 pub mod frame;
 pub mod geometry;
+pub mod metrics;
 pub mod pins;
 pub mod probe;
 pub mod reference;
+pub mod rollout;
 pub mod session;
 
 mod platform;
@@ -98,6 +104,12 @@ pub enum PickError {
     /// from the main window, a result read from anywhere but the main window).
     #[error("this window may not make that call")]
     Forbidden,
+    /// The platform has a picker, but its switch is off ([`rollout`]).
+    #[error("region selection is turned off in Settings")]
+    Disabled,
+    /// The switch change could not be saved, so nothing changed.
+    #[error("the region selection settings could not be saved: {message}")]
+    PreferencesFailed { message: String },
 }
 
 impl PickError {
@@ -130,18 +142,53 @@ pub enum PermissionState {
     NotRequired,
 }
 
-/// What this desktop can do. Read by every entry point before it shows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PickCapabilities {
+/// What the platform half can do, before the switches ([`rollout`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlatformCapabilities {
+    /// This platform has a picker (macOS, Windows).
     pub supported: bool,
     /// `"macos"`, `"windows"` or `"linux"`.
     pub platform: String,
     pub screen_recording: PermissionState,
     pub accessibility: PermissionState,
-    /// Snapping to individual controls (needs the accessibility permission).
-    /// Window snapping and free selection work without it.
+    /// Control snapping is possible: the accessibility permission on macOS,
+    /// always on Windows.
     pub element_snap: bool,
+}
+
+/// What this desktop offers. Read by every entry point before it shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickCapabilities {
+    /// Entry points may show: the platform has a picker and its switch is on.
+    pub supported: bool,
+    /// `"macos"`, `"windows"` or `"linux"`.
+    pub platform: String,
+    /// The platform has a picker, whatever the switches say. Settings shows
+    /// the switches only where this is true; on Linux it is false, and the
+    /// switches are neither shown nor able to open anything.
+    pub platform_supported: bool,
+    pub screen_recording: PermissionState,
+    pub accessibility: PermissionState,
+    /// Snapping to individual controls right now: the picker is on, its
+    /// control-snapping switch is on, and (macOS) the accessibility permission
+    /// is granted. Window snapping and free selection work without it.
+    pub element_snap: bool,
+    pub rollout: rollout::RolloutState,
+}
+
+/// Apply the switches to what the platform can do.
+fn gate(platform: PlatformCapabilities, rollout: rollout::RolloutState) -> PickCapabilities {
+    let supported = platform.supported && rollout.enabled;
+    PickCapabilities {
+        supported,
+        platform: platform.platform,
+        platform_supported: platform.supported,
+        screen_recording: platform.screen_recording,
+        accessibility: platform.accessibility,
+        element_snap: supported && rollout.element_snap && platform.element_snap,
+        rollout,
+    }
 }
 
 /// The frozen display as the overlay sees it.
@@ -251,6 +298,8 @@ pub struct RegionPicker {
     store: PickStore,
     probe: OnceLock<Result<ProbeWorker, String>>,
     own_pid: u32,
+    preferences: rollout::PreferenceStore,
+    defaults: rollout::Switches,
 }
 
 impl Default for RegionPicker {
@@ -260,16 +309,57 @@ impl Default for RegionPicker {
 }
 
 impl RegionPicker {
+    /// The process's picker, with the switches stored on this device.
     pub fn new() -> Self {
+        Self::with_rollout(
+            rollout::PreferenceStore::load(rollout::PreferenceStore::default_path()),
+            rollout::PLATFORM_DEFAULTS,
+        )
+    }
+
+    /// A picker with the given switches: tests, and nothing else.
+    pub fn with_rollout(
+        preferences: rollout::PreferenceStore,
+        defaults: rollout::Switches,
+    ) -> Self {
         Self {
             store: PickStore::new(),
             probe: OnceLock::new(),
             own_pid: std::process::id(),
+            preferences,
+            defaults,
         }
     }
 
+    /// The one gate every entry point reads (plan §6 回滚).
     pub fn capabilities(&self) -> PickCapabilities {
-        platform::capabilities()
+        gate(platform::capabilities(), self.rollout())
+    }
+
+    fn rollout(&self) -> rollout::RolloutState {
+        rollout::RolloutState::new(self.preferences.get(), self.defaults)
+    }
+
+    /// Save the person's switch choices and put them in force. A live
+    /// session keeps the switches it froze with; the shell ends it when the
+    /// picker is switched off. Results already confirmed stay takeable: an
+    /// image that reached a draft is an ordinary attachment.
+    pub fn set_preferences(
+        &self,
+        preferences: rollout::RegionPickerPreferences,
+    ) -> Result<PickCapabilities, PickError> {
+        self.preferences
+            .set(preferences)
+            .map_err(|message| PickError::PreferencesFailed { message })?;
+        let rollout = self.rollout();
+        log::info!(
+            "region picker: switches enabled={} element_snap={} (set={:?}/{:?})",
+            rollout.enabled,
+            rollout.element_snap,
+            preferences.enabled,
+            preferences.element_snap,
+        );
+        Ok(self.capabilities())
     }
 
     /// The live session's ticket, if any.
@@ -280,8 +370,11 @@ impl RegionPicker {
     /// Reserve the slot. Refuses up front when the desktop cannot do it.
     pub fn begin(&self, source: PickSource, account_epoch: u64) -> Result<Ticket, PickError> {
         let caps = self.capabilities();
-        if !caps.supported {
+        if !caps.platform_supported {
             return Err(PickError::Unsupported);
+        }
+        if !caps.supported {
+            return Err(PickError::Disabled);
         }
         if caps.screen_recording == PermissionState::Missing {
             return Err(PickError::PermissionRequired {
@@ -296,6 +389,19 @@ impl RegionPicker {
     /// failure the slot is released.
     pub fn freeze(&self, ticket: &Ticket) -> Result<SessionView, PickError> {
         let result = (|| {
+            // The windows stepped aside before this runs; the session may have
+            // been switched off or cancelled meanwhile, and then nothing is
+            // captured at all. Switched off first: that is what the person
+            // did, whatever else it cancelled.
+            if !self.rollout().enabled {
+                return Err(PickError::Disabled);
+            }
+            match self.store.current() {
+                Some(current)
+                    if current.session_id == ticket.session_id
+                        && current.generation == ticket.generation => {}
+                _ => return Err(PickError::Stale),
+            }
             let cursor = platform::cursor_position()
                 .ok_or_else(|| PickError::capture_failed("the pointer position is unavailable"))?;
             let frozen = self.freeze_at(cursor)?;
@@ -310,12 +416,17 @@ impl RegionPicker {
     }
 
     fn freeze_at(&self, cursor: DesktopPoint) -> Result<FrozenState, PickError> {
+        // A switch turned off after the session began wins over its capture
+        // (the first display, or the next one the pointer moves to).
+        if !self.rollout().enabled {
+            return Err(PickError::Disabled);
+        }
         let (display, frame) = platform::freeze_display_at(cursor)?;
         if !display.is_valid() {
             return Err(PickError::capture_failed("the frozen display has no usable geometry"));
         }
         let windows = platform::list_windows(&display, self.own_pid);
-        let element_snap = platform::capabilities().element_snap;
+        let element_snap = self.capabilities().element_snap;
         Ok(FrozenState {
             display,
             windows,
@@ -648,6 +759,163 @@ mod tests {
             "forbidden"
         );
         assert!(!PickError::Forbidden.keeps_session());
+    }
+
+    #[test]
+    fn switch_errors_serialize_with_a_stable_code_and_end_the_session() {
+        assert_eq!(
+            serde_json::to_value(PickError::Disabled).unwrap()["code"],
+            "disabled"
+        );
+        let failed = serde_json::to_value(PickError::PreferencesFailed {
+            message: "read-only".into(),
+        })
+        .unwrap();
+        assert_eq!(failed["code"], "preferencesFailed");
+        assert_eq!(failed["message"], "read-only");
+        assert!(!PickError::Disabled.keeps_session());
+    }
+
+    fn platform(supported: bool, element_snap: bool) -> PlatformCapabilities {
+        PlatformCapabilities {
+            supported,
+            platform: "macos".into(),
+            screen_recording: PermissionState::Granted,
+            accessibility: if element_snap {
+                PermissionState::Granted
+            } else {
+                PermissionState::Missing
+            },
+            element_snap,
+        }
+    }
+
+    fn switches(enabled: bool, element_snap: bool) -> rollout::RolloutState {
+        rollout::RolloutState::new(
+            rollout::RegionPickerPreferences {
+                enabled: Some(enabled),
+                element_snap: Some(element_snap),
+            },
+            rollout::Switches {
+                enabled: false,
+                element_snap: false,
+            },
+        )
+    }
+
+    #[test]
+    fn the_switches_close_every_entry_point_on_a_supported_platform() {
+        let off = gate(platform(true, true), switches(false, true));
+        assert!(!off.supported);
+        assert!(off.platform_supported, "Settings still shows the switches");
+        assert!(!off.element_snap, "no control snapping without the picker");
+
+        let on = gate(platform(true, true), switches(true, true));
+        assert!(on.supported && on.platform_supported && on.element_snap);
+    }
+
+    #[test]
+    fn control_snapping_has_its_own_switch_and_still_needs_the_permission() {
+        let windows_only = gate(platform(true, true), switches(true, false));
+        assert!(windows_only.supported);
+        assert!(!windows_only.element_snap);
+
+        let no_permission = gate(platform(true, false), switches(true, true));
+        assert!(no_permission.supported);
+        assert!(!no_permission.element_snap);
+    }
+
+    #[test]
+    fn switches_cannot_open_a_platform_without_a_picker() {
+        // Linux (plan §4): dormant whatever the stored choices say.
+        let linux = gate(platform(false, false), switches(true, true));
+        assert!(!linux.supported);
+        assert!(!linux.platform_supported);
+        assert!(!linux.element_snap);
+    }
+
+    #[test]
+    fn capabilities_carry_the_switch_state_for_settings() {
+        let json = serde_json::to_value(gate(platform(true, true), switches(true, false))).unwrap();
+        assert_eq!(json["platformSupported"], true);
+        assert_eq!(json["rollout"]["enabled"], true);
+        assert_eq!(json["rollout"]["elementSnap"], false);
+        assert_eq!(json["rollout"]["defaults"]["enabled"], false);
+        assert_eq!(json["rollout"]["preferences"]["elementSnap"], false);
+    }
+
+    #[test]
+    fn a_switched_off_picker_refuses_to_start_and_turns_on_from_settings() {
+        let picker = RegionPicker::with_rollout(
+            rollout::PreferenceStore::in_memory(rollout::RegionPickerPreferences::default()),
+            rollout::Switches {
+                enabled: false,
+                element_snap: false,
+            },
+        );
+        let expected = if platform::capabilities().supported {
+            PickError::Disabled
+        } else {
+            PickError::Unsupported
+        };
+        assert_eq!(picker.begin(PickSource::Shortcut, 1).unwrap_err(), expected);
+        assert!(!picker.capabilities().supported);
+
+        let caps = picker
+            .set_preferences(rollout::RegionPickerPreferences {
+                enabled: Some(true),
+                element_snap: Some(false),
+            })
+            .unwrap();
+        assert_eq!(caps.supported, caps.platform_supported);
+        assert!(caps.rollout.enabled);
+        assert!(!caps.element_snap);
+        assert_eq!(caps, picker.capabilities());
+    }
+
+    #[test]
+    fn nothing_is_captured_once_the_session_was_switched_off_or_cancelled() {
+        let picker = RegionPicker::with_rollout(
+            rollout::PreferenceStore::in_memory(rollout::RegionPickerPreferences::default()),
+            rollout::Switches {
+                enabled: true,
+                element_snap: false,
+            },
+        );
+        // The slot as `begin` leaves it, without its permission probes.
+        let ticket = picker
+            .store
+            .begin(PickSource::Composer, 1, Instant::now())
+            .unwrap();
+        picker
+            .set_preferences(rollout::RegionPickerPreferences {
+                enabled: Some(false),
+                element_snap: None,
+            })
+            .unwrap();
+        // Refused before the platform capture runs, and the slot is free.
+        assert_eq!(picker.freeze(&ticket).unwrap_err(), PickError::Disabled);
+        assert!(picker.current().is_none());
+
+        picker
+            .set_preferences(rollout::RegionPickerPreferences::default())
+            .unwrap();
+        let cancelled = picker
+            .store
+            .begin(PickSource::Shortcut, 1, Instant::now())
+            .unwrap();
+        picker.store.cancel(&cancelled.session_id);
+        assert_eq!(picker.freeze(&cancelled).unwrap_err(), PickError::Stale);
+        // A newer session in the slot is not the cancelled one's to capture.
+        let newer = picker
+            .store
+            .begin(PickSource::Shortcut, 1, Instant::now())
+            .unwrap();
+        assert_eq!(picker.freeze(&cancelled).unwrap_err(), PickError::Stale);
+        assert_eq!(
+            picker.current().map(|t| t.session_id),
+            Some(newer.session_id)
+        );
     }
 
     #[test]

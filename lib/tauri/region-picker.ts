@@ -29,6 +29,8 @@ export const REGION_PICKER_SESSION_EVENT = "region-picker://session"
 export const REGION_PICKER_ENDED_EVENT = "region-picker://ended"
 /** To main: a confirmed selection is waiting to be taken. */
 export const REGION_PICKER_RESULT_EVENT = "region-picker://result"
+/** To `main` and the selection toolbar: the Settings switches changed. */
+export const REGION_PICKER_CAPABILITIES_EVENT = "region-picker://capabilities"
 
 /** Where the picker was opened from. */
 export type RegionPickSource = "selectionToolbar" | "composer" | "shortcut"
@@ -46,6 +48,10 @@ export type RegionPickError =
   | { code: "noTarget" }
   | { code: "selectionTooSmall" }
   | { code: "forbidden" }
+  /** The platform has a picker, but it is switched off in Settings. */
+  | { code: "disabled" }
+  /** A switch change could not be saved; nothing changed. */
+  | { code: "preferencesFailed"; message: string }
 
 export type RegionPickErrorCode = RegionPickError["code"]
 
@@ -60,6 +66,8 @@ const ERROR_CODES: ReadonlySet<string> = new Set<RegionPickErrorCode>([
   "noTarget",
   "selectionTooSmall",
   "forbidden",
+  "disabled",
+  "preferencesFailed",
 ])
 
 /**
@@ -86,29 +94,92 @@ export function asRegionPickError(error: unknown): RegionPickError | null {
   return typeof code === "string" && ERROR_CODES.has(code) ? (error as RegionPickError) : null
 }
 
+/** The two Settings switches (plan §6 回滚). */
+export interface RegionPickerSwitches {
+  /** The picker itself: screenshots, window snapping, free rectangles. */
+  enabled: boolean
+  /** Snapping to individual controls and adding them as references. */
+  elementSnap: boolean
+}
+
+/** The person's own choices; an absent switch follows the platform default. */
+export interface RegionPickerPreferences {
+  enabled?: boolean
+  elementSnap?: boolean
+}
+
 /**
- * What this desktop can do. `supported: false` on Linux and every non-Tauri
- * runtime: the picker is intentionally dormant there (plan D2), and every entry
- * point hides on it.
+ * The switches as Settings shows them. Each platform ships them off until it
+ * passes native acceptance on real hardware; `defaults` says what an unset
+ * switch follows here.
+ */
+export interface RegionPickerRollout extends RegionPickerSwitches {
+  defaults: RegionPickerSwitches
+  preferences: RegionPickerPreferences
+}
+
+/**
+ * What this desktop offers. Entry points show only when `supported`: the
+ * platform has a picker and its switch is on.
+ *
+ * `platformSupported: false` on Linux and every non-Tauri runtime: the picker
+ * is intentionally dormant there (plan D2). Every entry point hides on it, and
+ * the Settings switches are not shown, since they could not open anything.
  */
 export interface RegionPickerCapabilities {
   supported: boolean
   platform: string
+  platformSupported: boolean
   screenRecording: RegionPickPermissionState
   accessibility: RegionPickPermissionState
   /**
-   * Snapping to individual controls (needs the accessibility permission on
-   * macOS). Window snapping and free selection work without it.
+   * Snapping to individual controls right now: the picker and its
+   * control-snapping switch are on, and (macOS) the accessibility permission
+   * is granted. Window snapping and free selection work without it.
    */
   elementSnap: boolean
+  rollout: RegionPickerRollout
 }
+
+const SWITCHES_OFF: RegionPickerSwitches = { enabled: false, elementSnap: false }
 
 export const UNSUPPORTED_CAPABILITIES: RegionPickerCapabilities = {
   supported: false,
   platform: "web",
+  platformSupported: false,
   screenRecording: "notRequired",
   accessibility: "notRequired",
   elementSnap: false,
+  rollout: { ...SWITCHES_OFF, defaults: SWITCHES_OFF, preferences: {} },
+}
+
+function readSwitches(value: unknown): RegionPickerSwitches | null {
+  if (typeof value !== "object" || value === null) return null
+  const raw = value as Record<string, unknown>
+  if (typeof raw.enabled !== "boolean" || typeof raw.elementSnap !== "boolean") return null
+  return { enabled: raw.enabled, elementSnap: raw.elementSnap }
+}
+
+function readPreferences(value: unknown): RegionPickerPreferences | null {
+  if (typeof value !== "object" || value === null) return null
+  const raw = value as Record<string, unknown>
+  const preferences: RegionPickerPreferences = {}
+  for (const key of ["enabled", "elementSnap"] as const) {
+    if (raw[key] === undefined) continue
+    if (typeof raw[key] !== "boolean") return null
+    preferences[key] = raw[key]
+  }
+  return preferences
+}
+
+function readRollout(value: unknown): RegionPickerRollout | null {
+  const switches = readSwitches(value)
+  if (!switches) return null
+  const raw = value as Record<string, unknown>
+  const defaults = readSwitches(raw.defaults)
+  const preferences = readPreferences(raw.preferences)
+  if (!defaults || !preferences) return null
+  return { ...switches, defaults, preferences }
 }
 
 const PERMISSION_STATES: ReadonlySet<string> = new Set(["granted", "missing", "notRequired"])
@@ -120,23 +191,29 @@ const PERMISSION_STATES: ReadonlySet<string> = new Set(["granted", "missing", "n
 export function readRegionPickerCapabilities(value: unknown): RegionPickerCapabilities {
   if (typeof value !== "object" || value === null) return UNSUPPORTED_CAPABILITIES
   const raw = value as Record<string, unknown>
+  const rollout = readRollout(raw.rollout)
   if (
     typeof raw.supported !== "boolean" ||
     typeof raw.platform !== "string" ||
+    typeof raw.platformSupported !== "boolean" ||
     typeof raw.elementSnap !== "boolean" ||
     typeof raw.screenRecording !== "string" ||
     !PERMISSION_STATES.has(raw.screenRecording) ||
     typeof raw.accessibility !== "string" ||
-    !PERMISSION_STATES.has(raw.accessibility)
+    !PERMISSION_STATES.has(raw.accessibility) ||
+    !rollout
   ) {
     return UNSUPPORTED_CAPABILITIES
   }
   return {
-    supported: raw.supported,
+    // Never more than the platform has, whatever a reply claims.
+    supported: raw.supported && raw.platformSupported,
     platform: raw.platform,
+    platformSupported: raw.platformSupported,
     screenRecording: raw.screenRecording as RegionPickPermissionState,
     accessibility: raw.accessibility as RegionPickPermissionState,
-    elementSnap: raw.elementSnap,
+    elementSnap: raw.elementSnap && raw.supported && raw.platformSupported,
+    rollout,
   }
 }
 
@@ -249,6 +326,8 @@ export type RegionPickerEndReason =
   | "displayChanged"
   | "focusLost"
   | "timedOut"
+  /** The picker was switched off in Settings while the session ran. */
+  | "disabled"
 
 export interface RegionPickerEndedNotice {
   sessionId: string | null
@@ -282,6 +361,7 @@ export const OVERLAY_COMMANDS = {
 /** What the main window invokes (it holds the generated all-commands grant). */
 export const MAIN_COMMANDS = {
   capabilities: "region_picker_capabilities",
+  setPreferences: "region_picker_set_preferences",
   start: "region_picker_start",
   cancel: "region_picker_cancel",
   pendingResults: "region_picker_pending_results",
@@ -300,7 +380,50 @@ export async function getRegionPickerCapabilities(): Promise<RegionPickerCapabil
   }
 }
 
+/**
+ * This window's own listeners. A switch saved here is passed to them from the
+ * command's reply as well as from the host's event, so the window that
+ * changed the switch never waits on (or misses) the broadcast. Hearing the
+ * same answer twice is harmless.
+ */
+const localCapabilityListeners = new Set<(capabilities: RegionPickerCapabilities) => void>()
+
+/**
+ * Hear the Settings switches change, in `main` and the selection toolbar, so
+ * entry points appear and disappear without a reload. Outside Tauri there is
+ * no host event to hear.
+ */
+export async function listenRegionPickerCapabilities(
+  handler: (capabilities: RegionPickerCapabilities) => void
+): Promise<UnlistenFn> {
+  localCapabilityListeners.add(handler)
+  if (!isTauri()) return () => void localCapabilityListeners.delete(handler)
+  const stop = await listen<unknown>(REGION_PICKER_CAPABILITIES_EVENT, (event) =>
+    handler(readRegionPickerCapabilities(event.payload))
+  )
+  return () => {
+    localCapabilityListeners.delete(handler)
+    stop()
+  }
+}
+
 /* ── Main window ──────────────────────────────────────────────────────── */
+
+/**
+ * Save the Settings switches. An absent switch follows the platform default.
+ * Resolves to the capabilities now in force; rejects with
+ * `preferencesFailed` when the choice could not be saved, in which case
+ * nothing changed.
+ */
+export async function setRegionPickerPreferences(
+  preferences: RegionPickerPreferences
+): Promise<RegionPickerCapabilities> {
+  const capabilities = readRegionPickerCapabilities(
+    await invoke<unknown>(MAIN_COMMANDS.setPreferences, { preferences })
+  )
+  for (const listener of localCapabilityListeners) listener(capabilities)
+  return capabilities
+}
 
 /** Open the picker from the main window. Resolves to the session id. */
 export async function startRegionPicker(
