@@ -49,6 +49,7 @@ import { PluginDetailPane } from "@/components/plugins/detail/plugin-detail-pane
 import { PluginFilterSheet } from "@/components/plugins/dialogs/plugin-filter-sheet"
 import { PluginImportDialog } from "@/components/plugins/dialogs/plugin-import-dialog"
 import { PluginPermissionReview } from "@/components/plugins/plugin-permission-review"
+import { PluginHostStartupNotice } from "@/components/plugins/plugin-startup-hold"
 import { PluginRollbackDialog } from "@/components/plugins/dialogs/plugin-rollback-dialog"
 import { PluginUpdateDialog } from "@/components/plugins/dialogs/plugin-update-dialog"
 import { PluginPanelToolbar } from "@/components/plugins/plugin-panel-toolbar"
@@ -220,6 +221,8 @@ function PluginsMobileBodyInner({ showHeader }: { showHeader: boolean }) {
           {tMobile("mirroredHint")}
         </p>
       ) : null}
+      {/* What holds the Host's start, read-only (ADR-0260 §8). */}
+      <PluginHostStartupNotice className="shrink-0 rounded-none border-x-0 border-t-0 px-3" />
 
       <div className="shrink-0 border-b px-2 py-1.5">
         <ScrollShadowRow testId="plugins-mobile-sections">

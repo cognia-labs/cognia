@@ -50,11 +50,14 @@ import {
   REMOTE_NOTIFICATION_CHANNEL,
   ingestRemoteNotification,
   installRemoteNotificationListener,
+  loadRemoteNotificationCursor,
   parseRemoteNotificationFrame,
+  pullRemoteNotifications,
   subscribeRemoteNotifications,
 } from "./remote-subscription"
 
 beforeEach(() => {
+  localStorage.clear()
   notifyMock.mockClear()
   defaultSubscribe.mockReset().mockReturnValue(() => undefined)
   transportRef.current = { subscribe: (...a) => defaultSubscribe(...a) }
@@ -312,5 +315,134 @@ describe("installRemoteNotificationListener", () => {
     dispose()
     expect(routingState.listeners).toEqual([])
     expect(defaultSubscribe).not.toHaveBeenCalled()
+  })
+
+  it("catches up missed frames via remote_notification_list on resync_required with paging and cursor advancement (N12)", async () => {
+    let channelHandler = null as ((p: unknown) => void) | null
+    const call = jest
+      .fn()
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: "catchup-1",
+            title: "Missed build",
+            body: "Completed 30h ago",
+            level: "warning",
+            source: "workflow",
+            createdAt: 2_000,
+            seq: 10,
+          },
+        ],
+        nextPageToken: "tok-2",
+      })
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: "catchup-2",
+            title: "Issue assigned",
+            body: "Review PR",
+            level: "info",
+            href: "/issues?id=7",
+            source: "issue",
+            createdAt: 3_500,
+            seq: 11,
+          },
+        ],
+      })
+
+    const transport = {
+      subscribe: jest.fn((_ch: string, h: (p: unknown) => void) => {
+        channelHandler = h
+        return () => undefined
+      }),
+      call,
+    }
+
+    const stop = subscribeRemoteNotifications({ transport, hostKey: "host-resync" })
+
+    // Simulate a live frame before going offline so `sinceCreatedAt` is seeded at 1_000.
+    channelHandler!({ id: "live-0", title: "Before offline", createdAt: 1_000 })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(loadRemoteNotificationCursor("host-resync")).toBe(1_000)
+    notifyMock.mockClear()
+
+    // Reconnect past the 24h / 10,000-frame EventBus window triggers `resync_required`.
+    channelHandler!({ type: "resync_required", domains: ["*"] })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(call).toHaveBeenNthCalledWith(1, "remote_notification_list", {
+      sinceCreatedAt: 1_000,
+      pageSize: 100,
+    })
+    expect(call).toHaveBeenNthCalledWith(2, "remote_notification_list", {
+      sinceCreatedAt: 1_000,
+      pageSize: 100,
+      pageToken: "tok-2",
+    })
+    expect(notifyMock).toHaveBeenCalledTimes(2)
+    expect(notifyMock).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        source: "workflow",
+        level: "warning",
+        title: "Missed build",
+        dedupeKey: "remote:host-resync:catchup-1",
+        channels: ["center", "toast", "os"],
+        disallowChannels: ["push", "im"],
+      }),
+      expect.any(Object)
+    )
+    expect(notifyMock).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        source: "issue",
+        href: "/issues?id=7",
+        dedupeKey: "remote:host-resync:catchup-2",
+      }),
+      expect.any(Object)
+    )
+    expect(loadRemoteNotificationCursor("host-resync")).toBe(3_500)
+    stop()
+  })
+
+  it("imports unseeded first catch-up quietly to center only and aborts cleanly on dispose (N12)", async () => {
+    const controller = new AbortController()
+    let releaseCall!: (v: unknown) => void
+    const call = jest.fn(
+      () =>
+        new Promise((resolve) => {
+          releaseCall = resolve
+        })
+    )
+    const pullPromise = pullRemoteNotifications({
+      transport: { call: call as never },
+      hostKey: "host-quiet",
+      quietIfUnseeded: true,
+      signal: controller.signal,
+    })
+    controller.abort()
+    releaseCall({ items: [{ id: "ignored", title: "Late", createdAt: 999 }] })
+    expect(await pullPromise).toBe(0)
+    expect(notifyMock).not.toHaveBeenCalled()
+
+    const count = await pullRemoteNotifications({
+      transport: {
+        call: jest.fn(async () => ({
+          items: [{ id: "seed-1", title: "Backlog item", createdAt: 5_000 }],
+        })) as never,
+      },
+      hostKey: "host-quiet",
+      quietIfUnseeded: true,
+    })
+    expect(count).toBe(1)
+    expect(notifyMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channels: ["center"],
+        disallowChannels: ["toast", "os", "push", "im"],
+      }),
+      expect.any(Object)
+    )
   })
 })

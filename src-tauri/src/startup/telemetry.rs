@@ -61,6 +61,7 @@ pub(crate) fn crash_and_recovery(app: &App) {
             controller.snapshot().suspect_subsystem
         );
     }
+    paired_startup_status(app, &controller);
     // Publish before managing: supervised children (the chat sidecar's
     // detached reader task, the headless services) have no `AppHandle` to
     // look state up with, and the sidecar can be spawned by a background job
@@ -71,6 +72,31 @@ pub(crate) fn crash_and_recovery(app: &App) {
 
     app.manage(crate::crash::commands::PendingCrashState::new(pending));
     crate::crash::context::publish_to_monitor();
+}
+
+/// ADR-0260 §8: paired clients read this start from the controller
+/// (`recovery_startup_status`) and hear each change as
+/// `recovery://startup-changed`, which the companion bus forwards from the
+/// Tauri event. The decision is the one this start's plugin boot claimed.
+fn paired_startup_status(
+    app: &App,
+    controller: &std::sync::Arc<crate::recovery::RecoveryController>,
+) {
+    use cognia_companion::host_startup;
+    let reader = std::sync::Arc::downgrade(controller);
+    host_startup::install(std::sync::Arc::new(move || {
+        let controller = reader.upgrade()?;
+        Some(host_startup::startup_status_view(
+            &controller.startup_status(),
+            controller.claimed_startup_decision().as_ref(),
+            None,
+        ))
+    }));
+    let handle = app.handle().clone();
+    controller.observe_startup(std::sync::Arc::new(move || {
+        use tauri::Emitter;
+        let _ = handle.emit(host_startup::STARTUP_CHANGED_EVENT, serde_json::json!({}));
+    }));
 }
 
 /// A telemetry settings change reaches the RUNNING sidecar as its

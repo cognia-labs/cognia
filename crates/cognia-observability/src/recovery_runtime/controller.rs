@@ -75,6 +75,9 @@ pub struct RecoveryController {
     /// The main window's current plugin boot. A renderer reload begins a new
     /// one; a renderer failure blames the unfinished activations of this one.
     plugin_boot: Mutex<Option<String>>,
+    /// The decision that boot claimed: what this start holds, which a later
+    /// policy change never alters (ADR-0260 §2). Paired clients read it.
+    claimed: Mutex<Option<StartupDecision>>,
 }
 
 impl std::fmt::Debug for RecoveryController {
@@ -105,6 +108,7 @@ impl RecoveryController {
             startup: None,
             launch: Mutex::new(LaunchOverrides::default()),
             plugin_boot: Mutex::new(None),
+            claimed: Mutex::new(None),
         }
     }
 
@@ -142,6 +146,7 @@ impl RecoveryController {
             startup: Some(StartupPolicyRuntime::new(super::recovery_state_dir(dir))),
             launch: Mutex::new(LaunchOverrides::default()),
             plugin_boot: Mutex::new(None),
+            claimed: Mutex::new(None),
         };
         controller.persist();
         controller
@@ -463,6 +468,14 @@ impl RecoveryController {
             .plugin_boot
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(boot_id);
+        *self
+            .claimed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(decision.clone());
+        // Kept before telling anyone, so a reader the change wakes finds it.
+        if let Some(startup) = &self.startup {
+            startup.notify_changed();
+        }
         if decision.skip_user_plugins || !decision.plugins.is_empty() || decision.replays_held {
             let mut details = Map::new();
             details.insert(
@@ -497,6 +510,23 @@ impl RecoveryController {
             decision.skip_user_plugins_reason = Some(SkipReason::KeptOff);
         }
         decision
+    }
+
+    /// The decision the main window's current plugin boot claimed: what this
+    /// start holds. `None` until a plugin boot began.
+    pub fn claimed_startup_decision(&self) -> Option<StartupDecision> {
+        self.claimed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Hear every change to what this Host's start holds (ADR-0260 §8). A
+    /// controller with no diagnostics directory has no policy to change.
+    pub fn observe_startup(&self, observer: crate::startup_policy_store::StartupObserver) {
+        if let Some(startup) = &self.startup {
+            startup.observe(observer);
+        }
     }
 
     /// The current boot's decision and the policy, without claiming anything.
@@ -636,6 +666,7 @@ mod tests {
             startup: None,
             launch: Mutex::new(LaunchOverrides::default()),
             plugin_boot: Mutex::new(None),
+            claimed: Mutex::new(None),
         });
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
         let workers: Vec<_> = (0..8)
@@ -954,6 +985,63 @@ mod tests {
         assert_eq!(second.plugins[0].plugin_id, "fault");
         assert!(controller.finish_plugin_boot(&second.boot_id).unwrap());
         assert!(controller.begin_plugin_boot().plugins.is_empty());
+    }
+
+    #[test]
+    fn the_claimed_decision_is_kept_and_heard_after_it_is_kept() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = TempDir::new().expect("tempdir");
+        let controller = std::sync::Arc::new(controller(&dir, "build-1"));
+        controller.record_start(false);
+        assert!(
+            controller.claimed_startup_decision().is_none(),
+            "no boot yet"
+        );
+
+        // The observer reads back what woke it, as a paired client does.
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let heard = std::sync::Arc::new(AtomicUsize::new(0));
+        controller.observe_startup(std::sync::Arc::new({
+            let controller = std::sync::Arc::downgrade(&controller);
+            let seen = seen.clone();
+            let heard = heard.clone();
+            move || {
+                heard.fetch_add(1, Ordering::SeqCst);
+                if let Some(controller) = controller.upgrade() {
+                    seen.lock()
+                        .unwrap()
+                        .push(controller.claimed_startup_decision().map(|d| d.boot_id));
+                }
+            }
+        }));
+
+        let first = controller.begin_plugin_boot();
+        assert_eq!(
+            controller.claimed_startup_decision().map(|d| d.boot_id),
+            Some(first.boot_id.clone())
+        );
+        assert_eq!(heard.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            seen.lock().unwrap().last().cloned().flatten(),
+            Some(first.boot_id)
+        );
+
+        // A later policy change is heard, and never alters this start's claim.
+        controller
+            .apply_startup_request(
+                &crate::startup_policy::PolicyActor::automatic(now_ms()),
+                crate::startup_policy::StartupPolicyRequest::EnterSafeBoot,
+                None,
+            )
+            .unwrap();
+        assert_eq!(heard.load(Ordering::SeqCst), 2);
+        assert!(
+            !controller
+                .claimed_startup_decision()
+                .unwrap()
+                .skip_user_plugins
+        );
+        assert!(controller.startup_status().decision.skip_user_plugins);
     }
 
     #[test]

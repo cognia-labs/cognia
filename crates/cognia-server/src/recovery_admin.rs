@@ -286,7 +286,12 @@ pub async fn handle(
                     error: "this server runs without a brain".into(),
                 };
             };
-            supervisor.release_replays();
+            // The command wrote the policy from its own process, so this
+            // one's observer never heard it: tell paired clients now. A
+            // release already told them.
+            if !supervisor.release_replays() {
+                supervisor.startup_changed();
+            }
             let brain_generation = if restart_brain {
                 match supervisor.restart_now().await {
                     Ok(generation) => generation,
@@ -502,6 +507,46 @@ mod tests {
         assert!(lines[0].contains("`cognia-server recovery restart-brain`"));
         assert!(lines.contains(&"Interrupted work held by this start: 3 item(s).".to_string()));
         assert!(lines.contains(&"Unhealthy brain starts in the last ten minutes: 3.".to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_reload_tells_paired_clients_what_the_command_changed() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = crate::brain::tests::test_config(
+            tmp.path().join("missing-brain.mjs"),
+            std::time::Duration::from_millis(100),
+        );
+        config.recovery_dir = Some(headless_recovery_dir(tmp.path()));
+        let supervisor = BrainSupervisor::new(config, crate::brain::tests::test_state());
+        let heard = Arc::new(AtomicUsize::new(0));
+        supervisor.startup_policy().unwrap().observe(Arc::new({
+            let heard = Arc::clone(&heard);
+            move || {
+                heard.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
+
+        // `cognia-server recovery` writes from its own process.
+        let actor = PolicyActor::new(PolicyEntry::Socket, None, now_ms());
+        runtime(tmp.path())
+            .apply(&actor, StartupPolicyRequest::EnterSafeBoot, None)
+            .unwrap();
+        assert_eq!(heard.load(Ordering::SeqCst), 0, "another process wrote it");
+
+        let response = handle(
+            Some(supervisor),
+            runtime(tmp.path()),
+            RecoveryRequest::Reload {
+                restart_brain: false,
+            },
+        )
+        .await;
+        assert!(matches!(
+            response,
+            RecoveryResponse::Reloaded { revision: 1, .. }
+        ));
+        assert_eq!(heard.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

@@ -46,6 +46,7 @@ import { PluginConflictDialog } from "./dialogs/plugin-conflict-dialog"
 import { PluginUpdateDialog } from "./dialogs/plugin-update-dialog"
 import { PluginRollbackDialog } from "./dialogs/plugin-rollback-dialog"
 import { PluginExtensionSlot } from "./plugin-extension-slot"
+import { PluginHostStartupNotice } from "./plugin-startup-hold"
 import { FeaturePageHeader } from "@/components/feature-shell/feature-page-header"
 
 // 3-pane shell pieces.
@@ -281,6 +282,8 @@ function NewShellLayout({ onCheckUpdates, onSyncRegistry, syncing }: NewShellLay
             }
       }
     >
+      {/* A paired browser: what holds the Host's start (ADR-0260 §8). */}
+      <PluginHostStartupNotice className="mx-4 mt-3 w-auto shrink-0" />
       <PluginSectionPane section={visibleSection} />
       <PluginExtensionSlot point="settings.plugins" className="border-t px-4 py-3 empty:hidden" />
     </FeaturePageShell>

@@ -17,6 +17,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use crate::startup_policy::{
@@ -84,16 +85,60 @@ impl PolicyLoad {
     }
 }
 
+/// Called after this process changed what a start holds: a policy write, a
+/// file moved aside, or a start claiming its decision. Paired clients read the
+/// Host's start again when it fires (ADR-0260 §8).
+pub type StartupObserver = Arc<dyn Fn() + Send + Sync>;
+
+/// The observer a store and its clones share. Set after construction, since
+/// the host that publishes changes is wired up after the store is opened.
+#[derive(Clone, Default)]
+struct ObserverSlot(Arc<RwLock<Option<StartupObserver>>>);
+
+impl std::fmt::Debug for ObserverSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let set = self.0.read().map(|slot| slot.is_some()).unwrap_or(false);
+        f.debug_tuple("ObserverSlot").field(&set).finish()
+    }
+}
+
 /// Owns `startup-policy.json` in one directory.
 #[derive(Debug, Clone)]
 pub struct StartupPolicyStore {
     dir: PathBuf,
+    observer: ObserverSlot,
 }
 
 impl StartupPolicyStore {
     pub fn new(dir: impl AsRef<Path>) -> Self {
         Self {
             dir: dir.as_ref().to_path_buf(),
+            observer: ObserverSlot::default(),
+        }
+    }
+
+    /// Hear every change this process makes; replaces an earlier observer.
+    pub fn observe(&self, observer: StartupObserver) {
+        let mut slot = self
+            .observer
+            .0
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *slot = Some(observer);
+    }
+
+    /// Tell the observer something a start holds changed. Writes call it on
+    /// their own; a caller whose change is not a write (a start claiming its
+    /// decision) calls it directly.
+    pub fn notify_changed(&self) {
+        let observer = self
+            .observer
+            .0
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(observer) = observer {
+            observer();
         }
     }
 
@@ -155,6 +200,7 @@ impl StartupPolicyStore {
         let value = change(&mut policy)?;
         if policy.revision != before {
             self.write(&policy)?;
+            self.notify_changed();
         }
         Ok((value, policy))
     }
@@ -174,6 +220,7 @@ impl StartupPolicyStore {
         let target = self.dir.join(format!("{POLICY_FILE}.set-aside-{at}"));
         fs::rename(&path, &target).map_err(|error| io_error(&path, error))?;
         sync_dir(&self.dir)?;
+        self.notify_changed();
         Ok(Some(target))
     }
 
@@ -396,6 +443,19 @@ impl StartupPolicyRuntime {
         &self.log
     }
 
+    /// Hear every change this process makes to what a start holds: each
+    /// policy write, a file moved aside, and each boot claiming its decision
+    /// (ADR-0260 §8).
+    pub fn observe(&self, observer: StartupObserver) {
+        self.store.observe(observer);
+    }
+
+    /// Tell the observer something outside a policy write changed what this
+    /// Host's start holds (a held start's replays released, say).
+    pub fn notify_changed(&self) {
+        self.store.notify_changed();
+    }
+
     pub fn begin_process(
         &self,
         previous_unhealthy: bool,
@@ -444,6 +504,10 @@ impl StartupPolicyRuntime {
     /// decision; a write failure still answers from what was read, because
     /// refusing to boot over a disk error is worse than a one-shot applied
     /// twice.
+    /// Claim boot `boot_id`'s decision. A claim that spends a one-shot is a
+    /// write and tells the observer; a caller that keeps the claimed decision
+    /// for readers calls [`notify_changed`](Self::notify_changed) once it has
+    /// kept it, so a reader woken by the change finds the new start.
     pub fn begin_boot(&self, boot_id: &str, overrides: &LaunchOverrides, at: i64) -> StartupDecision {
         match self
             .store
@@ -861,6 +925,53 @@ mod tests {
             Err(StartupPolicyError::Trusted)
         ));
         assert!(matches!(runtime.store().load(), PolicyLoad::Loaded(_)));
+    }
+
+    #[test]
+    fn the_observer_hears_each_change_once_and_no_unchanged_write() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = TempDir::new().unwrap();
+        let runtime = StartupPolicyRuntime::new(dir.path());
+        let heard = Arc::new(AtomicUsize::new(0));
+        // A clone shares the observer, as the supervisor's copies do.
+        let clone = runtime.clone();
+        clone.observe(Arc::new({
+            let heard = Arc::clone(&heard);
+            move || {
+                heard.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
+        let count = || heard.load(Ordering::SeqCst);
+
+        runtime
+            .apply(&person(T0), StartupPolicyRequest::EnterSafeBoot, None)
+            .unwrap();
+        assert_eq!(count(), 1, "a write");
+        runtime
+            .apply(&person(T0), StartupPolicyRequest::EnterSafeBoot, None)
+            .unwrap();
+        assert_eq!(
+            count(),
+            1,
+            "already in safe boot: nothing written, nothing heard"
+        );
+
+        runtime.begin_boot("b1", &LaunchOverrides::default(), T0);
+        assert_eq!(count(), 1, "a claim that spends nothing writes nothing");
+        runtime
+            .apply(&person(T0), StartupPolicyRequest::SkipUserPluginsOnce, None)
+            .unwrap();
+        assert_eq!(count(), 2);
+        runtime.begin_boot("b2", &LaunchOverrides::default(), T0);
+        assert_eq!(count(), 3, "a claim that spends a one-shot is a write");
+
+        // The caller that keeps the claimed decision says so itself.
+        runtime.notify_changed();
+        assert_eq!(count(), 4);
+
+        write_private(&dir.path().join(POLICY_FILE), "nope");
+        runtime.set_aside(T0).unwrap().expect("moved aside");
+        assert_eq!(count(), 5, "moving a file aside changes the next start");
     }
 
     #[test]

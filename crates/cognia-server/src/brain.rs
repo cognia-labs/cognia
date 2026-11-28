@@ -49,6 +49,7 @@ use tokio::process::Command;
 use tokio::sync::{watch, Mutex};
 
 use cognia_companion::bridge_transport::BridgeTransport as _;
+use cognia_companion::host_startup::{self, HostBrainStartup, HostStartupStatus};
 use cognia_companion::jwt::issue_service_jwt;
 use cognia_companion::{ws_bridge, SharedState};
 use cognia_core::supervision_backoff::CrashBackoff;
@@ -496,6 +497,52 @@ impl BrainSupervisor {
         }
     }
 
+    /// What a paired client reads about this Host's start (ADR-0260 §8): the
+    /// policy, the decision the running brain claimed, and the brain itself.
+    /// Answers while the brain is down. `None` for a person brain, which
+    /// follows no startup policy.
+    pub fn host_startup_status(&self) -> Option<HostStartupStatus> {
+        let startup = self.startup.as_ref()?;
+        let status = startup.status(None, &LaunchOverrides::default());
+        let current = self.decision.lock().clone();
+        let parked = self.parked.load(Ordering::SeqCst);
+        let holds = ws_bridge::brain_startup_holds();
+        Some(host_startup::startup_status_view(
+            &status,
+            current.as_ref(),
+            Some(HostBrainStartup {
+                parked,
+                parked_reason: (*self.park_reason.lock()).filter(|_| parked),
+                held_plugins: holds.map_or(0, |holds| holds.plugins),
+                held_replays: holds.map_or(0, |holds| holds.replays),
+            }),
+        ))
+    }
+
+    /// Answer paired clients' `recovery_startup_status` from this supervisor,
+    /// and tell them on the event bus each time it changes (ADR-0260 §8).
+    /// The operator supervisor's; a person brain follows no policy.
+    pub fn publish_host_startup(self: &Arc<Self>) {
+        let Some(startup) = &self.startup else {
+            return;
+        };
+        let bus = Arc::clone(&self.state.event_bus);
+        startup.observe(Arc::new(move || host_startup::publish_changed(&bus)));
+        let supervisor = Arc::downgrade(self);
+        host_startup::install(Arc::new(move || {
+            supervisor.upgrade()?.host_startup_status()
+        }));
+    }
+
+    /// What a paired client reads of this start changed: the brain's own
+    /// state (parked, unparked), or a policy another process wrote
+    /// (`cognia-server recovery`, which then asks this server to reload).
+    pub fn startup_changed(&self) {
+        if let Some(startup) = &self.startup {
+            startup.notify_changed();
+        }
+    }
+
     fn unhealthy_starts_in_window(&self, now: i64) -> usize {
         let mut starts = self.unhealthy_starts.lock();
         starts.retain(|at| *at <= now && now - at <= HEALTH_WINDOW_MS);
@@ -542,6 +589,8 @@ impl BrainSupervisor {
         match tell(payload) {
             Ok(()) => {
                 running.replays_held = false;
+                drop(decision);
+                startup.notify_changed();
                 log::info!(
                     "brain supervisor: interrupted work released; told the brain to resume it"
                 );
@@ -699,6 +748,7 @@ impl BrainSupervisor {
         let installed = entry_identity(&self.config.entry);
         *self.park_reason.lock() = Some(reason);
         self.parked.store(true, Ordering::SeqCst);
+        self.startup_changed();
         match (reason, ws_bridge::brain_refusal()) {
             (BrainParkReason::SafeBootFailed, _) => log::error!(
                 "brain supervisor: the brain failed in safe boot too, with every user plugin \
@@ -744,6 +794,7 @@ impl BrainSupervisor {
         }
         self.parked.store(false, Ordering::SeqCst);
         *self.park_reason.lock() = None;
+        self.startup_changed();
         self.backoff.lock().await.reset();
     }
 
@@ -764,6 +815,8 @@ impl BrainSupervisor {
             );
         }
         *self.decision.lock() = Some(decision.clone());
+        // Kept before telling anyone, so a reader the change wakes finds it.
+        startup.notify_changed();
         Some(decision)
     }
 

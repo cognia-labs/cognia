@@ -178,6 +178,8 @@ pub struct EventBus {
     /// Highest sequence the ring buffer has dropped, by capacity or age. A
     /// refill after a lag is exact only above it ([`EventBus::frames_after`]).
     evicted_through: AtomicU64,
+    /// Bounded catch-up ledger for `notification://remote` (`remote_notification_list`).
+    remote_notifications: Arc<super::remote_notifications::RemoteNotificationLedger>,
 }
 
 struct PersonSubscriber {
@@ -210,7 +212,20 @@ impl EventBus {
             seq_counter: AtomicU64::new(0),
             last_prune_ms: AtomicI64::new(0),
             evicted_through: AtomicU64::new(0),
+            remote_notifications: super::remote_notifications::RemoteNotificationLedger::new(),
         })
+    }
+
+    /// Bounded catch-up ledger for `notification://remote` frames (`N12`).
+    pub fn remote_notifications(
+        &self,
+    ) -> &Arc<super::remote_notifications::RemoteNotificationLedger> {
+        &self.remote_notifications
+    }
+
+    /// Attach `<data_dir>/cognia/companion/remote-notifications.json` persistence.
+    pub fn enable_remote_notification_persistence(&self, data_dir: impl Into<std::path::PathBuf>) {
+        self.remote_notifications.attach_persistence(data_dir);
     }
 
     /// Current global sequence high-water mark. A client advances to this
@@ -258,6 +273,7 @@ impl EventBus {
                 redacted += 1;
             }
         }
+        self.remote_notifications.forget_partition(account_id);
         redacted
     }
 

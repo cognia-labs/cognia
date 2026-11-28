@@ -616,6 +616,16 @@ pub static EVENT_CHANNELS: &[EventChannelSpec] = &[
         note: "plugin runtime lifecycle; ids and status",
     },
     EventChannelSpec {
+        pattern: "recovery://startup-changed",
+        audience: ChannelAudience::Any,
+        default_on: false,
+        // The desktop emits it as a Tauri event; the headless server
+        // publishes it straight onto the bus, where no listener runs.
+        tauri_forwarded: true,
+        note: "what this Host's start holds changed (ADR-0260 §8); an empty payload, \
+               the client reads recovery_startup_status again",
+    },
+    EventChannelSpec {
         pattern: "google-docs-connection-changed",
         audience: ChannelAudience::ServiceOnly,
         default_on: false,

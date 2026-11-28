@@ -84,6 +84,8 @@ pub mod gateway_brain;
 pub mod healthz;
 pub mod host;
 pub mod host_consent;
+/// What a paired client reads about this Host's start (ADR-0260 §8).
+pub mod host_startup;
 pub mod host_update;
 pub use cognia_companion_security::host_identity;
 pub use cognia_companion_security::idempotency;
@@ -112,6 +114,7 @@ pub use cognia_companion_bus::push;
 pub use cognia_companion_bus::push_creds;
 pub use cognia_companion_bus::push_triggers;
 pub use cognia_companion_bus::remote_context;
+pub use cognia_companion_bus::remote_notifications;
 pub use cognia_companion_connectivity::reachability_config;
 pub use cognia_companion_security::rate_limit;
 pub mod remote_execution;
@@ -590,6 +593,9 @@ impl CompanionServerState {
             }
         }
         let browser_config = browser_access::load(self.data_dir());
+        if let Some(dir) = self.data_dir() {
+            state.event_bus.enable_remote_notification_persistence(dir);
+        }
         // Mirror the switch where the RPC dispatch can read it. The router's
         // state has no data directory, so this is the only way a submission can
         // be refused without a restart.

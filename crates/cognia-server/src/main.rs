@@ -2894,6 +2894,9 @@ async fn run_serve(
         // wake a single device until each one re-registered.
         push_tokens: PushTokenRegistry::with_persistence(&data_dir),
     });
+    shared
+        .event_bus
+        .enable_remote_notification_persistence(&data_dir);
     spawn_headless_push_triggers(Arc::clone(&shared));
     let signaling_hub = SignalingHub::new();
     // ADR-0170: a relay/signaling patch saved over the host-admin plane is
@@ -3330,6 +3333,9 @@ async fn run_serve(
             }
             let supervisor = brain::BrainSupervisor::new(config, Arc::clone(&shared));
             brain::install_brain(Some(Arc::clone(&supervisor)));
+            // ADR-0260 §8: paired clients read this start, and hear it change,
+            // before the first brain claims it.
+            supervisor.publish_host_startup();
             supervisor.start();
             log::info!("brain supervisor started");
             brain_supervisor = Some(supervisor);

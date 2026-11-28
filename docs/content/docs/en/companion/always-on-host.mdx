@@ -462,3 +462,115 @@ The brain stores its data in SQLite (`<data dir>/serve/durability/<account>/`), 
 crash or power cut loses nothing that was already committed. A host that ran an older
 build is imported from its previous snapshot store on first start; the old store is
 left untouched as a fallback.
+
+## Recover from a crash loop
+
+A plugin that crashes the host, or work that crashes it each time it resumes, must not
+keep the host down (ADR-0260). Every host keeps a **startup policy**: which plugins the
+next start skips, whether it starts in safe boot, and whether interrupted work waits. The
+policy never touches your data. A start that skips plugins still serves every conversation
+and file that was already saved.
+
+### What the host does on its own
+
+On a host run from the archive or with Compose, the server counts a brain start as
+unhealthy when the brain exits with an error, does not connect within 90 seconds, misses
+three heartbeats in a row, or its required runtimes are not up 120 seconds after it
+connected. Then:
+
+1. **Two unhealthy starts within ten minutes** make the next start skip the plugin that was
+   starting when the brain failed. It is skipped once, and on the start after that it is
+   started on its own, so it cannot take other plugins down with it.
+2. **With no plugin to blame**, the next start is **safe boot**: no plugin that is not built
+   in runs, and interrupted work waits (workflow runs that would resume, connector messages
+   that arrived while it was down, bot deliveries, missed scheduled tasks). New work runs.
+3. **A plugin blamed twice within seven days** waits for a decision: it is skipped on every
+   start until someone quarantines or releases it.
+4. **A brain that keeps failing in safe boot too** is parked: the server stops restarting it
+   and keeps answering, so you can still reach it and fix the policy.
+
+The OS service also limits restarts of the server itself: a systemd unit allows five
+restarts in ten minutes (`StartLimitIntervalSec=600`, `StartLimitBurst=5`), and a
+LaunchDaemon or LaunchAgent waits at least ten seconds between them (`ThrottleInterval`).
+
+A [desktop you leave running](#a-desktop-you-leave-running) follows the same plugin rules.
+After two unhealthy starts of one build within ten minutes it opens a **diagnostics screen**
+instead of the app. The screen names the plugins that were starting when Cognia failed and
+offers **Skip user plugins and start**, **Quarantine** and **Start normally**.
+
+### See what the host holds
+
+`/readyz` stays `200` in safe boot, so the host remains reachable while it holds plugins.
+Its `mode` is `normal`, `safe` or `minimal`, and its `recovery` block lists what this start
+holds: `skippedPlugins`, `userPluginsSkipped`, `replaysHeld` and `heldReplays`. A parked
+brain answers `503` with `reason: "brainParked"` and a `parkedReason`. The metric
+`cognia_host_safe_boot{mode,reason_class}` is `1` while a start holds plugins or work.
+
+Paired phones and browsers show the same thing, read-only. The plugin page marks each plugin
+the host holds and says whether the host is in safe boot or its brain is stopped. When the
+host cannot apply a plugin you switch on or off from a paired device (the plugin is held for
+this start, the host does not know it, or no plugin manager runs there yet), the device does
+not show it as done: it reads the host's plugins again and shows them as the host has them.
+Changes to holds are made on the host.
+
+### Fix it on a server
+
+`cognia-server recovery` works whether the server runs or not. With the server stopped it
+writes the policy for the next start. With the server running it also tells the server
+through a socket in the data dir that only the service's account can open. Run it as that
+account, with the same data dir as the service (as for `pair`). On Compose, run it inside
+the container:
+
+```bash
+docker compose exec cognia-server cognia-server recovery status
+```
+
+| Command                          | What it does                                                                   |
+| -------------------------------- | ------------------------------------------------------------------------------ |
+| `status`                         | What the next start holds, every plugin hold, recent changes and the brain now |
+| `quarantine <plugin>`            | Skip a plugin on every start until it is released; confirms a pending one      |
+| `release <plugin>`               | Release a plugin from any hold                                                 |
+| `safe-boot on` / `safe-boot off` | Skip every plugin that is not built in, and hold interrupted work, until off   |
+| `resume-tasks`                   | Let held interrupted work run; a running brain resumes it at once              |
+| `restart-brain`                  | Start the brain again now, also after it was parked                            |
+| `reset`                          | Move a startup policy that cannot be trusted aside                             |
+
+`--expected-revision <n>` refuses a change when the policy moved on since `status` showed
+revision `n`, and `--json` prints JSON. Apart from `resume-tasks`, a change applies at the
+next brain start: run `restart-brain` to apply it now. A typical repair:
+
+```bash
+cognia-server recovery status
+cognia-server recovery quarantine my-plugin
+cognia-server recovery restart-brain
+```
+
+Resuming work that crashed the host runs it again. If it crashes the host again, the host
+returns to safe boot; resume only once the cause is fixed.
+
+### Fix it on a desktop
+
+- The tray's **Restart in Safe Mode** restarts the app with every plugin that is not built in
+  skipped for that one start. It works while the window is stuck.
+- The launch options `--disable-plugins` (every plugin that is not built in) and
+  `--disable-plugin <id>` (one plugin; repeat it for more) skip plugins for that launch only.
+  They are recorded in the policy's history but never saved. On macOS:
+  `open -a Cognia --args --disable-plugin my-plugin`.
+- `cognia recovery` changes the desktop's policy while the app is closed or crash-looping:
+  `status`, `skip <plugin>` or `skip --all` (the next start only), `quarantine`, `release`,
+  `safe-boot on|off`, `resume-tasks` and `reset`. A change made while the app runs applies
+  at its next start.
+- In the app, the plugin page marks each held plugin and offers **Quarantine**, **Release**,
+  or **Release and try the new version** when a newer version than the quarantined one is
+  installed. The banner at the top of the app offers **Leave safe boot** and **Resume
+  automatic tasks**.
+
+### A policy file that cannot be trusted
+
+The policy lives in `startup-policy.json`: on a server in `<data dir>/diagnostics/recovery/`,
+on a desktop in the `Cognia/diagnostics/recovery/` folder of the system's local app data
+(`~/Library/Application Support` on macOS). If it is damaged, owned by another account or
+writable by others, every start skips every plugin that is not built in and holds
+interrupted work, and nothing overwrites the file. `status` says why. `reset` (or **Move the
+policy file aside** in the app) moves it aside, keeping it next to the new one, and the next
+start begins with an empty policy.

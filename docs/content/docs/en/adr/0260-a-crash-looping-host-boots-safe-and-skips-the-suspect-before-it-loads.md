@@ -110,7 +110,7 @@ On a headless Host, `cognia-server recovery` offers `status`, `safe-boot on|off`
 
 ### 8. Paired clients do not pretend
 
-The `plugin_set_enabled` fallback that writes `plugins.enabled` is deleted. When the Host's plugin manager is unavailable or does not know the plugin, the call fails with an explicit error. Paired clients show safe boot, pending quarantine and quarantine read-only, from the Host's plugin list. Releasing a plugin from a paired client is not part of this decision.
+The `plugin_set_enabled` fallback that writes `plugins.enabled` is deleted. When the Host's plugin manager is unavailable or does not know the plugin, the call fails with an explicit error: `plugin_manager_unavailable` (retryable), `plugin_not_found`, or `plugin_startup_held` when this start holds the plugin (the intent is kept for the next start). Paired clients show safe boot, pending quarantine and quarantine read-only. The hold state does not ride on the synced `plugins` rows: the Host answers a read-only `recovery_startup_status` command from its own startup policy (the desktop's recovery controller, or the headless server's Brain supervisor, which still answers while the Brain is parked) and publishes `recovery://startup-changed` after every change, so an open plugin page reads it again. What it returns is trimmed to what the page shows: no boot ids, package digests, operator names, untrusted-file reasons or audit trail. Releasing a plugin from a paired client is not part of this decision.
 
 ## Consequences
 

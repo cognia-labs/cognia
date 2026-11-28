@@ -36,5 +36,31 @@
     "release": "Release",
     "releaseAndTry": "Release and try the new version"
   },
-  "error": "The startup policy was not changed: {error}"
+  "error": "The startup policy was not changed: {error}",
+  "readOnly": "This is the paired Host's startup policy. Change it on the Host: on its plugin page or tray, or with `cognia-server recovery` on a server.",
+  "host": {
+    "title": {
+      "untrusted": "The Host's startup policy cannot be trusted",
+      "brainParked": "The Host's Brain is stopped",
+      "safeBoot": "The Host is in safe boot",
+      "userPluginsHeld": "The Host skipped its plugins this start",
+      "safeBootNext": "The Host enters safe boot at its next start"
+    },
+    "body": {
+      "untrusted": "Its startup policy file could not be read safely, so every start skips the plugins that are not built in and holds interrupted work until someone resets the file on the Host.",
+      "brainParked": {
+        "safeBootFailed": "It failed to start in safe boot too, so the Host stopped restarting it. Plugins and scheduled work wait until an operator restarts it on the Host.",
+        "refused": "The Host refused to run this Brain build. Plugins and scheduled work wait until the Host is updated."
+      },
+      "safeBoot": "This start skips every plugin that is not built in and holds interrupted work until safe boot is turned off on the Host.",
+      "userPluginsHeld": "This start skips every plugin that is not built in. They load again at the Host's next start.",
+      "safeBootNext": "Safe boot was turned on after this start began. This start is unaffected; the next one skips every plugin that is not built in."
+    },
+    "heldReplays": "{count, plural, =1 {1 interrupted task waits} other {# interrupted tasks wait}} for someone to resume them on the Host.",
+    "readOnly": "Shown from the Host. Change it there: on its own plugin page or tray, or with `cognia-server recovery` on a server.",
+    "unavailable": {
+      "outdated": "This Host is too old to report which plugins its start holds. Update it to see them here.",
+      "malformed": "The Host's startup report could not be read, so held plugins are not shown here."
+    }
+  }
 }

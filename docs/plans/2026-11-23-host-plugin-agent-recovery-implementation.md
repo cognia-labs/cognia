@@ -210,13 +210,17 @@ StartupPolicy
 
 ### S7 配对端
 
-- **内容**：删除 `pluginSetEnabled` 的退化写入。管理器不可用或插件未找到时，返回明确的错误码。Host 的插件列表响应加上策略状态，配对端插件页只读显示。按需同步更新 companion 响应 schema 目录。
+- **内容**：删除 `pluginSetEnabled` 的退化写入。管理器不可用或插件未找到时，返回明确的错误码。Host 新增只读命令 `recovery_startup_status`（桌面端由 src-tauri 读本地策略，无头服务由 cognia-server 读策略和 Brain 监督器，Brain 停住时也能回答），配对端插件页读取它只读显示，收到 `recovery://startup-changed` 时重新读取。按需同步更新 companion 响应 schema 目录。
 - **测试**：退化路径删除后的单测；配对端的显示测试。
 - **完成**：Jest 和 companion API 检查都通过。
+
+进度：S7 已实现，尚未提交：`cognia-server` 的改动还没能编译（磁盘不足，X12），编译和测试通过后再提交。`plugin_set_enabled` 不再退化写 `plugins.enabled`：Host 的写入臂抛出带标记的拒绝，companion RPC 把它映射成各自的错误码，`plugin_manager_unavailable`（503，可重试）、`plugin_not_found`（404）和 `plugin_startup_held`（409；意图保留到下次启动，和桌面端一致）（D24）。配对端的队列不再重试这类拒绝，镜像会重新拉取 Host 的行。按用户的决定，暂停状态不放进插件列表，而是新增只读命令 `recovery_startup_status`（D23）：返回本次启动的决定、下次启动的决定、策略暂停的插件，无头 Host 还带 Brain 是否停住；返回前去掉启动 ID、包摘要、操作人、不可信文件的原因和审计记录。策略存储新增观察者，每次真正写入后通知一次；无头服务把它接到事件总线，`cognia-server recovery` 在另一个进程写文件后经 socket 让服务 reload 时也会通知（O26）。配对端插件卡片和详情页只读显示 Host 的暂停（不提供操作，并说明去 Host 上更改），插件页顶部显示安全启动、不可信策略和 Brain 停住。桌面端的接线写在 `src-tauri/src/startup/telemetry.rs`，但 HEAD 上桌面 crate 编译不过（X4），还没有编译和运行（X11）。
 
 ### S8 真实环境验收
 
 在三个环境中逐项执行 §6，结果写入 `docs/evidence/2026-11-23-host-recovery-m1.md`。每一项都要记录：构建版本、安装方式、触发方式、恢复耗时、读回的对话和新任务的结果。中英文恢复指南写进现有的常驻 Host 文档，然后运行 `pnpm docs:build`。
+
+进度：中英文恢复指南已写入常驻 Host 文档的「从崩溃循环中恢复」一节（`docs/content/docs/{en,zh}/companion/always-on-host.mdx`）：自动行为、`/readyz` 与指标、配对端只读显示、`cognia-server recovery` 和桌面端的托盘、启动参数、`cognia recovery`，以及不可信策略文件的处理。两页都能用文档站的 MDX 编译器编译；`pnpm docs:build` 因磁盘不足未运行（X14）。指南随 S7 一起提交。三个环境的验收还没开始。
 
 依赖关系：S0 → S1 → S2 / S6 的原生部分 → S3 → S4、S5 → S7 → S8。S2 和 S6 都只依赖 S1，可以先后交给两个会话，但两者不能同时改动同一批文件。
 

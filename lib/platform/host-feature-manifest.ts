@@ -974,6 +974,7 @@ export function buildLocalHostFeatureManifest({
       operations: [
         "register_push_token",
         "revoke_push_token",
+        "remote_notification_list",
         ...(platform === "headless" ? ["remote_notification_publish"] : []),
         ...(platform === "headless" ? ["event:notification://remote"] : []),
         ...(platform === "tauri" ? ["event:automation:consent-request"] : []),

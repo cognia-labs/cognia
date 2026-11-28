@@ -110,7 +110,7 @@ JavaScript 从不直接写这个文件。桌面端通过 `recovery_boot_get` 读
 
 ### 8. 配对客户端不再报告假成功
 
-删除 `plugin_set_enabled` 写 `plugins.enabled` 的退化路径。Host 的插件管理器不可用或不认识该插件时，调用返回明确的错误。配对客户端从 Host 的插件列表只读显示安全启动、待确认隔离和已隔离。从配对客户端解除隔离不在本决策范围内。
+删除 `plugin_set_enabled` 写 `plugins.enabled` 的退化路径。Host 的插件管理器不可用或不认识该插件时，调用返回明确的错误：`plugin_manager_unavailable`（可重试）、`plugin_not_found`，以及本次启动暂停了该插件时的 `plugin_startup_held`（意图保留到下次启动）。配对客户端只读显示安全启动、待确认隔离和已隔离。暂停状态不放在同步的 `plugins` 行里，而是由 Host 根据自己的启动策略回答只读命令 `recovery_startup_status`（桌面端由恢复控制器回答，无头服务由 Brain 监督器回答，Brain 停住时也能回答），每次变化后发布 `recovery://startup-changed`，打开着的插件页据此重新读取。返回内容只保留页面要显示的部分：不含启动 ID、包摘要、操作人、不可信文件的原因和审计记录。从配对客户端解除隔离不在本决策范围内。
 
 ## 结果
 

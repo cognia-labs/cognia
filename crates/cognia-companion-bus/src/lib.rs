@@ -33,6 +33,7 @@ pub mod push;
 pub mod push_creds;
 pub mod push_triggers;
 pub mod remote_context;
+pub mod remote_notifications;
 pub mod store;
 pub mod sync_bridge;
 pub mod sync_registry;

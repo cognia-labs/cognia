@@ -18,6 +18,22 @@ jest.mock("@/lib/plugin/core/manager", () => ({
   },
 }))
 
+let mockMirrored = false
+jest.mock("@/lib/plugin/core/mirrored-client", () => ({
+  isMirroredPluginClient: () => mockMirrored,
+}))
+
+let mockHostStatus: unknown = null
+const mockUseHostStartupStatus = jest.fn((enabled: boolean) => ({
+  status: enabled ? mockHostStatus : null,
+  loaded: enabled,
+  unavailable: null,
+  error: null,
+}))
+jest.mock("@/hooks/recovery/use-host-startup-status", () => ({
+  useHostStartupStatus: (enabled: boolean) => mockUseHostStartupStatus(enabled),
+}))
+
 const status = (revision: number, state?: "pendingQuarantine" | "quarantined") => ({
   decision: {
     bootId: "boot-1",
@@ -43,6 +59,8 @@ describe("useStartupHolds", () => {
     jest.clearAllMocks()
     __resetStartupHoldsForTesting()
     mockManagerReady = true
+    mockMirrored = false
+    mockHostStatus = null
     mockStartupVerdict.mockReturnValue({
       admitted: false,
       state: "pendingQuarantine",
@@ -107,5 +125,92 @@ describe("useStartupHolds", () => {
     })
     expect(result.current.error).toContain("expected revision 3")
     expect(mockGetStartupStatus).toHaveBeenCalledTimes(2)
+  })
+
+  describe("on a paired client", () => {
+    const hostDecision = {
+      bootId: "",
+      revision: 6,
+      mode: "normal",
+      skipUserPlugins: false,
+      plugins: [{ pluginId: "fault", state: "pendingQuarantine", reasonCode: "recovery.suspect" }],
+      replaysHeld: false,
+    }
+    const hostStatus = {
+      revision: 6,
+      untrusted: false,
+      current: hostDecision,
+      next: { ...hostDecision, plugins: [] },
+      plugins: {
+        fault: {
+          state: "pendingQuarantine",
+          setAt: 1,
+          entry: "automatic",
+          reasonCode: "recovery.suspect",
+        },
+      },
+    }
+
+    beforeEach(() => {
+      mockMirrored = true
+      mockGetStartupStatus.mockResolvedValue(null)
+    })
+
+    it("shows the Host's holds with no actions, from the decision the Host claimed", async () => {
+      mockHostStatus = hostStatus
+      const { result } = renderHook(() => useStartupHolds())
+      // The desktop read settles to nothing off the desktop.
+      await act(async () => {})
+      expect(mockUseHostStartupStatus).toHaveBeenCalledWith(true)
+      expect(result.current.available).toBe(true)
+      expect(result.current.readOnly).toBe(true)
+      expect(result.current.viewFor(FAULT)).toMatchObject({
+        heldNow: "pendingQuarantine",
+        nextStart: "pendingQuarantine",
+        reasonCode: "recovery.suspect",
+        actions: [],
+      })
+      // The mirror has no manager of its own to ask.
+      expect(mockStartupVerdict).not.toHaveBeenCalled()
+      expect(result.current.viewFor({ id: "other", source: "marketplace" })).toMatchObject({
+        heldNow: null,
+        nextStart: null,
+      })
+    })
+
+    it("reads a boot-wide hold for user plugins only, and refuses every action", async () => {
+      mockHostStatus = {
+        ...hostStatus,
+        current: {
+          ...hostDecision,
+          plugins: [],
+          skipUserPlugins: true,
+          skipUserPluginsReason: "safeBoot",
+        },
+        plugins: {},
+      }
+      const { result } = renderHook(() => useStartupHolds())
+      // The desktop read settles to nothing off the desktop.
+      await act(async () => {})
+      expect(result.current.viewFor(FAULT)).toMatchObject({
+        heldNow: "userPluginsHeld",
+        skipReason: "safeBoot",
+      })
+      expect(result.current.viewFor({ id: "core", source: "builtin" }).heldNow).toBeNull()
+      let ok = true
+      await act(async () => {
+        ok = await result.current.act("release", FAULT)
+      })
+      expect(ok).toBe(false)
+      expect(mockApplyStartupPolicy).not.toHaveBeenCalled()
+    })
+
+    it("is unavailable until the Host answers", async () => {
+      const { result } = renderHook(() => useStartupHolds())
+      // The desktop read settles to nothing off the desktop.
+      await act(async () => {})
+      expect(result.current.available).toBe(false)
+      expect(result.current.viewFor(FAULT).heldNow).toBeNull()
+    })
   })
 })

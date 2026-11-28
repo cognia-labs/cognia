@@ -2050,39 +2050,51 @@ async function pluginInstallOriginRecord(payload: Record<string, unknown>): Prom
   return null
 }
 
-/** A plugin enable/disable failure that is NOT a genuine runtime error
- *  (dependency / activation failure) but rather "there is no live manager to
- *  drive here" — an uninitialized PluginManager (headless cognia-server, or a
- *  test context) or a plugin the running store has never discovered. In those
- *  cases we safely fall back to persisting the flag. Genuine enable failures
- *  must surface to the caller, not be masked by a silent flag flip. */
-function isPluginManagerUnavailable(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error)
-  return /initialized PluginManager|Plugin manager not initialized|Plugin not found/i.test(message)
-}
-
+/**
+ * Enable or disable one plugin for a paired client (ADR-0260 §8), through the
+ * same canonical intent as the desktop toggle: a runtime enable alone does not
+ * survive a restart and cannot clear an earlier disabled intent.
+ *
+ * Nothing is written when the Host cannot apply it. With no plugin manager
+ * here, or one that does not know the plugin, the arm refuses with its own
+ * code instead of writing `plugins.enabled`, which nothing reads as the
+ * plugin's state. A plugin this start holds back keeps the new intent for the
+ * next start and is refused as held, so the client does not show it running.
+ * Any other failure (a dependency, an activation error) reaches the caller.
+ */
 async function pluginSetEnabled(payload: Record<string, unknown>): Promise<null> {
   const id = payload.id as string | undefined
   const enabled = payload.enabled as boolean | undefined
   if (!id) throw new Error("plugin_set_enabled.id is required")
   if (typeof enabled !== "boolean") throw new Error("plugin_set_enabled.enabled must be boolean")
 
-  // Persist the same canonical intent as the desktop toggle. Runtime enable
-  // alone does not survive restart, and cannot clear a previous disabled intent.
+  const [{ getPluginManager }, { PluginStartupHeldError }, { PluginToggleRefusal }] =
+    await Promise.all([
+      import("@/lib/plugin/core/manager"),
+      import("@/lib/plugin/core/startup-admission"),
+      import("@/lib/plugin/core/plugin-toggle-refusal"),
+    ])
+  let manager: ReturnType<typeof getPluginManager>
   try {
-    const { getPluginManager } = await import("@/lib/plugin/core/manager")
-    await getPluginManager().setPluginIntent(id, enabled ? "enabled" : "disabled", "remote-toggle")
-    return null
+    manager = getPluginManager()
   } catch (error) {
-    // No live manager (headless / uninitialized) or unknown-to-store plugin:
-    // persist the flag so it applies on the next load. Re-throw genuine enable
-    // failures (dependency / activation errors) so the remote caller sees them.
-    if (isPluginManagerUnavailable(error)) {
-      await getDb().plugins.update(id, { enabled, updatedAt: Date.now() })
-      return null
+    throw new PluginToggleRefusal(
+      "plugin_manager_unavailable",
+      error instanceof Error ? error.message : String(error)
+    )
+  }
+  if (!manager.getPlugin(id)) {
+    throw new PluginToggleRefusal("plugin_not_found", `Plugin not found: ${id}`)
+  }
+  try {
+    await manager.setPluginIntent(id, enabled ? "enabled" : "disabled", "remote-toggle")
+  } catch (error) {
+    if (error instanceof PluginStartupHeldError) {
+      throw new PluginToggleRefusal("plugin_startup_held", error.message)
     }
     throw error
   }
+  return null
 }
 
 /**

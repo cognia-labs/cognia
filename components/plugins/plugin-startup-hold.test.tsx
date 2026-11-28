@@ -1,7 +1,11 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 
 import type { StartupHoldView } from "@/lib/plugin/core/startup-hold-view"
-import { PluginStartupHoldBadge, PluginStartupHoldNotice } from "./plugin-startup-hold"
+import {
+  PluginHostStartupNotice,
+  PluginStartupHoldBadge,
+  PluginStartupHoldNotice,
+} from "./plugin-startup-hold"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
@@ -10,17 +14,45 @@ jest.mock("next-intl", () => ({
 
 const mockAct = jest.fn(async () => true)
 let mockAvailable = true
+let mockReadOnly = false
 let mockView: StartupHoldView
 let mockError: string | null = null
 jest.mock("@/hooks/plugins/use-startup-holds", () => ({
   useStartupHolds: () => ({
     available: mockAvailable,
+    readOnly: mockReadOnly,
     viewFor: () => mockView,
     act: mockAct,
     pending: false,
     error: mockError,
   }),
 }))
+
+let mockMirrored = true
+jest.mock("@/lib/plugin/core/mirrored-client", () => ({
+  isMirroredPluginClient: () => mockMirrored,
+}))
+
+let mockHost: {
+  status: unknown
+  unavailable: "outdated" | "noPolicy" | "malformed" | null
+} = { status: null, unavailable: null }
+jest.mock("@/hooks/recovery/use-host-startup-status", () => ({
+  useHostStartupStatus: (enabled: boolean) =>
+    enabled
+      ? { ...mockHost, loaded: true, error: null }
+      : { status: null, loaded: false, unavailable: null, error: null },
+}))
+
+const decision = (over: Record<string, unknown> = {}) => ({
+  bootId: "",
+  revision: 1,
+  mode: "normal",
+  skipUserPlugins: false,
+  plugins: [],
+  replaysHeld: false,
+  ...over,
+})
 
 const view = (over: Partial<StartupHoldView>): StartupHoldView => ({
   heldNow: null,
@@ -35,7 +67,10 @@ describe("plugin startup hold", () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockAvailable = true
+    mockReadOnly = false
     mockError = null
+    mockMirrored = true
+    mockHost = { status: null, unavailable: null }
   })
 
   it("renders nothing for a plugin that started normally, or off the desktop", () => {
@@ -108,5 +143,97 @@ describe("plugin startup hold", () => {
     mockError = "revision conflict"
     render(<PluginStartupHoldNotice plugin={plugin()} />)
     expect(screen.getByText('error:{"error":"revision conflict"}')).toBeInTheDocument()
+  })
+
+  it("says where to change a paired Host's hold and offers nothing to press", () => {
+    mockReadOnly = true
+    mockView = view({ heldNow: "quarantined", nextStart: "quarantined" })
+    render(<PluginStartupHoldNotice plugin={plugin()} />)
+    expect(screen.getByTestId("plugin-startup-hold-read-only")).toHaveTextContent("readOnly")
+    expect(screen.queryByRole("button")).not.toBeInTheDocument()
+    expect(screen.queryByText("appliesNextStart")).not.toBeInTheDocument()
+  })
+})
+
+describe("PluginHostStartupNotice", () => {
+  beforeEach(() => {
+    mockMirrored = true
+    mockHost = { status: null, unavailable: null }
+  })
+
+  it("renders nothing off a paired client, before the Host answers, or for a normal start", () => {
+    const { container, rerender } = render(<PluginHostStartupNotice />)
+    expect(container).toBeEmptyDOMElement()
+    mockHost = {
+      status: { revision: 1, untrusted: false, current: decision(), next: decision(), plugins: {} },
+      unavailable: null,
+    }
+    rerender(<PluginHostStartupNotice />)
+    expect(container).toBeEmptyDOMElement()
+    mockHost = {
+      status: {
+        revision: 1,
+        untrusted: false,
+        current: decision({ mode: "safe" }),
+        next: decision({ mode: "safe" }),
+        plugins: {},
+      },
+      unavailable: null,
+    }
+    mockMirrored = false
+    rerender(<PluginHostStartupNotice />)
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it("says the Host is in safe boot, read-only", () => {
+    mockHost = {
+      status: {
+        revision: 2,
+        untrusted: false,
+        current: decision({ mode: "safe", skipUserPlugins: true }),
+        next: decision({ mode: "safe" }),
+        plugins: {},
+      },
+      unavailable: null,
+    }
+    render(<PluginHostStartupNotice />)
+    const notice = screen.getByTestId("plugin-host-startup-notice")
+    expect(notice).toHaveAttribute("data-conditions", "safeBoot")
+    expect(screen.getByText("title.safeBoot")).toBeInTheDocument()
+    expect(screen.getByText("body.safeBoot")).toBeInTheDocument()
+    expect(screen.getByText("readOnly")).toBeInTheDocument()
+    expect(screen.queryByRole("button")).not.toBeInTheDocument()
+  })
+
+  it("leads with a parked Brain on an untrusted policy and counts held work", () => {
+    mockHost = {
+      status: {
+        revision: 0,
+        untrusted: true,
+        next: decision({ mode: "minimal", skipUserPlugins: true }),
+        plugins: {},
+        brain: { parked: true, parkedReason: "safeBootFailed", heldPlugins: 0, heldReplays: 3 },
+      },
+      unavailable: null,
+    }
+    render(<PluginHostStartupNotice />)
+    expect(screen.getByTestId("plugin-host-startup-notice")).toHaveAttribute(
+      "data-conditions",
+      "untrusted brainParked"
+    )
+    expect(screen.getByText("title.untrusted")).toBeInTheDocument()
+    expect(screen.getByText("body.brainParked.safeBootFailed")).toBeInTheDocument()
+    expect(screen.getByText('heldReplays:{"count":3}')).toBeInTheDocument()
+  })
+
+  it("says when the Host is too old to report, and stays quiet on a Host with no policy", () => {
+    mockHost = { status: null, unavailable: "outdated" }
+    const { container, rerender } = render(<PluginHostStartupNotice />)
+    expect(screen.getByTestId("plugin-host-startup-unavailable")).toHaveTextContent(
+      "unavailable.outdated"
+    )
+    mockHost = { status: null, unavailable: "noPolicy" }
+    rerender(<PluginHostStartupNotice />)
+    expect(container).toBeEmptyDOMElement()
   })
 })

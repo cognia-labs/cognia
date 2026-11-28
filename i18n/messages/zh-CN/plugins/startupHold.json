@@ -36,5 +36,31 @@
     "release": "解除",
     "releaseAndTry": "解除并试用新版本"
   },
-  "error": "启动策略未更改：{error}"
+  "error": "启动策略未更改：{error}",
+  "readOnly": "这是已配对 Host 的启动策略。请在 Host 上更改：在它的插件页或托盘菜单，或在服务器上运行 `cognia-server recovery`。",
+  "host": {
+    "title": {
+      "untrusted": "Host 的启动策略不可信",
+      "brainParked": "Host 的 Brain 已停止",
+      "safeBoot": "Host 处于安全启动",
+      "userPluginsHeld": "Host 本次启动跳过了插件",
+      "safeBootNext": "Host 下次启动将进入安全启动"
+    },
+    "body": {
+      "untrusted": "它的启动策略文件无法安全读取，因此每次启动都会跳过所有非内置插件，并暂停被中断的任务，直到有人在 Host 上重置该文件。",
+      "brainParked": {
+        "safeBootFailed": "它在安全启动下仍然启动失败，Host 已停止重启它。插件和定时任务会等到管理员在 Host 上重新启动它。",
+        "refused": "Host 拒绝运行这个版本的 Brain。插件和定时任务会等到 Host 更新后再运行。"
+      },
+      "safeBoot": "本次启动跳过所有非内置插件，并暂停被中断的任务，直到在 Host 上关闭安全启动。",
+      "userPluginsHeld": "本次启动跳过所有非内置插件，Host 下次启动时它们会重新加载。",
+      "safeBootNext": "安全启动是在本次启动开始之后才开启的。本次启动不受影响，下次启动会跳过所有非内置插件。"
+    },
+    "heldReplays": "有 {count} 个被中断的任务等待在 Host 上恢复。",
+    "readOnly": "以上内容来自 Host。请在 Host 上更改：在它自己的插件页或托盘菜单，或在服务器上运行 `cognia-server recovery`。",
+    "unavailable": {
+      "outdated": "这个 Host 版本过旧，无法报告本次启动暂停了哪些插件。更新后即可在这里看到。",
+      "malformed": "无法读取 Host 的启动报告，因此这里不显示被暂停的插件。"
+    }
+  }
 }

@@ -135,6 +135,7 @@ import {
 } from "./desktop-write-source"
 import { waitFor } from "@testing-library/react"
 import { isRetryable } from "@/lib/queue/retry-policy"
+import { PluginStartupHeldError } from "@/lib/plugin/core/startup-admission"
 
 const mockExportForPairing = jest.fn()
 jest.mock("@/lib/rag/profile-dek-store", () => ({
@@ -288,8 +289,19 @@ const mockSwitchCogsetFromRemote = jest.fn(async (_id: string) => undefined)
 jest.mock("@/lib/plugin/cogset/actions", () => ({
   switchCogsetFromRemote: (id: string) => mockSwitchCogsetFromRemote(id),
 }))
+// `null` stands for a Host with no plugin manager (getPluginManager throws).
+let mockPluginManagerReady = true
+const mockKnownPlugins = new Set(["p1", "p2", "p3"])
 jest.mock("@/lib/plugin/core/manager", () => ({
-  getPluginManager: () => ({ setPluginIntent: mockSetPluginIntent }),
+  getPluginManager: () => {
+    if (!mockPluginManagerReady) {
+      throw new Error("Plugin manager not initialized. Call initializePluginManager first.")
+    }
+    return {
+      setPluginIntent: mockSetPluginIntent,
+      getPlugin: (id: string) => (mockKnownPlugins.has(id) ? { manifest: { id } } : undefined),
+    }
+  },
 }))
 
 // Stub the external-agent Zustand store so the external_agent_* arms exercise
@@ -1527,19 +1539,44 @@ describe("dispatchCommand: plugin_set_enabled", () => {
     expect(mockSetPluginIntent).toHaveBeenCalledWith("p1", "disabled", "remote-toggle")
   })
 
-  it("falls back to a flag write when no manager is initialized", async () => {
-    mockSetPluginIntent.mockRejectedValueOnce(
-      new Error("Plugin manager not initialized. Call initializePluginManager first.")
-    )
+  it("refuses, writing nothing, when the Host has no plugin manager (ADR-0260 §8)", async () => {
     await getDb().plugins.add({
       id: "p2",
       manifest: { id: "p2" },
       enabled: false,
       updatedAt: 1,
     } as never)
-    await dispatchCommand("plugin_set_enabled", { id: "p2", enabled: true })
-    const row = await getDb().plugins.get("p2")
-    expect(row?.enabled).toBe(true)
+    mockPluginManagerReady = false
+    try {
+      await expect(
+        dispatchCommand("plugin_set_enabled", { id: "p2", enabled: true })
+      ).rejects.toThrow(/^\[PLUGIN_MANAGER_UNAVAILABLE\] Plugin manager not initialized/)
+    } finally {
+      mockPluginManagerReady = true
+    }
+    expect((await getDb().plugins.get("p2"))?.enabled).toBe(false)
+    expect(mockSetPluginIntent).not.toHaveBeenCalled()
+  })
+
+  it("refuses a plugin the Host's manager does not know, without touching its intent", async () => {
+    await expect(
+      dispatchCommand("plugin_set_enabled", { id: "ghost", enabled: true })
+    ).rejects.toThrow("[PLUGIN_NOT_FOUND] Plugin not found: ghost")
+    expect(mockSetPluginIntent).not.toHaveBeenCalled()
+  })
+
+  it("refuses as held a plugin this start holds back, keeping the intent for the next start", async () => {
+    mockSetPluginIntent.mockRejectedValueOnce(
+      new PluginStartupHeldError("p1", {
+        admitted: false,
+        state: "quarantined",
+        reasonCode: "recovery.quarantined",
+      })
+    )
+    await expect(
+      dispatchCommand("plugin_set_enabled", { id: "p1", enabled: true })
+    ).rejects.toThrow(/^\[PLUGIN_STARTUP_HELD\] Plugin p1 is held for this start \(quarantined/)
+    expect(mockSetPluginIntent).toHaveBeenCalledWith("p1", "enabled", "remote-toggle")
   })
 
   it("re-throws a genuine enable failure (dependency error)", async () => {
