@@ -199,70 +199,88 @@ export async function runRadarReport(opts: RunRadarOptions = {}): Promise<RadarR
 
   flight.promise = (async () => {
     try {
-      assertActiveAndNotAborted()
-      const items = await collectRadarItems({
-        windowDays,
-        now,
-        signal: runController.signal,
-      })
-      assertActiveAndNotAborted()
-      if (items.length < RADAR_MIN_ITEMS) return null
-
       const client = buildUtilityLlmClient({
         session: null,
         appSettings: settings,
         featureId: "attention-radar",
       })
-      if (!client) throw new NoRadarModelError()
+      let previousCorpusKey: string | undefined
 
-      const out = await generateRadarReport(client, {
-        items,
-        locale: settings?.language,
-        signal: runController.signal,
-      })
-      assertActiveAndNotAborted()
-      const reportId = newReportId(now)
-      const report: RadarReport = {
-        id: reportId,
-        scope: "self",
-        generatedAt: now,
-        windowDays,
-        itemCount: items.length,
-        heatmap: computeHeatmap(items, windowDays, now),
-        ...out,
-        sources: items.map(({ id, source, at }) => ({ id, source, at })),
-        suggestions: out.actions.map((_, actionIndex) => ({
-          id: `${reportId}:action:${actionIndex}`,
-          actionIndex,
-          status: "pending",
-        })),
-      }
-
-      let savedReport: RadarReport | null = report
-      let commitPromise: Promise<void> | undefined
-      const unregisterFlusher = registerPendingAccountWriteFlusher(async () => {
-        await commitPromise
-      })
-      try {
+      // Up to two passes: if a source is deleted or made ineligible while the
+      // model runs, `saveRadarReport(..., { verifyLiveSources: true })` refuses
+      // the tainted report (`null`) so derived prose never lands (B1). Re-collect
+      // once from surviving sources when the live corpus actually changed.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
         assertActiveAndNotAborted()
-        commitPromise = (async () => {
-          const persisted = await saveRadarReport(report, {
-            ...dbGuard,
-            verifyLiveSources: true,
-            now,
-          })
-          // `saveRadarReport` returns `null` when `verifyLiveSources` drops all
-          // deleted sources (`B1`), and `undefined` in legacy void mocks.
-          savedReport = persisted === null ? null : (persisted ?? report)
-          if (savedReport !== null) {
-            await pruneRadarReports(undefined, dbGuard)
-          }
-        })()
-        await commitPromise
-      } finally {
-        unregisterFlusher()
+        const items = await collectRadarItems({
+          windowDays,
+          now,
+          signal: runController.signal,
+        })
+        assertActiveAndNotAborted()
+        if (items.length < RADAR_MIN_ITEMS) return null
+
+        const corpusKey = items.map((item) => `${item.source}:${item.id}:${item.at}`).join("|")
+        if (attempt > 0 && corpusKey === previousCorpusKey) {
+          return null
+        }
+        previousCorpusKey = corpusKey
+
+        if (!client) throw new NoRadarModelError()
+
+        const out = await generateRadarReport(client, {
+          items,
+          locale: settings?.language,
+          signal: runController.signal,
+        })
+        assertActiveAndNotAborted()
+        const reportId = newReportId(now)
+        const report: RadarReport = {
+          id: reportId,
+          scope: "self",
+          generatedAt: now,
+          windowDays,
+          itemCount: items.length,
+          heatmap: computeHeatmap(items, windowDays, now),
+          ...out,
+          sources: items.map(({ id, source, at }) => ({ id, source, at })),
+          suggestions: out.actions.map((_, actionIndex) => ({
+            id: `${reportId}:action:${actionIndex}`,
+            actionIndex,
+            status: "pending",
+          })),
+        }
+
+        let savedReport: RadarReport | null = report
+        let commitPromise: Promise<void> | undefined
+        const unregisterFlusher = registerPendingAccountWriteFlusher(async () => {
+          await commitPromise
+        })
+        try {
+          assertActiveAndNotAborted()
+          commitPromise = (async () => {
+            const persisted = await saveRadarReport(report, {
+              ...dbGuard,
+              verifyLiveSources: true,
+              now,
+            })
+            // `saveRadarReport` returns `null` when `verifyLiveSources` rejects
+            // a report tainted by deleted/ineligible sources (`B1`), and
+            // `undefined` in legacy void mocks.
+            savedReport = persisted === null ? null : (persisted ?? report)
+            if (savedReport !== null) {
+              await pruneRadarReports(undefined, dbGuard)
+            }
+          })()
+          await commitPromise
+        } finally {
+          unregisterFlusher()
+        }
+        if (savedReport !== null) {
+          return savedReport
+        }
       }
-      return savedReport
+      return null
     } finally {
       stopDbWatch()
       if (inFlightByScope.get(scopeKey) === flight) {

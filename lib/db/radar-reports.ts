@@ -24,10 +24,11 @@ export interface RadarDatabaseGuard {
   expectDatabase?: string
   expectEpoch?: number
   /**
-   * Re-verify `report.sources` inside the commit transaction (B1): drop sources
-   * that were deleted, tombstoned, or rendered ineligible while the model ran,
-   * remap `graveyard` and `actionEvidence` indexes, and discard the report
-   * (`return null`) when every source vanished before commit.
+   * Re-verify `report.sources` inside the commit transaction (B1): refuse to
+   * persist (`return null`) when any verified memory or capture source was
+   * deleted, tombstoned, or rendered ineligible while the model ran, so prose
+   * (`verdict`, `atAGlance`, `infoDiet`, `subconscious`, `blindSpots`) and
+   * proposals derived from forgotten data never land in storage.
    */
   verifyLiveSources?: boolean
   now?: number
@@ -101,50 +102,24 @@ export async function saveRadarReport(
         }
       })
 
-      const indexMap = new Map<number, number>()
-      const survivingSources: NonNullable<RadarReport["sources"]> = []
-      sources.forEach((source, oldIndex) => {
-        const alive =
-          source.source === "memory"
-            ? liveMemoryIds.has(source.id)
-            : source.source === "capture"
-              ? liveCaptureIds.has(source.id)
-              : true
-        if (alive) {
-          indexMap.set(oldIndex, survivingSources.length)
-          survivingSources.push(source)
-        }
-      })
+      const allSourcesSurvive = sources.every((source) =>
+        source.source === "memory"
+          ? liveMemoryIds.has(source.id)
+          : source.source === "capture"
+            ? liveCaptureIds.has(source.id)
+            : true
+      )
 
-      if (survivingSources.length === 0) {
+      // Any deleted, tombstoned, or ineligible source taints free-text fields
+      // (`verdict`, `atAGlance`, `infoDiet`, `subconscious`, `blindSpots`) and
+      // action proposals generated from that corpus. Discard at commit (`null`)
+      // so the caller can regenerate cleanly from surviving sources alone (B1).
+      if (!allSourcesSurvive) {
         return null
       }
 
-      const prunedReport: RadarReport =
-        survivingSources.length === sources.length
-          ? report
-          : {
-              ...report,
-              itemCount: survivingSources.length,
-              sources: survivingSources,
-              graveyard: report.graveyard.flatMap((entry) => {
-                const mapped = indexMap.get(entry.index)
-                return mapped !== undefined ? [{ ...entry, index: mapped }] : []
-              }),
-              ...(report.actionEvidence
-                ? {
-                    actionEvidence: report.actionEvidence.map((indexes) =>
-                      indexes.flatMap((oldIdx) => {
-                        const mapped = indexMap.get(oldIdx)
-                        return mapped !== undefined ? [mapped] : []
-                      })
-                    ),
-                  }
-                : {}),
-            }
-
-      await db.radarReports.put(prunedReport)
-      return prunedReport
+      await db.radarReports.put(report)
+      return report
     }
   )
 }

@@ -271,7 +271,10 @@ function createRunner(
     now: options?.now,
     jitter: options?.jitter ?? (() => 0),
     onDelivered: options?.onDelivered,
-    settings: options?.settings ?? (() => ({ agentPermissions: {} })),
+    // Default fixture runs under explicit shadow mode for raw queue rows inserted
+    // without gateway provenance; authorization tests pass explicit settings.
+    settings:
+      options?.settings ?? (() => ({ agentPermissions: { outboundAuthorization: "shadow" } })),
     planDelivery: options?.planDelivery,
     onSchedulerState: (state) => {
       laneCount = state.laneCount
@@ -443,6 +446,43 @@ describe("outbound-runner — authorization mode transitions", () => {
       lastErrorCode: "authorization",
     })
     expect(await getDb().connectorDrafts.count()).toBe(1)
+  })
+
+  it("enforces default unattended authorization for legacy unplanned jobs when setting is unset (F2)", async () => {
+    const job = await legacyJob()
+    const adapter = authAdapter()
+    const unsetSettings = () => ({ agentPermissions: {} })
+    const planner = realPlanner(unsetSettings)
+    await runOnce(new Map([["auth", adapter]]), {
+      settings: unsetSettings,
+      planDelivery: planner,
+    })
+    expect(planner).toHaveBeenCalledTimes(1)
+    expect(adapter.send).not.toHaveBeenCalled()
+    expect(await getDb().outboundQueue.get(job.id)).toMatchObject({
+      status: "deadlettered",
+      lastErrorCode: "authorization",
+    })
+    expect(await getDb().connectorDrafts.count()).toBe(1)
+  })
+
+  it("keeps legacy in-thread origin replies unblocked when setting is unset (F2)", async () => {
+    const job = await legacyJob({
+      authorizationProvenance: shadowProvenance("unplanned", {
+        kind: "origin-reply",
+        inboundConversationKey: "telegram:auth:chat",
+      }),
+    })
+    const adapter = authAdapter()
+    const unsetSettings = () => ({ agentPermissions: {} })
+    const planner = realPlanner(unsetSettings)
+    await runOnce(new Map([["auth", adapter]]), {
+      settings: unsetSettings,
+      planDelivery: planner,
+    })
+    expect(planner).not.toHaveBeenCalled()
+    expect(adapter.send).toHaveBeenCalledTimes(1)
+    expect((await getDb().outboundQueue.get(job.id))?.status).toBe("sent")
   })
 
   it("persists newly allowed authority and receipt before sending", async () => {

@@ -840,10 +840,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     if (!needsPlan) return true
 
     const { readAppSettings } = await import("@/lib/policy/action-review/plan-context")
-    const { readOutboundAuthorizationMode } = await import("@/lib/policy/action-review/policy")
-    const settings = await (opts.settings ?? readAppSettings)()
-    if (readOutboundAuthorizationMode(settings) !== "enforce") return true
-
+    const { resolveMessagingOutboundMode } = await import("@/lib/policy/action-review/policy")
     const { planDelivery, OUTBOUND_DELIVERY_POLICY_VERSION, sameChat } =
       await import("@/lib/policy/action-review/plan-delivery")
     let authorization = readStoredAuthorization(previous?.authorization)
@@ -861,6 +858,27 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       visited.add(authorization)
       authorization = readStoredAuthorization(authorization.from.provenance?.authorization)
     }
+
+    const settings = await (opts.settings ?? readAppSettings)()
+    // Match `planDelivery`'s risk-stratified enforcement boundary (F2): unset
+    // `outboundAuthorization` defaults to `enforce` for unattended / cross-chat
+    // legacy jobs as well as non-reply delivery modes, while explicit `shadow`
+    // and in-thread replies preserve their existing semantics.
+    const isInThreadSameChat =
+      authorization?.kind === "human" ||
+      ((authorization?.kind === "origin-reply" || authorization?.kind === "system-notice") &&
+        sameChat(authorization.inboundConversationKey, job.conversationKey))
+    const deliveryMode = request.sendOptions?.mode
+    const effectiveMode =
+      deliveryMode && deliveryMode !== "reply"
+        ? "enforce"
+        : isInThreadSameChat
+          ? resolveMessagingOutboundMode(settings, {})
+          : resolveMessagingOutboundMode(settings, {
+              unattended: true,
+              crossConversation: true,
+            })
+    if (effectiveMode !== "enforce") return true
     let decision: DeliveryDecision
     try {
       const input: DeliveryPlanInput = {

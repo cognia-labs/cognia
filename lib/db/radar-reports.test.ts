@@ -120,7 +120,7 @@ describe("radar-reports CRUD", () => {
     }
   })
 
-  it("scrubs deleted or tombstoned sources at commit, remaps evidence indexes, and drops reports whose sources all vanished (B1)", async () => {
+  it("refuses to persist derived conclusions or proposals when any verified source is deleted or tombstoned before commit (B1)", async () => {
     const db = getDb()
     await db.memories.clear()
     await db.syncTombstones.clear()
@@ -160,10 +160,12 @@ describe("radar-reports CRUD", () => {
     ])
     await db.syncTombstones.put({ table: "memories", id: "m-deleted-tombstone", deletedAt: 150 })
 
-    // Report 1: m-missing (deleted) + m-deleted-tombstone (tombstoned) + m-live → keeps only m-live at index 0.
+    // Report 1: partial deletion (m-missing deleted + m-deleted-tombstone tombstoned, m-live survives)
+    // must discard the tainted report completely instead of persisting derived verdict/actions.
     const partial = await saveRadarReport(
       {
         ...report("partial", 200),
+        verdict: "Derived detail from deleted source",
         itemCount: 3,
         sources: [
           { id: "m-missing", source: "memory", at: 100 },
@@ -174,15 +176,13 @@ describe("radar-reports CRUD", () => {
           { index: 0, reason: "gone" },
           { index: 2, reason: "revisit live" },
         ],
-        actions: ["Act on live"],
-        actionEvidence: [[0, 1, 2]],
+        actions: ["Follow up deleted source", "Act on live"],
+        actionEvidence: [[0], [2]],
       },
       { verifyLiveSources: true, now: 200 }
     )
-    expect(partial?.sources).toEqual([{ id: "m-live", source: "memory", at: 100 }])
-    expect(partial?.itemCount).toBe(1)
-    expect(partial?.graveyard).toEqual([{ index: 0, reason: "revisit live" }])
-    expect(partial?.actionEvidence).toEqual([[0]])
+    expect(partial).toBeNull()
+    expect(await getRadarReport("partial")).toBeUndefined()
 
     // Report 2: all sources deleted before commit → discarded (`null`) and never persisted.
     const empty = await saveRadarReport(
@@ -198,5 +198,20 @@ describe("radar-reports CRUD", () => {
     )
     expect(empty).toBeNull()
     expect(await getRadarReport("all-gone")).toBeUndefined()
+
+    // Report 3: all referenced sources still live → persisted intact.
+    const intact = await saveRadarReport(
+      {
+        ...report("all-live", 400),
+        verdict: "Only live sources",
+        itemCount: 1,
+        sources: [{ id: "m-live", source: "memory", at: 100 }],
+        actions: ["Act on live"],
+        actionEvidence: [[0]],
+      },
+      { verifyLiveSources: true, now: 400 }
+    )
+    expect(intact?.id).toBe("all-live")
+    expect(await getRadarReport("all-live")).toEqual(intact)
   })
 })

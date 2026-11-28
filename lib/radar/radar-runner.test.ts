@@ -216,11 +216,45 @@ describe("runRadarReport", () => {
     expect(freshRes?.verdict).toBe("fresh-report")
   })
 
-  it("discards the report without pruning when verifyLiveSources drops all deleted sources at commit (B1)", async () => {
+  it("discards the report without pruning when verifyLiveSources rejects deleted sources at commit (B1)", async () => {
     mockCollect.mockResolvedValue(items(6))
     mockSave.mockResolvedValueOnce(null)
     const res = await runRadarReport({ now: NOW, force: true })
     expect(res).toBeNull()
     expect(mockPrune).not.toHaveBeenCalled()
+  })
+
+  it("regenerates cleanly from surviving sources when partial source deletion invalidates commit (B1)", async () => {
+    mockCollect.mockResolvedValueOnce(items(6)).mockResolvedValueOnce(items(5))
+    mockGenerate
+      .mockResolvedValueOnce({
+        verdict: "Derived detail from deleted source",
+        atAGlance: [],
+        infoDiet: "",
+        subconscious: "",
+        graveyard: [],
+        blindSpots: "",
+        actions: ["Follow up deleted item"],
+        actionEvidence: [[5]],
+        topicCloud: [],
+      })
+      .mockResolvedValueOnce({
+        verdict: "Clean report from surviving sources",
+        atAGlance: [],
+        infoDiet: "",
+        subconscious: "",
+        graveyard: [],
+        blindSpots: "",
+        actions: ["Act on surviving item"],
+        actionEvidence: [[0]],
+        topicCloud: [],
+      })
+    mockSave.mockResolvedValueOnce(null).mockImplementationOnce(async (r) => r)
+
+    const res = await runRadarReport({ now: NOW, force: true })
+    expect(mockGenerate).toHaveBeenCalledTimes(2)
+    expect(res?.verdict).toBe("Clean report from surviving sources")
+    expect(res?.sources).toHaveLength(5)
+    expect(mockPrune).toHaveBeenCalledTimes(1)
   })
 })
