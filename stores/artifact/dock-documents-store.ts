@@ -14,7 +14,7 @@ import {
   type RemoteDocumentProvenanceV1,
 } from "@/lib/docs-providers/document-provenance"
 
-export type DockDocumentView = "snapshot" | "live"
+export type DockDocumentView = "snapshot" | "comments" | "live"
 export type DockDocumentSnapshotRef = { kind: "asset"; assetId: string; messageId?: string }
 export interface DockDocumentTab extends CloudDocumentTarget {
   id: string
@@ -52,7 +52,7 @@ function readTab(value: unknown): DockDocumentTab | null {
     !value.resourceId ||
     typeof value.url !== "string" ||
     typeof value.title !== "string" ||
-    !["snapshot", "live"].includes(String(value.view)) ||
+    !["snapshot", "comments", "live"].includes(String(value.view)) ||
     typeof value.openedAt !== "number" ||
     !Number.isFinite(value.openedAt) ||
     !record(value.snapshotRef) ||

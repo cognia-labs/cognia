@@ -12,6 +12,11 @@ jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
 jest.mock("./document-snapshot-view", () => ({
   DocumentSnapshotView: ({ tab }: { tab: { title: string } }) => <article>{tab.title}</article>,
 }))
+jest.mock("./document-comments-view", () => ({
+  DocumentCommentsView: ({ tab }: { tab: { title: string } }) => (
+    <article>comments {tab.title}</article>
+  ),
+}))
 jest.mock("./document-live-view", () => ({
   DocumentLiveView: ({ tab }: { tab: { title: string } }) => <article>live {tab.title}</article>,
 }))
@@ -31,20 +36,23 @@ beforeEach(() => {
   jest.mocked(useKeptCopySource).mockReturnValue({ status: "unknown", canReopen: true })
 })
 it.each(["source-disconnected", "source-deleted", "not-on-this-device"] as const)(
-  "returns a blocked live tab to its kept snapshot (%s)",
+  "returns a blocked live or comments tab to its kept snapshot (%s)",
   (status) => {
     jest.mocked(useKeptCopySource).mockReturnValue({ status, canReopen: false })
-    useDockDocumentsStore.getState().put("s", { ...tab, view: "live" })
+    useDockDocumentsStore.getState().put("s", { ...tab, view: "comments" })
     render(<DockDocumentPanel sessionId="s" />)
     expect(screen.getByRole("button", { name: "views.live" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "views.comments" })).toBeDisabled()
     expect(screen.getByRole("article")).toHaveTextContent("Report")
-    expect(screen.getByRole("article")).not.toHaveTextContent("live")
+    expect(screen.getByRole("article")).not.toHaveTextContent("comments")
   }
 )
 it("renders the active document and switches its internal view", () => {
   useDockDocumentsStore.getState().put("s", tab)
   render(<DockDocumentPanel sessionId="s" />)
   expect(screen.getByRole("article")).toHaveTextContent("Report")
+  fireEvent.click(screen.getByRole("button", { name: "views.comments" }))
+  expect(screen.getByRole("article")).toHaveTextContent("comments Report")
   fireEvent.click(screen.getByRole("button", { name: "views.live" }))
   expect(screen.getByRole("article")).toHaveTextContent("live Report")
   act(() => useDockDocumentsStore.getState().put("s", { ...tab, id: "other", title: "Other" }))

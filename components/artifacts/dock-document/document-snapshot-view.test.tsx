@@ -4,6 +4,7 @@ import { DocumentSnapshotView } from "./document-snapshot-view"
 import { useDocumentSnapshot } from "./use-document-snapshot"
 import type { DockDocumentTab } from "@/stores/artifact/dock-documents-store"
 import { useKeptCopySource } from "@/hooks/chat/use-remote-doc-kept-copy-source"
+import { updateDocumentMemory, useDockDocumentCache } from "@/lib/artifacts/dock-documents"
 jest.mock("@/hooks/chat/use-remote-doc-kept-copy-source", () => ({
   useKeptCopySource: jest.fn(() => ({ status: "unknown", canReopen: true })),
 }))
@@ -47,6 +48,7 @@ const tab: DockDocumentTab = {
   openedAt: 1,
 }
 beforeEach(() => {
+  useDockDocumentCache.setState({ byId: {} })
   jest.mocked(useKeptCopySource).mockReturnValue({ status: "unknown", canReopen: true })
   URL.createObjectURL = jest.fn(() => "blob:snapshot")
   URL.revokeObjectURL = jest.fn()
@@ -166,4 +168,25 @@ it("uses a plugin's manifest name and the existing unavailable state for its sav
   render(<DocumentSnapshotView sessionId="s" tab={{ ...tab, providerId: "plugin:acme/docs" }} />)
   expect(screen.getByText(/Acme Documents/)).toBeInTheDocument()
   expect(screen.getByRole("alert")).toHaveTextContent("errors.notConfigured")
+})
+
+it("displays the matched excerpt for a jumped comment anchor and lets the user clear it", async () => {
+  updateDocumentMemory(tab.id, {
+    highlightedAnchor: {
+      commentId: "c1",
+      anchor: {
+        kind: "block",
+        precision: "exact",
+        state: "active",
+        blockId: "blk_1",
+        label: "blk_1",
+        quote: "Hello",
+      },
+    },
+  })
+  render(<DocumentSnapshotView sessionId="s" tab={tab} />)
+  await act(async () => {})
+  expect(screen.getByTestId("snapshot-anchor-banner")).toHaveTextContent("# Hello")
+  fireEvent.click(screen.getByRole("button", { name: "comments.anchorBanner.dismiss" }))
+  expect(screen.queryByTestId("snapshot-anchor-banner")).not.toBeInTheDocument()
 })

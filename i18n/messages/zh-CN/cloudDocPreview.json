@@ -40,7 +40,93 @@
   "views": {
     "label": "文档视图",
     "snapshot": "内容快照",
+    "comments": "评论",
     "live": "实时原文"
+  },
+  "comments": {
+    "revision": "文档版本 {revision}",
+    "states": {
+      "idle": "点击刷新以加载评论。",
+      "loading": "正在加载评论…",
+      "refreshing": "正在刷新评论…",
+      "ready": "共 {count} 条评论线程",
+      "error": "无法加载评论。",
+      "unsupported": "此文档提供商暂不支持云端评论。"
+    },
+    "filters": {
+      "label": "评论筛选",
+      "all": "全部",
+      "open": "未解决",
+      "resolved": "已解决"
+    },
+    "empty": "当前筛选下没有评论。",
+    "writeScopeMissing": "当前账号仅具有评论只读权限，如需发表、回复、解决或提交建议，请在设置中重新授权。",
+    "status": {
+      "open": "未解决",
+      "resolved": "已解决"
+    },
+    "anchorKind": {
+      "whole": "全文评论",
+      "block": "正文块锚点",
+      "embedded": "内嵌资源",
+      "text-range": "正文范围",
+      "cell-range": "单元格范围"
+    },
+    "anchorPrecision": {
+      "exact": "精确锚点",
+      "embedded-parent": "内嵌父级定位",
+      "quote-only": "仅引文定位",
+      "whole": "全文级"
+    },
+    "anchorState": {
+      "active": "锚点有效",
+      "stale": "锚点已过期",
+      "deleted": "锚点正文已删除"
+    },
+    "locateInSnapshot": "在快照中定位",
+    "openOriginal": "跳回原站",
+    "resolve": "标记解决",
+    "reopen": "重新打开",
+    "replyAction": {
+      "resolve": "已解决",
+      "reopen": "已重新打开"
+    },
+    "replyPlaceholder": "输入回复内容…",
+    "replySubmit": "回复",
+    "replyDisabledWhole": "该平台的全文评论不支持回复。",
+    "replyDisabledResolved": "已解决的评论需先重新打开后才能回复。",
+    "newComment": {
+      "placeholder": "输入新评论…",
+      "anchorPlaceholder": "可选：锚点块 ID",
+      "submit": "发表评论"
+    },
+    "suggestEdit": {
+      "toggle": "提交修改建议",
+      "startIndex": "起始索引",
+      "endIndex": "结束索引（可选）",
+      "insertText": "建议插入或替换的正文…",
+      "comment": "可选：附带评论说明…",
+      "submit": "发送建议"
+    },
+    "receipt": {
+      "partialSuccess": "部分成功：正文修改已生效，但附带评论未保存。",
+      "bodyStatus": "正文：{status}",
+      "commentStatus": "评论：{status}",
+      "stateCode": "接口状态：{state}",
+      "dismiss": "关闭",
+      "statuses": {
+        "not-requested": "未请求",
+        "applied": "已生效",
+        "failed": "失败"
+      }
+    },
+    "anchorBanner": {
+      "label": "当前定位的评论锚点",
+      "matchedAtLine": "已在第 {line} 行附近匹配到引文",
+      "notFound": "未能在当前快照中定位到对应引文，请刷新快照或跳回原文查看。",
+      "backToComments": "返回评论",
+      "dismiss": "清除定位"
+    }
   },
   "grid": {
     "source": "源码",

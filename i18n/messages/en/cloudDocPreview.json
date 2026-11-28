@@ -40,7 +40,93 @@
   "views": {
     "label": "Document view",
     "snapshot": "Content snapshot",
+    "comments": "Comments",
     "live": "Live original"
+  },
+  "comments": {
+    "revision": "Revision {revision}",
+    "states": {
+      "idle": "Choose Refresh to load comments.",
+      "loading": "Loading comments…",
+      "refreshing": "Refreshing comments…",
+      "ready": "{count} comment threads",
+      "error": "Comments could not be loaded.",
+      "unsupported": "This provider does not support cloud comments."
+    },
+    "filters": {
+      "label": "Comment filter",
+      "all": "All",
+      "open": "Open",
+      "resolved": "Resolved"
+    },
+    "empty": "No comments match this filter.",
+    "writeScopeMissing": "This account only has read access for comments. Reauthorize in Settings to post, reply, resolve, or suggest edits.",
+    "status": {
+      "open": "Open",
+      "resolved": "Resolved"
+    },
+    "anchorKind": {
+      "whole": "Whole document",
+      "block": "Block anchor",
+      "embedded": "Embedded resource",
+      "text-range": "Text range",
+      "cell-range": "Cell range"
+    },
+    "anchorPrecision": {
+      "exact": "Exact anchor",
+      "embedded-parent": "Embedded parent",
+      "quote-only": "Quote only",
+      "whole": "Document-level"
+    },
+    "anchorState": {
+      "active": "Anchored",
+      "stale": "Anchor stale",
+      "deleted": "Anchor deleted"
+    },
+    "locateInSnapshot": "Locate in snapshot",
+    "openOriginal": "Open original",
+    "resolve": "Resolve",
+    "reopen": "Reopen",
+    "replyAction": {
+      "resolve": "Resolved",
+      "reopen": "Reopened"
+    },
+    "replyPlaceholder": "Write a reply…",
+    "replySubmit": "Reply",
+    "replyDisabledWhole": "Whole-document comments on this platform do not accept replies.",
+    "replyDisabledResolved": "Resolved comments must be reopened before replying.",
+    "newComment": {
+      "placeholder": "Write a new comment…",
+      "anchorPlaceholder": "Optional anchor block ID",
+      "submit": "Post comment"
+    },
+    "suggestEdit": {
+      "toggle": "Suggest edit",
+      "startIndex": "Start index",
+      "endIndex": "End index (optional)",
+      "insertText": "Suggested text…",
+      "comment": "Optional comment for this suggestion…",
+      "submit": "Send suggestion"
+    },
+    "receipt": {
+      "partialSuccess": "Partial success: document edit applied, but the comment update did not save.",
+      "bodyStatus": "Body: {status}",
+      "commentStatus": "Comment: {status}",
+      "stateCode": "API state: {state}",
+      "dismiss": "Dismiss",
+      "statuses": {
+        "not-requested": "Not requested",
+        "applied": "Applied",
+        "failed": "Failed"
+      }
+    },
+    "anchorBanner": {
+      "label": "Selected comment anchor",
+      "matchedAtLine": "Matched near line {line}",
+      "notFound": "Could not locate the exact quote in this snapshot. Refresh the snapshot or open the original document.",
+      "backToComments": "Back to comments",
+      "dismiss": "Clear highlight"
+    }
   },
   "grid": {
     "source": "Source",

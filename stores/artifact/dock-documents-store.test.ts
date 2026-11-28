@@ -196,3 +196,18 @@ it("keeps runtime actions callable after hydrating whitelisted descriptors", asy
   useDockDocumentsStore.getState().put("s", tab("next"))
   expect(selectActiveDockDocument(useDockDocumentsStore.getState(), "s")?.id).toBe("next")
 })
+
+it("preserves the comments view across persistence hydration", () => {
+  const restored = persistedDockDocuments({
+    bySession: {
+      s: {
+        documents: [
+          { ...tab("c1"), view: "comments", snapshotRef: { kind: "asset", assetId: "a" } },
+        ],
+        activeDocumentTabId: "c1",
+        lastUsedAt: Date.now(),
+      },
+    },
+  })
+  expect(restored.bySession.s.documents[0].view).toBe("comments")
+})

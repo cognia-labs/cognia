@@ -479,7 +479,7 @@ describe("googleDocsProvider — comments and suggestions", () => {
     const opts = {
       accountId: "connection",
       credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
-    }
+    } as const
     const created = await googleDocsProvider.createComment!(ref, { content: "Note" }, opts)
     expect(created).toMatchObject({
       operation: "create-comment",

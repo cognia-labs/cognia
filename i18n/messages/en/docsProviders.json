@@ -90,7 +90,7 @@
     "googleClientHint": "Create a Desktop app credential in Google Cloud Console.",
     "googleClientId": "OAuth client ID",
     "googleClientSecret": "OAuth client secret",
-    "googleScopes": "Read-only access to Drive, Docs and Sheets.",
+    "googleScopes": "Drive read-only plus Docs and Sheets comment and suggestion access.",
     "larkAccountCount": "{count} connected",
     "larkDescription": "Uses your Feishu connector credentials. Document access also depends on its scopes and the file permissions.",
     "larkManage": "Manage Feishu accounts",

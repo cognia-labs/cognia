@@ -7,9 +7,14 @@ import {
 } from "@/lib/docs-providers/document-url"
 import { getDocsProvider } from "@/lib/docs-providers"
 import { subscribeDocsProviders } from "@/lib/docs-providers/registry"
-import { isPluginDocsProviderId, type DocsProvider } from "@/lib/docs-providers/types"
+import {
+  isPluginDocsProviderId,
+  type DocsProvider,
+  type DocsProviderAccountBinding,
+  type RemoteDocCommentAnchor,
+  type RemoteDocCommentsResult,
+} from "@/lib/docs-providers/types"
 import { resolveDocsAccountBinding } from "@/lib/docs-providers/account-binding"
-import type { DocsProviderAccountBinding } from "@/lib/docs-providers/types"
 import {
   useDockDocumentsStore,
   type DockDocumentTab,
@@ -69,6 +74,15 @@ export interface DockDocumentMemory {
    * for the version that was sent; a refresh asks for the latest preview.
    */
   showing?: "sent" | "latest"
+  /** Cloud document version reported by remote comment/revision endpoints (distinct from `sentRevision`). */
+  remoteRevision?: string
+  /** Most recently fetched cloud comment threads and capabilities for this tab. */
+  comments?: RemoteDocCommentsResult
+  /** Comment anchor selected to locate context in the Snapshot view. */
+  highlightedAnchor?: {
+    commentId: string
+    anchor: RemoteDocCommentAnchor
+  }
 }
 export const useDockDocumentCache = create<{ byId: Record<string, DockDocumentMemory> }>(() => ({
   byId: {},
@@ -125,6 +139,9 @@ export function dropDocumentIdentity(docTabId: string): void {
     .some((tab) => tab.id === docTabId && tab.remoteDocument?.connectionScoped)
   updateDocumentMemory(docTabId, {
     binding: undefined,
+    comments: undefined,
+    remoteRevision: undefined,
+    highlightedAnchor: undefined,
     ...(kept ? {} : { latest: undefined }),
     ...(!kept && memory.seed?.origin === "fetched" ? { seed: undefined } : {}),
   })
@@ -337,6 +354,9 @@ export function openDockDocument(req: DockDocumentOpenRequest): string | null {
         sentRevision: undefined,
         latest: undefined,
         showing: undefined,
+        comments: undefined,
+        remoteRevision: undefined,
+        highlightedAnchor: undefined,
       })
       tab.snapshotRef = undefined
     }
@@ -429,4 +449,24 @@ export function setDockDocumentView(
   if (!tab || tab.view === view) return
   invalidateDocument(docTabId)
   useDockDocumentsStore.getState().put(sessionId, { ...tab, view })
+}
+
+export function jumpToDockDocumentAnchor(
+  sessionId: string,
+  docTabId: string,
+  commentId: string,
+  anchor: RemoteDocCommentAnchor
+): void {
+  const tab = useDockDocumentsStore
+    .getState()
+    .bySession[sessionId]?.documents.find((doc) => doc.id === docTabId)
+  if (!tab) return
+  if (tab.view !== "snapshot") {
+    setDockDocumentView(sessionId, docTabId, "snapshot")
+  }
+  updateDocumentMemory(docTabId, { highlightedAnchor: { commentId, anchor } })
+}
+
+export function clearDockDocumentAnchor(docTabId: string): void {
+  updateDocumentMemory(docTabId, { highlightedAnchor: undefined })
 }

@@ -8,7 +8,13 @@ import {
   setLarkCommentResolved,
 } from "./comments"
 
-function stubApi(overrides: Partial<LarkAuthedApi> = {}): LarkAuthedApi {
+interface StubLarkApi {
+  get?: (path: string) => Promise<unknown>
+  post?: (path: string, body: unknown) => Promise<unknown>
+  patch?: (path: string, body: unknown) => Promise<unknown>
+}
+
+function stubApi(overrides: StubLarkApi = {}): LarkAuthedApi {
   return {
     get: jest.fn(async () => ({ items: [] })),
     post: jest.fn(async () => ({})),

@@ -105,14 +105,17 @@ function registerIfAbsent<S extends z.ZodTypeAny>(skill: BuiltInSkill<S>): void 
   }
 }
 
-const listCommentsSkill: BuiltInSkill<
-  z.ZodObject<{
-    docRef: typeof docRefParam
-    kind: typeof kindParam
-    status: z.ZodOptional<z.ZodEnum<["all", "open", "resolved"]>>
-    accountId: typeof accountIdParam
-  }>
-> = {
+const listCommentsSchema = z.object({
+  docRef: docRefParam,
+  kind: kindParam,
+  status: z
+    .enum(["all", "open", "resolved"])
+    .optional()
+    .describe("Filter comments by state: all (default), open, or resolved."),
+  accountId: accountIdParam,
+})
+
+const listCommentsSkill: BuiltInSkill<typeof listCommentsSchema> = {
   id: "google.docs.list_comments",
   family: FAMILY,
   mcpToolName: "google_docs_list_comments",
@@ -125,15 +128,7 @@ const listCommentsSkill: BuiltInSkill<
   platforms: "any",
   mutation: "read",
   imAccess: "always",
-  inputSchema: z.object({
-    docRef: docRefParam,
-    kind: kindParam,
-    status: z
-      .enum(["all", "open", "resolved"])
-      .optional()
-      .describe("Filter comments by state: all (default), open, or resolved."),
-    accountId: accountIdParam,
-  }),
+  inputSchema: listCommentsSchema,
   execute: async (args, ctx) => {
     const ref = resolveGoogleDocRef(args.docRef, args.kind)
     const callOpts = await resolveGoogleAccountOptions(args.accountId, ctx)

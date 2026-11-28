@@ -17,6 +17,8 @@ import {
   setDockDocumentView,
   reverifyDockDocumentBindings,
   dropDocumentIdentity,
+  jumpToDockDocumentAnchor,
+  clearDockDocumentAnchor,
 } from "./dock-documents"
 import { getDocsProvider } from "@/lib/docs-providers"
 import {
@@ -522,4 +524,43 @@ it("reopening a sent attachment after a refresh shows the sent version, a staged
   })
   expect(documentMemory(id).showing).toBe("latest")
   expect(documentMemory(id).latest?.text).toBe("staged")
+})
+
+it("drops account-scoped comments and remote revision on identity teardown and supports anchor jump to snapshot", () => {
+  const id = openDockDocument({ sessionId: "s1", target, entry: "picker", view: "comments" })!
+  const anchor = {
+    kind: "block" as const,
+    precision: "exact" as const,
+    state: "active" as const,
+    blockId: "blk_1",
+    quote: "Target paragraph",
+  }
+  updateDocumentMemory(id, {
+    binding: { accountId: "a", authorizationEpoch: "1" },
+    remoteRevision: "14",
+    comments: {
+      fetchedAt: 1,
+      documentRevision: "14",
+      threads: [],
+      capabilities: {
+        canRead: true,
+        canCreate: true,
+        canReply: true,
+        canResolve: true,
+        canSuggest: false,
+        anchorPrecision: "block",
+      },
+    },
+  })
+  jumpToDockDocumentAnchor("s1", id, "c1", anchor)
+  expect(useDockDocumentsStore.getState().bySession.s1.documents[0].view).toBe("snapshot")
+  expect(documentMemory(id).highlightedAnchor).toEqual({ commentId: "c1", anchor })
+  clearDockDocumentAnchor(id)
+  expect(documentMemory(id).highlightedAnchor).toBeUndefined()
+
+  jumpToDockDocumentAnchor("s1", id, "c1", anchor)
+  dropDocumentIdentity(id)
+  expect(documentMemory(id).comments).toBeUndefined()
+  expect(documentMemory(id).remoteRevision).toBeUndefined()
+  expect(documentMemory(id).highlightedAnchor).toBeUndefined()
 })

@@ -5,10 +5,14 @@ import { useEffect, useState } from "react"
 import { useFormatter, useTranslations } from "next-intl"
 import { FilePartPreview } from "@/components/chat/message-parts/file-part-preview"
 import { DocsProviderNotice } from "@/components/docs-providers/docs-provider-notice"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { openExternal } from "@/lib/tauri/opener"
+import { findAnchorMatchInSnapshot } from "@/lib/docs-providers/comments"
 import {
+  clearDockDocumentAnchor,
   setDockDocumentView,
+  useDockDocumentCache,
   type DockDocumentSnapshotContent,
 } from "@/lib/artifacts/dock-documents"
 import type { DockDocumentTab } from "@/stores/artifact/dock-documents-store"
@@ -60,6 +64,11 @@ export function DocumentSnapshotView({
   const format = useFormatter()
   const snapshot = useDocumentSnapshot(sessionId, tab)
   const { content } = snapshot
+  const highlightedAnchor = useDockDocumentCache((state) => state.byId[tab.id]?.highlightedAnchor)
+  const anchorMatch =
+    highlightedAnchor && content
+      ? findAnchorMatchInSnapshot(highlightedAnchor.anchor, content.text, content.format)
+      : null
   const source = useKeptCopySource(tab.remoteDocument)
   const [openFailed, setOpenFailed] = useState(false)
   const [attachFailed, setAttachFailed] = useState(false)
@@ -205,6 +214,56 @@ export function DocumentSnapshotView({
         <p className="text-xs text-muted-foreground" role="status">
           {t(`snapshot.states.${snapshot.state}`)}
         </p>
+        {highlightedAnchor ? (
+          <div
+            role="region"
+            aria-label={t("comments.anchorBanner.label")}
+            className="space-y-1.5 rounded-md border bg-muted/40 p-2.5 text-xs"
+            data-testid="snapshot-anchor-banner"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant="outline">
+                {t(`comments.anchorKind.${highlightedAnchor.anchor.kind}`)}
+              </Badge>
+              {highlightedAnchor.anchor.state !== "active" ? (
+                <Badge variant="destructive">
+                  {t(`comments.anchorState.${highlightedAnchor.anchor.state}`)}
+                </Badge>
+              ) : null}
+              {highlightedAnchor.anchor.label ? (
+                <span className="font-mono">{highlightedAnchor.anchor.label}</span>
+              ) : null}
+            </div>
+            {anchorMatch?.found ? (
+              <>
+                {anchorMatch.lineNumber ? (
+                  <p className="text-muted-foreground">
+                    {t("comments.anchorBanner.matchedAtLine", { line: anchorMatch.lineNumber })}
+                  </p>
+                ) : null}
+                {anchorMatch.excerpt ? (
+                  <blockquote className="border-primary/50 border-l-2 pl-2 whitespace-pre-wrap">
+                    {anchorMatch.excerpt}
+                  </blockquote>
+                ) : null}
+              </>
+            ) : (
+              <p className="text-muted-foreground">{t("comments.anchorBanner.notFound")}</p>
+            )}
+            <div className="flex flex-wrap gap-1.5">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setDockDocumentView(sessionId, tab.id, "comments")}
+              >
+                {t("comments.anchorBanner.backToComments")}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => clearDockDocumentAnchor(tab.id)}>
+                {t("comments.anchorBanner.dismiss")}
+              </Button>
+            </div>
+          </div>
+        ) : null}
       </header>
       <div className="min-h-0 flex-1 overflow-auto">
         {content && content.text.trim() ? <SnapshotBody content={content} /> : null}

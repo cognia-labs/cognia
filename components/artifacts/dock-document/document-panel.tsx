@@ -10,6 +10,7 @@ import {
   selectActiveDockDocument,
   useDockDocumentsStore,
 } from "@/stores/artifact/dock-documents-store"
+import { DocumentCommentsView } from "./document-comments-view"
 import { DocumentLiveView } from "./document-live-view"
 import { DocumentSnapshotView } from "./document-snapshot-view"
 import { useKeptCopySource } from "@/hooks/chat/use-remote-doc-kept-copy-source"
@@ -19,7 +20,7 @@ export function DockDocumentPanel({ sessionId }: { sessionId: string | null }) {
   const tab = useDockDocumentsStore((state) => selectActiveDockDocument(state, sessionId))
   const source = useKeptCopySource(tab?.remoteDocument)
   useEffect(() => {
-    if (sessionId && tab?.view === "live" && source.status && !source.canReopen)
+    if (sessionId && tab && tab.view !== "snapshot" && source.status && !source.canReopen)
       setDockDocumentView(sessionId, tab.id, "snapshot")
   }, [sessionId, source.canReopen, source.status, tab])
   const orphaned = !!sessionId && !tab
@@ -36,13 +37,13 @@ export function DockDocumentPanel({ sessionId }: { sessionId: string | null }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex gap-1 border-b p-2" role="group" aria-label={t("views.label")}>
-        {(["snapshot", "live"] as const).map((view) => (
+        {(["snapshot", "comments", "live"] as const).map((view) => (
           <Button
             key={view}
             size="sm"
             variant={tab.view === view ? "secondary" : "ghost"}
             aria-pressed={tab.view === view}
-            disabled={view === "live" && !source.canReopen}
+            disabled={view !== "snapshot" && !source.canReopen}
             onClick={() => setDockDocumentView(sessionId, tab.id, view)}
           >
             {t(`views.${view}`)}
@@ -52,6 +53,8 @@ export function DockDocumentPanel({ sessionId }: { sessionId: string | null }) {
       <div className="min-h-0 flex-1">
         {tab.view === "snapshot" || !source.canReopen ? (
           <DocumentSnapshotView key={tab.id} sessionId={sessionId} tab={tab} />
+        ) : tab.view === "comments" ? (
+          <DocumentCommentsView key={tab.id} sessionId={sessionId} tab={tab} />
         ) : (
           <DocumentLiveView key={tab.id} sessionId={sessionId} tab={tab} />
         )}
