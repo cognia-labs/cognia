@@ -10,8 +10,14 @@ const mockProbeOne = jest.fn()
 const mockUpsertMcp = jest.fn()
 const mockFindMcp = jest.fn()
 const mockSetEnabled = jest.fn()
+const mockGetSettings = jest.fn()
+const mockSaveSettings = jest.fn()
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
+jest.mock("@/lib/db/settings", () => ({
+  getSettings: (...args: unknown[]) => mockGetSettings(...args),
+  saveSettings: (...args: unknown[]) => mockSaveSettings(...args),
+}))
 
 jest.mock("@/lib/integrations/personal-sources/health-probe", () => ({
   probeAllPersonalDataSources: (...args: unknown[]) => mockProbeAll(...args),
@@ -31,10 +37,25 @@ jest.mock("@/lib/integrations/personal-sources/presets", () => {
 beforeEach(() => {
   jest.clearAllMocks()
   mockFindMcp.mockResolvedValue(undefined)
+  mockGetSettings.mockResolvedValue({
+    attentionRadar: { enabled: true, intervalDays: 3, windowDays: 14, externalSources: {} },
+  })
+  mockSaveSettings.mockResolvedValue(undefined)
   mockProbeAll.mockResolvedValue({
-    lark: { sourceId: "lark", status: "ready", detectedVersion: "1.0.98", checkedAt: 1 },
+    lark: {
+      sourceId: "lark",
+      status: "ready",
+      detectedVersion: "1.0.98",
+      verifiedTools: ["lark.calendar.agenda_today", "lark.task.list_my_tasks"],
+      checkedAt: 1,
+    },
     gmail: { sourceId: "gmail", status: "unconfigured", checkedAt: 1 },
-    "google-calendar": { sourceId: "google-calendar", status: "unconfigured", checkedAt: 1 },
+    "google-calendar": {
+      sourceId: "google-calendar",
+      status: "missing_tools",
+      detail: "Missing required read-only tools: list-events",
+      checkedAt: 1,
+    },
     outlook: { sourceId: "outlook", status: "reauth_required", detail: "HTTP_401", checkedAt: 1 },
   })
   mockProbeOne.mockResolvedValue({
@@ -99,5 +120,25 @@ describe("PersonalSourcesTab (F7)", () => {
     render(<PersonalSourcesTab hostAvailable={false} />)
     expect(await screen.findByTestId("personal-sources-host-required")).toBeInTheDocument()
     expect(screen.getByTestId("personal-source-save-gmail")).toBeDisabled()
+  })
+
+  it("persists per-source Attention Radar opt-in toggles and displays missing_tools/verified status (F6, F7)", async () => {
+    render(<PersonalSourcesTab hostAvailable />)
+    await waitFor(() => {
+      expect(screen.getByTestId("personal-source-status-google-calendar")).toHaveAttribute(
+        "data-status",
+        "missing_tools"
+      )
+    })
+    expect(screen.getByTestId("personal-source-verified-tools-lark")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("personal-source-radar-lark"))
+    await waitFor(() => {
+      expect(mockSaveSettings).toHaveBeenCalledWith({
+        attentionRadar: expect.objectContaining({
+          externalSources: expect.objectContaining({ lark: true }),
+        }),
+      })
+    })
   })
 })

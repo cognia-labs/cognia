@@ -41,6 +41,8 @@ import {
   type PersonalDataSourceId,
   type PersonalDataSourcePreset,
 } from "@/lib/integrations/personal-sources/presets"
+import { getSettings, saveSettings } from "@/lib/db/settings"
+import { DEFAULT_RADAR_SETTINGS, type RadarExternalSourcesSettings } from "@/types/radar"
 
 export interface PersonalSourcesTabProps {
   hostAvailable?: boolean
@@ -53,6 +55,8 @@ function statusBadgeVariant(
     case "ready":
       return "secondary"
     case "reauth_required":
+    case "unreachable":
+    case "missing_tools":
       return "destructive"
     case "disabled":
     case "unconfigured":
@@ -75,6 +79,7 @@ export function PersonalSourcesTab({ hostAvailable = true }: PersonalSourcesTabP
   >({})
   const [probingId, setProbingId] = useState<PersonalDataSourceId | "all" | null>(null)
   const [savingId, setSavingId] = useState<PersonalDataSourceId | null>(null)
+  const [radarSources, setRadarSources] = useState<RadarExternalSourcesSettings>({})
   const [drafts, setDrafts] = useState<
     Record<Exclude<PersonalDataSourceId, "lark">, McpDraftState>
   >(() => ({
@@ -146,9 +151,11 @@ export function PersonalSourcesTab({ hostAvailable = true }: PersonalSourcesTabP
     void Promise.all([
       probeAllPersonalDataSources({ hostAvailable }),
       Promise.all(mcpIds.map((id) => findPersonalSourceMcpServer(id).catch(() => undefined))),
-    ]).then(([results, existingServers]) => {
+      getSettings().catch(() => undefined),
+    ]).then(([results, existingServers, appSettings]) => {
       if (cancelled) return
       setHealthMap(results)
+      setRadarSources(appSettings?.attentionRadar?.externalSources ?? {})
       setDrafts((prev) => {
         const next = { ...prev }
         mcpIds.forEach((id, idx) => {
@@ -221,6 +228,30 @@ export function PersonalSourcesTab({ hostAvailable = true }: PersonalSourcesTabP
     if (updated) {
       const probed = await probePersonalDataSource(id, { hostAvailable })
       setHealthMap((prev) => ({ ...prev, [id]: probed }))
+    }
+  }
+
+  const handleToggleRadarInclusion = async (id: PersonalDataSourceId, enabled: boolean) => {
+    const nextExternalSources: RadarExternalSourcesSettings = {
+      ...radarSources,
+      [id]: enabled,
+    }
+    setRadarSources(nextExternalSources)
+    try {
+      const current = await getSettings().catch(() => undefined)
+      const currentRadar = current?.attentionRadar ?? DEFAULT_RADAR_SETTINGS
+      await saveSettings({
+        attentionRadar: {
+          ...currentRadar,
+          externalSources: {
+            ...currentRadar.externalSources,
+            [id]: enabled,
+          },
+        },
+      })
+    } catch (err) {
+      setRadarSources(radarSources)
+      toast.error(err instanceof Error ? err.message : t("toasts.saveFailed"))
     }
   }
 
@@ -324,11 +355,32 @@ export function PersonalSourcesTab({ hostAvailable = true }: PersonalSourcesTabP
                     {t("detectedVersion", { version: health.detectedVersion })}
                   </p>
                 ) : null}
+                {health?.verifiedTools?.length && status === "ready" ? (
+                  <p
+                    className="font-mono text-[11px] text-muted-foreground"
+                    data-testid={`personal-source-verified-tools-${id}`}
+                  >
+                    {t("verifiedToolsCount", { count: health.verifiedTools.length })}
+                  </p>
+                ) : null}
                 {health?.detail && status !== "ready" ? (
                   <p className="rounded bg-muted/50 px-2 py-1 font-mono text-[11px] text-muted-foreground">
                     {health.detail}
                   </p>
                 ) : null}
+
+                <div className="flex items-center justify-between gap-2 rounded-md border bg-muted/10 px-2.5 py-2 text-xs">
+                  <Label htmlFor={`source-radar-${id}`} className="text-xs font-medium">
+                    {t("includeInRadarLabel")}
+                  </Label>
+                  <Switch
+                    id={`source-radar-${id}`}
+                    checked={radarSources[id] === true}
+                    disabled={!hostAvailable}
+                    onCheckedChange={(checked) => void handleToggleRadarInclusion(id, checked)}
+                    data-testid={`personal-source-radar-${id}`}
+                  />
+                </div>
 
                 {id === "lark" ? (
                   <div className="space-y-2 rounded-md border bg-muted/20 p-2.5 text-xs">

@@ -7,6 +7,7 @@
     "dismiss": "Dismiss",
     "dismissed": "Dismissed",
     "dispatchFailed": "The accepted task is saved, but dispatch needs to be retried or resumed by this host.",
+    "external": "External signal",
     "failed": "Could not finish this decision. Check the task status before retrying.",
     "history": "Report history",
     "historyOption": "{date} — {verdict}",
@@ -44,6 +45,14 @@
   "settings": {
     "enabled": "Enable radar",
     "enabledDesc": "Auto-generate reports and nudge via the pet.",
+    "externalSourceNames": {
+      "gmail": "Gmail (unread mail)",
+      "google-calendar": "Google Calendar",
+      "lark": "Lark Calendar & Tasks",
+      "outlook": "Outlook / Microsoft 365"
+    },
+    "externalSourcesDesc": "Choose which connected external sources contribute read-only schedule, mail, and task summaries. Raw messages are never copied into reports.",
+    "externalSourcesTitle": "External Radar sources",
     "intervalDays": "Min interval (days)",
     "personalSourcesAction": "Configure sources",
     "personalSourcesDesc": "Connect Lark, Gmail, Google Calendar, or Outlook so your assistant can inspect schedules, mail, and tasks.",

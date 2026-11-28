@@ -34,6 +34,8 @@ export interface PersonalDataSourcePreset {
   defaultArgs: readonly string[]
   secretEnvKey?: string
   readCapabilities: readonly string[]
+  /** Minimum read-only tools/capabilities that must verify before reporting `ready` (F7). */
+  requiredReadCapabilities: readonly string[]
   outboundWriteTools: readonly string[]
   docsUrl: string
 }
@@ -49,6 +51,7 @@ export const PERSONAL_DATA_SOURCE_PRESETS: readonly PersonalDataSourcePreset[] =
       "lark.calendar.list_events",
       "lark.task.list_my_tasks",
     ],
+    requiredReadCapabilities: ["lark.calendar.agenda_today", "lark.task.list_my_tasks"],
     outboundWriteTools: ["lark.calendar.create_event", "lark.task.assign"],
     docsUrl: "https://open.feishu.cn/document/home/index",
   },
@@ -60,6 +63,7 @@ export const PERSONAL_DATA_SOURCE_PRESETS: readonly PersonalDataSourcePreset[] =
     defaultArgs: ["-y", "@gongrzhe/server-gmail-autoauth-mcp"],
     secretEnvKey: "GMAIL_CLIENT_SECRET",
     readCapabilities: ["search_emails", "read_email", "list_email_labels"],
+    requiredReadCapabilities: ["search_emails", "read_email"],
     outboundWriteTools: ["send_email", "reply_email", "forward_email"],
     docsUrl: "https://github.com/GongRzhe/Gmail-MCP-Server",
   },
@@ -71,6 +75,7 @@ export const PERSONAL_DATA_SOURCE_PRESETS: readonly PersonalDataSourcePreset[] =
     defaultArgs: ["-y", "@cocal/google-calendar-mcp"],
     secretEnvKey: "GOOGLE_CALENDAR_CLIENT_SECRET",
     readCapabilities: ["list-calendars", "list-events", "get-freebusy"],
+    requiredReadCapabilities: ["list-events"],
     outboundWriteTools: ["send_calendar_invite"],
     docsUrl: "https://github.com/nspady/google-calendar-mcp",
   },
@@ -82,6 +87,7 @@ export const PERSONAL_DATA_SOURCE_PRESETS: readonly PersonalDataSourcePreset[] =
     defaultArgs: ["-y", "@softeria/ms-365-mcp-server"],
     secretEnvKey: "MS365_CLIENT_SECRET",
     readCapabilities: ["list-mail-messages", "list-calendar-events", "list-todo-tasks"],
+    requiredReadCapabilities: ["list-mail-messages", "list-calendar-events", "list-todo-tasks"],
     outboundWriteTools: ["send_mail", "reply_email", "forward_email", "send_calendar_invite"],
     docsUrl: "https://github.com/Softeria/ms-365-mcp-server",
   },

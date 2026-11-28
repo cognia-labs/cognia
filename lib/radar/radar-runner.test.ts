@@ -257,4 +257,26 @@ describe("runRadarReport", () => {
     expect(res?.sources).toHaveLength(5)
     expect(mockPrune).toHaveBeenCalledTimes(1)
   })
+
+  it("forwards per-source external Radar toggles from settings into collectRadarItems (F6)", async () => {
+    mockGetSettings.mockResolvedValue({
+      attentionRadar: {
+        enabled: true,
+        intervalDays: 3,
+        windowDays: 14,
+        externalSources: { lark: true, gmail: true, outlook: false },
+      },
+    })
+    mockCollect.mockResolvedValue(items(6))
+    mockSave.mockImplementationOnce(async (r) => r)
+
+    await runRadarReport({ now: NOW, force: true })
+    expect(mockCollect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        windowDays: 14,
+        now: NOW,
+        externalSources: { lark: true, gmail: true, outlook: false },
+      })
+    )
+  })
 })

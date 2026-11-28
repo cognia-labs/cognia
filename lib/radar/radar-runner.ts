@@ -215,6 +215,7 @@ export async function runRadarReport(opts: RunRadarOptions = {}): Promise<RadarR
         const items = await collectRadarItems({
           windowDays,
           now,
+          ...(radar.externalSources ? { externalSources: radar.externalSources } : {}),
           signal: runController.signal,
         })
         assertActiveAndNotAborted()

@@ -1639,6 +1639,7 @@
     "detectedVersion": "已检测到 CLI v{version}",
     "docsLink": "配置指南",
     "hostRequiredNotice": "个人数据源配置及 CLI / MCP 连通性探测需要桌面端或已配对的常驻宿主。",
+    "includeInRadarLabel": "纳入注意力雷达摘要",
     "larkSetupHint": "飞书日历与任务复用内置 lark-cli 工具链。请在宿主终端完成登录后点击「探测验证」：",
     "openOutboundPolicy": "查看外发授权策略",
     "outboundGovernanceHint": "对外写入工具（send_email、send_mail、reply_email、forward_email、send_calendar_invite）统一受「出站收件人授权」策略约束。",
@@ -1667,9 +1668,11 @@
     "status": {
       "desktop_required": "需桌面宿主",
       "disabled": "已停用",
+      "missing_tools": "缺少只读工具",
       "ready": "已就绪",
       "reauth_required": "需重新认证",
-      "unconfigured": "未配置"
+      "unconfigured": "未配置",
+      "unreachable": "无法连接"
     },
     "subtitle": "为个人助理与注意力雷达接入日历、邮件与个人待办数据源。",
     "title": "个人数据源",
@@ -1677,6 +1680,7 @@
       "saveFailed": "保存个人数据源配置失败。",
       "saved": "已保存并启用 {name}"
     },
+    "verifiedToolsCount": "已验证 {count} 项只读工具",
     "verifyAction": "探测验证"
   },
   "pluginConnector": {

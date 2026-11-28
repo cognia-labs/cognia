@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { getMemory } from "@/lib/db/memories"
 import { getCapturedItem } from "@/lib/db/captured-items"
 import { describeRadarObligationSource } from "@/lib/radar/collect"
+import { describeExternalRadarSource } from "@/lib/integrations/personal-sources/radar-signals"
 import { decideRadarSuggestion, radarSuggestions } from "@/lib/radar/suggestions"
 import type { RadarReport } from "@/types/radar"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
@@ -44,6 +45,9 @@ export function RadarSource({ source }: { source: NonNullable<RadarReport["sourc
       }
       if (source.source === "obligation") {
         return describeRadarObligationSource(source.id)
+      }
+      if (source.source === "external") {
+        return describeExternalRadarSource(source.id)
       }
       const capture = await getCapturedItem(source.id)
       return capture

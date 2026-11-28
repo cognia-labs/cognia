@@ -176,7 +176,7 @@ describe("RadarPanel", () => {
       },
     })
     render(<RadarPanel />)
-    await waitFor(() => expect(screen.getByRole("switch")).toBeChecked())
+    await waitFor(() => expect(screen.getByRole("switch", { name: /enable radar/i })).toBeChecked())
     await userEvent.click(screen.getByTestId("radar-settings-save"))
     await waitFor(() => expect(toast.error).toHaveBeenCalled())
     expect(mockSaveSettings).not.toHaveBeenCalled()
@@ -202,5 +202,21 @@ describe("RadarPanel", () => {
     render(<RadarPanel />)
     const link = await screen.findByTestId("radar-open-personal-sources")
     expect(link).toHaveAttribute("href", "/settings?section=connections&connectionsTab=sources")
+  })
+
+  it("saves per-source external Radar opt-in switches (F6)", async () => {
+    render(<RadarPanel />)
+    const larkSwitch = await screen.findByTestId("radar-external-source-lark")
+    const gmailSwitch = screen.getByTestId("radar-external-source-gmail")
+    await userEvent.click(larkSwitch)
+    await userEvent.click(gmailSwitch)
+    await userEvent.click(screen.getByTestId("radar-settings-save"))
+    await waitFor(() =>
+      expect(mockSaveSettings).toHaveBeenCalledWith({
+        attentionRadar: expect.objectContaining({
+          externalSources: expect.objectContaining({ lark: true, gmail: true }),
+        }),
+      })
+    )
   })
 })

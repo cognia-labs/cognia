@@ -119,6 +119,41 @@ describe("collectRadarItems", () => {
     expect(out.map((i) => i.id)).toEqual(["draft:d1"])
     expect(out[0]?.source).toBe("obligation")
   })
+
+  it("collects opted-in external personal sources and respects per-source toggles (F6)", async () => {
+    mockList.mockResolvedValue([])
+    const loadExternalSignals = jest.fn(async () => [
+      {
+        id: "ext:gmail:email:m1",
+        text: "Unread email awaiting reply (Gmail): Launch checklist",
+        source: "external" as const,
+        at: NOW - 1000,
+        importance: 8,
+        kind: "external-email",
+      },
+    ])
+
+    // When all external sources are disabled, loader is never invoked.
+    const disabled = await collectRadarItems({
+      windowDays: 14,
+      now: NOW,
+      externalSources: { gmail: false, lark: false },
+      loadExternalSignals,
+    })
+    expect(disabled).toEqual([])
+    expect(loadExternalSignals).not.toHaveBeenCalled()
+
+    // When a source is enabled, external signals flow through into the Radar corpus.
+    const enabled = await collectRadarItems({
+      windowDays: 14,
+      now: NOW,
+      externalSources: { gmail: true, lark: false },
+      loadExternalSignals,
+    })
+    expect(loadExternalSignals).toHaveBeenCalledWith({ gmail: true, lark: false }, NOW, undefined)
+    expect(enabled.map((i) => i.id)).toEqual(["ext:gmail:email:m1"])
+    expect(enabled[0]?.source).toBe("external")
+  })
 })
 
 describe("computeHeatmap", () => {

@@ -1,39 +1,66 @@
 /**
- * Health and credential readiness probes for personal data sources (`F7`).
+ * Health, authentication, handshake, and read-capability probes for personal
+ * data sources (`F7`).
  *
  * Classifies each source into one actionable state:
  *  - `desktop_required` — standalone browser with no connected runtime host
- *  - `unconfigured`     — CLI missing or MCP preset not added yet
- *  - `disabled`         — MCP server exists locally but is switched off or untrusted
- *  - `reauth_required`  — keyring secret missing or latest auth/connect failed
- *  - `ready`            — binary/server configured and credentials verified
+ *  - `unconfigured`     — CLI/adapter missing or MCP preset not added yet
+ *  - `disabled`         — adapter/MCP server exists locally but is switched off or untrusted
+ *  - `reauth_required`  — user OAuth / keyring secret missing or rejected (401/403/scope)
+ *  - `unreachable`      — binary spawn, MCP handshake, or read probe failed (e.g. ENOENT/timeout)
+ *  - `missing_tools`    — MCP handshake succeeded but required read-only tools are absent
+ *  - `ready`            — live handshake / auth + required read-only capabilities verified
  */
 
+import {
+  resolveLarkAuth,
+  type LarkAuthBridgeResult,
+} from "@/lib/auth-providers/feishu/cli/auth-bridge"
+import {
+  execLarkCli,
+  type ExecLarkCliInput,
+  type LarkCliResult,
+} from "@/lib/auth-providers/feishu/cli/exec-lark-cli"
 import {
   runLarkCliProcess,
   type LarkCliProcessResult,
 } from "@/lib/auth-providers/feishu/cli/process"
 import type { KeyringStore } from "@/lib/credentials/keyring-store"
-import { getDb } from "@/lib/db/schema"
 import {
   createMcpCredentialStore,
   hasMcpSecretRefs,
   resolveMcpSecrets,
 } from "@/lib/mcp/credentials"
 import {
+  discoverMcpServerViaSidecar,
+  type McpDiscoveryDependencies,
+  type McpDiscoveryResult,
+} from "@/lib/mcp/discovery"
+import type { McpServer } from "@cognia/agent-config-types"
+import {
   PERSONAL_DATA_SOURCE_PRESETS,
   findPersonalSourceMcpServer,
+  getPersonalDataSourcePreset,
   type PersonalDataSourceId,
 } from "./presets"
 
 export type PersonalDataSourceStatus =
-  "ready" | "unconfigured" | "disabled" | "reauth_required" | "desktop_required"
+  | "ready"
+  | "unconfigured"
+  | "disabled"
+  | "reauth_required"
+  | "unreachable"
+  | "missing_tools"
+  | "desktop_required"
 
 export interface PersonalDataSourceHealth {
   sourceId: PersonalDataSourceId
   status: PersonalDataSourceStatus
   serverId?: string
   detectedVersion?: string
+  accountLabel?: string
+  verifiedTools?: readonly string[]
+  missingTools?: readonly string[]
   detail?: string
   checkedAt: number
 }
@@ -41,11 +68,20 @@ export interface PersonalDataSourceHealth {
 export interface ProbePersonalSourceOptions {
   hostAvailable?: boolean
   now?: number
+  signal?: AbortSignal
   credentialStore?: KeyringStore
   runLarkCli?: (args: readonly string[]) => Promise<LarkCliProcessResult>
+  resolveLarkAuth?: () => Promise<LarkAuthBridgeResult>
+  execLarkCli?: (input: ExecLarkCliInput) => Promise<LarkCliResult>
+  discoverMcpServer?: (
+    server: McpServer,
+    abortSignal?: AbortSignal,
+    dependencies?: McpDiscoveryDependencies
+  ) => Promise<McpDiscoveryResult>
 }
 
-const AUTH_FAILURE_RE = /auth|unauthorized|401|403|forbidden|token|expired|credential|login/i
+const AUTH_FAILURE_RE =
+  /auth|unauthorized|401|403|forbidden|token|expired|credential|login|scope|permission|99991672|99991668/i
 
 async function defaultRunLarkCli(args: readonly string[]): Promise<LarkCliProcessResult> {
   return runLarkCliProcess("lark-cli", args, {
@@ -53,6 +89,45 @@ async function defaultRunLarkCli(args: readonly string[]): Promise<LarkCliProces
     maxOutputBytes: 128 * 1024,
   })
 }
+
+function normalizeToolName(name: string): string {
+  const trimmed = name.trim().toLowerCase()
+  const bare = trimmed.includes("__") ? trimmed.slice(trimmed.lastIndexOf("__") + 2) : trimmed
+  return bare.replace(/[-_]+/g, "_")
+}
+
+function matchRequiredReadTools(
+  advertisedTools: readonly { name: string }[],
+  requiredCapabilities: readonly string[]
+): { verifiedTools: string[]; missingTools: string[] } {
+  const advertisedByNormalized = new Map<string, string>()
+  for (const tool of advertisedTools) {
+    if (typeof tool.name !== "string" || !tool.name.trim()) continue
+    advertisedByNormalized.set(normalizeToolName(tool.name), tool.name)
+  }
+  const verifiedTools: string[] = []
+  const missingTools: string[] = []
+  for (const required of requiredCapabilities) {
+    const matched = advertisedByNormalized.get(normalizeToolName(required))
+    if (matched) {
+      verifiedTools.push(matched)
+    } else {
+      missingTools.push(required)
+    }
+  }
+  return { verifiedTools, missingTools }
+}
+
+const LARK_READ_PROBES: ReadonlyArray<{
+  capability: string
+  args: readonly string[]
+}> = [
+  { capability: "lark.calendar.agenda_today", args: ["calendar", "+agenda"] },
+  {
+    capability: "lark.task.list_my_tasks",
+    args: ["task", "+get-my-tasks", "--complete=false", "--page-limit", "1"],
+  },
+]
 
 export async function probePersonalDataSource(
   sourceId: PersonalDataSourceId,
@@ -69,6 +144,8 @@ export async function probePersonalDataSource(
 
   if (sourceId === "lark") {
     const runner = options.runLarkCli ?? defaultRunLarkCli
+    const resolveAuth = options.resolveLarkAuth ?? (() => resolveLarkAuth({ identity: "user" }))
+    const execLark = options.execLarkCli ?? execLarkCli
     try {
       const versionRes = await runner(["--version"])
       if (versionRes.notFound) {
@@ -91,29 +168,117 @@ export async function probePersonalDataSource(
       if (versionRes.exitCode !== 0 || versionRes.timedOut) {
         return {
           sourceId,
-          status: "unconfigured",
+          status: "unreachable",
           detail: combined || "lark-cli check failed",
           checkedAt,
         }
       }
       const versionMatch = /(\d+\.\d+\.\d+)/.exec(combined)
+      const detectedVersion = versionMatch ? versionMatch[1] : undefined
+
+      // Step 2: verify Lark user OAuth bridge rather than stopping at `--version`.
+      const auth = await resolveAuth()
+      if (!auth.ok) {
+        const status: PersonalDataSourceStatus =
+          auth.reason === "adapter_disabled"
+            ? "disabled"
+            : auth.reason === "no_adapter" ||
+                auth.reason === "invalid_adapter" ||
+                auth.reason === "ambiguous_adapter"
+              ? "unconfigured"
+              : "reauth_required"
+        return {
+          sourceId,
+          status,
+          ...(detectedVersion ? { detectedVersion } : {}),
+          ...("adapterId" in auth && auth.adapterId ? { accountLabel: auth.adapterId } : {}),
+          detail: auth.message,
+          checkedAt,
+        }
+      }
+
+      // Step 3: run real read-only calendar and task probes under the user token.
+      const verifiedTools: string[] = []
+      const missingTools: string[] = []
+      let firstAuthFailure: string | undefined
+      let firstUnreachableFailure: string | undefined
+
+      for (const probe of LARK_READ_PROBES) {
+        const res = await execLark({
+          args: probe.args,
+          identity: "user",
+          adapterId: auth.adapterId,
+          timeoutMs: 6_000,
+          __authOverride: auth,
+        })
+        if (res.status === "ok") {
+          verifiedTools.push(probe.capability)
+          continue
+        }
+        missingTools.push(probe.capability)
+        const errorText = [res.message, res.stderr].filter(Boolean).join(" ").trim()
+        if (res.reason === "binary_not_found") {
+          return {
+            sourceId,
+            status: "unconfigured",
+            ...(detectedVersion ? { detectedVersion } : {}),
+            accountLabel: auth.adapterId,
+            detail: errorText || "lark-cli binary not found",
+            checkedAt,
+          }
+        }
+        if (res.reason === "auth_unavailable" || AUTH_FAILURE_RE.test(errorText)) {
+          firstAuthFailure ??= errorText || `${probe.capability} requires Lark authorization`
+        } else {
+          firstUnreachableFailure ??= errorText || `${probe.capability} read probe failed`
+        }
+      }
+
+      if (firstAuthFailure) {
+        return {
+          sourceId,
+          status: "reauth_required",
+          ...(detectedVersion ? { detectedVersion } : {}),
+          accountLabel: auth.adapterId,
+          ...(verifiedTools.length > 0 ? { verifiedTools } : {}),
+          missingTools,
+          detail: firstAuthFailure,
+          checkedAt,
+        }
+      }
+      if (firstUnreachableFailure) {
+        return {
+          sourceId,
+          status: "unreachable",
+          ...(detectedVersion ? { detectedVersion } : {}),
+          accountLabel: auth.adapterId,
+          ...(verifiedTools.length > 0 ? { verifiedTools } : {}),
+          missingTools,
+          detail: firstUnreachableFailure,
+          checkedAt,
+        }
+      }
+
       return {
         sourceId,
         status: "ready",
-        ...(versionMatch ? { detectedVersion: versionMatch[1] } : {}),
+        ...(detectedVersion ? { detectedVersion } : {}),
+        accountLabel: auth.adapterId,
+        verifiedTools,
         checkedAt,
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       return {
         sourceId,
-        status: AUTH_FAILURE_RE.test(message) ? "reauth_required" : "unconfigured",
+        status: AUTH_FAILURE_RE.test(message) ? "reauth_required" : "unreachable",
         detail: message,
         checkedAt,
       }
     }
   }
 
+  const preset = getPersonalDataSourcePreset(sourceId)
   const server = await findPersonalSourceMcpServer(sourceId)
   if (!server) {
     return {
@@ -133,9 +298,10 @@ export async function probePersonalDataSource(
     }
   }
 
+  const credentialStore = options.credentialStore ?? createMcpCredentialStore()
   if (hasMcpSecretRefs(server.config)) {
     try {
-      await resolveMcpSecrets(server.config, options.credentialStore ?? createMcpCredentialStore())
+      await resolveMcpSecrets(server.config, credentialStore)
     } catch (err) {
       return {
         sourceId,
@@ -147,31 +313,57 @@ export async function probePersonalDataSource(
     }
   }
 
+  // Real MCP handshake & tool discovery (`initialize` + `tools/list`). Never
+  // report `ready` on a configured row alone (F7).
+  const discover = options.discoverMcpServer ?? discoverMcpServerViaSidecar
+  let discovery: McpDiscoveryResult
   try {
-    const audits = await getDb()
-      .mcpAuditLog.filter((row) => row.serverId === server.id && row.phase !== "close")
-      .toArray()
-    const latest = audits.reduce<(typeof audits)[number] | undefined>(
-      (acc, cur) => (!acc || cur.ts > acc.ts ? cur : acc),
-      undefined
-    )
-    if (latest?.errorCode && AUTH_FAILURE_RE.test(latest.errorCode)) {
-      return {
-        sourceId,
-        status: "reauth_required",
-        serverId: server.id,
-        detail: latest.errorCode,
-        checkedAt,
-      }
+    discovery = await discover(server, options.signal, {
+      resolveSecrets: (config) => resolveMcpSecrets(config, credentialStore),
+    })
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    return {
+      sourceId,
+      status: AUTH_FAILURE_RE.test(message) ? "reauth_required" : "unreachable",
+      serverId: server.id,
+      detail: message,
+      checkedAt,
     }
-  } catch {
-    // Ignore optional audit-table read errors during probing.
+  }
+
+  if (!discovery.ok) {
+    const message = discovery.error?.trim() || "MCP handshake failed"
+    return {
+      sourceId,
+      status: AUTH_FAILURE_RE.test(message) ? "reauth_required" : "unreachable",
+      serverId: server.id,
+      detail: message,
+      checkedAt,
+    }
+  }
+
+  const { verifiedTools, missingTools } = matchRequiredReadTools(
+    discovery.tools ?? [],
+    preset.requiredReadCapabilities
+  )
+  if (missingTools.length > 0) {
+    return {
+      sourceId,
+      status: "missing_tools",
+      serverId: server.id,
+      ...(verifiedTools.length > 0 ? { verifiedTools } : {}),
+      missingTools,
+      detail: `Missing required read-only tools: ${missingTools.join(", ")}`,
+      checkedAt,
+    }
   }
 
   return {
     sourceId,
     status: "ready",
     serverId: server.id,
+    verifiedTools,
     checkedAt,
   }
 }

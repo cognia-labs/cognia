@@ -53,10 +53,18 @@ import { captureDatabaseScope, onActiveDatabaseChange } from "@/lib/db/schema"
 import { getSettings, saveSettings } from "@/lib/db/settings"
 import {
   DEFAULT_RADAR_SETTINGS,
+  type RadarExternalSourceId,
   type RadarReport,
   type RadarScheduleMode,
   type RadarSettings,
 } from "@/types/radar"
+
+const RADAR_EXTERNAL_SOURCE_IDS: readonly RadarExternalSourceId[] = [
+  "lark",
+  "gmail",
+  "google-calendar",
+  "outlook",
+]
 
 /** Radix `Select` reserves "" for "no value", so "latest" needs a real id. */
 const LATEST_REPORT = "__latest__"
@@ -399,6 +407,43 @@ export function RadarPanel() {
                 </Link>
               </Button>
             </Field>
+
+            <div className="space-y-2 rounded-md border bg-muted/20 p-3">
+              <p className="text-xs font-medium">{t("settings.externalSourcesTitle")}</p>
+              <p className="text-xs text-muted-foreground">{t("settings.externalSourcesDesc")}</p>
+              <div className="grid gap-2 pt-1 sm:grid-cols-2">
+                {RADAR_EXTERNAL_SOURCE_IDS.map((sourceId) => {
+                  const checked = settings.externalSources?.[sourceId] === true
+                  return (
+                    <div
+                      key={sourceId}
+                      className="flex items-center justify-between gap-2 rounded border bg-background px-2.5 py-1.5"
+                    >
+                      <label
+                        htmlFor={`radar-external-source-${sourceId}`}
+                        className="text-xs font-medium"
+                      >
+                        {t(`settings.externalSourceNames.${sourceId}`)}
+                      </label>
+                      <Switch
+                        id={`radar-external-source-${sourceId}`}
+                        checked={checked}
+                        onCheckedChange={(next) =>
+                          setSettings((prev) => ({
+                            ...prev,
+                            externalSources: {
+                              ...prev.externalSources,
+                              [sourceId]: next,
+                            },
+                          }))
+                        }
+                        data-testid={`radar-external-source-${sourceId}`}
+                      />
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
           </FieldGroup>
         </SettingsBlock>
       </SettingsStack>

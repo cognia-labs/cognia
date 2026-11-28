@@ -8,7 +8,13 @@
  */
 
 /** Where an analyzed item came from. */
-export type RadarDataSource = "memory" | "capture" | "obligation"
+export type RadarDataSource = "memory" | "capture" | "obligation" | "external"
+
+/** External personal data sources that can opt into Attention Radar summaries (F6/F7). */
+export type RadarExternalSourceId = "lark" | "gmail" | "google-calendar" | "outlook"
+
+/** Per-source opt-in toggles for read-only external Radar collection. */
+export type RadarExternalSourcesSettings = Partial<Record<RadarExternalSourceId, boolean>>
 
 /** One normalized item fed to the analyzer. */
 export interface RadarDataItem {
@@ -116,6 +122,8 @@ export interface RadarSettings {
   windowDays: number
   /** Cron schedule for background generation. */
   schedule?: RadarScheduleSettings
+  /** Per-source opt-in switches for external calendar, mail, and task summaries (F6). */
+  externalSources?: RadarExternalSourcesSettings
 }
 
 export const DEFAULT_RADAR_SETTINGS: RadarSettings = {

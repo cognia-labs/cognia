@@ -1639,6 +1639,7 @@
     "detectedVersion": "Detected CLI v{version}",
     "docsLink": "Setup guide",
     "hostRequiredNotice": "Personal data source setup and CLI/MCP verification require the desktop app or a paired runtime host.",
+    "includeInRadarLabel": "Include in Attention Radar summaries",
     "larkSetupHint": "Lark Calendar and Tasks use the built-in lark-cli integration. Sign in on the host terminal, then click Verify:",
     "openOutboundPolicy": "Outbound policy",
     "outboundGovernanceHint": "External sends (send_email, send_mail, reply_email, forward_email, send_calendar_invite) are governed by Outbound Recipient Authorization.",
@@ -1667,9 +1668,11 @@
     "status": {
       "desktop_required": "Host required",
       "disabled": "Disabled",
+      "missing_tools": "Missing tools",
       "ready": "Ready",
       "reauth_required": "Re-auth needed",
-      "unconfigured": "Not configured"
+      "unconfigured": "Not configured",
+      "unreachable": "Unreachable"
     },
     "subtitle": "Connect calendar, mail, and task sources for your personal assistant and Attention Radar.",
     "title": "Personal data sources",
@@ -1677,6 +1680,7 @@
       "saveFailed": "Could not save personal source configuration.",
       "saved": "{name} saved and enabled"
     },
+    "verifiedToolsCount": "{count} read-only tools verified",
     "verifyAction": "Verify"
   },
   "pluginConnector": {

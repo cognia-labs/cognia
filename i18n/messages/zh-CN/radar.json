@@ -7,6 +7,7 @@
     "dismiss": "忽略",
     "dismissed": "已忽略",
     "dispatchFailed": "已保存接受的任务，但需要重试调度或由本主机恢复。",
+    "external": "外部信号",
     "failed": "未能完成此决定，请先检查任务状态再重试。",
     "history": "报告历史",
     "historyOption": "{date} — {verdict}",
@@ -44,6 +45,14 @@
   "settings": {
     "enabled": "启用雷达",
     "enabledDesc": "自动生成报告并通过桌宠提示。",
+    "externalSourceNames": {
+      "gmail": "Gmail（待回复邮件）",
+      "google-calendar": "Google Calendar（日程）",
+      "lark": "飞书日历与任务",
+      "outlook": "Outlook / Microsoft 365"
+    },
+    "externalSourcesDesc": "按数据源勾选是否将只读日程、待回复邮件与外部任务摘要纳入注意力雷达。不会把邮件或日程原文副本保存到报告中。",
+    "externalSourcesTitle": "纳入雷达的外部数据源",
     "intervalDays": "最小间隔（天）",
     "personalSourcesAction": "配置数据源",
     "personalSourcesDesc": "接入飞书日历与任务、Gmail、Google Calendar 或 Outlook，让助理可读取日程、邮件与待办变化。",

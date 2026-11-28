@@ -42,7 +42,7 @@ describe("personal-sources health-probe (F7)", () => {
     expect(all.outlook.status).toBe("desktop_required")
   })
 
-  it("classifies Lark CLI missing, auth error, and healthy version states", async () => {
+  it("verifies Lark CLI version, user OAuth auth bridge, and read-only calendar/task probes (F7)", async () => {
     const missing = await probePersonalDataSource("lark", {
       runLarkCli: async () => ({
         stdout: "",
@@ -54,17 +54,75 @@ describe("personal-sources health-probe (F7)", () => {
     })
     expect(missing.status).toBe("unconfigured")
 
-    const reauth = await probePersonalDataSource("lark", {
+    // CLI `--version` alone must NEVER report `ready` when Lark user OAuth is missing.
+    const noUserAuth = await probePersonalDataSource("lark", {
       runLarkCli: async () => ({
-        stdout: "",
-        stderr: "token expired: please run lark-cli auth login",
-        exitCode: 1,
+        stdout: "lark-cli version 1.0.98",
+        stderr: "",
+        exitCode: 0,
         notFound: false,
         timedOut: false,
       }),
+      resolveLarkAuth: async () => ({
+        ok: false,
+        reason: "user_not_authorized",
+        message: "user_not_authorized: connect Lark user OAuth",
+        adapterId: "lark-main",
+      }),
     })
-    expect(reauth.status).toBe("reauth_required")
+    expect(noUserAuth).toMatchObject({
+      status: "reauth_required",
+      detectedVersion: "1.0.98",
+      accountLabel: "lark-main",
+    })
 
+    // Missing scope on a read-only probe returns `reauth_required` with missingTools.
+    const missingScope = await probePersonalDataSource("lark", {
+      runLarkCli: async () => ({
+        stdout: "lark-cli version 1.0.98",
+        stderr: "",
+        exitCode: 0,
+        notFound: false,
+        timedOut: false,
+      }),
+      resolveLarkAuth: async () => ({
+        ok: true,
+        adapterId: "lark-main",
+        identity: "user",
+        env: {},
+      }),
+      execLarkCli: async ({ args }) =>
+        args[0] === "calendar"
+          ? {
+              status: "ok",
+              adapterId: "lark-main",
+              identity: "user",
+              data: [],
+              stderr: "",
+              durationMs: 10,
+            }
+          : {
+              status: "error",
+              reason: "non_zero_exit",
+              message: "permission denied: missing task:task:readonly scope",
+              exitCode: 1,
+            },
+    })
+    expect(missingScope).toMatchObject({
+      status: "reauth_required",
+      detectedVersion: "1.0.98",
+      missingTools: ["lark.task.list_my_tasks"],
+    })
+
+    // Only when CLI version + user OAuth + both read-only probes succeed is Lark `ready`.
+    const execLarkCli = jest.fn(async () => ({
+      status: "ok" as const,
+      adapterId: "lark-main",
+      identity: "user" as const,
+      data: [],
+      stderr: "",
+      durationMs: 5,
+    }))
     const ready = await probePersonalDataSource("lark", {
       runLarkCli: async () => ({
         stdout: "lark-cli version 1.0.98",
@@ -73,11 +131,24 @@ describe("personal-sources health-probe (F7)", () => {
         notFound: false,
         timedOut: false,
       }),
+      resolveLarkAuth: async () => ({
+        ok: true,
+        adapterId: "lark-main",
+        identity: "user",
+        env: {},
+      }),
+      execLarkCli,
     })
-    expect(ready).toMatchObject({ status: "ready", detectedVersion: "1.0.98" })
+    expect(execLarkCli).toHaveBeenCalledTimes(2)
+    expect(ready).toMatchObject({
+      status: "ready",
+      detectedVersion: "1.0.98",
+      accountLabel: "lark-main",
+      verifiedTools: ["lark.calendar.agenda_today", "lark.task.list_my_tasks"],
+    })
   })
 
-  it("classifies MCP personal sources across unconfigured, ready, disabled, and missing-secret reauth_required", async () => {
+  it("verifies real MCP handshake and required read-only tools before reporting Ready (F7)", async () => {
     const { store, values } = makeMemoryKeyring()
 
     const initial = await probePersonalDataSource("outlook", { credentialStore: store })
@@ -85,31 +156,94 @@ describe("personal-sources health-probe (F7)", () => {
 
     const server = await upsertPersonalSourceMcpServer({
       sourceId: "outlook",
+      command: "nonexistent-personal-source-binary-test",
       secretValue: "ms365-secret-val",
       enabled: true,
       credentialStore: store,
     })
 
-    const ready = await probePersonalDataSource("outlook", { credentialStore: store })
-    expect(ready).toMatchObject({ status: "ready", serverId: server.id })
-
-    // Simulate evicted keyring secret -> reauth_required
-    values.clear()
-    const evicted = await probePersonalDataSource("outlook", { credentialStore: store })
-    expect(evicted.status).toBe("reauth_required")
-
-    // Restore secret, record 401 in mcpAuditLog -> reauth_required
-    values.set(`mcp/${server.id}/env/MS365_CLIENT_SECRET`, "ms365-secret-val")
-    await getDb().mcpAuditLog.add({
-      id: "aud-1",
-      ts: 5_000,
+    // Nonexistent binary / failed handshake must NEVER report `ready`.
+    const unreachable = await probePersonalDataSource("outlook", {
+      credentialStore: store,
+      discoverMcpServer: async () => ({
+        ok: false,
+        toolCount: 0,
+        tools: [],
+        resources: [],
+        prompts: [],
+        durationMs: 4,
+        error: "spawn nonexistent-personal-source-binary-test ENOENT",
+      }),
+    })
+    expect(unreachable).toMatchObject({
+      status: "unreachable",
       serverId: server.id,
-      direction: "outbound",
-      phase: "connect",
-      errorCode: "HTTP_401_UNAUTHORIZED",
-    } as never)
-    const auditAuthFail = await probePersonalDataSource("outlook", { credentialStore: store })
-    expect(auditAuthFail.status).toBe("reauth_required")
+      detail: expect.stringContaining("ENOENT"),
+    })
+
+    // Handshake with missing required read-only tools returns `missing_tools`.
+    const missingTools = await probePersonalDataSource("outlook", {
+      credentialStore: store,
+      discoverMcpServer: async () => ({
+        ok: true,
+        toolCount: 1,
+        tools: [{ name: "list-mail-messages" }],
+        resources: [],
+        prompts: [],
+        durationMs: 12,
+      }),
+    })
+    expect(missingTools).toMatchObject({
+      status: "missing_tools",
+      serverId: server.id,
+      verifiedTools: ["list-mail-messages"],
+      missingTools: ["list-calendar-events", "list-todo-tasks"],
+    })
+
+    // Handshake with all required read-only tools returns `ready`.
+    const ready = await probePersonalDataSource("outlook", {
+      credentialStore: store,
+      discoverMcpServer: async () => ({
+        ok: true,
+        toolCount: 3,
+        tools: [
+          { name: "list-mail-messages" },
+          { name: "list-calendar-events" },
+          { name: "list-todo-tasks" },
+        ],
+        resources: [],
+        prompts: [],
+        durationMs: 15,
+      }),
+    })
+    expect(ready).toMatchObject({
+      status: "ready",
+      serverId: server.id,
+      verifiedTools: ["list-mail-messages", "list-calendar-events", "list-todo-tasks"],
+    })
+
+    // Handshake failing with 401/auth error classifies as `reauth_required`.
+    const authRejected = await probePersonalDataSource("outlook", {
+      credentialStore: store,
+      discoverMcpServer: async () => ({
+        ok: false,
+        toolCount: 0,
+        tools: [],
+        resources: [],
+        prompts: [],
+        durationMs: 8,
+        error: "HTTP 401 Unauthorized: token expired",
+      }),
+    })
+    expect(authRejected.status).toBe("reauth_required")
+
+    // Simulate evicted keyring secret -> reauth_required before handshake.
+    values.clear()
+    const evicted = await probePersonalDataSource("outlook", {
+      credentialStore: store,
+      discoverMcpServer: jest.fn(),
+    })
+    expect(evicted.status).toBe("reauth_required")
 
     await setPersonalSourceEnabled("outlook", false)
     const disabled = await probePersonalDataSource("outlook", { credentialStore: store })

@@ -21,9 +21,10 @@ import {
   isMemoryEligibleForRetrieval,
 } from "@cognia/memory/retrieve/retriever"
 import { hasNoLeakingPii } from "@cognia/redact"
+import { collectExternalRadarSignals } from "@/lib/integrations/personal-sources/radar-signals"
 import { smartPreFilter } from "./prefilter"
 import { radarItemPromptText } from "./prompts"
-import type { RadarDataItem } from "@/types/radar"
+import type { RadarDataItem, RadarExternalSourcesSettings } from "@/types/radar"
 
 const DAY_MS = 86_400_000
 const BLOCKED_GOAL_STATUSES = new Set(["paused", "budget_limited", "turn_limited", "timed_out"])
@@ -41,6 +42,14 @@ export interface CollectRadarOptions {
   includeObligations?: boolean
   /** Optional seam for obligation loading in unit tests. */
   loadObligations?: (cutoff: number, now: number) => Promise<RadarDataItem[]>
+  /** Per-source opt-in switches for read-only external signals (Lark, Gmail, Calendar, Outlook, F6). */
+  externalSources?: RadarExternalSourcesSettings
+  /** Optional seam for external signal loading in unit tests. */
+  loadExternalSignals?: (
+    enabledSources: RadarExternalSourcesSettings,
+    now: number,
+    signal?: AbortSignal
+  ) => Promise<RadarDataItem[]>
   /** Optional cancellation signal checked across async reads. */
   signal?: AbortSignal
 }
@@ -260,11 +269,25 @@ export async function collectRadarItems(opts: CollectRadarOptions = {}): Promise
           : collectLocalObligations(cutoff, now, opts.signal))
   throwIfAborted(opts.signal)
 
+  const hasEnabledExternalSource = Boolean(
+    opts.externalSources && Object.values(opts.externalSources).some((enabled) => enabled === true)
+  )
+  const externalItems = hasEnabledExternalSource
+    ? await (opts.loadExternalSignals
+        ? opts.loadExternalSignals(opts.externalSources!, now, opts.signal)
+        : collectExternalRadarSignals({
+            enabledSources: opts.externalSources,
+            now,
+            signal: opts.signal,
+          }))
+    : []
+  throwIfAborted(opts.signal)
+
   const extra = (opts.extra ?? []).filter((i) => i.at >= cutoff)
 
   // Belt-and-suspenders PII gate before anything reaches the model, on the
   // stored text and on the collapsed form the request carries (X13).
-  const safe = [...memItems, ...capItems, ...obligationItems, ...extra].filter(
+  const safe = [...memItems, ...capItems, ...obligationItems, ...externalItems, ...extra].filter(
     (i) =>
       i.text.trim().length > 0 && hasNoLeakingPii(i.text) && hasNoLeakingPii(radarItemPromptText(i))
   )
