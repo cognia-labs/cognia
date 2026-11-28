@@ -1,0 +1,261 @@
+{
+  "$comment": [
+    "Cross-runner conformance table for workspace trust (ADR-0040, 2026-11-24",
+    "amendment, D07, D23).",
+    "",
+    "Read by the Rust Host store (crates/cognia-hooks/src/trust.rs) and the CLI's",
+    "(cli/src/config/trusted-folders.ts). Each runner builds `layout` in a fresh",
+    "temp dir ({root} is that dir), then checks every case. Paths in cases are",
+    "relative to the canonical root. `trusted` are the entries written to",
+    "trusted-folders.json (absolute under the root); `enforce` is that file's switch",
+    "(true when absent). A query reports `restricted` (project content may not",
+    "run), `root` (the folder a grant records: the main repository root, else the",
+    "folder itself) and `matched` (the entry that covers it, or null).",
+    "",
+    "Keys are real paths, so a symlink resolves to its target and a",
+    "case-insensitive disk resolves to the stored case. A trusted folder covers",
+    "everything below it; a worktree is covered by its main repository; a",
+    "submodule is its own repository, covered by its superproject's entry.",
+    "`unixOnly` cases need symlinks; `caseInsensitiveOnly` cases run only where the",
+    "temp dir's disk ignores case.",
+    "",
+    "`homeCases` run with `home` as the user's home directory: a `.git` at the",
+    "home or above (a dotfiles repository) is not a project, so a plain folder",
+    "below it is trusted as itself, while a repository inside the home still",
+    "records its own root.",
+    "",
+    "`invalidFiles` are trust files no runner may use: each restricts every",
+    "folder and refuses every write, leaving the file as it was."
+  ],
+  "layout": [
+    {
+      "dir": "repo/.git/worktrees/wt"
+    },
+    {
+      "file": "repo/.git/worktrees/wt/commondir",
+      "text": "../..\n"
+    },
+    {
+      "dir": "repo/src/deep"
+    },
+    {
+      "dir": "repo-sibling"
+    },
+    {
+      "dir": "wt/pkg"
+    },
+    {
+      "file": "wt/.git",
+      "text": "gitdir: {root}/repo/.git/worktrees/wt\n"
+    },
+    {
+      "dir": "plain/sub"
+    },
+    {
+      "dir": "other"
+    },
+    {
+      "dir": "host/.git/modules/sm"
+    },
+    {
+      "dir": "host/sm/lib"
+    },
+    {
+      "file": "host/sm/.git",
+      "text": "gitdir: ../.git/modules/sm\n"
+    },
+    {
+      "symlink": "alias",
+      "target": "repo",
+      "unixOnly": true
+    },
+    {
+      "dir": "home/.git"
+    },
+    {
+      "dir": "home/notes/drafts"
+    },
+    {
+      "dir": "home/code/app/.git"
+    },
+    {
+      "dir": "home/code/app/src"
+    }
+  ],
+  "home": "home",
+  "cases": [
+    {
+      "name": "nothing trusted restricts a repository",
+      "trusted": [],
+      "query": "repo",
+      "expect": {
+        "restricted": true,
+        "root": "repo",
+        "matched": null
+      }
+    },
+    {
+      "name": "a trusted repository covers its subdirectories",
+      "trusted": ["repo"],
+      "query": "repo/src/deep",
+      "expect": {
+        "restricted": false,
+        "root": "repo",
+        "matched": "repo"
+      }
+    },
+    {
+      "name": "a worktree is covered by its main repository",
+      "trusted": ["repo"],
+      "query": "wt/pkg",
+      "expect": {
+        "restricted": false,
+        "root": "repo",
+        "matched": "repo"
+      }
+    },
+    {
+      "name": "a sibling sharing a name prefix is not covered",
+      "trusted": ["repo"],
+      "query": "repo-sibling",
+      "expect": {
+        "restricted": true,
+        "root": "repo-sibling",
+        "matched": null
+      }
+    },
+    {
+      "name": "a trusted subfolder does not cover its parent",
+      "trusted": ["plain/sub"],
+      "query": "plain",
+      "expect": {
+        "restricted": true,
+        "root": "plain",
+        "matched": null
+      }
+    },
+    {
+      "name": "a submodule is covered by its superproject",
+      "trusted": ["host"],
+      "query": "host/sm/lib",
+      "expect": {
+        "restricted": false,
+        "root": "host/sm",
+        "matched": "host"
+      }
+    },
+    {
+      "name": "a path that does not exist yet resolves through its parent",
+      "trusted": ["repo"],
+      "query": "repo/src/new/file.txt",
+      "expect": {
+        "restricted": false,
+        "root": "repo",
+        "matched": "repo"
+      }
+    },
+    {
+      "name": "enforcement off lets every folder run, without trusting it",
+      "trusted": [],
+      "enforce": false,
+      "query": "other",
+      "expect": {
+        "restricted": false,
+        "root": "other",
+        "matched": null
+      }
+    },
+    {
+      "name": "a symlink resolves to its target",
+      "unixOnly": true,
+      "trusted": ["repo"],
+      "query": "alias/src",
+      "expect": {
+        "restricted": false,
+        "root": "repo",
+        "matched": "repo"
+      }
+    },
+    {
+      "name": "an entry written through a symlink covers the real folder",
+      "unixOnly": true,
+      "trusted": ["alias"],
+      "query": "repo/src/deep",
+      "expect": {
+        "restricted": false,
+        "root": "repo",
+        "matched": "repo"
+      }
+    },
+    {
+      "name": "the same folder in another case is the same folder",
+      "caseInsensitiveOnly": true,
+      "trusted": ["repo"],
+      "query": "REPO/SRC",
+      "expect": {
+        "restricted": false,
+        "root": "repo",
+        "matched": "repo"
+      }
+    }
+  ],
+  "grants": [
+    {
+      "name": "a grant inside a repository records the repository",
+      "query": "repo/src/deep",
+      "stored": "repo"
+    },
+    {
+      "name": "trusting a worktree records its main repository",
+      "query": "wt",
+      "stored": "repo"
+    },
+    {
+      "name": "a folder outside any repository is trusted as itself",
+      "query": "plain/sub",
+      "stored": "plain/sub"
+    },
+    {
+      "name": "a submodule is trusted as its own repository",
+      "query": "host/sm",
+      "stored": "host/sm"
+    }
+  ],
+  "revokes": [
+    {
+      "name": "revoking a subfolder removes the entry that covers it",
+      "trusted": ["repo", "plain/sub"],
+      "query": "repo/src",
+      "removed": ["repo"],
+      "remaining": ["plain/sub"]
+    },
+    {
+      "name": "revoking removes every covering entry",
+      "trusted": ["plain", "plain/sub", "other"],
+      "query": "plain/sub",
+      "removed": ["plain", "plain/sub"],
+      "remaining": ["other"]
+    }
+  ],
+  "invalidFiles": [
+    "{ not json",
+    "[]",
+    "null",
+    "\"folders\"",
+    "{\"enforce\":\"yes\"}",
+    "{\"folders\":\"/repo\"}",
+    "{\"folders\":[1]}"
+  ],
+  "homeCases": [
+    {
+      "name": "a plain folder below a dotfiles home is its own root",
+      "query": "home/notes/drafts",
+      "root": "home/notes/drafts"
+    },
+    {
+      "name": "a repository inside the home records itself",
+      "query": "home/code/app/src",
+      "root": "home/code/app"
+    }
+  ]
+}

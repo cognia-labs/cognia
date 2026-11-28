@@ -28,6 +28,11 @@ import {
   prepareBuiltinPluginAssets,
 } from "./lib/stage-builtin-plugin-assets.mjs"
 import { pruneSidecarResidue } from "./lib/prune-sidecar-residue.mjs"
+import {
+  BUILTIN_HOOKS_RELATIVE,
+  builtinHookScripts,
+  stageBuiltinHooks,
+} from "./lib/stage-builtin-hooks.mjs"
 import { npmBinaryPath } from "../../sidecar/src/tools/builtin/ast-grep/binary.ts"
 
 const root = path.dirname(fileURLToPath(import.meta.url)) + "/../.."
@@ -75,6 +80,9 @@ if (undeclared.length) {
 // run would keep using a host frozen at that build. Sweep it before staging.
 pruneSidecarResidue({ outDir: outdir, log: (line) => console.log(line) })
 stageAstGrep({ outDir: outdir })
+// The built-in hook scripts, next to the bundle: the installed CLI and the
+// headless brain resolve them only from `<bundle dir>/hooks/builtin/`.
+stageBuiltinHooks({ root, outDir: outdir })
 
 if (jsOnly) {
   // A `dist/sidecar/pi-extension/` staged by an earlier full build shadows the
@@ -108,6 +116,8 @@ if (jsOnly) {
       path.join(root, "cli/package.json"),
       path.join(root, "sidecar/src/tools/builtin/ast-grep/binary.ts"),
       npmBinaryPath(),
+      path.join(root, "hooks/builtin-hooks.lockstep.json"),
+      ...builtinHookScripts(root).map((script) => path.join(root, BUILTIN_HOOKS_RELATIVE, script)),
       ...(fs.existsSync(assets) ? files(assets) : []),
     ]))
   }

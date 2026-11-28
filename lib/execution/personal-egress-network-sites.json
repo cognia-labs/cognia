@@ -15,25 +15,6 @@
       "basis": ["cli/src/agent/console-encoding.ts#consoleDecoderLabel>res"]
     },
     {
-      "key": "cli/src/agent/run-git.ts::runExec::process::332db61edc1b:1",
-      "file": "cli/src/agent/run-git.ts",
-      "owner": "runExec",
-      "kind": "process",
-      "primitive": "node:child_process:execFile => execFile",
-      "line": 50,
-      "lexicalGate": null,
-      "classification": "host-system",
-      "authority": "cli/src/agent/run-git.ts#runExec; cli/src/tui/runtime/git-diff.ts; cli/src/tui/runtime/pr-controller.ts; cli/src/tui/runtime/commit-controller.ts; cli/src/tui/runtime/stack-controller.ts",
-      "reason": "Git subprocess helper is used by TUI diff/PR/commit/stack controllers, outside the model tool dispatcher.",
-      "basis": [
-        "cli/src/agent/run-git.ts#runExec",
-        "cli/src/tui/runtime/git-diff.ts",
-        "cli/src/tui/runtime/pr-controller.ts",
-        "cli/src/tui/runtime/commit-controller.ts",
-        "cli/src/tui/runtime/stack-controller.ts"
-      ]
-    },
-    {
       "key": "cli/src/agent/run-shell.ts::killTree::process::241bf3844a75:1",
       "file": "cli/src/agent/run-shell.ts",
       "owner": "killTree",
@@ -350,44 +331,6 @@
         "cli/src/eval/replay/tape-server.ts#createTapeServer>start",
         "cli/src/eval/replay/run-replay.ts"
       ]
-    },
-    {
-      "key": "cli/src/hooks/run-hooks.ts::runCommand>child::process::a0a22231b4ea:1",
-      "file": "cli/src/hooks/run-hooks.ts",
-      "owner": "runCommand>child",
-      "kind": "process",
-      "primitive": "spawn",
-      "line": 157,
-      "lexicalGate": null,
-      "classification": "tool-gated",
-      "authority": "cli/src/hooks/run-hooks.ts#runHooks",
-      "reason": "The live CLI goal-judge lifecycle forwards Host-captured producer context through createCliLifecycleFirer into runHooks, whose process-tracked gate dominates both synchronous and detached hook spawns; direct TUI PreCompact/CwdChanged calls are host UI events.",
-      "basis": [
-        "cli/src/tui/runtime/lifecycle-firer.ts#createCliLifecycleFirer",
-        "cli/src/tui/runtime/goal-run.ts#runGoalStreaming",
-        "cli/src/tui/runtime/driven-turns.ts#runDrivenTurns",
-        "lib/ai/agent/execution/run-and-capture.ts#captureAssistantReplyCore"
-      ],
-      "entry": "cli/src/hooks/run-hooks.ts#runHooks"
-    },
-    {
-      "key": "cli/src/hooks/run-hooks.ts::spawnAsyncCommand::process::a984dce51b4f:1",
-      "file": "cli/src/hooks/run-hooks.ts",
-      "owner": "spawnAsyncCommand",
-      "kind": "process",
-      "primitive": "spawn",
-      "line": 184,
-      "lexicalGate": null,
-      "classification": "tool-gated",
-      "authority": "cli/src/hooks/run-hooks.ts#runHooks",
-      "reason": "The live CLI goal-judge lifecycle forwards Host-captured producer context through createCliLifecycleFirer into runHooks, whose process-tracked gate dominates both synchronous and detached hook spawns; direct TUI PreCompact/CwdChanged calls are host UI events.",
-      "basis": [
-        "cli/src/tui/runtime/lifecycle-firer.ts#createCliLifecycleFirer",
-        "cli/src/tui/runtime/goal-run.ts#runGoalStreaming",
-        "cli/src/tui/runtime/driven-turns.ts#runDrivenTurns",
-        "lib/ai/agent/execution/run-and-capture.ts#captureAssistantReplyCore"
-      ],
-      "entry": "cli/src/hooks/run-hooks.ts#runHooks"
     },
     {
       "key": "cli/src/plugin/install.ts::ghJson>res::network::1e9c91403b3a:1",
@@ -11991,73 +11934,6 @@
       "entry": "lib/plugin/api/terminal-api.ts#doSpawn; lib/plugin/security/permission-guard.ts#invokeEgressMethod"
     },
     {
-      "key": "sidecar/src/hooks/handlers/command.ts::runCommandHandler::process::b21f2c4dc891:1",
-      "file": "sidecar/src/hooks/handlers/command.ts",
-      "owner": "runCommandHandler",
-      "kind": "process",
-      "primitive": "node:child_process:spawn => spawn",
-      "line": 55,
-      "lexicalGate": null,
-      "classification": "tool-gated",
-      "authority": "sidecar/src/hooks/handlers/index.ts#runHandlerUnchecked",
-      "entry": "sidecar/src/hooks/handlers/index.ts#runHandlerUnchecked",
-      "reason": "Matched fenced PreToolUse commands use the existing Host network-off launcher or deny; other opaque lifecycle hooks warn and skip.",
-      "basis": [
-        "sidecar/src/hooks/handlers/command.ts#runCommandHandler",
-        "sidecar/src/hooks/handlers/index.ts#runHandler",
-        "sidecar/src/runtimes/claude-agent-sdk/options.ts#buildAnthropicOptions"
-      ]
-    },
-    {
-      "key": "sidecar/src/hooks/handlers/command.ts::runCommandHandler>kill::process::f93fa1a9c6a0:1",
-      "file": "sidecar/src/hooks/handlers/command.ts",
-      "owner": "runCommandHandler>kill",
-      "kind": "process",
-      "primitive": "node:child_process:spawn => spawn",
-      "line": 88,
-      "lexicalGate": null,
-      "classification": "host-system",
-      "authority": "sidecar/src/hooks/handlers/command.ts#runCommandHandler>kill",
-      "reason": "Fixed taskkill cleanup for a hook child tree; not an arbitrary shell tool execution.",
-      "basis": ["sidecar/src/hooks/handlers/command.ts#runCommandHandler>kill"]
-    },
-    {
-      "key": "sidecar/src/hooks/handlers/command.ts::runCommandDetached::process::90b345b124a0:1",
-      "file": "sidecar/src/hooks/handlers/command.ts",
-      "owner": "runCommandDetached",
-      "kind": "process",
-      "primitive": "node:child_process:spawn => spawn",
-      "line": 176,
-      "lexicalGate": null,
-      "classification": "tool-gated",
-      "authority": "sidecar/src/hooks/handlers/index.ts#runHandlerUnchecked",
-      "entry": "sidecar/src/hooks/handlers/index.ts#runHandlerUnchecked",
-      "reason": "Only untainted lifecycle dispatch may detach; its tracked operation ends on child close/error, not RPC completion.",
-      "basis": [
-        "sidecar/src/hooks/handlers/command.ts#runCommandDetached",
-        "sidecar/src/hooks/handlers/index.ts#runHandler",
-        "sidecar/src/runtimes/claude-agent-sdk/options.ts#buildAnthropicOptions"
-      ]
-    },
-    {
-      "key": "sidecar/src/hooks/handlers/webhook.ts::runWebhookHandler>res::network::ffb45768bddd:1",
-      "file": "sidecar/src/hooks/handlers/webhook.ts",
-      "owner": "runWebhookHandler>res",
-      "kind": "network",
-      "primitive": "fetch",
-      "line": 40,
-      "lexicalGate": null,
-      "classification": "tool-gated",
-      "authority": "sidecar/src/hooks/handlers/index.ts#runHandlerUnchecked",
-      "entry": "sidecar/src/hooks/handlers/index.ts#runHandlerUnchecked",
-      "reason": "Lifecycle command/webhook handlers are dispatched only after the session-owned fence predicate; fenced opaque handler kinds are skipped non-blockingly.",
-      "basis": [
-        "sidecar/src/hooks/handlers/webhook.ts#runWebhookHandler>res",
-        "sidecar/src/hooks/handlers/index.ts#runHandler",
-        "sidecar/src/runtimes/claude-agent-sdk/options.ts#buildAnthropicOptions"
-      ]
-    },
-    {
       "key": "sidecar/src/host/feature-call/index.ts::discoverOpenCodeV2Service>statusResponse::network::c77deadedf4b:1",
       "file": "sidecar/src/host/feature-call/index.ts",
       "owner": "discoverOpenCodeV2Service>statusResponse",
@@ -12792,6 +12668,158 @@
         "sidecar/src/tools/adapters/sdk-mcp.ts",
         "sidecar/src/tools/adapters/ai-sdk.ts#buildAiSdkTools",
         "sidecar/src/mcp/servers/tool-bridge.ts#buildToolSurface"
+      ]
+    },
+    {
+      "key": "cli/src/agent/run-git.ts::runExec>child::process::332db61edc1b:1",
+      "file": "cli/src/agent/run-git.ts",
+      "owner": "runExec>child",
+      "kind": "process",
+      "primitive": "node:child_process:execFile => execFile",
+      "line": 52,
+      "lexicalGate": null,
+      "classification": "host-system",
+      "authority": "cli/src/agent/run-git.ts#runExec; cli/src/tui/runtime/git-diff.ts; cli/src/tui/runtime/pr-controller.ts; cli/src/tui/runtime/commit-controller.ts; cli/src/tui/runtime/stack-controller.ts",
+      "reason": "Git subprocess helper is used by TUI diff/PR/commit/stack controllers, outside the model tool dispatcher.",
+      "basis": [
+        "cli/src/agent/run-git.ts#runExec",
+        "cli/src/tui/runtime/git-diff.ts",
+        "cli/src/tui/runtime/pr-controller.ts",
+        "cli/src/tui/runtime/commit-controller.ts",
+        "cli/src/tui/runtime/stack-controller.ts"
+      ]
+    },
+    {
+      "key": "packages/hooks-kernel/src/command.ts::killTree>killer::process::ae9160d24f83:1",
+      "file": "packages/hooks-kernel/src/command.ts",
+      "owner": "killTree>killer",
+      "kind": "process",
+      "primitive": "node:child_process:spawn => nodeSpawn",
+      "line": 98,
+      "lexicalGate": null,
+      "classification": "host-system",
+      "authority": "packages/hooks-kernel/src/command.ts#killTree",
+      "reason": "Fixed taskkill cleanup for a timed-out or cancelled hook's process tree; not an arbitrary shell execution.",
+      "basis": ["packages/hooks-kernel/src/command.ts#killTree"]
+    },
+    {
+      "key": "packages/hooks-kernel/src/command.ts::runCommandHandler::process::28c536e2a4ca:1",
+      "file": "packages/hooks-kernel/src/command.ts",
+      "owner": "runCommandHandler",
+      "kind": "process",
+      "primitive": "opts.spawn",
+      "line": 130,
+      "lexicalGate": null,
+      "classification": "tool-gated",
+      "authority": "sidecar/src/hooks/handlers/index.ts#runHandlerUnchecked; cli/src/hooks/run-hooks.ts#execute",
+      "entry": "sidecar/src/hooks/handlers/index.ts#runHandler; cli/src/hooks/run-hooks.ts#runHooks",
+      "reason": "The shared hook kernel's synchronous command handler. Both runners gate it before dispatch: the sidecar skips or denies opaque handlers once the session's personal-egress fence is up (a fenced PreToolUse command runs only inside the Host network-off launcher), and the CLI runs it inside runPersonalEgressOperation, which tracks the process and denies a fenced operation.",
+      "basis": [
+        "packages/hooks-kernel/src/command.ts#runCommandHandler",
+        "sidecar/src/hooks/handlers/index.ts#runHandler",
+        "sidecar/src/runtimes/claude-agent-sdk/options.ts#buildAnthropicOptions",
+        "cli/src/hooks/run-hooks.ts#runHooks",
+        "cli/src/tui/runtime/lifecycle-firer.ts#createCliLifecycleFirer"
+      ]
+    },
+    {
+      "key": "packages/hooks-kernel/src/command.ts::runCommandHandler::process::aa716e199a88:1",
+      "file": "packages/hooks-kernel/src/command.ts",
+      "owner": "runCommandHandler",
+      "kind": "process",
+      "primitive": "node:child_process:spawn => nodeSpawn",
+      "line": 131,
+      "lexicalGate": null,
+      "classification": "tool-gated",
+      "authority": "sidecar/src/hooks/handlers/index.ts#runHandlerUnchecked; cli/src/hooks/run-hooks.ts#execute",
+      "entry": "sidecar/src/hooks/handlers/index.ts#runHandler; cli/src/hooks/run-hooks.ts#runHooks",
+      "reason": "The shared hook kernel's synchronous command handler. Both runners gate it before dispatch: the sidecar skips or denies opaque handlers once the session's personal-egress fence is up (a fenced PreToolUse command runs only inside the Host network-off launcher), and the CLI runs it inside runPersonalEgressOperation, which tracks the process and denies a fenced operation.",
+      "basis": [
+        "packages/hooks-kernel/src/command.ts#runCommandHandler",
+        "sidecar/src/hooks/handlers/index.ts#runHandler",
+        "sidecar/src/runtimes/claude-agent-sdk/options.ts#buildAnthropicOptions",
+        "cli/src/hooks/run-hooks.ts#runHooks",
+        "cli/src/tui/runtime/lifecycle-firer.ts#createCliLifecycleFirer"
+      ]
+    },
+    {
+      "key": "packages/hooks-kernel/src/command.ts::runCommandDetached::process::17fc1d0f7325:1",
+      "file": "packages/hooks-kernel/src/command.ts",
+      "owner": "runCommandDetached",
+      "kind": "process",
+      "primitive": "opts.spawn",
+      "line": 234,
+      "lexicalGate": null,
+      "classification": "tool-gated",
+      "authority": "sidecar/src/hooks/handlers/index.ts#runHandlerUnchecked; cli/src/hooks/run-hooks.ts#execute",
+      "entry": "sidecar/src/hooks/handlers/index.ts#runHandler; cli/src/hooks/run-hooks.ts#runHooks",
+      "reason": "The shared hook kernel's detached (async) command handler, behind the same per-runner fence as the synchronous one; the sidecar keeps its tracked operation open until the child closes or errors.",
+      "basis": [
+        "packages/hooks-kernel/src/command.ts#runCommandDetached",
+        "sidecar/src/hooks/handlers/index.ts#runHandler",
+        "sidecar/src/runtimes/claude-agent-sdk/options.ts#buildAnthropicOptions",
+        "cli/src/hooks/run-hooks.ts#runHooks",
+        "cli/src/tui/runtime/lifecycle-firer.ts#createCliLifecycleFirer"
+      ]
+    },
+    {
+      "key": "packages/hooks-kernel/src/command.ts::runCommandDetached::process::553489a5265c:1",
+      "file": "packages/hooks-kernel/src/command.ts",
+      "owner": "runCommandDetached",
+      "kind": "process",
+      "primitive": "node:child_process:spawn => nodeSpawn",
+      "line": 234,
+      "lexicalGate": null,
+      "classification": "tool-gated",
+      "authority": "sidecar/src/hooks/handlers/index.ts#runHandlerUnchecked; cli/src/hooks/run-hooks.ts#execute",
+      "entry": "sidecar/src/hooks/handlers/index.ts#runHandler; cli/src/hooks/run-hooks.ts#runHooks",
+      "reason": "The shared hook kernel's detached (async) command handler, behind the same per-runner fence as the synchronous one; the sidecar keeps its tracked operation open until the child closes or errors.",
+      "basis": [
+        "packages/hooks-kernel/src/command.ts#runCommandDetached",
+        "sidecar/src/hooks/handlers/index.ts#runHandler",
+        "sidecar/src/runtimes/claude-agent-sdk/options.ts#buildAnthropicOptions",
+        "cli/src/hooks/run-hooks.ts#runHooks",
+        "cli/src/tui/runtime/lifecycle-firer.ts#createCliLifecycleFirer"
+      ]
+    },
+    {
+      "key": "packages/hooks-kernel/src/http.ts::runHttpHandler>res::network::770aa1219f52:1",
+      "file": "packages/hooks-kernel/src/http.ts",
+      "owner": "runHttpHandler>res",
+      "kind": "network",
+      "primitive": "opts.fetch",
+      "line": 40,
+      "lexicalGate": null,
+      "classification": "tool-gated",
+      "authority": "sidecar/src/hooks/handlers/index.ts#runHandlerUnchecked; cli/src/hooks/run-hooks.ts#execute",
+      "entry": "sidecar/src/hooks/handlers/index.ts#runHandler; cli/src/hooks/run-hooks.ts#runHooks",
+      "reason": "The shared hook kernel's HTTP handler. It posts only what gateHookPayload returns (redacted, withheld when the deep check still finds PII), and both runners skip it behind the personal-egress fence.",
+      "basis": [
+        "packages/hooks-kernel/src/http.ts#runHttpHandler",
+        "sidecar/src/hooks/handlers/index.ts#runHandler",
+        "sidecar/src/runtimes/claude-agent-sdk/options.ts#buildAnthropicOptions",
+        "cli/src/hooks/run-hooks.ts#runHooks",
+        "cli/src/tui/runtime/lifecycle-firer.ts#createCliLifecycleFirer"
+      ]
+    },
+    {
+      "key": "packages/hooks-kernel/src/http.ts::runHttpHandler>res::network::3d398cf0137d:1",
+      "file": "packages/hooks-kernel/src/http.ts",
+      "owner": "runHttpHandler>res",
+      "kind": "network",
+      "primitive": "fetch",
+      "line": 40,
+      "lexicalGate": null,
+      "classification": "tool-gated",
+      "authority": "sidecar/src/hooks/handlers/index.ts#runHandlerUnchecked; cli/src/hooks/run-hooks.ts#execute",
+      "entry": "sidecar/src/hooks/handlers/index.ts#runHandler; cli/src/hooks/run-hooks.ts#runHooks",
+      "reason": "The shared hook kernel's HTTP handler. It posts only what gateHookPayload returns (redacted, withheld when the deep check still finds PII), and both runners skip it behind the personal-egress fence.",
+      "basis": [
+        "packages/hooks-kernel/src/http.ts#runHttpHandler",
+        "sidecar/src/hooks/handlers/index.ts#runHandler",
+        "sidecar/src/runtimes/claude-agent-sdk/options.ts#buildAnthropicOptions",
+        "cli/src/hooks/run-hooks.ts#runHooks",
+        "cli/src/tui/runtime/lifecycle-firer.ts#createCliLifecycleFirer"
       ]
     }
   ],

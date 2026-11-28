@@ -39,6 +39,28 @@ test("hasFireSite matches whole words only", () => {
   assert.equal(hasFireSite("const description = 'onLoad';", "onLoad"), false)
 })
 
+// F11: the message dispatchers call through a non-null assertion, which the
+// gate used to read as no call at all.
+test("hasFireSite sees a call through a non-null assertion, parentheses or a cast", () => {
+  assert.equal(hasFireSite("registered.hooks.onMessageSend!(message)", "onMessageSend"), true)
+  assert.equal(hasFireSite("(registered.hooks.onMessageSend)(message)", "onMessageSend"), true)
+  assert.equal(
+    hasFireSite("(registered.hooks.onMessageSend as Handler)(message)", "onMessageSend"),
+    true
+  )
+})
+
+test("hasFireSite does not count a hook that is only checked, never called", () => {
+  assert.equal(
+    hasFireSite("if (registered?.hooks.onMessageSend) log('present')", "onMessageSend"),
+    false
+  )
+  assert.equal(
+    hasFireSite("const handler = registered.hooks.onMessageSend!", "onMessageSend"),
+    false
+  )
+})
+
 test("parses an empty virtual set after formatter compaction", () => {
   const source = CONTRACT_FIXTURE.replace(
     /new Set<CanonicalHookPoint>\(\[[\s\S]*?\]\)/,

@@ -51,6 +51,7 @@ import {
   stageBuiltinPluginAssets,
   prepareBuiltinPluginAssets,
 } from "./lib/stage-builtin-plugin-assets.mjs"
+import { stageBuiltinHooks } from "./lib/stage-builtin-hooks.mjs"
 
 import { sidecarVersionDefines } from "./lib/sidecar-version-info.mjs"
 
@@ -528,6 +529,9 @@ if (LAYOUT_ONLY) {
     recursive: true,
     dereference: true,
   })
+  // The built-in hook scripts. This layout is the headless brain image's
+  // `/app/brain`, whose `hooks/builtin/` both the brain and `cognia-server` read.
+  stageBuiltinHooks({ root, outDir: layoutDir })
   for (const helper of nativeHosts) {
     const destination = path.join(layoutDir, helper.name)
     fs.cpSync(helper.source, destination)
@@ -594,7 +598,7 @@ for (const t of TARGETS) {
     // The binary wrote successfully — now refresh the support files next to it.
     // The CJS snapshot entry imports cli.mjs from here, and cli.mjs resolves
     // react/ink from the adjacent node_modules at runtime.
-    for (const child of ["cli.mjs", "node_modules", "sidecar", "_cognia"])
+    for (const child of ["cli.mjs", "node_modules", "sidecar", "_cognia", "hooks"])
       safeRm(path.join(distDir, child))
     fs.cpSync(cliBundle, path.join(distDir, "cli.mjs"))
     fs.cpSync(tuiNodeModules, path.join(distDir, "node_modules"), {
@@ -614,6 +618,7 @@ for (const t of TARGETS) {
       recursive: true,
       dereference: true,
     })
+    stageBuiltinHooks({ root, outDir: distDir })
     const nativeTarget =
       (process.platform === "darwin" && process.arch === "arm64" && t.dist === "cognia-agent-macos-arm64") ||
       (process.platform === "linux" && process.arch === "x64" && t.dist === "cognia-agent-linux-x64") ||

@@ -1,0 +1,208 @@
+{
+  "$comment": [
+    "Cross-runner conformance table for what a hook's run turns into (ADR-0040,",
+    "2026-11-24 amendment, D06).",
+    "",
+    "Two implementations read it: the TypeScript kernel the sidecar and the CLI",
+    "share (packages/hooks-kernel) and the Rust runner (crates/cognia-hooks). Both",
+    "test suites assert every case, so the same exit, failure or merge reads the",
+    "same on every runner instead of drifting per rail.",
+    "",
+    "`exits` map how a command process ended; `failures` name a handler that did",
+    "not reach a decision; `merge` folds several handlers' outcomes in config",
+    "order. `policy` is user (blocks only by exiting 2 or answering deny), managed",
+    "(any failure blocks) or failClosed (a user entry that asked for the managed",
+    "behaviour). Cases listing `rails` apply only to those runners: the Rust",
+    "runner serves observational events and has no allow/ask decision."
+  ],
+  "exits": [
+    {
+      "name": "exit 2 blocks with the first stderr line",
+      "exit": { "code": 2, "stdout": "", "stderr": "nope\nmore detail" },
+      "policy": "user",
+      "expected": { "block": "nope" }
+    },
+    {
+      "name": "exit 2 falls back to stdout for its reason",
+      "exit": { "code": 2, "stdout": "from stdout\n", "stderr": "  \n" },
+      "policy": "user",
+      "expected": { "block": "from stdout" }
+    },
+    {
+      "name": "exit 2 with no output still blocks",
+      "exit": { "code": 2, "stdout": "", "stderr": "" },
+      "policy": "user",
+      "expected": { "block": "hook denied (no message)" }
+    },
+    {
+      "name": "exit 0 with no output allows",
+      "exit": { "code": 0, "stdout": "", "stderr": "ignored" },
+      "policy": "managed",
+      "expected": {}
+    },
+    {
+      "name": "exit 0 plain text becomes context",
+      "exit": { "code": 0, "stdout": "plain text\n", "stderr": "" },
+      "policy": "user",
+      "expected": { "context": "plain text" }
+    },
+    {
+      "name": "exit 0 nested permissionDecision deny blocks",
+      "exit": {
+        "code": 0,
+        "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"policy says no\"}}",
+        "stderr": ""
+      },
+      "policy": "user",
+      "expected": { "block": "policy says no" }
+    },
+    {
+      "name": "exit 0 legacy decision=block blocks",
+      "exit": { "code": 0, "stdout": "{\"decision\":\"block\",\"reason\":\"stop\"}", "stderr": "" },
+      "policy": "user",
+      "expected": { "block": "stop" }
+    },
+    {
+      "name": "exit 0 nested additionalContext becomes context",
+      "exit": {
+        "code": 0,
+        "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"ctx\"}}",
+        "stderr": ""
+      },
+      "policy": "user",
+      "expected": { "context": "ctx" }
+    },
+    {
+      "name": "another non-zero exit only warns a user entry",
+      "exit": { "code": 1, "stdout": "", "stderr": "oops\nsecond line" },
+      "policy": "user",
+      "expected": { "warning": "hook exited with code 1: oops" }
+    },
+    {
+      "name": "another non-zero exit blocks a managed entry",
+      "exit": { "code": 1, "stdout": "", "stderr": "oops\nsecond line" },
+      "policy": "managed",
+      "expected": {
+        "warning": "hook exited with code 1: oops",
+        "block": "Managed hook failed closed: hook exited with code 1: oops"
+      }
+    },
+    {
+      "name": "another non-zero exit blocks a failClosed entry",
+      "exit": { "code": 1, "stdout": "", "stderr": "oops" },
+      "policy": "failClosed",
+      "expected": {
+        "warning": "hook exited with code 1: oops",
+        "block": "Hook failed closed: hook exited with code 1: oops"
+      }
+    },
+    {
+      "name": "a non-zero exit without stderr names only the code",
+      "exit": { "code": 3, "stdout": "out", "stderr": "" },
+      "policy": "user",
+      "expected": { "warning": "hook exited with code 3" }
+    },
+    {
+      "name": "a process killed by a signal is a crash",
+      "exit": { "code": null, "signal": "SIGKILL", "stdout": "", "stderr": "" },
+      "policy": "user",
+      "expected": { "warning": "hook crashed: killed by SIGKILL" }
+    },
+    {
+      "name": "a crash blocks a managed entry",
+      "exit": { "code": null, "signal": "SIGKILL", "stdout": "", "stderr": "" },
+      "policy": "managed",
+      "expected": {
+        "warning": "hook crashed: killed by SIGKILL",
+        "block": "Managed hook failed closed: hook crashed: killed by SIGKILL"
+      }
+    }
+  ],
+  "failures": [
+    {
+      "name": "a timeout only warns a user entry",
+      "failure": { "kind": "timeout", "ms": 5000 },
+      "policy": "user",
+      "expected": { "warning": "hook did not finish within 5000 ms" }
+    },
+    {
+      "name": "a timeout blocks a managed entry",
+      "failure": { "kind": "timeout", "ms": 30000 },
+      "policy": "managed",
+      "expected": {
+        "warning": "hook did not finish within 30000 ms",
+        "block": "Managed hook failed closed: hook did not finish within 30000 ms"
+      }
+    },
+    {
+      "name": "a spawn failure blocks a failClosed entry",
+      "failure": { "kind": "spawn", "detail": "No such file or directory" },
+      "policy": "failClosed",
+      "expected": {
+        "warning": "hook could not be started: No such file or directory",
+        "block": "Hook failed closed: hook could not be started: No such file or directory"
+      }
+    },
+    {
+      "name": "an HTTP error status names the status",
+      "failure": { "kind": "http-status", "status": 503 },
+      "policy": "user",
+      "expected": { "warning": "hook endpoint answered HTTP 503" }
+    },
+    {
+      "name": "an unreachable endpoint names the transport error",
+      "failure": { "kind": "network", "detail": "connection refused" },
+      "policy": "managed",
+      "expected": {
+        "warning": "hook endpoint could not be reached: connection refused",
+        "block": "Managed hook failed closed: hook endpoint could not be reached: connection refused"
+      }
+    },
+    {
+      "name": "a handler kind this runner cannot run",
+      "failure": { "kind": "unavailable", "handlerType": "plugin" },
+      "policy": "user",
+      "expected": { "warning": "hook type plugin cannot run on this runner" }
+    }
+  ],
+  "merge": [
+    {
+      "name": "the first block in config order wins",
+      "outcomes": [{ "block": "a" }, { "block": "b" }],
+      "expected": { "block": "a", "warnings": [] }
+    },
+    {
+      "name": "nothing after a block is folded in",
+      "outcomes": [{ "context": "x" }, { "block": "b" }, { "context": "y" }],
+      "expected": { "block": "b", "context": "x", "warnings": [] }
+    },
+    {
+      "name": "contexts concatenate in config order",
+      "outcomes": [{ "context": "1" }, {}, { "context": "2" }],
+      "expected": { "context": "1\n\n2", "warnings": [] }
+    },
+    {
+      "name": "warnings collect without deciding",
+      "outcomes": [{ "warning": "w1" }, { "context": "c" }, { "warning": "w2" }],
+      "expected": { "context": "c", "warnings": ["w1", "w2"] }
+    },
+    {
+      "name": "ask outranks an earlier allow",
+      "rails": ["ts"],
+      "outcomes": [{ "permissionDecision": "allow" }, { "permissionDecision": "ask" }],
+      "expected": { "permissionDecision": "ask", "warnings": [] }
+    },
+    {
+      "name": "a later allow does not undo an ask",
+      "rails": ["ts"],
+      "outcomes": [{ "permissionDecision": "ask" }, { "permissionDecision": "allow" }],
+      "expected": { "permissionDecision": "ask", "warnings": [] }
+    },
+    {
+      "name": "deny outranks ask",
+      "rails": ["ts"],
+      "outcomes": [{ "permissionDecision": "ask" }, { "block": "no" }],
+      "expected": { "block": "no", "permissionDecision": "ask", "warnings": [] }
+    }
+  ]
+}

@@ -218,6 +218,7 @@ const projectCommon: Config = {
     "^@cognia/companion-client(.*)$": "<rootDir>/packages/companion-client/src$1",
     "^@cognia/content-safety$": "<rootDir>/packages/content-safety/src/index.ts",
     "^@cognia/redact(.*)$": "<rootDir>/packages/redact/src$1",
+    "^@cognia/hooks-kernel(.*)$": "<rootDir>/packages/hooks-kernel/src$1",
     "^@cognia/web-search(.*)$": "<rootDir>/packages/web-search/src$1",
     "^@cognia/tts(.*)$": "<rootDir>/packages/tts/src$1",
     "^@cognia/logging(.*)$": "<rootDir>/packages/logging/src$1",

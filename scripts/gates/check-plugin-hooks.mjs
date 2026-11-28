@@ -86,9 +86,20 @@ function variableInitializers(source) {
 export function hasFireSite(bindingSource, hook) {
   const source = ts.createSourceFile("binding.ts", bindingSource, ts.ScriptTarget.Latest, true)
   let found = false
+  // `registered.hooks.onMessageSend!(message)` is a call through a non-null
+  // assertion; parentheses and `as` casts wrap a callee the same way. Strip
+  // them so the callee's name is what gets compared (F11: the two message
+  // hooks read as never fired while their dispatchers ran).
+  const callee = (node) =>
+    ts.isNonNullExpression(node) ||
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isSatisfiesExpression(node)
+      ? callee(node.expression)
+      : node
   const visit = (node) => {
     if (ts.isCallExpression(node)) {
-      const expression = node.expression
+      const expression = callee(node.expression)
       if (ts.isPropertyAccessExpression(expression) && expression.name.text === hook) found = true
       if (ts.isIdentifier(expression) && expression.text === hook) found = true
       if (node.arguments.some((argument) => ts.isStringLiteral(argument) && argument.text === hook))

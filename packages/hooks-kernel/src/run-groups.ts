@@ -1,0 +1,208 @@
+import { extractDecision, foldOutcomes } from "./decision"
+import {
+  entryEffect,
+  entryResult,
+  hookEntryIds,
+  skippedBecause,
+  type HookEntryAudit,
+  type HookUnmatchedBy,
+} from "./entry-audit"
+import { handlerForEvent, timeoutBlocksEvent, usesNarrowExactSet } from "./events"
+import { applyFailureContract, hookFailure } from "./failure"
+import { MANAGED_FAILURE_HANDLER } from "./layers"
+import { agentsMatch, matcherMatches } from "./matcher"
+import { toolKindsMatch } from "./tool-kind"
+import {
+  errorMessage,
+  type AgentIdentity,
+  type HandlerPolicy,
+  type HookDecision,
+  type HookGroup,
+  type HookHandler,
+  type HookOutcome,
+  type HooksConfig,
+} from "./types"
+
+/**
+ * Groups configured for `eventName` that actually contain a handler: a
+ * `Stop: [{ hooks: [] }]` entry would otherwise run the whole matcher and
+ * decision path on every fire to arrive at no decision.
+ */
+export function groupsForEvent(
+  hooksConfig: HooksConfig | undefined | null,
+  eventName: string
+): HookGroup[] {
+  const arr = hooksConfig ? hooksConfig[eventName] : undefined
+  if (!Array.isArray(arr)) return []
+  return arr.filter((g) => Array.isArray(g?.hooks) && g.hooks.length > 0)
+}
+
+/** The selector that keeps `group` from applying to this fire, or `null` when it applies. */
+export function groupExclusion(
+  group: HookGroup,
+  eventName: string,
+  target: string | null,
+  identity?: AgentIdentity,
+  toolKind?: string
+): HookUnmatchedBy | null {
+  // `null` target: the event takes no matcher, so a configured one is ignored.
+  if (target !== null && !matcherMatches(group.matcher, target, usesNarrowExactSet(eventName))) {
+    return "matcher"
+  }
+  // Orthogonal to `matcher`: `matcher` narrows by tool name, `toolKinds` by
+  // what the call does, `agents` by producer, the last on every event
+  // including the matcher-less ones.
+  if (!toolKindsMatch(group.toolKinds, toolKind)) return "toolKinds"
+  if (!agentsMatch(group.agents, identity)) return "agents"
+  return null
+}
+
+/** Whether `group` applies to this fire. */
+export function groupApplies(
+  group: HookGroup,
+  eventName: string,
+  target: string | null,
+  identity?: AgentIdentity,
+  toolKind?: string
+): boolean {
+  return groupExclusion(group, eventName, target, identity, toolKind) === null
+}
+
+/** Whether a handler is fire-and-forget: it never takes part in the decision. */
+export function isDetachedHandler(handler: HookHandler | null | undefined): boolean {
+  return handler?.type === "command" && handler.async === true
+}
+
+export interface RunHookGroupsOptions {
+  eventName: string
+  groups: readonly (HookGroup | null | undefined)[]
+  /** The matcher target ({@link hookMatchTarget}); `null` ignores matchers. */
+  target: string | null
+  identity?: AgentIdentity
+  /** The fire's `tool_kind` ({@link hookToolKind}), for `toolKinds` selectors. */
+  toolKind?: string
+  /**
+   * Run one handler. The runner supplies the handler kinds it can run; the
+   * entry's group, policy and (for a caller that records entries) stable id
+   * ride along for a runner that reports them (a detached handler's later
+   * failure, for one).
+   */
+  execute: (
+    handler: HookHandler | null | undefined,
+    entry: { group: HookGroup; policy: HandlerPolicy; entryId?: string }
+  ) => Promise<HookOutcome> | HookOutcome
+  /** The entry's policy, decided by where it came from (D04). */
+  policyOf: (handler: HookHandler | null | undefined, group: HookGroup) => HandlerPolicy
+  /**
+   * One record per entry of `groups` for this fire (F09): unmatched, skipped
+   * or ran, under the entry's stable id; with the entry's outcome once it
+   * applied, for a caller that reports its text.
+   */
+  onEntry?: (record: HookEntryAudit, outcome?: HookOutcome) => void
+  /**
+   * What the entry point lets a hook change on this event (its capability
+   * cell's effects, {@link entryEffect}); omitted, every decision is applied.
+   */
+  effects?: readonly string[]
+  now?: () => number
+}
+
+/**
+ * Run every handler that applies to one fire and fold them into one decision.
+ *
+ * Handlers run in PARALLEL — N matching hooks cost max(runtime), not the sum,
+ * and none can keep another from running — but outcomes merge in config
+ * order, so the result is deterministic (D06).
+ */
+export async function runHookGroups(opts: RunHookGroupsOptions): Promise<HookDecision> {
+  const now = opts.now ?? Date.now
+  const pending: Promise<HookOutcome>[] = []
+  const onEntry = opts.onEntry
+  // Only worth hashing for a caller that records entries.
+  const ids = onEntry ? hookEntryIds(opts.eventName, opts.groups) : []
+  const entryOf = (group: HookGroup, handler: HookHandler | null | undefined) => ({
+    event: opts.eventName,
+    ...(group.source ? { source: group.source } : {}),
+    ...(group.origin ? { origin: group.origin } : {}),
+    ...(handler && typeof handler === "object" && typeof handler.type === "string"
+      ? { handlerType: handler.type }
+      : {}),
+  })
+  for (const [groupIndex, group] of opts.groups.entries()) {
+    if (!group || typeof group !== "object") continue
+    const handlers = Array.isArray(group.hooks) ? group.hooks : []
+    const excludedBy = groupExclusion(
+      group,
+      opts.eventName,
+      opts.target,
+      opts.identity,
+      opts.toolKind
+    )
+    if (excludedBy) {
+      handlers.forEach((handler, handlerIndex) =>
+        onEntry?.({
+          entryId: ids[groupIndex]?.[handlerIndex] ?? "",
+          ...entryOf(group, handler),
+          stage: "unmatched",
+          unmatchedBy: excludedBy,
+        })
+      )
+      continue
+    }
+    for (const [handlerIndex, handler] of handlers.entries()) {
+      const entryId = ids[groupIndex]?.[handlerIndex] ?? ""
+      const policy = opts.policyOf(handler, group)
+      const effective =
+        handler && typeof handler === "object" ? handlerForEvent(opts.eventName, handler) : handler
+      const startedAt = now()
+      // A managed scope that could not be read blocks every action it could
+      // have guarded; only the merge can place this handler (`source` is
+      // never read from a file).
+      const managedFailure = group.source === "managed" && handler?.type === MANAGED_FAILURE_HANDLER
+      pending.push(
+        Promise.resolve()
+          .then(() =>
+            managedFailure
+              ? { block: String(handler?.reason ?? "Managed settings could not be used") }
+              : opts.execute(effective, { group, policy, ...(entryId ? { entryId } : {}) })
+          )
+          .then(
+            (raw) => raw ?? {},
+            (error: unknown) => hookFailure.crash(errorMessage(error))
+          )
+          .then((raw) => {
+            const normalized = raw.pluginResult ?? raw
+            const merged: HookOutcome = { ...raw, ...extractDecision(normalized) }
+            // A detached handler only ever reports `{}` or a spawn failure;
+            // no policy can promote that into a decision.
+            let outcome = isDetachedHandler(handler) ? merged : applyFailureContract(policy, merged)
+            const timeoutReason = timeoutBlocksEvent(opts.eventName)
+            if (timeoutReason && outcome.failure === "timeout") {
+              outcome = { ...outcome, block: timeoutReason }
+            }
+            const latencyMs = Math.max(0, now() - startedAt)
+            if (onEntry) {
+              const skipped = skippedBecause(outcome)
+              const result = entryResult(outcome, isDetachedHandler(handler))
+              onEntry(
+                {
+                  entryId,
+                  ...entryOf(group, handler),
+                  ...(skipped
+                    ? { stage: "skipped", skippedBecause: skipped }
+                    : { stage: "ran", startedAt, latencyMs }),
+                  result,
+                  ...(!skipped && outcome.failure ? { failure: outcome.failure } : {}),
+                  // A fenced guard still blocks: what it decided is its effect.
+                  effect: entryEffect(result, opts.effects),
+                },
+                outcome
+              )
+            }
+            return outcome
+          })
+      )
+    }
+  }
+  return foldOutcomes(await Promise.all(pending))
+}

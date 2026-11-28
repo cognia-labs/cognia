@@ -1,0 +1,362 @@
+{
+  "$comment": [
+    "The canonical kind of a tool call (ADR-0040, 2026-11-24 amendment, D18, F29).",
+    "",
+    "Every hook payload for a tool event carries `tool_kind`, one of `kinds`",
+    "(the Agent Client Protocol's tool kinds), so a guard can ask what a call",
+    "does instead of what each agent calls it: Claude Code's `Bash`, Codex's",
+    "`shell`, OpenCode's `bash` and an ACP agent's own name are all `execute`.",
+    "User matchers keep testing the native `tool_name`; a group's `toolKinds`",
+    "selector tests `tool_kind`, and the built-in guards use only that.",
+    "",
+    "The Host decides the kind in this order: the kind the agent's own event",
+    "declares (an ACP tool call or permission request, Codex's command and",
+    "file-change items), read through `aliases` for the compatibility values",
+    "older adapters send; then `tools`, the native names of runtimes whose",
+    "events declare none (exact, case-sensitive); then `other`. A declared",
+    "`other` still consults `tools`. Cognia's own tools reach the Claude Agent",
+    "SDK as `mcp__cognia-tools__<name>`: the name after `builtinToolPrefix` is",
+    "looked up.",
+    "",
+    "Two implementations read it: the TypeScript kernel (`packages/hooks-kernel/",
+    "src/tool-kind.ts`, whose constants must equal this file) and the Rust",
+    "runner (`crates/cognia-hooks`), which fills `tool_kind` from it when a",
+    "caller sent none. `selectorCases` pin the `toolKinds` selector on both."
+  ],
+  "kinds": ["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "other"],
+  "aliases": {
+    "file_read": "read",
+    "file_write": "edit",
+    "write": "edit",
+    "terminal": "execute",
+    "browser": "fetch",
+    "mcp": "other",
+    "switch_mode": "other"
+  },
+  "builtinToolPrefix": "mcp__cognia-tools__",
+  "tools": {
+    "apply_patch": {
+      "kind": "edit",
+      "runtimes": ["cognia"]
+    },
+    "ast_grep_replace": {
+      "kind": "edit",
+      "runtimes": ["cognia"]
+    },
+    "ast_grep_search": {
+      "kind": "search",
+      "runtimes": ["cognia"]
+    },
+    "Bash": {
+      "kind": "execute",
+      "runtimes": ["claude-agent-sdk", "claude-code", "ai-sdk"]
+    },
+    "bash": {
+      "kind": "execute",
+      "runtimes": ["opencode", "pi", "omp", "cognia"]
+    },
+    "bash_output": {
+      "kind": "read",
+      "runtimes": ["cognia"]
+    },
+    "BashOutput": {
+      "kind": "read",
+      "runtimes": ["claude-agent-sdk", "claude-code", "ai-sdk"]
+    },
+    "code_search": {
+      "kind": "search",
+      "runtimes": ["codebuff"]
+    },
+    "Edit": {
+      "kind": "edit",
+      "runtimes": ["claude-agent-sdk", "claude-code", "ai-sdk"]
+    },
+    "edit": {
+      "kind": "edit",
+      "runtimes": ["opencode", "pi", "codex", "cognia"]
+    },
+    "file_append": {
+      "kind": "edit",
+      "runtimes": ["cognia"]
+    },
+    "file_binary_write": {
+      "kind": "edit",
+      "runtimes": ["cognia"]
+    },
+    "file_copy": {
+      "kind": "edit",
+      "runtimes": ["cognia"]
+    },
+    "file_diff": {
+      "kind": "read",
+      "runtimes": ["cognia"]
+    },
+    "file_exists": {
+      "kind": "read",
+      "runtimes": ["cognia"]
+    },
+    "file_hash": {
+      "kind": "read",
+      "runtimes": ["cognia"]
+    },
+    "file_info": {
+      "kind": "read",
+      "runtimes": ["cognia"]
+    },
+    "file_move": {
+      "kind": "move",
+      "runtimes": ["cognia"]
+    },
+    "file_rename": {
+      "kind": "move",
+      "runtimes": ["cognia"]
+    },
+    "file_search": {
+      "kind": "search",
+      "runtimes": ["cognia"]
+    },
+    "find_files": {
+      "kind": "search",
+      "runtimes": ["codebuff"]
+    },
+    "Glob": {
+      "kind": "search",
+      "runtimes": ["claude-agent-sdk", "claude-code", "ai-sdk"]
+    },
+    "glob": {
+      "kind": "search",
+      "runtimes": ["opencode", "cognia"]
+    },
+    "Grep": {
+      "kind": "search",
+      "runtimes": ["claude-agent-sdk", "claude-code", "ai-sdk"]
+    },
+    "grep": {
+      "kind": "search",
+      "runtimes": ["opencode", "pi", "cognia"]
+    },
+    "list": {
+      "kind": "search",
+      "runtimes": ["opencode"]
+    },
+    "local_shell": {
+      "kind": "execute",
+      "runtimes": ["codex"]
+    },
+    "LS": {
+      "kind": "search",
+      "runtimes": ["claude-agent-sdk", "claude-code", "ai-sdk"]
+    },
+    "ls": {
+      "kind": "search",
+      "runtimes": ["cognia"]
+    },
+    "multi_edit": {
+      "kind": "edit",
+      "runtimes": ["cognia"]
+    },
+    "MultiEdit": {
+      "kind": "edit",
+      "runtimes": ["claude-agent-sdk", "claude-code", "ai-sdk"]
+    },
+    "multiedit": {
+      "kind": "edit",
+      "runtimes": ["opencode"]
+    },
+    "NotebookEdit": {
+      "kind": "edit",
+      "runtimes": ["claude-agent-sdk", "claude-code", "ai-sdk"]
+    },
+    "patch": {
+      "kind": "edit",
+      "runtimes": ["opencode"]
+    },
+    "Read": {
+      "kind": "read",
+      "runtimes": ["claude-agent-sdk", "claude-code", "ai-sdk"]
+    },
+    "read": {
+      "kind": "read",
+      "runtimes": ["opencode", "pi", "cognia"]
+    },
+    "read_files": {
+      "kind": "read",
+      "runtimes": ["codebuff"]
+    },
+    "run_terminal_command": {
+      "kind": "execute",
+      "runtimes": ["codebuff"]
+    },
+    "shell": {
+      "kind": "execute",
+      "runtimes": ["codex"]
+    },
+    "shell_execute_advanced": {
+      "kind": "execute",
+      "runtimes": ["cognia"]
+    },
+    "start_process": {
+      "kind": "execute",
+      "runtimes": ["cognia"]
+    },
+    "str_replace": {
+      "kind": "edit",
+      "runtimes": ["codebuff"]
+    },
+    "terminal_repl_read": {
+      "kind": "read",
+      "runtimes": ["cognia"]
+    },
+    "terminal_repl_write": {
+      "kind": "execute",
+      "runtimes": ["cognia"]
+    },
+    "web_clone": {
+      "kind": "fetch",
+      "runtimes": ["cognia"]
+    },
+    "web_search": {
+      "kind": "fetch",
+      "runtimes": ["codex"]
+    },
+    "WebFetch": {
+      "kind": "fetch",
+      "runtimes": ["claude-agent-sdk", "claude-code", "ai-sdk"]
+    },
+    "webfetch": {
+      "kind": "fetch",
+      "runtimes": ["opencode"]
+    },
+    "WebSearch": {
+      "kind": "fetch",
+      "runtimes": ["claude-agent-sdk", "claude-code", "ai-sdk"]
+    },
+    "websearch": {
+      "kind": "fetch",
+      "runtimes": ["opencode"]
+    },
+    "Write": {
+      "kind": "edit",
+      "runtimes": ["claude-agent-sdk", "claude-code", "ai-sdk"]
+    },
+    "write": {
+      "kind": "edit",
+      "runtimes": ["opencode", "pi", "cognia"]
+    },
+    "write_file": {
+      "kind": "edit",
+      "runtimes": ["codebuff"]
+    }
+  },
+  "kindCases": [
+    {
+      "tool": "Bash",
+      "declared": null,
+      "kind": "execute"
+    },
+    {
+      "tool": "bash",
+      "declared": null,
+      "kind": "execute"
+    },
+    {
+      "tool": "shell",
+      "declared": "execute",
+      "kind": "execute"
+    },
+    {
+      "tool": "mcp__cognia-tools__shell_execute_advanced",
+      "declared": null,
+      "kind": "execute"
+    },
+    {
+      "tool": "mcp__cognia-tools__file_move",
+      "declared": null,
+      "kind": "move"
+    },
+    {
+      "tool": "mcp__cognia-plugin-tools__bash",
+      "declared": null,
+      "kind": "other"
+    },
+    {
+      "tool": "my_runner",
+      "declared": "terminal",
+      "kind": "execute"
+    },
+    {
+      "tool": "Bash",
+      "declared": "other",
+      "kind": "execute"
+    },
+    {
+      "tool": "read_text",
+      "declared": "file_read",
+      "kind": "read"
+    },
+    {
+      "tool": "mcp__github__create_issue",
+      "declared": null,
+      "kind": "other"
+    },
+    {
+      "tool": "unknown_tool",
+      "declared": null,
+      "kind": "other"
+    },
+    {
+      "tool": "unknown_tool",
+      "declared": "not-a-kind",
+      "kind": "other"
+    },
+    {
+      "tool": null,
+      "declared": null,
+      "kind": "other"
+    }
+  ],
+  "selectorCases": [
+    {
+      "selector": null,
+      "kind": "execute",
+      "expected": true,
+      "why": "absent matches every call"
+    },
+    {
+      "selector": "",
+      "kind": "read",
+      "expected": true,
+      "why": "empty matches every call"
+    },
+    {
+      "selector": "*",
+      "kind": null,
+      "expected": true,
+      "why": "star matches even a call with no kind"
+    },
+    {
+      "selector": "execute",
+      "kind": "execute",
+      "expected": true,
+      "why": "exact kind"
+    },
+    {
+      "selector": "execute",
+      "kind": "edit",
+      "expected": false,
+      "why": "another kind"
+    },
+    {
+      "selector": "execute|edit",
+      "kind": "edit",
+      "expected": true,
+      "why": "alternation"
+    },
+    {
+      "selector": "execute",
+      "kind": null,
+      "expected": false,
+      "why": "a narrowed group never runs on a fire without a kind"
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "$comment": [
+    "The hook events Codex itself runs from `~/.codex/hooks.json` (ADR-0040,",
+    "2026-11-24 amendment, F08). One list for every reader: Fleet's installer",
+    "(`crates/cognia-fleet/src/codex_hooks.rs`, which registers its forwarder",
+    "for the events the local Codex proves through its schema), the hook",
+    "runtime manifest (`lib/ai/agent/execution/hooks/runtime-capabilities.ts`)",
+    "and plugin conversion (`lib/plugin/convert/hook-dialects.ts`). The last",
+    "two read only the events with a Cognia equivalent (`cognia`).",
+    "",
+    "`name` is the key Codex reads in `hooks.json` (PascalCase). Codex's",
+    "app-server schema (`codex app-server generate-json-schema`, enum",
+    "`HookEventName`) spells the same events in camelCase since 0.16x; the",
+    "probe compares case-insensitively on the first letter.",
+    "",
+    "`fleet` is how Fleet's forwarder runs for the event: `wait` blocks on",
+    "the island's answer, `fire` reports and returns at once."
+  ],
+  "source": "codex-cli 0.169.1, `codex app-server generate-json-schema` HookEventName",
+  "events": [
+    { "name": "SessionStart", "cognia": "SessionStart", "fleet": "fire" },
+    { "name": "UserPromptSubmit", "cognia": "UserPromptSubmit", "fleet": "fire" },
+    { "name": "PreModelRequest", "cognia": null, "fleet": "fire" },
+    { "name": "PostModelRequest", "cognia": null, "fleet": "fire" },
+    { "name": "PreToolUse", "cognia": "PreToolUse", "fleet": "fire" },
+    { "name": "PostToolUse", "cognia": "PostToolUse", "fleet": "fire" },
+    { "name": "PermissionRequest", "cognia": "PermissionRequest", "fleet": "wait" },
+    { "name": "Stop", "cognia": "Stop", "fleet": "fire" },
+    { "name": "Interrupt", "cognia": null, "fleet": "fire" },
+    { "name": "SessionEnd", "cognia": "SessionEnd", "fleet": "fire" },
+    { "name": "SubagentStart", "cognia": "SubagentStart", "fleet": "fire" },
+    { "name": "SubagentStop", "cognia": "SubagentStop", "fleet": "fire" },
+    { "name": "PreCompact", "cognia": "PreCompact", "fleet": "fire" },
+    { "name": "PostCompact", "cognia": "PostCompact", "fleet": "fire" }
+  ]
+}

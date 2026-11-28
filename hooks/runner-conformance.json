@@ -1,0 +1,129 @@
+{
+  "$comment": [
+    "Cross-runner conformance table for HOW a hook runs (ADR-0040, 2026-11-24",
+    "amendment, F10, F23): which payload field an event's matcher reads, the",
+    "timeout each handler gets, the directory a command runs in, and what a",
+    "deadline does to the processes a command started.",
+    "",
+    "Two implementations read it: the TypeScript kernel the sidecar and the CLI",
+    "share (packages/hooks-kernel) and the Rust runner (crates/cognia-hooks).",
+    "Both test suites assert every case.",
+    "",
+    "`matchTargets`: the string an event's matcher is tested against, read from",
+    "the hook input. `null` means the event takes no matcher, so every group",
+    "applies whatever its matcher says; `\"\"` means the event takes one but the",
+    "input carried no such field. An event neither table names takes none.",
+    "",
+    "`timeouts`: a handler's configured `timeout` (seconds) to the deadline the",
+    "runner enforces, in milliseconds. A synchronous command defaults to 5 s and",
+    "is capped at 30 s. An `async: true` command, which Claude Code never times",
+    "out, gets Claude Code's command default of 600 s as both its default and its",
+    "cap, so a background hook ends rather than running forever. Only whole",
+    "seconds are listed: the Rust runner reads `timeout` as an integer.",
+    "",
+    "`cwd`: a command runs in the session's working directory while the Host",
+    "trusts that folder, including one whose path has spaces, and in the user's",
+    "home directory otherwise, so a repository's own configuration (a",
+    "`.git/config` fsmonitor, an `.npmrc`) never runs through a user's hook. The",
+    "trust half is each runner's own test: the kernel runs where it is told. A",
+    "directory that no longer exists does not start the command (a `spawn`",
+    "failure, which the entry's policy then judges). `command` is what each",
+    "platform prints its working directory with.",
+    "",
+    "`deadline`: a command that started a background child and then outlives its",
+    "deadline ends together with that child (the whole POSIX process group, the",
+    "whole Windows process tree): the child's later write never happens. The",
+    "same holds for a cancelled run and for an `async` command past its own",
+    "deadline. Late output after a deadline or a cancellation is dropped. A test",
+    "replaces `{marker}` with the path of a file the child would write."
+  ],
+  "matchTargets": [
+    { "event": "PreToolUse", "input": { "tool_name": "Bash" }, "target": "Bash" },
+    {
+      "event": "PostToolUse",
+      "input": { "tool_name": "mcp__github__list" },
+      "target": "mcp__github__list"
+    },
+    { "event": "PostToolUseFailure", "input": { "tool_name": "Write" }, "target": "Write" },
+    { "event": "PermissionRequest", "input": { "tool_name": "Edit" }, "target": "Edit" },
+    { "event": "PermissionDenied", "input": { "tool_name": "Edit" }, "target": "Edit" },
+    {
+      "event": "Notification",
+      "input": { "notification_type": "idle_prompt" },
+      "target": "idle_prompt"
+    },
+    { "event": "UserPromptExpansion", "input": { "command": "/review" }, "target": "/review" },
+    { "event": "SessionStart", "input": { "source": "resume" }, "target": "resume" },
+    { "event": "SessionEnd", "input": { "reason": "logout" }, "target": "logout" },
+    { "event": "Setup", "input": { "trigger": "init" }, "target": "init" },
+    { "event": "StopFailure", "input": { "error": "rate_limit" }, "target": "rate_limit" },
+    { "event": "PreCompact", "input": { "trigger": "auto" }, "target": "auto" },
+    { "event": "PostCompact", "input": { "trigger": "manual" }, "target": "manual" },
+    { "event": "SubagentStart", "input": { "agent_type": "Explore" }, "target": "Explore" },
+    { "event": "SubagentStop", "input": { "agent_type": "Plan" }, "target": "Plan" },
+    { "event": "FileChanged", "input": { "file_path": "/repo/a b.ts" }, "target": "/repo/a b.ts" },
+    { "event": "DirectoryAdded", "input": { "source": "cli" }, "target": "cli" },
+    { "event": "ConfigChange", "input": { "source": "user_settings" }, "target": "user_settings" },
+    {
+      "event": "InstructionsLoaded",
+      "input": { "load_reason": "session_start" },
+      "target": "session_start"
+    },
+    { "event": "Elicitation", "input": { "mcp_server_name": "github" }, "target": "github" },
+    { "event": "ElicitationResult", "input": { "mcp_server_name": "github" }, "target": "github" },
+    { "event": "SessionStart", "input": {}, "target": "" },
+    { "event": "PreToolUse", "input": { "tool_name": 7 }, "target": "" },
+    { "event": "UserPromptSubmit", "input": { "prompt": "Bash" }, "target": null },
+    { "event": "PostToolBatch", "input": {}, "target": null },
+    { "event": "Stop", "input": { "stop_hook_active": false }, "target": null },
+    { "event": "TeammateIdle", "input": {}, "target": null },
+    { "event": "TaskCreated", "input": {}, "target": null },
+    { "event": "TaskCompleted", "input": {}, "target": null },
+    { "event": "WorktreeCreate", "input": {}, "target": null },
+    { "event": "WorktreeRemove", "input": {}, "target": null },
+    { "event": "MessageDisplay", "input": {}, "target": null },
+    { "event": "CwdChanged", "input": {}, "target": null },
+    { "event": "PreModelSwitch", "input": {}, "target": null },
+    { "event": "PostModelSwitch", "input": {}, "target": null },
+    { "event": "NotAHookEvent", "input": { "tool_name": "Bash" }, "target": null }
+  ],
+  "timeouts": [
+    { "name": "a sync command defaults to 5 s", "async": false, "configured": null, "ms": 5000 },
+    { "name": "a sync command keeps its own timeout", "async": false, "configured": 1, "ms": 1000 },
+    { "name": "a sync command is capped at 30 s", "async": false, "configured": 120, "ms": 30000 },
+    { "name": "a zero timeout reads as unset", "async": false, "configured": 0, "ms": 5000 },
+    {
+      "name": "an async command defaults to 600 s",
+      "async": true,
+      "configured": null,
+      "ms": 600000
+    },
+    {
+      "name": "an async command keeps its own timeout",
+      "async": true,
+      "configured": 2,
+      "ms": 2000
+    },
+    {
+      "name": "an async command is capped at 600 s",
+      "async": true,
+      "configured": 1200,
+      "ms": 600000
+    }
+  ],
+  "cwd": {
+    "dirWithSpaces": "hook cwd with spaces",
+    "command": { "posix": "pwd -P", "windows": "cd" },
+    "missingFails": "spawn",
+    "untrustedRunsIn": "home"
+  },
+  "deadline": {
+    "timeoutSecs": 1,
+    "childDelayMs": 2000,
+    "settleMs": 3000,
+    "command": {
+      "posix": "(sleep 2; echo late > '{marker}') & sleep 5",
+      "windows": "start /b cmd /c \"timeout /t 2 /nobreak >nul & echo late > \"{marker}\"\" & timeout /t 5 /nobreak >nul"
+    }
+  }
+}

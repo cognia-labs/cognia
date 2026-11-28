@@ -1,0 +1,316 @@
+import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process"
+
+import { firstNonEmptyLine, parseZeroExitOutput } from "./decision"
+import { hookFailure } from "./failure"
+import { errorMessage, type HookOutcome } from "./types"
+
+/** The part of `child_process.spawn` the runner uses; injected in tests. */
+export type HookSpawn = (
+  command: string,
+  args: readonly string[],
+  options: SpawnOptions
+) => ChildProcess
+
+export const DEFAULT_HOOK_TIMEOUT_SECS = 5
+export const HOOK_TIMEOUT_CAP_SECS = 30
+/**
+ * An `async: true` command's deadline, its default and its cap: Claude Code's
+ * command default. Claude Code never times a background hook out; this runner
+ * ends one here rather than letting it run forever (F23).
+ */
+export const ASYNC_HOOK_TIMEOUT_SECS = 600
+
+function configuredSecs(configured: unknown): number | undefined {
+  return typeof configured === "number" && Number.isFinite(configured) && configured > 0
+    ? configured
+    : undefined
+}
+
+/** A handler's effective timeout: its own `timeout` (seconds), capped. */
+export function hookTimeoutMs(configured: unknown): number {
+  return (
+    Math.min(configuredSecs(configured) ?? DEFAULT_HOOK_TIMEOUT_SECS, HOOK_TIMEOUT_CAP_SECS) * 1000
+  )
+}
+
+/** An `async: true` command's deadline: its own `timeout` (seconds), capped at 600 s. */
+export function asyncHookTimeoutMs(configured: unknown): number {
+  return (
+    Math.min(configuredSecs(configured) ?? ASYNC_HOOK_TIMEOUT_SECS, ASYNC_HOOK_TIMEOUT_SECS) * 1000
+  )
+}
+
+/**
+ * How one command runs: through the platform shell, or — when a sandbox
+ * launcher is given — as `/bin/sh -c` inside it.
+ */
+export function hookCommandLaunch(
+  command: string,
+  launcher?: readonly string[]
+): { command: string; args: string[]; shell: boolean } {
+  return launcher?.length
+    ? {
+        command: launcher[0]!,
+        args: [...launcher.slice(1), "/bin/sh", "-c", command],
+        shell: false,
+      }
+    : { command, args: [], shell: true }
+}
+
+/** How a finished command process ended. */
+export interface CommandExit {
+  code: number | null
+  signal?: string | null
+  stdout: string
+  stderr: string
+}
+
+/**
+ * Map a finished command to its outcome (Claude Code's exit-code contract):
+ *   0 → parse stdout (JSON decision, or plain text as context)
+ *   2 → block, the first line of stderr (then stdout) as the reason
+ *   other → a failure naming the code and the first line of stderr
+ *   killed by a signal → a crash naming the signal
+ */
+export function outcomeFromExit(exit: CommandExit): HookOutcome {
+  if (exit.code === 2) {
+    return {
+      block:
+        firstNonEmptyLine(exit.stderr) ??
+        firstNonEmptyLine(exit.stdout) ??
+        "hook denied (no message)",
+    }
+  }
+  if (exit.code === 0) return parseZeroExitOutput(exit.stdout)
+  if (exit.code === null) {
+    return hookFailure.crash(`killed by ${exit.signal ?? "a signal"}`)
+  }
+  return hookFailure.exit(exit.code, firstNonEmptyLine(exit.stderr))
+}
+
+export interface RunCommandOptions {
+  /** The handler's configured `timeout`, in seconds. */
+  timeout?: unknown
+  payloadJson: string
+  signal?: AbortSignal
+  /** The session's working directory, not the runner's own. */
+  cwd?: string
+  /** Run inside this sandbox launcher (argv prefix) instead of the shell. */
+  launcher?: readonly string[]
+  spawn?: HookSpawn
+  platform?: NodeJS.Platform
+}
+
+/**
+ * End a command and everything it started (F23). Killing only the child ends
+ * the shell `shell: true` spawns, and the hook's own processes would go on to
+ * finish their side effects after the deadline. On POSIX the command leads its
+ * own process group (it is spawned `detached`), so the whole group is
+ * stopped and then gets SIGKILL; on Windows `taskkill /T` ends the tree. A
+ * child from an injected spawn (a test double) is only asked to stop: its pid
+ * is not a real group.
+ *
+ * Stopped first because a group signal reaches its members one at a time: a
+ * subshell whose `sleep` the SIGKILL reached first wakes from its wait and
+ * can write a file before the signal reaches it (reproduced on macOS with
+ * piped output, 4 runs in 12). A stopped process does not wake when its
+ * child dies, and SIGKILL ends it stopped.
+ */
+function killTree(
+  child: ChildProcess,
+  injected: HookSpawn | undefined,
+  platform: NodeJS.Platform
+): void {
+  try {
+    if (platform === "win32" && child.pid) {
+      const args = ["/pid", String(child.pid), "/T", "/F"]
+      const options: SpawnOptions = { windowsHide: true, stdio: "ignore" }
+      const killer = injected
+        ? injected("taskkill", args, options)
+        : nodeSpawn("taskkill", args, options)
+      killer.on("error", () => {})
+    } else if (!injected && child.pid) {
+      try {
+        process.kill(-child.pid, "SIGSTOP")
+        process.kill(-child.pid, "SIGKILL")
+      } catch {
+        // The group is already gone; the child, if not, still gets killed.
+        child.kill("SIGKILL")
+      }
+    } else {
+      child.kill()
+    }
+  } catch {
+    // best-effort
+  }
+}
+
+/**
+ * Run one `command` handler with the payload on stdin and map how it ended
+ * (see {@link outcomeFromExit}). Never rejects: every way of not finishing —
+ * a spawn error, a timeout, a cancellation — is a named failure outcome.
+ */
+export function runCommandHandler(command: string, opts: RunCommandOptions): Promise<HookOutcome> {
+  const platform = opts.platform ?? process.platform
+  const timeoutMs = hookTimeoutMs(opts.timeout)
+  // A run cancelled before it started starts nothing (F34).
+  if (opts.signal?.aborted) return Promise.resolve(hookFailure.aborted())
+
+  return new Promise((resolve) => {
+    let child: ChildProcess
+    try {
+      // `shell: true` runs the string through the platform shell (`cmd /d /s
+      // /c` on Windows, `/bin/sh -c` on POSIX) so pipes, quoting and `$VAR`
+      // behave as the user wrote them, without Node's per-argument quoting.
+      const launch = hookCommandLaunch(command, opts.launcher)
+      const options: SpawnOptions = {
+        shell: launch.shell,
+        windowsHide: true,
+        // Its own process group on POSIX, so a deadline ends what it started.
+        detached: platform !== "win32",
+        ...(typeof opts.cwd === "string" && opts.cwd ? { cwd: opts.cwd } : {}),
+      }
+      child = opts.spawn
+        ? opts.spawn(launch.command, launch.args, options)
+        : nodeSpawn(launch.command, launch.args, options)
+    } catch (e) {
+      resolve(hookFailure.notStarted(errorMessage(e)))
+      return
+    }
+
+    let stdout = ""
+    let stderr = ""
+    let settled = false
+    const signal = opts.signal
+
+    const finish = (outcome: HookOutcome) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      signal?.removeEventListener?.("abort", onAbort)
+      resolve(outcome)
+    }
+    const onAbort = () => {
+      finish(hookFailure.aborted())
+      killTree(child, opts.spawn, platform)
+    }
+    const timer = setTimeout(() => {
+      finish(hookFailure.timeout(timeoutMs))
+      killTree(child, opts.spawn, platform)
+    }, timeoutMs)
+
+    if (signal) {
+      if (signal.aborted) {
+        onAbort()
+        return
+      }
+      signal.addEventListener?.("abort", onAbort, { once: true })
+    }
+
+    child.stdout?.on("data", (d) => {
+      stdout += d.toString()
+    })
+    child.stderr?.on("data", (d) => {
+      stderr += d.toString()
+    })
+    child.on("error", (e) => {
+      // `error` before any output means the process never started.
+      finish(
+        child.pid === undefined
+          ? hookFailure.notStarted(errorMessage(e))
+          : hookFailure.crash(errorMessage(e))
+      )
+    })
+    child.on("close", (code, closeSignal) => {
+      finish(outcomeFromExit({ code, signal: closeSignal, stdout, stderr }))
+    })
+
+    // A hook that exits without reading stdin (very common) fails the write
+    // ASYNCHRONOUSLY with EPIPE on the stdin stream — not on the child, and
+    // not in the try below. Unhandled, it would crash the runner.
+    child.stdin?.on("error", () => {})
+    try {
+      child.stdin?.write(opts.payloadJson)
+      child.stdin?.end()
+    } catch {
+      // the child may have exited early; close/error resolves us.
+    }
+  })
+}
+
+export interface RunDetachedOptions {
+  payloadJson: string
+  /** The handler's configured `timeout`, in seconds ({@link asyncHookTimeoutMs}). */
+  timeout?: unknown
+  cwd?: string
+  spawn?: HookSpawn
+  platform?: NodeJS.Platform
+  /** A post-spawn failure, for diagnostics only — never a decision. */
+  onFailure?: (message: string) => void
+  /** The child ended (or never started), whichever way. */
+  onSettled?: () => void
+}
+
+/**
+ * Run one `async: true` command handler — fire-and-forget. The payload is
+ * still piped on stdin, but the child is spawned detached, never awaited, and
+ * its output is discarded, so it can neither block nor inject context, and it
+ * may outlive the turn it fired on. It may not outlive its own deadline: past
+ * it, the command and everything it started end, and the end is reported as a
+ * timeout. The deadline holds while this runner lives; it does not keep the
+ * runner alive.
+ *
+ * Returns at once: `{}` on a successful spawn, a spawn failure otherwise.
+ */
+export function runCommandDetached(command: string, opts: RunDetachedOptions): HookOutcome {
+  const platform = opts.platform ?? process.platform
+  const deadlineMs = asyncHookTimeoutMs(opts.timeout)
+  let child: ChildProcess
+  try {
+    const options: SpawnOptions = {
+      shell: true,
+      windowsHide: true,
+      detached: platform !== "win32",
+      stdio: ["pipe", "ignore", "ignore"],
+      ...(typeof opts.cwd === "string" && opts.cwd ? { cwd: opts.cwd } : {}),
+    }
+    child = opts.spawn ? opts.spawn(command, [], options) : nodeSpawn(command, [], options)
+  } catch (e) {
+    opts.onSettled?.()
+    return hookFailure.notStarted(errorMessage(e))
+  }
+  // `error` and `close` can both fire for one child; settle once.
+  let settled = false
+  let timedOut = false
+  const timer = setTimeout(() => {
+    if (settled) return
+    timedOut = true
+    killTree(child, opts.spawn, platform)
+    opts.onFailure?.(`async ${hookFailure.timeout(deadlineMs).warning}`)
+  }, deadlineMs)
+  timer.unref?.()
+  const settle = () => {
+    if (settled) return
+    settled = true
+    clearTimeout(timer)
+    opts.onSettled?.()
+  }
+  child.on("error", (e) => {
+    settle()
+    if (!timedOut) opts.onFailure?.(`async ${hookFailure.crash(errorMessage(e)).warning}`)
+  })
+  child.on("close", (code) => {
+    settle()
+    if (!timedOut && code !== 0 && code !== null)
+      opts.onFailure?.(`async ${hookFailure.exit(code).warning}`)
+  })
+  child.stdin?.on("error", () => {})
+  try {
+    child.stdin?.write(opts.payloadJson)
+    child.stdin?.end()
+  } catch {
+    // the child may have exited early; the handlers above report if needed.
+  }
+  child.unref()
+  return {}
+}

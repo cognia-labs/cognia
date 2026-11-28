@@ -1,0 +1,278 @@
+{
+  "$comment": [
+    "Cross-runner conformance table for a configured hook entry's stable id",
+    "(ADR-0040, 2026-11-24 amendment, F09).",
+    "",
+    "An entry is one handler of one group of one event. Its id is `hk_` and",
+    "the FNV-1a 64 hash (16 lowercase hex digits) of the UTF-8 text in",
+    "`identities`: canonical JSON (object keys sorted at every level, no",
+    "whitespace) of { event, source, origin, matcher, agents, toolKinds,",
+    "handler }, absent group fields as null, a handler's header values as \"\".",
+    "A repeated identity within one event gets `~2`, `~3`, … in config order.",
+    "",
+    "Two implementations read it: `hookEntryIds` in",
+    "`packages/hooks-kernel/src/entry-audit.ts` and `hook_entry_ids` in",
+    "`crates/cognia-hooks/src/audit.rs`."
+  ],
+  "cases": [
+    {
+      "name": "a user command hook",
+      "event": "PreToolUse",
+      "groups": [
+        {
+          "matcher": "Bash",
+          "source": "user",
+          "origin": "/Users/a/.claude/settings.json",
+          "hooks": [
+            {
+              "type": "command",
+              "command": "guard.sh",
+              "timeout": 5
+            }
+          ]
+        }
+      ],
+      "ids": [["hk_73b4065cffa5fd70"]],
+      "identities": [
+        [
+          "{\"agents\":null,\"event\":\"PreToolUse\",\"handler\":{\"command\":\"guard.sh\",\"timeout\":5,\"type\":\"command\"},\"matcher\":\"Bash\",\"origin\":\"/Users/a/.claude/settings.json\",\"source\":\"user\",\"toolKinds\":null}"
+        ]
+      ]
+    },
+    {
+      "name": "key order does not matter",
+      "event": "PreToolUse",
+      "groups": [
+        {
+          "origin": "/Users/a/.claude/settings.json",
+          "source": "user",
+          "matcher": "Bash",
+          "hooks": [
+            {
+              "timeout": 5,
+              "command": "guard.sh",
+              "type": "command"
+            }
+          ]
+        }
+      ],
+      "ids": [["hk_73b4065cffa5fd70"]],
+      "identities": [
+        [
+          "{\"agents\":null,\"event\":\"PreToolUse\",\"handler\":{\"command\":\"guard.sh\",\"timeout\":5,\"type\":\"command\"},\"matcher\":\"Bash\",\"origin\":\"/Users/a/.claude/settings.json\",\"source\":\"user\",\"toolKinds\":null}"
+        ]
+      ]
+    },
+    {
+      "name": "header values are left out",
+      "event": "PostToolUse",
+      "groups": [
+        {
+          "source": "project",
+          "origin": "/repo/.claude/settings.json",
+          "hooks": [
+            {
+              "type": "http",
+              "url": "https://hooks.example/x",
+              "headers": {
+                "Authorization": "Bearer one"
+              }
+            }
+          ]
+        }
+      ],
+      "ids": [["hk_306a6c80f91ea816"]],
+      "identities": [
+        [
+          "{\"agents\":null,\"event\":\"PostToolUse\",\"handler\":{\"headers\":{\"Authorization\":\"\"},\"type\":\"http\",\"url\":\"https://hooks.example/x\"},\"matcher\":null,\"origin\":\"/repo/.claude/settings.json\",\"source\":\"project\",\"toolKinds\":null}"
+        ]
+      ]
+    },
+    {
+      "name": "another header value, same entry",
+      "event": "PostToolUse",
+      "groups": [
+        {
+          "source": "project",
+          "origin": "/repo/.claude/settings.json",
+          "hooks": [
+            {
+              "type": "http",
+              "url": "https://hooks.example/x",
+              "headers": {
+                "Authorization": "Bearer two"
+              }
+            }
+          ]
+        }
+      ],
+      "ids": [["hk_306a6c80f91ea816"]],
+      "identities": [
+        [
+          "{\"agents\":null,\"event\":\"PostToolUse\",\"handler\":{\"headers\":{\"Authorization\":\"\"},\"type\":\"http\",\"url\":\"https://hooks.example/x\"},\"matcher\":null,\"origin\":\"/repo/.claude/settings.json\",\"source\":\"project\",\"toolKinds\":null}"
+        ]
+      ]
+    },
+    {
+      "name": "a caller-built group without source or origin",
+      "event": "Stop",
+      "groups": [
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "notify"
+            }
+          ]
+        }
+      ],
+      "ids": [["hk_7054964a6dcc3927"]],
+      "identities": [
+        [
+          "{\"agents\":null,\"event\":\"Stop\",\"handler\":{\"command\":\"notify\",\"type\":\"command\"},\"matcher\":null,\"origin\":null,\"source\":null,\"toolKinds\":null}"
+        ]
+      ]
+    },
+    {
+      "name": "a repeated entry is numbered",
+      "event": "UserPromptSubmit",
+      "groups": [
+        {
+          "source": "user",
+          "origin": "u.json",
+          "hooks": [
+            {
+              "type": "command",
+              "command": "x"
+            },
+            {
+              "type": "command",
+              "command": "x"
+            }
+          ]
+        },
+        {
+          "source": "user",
+          "origin": "u.json",
+          "hooks": [
+            {
+              "type": "command",
+              "command": "x"
+            }
+          ]
+        }
+      ],
+      "ids": [["hk_1eed2b7016068469", "hk_1eed2b7016068469~2"], ["hk_1eed2b7016068469~3"]],
+      "identities": [
+        [
+          "{\"agents\":null,\"event\":\"UserPromptSubmit\",\"handler\":{\"command\":\"x\",\"type\":\"command\"},\"matcher\":null,\"origin\":\"u.json\",\"source\":\"user\",\"toolKinds\":null}",
+          "{\"agents\":null,\"event\":\"UserPromptSubmit\",\"handler\":{\"command\":\"x\",\"type\":\"command\"},\"matcher\":null,\"origin\":\"u.json\",\"source\":\"user\",\"toolKinds\":null}"
+        ],
+        [
+          "{\"agents\":null,\"event\":\"UserPromptSubmit\",\"handler\":{\"command\":\"x\",\"type\":\"command\"},\"matcher\":null,\"origin\":\"u.json\",\"source\":\"user\",\"toolKinds\":null}"
+        ]
+      ]
+    },
+    {
+      "name": "selectors and non-ASCII text",
+      "event": "PreToolUse",
+      "groups": [
+        {
+          "toolKinds": "execute",
+          "agents": "subagent",
+          "source": "managed",
+          "origin": "/Library/Application Support/ClaudeCode/managed-settings.json",
+          "hooks": [
+            {
+              "type": "command",
+              "command": "echo 日本 é \"q\"\n\tx",
+              "async": true
+            }
+          ]
+        }
+      ],
+      "ids": [["hk_4ba55f0d00d26077"]],
+      "identities": [
+        [
+          "{\"agents\":\"subagent\",\"event\":\"PreToolUse\",\"handler\":{\"async\":true,\"command\":\"echo 日本 é \\\"q\\\"\\n\\tx\",\"type\":\"command\"},\"matcher\":null,\"origin\":\"/Library/Application Support/ClaudeCode/managed-settings.json\",\"source\":\"managed\",\"toolKinds\":\"execute\"}"
+        ]
+      ]
+    },
+    {
+      "name": "an integral float is written as an integer",
+      "event": "PreToolUse",
+      "groups": [
+        {
+          "matcher": "Bash",
+          "source": "user",
+          "origin": "/Users/a/.claude/settings.json",
+          "hooks": [
+            {
+              "type": "command",
+              "command": "guard.sh",
+              "timeout": 5.0
+            }
+          ]
+        }
+      ],
+      "ids": [["hk_73b4065cffa5fd70"]],
+      "identities": [
+        [
+          "{\"agents\":null,\"event\":\"PreToolUse\",\"handler\":{\"command\":\"guard.sh\",\"timeout\":5,\"type\":\"command\"},\"matcher\":\"Bash\",\"origin\":\"/Users/a/.claude/settings.json\",\"source\":\"user\",\"toolKinds\":null}"
+        ]
+      ]
+    },
+    {
+      "name": "a fractional number keeps its digits",
+      "event": "Notification",
+      "groups": [
+        {
+          "source": "local",
+          "origin": "/repo/.claude/settings.local.json",
+          "hooks": [
+            {
+              "type": "command",
+              "command": "ping",
+              "timeout": 1.5
+            }
+          ]
+        }
+      ],
+      "ids": [["hk_bedb9340da07a5ac"]],
+      "identities": [
+        [
+          "{\"agents\":null,\"event\":\"Notification\",\"handler\":{\"command\":\"ping\",\"timeout\":1.5,\"type\":\"command\"},\"matcher\":null,\"origin\":\"/repo/.claude/settings.local.json\",\"source\":\"local\",\"toolKinds\":null}"
+        ]
+      ]
+    },
+    {
+      "name": "a plugin entry",
+      "event": "SessionStart",
+      "groups": [
+        {
+          "source": "plugin",
+          "origin": "acme.tools",
+          "hooks": [
+            {
+              "type": "plugin",
+              "pluginId": "acme.tools",
+              "hookId": "start"
+            },
+            {
+              "type": "prompt",
+              "prompt": "Summarize",
+              "model": "claude"
+            }
+          ]
+        }
+      ],
+      "ids": [["hk_116a42f1a763ed38", "hk_c6bac3929f4379c2"]],
+      "identities": [
+        [
+          "{\"agents\":null,\"event\":\"SessionStart\",\"handler\":{\"hookId\":\"start\",\"pluginId\":\"acme.tools\",\"type\":\"plugin\"},\"matcher\":null,\"origin\":\"acme.tools\",\"source\":\"plugin\",\"toolKinds\":null}",
+          "{\"agents\":null,\"event\":\"SessionStart\",\"handler\":{\"model\":\"claude\",\"prompt\":\"Summarize\",\"type\":\"prompt\"},\"matcher\":null,\"origin\":\"acme.tools\",\"source\":\"plugin\",\"toolKinds\":null}"
+        ]
+      ]
+    }
+  ]
+}

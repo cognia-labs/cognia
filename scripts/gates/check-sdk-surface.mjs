@@ -45,7 +45,18 @@ const MANIFEST_PATH = join(REPO_ROOT, "protocol", "agent-sdk-surface.json")
 const SDK_DIR = join(REPO_ROOT, "sidecar", "node_modules", "@anthropic-ai", "claude-agent-sdk")
 const DTS_PATH = join(SDK_DIR, "sdk.d.ts")
 const CONTRACT_PATH = join(REPO_ROOT, "packages", "agent-contracts", "src", "canonical-event.ts")
-const CONTRACT_INDEX_PATH = join(REPO_ROOT, "packages", "agent-config-types", "src", "index.ts")
+// The owner of `SDK_MESSAGE_TYPES` & co. `@cognia/agent-config-types` only
+// re-exports it, so reading that entry found nothing and the gate stopped
+// before checking anything (F11).
+const CONTRACT_INDEX_PATH = join(
+  REPO_ROOT,
+  "packages",
+  "plugin-contract",
+  "src",
+  "types",
+  "agent-config",
+  "index.ts"
+)
 
 /**
  * String literals of `const CANONICAL_EVENT_KINDS: readonly string[] = [ … ]`.
@@ -73,7 +84,7 @@ export function extractConstStringArray(source, name) {
   const body = source.match(
     new RegExp(`export const ${name} = \\[([\\s\\S]*?)\\n\\] as const`)
   )?.[1]
-  if (!body) throw new Error(`index.ts: \`${name}\` not found`)
+  if (!body) throw new Error(`agent-config contract: \`${name}\` not found`)
   return [...body.matchAll(/"([^"]+)"/g)].map((m) => m[1])
 }
 
@@ -88,7 +99,7 @@ export function extractConstStringArray(source, name) {
  * `SDK_SYSTEM_SUBTYPES`, and those lists are only trustworthy if something
  * proves they still match the installed `sdk.d.ts`. This is that something.
  *
- * @param {string} contractSource `packages/agent-config-types/src/index.ts`
+ * @param {string} contractSource `packages/plugin-contract/src/types/agent-config/index.ts`
  * @param {Record<string, { type: string, subtypes: string[] }>} discriminants
  * @returns {string[]}
  */

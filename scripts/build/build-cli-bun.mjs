@@ -26,6 +26,7 @@ import { stagePiExtension } from "./lib/stage-pi-extension.mjs"
 import { nativeBridgeInterpreterEnvironment, resolveNativeBridgeInterpreter } from "../../cli/src/runtime/external/native-bridges.ts"
 import { resolveClaudeRuntime } from "./lib/stage-claude-runtime.mjs"
 import { stageBuiltinPluginAssets, prepareBuiltinPluginAssets } from "./lib/stage-builtin-plugin-assets.mjs"
+import { stageBuiltinHooks } from "./lib/stage-builtin-hooks.mjs"
 import { BUN_SIDECAR_PATCHES, applySidecarPatch, patchFilter } from "./lib/bun-sidecar-patches.mjs"
 
 import { sidecarVersionDefines } from "./lib/sidecar-version-info.mjs"
@@ -390,6 +391,9 @@ for (const variant of variants) {
   // directory; without the tree all five refuse to enable on this host.
   stageAstGrep({ outDir: layoutRoot, platform: target.name.split("-")[0], arch: target.name.split("-")[1] })
   stageBuiltinPluginAssets({ root, outDir: layoutRoot, artifactSha256: pluginArtifacts.artifactSha256 })
+  // The built-in hook scripts, which the binary resolves only from beside its
+  // own executable and runs with `--cognia-builtin-hook`.
+  stageBuiltinHooks({ root, outDir: layoutRoot })
   copyRequired(
     path.join(root, "sidecar/node_modules/web-tree-sitter/tree-sitter.wasm"),
     path.join(layoutRoot, "tree-sitter.wasm")

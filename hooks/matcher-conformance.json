@@ -102,6 +102,30 @@
       "target": "Bash",
       "expected": false,
       "why": "an invalid regex matches nothing rather than throwing"
+    },
+    {
+      "matcher": "^(?!Bash$).*",
+      "target": "Read",
+      "expected": true,
+      "why": "lookahead follows JavaScript regex semantics on every runner"
+    },
+    {
+      "matcher": "^(?!Bash$).*",
+      "target": "Bash",
+      "expected": false,
+      "why": "a negative lookahead excludes the name it names"
+    },
+    {
+      "matcher": "^mcp__(\\w+)__\\1$",
+      "target": "mcp__notes__notes",
+      "expected": true,
+      "why": "backreferences follow JavaScript regex semantics on every runner"
+    },
+    {
+      "matcher": "^mcp__(\\w+)__\\1$",
+      "target": "mcp__notes__search",
+      "expected": false,
+      "why": "a backreference must repeat the captured text"
     }
   ],
   "narrowCases": [

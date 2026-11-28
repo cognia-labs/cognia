@@ -1,0 +1,608 @@
+{
+  "$comment": [
+    "Cross-runner conformance table for how hook scopes combine (ADR-0040,",
+    "2026-11-24 amendment, D03-D05).",
+    "",
+    "Read by the TypeScript kernel (packages/hooks-kernel/src/layers.test.ts),",
+    "which the sidecar and the CLI share, and by the Rust runner",
+    "(crates/cognia-hooks/src/sources.rs). Each case lists the scopes a runner",
+    "read (`layers`, in any order) and what must come out: per event, the groups",
+    "in run order with their source and handler ids (the command, url or type);",
+    "the handlers that fail closed; the built-ins that run; whether a managed",
+    "failure blocks; and the diagnostics as `code:source`, sorted.",
+    "",
+    "Scopes add per event in the order managed, user, project, local, plugin.",
+    "Identical settings-file handlers run once; a plugin's copy stays. A broken",
+    "scope, event, group or handler is skipped on its own. Only the user scope",
+    "can switch hooks off (disableAllHooks, a built-in override of false); only",
+    "managed settings can restrict hooks to managed ones or switch managed hooks",
+    "off; a built-in managed settings turned on stays on. A managed file the",
+    "user can write gets user authority."
+  ],
+  "builtins": [
+    { "id": "pii-safety-guard", "defaultEnabled": false },
+    { "id": "command-auth-gate", "defaultEnabled": false }
+  ],
+  "cases": [
+    {
+      "name": "every scope adds, in source order",
+      "layers": [
+        {
+          "source": "plugin",
+          "origin": "p1",
+          "settings": {
+            "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "plugin.sh" }] }] }
+          }
+        },
+        {
+          "source": "local",
+          "origin": "local.json",
+          "settings": {
+            "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "local.sh" }] }] }
+          }
+        },
+        {
+          "source": "user",
+          "origin": "user.json",
+          "settings": {
+            "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "user.sh" }] }] }
+          }
+        },
+        {
+          "source": "project",
+          "origin": "project.json",
+          "settings": {
+            "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "project.sh" }] }] }
+          }
+        },
+        {
+          "source": "managed",
+          "origin": "managed.json",
+          "settings": {
+            "hooks": {
+              "Stop": [{ "hooks": [{ "type": "http", "url": "https://policy.example/stop" }] }]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "events": {
+          "Stop": [
+            { "source": "managed", "handlers": ["https://policy.example/stop"] },
+            { "source": "user", "handlers": ["user.sh"] },
+            { "source": "project", "handlers": ["project.sh"] },
+            { "source": "local", "handlers": ["local.sh"] },
+            { "source": "plugin", "handlers": ["plugin.sh"] }
+          ]
+        },
+        "failClosed": [],
+        "enabledBuiltins": [],
+        "managedFailure": false,
+        "diagnostics": []
+      }
+    },
+    {
+      "name": "an identical settings-file handler runs once; a plugin's copy stays",
+      "layers": [
+        {
+          "source": "user",
+          "origin": "user.json",
+          "settings": {
+            "hooks": {
+              "PreToolUse": [
+                { "matcher": "Bash", "hooks": [{ "type": "command", "command": "guard.sh" }] }
+              ]
+            }
+          }
+        },
+        {
+          "source": "project",
+          "origin": "project.json",
+          "settings": {
+            "hooks": {
+              "PreToolUse": [
+                {
+                  "matcher": "Bash",
+                  "hooks": [
+                    { "type": "command", "command": "guard.sh" },
+                    { "type": "command", "command": "project.sh" }
+                  ]
+                },
+                { "matcher": "Edit", "hooks": [{ "type": "command", "command": "guard.sh" }] }
+              ]
+            }
+          }
+        },
+        {
+          "source": "plugin",
+          "origin": "p1",
+          "settings": {
+            "hooks": {
+              "PreToolUse": [
+                { "matcher": "Bash", "hooks": [{ "type": "command", "command": "guard.sh" }] }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "events": {
+          "PreToolUse": [
+            { "source": "user", "handlers": ["guard.sh"] },
+            { "source": "project", "handlers": ["project.sh"] },
+            { "source": "project", "handlers": ["guard.sh"] },
+            { "source": "plugin", "handlers": ["guard.sh"] }
+          ]
+        },
+        "failClosed": [],
+        "enabledBuiltins": [],
+        "managedFailure": false,
+        "diagnostics": ["duplicate:project"]
+      }
+    },
+    {
+      "name": "a broken scope is skipped without taking the others down",
+      "layers": [
+        {
+          "source": "project",
+          "origin": "project.json",
+          "failure": { "kind": "invalid-json", "detail": "Unexpected token" }
+        },
+        {
+          "source": "local",
+          "origin": "local.json",
+          "failure": { "kind": "unreadable", "detail": "EIO" }
+        },
+        { "source": "plugin", "origin": "p2", "settings": ["not", "an", "object"] },
+        {
+          "source": "user",
+          "origin": "user.json",
+          "settings": {
+            "hooks": {
+              "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "pii.sh" }] }]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "events": { "UserPromptSubmit": [{ "source": "user", "handlers": ["pii.sh"] }] },
+        "failClosed": [],
+        "enabledBuiltins": [],
+        "managedFailure": false,
+        "diagnostics": [
+          "source-unusable:local",
+          "source-unusable:plugin",
+          "source-unusable:project"
+        ]
+      }
+    },
+    {
+      "name": "a managed file that cannot be parsed blocks, like Claude Code refusing to start",
+      "layers": [
+        {
+          "source": "managed",
+          "origin": "managed.json",
+          "failure": { "kind": "invalid-json", "detail": "Unexpected end" }
+        },
+        {
+          "source": "user",
+          "origin": "user.json",
+          "settings": {
+            "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "user.sh" }] }] }
+          }
+        }
+      ],
+      "expected": {
+        "events": { "Stop": [{ "source": "user", "handlers": ["user.sh"] }] },
+        "failClosed": [],
+        "enabledBuiltins": [],
+        "managedFailure": true,
+        "diagnostics": ["managed-unusable:managed"]
+      }
+    },
+    {
+      "name": "a managed file the OS will not let us read is skipped",
+      "layers": [
+        {
+          "source": "managed",
+          "origin": "managed.json",
+          "failure": { "kind": "denied", "detail": "EACCES" }
+        }
+      ],
+      "expected": {
+        "events": {},
+        "failClosed": [],
+        "enabledBuiltins": [],
+        "managedFailure": false,
+        "diagnostics": ["source-denied:managed"]
+      }
+    },
+    {
+      "name": "a bad event, group or handler is skipped on its own",
+      "layers": [
+        {
+          "source": "user",
+          "origin": "user.json",
+          "settings": {
+            "hooks": {
+              "NotAnEvent": [{ "hooks": [{ "type": "command", "command": "x.sh" }] }],
+              "Stop": "nope",
+              "PreToolUse": [
+                { "hooks": "not-a-list" },
+                { "matcher": 7, "hooks": [{ "type": "command", "command": "bad-matcher.sh" }] },
+                {
+                  "matcher": "Bash",
+                  "hooks": [
+                    { "type": "command" },
+                    "not-a-handler",
+                    { "type": "http", "url": "" },
+                    { "type": "command", "command": "ok.sh" },
+                    { "type": "future-kind", "anything": true }
+                  ]
+                }
+              ],
+              "SessionStart": [{ "hooks": [{ "type": "command", "command": "start.sh" }] }]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "events": {
+          "PreToolUse": [{ "source": "user", "handlers": ["ok.sh", "future-kind"] }],
+          "SessionStart": [{ "source": "user", "handlers": ["start.sh"] }]
+        },
+        "failClosed": [],
+        "enabledBuiltins": [],
+        "managedFailure": false,
+        "diagnostics": [
+          "invalid-event:user",
+          "invalid-group:user",
+          "invalid-group:user",
+          "invalid-handler:user",
+          "invalid-handler:user",
+          "invalid-handler:user",
+          "unknown-event:user",
+          "unknown-handler-type:user"
+        ]
+      }
+    },
+    {
+      "name": "policyClass is no longer read and failClosed counts only in the user scope",
+      "layers": [
+        {
+          "source": "user",
+          "origin": "user.json",
+          "settings": {
+            "hooks": {
+              "PreToolUse": [
+                {
+                  "hooks": [
+                    { "type": "command", "command": "claims-managed.sh", "policyClass": "managed" },
+                    { "type": "command", "command": "user-strict.sh", "failClosed": true },
+                    { "type": "command", "command": "bad-flag.sh", "failClosed": "yes" }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "source": "project",
+          "origin": "project.json",
+          "settings": {
+            "hooks": {
+              "PreToolUse": [
+                {
+                  "hooks": [
+                    { "type": "command", "command": "project-strict.sh", "failClosed": true }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "events": {
+          "PreToolUse": [
+            {
+              "source": "user",
+              "handlers": ["claims-managed.sh", "user-strict.sh", "bad-flag.sh"]
+            },
+            { "source": "project", "handlers": ["project-strict.sh"] }
+          ]
+        },
+        "failClosed": ["user-strict.sh"],
+        "enabledBuiltins": [],
+        "managedFailure": false,
+        "diagnostics": [
+          "fail-closed-ignored:project",
+          "invalid-setting:user",
+          "policy-class-ignored:user"
+        ]
+      }
+    },
+    {
+      "name": "disableAllHooks in the user scope leaves managed hooks and managed built-ins running",
+      "layers": [
+        {
+          "source": "managed",
+          "origin": "managed.json",
+          "settings": {
+            "builtinHookOverrides": { "command-auth-gate": true },
+            "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "managed.sh" }] }] }
+          }
+        },
+        {
+          "source": "user",
+          "origin": "user.json",
+          "settings": {
+            "disableAllHooks": true,
+            "builtinHookOverrides": { "pii-safety-guard": true },
+            "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "user.sh" }] }] }
+          }
+        },
+        {
+          "source": "plugin",
+          "origin": "p1",
+          "settings": {
+            "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "plugin.sh" }] }] }
+          }
+        }
+      ],
+      "expected": {
+        "events": { "Stop": [{ "source": "managed", "handlers": ["managed.sh"] }] },
+        "failClosed": [],
+        "enabledBuiltins": ["command-auth-gate"],
+        "managedFailure": false,
+        "diagnostics": []
+      }
+    },
+    {
+      "name": "a project or local scope cannot switch every hook off",
+      "layers": [
+        {
+          "source": "user",
+          "origin": "user.json",
+          "settings": {
+            "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "user.sh" }] }] }
+          }
+        },
+        { "source": "project", "origin": "project.json", "settings": { "disableAllHooks": true } },
+        { "source": "local", "origin": "local.json", "settings": { "disableAllHooks": false } }
+      ],
+      "expected": {
+        "events": { "Stop": [{ "source": "user", "handlers": ["user.sh"] }] },
+        "failClosed": [],
+        "enabledBuiltins": [],
+        "managedFailure": false,
+        "diagnostics": ["disable-all-ignored:local", "disable-all-ignored:project"]
+      }
+    },
+    {
+      "name": "disableAllHooks in managed settings switches everything off, managed hooks included",
+      "layers": [
+        {
+          "source": "managed",
+          "origin": "managed.json",
+          "settings": {
+            "disableAllHooks": true,
+            "builtinHookOverrides": { "pii-safety-guard": true },
+            "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "managed.sh" }] }] }
+          }
+        },
+        {
+          "source": "user",
+          "origin": "user.json",
+          "settings": {
+            "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "user.sh" }] }] }
+          }
+        }
+      ],
+      "expected": {
+        "events": {},
+        "failClosed": [],
+        "enabledBuiltins": [],
+        "managedFailure": false,
+        "diagnostics": []
+      }
+    },
+    {
+      "name": "allowManagedHooksOnly keeps only managed hooks and the built-ins managed turned on",
+      "layers": [
+        {
+          "source": "managed",
+          "origin": "managed.json",
+          "settings": {
+            "allowManagedHooksOnly": true,
+            "builtinHookOverrides": { "command-auth-gate": true },
+            "hooks": {
+              "PreToolUse": [{ "hooks": [{ "type": "command", "command": "managed.sh" }] }]
+            }
+          }
+        },
+        {
+          "source": "user",
+          "origin": "user.json",
+          "settings": {
+            "builtinHookOverrides": { "pii-safety-guard": true },
+            "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": "user.sh" }] }] }
+          }
+        },
+        {
+          "source": "plugin",
+          "origin": "p1",
+          "settings": {
+            "hooks": {
+              "PreToolUse": [{ "hooks": [{ "type": "command", "command": "plugin.sh" }] }]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "events": { "PreToolUse": [{ "source": "managed", "handlers": ["managed.sh"] }] },
+        "failClosed": [],
+        "enabledBuiltins": ["command-auth-gate"],
+        "managedFailure": false,
+        "diagnostics": ["managed-only-skipped:plugin", "managed-only-skipped:user"]
+      }
+    },
+    {
+      "name": "allowManagedHooksOnly outside managed settings does nothing",
+      "layers": [
+        {
+          "source": "user",
+          "origin": "user.json",
+          "settings": {
+            "allowManagedHooksOnly": true,
+            "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "user.sh" }] }] }
+          }
+        }
+      ],
+      "expected": {
+        "events": { "Stop": [{ "source": "user", "handlers": ["user.sh"] }] },
+        "failClosed": [],
+        "enabledBuiltins": [],
+        "managedFailure": false,
+        "diagnostics": ["managed-only-ignored:user"]
+      }
+    },
+    {
+      "name": "a managed file the user can write is read with user authority",
+      "layers": [
+        {
+          "source": "managed",
+          "origin": "managed.json",
+          "writableByCurrentUser": true,
+          "settings": {
+            "allowManagedHooksOnly": true,
+            "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "claimed.sh" }] }] }
+          }
+        },
+        {
+          "source": "user",
+          "origin": "user.json",
+          "settings": {
+            "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "user.sh" }] }] }
+          }
+        }
+      ],
+      "expected": {
+        "events": {
+          "Stop": [
+            { "source": "user", "handlers": ["claimed.sh"] },
+            { "source": "user", "handlers": ["user.sh"] }
+          ]
+        },
+        "failClosed": [],
+        "enabledBuiltins": [],
+        "managedFailure": false,
+        "diagnostics": ["managed-only-ignored:user", "managed-writable:managed"]
+      }
+    },
+    {
+      "name": "only the user scope can turn a built-in off, and never one managed settings turned on",
+      "layers": [
+        {
+          "source": "managed",
+          "origin": "managed.json",
+          "settings": { "builtinHookOverrides": { "pii-safety-guard": true } }
+        },
+        {
+          "source": "user",
+          "origin": "user.json",
+          "settings": {
+            "builtinHookOverrides": {
+              "pii-safety-guard": false,
+              "command-auth-gate": true,
+              "auto-context-loader": true
+            }
+          }
+        },
+        {
+          "source": "project",
+          "origin": "project.json",
+          "settings": {
+            "builtinHookOverrides": { "command-auth-gate": false, "pii-safety-guard": true }
+          }
+        },
+        {
+          "source": "local",
+          "origin": "local.json",
+          "settings": { "builtinHookOverrides": { "command-auth-gate": "off" } }
+        }
+      ],
+      "expected": {
+        "events": {},
+        "failClosed": [],
+        "enabledBuiltins": ["pii-safety-guard", "command-auth-gate"],
+        "managedFailure": false,
+        "diagnostics": [
+          "builtin-disable-ignored:project",
+          "builtin-disable-ignored:user",
+          "invalid-setting:local",
+          "unknown-builtin:user"
+        ]
+      }
+    },
+    {
+      "name": "the user scope turns off a built-in a project turned on",
+      "layers": [
+        {
+          "source": "project",
+          "origin": "project.json",
+          "settings": { "builtinHookOverrides": { "pii-safety-guard": true } }
+        },
+        {
+          "source": "user",
+          "origin": "user.json",
+          "settings": { "builtinHookOverrides": { "pii-safety-guard": false } }
+        }
+      ],
+      "expected": {
+        "events": {},
+        "failClosed": [],
+        "enabledBuiltins": [],
+        "managedFailure": false,
+        "diagnostics": []
+      }
+    },
+    {
+      "name": "a project or local scope can turn a built-in on",
+      "layers": [
+        {
+          "source": "project",
+          "origin": "project.json",
+          "settings": { "builtinHookOverrides": { "pii-safety-guard": true } }
+        }
+      ],
+      "expected": {
+        "events": {},
+        "failClosed": [],
+        "enabledBuiltins": ["pii-safety-guard"],
+        "managedFailure": false,
+        "diagnostics": []
+      }
+    },
+    {
+      "name": "an invalid lock value is dropped with a diagnostic",
+      "layers": [
+        {
+          "source": "managed",
+          "origin": "managed.json",
+          "settings": {
+            "disableAllHooks": "true",
+            "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "managed.sh" }] }] }
+          }
+        }
+      ],
+      "expected": {
+        "events": { "Stop": [{ "source": "managed", "handlers": ["managed.sh"] }] },
+        "failClosed": [],
+        "enabledBuiltins": [],
+        "managedFailure": false,
+        "diagnostics": ["invalid-setting:managed"]
+      }
+    }
+  ]
+}

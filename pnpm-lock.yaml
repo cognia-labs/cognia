@@ -2057,6 +2057,12 @@ importers:
 
   packages/github-bot-kit: {}
 
+  packages/hooks-kernel:
+    dependencies:
+      '@cognia/redact':
+        specifier: workspace:*
+        version: link:../redact
+
   packages/latex:
     dependencies:
       katex:

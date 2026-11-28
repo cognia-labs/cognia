@@ -1,0 +1,27 @@
+{
+  "name": "@cognia/hooks-kernel",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The one settings-hook kernel the sidecar (Claude SDK and AI SDK runtimes) and the CLI share: matcher, event discriminators, decision parsing and merge, the failure contract, the command and HTTP handlers, and the group runner (ADR-0040).",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "cognia-source": "./src/index.ts",
+      "types": "./src/index.ts",
+      "node": "./dist/index.js",
+      "default": "./src/index.ts"
+    }
+  },
+  "dependencies": {
+    "@cognia/redact": "workspace:*"
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=26.0.0"
+  }
+}

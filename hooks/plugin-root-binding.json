@@ -1,0 +1,111 @@
+{
+  "$comment": [
+    "Cross-runner conformance table for binding a plugin's install directory",
+    "into a command hook's shell text (ADR-0040, 2026-11-24 amendment, Q2).",
+    "",
+    "A plugin's `commandHooks` command may name its own files through a root",
+    "token (`${COGNIA_PLUGIN_ROOT}`, `${CLAUDE_PLUGIN_ROOT}`,",
+    "`${CODEX_PLUGIN_ROOT}`, `${extensionPath}`). The command runs through",
+    "`sh -c` (POSIX) or `cmd /d /s /c` (Windows), so the directory is written",
+    "into the text the shell parses, escaped for the quoting the author put",
+    "around the token: outside any quotes it is quoted whole, inside the",
+    "author's own quotes it is escaped for that quote, so a script path with",
+    "a space keeps the author's quote boundaries and the directory never",
+    "splits, expands or ends a quote. A token the shell would take literally",
+    "(`\\${…}` on POSIX, `^${…}` on Windows) is left as written.",
+    "",
+    "Two implementations read it: `bindPluginRootInShellCommand` in",
+    "`lib/plugin/utils/plugin-root-tokens.ts` (the CLI's collector) and",
+    "`bind_command_root` in `crates/cognia-plugin-runtime/src/command_hooks.rs`",
+    "(the desktop's). Both suites check every case's text for both shells,",
+    "and on POSIX also run `printf '%s\\n' <args>` through `sh -c` and compare",
+    "the arguments the shell produced with `argv`, `{root}` being the root.",
+    "",
+    "`cmd` takes only `\"` as a quote and `^` as an escape; `'` is literal to",
+    "it, so a single-quoted path is the author's own Windows bug and is bound",
+    "as unquoted text. A `%` in a Windows root is written as is: `cmd` would",
+    "expand a `%name%` pair in it, and no escape keeps `%` literal inside a",
+    "quoted `cmd /c` argument."
+  ],
+  "posixRoot": "/opt/Application Support/it's $HOME \"q\" back\\slash `tick`/guard",
+  "windowsRoot": "C:\\Users\\Ann Lee\\AppData\\Roaming\\cognia plugins\\a&b (x)^y",
+  "cases": [
+    {
+      "name": "an unquoted root",
+      "args": "${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs",
+      "argv": ["{root}/hooks/guard.mjs"],
+      "posix": "'/opt/Application Support/it'\"'\"'s $HOME \"q\" back\\slash `tick`/guard'/hooks/guard.mjs",
+      "windows": "\"C:\\Users\\Ann Lee\\AppData\\Roaming\\cognia plugins\\a&b (x)^y\"/hooks/guard.mjs"
+    },
+    {
+      "name": "a double-quoted script path with a space",
+      "args": "\"${CLAUDE_PLUGIN_ROOT}/scripts/my hook.sh\" --flag",
+      "argv": ["{root}/scripts/my hook.sh", "--flag"],
+      "posix": "\"/opt/Application Support/it's \\$HOME \\\"q\\\" back\\\\slash \\`tick\\`/guard/scripts/my hook.sh\" --flag",
+      "windows": "\"C:\\Users\\Ann Lee\\AppData\\Roaming\\cognia plugins\\a&b (x)^y/scripts/my hook.sh\" --flag"
+    },
+    {
+      "name": "a single-quoted script path with a space",
+      "args": "'${COGNIA_PLUGIN_ROOT}/scripts/my hook.sh'",
+      "argv": ["{root}/scripts/my hook.sh"],
+      "posix": "'/opt/Application Support/it'\"'\"'s $HOME \"q\" back\\slash `tick`/guard/scripts/my hook.sh'",
+      "windows": "'\"C:\\Users\\Ann Lee\\AppData\\Roaming\\cognia plugins\\a&b (x)^y\"/scripts/my hook.sh'"
+    },
+    {
+      "name": "an unquoted root before a quoted relative path",
+      "args": "${CODEX_PLUGIN_ROOT}/\"scripts/my hook.sh\"",
+      "argv": ["{root}/scripts/my hook.sh"],
+      "posix": "'/opt/Application Support/it'\"'\"'s $HOME \"q\" back\\slash `tick`/guard'/\"scripts/my hook.sh\"",
+      "windows": "\"C:\\Users\\Ann Lee\\AppData\\Roaming\\cognia plugins\\a&b (x)^y\"/\"scripts/my hook.sh\""
+    },
+    {
+      "name": "a quote that spans other words",
+      "args": "\"run ${CLAUDE_PLUGIN_ROOT}/x\"",
+      "argv": ["run {root}/x"],
+      "posix": "\"run /opt/Application Support/it's \\$HOME \\\"q\\\" back\\\\slash \\`tick\\`/guard/x\"",
+      "windows": "\"run C:\\Users\\Ann Lee\\AppData\\Roaming\\cognia plugins\\a&b (x)^y/x\""
+    },
+    {
+      "name": "two roots in one quoted argument",
+      "args": "\"${CLAUDE_PLUGIN_ROOT}/a:${CLAUDE_PLUGIN_ROOT}/b\"",
+      "argv": ["{root}/a:{root}/b"],
+      "posix": "\"/opt/Application Support/it's \\$HOME \\\"q\\\" back\\\\slash \\`tick\\`/guard/a:/opt/Application Support/it's \\$HOME \\\"q\\\" back\\\\slash \\`tick\\`/guard/b\"",
+      "windows": "\"C:\\Users\\Ann Lee\\AppData\\Roaming\\cognia plugins\\a&b (x)^y/a:C:\\Users\\Ann Lee\\AppData\\Roaming\\cognia plugins\\a&b (x)^y/b\""
+    },
+    {
+      "name": "escaped quotes before the root",
+      "args": "\"say \\\"hi\\\" ${CLAUDE_PLUGIN_ROOT}/x\"",
+      "argv": ["say \"hi\" {root}/x"],
+      "posix": "\"say \\\"hi\\\" /opt/Application Support/it's \\$HOME \\\"q\\\" back\\\\slash \\`tick\\`/guard/x\"",
+      "windows": "\"say \\\"hi\\\" C:\\Users\\Ann Lee\\AppData\\Roaming\\cognia plugins\\a&b (x)^y/x\""
+    },
+    {
+      "name": "a root inside an option",
+      "args": "--root=${extensionPath} --x",
+      "argv": ["--root={root}", "--x"],
+      "posix": "--root='/opt/Application Support/it'\"'\"'s $HOME \"q\" back\\slash `tick`/guard' --x",
+      "windows": "--root=\"C:\\Users\\Ann Lee\\AppData\\Roaming\\cognia plugins\\a&b (x)^y\" --x"
+    },
+    {
+      "name": "a single-quoted program and a double-quoted argument",
+      "args": "'${CLAUDE_PLUGIN_ROOT}/bin/run' \"${CLAUDE_PLUGIN_ROOT}/conf dir/a.json\"",
+      "argv": ["{root}/bin/run", "{root}/conf dir/a.json"],
+      "posix": "'/opt/Application Support/it'\"'\"'s $HOME \"q\" back\\slash `tick`/guard/bin/run' \"/opt/Application Support/it's \\$HOME \\\"q\\\" back\\\\slash \\`tick\\`/guard/conf dir/a.json\"",
+      "windows": "'\"C:\\Users\\Ann Lee\\AppData\\Roaming\\cognia plugins\\a&b (x)^y\"/bin/run' \"C:\\Users\\Ann Lee\\AppData\\Roaming\\cognia plugins\\a&b (x)^y/conf dir/a.json\""
+    },
+    {
+      "name": "an escaped token stays literal",
+      "args": "\\${CLAUDE_PLUGIN_ROOT}/x \"\\${CLAUDE_PLUGIN_ROOT}/y\" ^${CLAUDE_PLUGIN_ROOT}/z",
+      "argv": ["${CLAUDE_PLUGIN_ROOT}/x", "${CLAUDE_PLUGIN_ROOT}/y", "^{root}/z"],
+      "posix": "\\${CLAUDE_PLUGIN_ROOT}/x \"\\${CLAUDE_PLUGIN_ROOT}/y\" ^'/opt/Application Support/it'\"'\"'s $HOME \"q\" back\\slash `tick`/guard'/z",
+      "windows": "\\\"C:\\Users\\Ann Lee\\AppData\\Roaming\\cognia plugins\\a&b (x)^y\"/x \"\\C:\\Users\\Ann Lee\\AppData\\Roaming\\cognia plugins\\a&b (x)^y/y\" ^${CLAUDE_PLUGIN_ROOT}/z"
+    },
+    {
+      "name": "a command without a token is untouched",
+      "args": "'it''s' \"a b\" \\$HOME",
+      "argv": ["its", "a b", "$HOME"],
+      "posix": "'it''s' \"a b\" \\$HOME",
+      "windows": "'it''s' \"a b\" \\$HOME"
+    }
+  ]
+}

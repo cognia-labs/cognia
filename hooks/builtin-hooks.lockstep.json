@@ -19,30 +19,10 @@
   ],
   "hooks": [
     {
-      "id": "auto-context-loader",
-      "event": "SessionStart",
-      "matcher": null,
-      "script": "auto-context-loader.mjs",
-      "defaultEnabled": true
-    },
-    {
-      "id": "auto-context-loader-prompt",
-      "event": "UserPromptSubmit",
-      "matcher": null,
-      "script": "auto-context-loader.mjs",
-      "defaultEnabled": true
-    },
-    {
-      "id": "cost-quota-guard",
-      "event": "UserPromptSubmit",
-      "matcher": null,
-      "script": "cost-quota-guard.mjs",
-      "defaultEnabled": false
-    },
-    {
       "id": "pii-safety-guard",
       "event": "UserPromptSubmit",
       "matcher": null,
+      "toolKinds": null,
       "script": "pii-safety-guard.mjs",
       "defaultEnabled": false
     },
@@ -50,6 +30,7 @@
       "id": "pii-safety-guard-tool",
       "event": "PreToolUse",
       "matcher": null,
+      "toolKinds": null,
       "script": "pii-safety-guard.mjs",
       "defaultEnabled": false
     },
@@ -57,13 +38,15 @@
       "id": "tool-provenance-guard",
       "event": "PreToolUse",
       "matcher": null,
+      "toolKinds": null,
       "script": "tool-provenance-guard.mjs",
       "defaultEnabled": false
     },
     {
       "id": "command-auth-gate",
       "event": "PreToolUse",
-      "matcher": "Bash|shell_execute_advanced|start_process",
+      "matcher": null,
+      "toolKinds": "execute",
       "script": "command-auth-gate.mjs",
       "defaultEnabled": false
     }
