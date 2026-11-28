@@ -5,6 +5,15 @@ const mockEgressTaint = jest.fn(async (..._args: unknown[]) => ({
   verified: true,
   marks: [] as unknown[],
 }))
+// The default settings hooks would read this machine's settings and managed
+// hooks; record what the broker builds them from and run none.
+const mockCreateSettingsHooks = jest.fn((_deps: unknown) => ({
+  preToolUse: async () => ({}),
+  postToolUse: async () => ({}),
+}))
+jest.mock("./settings-hooks", () => ({
+  createToolHostSettingsHooks: (deps: unknown) => mockCreateSettingsHooks(deps),
+}))
 jest.mock("@/lib/execution/personal-sink", () => ({
   ...jest.requireActual("@/lib/execution/personal-sink"),
   readRunPersonalTaint: (...args: unknown[]) => mockEgressTaint(...args),
@@ -22,6 +31,7 @@ import { startToolHostBroker, toolHostEndpoint, type ToolHostBroker } from "./br
 import type { ResolvedCliSessionContext } from "../session-context"
 import type { PermissionResponder } from "../permission-gate"
 import { COGNIA_PLUGIN_TOOLS_SERVER, COGNIA_TOOLS_SERVER } from "./protocol"
+import type { ToolHostSettingsHooks } from "./settings-hooks"
 
 const socketDir = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-th-test-"))
 
@@ -919,5 +929,254 @@ describe("Cognia tool lifecycle hooks", () => {
       one.c.end()
       two.c.end()
     }
+  })
+})
+
+describe("settings.json tool hooks (ADR-0040, D12)", () => {
+  function settingsHooks(over: Partial<ToolHostSettingsHooks> = {}) {
+    return {
+      preToolUse: jest.fn<
+        ReturnType<ToolHostSettingsHooks["preToolUse"]>,
+        Parameters<ToolHostSettingsHooks["preToolUse"]>
+      >(over.preToolUse ?? (async () => ({}))),
+      postToolUse: jest.fn<
+        ReturnType<ToolHostSettingsHooks["postToolUse"]>,
+        Parameters<ToolHostSettingsHooks["postToolUse"]>
+      >(over.postToolUse ?? (async () => ({}))),
+    }
+  }
+
+  it("denies a call a PreToolUse hook blocks, after the plugin hooks and as the session", async () => {
+    const order: string[] = []
+    const hooks = settingsHooks({
+      preToolUse: async () => {
+        order.push("settings")
+        return { deny: "no reads today" }
+      },
+    })
+    const broker = await start({
+      settingsHooks: hooks,
+      beforeToolUse: async () => {
+        order.push("plugin")
+        return { action: "allow" }
+      },
+    })
+    const { c } = await connected(broker)
+    try {
+      expect(await c.call("authorize", { name: "read", args: { file_path: "/work/a" } })).toEqual({
+        allow: false,
+        reason: "hook denied: no reads today",
+      })
+      expect(order).toEqual(["plugin", "settings"])
+      expect(hooks.preToolUse).toHaveBeenCalledWith(
+        expect.objectContaining({
+          toolName: "mcp__cognia-tools__read",
+          input: { file_path: "/work/a" },
+          credentialContext: expect.objectContaining({ sessionId: "sess1" }),
+        })
+      )
+    } finally {
+      c.end()
+    }
+  })
+
+  it("judges a rewritten call by workspace policy and refuses a malformed rewrite", async () => {
+    let rewrite: unknown = { file_path: "/work/b" }
+    const broker = await start({
+      settingsHooks: settingsHooks({ preToolUse: async () => ({ updatedInput: rewrite }) }),
+    })
+    const { c } = await connected(broker)
+    try {
+      expect(await c.call("authorize", { name: "read", args: { file_path: "/work/a" } })).toEqual({
+        allow: true,
+        updatedArgs: { file_path: "/work/b" },
+      })
+      rewrite = { file_path: "/outside/secret" }
+      expect(
+        await c.call("authorize", { name: "read", args: { file_path: "/work/a" } })
+      ).toMatchObject({ allow: false })
+      rewrite = ["not", "arguments"]
+      expect(await c.call("authorize", { name: "read", args: { file_path: "/work/a" } })).toEqual({
+        allow: false,
+        reason: "A settings PreToolUse hook returned invalid arguments",
+      })
+    } finally {
+      c.end()
+    }
+  })
+
+  it("asks about a call nothing else would ask about when a hook says ask", async () => {
+    const gate = jest.fn(async () => ({ decision: "allow" as const }))
+    const hooks = settingsHooks({ preToolUse: async () => ({ permission: "ask" }) })
+    const broker = await start({ gate, settingsHooks: hooks })
+    const { c } = await connected(broker)
+    const ungated = await start({ gate: undefined, settingsHooks: hooks })
+    const other = await connected(ungated)
+    try {
+      // `read` is suppressed in this session: without the hook it never asks.
+      expect(await c.call("authorize", { name: "read", args: { file_path: "/work/a" } })).toEqual({
+        allow: true,
+      })
+      expect(gate).toHaveBeenCalledTimes(1)
+      expect(
+        await other.c.call("authorize", { name: "read", args: { file_path: "/work/a" } })
+      ).toEqual({
+        allow: false,
+        reason: 'a hook asked for approval of "read", and this session cannot ask anyone',
+      })
+    } finally {
+      c.end()
+      other.c.end()
+    }
+  })
+
+  it("lets a hook's allow answer an ordinary ask, never an enforced outbound one", async () => {
+    const hooks = settingsHooks({ preToolUse: async () => ({ permission: "allow" }) })
+    const broker = await start({ gate: denyGate, settingsHooks: hooks })
+    const { c } = await connected(broker)
+    const enforced = await start({
+      gate: denyGate,
+      settingsHooks: hooks,
+      session: sessionContext({
+        alwaysExplicitTools: ["git_status"],
+        alwaysExplicitToolsMode: "enforce",
+      }),
+    })
+    const other = await connected(enforced)
+    try {
+      expect(
+        await c.call("authorize", { name: "write", args: { file_path: "/work/a.ts" } })
+      ).toEqual({ allow: true })
+      expect(await other.c.call("authorize", { name: "git_status", args: {} })).toEqual({
+        allow: false,
+        reason: "nope",
+      })
+    } finally {
+      c.end()
+      other.c.end()
+    }
+  })
+
+  it("hands the agent a PreToolUse hook's context with that call's result", async () => {
+    const hooks = settingsHooks({
+      preToolUse: async ({ input }) =>
+        (input as { file_path?: string }).file_path === "/work/a"
+          ? { additionalContext: "a is generated; edit a.src" }
+          : {},
+    })
+    const broker = await start({ settingsHooks: hooks })
+    const { c } = await connected(broker)
+    try {
+      await c.call("authorize", { name: "read", args: { file_path: "/work/a" } })
+      await c.call("authorize", { name: "read", args: { file_path: "/work/b" } })
+      expect(
+        await c.call("review", { name: "read", args: { file_path: "/work/b" }, result: "b" })
+      ).toEqual({ result: "b" })
+      expect(
+        await c.call("review", {
+          name: "read",
+          args: { file_path: "/work/a" },
+          result: { content: [{ type: "text", text: "a" }] },
+        })
+      ).toEqual({
+        result: {
+          content: [
+            { type: "text", text: "a" },
+            { type: "text", text: "a is generated; edit a.src" },
+          ],
+        },
+      })
+      // Consumed: a second result for the same call carries nothing.
+      expect(
+        await c.call("review", { name: "read", args: { file_path: "/work/a" }, result: "a" })
+      ).toEqual({ result: "a" })
+    } finally {
+      c.end()
+    }
+  })
+
+  it("runs PostToolUse on a result and PostToolUseFailure on an error, keeping the result when a hook fails", async () => {
+    let post: Awaited<ReturnType<ToolHostSettingsHooks["postToolUse"]>> | Error = {
+      feedback: "Hook feedback: lint the file",
+    }
+    const hooks = settingsHooks({
+      postToolUse: async () => {
+        if (post instanceof Error) throw post
+        return post
+      },
+    })
+    const broker = await start({
+      settingsHooks: hooks,
+      execHostTool: async () => ({ error: "search is down" }),
+    })
+    const builtin = await connected(broker)
+    const plugin = await connected(broker, COGNIA_PLUGIN_TOOLS_SERVER)
+    try {
+      const failed = { content: [{ type: "text", text: "Error: no such file" }], isError: true }
+      expect(
+        await builtin.c.call("review", {
+          name: "read",
+          args: { file_path: "/work/a" },
+          result: failed,
+        })
+      ).toEqual({
+        result: {
+          ...failed,
+          content: [...failed.content, { type: "text", text: "Hook feedback: lint the file" }],
+        },
+      })
+      expect(hooks.postToolUse).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          toolName: "mcp__cognia-tools__read",
+          input: { file_path: "/work/a" },
+          output: failed,
+          isError: true,
+        })
+      )
+      post = { updatedOutput: "search is down (retry later)" }
+      expect(await plugin.c.call("exec", { name: "web_search", args: { query: "q" } })).toEqual({
+        error: "search is down (retry later)",
+      })
+      expect(hooks.postToolUse).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          toolName: "mcp__cognia-plugin-tools__web_search",
+          output: "search is down",
+          isError: true,
+        })
+      )
+      post = new Error("hook crashed")
+      expect(
+        await builtin.c.call("review", {
+          name: "read",
+          args: { file_path: "/work/a" },
+          result: "a",
+        })
+      ).toEqual({ result: "a" })
+    } finally {
+      builtin.c.end()
+      plugin.c.end()
+    }
+  })
+
+  it("defaults to the CLI's hooks over the session's folder, as the agent", async () => {
+    mockCreateSettingsHooks.mockClear()
+    const broker = await startToolHostBroker({
+      session: sessionContext({ permissionMode: "acceptEdits" }),
+      attempt: 1,
+      gate: allowGate,
+      execHostTool: async () => ({ result: "ok" }),
+      socketDir,
+      hookAgentRef: "codex",
+    })
+    brokers.push(broker)
+    expect(mockCreateSettingsHooks).toHaveBeenCalledTimes(1)
+    const deps = mockCreateSettingsHooks.mock.calls[0]![0] as {
+      sessionId: string
+      cwd: string
+      agentRef?: string
+      permissionMode: () => string | undefined
+    }
+    expect(deps).toMatchObject({ sessionId: "sess1", cwd: "/work", agentRef: "codex" })
+    expect(deps.permissionMode()).toBe("acceptEdits")
   })
 })

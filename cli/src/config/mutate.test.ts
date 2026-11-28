@@ -632,12 +632,12 @@ describe("setBuiltinHookOverride", () => {
   it("merges into existing overrides, preserving other ids", () => {
     const m = memFs({
       [userConfigPath(HOME)]: JSON.stringify({
-        builtinHookOverrides: { "auto-context-loader": true },
+        builtinHookOverrides: { "pii-safety-guard": true },
       }),
     })
-    setBuiltinHookOverride(HOME, "cost-quota-guard", false, m.fsx)
+    setBuiltinHookOverride(HOME, "command-auth-gate", false, m.fsx)
     expect(JSON.parse(m.files.get(userConfigPath(HOME))!)).toEqual({
-      builtinHookOverrides: { "auto-context-loader": true, "cost-quota-guard": false },
+      builtinHookOverrides: { "pii-safety-guard": true, "command-auth-gate": false },
     })
   })
 })

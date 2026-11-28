@@ -216,7 +216,7 @@ export function useAgentSession({
     createHookRunner({
       home: resolveHome(process.env, os.homedir()),
       osHome: os.homedir(),
-      builtinHookOverrides: config.builtinHookOverrides,
+      cwd: config.cwd,
     }),
   getCellCount = () => 0,
   flushPendingInput,
@@ -497,9 +497,10 @@ export function useAgentSession({
   // A send already awaiting reload must use the same queue the UI resolves.
   const configuredHooks = useMemo(
     () => createHooks(),
-    // The default factory is recreated each render; only overrides change it.
+    // The default factory is recreated each render; the hooks it reads change
+    // with a built-in toggle (written to the user config) or the folder.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [config.builtinHookOverrides]
+    [config.builtinHookOverrides, config.cwd]
   )
   const hooksRef = useRef(configuredHooks)
   const hooksFactoryRef = useRef(createHooks)

@@ -17,18 +17,19 @@ const rows: HookPanelRow[] = [
     detail: Array.from({ length: 60 }, (_, index) => `detail line ${index}`).join("\n"),
   },
   {
-    id: "user:b",
+    id: "hk_00000000000000b0",
     label: "Review changes",
     event: "PreToolUse",
-    source: "cognia",
+    source: "user",
     sourcePath: "/home/config.json",
     detail: "command: guard.sh",
   },
   {
-    id: "claude:c",
+    id: "hk_00000000000000c0",
     label: "Finish notification",
     event: "Stop",
-    source: "claude",
+    source: "plugin",
+    sourcePath: "notify-plugin",
     detail: "command: notify.sh",
   },
 ]
@@ -63,6 +64,9 @@ it("lists configured hooks with source and builtin state in Chinese", () => {
   const { container } = render(tree(props(), "zh-CN"))
   expect(container.textContent).toContain("已配置的 Hook")
   expect(container.textContent).toContain("内置")
+  // Each entry names the scope it came from.
+  expect(container.textContent).toContain("用户")
+  expect(container.textContent).toContain("插件")
   expect(container.textContent).toContain("[✓] Context loader")
   expect(container.textContent).toContain("PreToolUse")
   expect(container.textContent).not.toContain("Active hooks")

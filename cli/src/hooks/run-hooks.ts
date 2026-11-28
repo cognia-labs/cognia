@@ -1,211 +1,150 @@
+/**
+ * The CLI's own hook runner, for the events the sidecar cannot see (the TUI's
+ * local lifecycle, the `/goal` judge bracket, a rail that cannot inject its
+ * config). It is the shared kernel (`@cognia/hooks-kernel`) the sidecar runs
+ * too — the same matcher targets, exit-code contract, failure contract and
+ * merge — with the handler kinds this rail can run: `command` and `http`
+ * (`webhook`). Plugin and model-backed handlers need the sidecar's renderer
+ * and model round-trips; here they report that they cannot run.
+ *
+ * The spawner is injected so the runner unit-tests without real processes.
+ */
+import {
+  fencedHookOutcome,
+  hookEntryIds,
+  hookFailure,
+  hookMatchTarget,
+  piiSafeHookDecision,
+  refineEntryEffect,
+  runCommandDetached,
+  runCommandHandler,
+  runHookGroups,
+  runHttpHandler,
+  policyForEntry,
+  withToolKind,
+  type HookDecision,
+  type HookEntryAudit,
+  type HookHandler as KernelHookHandler,
+  type HookOutcome,
+  type HookSpawn,
+} from "@cognia/hooks-kernel"
 import {
   runPersonalEgressOperation,
   PersonalEgressDeniedError,
 } from "@/lib/execution/personal-egress"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
-/**
- * Runs the `command` handlers of the hook groups matched for an event, with the
- * JSON event payload piped on stdin. Mirrors the desktop Rust runner's blocking
- * semantics: a non-zero exit on a `PreToolUse` / `UserPromptSubmit` event denies
- * the action (first deny wins). `webhook` and unknown handlers are inert.
- *
- * The spawner is injected (mirroring `cli/src/tui/clipboard.ts`) so the runner
- * unit-tests without spawning real processes.
- */
-import { spawn as nodeSpawn } from "node:child_process"
+import { emitHookEntrySpans } from "@/lib/ai/agent/execution/hooks/entry-audit-span"
+import os from "node:os"
 
-import type { HookEvent, HookGroup, HookHandler } from "./types"
+import { resolveHome } from "../config/load"
+import { isTrusted } from "../config/trusted-folders"
 
-/** Minimal surface of `child_process.spawn` the runner needs. */
-export type Spawn = typeof nodeSpawn
+import type { HookEvent, HookGroup } from "./types"
 
-/** Default per-command timeout when a handler omits `timeout` (ms). */
-const DEFAULT_TIMEOUT_MS = 60_000
+/** How the runner starts a command; `child_process.spawn` in production. */
+export type Spawn = HookSpawn
 
-/** Events whose non-zero command exit denies (blocks) the action. */
+/** Events whose block denies the action; on every other event it is advisory. */
 const BLOCKING_EVENTS: ReadonlySet<HookEvent> = new Set<HookEvent>([
   "PreToolUse",
   "UserPromptSubmit",
 ])
 
-/**
- * Does a `matcher` apply to `target`?
- *
- * The canonical rule lives in `sidecar/dispatch/agent-hooks.mjs`; this is a port
- * of it, pinned by the shared table in `hooks/matcher-conformance.json`.
- *
- * This rail used to disagree with the other two: it split on commas ONLY (so
- * `"Bash|Edit"` never took the literal path) and then fell back to an ANCHORED
- * regex, so an author's `"^Notebook"` matched `NotebookEdit` on the desktop and
- * silently matched nothing here.
- *
- *   - `""` / `"*"` → match everything
- *   - `[A-Za-z0-9_-, |]` only → exact set, split on `[|,]`, alternatives trimmed
- *   - anything else → unanchored regex; an invalid regex matches nothing
- *
- * `narrow` tightens the exact-set alphabet to `[A-Za-z0-9_|]` for the events
- * whose target is a path or free text rather than a tool name.
- */
-export function matcherMatches(matcher: string, target: string, narrow = false): boolean {
-  const m = matcher.trim()
-  if (m === "" || m === "*") return true
-  const exactPattern = narrow ? /^[A-Za-z0-9_|]+$/ : /^[A-Za-z0-9_\-, |]+$/
-  if (exactPattern.test(m)) {
-    const separator = narrow ? /\|/ : /[|,]/
-    return m.split(separator).some((alt) => alt.trim() === target)
-  }
-  try {
-    return new RegExp(m).test(target)
-  } catch {
-    return false
-  }
+interface RunContext {
+  event: HookEvent
+  payloadJson: string
+  spawn: Spawn
+  /** The session's working directory, which a command runs in (F10). */
+  cwd?: string
+  signal?: AbortSignal
+  credentialContext?: PersonalCredentialContext
 }
 
-/** Events whose matcher target is a path / free text rather than a tool name. */
-const NARROW_EXACT_SET_EVENTS: ReadonlySet<HookEvent> = new Set<HookEvent>([
-  "FileChanged",
-  "StopFailure",
-])
-
-/**
- * Test a group's `agents` selector against the turn's agent identity. Absent
- * selector matches everything, so every pre-existing config is untouched; a
- * present selector matches the `agentKind` OR the `agentRef`.
- *
- * An unidentified turn never matches a present selector — a hook that asked to
- * be narrowed must not fire on a turn whose agent we cannot name.
- */
-export function agentsMatch(
-  selector: string | undefined,
-  identity?: { agentKind?: string; agentRef?: string }
-): boolean {
-  if (selector == null) return true
-  const sel = selector.trim()
-  if (sel === "" || sel === "*") return true
-  return [identity?.agentKind, identity?.agentRef]
-    .filter((v): v is string => typeof v === "string" && v.length > 0)
-    .some((target) => matcherMatches(sel, target))
-}
-
-/**
- * Select the groups that apply to an event. A group with no `matcher` matches
- * everything. A group WITH a matcher only applies when a `toolName` is present
- * and the matcher matches it — so for non-tool events (no `toolName`), only
- * null-matcher groups apply. The `agents` selector is orthogonal and applies to
- * EVERY event, including the ones with no tool name.
- */
-export function matchGroups(
-  groups: HookGroup[],
-  toolName?: string,
-  opts?: { event?: HookEvent; identity?: { agentKind?: string; agentRef?: string } }
-): HookGroup[] {
-  const narrow = opts?.event != null && NARROW_EXACT_SET_EVENTS.has(opts.event)
-  return groups.filter((g) => {
-    if (!agentsMatch(g.agents, opts?.identity)) return false
-    if (g.matcher == null || g.matcher === "") return true
-    if (toolName == null) return false
-    return matcherMatches(g.matcher, toolName, narrow)
-  })
-}
-
-/** Is this handler an executable `command` handler? */
-function isCommandHandler(
-  h: HookHandler
-): h is { type: "command"; command: string; timeout?: number; async?: boolean } {
-  return h.type === "command" && typeof (h as { command?: unknown }).command === "string"
-}
-
-/** Outcome of running a single command handler. */
-interface CommandOutcome {
-  /** Non-zero exit (or spawn failure on a blocking event ⇒ deny). */
-  blocked: boolean
-  reason?: string
-}
-
-/**
- * Spawn one command handler, pipe `payload` JSON on stdin, and resolve once it
- * exits / errors / times out. A non-zero exit is reported as blocked; spawn
- * errors and timeouts soft-allow (a broken hook must not lock the user out).
- */
-function runCommand(
-  handler: { command: string; timeout?: number },
-  payloadJson: string,
-  spawn: Spawn,
-  defaultTimeoutMs: number
-): Promise<CommandOutcome> {
-  const timeoutMs =
-    typeof handler.timeout === "number" && handler.timeout > 0
-      ? handler.timeout * 1000
-      : defaultTimeoutMs
-  return new Promise<CommandOutcome>((resolve) => {
-    let settled = false
-    const done = (outcome: CommandOutcome) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve(outcome)
-    }
-    const timer = setTimeout(() => {
-      // Soft-allow on timeout; surface as a non-blocking reason for diagnostics.
-      done({ blocked: false, reason: `hook timed out after ${timeoutMs}ms (soft-allow)` })
-    }, timeoutMs)
-    // Avoid keeping the event loop alive solely for the timeout.
-    if (typeof (timer as { unref?: () => void }).unref === "function") {
-      ;(timer as { unref: () => void }).unref()
-    }
-    try {
-      const child = spawn(handler.command, { shell: true })
-      child.on("error", () => done({ blocked: false }))
-      child.on("close", (code: number | null) => {
-        const exit = code ?? 0
-        done(
-          exit === 0 ? { blocked: false } : { blocked: true, reason: `hook command exited ${exit}` }
-        )
+/** Run one handler kind this rail supports. */
+function runOnThisRail(
+  handler: KernelHookHandler,
+  ctx: RunContext
+): Promise<HookOutcome> | HookOutcome {
+  if (handler.type === "command" && typeof handler.command === "string") {
+    if (handler.async === true) {
+      return runCommandDetached(handler.command, {
+        payloadJson: ctx.payloadJson,
+        timeout: handler.timeout,
+        spawn: ctx.spawn,
+        ...(ctx.cwd ? { cwd: ctx.cwd } : {}),
       })
-      child.stdin?.end(payloadJson)
-    } catch {
-      done({ blocked: false })
     }
-  })
-}
-
-/**
- * Spawn an `async: true` command handler detached and never wait on it — the
- * payload is still piped on stdin, but the child's output can neither deny
- * nor inject context. `stdio` drops stdout/stderr so a chatty child cannot
- * stall on a full pipe, `detached` (POSIX) keeps it out of the parent's
- * signal group, and `unref` keeps it from holding the CLI's event loop open.
- * A spawn failure is swallowed: a fire-and-forget hook has no blocking
- * channel and this rail has no diagnostic surface to report one on.
- */
-function spawnAsyncCommand(command: string, payloadJson: string, spawn: Spawn): void {
-  let child: ReturnType<Spawn>
-  try {
-    child = spawn(command, {
-      shell: true,
-      detached: process.platform !== "win32",
-      windowsHide: true,
-      stdio: ["pipe", "ignore", "ignore"],
+    return runCommandHandler(handler.command, {
+      timeout: handler.timeout,
+      payloadJson: ctx.payloadJson,
+      spawn: ctx.spawn,
+      ...(ctx.cwd ? { cwd: ctx.cwd } : {}),
+      ...(ctx.signal ? { signal: ctx.signal } : {}),
     })
-  } catch {
-    return
   }
-  child.on("error", () => {})
-  child.stdin?.on("error", () => {})
+  if ((handler.type === "http" || handler.type === "webhook") && typeof handler.url === "string") {
+    return runHttpHandler(handler.url, {
+      headers: handler.headers,
+      timeout: handler.timeout,
+      payloadJson: ctx.payloadJson,
+      ...(ctx.signal ? { signal: ctx.signal } : {}),
+    })
+  }
+  if (
+    handler.type === "plugin" ||
+    handler.type === "prompt" ||
+    handler.type === "agent" ||
+    handler.type === "mcp_tool"
+  ) {
+    return hookFailure.unavailable(handler.type)
+  }
+  // An unknown kind round-trips through settings.json and has no opinion.
+  return {}
+}
+
+/** Handler kinds that open a channel off the machine or start a process. */
+function opensEgress(handler: KernelHookHandler): boolean {
+  return handler.type === "command" || handler.type === "http" || handler.type === "webhook"
+}
+
+async function execute(
+  handler: KernelHookHandler | null | undefined,
+  ctx: RunContext
+): Promise<HookOutcome> {
+  if (!handler || typeof handler !== "object") return hookFailure.invalid("not an object")
+  if (!opensEgress(handler)) return runOnThisRail(handler, ctx)
   try {
-    child.stdin?.end(payloadJson)
-  } catch {
-    // child may have exited before the write landed; nothing to report.
+    return await runPersonalEgressOperation(
+      ctx.credentialContext ?? {},
+      async () => runOnThisRail(handler, ctx),
+      handler.type === "command"
+    )
+  } catch (error) {
+    // A fence keeps the handler from running: a guard that cannot be
+    // consulted denies a tool call, any other event only warns.
+    if (error instanceof PersonalEgressDeniedError)
+      return fencedHookOutcome(ctx.event, handler.type)
+    throw error
   }
-  child.unref()
+}
+
+export interface RunHooksResult {
+  /** The action is denied: a block on an event that can deny. */
+  deny: boolean
+  reason?: string
+  /** Every handler folded together, for context and diagnostics. */
+  decision: HookDecision
+  /**
+   * Each configured entry's record for this fire, in config order (F09):
+   * unmatched, skipped or ran, under its stable id. Carries no hook output.
+   */
+  audit: HookEntryAudit[]
 }
 
 /**
- * Run every `command` handler in the matched groups for an event, piping the
- * JSON `payload` on stdin. On a `PreToolUse` / `UserPromptSubmit` event, the
- * first handler that exits non-zero denies the action (and short-circuits the
- * rest). `async: true` handlers spawn detached and are never awaited.
- * `webhook` and unknown handlers are inert.
+ * Run every handler of the groups that apply to this event, in parallel, and
+ * fold them in config order (D06). `async: true` command handlers spawn
+ * detached and never take part in the decision.
  */
 export async function runHooks(opts: {
   credentialContext?: PersonalCredentialContext
@@ -214,55 +153,94 @@ export async function runHooks(opts: {
   payload: Record<string, unknown>
   groups: HookGroup[]
   spawn: Spawn
-  timeoutMsDefault?: number
+  /** Cancels the run: a command still going ends with everything it started. */
+  signal?: AbortSignal
+  /** Whether the Host trusts a folder; defaults to the Host trust file. Injected in tests. */
+  isTrustedFolder?: (cwd: string) => boolean
   /**
    * Which agent this event came from. Matched by a group's `agents` selector
    * and forwarded to the hook script as `agent_kind` / `agent_ref`, exactly as
    * the desktop rails emit them.
    */
   identity?: { agentKind?: string; agentRef?: string }
-}): Promise<{ deny: boolean; reason?: string }> {
-  const defaultTimeoutMs = opts.timeoutMsDefault ?? DEFAULT_TIMEOUT_MS
-  const blocking = BLOCKING_EVENTS.has(opts.event)
-  const matched = matchGroups(opts.groups, opts.toolName, {
-    event: opts.event,
-    identity: opts.identity,
+  /**
+   * Land each entry's record on the trace (F09), its effect read by what the
+   * caller does with this event's decision (`acts`, the capability table's
+   * effects). A caller that hands the decision to one that lands it — the
+   * hook plane, through `fireAgentHook` — leaves it out.
+   */
+  trace?: { sessionId: string; acts: readonly string[] }
+}): Promise<RunHooksResult> {
+  // A tool event names what the call does in `tool_kind` (D18), which the
+  // built-in guards and `toolKinds` selectors read.
+  const input: Record<string, unknown> = withToolKind(opts.event, {
+    hook_event_name: opts.event,
+    ...(opts.toolName != null ? { tool_name: opts.toolName } : {}),
+    ...(opts.identity?.agentKind ? { agent_kind: opts.identity.agentKind } : {}),
+    ...(opts.identity?.agentRef ? { agent_ref: opts.identity.agentRef } : {}),
+    ...opts.payload,
   })
   let payloadJson: string
   try {
-    payloadJson = JSON.stringify({
-      hook_event_name: opts.event,
-      ...(opts.toolName != null ? { tool_name: opts.toolName } : {}),
-      ...(opts.identity?.agentKind ? { agent_kind: opts.identity.agentKind } : {}),
-      ...(opts.identity?.agentRef ? { agent_ref: opts.identity.agentRef } : {}),
-      ...opts.payload,
-    })
+    payloadJson = JSON.stringify(input)
   } catch {
     payloadJson = "{}"
   }
-
-  for (const group of matched) {
-    for (const handler of group.hooks) {
-      if (!isCommandHandler(handler)) continue // webhook / unknown ⇒ inert
-      try {
-        const outcome = await runPersonalEgressOperation(
-          opts.credentialContext ?? {},
-          async () => {
-            if (handler.async === true) {
-              spawnAsyncCommand(handler.command, payloadJson, opts.spawn)
-              return { blocked: false }
-            }
-            return runCommand(handler, payloadJson, opts.spawn, defaultTimeoutMs)
-          },
-          true
-        )
-        if (blocking && outcome.blocked)
-          return { deny: true, reason: "reason" in outcome ? outcome.reason : undefined }
-      } catch (error) {
-        // A fence disables opaque hooks without denying their lifecycle event.
-        if (!(error instanceof PersonalEgressDeniedError)) throw error
-      }
-    }
+  // A command runs in the session's directory, the `cwd` the payload names,
+  // while the Host trusts it, and in the home directory otherwise, as on the
+  // sidecar and the Rust runner (`hooks/runner-conformance.json`): a
+  // repository's own configuration never runs through a user's hook. Never
+  // in the CLI process's own directory.
+  const sessionCwd = typeof input.cwd === "string" && input.cwd ? input.cwd : undefined
+  const trusted =
+    opts.isTrustedFolder ??
+    ((folder: string) => isTrusted(resolveHome(process.env, os.homedir()), folder))
+  const cwd = sessionCwd ? (trusted(sessionCwd) ? sessionCwd : os.homedir()) : undefined
+  const ctx: RunContext = {
+    event: opts.event,
+    payloadJson,
+    spawn: opts.spawn,
+    ...(cwd ? { cwd } : {}),
+    ...(opts.signal ? { signal: opts.signal } : {}),
+    credentialContext: opts.credentialContext,
   }
-  return { deny: false }
+  const records: HookEntryAudit[] = []
+  const decision = await runHookGroups({
+    eventName: opts.event,
+    groups: opts.groups,
+    target: hookMatchTarget(opts.event, input),
+    ...(typeof input.tool_kind === "string" ? { toolKind: input.tool_kind } : {}),
+    identity: {
+      ...(opts.identity?.agentKind ? { agent_kind: opts.identity.agentKind } : {}),
+      ...(opts.identity?.agentRef ? { agent_ref: opts.identity.agentRef } : {}),
+    },
+    execute: (handler) => execute(handler, ctx),
+    // `resolveCliHooks` tagged every group with its source (D04); a file
+    // cannot raise its own authority.
+    policyOf: (handler, group) => policyForEntry(group.source, handler),
+    onEntry: (record) => records.push(record),
+  })
+  // Through the PII gate before any caller logs, shows or returns it (F24).
+  const safe = piiSafeHookDecision(decision)!
+  const deny = BLOCKING_EVENTS.has(opts.event) && safe.block !== undefined
+  const audit = inConfigOrder(opts.event, opts.groups, records).map((record) =>
+    opts.trace ? refineEntryEffect(record, opts.trace.acts) : record
+  )
+  if (opts.trace) emitHookEntrySpans(opts.trace.sessionId, "cli", audit)
+  return { deny, ...(deny ? { reason: safe.block } : {}), decision: safe, audit }
+}
+
+/** Records arrive as handlers settle; a reader wants them as configured. */
+function inConfigOrder(
+  event: string,
+  groups: readonly HookGroup[],
+  records: readonly HookEntryAudit[]
+): HookEntryAudit[] {
+  const position = new Map(
+    hookEntryIds(event, groups)
+      .flat()
+      .map((id, index) => [id, index])
+  )
+  const at = (record: HookEntryAudit) => position.get(record.entryId) ?? Number.MAX_SAFE_INTEGER
+  return [...records].sort((a, b) => at(a) - at(b))
 }

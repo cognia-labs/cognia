@@ -1,22 +1,29 @@
 import { EventEmitter } from "node:events"
 
 import { createHookRunner } from "./hook-runner"
+import { quoteHookArg } from "@/lib/ai/agent/execution/hooks/builtin-hooks"
 import type { CaptureStreamEvent } from "@/lib/ai/agent/execution/capture-types"
 
 /** A minimal fake child process: emits `close` with the given code next tick. */
 function fakeChild(code: number, stdinData?: string[]) {
   const child = new EventEmitter() as EventEmitter & {
-    stdin: { end: (d?: unknown) => void; on: () => void }
+    stdin: { write: (d?: unknown) => void; end: () => void; on: () => void }
+    unref: () => void
   }
   child.stdin = {
-    end: (d?: unknown) => {
+    write: (d?: unknown) => {
       if (stdinData && typeof d === "string") stdinData.push(d)
     },
+    end: () => {},
     on: () => {},
   }
+  child.unref = () => {}
   queueMicrotask(() => child.emit("close", code))
   return child as never
 }
+
+/** Let the spawns behind the runner's own awaits happen: a macrotask turn. */
+const flush = () => new Promise((resolve) => setImmediate(resolve))
 
 function settings(hooks: Record<string, unknown>): string {
   return JSON.stringify({ hooks })
@@ -36,7 +43,7 @@ describe("createHookRunner", () => {
     }) as never
     const readFile = (p: string): string | null =>
       p.endsWith("config.json") ? settings(configHooks) : null
-    // Disable the default-on built-in hooks so these tests isolate user config.
+    // Every built-in defaults off, so these tests see only the user config.
     //
     // `sdkNativeHooks: false` keeps this runner active. In production the CLI
     // injects the same config into `sendOptions.hooks` so the sidecar runs it
@@ -47,12 +54,10 @@ describe("createHookRunner", () => {
       home: "/home/.cognia",
       osHome: "/home",
       spawn,
-      readFile,
+      settingsFs: { readFile },
+      managedDir: null,
+      readDir: () => [],
       sdkNativeHooks: opts.sdkNativeHooks ?? false,
-      builtinHookOverrides: {
-        "auto-context-loader": false,
-        "auto-context-loader-prompt": false,
-      },
     })
     return { spawned, payloads, runner }
   }
@@ -70,8 +75,7 @@ describe("createHookRunner", () => {
       PostToolUse: [{ hooks: [{ type: "command", command: "post.sh" }] }],
     })
     runner.onCapture(toolResult)
-    await Promise.resolve()
-    await Promise.resolve()
+    await flush()
     expect(spawned).toContain("post.sh")
   })
 
@@ -80,35 +84,47 @@ describe("createHookRunner", () => {
     runner.onCapture(toolResult)
     runner.onStop(true)
     runner.onPrompt("hi")
-    await Promise.resolve()
+    await flush()
     expect(spawned).toHaveLength(0)
   })
 
-  it("merges default-on built-in hooks under user config", async () => {
+  it("merges an opted-in built-in hook under user config", async () => {
     const spawned: string[] = []
     const spawn = ((cmd: string) => {
       spawned.push(cmd)
       return fakeChild(0)
     }) as never
-    // No user hooks at all — only the bundled built-ins should fire.
-    // `sdkNativeHooks: false` because in production these built-ins are
-    // INJECTED instead: `auto-context-loader` ships enabled and emits
-    // `additionalContext`, which this runner never parses — the exact reason
-    // the CLI now hands its config to the sidecar.
+    // No user hooks at all — only the opted-in built-in should fire.
+    // `sdkNativeHooks: false` because in production built-ins are INJECTED
+    // into the sidecar instead: this runner never parses a hook's output.
     const runner = createHookRunner({
       home: "/home/.cognia",
       osHome: "/home",
       spawn,
-      readFile: () => null,
+      settingsFs: {
+        readFile: (p) =>
+          p === "/home/.cognia/config.json"
+            ? JSON.stringify({ builtinHookOverrides: { "pii-safety-guard": true } })
+            : null,
+      },
+      managedDir: null,
+      readDir: () => [],
       sdkNativeHooks: false,
       builtinHooksDir: "/bundle/hooks/builtin",
+      builtinHookLauncher: ["/opt/node/bin/node"],
     })
     runner.onPrompt("hi")
-    await Promise.resolve()
-    expect(spawned.some((c) => c.includes("auto-context-loader.mjs"))).toBe(true)
+    // The spawn waits behind the personal-egress wrapper's own awaits; one
+    // microtask is not enough, a macrotask turn is.
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(spawned).toContain(
+      ["/opt/node/bin/node", "/bundle/hooks/builtin/pii-safety-guard.mjs"]
+        .map((word) => quoteHookArg(word, process.platform))
+        .join(" ")
+    )
   })
 
-  it("honors a built-in override that disables a default-on hook", async () => {
+  it("runs no built-in hook on a fresh install", async () => {
     const spawned: string[] = []
     const spawn = ((cmd: string) => {
       spawned.push(cmd)
@@ -116,32 +132,32 @@ describe("createHookRunner", () => {
     }) as never
     // Without the flag this would pass for the wrong reason: the runner would
     // stand down anyway. Keep it active so the assertion really tests the
-    // override.
+    // defaults.
     const runner = createHookRunner({
       home: "/home/.cognia",
       osHome: "/home",
       spawn,
-      readFile: () => null,
+      settingsFs: { readFile: () => null },
+      managedDir: null,
+      readDir: () => [],
       sdkNativeHooks: false,
       builtinHooksDir: "/bundle/hooks/builtin",
-      builtinHookOverrides: { "auto-context-loader-prompt": false },
+      builtinHookLauncher: ["/opt/node/bin/node"],
     })
     runner.onPrompt("hi")
-    await Promise.resolve()
+    await new Promise((resolve) => setImmediate(resolve))
     expect(spawned).toHaveLength(0)
   })
 
   it("fires Stop on success and StopFailure on error", async () => {
     const stop = harness({ Stop: [{ hooks: [{ type: "command", command: "stop.sh" }] }] })
     stop.runner.onStop(true)
-    await Promise.resolve()
-    await Promise.resolve()
+    await flush()
     expect(stop.spawned).toContain("stop.sh")
 
     const fail = harness({ StopFailure: [{ hooks: [{ type: "command", command: "fail.sh" }] }] })
     fail.runner.onStop(false)
-    await Promise.resolve()
-    await Promise.resolve()
+    await flush()
     expect(fail.spawned).toContain("fail.sh")
   })
 
@@ -150,8 +166,7 @@ describe("createHookRunner", () => {
       UserPromptSubmit: [{ hooks: [{ type: "command", command: "prompt.sh" }] }],
     })
     runner.onPrompt("do a thing")
-    await Promise.resolve()
-    await Promise.resolve()
+    await flush()
     expect(spawned).toContain("prompt.sh")
   })
 
@@ -180,8 +195,7 @@ describe("createHookRunner", () => {
       result: "ok",
     })
     runner.onStop(true)
-    await Promise.resolve()
-    await Promise.resolve()
+    await flush()
     expect(payloads).toHaveLength(3)
     const [pre, post, stop] = payloads.map((p) => JSON.parse(p))
     expect(pre.tool_provenance).toEqual({
@@ -204,14 +218,12 @@ describe("createHookRunner", () => {
   it("fires SessionStart and SessionEnd", async () => {
     const start = harness({ SessionStart: [{ hooks: [{ type: "command", command: "start.sh" }] }] })
     start.runner.onSessionStart("ses-1")
-    await Promise.resolve()
-    await Promise.resolve()
+    await flush()
     expect(start.spawned).toContain("start.sh")
 
     const end = harness({ SessionEnd: [{ hooks: [{ type: "command", command: "end.sh" }] }] })
     end.runner.onSessionEnd("ses-1")
-    await Promise.resolve()
-    await Promise.resolve()
+    await flush()
     expect(end.spawned).toContain("end.sh")
   })
 
@@ -221,8 +233,7 @@ describe("createHookRunner", () => {
       Notification: [{ hooks: [{ type: "command", command: "notify.sh" }] }],
     })
     runner.onPermissionRequest("Bash", { command: "ls" })
-    await Promise.resolve()
-    await Promise.resolve()
+    await flush()
     expect(spawned).toContain("perm.sh")
     expect(spawned).toContain("notify.sh")
   })
@@ -232,8 +243,7 @@ describe("createHookRunner", () => {
       PermissionDenied: [{ hooks: [{ type: "command", command: "denied.sh" }] }],
     })
     runner.onPermissionDenied("Bash", "user rejected")
-    await Promise.resolve()
-    await Promise.resolve()
+    await flush()
     expect(spawned).toContain("denied.sh")
   })
 })
@@ -251,11 +261,9 @@ describe("createHookRunner — standing down for SDK-native hooks", () => {
       home: "/home/.cognia",
       osHome: "/home",
       spawn,
-      readFile,
-      builtinHookOverrides: {
-        "auto-context-loader": false,
-        "auto-context-loader-prompt": false,
-      },
+      settingsFs: { readFile },
+      managedDir: null,
+      readDir: () => [],
       ...deps,
     })
     return { spawned, runner }
@@ -273,8 +281,7 @@ describe("createHookRunner — standing down for SDK-native hooks", () => {
     runner.onPrompt("hello")
     runner.onSessionStart("s1")
     runner.onStop(true)
-    await Promise.resolve()
-    await Promise.resolve()
+    await flush()
     expect(spawned).toEqual([])
   })
 
@@ -289,16 +296,14 @@ describe("createHookRunner — standing down for SDK-native hooks", () => {
   it("still runs when there is nothing to inject and the flag is off", async () => {
     const { spawned, runner } = harness(userHooks, { sdkNativeHooks: false })
     runner.onPrompt("hello")
-    await Promise.resolve()
-    await Promise.resolve()
+    await flush()
     expect(spawned).toContain("prompt.sh")
   })
 
   it("an empty config is inert either way", async () => {
     const { spawned, runner } = harness({})
     runner.onPrompt("hello")
-    await Promise.resolve()
-    await Promise.resolve()
+    await flush()
     expect(spawned).toEqual([])
   })
 })

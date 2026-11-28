@@ -13,6 +13,7 @@
  * tool on a session it no longer belongs to.
  */
 
+import { appendHookFeedback } from "@cognia/hooks-kernel"
 import { dispatchPreToolUse, dispatchPostToolUse } from "@/lib/plugin/messaging/agent-hook-dispatch"
 import net from "node:net"
 import fs from "node:fs"
@@ -56,6 +57,7 @@ import {
   visibleHostTools,
 } from "./policy"
 import { namespaced } from "@/lib/settings/builtin-tools"
+import { createToolHostSettingsHooks, type ToolHostSettingsHooks } from "./settings-hooks"
 
 /** A tool call that reached the broker, for the TUI's own rendering. */
 export interface ToolHostCallEvent {
@@ -97,6 +99,15 @@ export interface ToolHostBrokerParams {
   isTurnActive?: () => boolean
   beforeToolUse?: typeof dispatchPreToolUse
   afterToolUse?: typeof dispatchPostToolUse
+  /**
+   * The settings.json tool hooks every call runs through (ADR-0040, D12): the
+   * hooks that hold the built-in agent's calls hold the ones Cognia runs for
+   * an external agent. Defaults to the CLI's hooks over the session's folder;
+   * injected in tests.
+   */
+  settingsHooks?: ToolHostSettingsHooks
+  /** The external agent the calls are made for: what a hook reads as `agent_ref`. */
+  hookAgentRef?: string
   /** Execute one `cognia-plugin-tools` call through the existing CLI executors. */
   execHostTool: (name: string, args: unknown) => Promise<ExecResult>
   /** Surface a projected tool call in the TUI, like a built-in one. */
@@ -155,6 +166,13 @@ export function toolHostEndpoint(sessionId: string, attempt: number, dir?: strin
 /** Namespaced name for the audit/approval surfaces, per server. */
 function namespacedFor(server: ToolHostServerName, name: string): string {
   return server === COGNIA_TOOLS_SERVER ? namespaced(name) : namespacedHostTool(name)
+}
+
+/** Whether a built-in's result, as the bridge reviews it, is an error (an MCP `isError`). */
+function reviewedError(result: unknown): boolean {
+  return Boolean(
+    result && typeof result === "object" && (result as { isError?: unknown }).isError === true
+  )
 }
 
 /** Compact one-line preview of a tool result, for the TUI cell. */
@@ -222,6 +240,41 @@ export async function startToolHostBroker(params: ToolHostBrokerParams): Promise
     settleCancellation = resolve
   })
   let callSeq = 0
+  const settingsHooks =
+    params.settingsHooks ??
+    createToolHostSettingsHooks({
+      sessionId: session.sessionId,
+      cwd: session.cwd,
+      ...(params.hookAgentRef ? { agentRef: params.hookAgentRef } : {}),
+      permissionMode: () => session.sendOptions.permissionMode,
+    })
+  /**
+   * `PreToolUse` context waiting for its call's result, by server, tool and
+   * the arguments the call was authorized with: the review that follows
+   * carries the same arguments, and the context reaches the agent with that
+   * result. A queue per key, since an agent may make the same call twice.
+   */
+  const heldContext = new Map<string, string[]>()
+  const contextKey = (server: ToolHostServerName, name: string, args: unknown) =>
+    `${server}\u0000${name}\u0000${JSON.stringify(args ?? null)}`
+  function takeHeldContext(server: ToolHostServerName, name: string, args: unknown) {
+    const key = contextKey(server, name, args)
+    const queue = heldContext.get(key)
+    const context = queue?.shift()
+    if (queue && queue.length === 0) heldContext.delete(key)
+    return context
+  }
+  /** Whose run a call belongs to: what the personal-egress checks and hooks read. */
+  async function personalContext(): Promise<{ sessionId: string; executionRunId: string }> {
+    const { toolCallExecutionRunId } = await import("@/lib/execution/acting-authority")
+    return {
+      sessionId: session.sessionId,
+      executionRunId:
+        params.executionRunId?.() ??
+        toolCallExecutionRunId(session.sessionId, session.sendOptions.turnId) ??
+        "",
+    }
+  }
 
   /** Decide one call. Never throws — a fault reads as a denial, not a crash. */
   async function authorize(
@@ -270,6 +323,46 @@ export async function startToolHostBroker(params: ToolHostBrokerParams): Promise
     }
     if (closed || cancelledReason || params.isTurnActive?.() === false)
       return { allow: false, reason: cancelledReason ?? "No active turn" }
+    const full = namespacedFor(server, p.name)
+    // The settings.json PreToolUse hooks speak next, as on the sidecar's
+    // rails: a deny ends the call, a rewrite is what the checks below judge,
+    // and an allow or ask steers only the approval step.
+    let hooked: Awaited<ReturnType<ToolHostSettingsHooks["preToolUse"]>> | null
+    try {
+      hooked = await Promise.race([
+        settingsHooks.preToolUse({
+          toolName: full,
+          input: p.args,
+          credentialContext: await personalContext(),
+        }),
+        cancellation.then(() => null),
+      ])
+    } catch {
+      return { allow: false, reason: "A settings PreToolUse hook could not run" }
+    }
+    if (!hooked || closed || cancelledReason || params.isTurnActive?.() === false)
+      return { allow: false, reason: cancelledReason ?? "No active turn" }
+    if (hooked.deny !== undefined) return { allow: false, reason: `hook denied: ${hooked.deny}` }
+    if (hooked.updatedInput !== undefined) {
+      if (
+        !hooked.updatedInput ||
+        typeof hooked.updatedInput !== "object" ||
+        Array.isArray(hooked.updatedInput)
+      )
+        return { allow: false, reason: "A settings PreToolUse hook returned invalid arguments" }
+      updatedArgs = hooked.updatedInput
+      p = { ...p, args: updatedArgs }
+    }
+    const hookPermission = hooked.permission
+    const hookContext = hooked.additionalContext
+    // The context reaches the agent with the result of the call it was given for.
+    const allowed = (): AuthorizeResult => {
+      if (hookContext) {
+        const key = contextKey(server, p.name, p.args)
+        heldContext.set(key, [...(heldContext.get(key) ?? []), hookContext])
+      }
+      return { allow: true, ...(updatedArgs !== undefined ? { updatedArgs } : {}) }
+    }
     const fixedScope = session.sendOptions.builtinProcessSandbox
     const readOnly = server === COGNIA_TOOLS_SERVER && READ_ONLY_BUILTIN_TOOLS.has(p.name)
     const scopeRoots = fixedScope
@@ -289,27 +382,22 @@ export async function startToolHostBroker(params: ToolHostBrokerParams): Promise
     const confined = checkConfinement(roots, session.cwd, p.args)
     // `checkConfinement` always explains a denial, so the reason is never absent.
     if (!confined.allowed) return { allow: false, reason: String(confined.reason) }
-    const full = namespacedFor(server, p.name)
-    const { toolCallExecutionRunId } = await import("@/lib/execution/acting-authority")
     const { isHostOwnedReadTool } =
       await import("@/lib/ai/agent/execution/contributions/tool-contributions")
     const declaredRead = server === COGNIA_TOOLS_SERVER ? readOnly : isHostOwnedReadTool(p.name)
-    const personalDenial = await personalToolDenial(
-      full,
-      {
-        sessionId: session.sessionId,
-        executionRunId:
-          params.executionRunId?.() ??
-          toolCallExecutionRunId(session.sessionId, session.sendOptions.turnId) ??
-          "",
-      },
-      declaredRead
-    )
+    const personalDenial = await personalToolDenial(full, await personalContext(), declaredRead)
     if (personalDenial) return { allow: false, reason: personalDenial }
     if (isExplicitlyDenied(session.sendOptions, full, p.args))
       return { allow: false, reason: "denied by permission ruleset" }
     const explicit = explicitToolMode(session.sendOptions, full, p.args)
-    if (!needsApproval(session.sendOptions, full, p.args)) {
+    const asks = needsApproval(session.sendOptions, full, p.args)
+    // A hook's allow answers an ordinary ask, never an enforced outbound call
+    // (ADR-0239), which a person approves per call; a hook's ask raises one
+    // for a call nothing else would have asked about.
+    if (
+      (!asks && hookPermission !== "ask") ||
+      (asks && hookPermission === "allow" && explicit !== "enforce")
+    ) {
       if (explicit === "observe") {
         params.onExplicitToolAllowed?.({
           type: "explicit_tool_allowed",
@@ -319,10 +407,15 @@ export async function startToolHostBroker(params: ToolHostBrokerParams): Promise
           permissionClass: "outbound",
         })
       }
-      return { allow: true, ...(updatedArgs !== undefined ? { updatedArgs } : {}) }
+      return allowed()
     }
     if (!params.gate) {
-      return { allow: false, reason: `"${p.name}" needs approval and none is available` }
+      return {
+        allow: false,
+        reason: asks
+          ? `"${p.name}" needs approval and none is available`
+          : `a hook asked for approval of "${p.name}", and this session cannot ask anyone`,
+      }
     }
     const request: PermissionRequestEvent = {
       type: "permission_request",
@@ -352,22 +445,16 @@ export async function startToolHostBroker(params: ToolHostBrokerParams): Promise
     if (decision.decision === "deny") {
       return { allow: false, reason: decision.message ?? `"${p.name}" was denied` }
     }
-    const afterApproval = await personalToolDenial(
-      full,
-      {
-        sessionId: session.sessionId,
-        executionRunId:
-          params.executionRunId?.() ??
-          toolCallExecutionRunId(session.sessionId, session.sendOptions.turnId) ??
-          "",
-      },
-      declaredRead
-    )
+    const afterApproval = await personalToolDenial(full, await personalContext(), declaredRead)
     if (afterApproval) return { allow: false, reason: afterApproval }
-    return { allow: true, ...(updatedArgs !== undefined ? { updatedArgs } : {}) }
+    return allowed()
   }
 
-  async function review(server: ToolHostServerName, p: ReviewParams): Promise<unknown> {
+  async function review(
+    server: ToolHostServerName,
+    p: ReviewParams,
+    isError: boolean
+  ): Promise<unknown> {
     if (closed || cancelledReason || params.isTurnActive?.() === false)
       throw new Error(cancelledReason ?? "No active turn")
     const visible = server === COGNIA_TOOLS_SERVER ? visibleBuiltins : visibleHost
@@ -385,8 +472,34 @@ export async function startToolHostBroker(params: ToolHostBrokerParams): Promise
     ])
     if (closed || cancelledReason || params.isTurnActive?.() === false)
       throw new Error(cancelledReason ?? "No active turn")
-    const result = reviewed.modifiedResult ?? p.result
-    return result
+    let result = reviewed.modifiedResult ?? p.result
+    // Then the settings.json PostToolUse / PostToolUseFailure hooks, and the
+    // context a PreToolUse hook held for the call.
+    const feedback: string[] = []
+    const held = takeHeldContext(server, p.name, p.args)
+    if (held) feedback.push(held)
+    try {
+      const post = await Promise.race([
+        settingsHooks.postToolUse({
+          toolName: namespacedFor(server, p.name),
+          input: p.args,
+          output: result,
+          isError,
+          credentialContext: await personalContext(),
+        }),
+        cancellation.then((): never => {
+          throw new Error("Tool review was cancelled")
+        }),
+      ])
+      if (post.updatedOutput !== undefined) result = post.updatedOutput
+      if (post.feedback) feedback.push(post.feedback)
+    } catch (error) {
+      // A post-tool hook only adds to a result; it never costs the agent one.
+      if (cancelledReason) throw error
+    }
+    if (closed || cancelledReason || params.isTurnActive?.() === false)
+      throw new Error(cancelledReason ?? "No active turn")
+    return feedback.length > 0 ? appendHookFeedback(result, feedback.join("\n\n")) : result
   }
 
   function handle(socket: net.Socket, server: { name: ToolHostServerName | null }) {
@@ -445,9 +558,12 @@ export async function startToolHostBroker(params: ToolHostBrokerParams): Promise
         return
       }
       case "review": {
+        const reviewParams = (request.params ?? {}) as ReviewParams
         try {
           reply({
-            result: { result: await review(state.name, (request.params ?? {}) as ReviewParams) },
+            result: {
+              result: await review(state.name, reviewParams, reviewedError(reviewParams.result)),
+            },
           })
         } catch (error) {
           reply({ error: error instanceof Error ? error.message : "Tool result review failed" })
@@ -482,11 +598,11 @@ export async function startToolHostBroker(params: ToolHostBrokerParams): Promise
           outcome = { error: err instanceof Error ? err.message : String(err) }
         }
         try {
-          const reviewed = await review(state.name, {
-            name: p.name,
-            args: effectiveArgs,
-            result: outcome.error ?? outcome.result,
-          })
+          const reviewed = await review(
+            state.name,
+            { name: p.name, args: effectiveArgs, result: outcome.error ?? outcome.result },
+            outcome.error !== undefined
+          )
           outcome = outcome.error
             ? { error: typeof reviewed === "string" ? reviewed : JSON.stringify(reviewed) }
             : { result: reviewed }
@@ -566,12 +682,14 @@ export async function startToolHostBroker(params: ToolHostBrokerParams): Promise
     cancelInFlight(reason: string) {
       cancelledReason = reason
       settleCancellation(reason)
+      heldContext.clear()
     },
     async close() {
       if (closed) return
       closed = true
       cancelledReason = "the Cognia session has ended"
       settleCancellation(cancelledReason)
+      heldContext.clear()
       for (const socket of sockets) socket.destroy()
       sockets.clear()
       await new Promise<void>((resolve) => server.close(() => resolve()))

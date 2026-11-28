@@ -4,40 +4,27 @@
  * The renderer/desktop firer (`lib/ai/agent/execution/hooks/lifecycle-firer.ts`) reaches the
  * Rust System-B runtime through the `run_agent_hook` Tauri bridge. The CLI has
  * no Tauri host, so this adapter fires the same lifecycle events through the
- * CLI's own command-hook runner (`cli/src/hooks/*`) — the loaded `~/.cognia` +
- * `~/.claude/settings.json` hook config.
+ * CLI's own command-hook runner (`cli/src/hooks/*`), over the hooks the shared
+ * resolver reads (`resolveCliHooksConfig`: every scope, source-tagged).
  *
- * Reduced fidelity vs the Rust runtime: command hooks here signal a block via a
- * non-zero exit (parity with `run-hooks`), and stdout `additionalContext` is not
- * parsed, so `additionalContext` is always null. Used to bracket the CLI `/goal`
- * judge call so a `UserPromptSubmit` guard can still deny it.
+ * `run-hooks` is the shared hook kernel, so a handler here decides exactly as
+ * it would on the sidecar: exit 2 or a deny blocks, stdout JSON or text adds
+ * context, and every other failure is a warning (a block under a fail-closed
+ * policy). Used to bracket the CLI `/goal` judge call so a `UserPromptSubmit`
+ * guard can still deny it.
  */
 import { spawn as nodeSpawn } from "node:child_process"
-import fs from "node:fs"
-import os from "node:os"
-import path from "node:path"
 
-import { loadHooks, type FileReader } from "../../hooks/load-hooks"
+import { resolveCliHooksConfig, type ResolveCliHooksDeps } from "../../hooks/resolve-hooks-config"
 import { runHooks } from "../../hooks/run-hooks"
 import { HOOK_EVENTS, type HookEvent, type HooksConfig } from "../../hooks/types"
-import type { LifecycleHookFirer } from "@/lib/ai/agent/execution/hooks/lifecycle-firer"
+import {
+  lifecycleActs,
+  type LifecycleHookFirer,
+} from "@/lib/ai/agent/execution/hooks/lifecycle-firer"
 
-export interface CliLifecycleFirerDeps {
-  /** Cognia config home (`~/.cognia`). */
-  home: string
-  /** OS home (`~`) — `~/.claude/settings.json` hangs off this. */
-  osHome?: string
+export interface CliLifecycleFirerDeps extends ResolveCliHooksDeps {
   spawn?: typeof nodeSpawn
-  readFile?: FileReader
-}
-
-const defaultReadFile: FileReader = (absPath) => {
-  try {
-    return fs.readFileSync(absPath, "utf8")
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null
-    throw err
-  }
 }
 
 const KNOWN_EVENTS = new Set<string>(HOOK_EVENTS)
@@ -49,9 +36,7 @@ const KNOWN_EVENTS = new Set<string>(HOOK_EVENTS)
  */
 export function createCliLifecycleFirer(deps: CliLifecycleFirerDeps): LifecycleHookFirer {
   const spawn = deps.spawn ?? nodeSpawn
-  const readFile = deps.readFile ?? defaultReadFile
-  const claudeHome = path.join(deps.osHome ?? os.homedir(), ".claude")
-  const config: HooksConfig = loadHooks({ home: deps.home, claudeHome, readFile })
+  const config: HooksConfig = resolveCliHooksConfig(deps)
 
   return async (event, ctx, opts) => {
     if (!KNOWN_EVENTS.has(event)) return null
@@ -64,11 +49,12 @@ export function createCliLifecycleFirer(deps: CliLifecycleFirerDeps): LifecycleH
       groups,
       spawn,
       credentialContext: ctx.credentialContext,
+      trace: { sessionId: ctx.sessionId, acts: lifecycleActs(event) },
     })
     return {
       block: res.deny ? (res.reason ?? "blocked by hook") : null,
-      additionalContext: null,
-      warnings: [],
+      additionalContext: res.decision.additionalContext ?? null,
+      warnings: res.decision.warnings,
     }
   }
 }

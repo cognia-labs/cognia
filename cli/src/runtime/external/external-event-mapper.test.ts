@@ -448,6 +448,24 @@ describe("externalAgentEventToActions", () => {
         })
       )
     ).toEqual([{ type: "NOTICE", message: "PreToolUse blocked: Policy denied it" }])
+    expect(
+      externalAgentEventToActions(
+        event({
+          type: "hook_fire",
+          event: "PreToolUse",
+          outcome: "blocked",
+          block: "Policy denied it",
+          warnings: [],
+          enforcement: "failed",
+        })
+      )
+    ).toEqual([
+      {
+        type: "NOTICE",
+        message:
+          "PreToolUse blocked, but the deny was not delivered (turn stopped): Policy denied it",
+      },
+    ])
   })
 
   it("maps authoritative done usage and ignores a done event without usage", () => {

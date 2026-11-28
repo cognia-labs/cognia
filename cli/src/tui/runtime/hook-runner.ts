@@ -1,7 +1,7 @@
 /**
  * Runtime hook runner — the bridge between the live turn and the committed hook
- * engine core (`cli/src/hooks/*`). It loads the merged cognia + `.claude` hook
- * config once, then:
+ * engine core (`cli/src/hooks/*`). It reads the hooks once, through the same
+ * resolver the sidecar injection uses (`resolveCliHooksConfig`), then:
  *
  * - `onCapture(event)` classifies a stream event (PostToolUse / PostCompact) and
  *   fires its matching command handlers (observational, fire-and-forget).
@@ -10,42 +10,25 @@
  * - `preToolUse(tool, input)` fires `PreToolUse` and AWAITS a deny decision, so a
  *   non-zero-exit guard command can block an approval-gated tool.
  *
- * The shell spawn + file read are injected so this unit-tests without disk or a
- * real subprocess. Only `command` handlers run (mirrors the desktop Phase 1 and
- * the committed `run-hooks` core); webhook / other handlers are inert.
+ * The shell spawn and the file system are injected so this unit-tests without
+ * disk or a real subprocess. `command` and `http` handlers run (the shared
+ * `run-hooks` core); plugin and model-backed handlers report that they cannot.
  */
 import { spawn as nodeSpawn } from "node:child_process"
-import fs from "node:fs"
-import os from "node:os"
-import path from "node:path"
 
 import { classifyEvent } from "../../hooks/classify"
-import { loadHooks, type FileReader } from "../../hooks/load-hooks"
-import { hasAnyHookGroup } from "../../hooks/resolve-hooks-config"
+import {
+  hasAnyHookGroup,
+  resolveCliHooksConfig,
+  type ResolveCliHooksDeps,
+} from "../../hooks/resolve-hooks-config"
 import { runHooks } from "../../hooks/run-hooks"
 import type { HookEvent, HooksConfig } from "../../hooks/types"
 import type { CaptureStreamEvent } from "@/lib/ai/agent/execution/capture-types"
-import {
-  buildBuiltinHookGroups,
-  type BuiltinHookOverrides,
-} from "@/lib/ai/agent/execution/hooks/builtin-hooks"
 import { resolveToolProvenance } from "@/lib/ai/agent/execution/hooks/tool-provenance"
 
-export interface HookRunnerDeps {
-  /** Cognia config home (`~/.cognia`). */
-  home: string
-  /** OS home (`~`) — `~/.claude/settings.json` hangs off this. */
-  osHome?: string
+export interface HookRunnerDeps extends ResolveCliHooksDeps {
   spawn?: typeof nodeSpawn
-  readFile?: FileReader
-  /**
-   * Absolute path to the bundled `hooks/builtin/` dir. Defaults to
-   * `<cwd>/hooks/builtin`. When the dir is absent the command hooks simply
-   * fail-soft at spawn, so a wrong path never locks the user out.
-   */
-  builtinHooksDir?: string
-  /** Per-id enable/disable overrides for the built-in hooks. */
-  builtinHookOverrides?: BuiltinHookOverrides
   /**
    * True once the CLI injects `sendOptions.hooks` (see
    * `cli/src/hooks/resolve-hooks-config.ts`), which makes the sidecar register
@@ -85,15 +68,6 @@ export interface HookRunner {
   onPermissionDenied(toolName: string, reason?: string): void
 }
 
-const defaultReadFile: FileReader = (absPath) => {
-  try {
-    return fs.readFileSync(absPath, "utf8")
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null
-    throw err
-  }
-}
-
 /**
  * Build a {@link HookRunner}. The hook config is read once at construction; the
  * returned runner is cheap to call per event. A config with no groups for an
@@ -102,14 +76,7 @@ const defaultReadFile: FileReader = (absPath) => {
  */
 export function createHookRunner(deps: HookRunnerDeps): HookRunner {
   const spawn = deps.spawn ?? nodeSpawn
-  const readFile = deps.readFile ?? defaultReadFile
-  const claudeHome = path.join(deps.osHome ?? os.homedir(), ".claude")
-  const builtinBaseDir = deps.builtinHooksDir ?? path.join(process.cwd(), "hooks", "builtin")
-  const builtin = buildBuiltinHookGroups({
-    baseDir: builtinBaseDir,
-    overrides: deps.builtinHookOverrides,
-  }) as HooksConfig
-  const config: HooksConfig = loadHooks({ home: deps.home, claudeHome, readFile, builtin })
+  const config: HooksConfig = resolveCliHooksConfig(deps)
 
   // The sidecar owns every SDK lifecycle event once the CLI injects the config,
   // so this runner must stand down or each hook fires twice per turn.
@@ -155,13 +122,14 @@ export function createHookRunner(deps: HookRunnerDeps): HookRunner {
     async preToolUse(toolName, input) {
       const groups = groupsFor("PreToolUse")
       if (groups.length === 0) return { deny: false }
-      return runHooks({
+      const res = await runHooks({
         event: "PreToolUse",
         toolName,
         payload: withProvenance({ tool_name: toolName, tool_input: input }),
         groups,
         spawn,
       })
+      return res.deny ? { deny: true, reason: res.reason } : { deny: false }
     },
     onSessionStart(sessionId) {
       fireLifecycle("SessionStart", { session_id: sessionId })

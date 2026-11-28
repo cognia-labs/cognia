@@ -1,9 +1,17 @@
 /**
  * @jest-environment node
  */
+import nodeFs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import { PassThrough } from "node:stream"
 
-import { CLI_HOST_RPC_HANDLERS, StdioTransport, type SidecarHandle } from "./stdio-transport"
+import {
+  CLI_HOST_RPC_HANDLERS,
+  StdioTransport,
+  answerWorkspaceTrustCheck,
+  type SidecarHandle,
+} from "./stdio-transport"
 import { SIDECAR_EVENT, AGENT_EVENT, A2UI_EVENT } from "./protocol"
 
 function makeHandle() {
@@ -197,6 +205,41 @@ describe("StdioTransport — call → stdin", () => {
 })
 
 describe("StdioTransport — host_rpc", () => {
+  it("answers workspaceTrust.check from the machine's trust file", async () => {
+    const home = nodeFs.realpathSync.native(
+      nodeFs.mkdtempSync(path.join(os.tmpdir(), "cli-trust-"))
+    )
+    try {
+      const repo = path.join(home, "repo")
+      nodeFs.mkdirSync(repo)
+      expect(answerWorkspaceTrustCheck({ roots: [repo] }, home)).toEqual({
+        restricted: true,
+        folders: [{ path: repo, restricted: true }],
+      })
+      nodeFs.writeFileSync(
+        path.join(home, "trusted-folders.json"),
+        JSON.stringify({ folders: [repo] })
+      )
+      expect(answerWorkspaceTrustCheck({ roots: [repo] }, home).restricted).toBe(false)
+      expect(() => answerWorkspaceTrustCheck({}, home)).toThrow(/needs roots/)
+      expect(() => answerWorkspaceTrustCheck({ roots: [1] }, home)).toThrow(/needs roots/)
+    } finally {
+      nodeFs.rmSync(home, { recursive: true, force: true })
+    }
+    expect(typeof CLI_HOST_RPC_HANDLERS["workspaceTrust.check"]).toBe("function")
+  })
+
+  it("sends a malformed trust check back as a failure the sidecar reads as restricted", async () => {
+    const h = makeHandle()
+    new StdioTransport(h.handle)
+    h.emit({ type: "host_rpc", rpcId: "t1", method: "workspaceTrust.check", params: {} })
+    await flush()
+    await flush()
+    expect(h.parsedWrites()).toEqual([
+      expect.objectContaining({ type: "host_rpc_result", rpcId: "t1", ok: false }),
+    ])
+  })
+
   it("answers workspace.portEnv with null so a shell spawns without port variables", async () => {
     const h = makeHandle()
     const t = new StdioTransport(h.handle)

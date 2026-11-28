@@ -11,7 +11,7 @@
  * `@/lib` module — exactly as the static import used to guarantee.
  */
 
-import { selectRole } from "./role"
+import { BUILTIN_HOOK_FLAG, selectRole } from "./role"
 import {
   withCliProductionEnvironment,
   installClosedPipeHandler,
@@ -100,14 +100,23 @@ async function boot(): Promise<number> {
   return main(process.argv.slice(2))
 }
 
-void runProcessEntrypoint(boot, process, {
-  // Bun 1.4 can retain an already-killed native subprocess handle even after a
-  // CLI command has completed and reports no active resources. Dedicated
-  // roles intentionally return from boot while stdin/IPC keeps their protocol
-  // loop alive, so only the public CLI may terminate at this boundary.
-  forceExitOnSuccess:
-    selectRole(process.env) === "cli" &&
-    Boolean(
-      (globalThis as { Bun?: { isStandaloneExecutable?: boolean } }).Bun?.isStandaloneExecutable
-    ),
-})
+// A built-in hook script run by the standalone binary (see
+// ../hooks/builtin-hooks-dir). Decided from argv BEFORE the role: hook commands
+// are spawned by the sidecar, so they inherit its `COGNIA_ROLE=sidecar`. The
+// script reads stdin and exits itself, so it never reaches the CLI's exit path.
+if (process.argv[2] === BUILTIN_HOOK_FLAG) {
+  void import("../hooks/builtin-hooks-dir").then(({ runBuiltinHookScript }) =>
+    runBuiltinHookScript(process.argv[3])
+  )
+} else
+  void runProcessEntrypoint(boot, process, {
+    // Bun 1.4 can retain an already-killed native subprocess handle even after a
+    // CLI command has completed and reports no active resources. Dedicated
+    // roles intentionally return from boot while stdin/IPC keeps their protocol
+    // loop alive, so only the public CLI may terminate at this boundary.
+    forceExitOnSuccess:
+      selectRole(process.env) === "cli" &&
+      Boolean(
+        (globalThis as { Bun?: { isStandaloneExecutable?: boolean } }).Bun?.isStandaloneExecutable
+      ),
+  })

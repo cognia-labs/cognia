@@ -207,12 +207,7 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
   const resolveOptions = params.resolveOptions ?? defaultResolveSendOptions
   const resolveHooks =
     params.resolveHooks ??
-    (() =>
-      resolveCliHooksConfig({
-        home,
-        cwd: config.cwd,
-        builtinHookOverrides: config.builtinHookOverrides,
-      }) as SendOptions["hooks"])
+    (() => resolveCliHooksConfig({ home, cwd: config.cwd }) as SendOptions["hooks"])
   const resolveMcpServers =
     params.resolveMcpServers ??
     (() => applyDisabled(loadMcpServers([config.cwd, home]), readDisabled(home)))

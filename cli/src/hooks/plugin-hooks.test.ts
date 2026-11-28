@@ -1,12 +1,22 @@
 /**
- * `resolvePluginCommandHooks` — the CLI rail's plugin `commandHooks`
- * collector. Mirrors `crates/cognia-plugin-runtime/src/command_hooks.rs`: capability-gated,
- * enabled-only, root tokens bound per install dir, deterministic order.
+ * `resolvePluginHookLayers` — the CLI rail's plugin `commandHooks` collector.
+ * Mirrors `crates/cognia-plugin-runtime/src/command_hooks.rs`: capability-gated,
+ * enabled-only, one scope per plugin, root tokens bound per install dir,
+ * deterministic order.
  */
 import path from "node:path"
 
+import { mergeHookLayers } from "@cognia/hooks-kernel"
+
 import type { FileReader } from "./load-hooks"
-import { resolvePluginCommandHooks } from "./plugin-hooks"
+import { resolvePluginHookLayers, type ResolvePluginHooksDeps } from "./plugin-hooks"
+import type { HooksConfig } from "./types"
+
+/** What runs from the plugins: their scopes through the shared merge. */
+function resolvePluginCommandHooks(deps: ResolvePluginHooksDeps): HooksConfig {
+  return mergeHookLayers(resolvePluginHookLayers(deps), { builtins: [] })
+    .hooks as unknown as HooksConfig
+}
 
 const PLUGINS = "/home/.cognia/plugins"
 
@@ -48,14 +58,19 @@ describe("resolvePluginCommandHooks", () => {
     const dir = path.join(PLUGINS, "guard")
     const { readFile, readDir } = deps({ [path.join(dir, "plugin.json")]: manifest() })
 
-    const merged = resolvePluginCommandHooks({ pluginDirs: [PLUGINS], readDir, readFile })
+    const merged = resolvePluginCommandHooks({
+      pluginDirs: [PLUGINS],
+      readDir,
+      readFile,
+      shell: "posix",
+    })
 
     const groups = merged.PreToolUse ?? []
     expect(groups).toHaveLength(1)
     const handler = groups[0].hooks[0] as { command: string; async?: boolean }
     // The dir lands inside the `sh -c` command text — quoting keeps install
     // roots with spaces (`~/Library/Application Support/…`) a single arg.
-    expect(handler.command).toBe(`node "${dir}"/hooks/guard.mjs`)
+    expect(handler.command).toBe(`node '${dir}'/hooks/guard.mjs`)
     expect(handler.async).toBe(true)
     expect(groups[0].matcher).toBe("Bash")
   })
@@ -88,14 +103,26 @@ describe("resolvePluginCommandHooks", () => {
     expect(merged.PreToolUse).toHaveLength(1)
   })
 
-  it("binds the token without doubling a manifest's own quotes", () => {
+  // Q2: a script path with a space inside the manifest's own quotes stays one
+  // argument; the cases for both shells are `hooks/plugin-root-binding.json`.
+  it.each([
+    ["posix", '"/opt/my plugins/guard/scripts/my hook.sh" --flag'],
+    ["cmd", '"/opt/my plugins/guard/scripts/my hook.sh" --flag'],
+  ] as const)("binds the root inside a manifest's own quotes for %s", (shell, expected) => {
     const dir = "/opt/my plugins/guard"
     const { readFile, readDir } = deps(
       {
         [`${dir}/plugin.json`]: manifest({
           commandHooks: {
             Stop: [
-              { hooks: [{ type: "command", command: '"${COGNIA_PLUGIN_ROOT}/x.mjs" --flag' }] },
+              {
+                hooks: [
+                  {
+                    type: "command",
+                    command: '"${COGNIA_PLUGIN_ROOT}/scripts/my hook.sh" --flag',
+                  },
+                ],
+              },
             ],
           },
         }),
@@ -107,9 +134,25 @@ describe("resolvePluginCommandHooks", () => {
       pluginDirs: ["/opt/my plugins"],
       readDir,
       readFile,
+      shell,
     })
     const command = (merged.Stop?.[0].hooks[0] as { command: string }).command
-    expect(command).toBe(`"${dir}"/x.mjs --flag`)
+    expect(command).toBe(expected)
+  })
+
+  it("quotes an unquoted root the way the shell needs", () => {
+    const dir = "/opt/my plugins/guard"
+    const { readFile, readDir } = deps(
+      { [`${dir}/plugin.json`]: manifest() },
+      { ["/opt/my plugins"]: ["guard"] }
+    )
+    const commandFor = (shell: "posix" | "cmd") =>
+      (
+        resolvePluginCommandHooks({ pluginDirs: ["/opt/my plugins"], readDir, readFile, shell })
+          .PreToolUse?.[0].hooks[0] as { command: string }
+      ).command
+    expect(commandFor("posix")).toBe(`node '${dir}'/hooks/guard.mjs`)
+    expect(commandFor("cmd")).toBe(`node "${dir}"/hooks/guard.mjs`)
   })
 
   it("contributes nothing without the command-hooks capability", () => {
@@ -141,13 +184,49 @@ describe("resolvePluginCommandHooks", () => {
     ).toEqual({})
   })
 
-  it("skips a commandHooks block that fails schema validation", () => {
+  it("skips a commandHooks block that is not an object", () => {
     const dir = path.join(PLUGINS, "guard")
     const { readFile, readDir } = deps({
       [path.join(dir, "plugin.json")]: manifest({ commandHooks: "not-an-object" }),
     })
 
-    expect(resolvePluginCommandHooks({ pluginDirs: [PLUGINS], readDir, readFile })).toEqual({})
+    expect(resolvePluginHookLayers({ pluginDirs: [PLUGINS], readDir, readFile })).toEqual([])
+  })
+
+  it("keeps a plugin's valid entries when another of its entries is broken", () => {
+    const dir = path.join(PLUGINS, "guard")
+    const { readFile, readDir } = deps({
+      [path.join(dir, "plugin.json")]: manifest({
+        commandHooks: {
+          PreToolUse: "not-an-array",
+          Stop: [
+            { hooks: [{ type: "command" }] },
+            { hooks: [{ type: "command", command: "echo ok" }] },
+          ],
+        },
+      }),
+    })
+    const layers = resolvePluginHookLayers({ pluginDirs: [PLUGINS], readDir, readFile })
+    expect(layers).toHaveLength(1)
+    expect(layers[0]).toMatchObject({ source: "plugin", origin: "guard" })
+    const merged = mergeHookLayers(layers, { builtins: [] })
+    expect(merged.hooks.Stop?.map((g) => g.hooks?.[0]?.command)).toEqual(["echo ok"])
+    expect(merged.diagnostics.map((d) => d.code).sort()).toEqual([
+      "invalid-event",
+      "invalid-handler",
+    ])
+  })
+
+  it("skips a plugin whose manifest cannot be read, not the others", () => {
+    const { readDir } = deps({}, { [PLUGINS]: ["locked", "guard"] })
+    const readFile: FileReader = (p) => {
+      if (p.includes(`${path.sep}locked${path.sep}`)) {
+        throw Object.assign(new Error("EACCES"), { code: "EACCES" })
+      }
+      return p === path.join(PLUGINS, "guard", "manifest.json") ? manifest() : null
+    }
+    const layers = resolvePluginHookLayers({ pluginDirs: [PLUGINS], readDir, readFile })
+    expect(layers.map((l) => l.origin)).toEqual(["guard"])
   })
 
   it("merges multiple plugins in deterministic id order per event", () => {
@@ -231,8 +310,13 @@ describe("resolvePluginCommandHooks", () => {
       { [PLUGINS]: ["aaa", "bbb"] }
     )
 
-    const merged = resolvePluginCommandHooks({ pluginDirs: [PLUGINS], readDir, readFile })
+    const merged = resolvePluginCommandHooks({
+      pluginDirs: [PLUGINS],
+      readDir,
+      readFile,
+      shell: "posix",
+    })
     const commands = merged.Stop?.map((g) => (g.hooks[0] as { command: string }).command)
-    expect(commands).toEqual([`"${a}"/a.mjs`, `"${b}"/b.mjs`])
+    expect(commands).toEqual([`'${a}'/a.mjs`, `'${b}'/b.mjs`])
   })
 })

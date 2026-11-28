@@ -57,6 +57,23 @@ describe("deferred tool policy layers", () => {
   })
 })
 
+describe("built-in hook overrides", () => {
+  it("are the user's own choices; a project's never switch the user's guard off", () => {
+    // The project's overrides reach the hooks as a project scope instead
+    // (`cli/src/hooks/resolve-hooks-config.ts`), where they can only enable.
+    const result = run({
+      [userConfigPath(HOME)]: JSON.stringify({
+        builtinHookOverrides: { "command-auth-gate": true },
+      }),
+      [projectConfigPath(CWD)]: JSON.stringify({
+        builtinHookOverrides: { "command-auth-gate": false, "pii-safety-guard": true },
+      }),
+    })
+    expect(result.builtinHookOverrides).toEqual({ "command-auth-gate": true })
+    expect(run({}).builtinHookOverrides).toBeUndefined()
+  })
+})
+
 describe("verification runtime layers", () => {
   it("keeps an explicit opt-out and merges bounded user/project settings", () => {
     expect(run({}).verificationRuntime).toBeUndefined()

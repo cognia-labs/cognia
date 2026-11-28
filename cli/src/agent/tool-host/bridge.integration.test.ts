@@ -25,6 +25,15 @@ import type { ResolvedCliSessionContext } from "../session-context"
 
 jest.setTimeout(60_000)
 
+// The broker's settings hooks would read this machine's settings and managed
+// hooks; this fixture is about the bridge, so it runs none.
+jest.mock("./settings-hooks", () => ({
+  createToolHostSettingsHooks: () => ({
+    preToolUse: async () => ({}),
+    postToolUse: async () => ({}),
+  }),
+}))
+
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-bridge-ws-"))
 // A SHORT socket dir: the macOS temp dir is already ~48 of the ~104 bytes a
 // unix socket path may use, and mkdtemp adds another nested level.

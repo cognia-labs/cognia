@@ -246,9 +246,6 @@ function applyLayer(acc: ResolvedConfig, layer: CliConfigFile | undefined): Reso
     agentMode: layer.agentMode ?? acc.agentMode,
     skillDirs: layer.skillDirs ?? acc.skillDirs,
     additionalRoots: layer.additionalRoots ?? acc.additionalRoots,
-    builtinHookOverrides: layer.builtinHookOverrides
-      ? { ...acc.builtinHookOverrides, ...layer.builtinHookOverrides }
-      : acc.builtinHookOverrides,
     externalSkills: layer.externalSkills ?? acc.externalSkills,
     skillLoadMode: layer.skillLoadMode ?? acc.skillLoadMode,
     showActiveSkills: layer.showActiveSkills ?? acc.showActiveSkills,
@@ -571,7 +568,15 @@ export function resolveConfig(input: ResolveConfigInput): ResolvedConfig {
   // A flag/config cwd may be relative — resolve it against the process cwd so
   // the agent always hands the sidecar an absolute working directory.
   acc.cwd = path.isAbsolute(acc.cwd) ? acc.cwd : path.resolve(cwd, acc.cwd)
-  return { ...acc, bypassConfirmation: userFile?.bypassConfirmation ?? "ask", cliHome: home }
+  return {
+    ...acc,
+    bypassConfirmation: userFile?.bypassConfirmation ?? "ask",
+    // The user's own built-in hook choices, which the TUI toggles write. A
+    // project's overrides reach the hooks as a project scope, where they can
+    // only turn a built-in on (`resolveCliHooks`, F13).
+    builtinHookOverrides: userFile?.builtinHookOverrides,
+    cliHome: home,
+  }
 }
 
 /** Where one model-provider secret comes from. */

@@ -26,6 +26,13 @@ export type CliRole =
   | "claude-probe"
   | "codegraph-probe"
 
+/**
+ * argv[1] that makes the standalone binary run one built-in hook script
+ * (`cli/src/hooks/builtin-hooks-dir.ts`). An argv flag, not a `COGNIA_ROLE`,
+ * because hook commands run as children of the sidecar and inherit its role.
+ */
+export const BUILTIN_HOOK_FLAG = "--cognia-builtin-hook"
+
 /** Decide which role this process should run, from its environment. */
 export function selectRole(env: Record<string, string | undefined>): CliRole {
   if (env.COGNIA_ROLE === "sidecar") return "sidecar"

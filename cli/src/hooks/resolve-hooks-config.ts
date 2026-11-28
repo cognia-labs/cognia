@@ -1,34 +1,55 @@
 /**
  * The CLI's single hook-config resolver.
  *
- * Why this exists: the desktop injects the user's merged `hooks` block into
- * `SendOptions` host-side (`src-tauri/src/claude/commands.rs`), so the sidecar
- * registers them as SDK-native hooks and every one of the 31 lifecycle events
- * fires with full blocking + context-injection semantics. The CLI's transport
- * maps `agent_send` straight to sidecar stdin (`cli/src/runtime/protocol.ts`),
- * bypassing that injection entirely — and the CLI never injected `hooks`
- * itself. So the CLI had NO SDK-native hooks at all; its only engine was the
- * reduced `hook-runner.ts`, which is wired into the TUI alone and never parses
- * a hook's stdout. The visible symptom: `auto-context-loader` ships enabled by
- * default and silently did nothing on this rail.
+ * Why this exists: the desktop injects the Host's hooks into `SendOptions`
+ * host-side (`crates/cognia-sidecar/src/commands.rs`), so the sidecar registers
+ * them as SDK-native hooks and every lifecycle event fires with full blocking +
+ * context-injection semantics. The CLI's transport maps `agent_send` straight
+ * to sidecar stdin (`cli/src/runtime/protocol.ts`), bypassing that injection —
+ * so the CLI injects the same thing itself, read here.
  *
- * `resolveCliHooksConfig` is the shared read used by BOTH the injection (so the
+ * `resolveCliHooks` is the shared read used by BOTH the injection (so the
  * sidecar runs the real engine for every CLI turn, including subagents and
- * headless runs) and `hook-runner.ts` (which now only covers the CLI-local
- * events the SDK cannot see). One reader means the two can never disagree about
+ * headless runs) and `hook-runner.ts` (which only covers the CLI-local events
+ * the SDK cannot see). One reader means the two can never disagree about
  * which hooks are configured.
+ *
+ * Scopes add per event in the order managed → user → project → local →
+ * plugin → built-in, through the kernel's `mergeHookLayers` — the same merge
+ * the desktop runs (`crates/cognia-hooks/src/sources.rs`), pinned by
+ * `hooks/source-merge-conformance.json`. Each group carries its source, which
+ * decides its failure policy (D04), and each scope is read on its own, so one
+ * broken file never takes the others down (F28).
  */
 
-import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-import { buildBuiltinHookGroups } from "../../../lib/ai/agent/execution/hooks/builtin-hooks"
+import {
+  mergeHookLayers,
+  withManagedFailure,
+  type HookDiagnostic,
+  type HookLayer,
+  type HooksConfig as KernelHooksConfig,
+} from "@cognia/hooks-kernel"
+
+import {
+  BUILTIN_HOOKS,
+  buildBuiltinHookGroups,
+  mergeBuiltinUnder,
+} from "../../../lib/ai/agent/execution/hooks/builtin-hooks"
 import { isTrusted } from "../config/trusted-folders"
+import { builtinHookLauncher, resolveBuiltinHooksDir } from "./builtin-hooks-dir"
 import { pluginDiscoveryRoots } from "../plugin/discover-plugins"
 import { readDisabledPlugins } from "../plugin/plugin-state"
-import { loadHooks, type FileReader } from "./load-hooks"
-import { resolvePluginCommandHooks, type DirLister } from "./plugin-hooks"
+import {
+  managedSettingsDir,
+  nodeSettingsFs,
+  readCliHookLayers,
+  readManagedLayers,
+  type SettingsFs,
+} from "./load-hooks"
+import { resolvePluginHookLayers, type DirLister } from "./plugin-hooks"
 import type { HooksConfig } from "./types"
 
 export interface ResolveCliHooksDeps {
@@ -37,10 +58,11 @@ export interface ResolveCliHooksDeps {
   /** OS home, used to locate `~/.claude`. Defaults to `os.homedir()`. */
   osHome?: string
   /**
-   * Project directory — enables project-scope plugins under
-   * `<cwd>/.cognia/plugins`, but only once the folder is trusted (its
-   * manifests are repository-controlled shell commands). Omitted → user- and
-   * data-scope plugins only.
+   * Project directory. Its `.cognia/config.json`, `.claude/settings.json` and
+   * `.claude/settings.local.json` scopes and its `<cwd>/.cognia/plugins`
+   * plugins load only once the folder is trusted: they are
+   * repository-controlled shell commands. Omitted → managed, user and the
+   * user- and data-scope plugins only.
    */
   cwd?: string
   /**
@@ -48,73 +70,116 @@ export interface ResolveCliHooksDeps {
    * default). Injected for tests.
    */
   isTrustedFolder?: (home: string, cwd: string) => boolean
-  /** Overrides for the product-bundled built-in hooks (id → enabled). */
-  builtinHookOverrides?: Record<string, boolean>
-  /** Directory holding the built-in `*.mjs` scripts. */
-  builtinHooksDir?: string
+  /** Directory holding the built-in `*.mjs` scripts. Defaults to this
+   * install's (`resolveBuiltinHooksDir`), never the process cwd. */
+  builtinHooksDir?: string | null
+  /** Argv prefix that runs one built-in script. Defaults to
+   * `builtinHookLauncher()`: this process's own runtime. */
+  builtinHookLauncher?: readonly string[]
+  /** Where managed settings live; defaults to Claude Code's OS path, `null` reads none. */
+  managedDir?: string | null
   /** Injected for tests. */
-  readFile?: FileReader
-  /** Injected for tests. */
+  settingsFs?: Partial<SettingsFs>
+  /** Injected for tests; lists plugin directories (missing → `[]`). */
   readDir?: DirLister
 }
 
-const defaultReadFile: FileReader = (absPath) => {
-  try {
-    return fs.readFileSync(absPath, "utf8")
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null
-    throw err
-  }
+/** What the CLI runs, and why anything was skipped. */
+export interface CliHooks {
+  hooks: HooksConfig
+  /** The built-ins that run, in registry order. */
+  enabledBuiltins: string[]
+  diagnostics: HookDiagnostic[]
 }
 
 const defaultReadDir: DirLister = (dir) => {
   try {
-    return fs.readdirSync(dir)
+    return nodeSettingsFs.listDir(dir)
   } catch {
     return []
   }
 }
 
+/** Read the hooks this CLI process runs, and the merge's diagnostics. */
+export function resolveCliHooks(deps: ResolveCliHooksDeps): CliHooks {
+  const settingsFs: SettingsFs = { ...nodeSettingsFs, ...deps.settingsFs }
+  const managedDir = deps.managedDir === undefined ? managedSettingsDir() : deps.managedDir
+  const osHome = deps.osHome ?? os.homedir()
+  const isTrustedFolder = deps.isTrustedFolder ?? isTrusted
+  const trustedCwd = deps.cwd && isTrustedFolder(deps.home, deps.cwd) ? deps.cwd : undefined
+
+  const layers: HookLayer[] = readCliHookLayers({
+    home: deps.home,
+    osHome,
+    trustedCwd,
+    managedDir,
+    settingsFs,
+  })
+  // Scan the same roots plugin discovery uses (`<root>/.cognia/plugins`):
+  // project scope first, then the cognia home, then `COGNIA_DATA_DIR` where
+  // cognia-server installs remote plugins. The project root contributes only
+  // for a trusted folder; the home/data roots are user- or server-managed.
+  const projectRoot = deps.cwd ? path.resolve(deps.cwd) : null
+  const pluginDirs = pluginDiscoveryRoots(process.env, deps.cwd ?? "", deps.home)
+    .filter((root) => path.resolve(root) !== projectRoot || trustedCwd !== undefined)
+    .map((root) => path.join(root, ".cognia", "plugins"))
+  layers.push(
+    ...resolvePluginHookLayers({
+      pluginDirs,
+      disabled: readDisabledPlugins(deps.home),
+      readDir: deps.readDir ?? defaultReadDir,
+      readFile: settingsFs.readFile,
+    })
+  )
+
+  const effective = mergeHookLayers(layers, { builtins: BUILTIN_HOOKS })
+  // The kernel's records are open; every group it returns passed validation.
+  let hooks = effective.hooks as unknown as HooksConfig
+  const builtinDir =
+    deps.builtinHooksDir === undefined ? resolveBuiltinHooksDir().expected : deps.builtinHooksDir
+  if (builtinDir !== null && effective.enabledBuiltins.length > 0) {
+    hooks = mergeBuiltinUnder(
+      hooks,
+      buildBuiltinHookGroups({
+        baseDir: builtinDir,
+        enabled: effective.enabledBuiltins,
+        launcher: deps.builtinHookLauncher ?? builtinHookLauncher(),
+      })
+    )
+  }
+  return {
+    hooks: withManagedFailure(
+      hooks as KernelHooksConfig,
+      effective.managedFailure
+    ) as unknown as HooksConfig,
+    enabledBuiltins: effective.enabledBuiltins,
+    diagnostics: effective.diagnostics,
+  }
+}
+
 /**
- * Read the effective hook config for this CLI process: cognia config, then
- * `~/.claude/settings.json` (minus fleet groups), then the product built-ins
- * merged underneath. Never throws — a broken config yields `{}` so a
- * misconfigured hook block can never stop the agent from running.
+ * The hooks this CLI process runs. Each scope already fails on its own; this
+ * guards only against a defect in the resolver itself, which must not stop
+ * the agent — unless managed settings exist, whose guards a crash would
+ * otherwise silently drop, so every action they could have guarded blocks.
  */
 export function resolveCliHooksConfig(deps: ResolveCliHooksDeps): HooksConfig {
   try {
-    const readFile = deps.readFile ?? defaultReadFile
-    const readDir = deps.readDir ?? defaultReadDir
-    const osHome = deps.osHome ?? os.homedir()
-    const claudeHome = path.join(osHome, ".claude")
-    const builtin = buildBuiltinHookGroups({
-      baseDir: deps.builtinHooksDir ?? path.join(process.cwd(), "hooks", "builtin"),
-      overrides: deps.builtinHookOverrides,
-    }) as HooksConfig
-    // Scan the same roots plugin discovery uses (`<root>/.cognia/plugins`):
-    // project scope first, then the cognia home, then `COGNIA_DATA_DIR` where
-    // cognia-server installs remote plugins. The project scope is
-    // repository-controlled content — its manifests carry shell commands — so
-    // it contributes hooks only once the folder is trusted. The home/data
-    // roots are user- or server-managed and always scan.
-    const projectRoot = deps.cwd ? path.resolve(deps.cwd) : null
-    const isTrustedFolder = deps.isTrustedFolder ?? isTrusted
-    const pluginDirs = pluginDiscoveryRoots(process.env, deps.cwd ?? "", deps.home)
-      .filter(
-        (root) =>
-          path.resolve(root) !== projectRoot ||
-          (projectRoot !== null && isTrustedFolder(deps.home, deps.cwd as string))
-      )
-      .map((root) => path.join(root, ".cognia", "plugins"))
-    const plugin = resolvePluginCommandHooks({
-      pluginDirs,
-      disabled: readDisabledPlugins(deps.home),
-      readDir,
-      readFile,
-    })
-    return loadHooks({ home: deps.home, claudeHome, readFile, plugin, builtin })
-  } catch {
-    return {}
+    return resolveCliHooks(deps).hooks
+  } catch (error) {
+    const managedDir = deps.managedDir === undefined ? managedSettingsDir() : deps.managedDir
+    const settingsFs: SettingsFs = { ...nodeSettingsFs, ...deps.settingsFs }
+    let managed = false
+    try {
+      managed = managedDir !== null && readManagedLayers(managedDir, settingsFs).length > 0
+    } catch {
+      managed = true
+    }
+    if (!managed) return {}
+    const reason =
+      `Hook settings could not be resolved (${error instanceof Error ? error.message : String(error)}); ` +
+      "tool calls and prompts stay blocked while managed settings are present."
+    return withManagedFailure({}, reason) as unknown as HooksConfig
   }
 }
 

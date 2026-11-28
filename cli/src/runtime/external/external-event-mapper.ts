@@ -529,6 +529,10 @@ function usageActions(event: ExternalAgentDoneEvent): TuiAction[] {
 function hookActions(event: ExternalAgentHookFireEvent): TuiAction[] {
   const detail =
     event.block ?? event.additionalContext ?? event.warnings.find((warning) => warning.length > 0)
-  const prefix = `${event.event} ${event.outcome}`
+  // A deny the host could not deliver did not take effect; the turn was stopped.
+  const prefix =
+    event.enforcement === "failed"
+      ? `${event.event} blocked, but the deny was not delivered (turn stopped)`
+      : `${event.event} ${event.outcome}`
   return [{ type: "NOTICE", message: detail ? `${prefix}: ${detail}` : prefix }]
 }

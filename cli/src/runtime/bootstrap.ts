@@ -30,6 +30,7 @@ import {
 } from "./stdio-transport"
 import { installCodeSearchBackend } from "./code-search-backend"
 import { resolveWorkspacePortEnv } from "./workspace-port-env"
+import { isPackaged } from "./packaged"
 
 /** Minimal spawned-child surface the bootstrap consumes. */
 export interface SpawnedChild {
@@ -155,21 +156,7 @@ export function resolveSidecarScript(
   )
 }
 
-export interface PackagedRuntimeProbe {
-  pkg?: unknown
-  bunStandalone?: boolean
-}
-
-/** True when running inside either supported standalone executable runtime. */
-export function isPackaged(probe?: PackagedRuntimeProbe): boolean {
-  const runtime = probe ?? {
-    pkg: (process as { pkg?: unknown }).pkg,
-    bunStandalone: Boolean(
-      (globalThis as { Bun?: { isStandaloneExecutable?: boolean } }).Bun?.isStandaloneExecutable
-    ),
-  }
-  return Boolean(runtime.pkg) || runtime.bunStandalone === true
-}
+export { isPackaged, type PackagedRuntimeProbe } from "./packaged"
 
 /** How to spawn the sidecar process: as a self-exec in a binary, else `node`. */
 export interface SpawnTarget {

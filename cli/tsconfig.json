@@ -143,6 +143,8 @@
       "@cognia/content-safety": ["../packages/content-safety/src/index.ts"],
       "@cognia/redact": ["../packages/redact/src/index.ts"],
       "@cognia/redact/*": ["../packages/redact/src/*"],
+      "@cognia/hooks-kernel": ["../packages/hooks-kernel/src/index.ts"],
+      "@cognia/hooks-kernel/*": ["../packages/hooks-kernel/src/*"],
       "@cognia/web-search": ["../packages/web-search/src/index.ts"],
       "@cognia/web-search/*": ["../packages/web-search/src/*"],
       "@cognia/tts": ["../packages/tts/src/index.ts"],

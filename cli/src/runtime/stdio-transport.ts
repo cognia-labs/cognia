@@ -21,9 +21,13 @@
  * 30-second timeout.
  */
 
+import os from "node:os"
 import readline from "node:readline"
 
 import type { Transport } from "@/lib/tauri/transport-types"
+
+import { resolveHome } from "../config/load"
+import { checkTrustRoots } from "../config/trusted-folders"
 
 import {
   A2UI_EVENT,
@@ -58,6 +62,24 @@ export type WorkerToolAdmitter = (sessionId: string) => {
 }
 
 /**
+ * `workspaceTrust.check`: the turn's folders against the machine's trust file
+ * (`~/.cognia/trusted-folders.json`, the one the desktop reads), read at each
+ * mutating tool call so the CLI enforces Restricted Mode like every Host
+ * (ADR-0040, 2026-11-24 amendment, T03).
+ */
+export function answerWorkspaceTrustCheck(
+  params: unknown,
+  home: string = resolveHome(process.env, os.homedir())
+) {
+  const roots =
+    params && typeof params === "object" ? (params as { roots?: unknown }).roots : undefined
+  if (!Array.isArray(roots) || !roots.every((root) => typeof root === "string")) {
+    throw new Error("workspaceTrust.check needs roots")
+  }
+  return checkTrustRoots({ home }, roots)
+}
+
+/**
  * The methods the standalone CLI host answers. `workspace.portEnv` asks for the
  * workspace's leased ports before a shell spawns: the CLI owns no port
  * allocator, and `null` tells the sidecar to add no port variables.
@@ -65,6 +87,7 @@ export type WorkerToolAdmitter = (sessionId: string) => {
 export const CLI_HOST_RPC_HANDLERS: Readonly<Record<string, HostRpcHandler>> = Object.freeze({
   "workspace.portEnv": () => null,
   "worker.admitTool": () => ({ allowed: false }),
+  "workspaceTrust.check": (params: unknown) => answerWorkspaceTrustCheck(params),
 })
 
 export interface StdioTransportOptions {

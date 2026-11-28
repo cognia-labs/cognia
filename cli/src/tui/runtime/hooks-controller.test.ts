@@ -29,6 +29,8 @@ function harness(files: Record<string, string> = {}, patch: Partial<ResolvedConf
       osHome: "/home",
       config: config(patch),
       readFile: (file: string) => files[file] ?? null,
+      managedDir: null,
+      readDir: () => [] as string[],
       dispatch: (action: TuiAction) => {
         actions.push(action)
       },
@@ -86,23 +88,123 @@ describe("buildHooksDocument", () => {
 })
 
 describe("readHooksPanel", () => {
-  it("keeps matching Cognia and Claude groups distinct and includes all builtins", () => {
+  const userRows = (panel: ReturnType<typeof readHooksPanel>, file: string) =>
+    panel.rows.filter((row) => row.source === "user" && row.sourcePath === file)
+
+  it("lists each user file's entries apart, under stable entry ids, with every built-in", () => {
     const { deps } = harness({
       [COGNIA]: JSON.stringify({ hooks: command("cognia.sh") }),
       [CLAUDE]: JSON.stringify({ hooks: command("claude.sh") }),
     })
     const panel = readHooksPanel(deps)
-    const cognia = panel.rows.find((row) => row.source === "cognia")!
-    const claude = panel.rows.find((row) => row.source === "claude")!
-    expect(cognia).toMatchObject({ id: "cognia:Stop:0", sourcePath: COGNIA, event: "Stop" })
-    expect(claude).toMatchObject({ id: "claude:Stop:0", sourcePath: CLAUDE, event: "Stop" })
-    expect(cognia.detail).toContain("cognia.sh")
-    expect(cognia.detail).not.toContain("claude.sh")
-    expect(claude.detail).toContain("claude.sh")
+    const [cognia] = userRows(panel, COGNIA)
+    const [claude] = userRows(panel, CLAUDE)
+    expect(cognia).toMatchObject({ source: "user", event: "Stop" })
+    expect(cognia!.id).toMatch(/^hk_[0-9a-f]{16}$/)
+    expect(claude!.id).toMatch(/^hk_[0-9a-f]{16}$/)
+    expect(cognia!.id).not.toBe(claude!.id)
+    expect(cognia!.detail).toContain("cognia.sh")
+    expect(cognia!.detail).toContain(`Entry id: ${cognia!.id}`)
+    expect(cognia!.detail).not.toContain("claude.sh")
+    expect(claude!.detail).toContain("claude.sh")
     expect(panel.rows.filter((row) => row.source === "builtin")).toHaveLength(BUILTIN_HOOKS.length)
     expect(new Set(panel.rows.map((row) => row.id)).size).toBe(panel.rows.length)
-    expect(panel.diagnostics.join(" ")).toContain("not execution history")
+    expect(panel.diagnostics[0]).toContain("not execution history")
   })
+
+  it("keeps an entry's id across reads and gives an edited entry a new one", () => {
+    const files = { [COGNIA]: JSON.stringify({ hooks: command("before.sh") }) }
+    const { deps } = harness(files)
+    const first = userRows(readHooksPanel(deps), COGNIA)[0]!.id
+    expect(userRows(readHooksPanel(deps), COGNIA)[0]!.id).toBe(first)
+    files[COGNIA] = JSON.stringify({ hooks: command("after.sh") })
+    const edited = userRows(readHooksPanel(deps), COGNIA)[0]!
+    expect(edited.id).not.toBe(first)
+    expect(edited.detail).toContain("after.sh")
+  })
+
+  it("lists the scopes and plugins the runner reads, not only the user files (F36)", () => {
+    const pluginDir = path.join(HOME, ".cognia", "plugins")
+    const managedDir = "/managed"
+    const manifest = JSON.stringify({
+      id: "guard",
+      capabilities: ["command-hooks"],
+      commandHooks: { PreToolUse: [{ hooks: [{ type: "command", command: "plugin.sh" }] }] },
+    })
+    const { deps } = harness({
+      [path.join(pluginDir, "guard", "manifest.json")]: manifest,
+      [path.join(managedDir, "managed-settings.json")]: JSON.stringify({
+        hooks: command("managed.sh"),
+      }),
+      ["/work/.claude/settings.json"]: JSON.stringify({ hooks: command("project.sh") }),
+      ["/work/.claude/settings.local.json"]: JSON.stringify({ hooks: command("local.sh") }),
+    })
+    const panel = readHooksPanel({
+      ...deps,
+      managedDir,
+      readDir: (dir) => (dir === pluginDir ? ["guard"] : []),
+      isTrustedFolder: (_home, cwd) => cwd === "/work",
+    })
+    const bySource = (source: string) => panel.rows.filter((row) => row.source === source)
+    expect(bySource("plugin")[0]).toMatchObject({ event: "PreToolUse", sourcePath: "guard" })
+    expect(bySource("plugin")[0]!.detail).toContain("plugin.sh")
+    expect(bySource("managed")[0]!.detail).toContain("managed.sh")
+    expect(bySource("project")[0]!.detail).toContain("project.sh")
+    expect(bySource("local")[0]!.detail).toContain("local.sh")
+  })
+
+  it("leaves a repository's own entries out of an untrusted folder", () => {
+    const { deps } = harness({
+      ["/work/.claude/settings.json"]: JSON.stringify({ hooks: command("project.sh") }),
+    })
+    const panel = readHooksPanel({ ...deps, isTrustedFolder: () => false })
+    expect(panel.rows.some((row) => row.source === "project")).toBe(false)
+  })
+
+  it("says what a hook on each event can change on the agent this CLI drives", () => {
+    const files = {
+      [COGNIA]: JSON.stringify({
+        hooks: {
+          PreToolUse: [{ hooks: [{ type: "command", command: "guard.sh" }] }],
+          SessionEnd: [{ hooks: [{ type: "command", command: "bye.sh" }] }],
+        },
+      }),
+    }
+    const sdk = readHooksPanel(harness(files).deps)
+    const guard = sdk.rows.find((row) => row.event === "PreToolUse" && row.source === "user")!
+    expect(guard.detail).toContain(
+      "On Built-in agent (Claude Agent SDK): Block, Ask, Rewrite, Add context"
+    )
+    const bye = sdk.rows.find((row) => row.event === "SessionEnd" && row.source === "user")!
+    expect(bye.detail).toContain("Observe only")
+    expect(bye.detail).toContain("a decision changes nothing")
+    expect(sdk.diagnostics[0]).toContain("Built-in agent (Claude Agent SDK)")
+
+    const aiSdk = readHooksPanel(
+      harness(files, { provider: "openai", agentBackend: "builtin" }).deps
+    )
+    expect(aiSdk.diagnostics[0]).toContain("Built-in agent (AI SDK)")
+  })
+
+  it.each(["codex", "claude-code"])(
+    "reads the external %s agent's row of the capability table",
+    (agentBackend) => {
+      const files = {
+        [COGNIA]: JSON.stringify({
+          hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "gate.sh" }] }] },
+        }),
+      }
+      const panel = readHooksPanel(harness(files, { agentBackend }).deps)
+      const gate = panel.rows.find(
+        (row) => row.event === "UserPromptSubmit" && row.source === "user"
+      )!
+      // The host runs the prompt gate before the agent sees the prompt.
+      expect(gate.detail).toMatch(/On .+: Block, Add context/)
+      expect(panel.diagnostics[0]).not.toContain("Built-in agent")
+      // The old claim that external agents run no hooks at all is gone.
+      expect(panel.diagnostics.join(" ")).not.toContain("do not receive")
+    }
+  )
 
   it("filters inherited fleet groups with the execution loader while preserving user groups", () => {
     const fleet = {
@@ -114,27 +216,41 @@ describe("readHooksPanel", () => {
       [COGNIA]: JSON.stringify({ hooks: { Stop: [fleet] } }),
     })
     const panel = readHooksPanel(deps)
-    expect(panel.rows.filter((row) => row.source === "claude")).toHaveLength(1)
-    expect(panel.rows.find((row) => row.source === "claude")?.detail).toContain("regular.sh")
-    expect(panel.rows.find((row) => row.source === "claude")?.detail).not.toContain("agent-monitor")
-    expect(panel.rows.find((row) => row.source === "cognia")?.detail).toContain("agent-monitor")
+    expect(userRows(panel, CLAUDE)).toHaveLength(1)
+    expect(userRows(panel, CLAUDE)[0]?.detail).toContain("regular.sh")
+    expect(userRows(panel, CLAUDE)[0]?.detail).not.toContain("agent-monitor")
+    expect(userRows(panel, COGNIA)[0]?.detail).toContain("agent-monitor")
   })
 
-  it("shows builtin defaults and explicit enabled/disabled overrides", () => {
-    const enabled = BUILTIN_HOOKS.find((hook) => hook.defaultEnabled)!
-    const disabled = BUILTIN_HOOKS.find((hook) => !hook.defaultEnabled)!
-    expect(enabled).toBeDefined()
-    expect(disabled).toBeDefined()
+  it("shows every built-in off until a scope turns it on", () => {
     const defaults = readHooksPanel(harness().deps)
-    expect(defaults.rows.find((row) => row.builtinId === enabled.id)?.enabled).toBe(true)
-    expect(defaults.rows.find((row) => row.builtinId === disabled.id)?.enabled).toBe(false)
-    const { deps } = harness(
-      {},
-      { builtinHookOverrides: { [enabled.id]: false, [disabled.id]: true } }
-    )
+    const builtins = defaults.rows.filter((row) => row.source === "builtin")
+    expect(builtins).toHaveLength(BUILTIN_HOOKS.length)
+    expect(builtins.every((row) => row.enabled === false)).toBe(true)
+
+    const { deps } = harness({
+      [COGNIA]: JSON.stringify({ builtinHookOverrides: { "command-auth-gate": true } }),
+    })
     const panel = readHooksPanel(deps)
-    expect(panel.rows.find((row) => row.builtinId === enabled.id)?.enabled).toBe(false)
-    expect(panel.rows.find((row) => row.builtinId === disabled.id)?.enabled).toBe(true)
+    expect(panel.rows.find((row) => row.builtinId === "command-auth-gate")?.enabled).toBe(true)
+    expect(panel.rows.find((row) => row.builtinId === "pii-safety-guard")?.enabled).toBe(false)
+  })
+
+  it("shows the merged state, not the toggle alone", () => {
+    // The Claude settings turn the guard on; the cognia toggle turns it off —
+    // both are the user scope, so the last file read (Claude's) has no say
+    // over the explicit off. A config patch alone changes nothing: the files
+    // are what runs.
+    const { deps } = harness(
+      {
+        [COGNIA]: JSON.stringify({ builtinHookOverrides: { "pii-safety-guard": false } }),
+        [CLAUDE]: JSON.stringify({ builtinHookOverrides: { "pii-safety-guard": true } }),
+      },
+      { builtinHookOverrides: { "pii-safety-guard": true } }
+    )
+    expect(
+      readHooksPanel(deps).rows.find((row) => row.builtinId === "pii-safety-guard")?.enabled
+    ).toBe(false)
   })
 
   it.each(["{broken", "null", "[]", '{"hooks":{"Stop":"not-an-array"}}'])(
@@ -146,8 +262,8 @@ describe("readHooksPanel", () => {
       })
       const panel = readHooksPanel(deps)
       expect(panel.diagnostics.some((message) => message.includes(COGNIA))).toBe(true)
-      expect(panel.rows.some((row) => row.source === "cognia")).toBe(false)
-      expect(panel.rows.find((row) => row.source === "claude")?.detail).toContain("healthy.sh")
+      expect(userRows(panel, COGNIA)).toHaveLength(0)
+      expect(userRows(panel, CLAUDE)[0]?.detail).toContain("healthy.sh")
     }
   )
 
@@ -165,23 +281,7 @@ describe("readHooksPanel", () => {
     expect(panel.rows.every((row) => row.source === "builtin")).toBe(true)
   })
 
-  it.each(["pi-rpc", "acp", "codex"])(
-    "does not claim native hook execution for external %s",
-    (agentBackend) => {
-      const panel = readHooksPanel(harness({}, { agentBackend }).deps)
-      expect(panel.diagnostics.join(" ")).toContain(
-        "External agents do not receive Cognia SDK lifecycle hooks"
-      )
-      expect(panel.diagnostics.join(" ")).toContain("Local CLI events can still run command hooks")
-    }
-  )
-
-  it("distinguishes non-Anthropic builtin runtime support", () => {
-    const panel = readHooksPanel(harness({}, { provider: "openai", agentBackend: "builtin" }).deps)
-    expect(panel.diagnostics.join(" ")).toContain("non-Anthropic")
-  })
-
-  it("localizes source details, diagnostics and builtin descriptions in Chinese", () => {
+  it("localizes source details, diagnostics, reach and builtin descriptions in Chinese", () => {
     const { deps } = harness(
       { [COGNIA]: JSON.stringify({ hooks: command("guard.sh") }), [CLAUDE]: "invalid" },
       { locale: "zh-CN", agentBackend: "pi-rpc" }
@@ -189,35 +289,29 @@ describe("readHooksPanel", () => {
     const panel = readHooksPanel(deps)
     expect(panel.diagnostics.join(" ")).not.toContain("Ignored invalid source")
     expect(panel.diagnostics.join(" ")).toContain(CLAUDE)
-    expect(panel.rows.find((row) => row.source === "cognia")?.detail).toContain("来源")
-    expect(panel.rows.find((row) => row.source === "cognia")?.detail).toContain("guard.sh")
+    const row = userRows(panel, COGNIA)[0]!
+    expect(row.detail).toContain("来源")
+    expect(row.detail).toContain("条目 id")
+    expect(row.detail).toContain("guard.sh")
+    expect(row.detail).not.toContain("cliUiHooks.")
     expect(
       panel.rows
         .filter((row) => row.source === "builtin")
-        .every((row) => !row.detail.includes("cliUiSettings."))
+        .every(
+          (row) => !row.detail.includes("cliUiSettings.") && !row.detail.includes("cliUiHooks.")
+        )
     ).toBe(true)
-  })
-
-  it("rereads modified source files when the panel is refreshed", () => {
-    const files = { [COGNIA]: JSON.stringify({ hooks: command("before.sh") }) }
-    const { deps } = harness(files)
-    expect(readHooksPanel(deps).rows.find((row) => row.source === "cognia")?.detail).toContain(
-      "before.sh"
-    )
-    files[COGNIA] = JSON.stringify({ hooks: command("after.sh") })
-    expect(readHooksPanel(deps).rows.find((row) => row.source === "cognia")?.detail).toContain(
-      "after.sh"
-    )
   })
 
   it("uses the real filesystem and surfaces read failures", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hooks-panel-"))
     try {
       fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ hooks: command("real.sh") }))
-      const deps = { home: dir, osHome: dir }
-      expect(readHooksPanel(deps).rows.find((row) => row.source === "cognia")?.detail).toContain(
-        "real.sh"
-      )
+      const deps = { home: dir, osHome: dir, managedDir: null, readDir: () => [] }
+      expect(
+        readHooksPanel(deps).rows.find((row) => row.sourcePath === path.join(dir, "config.json"))
+          ?.detail
+      ).toContain("real.sh")
       fs.unlinkSync(path.join(dir, "config.json"))
       fs.mkdirSync(path.join(dir, "config.json"))
       expect(readHooksPanel(deps).diagnostics.join(" ")).toContain("EISDIR")
@@ -235,7 +329,9 @@ it("opens the interactive hooks overlay with current inventory and diagnostics",
     type: "OVERLAY_OPEN",
     overlay: {
       kind: "hooks",
-      rows: expect.arrayContaining([expect.objectContaining({ source: "cognia" })]),
+      rows: expect.arrayContaining([
+        expect.objectContaining({ source: "user", sourcePath: COGNIA }),
+      ]),
       diagnostics: expect.any(Array),
     },
   })

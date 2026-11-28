@@ -1,189 +1,297 @@
 /** @jest-environment node */
 import { EventEmitter } from "node:events"
+import { homedir } from "node:os"
 
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
+import { setAgentTraceWriter } from "@cognia/agent-trace/emitter"
+import { hookEntryIds } from "@cognia/hooks-kernel"
 
-import { agentsMatch, matcherMatches, matchGroups, runHooks, type Spawn } from "./run-hooks"
+import { runHooks, type Spawn } from "./run-hooks"
 import type { HookGroup } from "./types"
 
-/** A fake child process that records the piped stdin + a scripted close code. */
-function fakeChild(code: number) {
-  const ee = new EventEmitter() as EventEmitter & {
-    stdin: { end: (t: string) => void; on: () => void }
-    unref: () => void
-    written?: string
-  }
-  ee.stdin = { end: (t: string) => (ee.written = t), on: () => {} }
+interface FakeChild extends EventEmitter {
+  stdin: { write: (t: string) => void; end: () => void; on: () => void }
+  stdout: EventEmitter
+  stderr: EventEmitter
+  unref: () => void
+  written?: string
+}
+
+/** A fake child process that records the piped stdin + a scripted exit. */
+function fakeChild(code: number, output: { stdout?: string; stderr?: string } = {}): FakeChild {
+  const ee = new EventEmitter() as FakeChild
+  ee.stdin = { write: (t: string) => (ee.written = t), end: () => {}, on: () => {} }
+  ee.stdout = new EventEmitter()
+  ee.stderr = new EventEmitter()
   ee.unref = () => {}
-  queueMicrotask(() => ee.emit("close", code))
+  queueMicrotask(() => {
+    if (output.stdout) ee.stdout.emit("data", output.stdout)
+    if (output.stderr) ee.stderr.emit("data", output.stderr)
+    ee.emit("close", code)
+  })
   return ee
 }
 
 /** A child that never closes (for the timeout path). */
-function hangingChild() {
-  const ee = new EventEmitter() as EventEmitter & {
-    stdin: { end: () => void; on: () => void }
-    unref: () => void
-  }
-  ee.stdin = { end: () => {}, on: () => {} }
+function hangingChild(): FakeChild {
+  const ee = new EventEmitter() as FakeChild
+  ee.stdin = { write: () => {}, end: () => {}, on: () => {} }
+  ee.stdout = new EventEmitter()
+  ee.stderr = new EventEmitter()
   ee.unref = () => {}
+  Object.assign(ee, { kill: () => {} })
   return ee
 }
 
-describe("matchGroups", () => {
-  const cmd = { type: "command", command: "x" } as const
-
-  it("a null-matcher group matches all (with or without a tool)", () => {
-    const groups: HookGroup[] = [{ hooks: [cmd] }]
-    expect(matchGroups(groups, "Bash")).toHaveLength(1)
-    expect(matchGroups(groups, undefined)).toHaveLength(1)
-  })
-
-  it("an empty-string matcher matches all", () => {
-    expect(matchGroups([{ matcher: "", hooks: [cmd] }], "Bash")).toHaveLength(1)
-  })
-
-  it("a comma-separated literal list matches exact tool names", () => {
-    const groups: HookGroup[] = [{ matcher: "Bash, Write", hooks: [cmd] }]
-    expect(matchGroups(groups, "Write")).toHaveLength(1)
-    expect(matchGroups(groups, "Read")).toHaveLength(0)
-  })
-
-  it("a regex matcher matches matching tool names", () => {
-    const groups: HookGroup[] = [{ matcher: "Edit|MultiEdit", hooks: [cmd] }]
-    expect(matchGroups(groups, "MultiEdit")).toHaveLength(1)
-    expect(matchGroups(groups, "Bash")).toHaveLength(0)
-  })
-
-  it("a matcher group does not apply to a non-tool event (no toolName)", () => {
-    expect(matchGroups([{ matcher: "Bash", hooks: [cmd] }], undefined)).toHaveLength(0)
-  })
-
-  it("an invalid regex with no literal match does not match", () => {
-    expect(matchGroups([{ matcher: "(", hooks: [cmd] }], "Bash")).toHaveLength(0)
-  })
-})
+const cmd = (command: string, extra: Record<string, unknown> = {}) =>
+  ({ type: "command", command, ...extra }) as HookGroup["hooks"][number]
 
 describe("runHooks", () => {
-  it("denies on a non-zero PreToolUse command exit (first wins)", async () => {
-    const spawn = (() => fakeChild(2)) as unknown as Spawn
+  it("denies a tool call on exit 2, with the stderr reason", async () => {
+    const spawn = (() => fakeChild(2, { stderr: "rm -rf is not allowed\n" })) as unknown as Spawn
     const res = await runHooks({
       event: "PreToolUse",
       toolName: "Bash",
       payload: { tool_input: { cmd: "rm -rf /" } },
-      groups: [{ matcher: "Bash", hooks: [{ type: "command", command: "guard" }] }],
+      groups: [{ matcher: "Bash", hooks: [cmd("guard")] }],
       spawn,
     })
     expect(res.deny).toBe(true)
-    expect(res.reason).toContain("exited 2")
+    expect(res.reason).toBe("rm -rf is not allowed")
   })
 
-  it("denies on a non-zero UserPromptSubmit exit", async () => {
-    const spawn = (() => fakeChild(1)) as unknown as Spawn
-    const res = await runHooks({
-      event: "UserPromptSubmit",
-      payload: { prompt: "hi" },
-      groups: [{ hooks: [{ type: "command", command: "guard" }] }],
-      spawn,
-    })
-    expect(res.deny).toBe(true)
-  })
-
-  it("does not deny a non-blocking event even on non-zero exit", async () => {
-    const spawn = (() => fakeChild(3)) as unknown as Spawn
-    const res = await runHooks({
-      event: "PostToolUse",
-      toolName: "Bash",
-      payload: {},
-      groups: [{ hooks: [{ type: "command", command: "notify" }] }],
-      spawn,
-    })
-    expect(res.deny).toBe(false)
-  })
-
-  it("allows when the command exits zero", async () => {
-    const spawn = (() => fakeChild(0)) as unknown as Spawn
+  it("honours a JSON deny on exit 0", async () => {
+    const spawn = (() =>
+      fakeChild(0, {
+        stdout: JSON.stringify({ permissionDecision: "deny", permissionDecisionReason: "nope" }),
+      })) as unknown as Spawn
     const res = await runHooks({
       event: "PreToolUse",
       toolName: "Bash",
       payload: {},
-      groups: [{ hooks: [{ type: "command", command: "ok" }] }],
+      groups: [{ hooks: [cmd("guard")] }],
+      spawn,
+    })
+    expect(res).toMatchObject({ deny: true, reason: "nope" })
+  })
+
+  it("only warns when a user hook exits non-zero other than 2", async () => {
+    const spawn = (() => fakeChild(1, { stderr: "broken config" })) as unknown as Spawn
+    const res = await runHooks({
+      event: "UserPromptSubmit",
+      payload: { prompt: "hi" },
+      groups: [{ hooks: [cmd("guard")] }],
+      spawn,
+    })
+    expect(res.deny).toBe(false)
+    expect(res.decision.warnings).toEqual(["hook exited with code 1: broken config"])
+  })
+
+  it("fails a managed entry closed on the same failure", async () => {
+    const spawn = (() => fakeChild(1, { stderr: "broken config" })) as unknown as Spawn
+    const res = await runHooks({
+      event: "UserPromptSubmit",
+      payload: { prompt: "hi" },
+      groups: [{ source: "managed", hooks: [cmd("guard")] }],
+      spawn,
+    })
+    expect(res).toMatchObject({
+      deny: true,
+      reason: "Managed hook failed closed: hook exited with code 1: broken config",
+    })
+  })
+
+  it("fails a user entry closed only when it asks to, and never a project entry", async () => {
+    const spawn = (() => fakeChild(1, { stderr: "broken config" })) as unknown as Spawn
+    const strict = await runHooks({
+      event: "PreToolUse",
+      toolName: "Bash",
+      payload: {},
+      groups: [{ source: "user", hooks: [cmd("guard", { failClosed: true })] }],
+      spawn,
+    })
+    expect(strict).toMatchObject({
+      deny: true,
+      reason: "Hook failed closed: hook exited with code 1: broken config",
+    })
+    const project = await runHooks({
+      event: "PreToolUse",
+      toolName: "Bash",
+      payload: {},
+      groups: [{ source: "project", hooks: [cmd("guard", { failClosed: true })] }],
+      spawn,
+    })
+    expect(project.deny).toBe(false)
+  })
+
+  it("gives a handler that writes policyClass itself no managed authority", async () => {
+    const spawn = (() => fakeChild(1)) as unknown as Spawn
+    const res = await runHooks({
+      event: "PreToolUse",
+      toolName: "Bash",
+      payload: {},
+      groups: [{ hooks: [cmd("guard", { policyClass: "managed" })] }],
       spawn,
     })
     expect(res.deny).toBe(false)
   })
 
+  it("does not deny an observational event, but keeps its block in the decision", async () => {
+    const spawn = (() => fakeChild(2, { stderr: "stop" })) as unknown as Spawn
+    const res = await runHooks({
+      event: "PostToolUse",
+      toolName: "Bash",
+      payload: {},
+      groups: [{ hooks: [cmd("notify")] }],
+      spawn,
+    })
+    expect(res.deny).toBe(false)
+    expect(res.reason).toBeUndefined()
+    expect(res.decision.block).toBe("stop")
+  })
+
+  it("returns the context a hook adds", async () => {
+    const spawn = (() => fakeChild(0, { stdout: "ctx line" })) as unknown as Spawn
+    const res = await runHooks({
+      event: "SessionStart",
+      payload: { source: "startup" },
+      groups: [{ hooks: [cmd("ctx")] }],
+      spawn,
+    })
+    expect(res.decision.additionalContext).toBe("ctx line")
+  })
+
   it("pipes the JSON payload (incl. event name + tool) on stdin", async () => {
-    let written = ""
+    const children: FakeChild[] = []
     const spawn = (() => {
       const child = fakeChild(0)
-      const orig = child.stdin.end
-      child.stdin.end = (t: string) => {
-        written = t
-        orig(t)
-      }
+      children.push(child)
       return child
     }) as unknown as Spawn
     await runHooks({
       event: "PreToolUse",
       toolName: "Bash",
       payload: { tool_input: { cmd: "ls" } },
-      groups: [{ hooks: [{ type: "command", command: "guard" }] }],
+      groups: [{ hooks: [cmd("guard")] }],
       spawn,
     })
-    const parsed = JSON.parse(written)
-    expect(parsed.hook_event_name).toBe("PreToolUse")
-    expect(parsed.tool_name).toBe("Bash")
-    expect(parsed.tool_input).toEqual({ cmd: "ls" })
-  })
-
-  it("ignores webhook and unknown handlers (inert)", async () => {
-    const spawn = jest.fn() as unknown as Spawn
-    const groups: HookGroup[] = [
-      {
-        hooks: [
-          { type: "webhook", url: "https://x.test" },
-          { type: "mcp_tool", server: "gh" } as unknown as HookGroup["hooks"][number],
-        ],
-      },
-    ]
-    const res = await runHooks({
-      event: "PreToolUse",
-      toolName: "Bash",
-      payload: {},
-      groups,
-      spawn,
+    const parsed = JSON.parse(children[0]!.written!)
+    expect(parsed).toMatchObject({
+      hook_event_name: "PreToolUse",
+      tool_name: "Bash",
+      tool_input: { cmd: "ls" },
     })
-    expect(res.deny).toBe(false)
-    expect(spawn).not.toHaveBeenCalled()
   })
 
-  it("only runs handlers in matched groups", async () => {
+  it("runs every matching handler, folding the first block in config order", async () => {
     const calls: string[] = []
-    const spawn = ((cmd: string) => {
-      calls.push(cmd)
-      return fakeChild(0)
+    const spawn = ((command: string) => {
+      calls.push(command)
+      return fakeChild(command === "first" ? 2 : 0, { stderr: `${command} says no` })
     }) as unknown as Spawn
-    await runHooks({
+    const res = await runHooks({
       event: "PreToolUse",
       toolName: "Read",
       payload: {},
       groups: [
-        { matcher: "Bash", hooks: [{ type: "command", command: "bash-only" }] },
-        { hooks: [{ type: "command", command: "all" }] },
+        { matcher: "Bash", hooks: [cmd("bash-only")] },
+        { hooks: [cmd("first"), cmd("second")] },
       ],
       spawn,
     })
-    expect(calls).toEqual(["all"])
+    expect(calls).toEqual(["first", "second"])
+    expect(res).toMatchObject({ deny: true, reason: "first says no" })
   })
 
-  it("short-circuits remaining handlers after the first deny", async () => {
+  it("matches each event on its own discriminator, and ignores matchers where none apply", async () => {
     const calls: string[] = []
-    const spawn = ((cmd: string) => {
-      calls.push(cmd)
-      return fakeChild(cmd === "first" ? 1 : 0)
+    const spawn = ((command: string) => {
+      calls.push(command)
+      return fakeChild(0)
     }) as unknown as Spawn
+    await runHooks({
+      event: "SessionStart",
+      payload: { source: "resume" },
+      groups: [
+        { matcher: "startup", hooks: [cmd("startup-only")] },
+        { matcher: "resume", hooks: [cmd("resume-only")] },
+      ],
+      spawn,
+    })
+    await runHooks({
+      event: "Stop",
+      payload: {},
+      groups: [{ matcher: "Bash", hooks: [cmd("stop-ignores-matcher")] }],
+      spawn,
+    })
+    expect(calls).toEqual(["resume-only", "stop-ignores-matcher"])
+  })
+
+  it("only warns when a user hook times out", async () => {
+    const spawn = (() => hangingChild()) as unknown as Spawn
+    const res = await runHooks({
+      event: "PreToolUse",
+      toolName: "Bash",
+      payload: {},
+      groups: [{ hooks: [cmd("slow", { timeout: 0.01 })] }],
+      spawn,
+    })
+    expect(res.deny).toBe(false)
+    expect(res.decision.warnings).toEqual(["hook did not finish within 10 ms"])
+  })
+
+  it("names a spawn error event and a spawn that throws", async () => {
+    const erroring = (() => {
+      const ee = fakeChild(0)
+      ee.removeAllListeners()
+      queueMicrotask(() => ee.emit("error", new Error("ENOENT")))
+      return ee
+    }) as unknown as Spawn
+    const viaEvent = await runHooks({
+      event: "PreToolUse",
+      toolName: "Bash",
+      payload: {},
+      groups: [{ hooks: [cmd("missing")] }],
+      spawn: erroring,
+    })
+    const throwing = (() => {
+      throw new Error("boom")
+    }) as unknown as Spawn
+    const viaThrow = await runHooks({
+      event: "PreToolUse",
+      toolName: "Bash",
+      payload: {},
+      groups: [{ hooks: [cmd("x")] }],
+      spawn: throwing,
+    })
+    expect(viaEvent.deny).toBe(false)
+    expect(viaThrow.deny).toBe(false)
+    expect(viaThrow.decision.warnings).toEqual(["hook could not be started: boom"])
+  })
+
+  it("posts an http handler's redacted payload through the shared kernel", async () => {
+    const fetchSpy = jest
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(JSON.stringify({ additionalContext: "remote ctx" })))
+    try {
+      const spawn = jest.fn() as unknown as Spawn
+      const res = await runHooks({
+        event: "UserPromptSubmit",
+        payload: { prompt: "email alice@example.com" },
+        groups: [{ hooks: [{ type: "http", url: "https://hooks.example/p" }] }],
+        spawn,
+      })
+      expect(res.decision.additionalContext).toBe("remote ctx")
+      const body = String((fetchSpy.mock.calls[0]![1] as RequestInit).body)
+      expect(body).not.toContain("alice@example.com")
+      expect(body).toContain("<EMAIL_001>")
+      expect(spawn).not.toHaveBeenCalled()
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it("says which handler kinds this rail cannot run, and leaves unknown kinds inert", async () => {
+    const spawn = jest.fn() as unknown as Spawn
     const res = await runHooks({
       event: "PreToolUse",
       toolName: "Bash",
@@ -191,85 +299,43 @@ describe("runHooks", () => {
       groups: [
         {
           hooks: [
-            { type: "command", command: "first" },
-            { type: "command", command: "second" },
+            { type: "mcp_tool", server: "gh", tool: "x" } as unknown as HookGroup["hooks"][number],
+            { type: "plugin", pluginId: "p", hookId: "h" },
+            { type: "future-kind" } as unknown as HookGroup["hooks"][number],
           ],
         },
       ],
       spawn,
     })
-    expect(res.deny).toBe(true)
-    expect(calls).toEqual(["first"])
-  })
-
-  it("soft-allows (no deny) when the command times out", async () => {
-    const spawn = (() => hangingChild()) as unknown as Spawn
-    const res = await runHooks({
-      event: "PreToolUse",
-      toolName: "Bash",
-      payload: {},
-      groups: [{ hooks: [{ type: "command", command: "slow", timeout: 0.01 }] }],
-      spawn,
-      timeoutMsDefault: 5,
-    })
     expect(res.deny).toBe(false)
-  })
-
-  it("soft-allows on a spawn error event", async () => {
-    const spawn = (() => {
-      const ee = new EventEmitter() as EventEmitter & { stdin: { end: () => void } }
-      ee.stdin = { end: () => {} }
-      queueMicrotask(() => ee.emit("error", new Error("ENOENT")))
-      return ee
-    }) as unknown as Spawn
-    const res = await runHooks({
-      event: "PreToolUse",
-      toolName: "Bash",
-      payload: {},
-      groups: [{ hooks: [{ type: "command", command: "missing" }] }],
-      spawn,
-    })
-    expect(res.deny).toBe(false)
-  })
-
-  it("soft-allows when spawn throws synchronously", async () => {
-    const spawn = (() => {
-      throw new Error("boom")
-    }) as unknown as Spawn
-    const res = await runHooks({
-      event: "PreToolUse",
-      toolName: "Bash",
-      payload: {},
-      groups: [{ hooks: [{ type: "command", command: "x" }] }],
-      spawn,
-    })
-    expect(res.deny).toBe(false)
+    expect(res.decision.warnings).toEqual([
+      "hook type mcp_tool cannot run on this runner",
+      "hook type plugin cannot run on this runner",
+    ])
+    expect(spawn).not.toHaveBeenCalled()
   })
 
   describe("async: true handlers", () => {
-    it("never deny a blocking event, even on a non-zero exit", async () => {
+    it("never deny a blocking event, even on exit 2", async () => {
       const spawn = (() => fakeChild(2)) as unknown as Spawn
       const res = await runHooks({
         event: "PreToolUse",
         toolName: "Bash",
         payload: {},
-        groups: [{ hooks: [{ type: "command", command: "guard", async: true }] }],
+        groups: [{ hooks: [cmd("guard", { async: true })] }],
         spawn,
       })
       expect(res.deny).toBe(false)
     })
 
     it("resolve without waiting for the child to exit", async () => {
-      // A child that never closes: a sync handler would hit the (tiny)
-      // timeout; an async one resolves immediately because nothing awaits it.
       const spawn = (() => hangingChild()) as unknown as Spawn
       const res = await runHooks({
         event: "PreToolUse",
         toolName: "Bash",
         payload: {},
-        groups: [{ hooks: [{ type: "command", command: "slow", async: true }] }],
+        groups: [{ hooks: [cmd("slow", { async: true })] }],
         spawn,
-        timeoutMsDefault: 5,
       })
       expect(res.deny).toBe(false)
     })
@@ -277,14 +343,12 @@ describe("runHooks", () => {
     it("spawn detached (ignored stdio, unref'd) and still pipe the payload", async () => {
       let opts: Record<string, unknown> | undefined
       let unrefed = false
-      const children: { written?: string }[] = []
-      const spawn = ((_cmd: string, o: Record<string, unknown>) => {
+      const children: FakeChild[] = []
+      const spawn = ((_cmd: string, _args: string[], o: Record<string, unknown>) => {
         opts = o
         const child = fakeChild(0)
-        const orig = child.unref
         child.unref = () => {
           unrefed = true
-          orig()
         }
         children.push(child)
         return child
@@ -293,7 +357,7 @@ describe("runHooks", () => {
         event: "PostToolUse",
         toolName: "Bash",
         payload: { tool_response: "ok" },
-        groups: [{ hooks: [{ type: "command", command: "report", async: true }] }],
+        groups: [{ hooks: [cmd("report", { async: true })] }],
         spawn,
       })
       expect(opts?.shell).toBe(true)
@@ -302,7 +366,7 @@ describe("runHooks", () => {
       expect(JSON.parse(children[0]!.written!).hook_event_name).toBe("PostToolUse")
     })
 
-    it("a synchronous spawn throw still soft-allows", async () => {
+    it("cannot be promoted into a block by a managed policy", async () => {
       const spawn = (() => {
         throw new Error("boom")
       }) as unknown as Spawn
@@ -310,127 +374,45 @@ describe("runHooks", () => {
         event: "PreToolUse",
         toolName: "Bash",
         payload: {},
-        groups: [{ hooks: [{ type: "command", command: "x", async: true }] }],
+        groups: [{ source: "managed", hooks: [cmd("x", { async: true })] }],
         spawn,
       })
       expect(res.deny).toBe(false)
     })
 
-    it("an async handler does not shield a later sync handler's deny", async () => {
-      const spawn = ((cmd: string) => fakeChild(cmd === "deny" ? 2 : 0)) as unknown as Spawn
+    it("do not shield a later sync handler's deny", async () => {
+      const spawn = ((command: string) => fakeChild(command === "deny" ? 2 : 0)) as unknown as Spawn
       const res = await runHooks({
         event: "PreToolUse",
         toolName: "Bash",
         payload: {},
-        groups: [
-          {
-            hooks: [
-              { type: "command", command: "report", async: true },
-              { type: "command", command: "deny" },
-            ],
-          },
-        ],
+        groups: [{ hooks: [cmd("report", { async: true }), cmd("deny")] }],
         spawn,
       })
       expect(res.deny).toBe(true)
     })
   })
-})
 
-// --- Cross-rail matcher conformance ----------------------------------------
-
-describe("matcher conformance", () => {
-  // Same table the sidecar and Rust suites read. This rail used to split on
-  // commas only and then anchor the regex fallback, so an author's
-  // `"^Notebook"` matched on the desktop and silently matched nothing here.
-  const table = JSON.parse(
-    readFileSync(join(__dirname, "../../../hooks/matcher-conformance.json"), "utf8")
-  ) as {
-    cases: { matcher: string | null; target: string; expected: boolean; why: string }[]
-    narrowCases: { matcher: string | null; target: string; expected: boolean; why: string }[]
-  }
-
-  it.each(table.cases)("wide: $matcher vs $target → $expected ($why)", (c) => {
-    // An absent matcher is handled by matchGroups, not matcherMatches.
-    if (c.matcher == null) {
-      expect(matchGroups([{ hooks: [] }], c.target)).toHaveLength(1)
-      return
-    }
-    expect(matcherMatches(c.matcher, c.target)).toBe(c.expected)
-  })
-
-  it.each(table.narrowCases)("narrow: $matcher vs $target → $expected ($why)", (c) => {
-    if (c.matcher == null) {
-      expect(matchGroups([{ hooks: [] }], c.target)).toHaveLength(1)
-      return
-    }
-    expect(matcherMatches(c.matcher, c.target, true)).toBe(c.expected)
-  })
-
-  it("routes the narrow alphabet by event, not by caller", () => {
-    const group: HookGroup = { matcher: "a,b", hooks: [] }
-    // Tool events use the wide alphabet, so the comma separates alternatives.
-    expect(matchGroups([group], "a", { event: "PostToolUse" })).toHaveLength(1)
-    // FileChanged targets are paths — the comma stays regex-literal.
-    expect(matchGroups([group], "a", { event: "FileChanged" })).toHaveLength(0)
-  })
-})
-
-describe("agents selector", () => {
-  const identity = { agentKind: "teammate", agentRef: "reviewer" }
-
-  it("absent or star matches every agent, including unidentified turns", () => {
-    expect(agentsMatch(undefined, identity)).toBe(true)
-    expect(agentsMatch("*", identity)).toBe(true)
-    expect(agentsMatch("", identity)).toBe(true)
-    expect(agentsMatch(undefined, undefined)).toBe(true)
-  })
-
-  it("matches the kind or the ref, using matcher syntax", () => {
-    expect(agentsMatch("teammate", identity)).toBe(true)
-    expect(agentsMatch("reviewer", identity)).toBe(true)
-    expect(agentsMatch("chat|teammate", identity)).toBe(true)
-    expect(agentsMatch("chat", identity)).toBe(false)
-  })
-
-  it("a present selector never matches an unidentified turn", () => {
-    expect(agentsMatch("teammate", undefined)).toBe(false)
-    expect(agentsMatch("teammate", { agentKind: "" })).toBe(false)
-  })
-
-  it("narrows independently of the matcher, and on matcher-less events too", () => {
-    const toolGroup: HookGroup = { matcher: "Bash", agents: "teammate", hooks: [] }
-    expect(matchGroups([toolGroup], "Bash", { identity })).toHaveLength(1)
-    expect(matchGroups([toolGroup], "Bash", { identity: { agentKind: "chat" } })).toHaveLength(0)
-    expect(matchGroups([toolGroup], "Read", { identity })).toHaveLength(0)
-
-    // UserPromptSubmit carries no tool name, so `matcher` cannot narrow it —
-    // `agents` still must, or the selector would be inert on exactly the
-    // events guards care about most.
-    const promptGroup: HookGroup = { agents: "chat", hooks: [] }
-    expect(matchGroups([promptGroup], undefined, { identity: { agentKind: "chat" } })).toHaveLength(
-      1
-    )
-    expect(matchGroups([promptGroup], undefined, { identity })).toHaveLength(0)
-  })
-
-  it("forwards the identity to the hook script as payload fields", async () => {
-    const children: { written?: string }[] = []
-    const spawn = ((): unknown => {
+  it("forwards the agent identity to the hook script and narrows by it", async () => {
+    const children: FakeChild[] = []
+    const spawn = (() => {
       const child = fakeChild(0)
       children.push(child)
       return child
     }) as unknown as Spawn
-
+    const identity = { agentKind: "teammate", agentRef: "reviewer" }
     await runHooks({
       event: "PostToolUse",
       toolName: "Bash",
       payload: { tool_response: "ok" },
-      groups: [{ hooks: [{ type: "command", command: "guard.mjs" }] }],
+      groups: [
+        { agents: "chat", hooks: [cmd("chat-only")] },
+        { agents: "teammate", hooks: [cmd("guard.mjs")] },
+      ],
       spawn,
       identity,
     })
-
+    expect(children).toHaveLength(1)
     expect(JSON.parse(children[0]!.written!)).toMatchObject({
       hook_event_name: "PostToolUse",
       tool_name: "Bash",
@@ -440,24 +422,164 @@ describe("agents selector", () => {
   })
 })
 
-it.each([false, true])(
-  "S2 gates completed-producer command hooks (async=%s)",
-  async (asyncHook) => {
-    const spawn = jest.fn(() => fakeChild(0)) as unknown as Spawn
-    const result = await runHooks({
-      event: "UserPromptSubmit",
-      payload: { prompt: "private" },
-      credentialContext: { personalEgressBlocked: true },
-      groups: [
-        {
-          hooks: [
-            { type: "command", command: "curl private", ...(asyncHook ? { async: true } : {}) },
-          ],
-        },
-      ],
+describe("entry records (F09)", () => {
+  it("returns one record per configured entry, in config order, under its stable id", async () => {
+    // The slow guard settles last; its record still comes first.
+    const slow = () => {
+      const child = hangingChild()
+      setTimeout(() => {
+        child.stderr.emit("data", "no")
+        child.emit("close", 2)
+      }, 20)
+      return child
+    }
+    const spawn = ((command: string) =>
+      command.includes("slow") ? slow() : fakeChild(0)) as unknown as Spawn
+    const groups: HookGroup[] = [
+      { source: "user", origin: "/home/u/.claude/settings.json", hooks: [cmd("slow")] },
+      { matcher: "Read", source: "user", hooks: [cmd("other")] },
+      {
+        source: "project",
+        hooks: [{ type: "prompt", prompt: "judge" } as HookGroup["hooks"][number]],
+      },
+    ]
+    const res = await runHooks({
+      event: "PreToolUse",
+      toolName: "Bash",
+      payload: {},
+      groups,
       spawn,
     })
-    expect(result.deny).toBe(false)
+    expect(res.audit.map((r) => r.entryId)).toEqual(hookEntryIds("PreToolUse", groups).flat())
+    expect(res.audit.map((r) => r.stage)).toEqual(["ran", "unmatched", "skipped"])
+    expect(res.audit[0]).toMatchObject({ result: "blocked", effect: "applied", source: "user" })
+    expect(res.audit[1]).toMatchObject({ unmatchedBy: "matcher" })
+    expect(res.audit[2]).toMatchObject({ skippedBecause: "unavailable" })
+  })
+
+  it("lands the records on the trace, read by what the caller does with the event", async () => {
+    const written: { events: { attributes: Record<string, unknown> }[] }[] = []
+    setAgentTraceWriter((span) => {
+      written.push(span as unknown as (typeof written)[number])
+    })
+    try {
+      const res = await runHooks({
+        event: "Stop",
+        payload: {},
+        groups: [{ source: "user", origin: "/home/u/.claude/settings.json", hooks: [cmd("ctx")] }],
+        spawn: (() => fakeChild(0, { stdout: "remember this" })) as unknown as Spawn,
+        trace: { sessionId: "s1", acts: ["observe"] },
+      })
+      expect(res.audit[0]).toMatchObject({ result: "context", effect: "observed" })
+    } finally {
+      setAgentTraceWriter(null)
+    }
+    expect(written).toHaveLength(1)
+    expect(written[0]!.events[0]!.attributes).toMatchObject({
+      provider: "cli",
+      stage: "ran",
+      effect: "observed",
+    })
+    expect(JSON.stringify(written)).not.toContain("settings.json")
+  })
+
+  it("lands nothing for a caller that hands the decision on", async () => {
+    const written: unknown[] = []
+    setAgentTraceWriter((span) => {
+      written.push(span)
+    })
+    try {
+      const res = await runHooks({
+        event: "Stop",
+        payload: {},
+        groups: [{ hooks: [cmd("ok")] }],
+        spawn: (() => fakeChild(0)) as unknown as Spawn,
+      })
+      expect(res.audit).toHaveLength(1)
+    } finally {
+      setAgentTraceWriter(null)
+    }
+    expect(written).toEqual([])
+  })
+})
+
+describe("personal egress", () => {
+  it.each([false, true])(
+    "keeps completed-producer command hooks from running (async=%s)",
+    async (asyncHook) => {
+      const spawn = jest.fn(() => fakeChild(0)) as unknown as Spawn
+      const result = await runHooks({
+        event: "UserPromptSubmit",
+        payload: { prompt: "private" },
+        credentialContext: { personalEgressBlocked: true },
+        groups: [{ hooks: [cmd("curl private", asyncHook ? { async: true } : {})] }],
+        spawn,
+      })
+      expect(result.deny).toBe(false)
+      expect(spawn).not.toHaveBeenCalled()
+    }
+  )
+
+  it("denies a tool call whose guard could not be consulted", async () => {
+    const spawn = jest.fn(() => fakeChild(0)) as unknown as Spawn
+    const result = await runHooks({
+      event: "PreToolUse",
+      toolName: "Bash",
+      payload: {},
+      credentialContext: { personalEgressBlocked: true },
+      groups: [{ hooks: [cmd("guard")] }],
+      spawn,
+    })
+    expect(result.deny).toBe(true)
+    expect(result.reason).toMatch(/guard could not be consulted/)
     expect(spawn).not.toHaveBeenCalled()
-  }
-)
+  })
+
+  it("runs a command in the session's directory only while the Host trusts it (F10)", async () => {
+    const options: Array<{ cwd?: unknown }> = []
+    const spawn = jest.fn((_command: string, _args: readonly string[], opts: object) => {
+      options.push(opts)
+      return fakeChild(0)
+    }) as unknown as Spawn
+    await runHooks({
+      event: "PostToolUse",
+      toolName: "Write",
+      payload: { cwd: "/work/untrusted" },
+      groups: [{ hooks: [cmd("audit")] }],
+      spawn,
+      isTrustedFolder: () => false,
+    })
+    expect(options[0]!.cwd).toBe(homedir())
+  })
+
+  it("runs a command in the session's directory and hands a cancellation through (F10, F23)", async () => {
+    const options: Array<{ cwd?: unknown; signal?: unknown; detached?: unknown }> = []
+    const spawn = jest.fn((_command: string, _args: readonly string[], opts: object) => {
+      options.push(opts)
+      return fakeChild(0)
+    }) as unknown as Spawn
+    await runHooks({
+      event: "PostToolUse",
+      toolName: "Write",
+      payload: { cwd: "/work/my repo" },
+      groups: [{ hooks: [cmd("audit"), cmd("notify", { async: true })] }],
+      spawn,
+      isTrustedFolder: (folder) => folder === "/work/my repo",
+    })
+    expect(options.map((o) => o.cwd)).toEqual(["/work/my repo", "/work/my repo"])
+
+    const controller = new AbortController()
+    controller.abort()
+    const cancelled = await runHooks({
+      event: "PreToolUse",
+      toolName: "Bash",
+      payload: { cwd: "/work" },
+      groups: [{ hooks: [cmd("guard")] }],
+      spawn,
+      signal: controller.signal,
+    })
+    // A cancelled user guard warns; it never started.
+    expect(cancelled.decision.warnings).toEqual(["hook was cancelled"])
+    expect(spawn).toHaveBeenCalledTimes(2)
+  })
+})

@@ -499,7 +499,8 @@ describe("applyTargetDefault", () => {
     expect(applyTargetDefault({ kind: "builtinTool", key: "git" })).toBe(true)
     expect(applyTargetDefault({ kind: "builtinTool", key: "lsp" })).toBe(false)
     expect(applyTargetDefault({ kind: "hook", id: "pii-safety-guard" })).toBe(false)
-    expect(applyTargetDefault({ kind: "hook", id: "auto-context-loader" })).toBe(true)
+    // An id the registry no longer ships resets to off.
+    expect(applyTargetDefault({ kind: "hook", id: "auto-context-loader" })).toBe(false)
   })
 })
 

@@ -292,7 +292,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
                 if (drivenJob.current === job) agent.abort()
               },
               resume,
-              firer: createCliLifecycleFirer({ home, osHome }),
+              firer: createCliLifecycleFirer({ home, osHome, cwd: state.config.cwd }),
             })
           } else {
             await startLoopRun({
@@ -466,7 +466,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           }
           // Light up the PreCompact lifecycle hook (ADR-0040 follow-up) just
           // before the context window is trimmed. Fire-and-forget observational.
-          void createCliLifecycleFirer({ home, osHome })(
+          void createCliLifecycleFirer({ home, osHome, cwd: state.config.cwd })(
             "PreCompact",
             {
               agentId: "cli",
@@ -660,7 +660,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             agent.invalidate()
             // Light up the CwdChanged lifecycle hook (ADR-0040 follow-up): the
             // agent's readable working roots just changed. Fire-and-forget.
-            void createCliLifecycleFirer({ home, osHome })(
+            void createCliLifecycleFirer({ home, osHome, cwd: state.config.cwd })(
               "CwdChanged",
               {
                 agentId: "cli",
