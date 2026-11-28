@@ -16,6 +16,7 @@ import { test } from "node:test"
 
 import {
   assertAuthorBuildRoot,
+  assertNoHostPathDeclaration,
   assertStandaloneDeclaration,
   collectDeclarations,
   driftKey,
@@ -121,6 +122,83 @@ test("author build rejects internal externals and escaped host imports", () => {
       () => assertStandaloneDeclaration(`type Value = import("${specifier}").Value`),
       /flatten internal imports/
     )
+  }
+})
+
+// The shape that leaked into the SDK, the contract and this bundle (30103d3071):
+// rollup-dts keeps a module augmentation even when nothing else of its module survives.
+const LEAKED_AUGMENTATION = [
+  "interface RetrievalSearchSources { degraded: boolean }",
+  'declare module "@/lib/modules/manifest-types" {',
+  "    interface ContextSourcesMap {",
+  '        "retrieval.search": RetrievalSearchSources;',
+  "    }",
+  "}",
+  "declare module '@/lib/modules/ports' {",
+  "    interface PortCollectionMap {}",
+  "}",
+].join("\n")
+
+test("author declarations refuse host-module augmentations and name what leaked", () => {
+  assert.throws(
+    () => assertStandaloneDeclaration(LEAKED_AUGMENTATION),
+    (error) =>
+      /flatten internal imports/.test(error.message) &&
+      error.message.endsWith(": @/lib/modules/manifest-types, @/lib/modules/ports")
+  )
+  assert.throws(
+    () => assertStandaloneDeclaration('import Value = require("@cognia/agent-config-types")'),
+    /: @cognia\/agent-config-types$/
+  )
+  // A package augmenting a third-party module is ordinary declaration output.
+  assert.doesNotThrow(() =>
+    assertStandaloneDeclaration('declare module "react" {\n  interface CSSProperties {}\n}')
+  )
+})
+
+test("a specifier quoted in a comment is not a reference", () => {
+  const documented = [
+    "/**",
+    ' * Must never carry a `declare module "@/lib/modules/..."` block,',
+    ' * nor `import("@/types/plugin")`.',
+    " */",
+    '// declare module "@/lib/modules/ports"',
+    "export declare function merge(): void",
+  ].join("\n")
+  assert.doesNotThrow(() => assertStandaloneDeclaration(documented))
+  assert.doesNotThrow(() => assertNoHostPathDeclaration(documented, "index.d.ts"))
+})
+
+test("package declarations may name packages but never the host checkout", () => {
+  for (const ok of [
+    'import { ProviderName } from "@cognia/provider-types"',
+    'export * from "./provider.js"',
+    'declare module "react" {}',
+    'type Port = import("zod").ZodType',
+  ])
+    assert.doesNotThrow(() => assertNoHostPathDeclaration(ok, "types/provider-types/index.d.ts"))
+  assert.throws(
+    () => assertNoHostPathDeclaration(LEAKED_AUGMENTATION, "types/cognia-plugin-ui.d.ts"),
+    /^Error: Package declaration types\/cognia-plugin-ui\.d\.ts names host paths: @\/lib\/modules\/manifest-types, @\/lib\/modules\/ports$/
+  )
+  for (const specifier of [
+    "@/types/plugin",
+    "/private/repo/types",
+    "C:\\repo\\types",
+    "D:/repo/types",
+  ]) {
+    for (const site of [
+      `import { Value } from "${specifier}"`,
+      `export * from "${specifier}"`,
+      `type Value = import( "${specifier}" ).Value`,
+      `import Value = require("${specifier}")`,
+      `declare module "${specifier}" {}`,
+    ])
+      assert.throws(
+        () => assertNoHostPathDeclaration(site, "index.d.ts"),
+        /index\.d\.ts names host paths/,
+        site
+      )
   }
 })
 

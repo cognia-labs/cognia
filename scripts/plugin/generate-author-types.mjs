@@ -93,11 +93,43 @@ export function withDeclarationBuildRoot(build, root = repoRoot) {
   }
 }
 
-export function assertStandaloneDeclaration(content) {
+/**
+ * Every place a declaration file names another module: imports and re-exports
+ * (`from`), `import()` types, `import x = require()`, and module augmentations
+ * (`declare module "…"`). rollup-dts keeps an augmentation even when nothing
+ * else of the module that wrote it survives the bundle, which is how the host's
+ * `@/lib/modules/*` map augmentations reached the published declarations.
+ */
+const SPECIFIER_SITE = String.raw`\b(?:from|import|require|declare\s+module)\s*\(?\s*["']`
+/** A path into the host checkout: the `@/` alias, or an absolute path. */
+const HOST_PATH = String.raw`(?:@\/|\/|[A-Za-z]:[\\/])`
+
+/** The distinct specifiers starting with `prefix` that a declaration names, comments aside. */
+function namedSpecifiers(content, prefix) {
   const source = content.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "")
-  if (/\b(?:from|import)\s*\(?["'](?:@\/|@cognia\/|\/|[A-Za-z]:[\\/])/.test(source)) {
-    throw new Error("Author declarations must flatten internal imports and contain no host paths")
-  }
+  const pattern = new RegExp(`${SPECIFIER_SITE}(${prefix}[^"']*)["']`, "g")
+  return [...new Set(Array.from(source.matchAll(pattern), (match) => match[1]))]
+}
+
+/** A flattened author declaration names no internal package and no host path. */
+export function assertStandaloneDeclaration(content) {
+  const found = namedSpecifiers(content, String.raw`(?:@cognia\/|${HOST_PATH})`)
+  if (found.length)
+    throw new Error(
+      `Author declarations must flatten internal imports and contain no host paths: ${found.join(", ")}`
+    )
+}
+
+/**
+ * A package declaration may name other packages, but never the host checkout:
+ * a `@/…` specifier resolves only inside this repository, so the package's
+ * consumers fail to type-check, and an augmentation of a host module silently
+ * widens types the package never owned.
+ */
+export function assertNoHostPathDeclaration(content, file) {
+  const found = namedSpecifiers(content, HOST_PATH)
+  if (found.length)
+    throw new Error(`Package declaration ${file} names host paths: ${found.join(", ")}`)
 }
 
 function build() {
@@ -153,6 +185,9 @@ function assemble() {
       files[`${to}/${posixRelative(root, file)}`] = readFileSync(file, "utf8")
     }
   }
+
+  // The scaffold resolves every vendored file on its own, outside this checkout.
+  for (const [path, content] of Object.entries(files)) assertNoHostPathDeclaration(content, path)
 
   return {
     __generated: "by scripts/plugin/generate-author-types.mjs — do not edit",

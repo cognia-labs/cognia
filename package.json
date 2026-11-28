@@ -244,7 +244,7 @@
     "scripts:test:load": "node scripts/test/node.mjs scripts/load/*.test.ts scripts/load/lib/*.test.ts scripts/load/host-capacity/*.test.ts protocol/load/*.test.mjs",
     "scripts:test:i18n": "node --test scripts/i18n/*.test.mjs",
     "scripts:test:mobile": "node --test mobile/scripts/*.test.mjs scripts/build/mobile-config.test.mjs scripts/build/prepare-mobile.test.mjs scripts/build/stage-plugin-artifacts.test.mjs scripts/build/build-support-docs.test.mjs scripts/build/build-workflow-app-embed.test.mjs scripts/build/esbuild-input-cache.test.mjs",
-    "scripts:test:plugin": "node --test scripts/plugin/*.test.mjs scripts/scaffold/*.test.mjs",
+    "scripts:test:plugin": "node --test scripts/plugin/*.test.mjs scripts/scaffold/*.test.mjs packages/plugin-contract/scripts/build-package.test.mjs",
     "scripts:test:sync": "node --test scripts/sync/*.test.mjs",
     "pet:compat:test": "node --test scripts/sync/generate-live2d-fixtures.test.mjs scripts/dev/fetch-live2d-corpus.test.mjs",
     "pet:corpus:fetch": "node scripts/dev/fetch-live2d-corpus.mjs",

@@ -1,16 +1,30 @@
 #!/usr/bin/env node
 
 import { execFileSync } from "node:child_process"
-import { existsSync, globSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { createRequire } from "node:module"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { build } from "tsup"
 import runtimeConfig from "../tsup.config.ts"
+import { assertNoHostPathDeclaration } from "../../../scripts/plugin/generate-author-types.mjs"
 
 const packageRoot = fileURLToPath(new URL("../", import.meta.url))
 const repoRoot = resolve(packageRoot, "../..")
 const require = createRequire(import.meta.url)
+
+/**
+ * Every bundled declaration, chunks included, names packages only. A host
+ * augmentation is invisible to the build (nothing imports it by name) and
+ * surfaces only when a consumer's types change under it, so it is refused here.
+ */
+export function assertHostFreeDeclarations(root = packageRoot) {
+  const files = globSync("dist/**/*.d.{ts,cts}", { cwd: root }).sort()
+  if (files.length === 0) throw new Error("No bundled contract declarations to check")
+  for (const file of files)
+    assertNoHostPathDeclaration(readFileSync(join(root, file), "utf8"), file.replaceAll("\\", "/"))
+  return files.length
+}
 
 export async function buildPackage() {
   await build({ ...runtimeConfig, config: false })
@@ -78,6 +92,7 @@ export async function buildPackage() {
           throw new Error(`Missing bundled contract declaration: ${name}.${extension}`)
       }
     }
+    assertHostFreeDeclarations()
   } finally {
     rmSync(staging, { recursive: true, force: true })
   }
