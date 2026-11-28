@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { render, screen } from "@testing-library/react"
+import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import type { ChatSession } from "@cognia/agent-config-types"
@@ -58,6 +58,20 @@ jest.mock("@/components/share/revoke-share-links-option", () => ({
   useRevokeShareLinksAfterDelete: () => (ids: readonly string[]) => revokeLinks(ids),
 }))
 
+const installedApps: { current: { installId: string; displayName: string }[] } = { current: [] }
+const uninstallApps = jest.fn(async (_installs: unknown[]) => undefined)
+const appQueries: unknown[] = []
+jest.mock("@/components/artifacts/installed-apps-deletion", () => ({
+  // The notice's own rendering and port use are pinned in its suite.
+  InstalledAppsDeletionNotice: ({ installs }: { installs: { displayName: string }[] }) =>
+    installs.length ? <p>{`uninstalls ${installs.map((i) => i.displayName).join(", ")}`}</p> : null,
+  useInstalledAppsAffected: (query: unknown) => {
+    appQueries.push(query)
+    return query ? installedApps.current : []
+  },
+  useUninstallAppsBeforeDeletion: () => uninstallApps,
+}))
+
 import { ConversationDeleteConfirm } from "./conversation-delete-confirm"
 
 const session: ChatSession = {
@@ -72,6 +86,9 @@ beforeEach(() => {
   branchesRef.current = 0
   listSessionBranches.mockClear()
   revokeLinks.mockClear()
+  installedApps.current = []
+  uninstallApps.mockClear()
+  appQueries.length = 0
 })
 
 describe("<ConversationDeleteConfirm />", () => {
@@ -107,6 +124,26 @@ describe("<ConversationDeleteConfirm />", () => {
     )
     await user.click(await screen.findByTestId("conversation-delete-confirm-action"))
     expect(onConfirm).toHaveBeenCalledWith(session)
+  })
+
+  it("names the Artifact Apps the delete uninstalls, and uninstalls them first (ADR-0261)", async () => {
+    const user = userEvent.setup()
+    installedApps.current = [{ installId: "i1", displayName: "Todo app" }]
+    let release!: () => void
+    uninstallApps.mockImplementationOnce(
+      () => new Promise((resolve) => (release = () => resolve(undefined)))
+    )
+    const onConfirm = jest.fn()
+    render(
+      <ConversationDeleteConfirm session={session} onCancel={jest.fn()} onConfirm={onConfirm} />
+    )
+    expect(appQueries).toContainEqual({ sessionIds: ["s1"] })
+    expect(await screen.findByText("uninstalls Todo app")).toBeInTheDocument()
+    await user.click(screen.getByTestId("conversation-delete-confirm-action"))
+    expect(uninstallApps).toHaveBeenCalledWith(installedApps.current)
+    expect(onConfirm).not.toHaveBeenCalled()
+    release()
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledWith(session))
   })
 
   it("backs out on cancel", async () => {

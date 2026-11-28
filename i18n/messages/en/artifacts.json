@@ -166,7 +166,9 @@
     "widenSelectionHint": "Include one more turn on each side",
     "reDiffAlreadyApplied": "The current text already includes this proposal.",
     "reDiffConflicted": "Every change in this proposal overlaps your edits. Discard it, or ask for a new revision.",
-    "reDiffPartial": "{count, plural, one {# change overlapped your edits and was left out.} other {# changes overlapped your edits and were left out.}}"
+    "reDiffPartial": "{count, plural, one {# change overlapped your edits and was left out.} other {# changes overlapped your edits and were left out.}}",
+    "applyAndPublish": "Apply and publish to the app",
+    "publishedToApp": "Applied and published. The app runs the new version next time it opens."
   },
   "runnable": "Runnable",
   "runtimeStates": {
@@ -369,5 +371,11 @@
     "discard": "Discard my changes"
   },
   "canvasInOtherWorkspace": "This artifact's Canvas document belongs to another workspace, so it can't open here.",
-  "canvasCopyHere": "Create a copy here"
+  "canvasCopyHere": "Create a copy here",
+  "installedApps": {
+    "title": "{count, plural, one {This also uninstalls an Artifact App} other {This also uninstalls # Artifact Apps}}",
+    "body": "{count, plural, one {The app's entry and its saved data are removed.} other {The apps' entries and their saved data are removed.}}",
+    "inline": "{count, plural, one {Deleting the data also uninstalls the Artifact App {names} and its saved data.} other {Deleting the data also uninstalls # Artifact Apps ({names}) and their saved data.}}",
+    "uninstallFailed": "{count, plural, one {Couldn't uninstall {names}, so it and its artifact were kept. Try again in Settings → Artifact Apps.} other {Couldn't uninstall # apps ({names}), so they and their artifacts were kept. Try again in Settings → Artifact Apps.}}"
+  }
 }

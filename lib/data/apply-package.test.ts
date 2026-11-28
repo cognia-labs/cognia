@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 // Verifies that applyBackupPackage applies the v3 payload to the local Dexie
 // database under each merge strategy, respects built-ins, and handles the
-// non-`id`-keyed tables (trustedWorkspaces / sessionState / ttsProviderKeys).
+// non-`id`-keyed tables (workspaceApprovals / sessionState / ttsProviderKeys).
 
 import "fake-indexeddb/auto"
 import { applyBackupPackage } from "./apply-package"
@@ -566,22 +566,30 @@ describe("settings merge", () => {
 })
 
 describe("non-id-keyed tables", () => {
-  it("trustedWorkspaces — keyed by path, skip respects local, overwrite replaces", async () => {
+  it("workspaceApprovals — keyed by path, skip respects local, overwrite replaces", async () => {
     const db = getDb()
-    await db.trustedWorkspaces.put({ path: "/x", trustedAt: 1, note: "old" })
+    await db.workspaceApprovals.put({
+      path: "/x",
+      approvedConfigAt: 1,
+      approvedConfigDigest: "old",
+    })
     const skipSummary = await applyBackupPackage(
-      pkg({ trustedWorkspaces: [{ path: "/x", trustedAt: 2, note: "new" }] }),
+      pkg({
+        workspaceApprovals: [{ path: "/x", approvedConfigAt: 2, approvedConfigDigest: "new" }],
+      }),
       { mergeStrategy: "skip", includeSessions: false, includeApiKey: false }
     )
-    expect(skipSummary.skipped.trustedWorkspaces).toBe(1)
-    expect((await db.trustedWorkspaces.get("/x"))?.note).toBe("old")
+    expect(skipSummary.skipped.workspaceApprovals).toBe(1)
+    expect((await db.workspaceApprovals.get("/x"))?.approvedConfigDigest).toBe("old")
 
     const overSummary = await applyBackupPackage(
-      pkg({ trustedWorkspaces: [{ path: "/x", trustedAt: 2, note: "new" }] }),
+      pkg({
+        workspaceApprovals: [{ path: "/x", approvedConfigAt: 2, approvedConfigDigest: "new" }],
+      }),
       { mergeStrategy: "overwrite", includeSessions: false, includeApiKey: false }
     )
-    expect(overSummary.overwritten.trustedWorkspaces).toBe(1)
-    expect((await db.trustedWorkspaces.get("/x"))?.note).toBe("new")
+    expect(overSummary.overwritten.workspaceApprovals).toBe(1)
+    expect((await db.workspaceApprovals.get("/x"))?.approvedConfigDigest).toBe("new")
   })
 
   it("ttsProviderKeys — keyed by id, fresh path counts as added", async () => {
@@ -2293,3 +2301,134 @@ it.each([undefined, { note: "legacy" }])(
     expect((await db.messages.get("new-backup-version"))?.metadata?.personalMarkVersion).toBe(1)
   }
 )
+
+describe("Artifact Apps (ADR-0261)", () => {
+  const publication = {
+    publicationId: "pub1",
+    artifactId: "a1",
+    sourceVersion: 1,
+    kind: "html" as const,
+    title: "Todos",
+    content: "<p>v1</p>",
+    digest: "d",
+    hostBuild: "dev",
+    createdAt: 1,
+  }
+  const install = {
+    installId: "i1",
+    artifactId: "a1",
+    sessionId: "s1",
+    publicationId: "pub1",
+    state: "installed" as const,
+    operationGeneration: 1,
+    displayName: "Todos",
+    icon: { kind: "tile" as const, glyph: "T", background: "#336699" },
+    createdAt: 1,
+    updatedAt: 1,
+  }
+
+  it("backs up publications, data and snapshots, never the Install, and restores them", async () => {
+    const db = getDb()
+    await db.artifactPublications.put(publication)
+    await db.artifactAppInstalls.put(install)
+    await db.artifactAppData.put({ artifactId: "a1", key: "todos", value: ["a"], updatedAt: 1 })
+    await db.artifactAppDataSnapshots.put({
+      artifactId: "a1",
+      publicationId: "pub1",
+      entries: [],
+      takenAt: 1,
+    })
+    const backup = await buildBackupPackage({ includeSessions: false, includeApiKey: false })
+    expect(backup.payload.artifactPublications).toEqual([publication])
+    expect(backup.payload.artifactAppData).toHaveLength(1)
+    expect(backup.payload.artifactAppDataSnapshots).toHaveLength(1)
+    expect(backup.payload).not.toHaveProperty("artifactAppInstalls")
+
+    await Promise.all([
+      db.artifactPublications.clear(),
+      db.artifactAppInstalls.clear(),
+      db.artifactAppData.clear(),
+      db.artifactAppDataSnapshots.clear(),
+    ])
+    const summary = await applyBackupPackage(backup, {
+      mergeStrategy: "skip",
+      includeSessions: false,
+      includeApiKey: false,
+    })
+    expect(await db.artifactPublications.get("pub1")).toEqual(publication)
+    expect(await db.artifactAppData.toArray()).toEqual([
+      { artifactId: "a1", key: "todos", value: ["a"], updatedAt: 1 },
+    ])
+    expect(await db.artifactAppDataSnapshots.count()).toBe(1)
+    expect(await db.artifactAppInstalls.count()).toBe(0)
+    expect(summary.added).toMatchObject({
+      artifactPublications: 1,
+      artifactAppData: 1,
+      artifactAppDataSnapshots: 1,
+    })
+  })
+
+  const incoming = (): BackupPayloadV3 => ({
+    artifactAppData: [
+      { artifactId: "a1", key: "todos", value: { items: ["remote"] }, updatedAt: 2 },
+      { artifactId: "a1", key: "theme", value: "dark", updatedAt: 2 },
+    ],
+    artifactAppDataSnapshots: [
+      { artifactId: "a1", publicationId: "pub2", entries: [], takenAt: 2 },
+    ],
+  })
+
+  async function localData() {
+    const db = getDb()
+    await db.artifactAppData.bulkPut([
+      { artifactId: "a1", key: "todos", value: ["local"], updatedAt: 1 },
+      { artifactId: "a1", key: "extra", value: 1, updatedAt: 1 },
+    ])
+    await db.artifactAppDataSnapshots.put({
+      artifactId: "a1",
+      publicationId: "pub1",
+      entries: [],
+      takenAt: 1,
+    })
+  }
+
+  it.each(["skip", "duplicate"] as const)(
+    "'%s' keeps an app's local data set whole, never mixing keys",
+    async (mergeStrategy) => {
+      await localData()
+      const summary = await applyBackupPackage(pkg(incoming()), {
+        mergeStrategy,
+        includeSessions: false,
+        includeApiKey: false,
+      })
+      const db = getDb()
+      expect((await db.artifactAppData.toArray()).map((row) => row.key).sort()).toEqual([
+        "extra",
+        "todos",
+      ])
+      expect((await db.artifactAppData.get(["a1", "todos"]))?.value).toEqual(["local"])
+      expect((await db.artifactAppDataSnapshots.toArray()).map((s) => s.publicationId)).toEqual([
+        "pub1",
+      ])
+      expect(summary.skipped).toMatchObject({ artifactAppData: 2, artifactAppDataSnapshots: 1 })
+    }
+  )
+
+  it("'overwrite' replaces an app's data set and its snapshots wholesale", async () => {
+    await localData()
+    const summary = await applyBackupPackage(pkg(incoming()), {
+      mergeStrategy: "overwrite",
+      includeSessions: false,
+      includeApiKey: false,
+    })
+    const db = getDb()
+    expect((await db.artifactAppData.toArray()).map((row) => row.key).sort()).toEqual([
+      "theme",
+      "todos",
+    ])
+    expect((await db.artifactAppDataSnapshots.toArray()).map((s) => s.publicationId)).toEqual([
+      "pub2",
+    ])
+    expect(summary.overwritten).toMatchObject({ artifactAppData: 2, artifactAppDataSnapshots: 1 })
+  })
+})

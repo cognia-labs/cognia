@@ -61,6 +61,10 @@ jest.mock("next/dynamic", () => ({
   },
 }))
 
+// No Artifact App provider unless a test installs one.
+const portRef: { current: unknown } = { current: null }
+jest.mock("@/hooks/modules/use-port", () => ({ usePort: () => portRef.current }))
+
 import { toast } from "sonner"
 import { ArtifactReviewView } from "./artifact-review-view"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
@@ -173,6 +177,42 @@ describe("ArtifactReviewView", () => {
     // Proposal cleared; only the accepted hunk applied.
     expect(useArtifactStore.getState().pendingReviews[a.id]).toBeUndefined()
     expect(useArtifactStore.getState().artifacts[a.id].content).toBe("A\nb\nc\nd")
+  })
+
+  describe("an artifact installed as an Artifact App (ADR-0261)", () => {
+    afterEach(() => {
+      portRef.current = null
+    })
+    const fakePort = (canPublish: boolean) => ({
+      subscribe: () => () => undefined,
+      canPublish: jest.fn(() => canPublish),
+      publishReviewed: jest.fn(async () => "published" as const),
+    })
+
+    it("offers no combined action when the app cannot take a publication", () => {
+      const a = seedArtifact()
+      act(() => useArtifactStore.getState().proposeArtifactUpdate(a.id, "A\nb\nc\nd"))
+      portRef.current = fakePort(false)
+      render(<ArtifactReviewView artifact={a} panelMode="desktop" />)
+      expect(screen.queryByTestId("artifact-review-apply-and-publish")).toBeNull()
+    })
+
+    it("applies, then publishes the reviewed change from the version it was based on", async () => {
+      const a = seedArtifact()
+      act(() => useArtifactStore.getState().proposeArtifactUpdate(a.id, "A\nb\nc\nd"))
+      const port = fakePort(true)
+      portRef.current = port
+      render(<ArtifactReviewView artifact={a} panelMode="desktop" />)
+      fireEvent.click(screen.getAllByText("accept")[0])
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("artifact-review-apply-and-publish"))
+      })
+      expect(useArtifactStore.getState().artifacts[a.id].content).toBe("A\nb\nc\nd")
+      const applied = useArtifactStore.getState().artifacts[a.id].version
+      expect(port.publishReviewed).toHaveBeenCalledWith(a.id, a.version, applied)
+      expect(applied).toBeGreaterThan(a.version)
+      expect(toast.success).toHaveBeenCalledWith("publishedToApp")
+    })
   })
 
   it("'reject all' clears the proposal without changing content", () => {

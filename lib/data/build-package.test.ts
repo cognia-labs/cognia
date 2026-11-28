@@ -302,7 +302,7 @@ async function seedAll() {
     createdAt: 1,
   })
   await db.sessionState.put({ sessionId: "embedded", lastReadAt: 1, unreadCount: 0 })
-  await db.trustedWorkspaces.put({ path: "/some/dir", trustedAt: 5 })
+  await db.workspaceApprovals.put({ path: "/some/dir", approvedConfigAt: 5 })
   await db.tts_provider_keys.put({ id: "tts.providerKey.openai", value: "sk-xxx" })
 }
 
@@ -407,7 +407,7 @@ describe("buildBackupPackage", () => {
     expect(pkg.payload.sessions?.map((s) => s.id)).toEqual(["sess-1"])
     expect(pkg.payload.messages?.map((m) => m.id)).toEqual(["msg-1"])
     expect(pkg.payload.sessionState?.map((s) => s.sessionId)).toEqual(["sess-1"])
-    expect(pkg.payload.trustedWorkspaces?.map((w) => w.path)).toEqual(["/some/dir"])
+    expect(pkg.payload.workspaceApprovals?.map((w) => w.path)).toEqual(["/some/dir"])
     expect(pkg.payload.mcpServers?.[0].config).toEqual({
       command: "tool",
       env: { API_KEY: { secretRef: "mcp/m-1/env/API_KEY" }, COLOR: "blue" },

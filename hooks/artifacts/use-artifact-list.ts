@@ -125,17 +125,32 @@ export function useArtifactList({
     }
   }, [selectedIds])
 
-  const confirmDelete = useCallback(() => {
-    if (!pendingDelete) return
-    if (Array.isArray(pendingDelete)) {
-      deleteArtifacts(pendingDelete)
-      setSelectedIds(new Set())
-      setBatchMode(false)
-    } else {
-      deleteArtifact(pendingDelete)
-    }
-    setPendingDelete(null)
-  }, [pendingDelete, deleteArtifact, deleteArtifacts])
+  /**
+   * Delete what is pending. `beforeDelete` runs first with the ids, and the
+   * delete waits for it: the confirm uninstalls the Artifact Apps the delete
+   * would remove (ADR-0261 §7), or the store would keep their sources.
+   */
+  const confirmDelete = useCallback(
+    (beforeDelete?: (artifactIds: string[]) => Promise<void>) => {
+      if (!pendingDelete) return
+      const target = pendingDelete
+      const run = () => {
+        if (Array.isArray(target)) deleteArtifacts(target)
+        else deleteArtifact(target)
+      }
+      if (Array.isArray(target)) {
+        setSelectedIds(new Set())
+        setBatchMode(false)
+      }
+      setPendingDelete(null)
+      if (beforeDelete) {
+        void beforeDelete(Array.isArray(target) ? target : [target]).then(run, run)
+      } else {
+        run()
+      }
+    },
+    [pendingDelete, deleteArtifact, deleteArtifacts]
+  )
 
   const toggleBatchMode = useCallback(() => {
     setBatchMode((prev) => !prev)

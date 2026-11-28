@@ -241,11 +241,27 @@ export const DOMAIN_TRANSFERS: DomainSpec[] = [
   }),
   makeSpec("artifacts", "artifacts", async () => {
     const db = getDb()
-    const [artifacts, artifactVersions] = await Promise.all([
+    const [
+      artifacts,
+      artifactVersions,
+      artifactPublications,
+      artifactAppData,
+      artifactAppDataSnapshots,
+    ] = await Promise.all([
       db.artifacts.toArray(),
       db.artifactVersions.toArray(),
+      db.artifactPublications.toArray(),
+      db.artifactAppData.toArray(),
+      db.artifactAppDataSnapshots.toArray(),
     ])
-    return { artifacts, artifactVersions }
+    // An installed app's publications and data go with its source.
+    return {
+      artifacts,
+      artifactVersions,
+      artifactPublications,
+      artifactAppData,
+      artifactAppDataSnapshots,
+    }
   }),
   makeSpec("canvas", "canvas", async () => {
     const db = getDb()

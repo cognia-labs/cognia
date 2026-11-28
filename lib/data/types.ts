@@ -23,7 +23,7 @@ import type {
   SystemPromptPreset,
   Team,
 } from "@cognia/agent-config-types"
-import type { TrustedWorkspace } from "@/lib/db/trusted-workspaces"
+import type { WorkspaceApproval } from "@cognia/plugin-contract/lib/db/workspace-approvals"
 import type { SessionStateRow, TtsProviderKeyRow } from "@/lib/db/schema"
 import type {
   CanvasDocumentRow,
@@ -32,6 +32,8 @@ import type {
   CanvasSessionRow,
 } from "@/lib/db/canvas-types"
 import type { ArtifactRow, ArtifactVersionRow } from "@/lib/db/artifact-types"
+import type { ArtifactPublication } from "@/types/artifact/publication"
+import type { ArtifactAppDataRow, ArtifactAppDataSnapshot } from "@/types/artifact-app/install"
 import type { A2UIAppRow, A2UITemplateRow, A2UIEventHistoryRow } from "@/lib/db/a2ui-types"
 import type { TwinChunk, TwinDraft, TwinJob, TwinProfile, TwinSource } from "@/types/twin"
 import type { Memory } from "@/types/memory/memory"
@@ -121,13 +123,20 @@ export interface BackupPayloadV3 extends AuthoredContentPayload {
   sessionAssetSourceChunks?: SessionAssetSourceChunk[]
   messageMedia?: MessageMediaBackupRow[]
   messageMediaChunks?: SessionAssetSourceChunk[]
-  trustedWorkspaces?: TrustedWorkspace[]
+  workspaceApprovals?: WorkspaceApproval[]
   ttsProviderKeys?: TtsProviderKeyRow[]
   /** Artifact tables (schema v206). Before v206 these travelled inside the
    * `cognia-artifacts` localStorage snapshot; an older package still carries
    * them there and is still importable. */
   artifacts?: ArtifactRow[]
   artifactVersions?: ArtifactVersionRow[]
+  /** Artifact Apps (schema v265, ADR-0261): the publications an app runs, its
+   * saved data and the data as it was before each publication first wrote.
+   * The Install itself is device-local (its OS entry is on this machine) and
+   * never travels; after a restore the app can be installed again. */
+  artifactPublications?: ArtifactPublication[]
+  artifactAppData?: ArtifactAppDataRow[]
+  artifactAppDataSnapshots?: ArtifactAppDataSnapshot[]
   /** Canvas tables — added in cognia-next when the Canvas guild lands. */
   canvasDocuments?: CanvasDocumentRow[]
   canvasVersions?: CanvasVersionRow[]

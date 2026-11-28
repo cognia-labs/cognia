@@ -23,6 +23,10 @@
  * it in the same step (ADR-0222 §10). The revocation starts with the confirm
  * itself, whatever the delete's outcome: it is what the reader asked for, and
  * the safe direction if the delete is then refused.
+ *
+ * An artifact of the conversation that is installed as an Artifact App would
+ * be kept by the delete; the confirm names those apps, and confirming
+ * uninstalls them before the delete runs (ADR-0261 §7).
  */
 
 import { useState } from "react"
@@ -42,6 +46,11 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import {
+  InstalledAppsDeletionNotice,
+  useInstalledAppsAffected,
+  useUninstallAppsBeforeDeletion,
+} from "@/components/artifacts/installed-apps-deletion"
 import { useClientLiveQuery } from "@/hooks/data"
 import { sessionDisplayTitle } from "@/lib/chat/placeholder-title"
 import { listSessionBranches } from "@/lib/db/sessions"
@@ -68,6 +77,8 @@ export function ConversationDeleteConfirm({
   )
   const revokeChecked =
     session !== null && revokeChoice?.sessionId === session.id && revokeChoice.checked
+  const installedApps = useInstalledAppsAffected(session ? { sessionIds: [session.id] } : null)
+  const uninstallApps = useUninstallAppsBeforeDeletion()
   const title = session
     ? sessionDisplayTitle(session.title, {
         untitled: t("untitled"),
@@ -98,6 +109,7 @@ export function ConversationDeleteConfirm({
             {session ? <BranchNote sessionId={session.id} /> : null}
           </AlertDialogDescription>
         </AlertDialogHeader>
+        <InstalledAppsDeletionNotice installs={installedApps} />
         {session ? (
           <RevokeShareLinksOption
             sessionIds={[session.id]}
@@ -117,7 +129,12 @@ export function ConversationDeleteConfirm({
               if (!session) return
               if (revokeChecked) revokeLinks([session.id])
               setRevokeChoice(null)
-              onConfirm(session)
+              if (installedApps.length === 0) {
+                onConfirm(session)
+                return
+              }
+              const installs = installedApps
+              void uninstallApps(installs).then(() => onConfirm(session))
             }}
           >
             {t("deleteConfirmAction")}

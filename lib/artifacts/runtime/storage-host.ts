@@ -45,12 +45,17 @@ export interface AttachArtifactStorageOptions {
   channel?: MessageChannel
 }
 
+/** Where the init message goes: the frame's window, or a test's stand-in. */
+export interface ArtifactStorageTarget {
+  postMessage(message: unknown, targetOrigin: string, transfer: Transferable[]): void
+}
+
 /**
  * Hand `target` its storage. Call after the frame's shell reported ready and
  * before any artifact code is pushed, so the code finds storage installed.
  */
 export function attachArtifactStorage(
-  target: Pick<Window, "postMessage">,
+  target: ArtifactStorageTarget,
   entries: readonly StorageEntry[],
   backend: ArtifactStorageBackend,
   options: AttachArtifactStorageOptions = {}

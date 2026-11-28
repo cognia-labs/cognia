@@ -36,6 +36,82 @@ import {
 } from "./schema"
 import type { OutboundJobRow } from "./connector-types"
 
+it("v265 adds the Artifact App tables (ADR-0261)", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(265)
+  const name = "cognia-artifact-apps-v265-upgrade"
+  const previous = new Dexie(name)
+  const {
+    artifactPublications: _p,
+    artifactAppInstalls: _i,
+    artifactAppData: _d,
+    artifactAppDataSnapshots: _s,
+    ...before
+  } = CURRENT_SCHEMA
+  previous.version(264).stores(before)
+  await previous.open()
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(current.verno).toBe(CURRENT_SCHEMA_VERSION)
+    await current.artifactAppInstalls.put({
+      installId: "i1",
+      artifactId: "a1",
+      sessionId: "s1",
+      publicationId: "p1",
+      state: "installed",
+      operationGeneration: 1,
+      displayName: "Todos",
+      icon: { kind: "tile", glyph: "T", background: "#336699" },
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    // One Install per Artifact: the artifactId index is unique.
+    await expect(
+      current.artifactAppInstalls.add({
+        ...(await current.artifactAppInstalls.get("i1"))!,
+        installId: "i2",
+      })
+    ).rejects.toThrow()
+    await current.artifactAppData.put({ artifactId: "a1", key: "todos", value: [1], updatedAt: 1 })
+    expect(await current.artifactAppData.get(["a1", "todos"])).toMatchObject({ value: [1] })
+    expect(current.artifactPublications.schema.indexes.map((index) => index.name)).toContain(
+      "[artifactId+createdAt]"
+    )
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})
+
+it("v265 drops the trust ledger for the Host's trust file and keeps approvals in their own table", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(265)
+  const name = "cognia-trust-ledger-drop-v265-upgrade"
+  const previous = new Dexie(name)
+  const { workspaceApprovals: _added, ...before } = CURRENT_SCHEMA
+  previous.version(264).stores({ ...before, trustedWorkspaces: "path, trustedAt" })
+  await previous.open()
+  await previous.table("trustedWorkspaces").put({ path: "/repo", trustedAt: 1 })
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(current.verno).toBe(CURRENT_SCHEMA_VERSION)
+    const stores = current.tables.map((table) => table.name)
+    expect(stores).not.toContain("trustedWorkspaces")
+    expect(stores).toContain("workspaceApprovals")
+    // No backfill: trust is the Host's, and approvals start empty.
+    expect(await current.workspaceApprovals.count()).toBe(0)
+    await current.workspaceApprovals.put({ path: "/repo", approvedConfigDigest: "d" })
+    expect(await current.workspaceApprovals.get("/repo")).toMatchObject({
+      approvedConfigDigest: "d",
+    })
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})
+
 it("v264 drops the chunk-version indexes that no search reads any more, keeping the chunks", async () => {
   expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(264)
   const name = "cognia-chunk-version-index-drop-v264-upgrade"
@@ -1386,7 +1462,7 @@ describe("getDb", () => {
     expect(db.skills).toBeDefined()
     expect(db.skillResources).toBeDefined()
     expect(db.teams).toBeDefined()
-    expect(db.trustedWorkspaces).toBeDefined()
+    expect(db.workspaceApprovals).toBeDefined()
     expect(db.backupHistory).toBeDefined()
     expect(db.notifications).toBeDefined()
     expect(db.siteProjects).toBeDefined()

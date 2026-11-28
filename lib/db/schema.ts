@@ -63,7 +63,7 @@ import type {
   KnowledgeBaseSource,
 } from "@/types/knowledge-base"
 import type { HostDispatchJobRow } from "@/types/placement/host-dispatch"
-import type { TrustedWorkspace } from "./trusted-workspaces"
+import type { WorkspaceApproval } from "@cognia/plugin-contract/lib/db/workspace-approvals"
 import type {
   DeploymentProfile,
   ProviderProfile,
@@ -95,6 +95,12 @@ import type {
   CanvasSessionRow,
 } from "./canvas-types"
 import type { ArtifactRow, ArtifactVersionRow } from "./artifact-types"
+import type { ArtifactPublication } from "@/types/artifact/publication"
+import type {
+  ArtifactAppDataRow,
+  ArtifactAppDataSnapshot,
+  ArtifactAppInstall,
+} from "@/types/artifact-app/install"
 import type { A2UIAppRow, A2UISurfaceRow, A2UITemplateRow, A2UIEventHistoryRow } from "./a2ui-types"
 import { dispatchDbUpgradeBlocked } from "./upgrade-blocked-signal"
 import { createDiagnostic } from "@cognia/diagnostics"
@@ -423,7 +429,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 264
+export const CURRENT_SCHEMA_VERSION = 266
 
 /**
  * The immutable cumulative v240 schema baseline.
@@ -1134,6 +1140,20 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   wikiBuildJobs: null,
   wikiArticlesStaging: null,
   wikiSectionsStaging: null,
+  // v265 (ADR-0040, 2026-11-24 amendment, D07) drops `trustedWorkspaces`:
+  // folder trust lives in the Host's trust file, read by every runner. The
+  // approvals that row also carried get their own table, keyed by root.
+  trustedWorkspaces: null,
+  workspaceApprovals: "&path",
+  // v265 (ADR-0261) — Artifact Apps. Publications belong to the `artifact`
+  // module, one row per user-confirmed snapshot of a source. Installs, app
+  // data and pre-publication snapshots belong to `artifact-app`; data and
+  // snapshots are keyed by the Artifact, not the Install, so a restored
+  // backup reconnects to a fresh Install. One Install per Artifact.
+  artifactPublications: "&publicationId, artifactId, [artifactId+createdAt]",
+  artifactAppInstalls: "&installId, &artifactId, state",
+  artifactAppData: "&[artifactId+key], artifactId",
+  artifactAppDataSnapshots: "&[artifactId+publicationId], artifactId",
 }
 
 let databaseConnectionSequence = 0
@@ -1184,7 +1204,7 @@ export class CogniaDB extends Dexie {
   skills!: Table<Skill, string>
   skillResources!: Table<SkillResource, string>
   teams!: Table<Team, string>
-  trustedWorkspaces!: Table<TrustedWorkspace, string>
+  workspaceApprovals!: Table<WorkspaceApproval, string>
   backupHistory!: Table<BackupHistoryRow, string>
   // v114 — unified semantic execution journal and IM presentation state.
   managedDesktopDeletionOutbox!: Table<
@@ -1797,6 +1817,12 @@ export class CogniaDB extends Dexie {
   // Zustand store is the in-memory view. See `lib/db/artifacts.ts`.
   artifacts!: Table<ArtifactRow, string>
   artifactVersions!: Table<ArtifactVersionRow, string>
+  // v265 — Artifact Apps (ADR-0261): see `lib/artifacts/publications.ts` and
+  // `lib/artifact-app/`.
+  artifactPublications!: Table<ArtifactPublication, string>
+  artifactAppInstalls!: Table<ArtifactAppInstall, string>
+  artifactAppData!: Table<ArtifactAppDataRow, [string, string]>
+  artifactAppDataSnapshots!: Table<ArtifactAppDataSnapshot, [string, string]>
   // v205 — backlink index (which turns cited which record) + its watermark.
   // Rebuildable derived data; see `lib/db/mention-links.ts`.
   mentionLinks!: Table<import("./mention-links").MentionLinkRow, string>

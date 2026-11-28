@@ -45,6 +45,11 @@ import { useArtifactList } from "@/hooks/artifacts/use-artifact-list"
 import { useStreamingArtifact } from "@/hooks/artifacts/use-streaming-artifact"
 import type { StreamingArtifact } from "@/lib/ai/generation/artifact-detector"
 import { getArtifactTypeIcon } from "./artifact-icons"
+import {
+  InstalledAppsDeletionNotice,
+  useInstalledAppsAffected,
+  useUninstallAppsBeforeDeletion,
+} from "./installed-apps-deletion"
 
 /**
  * The artifact the assistant is still writing, rendered in the slot the real
@@ -158,6 +163,12 @@ export function ArtifactList({
     hasAnyArtifacts,
   } = useArtifactList({ sessionId, onArtifactClick, lockSessionScope })
   const pending = useStreamingArtifact(sessionId)
+  const installedAppsAffected = useInstalledAppsAffected(
+    pendingDelete === null
+      ? null
+      : { artifactIds: Array.isArray(pendingDelete) ? pendingDelete : [pendingDelete] }
+  )
+  const uninstallAppsBeforeDeletion = useUninstallAppsBeforeDeletion()
 
   // The full-height empty state replaces the filter row, so it is only correct
   // when there is genuinely nothing to filter. Showing it whenever *this*
@@ -411,10 +422,16 @@ export function ArtifactList({
                 : t("deleteConfirmDesc")}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          <InstalledAppsDeletionNotice installs={installedAppsAffected} />
           <AlertDialogFooter>
             <AlertDialogCancel>{tArtifacts("cancel")}</AlertDialogCancel>
             <AlertDialogAction
-              onClick={confirmDelete}
+              onClick={() => {
+                const installs = installedAppsAffected
+                confirmDelete(
+                  installs.length > 0 ? () => uninstallAppsBeforeDeletion(installs) : undefined
+                )
+              }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               {t("delete")}

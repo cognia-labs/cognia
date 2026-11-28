@@ -44,11 +44,13 @@ const fakeTable = () => {
 
 let artifactsTable = fakeTable()
 let artifactVersionsTable = fakeTable()
+let artifactPublicationsTable = fakeTable()
 
 const fakeDb = {
   name: "cognia-db",
   artifacts: artifactsTable,
   artifactVersions: artifactVersionsTable,
+  artifactPublications: artifactPublicationsTable,
   transaction: jest.fn(async (...args: unknown[]) => {
     const fn = args[args.length - 1] as () => Promise<void>
     await fn()
@@ -175,8 +177,10 @@ beforeEach(() => {
   persistOptions.name = "cognia-artifacts"
   artifactsTable = fakeTable()
   artifactVersionsTable = fakeTable()
+  artifactPublicationsTable = fakeTable()
   fakeDb.artifacts = artifactsTable
   fakeDb.artifactVersions = artifactVersionsTable
+  fakeDb.artifactPublications = artifactPublicationsTable
   fakeDb.name = "cognia-db"
   getDbImpl = () => fakeDb as unknown
   artifactStore._reset({ artifacts: {}, artifactVersions: {} })
@@ -666,6 +670,23 @@ describe("startArtifactDexieBridge", () => {
     await settle()
     expect(artifactsTable.records).toEqual([])
     expect(artifactVersionsTable.records).toEqual([])
+  })
+
+  it("drops a deleted source's publications with it (ADR-0261 §1)", async () => {
+    artifactStore._reset({
+      artifacts: { a: artifact("a"), b: artifact("b") },
+      artifactVersions: {},
+    })
+    startArtifactDexieBridge()
+    await settle()
+    artifactPublicationsTable.records.push(
+      { id: "pa", publicationId: "pa", artifactId: "a" },
+      { id: "pb", publicationId: "pb", artifactId: "b" }
+    )
+    artifactStore.setState({ artifacts: { b: artifact("b") }, artifactVersions: {} })
+    jest.advanceTimersByTime(ARTIFACT_SYNC_DEBOUNCE_MS)
+    await settle()
+    expect(artifactPublicationsTable.records.map((row) => row.artifactId)).toEqual(["b"])
   })
 
   it("retries a failed write without requiring another user edit", async () => {

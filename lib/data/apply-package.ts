@@ -26,7 +26,7 @@ import type {
   SystemPromptPreset,
   Team,
 } from "@cognia/agent-config-types"
-import type { TrustedWorkspace } from "@/lib/db/trusted-workspaces"
+import type { WorkspaceApproval } from "@cognia/plugin-contract/lib/db/workspace-approvals"
 import type { ChatTemplateRow } from "@/lib/db/chat-templates"
 import type { DocumentTemplateRow } from "@/lib/db/document-templates"
 import type { LibraryFolder, LibraryItemRow } from "@/lib/db/files-library-types"
@@ -43,6 +43,8 @@ import type { TemplateDefinitionRow, TemplatePackageRow } from "@/lib/db/templat
 import type { TemplateInstanceRecord } from "@/lib/templates/repository"
 import type { BrowserRecordingRow } from "@/lib/db/browser-recordings"
 import type { CogniaDB, SessionStateRow, TtsProviderKeyRow } from "@/lib/db/schema"
+import type { ArtifactPublication } from "@/types/artifact/publication"
+import type { ArtifactAppDataRow, ArtifactAppDataSnapshot } from "@/types/artifact-app/install"
 import { getDb } from "@/lib/db/schema"
 import { contextCommentRowFromCanvas } from "@/lib/db/context-comments"
 import type {
@@ -295,10 +297,13 @@ export async function applyBackupPackage(
       db.messageMedia,
       db.messageMediaRefs,
       db.sessionState,
-      db.trustedWorkspaces,
+      db.workspaceApprovals,
       db.tts_provider_keys,
       db.artifacts,
       db.artifactVersions,
+      db.artifactPublications,
+      db.artifactAppData,
+      db.artifactAppDataSnapshots,
       db.canvasDocuments,
       db.canvasVersions,
       db.contextComments,
@@ -696,10 +701,10 @@ export async function applyBackupPackage(
         idPrefix: "mcp",
         respectBuiltIn: false,
       })
-      await applyKeyedCollection<TrustedWorkspace>({
-        rows: env.trustedWorkspaces,
-        table: db.trustedWorkspaces,
-        kind: "trustedWorkspaces",
+      await applyKeyedCollection<WorkspaceApproval>({
+        rows: env.workspaceApprovals,
+        table: db.workspaceApprovals,
+        kind: "workspaceApprovals",
         opts,
         summary,
         keyOf: (r) => r.path,
@@ -740,6 +745,14 @@ export async function applyBackupPackage(
         summary,
         idPrefix: "artver",
         respectBuiltIn: false,
+      })
+      await applyArtifactApps({
+        publications: env.artifactPublications,
+        data: env.artifactAppData,
+        snapshots: env.artifactAppDataSnapshots,
+        db,
+        opts,
+        summary,
       })
 
       // --- canvas (always applied) ---------------------------------------
@@ -928,7 +941,7 @@ export async function applyBackupPackage(
       // strategy switch (skip / overwrite / duplicate). Profile is special:
       // 1:1 with twinId, so duplicating would shadow the original — we
       // collapse "duplicate" to "overwrite" here, matching the pattern used
-      // for other natural-key tables (trustedWorkspaces, sessionState).
+      // for other natural-key tables (workspaceApprovals, sessionState).
       await applyCollection<TwinSource>({
         rows: env.twinSources,
         table: db.twinSources,
@@ -1457,7 +1470,7 @@ interface KeyedApplyArgs<T> {
 }
 
 /**
- * Variant for tables whose primary key isn't `id` (trustedWorkspaces uses
+ * Variant for tables whose primary key isn't `id` (workspaceApprovals uses
  * `path`, sessionState uses `sessionId`, etc.). The "duplicate" strategy
  * collapses to "overwrite" for these tables — their natural keys are
  * intentional, and a duplicate would silently shadow the original.
@@ -1511,6 +1524,70 @@ async function applyKeyedCollection<T>(args: KeyedApplyArgs<T>): Promise<void> {
       await table.put(row)
       incrementCounter(summary.overwritten, kind)
     }
+  }
+}
+
+interface ArtifactAppsArgs {
+  publications: ArtifactPublication[] | undefined
+  data: ArtifactAppDataRow[] | undefined
+  snapshots: ArtifactAppDataSnapshot[] | undefined
+  db: CogniaDB
+  opts: ImportOptions
+  summary: ImportSummary
+}
+
+/**
+ * Artifact App rows (ADR-0261). A publication is immutable, so writing one
+ * that exists is a no-op. An app's data is one set per Artifact, as are the
+ * snapshots that pair with it: where this database already holds data for an
+ * Artifact, `overwrite` replaces the set and its snapshots wholesale, and
+ * `skip` and `duplicate` keep the local set (a duplicated Artifact gets a new
+ * id, so the package's data still names the original). Merging key by key
+ * could mix two versions of the app's data the app never wrote together.
+ *
+ * Installs never travel. A window already open on this device keeps the data
+ * it started with until it is relaunched.
+ */
+async function applyArtifactApps(args: ArtifactAppsArgs): Promise<void> {
+  const { db, opts, summary } = args
+  for (const row of args.publications ?? []) {
+    if (await db.artifactPublications.get(row.publicationId)) {
+      incrementCounter(summary.skipped, "artifactPublications")
+      continue
+    }
+    await db.artifactPublications.put(row)
+    incrementCounter(summary.added, "artifactPublications")
+  }
+  const byArtifact = new Map<string, ArtifactAppDataRow[]>()
+  for (const row of args.data ?? []) {
+    byArtifact.set(row.artifactId, [...(byArtifact.get(row.artifactId) ?? []), row])
+  }
+  const snapshotsByArtifact = new Map<string, ArtifactAppDataSnapshot[]>()
+  for (const row of args.snapshots ?? []) {
+    snapshotsByArtifact.set(row.artifactId, [
+      ...(snapshotsByArtifact.get(row.artifactId) ?? []),
+      row,
+    ])
+  }
+  for (const artifactId of new Set([...byArtifact.keys(), ...snapshotsByArtifact.keys()])) {
+    const rows = byArtifact.get(artifactId) ?? []
+    const snapshots = snapshotsByArtifact.get(artifactId) ?? []
+    const local =
+      (await db.artifactAppData.where("artifactId").equals(artifactId).count()) +
+      (await db.artifactAppDataSnapshots.where("artifactId").equals(artifactId).count())
+    const count = (target: Record<string, number>) => {
+      if (rows.length) incrementCounterBy(target, "artifactAppData", rows.length)
+      if (snapshots.length) incrementCounterBy(target, "artifactAppDataSnapshots", snapshots.length)
+    }
+    if (local > 0 && opts.mergeStrategy !== "overwrite") {
+      count(summary.skipped)
+      continue
+    }
+    await db.artifactAppData.where("artifactId").equals(artifactId).delete()
+    await db.artifactAppDataSnapshots.where("artifactId").equals(artifactId).delete()
+    if (rows.length) await db.artifactAppData.bulkPut(rows)
+    if (snapshots.length) await db.artifactAppDataSnapshots.bulkPut(snapshots)
+    count(local > 0 ? summary.overwritten : summary.added)
   }
 }
 

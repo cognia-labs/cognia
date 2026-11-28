@@ -8,6 +8,17 @@ import { __resetArtifactPickersForTests } from "@/lib/artifacts/element-pick-reg
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
+  // `useArtifactPanelState` formats dates with it.
+  useFormatter: () => ({ list: (items: string[]) => items.join(", ") }),
+}))
+
+// The action row's slot, recording the context the panel hands its contributions.
+const mockSlotContexts: Record<string, unknown> = {}
+jest.mock("@/components/plugins/plugin-extension-slot", () => ({
+  PluginExtensionSlot: ({ point, context }: { point: string; context?: unknown }) => {
+    mockSlotContexts[point] = context
+    return null
+  },
 }))
 
 jest.mock("@/lib/tauri", () => ({ isTauri: () => false }))
@@ -104,6 +115,12 @@ describe("ArtifactPanelContent", () => {
     render(<ArtifactPanelContent panelMode="desktop" />)
     expect(screen.getByText("MyCode")).toBeInTheDocument()
     expect(screen.getByTestId("code")).toBeInTheDocument()
+  })
+
+  it("tells the action row's contributions which artifact they act on (ADR-0261)", () => {
+    const artifact = makeArtifact("html")
+    render(<ArtifactPanelContent panelMode="desktop" />)
+    expect(mockSlotContexts["artifact.actions"]).toEqual({ artifactId: artifact.id })
   })
 
   it("contains content layers inside the artifact body", () => {

@@ -20,6 +20,12 @@ import { aggregateFilesEntries, STANDALONE_CANVAS_SESSION_ID } from "@/lib/files
 import { DEFAULT_FILES_FILTERS, filterFilesEntries } from "@/lib/files-library/filter"
 
 jest.mock("@/lib/db/sessions", () => ({ getSession: jest.fn(async () => undefined) }))
+// No Artifact App provider unless a test installs one.
+jest.mock("@/lib/modules/ports", () => ({
+  loadPort: jest.fn(async () => null),
+  readPort: jest.fn(() => null),
+}))
+import { loadPort, readPort } from "@/lib/modules/ports"
 
 const mockCapture = jest.fn()
 
@@ -389,6 +395,71 @@ describe("artifact_delete", () => {
     )) as { ok: boolean }
     expect(result.ok).toBe(true)
     expect(useArtifactStore.getState().getArtifact(created.artifactId)).toBeUndefined()
+  })
+
+  describe("an artifact installed as an Artifact App (ADR-0261)", () => {
+    function installed(answer: "uninstalled" | "kept") {
+      let protectedIds = new Set<string>()
+      const port = {
+        protectedArtifactIds: () => protectedIds,
+        confirmAgentDeletion: jest.fn(async () => {
+          if (answer === "uninstalled") protectedIds = new Set()
+          return answer
+        }),
+      }
+      ;(loadPort as jest.Mock).mockResolvedValue(port)
+      ;(readPort as jest.Mock).mockReturnValue(port)
+      return {
+        port,
+        protect(id: string) {
+          protectedIds = new Set([id])
+        },
+      }
+    }
+    afterEach(() => {
+      ;(loadPort as jest.Mock).mockResolvedValue(null)
+      ;(readPort as jest.Mock).mockReturnValue(null)
+    })
+
+    async function create() {
+      return (
+        (await runArtifactBuiltinTool(
+          "artifact_create",
+          { type: "html", title: "App", content: "<p>x</p>" },
+          deps(),
+          ctx
+        )) as { artifactId: string }
+      ).artifactId
+    }
+
+    it("is kept when the person keeps the app", async () => {
+      const artifactId = await create()
+      const { port, protect } = installed("kept")
+      protect(artifactId)
+      const result = await runArtifactBuiltinTool("artifact_delete", { artifactId }, deps(), ctx)
+      expect(result).toMatchObject({ ok: false, code: "kept_installed" })
+      expect(port.confirmAgentDeletion).toHaveBeenCalledWith(artifactId)
+      expect(useArtifactStore.getState().getArtifact(artifactId)).toBeDefined()
+    })
+
+    it("is deleted once the person agrees to uninstall the app", async () => {
+      const artifactId = await create()
+      const { protect } = installed("uninstalled")
+      protect(artifactId)
+      const result = await runArtifactBuiltinTool("artifact_delete", { artifactId }, deps(), ctx)
+      expect(result).toMatchObject({ ok: true, deleted: true })
+      expect(useArtifactStore.getState().getArtifact(artifactId)).toBeUndefined()
+    })
+
+    it("never reports a deletion the store refused", async () => {
+      const artifactId = await create()
+      const { port, protect } = installed("uninstalled")
+      // The uninstall said yes but the store still sees the app installed.
+      port.confirmAgentDeletion.mockImplementationOnce(async () => "uninstalled")
+      protect(artifactId)
+      const result = await runArtifactBuiltinTool("artifact_delete", { artifactId }, deps(), ctx)
+      expect(result).toMatchObject({ ok: false, code: "kept_installed" })
+    })
   })
 
   it("reports not_found for an unknown id", async () => {

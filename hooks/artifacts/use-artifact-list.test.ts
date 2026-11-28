@@ -139,6 +139,30 @@ describe("useArtifactList", () => {
     expect(useArtifactStore.getState().artifacts[a.id]).toBeUndefined()
   })
 
+  it("confirmDelete waits for beforeDelete, which gets the ids, then deletes", async () => {
+    const a = useArtifactStore.getState().createArtifact({
+      sessionId: "s1",
+      messageId: "m",
+      type: "code",
+      title: "Foo",
+      content: "x",
+    })
+    const { result } = renderHook(() => useArtifactList({ sessionId: "s1" }))
+    act(() =>
+      result.current.handleDelete(a.id, {
+        stopPropagation: jest.fn(),
+      } as unknown as React.MouseEvent)
+    )
+    let release!: () => void
+    const beforeDelete = jest.fn(() => new Promise<void>((resolve) => (release = resolve)))
+    act(() => result.current.confirmDelete(beforeDelete))
+    expect(beforeDelete).toHaveBeenCalledWith([a.id])
+    expect(result.current.pendingDelete).toBeNull()
+    expect(useArtifactStore.getState().artifacts[a.id]).toBeDefined()
+    await act(async () => release())
+    expect(useArtifactStore.getState().artifacts[a.id]).toBeUndefined()
+  })
+
   it("confirmDelete is a no-op when nothing is pending", () => {
     const { result } = renderHook(() => useArtifactList({ sessionId: "s1" }))
     act(() => result.current.confirmDelete())

@@ -676,6 +676,7 @@ export function ArtifactPanelContent({ panelMode }: { panelMode: ArtifactPanelMo
                 <PluginExtensionSlot
                   point="artifact.actions"
                   className="flex items-center gap-1 empty:hidden"
+                  context={{ artifactId: activeArtifact.id }}
                 />
               </ArtifactActions>
             )}

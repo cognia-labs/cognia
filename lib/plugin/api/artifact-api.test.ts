@@ -426,6 +426,27 @@ describe("Artifact API", () => {
       expect(mockArtifacts["delete-test"]).toBeUndefined()
     })
 
+    it("throws when the store keeps an artifact installed as an Artifact App (ADR-0261)", () => {
+      const row = {
+        id: "installed",
+        sessionId: "session-1",
+        title: "App",
+        content: "",
+        type: "html",
+        metadata: {
+          plugin: { kind: "test-plugin/artifact", schemaVersion: 1, ownerPluginId: testPluginId },
+        },
+      }
+      mockArtifacts.installed = row
+      const api = createArtifactAPI(testPluginId)
+      // The store's guard: the row survives the delete.
+      const store = jest.requireMock("@/stores/artifact/artifact-store").useArtifactStore
+      store.getState.mockReturnValueOnce({ ...store.getState(), deleteArtifact: jest.fn() })
+      expect(() => api.deleteArtifact("installed")).toThrow("installed as an Artifact App")
+      expect(mockArtifacts.installed).toBe(row)
+      delete mockArtifacts.installed
+    })
+
     it("rejects cross-plugin deletion", () => {
       mockArtifacts.foreign = {
         id: "foreign",

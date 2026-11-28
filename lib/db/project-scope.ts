@@ -139,6 +139,8 @@ const CHILD_TABLES: Array<{ table: string; parentTable: string; fk: string }> = 
   { table: "agentPlanEvents", parentTable: "agentPlans", fk: "planId" },
   { table: "loopEvents", parentTable: "loops", fk: "loopId" },
   { table: "artifactVersions", parentTable: "artifacts", fk: "artifactId" },
+  // ADR-0261: a source's publications go with it.
+  { table: "artifactPublications", parentTable: "artifacts", fk: "artifactId" },
   { table: "canvasVersions", parentTable: "canvasDocuments", fk: "documentId" },
   { table: "canvasComments", parentTable: "canvasDocuments", fk: "documentId" },
   { table: "canvasSessions", parentTable: "canvasDocuments", fk: "documentId" },

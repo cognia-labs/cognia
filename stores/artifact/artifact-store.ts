@@ -18,6 +18,7 @@ import { nanoid } from "nanoid"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { getPluginRateLimiter, RateLimitError } from "@/lib/plugin/security/rate-limiter"
 import { loggers } from "@cognia/logging"
+import { isArtifactProtected, protectedAmong } from "@/lib/artifacts/installed-guard"
 import { useCanvasSettingsStore } from "@/stores/canvas/canvas-settings-store"
 import { useCanvasLayoutStore } from "@/stores/canvas/canvas-layout-store"
 import { disposeCanvasDocument } from "@/lib/canvas/document-disposal"
@@ -1145,8 +1146,12 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
 
       purgeProject: (projectId) => {
         set((state) => {
+          // An installed Artifact App's source survives (ADR-0261 §7): the
+          // workspace dialog uninstalls the apps first when the person agrees.
           const artifacts = Object.fromEntries(
-            Object.entries(state.artifacts).filter(([, a]) => a.projectId !== projectId)
+            Object.entries(state.artifacts).filter(
+              ([id, a]) => a.projectId !== projectId || isArtifactProtected(id)
+            )
           )
           const purgedCanvasIds = Object.entries(state.canvasDocuments)
             .filter(([, d]) => d.projectId === projectId)
@@ -1248,6 +1253,12 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
       },
 
       deleteArtifact: (id) => {
+        if (isArtifactProtected(id)) {
+          // ADR-0261 §7: uninstall the Artifact App first (every deletion a
+          // person starts asks, and does that, before calling this).
+          loggers.store.warn("artifacts.delete-kept-installed", { artifactId: id })
+          return
+        }
         set((state) => {
           const { [id]: _removed, ...rest } = state.artifacts
           const { [id]: _removedReview, ...pendingReviews } = state.pendingReviews
@@ -2556,7 +2567,12 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
       },
 
       // Batch operations
-      deleteArtifacts: (ids) => {
+      deleteArtifacts: (requested) => {
+        const kept = protectedAmong(requested)
+        if (kept.size) {
+          loggers.store.warn("artifacts.delete-kept-installed", { artifactIds: [...kept] })
+        }
+        const ids = requested.filter((id) => !kept.has(id))
         set((state) => {
           const artifacts = { ...state.artifacts }
           const artifactVersions = { ...state.artifactVersions }
@@ -2692,7 +2708,12 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
         set((state) => {
           const artifacts = Object.fromEntries(
             Object.entries(state.artifacts).filter(
-              ([id, a]) => a.sessionId !== sessionId || keepArtifactIds?.has(id) === true
+              ([id, a]) =>
+                a.sessionId !== sessionId ||
+                keepArtifactIds?.has(id) === true ||
+                // An installed Artifact App's source outlives its conversation
+                // the way a Files-kept one does (ADR-0261 §7).
+                isArtifactProtected(id)
             )
           )
           const artifactVersions = Object.fromEntries(

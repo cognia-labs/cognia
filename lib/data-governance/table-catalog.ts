@@ -96,6 +96,10 @@ export const CORE_TABLE_NAMES = [
   "agentTeams",
   "agentTraces",
   "approvedBinaries",
+  "artifactAppData",
+  "artifactAppDataSnapshots",
+  "artifactAppInstalls",
+  "artifactPublications",
   "artifactVersions",
   "artifacts",
   "authConnections",
@@ -408,7 +412,6 @@ export const CORE_TABLE_NAMES = [
   "traceAnnotations",
   "transportProfiles",
   "trustedPublishers",
-  "trustedWorkspaces",
   "tts_provider_keys",
   "twinChunks",
   "twinDrafts",
@@ -455,6 +458,7 @@ export const CORE_TABLE_NAMES = [
   "workflowWaitEvents",
   "workflowWaitpoints",
   "workflows",
+  "workspaceApprovals",
   "workspaceMemberships",
 ] as const
 
@@ -495,9 +499,15 @@ export const PORTABLE_BACKUP_BINDINGS = {
   sessions: "sessions",
   messages: "messages",
   sessionState: "sessionState",
-  trustedWorkspaces: "trustedWorkspaces",
+  workspaceApprovals: "workspaceApprovals",
   artifacts: "artifacts",
   artifactVersions: "artifactVersions",
+  // Artifact Apps (ADR-0261 §9): what was published and the apps' data travel
+  // with the artifacts; a restore makes each app re-installable. The Install
+  // itself is device-local (its OS entry and receipts exist only here).
+  artifactPublications: "artifactPublications",
+  artifactAppData: "artifactAppData",
+  artifactAppDataSnapshots: "artifactAppDataSnapshots",
   canvasDocuments: "canvasDocuments",
   canvasVersions: "canvasVersions",
   contextComments: "contextComments",
@@ -1288,6 +1298,9 @@ const USER_CONTENT_TABLES = new Set<CoreTableName>([
   "promptOverrideRevisions",
   "artifacts",
   "artifactVersions",
+  "artifactPublications",
+  "artifactAppData",
+  "artifactAppDataSnapshots",
   // Files page metadata (ADR-0200): folder names the user typed, and a
   // snapshot of each kept item's title and extracted text so the item outlives
   // its source conversation. Content, not counters.
@@ -1497,11 +1510,15 @@ const STORAGE_CATEGORY_OVERRIDES: Partial<Record<CoreTableName, StorageCategory>
   promptOverrideRevisions: "preset",
   artifacts: "artifact",
   artifactVersions: "artifact",
+  artifactPublications: "artifact",
+  artifactAppInstalls: "artifact",
+  artifactAppData: "artifact",
+  artifactAppDataSnapshots: "artifact",
   canvasDocuments: "canvas",
   canvasVersions: "canvas",
   canvasComments: "canvas",
   canvasSessions: "canvas",
-  trustedWorkspaces: "trustedWorkspace",
+  workspaceApprovals: "workspaceApproval",
   tts_provider_keys: "ttsKey",
   backupHistory: "backupHistory",
 }
@@ -1577,6 +1594,12 @@ function backupFor(
     return {
       mode: "device-local",
       reason: "Host connection references and secret-store credentials belong to this device.",
+    }
+  if (name === "artifactAppInstalls")
+    return {
+      mode: "device-local",
+      reason:
+        "An Install names this device's OS entry and receipts; a restore leaves its app re-installable (ADR-0261 §9).",
     }
   if (PORTABLE_BACKUP_TABLES.has(name)) {
     return { mode: "portable", reason: "User-owned data represented by BackupPayloadV3." }

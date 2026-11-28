@@ -65,10 +65,12 @@ jest.mock("@tauri-apps/plugin-dialog", () => ({ open: (...a: unknown[]) => openD
 const isTrustedMock = jest.fn(() => new Promise<boolean>(() => {}))
 const trustMock = jest.fn(async () => undefined)
 const revokeMock = jest.fn(async () => undefined)
-jest.mock("@/lib/db/trusted-workspaces", () => ({
-  isWorkspaceTrusted: (...a: unknown[]) => isTrustedMock(...(a as [])),
-  trustWorkspace: (...a: unknown[]) => trustMock(...(a as [])),
-  revokeWorkspaceTrust: (...a: unknown[]) => revokeMock(...(a as [])),
+jest.mock("@/lib/workspace/host-trust", () => ({
+  isHostTrusted: (...a: unknown[]) => isTrustedMock(...(a as [])),
+}))
+jest.mock("@/lib/workspace/trust-actions", () => ({
+  trustWorkspaceRoot: (...a: unknown[]) => trustMock(...(a as [])),
+  revokeWorkspaceRoot: (...a: unknown[]) => revokeMock(...(a as [])),
 }))
 
 const toastSuccess = jest.fn()
@@ -130,6 +132,30 @@ jest.mock("@/lib/execution/broker", () => ({
   getExecutionBroker: () => ({
     hasActiveSession: (sessionId: string) => hasActiveSessionMock(sessionId),
   }),
+}))
+
+// The knowledge section has its own suite and pulls in the retrieval ingest
+// runtime; a marker stands in, as for the coordination section below.
+jest.mock("@/components/shell/workspace-knowledge-section", () => ({
+  WorkspaceKnowledgeSection: ({ project }: { project: { id: string } }) => (
+    <section data-testid="workspace-knowledge-stub">{project.id}</section>
+  ),
+}))
+
+// The installed-apps notice and its port are pinned in their own suite.
+const installedAppsRef: { current: { installId: string; displayName: string }[] } = {
+  current: [],
+}
+const appQueries: unknown[] = []
+const uninstallAppsMock = jest.fn(async (_installs: unknown[]) => undefined)
+jest.mock("@/components/artifacts/installed-apps-deletion", () => ({
+  InstalledAppsDeletionNotice: ({ installs }: { installs: { displayName: string }[] }) =>
+    installs.length ? <p>{`uninstalls ${installs.map((i) => i.displayName).join(", ")}`}</p> : null,
+  useInstalledAppsAffected: (query: unknown) => {
+    appQueries.push(query)
+    return query ? installedAppsRef.current : []
+  },
+  useUninstallAppsBeforeDeletion: () => uninstallAppsMock,
 }))
 
 // The coordination section writes through to three stores and has its own
@@ -537,6 +563,46 @@ describe("WorkspaceManageDialog", () => {
     await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("deleted"))
     expect(useProjectStore.getState().projects).toHaveLength(0)
     expect(removals.at(-1)?.[1]).toBe("delete-data")
+  })
+
+  it("uninstalls the Artifact Apps only when deleting the data, before the delete (ADR-0261)", async () => {
+    const order: string[] = []
+    const remove = jest.fn(async (_id: string, mode?: string) => {
+      order.push(`delete:${mode}`)
+    })
+    uninstallAppsMock.mockImplementation(async () => {
+      order.push("uninstall")
+    })
+    installedAppsRef.current = [{ installId: "i1", displayName: "Todo app" }]
+    try {
+      useProjectStore.setState({ deleteProject: remove })
+      const { id } = renderEditing()
+      expect(appQueries.at(-1)).toBeNull()
+      fireEvent.click(screen.getByTestId("workspace-delete"))
+      expect(screen.getByText("uninstalls Todo app")).toBeInTheDocument()
+      expect(appQueries.at(-1)).toMatchObject({ projectId: id })
+      await act(async () => fireEvent.click(screen.getByTestId("workspace-delete-data")))
+      expect(order).toEqual(["uninstall", "delete:delete-data"])
+    } finally {
+      installedAppsRef.current = []
+      uninstallAppsMock.mockReset()
+      uninstallAppsMock.mockImplementation(async () => undefined)
+    }
+  })
+
+  it("leaves the apps alone when only detaching the workspace", async () => {
+    const remove = jest.fn(async () => undefined)
+    installedAppsRef.current = [{ installId: "i1", displayName: "Todo app" }]
+    try {
+      useProjectStore.setState({ deleteProject: remove })
+      renderEditing()
+      fireEvent.click(screen.getByTestId("workspace-delete"))
+      await act(async () => fireEvent.click(screen.getByTestId("workspace-delete")))
+      expect(remove).toHaveBeenCalledWith(expect.any(String), "detach")
+      expect(uninstallAppsMock).not.toHaveBeenCalled()
+    } finally {
+      installedAppsRef.current = []
+    }
   })
 
   it("refuses removal while one of the workspace's conversations is running", async () => {

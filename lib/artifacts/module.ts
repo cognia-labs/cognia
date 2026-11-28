@@ -37,7 +37,9 @@ export default defineHostModule({
   ],
   // The dock editor copies a conversation file's link through filespace's
   // port; filespace depends on this module, so it cannot be imported.
-  requires: ["conversation-file-links?"],
+  requires: ["conversation-file-links?", "artifact-installs?"],
+  // ADR-0261: user-confirmed snapshots of a source, run by Artifact Apps.
+  tables: ["artifactPublications"],
   api: [
     "components/artifacts/artifact-create-button.tsx",
     "components/artifacts/artifact-dock-toggle.tsx",
@@ -46,6 +48,7 @@ export default defineHostModule({
     "components/artifacts/artifact-preview.tsx",
     "components/artifacts/chart-plot.tsx",
     "components/artifacts/dock-panel-meta.ts",
+    "components/artifacts/installed-apps-deletion.tsx",
     "components/artifacts/review-hunk-item.tsx",
     "components/artifacts/runtime-adapters.ts",
     "hooks/artifacts/use-session-panel-showing.ts",
@@ -60,8 +63,13 @@ export default defineHostModule({
     "lib/artifacts/format-selection-context.ts",
     "lib/artifacts/open-chat-document.ts",
     "lib/artifacts/preview-utils.ts",
+    "lib/artifacts/publications.ts",
+    "lib/artifacts/react-runtime-loader.ts",
     "lib/artifacts/reveal.ts",
     "lib/artifacts/route-ai-revision.ts",
+    "lib/artifacts/runtime/scripted-frame.ts",
+    "lib/artifacts/runtime/storage-host.ts",
+    "lib/artifacts/runtime/storage-protocol.ts",
     "lib/artifacts/session-workbench-scope-key.ts",
     "lib/artifacts/utils.ts",
     "stores/artifact/artifact-dock-layout-store.ts",

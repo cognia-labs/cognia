@@ -85,6 +85,7 @@ import { ArtifactPreview } from "./artifact-preview"
 import { loggers } from "@cognia/logging"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import type { Artifact } from "@/types"
+import type { StorageEntry } from "@/lib/artifacts/runtime/storage-protocol"
 
 const dummy = (overrides: Partial<Artifact> = {}): Artifact => ({
   id: "a1",
@@ -733,7 +734,7 @@ describe("ArtifactPreview", () => {
 
     it("hands the frame its storage before any of its code (ADR-0261 §4)", async () => {
       mockSettings.artifacts = { interactiveHtml: true }
-      const seed = [["todos", ["a"]]] as const
+      const seed: StorageEntry[] = [["todos", ["a"]]]
       const { container } = render(<ArtifactPreview artifact={scripted()} storageSeed={seed} />)
       fireEvent.click(screen.getByTestId("artifact-interactive-run"))
       const iframe = container.querySelector("iframe") as HTMLIFrameElement

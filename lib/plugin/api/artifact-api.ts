@@ -144,6 +144,11 @@ export function createArtifactAPI(pluginId: string): PluginArtifactAPI {
       const store = useArtifactStore.getState()
       assertOwnedArtifact(pluginId, store.artifacts[id], id)
       store.deleteArtifact(id)
+      // The store keeps an Artifact installed as an Artifact App (ADR-0261
+      // §7); only the person can uninstall it. Say so rather than pretend.
+      if (useArtifactStore.getState().artifacts[id]) {
+        throw new Error(`Artifact ${id} is installed as an Artifact App and was not deleted`)
+      }
       logger.info(`Deleted artifact: ${id}`)
     },
 

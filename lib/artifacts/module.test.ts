@@ -31,8 +31,22 @@ describe("the artifact manifest", () => {
   })
 
   it("asks for filespace's link port without depending on filespace", () => {
-    expect(artifactModule.requires).toEqual(["conversation-file-links?"])
+    expect(artifactModule.requires).toContain("conversation-file-links?")
     expect(artifactModule.dependsOn).not.toContain("filespace")
+  })
+
+  it("asks which artifacts are installed as apps without depending on artifact-app (ADR-0261)", () => {
+    expect(artifactModule.requires).toEqual(["conversation-file-links?", "artifact-installs?"])
+    expect(artifactModule.dependsOn).not.toContain("artifact-app")
+    expect(artifactModule.tables).toEqual(["artifactPublications"])
+    expect(artifactModule.api).toEqual(
+      expect.arrayContaining([
+        "lib/artifacts/publications.ts",
+        "lib/artifacts/runtime/scripted-frame.ts",
+        "lib/artifacts/runtime/storage-host.ts",
+        "lib/artifacts/runtime/storage-protocol.ts",
+      ])
+    )
   })
 
   it("loads its tool family lazily", async () => {

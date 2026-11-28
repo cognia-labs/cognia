@@ -332,17 +332,25 @@ export function startArtifactDexieBridge(): () => void {
               diff.removedVersionIds.length ||
               diff.versionUpserts.length
             ) {
-              await db.transaction("rw", db.artifacts, db.artifactVersions, async () => {
-                for (const id of diff.removedArtifactIds) {
-                  await db.artifactVersions.where("artifactId").equals(id).delete()
-                  await db.artifacts.delete(id)
+              await db.transaction(
+                "rw",
+                [db.artifacts, db.artifactVersions, db.artifactPublications],
+                async () => {
+                  for (const id of diff.removedArtifactIds) {
+                    await db.artifactVersions.where("artifactId").equals(id).delete()
+                    // A source's publications go with it (ADR-0261 §1). The
+                    // store never removes an installed source, so no app is
+                    // left without the publication it runs.
+                    await db.artifactPublications.where("artifactId").equals(id).delete()
+                    await db.artifacts.delete(id)
+                  }
+                  if (diff.artifactUpserts.length) await db.artifacts.bulkPut(diff.artifactUpserts)
+                  if (diff.removedVersionIds.length)
+                    await db.artifactVersions.bulkDelete(diff.removedVersionIds)
+                  if (diff.versionUpserts.length)
+                    await db.artifactVersions.bulkPut(diff.versionUpserts)
                 }
-                if (diff.artifactUpserts.length) await db.artifacts.bulkPut(diff.artifactUpserts)
-                if (diff.removedVersionIds.length)
-                  await db.artifactVersions.bulkDelete(diff.removedVersionIds)
-                if (diff.versionUpserts.length)
-                  await db.artifactVersions.bulkPut(diff.versionUpserts)
-              })
+              )
             }
           } catch (err) {
             // Keep the newest snapshot and the last COMMITTED baseline. Retrying

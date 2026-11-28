@@ -1,5 +1,10 @@
 import { attachArtifactStorage, createMemoryArtifactStorage } from "./storage-host"
-import { STORAGE_LIMITS, type StorageRequest, type StorageResponse } from "./storage-protocol"
+import {
+  STORAGE_LIMITS,
+  type StorageEntry,
+  type StorageRequest,
+  type StorageResponse,
+} from "./storage-protocol"
 
 /** A frame stand-in: records what the host posted and keeps the port it got. */
 function fakeFrame() {
@@ -47,7 +52,7 @@ describe("createMemoryArtifactStorage", () => {
   })
 
   it("copies its seed, so a trial run never writes back", async () => {
-    const seed = [["todos", { items: ["a"] }]] as const
+    const seed: StorageEntry[] = [["todos", { items: ["a"] }]]
     const store = createMemoryArtifactStorage(seed)
     await store.handle({
       requestId: "s1",

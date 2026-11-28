@@ -32,6 +32,7 @@
  * (`lib/artifacts/tool-part.ts`), and this is what puts the real id in it.
  */
 
+import { loadPort } from "@/lib/modules/ports"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useChatStore } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
@@ -170,7 +171,7 @@ export function buildArtifactManifestEntries(): ModuleToolEntry[] {
     {
       name: ARTIFACT_DELETE_TOOL_NAME,
       description:
-        "Delete an artifact. Destroys user-visible work, so the user is asked before it runs.",
+        "Delete an artifact. Destroys user-visible work, so the user is asked before it runs. An artifact installed as an Artifact App is deleted only if the user also agrees to uninstall the app; otherwise this answers `kept_installed`.",
       jsonSchema: {
         type: "object",
         additionalProperties: false,
@@ -282,6 +283,14 @@ function invalidArguments(error: string): Failure {
 
 function notFound(kind: string, id: string): Failure {
   return { ok: false, code: "not_found", error: `no ${kind} with id ${id}` }
+}
+
+function keptInstalled(artifactId: string): Failure {
+  return {
+    ok: false,
+    code: "kept_installed",
+    error: `artifact ${artifactId} is installed as an Artifact App and the user kept it; it was not deleted`,
+  }
 }
 
 function str(args: Record<string, unknown>, key: string): string | null {
@@ -501,7 +510,16 @@ export async function runArtifactBuiltinTool(
         if (!artifactId) return invalidArguments("artifactId is required")
         if (!store.getArtifactForProject(artifactId, projectId))
           return notFound("artifact", artifactId)
+        // An installed Artifact App runs this source (ADR-0261 §7): deleting
+        // it uninstalls the app, which only the person may agree to — the
+        // tool's own approval did not say an app would go with it.
+        const installs = await loadPort("artifact-installs").catch(() => null)
+        if (installs && (await installs.confirmAgentDeletion(artifactId)) === "kept") {
+          return keptInstalled(artifactId)
+        }
         store.deleteArtifact(artifactId)
+        // The store keeps a source it still sees as installed.
+        if (useArtifactStore.getState().artifacts[artifactId]) return keptInstalled(artifactId)
         return { ok: true as const, artifactId, deleted: true as const }
       }
 

@@ -10,7 +10,7 @@
  * a stale banner offers re-diff or discard.
  */
 
-import { useCallback, useMemo, useRef } from "react"
+import { useCallback, useMemo, useRef, useSyncExternalStore } from "react"
 import dynamic from "next/dynamic"
 import type { editor as MonacoEditor } from "monaco-editor"
 import { useTranslations } from "next-intl"
@@ -18,6 +18,7 @@ import { toast } from "sonner"
 import { AlertTriangle } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useMonacoActiveTheme } from "@/hooks/git/use-monaco-active-theme"
+import { usePort } from "@/hooks/modules/use-port"
 import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -44,6 +45,8 @@ const DiffEditor = dynamic(() => import("@monaco-editor/react").then((m) => m.Di
   ),
 })
 
+const subscribeNothing = () => () => undefined
+
 interface ArtifactReviewViewProps {
   artifact: Artifact
   /** "mobile" swaps the Monaco DiffEditor for a lightweight inline diff. */
@@ -60,6 +63,23 @@ export function ArtifactReviewView({ artifact, panelMode }: ArtifactReviewViewPr
   const applyArtifactReview = useArtifactStore((state) => state.applyArtifactReview)
   const rejectArtifactReview = useArtifactStore((state) => state.rejectArtifactReview)
   const rediffArtifactReview = useArtifactStore((state) => state.rediffArtifactReview)
+  // An installed Artifact App runs a publication, not the source (ADR-0261
+  // §2): applying changes nothing it runs. "Apply and publish" does both.
+  const installs = usePort("artifact-installs")
+  const canPublish = useSyncExternalStore(
+    installs ? installs.subscribe : subscribeNothing,
+    () => installs?.canPublish(artifact.id) ?? false,
+    () => false
+  )
+  const applyAndPublish = () => {
+    const fromVersion = artifact.version
+    applyArtifactReview(artifact.id, t("title"))
+    const toVersion = useArtifactStore.getState().artifacts[artifact.id]?.version
+    if (!installs || toVersion === undefined || toVersion === fromVersion) return
+    void installs.publishReviewed(artifact.id, fromVersion, toVersion).then((outcome) => {
+      if (outcome === "published") toast.success(t("publishedToApp"))
+    })
+  }
   /** Say what Re-diff did; a silent no-op read as a broken button. */
   const reportRediff = useCallback(
     (outcome: ReviewRediffOutcome) => {
@@ -240,12 +260,24 @@ export function ArtifactReviewView({ artifact, panelMode }: ArtifactReviewViewPr
         </Button>
         <Button
           size="sm"
+          variant={canPublish ? "outline" : "default"}
           className="h-8 text-xs"
           disabled={isStale || acceptedCount === 0}
           onClick={() => applyArtifactReview(artifact.id, t("title"))}
         >
           {t("applyAccepted")}
         </Button>
+        {canPublish ? (
+          <Button
+            size="sm"
+            className="h-8 text-xs"
+            disabled={isStale || acceptedCount === 0}
+            onClick={applyAndPublish}
+            data-testid="artifact-review-apply-and-publish"
+          >
+            {t("applyAndPublish")}
+          </Button>
+        ) : null}
       </div>
     </div>
   )

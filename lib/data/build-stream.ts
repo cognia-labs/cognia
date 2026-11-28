@@ -142,9 +142,12 @@ export async function* buildBackupSections(
       if (manifests.length > 0) yield { section: "mcpCredentialManifest", rows: manifests }
     }
     if (!emittedMcp) yield { section: "mcpServers", rows: [] }
-    yield* tableSections("trustedWorkspaces", db.trustedWorkspaces, iterate)
+    yield* tableSections("workspaceApprovals", db.workspaceApprovals, iterate)
     yield* tableSections("artifacts", db.artifacts, iterate)
     yield* tableSections("artifactVersions", db.artifactVersions, iterate)
+    yield* tableSections("artifactPublications", db.artifactPublications, iterate)
+    yield* tableSections("artifactAppData", db.artifactAppData, iterate)
+    yield* tableSections("artifactAppDataSnapshots", db.artifactAppDataSnapshots, iterate)
     yield* tableSections("canvasDocuments", db.canvasDocuments, iterate)
     yield* tableSections("canvasVersions", db.canvasVersions, iterate)
     yield* tableSections("canvasComments", db.canvasComments, iterate)

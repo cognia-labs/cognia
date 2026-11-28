@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { open as openDialog } from "@tauri-apps/plugin-dialog"
 import { toast } from "sonner"
@@ -62,11 +62,14 @@ import { assertNoActiveIssueRunsInWorkspace } from "@/lib/db/issue-projects"
 import { IssueRunActiveError } from "@/lib/db/issue-runs"
 import { getExecutionBroker } from "@/lib/execution/broker"
 import { useWorkspaceCommandGate } from "@/hooks/workspace/use-workspace-command-gate"
+import { isHostTrusted } from "@/lib/workspace/host-trust"
+import { revokeWorkspaceRoot, trustWorkspaceRoot } from "@/lib/workspace/trust-actions"
 import {
-  isWorkspaceTrusted,
-  trustWorkspace,
-  revokeWorkspaceTrust,
-} from "@/lib/db/trusted-workspaces"
+  InstalledAppsDeletionNotice,
+  useInstalledAppsAffected,
+  useUninstallAppsBeforeDeletion,
+} from "@/components/artifacts/installed-apps-deletion"
+import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import type { Project } from "@/types"
 import type { WorkspaceRoot } from "@/types/workspace"
 import { isImeComposing } from "@/lib/ui/ime"
@@ -300,28 +303,29 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
   }, [projects, editing])
 
   /**
-   * Load per-root trust state for the edited workspace.
+   * Load per-root trust state for the edited workspace from the Host.
    *
    * Keyed on the joined PATHS rather than on the `roots` array. Every label
-   * keystroke rebuilds that array, so the old dependency re-ran one Dexie read
-   * per root per character typed into the (purely cosmetic) folder-label field.
+   * keystroke rebuilds that array, so the old dependency re-asked once per
+   * root per character typed into the (purely cosmetic) folder-label field.
    */
   const rootPathsKey = roots.map((r) => r.path).join("\n")
-  useEffect(() => {
+  const readTrust = useCallback(async () => {
     const paths = rootPathsKey ? rootPathsKey.split("\n") : []
-    if (paths.length === 0) return
-    let cancelled = false
-    void Promise.all(paths.map(async (p) => [p, await isWorkspaceTrusted(p)] as const)).then(
-      (entries) => {
-        if (cancelled) return
-
-        setTrustMap(Object.fromEntries(entries))
-      }
+    return Object.fromEntries(
+      await Promise.all(paths.map(async (p) => [p, await isHostTrusted(p)] as const))
     )
+  }, [rootPathsKey])
+  useEffect(() => {
+    if (!rootPathsKey) return
+    let cancelled = false
+    void readTrust().then((map) => {
+      if (!cancelled) setTrustMap(map)
+    })
     return () => {
       cancelled = true
     }
-  }, [rootPathsKey])
+  }, [rootPathsKey, readTrust])
 
   /** Selection, gated on the draft. A dirty draft asks before it is thrown away. */
   const requestSelect = (id: string) => {
@@ -406,12 +410,13 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
   }
   const removeTag = (tag: string) => setTags((prev) => prev.filter((t) => t !== tag))
 
-  // Trust changes reach the host; a refusal (no host, a denied grant) used to
-  // surface as an unhandled rejection with the badge unchanged and no word.
+  // Trust changes reach the Host; a refusal (no Host, no owner standing, a
+  // broken trust file) is said, not swallowed. Every root is read again after
+  // a change: trusting a repository covers its other roots' worktrees too.
   const handleTrust = async (path: string) => {
     try {
-      await trustWorkspace(path)
-      setTrustMap((prev) => ({ ...prev, [path]: true }))
+      await trustWorkspaceRoot(path)
+      setTrustMap(await readTrust())
     } catch (error) {
       toast.error(t("trustFailed"), {
         description: error instanceof Error ? error.message : String(error),
@@ -420,8 +425,8 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
   }
   const handleRevoke = async (path: string) => {
     try {
-      await revokeWorkspaceTrust(path)
-      setTrustMap((prev) => ({ ...prev, [path]: false }))
+      await revokeWorkspaceRoot(path)
+      setTrustMap(await readTrust())
     } catch (error) {
       toast.error(t("revokeTrustFailed"), {
         description: error instanceof Error ? error.message : String(error),
@@ -478,6 +483,22 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
     )
   }
 
+  // What "delete data" would uninstall, asked only while the delete is armed.
+  const confirmingSessionIds = useClientLiveQuery<string[]>(
+    async () =>
+      confirmingDelete && editing
+        ? (await listWorkspaceSessions(editing.id)).map((session) => session.id)
+        : [],
+    [confirmingDelete, editing?.id],
+    []
+  )
+  const installedAppsAffected = useInstalledAppsAffected(
+    confirmingDelete && editing
+      ? { projectId: editing.id, sessionIds: confirmingSessionIds ?? [] }
+      : null
+  )
+  const uninstallAppsBeforeDeletion = useUninstallAppsBeforeDeletion()
+
   const removeWorkspace = async (mode: "detach" | "delete-data") => {
     if (!editing || deleting) return
     const id = editing.id
@@ -497,6 +518,9 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
       // agent is still on is stopped by its person first, before anything
       // here or in the store moves or deletes (the catch below says so).
       await assertNoActiveIssueRunsInWorkspace(id)
+      // Deleting the data deletes the workspace's artifacts; the apps that
+      // run them are uninstalled first, as the confirm said (ADR-0261 §7).
+      if (mode === "delete-data") await uninstallAppsBeforeDeletion(installedAppsAffected)
       await deleteProject(id, mode)
       setSelectedId((current) => (current === id ? null : current))
       setConfirmingDelete(false)
@@ -922,12 +946,10 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
                                     onChange={(e) => setLabel(r.id, e.target.value)}
                                     className="h-7 min-w-0 flex-1 text-xs"
                                   />
-                                  {/* Trust is a Dexie row (`trustedWorkspaces`),
-                                      not a native call, so this used to be
-                                      hidden on the one shell that needs it
-                                      most: a phone or browser driving a real
-                                      host. `handleTrust`/`handleRevoke` are
-                                      plain table writes.
+                                  {/* Trust is the Host's (its trust file), so
+                                      this shows on every shell: a phone or
+                                      browser driving a real Host grants and
+                                      revokes there, as its owner.
 
                                       `aria-pressed` because it is a toggle:
                                       a button reading "Trusted" that revokes
@@ -1152,6 +1174,10 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
                           >
                             {t("cancelDelete")}
                           </Button>
+                          <InstalledAppsDeletionNotice
+                            installs={installedAppsAffected}
+                            variant="inline"
+                          />
                         </div>
                       ) : (
                         <Button

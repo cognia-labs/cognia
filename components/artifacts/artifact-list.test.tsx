@@ -46,6 +46,19 @@ jest.mock("@/components/ui/context-menu", () => {
   }
 })
 
+// The notice and its port are pinned in their own suite; here the affected
+// apps are whatever a test says, and the uninstall is recorded.
+const mockInstalledApps: { current: { installId: string; displayName: string }[] } = {
+  current: [],
+}
+const mockUninstall = jest.fn(async (_installs: unknown[]) => undefined)
+jest.mock("./installed-apps-deletion", () => ({
+  InstalledAppsDeletionNotice: ({ installs }: { installs: { displayName: string }[] }) =>
+    installs.length ? <p>{`uninstalls ${installs.map((i) => i.displayName).join(", ")}`}</p> : null,
+  useInstalledAppsAffected: (query: unknown) => (query ? mockInstalledApps.current : []),
+  useUninstallAppsBeforeDeletion: () => mockUninstall,
+}))
+
 import { ArtifactList } from "./artifact-list"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { selectActiveArtifactId, useArtifactStore } from "@/stores/artifact/artifact-store"
@@ -311,6 +324,34 @@ describe("ArtifactList", () => {
     const deleteButtons = screen.getAllByRole("button", { name: "delete" })
     fireEvent.click(deleteButtons[deleteButtons.length - 1])
     expect(useArtifactStore.getState().artifacts[a.id]).toBeUndefined()
+  })
+
+  it("names the Artifact Apps a delete uninstalls, and uninstalls them before deleting", async () => {
+    const a = useArtifactStore.getState().createArtifact({
+      sessionId: "s1",
+      messageId: "m",
+      type: "html",
+      title: "App",
+      content: "<p>x</p>",
+    })
+    mockInstalledApps.current = [{ installId: "i1", displayName: "Todo app" }]
+    let release!: () => void
+    mockUninstall.mockImplementationOnce(
+      () => new Promise((resolve) => (release = () => resolve(undefined)))
+    )
+    try {
+      render(<ArtifactList />)
+      fireEvent.click(screen.getByRole("button", { name: "delete" }))
+      expect(screen.getByText("uninstalls Todo app")).toBeInTheDocument()
+      const deleteButtons = screen.getAllByRole("button", { name: "delete" })
+      fireEvent.click(deleteButtons[deleteButtons.length - 1])
+      expect(mockUninstall).toHaveBeenCalledWith(mockInstalledApps.current)
+      expect(useArtifactStore.getState().artifacts[a.id]).toBeDefined()
+      await act(async () => release())
+      expect(useArtifactStore.getState().artifacts[a.id]).toBeUndefined()
+    } finally {
+      mockInstalledApps.current = []
+    }
   })
 
   it("marks the runtime filter as active too", () => {
