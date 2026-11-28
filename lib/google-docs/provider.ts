@@ -25,16 +25,23 @@ import {
   type DocsProvider,
   type DocsProviderAccount,
   type DocsProviderCallOptions,
+  type DocsProviderListCommentsOptions,
   type DocsProviderSearchOptions,
+  type RemoteDocCommentMutationReceipt,
+  type RemoteDocCommentsResult,
   type RemoteDocContent,
+  type RemoteDocCreateCommentInput,
   type RemoteDocRef,
+  type RemoteDocReplyCommentInput,
+  type RemoteDocResolveCommentInput,
+  type RemoteDocSuggestEditInput,
 } from "@/lib/docs-providers/types"
 import {
   getDocsOAuthCompletion,
   registerDocsOAuthCompletion,
 } from "@/lib/docs-providers/oauth-deep-link"
 import { completeGoogleDocsAuth } from "./auth"
-import { GOOGLE_DOCS_SCOPES } from "./config"
+import { hasGoogleDocsReadScopes, hasGoogleDocsWriteScope } from "./config"
 import { subscribeGoogleStateChanged } from "@/lib/auth-providers/google/state"
 import {
   googleHttp,
@@ -50,6 +57,17 @@ import {
   searchGoogleDocs,
   type GoogleApiContext,
 } from "./api"
+import {
+  createGoogleDocComment,
+  createGoogleSheetComment,
+  readGoogleDocComments,
+  readGoogleSheetComments,
+  replyGoogleDocComment,
+  replyGoogleSheetComment,
+  resolveGoogleDocComment,
+  resolveGoogleSheetComment,
+  suggestGoogleDocEdit,
+} from "./comments"
 
 export const GOOGLE_PROVIDER_ID = "google"
 
@@ -75,10 +93,7 @@ async function assertGoogleEpoch(
 ) {
   try {
     const connection = await resolveGoogleConnection(accountId, revision, credentialContext)
-    if (
-      connection.status !== "connected" ||
-      !GOOGLE_DOCS_SCOPES.every((scope) => connection.scopes.includes(scope))
-    )
+    if (connection.status !== "connected" || !hasGoogleDocsReadScopes(connection.scopes))
       throw new DocsProviderError("notAuthorized")
     return connection
   } catch (error) {
@@ -87,7 +102,11 @@ async function assertGoogleEpoch(
   }
 }
 
-type BoundGoogleContext = GoogleApiContext & { accountId: string; revision: number }
+type BoundGoogleContext = GoogleApiContext & {
+  accountId: string
+  revision: number
+  scopes: readonly string[]
+}
 async function context(opts: DocsProviderCallOptions): Promise<BoundGoogleContext> {
   const signal = opts.signal
   throwIfGoogleRequestAborted(signal)
@@ -148,7 +167,26 @@ async function context(opts: DocsProviderCallOptions): Promise<BoundGoogleContex
     signal,
     accountId: connection.id,
     revision: connection.revision,
+    scopes: connection.scopes,
   }
+}
+
+async function prepareBoundGoogleContext(ref: RemoteDocRef, opts: DocsProviderCallOptions) {
+  const pinnedOpts: DocsProviderCallOptions = {
+    ...opts,
+    expectedAuthorizationEpoch:
+      opts.expectedAuthorizationEpoch ?? ref.accountBinding?.authorizationEpoch,
+  }
+  assertRemoteDocBinding(ref, pinnedOpts.accountId, pinnedOpts.expectedAuthorizationEpoch)
+  const ctx = await context(pinnedOpts)
+  return { ctx, opts: pinnedOpts }
+}
+
+function assertGoogleKind(ref: RemoteDocRef): "doc" | "sheet" {
+  if (ref.kind !== "doc" && ref.kind !== "sheet") {
+    throw new DocsProviderError("unsupportedType", { type: ref.kind })
+  }
+  return ref.kind
 }
 
 export const googleDocsProvider: DocsProvider = {
@@ -165,8 +203,7 @@ export const googleDocsProvider: DocsProvider = {
     return (await listGoogleConnections(options?.credentialContext))
       .filter(
         (connection) =>
-          connection.status === "connected" &&
-          GOOGLE_DOCS_SCOPES.every((scope) => connection.scopes.includes(scope))
+          connection.status === "connected" && hasGoogleDocsReadScopes(connection.scopes)
       )
       .map((connection) => ({
         id: connection.id,
@@ -251,6 +288,93 @@ export const googleDocsProvider: DocsProvider = {
       format: "csv",
       truncated: read.truncated || clamped.truncated,
     }
+  },
+
+  async listComments(
+    ref: RemoteDocRef,
+    opts: DocsProviderListCommentsOptions
+  ): Promise<RemoteDocCommentsResult> {
+    const kind = assertGoogleKind(ref)
+    const { ctx } = await prepareBoundGoogleContext(ref, opts)
+    const sourceUrl = ref.url ?? googleDocUrl(kind, ref.id)
+    const readOpts = { sourceUrl, status: opts.status, scopes: ctx.scopes }
+    const result =
+      kind === "doc"
+        ? await readGoogleDocComments(ctx, ref.id, readOpts)
+        : await readGoogleSheetComments(ctx, ref.id, readOpts)
+    await assertGoogleEpoch(ctx.accountId, ctx.revision, opts.credentialContext)
+    return result
+  },
+
+  async createComment(
+    ref: RemoteDocRef,
+    input: RemoteDocCreateCommentInput,
+    opts: DocsProviderCallOptions
+  ): Promise<RemoteDocCommentMutationReceipt> {
+    const kind = assertGoogleKind(ref)
+    const { ctx } = await prepareBoundGoogleContext(ref, opts)
+    if (!hasGoogleDocsWriteScope(ctx.scopes, kind)) {
+      throw new DocsProviderError("noPermission", { reason: "write_scope_required" })
+    }
+    const receipt =
+      kind === "doc"
+        ? await createGoogleDocComment(ctx, ref.id, input)
+        : await createGoogleSheetComment(ctx, ref.id, input)
+    await assertGoogleEpoch(ctx.accountId, ctx.revision, opts.credentialContext)
+    return receipt
+  },
+
+  async replyToComment(
+    ref: RemoteDocRef,
+    input: RemoteDocReplyCommentInput,
+    opts: DocsProviderCallOptions
+  ): Promise<RemoteDocCommentMutationReceipt> {
+    const kind = assertGoogleKind(ref)
+    const { ctx } = await prepareBoundGoogleContext(ref, opts)
+    if (!hasGoogleDocsWriteScope(ctx.scopes, kind)) {
+      throw new DocsProviderError("noPermission", { reason: "write_scope_required" })
+    }
+    const receipt =
+      kind === "doc"
+        ? await replyGoogleDocComment(ctx, ref.id, input)
+        : await replyGoogleSheetComment(ctx, ref.id, input)
+    await assertGoogleEpoch(ctx.accountId, ctx.revision, opts.credentialContext)
+    return receipt
+  },
+
+  async setCommentResolved(
+    ref: RemoteDocRef,
+    input: RemoteDocResolveCommentInput,
+    opts: DocsProviderCallOptions
+  ): Promise<RemoteDocCommentMutationReceipt> {
+    const kind = assertGoogleKind(ref)
+    const { ctx } = await prepareBoundGoogleContext(ref, opts)
+    if (!hasGoogleDocsWriteScope(ctx.scopes, kind)) {
+      throw new DocsProviderError("noPermission", { reason: "write_scope_required" })
+    }
+    const receipt =
+      kind === "doc"
+        ? await resolveGoogleDocComment(ctx, ref.id, input)
+        : await resolveGoogleSheetComment(ctx, ref.id, input)
+    await assertGoogleEpoch(ctx.accountId, ctx.revision, opts.credentialContext)
+    return receipt
+  },
+
+  async suggestEdit(
+    ref: RemoteDocRef,
+    input: RemoteDocSuggestEditInput,
+    opts: DocsProviderCallOptions
+  ): Promise<RemoteDocCommentMutationReceipt> {
+    if (ref.kind !== "doc") {
+      throw new DocsProviderError("unsupportedType", { type: ref.kind })
+    }
+    const { ctx } = await prepareBoundGoogleContext(ref, opts)
+    if (!hasGoogleDocsWriteScope(ctx.scopes, "doc")) {
+      throw new DocsProviderError("noPermission", { reason: "write_scope_required" })
+    }
+    const receipt = await suggestGoogleDocEdit(ctx, ref.id, input)
+    await assertGoogleEpoch(ctx.accountId, ctx.revision, opts.credentialContext)
+    return receipt
   },
 }
 

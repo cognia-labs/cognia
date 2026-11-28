@@ -4,10 +4,14 @@ import { getSettings, saveSettings } from "@/lib/db/settings"
 import { createGoogleDocsTestHost } from "@/lib/testing/google-docs-host"
 import { __setGoogleStatePortForTests } from "@/lib/auth-providers/google/state"
 import {
+  GOOGLE_DOCS_READ_SCOPES,
   GOOGLE_DOCS_SCOPES,
   GOOGLE_DOCS_SCOPE_STRING,
+  GOOGLE_DOCS_WRITE_SCOPES,
   clearGoogleClientSecret,
   getGoogleDocsSettings,
+  hasGoogleDocsReadScopes,
+  hasGoogleDocsWriteScope,
   saveGoogleClientSecret,
   subscribeGoogleDocsSettings,
   updateGoogleDocsSettings,
@@ -28,13 +32,29 @@ beforeEach(() => {
 })
 afterEach(() => __setGoogleStatePortForTests(null))
 
-it("requests only the three purpose read scopes", () => {
+it("requests drive.readonly plus Docs/Sheets read+write scopes and preserves read-only compatibility", () => {
   expect(GOOGLE_DOCS_SCOPES).toEqual([
+    "https://www.googleapis.com/auth/drive.readonly",
+    "https://www.googleapis.com/auth/documents",
+    "https://www.googleapis.com/auth/spreadsheets",
+  ])
+  expect(GOOGLE_DOCS_READ_SCOPES).toEqual([
     "https://www.googleapis.com/auth/drive.readonly",
     "https://www.googleapis.com/auth/documents.readonly",
     "https://www.googleapis.com/auth/spreadsheets.readonly",
   ])
+  expect(GOOGLE_DOCS_WRITE_SCOPES).toEqual([
+    "https://www.googleapis.com/auth/documents",
+    "https://www.googleapis.com/auth/spreadsheets",
+  ])
   expect(GOOGLE_DOCS_SCOPE_STRING).toBe(GOOGLE_DOCS_SCOPES.join(" "))
+  expect(hasGoogleDocsReadScopes(GOOGLE_DOCS_READ_SCOPES)).toBe(true)
+  expect(hasGoogleDocsReadScopes(GOOGLE_DOCS_SCOPES)).toBe(true)
+  expect(hasGoogleDocsReadScopes(["https://www.googleapis.com/auth/drive.readonly"])).toBe(false)
+  expect(hasGoogleDocsWriteScope(GOOGLE_DOCS_READ_SCOPES, "doc")).toBe(false)
+  expect(hasGoogleDocsWriteScope(GOOGLE_DOCS_READ_SCOPES, "sheet")).toBe(false)
+  expect(hasGoogleDocsWriteScope(GOOGLE_DOCS_SCOPES, "doc")).toBe(true)
+  expect(hasGoogleDocsWriteScope(GOOGLE_DOCS_SCOPES, "sheet")).toBe(true)
 })
 
 it("sends the preference hint for native migration and derives readiness from metadata", async () => {

@@ -7,6 +7,7 @@ import {
   exportGoogleDoc,
   getGoogleFileName,
   mapGoogleStatus,
+  postGoogleJson,
   readGoogleSpreadsheet,
   searchGoogleDocs,
   type GoogleApiContext,
@@ -385,4 +386,40 @@ it("does not turn empty visible Google tabs into content even with overflow meta
     "fixture"
   )
   expect(result.text).toBe("")
+})
+
+describe("postGoogleJson", () => {
+  it("posts JSON with bearer auth and maps HTTP errors", async () => {
+    const http = jest.fn(async () => ({
+      status: 200,
+      headers: {},
+      body: JSON.stringify({ commentUpdateState: "ALL_SAVED" }),
+    }))
+    const res = await postGoogleJson<{ commentUpdateState: string }>(
+      { http, accessToken: "tok" },
+      "https://docs.googleapis.com/v1/documents/d1:batchUpdate",
+      { requests: [] }
+    )
+    expect(res).toEqual({ commentUpdateState: "ALL_SAVED" })
+    expect(http).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({
+          Authorization: "Bearer tok",
+          "Content-Type": "application/json; charset=utf-8",
+        }),
+        body: JSON.stringify({ requests: [] }),
+      })
+    )
+
+    const emptyHttp = jest.fn(async () => ({ status: 204, headers: {}, body: "" }))
+    expect(await postGoogleJson({ http: emptyHttp, accessToken: "tok" }, "https://x", {})).toEqual(
+      {}
+    )
+
+    const forbiddenHttp = jest.fn(async () => ({ status: 403, headers: {}, body: "{}" }))
+    await expect(
+      postGoogleJson({ http: forbiddenHttp, accessToken: "tok" }, "https://x", {})
+    ).rejects.toMatchObject({ code: "noPermission" })
+  })
 })

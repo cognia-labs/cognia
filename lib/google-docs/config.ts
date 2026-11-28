@@ -11,12 +11,28 @@ import { getSettings, saveSettings } from "@/lib/db/settings"
 import { googleState, subscribeGoogleStateChanged } from "@/lib/auth-providers/google/state"
 
 /**
- * Read scopes. `drive.readonly` alone cannot read a Doc's body (Drive only
- * exports it) and cannot read a multi-tab spreadsheet, so all three are
- * requested together:
- *   - `drive.readonly`        — list/search files, export a Doc to markdown
- *   - `documents.readonly`    — Docs API structured read (fallback path)
- *   - `spreadsheets.readonly` — per-worksheet values, which Drive export cannot give
+ * Minimum read scopes for searching, reading bodies, and reading structured
+ * comments on Google Docs & Sheets. Existing connections granted these scopes
+ * remain valid for read operations without forcing immediate re-authorization.
+ */
+export const GOOGLE_DOCS_READ_SCOPES = [
+  "https://www.googleapis.com/auth/drive.readonly",
+  "https://www.googleapis.com/auth/documents.readonly",
+  "https://www.googleapis.com/auth/spreadsheets.readonly",
+] as const
+
+/** Write scopes required to create/reply/resolve comments and submit Docs suggestions. */
+export const GOOGLE_DOCS_WRITE_SCOPES = [
+  "https://www.googleapis.com/auth/documents",
+  "https://www.googleapis.com/auth/spreadsheets",
+] as const
+
+/**
+ * Default OAuth scopes requested for new and re-authorized Google Workspace
+ * document connections:
+ *   - `drive.readonly` — list/search files, export a Doc to markdown
+ *   - `documents`      — Docs API structured read, comments, and SUGGEST edits
+ *   - `spreadsheets`   — per-worksheet values and Sheets comments read/write
  *
  * NOT obtainable through Google's device-code flow (that flow allows only
  * email/profile/openid, drive.appdata and drive.file), which is why this
@@ -24,11 +40,40 @@ import { googleState, subscribeGoogleStateChanged } from "@/lib/auth-providers/g
  */
 export const GOOGLE_DOCS_SCOPES = [
   "https://www.googleapis.com/auth/drive.readonly",
-  "https://www.googleapis.com/auth/documents.readonly",
-  "https://www.googleapis.com/auth/spreadsheets.readonly",
+  "https://www.googleapis.com/auth/documents",
+  "https://www.googleapis.com/auth/spreadsheets",
 ] as const
 
 export const GOOGLE_DOCS_SCOPE_STRING = GOOGLE_DOCS_SCOPES.join(" ")
+
+const DRIVE_READ_SCOPES = [
+  "https://www.googleapis.com/auth/drive.readonly",
+  "https://www.googleapis.com/auth/drive",
+]
+const DOCS_READ_SCOPES = [
+  "https://www.googleapis.com/auth/documents.readonly",
+  "https://www.googleapis.com/auth/documents",
+]
+const SHEETS_READ_SCOPES = [
+  "https://www.googleapis.com/auth/spreadsheets.readonly",
+  "https://www.googleapis.com/auth/spreadsheets",
+]
+
+/** True when a grant satisfies the read requirements for Docs, Sheets, and comments. */
+export function hasGoogleDocsReadScopes(scopes: readonly string[]): boolean {
+  return (
+    DRIVE_READ_SCOPES.some((scope) => scopes.includes(scope)) &&
+    DOCS_READ_SCOPES.some((scope) => scopes.includes(scope)) &&
+    SHEETS_READ_SCOPES.some((scope) => scopes.includes(scope))
+  )
+}
+
+/** True when a grant allows comment/suggestion writes for the requested Google resource kind. */
+export function hasGoogleDocsWriteScope(scopes: readonly string[], kind: "doc" | "sheet"): boolean {
+  return kind === "doc"
+    ? scopes.includes("https://www.googleapis.com/auth/documents")
+    : scopes.includes("https://www.googleapis.com/auth/spreadsheets")
+}
 
 export async function getGoogleDocsSettings(
   credentialContext?: PersonalCredentialContext
@@ -49,9 +94,7 @@ async function connectionSettings(
   try {
     const { lineages } = await googleState({ action: "snapshot" }, credentialContext)
     const connection = lineages.find(
-      (lineage) =>
-        lineage.status === "connected" &&
-        GOOGLE_DOCS_SCOPES.every((scope) => lineage.scopes.includes(scope))
+      (lineage) => lineage.status === "connected" && hasGoogleDocsReadScopes(lineage.scopes)
     )
     return {
       ...preferences,

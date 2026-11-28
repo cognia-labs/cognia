@@ -16,7 +16,7 @@ import type { AuthConnectionRow } from "@/lib/db/auth-connections"
 import { resolveDocsAccountBinding } from "@/lib/docs-providers/account-binding"
 import type { GoogleHttpFn } from "./http"
 import { MAX_DOC_CHARS } from "@/lib/docs-providers/limits"
-import { GOOGLE_DOCS_SCOPES } from "./config"
+import { GOOGLE_DOCS_READ_SCOPES, GOOGLE_DOCS_SCOPES } from "./config"
 import { __setGoogleProviderDepsForTests, googleDocsProvider } from "./provider"
 import * as oauthRegistry from "@/lib/docs-providers/oauth-deep-link"
 
@@ -416,5 +416,104 @@ it("refuses an unproven Google read before credentials or user HTTP, and preserv
   expect(getCredentials).toHaveBeenCalledWith("connection", {
     minValidityMs: 60_000,
     credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
+  })
+})
+
+describe("googleDocsProvider — comments and suggestions", () => {
+  it("keeps legacy readonly connections eligible for reads and marks writeScopeMissing before refusing writes", async () => {
+    connections[0].scopes = [...GOOGLE_DOCS_READ_SCOPES]
+    expect(await googleDocsProvider.listAccounts()).toEqual([
+      { id: "connection", label: "person@example.com", authorizationEpoch: "1" },
+    ])
+    const urls = stubHttp([
+      [
+        "commentsViewMode=COMMENTS_VIEW_MODE_INCLUDED",
+        {
+          body: JSON.stringify({
+            revisionId: "rev-1",
+            tabs: [],
+            comments: [{ commentId: "c1", status: "OPEN", headPost: { content: "Review me" } }],
+          }),
+        },
+      ],
+    ])
+    const ref = { providerId: "google", kind: "doc" as const, id: ID, title: "Spec" }
+    const listed = await googleDocsProvider.listComments!(ref, {
+      accountId: "connection",
+      credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
+    })
+    expect(urls[0]).toContain("includeTabsContent=true")
+    expect(listed.capabilities.writeScopeMissing).toBe(true)
+    expect(listed.threads[0].content).toBe("Review me")
+
+    await expect(
+      googleDocsProvider.createComment!(
+        ref,
+        { content: "Cannot write yet" },
+        { accountId: "connection", credentialContext: { localAuthorization: LOCAL_PERSON_RUN } }
+      )
+    ).rejects.toMatchObject({ code: "noPermission" })
+    await expect(
+      googleDocsProvider.suggestEdit!(
+        ref,
+        { startIndex: 1, insertText: "Hi" },
+        { accountId: "connection", credentialContext: { localAuthorization: LOCAL_PERSON_RUN } }
+      )
+    ).rejects.toMatchObject({ code: "noPermission" })
+  })
+
+  it("creates, replies, resolves, and submits Docs suggestions with dual-status receipts", async () => {
+    stubHttp([
+      [
+        ":batchUpdate",
+        {
+          body: JSON.stringify({
+            writeControl: { requiredRevisionId: "rev-9" },
+            commentUpdateState: "ALL_FAILED_UNKNOWN_REASON",
+            replies: [{ insertComment: { commentId: "c9" }, addCommentReply: { replyId: "r9" } }],
+          }),
+        },
+      ],
+    ])
+    const ref = { providerId: "google", kind: "doc" as const, id: ID, title: "Spec" }
+    const opts = {
+      accountId: "connection",
+      credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
+    }
+    const created = await googleDocsProvider.createComment!(ref, { content: "Note" }, opts)
+    expect(created).toMatchObject({
+      operation: "create-comment",
+      commentId: "c9",
+      commentStatus: "failed",
+      commentUpdateState: "ALL_FAILED_UNKNOWN_REASON",
+    })
+    const suggested = await googleDocsProvider.suggestEdit!(
+      ref,
+      { startIndex: 2, endIndex: 5, insertText: "New", commentContent: "Why" },
+      opts
+    )
+    expect(suggested).toMatchObject({
+      operation: "suggest-edit",
+      bodyStatus: "applied",
+      commentStatus: "failed",
+      partialSuccess: true,
+    })
+
+    const sheetRef = { providerId: "google", kind: "sheet" as const, id: ID, title: "Sheet" }
+    await expect(
+      googleDocsProvider.suggestEdit!(sheetRef, { startIndex: 1, insertText: "x" }, opts)
+    ).rejects.toMatchObject({ code: "unsupportedType" })
+    const sheetReply = await googleDocsProvider.replyToComment!(
+      sheetRef,
+      { commentId: "sc1", content: "Checked" },
+      opts
+    )
+    expect(sheetReply.operation).toBe("reply")
+    const sheetResolved = await googleDocsProvider.setCommentResolved!(
+      sheetRef,
+      { commentId: "sc1", resolved: true },
+      opts
+    )
+    expect(sheetResolved.operation).toBe("resolve")
   })
 })

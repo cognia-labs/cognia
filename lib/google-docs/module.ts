@@ -12,4 +12,5 @@ export default defineHostModule({
   stage: "stable",
   acceptance: { realSmoke: "pending" },
   provides: [{ port: "docs-provider", load: () => import("./port") }],
+  builtinSkills: { load: () => import("./builtin-skills") },
 })

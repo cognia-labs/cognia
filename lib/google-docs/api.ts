@@ -30,6 +30,7 @@ import {
 } from "./http"
 
 export const DRIVE_API = "https://www.googleapis.com/drive/v3"
+export const DOCS_API = "https://docs.googleapis.com/v1/documents"
 export const SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets"
 
 export const DOC_MIME = "application/vnd.google-apps.document"
@@ -93,7 +94,7 @@ async function call(ctx: GoogleApiContext, url: string): Promise<GoogleHttpRespo
   return response
 }
 
-async function callJson<T>(ctx: GoogleApiContext, url: string): Promise<T> {
+export async function callGoogleJson<T>(ctx: GoogleApiContext, url: string): Promise<T> {
   const response = await call(ctx, url)
   const parsed = parseJson<T>(response.body)
   if (!parsed) {
@@ -101,6 +102,34 @@ async function callJson<T>(ctx: GoogleApiContext, url: string): Promise<T> {
   }
   return parsed
 }
+
+export async function postGoogleJson<T>(
+  ctx: GoogleApiContext,
+  url: string,
+  body: unknown
+): Promise<T> {
+  throwIfGoogleRequestAborted(ctx.signal)
+  const response = await ctx.http({
+    url,
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${ctx.accessToken}`,
+      "Content-Type": "application/json; charset=utf-8",
+    },
+    body: JSON.stringify(body),
+    signal: ctx.signal,
+  })
+  throwIfGoogleRequestAborted(ctx.signal)
+  if (response.status >= 400) throw mapGoogleStatus(response)
+  if (!response.body.trim()) return {} as T
+  const parsed = parseJson<T>(response.body)
+  if (!parsed) {
+    throw new DocsProviderError("network", { reason: "Google returned a non-JSON body" })
+  }
+  return parsed
+}
+
+const callJson = callGoogleJson
 
 /**
  * Escape a user string for a Drive `q` term. Drive uses single-quoted literals
