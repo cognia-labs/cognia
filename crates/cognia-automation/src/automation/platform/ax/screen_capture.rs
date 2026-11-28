@@ -297,6 +297,62 @@ pub fn capture_display(opts: &ScreenshotOpts) -> Result<Screenshot> {
     Ok(finish_capture(&native.0, false)?.screenshot)
 }
 
+/// One whole display, as the user sees it, for the region picker's freeze.
+///
+/// Unlike [`capture_display`] this never targets the agent's screen-off
+/// virtual display — the user is pointing at their own screen — and it hands
+/// the PNG back as bytes instead of base64, because the overlay loads it
+/// directly and a 5K frame is too large to round-trip through a string.
+pub struct UserDisplayCapture {
+    pub png: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub display_id: u32,
+    /// The display's frame in global logical points (top-left origin).
+    pub logical_x: f64,
+    pub logical_y: f64,
+    pub logical_width: f64,
+    pub logical_height: f64,
+}
+
+pub fn capture_user_display(display_id: u32) -> Result<UserDisplayCapture> {
+    let mut native = NativeResultGuard(NativeCaptureResult::default());
+    let success = unsafe {
+        cognia_sc_capture_display(display_id, false, false, 0.0, 0.0, 0.0, 0.0, &mut native.0)
+    };
+    if !success {
+        return Err(native_error(&native.0));
+    }
+    let result = &native.0;
+    verify_display(Some(display_id), result.display_id)?;
+    if result.bytes.is_null()
+        || result.length == 0
+        || result.width == 0
+        || result.height == 0
+        || !result.point_pixel_scale.is_finite()
+        || result.point_pixel_scale <= 0.0
+        || !result.logical_width.is_finite()
+        || !result.logical_height.is_finite()
+        || result.logical_width <= 0.0
+        || result.logical_height <= 0.0
+    {
+        return Err(AutomationError::BackendError {
+            message: "ScreenCaptureKit returned an incomplete display frame".into(),
+        });
+    }
+    let png = unsafe { std::slice::from_raw_parts(result.bytes, result.length) }.to_vec();
+    Ok(UserDisplayCapture {
+        png,
+        width: result.width,
+        height: result.height,
+        display_id: result.display_id,
+        logical_x: result.logical_x,
+        logical_y: result.logical_y,
+        logical_width: result.logical_width,
+        logical_height: result.logical_height,
+    })
+}
+
 fn screen_off_error(error: impl std::fmt::Display) -> AutomationError {
     AutomationError::BackendError {
         message: error.to_string(),

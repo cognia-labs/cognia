@@ -64,3 +64,25 @@ it("carries the turn's team file inputs only when there are any (ADR-0262 S6)", 
   expect(turnMetadataSendOptions({ teamFileInputs })).toEqual({ teamFileInputs })
   expect(turnMetadataSendOptions({ teamFileInputs: [] })).toEqual({})
 })
+
+it("carries the turn's pinned desktop controls only when there are any", () => {
+  const desktopElements = [
+    {
+      referenceId: "r1",
+      reference: {
+        platform: "macos" as const,
+        app: { pid: 42, name: "Mail" },
+        window: { title: "Inbox" },
+        isWindow: false,
+        role: "AXButton",
+        name: "Send",
+        bounds: { x: 1, y: 2, width: 3, height: 4 },
+        locator: "ael1:abc",
+        fingerprint: "6f131ffc4056fe1b",
+        capturedAt: 5,
+      },
+    },
+  ]
+  expect(turnMetadataSendOptions({ desktopElements })).toEqual({ desktopElements })
+  expect(turnMetadataSendOptions({ desktopElements: [] })).toEqual({})
+})

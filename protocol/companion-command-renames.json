@@ -4423,6 +4423,45 @@
     },
     "network_latency_probe": {
       "to": "network.latency.probe"
+    },
+    "region_picker_cancel": {
+      "to": "desktop.region_picker.cancel"
+    },
+    "region_picker_capabilities": {
+      "to": "desktop.region_picker.capabilities.get"
+    },
+    "region_picker_confirm": {
+      "to": "desktop.region_picker.confirm"
+    },
+    "region_picker_follow_cursor": {
+      "to": "desktop.region_picker.display.switch"
+    },
+    "region_picker_frame": {
+      "to": "desktop.region_picker.frame.get"
+    },
+    "region_picker_hit_test": {
+      "to": "desktop.region_picker.probe"
+    },
+    "region_picker_overlay_ready": {
+      "to": "desktop.region_picker.overlay.reveal"
+    },
+    "region_picker_pending_results": {
+      "to": "desktop.region_picker.pending_results.get"
+    },
+    "region_picker_release": {
+      "to": "desktop.region_picker.overlay.release"
+    },
+    "region_picker_result": {
+      "to": "desktop.region_picker.result.get"
+    },
+    "region_picker_session": {
+      "to": "desktop.region_picker.session.get"
+    },
+    "region_picker_start": {
+      "to": "desktop.region_picker.start"
+    },
+    "region_picker_take_result": {
+      "to": "desktop.region_picker.result.take"
     }
   }
 }

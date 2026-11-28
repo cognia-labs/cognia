@@ -8,9 +8,12 @@
  * citation behind — so `metadata.mentions` claimed context the model never saw.
  * Reading the citations off the chips at send time makes both impossible.
  *
- * Only `entity` references cite: they are the records the backlink index knows
- * how to point back at. A combined reference (a transcript multi-select) cites
- * every member, so each message shows the backlink it earned.
+ * `entity` references cite the records the backlink index knows how to point
+ * back at. A combined reference (a transcript multi-select) cites every member,
+ * so each message shows the backlink it earned. A pinned desktop control cites
+ * its pin, so the turn stays findable by the control's label and other clients
+ * name it, read-only, though the reference itself never leaves this desktop
+ * (`desktop-element-selection.ts`).
  */
 
 import type { ContextSelectionRef, EntitySelectionRef } from "@/types/artifact/artifact"
@@ -30,8 +33,16 @@ export function entityCitation(
   }
 }
 
+/** A pinned desktop control, cited by its pin id under its chip label. */
+export function desktopElementCitation(referenceId: string, label: string): ContextRef {
+  return { kind: "desktopElement", id: referenceId, label }
+}
+
 export function citationsForSelections(selections: readonly ContextSelectionRef[]): ContextRef[] {
   const refs = selections.flatMap((selection): ContextRef[] => {
+    if (selection.kind === "desktopElement") {
+      return [desktopElementCitation(selection.referenceId, selection.title)]
+    }
     if (selection.kind !== "entity") return []
     if (selection.members && selection.members.length > 0) {
       return selection.members.map((member) =>

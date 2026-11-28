@@ -1,6 +1,8 @@
 import type { SelectionContentType } from "@/lib/selection/classify-selection"
 
 import {
+  CAPTURE_REGION_ACTION,
+  CAPTURE_REGION_ACTION_ID,
   findAction,
   findActionByShortcutId,
   initialTargetLocale,
@@ -69,6 +71,16 @@ describe("SELECTION_ACTIONS", () => {
     expect(findAction("speak")?.shortcutId).toBe("selection.speak")
     expect(findActionByShortcutId("selection.remember")?.id).toBe("remember")
     expect(findActionByShortcutId("tray.show")).toBeUndefined()
+  })
+
+  // The region picker's entry ignores the selected text, so it is no text
+  // action: it joins the toolbar only where the picker is supported.
+  it("keeps capture region out of the text actions but finds it by id", () => {
+    expect(SELECTION_ACTIONS.map((action) => action.id)).not.toContain(CAPTURE_REGION_ACTION_ID)
+    expect(findAction(CAPTURE_REGION_ACTION_ID)).toBe(CAPTURE_REGION_ACTION)
+    expect(CAPTURE_REGION_ACTION).toMatchObject({ mode: "handoff", labelKey: "captureRegion" })
+    expect(CAPTURE_REGION_ACTION.shortcutId).toBeUndefined()
+    expect(visible(["url", "email"])).not.toContain(CAPTURE_REGION_ACTION_ID)
   })
 
   it("never resolves a missing shortcut id to a contextual action", () => {

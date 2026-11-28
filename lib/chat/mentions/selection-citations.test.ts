@@ -17,6 +17,30 @@ describe("citationsForSelections", () => {
       ])[0]
     )
   })
+  it("cites a pinned desktop control by its pin id, under its label", () => {
+    expect(
+      citationsForSelections([
+        {
+          kind: "desktopElement",
+          referenceId: "r1",
+          reference: {
+            platform: "macos",
+            app: { pid: 42, name: "Mail" },
+            window: {},
+            isWindow: false,
+            bounds: { x: 0, y: 0, width: 1, height: 1 },
+            locator: "ael1:abc",
+            fingerprint: "6f131ffc4056fe1b",
+            capturedAt: 1,
+          },
+          title: "Send — Mail",
+          snapshot: "Kind: control",
+          comment: "",
+        },
+      ])
+    ).toEqual([{ kind: "desktopElement", id: "r1", label: "Send — Mail" }])
+  })
+
   it("cites each staged record in the shape the backlink index reads", () => {
     expect(
       citationsForSelections([

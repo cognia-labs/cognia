@@ -789,7 +789,9 @@ html[data-pro-ide-active] [data-slot="resizable-handle"] {
   html[data-island-overlay],
   html[data-island-overlay] body,
   html[data-selection-toolbar],
-  html[data-selection-toolbar] body {
+  html[data-selection-toolbar] body,
+  html[data-region-picker],
+  html[data-region-picker] body {
     background: transparent !important;
   }
 
@@ -802,13 +804,21 @@ html[data-pro-ide-active] [data-slot="resizable-handle"] {
      forced scheme backdrop; `!important` beats next-themes' inline style. */
   html[data-pet-overlay],
   html[data-island-overlay],
-  html[data-selection-toolbar] {
+  html[data-selection-toolbar],
+  html[data-region-picker] {
     color-scheme: normal !important;
   }
 
   /* The development compile badge is app chrome too. Its portal otherwise
      covers the sprite and quick menu in the small transparent pet windows. */
   html[data-pet-overlay] nextjs-portal {
+    display: none !important;
+  }
+
+  /* The region picker's overlay covers a whole display while the user selects
+     a part of it; the badge would sit on top of the frozen frame and read as
+     part of the screenshot's surroundings. */
+  html[data-region-picker] nextjs-portal {
     display: none !important;
   }
 
@@ -824,7 +834,9 @@ html[data-pro-ide-active] [data-slot="resizable-handle"] {
   }
 
   html[data-selection-toolbar],
-  html[data-selection-toolbar] body {
+  html[data-selection-toolbar] body,
+  html[data-region-picker],
+  html[data-region-picker] body {
     overflow: hidden !important;
   }
 

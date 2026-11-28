@@ -19,6 +19,13 @@ pub(crate) fn shortcuts(app: &App) {
     crate::shortcuts::registry::seed_builtins(app.handle(), &registry);
 }
 
+/// The desktop region picker: end its sessions on the automation kill switch
+/// and pre-warm its overlay shortly after startup (`capture::region_picker`).
+#[cfg(all(desktop, not(any(target_os = "android", target_os = "ios"))))]
+pub(crate) fn region_picker(app: &App) {
+    crate::capture::region_picker::install(app.handle());
+}
+
 /// Deep-link runtime registration & event listener. On Linux/dev-Windows the
 /// OS doesn't auto-register schemes from the bundle config — `register_all`
 /// does it at runtime. Idempotent on macOS and release Windows, where the

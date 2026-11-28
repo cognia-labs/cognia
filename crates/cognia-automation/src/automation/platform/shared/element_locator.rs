@@ -54,6 +54,10 @@ const LOCATOR_PREFIX: &str = "ael1:";
 pub enum LocatorBackend {
     Macos,
     Atspi,
+    /// Windows UI Automation. Minted for references the region picker pins
+    /// (`platform::uia::locator`); the UIA backend's own element refs are
+    /// still cache ids.
+    Uia,
 }
 
 /// Identity of the owning application. `pid` is the fast path; the other two
@@ -61,7 +65,8 @@ pub enum LocatorBackend {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppIdentity {
     pub pid: u32,
-    /// Bundle id (macOS) or the AT-SPI application name (Linux).
+    /// Bundle id (macOS) or the AT-SPI application name (Linux). Unset on
+    /// Windows, where `process_name` (the executable's stem) is the identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,7 +92,8 @@ pub struct WindowIdentity {
 /// the drift this recipe has to survive.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AncestryStep {
-    /// `AXIdentifier` (macOS) or the AT-SPI accessible id. The strongest signal.
+    /// `AXIdentifier` (macOS), the AT-SPI accessible id, or the UIA
+    /// `AutomationId`. The strongest signal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identifier: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -718,6 +724,31 @@ mod tests {
         let decoded = ElementLocator::decode(&loc.encode()).expect("decodes");
         assert_eq!(decoded.window.title.as_deref(), Some("文档 — 未命名"));
         assert!(decoded.path.is_empty());
+    }
+
+    #[test]
+    fn uia_locators_round_trip_with_their_backend_tag() {
+        let mut loc = ElementLocator::new(
+            LocatorBackend::Uia,
+            AppIdentity {
+                pid: 4242,
+                bundle_id: None,
+                process_name: Some("notepad".into()),
+            },
+        );
+        loc.path.push(AncestryStep {
+            identifier: Some("15".into()),
+            role: Some("Edit".into()),
+            subrole: Some("RichEditD2DPT".into()),
+            name: Some("Text editor".into()),
+            ordinal: 0,
+        });
+        let decoded = ElementLocator::decode(&loc.encode()).expect("decodes");
+        assert_eq!(decoded, loc);
+        assert_eq!(
+            serde_json::to_value(LocatorBackend::Uia).unwrap(),
+            serde_json::json!("uia")
+        );
     }
 
     #[test]

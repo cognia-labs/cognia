@@ -5,6 +5,12 @@ import { listen } from "@tauri-apps/api/event"
 
 import { isTauri } from "@/lib/tauri"
 import { SHORTCUT_LIST_COMMAND } from "@/lib/shortcuts/ipc"
+import {
+  readRegionPickerCapabilities,
+  UNSUPPORTED_CAPABILITIES,
+  type RegionPickError,
+  type RegionPickerCapabilities,
+} from "@/lib/tauri/region-picker"
 import type { PluginQuickActionResult } from "@/types/plugin"
 import type { SelectionHostActionDescriptor } from "@/lib/selection/action-layout"
 
@@ -279,6 +285,11 @@ export const OVERLAY_COMMANDS = {
   replace: "selection_toolbar_replace",
   undo: "selection_toolbar_undo",
   copyResult: "selection_toolbar_copy_result",
+  // "Capture region" (`lib/tauri/region-picker.ts`): the toolbar may ask what
+  // the picker can do and start it, nothing more — cancelling and reading the
+  // result are the main window's.
+  regionPickerCapabilities: "region_picker_capabilities",
+  regionPickerStart: "region_picker_start",
 } as const
 
 export async function startSelectionToolbar(
@@ -387,6 +398,32 @@ export async function selectionActionResult(
 ): Promise<SelectionActionExecutionPayload | null> {
   if (!isTauri()) return null
   return invoke(OVERLAY_COMMANDS.actionResult, { candidateId, requestId, result })
+}
+
+/**
+ * What the desktop region picker can do, asked from the toolbar window.
+ * {@link UNSUPPORTED_CAPABILITIES} on Linux, the web and on any failure: the
+ * "Capture region" button hides then.
+ */
+export async function getRegionPickerCapabilitiesFromToolbar(): Promise<RegionPickerCapabilities> {
+  if (!isTauri()) return UNSUPPORTED_CAPABILITIES
+  try {
+    return readRegionPickerCapabilities(
+      await invoke<unknown>(OVERLAY_COMMANDS.regionPickerCapabilities)
+    )
+  } catch {
+    return UNSUPPORTED_CAPABILITIES
+  }
+}
+
+/**
+ * Open the region picker from the toolbar. The host dismisses the toolbar and
+ * pauses selection candidates before it freezes the display. Rejects with a
+ * {@link RegionPickError} (`asRegionPickError`).
+ */
+export async function startRegionPickerFromToolbar(): Promise<string> {
+  if (!isTauri()) throw { code: "unsupported" } satisfies RegionPickError
+  return invoke<string>(OVERLAY_COMMANDS.regionPickerStart, { source: "selectionToolbar" })
 }
 
 export async function executeSelectionToolbarAction(

@@ -160,6 +160,41 @@ describe("ShortcutsSection", () => {
       expect(invoke).toHaveBeenCalledWith("shortcut_unbind", { id: "chat-copilot.capture" })
     })
 
+    it("offers a row for capturing a screen region where the picker exists", async () => {
+      invoke.mockImplementation(async (command: string) =>
+        command === "region_picker_capabilities"
+          ? {
+              supported: true,
+              platform: "macos",
+              screenRecording: "granted",
+              accessibility: "granted",
+              elementSnap: true,
+            }
+          : undefined
+      )
+      render(<ShortcutsSection />)
+      expect(await screen.findByText("chatCaptureDesktopRegion")).toBeInTheDocument()
+    })
+
+    it("lists no screen-region row where the picker is dormant", async () => {
+      invoke.mockImplementation(async (command: string) =>
+        command === "region_picker_capabilities"
+          ? {
+              supported: false,
+              platform: "linux",
+              screenRecording: "notRequired",
+              accessibility: "notRequired",
+              elementSnap: false,
+            }
+          : undefined
+      )
+      render(<ShortcutsSection />)
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(screen.queryByText("chatCaptureDesktopRegion")).toBeNull()
+    })
+
     it("shows the bound chord and a Clear button once bound, which unbinds on click", async () => {
       invoke.mockResolvedValue(undefined)
       useShortcutStore.setState({

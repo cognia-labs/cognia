@@ -1,0 +1,1112 @@
+//! The desktop region picker's window shell (plan
+//! `docs/plans/2026-11-17-cross-platform-desktop-region-picker.md`, D4/D11).
+//!
+//! Everything that decides anything — the session slot, the freeze, hit
+//! tests, cropping, references — lives in
+//! `cognia_automation::automation::region_pick`. This file owns only what
+//! needs Tauri:
+//!
+//! - the overlay window (`region-picker`): pre-warmed and hidden, converted
+//!   to a key-capable, non-activating NSPanel at screen-saver level on macOS,
+//!   a top-most tool window on Windows; placed over the frozen display and
+//!   revealed only once the overlay has decoded the frozen frame;
+//! - who may call what: every command checks the calling webview's label
+//!   (the overlay's commands answer only the overlay, results only `main`);
+//! - what is hidden for the freeze and restored afterwards (the selection
+//!   toolbar, the main window when the picker was opened from it, Windows'
+//!   foreground window);
+//! - ending a session from outside: the automation kill switch, an account
+//!   switch, a display change, the overlay losing the keyboard;
+//! - the notices to `main`: a result id when the user confirmed, an end
+//!   notice with a fixed code when the session ended otherwise. No image,
+//!   title or control text ever travels in an event or a log line.
+//!
+//! The frozen frame reaches the overlay as a binary IPC response
+//! (`region_picker_frame`) rather than a custom URI scheme: the command is
+//! scoped by the overlay's capability file and its label check, and dies with
+//! the session like everything else here.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
+use serde::Serialize;
+use tauri::{
+    AppHandle, Emitter, EventTarget, Listener, Manager, Runtime, State, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
+
+use crate::automation::kill_switch::KILL_SWITCH_EVENT;
+use crate::automation::platform::shared::desktop_space;
+use crate::automation::region_pick::geometry::CssPoint;
+use crate::automation::region_pick::session::{CancelOutcome, ResultMeta, Ticket};
+use crate::automation::region_pick::{
+    ConfirmRequest, HoverReply, PickCapabilities, PickError, PickSource, RegionPicker, SessionView,
+};
+use crate::pet_window::OverlayPanelRole;
+use crate::selection_toolbar::{SelectionToolbarState, SELECTION_TOOLBAR_LABEL};
+
+pub const REGION_PICKER_LABEL: &str = "region-picker";
+const MAIN_LABEL: &str = "main";
+
+/// To the overlay: a new session, or the same session re-frozen on another
+/// display. Payload: [`SessionView`].
+pub const SESSION_EVENT: &str = "region-picker://session";
+/// To the overlay and `main`: the session is over. Payload: [`EndedNotice`].
+pub const ENDED_EVENT: &str = "region-picker://ended";
+/// To `main`: a confirmed selection is waiting. Payload: [`ResultNotice`].
+pub const RESULT_EVENT: &str = "region-picker://result";
+
+const PANEL_ROLE: OverlayPanelRole = OverlayPanelRole::RegionPicker;
+/// Time for the window server to take a just-hidden window off the screen
+/// before the display is captured.
+const HIDE_SETTLE: Duration = Duration::from_millis(90);
+/// The overlay must have decoded the frame by then, or the session fails
+/// rather than leaving the user with nothing on screen and the slot taken.
+const READY_TIMEOUT: Duration = Duration::from_secs(4);
+/// After the session ends, how long the overlay may stay up waiting for the
+/// pointer release that belongs to it (plan §3, "吃掉对应的抬起事件").
+const RELEASE_GRACE: Duration = Duration::from_millis(1500);
+/// Keyboard focus may flicker while the panel is revealed; only a loss after
+/// this long ends the session.
+const BLUR_GRACE: Duration = Duration::from_millis(400);
+const WATCH_TICK: Duration = Duration::from_millis(300);
+/// Nobody frames a region for this long; an overlay still up is stuck.
+const MAX_SESSION: Duration = Duration::from_secs(10 * 60);
+
+/// Why a session ended, as `main` and the overlay are told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EndReason {
+    /// The user confirmed; a [`ResultNotice`] went to `main`.
+    Completed,
+    /// `Esc`, the cancel button, or the caller.
+    Cancelled,
+    /// The freeze, the overlay or a confirmation failed; see `code`.
+    Failed,
+    KillSwitch,
+    AccountChanged,
+    DisplayChanged,
+    /// Another application took the keyboard (Cmd-Tab, a space switch).
+    FocusLost,
+    /// [`MAX_SESSION`] elapsed.
+    TimedOut,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EndedNotice {
+    /// `None` when the session never got a slot (busy, unsupported, a missing
+    /// permission).
+    pub session_id: Option<String>,
+    pub source: PickSource,
+    pub reason: EndReason,
+    /// The [`PickError`] for `Failed`, with its fixed `code`.
+    pub error: Option<PickError>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultNotice {
+    pub result_id: String,
+    pub source: PickSource,
+}
+
+/// What the shell put away for the session and gives back at the end.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Restore {
+    /// The main window was visible and was hidden because the picker was
+    /// opened from it.
+    hid_main: bool,
+    /// Windows: the window that was in the foreground before the overlay took
+    /// it, as a raw HWND.
+    previous_foreground: Option<isize>,
+}
+
+/// A monitor's identity for change detection: origin, size, scale bits.
+type MonitorSignature = Vec<(i32, i32, u32, u32, u64)>;
+
+struct LiveSession {
+    ticket: Ticket,
+    /// `None` while the display is being frozen.
+    view: Option<SessionView>,
+    /// When the current view was installed, for [`READY_TIMEOUT`].
+    view_since: Instant,
+    revealed_generation: Option<u64>,
+    revealed_at: Option<Instant>,
+    /// The overlay has reported keyboard focus at least once. Losing focus
+    /// only ends a session after this, so a platform that never reports a
+    /// panel as focused cannot end every session at once.
+    seen_focused: bool,
+    panel_generation: u64,
+    restore: Restore,
+    monitors: MonitorSignature,
+    started_at: Instant,
+}
+
+struct PendingRelease {
+    session_id: String,
+    restore: Restore,
+}
+
+/// Tauri state for the picker. One per process.
+pub struct RegionPickerState {
+    picker: Arc<RegionPicker>,
+    live: Mutex<Option<LiveSession>>,
+    release: Mutex<Option<PendingRelease>>,
+    /// Serialises starts: a second start waits for the first to have taken
+    /// (or failed to take) the slot before it is refused as busy.
+    start_lock: tokio::sync::Mutex<()>,
+}
+
+impl Default for RegionPickerState {
+    fn default() -> Self {
+        Self {
+            picker: Arc::new(RegionPicker::new()),
+            live: Mutex::new(None),
+            release: Mutex::new(None),
+            start_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+}
+
+/* ── Pure policy ───────────────────────────────────────────────────────── */
+
+/// Which window may open the picker from which entry point.
+fn start_allowed(label: &str, source: PickSource) -> bool {
+    match source {
+        PickSource::SelectionToolbar => label == SELECTION_TOOLBAR_LABEL,
+        PickSource::Composer | PickSource::Shortcut => label == MAIN_LABEL,
+    }
+}
+
+/// `main` (its own cancel) and the overlay (`Esc`, the cancel button). The
+/// selection toolbar only starts: it is hidden for the whole session.
+fn cancel_allowed(label: &str) -> bool {
+    matches!(label, MAIN_LABEL | REGION_PICKER_LABEL)
+}
+
+fn require_label(label: &str, expected: &str) -> Result<(), PickError> {
+    if label == expected {
+        Ok(())
+    } else {
+        Err(PickError::Forbidden)
+    }
+}
+
+/// Whether the overlay losing the keyboard ends the session now.
+fn blur_ends_session(
+    revealed_at: Option<Instant>,
+    seen_focused: bool,
+    focused: bool,
+    now: Instant,
+) -> bool {
+    !focused
+        && seen_focused
+        && revealed_at.is_some_and(|at| now.saturating_duration_since(at) >= BLUR_GRACE)
+}
+
+/// Whether the overlay has failed to show the current view in time.
+fn ready_overdue(
+    view_generation: Option<u64>,
+    revealed_generation: Option<u64>,
+    view_since: Instant,
+    now: Instant,
+) -> bool {
+    view_generation.is_some()
+        && revealed_generation != view_generation
+        && now.saturating_duration_since(view_since) >= READY_TIMEOUT
+}
+
+fn signature_of(monitors: &[tauri::Monitor]) -> MonitorSignature {
+    let mut signature: MonitorSignature = monitors
+        .iter()
+        .map(|monitor| {
+            (
+                monitor.position().x,
+                monitor.position().y,
+                monitor.size().width,
+                monitor.size().height,
+                monitor.scale_factor().to_bits(),
+            )
+        })
+        .collect();
+    signature.sort_unstable();
+    signature
+}
+
+fn monitor_signature<R: Runtime>(app: &AppHandle<R>) -> MonitorSignature {
+    signature_of(&app.available_monitors().unwrap_or_default())
+}
+
+/// Desktop units on this platform → the window's frame.
+fn place_overlay<R: Runtime>(window: &WebviewWindow<R>, view: &SessionView) -> Result<(), String> {
+    let bounds = view.display.desktop_bounds;
+    let (width, height) = (f64::from(bounds.width), f64::from(bounds.height));
+    let sized = if desktop_space::DESKTOP_UNITS_ARE_POINTS {
+        window.set_size(tauri::LogicalSize::new(width, height))
+    } else {
+        window.set_size(tauri::PhysicalSize::new(width, height))
+    };
+    sized.map_err(|error| error.to_string())?;
+    crate::selection_toolbar::place_window(window, bounds.x, bounds.y)
+}
+
+/* ── Platform focus helpers ────────────────────────────────────────────── */
+
+#[cfg(target_os = "windows")]
+fn foreground_window() -> Option<isize> {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // SAFETY: a pure query; a null handle (lock screen, UAC) is filtered.
+    let hwnd = unsafe { GetForegroundWindow() };
+    (!hwnd.0.is_null()).then_some(hwnd.0 as isize)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn foreground_window() -> Option<isize> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn restore_foreground(hwnd: isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow};
+    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+    // SAFETY: `IsWindow` guards a handle that closed during the session;
+    // `SetForegroundWindow` is allowed because this process owns the
+    // foreground (the overlay) at this moment.
+    unsafe {
+        if IsWindow(Some(hwnd)).as_bool() {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn restore_foreground(_hwnd: isize) {}
+
+/* ── Overlay window ────────────────────────────────────────────────────── */
+
+/// The overlay, built on first use and kept: building a webview costs far
+/// more than the 300 ms entry budget (plan §3).
+fn ensure_overlay<R: Runtime>(app: &AppHandle<R>) -> Result<WebviewWindow<R>, String> {
+    if let Some(window) = app.get_webview_window(REGION_PICKER_LABEL) {
+        return Ok(window);
+    }
+    let window = WebviewWindowBuilder::new(
+        app,
+        REGION_PICKER_LABEL,
+        WebviewUrl::App("selection-toolbar/region-picker".into()),
+    )
+    // Transparent, so a frame left over from the previous session can only
+    // ever show the live screen, never a stale image.
+    .transparent(true)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .shadow(false)
+    .focused(false)
+    .visible(false)
+    .visible_on_all_workspaces(true)
+    // The first click lands on the overlay, never on the app underneath.
+    .accept_first_mouse(true)
+    .inner_size(800.0, 600.0)
+    .build()
+    .map_err(|error| error.to_string())?;
+    let _ = window.remove_menu();
+    // A re-freeze captures another display while the overlay is up on this
+    // one; keep the overlay out of every capture regardless.
+    if let Err(error) =
+        crate::recorder_window::capture_exclusion::set_capture_excluded(&window, true)
+    {
+        log::warn!("region picker: overlay stays capturable ({error})");
+    }
+    if let Err(error) = crate::pet_window::configure_overlay_panel(&window, PANEL_ROLE) {
+        let _ = crate::pet_window::detach_overlay_panel(&window);
+        let _ = window.close();
+        return Err(format!("region picker NSPanel setup failed: {error}"));
+    }
+    #[cfg(target_os = "windows")]
+    crate::window_utils::apply_windows_tool_window(&window)?;
+    let handle = app.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::Focused(focused) = event {
+            note_focus(&handle, *focused);
+        }
+    });
+    Ok(window)
+}
+
+/// Build the overlay ahead of the first use. Called once at startup on a
+/// desktop that supports the picker.
+pub fn prewarm<R: Runtime>(app: &AppHandle<R>) {
+    let state = app.state::<RegionPickerState>();
+    if !state.picker.capabilities().supported {
+        return;
+    }
+    if let Err(error) = ensure_overlay(app) {
+        log::warn!("region picker: overlay pre-warm failed: {error}");
+    }
+}
+
+fn note_focus<R: Runtime>(app: &AppHandle<R>, focused: bool) {
+    let state = app.state::<RegionPickerState>();
+    let ending = {
+        let mut live = state.live.lock();
+        let Some(session) = live.as_mut() else {
+            return;
+        };
+        if focused {
+            session.seen_focused = true;
+            None
+        } else if blur_ends_session(
+            session.revealed_at,
+            session.seen_focused,
+            false,
+            Instant::now(),
+        ) {
+            Some(session.ticket.session_id.clone())
+        } else {
+            None
+        }
+    };
+    if let Some(session_id) = ending {
+        if matches!(state.picker.cancel(&session_id), CancelOutcome::Cancelled(_)) {
+            end_session(app, &session_id, EndReason::FocusLost, None);
+        }
+    }
+}
+
+/// Hide the overlay and hand back what the session put away. Runs once per
+/// ended session: when the overlay says the pointer is released, or after
+/// [`RELEASE_GRACE`].
+fn release_overlay<R: Runtime>(app: &AppHandle<R>, session_id: Option<&str>) {
+    let state = app.state::<RegionPickerState>();
+    let pending = {
+        let mut release = state.release.lock();
+        match (release.as_ref(), session_id) {
+            (Some(pending), Some(id)) if pending.session_id != id => return,
+            (None, _) => return,
+            _ => release.take(),
+        }
+    };
+    let Some(pending) = pending else {
+        return;
+    };
+    if let Some(window) = app.get_webview_window(REGION_PICKER_LABEL) {
+        // Surrender the keyboard before hiding, or a hidden key panel keeps it.
+        let _ = crate::pet_window::set_overlay_panel_key(&window, false);
+        let _ = window.hide();
+    }
+    if pending.restore.hid_main {
+        crate::window_utils::bring_main_window_to_front(app);
+    } else if let Some(hwnd) = pending.restore.previous_foreground {
+        restore_foreground(hwnd);
+    }
+}
+
+/// End the live session `session_id` (already cancelled or finished in the
+/// picker): tell the overlay and `main`, resume the toolbar, and hide the
+/// overlay once it lets go of the pointer.
+fn end_session<R: Runtime>(
+    app: &AppHandle<R>,
+    session_id: &str,
+    reason: EndReason,
+    error: Option<PickError>,
+) {
+    let state = app.state::<RegionPickerState>();
+    let live = {
+        let mut live = state.live.lock();
+        if live
+            .as_ref()
+            .is_some_and(|session| session.ticket.session_id == session_id)
+        {
+            live.take()
+        } else {
+            None
+        }
+    };
+    let Some(live) = live else {
+        return;
+    };
+    crate::pet_window::cancel_overlay_panel_reveal(PANEL_ROLE);
+    app.state::<SelectionToolbarState>()
+        .resume_after_region_pick();
+    let notice = EndedNotice {
+        session_id: Some(session_id.to_string()),
+        source: live.ticket.source,
+        reason,
+        error: error.clone(),
+    };
+    let _ = app.emit_to(
+        EventTarget::webview_window(REGION_PICKER_LABEL),
+        ENDED_EVENT,
+        notice.clone(),
+    );
+    if reason != EndReason::Completed {
+        let _ = app.emit_to(EventTarget::webview_window(MAIN_LABEL), ENDED_EVENT, notice);
+    }
+    log::info!(
+        "region picker: session end platform={} source={:?} reason={:?} code={} duration_ms={}",
+        std::env::consts::OS,
+        live.ticket.source,
+        reason,
+        error
+            .as_ref()
+            .map(error_code)
+            .unwrap_or_else(|| "none".into()),
+        live.started_at.elapsed().as_millis(),
+    );
+
+    *state.release.lock() = Some(PendingRelease {
+        session_id: session_id.to_string(),
+        restore: live.restore,
+    });
+    let visible = app
+        .get_webview_window(REGION_PICKER_LABEL)
+        .and_then(|window| window.is_visible().ok())
+        .unwrap_or(false);
+    if !visible {
+        release_overlay(app, Some(session_id));
+        return;
+    }
+    let handle = app.clone();
+    let id = session_id.to_string();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(RELEASE_GRACE).await;
+        release_overlay(&handle, Some(&id));
+    });
+}
+
+/// The error's wire `code`, for log lines that must carry nothing else.
+fn error_code(error: &PickError) -> String {
+    serde_json::to_value(error)
+        .ok()
+        .and_then(|value| value.get("code").and_then(|code| code.as_str()).map(str::to_string))
+        .unwrap_or_else(|| "unknown".into())
+}
+
+/// Tell `main` a start was refused before there was a session.
+fn notify_refused<R: Runtime>(app: &AppHandle<R>, source: PickSource, error: &PickError) {
+    log::info!(
+        "region picker: start refused platform={} source={source:?} code={}",
+        std::env::consts::OS,
+        error_code(error),
+    );
+    let _ = app.emit_to(
+        EventTarget::webview_window(MAIN_LABEL),
+        ENDED_EVENT,
+        EndedNotice {
+            session_id: None,
+            source,
+            reason: EndReason::Failed,
+            error: Some(error.clone()),
+        },
+    );
+}
+
+/// Ends the session from outside: the account, the displays, the keyboard,
+/// the overlay never loading, the session going on for too long.
+fn spawn_watchdog<R: Runtime>(app: &AppHandle<R>, session_id: String) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(WATCH_TICK).await;
+            let state = app.state::<RegionPickerState>();
+            let now = Instant::now();
+            let (ticket, view_generation, revealed_generation, view_since, revealed_at, seen, monitors, started_at) = {
+                let live = state.live.lock();
+                let Some(session) = live.as_ref().filter(|s| s.ticket.session_id == session_id)
+                else {
+                    return;
+                };
+                (
+                    session.ticket.clone(),
+                    session.view.as_ref().map(|view| view.display_generation),
+                    session.revealed_generation,
+                    session.view_since,
+                    session.revealed_at,
+                    session.seen_focused,
+                    session.monitors.clone(),
+                    session.started_at,
+                )
+            };
+            let ending = if cognia_companion_security::host_identity::account_binding_epoch()
+                != ticket.account_epoch
+            {
+                Some((EndReason::AccountChanged, None))
+            } else if monitor_signature(&app) != monitors {
+                Some((EndReason::DisplayChanged, None))
+            } else if ready_overdue(view_generation, revealed_generation, view_since, now) {
+                Some((
+                    EndReason::Failed,
+                    Some(PickError::capture_failed("the overlay did not load")),
+                ))
+            } else if now.saturating_duration_since(started_at) >= MAX_SESSION {
+                Some((EndReason::TimedOut, None))
+            } else {
+                let focused = app
+                    .get_webview_window(REGION_PICKER_LABEL)
+                    .and_then(|window| window.is_focused().ok())
+                    .unwrap_or(false);
+                if focused {
+                    if let Some(session) = state.live.lock().as_mut() {
+                        session.seen_focused = true;
+                    }
+                    None
+                } else if blur_ends_session(revealed_at, seen, focused, now) {
+                    Some((EndReason::FocusLost, None))
+                } else {
+                    None
+                }
+            };
+            if let Some((reason, error)) = ending {
+                if matches!(state.picker.cancel(&session_id), CancelOutcome::Cancelled(_)) {
+                    if reason == EndReason::AccountChanged {
+                        state.picker.revoke_results();
+                    }
+                    end_session(&app, &session_id, reason, error);
+                }
+                return;
+            }
+        }
+    });
+}
+
+/// Wire the picker into the app: the kill switch ends any session and drops
+/// every result nobody has taken, and the overlay is pre-warmed shortly
+/// after startup (not during it: startup has its own budget).
+pub fn install<R: Runtime>(app: &AppHandle<R>) {
+    let handle = app.clone();
+    app.listen_any(KILL_SWITCH_EVENT, move |_| {
+        let state = handle.state::<RegionPickerState>();
+        let cancelled = state.picker.cancel_any();
+        let revoked = state.picker.revoke_results();
+        if let Some(ticket) = cancelled {
+            end_session(&handle, &ticket.session_id, EndReason::KillSwitch, None);
+        }
+        if revoked > 0 {
+            log::info!("region picker: kill switch revoked {revoked} untaken result(s)");
+        }
+    });
+    // Built from a runtime thread, as `region_picker_start` would: building a
+    // webview inside a main-thread callback can deadlock on Windows.
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        prewarm(&handle);
+    });
+}
+
+/* ── Commands ──────────────────────────────────────────────────────────── */
+
+/// What this desktop can do; every entry point reads it before it shows.
+#[tauri::command]
+pub fn region_picker_capabilities(state: State<'_, RegionPickerState>) -> PickCapabilities {
+    state.picker.capabilities()
+}
+
+/// Open the picker. Returns the session id once the overlay is on its way;
+/// the frozen display appears when the overlay has decoded it.
+#[tauri::command]
+pub async fn region_picker_start(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, RegionPickerState>,
+    toolbar: State<'_, SelectionToolbarState>,
+    source: PickSource,
+) -> Result<String, PickError> {
+    if !start_allowed(window.label(), source) {
+        return Err(PickError::Forbidden);
+    }
+    let _start = state.start_lock.lock().await;
+    // An overlay still waiting for the last session's pointer release is let
+    // go now, or the new session's reveal would race its hide.
+    release_overlay(&app, None);
+    let epoch = cognia_companion_security::host_identity::account_binding_epoch();
+    let ticket = match state.picker.begin(source, epoch) {
+        Ok(ticket) => ticket,
+        Err(error) => {
+            notify_refused(&app, source, &error);
+            return Err(error);
+        }
+    };
+    log::info!(
+        "region picker: session start platform={} source={source:?}",
+        std::env::consts::OS,
+    );
+
+    // Put away what must not be in the frozen image.
+    toolbar.pause_for_region_pick(&app);
+    let mut restore = Restore {
+        previous_foreground: foreground_window(),
+        ..Restore::default()
+    };
+    if source == PickSource::Composer {
+        if let Some(main) = app.get_webview_window(MAIN_LABEL) {
+            if main.is_visible().unwrap_or(false) {
+                restore.hid_main = main.hide().is_ok();
+            }
+        }
+    }
+    *state.live.lock() = Some(LiveSession {
+        ticket: ticket.clone(),
+        view: None,
+        view_since: Instant::now(),
+        revealed_generation: None,
+        revealed_at: None,
+        seen_focused: false,
+        panel_generation: crate::pet_window::begin_overlay_panel_open(PANEL_ROLE),
+        restore,
+        monitors: monitor_signature(&app),
+        started_at: Instant::now(),
+    });
+    tokio::time::sleep(HIDE_SETTLE).await;
+
+    let picker = Arc::clone(&state.picker);
+    let freeze_ticket = ticket.clone();
+    let frozen = tauri::async_runtime::spawn_blocking(move || picker.freeze(&freeze_ticket))
+        .await
+        .map_err(|error| PickError::capture_failed(format!("freeze task: {error}")))
+        .and_then(|result| result);
+    let view = match frozen {
+        Ok(view) => view,
+        Err(error) => {
+            state.picker.cancel(&ticket.session_id);
+            end_session(&app, &ticket.session_id, EndReason::Failed, Some(error.clone()));
+            return Err(error);
+        }
+    };
+
+    let prepared = (|| {
+        let overlay = ensure_overlay(&app)?;
+        place_overlay(&overlay, &view)?;
+        Ok::<_, String>(overlay)
+    })();
+    if let Err(message) = prepared {
+        let error = PickError::capture_failed(message);
+        state.picker.cancel(&ticket.session_id);
+        end_session(&app, &ticket.session_id, EndReason::Failed, Some(error.clone()));
+        return Err(error);
+    }
+    {
+        let mut live = state.live.lock();
+        match live.as_mut() {
+            Some(session) if session.ticket.session_id == ticket.session_id => {
+                session.view = Some(view.clone());
+                session.view_since = Instant::now();
+            }
+            // Ended while freezing (kill switch, account switch).
+            _ => return Err(PickError::Stale),
+        }
+    }
+    let _ = app.emit_to(
+        EventTarget::webview_window(REGION_PICKER_LABEL),
+        SESSION_EVENT,
+        view,
+    );
+    spawn_watchdog(&app, ticket.session_id.clone());
+    Ok(ticket.session_id)
+}
+
+/// The overlay's catch-up read: the live session's current view, if any.
+#[tauri::command]
+pub fn region_picker_session(
+    window: WebviewWindow,
+    state: State<'_, RegionPickerState>,
+) -> Result<Option<SessionView>, PickError> {
+    require_label(window.label(), REGION_PICKER_LABEL)?;
+    Ok(state
+        .live
+        .lock()
+        .as_ref()
+        .and_then(|session| session.view.clone()))
+}
+
+/// The frozen frame of the current view, as raw bytes (`frame_mime`).
+#[tauri::command]
+pub fn region_picker_frame(
+    window: WebviewWindow,
+    state: State<'_, RegionPickerState>,
+    session_id: String,
+    display_generation: u64,
+) -> Result<tauri::ipc::Response, PickError> {
+    require_label(window.label(), REGION_PICKER_LABEL)?;
+    let current = state
+        .live
+        .lock()
+        .as_ref()
+        .and_then(|session| session.view.as_ref())
+        .map(|view| (view.session_id.clone(), view.display_generation));
+    if current != Some((session_id.clone(), display_generation)) {
+        return Err(PickError::Stale);
+    }
+    let (bytes, _mime) = state.picker.frame(&session_id)?;
+    Ok(tauri::ipc::Response::new(bytes.as_ref().clone()))
+}
+
+/// The overlay has decoded the frame for `display_generation`: put the
+/// window over that display and show it with the keyboard.
+#[tauri::command]
+pub fn region_picker_overlay_ready(
+    window: WebviewWindow,
+    state: State<'_, RegionPickerState>,
+    session_id: String,
+    display_generation: u64,
+) -> Result<(), PickError> {
+    require_label(window.label(), REGION_PICKER_LABEL)?;
+    let (view, panel_generation) = {
+        let live = state.live.lock();
+        let session = live
+            .as_ref()
+            .filter(|session| session.ticket.session_id == session_id)
+            .ok_or(PickError::Stale)?;
+        let view = session
+            .view
+            .clone()
+            .filter(|view| view.display_generation == display_generation)
+            .ok_or(PickError::Stale)?;
+        (view, session.panel_generation)
+    };
+    place_overlay(&window, &view).map_err(PickError::capture_failed)?;
+    crate::pet_window::reveal_overlay_panel(&window, PANEL_ROLE, true, panel_generation)
+        .map_err(PickError::capture_failed)?;
+    if let Some(session) = state
+        .live
+        .lock()
+        .as_mut()
+        .filter(|session| session.ticket.session_id == session_id)
+    {
+        session.revealed_generation = Some(display_generation);
+        session.revealed_at = Some(Instant::now());
+    }
+    Ok(())
+}
+
+/// What is under the pointer, in the overlay's CSS pixels.
+#[tauri::command]
+pub async fn region_picker_hit_test(
+    window: WebviewWindow,
+    state: State<'_, RegionPickerState>,
+    session_id: String,
+    display_generation: u64,
+    seq: u64,
+    x: f64,
+    y: f64,
+) -> Result<HoverReply, PickError> {
+    require_label(window.label(), REGION_PICKER_LABEL)?;
+    if !x.is_finite() || !y.is_finite() {
+        return Ok(HoverReply::None {
+            seq,
+            display_generation,
+        });
+    }
+    Ok(state
+        .picker
+        .hover(&session_id, display_generation, seq, CssPoint { x, y })
+        .await)
+}
+
+/// The pointer left the overlay before a press: freeze the display it is on
+/// now, if that is another one. The overlay then loads the new frame and
+/// calls `region_picker_overlay_ready`, which moves the window.
+#[tauri::command]
+pub async fn region_picker_follow_cursor(
+    window: WebviewWindow,
+    state: State<'_, RegionPickerState>,
+    session_id: String,
+) -> Result<Option<SessionView>, PickError> {
+    require_label(window.label(), REGION_PICKER_LABEL)?;
+    let picker = Arc::clone(&state.picker);
+    let id = session_id.clone();
+    let view = tauri::async_runtime::spawn_blocking(move || picker.follow_cursor(&id))
+        .await
+        .map_err(|error| PickError::capture_failed(format!("freeze task: {error}")))??;
+    if let Some(view) = &view {
+        let mut live = state.live.lock();
+        let session = live
+            .as_mut()
+            .filter(|session| session.ticket.session_id == session_id)
+            .ok_or(PickError::Stale)?;
+        session.view = Some(view.clone());
+        session.view_since = Instant::now();
+    }
+    Ok(view)
+}
+
+/// Confirm the selection. On success the session is over and `main` is told
+/// where the result is; a recoverable refusal leaves the overlay up.
+#[tauri::command]
+pub async fn region_picker_confirm(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, RegionPickerState>,
+    request: ConfirmRequest,
+) -> Result<(), PickError> {
+    require_label(window.label(), REGION_PICKER_LABEL)?;
+    let session_id = request.session_id.clone();
+    let epoch = cognia_companion_security::host_identity::account_binding_epoch();
+    match state.picker.confirm(request, epoch).await {
+        Ok(meta) => {
+            end_session(&app, &session_id, EndReason::Completed, None);
+            let _ = app.emit_to(
+                EventTarget::webview_window(MAIN_LABEL),
+                RESULT_EVENT,
+                ResultNotice {
+                    result_id: meta.result_id,
+                    source: meta.source,
+                },
+            );
+            Ok(())
+        }
+        Err(error) if error.keeps_session() => Err(error),
+        Err(error) => {
+            end_session(&app, &session_id, EndReason::Failed, Some(error.clone()));
+            Err(error)
+        }
+    }
+}
+
+/// End a session. Idempotent: an id that already ended succeeds.
+#[tauri::command]
+pub fn region_picker_cancel(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, RegionPickerState>,
+    session_id: String,
+) -> Result<(), PickError> {
+    if !cancel_allowed(window.label()) {
+        return Err(PickError::Forbidden);
+    }
+    // Whether or not the picker still had it, the shell lets go of the id:
+    // `end_session` is a no-op for an id that is not the live one.
+    let _ = state.picker.cancel(&session_id);
+    end_session(&app, &session_id, EndReason::Cancelled, None);
+    Ok(())
+}
+
+/// The overlay is done with the pointer after an end notice: hide it now.
+#[tauri::command]
+pub fn region_picker_release(
+    app: AppHandle,
+    window: WebviewWindow,
+    session_id: String,
+) -> Result<(), PickError> {
+    require_label(window.label(), REGION_PICKER_LABEL)?;
+    release_overlay(&app, Some(&session_id));
+    Ok(())
+}
+
+/// Results `main` has not taken, oldest first (its catch-up read on mount).
+#[tauri::command]
+pub fn region_picker_pending_results(
+    window: WebviewWindow,
+    state: State<'_, RegionPickerState>,
+) -> Result<Vec<ResultMeta>, PickError> {
+    require_label(window.label(), MAIN_LABEL)?;
+    let epoch = cognia_companion_security::host_identity::account_binding_epoch();
+    Ok(state.picker.pending_results(epoch))
+}
+
+/// A result's metadata, without taking it.
+#[tauri::command]
+pub fn region_picker_result(
+    window: WebviewWindow,
+    state: State<'_, RegionPickerState>,
+    result_id: String,
+) -> Result<ResultMeta, PickError> {
+    require_label(window.label(), MAIN_LABEL)?;
+    let epoch = cognia_companion_security::host_identity::account_binding_epoch();
+    state.picker.result_meta(&result_id, epoch)
+}
+
+/// Take a result's image bytes. Once: the result is gone afterwards.
+#[tauri::command]
+pub fn region_picker_take_result(
+    window: WebviewWindow,
+    state: State<'_, RegionPickerState>,
+    result_id: String,
+) -> Result<tauri::ipc::Response, PickError> {
+    require_label(window.label(), MAIN_LABEL)?;
+    let epoch = cognia_companion_security::host_identity::account_binding_epoch();
+    let image = state.picker.take_image(&result_id, epoch)?;
+    Ok(tauri::ipc::Response::new(image.bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_entry_point_starts_only_from_its_own_window() {
+        assert!(start_allowed(SELECTION_TOOLBAR_LABEL, PickSource::SelectionToolbar));
+        assert!(start_allowed(MAIN_LABEL, PickSource::Composer));
+        assert!(start_allowed(MAIN_LABEL, PickSource::Shortcut));
+        assert!(!start_allowed(MAIN_LABEL, PickSource::SelectionToolbar));
+        assert!(!start_allowed(SELECTION_TOOLBAR_LABEL, PickSource::Composer));
+        assert!(!start_allowed(REGION_PICKER_LABEL, PickSource::Shortcut));
+        assert!(!start_allowed("pet", PickSource::Shortcut));
+    }
+
+    #[test]
+    fn only_main_and_the_overlay_may_cancel() {
+        assert!(cancel_allowed(MAIN_LABEL));
+        assert!(cancel_allowed(REGION_PICKER_LABEL));
+        assert!(!cancel_allowed(SELECTION_TOOLBAR_LABEL));
+        assert!(!cancel_allowed("pet"));
+        assert!(!cancel_allowed("tray-panel"));
+    }
+
+    /// The overlay's ACL. Not covered by the generated all-commands grant,
+    /// which hangs off the `main`-scoped `default` capability.
+    const OVERLAY_PERMISSION_TOML: &str =
+        include_str!("../../permissions/region-picker-app-commands.toml");
+    const OVERLAY_CAPABILITY_JSON: &str = include_str!("../../capabilities/region-picker.json");
+    /// The renderer's own list of what the overlay invokes, read rather than
+    /// re-typed so the two cannot drift apart unnoticed.
+    const BRIDGE_TS: &str = include_str!("../../../lib/tauri/region-picker.ts");
+
+    fn commands_in_object(name: &str) -> Vec<String> {
+        let start = BRIDGE_TS
+            .find(&format!("export const {name} = {{"))
+            .unwrap_or_else(|| panic!("{name} moved or was renamed in lib/tauri/region-picker.ts"));
+        let body = &BRIDGE_TS[start..];
+        let end = body.find("} as const").expect("command table is not `as const`");
+        let mut commands: Vec<String> = body[..end]
+            .lines()
+            .filter_map(|line| {
+                let value = line.split_once(':')?.1.trim().trim_end_matches(',');
+                Some(value.strip_prefix('"')?.strip_suffix('"')?.to_string())
+            })
+            .collect();
+        commands.sort();
+        assert!(!commands.is_empty(), "parsed no commands out of {name}");
+        commands
+    }
+
+    /// The quoted lines of a permission file are exactly its
+    /// `commands.allow` entries (the toolbar's ACL test reads it the same way).
+    fn granted(toml_source: &str) -> Vec<String> {
+        let mut commands: Vec<String> = toml_source
+            .lines()
+            .filter_map(|line| {
+                let trimmed = line.trim().trim_end_matches(',');
+                trimmed
+                    .strip_prefix('"')?
+                    .strip_suffix('"')
+                    .map(str::to_string)
+            })
+            .collect();
+        commands.sort();
+        assert!(!commands.is_empty(), "parsed no commands out of the permission file");
+        commands
+    }
+
+    #[test]
+    fn the_overlay_is_granted_exactly_what_it_invokes() {
+        assert_eq!(
+            granted(OVERLAY_PERMISSION_TOML),
+            commands_in_object("OVERLAY_COMMANDS"),
+            "permissions/region-picker-app-commands.toml and OVERLAY_COMMANDS in \
+             lib/tauri/region-picker.ts have diverged"
+        );
+        assert!(OVERLAY_CAPABILITY_JSON.contains("\"windows\": [\"region-picker\"]"));
+        assert!(OVERLAY_CAPABILITY_JSON.contains("allow-region-picker-app-commands"));
+    }
+
+    #[test]
+    fn the_overlay_cannot_start_sessions_or_read_results() {
+        let overlay = granted(OVERLAY_PERMISSION_TOML);
+        for forbidden in [
+            "region_picker_start",
+            "region_picker_pending_results",
+            "region_picker_result",
+            "region_picker_take_result",
+        ] {
+            assert!(!overlay.contains(&forbidden.to_string()), "{forbidden}");
+        }
+    }
+
+    #[test]
+    fn the_toolbar_may_start_but_not_cancel_or_read_results() {
+        let toolbar = granted(include_str!(
+            "../../permissions/selection-toolbar-app-commands.toml"
+        ));
+        assert!(toolbar.contains(&"region_picker_start".to_string()));
+        assert!(toolbar.contains(&"region_picker_capabilities".to_string()));
+        for forbidden in [
+            "region_picker_cancel",
+            "region_picker_take_result",
+            "region_picker_frame",
+        ] {
+            assert!(!toolbar.contains(&forbidden.to_string()), "{forbidden}");
+        }
+    }
+
+    #[test]
+    fn overlay_and_result_commands_check_the_exact_label() {
+        assert_eq!(require_label(REGION_PICKER_LABEL, REGION_PICKER_LABEL), Ok(()));
+        assert_eq!(
+            require_label(MAIN_LABEL, REGION_PICKER_LABEL),
+            Err(PickError::Forbidden)
+        );
+        assert_eq!(
+            require_label(REGION_PICKER_LABEL, MAIN_LABEL),
+            Err(PickError::Forbidden)
+        );
+    }
+
+    #[test]
+    fn blur_ends_the_session_only_after_focus_was_seen_and_the_grace_passed() {
+        let revealed = Instant::now();
+        let later = revealed + BLUR_GRACE;
+        assert!(blur_ends_session(Some(revealed), true, false, later));
+        // Still focused, never focused, not revealed yet, or within the grace.
+        assert!(!blur_ends_session(Some(revealed), true, true, later));
+        assert!(!blur_ends_session(Some(revealed), false, false, later));
+        assert!(!blur_ends_session(None, true, false, later));
+        assert!(!blur_ends_session(
+            Some(revealed),
+            true,
+            false,
+            revealed + BLUR_GRACE / 2
+        ));
+    }
+
+    #[test]
+    fn a_view_never_revealed_in_time_is_overdue() {
+        let since = Instant::now();
+        let late = since + READY_TIMEOUT;
+        assert!(ready_overdue(Some(1), None, since, late));
+        assert!(ready_overdue(Some(2), Some(1), since, late));
+        assert!(!ready_overdue(Some(1), Some(1), since, late));
+        assert!(!ready_overdue(None, None, since, late));
+        assert!(!ready_overdue(Some(1), None, since, since + READY_TIMEOUT / 2));
+    }
+
+    #[test]
+    fn end_notices_serialize_with_the_error_code() {
+        let notice = EndedNotice {
+            session_id: None,
+            source: PickSource::Composer,
+            reason: EndReason::Failed,
+            error: Some(PickError::PermissionRequired {
+                permission: crate::automation::region_pick::PickPermission::ScreenRecording,
+            }),
+        };
+        let json = serde_json::to_value(&notice).unwrap();
+        assert_eq!(json["reason"], "failed");
+        assert_eq!(json["source"], "composer");
+        assert_eq!(json["error"]["code"], "permissionRequired");
+        assert_eq!(json["error"]["permission"], "screenRecording");
+        assert_eq!(
+            error_code(&PickError::TargetChanged),
+            "targetChanged".to_string()
+        );
+        assert_eq!(
+            serde_json::to_value(EndReason::FocusLost).unwrap(),
+            serde_json::json!("focusLost")
+        );
+    }
+}

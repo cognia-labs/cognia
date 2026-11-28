@@ -555,6 +555,17 @@ describe("drag depth", () => {
 })
 
 describe("smart snapshot", () => {
+  // The capture goes through the real gate; let it pass what it is given.
+  beforeEach(() => {
+    prepared.mockImplementation(async (files: File[]) => ({
+      files: [...files],
+      unsupportedCount: 0,
+      tooLargeCount: 0,
+      optimizedCount: 0,
+      motionTooLargeCount: 0,
+    }))
+  })
+
   it("routes the shared command to the focused composer without duplicate registration", async () => {
     const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
     try {
@@ -600,7 +611,47 @@ describe("smart snapshot", () => {
       await view.result.current.captureSmartSnapshot()
     })
     expect(add).toHaveBeenCalledWith([f])
+    expect(toast.success).toHaveBeenCalledWith("smartSnapshot.captured")
     expect(view.result.current.smartSnapshotPending).toBe(false)
+  })
+
+  it("puts the capture through the attachment gate instead of past it", async () => {
+    const f = file("shot.png", "image/png")
+    snapshot.mockResolvedValue({ files: [f, file("text.txt")], appName: "Finder" })
+    // A composer already holding the maximum (3 in this harness).
+    const { view, add, tAttach } = mount({ isDesktop: true, staged: 3 })
+    await act(async () => {
+      await view.result.current.captureSmartSnapshot()
+    })
+    expect(prepared).toHaveBeenCalledWith([f, expect.any(File)], expect.anything())
+    expect(add).not.toHaveBeenCalled()
+    expect(tAttach).toHaveBeenCalledWith("countLimit", { max: 3 })
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(view.result.current.smartSnapshotPending).toBe(false)
+  })
+
+  it("offers itself as a destination for captures from outside the chat", async () => {
+    const { resolveComposerDestination } = jest.requireActual<
+      typeof import("@/lib/chat/composer-destinations")
+    >("@/lib/chat/composer-destinations")
+    const { textarea, add } = mount({ isDesktop: true })
+    textarea.focus()
+    const shot = file("region.png", "image/png")
+    let accepted: File[] = []
+    await act(async () => {
+      accepted = (await resolveComposerDestination()?.acceptFiles([shot])) ?? []
+    })
+    expect(accepted).toEqual([shot])
+    expect(add).toHaveBeenCalledWith([shot])
+  })
+
+  it("offers no destination off the desktop shell", () => {
+    const { resolveComposerDestination } = jest.requireActual<
+      typeof import("@/lib/chat/composer-destinations")
+    >("@/lib/chat/composer-destinations")
+    const { textarea } = mount({ isDesktop: false })
+    textarea.focus()
+    expect(resolveComposerDestination()).toBeUndefined()
   })
 
   it("keeps the command handler current after attachment and capture state rerenders", async () => {

@@ -259,6 +259,42 @@ describe("ArtifactSelectionChips", () => {
     expect(chip).toHaveTextContent("selectionChipPluginLabel")
   })
 
+  it("labels a pinned desktop control, and a pinned window as a window", () => {
+    const reference = {
+      platform: "macos" as const,
+      app: { pid: 42, name: "Mail" },
+      window: { title: "Inbox" },
+      isWindow: false,
+      bounds: { x: 0, y: 0, width: 1, height: 1 },
+      locator: "ael1:abc",
+      fingerprint: "6f131ffc4056fe1b",
+      capturedAt: 1,
+    }
+    act(() => {
+      useChatStore.getState().addContextSelection({
+        kind: "desktopElement",
+        referenceId: "r1",
+        reference,
+        title: "Send — Mail",
+        snapshot: "Kind: control",
+        comment: "",
+      })
+      useChatStore.getState().addContextSelection({
+        kind: "desktopElement",
+        referenceId: "r2",
+        reference: { ...reference, isWindow: true, locator: "ael1:win" },
+        title: "Inbox — Mail",
+        snapshot: "Kind: window",
+        comment: "",
+      })
+    })
+    render(<ArtifactSelectionChips />)
+    const [control, window] = screen.getAllByTestId("artifact-selection-chip")
+    expect(control).toHaveAttribute("data-selection-kind", "desktopElement")
+    expect(control).toHaveTextContent('selectionChipDesktopElementLabel:{"title":"Send — Mail"}')
+    expect(window).toHaveTextContent('selectionChipDesktopWindowLabel:{"title":"Inbox — Mail"}')
+  })
+
   it("renders bare (no container) and falls back to the label when no comment", () => {
     act(() => useChatStore.getState().addContextSelection(sel({ comment: "" })))
     const { container } = render(<ArtifactSelectionChips bare />)

@@ -28,7 +28,12 @@ export type {
   UiAction,
   UiTreeProjectionKind,
 } from "./action-schemas"
-import type { ElementHandle, MouseButton, UiTreeProjectionKind } from "./action-schemas"
+import type {
+  ElementHandle,
+  GetAppStateOptions,
+  MouseButton,
+  UiTreeProjectionKind,
+} from "./action-schemas"
 
 /**
  * TypeScript mirror of `src-tauri/src/automation/types.rs`.
@@ -172,6 +177,56 @@ export interface UiTreeNode {
   handle: ElementHandle
   parentIndex: number | null
   element: ElementInfo
+  /**
+   * The control a reference the person pinned in chat resolved to (region
+   * picker). `UiStateRevision.pinnedElements` says which reference. Absent
+   * means not pinned.
+   */
+  pinned?: boolean
+}
+
+/**
+ * A desktop control the person pinned in chat with the region picker, as the
+ * host sends it with `get_app_state` (Rust `region_pick::pins`).
+ *
+ * Host-only: the host fills it from the conversation's own messages and a
+ * caller cannot supply it, so a `pinned` node always means the person pointed
+ * at it. It carries no authority: the agent still acts through the ordinary
+ * action path, with its consent, policy and audit.
+ */
+export interface PinnedElementRequest {
+  /** The pin's id in the conversation, echoed in its status. */
+  referenceId: string
+  /** The opaque locator the picker minted. */
+  locator: string
+  fingerprint: string
+  /** What the chip says; shown to the agent, never used to find anything. */
+  label?: string
+}
+
+/**
+ * - `pinned`: the node at `nodeIndex` is the control.
+ * - `changed`: the locator finds a control, but not the one pinned (its role,
+ *   identifier or name changed); nothing is marked.
+ * - `notFound`: the locator no longer finds exactly one control.
+ * - `notInTree`: the control exists but is not among this tree's nodes
+ *   (another application or window, or past the node budget).
+ * - `unsupported`: the reference cannot be resolved on this platform.
+ */
+export type PinnedElementState = "pinned" | "changed" | "notFound" | "notInTree" | "unsupported"
+
+export interface PinnedElementStatus {
+  referenceId: string
+  label?: string
+  status: PinnedElementState
+  /** Index into `tree.nodes`; set only for `pinned`. */
+  nodeIndex?: number
+}
+
+/** The host's `getAppState` options: a caller's, plus the pins the host adds. */
+export interface HostGetAppStateOptions extends GetAppStateOptions {
+  /** The conversation's pins, newest last; the automation worker reads at most eight. */
+  pinnedElements?: readonly PinnedElementRequest[]
 }
 
 export interface UiTreeProjection {
@@ -246,6 +301,12 @@ export interface UiStateRevision {
   screenshotUnchanged?: boolean
   /** Short text the model reads in place of a withheld frame. */
   screenshotNote?: string
+  /**
+   * One entry per reference the host asked about
+   * (`HostGetAppStateOptions.pinnedElements`), with the node it resolved to.
+   * Absent when the conversation pinned nothing.
+   */
+  pinnedElements?: PinnedElementStatus[]
 }
 
 /**

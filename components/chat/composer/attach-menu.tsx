@@ -53,6 +53,7 @@ import {
   PlusIcon,
   ScanTextIcon,
   SlashIcon,
+  SquareDashedMousePointerIcon,
   TargetIcon,
   UsersIcon,
 } from "lucide-react"
@@ -93,6 +94,8 @@ import {
   useComposerTeamInputs,
   useComposerTeamInputsStore,
 } from "@/stores/chat/composer-team-inputs-store"
+import { useRegionPickerCapabilities } from "@/hooks/chat/use-region-picker-capabilities"
+import { startRegionPicker } from "@/lib/tauri/region-picker"
 import { useComposerSessionId } from "./composer-session-context"
 import { ComposerMenuCloseProvider } from "./composer-menu-context"
 
@@ -141,7 +144,10 @@ export function ComposerAttachMenu({
   const t = useTranslations("chat.composer")
   const tEntities = useTranslations("chat.composer.popover.entityKinds")
   const tDocs = useTranslations("docsProviders")
+  const tRegion = useTranslations("regionPicker")
   const isDesktop = usePlatform() === "tauri"
+  // Hidden where the picker is dormant (Linux, the web, mobile).
+  const regionPicker = useRegionPickerCapabilities(isDesktop)
   const addReferencedPath = useChatStore((s) => s.addReferencedPath)
   const setPermissionMode = useChatStore((s) => s.setPermissionMode)
   const composerSessionId = useComposerSessionId()
@@ -326,6 +332,19 @@ export function ComposerAttachMenu({
                         onSmartSnapshot()
                       }}
                       disabled={smartSnapshotPending}
+                    />
+                  ) : null}
+                  {regionPicker?.supported ? (
+                    <PanelItem
+                      icon={<SquareDashedMousePointerIcon className="size-4" />}
+                      label={tRegion("entry.attach")}
+                      onSelect={() => {
+                        closeMenu()
+                        // This window steps aside while the user selects; a
+                        // refusal comes back as the host's end notice, which
+                        // `RegionCaptureInitializer` explains.
+                        void startRegionPicker("composer").catch(() => {})
+                      }}
                     />
                   ) : null}
                 </>

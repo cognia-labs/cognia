@@ -123,6 +123,73 @@ pub fn locator_for_element(
     Some(locator)
 }
 
+/// Build a re-resolvable locator for `element` rooted at `window` — the
+/// window the element actually belongs to, which need not be the app's
+/// focused window. The region picker pins controls in whatever window the
+/// user pointed at, including background windows of an inactive app, so the
+/// focused-window root `locator_for_element` walks to would never be reached.
+pub fn locator_for_element_in_window(
+    element: &AxElement,
+    window: &AxElement,
+    pid: u32,
+    process_name: Option<&str>,
+    bundle_id: Option<&str>,
+) -> Option<ElementLocator> {
+    let root_identity = raw::element_identity(window);
+    let mut reversed: Vec<AncestryStep> = Vec::new();
+    let mut current = element.clone();
+    let mut reached_root =
+        raw::element_identity(&current) == root_identity || raw::same_element(&current, window);
+
+    for _ in 0..MAX_ANCESTRY_DEPTH {
+        if reached_root {
+            break;
+        }
+        let Some(parent) = raw::parent(&current) else {
+            break;
+        };
+        let parent_node = AxNode(parent.clone());
+        let index = parent_node
+            .children()
+            .iter()
+            .position(|child| raw::same_element(&child.0, &current))?;
+        reversed.push(describe_step(&parent_node, index)?);
+        current = parent;
+        if raw::same_element(&current, window) {
+            reached_root = true;
+        }
+    }
+    if !reached_root {
+        return None;
+    }
+    reversed.reverse();
+    let mut locator = window_locator(window, pid, process_name, bundle_id);
+    locator.path = reversed;
+    Some(locator)
+}
+
+/// A locator for `window` itself (an empty path).
+pub fn window_locator(
+    window: &AxElement,
+    pid: u32,
+    process_name: Option<&str>,
+    bundle_id: Option<&str>,
+) -> ElementLocator {
+    let mut locator = ElementLocator::new(
+        LocatorBackend::Macos,
+        AppIdentity {
+            pid,
+            bundle_id: bundle_id.map(str::to_owned),
+            process_name: process_name.map(str::to_owned),
+        },
+    );
+    locator.window = WindowIdentity {
+        title: AxNode(window.clone()).name(),
+        ordinal: None,
+    };
+    locator
+}
+
 /// Build a locator for the window root itself — the ref `get_focus` hands back
 /// when it has no more specific element.
 pub fn locator_for_window_root(

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 
 import {
   composeTurnText,
@@ -125,6 +125,27 @@ describe("PromptPreambleCard", () => {
       "chat.promptPreamble.kinds.artifact"
     )
   })
+
+  // The bubble on every client — this desktop, a paired phone, the web shell,
+  // a shared conversation's member — names a pinned control and offers
+  // nothing to do with it: only the desktop that pinned it can find it again.
+  it("names a pinned desktop control read-only", () => {
+    render(
+      <PromptPreambleCard
+        preamble={preamble}
+        summary={{
+          sections: ["references"],
+          references: [{ kind: "desktopElement", title: "Send — Mail" }],
+        }}
+      />
+    )
+    fireEvent.click(screen.getByTestId("prompt-preamble-toggle"))
+    const reference = screen.getByTestId("prompt-preamble-reference")
+    expect(reference).toHaveTextContent("chat.promptPreamble.kinds.desktopElement")
+    expect(reference).toHaveTextContent("Send — Mail")
+    expect(within(reference).queryByRole("link")).toBeNull()
+    expect(within(reference).queryByRole("button")).toBeNull()
+  })
 })
 
 // The kind and section labels are looked up by dynamic key, so lint:i18n
@@ -142,6 +163,7 @@ describe("message catalogue coverage", () => {
     "external",
     "plugin",
     "entity",
+    "desktopElement",
   ]
   const extraSections: PromptPreambleSectionKind[] = ["teamFiles", "webSearch", "reviewReceipts"]
 

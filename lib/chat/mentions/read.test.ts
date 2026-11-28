@@ -46,6 +46,10 @@ describe("isContextRef", () => {
     expect(isContextRef({ kind: "doc", id: "lark:doc_1", label: "Plan" })).toBe(true)
   })
 
+  it("accepts a pinned desktop control's citation", () => {
+    expect(isContextRef({ kind: "desktopElement", id: "r1", label: "Send — Mail" })).toBe(true)
+  })
+
   it("accepts the member kind a team-room pick produces", () => {
     expect(isContextRef({ kind: "member", id: "member:u1", label: "Ada" })).toBe(true)
   })
@@ -91,6 +95,20 @@ describe("pickReferenceMetadata", () => {
         references: [{ kind: "entity", entityKind: "session", title: "Sprint planning" }],
       },
     })
+  })
+
+  // Region picker: a pinned desktop control crosses as its label only. The
+  // reference (locator, fingerprint, the control's text) stays on the desktop
+  // that pinned it, so a paired phone, the web shell and a shared
+  // conversation's members show the chip read-only.
+  it("lets a desktop pin's citation cross, never the pin itself", () => {
+    const citation = { kind: "desktopElement", id: "r1", label: "Send — Mail" }
+    expect(
+      pickReferenceMetadata({
+        mentions: [citation],
+        desktopElements: [{ referenceId: "r1", reference: { locator: "ael1:abc" } }],
+      })
+    ).toEqual({ mentions: [citation] })
   })
 
   it("returns undefined when the mentions list is entirely malformed", () => {

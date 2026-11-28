@@ -263,6 +263,13 @@ function headingFor(sel: ContextSelectionRef, ctx: SelectionFormatContext): stri
           : ""
       return `Selection from app "${sel.sourceApp}"${sourceTitle}${origin}${truncation}${sourceUrl}${capturedAt}:`
     }
+    case "desktopElement":
+      // The body is the control's description. The heading says what the
+      // reference is for, so the model reaches for `get_app_state` (which
+      // marks the control "pinned") rather than guessing from the text.
+      return sel.reference.isWindow
+        ? `Window the user pinned: "${sel.title}" (get_app_state on that application marks it pinned):`
+        : `Desktop control the user pinned: "${sel.title}" (get_app_state on that application marks it pinned):`
     case "entity": {
       const same = isSameConversation(sel, ctx)
       const { excerpt } = sel

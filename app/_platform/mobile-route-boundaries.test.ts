@@ -150,6 +150,8 @@ const windows = {
   "pet-popup": "@/components/pet/pet-popup-view",
   island: "@/components/fleet/island-view",
   "selection-toolbar": "@/components/selection-toolbar/selection-toolbar-view",
+  "selection-toolbar/region-picker":
+    "@/components/selection-toolbar/region-picker/region-picker-overlay",
   "tray-panel": "@/components/tray-panel/tray-panel-view",
   "recorder-controller": "@/components/skills/recorder/recorder-controller-view",
   "usage-dock": "@/components/usage-dock/usage-dock-view",

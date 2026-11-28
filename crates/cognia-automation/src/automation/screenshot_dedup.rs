@@ -198,6 +198,7 @@ mod tests {
             captured_at: 0,
             screenshot_unchanged: false,
             screenshot_note: None,
+            pinned_elements: Vec::new(),
         }
     }
 

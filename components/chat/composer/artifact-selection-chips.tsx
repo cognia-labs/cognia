@@ -20,6 +20,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
   ChevronsUpDownIcon,
+  CrosshairIcon,
   DatabaseIcon,
   DownloadIcon,
   RefreshCwIcon,
@@ -82,6 +83,7 @@ const KIND_ICONS = {
   comment: MessageSquareIcon,
   web: GlobeIcon,
   external: ScanTextIcon,
+  desktopElement: CrosshairIcon,
   plugin: PuzzleIcon,
   entity: DatabaseIcon,
 } as const
@@ -353,6 +355,10 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
               title: sel.sourceTitle,
             })
           : t("selectionChipExternalAppLabel", { app: sel.sourceApp })
+      case "desktopElement":
+        return sel.reference.isWindow
+          ? t("selectionChipDesktopWindowLabel", { title: sel.title })
+          : t("selectionChipDesktopElementLabel", { title: sel.title })
       case "plugin":
         return t("selectionChipPluginLabel", {
           source: sel.sourceLabel,

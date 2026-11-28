@@ -188,6 +188,13 @@ const ChatCopilotInitializer = dynamic(
   () => import("./chat-copilot-initializer").then((m) => m.ChatCopilotInitializer),
   { ssr: false }
 )
+// The desktop region picker's main-window half: its command, and taking each
+// confirmed selection into the chat. Desktop-only because the picker freezes
+// and reads the native display.
+const RegionCaptureInitializer = dynamic(
+  () => import("./region-capture-initializer").then((m) => m.RegionCaptureInitializer),
+  { ssr: false }
+)
 // The browser's download history (ADR-0201): fed here, not by the pane, so a
 // download from a headless agent session still lands in the history.
 const BrowserDownloadsInitializer = dynamic(
@@ -272,6 +279,7 @@ export function DesktopOnlyInitializers() {
           <UsageDockInitializer />
           <IslandInitializer />
           <ChatCopilotInitializer />
+          <RegionCaptureInitializer />
           <SessionImportWatchInitializer />
           <BrowserDownloadsInitializer />
           <SitesInitializer />

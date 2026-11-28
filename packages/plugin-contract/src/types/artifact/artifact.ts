@@ -171,6 +171,72 @@ export interface ExternalSelectionRef extends ContextSelectionBase {
 }
 
 /**
+ * A control (or a whole window) in another desktop application, as the region
+ * picker minted it when the user chose "add as control reference"
+ * (`cognia_automation::automation::region_pick::reference`, which owns the
+ * serialized shape).
+ *
+ * A recipe, not a handle: the opaque `locator` is replayed against the live
+ * accessibility tree when the agent reads that application's state, and
+ * `fingerprint` tells whether what it finds is still the same control. It
+ * grants nothing — acting on the control still takes a fresh handle, a turn
+ * token and every automation policy check.
+ */
+export interface DesktopElementReference {
+  /** `"macos"` or `"windows"`. Never re-resolved on another platform. */
+  platform: string
+  app: {
+    pid: number
+    name?: string
+    bundleId?: string
+    processName?: string
+  }
+  window: {
+    title?: string
+    className?: string
+  }
+  /** The user pinned the window itself rather than a control in it. */
+  isWindow: boolean
+  /** AX role / UIA control type. */
+  role?: string
+  /** AX subrole / UIA class name. */
+  subrole?: string
+  /** AXIdentifier / UIA AutomationId. */
+  identifier?: string
+  name?: string
+  /** Collapsed and cut to 200 characters; never read from a password field. */
+  value?: string
+  /** Bounds at confirmation, in desktop units. */
+  bounds: { x: number; y: number; width: number; height: number }
+  /** The opaque `ael1:` locator. */
+  locator: string
+  fingerprint: string
+  /** Unix milliseconds. */
+  capturedAt: number
+}
+
+/**
+ * A control or window in another desktop application, pinned to the draft with
+ * the region picker's "add as reference" (region picker plan §5).
+ *
+ * The chip carries the full {@link DesktopElementReference}; `snapshot` is the
+ * short description the model reads (role, name, value, app, window, bounds),
+ * which is local text and goes through the PII gate like any other context.
+ * On send the reference is kept on the user message, so the automation module
+ * can mark the same control `pinned` when the agent next reads that
+ * application's state.
+ *
+ * Desktop-only to act on: a paired phone, the web shell and a remote viewer
+ * show the chip's label read-only and offer no tool for it.
+ */
+export interface DesktopElementSelectionRef extends ContextSelectionBase {
+  kind: "desktopElement"
+  /** This pin's id in the conversation (the picker result it came from). */
+  referenceId: string
+  reference: DesktopElementReference
+}
+
+/**
  * Something a plugin's own surface produced — a wiki page, a search hit, a
  * rendered report — staged from that plugin's panel.
  *
@@ -350,6 +416,7 @@ export type ContextSelectionRef =
   | CommentSelectionRef
   | WebSelectionRef
   | ExternalSelectionRef
+  | DesktopElementSelectionRef
   | PluginSelectionRef
   | EntitySelectionRef
 

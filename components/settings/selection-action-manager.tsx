@@ -8,7 +8,11 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
-import { SELECTION_ACTIONS } from "@/components/selection-toolbar/selection-toolbar-actions"
+import {
+  CAPTURE_REGION_ACTION,
+  SELECTION_ACTIONS,
+} from "@/components/selection-toolbar/selection-toolbar-actions"
+import { useRegionPickerCapabilities } from "@/hooks/chat/use-region-picker-capabilities"
 import {
   getQuickActionSnapshot,
   subscribeQuickActions,
@@ -98,8 +102,13 @@ export function SelectionActionManager({ replaceAvailable = false }: SelectionAc
     }
   }, [])
 
+  // "Capture region" is listed only where the toolbar can show it.
+  const regionPickerSupported = useRegionPickerCapabilities()?.supported === true
   const actions = useMemo<ManagedSelectionAction[]>(() => {
-    const builtIns = SELECTION_ACTIONS.map((action) => ({
+    const builtIns = [
+      ...SELECTION_ACTIONS,
+      ...(regionPickerSupported ? [CAPTURE_REGION_ACTION] : []),
+    ].map((action) => ({
       id: action.id,
       title: action.labelKey ? tToolbar(action.labelKey) : action.id,
       replaceDeclared: false,
@@ -126,7 +135,7 @@ export function SelectionActionManager({ replaceAvailable = false }: SelectionAc
     const ordered = layout.ordered.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []))
     const orderedIds = new Set(ordered.map((action) => action.id))
     return [...ordered, ...[...byId.values()].filter((action) => !orderedIds.has(action.id))]
-  }, [layout.ordered, locale, pluginEntries, tToolbar])
+  }, [layout.ordered, locale, pluginEntries, regionPickerSupported, tToolbar])
 
   const saveLayout = (next: SelectionActionLayout) => {
     setLayout(next)

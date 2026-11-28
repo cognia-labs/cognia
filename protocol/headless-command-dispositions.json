@@ -1102,6 +1102,40 @@
         "automation_session_engine_set",
         "automation_session_engine_probe"
       ]
+    },
+    {
+      "disposition": "local-only",
+      "reason": "The desktop region picker (plan 2026-11-17) freezes this machine's display under its pointer, draws an overlay on it and reads other applications' accessibility trees for the person at the machine. Every command answers one specific local webview (the overlay, the selection toolbar or the main window) and the results are screenshots of this desktop: none has a remote or headless form.",
+      "commands": [
+        "region_picker_cancel",
+        "region_picker_capabilities",
+        "region_picker_confirm",
+        "region_picker_follow_cursor",
+        "region_picker_frame",
+        "region_picker_hit_test",
+        "region_picker_overlay_ready",
+        "region_picker_pending_results",
+        "region_picker_release",
+        "region_picker_result",
+        "region_picker_session",
+        "region_picker_start",
+        "region_picker_take_result"
+      ],
+      "commandReasons": {
+        "region_picker_capabilities": "Reports whether THIS desktop can freeze its own displays and read its own windows' accessibility tree, and whether its OS granted screen recording. A remote caller's answer would describe the wrong machine.",
+        "region_picker_start": "Freezes the display under this machine's pointer and covers it with an overlay window for the person sitting at it. There is no pointer, display or person on the caller's side.",
+        "region_picker_session": "The overlay window's read of its own session; answers only the `region-picker` webview label.",
+        "region_picker_frame": "Returns the frozen screen image to the overlay window that draws it, and only to that webview label. Handing a screen image of this machine to a remote caller is exactly what the picker must never do.",
+        "region_picker_overlay_ready": "Places and reveals the local overlay window once it has decoded the frozen image.",
+        "region_picker_hit_test": "Asks other applications on this machine, through its accessibility API, what is under the local pointer.",
+        "region_picker_follow_cursor": "Re-freezes whichever local display the local pointer moved to.",
+        "region_picker_confirm": "Crops the selection out of the local frozen image and, for a control reference, re-reads the local accessibility tree. The result is handed to this desktop's own main window.",
+        "region_picker_cancel": "Ends the local overlay session. Called by the overlay (Esc) or this desktop's main window.",
+        "region_picker_release": "The overlay's hand-back of the local pointer after a session ends, so the release never falls through to the app underneath.",
+        "region_picker_pending_results": "This desktop's main window's catch-up read of selections confirmed on this machine, bound to the account it is signed into.",
+        "region_picker_result": "Reads a confirmed selection's metadata for this desktop's main window.",
+        "region_picker_take_result": "Hands a screenshot of this machine's screen, once, to this desktop's main window for its composer. A remote copy would be a screen capture of someone else's desktop."
+      }
     }
   ]
 }

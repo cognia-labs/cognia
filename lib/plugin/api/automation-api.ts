@@ -40,6 +40,9 @@ import {
   setComputerUsePipTarget,
 } from "@/lib/automation/computer-use-pip"
 import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
+import { sessionDesktopElementPins } from "@/lib/chat/desktop-element-pins"
+import { desktopElementTitle } from "@/lib/chat/desktop-element-selection"
+import type { HostGetAppStateOptions, PinnedElementRequest } from "@/lib/automation/types"
 import type {
   PluginAutomationAPI,
   PluginComputerUseOrigin,
@@ -59,6 +62,20 @@ interface AutomationRuntime {
     typeof sandboxSessionRuntime,
     "activeRefForSession" | "decorateComputerUseContext"
   > & { hostFallbackRuntimeRef: SandboxRuntimeRef }
+  /**
+   * The desktop controls a conversation pinned with the region picker, as the
+   * automation worker looks them up (`lib/chat/desktop-element-pins.ts`).
+   */
+  pinnedElements: (sessionId: string) => Promise<PinnedElementRequest[]>
+}
+
+async function conversationPinnedElements(sessionId: string): Promise<PinnedElementRequest[]> {
+  return (await sessionDesktopElementPins(sessionId)).map((pin) => ({
+    referenceId: pin.referenceId,
+    locator: pin.reference.locator,
+    fingerprint: pin.reference.fingerprint,
+    label: desktopElementTitle(pin.reference),
+  }))
 }
 
 const defaultAutomationRuntime: AutomationRuntime = {
@@ -72,6 +89,28 @@ const defaultAutomationRuntime: AutomationRuntime = {
     decorateComputerUseContext: (ref, base) =>
       sandboxSessionRuntime.decorateComputerUseContext(ref, base),
   },
+  pinnedElements: conversationPinnedElements,
+}
+
+/**
+ * The pins a read of an application's state carries: the conversation's own,
+ * never the caller's, so a node marked `pinned` is always one the person
+ * pointed at. Only this desktop's: a sandbox or managed desktop is another
+ * machine, where a locator minted here finds nothing. A failed lookup leaves
+ * them out rather than failing the read.
+ */
+async function hostPinnedElements(
+  runtime: AutomationRuntime,
+  origin: PluginComputerUseOrigin | undefined,
+  callCtx: CallContext
+): Promise<PinnedElementRequest[]> {
+  if (!origin?.sessionId || callCtx.sandboxConnectionId) return []
+  try {
+    return await runtime.pinnedElements(origin.sessionId)
+  } catch (error) {
+    console.warn("computer use: the conversation's pinned controls could not be read", error)
+    return []
+  }
 }
 
 async function buildComputerUseCallContext(
@@ -231,9 +270,14 @@ export function createAutomationAPI(
             callCtx.sessionKey,
             callCtx.sandboxConnectionId ? "none" : "local-desktop"
           )
+          const { pinnedElements: _callerPins, ...callerOptions } =
+            options as HostGetAppStateOptions
+          const pinnedElements = await hostPinnedElements(runtime, origin, callCtx)
+          const hostOptions: HostGetAppStateOptions =
+            pinnedElements.length > 0 ? { ...callerOptions, pinnedElements } : callerOptions
           let revision
           try {
-            revision = await runtime.desktop.getAppState(sessionId, locator, options, callCtx)
+            revision = await runtime.desktop.getAppState(sessionId, locator, hostOptions, callCtx)
           } finally {
             release()
           }

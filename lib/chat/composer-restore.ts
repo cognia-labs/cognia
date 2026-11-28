@@ -13,7 +13,8 @@
  * The bubble is the source because it is the only copy that survives a reload:
  * attachment originals are owned by the session asset store
  * (`persistMessageSessionAssets`), pasted images ride inline as data URLs, and
- * citations, reply target and envelope summary are on `metadata`.
+ * citations, reply target, envelope summary and pinned desktop controls are on
+ * `metadata`.
  */
 
 import type { UIMessage } from "ai"
@@ -27,6 +28,7 @@ import {
   stripPromptPreambleFromParts,
   type CarriedPromptPreamble,
 } from "@/lib/chat/prompt-preamble"
+import { readDesktopElementPins } from "@/lib/chat/desktop-element-selection"
 import { readReplyTo } from "@/lib/chat/reply-to"
 import { stripSteerPrefix } from "@/lib/chat/steer"
 import { decodeDataUrl } from "@/lib/utils/image-bytes"
@@ -155,13 +157,23 @@ export async function composerRestoreFromMessage(
   }
   const preamble = promptPreambleOfParts(message.parts)
   const summary = readPromptPreambleSummary(message.metadata)
+  // Pinned controls are named by the envelope, so they go back with it.
+  const desktopElements = readDesktopElementPins(message.metadata)
   const replyTo = readReplyTo(message) ?? options.replyTo
   return {
     text,
     files,
     citations: chipCitations(mentionsOf(message.metadata), text),
     ...(replyTo ? { replyTo } : {}),
-    carried: preamble ? [{ preamble, ...(summary ? { summary } : {}) }] : [],
+    carried: preamble
+      ? [
+          {
+            preamble,
+            ...(summary ? { summary } : {}),
+            ...(desktopElements.length > 0 ? { desktopElements } : {}),
+          },
+        ]
+      : [],
     missing,
   }
 }

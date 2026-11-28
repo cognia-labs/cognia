@@ -30,7 +30,7 @@ import type {
   ElementRef,
   ExpandedElements,
   EventFilter,
-  GetAppStateOptions,
+  HostGetAppStateOptions,
   KeyChord,
   Locator,
   MouseButton,
@@ -165,7 +165,7 @@ export const desktop = {
   getAppState(
     sessionId: string,
     locator: AppLocator,
-    options: GetAppStateOptions = {},
+    options: HostGetAppStateOptions = {},
     ctx: CallContext = {}
   ): Promise<UiStateRevision> {
     return transport.call<UiStateRevision>("desktop_get_app_state", {

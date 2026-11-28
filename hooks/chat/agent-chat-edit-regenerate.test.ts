@@ -202,6 +202,51 @@ describe("team file inputs (ADR-0262 S6)", () => {
   })
 })
 
+describe("pinned desktop controls", () => {
+  const pin = {
+    referenceId: "r1",
+    reference: {
+      platform: "macos",
+      app: { pid: 42, name: "Mail" },
+      window: { title: "Inbox" },
+      isWindow: false,
+      name: "Send",
+      bounds: { x: 1, y: 2, width: 3, height: 4 },
+      locator: "ael1:abc",
+      fingerprint: "6f131ffc4056fe1b",
+      capturedAt: 5,
+    },
+  }
+  const original = thread[0]!
+
+  beforeEach(() => {
+    chat.sessions.s1!.messages = [
+      { ...original, metadata: { desktopElements: [pin] } } as UIMessage,
+      thread[1]!,
+    ]
+  })
+
+  afterEach(() => {
+    chat.sessions.s1!.messages = thread
+  })
+
+  it("an edit keeps the turn's pins on the replacement row", async () => {
+    const ctx = context()
+    await runEditAndResend(ctx, "u1", "edited")
+    expect(ctx.send).toHaveBeenCalledWith(
+      expect.anything(),
+      undefined,
+      expect.objectContaining({ desktopElements: [pin] })
+    )
+  })
+
+  it("a regenerate re-sends nothing: the anchor row keeps them", async () => {
+    const ctx = context()
+    await runRegenerate(ctx, "s1")
+    expect(jest.mocked(ctx.send).mock.calls[0]![2]).not.toHaveProperty("desktopElements")
+  })
+})
+
 describe("runResumeInterrupted", () => {
   const parked: Partial<WorkSubmissionRow> = {
     runId: "run-parked",

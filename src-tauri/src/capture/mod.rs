@@ -14,6 +14,8 @@
 
 use serde::Serialize;
 
+pub mod region_picker;
+
 #[derive(Debug, Default, Serialize)]
 pub struct ForegroundApp {
     pub name: Option<String>,

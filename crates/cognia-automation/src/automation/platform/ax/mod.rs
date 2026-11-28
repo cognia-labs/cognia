@@ -42,10 +42,10 @@
 //! by ref) remain unsupported: a stable, re-resolvable element ref is the harder
 //! follow-on.
 
-mod locator;
+pub(crate) mod locator;
 mod observer;
-mod raw;
-mod screen_capture;
+pub(crate) mod raw;
+pub(crate) mod screen_capture;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1457,6 +1457,16 @@ fn running_applications() -> Vec<ResolvedApplication> {
         });
         applications
     })
+}
+
+/// Running applications by pid, read once. The region picker labels every
+/// window of a snapshot with its application and needs the lookup per window,
+/// not one workspace enumeration per window.
+pub(crate) fn running_application_index() -> std::collections::HashMap<u32, ResolvedApplication> {
+    running_applications()
+        .into_iter()
+        .map(|application| (application.process_id, application))
+        .collect()
 }
 
 fn find_running_application(locator: &AppLocator) -> Option<ResolvedApplication> {

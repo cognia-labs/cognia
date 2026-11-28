@@ -5117,6 +5117,8 @@
       "removeSelectionAria": "Remove selection {title}",
       "revealInDiff": "Show lines {range} in the diff",
       "selectionChipCommentLabel": "{title} · comment",
+      "selectionChipDesktopElementLabel": "{title} · desktop control",
+      "selectionChipDesktopWindowLabel": "{title} · window",
       "selectionChipEntityLabel": "{kind}: {title}",
       "selectionChipExcerptAcrossLabel": "{derivation, select, summary {Summary} explanation {Explanation} translation {Translation} other {Quote}}: {title} · {count} messages",
       "selectionChipExcerptLabel": "{derivation, select, summary {Summary} explanation {Explanation} translation {Translation} other {Quote}}: {title}",
@@ -10474,6 +10476,7 @@
       "kinds": {
         "artifact": "Artifact",
         "comment": "Comment",
+        "desktopElement": "Desktop control",
         "entity": "Record",
         "external": "Selection",
         "file": "File",
@@ -42703,6 +42706,57 @@
       "skipped": "Not enough recent activity yet — nothing to report."
     }
   },
+  "regionPicker": {
+    "command": {
+      "title": "Capture a screen region"
+    },
+    "delivery": {
+      "failed": "The screenshot couldn't be added to the message.",
+      "refused": "The screenshot wasn't added to the message.",
+      "reselect": "Select again"
+    },
+    "ended": {
+      "accessibility": "Cognia needs Accessibility permission to snap to controls.",
+      "accountChanged": "The screen selection closed because the account changed.",
+      "busy": "A screen selection is already open.",
+      "captureFailed": "The screen couldn't be captured.",
+      "displayChanged": "The screen selection closed because the displays changed.",
+      "focusLost": "The screen selection closed because another window took focus.",
+      "killSwitch": "The screen selection closed because automation was stopped.",
+      "openSettings": "Open System Settings",
+      "screenRecording": "Cognia needs Screen Recording permission to capture the screen.",
+      "timedOut": "The screen selection closed after staying open too long.",
+      "unsupported": "Capturing a screen region isn't available on this desktop."
+    },
+    "entry": {
+      "attach": "Capture screen region"
+    },
+    "errors": {
+      "busy": "Still finishing the previous request.",
+      "generic": "That did not work. Try again.",
+      "noTarget": "There is no window or control here to reference.",
+      "selectionTooSmall": "The selection is too small.",
+      "targetChanged": "The control moved or changed. Select it again.",
+      "tooLarge": "The selection is too large to attach. Select a smaller area."
+    },
+    "hint": {
+      "elementSnapOff": "Allow Accessibility access for Cognia to snap to individual controls",
+      "escape": "Press Esc to cancel",
+      "select": "Click a window or control to select it, or drag to select an area",
+      "selectWindows": "Click a window to select it, or drag to select an area",
+      "wholeDisplay": "Click to select the whole screen, or drag to select an area"
+    },
+    "overlayLabel": "Select a region of the screen",
+    "size": "{width} × {height}",
+    "toolbar": {
+      "addElementReference": "Add as control reference",
+      "addImage": "Add image",
+      "addWindowReference": "Add as window reference",
+      "cancel": "Cancel",
+      "label": "Selection actions",
+      "reselect": "Reselect"
+    }
+  },
   "remoteDesktop": {
     "console": {
       "appAsked": "RustDesk was asked to connect. Cognia cannot tell whether it did.",
@@ -45973,12 +46027,15 @@
   "selectionToolbar": {
     "ask": "Ask",
     "back": "Back",
+    "captureRegion": "Capture region",
     "chooseLanguage": "Choose translation language",
     "cogniaAttribution": "Cognia",
     "composeEmail": "Email",
     "convertUnit": "Convert",
     "copy": "Copy",
     "errors": {
+      "captureRegionBusy": "A screen selection is already open",
+      "captureRegionPermission": "Screen Recording permission is needed — see Cognia",
       "generic": "That action could not be completed",
       "piiBlocked": "Contains sensitive data — not saved to memory"
     },
@@ -59553,6 +59610,7 @@
         "workflow": "Workflow editor",
         "zoom": "Zoom"
       },
+      "chatCaptureDesktopRegion": "Capture a screen region into the chat",
       "chatCopilotCapture": "Chat copilot: read the chat in front",
       "clear": "Clear",
       "conflictBlocked": "Chord already bound",

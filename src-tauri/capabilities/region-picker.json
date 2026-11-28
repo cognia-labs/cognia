@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "region-picker-window",
+  "description": "Least-privilege capabilities for the desktop region picker's overlay. It reads the frozen frame of its own session, asks what is under the pointer, and confirms or cancels that session; it cannot start a session, read a result, or reach automation commands.",
+  "windows": ["region-picker"],
+  "permissions": [
+    "core:default",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:webview:default",
+    "allow-region-picker-app-commands"
+  ]
+}

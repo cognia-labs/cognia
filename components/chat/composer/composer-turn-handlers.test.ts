@@ -4,6 +4,8 @@ import type { SlashCommand } from "@/lib/slash-commands/builtin"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 import { useComposerTeamInputsStore } from "@/stores/chat/composer-team-inputs-store"
+import { useChatStore } from "@/stores/chat"
+import { desktopElementSelection } from "@/lib/chat/desktop-element-selection"
 
 import {
   runComposerMemorySubmit,
@@ -232,6 +234,69 @@ describe("runComposerTurn", () => {
       const onSend = jest.fn(async () => false)
       await expect(runComposerTurn(sendContext(onSend), "use the data", [])).resolves.toBe(false)
       expect(useComposerTeamInputsStore.getState().inputs.s1).toEqual([staged])
+    })
+  })
+
+  describe("pinned desktop controls (region picker)", () => {
+    const reference = (locator: string) => ({
+      platform: "macos" as const,
+      app: { pid: 42, name: "Mail" },
+      window: { title: "Inbox" },
+      isWindow: false,
+      role: "AXButton",
+      name: "Send",
+      bounds: { x: 1, y: 2, width: 3, height: 4 },
+      locator,
+      fingerprint: "6f131ffc4056fe1b",
+      capturedAt: 5,
+    })
+    const carriedPin = { referenceId: "r0", reference: reference("ael1:old") }
+
+    function sendContext(onSend: jest.Mock) {
+      return turnContext({
+        onSend,
+        tAttach: t,
+        tWebSearch: t,
+        tRoute: t,
+        tRouteRuntime: t,
+        videoRoute: { available: false },
+        attachmentCitations: { citationsFor: () => [] },
+        clearReferencedPaths: jest.fn(),
+        clearCitedRefs: jest.fn(),
+        clearContextSelections: jest.fn(),
+        setOversizeConfirm: jest.fn(),
+        pushSystemMessage: jest.fn(),
+        readSettings: () => undefined,
+      } as unknown as Partial<TurnCtx>)
+    }
+
+    beforeEach(() => {
+      useComposerTeamInputsStore.setState({ inputs: {} })
+      useChatStore.getState().clear()
+      useChatStore.getState().addContextSelection(
+        desktopElementSelection("r1", reference("ael1:send")),
+        "s1"
+      )
+    })
+
+    afterEach(() => useChatStore.getState().clear())
+
+    it("sends this turn's pins and a put-back draft's with the turn, and cites them", async () => {
+      useChatStore
+        .getState()
+        .addCarriedPreambles([{ preamble: "<carried>", desktopElements: [carriedPin] }], "s1")
+      const onSend = jest.fn(async () => true)
+      await expect(runComposerTurn(sendContext(onSend), "press send", [])).resolves.toBe(true)
+      const metadata = (onSend.mock.calls[0] as unknown as [unknown, unknown, unknown, never])[3] as {
+        desktopElements?: Array<{ referenceId: string }>
+        citations?: unknown[]
+      }
+      expect(metadata.desktopElements?.map((pin) => pin.referenceId)).toEqual(["r1", "r0"])
+      expect(metadata.citations).toContainEqual({
+        kind: "desktopElement",
+        id: "r1",
+        label: "Send — Mail",
+      })
     })
   })
 })

@@ -90,6 +90,11 @@ pub(crate) const STEPS: &[Step] = &[
         name: "shortcuts",
         run: shell::shortcuts,
     },
+    #[cfg(all(desktop, not(any(target_os = "android", target_os = "ios"))))]
+    Step {
+        name: "region_picker",
+        run: shell::region_picker,
+    },
     #[cfg(desktop)]
     Step {
         name: "deep_links",

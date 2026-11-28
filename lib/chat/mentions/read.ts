@@ -28,6 +28,7 @@ const KINDS: ReadonlySet<string> = new Set([
   "wfEdge",
   "doc",
   "entity",
+  "desktopElement",
 ] satisfies ContextRefKind[])
 
 /** A persisted value that can be trusted as a {@link ContextRef}: rows can predate or postdate this build. */

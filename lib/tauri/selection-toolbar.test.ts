@@ -21,6 +21,8 @@ import {
   sendSelectionControl,
   replaceCurrentSelection,
   undoSelectionReplacement,
+  getRegionPickerCapabilitiesFromToolbar,
+  startRegionPickerFromToolbar,
 } from "./selection-toolbar"
 
 jest.mock("@/lib/tauri", () => ({
@@ -162,6 +164,30 @@ it("reads bound chords as an id-to-chord map", async () => {
   expect(invokeMock).toHaveBeenCalledWith("shortcut_list")
 })
 
+it("starts the region picker through the toolbar's own grant, as the toolbar", async () => {
+  invokeMock.mockResolvedValueOnce("session-1")
+  await expect(startRegionPickerFromToolbar()).resolves.toBe("session-1")
+  expect(invokeMock).toHaveBeenCalledWith("region_picker_start", { source: "selectionToolbar" })
+})
+
+it("reads the region picker's capabilities, and hides the action when that fails", async () => {
+  const capabilities = {
+    supported: true,
+    platform: "macos",
+    screenRecording: "granted",
+    accessibility: "missing",
+    elementSnap: false,
+  }
+  invokeMock.mockResolvedValueOnce(capabilities)
+  await expect(getRegionPickerCapabilitiesFromToolbar()).resolves.toEqual(capabilities)
+  expect(invokeMock).toHaveBeenCalledWith("region_picker_capabilities")
+
+  invokeMock.mockRejectedValueOnce(new Error("Command not found"))
+  await expect(getRegionPickerCapabilitiesFromToolbar()).resolves.toMatchObject({
+    supported: false,
+  })
+})
+
 describe("off Tauri", () => {
   // The same bundle powers the browser dev server, where none of these commands
   // exist. Every entry point has to degrade rather than throw.
@@ -234,6 +260,10 @@ describe("off Tauri", () => {
     await bridge.setSelectionToolbarInteractive(true)
     await bridge.setSelectionToolbarKeepAlive(true)
     await bridge.finishSelectionToolbar("c1")
+    await expect(bridge.getRegionPickerCapabilitiesFromToolbar()).resolves.toMatchObject({
+      supported: false,
+    })
+    await expect(bridge.startRegionPickerFromToolbar()).rejects.toEqual({ code: "unsupported" })
 
     expect(invokeMock).not.toHaveBeenCalled()
   })

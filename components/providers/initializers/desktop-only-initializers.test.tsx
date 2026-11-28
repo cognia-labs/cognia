@@ -41,7 +41,8 @@ let mockPetRole:
   | "island"
   | "selection-toolbar"
   | "tray-panel"
-  | "chat-copilot" = "main"
+  | "chat-copilot"
+  | "region-picker" = "main"
 jest.mock("@/lib/platform/window-role", () => ({
   getWindowRole: () => mockPetRole,
   isSecondaryOverlayRole: (role: string) =>
@@ -50,7 +51,8 @@ jest.mock("@/lib/platform/window-role", () => ({
     role === "island" ||
     role === "selection-toolbar" ||
     role === "tray-panel" ||
-    role === "chat-copilot",
+    role === "chat-copilot" ||
+    role === "region-picker",
 }))
 
 describe("DesktopOnlyInitializers", () => {
@@ -89,8 +91,9 @@ describe("DesktopOnlyInitializers", () => {
     // open, and the two together opened the window twice at boot.
     // FileShareHostSyncInitializer joined for live file sharing, ADR-0222.
     // GlancePublisherInitializer joined for the tray panel, ADR-0225.
-    // HarnessEvolutionInitializer joined for Harness Evolution, ADR-0237.)
-    expect(container.querySelectorAll('[data-testid="desktop-child"]')).toHaveLength(30)
+    // HarnessEvolutionInitializer joined for Harness Evolution, ADR-0237.
+    // RegionCaptureInitializer joined for the desktop region picker.)
+    expect(container.querySelectorAll('[data-testid="desktop-child"]')).toHaveLength(31)
     expect(mockMarkDesktopReady).toHaveBeenCalledWith("desktop-tools")
   })
 
@@ -122,6 +125,7 @@ describe("DesktopOnlyInitializers", () => {
     "selection-toolbar",
     "tray-panel",
     "chat-copilot",
+    "region-picker",
   ] as const)("renders nothing in the %s pet window even on Tauri", async (role) => {
     isTauriMock.mockReturnValue(true)
     mockPetRole = role

@@ -10,6 +10,7 @@ import {
   PET_POPUP_WINDOW_LABEL,
   SELECTION_TOOLBAR_WINDOW_LABEL,
   PET_WINDOW_LABEL,
+  REGION_PICKER_WINDOW_LABEL,
   USAGE_DOCK_WINDOW_LABEL,
 } from "./window-role"
 
@@ -84,6 +85,12 @@ describe("getWindowRole", () => {
     expect(getWindowRole(() => SELECTION_TOOLBAR_WINDOW_LABEL)).toBe("selection-toolbar")
   })
 
+  it("returns 'region-picker' for the region picker's overlay label", () => {
+    setTauri(true)
+    expect(getWindowRole(() => REGION_PICKER_WINDOW_LABEL)).toBe("region-picker")
+    expect(REGION_PICKER_WINDOW_LABEL).toBe("region-picker")
+  })
+
   it("exposes the canonical pet window labels", () => {
     expect(PET_WINDOW_LABEL).toBe("pet")
     expect(PET_POPUP_WINDOW_LABEL).toBe("pet-popup")
@@ -98,6 +105,7 @@ describe("isSecondaryOverlayRole", () => {
     expect(isSecondaryOverlayRole("popup")).toBe(true)
     expect(isSecondaryOverlayRole("island")).toBe(true)
     expect(isSecondaryOverlayRole("selection-toolbar")).toBe(true)
+    expect(isSecondaryOverlayRole("region-picker")).toBe(true)
     expect(isSecondaryOverlayRole("main")).toBe(false)
     expect(isSecondaryOverlayRole("web")).toBe(false)
   })
@@ -135,6 +143,11 @@ describe("isMainAppWindow", () => {
   it("is false for the system selection toolbar window", () => {
     setTauri(true)
     expect(isMainAppWindow(() => SELECTION_TOOLBAR_WINDOW_LABEL)).toBe(false)
+  })
+
+  it("is false for the region picker's overlay window", () => {
+    setTauri(true)
+    expect(isMainAppWindow(() => REGION_PICKER_WINDOW_LABEL)).toBe(false)
   })
 })
 

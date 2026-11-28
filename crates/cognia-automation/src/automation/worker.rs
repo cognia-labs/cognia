@@ -1102,6 +1102,19 @@ fn capture_app_state_with_engine(
     if options.disable_diff {
         state.diff = None;
     }
+    if !options.pinned_elements.is_empty() {
+        use super::region_pick::pins::{self, PinLookupFailure};
+        // The agent-desktop engine reads its own observation, whose nodes are
+        // not the accessibility tree a pin resolves against.
+        let resolved = if engine.uses_candidate() {
+            pins::resolve_pins(&options.pinned_elements, |_| {
+                Err(PinLookupFailure::Unsupported)
+            })
+        } else {
+            pins::resolve_pins(&options.pinned_elements, pins::describe)
+        };
+        sessions.apply_pins(&mut state, resolved);
+    }
     if engine.uses_candidate() {
         engine.record_native(
             &state,

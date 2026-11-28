@@ -2315,6 +2315,7 @@
     "kinds": {
       "artifact": "Artifact",
       "comment": "Comment",
+      "desktopElement": "Desktop control",
       "entity": "Record",
       "external": "Selection",
       "file": "File",

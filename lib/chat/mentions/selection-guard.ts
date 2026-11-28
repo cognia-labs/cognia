@@ -12,7 +12,11 @@
  * round-trip on a build that does not understand them.
  */
 
-import type { ContextSelectionRef, EntitySelectionKind } from "@/types/artifact/artifact"
+import type {
+  ContextSelectionRef,
+  DesktopElementReference,
+  EntitySelectionKind,
+} from "@/types/artifact/artifact"
 
 const ENTITY_KINDS: ReadonlySet<string> = new Set([
   "memory",
@@ -36,6 +40,38 @@ function isBase(value: Record<string, unknown>): boolean {
     typeof value.title === "string" &&
     typeof value.snapshot === "string" &&
     typeof value.comment === "string"
+  )
+}
+
+function isRect(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.x === "number" &&
+    typeof value.y === "number" &&
+    typeof value.width === "number" &&
+    typeof value.height === "number"
+  )
+}
+
+/**
+ * The fields a pin needs to be looked up again. Anything less cannot point
+ * the agent at a control, so the chip reads as absent rather than as a pin
+ * that silently never resolves.
+ */
+export function isDesktopElementReference(value: unknown): value is DesktopElementReference {
+  return (
+    isRecord(value) &&
+    (value.platform === "macos" || value.platform === "windows") &&
+    isRecord(value.app) &&
+    typeof value.app.pid === "number" &&
+    isRecord(value.window) &&
+    typeof value.isWindow === "boolean" &&
+    isRect(value.bounds) &&
+    typeof value.locator === "string" &&
+    value.locator.length > 0 &&
+    typeof value.fingerprint === "string" &&
+    value.fingerprint.length > 0 &&
+    typeof value.capturedAt === "number"
   )
 }
 
@@ -65,6 +101,8 @@ export function isContextSelectionRef(value: unknown): value is ContextSelection
           value.origin === "ocr") &&
         typeof value.truncated === "boolean"
       )
+    case "desktopElement":
+      return typeof value.referenceId === "string" && isDesktopElementReference(value.reference)
     case "plugin":
       return typeof value.pluginId === "string" && typeof value.sourceLabel === "string"
     case "entity":

@@ -1,6 +1,6 @@
 # 滑词工具栏的桌面区域选取方案
 
-2026-11-17 起草 · 2026-11-18 按方案拷问的结论重写 · Heavy · macOS 与 Windows 的 Tauri 桌面、冻结整屏遮罩、聊天草稿与控件引用
+2026-11-17 起草 · 2026-11-18 按方案拷问的结论重写 · 2026-11-28 P1、P2 代码落地，实机验收待做（见「实现说明」）· Heavy · macOS 与 Windows 的 Tauri 桌面、冻结整屏遮罩、聊天草稿与控件引用
 
 **进入时冻结当前显示器，用户在静态画面上框选。** 悬停时优先吸附控件，其次吸附窗口；直接拖动就是自由框。确认在遮罩上就地完成：截图经现有附件入口进入聊天草稿；吸附到窗口或控件时，也可以作为控件引用加入，供同一对话里的智能体操作。
 
@@ -40,7 +40,7 @@
 | `capture_global_region` 把全局桌面坐标换算成显示器内的物理像素。坐标约定是 macOS 用逻辑点，Windows 用物理像素。                                                                                                | 冻结和裁切复用这套坐标转换，按显示器 ID 绑定同一输出。 [区域截图](../../crates/cognia-automation/src/automation/platform/shared/screenshot.rs#L117) · [坐标约定](../../crates/cognia-automation/src/automation/platform/shared/desktop_space.rs#L1)                                                                                                      |
 | automation 的 `ElementHandle` 只在一次会话的当前版本内有效，worker 重启就失效。动作要带 30 秒内、只能用一次的回合令牌，再做指纹和前台、遮挡校验。macOS AX 已有按祖先路径重放到实时界面的定位器，Windows 没有。 | 控件引用存平台定位器和指纹，不存句柄。智能体取界面状态时解析引用，动作仍走现有句柄路径。Windows 要补 UIA 定位器。 [句柄](../../crates/cognia-automation/src/automation/session.rs#L153) · [动作校验](../../crates/cognia-automation/src/automation/session.rs#L721) · [AX 定位器](../../crates/cognia-automation/src/automation/platform/ax/mod.rs#L237) |
 | `desktop_pick_at_point` 是带审计和频控的单点接口，macOS 命中失败时退回聚焦窗口。`desktop_pick_session_start` 只记一条审计。                                                                                    | 悬停不走公共点查询，改用框选模块的内部查询：限定在目标窗口内，能报告未命中。 [点查询](../../crates/cognia-automation/src/automation/commands.rs#L2046) · [选取会话](../../crates/cognia-automation/src/automation/commands.rs#L2200)                                                                                                                     |
-| 聊天引用类型 `ContextRefKind` 没有桌面控件这一类。模块可以通过 context contribution 注入上下文，并用 `sessionState` 把数据交给自己的工具。                                                                     | 新增 `desktopElement` 引用类型，由 automation 模块注入上下文和工具。 [引用类型](../../packages/plugin-contract/src/lib/chat/mentions/types.ts#L30) · [上下文注入](../../lib/ai/agent/execution/contributions/context-contributions.ts) · [automation 模块](../../lib/automation/module.ts)                                                               |
+| 聊天引用类型 `ContextRefKind` 没有桌面控件这一类。模块可以通过 context contribution 注入上下文，并用 `sessionState` 把数据交给自己的工具。                                                                     | 新增 `desktopElement` 引用类型。引用随消息保存，由 Host 在取界面状态时附上（实现说明 I2）。 [引用类型](../../packages/plugin-contract/src/lib/chat/mentions/types.ts#L30) · [上下文注入](../../lib/ai/agent/execution/contributions/context-contributions.ts) · [automation 模块](../../lib/automation/module.ts)                                                               |
 | `src-tauri/src` 新增顶层模块会被 `audit:rust-architecture` 直接拦下。`capture` 已在白名单内。`cognia-automation` 不打开 `tauri-host` 时不依赖 Tauri。                                                          | 逻辑放进 `cognia-automation`，窗口外壳放在 `src-tauri/src/capture/` 下，不新建 crate。 [层级配置](../../scripts/gates/rust-architecture.json) · [feature 定义](../../crates/cognia-automation/Cargo.toml)                                                                                                                                                |
 
 ## 3. 结构与所有权
@@ -58,7 +58,7 @@ cognia-automation  automation/region_pick/   会话状态、冻结、窗口列�
 主窗口：acceptFiles 加入图片；控件引用作为 desktopElement 引用进入草稿
                 │ 发送后
                 ▼
-automation 模块：上下文注入，取界面状态时标出「用户指定」控件
+取界面状态：Host 附上本对话的引用，automation worker 标出「用户指定」控件
 ```
 
 | 位置                                                   | 内容                                                                                                                                                                                                                            |
@@ -66,7 +66,7 @@ automation 模块：上下文注入，取界面状态时标出「用户指定」
 | `crates/cognia-automation/src/automation/region_pick/` | 纯逻辑包括会话状态机、手势解释、冻结窗口列表上的命中、像素矩形取整与裁切、结果结构，都能单测。平台部分包括 macOS 和 Windows 的冻结截图、窗口列表、窗口内控件查询，以及 Windows UIA 定位器。命令放在 `tauri-host` feature 后面。 |
 | `src-tauri/src/capture/region_picker.rs`               | 预热常驻的遮罩窗口、macOS NSPanel 转换、帧协议、焦点恢复、快捷键路由，以及只给遮罩窗口用的 capability 文件。不新增顶层模块。                                                                                                    |
 | `app/selection-toolbar/region-picker/`                 | 遮罩路由和 UI 组件，归 `selection-toolbar` 模块，以后随工具栏一起拆出。窗口角色登记为只负责展示的次级浮窗，不启动 store 和账户。                                                                                                |
-| `lib/automation/`                                      | `desktopElement` 引用的解析、上下文注入、在取界面状态的结果里标注「用户指定」，均在 automation 模块的 manifest 内声明。                                                                                                         |
+| `lib/plugin/api/automation-api.ts`、`region_pick/pins.rs` | 取界面状态时由 Host 附上本对话的引用，worker 重新解析并在结果里标注「用户指定」（实现说明 I2、I3）。
 | `packages/plugin-contract/`、`lib/chat/`               | `ContextRefKind` 新增 `desktopElement`，加上输入框里的引用标签、消息持久化和只读展示。智能快照改走 `acceptFiles`。                                                                                                              |
 
 ### IPC 约定
@@ -80,7 +80,7 @@ automation 模块：上下文注入，取界面状态时标出「用户指定」
 | `region_picker_hit_test`    | 仅遮罩                                   | 传 `sessionId`、样本序号和显示器内坐标。返回 `element`、`window` 或 `none`、矩形和可选标签。最多一个查询在途，外加一个最新待处理点。 |
 | `region_picker_confirm`     | 仅遮罩                                   | 传 `sessionId`、动作（`image` 或 `elementRef`）和最终矩形。成功后通知 `main`，`elementRef` 可能返回 `targetChanged`。                |
 | `region_picker_take_result` | 仅 `main`                                | 传 `resultId`，一次性取走。返回图像 MIME、字节、像素宽高、`displayId`、显示器内矩形和可选的控件引用。                                |
-| `cognia-region://` 帧协议   | 仅遮罩                                   | 传送本次会话的冻结画面，按 webview label 和 `sessionId` 校验，会话结束即失效。                                                       |
+| `region_picker_frame`       | 仅遮罩                                   | 以二进制 IPC 响应传送本次会话的冻结画面，按 webview label、`sessionId` 和代次校验，会话结束即失效。不注册自定义 URI 协议（实现说明 I1）。 |
 
 Rust handler 以真实 webview label 和当前账户代次确认调用方。通知只发给 `main`，只带不透明 ID，不带图像。主窗口挂载时会主动补读一次，防止错过通知。错误使用固定 `code`：`busy`、`unsupported`、`permissionRequired`（区分屏幕录制和辅助功能）、`captureFailed`、`targetChanged`、`tooLarge`、`stale`。`cancelled` 是正常结束。
 
@@ -121,7 +121,7 @@ Rust handler 以真实 webview label 和当前账户代次确认调用方。通�
 
   模型看到的是角色、名称、值、应用、窗口和边界组成的简短说明。名称和值属于本机文本，随消息发出时经过现有的 PII 闸门。
 
-- **怎么解析。** 发送时，automation 模块的上下文注入把本对话里的引用放进 `sessionState`。智能体对目标应用取界面状态时，先用定位器重放，再用指纹比对。只有唯一匹配时，才把对应节点标为「用户指定」；没有匹配或多个匹配都报告 `stale`，并请用户重新框选。
+- **怎么解析。** 引用随用户消息保存在 `metadata.desktopElements`。智能体对目标应用取界面状态时，Host 从本对话当前可见分支的消息里取最新 8 个引用随请求发出（实现说明 I2），worker 先用定位器重放，再用指纹比对。只有唯一匹配时，才把对应节点标为「用户指定」；其余按原因报告 `changed`、`notFound`、`notInTree` 或 `unsupported`，并请用户重新框选。
 - **不带授权。** 引用、截图和坐标都不构成执行授权。动作仍需新取的句柄和回合令牌，并经过 automation 的授权、禁区、紧急停止和前台、遮挡校验。不新增执行通道。
 - **在其他端。** 配对的手机、Web 端和远程查看者只读显示引用标签，不提供对应工具。这一点在类型说明、界面和测试三处都要标明。
 
@@ -171,6 +171,21 @@ Rust handler 以真实 webview label 和当前账户代次确认调用方。通�
 - 冻结画面里会出现 Cognia 的桌面宠物和灵动岛。如果用户希望去掉，macOS 可以在冻结时给 ScreenCaptureKit 显式传入这些窗口的 ID，Windows 则需要先隐藏它们。
 - 录制控制条的截图排除依赖 `sharingType`，在 macOS 上只对旧的 CG 截图接口有效。如果录制器或 `xcap` 改用 ScreenCaptureKit，这层排除会失效。这不在本方案范围内。
 - macOS 的进程内 AX 命中在遮罩下能否稳定拿到细粒度控件，目前只有锁屏环境下的窗口查询证据，由 P0 确认。
+
+## 实现说明（2026-11-28）
+
+P1 和 P2 的代码已经落地，原生证据（P0）和实机验收尚未执行。下面记录实现与上文方案的出入，以代码为准。
+
+| 编号 | 方案原文                                     | 实际实现与原因                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ---- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| I1   | 冻结画面走 `cognia-region://` 帧协议         | 改为遮罩专用的二进制 IPC 命令 `region_picker_frame`，在 Rust 端按 webview label、会话 ID 和代次校验。自定义 URI 协议对所有 webview 可见，要在协议处理器里再做一遍来源判断；二进制 IPC 直接复用遮罩的 capability 和现有 ACL 测试。遮罩取到帧后解码，再调用 `region_picker_overlay_ready`，Host 这时才显示遮罩面板。                                                                                                                                                                                                  |
+| I2   | 上下文注入把引用放进 `sessionState`          | 引用随用户消息持久化在 `metadata.desktopElements`（`lib/chat/desktop-element-selection.ts`）。取界面状态时由 Host 端的 `ctx.automation.getAppState`（`lib/plugin/api/automation-api.ts`）读取本对话的引用（`lib/chat/desktop-element-pins.ts`）。原因有三：`get_app_state` 是 computer-use 插件的工具，读不到 automation 模块的 `sessionState`；`sessionState` 只存在于内存，重启后丢失，而 A8 要求重启后仍能解析；本回合的引用要在发送解析之前写入，消息本身是唯一不会错过的位置。调用方传入的 `pinnedElements` 一律丢弃，所以「用户指定」只可能来自用户自己框选的控件。目标是沙箱或托管桌面时不发送引用。 |
+| I3   | 失效统一报告 `stale`                         | 按原因细分为 `changed`（定位器找到的控件不再是原控件）、`notFound`（定位器找不到唯一控件）、`notInTree`（控件不在这次读取的树里）和 `unsupported`（引用来自其他平台）。`get_app_state` 的工具说明要求智能体重读正确的窗口，或请用户重新框选。                                                                                                                                                                                                                                                             |
+| I4   | 模型看到的说明                               | 草稿里的引用标签按控件或窗口分别显示。发送时附上一段英文说明（类型、名称、标识、值、应用、窗口、边界、平台），文本经 JSON 转义，防止名称里的换行伪造字段。值只在不是密码框时读取，并截断到 200 字符。这段说明随消息经过现有 PII 闸门。                                                                                                                                                                                                                                                                           |
+| I5   | 在其他端只读显示                             | 引用以 `desktopElement` 类型的 `ContextRef` 计入 `metadata.mentions`，并出现在 `metadata.promptPreamble` 摘要里。`pickReferenceMetadata` 只放行这两项，所以配对手机、Web 端和共享对话的成员只看到标签，气泡里的引用行没有链接或按钮。共享对话发出的消息不带 `desktopElements`，因此发送者在共享对话里的引用不会被解析。三处标明分别是：类型说明（`DesktopElementPin`、`DesktopElementSelectionRef`）、界面（`prompt-preamble-card`）和测试（`read.test.ts`、`prompt-preamble-card.test.tsx`、`use-agent-chat.test.ts`）。 |
+| I6   | 引用的生命周期                               | 编辑后重发会把引用带到新消息；重新生成沿用原消息；放回输入框的排队消息会连同上下文信封一起带回引用。删除消息或把它编辑到其他分支，引用随之失效。                                                                                                                                                                                                                                                                                                                                                                        |
+
+仍需在实机上完成：P0 的冻结延迟、遮罩下的输入隔离和焦点恢复、遮罩下的 AX 与 UIA 命中、指针跨屏时跟随的闪烁，以及 A2、A3、A5、A7、A8 的原生 fixture。Windows 端的代码只在 macOS 上做过交叉类型检查，没有运行过。
 
 ## 9. 已定决策（2026-11-18）
 

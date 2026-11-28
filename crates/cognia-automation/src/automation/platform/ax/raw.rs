@@ -440,11 +440,18 @@ pub fn selected_text_range_length(element: &AxElement) -> Option<i64> {
 /// reports mouse locations in, so a click position can be passed straight
 /// through.
 pub fn element_at_position(x: f32, y: f32) -> Option<AxElement> {
+    element_at_position_in(&AxElement::system_wide(), x, y)
+}
+
+/// Hit-test scoped to one root: the system-wide element (any app, by window
+/// order) or an application element (that app's own answer for the point,
+/// whatever is drawn above it). The region picker uses the application form
+/// so its own overlay, which covers the whole display, is never the answer.
+pub fn element_at_position_in(root: &AxElement, x: f32, y: f32) -> Option<AxElement> {
     let mut out: *const AXUIElement = std::ptr::null();
     // SAFETY: `out` is a valid out-parameter; on success it holds a +1 element.
     let error = unsafe {
-        AxElement::system_wide()
-            .0
+        root.0
             .copy_element_at_position(x, y, NonNull::from(&mut out))
     };
     if error != AXError::Success {
@@ -452,6 +459,11 @@ pub fn element_at_position(x: f32, y: f32) -> Option<AxElement> {
     }
     // SAFETY: success hands back an owned element or null.
     unsafe { AxElement::from_copied(out) }
+}
+
+/// The `AXWindow` an element belongs to, when it reports one.
+pub fn window_of(element: &AxElement) -> Option<AxElement> {
+    element.element_attribute("AXWindow")
 }
 
 /// How far up the AX ancestor chain `web_area_url` will walk. Deep enough to

@@ -1,0 +1,51 @@
+{
+  "overlayLabel": "Select a region of the screen",
+  "size": "{width} × {height}",
+  "hint": {
+    "select": "Click a window or control to select it, or drag to select an area",
+    "selectWindows": "Click a window to select it, or drag to select an area",
+    "wholeDisplay": "Click to select the whole screen, or drag to select an area",
+    "escape": "Press Esc to cancel",
+    "elementSnapOff": "Allow Accessibility access for Cognia to snap to individual controls"
+  },
+  "toolbar": {
+    "label": "Selection actions",
+    "addImage": "Add image",
+    "addElementReference": "Add as control reference",
+    "addWindowReference": "Add as window reference",
+    "reselect": "Reselect",
+    "cancel": "Cancel"
+  },
+  "errors": {
+    "targetChanged": "The control moved or changed. Select it again.",
+    "tooLarge": "The selection is too large to attach. Select a smaller area.",
+    "noTarget": "There is no window or control here to reference.",
+    "selectionTooSmall": "The selection is too small.",
+    "busy": "Still finishing the previous request.",
+    "generic": "That did not work. Try again."
+  },
+  "command": {
+    "title": "Capture a screen region"
+  },
+  "entry": {
+    "attach": "Capture screen region"
+  },
+  "ended": {
+    "screenRecording": "Cognia needs Screen Recording permission to capture the screen.",
+    "accessibility": "Cognia needs Accessibility permission to snap to controls.",
+    "openSettings": "Open System Settings",
+    "unsupported": "Capturing a screen region isn't available on this desktop.",
+    "busy": "A screen selection is already open.",
+    "captureFailed": "The screen couldn't be captured.",
+    "killSwitch": "The screen selection closed because automation was stopped.",
+    "accountChanged": "The screen selection closed because the account changed.",
+    "displayChanged": "The screen selection closed because the displays changed.",
+    "focusLost": "The screen selection closed because another window took focus.",
+    "timedOut": "The screen selection closed after staying open too long."
+  },
+  "delivery": {
+    "refused": "The screenshot wasn't added to the message.",
+    "reselect": "Select again",
+    "failed": "The screenshot couldn't be added to the message."
+  }
+}

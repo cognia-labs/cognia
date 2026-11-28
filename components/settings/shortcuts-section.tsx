@@ -11,6 +11,8 @@ import {
   PET_WINDOW_COMMAND_ID,
 } from "@/lib/pet/command-ids"
 import { CHAT_COPILOT_COMMAND_ID } from "@/lib/reply-copilot/screen/overlay-client"
+import { CAPTURE_DESKTOP_REGION_COMMAND_ID } from "@/lib/chat/desktop-region-delivery"
+import { useRegionPickerCapabilities } from "@/hooks/chat/use-region-picker-capabilities"
 import { Button } from "@/components/ui/button"
 import { useShortcutStore } from "@/lib/shortcuts/registry"
 import { parseKeyEvent, formatKeybinding } from "@/lib/shortcuts/utils"
@@ -108,6 +110,9 @@ const OPTIONAL_SHORTCUT_IDS = [
   ...PET_INTERACTION_COMMAND_IDS,
   // Registered by `ChatCopilotInitializer` in the main desktop window.
   CHAT_COPILOT_COMMAND_ID,
+  // Registered by `RegionCaptureInitializer` where the picker is supported;
+  // the row hides elsewhere (Linux), so nothing offers an unbound command.
+  CAPTURE_DESKTOP_REGION_COMMAND_ID,
 ] as const
 
 interface RecorderState {
@@ -118,6 +123,7 @@ interface RecorderState {
 
 export function ShortcutsSection() {
   const t = useTranslations("settings.shortcuts")
+  const regionPicker = useRegionPickerCapabilities()
   const bindings = useShortcutStore((s) => s.bindings)
   const hydrated = useShortcutStore((s) => s.hydrated)
   const hydrate = useShortcutStore((s) => s.hydrate)
@@ -228,9 +234,12 @@ export function ShortcutsSection() {
     "pet.clean": t("petClean", { fallback: "Pet: clean" }),
     "pet.treat": t("petTreat", { fallback: "Pet: treat" }),
     "chat-copilot.capture": t("chatCopilotCapture"),
+    "chat.captureDesktopRegion": t("chatCaptureDesktopRegion"),
   }
   const optionalShortcutRows: Array<{ id: string; label: string; chord: Chord | null }> =
-    OPTIONAL_SHORTCUT_IDS.map((id) => ({
+    OPTIONAL_SHORTCUT_IDS.filter(
+      (id) => id !== CAPTURE_DESKTOP_REGION_COMMAND_ID || regionPicker?.supported === true
+    ).map((id) => ({
       id,
       label: optionalLabels[id],
       chord: bindings[id] ?? null,

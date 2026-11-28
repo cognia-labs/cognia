@@ -39,6 +39,13 @@ export type ContextRefKind =
   | "wfEdge"
   | "doc"
   | "entity"
+  /**
+   * A desktop control or window the user pinned with the region picker. The
+   * id is the pin's `referenceId`; derived from the chips actually sent, like
+   * `entity`. The reference itself rides on the message as
+   * `metadata.desktopElements`.
+   */
+  | "desktopElement"
 
 export interface ContextRef {
   kind: ContextRefKind
@@ -46,7 +53,8 @@ export interface ContextRef {
    * Stable id: relPath for files, agent name, subagent handle, character id
    * for a team member, skill / preset / graph id,
    * `<providerId>:<documentId>` for a document,
-   * `<entityKind>:<recordId>` for a record.
+   * `<entityKind>:<recordId>` for a record, the pin's reference id for a
+   * desktop element.
    */
   id: string
   /** Display label when it differs from `id`. */

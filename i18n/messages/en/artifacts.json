@@ -136,6 +136,8 @@
     "previewToolbarAria": "Referenced content controls",
     "previewSelectionAria": "View referenced content: {title}",
     "selectionChipCommentLabel": "{title} · comment",
+    "selectionChipDesktopElementLabel": "{title} · desktop control",
+    "selectionChipDesktopWindowLabel": "{title} · window",
     "selectionChipEntityLabel": "{kind}: {title}",
     "selectionChipExcerptAcrossLabel": "{derivation, select, summary {Summary} explanation {Explanation} translation {Translation} other {Quote}}: {title} · {count} messages",
     "selectionChipExcerptLabel": "{derivation, select, summary {Summary} explanation {Explanation} translation {Translation} other {Quote}}: {title}",

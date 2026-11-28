@@ -65,6 +65,8 @@ import {
   SELECTION_SPEECH_STOP_EVENT,
   setSelectionToolbarInteractive,
   setSelectionToolbarKeepAlive,
+  getRegionPickerCapabilitiesFromToolbar,
+  startRegionPickerFromToolbar,
   type ExternalSelectionCandidate,
   type SelectionResultPayload,
   type SelectionActionCatalogPayload,
@@ -73,6 +75,7 @@ import {
   type SelectionSpeechPayload,
   type SelectionToolbarAction,
 } from "@/lib/tauri/selection-toolbar"
+import { asRegionPickError } from "@/lib/tauri/region-picker"
 import { classifySelection, type SelectionClassification } from "@/lib/selection/classify-selection"
 import {
   defaultSearchEngine,
@@ -80,6 +83,7 @@ import {
   SELECTION_SEARCH_ENGINE_PREF,
 } from "@/lib/selection/search-engines"
 import {
+  CAPTURE_REGION_ACTION_ID,
   findAction,
   findActionByShortcutId,
   isActionSuppressed,
@@ -165,6 +169,9 @@ export function SelectionToolbarView() {
   const [undoAvailable, setUndoAvailable] = useState(false)
   const [replaceUnavailableReason, setReplaceUnavailableReason] = useState<string | undefined>()
   const [resultError, setResultError] = useState<string | undefined>()
+  // Whether the desktop region picker exists here. Read per candidate: the
+  // answer moves when the user grants Screen Recording and comes back.
+  const [regionPickerSupported, setRegionPickerSupported] = useState(false)
   const pendingRequestRef = useRef<string | null>(null)
   const candidateIdRef = useRef<string | null>(null)
   const [consent, setConsent] = useState<SelectionConsentPayload | null>(null)
@@ -224,7 +231,10 @@ export function SelectionToolbarView() {
     // not to the built-in table.
     if (secure) return { visibleActions: [], overflowActions: [] }
     const slots = resolveSelectionActionSlots({
-      builtInIds: builtInActions.map((action) => action.id),
+      builtInIds: [
+        ...builtInActions.map((action) => action.id),
+        ...(regionPickerSupported ? [CAPTURE_REGION_ACTION_ID] : []),
+      ],
       pluginActions,
       layout: actionLayout,
     })
@@ -285,7 +295,7 @@ export function SelectionToolbarView() {
         .map(toDescriptor)
         .filter((action): action is NonNullable<typeof action> => Boolean(action)),
     }
-  }, [actionLayout, builtInActions, pluginActions, secure, t])
+  }, [actionLayout, builtInActions, pluginActions, regionPickerSupported, secure, t])
 
   const dwellRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const clearDwell = useCallback(() => {
@@ -498,6 +508,18 @@ export function SelectionToolbarView() {
     void setSelectionToolbarInteractive(localeOpen || moreOpen || consent !== null).catch(() => {})
   }, [candidate, consent, localeOpen, moreOpen])
 
+  const candidateKey = candidate?.id ?? null
+  useEffect(() => {
+    if (!candidateKey) return
+    let alive = true
+    void getRegionPickerCapabilitiesFromToolbar().then((capabilities) => {
+      if (alive) setRegionPickerSupported(capabilities.supported)
+    })
+    return () => {
+      alive = false
+    }
+  }, [candidateKey])
+
   const finish = useCallback((candidateId: string) => {
     void finishSelectionToolbar(candidateId).catch(() => {})
   }, [])
@@ -528,6 +550,30 @@ export function SelectionToolbarView() {
         setLocaleOpen(false)
         setSubmenuActionId(null)
         setMoreOpen((open) => !open)
+        return
+      }
+      if (id === CAPTURE_REGION_ACTION_ID) {
+        if (!regionPickerSupported || selectionIsSecure(candidate)) return
+        setMoreOpen(false)
+        setLocaleOpen(false)
+        clearDwell()
+        setPhase({ kind: "pending", action: id })
+        // On success the host dismisses this toolbar before it freezes the
+        // display; the dismiss event resets everything here.
+        void startRegionPickerFromToolbar().catch((error: unknown) => {
+          if (candidateIdRef.current !== candidate.id) return
+          const code = asRegionPickError(error)?.code
+          // The main window explains a missing permission with a way to
+          // System Settings; the capsule only says where to look.
+          const reason =
+            code === "permissionRequired"
+              ? t("errors.captureRegionPermission")
+              : code === "busy"
+                ? t("errors.captureRegionBusy")
+                : t("errors.generic")
+          setPhase({ kind: "error", action: id, reason })
+          dwellRef.current = setTimeout(() => setPhase({ kind: "idle" }), ERROR_DWELL_MS)
+        })
         return
       }
       const plugin = pluginActions.find(
@@ -602,6 +648,8 @@ export function SelectionToolbarView() {
       clearResponseTimer,
       failAction,
       finish,
+      regionPickerSupported,
+      t,
     ]
   )
 

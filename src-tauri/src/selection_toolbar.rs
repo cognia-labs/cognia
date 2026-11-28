@@ -655,6 +655,11 @@ struct SelectionToolbarInner {
     /// Kept apart from `candidate.anchor_rect`, which stays the selection's own
     /// bounds: that is what replacement compares against a live re-read.
     placement_anchor: Mutex<Option<Rect>>,
+    /// Set while the desktop region picker holds the screen
+    /// (`capture::region_picker`). No candidate is shown meanwhile: the user
+    /// is drawing on a frozen image, and a toolbar popping up over it would
+    /// both cover the selection and steal the keyboard from the overlay.
+    region_pick_active: AtomicBool,
 }
 
 #[derive(Clone, Default)]
@@ -666,6 +671,30 @@ impl SelectionToolbarState {
     fn is_running(&self) -> bool {
         self.inner.active.lock().is_some()
     }
+
+    /// Stand down for a region pick: hide whatever is showing, at once (the
+    /// next thing on screen is the freeze, which must not contain the
+    /// toolbar), and show no new candidate until [`Self::resume_after_region_pick`].
+    pub fn pause_for_region_pick<R: Runtime>(&self, app: &AppHandle<R>) {
+        hold_candidates_for_region_pick(&self.inner, true);
+        dismiss(app, &self.inner, DismissReason::Interrupted);
+    }
+
+    pub fn resume_after_region_pick(&self) {
+        hold_candidates_for_region_pick(&self.inner, false);
+    }
+}
+
+fn hold_candidates_for_region_pick(inner: &SelectionToolbarInner, held: bool) {
+    inner.region_pick_active.store(held, Ordering::SeqCst);
+}
+
+/// Refuse to show a candidate while the region picker holds the screen.
+fn require_no_region_pick(inner: &SelectionToolbarInner) -> Result<(), String> {
+    if inner.region_pick_active.load(Ordering::SeqCst) {
+        return Err("selection candidates are paused while a region is being picked".into());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -2392,6 +2421,7 @@ fn show_candidate<R: Runtime>(
         *inner.last_pointer.lock(),
         &desktop_monitors(app),
     );
+    require_no_region_pick(inner)?;
     let window = ensure_window(app)?;
     // Serialize synchronous native mutations with renderer commands and
     // dismissals. No parking_lot guard is held across an await.
@@ -3822,6 +3852,17 @@ mod tests {
         assert!(require_current_candidate(Some(&candidate), &candidate.id).is_ok());
         assert!(require_current_candidate(Some(&candidate), "previous-selection").is_err());
         assert!(require_current_candidate(None, &candidate.id).is_err());
+    }
+
+    #[test]
+    fn a_region_pick_holds_back_new_candidates_until_it_ends() {
+        let inner = SelectionToolbarInner::default();
+        assert!(require_no_region_pick(&inner).is_ok());
+        hold_candidates_for_region_pick(&inner, true);
+        let refused = require_no_region_pick(&inner).unwrap_err();
+        assert!(refused.contains("region"), "{refused}");
+        hold_candidates_for_region_pick(&inner, false);
+        assert!(require_no_region_pick(&inner).is_ok());
     }
 
     #[test]

@@ -46,6 +46,34 @@ describe("composerRestoreFromMessage", () => {
     expect(payload.carried).toEqual([{ preamble: turn.preamble, summary }])
   })
 
+  it("sends pinned desktop controls back with the envelope that names them", async () => {
+    const turn = composeTurnText("press it", [
+      { kind: "references", text: "Desktop control the user pinned" },
+    ])
+    const pin = {
+      referenceId: "r1",
+      reference: {
+        platform: "macos",
+        app: { pid: 42, name: "Mail" },
+        window: { title: "Inbox" },
+        isWindow: false,
+        name: "Send",
+        bounds: { x: 1, y: 2, width: 3, height: 4 },
+        locator: "ael1:abc",
+        fingerprint: "6f131ffc4056fe1b",
+        capturedAt: 5,
+      },
+    }
+    const payload = await composerRestoreFromMessage(
+      "s1",
+      message([{ type: "text", text: turn.text }], {
+        desktopElements: [pin, { referenceId: "broken" }],
+      }),
+      { deps: deps({}) }
+    )
+    expect(payload.carried).toEqual([{ preamble: turn.preamble, desktopElements: [pin] }])
+  })
+
   it("strips the steer framing a replayed follow-up may carry", async () => {
     const payload = await composerRestoreFromMessage(
       "s1",

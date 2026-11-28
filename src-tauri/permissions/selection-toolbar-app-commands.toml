@@ -7,6 +7,8 @@ description = "Allows the least-privilege selection toolbar webview to read and 
 # missing below is rejected at runtime with "Command not found" rather than
 # failing to compile.
 commands.allow = [
+  "region_picker_capabilities",
+  "region_picker_start",
   "selection_toolbar_current_candidate",
   "selection_toolbar_action_result",
   "selection_toolbar_control",

@@ -8513,6 +8513,83 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
     expect(appended.at(-1)?.metadata?.mentions).toEqual(citations)
   })
 
+  describe("pinned desktop controls (region picker)", () => {
+    const desktopElements = [
+      {
+        referenceId: "r1",
+        reference: {
+          platform: "macos" as const,
+          app: { pid: 42, name: "Mail" },
+          window: { title: "Inbox" },
+          isWindow: false,
+          role: "AXButton",
+          name: "Send",
+          bounds: { x: 1, y: 2, width: 3, height: 4 },
+          locator: "ael1:abc",
+          fingerprint: "6f131ffc4056fe1b",
+          capturedAt: 5,
+        },
+      },
+    ]
+    const citations = [{ kind: "desktopElement" as const, id: "r1", label: "Send — Mail" }]
+
+    function userRows() {
+      return chatState.replaceSessionMessages.mock.calls.flatMap(([, list]) =>
+        (list as Array<{ role: string; metadata?: Record<string, unknown> }>).filter(
+          (message) => message.role === "user"
+        )
+      )
+    }
+
+    it("keeps them on the turn's user row", async () => {
+      const { result } = renderHook(() => useAgentChat())
+      await flush()
+      await act(async () => {
+        await result.current.send("press it", undefined, { desktopElements, citations })
+      })
+      const row = userRows().at(-1)
+      expect(row?.metadata?.desktopElements).toEqual(desktopElements)
+      expect(row?.metadata?.mentions).toEqual(citations)
+    })
+
+    it("keeps them on a queued follow-up's bubble", async () => {
+      chatState.status = "streaming"
+      steerSessionMock.mockRejectedValue(new Error("input_closed"))
+      const { result } = renderHook(() => useAgentChat())
+      await flush()
+      await act(async () => {
+        await result.current.send("then press it", undefined, { desktopElements, citations })
+      })
+      expect(userRows().at(-1)?.metadata?.desktopElements).toEqual(desktopElements)
+    })
+
+    it("publishes only the label to a shared conversation", async () => {
+      chatState.activeSessionId = "sess-shared-pin"
+      chatState.openSessionIds = ["sess-shared-pin"]
+      getSessionMock.mockResolvedValue({
+        id: "sess-shared-pin",
+        title: "Shared",
+        model: "sonnet",
+        collaboration: {
+          orgId: "org_1",
+          workspaceId: "ws_1",
+          sessionId: "shared_1",
+          policyRevision: 1,
+          syncCursor: 0,
+        },
+      })
+      const { result } = renderHook(() => useAgentChat())
+      await flush()
+      await act(async () => {
+        await result.current.send("press it", undefined, { desktopElements, citations })
+      })
+      expect(sendSharedSessionMessageMock).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "sess-shared-pin" }),
+        expect.objectContaining({ metadata: { mentions: citations } })
+      )
+    })
+  })
+
   // The shared transcript's local row is written by the sync projection of
   // the `message.created` event — the citations must ride the event payload or
   // no member, sender included, ever gets a backlink.

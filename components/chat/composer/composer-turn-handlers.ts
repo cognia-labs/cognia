@@ -19,6 +19,10 @@ import { memoryTargetKey, type ComposerMemoryTarget } from "@/lib/chat/memory-ta
 import { type AttachmentCitations } from "@/lib/chat/mentions/attachment-citations"
 import { mergeContextRefs } from "@/lib/chat/mentions/merge-refs"
 import { citationsForSelections } from "@/lib/chat/mentions/selection-citations"
+import {
+  desktopElementPinsOf,
+  mergeDesktopElementPins,
+} from "@/lib/chat/desktop-element-selection"
 import { refreshSelectionFreshness } from "@/lib/chat/mentions/selection-freshness"
 import {
   carriedPreambleSections,
@@ -806,6 +810,14 @@ export async function runComposerTurn(
     ],
     selectComposerCitedRefs(useChatStore.getState(), session?.id ?? null)
   )
+  // Desktop controls pinned with the region picker: this turn's chips and
+  // those of a put-back draft whose envelope it re-sends. They ride on the
+  // user message, where the agent's next read of that application finds
+  // them (`lib/chat/desktop-element-pins.ts`).
+  const desktopElements = mergeDesktopElementPins(
+    desktopElementPinsOf(contextSelections),
+    ...carriedPreambles.map((carried) => carried.desktopElements ?? [])
+  )
   const turnMetadata: ComposerTurnMetadata = {
     ...(webSearchContext ? { webSearchContext } : {}),
     ...(replyTo ? { replyTo } : {}),
@@ -814,6 +826,7 @@ export async function runComposerTurn(
     ...(citations.length > 0 ? { citations } : {}),
     ...(route ? { route } : {}),
     ...(teamFileInputs.length > 0 ? { teamFileInputs: [...teamFileInputs] } : {}),
+    ...(desktopElements.length > 0 ? { desktopElements } : {}),
   }
   const outcome =
     Object.keys(turnMetadata).length > 0

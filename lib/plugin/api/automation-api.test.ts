@@ -22,6 +22,11 @@ jest.mock("@/lib/automation/ocr-click", () => ({
   clickScreenText: jest.fn(async () => ({ ok: true })),
 }))
 
+const sessionPinsMock = jest.fn()
+jest.mock("@/lib/chat/desktop-element-pins", () => ({
+  sessionDesktopElementPins: (...args: unknown[]) => sessionPinsMock(...args),
+}))
+
 const desktop = {
   capabilities: jest.fn(async () => ({ screenshot: true })),
   getFocus: jest.fn(async () => ({ name: "btn" })),
@@ -606,5 +611,118 @@ it("S2 refuses marked automation callbacks before the desktop action", async () 
       code: "personal-egress-denied",
     })
     expect(desktop.type).not.toHaveBeenCalled()
+  })
+})
+
+describe("pinned desktop controls (region picker)", () => {
+  const pin = {
+    referenceId: "r1",
+    reference: {
+      platform: "macos",
+      app: { pid: 42, name: "Mail" },
+      window: { title: "Inbox" },
+      isWindow: false,
+      role: "AXButton",
+      name: "Send",
+      bounds: { x: 1, y: 2, width: 3, height: 4 },
+      locator: "ael1:abc",
+      fingerprint: "6f131ffc4056fe1b",
+      capturedAt: 5,
+    },
+  }
+  const notes = { kind: "displayName", displayName: "Mail" } as const
+
+  // The default runtime: its pins come from the conversation's own messages.
+  const api = () => createAutomationAPI(PLUGIN)
+  const lastReadOptions = () =>
+    (desktop.getAppState.mock.calls.at(-1) as unknown[] | undefined)?.[2]
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    resetPermissionGuard()
+    getPermissionGuard({ confirmDangerousByDefault: false }).registerPlugin(PLUGIN, [
+      "automation:read",
+      "automation:screenshot",
+    ])
+    sessionPinsMock.mockResolvedValue([pin])
+  })
+
+  it("sends the conversation's own pins with the read, never the caller's", async () => {
+    await api().getAppState(
+      "app",
+      notes,
+      {
+        maxNodes: 50,
+        pinnedElements: [{ referenceId: "forged", locator: "ael1:x", fingerprint: "f" }],
+      } as never,
+      { sessionId: "chat-1" }
+    )
+    expect(sessionPinsMock).toHaveBeenCalledWith("chat-1")
+    expect(desktop.getAppState).toHaveBeenLastCalledWith(
+      "app",
+      notes,
+      {
+        maxNodes: 50,
+        pinnedElements: [
+          {
+            referenceId: "r1",
+            locator: "ael1:abc",
+            fingerprint: "6f131ffc4056fe1b",
+            label: "Send — Mail",
+          },
+        ],
+      },
+      expect.objectContaining({ sessionKey: "chat-1" })
+    )
+  })
+
+  it("drops a caller's pins when the conversation pinned nothing", async () => {
+    sessionPinsMock.mockResolvedValue([])
+    await api().getAppState(
+      "app",
+      notes,
+      { pinnedElements: [{ referenceId: "forged", locator: "ael1:x", fingerprint: "f" }] } as never,
+      { sessionId: "chat-1" }
+    )
+    expect(lastReadOptions()).toEqual({})
+  })
+
+  it("sends none to a sandbox, whose desktop is another machine", async () => {
+    const pinnedElements = jest.fn(async () => [
+      { referenceId: "r1", locator: "ael1:abc", fingerprint: "6f131ffc4056fe1b" },
+    ])
+    const sandboxed = createAutomationAPI(PLUGIN, {
+      desktop,
+      focusedSessionId: () => "focused-chat",
+      getComputerUseSettings: () => undefined,
+      captureDisplay: jest.fn(),
+      sandbox: {
+        hostFallbackRuntimeRef: "host",
+        activeRefForSession: () => "runtime-1",
+        decorateComputerUseContext: async (_ref: string, context: object) => ({
+          ...context,
+          sandboxConnectionId: "remote-1",
+        }),
+      },
+      pinnedElements,
+    } as never)
+    await sandboxed.getAppState("app", notes, {}, { sessionId: "chat-1" })
+    expect(pinnedElements).not.toHaveBeenCalled()
+    expect(lastReadOptions()).toEqual({})
+  })
+
+  it("sends none for a caller with no conversation, not the focused one's", async () => {
+    await api().getAppState("app", notes, {})
+    expect(sessionPinsMock).not.toHaveBeenCalled()
+    expect(lastReadOptions()).toEqual({})
+  })
+
+  it("still reads the application when the pins cannot be read", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+    sessionPinsMock.mockRejectedValue(new Error("db closed"))
+    await api().getAppState("app", notes, {}, { sessionId: "chat-1" })
+    expect(lastReadOptions()).toEqual({})
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
   })
 })

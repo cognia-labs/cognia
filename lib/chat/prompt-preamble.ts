@@ -28,6 +28,7 @@
  */
 
 import type { SendContent } from "@cognia/agent-config-types"
+import type { DesktopElementPin } from "@/lib/chat/desktop-element-selection"
 import type { ContextRef } from "@/lib/chat/mentions/types"
 import type {
   ContextSelectionRef,
@@ -263,6 +264,11 @@ export interface CarriedPromptPreamble {
   preamble: string
   /** What it referenced, for the composer chip; absent on legacy rows. */
   summary?: PromptPreambleSummary
+  /**
+   * The desktop controls the envelope names, re-sent with it so the agent can
+   * still find them (`metadata.desktopElements` of the put-back message).
+   */
+  desktopElements?: readonly DesktopElementPin[]
 }
 
 /** Carried envelopes as sections of the next turn's envelope, in order. */

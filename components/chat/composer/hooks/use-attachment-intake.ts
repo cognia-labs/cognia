@@ -32,7 +32,8 @@ import {
   prepareComposerAttachments,
 } from "@/lib/chat/attachments/prepare"
 import { captureSmartSnapshotFiles } from "@/lib/chat/smart-snapshot"
-import { registerSmartSnapshotComposer } from "@/lib/chat/smart-snapshot-command"
+import { registerSmartSnapshotCommand } from "@/lib/chat/smart-snapshot-command"
+import { registerComposerDestination } from "@/lib/chat/composer-destinations"
 import { collectDroppedFiles, MAX_DROPPED_DIR_FILES } from "@/lib/chat/drop-entries"
 import { collapsePaste } from "@/lib/paste-collapse"
 import { spliceToken } from "@/components/chat/composer-trigger"
@@ -266,10 +267,16 @@ export function useAttachmentIntake({
         if (!isCurrent()) return
         const result = await captureSmartSnapshotFiles()
         if (!isCurrent()) return
-        attachments.add(result.files)
-        toast.success(t("smartSnapshot.captured", { appName: result.appName }))
+        // Through the same gate as every other file: a full composer or an
+        // oversized capture is refused with its reason, never staged past it.
+        const accepted = await acceptFiles(result.files, { isCurrent })
+        if (!isCurrent()) return
+        if (accepted.length > 0) {
+          toast.success(t("smartSnapshot.captured", { appName: result.appName }))
+        }
         // A global shortcut runs while another application is focused. Capture
-        // first, then raise Cognia so the staged attachments are visible.
+        // first, then raise Cognia so the staged attachments (or the reason
+        // they were refused) are visible.
         void showMainWindow()
       } catch (err) {
         if (isCurrent()) {
@@ -282,7 +289,7 @@ export function useAttachmentIntake({
         }
       }
     },
-    [attachments, isDesktop, t, textareaRef]
+    [acceptFiles, isDesktop, t, textareaRef]
   )
 
   const captureSmartSnapshotRef = useRef(captureSmartSnapshot)
@@ -290,14 +297,29 @@ export function useAttachmentIntake({
     captureSmartSnapshotRef.current = captureSmartSnapshot
   }, [captureSmartSnapshot])
 
+  const acceptFilesRef = useRef(acceptFiles)
+  useEffect(() => {
+    acceptFilesRef.current = acceptFiles
+  }, [acceptFiles])
+
+  // Captures from outside the chat (the smart snapshot, the desktop region
+  // picker) resolve to one of the mounted composers; this one offers itself.
   useEffect(() => {
     if (!isDesktop) return
-    return registerSmartSnapshotComposer({
+    const disposeDestination = registerComposerDestination({
       textarea: () => textareaRef.current,
-      title: t("smartSnapshot.captureTooltip"),
-      capture: () => captureSmartSnapshotRef.current(),
+      acceptFiles: (files) => {
+        const isCurrent = captureDestination()
+        return acceptFilesRef.current(files, { isCurrent })
+      },
+      captureSmartSnapshot: () => captureSmartSnapshotRef.current(),
     })
-  }, [isDesktop, t, textareaRef])
+    const disposeCommand = registerSmartSnapshotCommand(t("smartSnapshot.captureTooltip"))
+    return () => {
+      disposeCommand()
+      disposeDestination()
+    }
+  }, [isDesktop, t, textareaRef, captureDestination])
 
   const stageRemoteDoc = useRemoteDocStaging({ acceptFiles, captureDestination })
   useEffect(

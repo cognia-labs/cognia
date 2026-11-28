@@ -19,6 +19,7 @@ import { snapshotRouteContext } from "@/lib/chat/turn-route/snapshot"
 import { isRoutableSession, readTurnRoute, type TurnRoute } from "@/lib/chat/turn-route/types"
 import { interruptedTurnResumeMessage } from "@/lib/chat/interrupted-turn"
 import { teamFileInputsOfMetadata } from "@/lib/chat/team-file-inputs"
+import { readDesktopElementPins } from "@/lib/chat/desktop-element-selection"
 import { persistMessages } from "@/lib/db/messages"
 import { getSession } from "@/lib/db/sessions"
 import { listWorkSubmissions } from "@/lib/db/work-submissions"
@@ -174,6 +175,9 @@ export async function runEditAndResend(
   // The envelope names the team files it was sent with; the resend fetches
   // the same versions again, into a working copy that may be a new one.
   const teamFileInputs = teamFileInputsOfMetadata(edited.metadata)
+  // The controls the envelope names stay pinned: the edit replaces the row
+  // that carried them, and the branch it leaves behind is hidden.
+  const desktopElements = readDesktopElementPins(edited.metadata)
   warnNotResent(notResent)
   await send(carryPromptPreamble(edited.parts, editedContent, attachmentCount), undefined, {
     localAuthorization: LOCAL_PERSON_RUN,
@@ -182,6 +186,7 @@ export async function runEditAndResend(
     citations: chipCitationsOf(edited.metadata),
     ...(promptPreamble ? { promptPreamble } : {}),
     ...(teamFileInputs.length > 0 ? { teamFileInputs } : {}),
+    ...(desktopElements.length > 0 ? { desktopElements } : {}),
     resourceContext: resourceContext ?? lastResourceContextRef.current.get(sessionId)?.context,
     // The replacement is a *user* message, created inside `send` itself,
     // so it is tagged there rather than through the assistant-event path

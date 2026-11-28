@@ -1,0 +1,51 @@
+{
+  "overlayLabel": "框选屏幕区域",
+  "size": "{width} × {height}",
+  "hint": {
+    "select": "点击窗口或控件将其选中，或拖动框选区域",
+    "selectWindows": "点击窗口将其选中，或拖动框选区域",
+    "wholeDisplay": "点击选中整个屏幕，或拖动框选区域",
+    "escape": "按 Esc 取消",
+    "elementSnapOff": "为 Cognia 开启辅助功能权限后，可吸附到单个控件"
+  },
+  "toolbar": {
+    "label": "选区操作",
+    "addImage": "添加图片",
+    "addElementReference": "作为控件引用添加",
+    "addWindowReference": "作为窗口引用添加",
+    "reselect": "重选",
+    "cancel": "取消"
+  },
+  "errors": {
+    "targetChanged": "控件已移动或变化，请重新选择。",
+    "tooLarge": "选区太大，无法作为附件。请选择更小的区域。",
+    "noTarget": "这里没有可引用的窗口或控件。",
+    "selectionTooSmall": "选区太小。",
+    "busy": "上一个请求还在处理中。",
+    "generic": "操作没有成功，请重试。"
+  },
+  "command": {
+    "title": "框选屏幕区域"
+  },
+  "entry": {
+    "attach": "框选屏幕区域"
+  },
+  "ended": {
+    "screenRecording": "Cognia 需要屏幕录制权限才能截取屏幕。",
+    "accessibility": "Cognia 需要辅助功能权限才能吸附到控件。",
+    "openSettings": "打开系统设置",
+    "unsupported": "此桌面不支持框选屏幕区域。",
+    "busy": "已经有一个框选正在进行。",
+    "captureFailed": "无法截取屏幕。",
+    "killSwitch": "自动化已紧急停止，框选已关闭。",
+    "accountChanged": "账户已切换，框选已关闭。",
+    "displayChanged": "显示器发生变化，框选已关闭。",
+    "focusLost": "其他窗口抢占了焦点，框选已关闭。",
+    "timedOut": "框选打开时间过长，已关闭。"
+  },
+  "delivery": {
+    "refused": "截图没有加入消息。",
+    "reselect": "重新框选",
+    "failed": "无法把截图加入消息。"
+  }
+}

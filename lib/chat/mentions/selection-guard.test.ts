@@ -125,4 +125,42 @@ describe("isContextSelectionRef", () => {
     ).toBe(true)
     expect(isContextSelectionRef({ ...base, kind: "plugin", pluginId: "p1" })).toBe(false)
   })
+
+  describe("a pinned desktop control", () => {
+    const reference = {
+      platform: "windows",
+      app: { pid: 7, processName: "notepad.exe" },
+      window: { className: "Notepad" },
+      isWindow: false,
+      bounds: { x: 0, y: 0, width: 10, height: 10 },
+      locator: "uia1:abc",
+      fingerprint: "6f131ffc4056fe1b",
+      capturedAt: 1,
+    }
+
+    it("is accepted with everything needed to find it again", () => {
+      expect(
+        isContextSelectionRef({ ...base, kind: "desktopElement", referenceId: "r1", reference })
+      ).toBe(true)
+    })
+
+    it.each([
+      ["no reference id", { referenceId: undefined }],
+      ["no locator", { reference: { ...reference, locator: "" } }],
+      ["no fingerprint", { reference: { ...reference, fingerprint: "" } }],
+      ["a platform the picker never ran on", { reference: { ...reference, platform: "linux" } }],
+      ["no bounds", { reference: { ...reference, bounds: { x: 0 } } }],
+      ["no process id", { reference: { ...reference, app: { name: "Notepad" } } }],
+    ])("reads as absent with %s", (_label, override) => {
+      expect(
+        isContextSelectionRef({
+          ...base,
+          kind: "desktopElement",
+          referenceId: "r1",
+          reference,
+          ...override,
+        })
+      ).toBe(false)
+    })
+  })
 })

@@ -483,6 +483,7 @@ pub fn run() {
         .manage(account_auth::AccountSecuritySession::new(dirs::data_dir()))
         .manage(WindowBehavior::new())
         .manage(selection_toolbar::SelectionToolbarState::default())
+        .manage(capture::region_picker::RegionPickerState::default())
         // Runtime white-screen watchdog state (ADR window-recovery). Written by
         // the renderer heartbeat command, read by the polling loop the
         // `main_window` boot step (`startup::shell`) spawns.
@@ -858,6 +859,19 @@ pub fn run() {
             browser::remote_console::remote_console_set_visible,
             browser::remote_console::remote_desktop_open_app,
             capture::get_foreground_app,
+            capture::region_picker::region_picker_capabilities,
+            capture::region_picker::region_picker_start,
+            capture::region_picker::region_picker_session,
+            capture::region_picker::region_picker_frame,
+            capture::region_picker::region_picker_overlay_ready,
+            capture::region_picker::region_picker_hit_test,
+            capture::region_picker::region_picker_follow_cursor,
+            capture::region_picker::region_picker_confirm,
+            capture::region_picker::region_picker_cancel,
+            capture::region_picker::region_picker_release,
+            capture::region_picker::region_picker_pending_results,
+            capture::region_picker::region_picker_result,
+            capture::region_picker::region_picker_take_result,
             media::commands::video_get_info,
             media::commands::plugin_media_get_video_frame,
             media::commands::plugin_media_concatenate_videos,

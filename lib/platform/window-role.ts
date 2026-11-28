@@ -32,6 +32,7 @@ export type WindowRole =
   | "usage-dock"
   | "chat-copilot"
   | "recorder-controller"
+  | "region-picker"
   | "web"
 
 /** Label given to the desktop-pet overlay window by the Rust `open_pet_window`. */
@@ -74,6 +75,12 @@ export const CHAT_COPILOT_WINDOW_LABEL = "chat-copilot"
 
 /** Label for the skill recorder's always-on-top control strip. */
 export const RECORDER_CONTROLLER_WINDOW_LABEL = "recorder-controller"
+
+/**
+ * Label given to the desktop region picker's full-display overlay by
+ * `capture/region_picker.rs:REGION_PICKER_LABEL`. Kept in lockstep with it.
+ */
+export const REGION_PICKER_WINDOW_LABEL = "region-picker"
 
 interface TauriInternalsShape {
   metadata?: {
@@ -120,6 +127,7 @@ export function getWindowRole(getLabel: () => string | undefined = readWebviewLa
   if (label === USAGE_DOCK_WINDOW_LABEL) return "usage-dock"
   if (label === CHAT_COPILOT_WINDOW_LABEL) return "chat-copilot"
   if (label === RECORDER_CONTROLLER_WINDOW_LABEL) return "recorder-controller"
+  if (label === REGION_PICKER_WINDOW_LABEL) return "region-picker"
   return "main"
 }
 
@@ -140,7 +148,8 @@ export function isSecondaryOverlayRole(role: WindowRole): boolean {
     role === "tray-panel" ||
     role === "usage-dock" ||
     role === "chat-copilot" ||
-    role === "recorder-controller"
+    role === "recorder-controller" ||
+    role === "region-picker"
   )
 }
 

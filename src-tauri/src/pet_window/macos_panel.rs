@@ -89,6 +89,16 @@ pub(crate) enum PetPanelRole {
     /// Its own role for the same reason as the others: the lifecycle statics
     /// are keyed BY ROLE.
     ChatCopilot,
+    /// The desktop region picker's overlay: the frozen image of a whole
+    /// display the user draws a selection on. Key-capable and key from the
+    /// moment it shows — `Esc` must reach it without a click first, and a
+    /// click must never fall through to the app underneath — yet
+    /// non-activating, so the app being captured stays the active one.
+    ///
+    /// Above everything a user can see: the menu bar, the Dock, other apps'
+    /// full-screen windows and their pop-up menus, since all of them are in
+    /// the frozen image and must be selectable rather than drawn over it.
+    RegionPicker,
 }
 
 static SPRITE_PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -99,6 +109,7 @@ static RECORDER_CONTROLLER_PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
 static TRAY_PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
 static USAGE_DOCK_PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
 static CHAT_COPILOT_PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
+static REGION_PICKER_PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
 static SPRITE_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 static POPUP_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 static ISLAND_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
@@ -107,6 +118,7 @@ static RECORDER_CONTROLLER_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 static TRAY_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 static USAGE_DOCK_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 static CHAT_COPILOT_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
+static REGION_PICKER_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug)]
 struct PanelLifecycle {
@@ -146,6 +158,10 @@ static CHAT_COPILOT_PANEL_LIFECYCLE: Mutex<PanelLifecycle> = Mutex::new(PanelLif
     destroying: false,
     in_flight_builds: 0,
 });
+static REGION_PICKER_PANEL_LIFECYCLE: Mutex<PanelLifecycle> = Mutex::new(PanelLifecycle {
+    destroying: false,
+    in_flight_builds: 0,
+});
 
 /// Test-only serialization for the per-role statics above. They are
 /// process-wide and `cargo test` runs cases on parallel threads, so every test
@@ -176,6 +192,7 @@ fn panel_generation(role: PetPanelRole) -> &'static AtomicU64 {
         PetPanelRole::TrayPanel => &TRAY_PANEL_GENERATION,
         PetPanelRole::UsageDock => &USAGE_DOCK_PANEL_GENERATION,
         PetPanelRole::ChatCopilot => &CHAT_COPILOT_PANEL_GENERATION,
+        PetPanelRole::RegionPicker => &REGION_PICKER_PANEL_GENERATION,
     }
 }
 
@@ -189,6 +206,7 @@ fn panel_open_intent(role: PetPanelRole) -> &'static AtomicBool {
         PetPanelRole::TrayPanel => &TRAY_PANEL_OPEN,
         PetPanelRole::UsageDock => &USAGE_DOCK_PANEL_OPEN,
         PetPanelRole::ChatCopilot => &CHAT_COPILOT_PANEL_OPEN,
+        PetPanelRole::RegionPicker => &REGION_PICKER_PANEL_OPEN,
     }
 }
 
@@ -202,6 +220,7 @@ fn panel_lifecycle(role: PetPanelRole) -> &'static Mutex<PanelLifecycle> {
         PetPanelRole::TrayPanel => &TRAY_PANEL_LIFECYCLE,
         PetPanelRole::UsageDock => &USAGE_DOCK_PANEL_LIFECYCLE,
         PetPanelRole::ChatCopilot => &CHAT_COPILOT_PANEL_LIFECYCLE,
+        PetPanelRole::RegionPicker => &REGION_PICKER_PANEL_LIFECYCLE,
     }
 }
 
@@ -316,6 +335,7 @@ impl PetPanelRole {
                 | PetPanelRole::RecorderController
                 | PetPanelRole::TrayPanel
                 | PetPanelRole::ChatCopilot
+                | PetPanelRole::RegionPicker
         )
     }
 
@@ -342,6 +362,10 @@ impl PetPanelRole {
             // below the menu bar would let a maximized window clip the popover
             // the user just opened from it.
             PetPanelRole::Island | PetPanelRole::RecorderController | PetPanelRole::TrayPanel => 25,
+            // `NSScreenSaverWindowLevel` (1000): over the Dock (20), the menu
+            // bar (24), status items (25) and pop-up menus (101), all of which
+            // are part of the frozen image the user is selecting from.
+            PetPanelRole::RegionPicker => 1000,
         }
     }
 
@@ -542,13 +566,16 @@ pub(crate) fn apply_pet_panel_behavior<R: Runtime>(
         | PetPanelRole::SelectionToolbar
         | PetPanelRole::RecorderController
         | PetPanelRole::TrayPanel
-        | PetPanelRole::ChatCopilot => {
+        | PetPanelRole::ChatCopilot
+        | PetPanelRole::RegionPicker => {
             debug_assert!(role.can_become_key());
             let panel = window
                 .to_panel::<PetPopupPanel<R>>()
                 .map_err(|e| format!("overlay panel to_panel failed: {e:?}"))?;
-            // Buttons don't pull key; only the <input> does — non-activating throughout.
-            panel.set_becomes_key_only_if_needed(true);
+            // Buttons don't pull key; only the <input> does — non-activating
+            // throughout. The region picker has no input, yet must hold the
+            // keyboard for `Esc` and the arrow-key nudges from the first frame.
+            panel.set_becomes_key_only_if_needed(role != PetPanelRole::RegionPicker);
             panel
         }
     };
@@ -757,6 +784,15 @@ mod tests {
         assert_eq!(pet_panel_floating_level(), 3);
         assert_eq!(PetPanelRole::Sprite.window_level(), 3);
         assert_eq!(PetPanelRole::Popup.window_level(), 3);
+    }
+
+    #[test]
+    fn region_picker_overlay_is_key_capable_and_above_everything_it_freezes() {
+        assert!(PetPanelRole::RegionPicker.can_become_key());
+        // NSScreenSaverWindowLevel: above the Dock (20), the menu bar (24),
+        // status items (25) and pop-up menus (101) in the frozen image.
+        assert_eq!(PetPanelRole::RegionPicker.window_level(), 1000);
+        assert!(PetPanelRole::RegionPicker.window_level() > PetPanelRole::Island.window_level());
     }
 
     #[test]

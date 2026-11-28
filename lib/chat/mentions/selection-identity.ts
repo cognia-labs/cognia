@@ -42,6 +42,14 @@ export function contextSelectionIdentity(selection: ContextSelectionRef): string
       ].join(":")
     case "external":
       return ["external", selection.candidateId].join(":")
+    case "desktopElement": {
+      // The control pointed at, whichever pick produced the chip: picking the
+      // same button twice refreshes one chip instead of pinning it twice.
+      const { reference } = selection
+      return ["desktopElement", reference.platform, reference.locator, reference.fingerprint].join(
+        ":"
+      )
+    }
     case "plugin":
       return ["plugin", selection.pluginId, selection.ref ?? selection.title].join(":")
     case "entity": {

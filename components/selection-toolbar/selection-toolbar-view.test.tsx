@@ -29,6 +29,8 @@ const replaceMock = jest.fn()
 const undoMock = jest.fn()
 const actionResultMock = jest.fn()
 const copyResultMock = jest.fn().mockResolvedValue(undefined)
+const regionCapabilitiesMock = jest.fn()
+const regionStartMock = jest.fn()
 jest.mock("@/lib/tauri/selection-toolbar", () => ({
   ...jest.requireActual("@/lib/tauri/selection-toolbar"),
   sendSelectionControl: (event: string, payload: unknown) => emitToMock("main", event, payload),
@@ -58,6 +60,8 @@ jest.mock("@/lib/tauri/selection-toolbar", () => ({
   replaceCurrentSelection: (...args: unknown[]) => replaceMock(...args),
   undoSelectionReplacement: (...args: unknown[]) => undoMock(...args),
   copySelectionActionResult: (...args: unknown[]) => copyResultMock(...args),
+  getRegionPickerCapabilitiesFromToolbar: () => regionCapabilitiesMock(),
+  startRegionPickerFromToolbar: () => regionStartMock(),
 }))
 
 const getPrefMock = jest.fn()
@@ -133,9 +137,67 @@ beforeEach(() => {
   getPrefMock.mockResolvedValue(null)
   replaceMock.mockResolvedValue({ replaced: true, undoExpiresAt: Date.now() + 8_000 })
   undoMock.mockResolvedValue(true)
+  regionCapabilitiesMock.mockResolvedValue({
+    supported: false,
+    platform: "linux",
+    screenRecording: "notRequired",
+    accessibility: "notRequired",
+    elementSnap: false,
+  })
+  regionStartMock.mockResolvedValue("session-1")
 })
 
+const SUPPORTED_REGION_PICKER = {
+  supported: true,
+  platform: "macos",
+  screenRecording: "granted",
+  accessibility: "granted",
+  elementSnap: true,
+}
+
 describe("SelectionToolbarView", () => {
+  describe("Capture region", () => {
+    it("is offered behind More where the picker exists and starts it as the toolbar", async () => {
+      regionCapabilitiesMock.mockResolvedValue(SUPPORTED_REGION_PICKER)
+      render(<SelectionToolbarView />)
+      await screen.findByRole("button", { name: "copy" })
+      fireEvent.click(await screen.findByRole("button", { name: "more" }))
+      fireEvent.click(await screen.findByRole("menuitem", { name: /captureRegion/ }))
+      await waitFor(() => expect(regionStartMock).toHaveBeenCalledTimes(1))
+      // Nothing the selection's text actions use: the picker ignores the text.
+      expect(executeMock).not.toHaveBeenCalled()
+    })
+
+    it("says where to look when the host refuses to start", async () => {
+      regionCapabilitiesMock.mockResolvedValue(SUPPORTED_REGION_PICKER)
+      regionStartMock.mockRejectedValue({ code: "permissionRequired", permission: "screenRecording" })
+      render(<SelectionToolbarView />)
+      await screen.findByRole("button", { name: "copy" })
+      fireEvent.click(await screen.findByRole("button", { name: "more" }))
+      fireEvent.click(await screen.findByRole("menuitem", { name: /captureRegion/ }))
+      expect(await screen.findByText("errors.captureRegionPermission")).toBeInTheDocument()
+    })
+
+    it("never appears where the picker is dormant", async () => {
+      render(<SelectionToolbarView />)
+      await screen.findByRole("button", { name: "copy" })
+      await waitFor(() => expect(regionCapabilitiesMock).toHaveBeenCalled())
+      expect(screen.queryByRole("button", { name: "more" })).toBeNull()
+      expect(screen.queryByRole("button", { name: /captureRegion/ })).toBeNull()
+    })
+
+    it("is withheld from a password field with every other action", async () => {
+      regionCapabilitiesMock.mockResolvedValue(SUPPORTED_REGION_PICKER)
+      currentMock.mockResolvedValue({ ...candidate, sourceSubrole: "AXSecureTextField" })
+      render(<SelectionToolbarView />)
+      await waitFor(() => expect(regionCapabilitiesMock).toHaveBeenCalled())
+      await act(async () => {})
+      expect(screen.queryByRole("button", { name: "more" })).toBeNull()
+      expect(screen.queryByRole("button", { name: /captureRegion/ })).toBeNull()
+      expect(screen.queryByRole("button", { name: "copy" })).toBeNull()
+    })
+  })
+
   it("hydrates the live candidate and reveals the window once it has been measured", async () => {
     render(<SelectionToolbarView />)
     expect(await screen.findByRole("button", { name: "copy" })).toBeInTheDocument()

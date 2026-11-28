@@ -281,6 +281,34 @@ describe("get_app_state result shape", () => {
     expect(result.content.find((b) => b.type === "image")?.mimeType).toBe("image/jpeg")
   })
 
+  it("shows the model which node the user pinned, and every pin's status", async () => {
+    mockedAutomation.getAppState.mockResolvedValue(
+      buildRevision({
+        tree: {
+          nodes: [{ parentIndex: null, element: { name: "Send" }, pinned: true }],
+          totalNodes: 1,
+          truncated: false,
+        },
+        pinnedElements: [
+          { referenceId: "r1", label: "Send — Mail", status: "pinned", nodeIndex: 0 },
+          { referenceId: "r2", label: "Archive — Mail", status: "notFound" },
+        ],
+      })
+    )
+    const tool = await getTool("get_app_state")
+    expect(tool.definition.description).toMatch(/pinned: true/)
+    const result = (await tool.execute(
+      { sessionId: "s", locator: { kind: "bundleId", bundleId: "x" } },
+      { config: {} } as never
+    )) as { content: { type: string; text?: string }[] }
+    const parsed = JSON.parse(result.content.find((block) => block.type === "text")!.text!) as {
+      tree: { nodes: Array<{ pinned?: boolean }> }
+      pinnedElements: Array<{ status: string }>
+    }
+    expect(parsed.tree.nodes[0]!.pinned).toBe(true)
+    expect(parsed.pinnedElements.map((pin) => pin.status)).toEqual(["pinned", "notFound"])
+  })
+
   it("omits the image block entirely when no frame was captured", async () => {
     mockedAutomation.getAppState.mockResolvedValue(buildRevision({ screenshot: null }))
     const tool = await getTool("get_app_state")

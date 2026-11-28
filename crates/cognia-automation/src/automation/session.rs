@@ -130,6 +130,11 @@ pub struct GetAppStateOptions {
     pub max_nodes: usize,
     pub max_depth: Option<u32>,
     pub projection: UiTreeProjectionKind,
+    /// Desktop elements the user pinned in this conversation with the region
+    /// picker. Each is looked up live and, when it is in the tree read here,
+    /// its node is marked `pinned` (`region_pick::pins`). Carries no
+    /// authority: the agent still acts through the ordinary action path.
+    pub pinned_elements: Vec<super::region_pick::pins::PinnedElementRequest>,
 }
 
 impl Default for GetAppStateOptions {
@@ -140,6 +145,7 @@ impl Default for GetAppStateOptions {
             max_nodes: MODEL_TREE_MAX_NODES,
             max_depth: None,
             projection: UiTreeProjectionKind::Model,
+            pinned_elements: Vec::new(),
         }
     }
 }
@@ -164,6 +170,10 @@ pub struct UiTreeNode {
     pub handle: ElementHandle,
     pub parent_index: Option<usize>,
     pub element: ElementInfo,
+    /// The control a reference the user pinned in chat resolved to. See
+    /// `UiStateRevision::pinned_elements` for which reference.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -226,6 +236,10 @@ pub struct UiStateRevision {
     /// Short text the model reads in place of a withheld frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screenshot_note: Option<String>,
+    /// One entry per pinned reference the read was asked about
+    /// (`GetAppStateOptions::pinned_elements`), with the node it resolved to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_elements: Vec<super::region_pick::pins::PinnedElementStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -468,6 +482,10 @@ struct SessionRecord {
     zoom_source: Option<Screenshot>,
     canonical: Vec<FlatNode>,
     input_focus: Option<ElementRef>,
+    /// Canonical indexes of the nodes pinned references resolved to in this
+    /// revision, so nodes handed out later by `expand_elements` carry the
+    /// mark too.
+    pinned: Vec<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -542,6 +560,45 @@ impl UiSessionManager {
             record.current = state.clone();
         }
     }
+    /// Match pinned references, already looked up live, against the
+    /// revision just recorded: mark their nodes and list their statuses.
+    /// Matched against every node of the read, not only the projected ones,
+    /// so a pin past the node budget still names its index for
+    /// `expand_elements` to reach.
+    pub(crate) fn apply_pins(
+        &mut self,
+        state: &mut UiStateRevision,
+        resolved: Vec<super::region_pick::pins::ResolvedPin>,
+    ) {
+        if resolved.is_empty() {
+            return;
+        }
+        let Some(record) = self.sessions.get_mut(&state.session_id) else {
+            return;
+        };
+        if record.revision != state.revision {
+            return;
+        }
+        let statuses = super::region_pick::pins::match_pins(
+            resolved,
+            state.app.process_id,
+            record
+                .canonical
+                .iter()
+                .enumerate()
+                .map(|(index, node)| (index, &node.element)),
+        );
+        record.pinned = statuses
+            .iter()
+            .filter_map(|status| status.node_index)
+            .collect();
+        for node in &mut state.tree.nodes {
+            node.pinned = record.pinned.contains(&node.handle.index);
+        }
+        state.pinned_elements = statuses;
+        record.current = state.clone();
+    }
+
     pub fn record_state(
         &mut self,
         mut capture: CapturedUiState,
@@ -602,6 +659,7 @@ impl UiSessionManager {
                 },
                 parent_index: node.parent_index,
                 element: node.element,
+                pinned: false,
             };
             let node_bytes = serde_json::to_vec(&projected)
                 .map(|encoded| encoded.len())
@@ -656,6 +714,7 @@ impl UiSessionManager {
             // is where the operator setting and the calling surface are known.
             screenshot_unchanged: false,
             screenshot_note: None,
+            pinned_elements: Vec::new(),
         };
         self.tokens
             .retain(|_, record| record.session_id != capture.session_id);
@@ -685,6 +744,7 @@ impl UiSessionManager {
                 zoom_source: capture.zoom_source,
                 canonical,
                 input_focus: capture.input_focus,
+                pinned: Vec::new(),
             },
         );
         self.trim_zoom_sources(&session_id);
@@ -1039,6 +1099,7 @@ fn tree_node_for(session: &SessionRecord, index: usize, node: &FlatNode) -> UiTr
         },
         parent_index: node.parent_index,
         element: node.element.clone(),
+        pinned: session.pinned.contains(&index),
     }
 }
 
@@ -1346,6 +1407,103 @@ mod tests {
                 projection: UiTreeProjectionKind::Model,
             }
         }
+    }
+
+    #[test]
+    fn pinned_references_mark_their_node_and_survive_expansion() {
+        use crate::automation::region_pick::pins::{
+            LivePin, PinLookupFailure, PinStatus, PinnedElementRequest,
+        };
+        let button = |id: &str, x: i32| ElementInfo {
+            element_ref: ElementRef(format!("ref:{id}")),
+            name: Some(id.into()),
+            automation_id: Some(id.into()),
+            control_type: Some("AXButton".into()),
+            class_name: None,
+            bounding_rect: Some(crate::automation::types::Rect {
+                x,
+                y: 10,
+                width: 60,
+                height: 20,
+            }),
+            is_enabled: true,
+            is_focused: false,
+            process_id: Some(42),
+            process_name: Some("Notes".into()),
+            window_title: None,
+            children: None,
+        };
+        let mut window = root("Notes");
+        window.children = Some(vec![button("save", 10), button("share", 100)]);
+        let mut manager = UiSessionManager::default();
+        let mut state = manager
+            .record_state(CapturedUiState::fixture(window))
+            .unwrap();
+        let request = |id: &str| PinnedElementRequest {
+            reference_id: id.into(),
+            locator: format!("ael1:{id}"),
+            fingerprint: "fp".into(),
+            label: None,
+        };
+        let live = LivePin {
+            pid: 42,
+            fingerprint: "fp".into(),
+            role: Some("AXButton".into()),
+            subrole: None,
+            identifier: Some("share".into()),
+            bounds: Some(crate::automation::types::Rect {
+                x: 100,
+                y: 10,
+                width: 60,
+                height: 20,
+            }),
+        };
+        manager.apply_pins(
+            &mut state,
+            vec![
+                (request("pin-share"), Ok(live)),
+                (request("pin-gone"), Err(PinLookupFailure::NotFound)),
+            ],
+        );
+        let share_index = state
+            .tree
+            .nodes
+            .iter()
+            .find(|node| node.element.automation_id.as_deref() == Some("share"))
+            .unwrap()
+            .handle
+            .index;
+        assert_eq!(state.pinned_elements.len(), 2);
+        assert_eq!(state.pinned_elements[0].status, PinStatus::Pinned);
+        assert_eq!(state.pinned_elements[0].node_index, Some(share_index));
+        assert_eq!(state.pinned_elements[1].status, PinStatus::NotFound);
+        let pinned: Vec<_> = state
+            .tree
+            .nodes
+            .iter()
+            .filter(|node| node.pinned)
+            .map(|node| node.handle.index)
+            .collect();
+        assert_eq!(pinned, vec![share_index]);
+
+        let root_handle = state.tree.nodes[0].handle.clone();
+        let expanded = manager.expand_element(&root_handle, None, 10).unwrap();
+        let marks: Vec<_> = expanded
+            .nodes
+            .iter()
+            .map(|node| (node.element.automation_id.clone().unwrap(), node.pinned))
+            .collect();
+        assert_eq!(
+            marks,
+            vec![("save".to_string(), false), ("share".to_string(), true)]
+        );
+
+        // The next revision starts unpinned until its read is asked again.
+        let next = manager
+            .record_state(CapturedUiState::fixture(root("Notes")))
+            .unwrap();
+        assert!(next.pinned_elements.is_empty());
+        assert!(next.tree.nodes.iter().all(|node| !node.pinned));
     }
 
     #[test]

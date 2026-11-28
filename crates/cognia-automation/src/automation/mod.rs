@@ -35,6 +35,7 @@ pub mod persist;
 pub mod platform;
 pub mod policy;
 pub mod record;
+pub mod region_pick;
 pub mod screenshot_dedup;
 pub mod selection;
 pub mod selection_events;

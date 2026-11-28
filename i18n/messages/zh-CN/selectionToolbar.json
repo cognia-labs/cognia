@@ -1,10 +1,13 @@
 {
   "ask": "提问",
+  "captureRegion": "框选区域",
   "chooseLanguage": "选择翻译语言",
   "composeEmail": "发邮件",
   "convertUnit": "换算",
   "copy": "复制",
   "errors": {
+    "captureRegionBusy": "已经有一个框选正在进行",
+    "captureRegionPermission": "需要屏幕录制权限，请在 Cognia 中查看",
     "generic": "该操作未能完成",
     "piiBlocked": "含敏感信息，未存入记忆"
   },

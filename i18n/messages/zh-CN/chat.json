@@ -2315,6 +2315,7 @@
     "kinds": {
       "artifact": "Artifact",
       "comment": "评论",
+      "desktopElement": "桌面控件",
       "entity": "记录",
       "external": "选中内容",
       "file": "文件",

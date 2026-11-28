@@ -85,6 +85,7 @@
     "zoom": "Zoom"
   },
   "chatCopilotCapture": "Chat copilot: read the chat in front",
+  "chatCaptureDesktopRegion": "Capture a screen region into the chat",
   "clear": "Clear",
   "conflictBlocked": "Chord already bound",
   "conflictWith": "Conflicts with",

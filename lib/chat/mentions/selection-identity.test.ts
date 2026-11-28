@@ -124,4 +124,29 @@ describe("contextSelectionIdentity", () => {
     expect(external("c1")).toBe(external("c1"))
     expect(external("c1")).not.toBe(external("c2"))
   })
+
+  it("keys a pinned desktop control by what finds it, not by the pick", () => {
+    const pinned = (referenceId: string, locator: string, fingerprint = "6f131ffc4056fe1b") =>
+      contextSelectionIdentity({
+        kind: "desktopElement",
+        referenceId,
+        reference: {
+          platform: "macos",
+          app: { pid: 42, name: "Mail" },
+          window: {},
+          isWindow: false,
+          bounds: { x: 0, y: 0, width: 1, height: 1 },
+          locator,
+          fingerprint,
+          capturedAt: 1,
+        },
+        title: "Send — Mail",
+        snapshot: "s",
+        comment: "",
+      })
+    // The same control picked twice is one chip.
+    expect(pinned("r1", "ael1:a")).toBe(pinned("r2", "ael1:a"))
+    expect(pinned("r1", "ael1:a")).not.toBe(pinned("r1", "ael1:b"))
+    expect(pinned("r1", "ael1:a")).not.toBe(pinned("r1", "ael1:a", "0000000000000000"))
+  })
 })

@@ -773,6 +773,8 @@ export async function runChatSend(
         : {}),
       ...(sharedMentions.length > 0 ? { mentions: sharedMentions } : {}),
       ...(callOptions?.promptPreamble ? { promptPreamble: callOptions.promptPreamble } : {}),
+      // Never `desktopElements`: a pinned control names a window on the
+      // sender's desktop, so members get its label alone, read-only.
     }
     // A snapshot embedded in this message publishes the quoted
     // conversation's text to every member — including ones who could not
@@ -955,6 +957,11 @@ export async function runChatSend(
         steer: steerMeta,
         ...(steerMentions.length > 0 ? { mentions: steerMentions } : {}),
         ...(callOptions?.promptPreamble ? { promptPreamble: callOptions.promptPreamble } : {}),
+        // On the bubble, so the running turn's next read of an application
+        // honours them and a put-back sends them again.
+        ...(callOptions?.desktopElements?.length
+          ? { desktopElements: [...callOptions.desktopElements] }
+          : {}),
         // Queued for a busy session, still an automation's (ADR-0239).
         ...(callOptions?.automatedTurn ? automatedTurnMetadata(callOptions.automatedTurn) : {}),
       }
@@ -1887,6 +1894,14 @@ export async function runChatSend(
     ;(userMsg as { metadata?: Record<string, unknown> }).metadata = {
       ...((userMsg as { metadata?: Record<string, unknown> }).metadata ?? {}),
       templateRun: callOptions.templateRun,
+    }
+  }
+  // Pinned desktop controls stay on this desktop's row: the agent's reads of
+  // an application find them there (`lib/chat/desktop-element-pins.ts`).
+  if (callOptions?.desktopElements?.length) {
+    ;(userMsg as { metadata?: Record<string, unknown> }).metadata = {
+      ...((userMsg as { metadata?: Record<string, unknown> }).metadata ?? {}),
+      desktopElements: [...callOptions.desktopElements],
     }
   }
   if (teamFileInputs.length > 0 && !callOptions?.skipUserAppend && !callOptions?.steerDrain) {

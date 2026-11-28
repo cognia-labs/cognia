@@ -47,6 +47,7 @@ import { type ChatTemplateRun } from "@/lib/chat/template/run"
 import type { TeamFileRunInput } from "@/types/team-files"
 import { type PromptPreambleSummary } from "@/lib/chat/prompt-preamble"
 import { type ContextRef } from "@/lib/chat/mentions/types"
+import { type DesktopElementPin } from "@/lib/chat/desktop-element-selection"
 import { type TurnRoute } from "@/lib/chat/turn-route/types"
 
 /** Plugins receive only the user-authored block following the attachment manifest. */
@@ -770,6 +771,15 @@ export interface AgentChatSendCallOptions {
    * composer.
    */
   citations?: readonly ContextRef[]
+  /**
+   * Desktop controls the person pinned with the region picker for this
+   * turn. Persisted as `metadata.desktopElements` on the user row of a
+   * turn this desktop owns, where the agent's next read of that
+   * application finds them (`lib/chat/desktop-element-pins.ts`). Never
+   * published: a shared conversation's members see the chip's label
+   * alone, read-only.
+   */
+  desktopElements?: readonly DesktopElementPin[]
   /** The executor chosen for THIS turn only (ADR-0117 axes).
    *
    *  Deliberately not persisted: a sticky override would quietly become

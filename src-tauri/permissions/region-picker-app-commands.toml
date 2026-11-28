@@ -1,0 +1,17 @@
+[[permission]]
+identifier = "allow-region-picker-app-commands"
+description = "Enables the application commands invoked by the trusted local desktop region picker overlay window."
+# Every command the overlay invokes must be listed here, and nothing else: the
+# generated `all-app-commands.toml` grant hangs off the `default` capability,
+# which is scoped `windows: ["main"]`. `capture::region_picker`'s tests hold
+# this list equal to `OVERLAY_COMMANDS` in `lib/tauri/region-picker.ts`.
+commands.allow = [
+  "region_picker_cancel",
+  "region_picker_confirm",
+  "region_picker_follow_cursor",
+  "region_picker_frame",
+  "region_picker_hit_test",
+  "region_picker_overlay_ready",
+  "region_picker_release",
+  "region_picker_session",
+]

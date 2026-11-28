@@ -20,6 +20,7 @@ mod element;
 mod events;
 mod find;
 mod input;
+pub(crate) mod locator;
 mod pattern;
 mod text_selection;
 
@@ -205,7 +206,7 @@ fn process_path(pid: u32) -> Option<String> {
     String::from_utf16(&buffer[..len as usize]).ok()
 }
 
-fn process_name(pid: u32) -> Option<String> {
+pub(crate) fn process_name(pid: u32) -> Option<String> {
     let path = process_path(pid)?;
     std::path::Path::new(&path)
         .file_stem()

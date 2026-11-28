@@ -4,6 +4,13 @@ jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
 jest.mock("@/components/ai-elements/prompt-input", () => ({
   usePromptInputAttachments: jest.fn(() => ({ add: jest.fn(), files: [] })),
 }))
+const regionCapabilitiesMock = jest.fn()
+const startRegionPickerMock = jest.fn()
+jest.mock("@/lib/tauri/region-picker", () => ({
+  ...jest.requireActual("@/lib/tauri/region-picker"),
+  getRegionPickerCapabilities: () => regionCapabilitiesMock(),
+  startRegionPicker: (...args: unknown[]) => startRegionPickerMock(...args),
+}))
 jest.mock("@/lib/chat/folder-context", () => {
   const actual = jest.requireActual<typeof import("@/lib/chat/folder-context")>(
     "@/lib/chat/folder-context"
@@ -94,6 +101,15 @@ beforeEach(() => {
   addAttachment.mockReset()
   ;(toast.error as jest.Mock).mockReset()
   attachmentsMock.mockReturnValue({ add: addAttachment, files: [] })
+  regionCapabilitiesMock.mockResolvedValue({
+    supported: false,
+    platform: "linux",
+    screenRecording: "notRequired",
+    accessibility: "notRequired",
+    elementSnap: false,
+  })
+  startRegionPickerMock.mockReset()
+  startRegionPickerMock.mockResolvedValue("session-1")
 })
 
 describe("ComposerAttachMenu", () => {
@@ -113,6 +129,34 @@ describe("ComposerAttachMenu", () => {
     await clickLabel("Smart snapshot")
 
     expect(onSmartSnapshot).toHaveBeenCalledTimes(1)
+  })
+
+  it("opens the region picker from the composer where the desktop supports it", async () => {
+    regionCapabilitiesMock.mockResolvedValue({
+      supported: true,
+      platform: "macos",
+      screenRecording: "granted",
+      accessibility: "granted",
+      elementSnap: true,
+    })
+    renderMenu()
+    await act(async () => {})
+
+    await clickLabel("Capture screen region")
+
+    expect(startRegionPickerMock).toHaveBeenCalledWith("composer")
+  })
+
+  it("hides the region picker where it is dormant", async () => {
+    renderMenu()
+    await act(async () => {})
+    expect(screen.queryByText("Capture screen region")).toBeNull()
+
+    platformMock.mockReturnValue("web")
+    regionCapabilitiesMock.mockClear()
+    renderMenu()
+    await act(async () => {})
+    expect(regionCapabilitiesMock).not.toHaveBeenCalled()
   })
 
   it("stages a screenshot as an attachment", async () => {

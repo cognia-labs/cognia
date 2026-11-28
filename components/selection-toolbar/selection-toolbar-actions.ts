@@ -20,6 +20,7 @@ import {
   MessageCircleQuestionIcon,
   SearchIcon,
   SparklesIcon,
+  SquareDashedMousePointerIcon,
   Volume2Icon,
   type LucideIcon,
 } from "lucide-react"
@@ -83,7 +84,7 @@ export interface SelectionActionDescriptor {
   id: string
   icon: LucideIcon
   /** Key under the `selectionToolbar` namespace. */
-  labelKey?: SelectionActionId
+  labelKey?: SelectionActionId | typeof CAPTURE_REGION_ACTION_ID
   /** Host-resolved label for plugin-contributed actions. */
   label?: string
   /**
@@ -215,6 +216,27 @@ export const SELECTION_ACTIONS: readonly SelectionActionDescriptor[] = [
   },
 ] as const
 
+export const CAPTURE_REGION_ACTION_ID = "captureRegion"
+
+/**
+ * "Capture region": opens the desktop region picker (the host dismisses the
+ * toolbar first, so it is never in the frozen image).
+ *
+ * Kept out of {@link SELECTION_ACTIONS} on purpose. Those rows act on the
+ * selected text and map to the Rust `SelectionToolbarAction` enum; this one
+ * ignores the text and calls `region_picker_start`. It joins the built-ins
+ * only where the picker is supported (`region_picker_capabilities`) — on Linux
+ * it never appears, in the capsule or in Settings (plan D2). It lands in the
+ * More menu by default, after the text actions, and can be pinned.
+ */
+export const CAPTURE_REGION_ACTION: SelectionActionDescriptor = {
+  id: CAPTURE_REGION_ACTION_ID,
+  icon: SquareDashedMousePointerIcon,
+  labelKey: CAPTURE_REGION_ACTION_ID,
+  mode: "handoff",
+  priority: 90,
+}
+
 /**
  * AX subrole of a password field.
  *
@@ -337,5 +359,6 @@ export function findActionByShortcutId(
 }
 
 export function findAction(id: string): SelectionActionDescriptor | undefined {
+  if (id === CAPTURE_REGION_ACTION_ID) return CAPTURE_REGION_ACTION
   return SELECTION_ACTIONS.find((action) => action.id === id)
 }

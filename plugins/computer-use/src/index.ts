@@ -230,7 +230,13 @@ const CLICK_TEXT_DESCRIPTION =
 const GET_APP_STATE_DESCRIPTION =
   "Read a fresh app-bound AX tree revision and matching screenshot. Returns the screenshot " +
   "as an image alongside the JSON revision. This must be called before every action and " +
-  "again immediately after every action — the returned turnToken is single-use."
+  "again immediately after every action — the returned turnToken is single-use. " +
+  "When the user pinned desktop controls in this conversation, the node that is one of " +
+  "them carries pinned: true and pinnedElements lists each pin's status by its label: " +
+  "pinned (nodeIndex is that node), or changed / notFound / notInTree / unsupported. A " +
+  "pin says only which control the user meant; act on it like any other node. If a pin " +
+  "the task depends on is not pinned, read the right application or window again, or ask " +
+  "the user to select the control again rather than guessing."
 
 const LIST_APPS_DESCRIPTION =
   "List running applications that can be selected for a Computer Use session."

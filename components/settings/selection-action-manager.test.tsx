@@ -63,6 +63,15 @@ jest.mock("@/lib/plugin/registries/quick-action-registry", () => {
   }
 })
 
+const regionCapabilitiesMock = jest.fn()
+jest.mock("@/hooks/chat/use-region-picker-capabilities", () => ({
+  useRegionPickerCapabilities: () => regionCapabilitiesMock(),
+}))
+
+beforeEach(() => {
+  regionCapabilitiesMock.mockReturnValue(null)
+})
+
 const bindShortcutMock = jest.fn().mockResolvedValue({ ok: true })
 jest.mock("@/lib/shortcuts/registry", () => ({
   useShortcutStore: {
@@ -164,4 +173,21 @@ it("keeps inactive plugin ids in place while reordering visible actions", () => 
       ["ask", "copy", "translate"]
     )
   ).toEqual(["ask", "missing-plugin:retained", "copy", "translate"])
+})
+
+it("lists Capture region only where the desktop region picker exists", async () => {
+  const { unmount } = render(<SelectionActionManager replaceAvailable />)
+  await screen.findByRole("group", { name: "Localized plugin rewrite" })
+  expect(screen.queryByRole("group", { name: "captureRegion" })).toBeNull()
+  unmount()
+
+  regionCapabilitiesMock.mockReturnValue({
+    supported: true,
+    platform: "windows",
+    screenRecording: "notRequired",
+    accessibility: "notRequired",
+    elementSnap: true,
+  })
+  render(<SelectionActionManager replaceAvailable />)
+  expect(await screen.findByRole("group", { name: "captureRegion" })).toBeInTheDocument()
 })

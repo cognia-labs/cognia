@@ -471,6 +471,17 @@
           }
         },
         "pick_session": {},
+        "region_picker": {
+          "children": {
+            "capabilities": {},
+            "display": {},
+            "frame": {},
+            "overlay": {},
+            "pending_results": {},
+            "result": {},
+            "session": {}
+          }
+        },
         "selection": {
           "children": {
             "toolbar": {

@@ -12,6 +12,7 @@
  */
 
 import type { MessageReplyTo, SendOptions } from "@cognia/agent-config-types"
+import type { DesktopElementPin } from "@/lib/chat/desktop-element-selection"
 import type { ContextRef } from "@/lib/chat/mentions/types"
 import type { PromptPreambleSummary } from "@/lib/chat/prompt-preamble"
 import type { TurnRoute } from "@/lib/chat/turn-route/types"
@@ -60,6 +61,14 @@ export interface ComposerTurnMetadata {
    * agent starts (`lib/chat/team-file-inputs.ts`).
    */
   teamFileInputs?: readonly TeamFileRunInput[]
+  /**
+   * Desktop controls the person pinned with the region picker for this turn:
+   * its `desktopElement` chips and those of a put-back draft it re-sends.
+   * Kept on the user message as `metadata.desktopElements`, where the
+   * automation module finds them when the agent next reads that
+   * application's state (`lib/chat/desktop-element-pins.ts`).
+   */
+  desktopElements?: readonly DesktopElementPin[]
 }
 
 /** The send options a turn's metadata maps to, absent keys omitted. */
@@ -72,6 +81,7 @@ export type TurnMetadataSendOptions = Pick<
   | "citations"
   | "continuationOf"
   | "teamFileInputs"
+  | "desktopElements"
 > & {
   /** `route`, under the name the send path's call options use. */
   turnRoute?: TurnRoute
@@ -95,6 +105,9 @@ export function turnMetadataSendOptions(
     ...(turnMetadata?.route ? { turnRoute: turnMetadata.route } : {}),
     ...(turnMetadata?.teamFileInputs && turnMetadata.teamFileInputs.length > 0
       ? { teamFileInputs: turnMetadata.teamFileInputs }
+      : {}),
+    ...(turnMetadata?.desktopElements && turnMetadata.desktopElements.length > 0
+      ? { desktopElements: turnMetadata.desktopElements }
       : {}),
   }
 }

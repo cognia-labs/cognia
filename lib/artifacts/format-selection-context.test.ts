@@ -143,6 +143,44 @@ describe("formatContextSelectionsForLLM — non-artifact kinds", () => {
     expect(out).toContain("captured at 2024-08-30T06:40:00.000Z")
   })
 
+  it("heads a pinned desktop control so the model reads it through get_app_state", () => {
+    const reference = {
+      platform: "macos" as const,
+      app: { pid: 42, name: "Mail" },
+      window: { title: "Inbox" },
+      isWindow: false,
+      bounds: { x: 0, y: 0, width: 1, height: 1 },
+      locator: "ael1:abc",
+      fingerprint: "6f131ffc4056fe1b",
+      capturedAt: 1,
+    }
+    const control = formatContextSelectionsForLLM([
+      {
+        kind: "desktopElement",
+        referenceId: "r1",
+        reference,
+        title: "Send — Mail",
+        snapshot: "Kind: control (AXButton)",
+        comment: "",
+      },
+    ])
+    expect(control).toContain(
+      'Desktop control the user pinned: "Send — Mail" (get_app_state on that application marks it pinned):'
+    )
+    expect(control).toContain("Kind: control (AXButton)")
+    const window = formatContextSelectionsForLLM([
+      {
+        kind: "desktopElement",
+        referenceId: "r2",
+        reference: { ...reference, isWindow: true },
+        title: "Inbox — Mail",
+        snapshot: "Kind: window",
+        comment: "",
+      },
+    ])
+    expect(window).toContain('Window the user pinned: "Inbox — Mail"')
+  })
+
   it("keeps every kind in one block, in staging order", () => {
     const out = formatContextSelectionsForLLM([
       sel({ title: "Art" }),

@@ -5117,6 +5117,8 @@
       "removeSelectionAria": "移除选区 {title}",
       "revealInDiff": "在差异中定位第 {range} 行",
       "selectionChipCommentLabel": "{title} · 批注",
+      "selectionChipDesktopElementLabel": "{title} · 桌面控件",
+      "selectionChipDesktopWindowLabel": "{title} · 窗口",
       "selectionChipEntityLabel": "{kind}：{title}",
       "selectionChipExcerptAcrossLabel": "{derivation, select, summary {总结} explanation {解释} translation {译文} other {摘录}}：{title} · {count} 条消息",
       "selectionChipExcerptLabel": "{derivation, select, summary {总结} explanation {解释} translation {译文} other {摘录}}：{title}",
@@ -10474,6 +10476,7 @@
       "kinds": {
         "artifact": "Artifact",
         "comment": "评论",
+        "desktopElement": "桌面控件",
         "entity": "记录",
         "external": "选中内容",
         "file": "文件",
@@ -42703,6 +42706,57 @@
       "skipped": "近期活动不足，暂无可报告内容。"
     }
   },
+  "regionPicker": {
+    "command": {
+      "title": "框选屏幕区域"
+    },
+    "delivery": {
+      "failed": "无法把截图加入消息。",
+      "refused": "截图没有加入消息。",
+      "reselect": "重新框选"
+    },
+    "ended": {
+      "accessibility": "Cognia 需要辅助功能权限才能吸附到控件。",
+      "accountChanged": "账户已切换，框选已关闭。",
+      "busy": "已经有一个框选正在进行。",
+      "captureFailed": "无法截取屏幕。",
+      "displayChanged": "显示器发生变化，框选已关闭。",
+      "focusLost": "其他窗口抢占了焦点，框选已关闭。",
+      "killSwitch": "自动化已紧急停止，框选已关闭。",
+      "openSettings": "打开系统设置",
+      "screenRecording": "Cognia 需要屏幕录制权限才能截取屏幕。",
+      "timedOut": "框选打开时间过长，已关闭。",
+      "unsupported": "此桌面不支持框选屏幕区域。"
+    },
+    "entry": {
+      "attach": "框选屏幕区域"
+    },
+    "errors": {
+      "busy": "上一个请求还在处理中。",
+      "generic": "操作没有成功，请重试。",
+      "noTarget": "这里没有可引用的窗口或控件。",
+      "selectionTooSmall": "选区太小。",
+      "targetChanged": "控件已移动或变化，请重新选择。",
+      "tooLarge": "选区太大，无法作为附件。请选择更小的区域。"
+    },
+    "hint": {
+      "elementSnapOff": "为 Cognia 开启辅助功能权限后，可吸附到单个控件",
+      "escape": "按 Esc 取消",
+      "select": "点击窗口或控件将其选中，或拖动框选区域",
+      "selectWindows": "点击窗口将其选中，或拖动框选区域",
+      "wholeDisplay": "点击选中整个屏幕，或拖动框选区域"
+    },
+    "overlayLabel": "框选屏幕区域",
+    "size": "{width} × {height}",
+    "toolbar": {
+      "addElementReference": "作为控件引用添加",
+      "addImage": "添加图片",
+      "addWindowReference": "作为窗口引用添加",
+      "cancel": "取消",
+      "label": "选区操作",
+      "reselect": "重选"
+    }
+  },
   "remoteDesktop": {
     "console": {
       "appAsked": "已请求 RustDesk 发起连接。Cognia 无法得知是否连接成功。",
@@ -45973,12 +46027,15 @@
   "selectionToolbar": {
     "ask": "提问",
     "back": "返回",
+    "captureRegion": "框选区域",
     "chooseLanguage": "选择翻译语言",
     "cogniaAttribution": "Cognia",
     "composeEmail": "发邮件",
     "convertUnit": "换算",
     "copy": "复制",
     "errors": {
+      "captureRegionBusy": "已经有一个框选正在进行",
+      "captureRegionPermission": "需要屏幕录制权限，请在 Cognia 中查看",
       "generic": "该操作未能完成",
       "piiBlocked": "含敏感信息，未存入记忆"
     },
@@ -59553,6 +59610,7 @@
         "workflow": "工作流编辑器",
         "zoom": "缩放"
       },
+      "chatCaptureDesktopRegion": "框选屏幕区域到聊天",
       "chatCopilotCapture": "聊天副驾：读取最前方的聊天",
       "clear": "清除",
       "conflictBlocked": "该组合键已被占用",
