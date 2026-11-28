@@ -27,6 +27,9 @@ import {
 } from "@/lib/artifacts/dock-documents"
 import { useDockDocumentsStore } from "@/stores/artifact/dock-documents-store"
 import { useChatStore } from "@/stores/chat"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
+import { authConnectionIdentityKey } from "@/lib/db/auth-connections"
 import messages from "@/i18n/messages/en.json"
 
 jest.mock("@/hooks/use-platform", () => ({ usePlatform: () => "web" }))
@@ -171,13 +174,43 @@ function wrapper({ children }: { children: ReactNode }) {
   )
 }
 
+const dbFixture = createDbTestFixture({ seeded: false })
 const originalCreateUrl = URL.createObjectURL
 const originalRevokeUrl = URL.revokeObjectURL
-beforeAll(() => {
+beforeAll(async () => {
+  await dbFixture.initialize()
   URL.createObjectURL = jest.fn(() => "blob:docs-acceptance")
   URL.revokeObjectURL = jest.fn()
 })
-afterAll(() => {
+beforeEach(async () => {
+  await dbFixture.restore()
+  await getDb().authConnections.put({
+    id: connection.ref,
+    providerId: connection.providerId,
+    ownerPluginId: manifest.id,
+    publisher: manifest.id,
+    contractMajor: 1,
+    issuer: connection.issuer,
+    clientId: "acme-client",
+    principalId: "alice",
+    principalKind: connection.principalKind,
+    accountLabel: connection.accountLabel,
+    scopes: [...connection.scopes],
+    revision: connection.revision,
+    credentialRevision: 1,
+    lineageId: "acme-lineage",
+    status: connection.status,
+    identityKey: authConnectionIdentityKey({
+      issuer: connection.issuer,
+      clientId: "acme-client",
+      principal: { id: "alice", kind: connection.principalKind },
+    }),
+    createdAt: 1,
+    updatedAt: 1,
+  })
+})
+afterAll(async () => {
+  await dbFixture.dispose()
   URL.createObjectURL = originalCreateUrl
   URL.revokeObjectURL = originalRevokeUrl
 })

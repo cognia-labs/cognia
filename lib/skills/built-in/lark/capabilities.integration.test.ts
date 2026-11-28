@@ -1,19 +1,25 @@
 import { spawnSync } from "node:child_process"
 import { resolveLarkAuth } from "@/lib/auth-providers/feishu/cli/auth-bridge"
 import { getAdapterInstance } from "@/lib/db/adapter-instances"
-import { connectorsKeyringGet } from "@/lib/connectors/tauri/commands"
+import { connectorsKeyringGet, connectorsLarkUserAuth } from "@/lib/connectors/tauri/commands"
 import { getTenantToken } from "@/lib/auth-providers/feishu/auth"
-import { resolveLarkConnection } from "@/lib/auth-providers/feishu/host-auth"
+import { larkActingPerson, resolveLarkConnection } from "@/lib/auth-providers/feishu/host-auth"
 import { getConnectionManager } from "@/lib/plugin/auth/connection-manager"
 
-jest.mock("@/lib/auth-providers/feishu/host-auth", () => ({ resolveLarkConnection: jest.fn() }))
+jest.mock("@/lib/auth-providers/feishu/host-auth", () => ({
+  resolveLarkConnection: jest.fn(),
+  larkActingPerson: jest.fn(),
+}))
 jest.mock("@/lib/plugin/auth/connection-manager", () => ({ getConnectionManager: jest.fn() }))
 
 jest.mock("@/lib/db/adapter-instances", () => ({
   getAdapterInstance: jest.fn(),
   listAdapterInstancesByType: jest.fn(),
 }))
-jest.mock("@/lib/connectors/tauri/commands", () => ({ connectorsKeyringGet: jest.fn() }))
+jest.mock("@/lib/connectors/tauri/commands", () => ({
+  connectorsKeyringGet: jest.fn(),
+  connectorsLarkUserAuth: jest.fn(),
+}))
 jest.mock("@/lib/auth-providers/feishu/auth", () => ({ getTenantToken: jest.fn() }))
 jest.mock("@/lib/execution/acting-authority", () => ({
   observeTenantServiceData: jest.fn(),
@@ -21,9 +27,17 @@ jest.mock("@/lib/execution/acting-authority", () => ({
   // The desktop run is a local person's, the proof the personal lane requires.
   resolveRunActingIdentity: jest.fn(async (sessionId: string) =>
     sessionId === "desktop"
-      ? { trigger: "local", authorizingPrincipal: { kind: "local-person" } }
+      ? {
+          trigger: "local",
+          lane: "personal",
+          requesters: [],
+          authorizingPrincipal: { kind: "local-person" },
+        }
       : undefined
   ),
+}))
+jest.mock("@/lib/execution/personal-marks", () => ({
+  markPersonalCredential: jest.fn(async () => undefined),
 }))
 jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({
@@ -43,6 +57,16 @@ const integrationIt = detected.status === 0 ? it : it.skip
 let integrationEnv: NodeJS.ProcessEnv
 
 async function selectedAuth(identity: "user" | "bot") {
+  jest.mocked(larkActingPerson).mockResolvedValue({
+    person: { kind: "local-person" },
+    key: "school-owner-key",
+  })
+  jest.mocked(connectorsLarkUserAuth).mockResolvedValue({
+    configured: true,
+    accessToken: "nonsecret-user-token",
+    authorizationEpoch: "school-epoch",
+    scopes: [],
+  } as never)
   jest.mocked(resolveLarkConnection).mockResolvedValue({
     id: "school-host-ref",
     revision: 1,

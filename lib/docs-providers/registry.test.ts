@@ -1,4 +1,5 @@
 jest.mock("@/lib/platform/detect", () => ({
+  ...jest.requireActual("@/lib/platform/detect"),
   detectPlatform: jest.fn(() => "tauri"),
 }))
 

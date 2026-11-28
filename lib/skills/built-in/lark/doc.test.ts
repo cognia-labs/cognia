@@ -6,8 +6,32 @@ import "./doc"
 import { __setLarkCliProcessRunnerForTests } from "@/lib/auth-providers/feishu/cli/process"
 import { __setLarkCliBinaryForTests } from "@/lib/auth-providers/feishu/cli/exec-lark-cli"
 import { resolveLarkAuth } from "@/lib/auth-providers/feishu/cli/auth-bridge"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 
 jest.mock("@/lib/auth-providers/feishu/cli/auth-bridge", () => ({ resolveLarkAuth: jest.fn() }))
+jest.mock("@/lib/auth-providers/feishu/host-auth", () => ({
+  resolveLarkConnection: jest.fn(async () => ({ id: "audit-host-ref", revision: 1 })),
+  larkActingKey: jest.fn(async () => "audit-owner-key"),
+  larkAuthorizedPerson: jest.fn(async (adapterId: string) => ({
+    kind: "platform" as const,
+    platform: "lark" as const,
+    adapterId,
+    remoteUserId: "ou_audit_owner",
+  })),
+}))
+jest.mock("@/lib/execution/personal-sink", () => ({
+  ...jest.requireActual("@/lib/execution/personal-sink"),
+  readHostPersonContext: jest.fn(async () => ({
+    connectedOwners: [
+      {
+        kind: "platform" as const,
+        platform: "lark" as const,
+        adapterId: "audit",
+        remoteUserId: "ou_audit_owner",
+      },
+    ],
+  })),
+}))
 jest.mock("./capabilities", () => ({ assertLarkCliCommandAvailable: jest.fn(async () => {}) }))
 
 jest.mock("./_helpers", () => ({
@@ -416,7 +440,12 @@ describe("generated document arguments against the installed CLI", () => {
       }
     })
     await expect(
-      fetchLarkDocAsRawSource(doc, { adapterId: "audit", channel: "cli", execImpl: exec })
+      fetchLarkDocAsRawSource(doc, {
+        adapterId: "audit",
+        channel: "cli",
+        credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
+        execImpl: exec,
+      })
     ).resolves.toMatchObject({ text: "# Imported", title: "Title", contentType: "text/markdown" })
   })
 

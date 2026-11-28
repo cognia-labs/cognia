@@ -1609,8 +1609,9 @@ it("Preview preserves the trigger and pick behavior; Enter/Tab confirmation stil
 // ── Many commands ───────────────────────────────────────────────────────────
 //
 // Past a few dozen rows the list is windowed: only the rows in view are
-// mounted. jsdom has no layout, so these tests give the scroll box and each
-// row an `offsetHeight` (what the virtualizer reads without a ResizeObserver
+// mounted. jsdom has no layout, so these tests give the scroll box a
+// `clientHeight` (what `@tanstack/virtual-core` reads via `getRect`) and each
+// row an `offsetHeight` (what `measureElement` reads without a ResizeObserver
 // entry); without it the list renders whole, which every other suite relies on.
 describe("ComposerPopover — a large command list", () => {
   const many = Array.from({ length: 200 }, (_, index) => ({
@@ -1620,9 +1621,15 @@ describe("ComposerPopover — a large command list", () => {
     category: index < 100 ? "chat" : "system",
   })) as SlashCommand[]
 
-  let heightSpy: jest.SpyInstance | null = null
+  let clientHeightSpy: jest.SpyInstance | null = null
+  let offsetHeightSpy: jest.SpyInstance | null = null
   function giveLayout() {
-    heightSpy = jest
+    clientHeightSpy = jest
+      .spyOn(HTMLElement.prototype, "clientHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains("max-h-80") ? 320 : 0
+      })
+    offsetHeightSpy = jest
       .spyOn(HTMLElement.prototype, "offsetHeight", "get")
       .mockImplementation(function (this: HTMLElement) {
         if (this.classList.contains("max-h-80")) return 320
@@ -1631,8 +1638,10 @@ describe("ComposerPopover — a large command list", () => {
       })
   }
   afterEach(() => {
-    heightSpy?.mockRestore()
-    heightSpy = null
+    clientHeightSpy?.mockRestore()
+    clientHeightSpy = null
+    offsetHeightSpy?.mockRestore()
+    offsetHeightSpy = null
   })
 
   function mountMany(query = "") {
