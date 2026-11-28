@@ -5,9 +5,11 @@
 //   2xx + JSON body  → permissionDecision / additionalContext drive the outcome
 //   2xx + plain text → AllowWithContext (the text becomes additional context)
 //   2xx + empty      → Allow
-//   non-2xx          → soft-allow with a warning (a broken endpoint must not
-//                      lock the user out of the tool)
-//   timeout / error  → TimedOut / InternalError (both soft-allow)
+//   non-2xx          → a failure naming the status
+//   timeout / error  → a timeout or unreachable-endpoint failure
+//
+// Whether a failure blocks is the entry's policy (`apply_failure_contract`);
+// the texts match the TypeScript kernel's (`hooks/failure-contract-conformance.json`).
 //
 // Timeouts honour the per-hook `timeout` (seconds) capped at the shared hard
 // cap, defaulting to 5s — identical to command handlers.
@@ -68,19 +70,11 @@ pub async fn run_webhook_handler(
     let builder = reqwest::Client::builder().timeout(Duration::from_secs(timeout_secs));
     let (builder, _) = match cognia_net::proxy_config::apply_reqwest_policy(builder, url) {
         Ok(policy) => policy,
-        Err(error) => {
-            return HookOutcome::InternalError {
-                reason: error.to_string(),
-            };
-        }
+        Err(error) => return HookOutcome::network(error),
     };
     let client = match builder.build() {
         Ok(c) => c,
-        Err(e) => {
-            return HookOutcome::InternalError {
-                reason: format!("webhook client build failed: {e}"),
-            };
-        }
+        Err(e) => return HookOutcome::crash(format!("HTTP client could not be built: {e}")),
     };
 
     let mut req = client
@@ -93,26 +87,15 @@ pub async fn run_webhook_handler(
 
     let resp = match req.send().await {
         Ok(r) => r,
-        Err(e) if e.is_timeout() => {
-            return HookOutcome::TimedOut {
-                duration_ms: timeout_secs * 1000,
-            };
-        }
-        Err(e) => {
-            return HookOutcome::InternalError {
-                reason: format!("webhook request failed: {e}"),
-            };
-        }
+        Err(e) if e.is_timeout() => return HookOutcome::timeout(timeout_secs * 1000),
+        Err(e) => return HookOutcome::network(e),
     };
 
     let status = resp.status();
     let body = resp.text().await.unwrap_or_default();
 
     if !status.is_success() {
-        // Non-blocking failure: surface the status as a warning, soft-allow.
-        return HookOutcome::InternalError {
-            reason: format!("webhook returned HTTP {}", status.as_u16()),
-        };
+        return HookOutcome::http_status(status.as_u16());
     }
 
     // Reuse the command-handler body parser so JSON `permissionDecision` /

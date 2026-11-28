@@ -17,11 +17,13 @@
 // The mtime check is voluntary — pass `expected_mtime: None` to disable it
 // (callers that build the file from scratch can skip it).
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Inputs for one atomic write. Built by callers after reading the existing
 /// file (if any) so the `expected_mtime` reflects "what we saw on read".
@@ -32,8 +34,8 @@ pub struct AtomicWritePlan {
     /// disables the drift check entirely (useful when creating a brand-new
     /// file or when the caller explicitly wants last-writer-wins semantics).
     pub expected_mtime: Option<SystemTime>,
-    /// Suffix appended after the file extension for the temp file —
-    /// e.g. `"tmp"` becomes `path.with_extension("<ext>.tmp")`.
+    /// Suffix appended after the file extension for the temp file, followed
+    /// by a unique per-write identifier: `<ext>.tmp.<pid>.<counter>.<nanos>`.
     pub tmp_suffix: String,
     /// Suffix for the pre-write backup file. A monotonic timestamp is appended.
     /// `"bak"` becomes `path.with_extension("<ext>.bak.<ts>")`.
@@ -183,8 +185,8 @@ pub fn scoped_temporary_sibling(
 /// Order of operations:
 ///   1. Compare mtime (if expected_mtime is Some).
 ///   2. Copy current file (if any) to `<path>.<ext>.bak.<epoch_secs>`.
-///   3. Write contents to `<path>.<ext>.tmp` and fsync.
-///   4. Rename tmp into place.
+///   3. Write contents to a unique sibling containing `tmp_suffix` and fsync.
+///   4. Restore existing Unix permissions, recheck mtime, and rename into place.
 ///
 /// On failure at any step beyond (1), the tmp file is best-effort cleaned up.
 pub fn atomic_write_with_mtime_check(
@@ -220,6 +222,125 @@ fn private_new_file(path: &Path) -> std::io::Result<fs::File> {
         options.mode(0o600);
     }
     options.open(path)
+}
+
+fn destination_lock(path: &Path) -> std::io::Result<Arc<Mutex<()>>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
+    let name = path.file_name().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "destination must name a file",
+        )
+    })?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    // Rename replaces the directory entry, including a final symlink, so
+    // resolve the parent rather than following the destination itself.
+    let key = fs::canonicalize(parent)?.join(name);
+    let mut locks = LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .map_err(|_| std::io::Error::other("atomic write lock registry is poisoned"))?;
+    // Keep the registry bounded by active destinations, including waiters.
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+        return Ok(lock);
+    }
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(key, Arc::downgrade(&lock));
+    Ok(lock)
+}
+
+fn check_destination(
+    plan: &AtomicWritePlan,
+    private: bool,
+) -> Result<Option<fs::Metadata>, AtomicWriteError> {
+    let metadata = match fs::metadata(&plan.path) {
+        Ok(metadata) => Some(metadata),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    if let Some(expected) = plan.expected_mtime {
+        let current = match &metadata {
+            Some(metadata) => metadata.modified()?,
+            None => SystemTime::UNIX_EPOCH,
+        };
+        if metadata.is_none() || !mtimes_equal(expected, current) {
+            return Err(AtomicWriteError::DriftDetected { expected, current });
+        }
+    } else if private {
+        if let Some(metadata) = &metadata {
+            return Err(AtomicWriteError::DriftDetected {
+                expected: SystemTime::UNIX_EPOCH,
+                current: metadata.modified()?,
+            });
+        }
+    }
+    Ok(metadata)
+}
+
+fn new_temporary_file(
+    plan: &AtomicWritePlan,
+    restrict_permissions: bool,
+) -> std::io::Result<(PathBuf, fs::File)> {
+    static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let ext = plan.path.extension().and_then(|s| s.to_str()).unwrap_or("");
+    loop {
+        let counter = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let suffix = format!(
+            "{}.{}.{}.{}",
+            plan.tmp_suffix,
+            std::process::id(),
+            counter,
+            nanos
+        );
+        let path = plan.path.with_extension(if ext.is_empty() {
+            suffix
+        } else {
+            format!("{ext}.{suffix}")
+        });
+        let opened = if restrict_permissions {
+            private_new_file(&path)
+        } else {
+            // New non-private destinations retain the platform's default
+            // creation mode, including the current Unix umask.
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+        };
+        match opened {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn distinguish_mtime(file: &fs::File, previous: SystemTime) -> std::io::Result<()> {
+    if mtimes_equal(file.metadata()?.modified()?, previous) {
+        // A rapid replacement can share the old timestamp even under the
+        // destination lock. Advance by a full FAT timestamp tick so a stale
+        // writer cannot pass its check on coarse-timestamp filesystems.
+        let next = previous
+            .checked_add(Duration::from_secs(2))
+            .ok_or_else(|| {
+                std::io::Error::other("cannot advance the destination modification time")
+            })?;
+        file.set_modified(next)?;
+        if mtimes_equal(file.metadata()?.modified()?, previous) {
+            return Err(std::io::Error::other(
+                "filesystem did not advance the destination modification time",
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -289,34 +410,17 @@ fn atomic_write_impl(
     sync_file: impl FnOnce(&fs::File) -> std::io::Result<()>,
     private: bool,
 ) -> Result<AtomicWriteResult, AtomicWriteError> {
-    if private && plan.expected_mtime.is_none() && plan.path.exists() {
-        return Err(AtomicWriteError::DriftDetected {
-            expected: SystemTime::UNIX_EPOCH,
-            current: fs::metadata(&plan.path)?.modified()?,
-        });
-    }
-    // 1. mtime drift check.
-    if let Some(expected) = plan.expected_mtime {
-        if plan.path.exists() {
-            let meta = fs::metadata(&plan.path)?;
-            let current = meta.modified()?;
-            if !mtimes_equal(expected, current) {
-                return Err(AtomicWriteError::DriftDetected { expected, current });
-            }
-        }
-        // If the caller asserted a specific mtime and the file is now gone,
-        // that's also drift: someone deleted it between read and write.
-        else {
-            return Err(AtomicWriteError::DriftDetected {
-                expected,
-                current: SystemTime::UNIX_EPOCH,
-            });
-        }
-    }
+    let lock = destination_lock(&plan.path)?;
+    let _guard = lock
+        .lock()
+        .map_err(|_| std::io::Error::other("atomic write destination lock is poisoned"))?;
+    // Serialize the first drift check through publication, including backups
+    // and staging, so another writer in this process cannot pass a stale check.
+    let destination = check_destination(plan, private)?;
 
-    // Resolve the suffix-stamped backup / tmp paths.
+    // Resolve the suffix-stamped backup path.
     let ext = plan.path.extension().and_then(|s| s.to_str()).unwrap_or("");
-    let backup_path = if plan.path.exists() {
+    let backup_path = if destination.is_some() {
         let ts = unique_backup_stamp();
         // Always prepend the original extension so "<file>.json.bak.<ts>" is
         // the canonical shape. Empty extensions degrade gracefully to
@@ -340,18 +444,27 @@ fn atomic_write_impl(
     };
 
     // 3. Stage to tmp + fsync.
-    let tmp_suffix = if ext.is_empty() {
-        plan.tmp_suffix.clone()
-    } else {
-        format!("{}.{}", ext, plan.tmp_suffix)
-    };
-    let tmp_path = plan.path.with_extension(tmp_suffix);
-    let mut file = if private {
-        private_new_file(&tmp_path)?
-    } else {
-        fs::File::create(&tmp_path)?
-    };
-    let staged = file.write_all(contents).and_then(|()| sync_file(&file));
+    let (tmp_path, mut file) = new_temporary_file(plan, private || destination.is_some())?;
+    let staged = (|| {
+        file.write_all(contents)?;
+        if let Some(metadata) = &destination {
+            distinguish_mtime(&file, metadata.modified()?)?;
+        }
+        sync_file(&file)?;
+        #[cfg(unix)]
+        if !private {
+            if let Some(metadata) = &destination {
+                use std::os::unix::fs::PermissionsExt;
+                // Keep staging owner-only until all bytes are safely written.
+                // Restore special permission bits only after writing, which
+                // can otherwise clear them on Unix.
+                file.set_permissions(fs::Permissions::from_mode(
+                    metadata.permissions().mode() & 0o7777,
+                ))?;
+            }
+        }
+        Ok::<(), std::io::Error>(())
+    })();
     // Close before cleanup so a failed write/sync can release its temporary
     // file on platforms that forbid removing open files.
     drop(file);
@@ -363,16 +476,9 @@ fn atomic_write_impl(
     // 4. Rename atomically.
     // Recheck after staging: a concurrent client may have saved while the
     // backup or fsync was running. Missing destinations publish without replace.
-    if private {
-        if let Some(expected) = plan.expected_mtime {
-            let current = fs::metadata(&plan.path)
-                .and_then(|meta| meta.modified())
-                .unwrap_or(SystemTime::UNIX_EPOCH);
-            if !mtimes_equal(expected, current) {
-                let _ = fs::remove_file(&tmp_path);
-                return Err(AtomicWriteError::DriftDetected { expected, current });
-            }
-        }
+    if let Err(error) = check_destination(plan, private) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(error);
     }
     let published = if private && plan.expected_mtime.is_none() {
         fs::hard_link(&tmp_path, &plan.path).and_then(|()| fs::remove_file(&tmp_path))
@@ -471,16 +577,11 @@ pub fn read_with_mtime(path: &Path) -> Result<(Vec<u8>, Option<SystemTime>), std
     }
 }
 
-/// mtime comparison with a small tolerance — some filesystems only resolve
-/// to seconds (FAT32, some NFS), so we treat differences < 1ms as equal.
-/// This guards against false positives when a caller reads + writes in the
-/// same millisecond.
+/// Compare the exact filesystem values returned to the caller and at publish.
+/// Coarse filesystems already return quantized timestamps, so an unchanged
+/// file still compares equal. A tolerance would hide real rapid replacements.
 fn mtimes_equal(a: SystemTime, b: SystemTime) -> bool {
-    if a == b {
-        return true;
-    }
-    let delta = a.duration_since(b).or_else(|_| b.duration_since(a));
-    matches!(delta, Ok(d) if d.as_millis() < 1)
+    a == b
 }
 
 #[cfg(test)]
@@ -593,6 +694,289 @@ mod tests {
         dir
     }
 
+    fn temporary_siblings(plan: &AtomicWritePlan) -> Vec<PathBuf> {
+        let ext = plan.path.extension().and_then(|s| s.to_str()).unwrap_or("");
+        let legacy = plan.path.with_extension(if ext.is_empty() {
+            plan.tmp_suffix.clone()
+        } else {
+            format!("{ext}.{}", plan.tmp_suffix)
+        });
+        let name = legacy.file_name().unwrap().to_string_lossy();
+        let prefix = format!("{name}.");
+        fs::read_dir(plan.path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                let file_name = path.file_name().unwrap().to_string_lossy();
+                file_name == name || file_name.starts_with(&prefix)
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_private_write_preserves_existing_modes_and_stages_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        for mode in [0o600, 0o640, 0o7750] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("settings.json");
+            fs::write(&path, b"old").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            let plan = AtomicWritePlan {
+                path: path.clone(),
+                expected_mtime: Some(fs::metadata(&path).unwrap().modified().unwrap()),
+                tmp_suffix: "tmp".into(),
+                backup_suffix: "bak".into(),
+            };
+            let result = atomic_write_with_sync(&plan, b"new", |file| {
+                assert_eq!(file.metadata()?.permissions().mode() & 0o7777, 0o600);
+                assert_eq!(fs::read(&path)?, b"old");
+                file.sync_all()
+            })
+            .unwrap();
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o7777,
+                mode
+            );
+            assert_eq!(fs::read(&path).unwrap(), b"new");
+            assert_eq!(fs::read(result.backup_path.unwrap()).unwrap(), b"old");
+            assert!(temporary_siblings(&plan).is_empty());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_non_private_destination_uses_default_creation_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        // Compare with ordinary creation under the same umask without changing
+        // the process-wide mask while other tests may be creating files.
+        let control = fs::File::create(dir.path().join("default-mode")).unwrap();
+        let default_mode = control.metadata().unwrap().permissions().mode() & 0o7777;
+        let plan = AtomicWritePlan {
+            path: dir.path().join("settings.json"),
+            expected_mtime: None,
+            tmp_suffix: "tmp".into(),
+            backup_suffix: "bak".into(),
+        };
+        let result = atomic_write_with_mtime_check(&plan, b"new").unwrap();
+        assert!(result.backup_path.is_none());
+        assert_eq!(
+            fs::metadata(&plan.path).unwrap().permissions().mode() & 0o7777,
+            default_mode
+        );
+        assert!(temporary_siblings(&plan).is_empty());
+    }
+
+    #[test]
+    fn concurrent_writers_with_the_same_mtime_publish_exactly_one_winner() {
+        use std::sync::Barrier;
+
+        for private in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("settings.json");
+            fs::write(&path, b"original").unwrap();
+            let observed = fs::metadata(&path).unwrap().modified().unwrap();
+            let barrier = Barrier::new(2);
+            let results = thread::scope(|scope| {
+                let handles: Vec<_> = [b"writer A", b"writer B"]
+                    .into_iter()
+                    .map(|bytes| {
+                        let path = &path;
+                        let barrier = &barrier;
+                        scope.spawn(move || {
+                            let plan = AtomicWritePlan {
+                                path: path.clone(),
+                                expected_mtime: Some(observed),
+                                tmp_suffix: "tmp".into(),
+                                backup_suffix: "bak".into(),
+                            };
+                            barrier.wait();
+                            let result = if private {
+                                atomic_write_private_with_mtime_check(&plan, bytes)
+                            } else {
+                                atomic_write_with_mtime_check(&plan, bytes)
+                            };
+                            (bytes, result)
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().unwrap())
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(
+                results.iter().filter(|(_, result)| result.is_ok()).count(),
+                1
+            );
+            assert_eq!(
+                results
+                    .iter()
+                    .filter(|(_, result)| matches!(
+                        result,
+                        Err(AtomicWriteError::DriftDetected { .. })
+                    ))
+                    .count(),
+                1
+            );
+            let (winner, result) = results.iter().find(|(_, result)| result.is_ok()).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), winner.as_slice());
+            assert_eq!(
+                fs::read(result.as_ref().unwrap().backup_path.as_ref().unwrap()).unwrap(),
+                b"original"
+            );
+            let plan = AtomicWritePlan {
+                path,
+                expected_mtime: Some(observed),
+                tmp_suffix: "tmp".into(),
+                backup_suffix: "bak".into(),
+            };
+            assert!(temporary_siblings(&plan).is_empty());
+        }
+    }
+
+    #[test]
+    fn leftover_deterministic_temp_does_not_block_or_change_any_write() {
+        for private in [false, true] {
+            for existing in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("settings.json");
+                if existing {
+                    fs::write(&path, b"original").unwrap();
+                }
+                let plan = AtomicWritePlan {
+                    path: path.clone(),
+                    expected_mtime: fs::metadata(&path)
+                        .ok()
+                        .map(|meta| meta.modified().unwrap()),
+                    tmp_suffix: "tmp".into(),
+                    backup_suffix: "bak".into(),
+                };
+                let legacy = path.with_extension("json.tmp");
+                fs::write(&legacy, b"another write's staging file").unwrap();
+                if private {
+                    atomic_write_private_with_mtime_check(&plan, b"new").unwrap();
+                } else {
+                    atomic_write_with_mtime_check(&plan, b"new").unwrap();
+                }
+                assert_eq!(fs::read(&path).unwrap(), b"new");
+                assert_eq!(fs::read(&legacy).unwrap(), b"another write's staging file");
+                assert_eq!(temporary_siblings(&plan), vec![legacy]);
+            }
+        }
+    }
+
+    #[test]
+    fn staging_files_are_distinct_and_never_truncate_another_writes_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["settings.json", "config"] {
+            let plan = AtomicWritePlan {
+                path: dir.path().join(name),
+                expected_mtime: None,
+                tmp_suffix: "tmp".into(),
+                backup_suffix: "bak".into(),
+            };
+            let (first_path, mut first) = new_temporary_file(&plan, true).unwrap();
+            first.write_all(b"first writer").unwrap();
+            let (second_path, mut second) = new_temporary_file(&plan, false).unwrap();
+            second.write_all(b"second writer").unwrap();
+            drop((first, second));
+            assert_ne!(first_path, second_path);
+            assert_eq!(fs::read(&first_path).unwrap(), b"first writer");
+            assert_eq!(fs::read(&second_path).unwrap(), b"second writer");
+            fs::remove_file(first_path).unwrap();
+            fs::remove_file(second_path).unwrap();
+            assert!(temporary_siblings(&plan).is_empty());
+        }
+    }
+
+    #[test]
+    fn both_write_paths_recheck_drift_after_sync_and_clean_their_stage() {
+        for private in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("settings.json");
+            fs::write(&path, b"original").unwrap();
+            let observed = fs::metadata(&path).unwrap().modified().unwrap();
+            let plan = AtomicWritePlan {
+                path: path.clone(),
+                expected_mtime: Some(observed),
+                tmp_suffix: "tmp".into(),
+                backup_suffix: "bak".into(),
+            };
+            let result = atomic_write_impl(
+                &plan,
+                b"stale",
+                |file| {
+                    file.sync_all()?;
+                    fs::write(&path, b"external")?;
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .open(&path)?
+                        .set_modified(observed + Duration::from_secs(10))
+                },
+                private,
+            );
+            assert!(matches!(
+                result,
+                Err(AtomicWriteError::DriftDetected { .. })
+            ));
+            assert_eq!(fs::read(&path).unwrap(), b"external");
+            assert!(temporary_siblings(&plan).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_colliding_staged_mtime_is_advanced_before_publication() {
+        let file = tempfile::tempfile().unwrap();
+        let previous = file.metadata().unwrap().modified().unwrap();
+        distinguish_mtime(&file, previous).unwrap();
+        assert_ne!(file.metadata().unwrap().modified().unwrap(), previous);
+    }
+
+    #[test]
+    fn failed_publish_cleans_its_unique_stage() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let plan = AtomicWritePlan {
+            path: path.clone(),
+            expected_mtime: None,
+            tmp_suffix: "tmp".into(),
+            backup_suffix: "bak".into(),
+        };
+        let result = atomic_write_with_sync(&plan, b"new", |file| {
+            file.sync_all()?;
+            // A directory at the destination makes rename fail on every
+            // platform without relying on process privileges or umask.
+            fs::create_dir(&path)
+        });
+        assert!(matches!(result, Err(AtomicWriteError::Io(_))));
+        assert!(path.is_dir());
+        assert!(temporary_siblings(&plan).is_empty());
+    }
+
+    #[test]
+    fn destination_locks_resolve_parent_aliases_and_remain_stable_after_publish() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let lock = destination_lock(&path).unwrap();
+        let alias = dir.path().join(".").join("settings.json");
+        assert!(Arc::ptr_eq(&lock, &destination_lock(&alias).unwrap()));
+        fs::write(&path, b"new").unwrap();
+        assert!(Arc::ptr_eq(&lock, &destination_lock(&path).unwrap()));
+        #[cfg(unix)]
+        {
+            let alias_dir = dir.path().join("alias");
+            std::os::unix::fs::symlink(dir.path(), &alias_dir).unwrap();
+            assert!(Arc::ptr_eq(
+                &lock,
+                &destination_lock(&alias_dir.join("settings.json")).unwrap()
+            ));
+        }
+    }
+
     #[test]
     fn writes_new_file_without_mtime_check() {
         let dir = tmpdir();
@@ -629,13 +1013,13 @@ mod tests {
             Err(std::io::Error::from_raw_os_error(28))
         });
         let destination = fs::read_to_string(&path).unwrap();
-        let staged_exists = path.with_extension("json.tmp").exists();
+        let staged = temporary_siblings(&plan);
         fs::remove_dir_all(dir).unwrap();
         assert!(
             matches!(result, Err(AtomicWriteError::Io(error)) if error.raw_os_error() == Some(28))
         );
         assert_eq!(destination, "old secret store");
-        assert!(!staged_exists);
+        assert!(staged.is_empty(), "temporary siblings remain: {staged:?}");
     }
 
     #[test]
@@ -652,13 +1036,13 @@ mod tests {
             Err(std::io::Error::from_raw_os_error(28))
         });
         let destination_exists = path.exists();
-        let staged_exists = path.with_extension("json.tmp").exists();
+        let staged = temporary_siblings(&plan);
         fs::remove_dir_all(dir).unwrap();
         assert!(
             matches!(result, Err(AtomicWriteError::Io(error)) if error.raw_os_error() == Some(28))
         );
         assert!(!destination_exists);
-        assert!(!staged_exists);
+        assert!(staged.is_empty(), "temporary siblings remain: {staged:?}");
     }
 
     #[test]
@@ -840,6 +1224,16 @@ mod tests {
         // These must never be deleted: a tmp file, an unrelated file, and a
         // backup with a non-numeric tail.
         fs::write(dir.join("auth.json.tmp"), "t").unwrap();
+        let plan = AtomicWritePlan {
+            path: path.clone(),
+            expected_mtime: None,
+            // Even if a caller shares its backup suffix, the temp name has
+            // multiple components and cannot match a numeric backup tail.
+            tmp_suffix: "bak".into(),
+            backup_suffix: "bak".into(),
+        };
+        let (staged, file) = new_temporary_file(&plan, true).unwrap();
+        drop(file);
         fs::write(dir.join("auth.json.bak.notanumber"), "n").unwrap();
         fs::write(dir.join("other.json.bak.999"), "o").unwrap();
         fs::write(dir.join("auth.json.bak.1"), "b").unwrap();
@@ -847,6 +1241,7 @@ mod tests {
         let removed = rotate_backups(&path, 1);
         assert_eq!(removed.len(), 1);
         assert!(dir.join("auth.json.tmp").exists());
+        assert!(staged.exists());
         assert!(dir.join("auth.json.bak.notanumber").exists());
         assert!(dir.join("other.json.bak.999").exists());
         assert!(dir.join("auth.json.bak.2").exists());

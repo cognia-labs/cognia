@@ -226,6 +226,8 @@ ed25519-dalek = { version = "3" }
 rand = { version = "0.10" }
 axum = { version = "0.8" }
 regex = { version = "1" }
+# The hook matcher's regex: lookaround and backreferences read as JavaScript's.
+fancy-regex = { version = "0.19" }
 rusqlite = { version = "0.40", features = ["fallible_uint"] }
 rustls = { version = "0.23.46", default-features = false }
 libc = { version = "0.2" }

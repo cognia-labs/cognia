@@ -5,21 +5,24 @@
 //! plugin runtime contributes `commandHooks`. The desktop installs its host at
 //! boot beside the crash handler's `AppHandle`; `cognia-server` installs one
 //! with its headless services. A process that installs none — a unit test —
-//! resolves the dev fallback for built-ins and merges no plugin layer.
+//! resolves the dev fallback for built-ins and merges no plugin scope.
 
 use std::path::PathBuf;
 
 use cognia_core::installed::Replaceable;
 
-use crate::settings::ClaudeSettings;
+use crate::sources::HookLayer;
 
 /// The binary's side of the hooks runtime.
 pub trait HooksHost: Send + Sync + 'static {
-    /// The app resource dir, where a packaged build ships `hooks/builtin/`.
+    /// The install root a packaged build ships `hooks/builtin/` under: the
+    /// Tauri resource dir on desktop, the brain layout dir on a headless Host.
     fn resource_dir(&self) -> Option<PathBuf>;
 
-    /// Merge enabled plugins' `commandHooks` under the user's hook groups.
-    fn apply_plugin_command_hooks(&self, settings: &mut ClaudeSettings);
+    /// Enabled plugins' `commandHooks`, one scope per plugin
+    /// ([`HookLayer::plugin`]), in a stable order. The merge places them after
+    /// every settings scope.
+    fn plugin_hook_layers(&self) -> Vec<HookLayer>;
 }
 
 /// The installed host. Replaceable so a test can install and clear one.
@@ -37,8 +40,8 @@ mod tests {
             Some(PathBuf::from("/app/Resources"))
         }
 
-        fn apply_plugin_command_hooks(&self, settings: &mut ClaudeSettings) {
-            settings.model = Some("from-plugin".into());
+        fn plugin_hook_layers(&self) -> Vec<HookLayer> {
+            vec![HookLayer::plugin("p1", serde_json::Map::new())]
         }
     }
 
@@ -49,9 +52,9 @@ mod tests {
         HOST.set(Arc::new(FixedHost));
         let host = HOST.get().unwrap();
         assert_eq!(host.resource_dir(), Some(PathBuf::from("/app/Resources")));
-        let mut settings = ClaudeSettings::default();
-        host.apply_plugin_command_hooks(&mut settings);
-        assert_eq!(settings.model.as_deref(), Some("from-plugin"));
+        let layers = host.plugin_hook_layers();
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].origin, "p1");
         HOST.clear();
         assert!(HOST.try_get().is_none());
     }

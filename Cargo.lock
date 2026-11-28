@@ -2342,6 +2342,7 @@ name = "cognia-core"
 version = "0.1.0"
 dependencies = [
  "cognia-problem",
+ "dirs 7.0.0",
  "libc",
  "log",
  "serde",
@@ -2717,12 +2718,17 @@ dependencies = [
  "cognia-core",
  "cognia-net",
  "dirs 7.0.0",
+ "fancy-regex",
+ "futures-util",
+ "libc",
  "log",
  "regex",
  "reqwest 0.13.5",
  "serde",
  "serde_json",
  "tauri",
+ "tauri-utils",
+ "tempfile",
  "tokio",
 ]
 

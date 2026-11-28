@@ -1511,7 +1511,14 @@ async fn answer_host_rpc(host: Arc<dyn SidecarHost>, state: SidecarState, value:
     let method = value.get("method").and_then(|v| v.as_str()).unwrap_or("");
     let params = value.get("params").cloned().unwrap_or(Value::Null);
 
-    let dispatched = host.dispatch_host_rpc(method, &params).await;
+    // Workspace trust is the Host's own file, the same on every host, so it is
+    // answered here rather than by each `SidecarHost` (ADR-0040, 2026-11-24
+    // amendment, D08).
+    let dispatched = if method == cognia_hooks::trust::HOST_RPC_CHECK_METHOD {
+        answer_trust_check(params).await
+    } else {
+        host.dispatch_host_rpc(method, &params).await
+    };
 
     let reply = match dispatched {
         Ok(result) => serde_json::json!({
@@ -1535,6 +1542,31 @@ async fn answer_host_rpc(host: Arc<dyn SidecarHost>, state: SidecarState, value:
         // when stdin closes, so there is nothing further to do here.
         log::warn!("could not deliver host_rpc_result for {method}: {e}");
     }
+}
+
+/// The Host's trust verdict for a turn's folders, read from the trust file on
+/// the blocking pool (one `stat` while the file is unchanged).
+async fn answer_trust_check(params: Value) -> Result<Value, String> {
+    let roots = trust_check_roots(&params)?;
+    let check = tokio::task::spawn_blocking(move || cognia_hooks::trust::host_check(&roots))
+        .await
+        .map_err(|e| format!("workspace trust check failed: {e}"))?;
+    serde_json::to_value(check).map_err(|e| e.to_string())
+}
+
+/// `{ roots: string[] }`; anything else is a malformed request.
+fn trust_check_roots(params: &Value) -> Result<Vec<String>, String> {
+    params
+        .get("roots")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "workspaceTrust.check needs roots".to_string())?
+        .iter()
+        .map(|root| {
+            root.as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "workspaceTrust.check roots must be strings".to_string())
+        })
+        .collect()
 }
 
 /// Forward a `permission_request` event from the sidecar. Both PreToolUse and
@@ -1753,6 +1785,18 @@ pub async fn retire_idle_sidecar_for_proxy(
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_trust_check_needs_string_roots() {
+        assert_eq!(
+            trust_check_roots(&serde_json::json!({ "roots": ["/a", "/b"] })).unwrap(),
+            ["/a", "/b"]
+        );
+        assert!(trust_check_roots(&serde_json::json!({})).is_err());
+        assert!(trust_check_roots(&serde_json::json!({ "roots": "/a" })).is_err());
+        assert!(trust_check_roots(&serde_json::json!({ "roots": ["/a", 1] })).is_err());
+        assert!(trust_check_roots(&Value::Null).is_err());
+    }
 
     #[derive(Default)]
     struct AutomationLifecycleFixture(ParkingMutex<Vec<String>>);

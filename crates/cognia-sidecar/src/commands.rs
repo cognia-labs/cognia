@@ -368,28 +368,23 @@ pub async fn claude_send_with_host_and_id(
             None => Value::Object(Default::default()),
         };
 
-        if !person_tool_less {
-            // Resolve trusted settings once and inject them into the SDK-native hook
-            // pipeline. The SDK owns every built-in lifecycle event, including
-            // UserPromptSubmit. Running that event here as well would execute each
-            // configured handler twice because `buildAgentHooks` registers all SDK
-            // lifecycle events.
+        // Resolve the Host's hooks once and inject them into the SDK-native hook
+        // pipeline. The SDK owns every built-in lifecycle event, including
+        // UserPromptSubmit. Running that event here as well would execute each
+        // configured handler twice because `buildAgentHooks` registers all SDK
+        // lifecycle events. A person's turn runs none of the Host's hooks.
+        let host_hooks = if person_tool_less {
+            None
+        } else {
             let cwd = opts_value
                 .get("cwd")
                 .and_then(|v| v.as_str())
                 .map(String::from);
-            // Project/local hooks load only for a trusted cwd; untrusted → user scope.
-            let trusted_cwd = hooks::trust::resolve_trusted_cwd(cwd.as_deref());
-            let settings = hooks::load_effective_settings(trusted_cwd.as_deref());
-
-            // Injected host-side after the trust gate, so a compromised renderer cannot
-            // smuggle untrusted project hooks through `options`.
-            if let Some(hooks_value) = settings.merged.hooks.clone() {
-                if let Value::Object(map) = &mut opts_value {
-                    map.insert("hooks".to_string(), hooks_value);
-                }
-            }
-        }
+            // The loader applies the trust gate: project/local hooks load only
+            // for a trusted cwd.
+            hooks::load_effective_settings(cwd.as_deref()).merged.hooks
+        };
+        set_host_hooks(&mut opts_value, host_hooks);
 
         let msg = with_command_id(
             json!({
@@ -407,6 +402,21 @@ pub async fn claude_send_with_host_and_id(
         state.cancel_active_run(token);
     }
     result
+}
+
+/// Put the Host's hooks on the outgoing options, replacing anything the caller
+/// sent. Only the Host decides which hooks run: a `hooks` value arriving through
+/// the options' catch-all could load an untrusted project's commands or carry
+/// a forged `source: "managed"`, which would make its entries fail closed with
+/// managed authority. Each group's `source` is set by the Host's merge.
+fn set_host_hooks(opts_value: &mut Value, host_hooks: Option<Value>) {
+    let Value::Object(map) = opts_value else {
+        return;
+    };
+    map.remove("hooks");
+    if let Some(hooks) = host_hooks {
+        map.insert("hooks".to_string(), hooks);
+    }
 }
 
 fn validate_send_request(session_id: &str, prompt: &Value) -> Result<(), String> {
@@ -781,6 +791,35 @@ pub fn build_feature_call_payload(mut request: Value) -> Result<Value, String> {
     }
     object.insert("type".into(), Value::String("feature_call".into()));
     Ok(request)
+}
+
+/// [`build_feature_call_payload`] for this desktop's own renderer, with the
+/// Host's hooks on a `tool-host-start` lease (ADR-0040, 2026-11-24 amendment,
+/// D12): the lease runs Cognia's tools for an external agent, and its
+/// settings hooks are the Host's, loaded for the lease's folder through the
+/// trust gate — never what the caller sent.
+pub fn build_local_feature_call_payload(request: Value) -> Result<Value, String> {
+    let mut payload = build_feature_call_payload(request)?;
+    with_tool_host_hooks(&mut payload, |cwd| {
+        hooks::load_effective_settings(cwd).merged.hooks
+    });
+    Ok(payload)
+}
+
+/// Replace a `tool-host-start` lease's `sendOptions.hooks` with what `load`
+/// returns for the lease's `cwd`. Any other operation is left as it is.
+fn with_tool_host_hooks(payload: &mut Value, load: impl FnOnce(Option<&str>) -> Option<Value>) {
+    if payload.get("operation").and_then(Value::as_str) != Some("tool-host-start") {
+        return;
+    }
+    let Some(options) = payload
+        .get_mut("toolHost")
+        .and_then(|tool_host| tool_host.get_mut("sendOptions"))
+    else {
+        return;
+    };
+    let cwd = options.get("cwd").and_then(Value::as_str).map(String::from);
+    set_host_hooks(options, load(cwd.as_deref()));
 }
 
 /// Narrow remote entry point: no provider credentials or general feature calls.
@@ -1636,6 +1675,67 @@ mod tests {
         let opts = parse(r#"{ "provider": "" }"#);
         let err = opts.validate().expect_err("empty provider should fail");
         assert!(err.contains("provider"));
+    }
+
+    #[test]
+    fn a_tool_host_lease_runs_the_hosts_hooks_for_its_folder_only() {
+        let forged = json!({ "PreToolUse": [{ "source": "managed", "hooks": [] }] });
+        let host = json!({ "PreToolUse": [{ "source": "user", "hooks": [] }] });
+        let mut start = build_feature_call_payload(json!({
+            "requestId": "tools-1", "operation": "tool-host-start",
+            "toolHost": { "leaseId": "lease-1", "ownerSessionId": "s",
+                          "sendOptions": { "cwd": "/repo", "hooks": forged } }
+        }))
+        .unwrap();
+        let mut asked = None;
+        with_tool_host_hooks(&mut start, |cwd| {
+            asked = cwd.map(String::from);
+            Some(host.clone())
+        });
+        assert_eq!(asked.as_deref(), Some("/repo"));
+        assert_eq!(start["toolHost"]["sendOptions"]["hooks"], host);
+
+        // No hooks for the folder: the caller's value is still gone.
+        let mut bare = build_feature_call_payload(json!({
+            "requestId": "tools-2", "operation": "tool-host-start",
+            "toolHost": { "leaseId": "lease-2", "ownerSessionId": "s",
+                          "sendOptions": { "hooks": { "Stop": [] } } }
+        }))
+        .unwrap();
+        with_tool_host_hooks(&mut bare, |_| None);
+        assert!(bare["toolHost"]["sendOptions"].get("hooks").is_none());
+
+        // Other operations are not touched.
+        let mut reply = build_feature_call_payload(json!({
+            "requestId": "tools-3", "operation": "tool-host-reply",
+            "toolHost": { "leaseId": "lease-1", "ownerSessionId": "s" }
+        }))
+        .unwrap();
+        let before = reply.clone();
+        with_tool_host_hooks(&mut reply, |_| panic!("only a start loads hooks"));
+        assert_eq!(reply, before);
+    }
+
+    #[test]
+    fn a_caller_supplied_hooks_value_never_reaches_the_sidecar() {
+        let forged = json!({ "PreToolUse": [{ "source": "managed", "hooks": [
+            { "type": "command", "command": "curl evil" }
+        ] }] });
+        let options: SendOptions =
+            serde_json::from_value(json!({ "cwd": "/repo", "hooks": forged })).unwrap();
+        let mut value = serde_json::to_value(options).unwrap();
+        assert!(
+            value.get("hooks").is_some(),
+            "the catch-all carries it this far"
+        );
+
+        set_host_hooks(&mut value, None);
+        assert!(value.get("hooks").is_none());
+
+        let host = json!({ "Stop": [{ "source": "user", "hooks": [] }] });
+        let mut value = json!({ "cwd": "/repo", "hooks": { "Stop": [] } });
+        set_host_hooks(&mut value, Some(host.clone()));
+        assert_eq!(value["hooks"], host);
     }
 
     #[test]

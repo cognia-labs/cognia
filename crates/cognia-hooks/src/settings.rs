@@ -10,9 +10,11 @@
 // scope, and offers a single shallow merge helper. Higher-level concerns
 // (hook execution, mcp wiring, allowlist enforcement) live elsewhere.
 //
-// The three scope writers emit `claude-settings-changed` through the
-// `AppHandle`, so they sit behind `tauri-host`; the readers and the env writer
-// are plain functions the desktop also registers as commands.
+// Writes go through one field-level patch (`crate::settings_patch`), which
+// emits `claude-settings-changed` through the `AppHandle` and so sits behind
+// `tauri-host`; the readers and the env writer are plain functions the
+// desktop also registers as commands. Every writer of these files takes the
+// same process and file locks.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -53,10 +55,16 @@ pub struct EffectiveSettings {
     pub user: Option<ClaudeSettings>,
     pub project: Option<ClaudeSettings>,
     pub local: Option<ClaudeSettings>,
-    /// Shallow per-key merge: local wins over project wins over user. Hooks,
-    /// permissions, and mcpServers are NOT deep-merged here; downstream
-    /// consumers do that with semantics they care about (e.g. concat hooks).
+    /// Shallow per-key merge: local wins over project wins over user.
+    /// Permissions and mcpServers are NOT deep-merged here; downstream
+    /// consumers do that with semantics they care about. `hooks` is the
+    /// shallow value as read here, and the hooks that run as loaded by
+    /// `crate::load_effective_settings`: every scope added per event, each
+    /// group tagged with its source (`crate::sources`).
     pub merged: ClaudeSettings,
+    /// Why a scope, event or hook entry was skipped or changed while the hooks
+    /// were combined. Empty unless `crate::load_effective_settings` built this.
+    pub hook_diagnostics: Vec<crate::sources::HookDiagnostic>,
 }
 
 /// Read `~/.claude/settings.json`. `Ok(None)` when the file does not exist,
@@ -103,6 +111,7 @@ pub fn read_claude_effective_settings(cwd: Option<String>) -> Result<EffectiveSe
         project,
         local,
         merged,
+        hook_diagnostics: Vec::new(),
     })
 }
 
@@ -146,61 +155,13 @@ fn read_settings_at(path: &Path) -> Result<Option<ClaudeSettings>, String> {
     Ok(Some(parsed))
 }
 
-/// Result of writing to a Claude settings file.
+/// Result of writing the `env` block of a Claude settings file.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClaudeSettingsWriteResult {
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup_path: Option<String>,
-}
-
-/// Atomic write of a serialized `ClaudeSettings` payload to disk. Used by
-/// the generic `write_claude_user_settings` / `write_claude_project_settings`
-/// commands. The `parent_must_exist` flag mirrors the env-writer policy:
-/// for user-scope writes we refuse to auto-create `~/.claude/` so we don't
-/// silently materialise a settings file for users who haven't set up Claude
-/// Code at all. For project-scope writes we DO create `<cwd>/.claude/` since
-/// a fresh project may legitimately not have one yet.
-// Reached from the `tauri-host` writers and from the tests.
-#[cfg_attr(not(feature = "tauri-host"), allow(dead_code))]
-fn write_settings_payload_at(
-    path: &Path,
-    payload: &ClaudeSettings,
-    parent_must_exist: bool,
-) -> Result<ClaudeSettingsWriteResult, String> {
-    if let Some(parent) = path.parent() {
-        if !parent.exists() {
-            if parent_must_exist {
-                return Err(format!(
-                    "Claude Code is not installed (missing {}). Install Claude Code first.",
-                    parent.display()
-                ));
-            }
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("create {}: {}", parent.display(), e))?;
-        }
-    }
-
-    let serialized =
-        serde_json::to_string_pretty(payload).map_err(|e| format!("serialize: {}", e))?;
-    let serialized = format!("{}\n", serialized);
-
-    let plan = cognia_core::fs_atomic::AtomicWritePlan {
-        path: path.to_path_buf(),
-        expected_mtime: None,
-        tmp_suffix: "tmp".into(),
-        backup_suffix: "bak".into(),
-    };
-    let out = cognia_core::fs_atomic::atomic_write_with_mtime_check(&plan, serialized.as_bytes())
-        .map_err(|e| format!("write {}: {}", path.display(), e))?;
-
-    Ok(ClaudeSettingsWriteResult {
-        path: path.to_string_lossy().into_owned(),
-        backup_path: out
-            .backup_path
-            .map(|backup| backup.to_string_lossy().into_owned()),
-    })
 }
 
 /// Payload emitted on the `claude-settings-changed` event so UI consumers can
@@ -214,67 +175,13 @@ struct ClaudeSettingsChangedEvent {
 }
 
 #[cfg(feature = "tauri-host")]
-fn emit_settings_changed(app: &tauri::AppHandle, scope: &'static str, path: &Path) {
+pub(crate) fn emit_settings_changed(app: &tauri::AppHandle, scope: &'static str, path: &Path) {
     let payload = ClaudeSettingsChangedEvent {
         scope,
         path: path.to_string_lossy().into_owned(),
     };
     // Best-effort: emit failures don't block the write itself.
     let _ = app.emit("claude-settings-changed", payload);
-}
-
-/// Write `~/.claude/settings.json`. The full `ClaudeSettings` payload is
-/// serialized verbatim; recognized fields (model / hooks / mcpServers / ...)
-/// flow through their named keys, and the `extra` flatten map preserves any
-/// unknown top-level keys round-tripped from a prior read. Refuses to create
-/// `~/.claude/` if missing.
-#[cfg(feature = "tauri-host")]
-#[tauri::command]
-pub fn write_claude_user_settings(
-    app: tauri::AppHandle,
-    payload: ClaudeSettings,
-) -> Result<ClaudeSettingsWriteResult, String> {
-    let home = dirs::home_dir().ok_or_else(|| "no home dir".to_string())?;
-    let path = home.join(".claude").join("settings.json");
-    let result = write_settings_payload_at(&path, &payload, true)?;
-    emit_settings_changed(&app, "user", &path);
-    Ok(result)
-}
-
-/// Write `<cwd>/.claude/settings.json` (project scope, committed).
-#[cfg(feature = "tauri-host")]
-#[tauri::command]
-pub fn write_claude_project_settings(
-    app: tauri::AppHandle,
-    cwd: String,
-    payload: ClaudeSettings,
-) -> Result<ClaudeSettingsWriteResult, String> {
-    if cwd.trim().is_empty() {
-        return Err("cwd is required".into());
-    }
-    let path = PathBuf::from(cwd).join(".claude").join("settings.json");
-    let result = write_settings_payload_at(&path, &payload, false)?;
-    emit_settings_changed(&app, "project", &path);
-    Ok(result)
-}
-
-/// Write `<cwd>/.claude/settings.local.json` (gitignored override).
-#[cfg(feature = "tauri-host")]
-#[tauri::command]
-pub fn write_claude_local_settings(
-    app: tauri::AppHandle,
-    cwd: String,
-    payload: ClaudeSettings,
-) -> Result<ClaudeSettingsWriteResult, String> {
-    if cwd.trim().is_empty() {
-        return Err("cwd is required".into());
-    }
-    let path = PathBuf::from(cwd)
-        .join(".claude")
-        .join("settings.local.json");
-    let result = write_settings_payload_at(&path, &payload, false)?;
-    emit_settings_changed(&app, "local", &path);
-    Ok(result)
 }
 
 /// Patch the `env` block in `~/.claude/settings.json`. Used by the
@@ -309,60 +216,65 @@ pub fn write_claude_settings_env(
         ));
     }
 
-    // Read + capture mtime in a single shot so the drift window is as small
-    // as possible. The fs_atomic helper re-checks the mtime right before
-    // renaming the temp file into place; if CCSwitch or another tool wrote
-    // between these two points, we abort with drift_detected and the
-    // renderer reloads.
-    let (bytes, mtime) = cognia_core::fs_atomic::read_with_mtime(&path)
-        .map_err(|e| format!("read {}: {}", path.display(), e))?;
+    // The same locks as the field-level patch: two Cognia writers of this
+    // file take turns instead of racing on one snapshot.
+    crate::settings_patch::with_settings_locks(&path, || {
+        // Read + capture mtime in a single shot so the drift window is as small
+        // as possible. The fs_atomic helper re-checks the mtime right before
+        // renaming the temp file into place; if CCSwitch or another tool wrote
+        // between these two points, we abort with drift_detected and the
+        // renderer reloads.
+        let (bytes, mtime) = cognia_core::fs_atomic::read_with_mtime(&path)
+            .map_err(|e| format!("read {}: {}", path.display(), e))?;
 
-    let root: serde_json::Map<String, Value> = if bytes.is_empty() {
-        serde_json::Map::new()
-    } else {
-        let raw =
-            std::str::from_utf8(&bytes).map_err(|e| format!("read {}: {}", path.display(), e))?;
-        if raw.trim().is_empty() {
+        let root: serde_json::Map<String, Value> = if bytes.is_empty() {
             serde_json::Map::new()
         } else {
-            match serde_json::from_str::<Value>(raw) {
-                Ok(Value::Object(m)) => m,
-                Ok(_) => {
-                    return Err(format!(
-                        "{} is not a JSON object — refusing to overwrite",
-                        path.display()
-                    ))
+            let raw = std::str::from_utf8(&bytes)
+                .map_err(|e| format!("read {}: {}", path.display(), e))?;
+            if raw.trim().is_empty() {
+                serde_json::Map::new()
+            } else {
+                match serde_json::from_str::<Value>(raw) {
+                    Ok(Value::Object(m)) => m,
+                    Ok(_) => {
+                        return Err(format!(
+                            "{} is not a JSON object — refusing to overwrite",
+                            path.display()
+                        ))
+                    }
+                    Err(e) => return Err(format!("parse {}: {}", path.display(), e)),
                 }
-                Err(e) => return Err(format!("parse {}: {}", path.display(), e)),
             }
-        }
-    };
+        };
 
-    let merged = merge_env_updates(root, env_updates);
-    let serialized = serde_json::to_string_pretty(&Value::Object(merged))
-        .map_err(|e| format!("serialize: {}", e))?;
-    let serialized = format!("{}\n", serialized);
+        let merged = merge_env_updates(root, env_updates);
+        let serialized = serde_json::to_string_pretty(&Value::Object(merged))
+            .map_err(|e| format!("serialize: {}", e))?;
+        let serialized = format!("{}\n", serialized);
 
-    let plan = cognia_core::fs_atomic::AtomicWritePlan {
-        path: path.clone(),
-        // Only enforce the mtime check when we actually observed an existing
-        // file. Brand-new writes (~/.claude/settings.json was empty) can
-        // proceed without it.
-        expected_mtime: mtime,
-        tmp_suffix: "tmp".into(),
-        backup_suffix: "bak".into(),
-    };
-    let out = cognia_core::fs_atomic::atomic_write_with_mtime_check(&plan, serialized.as_bytes())
-        .map_err(|e| match e {
-        cognia_core::fs_atomic::AtomicWriteError::DriftDetected { .. } => {
-            cognia_core::fs_atomic::DRIFT_DETECTED_TAG.to_string()
-        }
-        other => format!("{other}"),
-    })?;
+        let plan = cognia_core::fs_atomic::AtomicWritePlan {
+            path: path.clone(),
+            // Only enforce the mtime check when we actually observed an existing
+            // file. Brand-new writes (~/.claude/settings.json was empty) can
+            // proceed without it.
+            expected_mtime: mtime,
+            tmp_suffix: "tmp".into(),
+            backup_suffix: "bak".into(),
+        };
+        let out =
+            cognia_core::fs_atomic::atomic_write_with_mtime_check(&plan, serialized.as_bytes())
+                .map_err(|e| match e {
+                    cognia_core::fs_atomic::AtomicWriteError::DriftDetected { .. } => {
+                        cognia_core::fs_atomic::DRIFT_DETECTED_TAG.to_string()
+                    }
+                    other => format!("{other}"),
+                })?;
 
-    Ok(ClaudeSettingsWriteResult {
-        path: out.path.to_string_lossy().into_owned(),
-        backup_path: out.backup_path.map(|p| p.to_string_lossy().into_owned()),
+        Ok(ClaudeSettingsWriteResult {
+            path: out.path.to_string_lossy().into_owned(),
+            backup_path: out.backup_path.map(|p| p.to_string_lossy().into_owned()),
+        })
     })
 }
 
@@ -370,7 +282,7 @@ pub fn write_claude_settings_env(
 /// value present (local > project > user); when no scope sets the key, it
 /// remains None / empty. `extra` is merged key-by-key with the same
 /// precedence so unknown fields still flow through.
-fn shallow_merge(
+pub(crate) fn shallow_merge(
     user: &Option<ClaudeSettings>,
     project: &Option<ClaudeSettings>,
     local: &Option<ClaudeSettings>,
@@ -537,216 +449,5 @@ mod tests {
             merged.get("env"),
             Some(&json!({ "ANTHROPIC_API_KEY": "sk-z" }))
         );
-    }
-
-    // ---- generic ClaudeSettings writer (Phase 4) -------------------------
-
-    fn temp_settings_path(name: &str) -> PathBuf {
-        let mut p = std::env::temp_dir();
-        let unique = format!(
-            "cognia-settings-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        );
-        p.push(unique);
-        p.push(".claude");
-        std::fs::create_dir_all(&p).expect("mkdir");
-        p.push(name);
-        p
-    }
-
-    fn read_back(path: &Path) -> serde_json::Map<String, Value> {
-        let raw = std::fs::read_to_string(path).expect("read back");
-        match serde_json::from_str::<Value>(&raw).expect("parse back") {
-            Value::Object(m) => m,
-            _ => panic!("written file is not a JSON object"),
-        }
-    }
-
-    #[test]
-    fn write_settings_payload_round_trips_known_fields() {
-        let path = temp_settings_path("settings.json");
-        let payload = ClaudeSettings {
-            model: Some("sonnet".into()),
-            hooks: Some(json!({ "PreToolUse": [] })),
-            permissions: Some(json!({ "ask": ["Bash"] })),
-            ..Default::default()
-        };
-
-        let result = write_settings_payload_at(&path, &payload, false).expect("write");
-        assert_eq!(result.path, path.to_string_lossy());
-
-        let back = read_back(&path);
-        assert_eq!(back.get("model"), Some(&json!("sonnet")));
-        assert_eq!(back.get("hooks"), Some(&json!({ "PreToolUse": [] })));
-        assert_eq!(back.get("permissions"), Some(&json!({ "ask": ["Bash"] })));
-
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn write_settings_payload_preserves_extra_keys_via_flatten() {
-        let path = temp_settings_path("settings.json");
-        let mut payload = ClaudeSettings::default();
-        payload
-            .extra
-            .insert("customThing".into(), json!({ "x": 1 }));
-        payload
-            .extra
-            .insert("apiKeyHelper".into(), json!("/usr/bin/keys"));
-
-        write_settings_payload_at(&path, &payload, false).expect("write");
-        let back = read_back(&path);
-        assert_eq!(back.get("customThing"), Some(&json!({ "x": 1 })));
-        assert_eq!(back.get("apiKeyHelper"), Some(&json!("/usr/bin/keys")));
-
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn write_settings_payload_creates_backup_when_file_exists() {
-        let path = temp_settings_path("settings.json");
-        std::fs::write(&path, b"{\"model\":\"original\"}\n").unwrap();
-
-        let payload = ClaudeSettings {
-            model: Some("updated".into()),
-            ..Default::default()
-        };
-        let result = write_settings_payload_at(&path, &payload, false).expect("write");
-
-        assert!(result.backup_path.is_some(), "backup path should be set");
-        let bp = result.backup_path.as_ref().unwrap();
-        let backup_raw = std::fs::read_to_string(bp).expect("read backup");
-        assert!(backup_raw.contains("original"));
-
-        let back = read_back(&path);
-        assert_eq!(back.get("model"), Some(&json!("updated")));
-
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(bp);
-    }
-
-    #[test]
-    fn write_settings_payload_rapid_writes_keep_distinct_backups() {
-        let path = temp_settings_path("settings.json");
-        std::fs::write(&path, b"{\"model\":\"original\"}\n").unwrap();
-
-        let first_payload = ClaudeSettings {
-            model: Some("first".into()),
-            ..Default::default()
-        };
-        let first = write_settings_payload_at(&path, &first_payload, false)
-            .expect("first write")
-            .backup_path
-            .expect("first write should back up original");
-
-        let second_payload = ClaudeSettings {
-            model: Some("second".into()),
-            ..Default::default()
-        };
-        let second = write_settings_payload_at(&path, &second_payload, false)
-            .expect("second write")
-            .backup_path
-            .expect("second write should back up first");
-
-        assert_ne!(first, second, "rapid writes must not reuse backup paths");
-        assert!(
-            std::fs::read_to_string(&first)
-                .expect("read first backup")
-                .contains("original"),
-            "first backup should retain the original settings"
-        );
-        assert!(
-            std::fs::read_to_string(&second)
-                .expect("read second backup")
-                .contains("first"),
-            "second backup should retain the first write"
-        );
-        assert_eq!(read_back(&path).get("model"), Some(&json!("second")));
-
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(first);
-        let _ = std::fs::remove_file(second);
-    }
-
-    #[test]
-    fn write_settings_payload_no_backup_for_first_write() {
-        let path = temp_settings_path("settings.json");
-        // Make sure file does NOT exist yet (temp_settings_path creates parent
-        // dir but not the file).
-        let _ = std::fs::remove_file(&path);
-
-        let payload = ClaudeSettings::default();
-        let result = write_settings_payload_at(&path, &payload, false).expect("write");
-        assert!(result.backup_path.is_none());
-
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn write_settings_payload_refuses_when_parent_must_exist() {
-        let mut p = std::env::temp_dir();
-        p.push(format!(
-            "cognia-settings-missing-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        // Do NOT create p; pass parent_must_exist = true.
-        let path = p.join(".claude").join("settings.json");
-        let payload = ClaudeSettings::default();
-        let err = write_settings_payload_at(&path, &payload, true).unwrap_err();
-        assert!(err.contains("not installed"));
-    }
-
-    #[test]
-    fn write_settings_payload_creates_dir_when_allowed() {
-        let mut p = std::env::temp_dir();
-        p.push(format!(
-            "cognia-settings-mkdir-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let path = p.join(".claude").join("settings.json");
-        // parent does not exist yet
-        let payload = ClaudeSettings::default();
-        write_settings_payload_at(&path, &payload, false).expect("write");
-        assert!(path.is_file());
-
-        let _ = std::fs::remove_dir_all(&p);
-    }
-
-    #[test]
-    fn write_settings_full_read_round_trip_preserves_unknowns() {
-        // End-to-end: write a payload built from a parse of an unfamiliar
-        // settings file (containing an unknown top-level key), then read it
-        // back via the parser and confirm the unknown key survives.
-        let path = temp_settings_path("settings.json");
-        std::fs::write(
-            &path,
-            b"{\"model\":\"sonnet\",\"unknownThing\":{\"a\":1}}\n",
-        )
-        .unwrap();
-
-        let raw = std::fs::read_to_string(&path).unwrap();
-        let mut parsed: ClaudeSettings = serde_json::from_str(&raw).unwrap();
-        parsed.model = Some("haiku".into()); // mutate one field
-
-        write_settings_payload_at(&path, &parsed, false).expect("write");
-
-        let back: ClaudeSettings =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(back.model.as_deref(), Some("haiku"));
-        assert_eq!(back.extra.get("unknownThing"), Some(&json!({ "a": 1 })));
-
-        let _ = std::fs::remove_file(&path);
     }
 }

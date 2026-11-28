@@ -1,58 +1,44 @@
 // Product-bundled built-in hooks (desktop side).
 //
-// Mirrors the TS registry in `lib/claude/hooks/builtin-hooks.ts`: a curated list
-// of lifecycle command-hooks that ship with cognia and are merged UNDER the
-// user's own settings.json hooks (user groups run first, built-ins last). Each
-// id is individually overridable via the `builtinHookOverrides` map stored in
-// `~/.claude/settings.json` (id → bool); absent ids fall back to
-// `default_enabled`.
+// Mirrors the TS registry in `lib/ai/agent/execution/hooks/builtin-hooks.ts`: a
+// curated list of lifecycle command-hooks that ship with cognia and are merged
+// UNDER every settings and plugin scope (built-ins run last). Each id is
+// individually overridable via a `builtinHookOverrides` map (id → bool); which
+// scope may switch one on or off is the merge's rule (`crate::sources`, D05),
+// and absent ids fall back to `default_enabled`. Every entry is a guard that
+// defaults to off; an override naming an id the registry no longer ships is
+// ignored. Built-in groups carry `source: "builtin"`, so they fail closed.
 //
-// The scripts live in the bundled `hooks/builtin/` resource dir and run with
-// the process-wide Node runtime selected during desktop setup. If the runtime
-// or script path does not resolve, the command handler soft-allows (only an
-// explicit exit 2 blocks), so a packaging gap does not lock a turn.
+// The scripts live in the install's `hooks/builtin/` resource dir and run with
+// the process-wide Node runtime selected during desktop setup. They are product
+// code, so they resolve only from install-owned locations (see
+// [`builtin_dir_candidates`]); when none holds every script, the hooks still
+// point at the install, so the gap fails loudly at run time and is logged.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
-use crate::settings::ClaudeSettings;
+use crate::sources::{BuiltinEntry, HookSource};
 
 /// One bundled hook contribution. Keep in lockstep with the TS `BUILTIN_HOOKS`.
 pub struct BuiltinHookDef {
     pub id: &'static str,
     pub event: &'static str,
     pub matcher: Option<&'static str>,
+    /// Tool-kind selector (`hooks/tool-kinds.json`): a built-in guard names
+    /// what a call does, never one agent's tool names (D18).
+    pub tool_kinds: Option<&'static str>,
     pub script: &'static str,
     pub default_enabled: bool,
 }
 
 pub const BUILTIN_HOOKS: &[BuiltinHookDef] = &[
     BuiltinHookDef {
-        id: "auto-context-loader",
-        event: "SessionStart",
-        matcher: None,
-        script: "auto-context-loader.mjs",
-        default_enabled: true,
-    },
-    BuiltinHookDef {
-        id: "auto-context-loader-prompt",
-        event: "UserPromptSubmit",
-        matcher: None,
-        script: "auto-context-loader.mjs",
-        default_enabled: true,
-    },
-    BuiltinHookDef {
-        id: "cost-quota-guard",
-        event: "UserPromptSubmit",
-        matcher: None,
-        script: "cost-quota-guard.mjs",
-        default_enabled: false,
-    },
-    BuiltinHookDef {
         id: "pii-safety-guard",
         event: "UserPromptSubmit",
         matcher: None,
+        tool_kinds: None,
         script: "pii-safety-guard.mjs",
         default_enabled: false,
     },
@@ -60,6 +46,7 @@ pub const BUILTIN_HOOKS: &[BuiltinHookDef] = &[
         id: "pii-safety-guard-tool",
         event: "PreToolUse",
         matcher: None,
+        tool_kinds: None,
         script: "pii-safety-guard.mjs",
         default_enabled: false,
     },
@@ -67,48 +54,79 @@ pub const BUILTIN_HOOKS: &[BuiltinHookDef] = &[
         id: "tool-provenance-guard",
         event: "PreToolUse",
         matcher: None,
+        tool_kinds: None,
         script: "tool-provenance-guard.mjs",
         default_enabled: false,
     },
     BuiltinHookDef {
         id: "command-auth-gate",
         event: "PreToolUse",
-        matcher: Some("Bash|shell_execute_advanced|start_process"),
+        // Every agent's shell, whatever it calls it: `Bash`, `shell`, `bash`, …
+        matcher: None,
+        tool_kinds: Some("execute"),
         script: "command-auth-gate.mjs",
         default_enabled: false,
     },
 ];
 
-fn is_enabled(def: &BuiltinHookDef, overrides: &Map<String, Value>) -> bool {
-    match overrides.get(def.id) {
-        Some(Value::Bool(b)) => *b,
-        _ => def.default_enabled,
+/// The registry as the merge needs it: ids and defaults, in registry order.
+pub fn builtin_entries() -> Vec<BuiltinEntry> {
+    BUILTIN_HOOKS
+        .iter()
+        .map(|def| BuiltinEntry {
+            id: def.id.to_string(),
+            default_enabled: def.default_enabled,
+        })
+        .collect()
+}
+
+/// The shell a command hook's text runs through (`command::run_command_handler`):
+/// `sh -c` on POSIX, `cmd /d /s /c` on Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookShell {
+    Posix,
+    Cmd,
+}
+
+impl HookShell {
+    /// The shell command hooks run through on this platform.
+    pub fn host() -> Self {
+        if cfg!(windows) {
+            HookShell::Cmd
+        } else {
+            HookShell::Posix
+        }
     }
 }
 
-#[cfg(not(windows))]
-pub fn quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\"'\"'"))
+/// Quote one value as a single word for `shell`. `sh` gets single quotes, so
+/// nothing in the value expands. `cmd` gets double quotes, which keep spaces
+/// and `& | < > ^ ( )` literal; a `%` stays as written, because `%%` is an
+/// escape only inside batch files and nothing keeps `%` literal inside a quoted
+/// `cmd /c` argument (Windows paths hold no `"`).
+pub fn quote_for(shell: HookShell, value: &str) -> String {
+    match shell {
+        HookShell::Posix => format!("'{}'", value.replace('\'', "'\"'\"'")),
+        HookShell::Cmd => format!("\"{value}\""),
+    }
 }
 
-#[cfg(windows)]
+/// [`quote_for`] this platform's shell.
 pub fn quote(value: &str) -> String {
-    // Hook commands run through cmd.exe on Windows. Quotes protect whitespace
-    // and metacharacters; doubling percent signs prevents environment-variable
-    // expansion in paths supplied by the installation layout.
-    format!("\"{}\"", value.replace('%', "%%").replace('"', "\"\""))
+    quote_for(HookShell::host(), value)
 }
 
-/// Build the built-in hook groups keyed by event name (a `settings.json`
-/// `hooks` sub-object). Pure — `base_dir` + `node_bin` are injected.
+/// Build the groups of the `enabled` built-ins keyed by event name (a
+/// `settings.json` `hooks` sub-object), in registry order. Pure — `base_dir` +
+/// `node_bin` are injected; an id the registry does not ship is ignored.
 pub fn build_builtin_hooks(
     base_dir: &Path,
     node_bin: &str,
-    overrides: &Map<String, Value>,
+    enabled: &[String],
 ) -> Map<String, Value> {
     let mut out: Map<String, Value> = Map::new();
     for def in BUILTIN_HOOKS {
-        if !is_enabled(def, overrides) {
+        if !enabled.iter().any(|id| id == def.id) {
             continue;
         }
         let script_path = base_dir.join(def.script);
@@ -121,6 +139,11 @@ pub fn build_builtin_hooks(
         if let Some(m) = def.matcher {
             group.insert("matcher".to_string(), json!(m));
         }
+        if let Some(kinds) = def.tool_kinds {
+            group.insert("toolKinds".to_string(), json!(kinds));
+        }
+        group.insert("source".to_string(), json!(HookSource::Builtin));
+        group.insert("origin".to_string(), json!(format!("builtin:{}", def.id)));
         group.insert(
             "hooks".to_string(),
             json!([{ "type": "command", "command": command }]),
@@ -135,90 +158,143 @@ pub fn build_builtin_hooks(
     out
 }
 
-/// Merge built-in groups UNDER an existing `hooks` value: for each event the
-/// existing (user) groups come first, then the built-in groups. Pure.
-pub fn merge_builtin_under(existing: Option<Value>, builtin: Map<String, Value>) -> Value {
-    let mut merged = match existing {
-        Some(Value::Object(m)) => m,
-        _ => Map::new(),
-    };
+/// Append built-in groups after the groups already in `hooks`, per event: the
+/// settings and plugin scopes run first, the built-ins last. Pure.
+pub fn append_builtin_groups(hooks: &mut Map<String, Value>, builtin: Map<String, Value>) {
     for (event, groups) in builtin {
         let Value::Array(src) = groups else { continue };
-        let arr = merged
+        match hooks
             .entry(event)
-            .or_insert_with(|| Value::Array(Vec::new()));
-        if let Value::Array(dst) = arr {
-            dst.extend(src);
+            .or_insert_with(|| Value::Array(Vec::new()))
+        {
+            Value::Array(dst) => dst.extend(src),
+            other => *other = Value::Array(src),
         }
     }
-    Value::Object(merged)
 }
 
-/// Read the `builtinHookOverrides` map (id → bool) out of a settings' extra keys.
-fn overrides_from(settings: &ClaudeSettings) -> Map<String, Value> {
-    match settings.extra.get("builtinHookOverrides") {
-        Some(Value::Object(m)) => m.clone(),
-        _ => Map::new(),
+/// Where an install keeps `hooks/builtin/`, relative to its resource root: an
+/// explicitly mapped resource, or Tauri's encoding of the array-form
+/// `../hooks/builtin/*.mjs` entry (each parent component becomes `_up_`). The
+/// same two forms `cognia_sidecar::packaged_sidecar_dir` accepts.
+const PACKAGED_BUILTIN_DIRS: &[&[&str]] = &[&["hooks", "builtin"], &["_up_", "hooks", "builtin"]];
+
+/// Each distinct script the registry runs, in registry order.
+fn builtin_scripts() -> Vec<&'static str> {
+    let mut scripts: Vec<&'static str> = Vec::new();
+    for def in BUILTIN_HOOKS {
+        if !scripts.contains(&def.script) {
+            scripts.push(def.script);
+        }
     }
+    scripts
 }
 
-/// Resolve the bundled `hooks/builtin/` dir: the Tauri resource dir in a packaged
-/// app, else a dev fallback anchored at the repo root.
+/// The registry scripts `dir` lacks.
+fn missing_builtin_scripts(dir: &Path) -> Vec<&'static str> {
+    builtin_scripts()
+        .into_iter()
+        .filter(|script| !dir.join(script).is_file())
+        .collect()
+}
+
+/// The directories that may hold the bundled scripts, in precedence order.
 ///
-/// The dev binary's CWD is `src-tauri/` (cargo / `tauri dev`), so a
-/// CWD-relative `hooks/builtin` resolves to the non-existent
-/// `src-tauri/hooks/builtin` — `node` then dies with a "Cannot find module"
-/// (`cjs/loader`) crash on every SessionStart / UserPromptSubmit. Anchor on the
-/// compile-time workspace root (two levels above this crate) instead — the
-/// same resource-dir-then-repo-root pattern `sidecar::sidecar_dir` uses — and
-/// fall back to the CWD-relative path only as a last resort. The resource dir
-/// comes from the [`crate::host::HOST`] the binary installed.
-fn builtin_base_dir() -> PathBuf {
-    #[cfg(not(test))]
-    if let Some(res) = crate::host::HOST
-        .try_get()
-        .and_then(|host| host.resource_dir())
-    {
-        let cand = res.join("hooks").join("builtin");
-        if cand.is_dir() {
-            return cand;
-        }
-    }
-    // Dev: walk up from this crate's manifest dir to the repo root.
-    if let Some(root) = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+/// The packaged resource root comes first (a Tauri resource dir, or a headless
+/// Host's brain layout). Debug builds then add the checkout this crate was
+/// compiled from, two levels above its manifest; the dev binary's cwd is
+/// `src-tauri/`, so the repo root has to be anchored at compile time. The
+/// process cwd is never a candidate: the scripts are product code, and a
+/// project that shipped its own `hooks/builtin/` would otherwise be run in
+/// their place.
+fn builtin_dir_candidates(resource_dir: Option<&Path>) -> Vec<PathBuf> {
+    let packaged = resource_dir.into_iter().flat_map(|root| {
+        PACKAGED_BUILTIN_DIRS.iter().map(move |parts| {
+            parts
+                .iter()
+                .fold(root.to_path_buf(), |dir, part| dir.join(part))
+        })
+    });
+    #[cfg(debug_assertions)]
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
-    {
-        let cand = root.join("hooks").join("builtin");
-        if cand.is_dir() {
-            return cand;
-        }
-    }
-    std::env::current_dir()
-        .unwrap_or_default()
-        .join("hooks")
-        .join("builtin")
+        .map(|root| root.join("hooks").join("builtin"));
+    #[cfg(not(debug_assertions))]
+    let checkout: Option<PathBuf> = None;
+    packaged.chain(checkout).collect()
 }
 
-/// Merge the enabled built-in hooks into a settings' `hooks` block, under any
-/// hooks the user already configured. Best-effort: a missing script soft-allows
-/// at spawn time, so this never blocks a turn.
-pub fn apply_builtin_hooks(settings: &mut ClaudeSettings) {
-    let overrides = overrides_from(settings);
-    let base = builtin_base_dir();
+/// The first candidate that holds every registry script. A candidate missing
+/// some is a torn copy: it is skipped with a warning naming what it lacks, so
+/// a partial resource set never runs half the built-ins.
+fn select_builtin_dir(candidates: Vec<PathBuf>) -> Option<PathBuf> {
+    for candidate in candidates {
+        if !candidate.is_dir() {
+            continue;
+        }
+        let missing = missing_builtin_scripts(&candidate);
+        if missing.is_empty() {
+            return Some(candidate);
+        }
+        log::warn!(
+            "built-in hook dir {} is incomplete (missing {}); skipping it",
+            candidate.display(),
+            missing.join(", ")
+        );
+    }
+    None
+}
+
+/// The directory the built-in hooks point at: the first complete candidate,
+/// else the first candidate at all, so the hooks still name the install and a
+/// missing script fails loudly when it runs instead of the guard silently
+/// disappearing. `None` only when there is no install location (a release
+/// build without a host).
+fn resolve_builtin_dir(candidates: Vec<PathBuf>) -> Option<PathBuf> {
+    let expected = candidates.first().cloned();
+    select_builtin_dir(candidates).or_else(|| {
+        log::error!(
+            "no install location holds hooks/builtin with every script ({}); built-in hooks point at {} and will fail when they run",
+            builtin_scripts().join(", "),
+            expected
+                .as_deref()
+                .map_or_else(|| "nothing".to_string(), |dir| dir.display().to_string())
+        );
+        expected
+    })
+}
+
+/// Resolve the bundled `hooks/builtin/` dir from the installed
+/// [`crate::host::HOST`]'s resource root. Unit tests install no host, so they
+/// resolve the debug checkout only.
+fn builtin_base_dir() -> Option<PathBuf> {
+    #[cfg(not(test))]
+    let resource_dir = crate::host::HOST
+        .try_get()
+        .and_then(|host| host.resource_dir());
+    #[cfg(test)]
+    let resource_dir: Option<PathBuf> = None;
+    resolve_builtin_dir(builtin_dir_candidates(resource_dir.as_deref()))
+}
+
+/// The groups of the `enabled` built-ins (`sources::merge_hook_layers` decided
+/// which), or `None` when none is on, the scripts cannot be found, or Node.js
+/// is unavailable — each of which is logged.
+pub fn builtin_groups(enabled: &[String]) -> Option<Map<String, Value>> {
+    if enabled.is_empty() {
+        return None;
+    }
+    let base = builtin_base_dir()?;
     let node = match cognia_core::node_runtime::node_executable() {
         Ok(node) => node,
         Err(error) => {
             log::warn!("built-in hooks disabled because Node.js is unavailable: {error}");
-            return;
+            return None;
         }
     };
-    let builtin = build_builtin_hooks(&base, &node.to_string_lossy(), &overrides);
-    if builtin.is_empty() {
-        return;
-    }
-    let merged = merge_builtin_under(settings.hooks.take(), builtin);
-    settings.hooks = Some(merged);
+    let groups = build_builtin_hooks(&base, &node.to_string_lossy(), enabled);
+    (!groups.is_empty()).then_some(groups)
 }
 
 #[cfg(test)]
@@ -226,7 +302,7 @@ mod tests {
     use super::*;
 
     /// The shared registry table. Compiled in so this side fails when the Rust
-    /// registry drifts from `lib/claude/hooks/builtin-hooks.ts` — they are two
+    /// registry drifts from `lib/ai/agent/execution/hooks/builtin-hooks.ts` — they are two
     /// hand-maintained copies of the same list, and because
     /// `builtinHookOverrides` is keyed by id a drifted id also orphans the
     /// user's enable/disable choice on one shell.
@@ -250,26 +326,21 @@ mod tests {
                 want["defaultEnabled"].as_bool().unwrap()
             );
             assert_eq!(def.matcher, want["matcher"].as_str());
+            assert_eq!(def.tool_kinds, want["toolKinds"].as_str());
         }
     }
 
-    fn overrides(pairs: &[(&str, bool)]) -> Map<String, Value> {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), Value::Bool(*v)))
-            .collect()
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|id| id.to_string()).collect()
     }
 
     #[test]
-    fn default_on_hooks_are_emitted_without_overrides() {
-        let cfg = build_builtin_hooks(Path::new("/base"), "node", &Map::new());
-        // both auto-context-loader entries (SessionStart + UserPromptSubmit)
-        assert!(cfg.get("SessionStart").is_some());
-        let ups = cfg.get("UserPromptSubmit").unwrap().as_array().unwrap();
-        assert_eq!(ups.len(), 1); // only the default-on prompt loader
-        let cmd = ups[0]["hooks"][0]["command"].as_str().unwrap();
-        assert!(cmd.contains("auto-context-loader.mjs"));
-        assert!(cmd.starts_with(&format!("{} ", quote("node"))));
+    fn a_fresh_install_emits_no_built_in_hooks() {
+        // Every shipped entry is a guard that waits for the user's opt-in.
+        assert!(BUILTIN_HOOKS.iter().all(|def| !def.default_enabled));
+        assert!(build_builtin_hooks(Path::new("/base"), "node", &[]).is_empty());
+        assert!(builtin_groups(&[]).is_none());
+        assert!(builtin_entries().iter().all(|entry| !entry.default_enabled));
     }
 
     #[test]
@@ -277,9 +348,9 @@ mod tests {
         let cfg = build_builtin_hooks(
             Path::new("/Applications/Cognia App/hooks"),
             "/Applications/Cognia App/Node/bin/node",
-            &Map::new(),
+            &ids(&["pii-safety-guard"]),
         );
-        let command = cfg["SessionStart"][0]["hooks"][0]["command"]
+        let command = cfg["UserPromptSubmit"][0]["hooks"][0]["command"]
             .as_str()
             .unwrap();
 
@@ -288,75 +359,134 @@ mod tests {
             format!(
                 "{} {}",
                 quote("/Applications/Cognia App/Node/bin/node"),
-                quote("/Applications/Cognia App/hooks/auto-context-loader.mjs")
+                quote("/Applications/Cognia App/hooks/pii-safety-guard.mjs")
             )
         );
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn posix_hook_arguments_do_not_expand_shell_syntax() {
         assert_eq!(
-            quote("$HOME/$(touch nope)/`id`/it's"),
+            quote_for(HookShell::Posix, "$HOME/$(touch nope)/`id`/it's"),
             "'$HOME/$(touch nope)/`id`/it'\"'\"'s'"
         );
     }
 
     #[test]
-    fn opt_in_guard_appears_only_when_enabled() {
-        let cfg = build_builtin_hooks(
-            Path::new("/b"),
-            "node",
-            &overrides(&[("cost-quota-guard", true)]),
+    fn cmd_hook_arguments_are_double_quoted_as_written() {
+        assert_eq!(
+            quote_for(HookShell::Cmd, r"C:\Program Files\a&b (x)^y\100%"),
+            r#""C:\Program Files\a&b (x)^y\100%""#
         );
-        let ups = cfg.get("UserPromptSubmit").unwrap().as_array().unwrap();
-        assert_eq!(ups.len(), 2); // prompt loader + cost guard
     }
 
     #[test]
-    fn default_on_hook_can_be_disabled() {
+    fn the_host_shell_is_cmd_only_on_windows() {
+        assert_eq!(
+            HookShell::host(),
+            if cfg!(windows) {
+                HookShell::Cmd
+            } else {
+                HookShell::Posix
+            }
+        );
+    }
+
+    #[test]
+    fn opt_in_guard_appears_only_when_enabled() {
+        let cfg = build_builtin_hooks(Path::new("/b"), "node", &ids(&["pii-safety-guard"]));
+        assert_eq!(cfg.keys().collect::<Vec<_>>(), vec!["UserPromptSubmit"]);
+        let ups = cfg["UserPromptSubmit"].as_array().unwrap();
+        assert_eq!(ups.len(), 1);
+        assert!(ups[0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .contains("pii-safety-guard.mjs"));
+    }
+
+    #[test]
+    fn an_override_naming_a_removed_id_is_ignored() {
+        // `auto-context-loader` and `cost-quota-guard` left the registry
+        // (ADR-0040 2026-11-24 amendment); a settings file that still names
+        // them turns nothing on — the merge reports `unknown-builtin`, and the
+        // builder ignores an id it does not ship.
         let cfg = build_builtin_hooks(
             Path::new("/b"),
             "node",
-            &overrides(&[
-                ("auto-context-loader", false),
-                ("auto-context-loader-prompt", false),
+            &ids(&[
+                "auto-context-loader",
+                "auto-context-loader-prompt",
+                "cost-quota-guard",
             ]),
         );
-        assert!(cfg.get("SessionStart").is_none());
-        assert!(cfg.get("UserPromptSubmit").is_none());
+        assert!(cfg.is_empty());
+        let layer = crate::sources::HookLayer {
+            source: HookSource::User,
+            origin: "u.json".into(),
+            settings: Some(json!({ "builtinHookOverrides": { "cost-quota-guard": true } })),
+            failure: None,
+            writable_by_current_user: false,
+        };
+        let merged = crate::sources::merge_hook_layers(&[layer], &builtin_entries());
+        assert!(merged.enabled_builtins.is_empty());
     }
 
     #[test]
-    fn tool_scoped_hook_carries_matcher_when_present() {
-        // pii-safety-guard-tool has no matcher in the catalog → none emitted.
+    fn built_in_groups_name_their_source_so_they_fail_closed() {
+        let cfg = build_builtin_hooks(Path::new("/b"), "node", &ids(&["command-auth-gate"]));
+        let group = &cfg["PreToolUse"][0];
+        assert_eq!(group["source"], json!("builtin"));
+        assert_eq!(group["origin"], json!("builtin:command-auth-gate"));
+        let parsed: crate::types::HookGroup = serde_json::from_value(group.clone()).unwrap();
+        assert_eq!(
+            crate::sources::policy_for_entry(parsed.source, false).policy_class,
+            crate::types::PolicyClass::Managed
+        );
+    }
+
+    #[test]
+    fn tool_scoped_hooks_carry_their_selectors() {
+        // pii-safety-guard-tool has no selector in the catalog → none emitted;
+        // command-auth-gate guards every agent's shell by kind (D18), not by
+        // a list of tool names.
         let cfg = build_builtin_hooks(
             Path::new("/b"),
             "node",
-            &overrides(&[("pii-safety-guard-tool", true)]),
+            &ids(&["pii-safety-guard-tool", "command-auth-gate"]),
         );
         let pre = cfg.get("PreToolUse").unwrap().as_array().unwrap();
-        assert_eq!(pre.len(), 1);
+        assert_eq!(pre.len(), 2);
         assert!(pre[0].get("matcher").is_none());
+        assert!(pre[0].get("toolKinds").is_none());
+        assert!(pre[1].get("matcher").is_none());
+        assert_eq!(pre[1]["toolKinds"], "execute");
     }
 
     #[test]
     fn merge_puts_user_groups_before_builtin() {
-        let existing = json!({
+        let mut merged = json!({
             "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "user" }] }]
-        });
-        let builtin = build_builtin_hooks(Path::new("/b"), "node", &Map::new());
-        let merged = merge_builtin_under(Some(existing), builtin);
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let builtin = build_builtin_hooks(Path::new("/b"), "node", &ids(&["pii-safety-guard"]));
+        append_builtin_groups(&mut merged, builtin);
         let ups = merged["UserPromptSubmit"].as_array().unwrap();
+        assert_eq!(ups.len(), 2);
         assert_eq!(ups[0]["hooks"][0]["command"], "user");
-        assert!(ups.len() >= 2); // user + builtin
+        assert!(ups[1]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .contains("pii-safety-guard.mjs"));
     }
 
     #[test]
     fn merge_tolerates_absent_existing_hooks() {
-        let builtin = build_builtin_hooks(Path::new("/b"), "node", &Map::new());
-        let merged = merge_builtin_under(None, builtin);
-        assert!(merged["SessionStart"].is_array());
+        let builtin = build_builtin_hooks(Path::new("/b"), "node", &ids(&["pii-safety-guard"]));
+        let mut merged = Map::new();
+        append_builtin_groups(&mut merged, builtin);
+        assert!(merged["UserPromptSubmit"].is_array());
     }
 
     #[test]
@@ -364,16 +494,153 @@ mod tests {
         // Regression: the dev fallback must point at the repo-root `hooks/builtin`
         // (where the scripts live), NOT `src-tauri/hooks/builtin` (the old
         // CWD-relative path that made `node` crash with "Cannot find module").
-        let dir = builtin_base_dir();
+        let dir = builtin_base_dir().expect("debug checkout holds the built-in scripts");
         assert!(
             dir.ends_with("hooks/builtin"),
             "unexpected base dir: {}",
             dir.display()
         );
-        assert!(
-            dir.join("auto-context-loader.mjs").is_file(),
-            "default-on hook script not found under {}",
-            dir.display()
+        assert!(missing_builtin_scripts(&dir).is_empty());
+    }
+
+    /// Lay down every registry script under `dir`, except `skip`.
+    fn stub_scripts(dir: &Path, skip: &[&str]) {
+        std::fs::create_dir_all(dir).expect("create script dir");
+        for script in builtin_scripts() {
+            if !skip.contains(&script) {
+                std::fs::write(dir.join(script), "").expect("write script");
+            }
+        }
+    }
+
+    #[test]
+    fn packaged_locations_come_first_and_the_cwd_is_never_a_candidate() {
+        let root = Path::new("/app/Resources");
+        let candidates = builtin_dir_candidates(Some(root));
+        assert_eq!(candidates[0], root.join("hooks").join("builtin"));
+        assert_eq!(
+            candidates[1],
+            root.join("_up_").join("hooks").join("builtin")
         );
+        let cwd = std::env::current_dir()
+            .unwrap()
+            .join("hooks")
+            .join("builtin");
+        assert!(!candidates.contains(&cwd), "{candidates:?}");
+        // Without a resource root only the debug checkout remains.
+        assert!(builtin_dir_candidates(None)
+            .iter()
+            .all(|dir| !dir.starts_with(root)));
+    }
+
+    #[test]
+    fn a_torn_copy_is_skipped_for_the_next_complete_location() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mapped = tmp.path().join("hooks").join("builtin");
+        let encoded = tmp.path().join("_up_").join("hooks").join("builtin");
+        // The shape the desktop shipped: every script but the command auth gate.
+        stub_scripts(&mapped, &["command-auth-gate.mjs"]);
+        stub_scripts(&encoded, &[]);
+        assert_eq!(
+            missing_builtin_scripts(&mapped),
+            vec!["command-auth-gate.mjs"]
+        );
+        assert_eq!(
+            select_builtin_dir(vec![mapped, encoded.clone()]),
+            Some(encoded)
+        );
+    }
+
+    #[test]
+    fn an_incomplete_install_still_names_its_first_location() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mapped = tmp.path().join("hooks").join("builtin");
+        stub_scripts(&mapped, &["command-auth-gate.mjs"]);
+        assert_eq!(
+            resolve_builtin_dir(vec![mapped.clone(), tmp.path().join("absent")]),
+            Some(mapped)
+        );
+        assert_eq!(resolve_builtin_dir(Vec::new()), None);
+    }
+
+    #[test]
+    fn no_complete_location_resolves_to_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let torn = tmp.path().join("hooks").join("builtin");
+        stub_scripts(&torn, &["pii-safety-guard.mjs"]);
+        assert_eq!(
+            select_builtin_dir(vec![torn, tmp.path().join("absent")]),
+            None
+        );
+    }
+
+    /// The desktop resource declaration, so a script the registry runs but the
+    /// bundle omits fails here instead of in an installed app (F02).
+    const TAURI_CONF: &str = include_str!("../../../src-tauri/tauri.conf.json");
+
+    #[test]
+    fn the_desktop_bundle_ships_every_script_where_the_lookup_reads() {
+        let conf: Value = serde_json::from_str(TAURI_CONF).unwrap();
+        let resources = conf["bundle"]["resources"]
+            .as_array()
+            .expect("array-form bundle.resources");
+        let hook_entries: Vec<&str> = resources
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|entry| entry.starts_with("../hooks/"))
+            .collect();
+        // One glob, not a per-script list that can drift from the registry.
+        assert_eq!(hook_entries, vec!["../hooks/builtin/*.mjs"]);
+
+        // Place each script the way `tauri build` places an array-form glob
+        // match: Tauri's own `resource_relpath` of the path the glob yields
+        // relative to `src-tauri/`. Then lay the result out as a resource dir.
+        let placed: Vec<PathBuf> = builtin_scripts()
+            .into_iter()
+            .map(|script| {
+                assert!(
+                    script.ends_with(".mjs"),
+                    "{script} is outside the *.mjs glob"
+                );
+                tauri_utils::resources::resource_relpath(
+                    &Path::new("..").join("hooks").join("builtin").join(script),
+                )
+            })
+            .collect();
+        let resource_dir = tempfile::tempdir().unwrap();
+        for target in &placed {
+            let dest = resource_dir.path().join(target);
+            std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            std::fs::write(dest, "").unwrap();
+        }
+        let found = select_builtin_dir(
+            builtin_dir_candidates(Some(resource_dir.path()))
+                .into_iter()
+                .filter(|dir| dir.starts_with(resource_dir.path()))
+                .collect(),
+        );
+        assert_eq!(
+            found,
+            Some(
+                resource_dir
+                    .path()
+                    .join("_up_")
+                    .join("hooks")
+                    .join("builtin")
+            ),
+            "bundled targets {placed:?}"
+        );
+    }
+
+    /// Platform overlays replace `bundle.resources` wholesale when they set it.
+    #[test]
+    fn platform_configs_do_not_replace_the_bundled_resources() {
+        for conf in [
+            include_str!("../../../src-tauri/tauri.macos.conf.json"),
+            include_str!("../../../src-tauri/tauri.windows.conf.json"),
+        ] {
+            let conf: Value = serde_json::from_str(conf).unwrap();
+            assert!(conf["bundle"]["resources"].is_null());
+        }
     }
 }

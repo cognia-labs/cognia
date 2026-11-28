@@ -6,6 +6,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use crate::sources::HookSource;
+
 /// Hook lifecycle events exposed by the pinned Claude Agent SDK. Execution
 /// ownership is SDK-native for the built-in rail and host-native for external
 /// adapters; the shared identity keeps settings round-trippable across both.
@@ -60,8 +62,24 @@ pub struct HookGroup {
     /// the group unconditionally — the settings UI says so explicitly.
     #[serde(default)]
     pub agents: Option<String>,
-    /// Handlers run sequentially; first blocking handler wins.
+    /// Tool-kind selector, orthogonal to `matcher`: same syntax, tested against
+    /// the event's `tool_kind` (`hooks/tool-kinds.json`), so one group covers
+    /// every agent's name for a shell or an edit (ADR-0040, D18). None = every
+    /// call. A cognia extension Claude Code ignores, like `agents`.
+    #[serde(default, rename = "toolKinds")]
+    pub tool_kinds: Option<String>,
+    /// Handlers run in parallel; their outcomes fold in config order.
     pub hooks: Vec<HookHandler>,
+    /// Where the group came from. The merge (`sources::merge_hook_layers`)
+    /// sets it on every group and replaces any value a file wrote, so a
+    /// settings file cannot declare itself managed; it decides the entries'
+    /// failure policy (`sources::policy_for_entry`, D04). Absent on a config a
+    /// caller built itself, which then runs with the user policy.
+    #[serde(default)]
+    pub source: Option<HookSource>,
+    /// The file or plugin the group came from, for diagnostics.
+    #[serde(default)]
+    pub origin: Option<String>,
 }
 
 /// A single handler entry inside a `HookGroup`. Webhook fields are unused
@@ -80,6 +98,10 @@ pub enum HookHandler {
         /// inject context. `is_async` because `async` is a Rust keyword.
         #[serde(rename = "async", default)]
         is_async: bool,
+        /// A user entry asking to fail closed; the merge keeps it only in
+        /// the user scope (D04).
+        #[serde(rename = "failClosed", default)]
+        fail_closed: bool,
     },
     /// HTTP POST with the event payload as JSON body. Phase 2.
     Webhook {
@@ -88,6 +110,8 @@ pub enum HookHandler {
         headers: std::collections::HashMap<String, String>,
         #[serde(default)]
         timeout: Option<u64>,
+        #[serde(rename = "failClosed", default)]
+        fail_closed: bool,
     },
     /// Claude Code's current settings name for an HTTP POST handler. The
     /// legacy Cognia `webhook` spelling remains accepted for compatibility.
@@ -97,6 +121,8 @@ pub enum HookHandler {
         headers: std::collections::HashMap<String, String>,
         #[serde(default)]
         timeout: Option<u64>,
+        #[serde(rename = "failClosed", default)]
+        fail_closed: bool,
     },
     /// Plugin handler (`{ type: "plugin", pluginId, hookId }`). Recognised so
     /// settings.json round-trips, but NOT executable on this rail: it needs the
@@ -108,28 +134,196 @@ pub enum HookHandler {
         plugin_id: String,
         #[serde(default)]
         hook_id: String,
+        #[serde(rename = "failClosed", default)]
+        fail_closed: bool,
     },
-    /// MCP-tool / prompt / agent handlers — recognised so settings.json
-    /// round-trips, but execution is unimplemented in Phase 1.
+    /// Model-backed handlers. Recognised so settings.json round-trips; they
+    /// need the sidecar's nested model call, so this runner reports that it
+    /// cannot run them — which a failing-closed entry turns into a block.
+    Prompt {
+        #[serde(rename = "failClosed", default)]
+        fail_closed: bool,
+    },
+    Agent {
+        #[serde(rename = "failClosed", default)]
+        fail_closed: bool,
+    },
+    McpTool {
+        #[serde(rename = "failClosed", default)]
+        fail_closed: bool,
+    },
+    /// The block a managed scope that could not be read stands for
+    /// (`sources::with_managed_failure`). Honoured only in a managed group;
+    /// the merge is the only thing that places one there.
+    #[serde(rename = "managed-failure")]
+    ManagedFailure {
+        #[serde(default)]
+        reason: String,
+    },
+    /// A handler kind this version does not know. It round-trips and has no
+    /// opinion, as on the TypeScript kernel.
     #[serde(other)]
     Unsupported,
 }
 
+impl HookHandler {
+    /// Whether the entry asked to fail closed (`failClosed: true`).
+    pub fn fail_closed(&self) -> bool {
+        match self {
+            HookHandler::Command { fail_closed, .. }
+            | HookHandler::Webhook { fail_closed, .. }
+            | HookHandler::Http { fail_closed, .. }
+            | HookHandler::Plugin { fail_closed, .. }
+            | HookHandler::Prompt { fail_closed }
+            | HookHandler::Agent { fail_closed }
+            | HookHandler::McpTool { fail_closed } => *fail_closed,
+            HookHandler::ManagedFailure { .. } | HookHandler::Unsupported => false,
+        }
+    }
+}
+
+/// How a handler failed to reach a decision. Each kind reads differently in the
+/// warning and, under a fail-closed policy, in the block reason (ADR-0040,
+/// 2026-11-24 amendment, D06). The texts are shared with the TypeScript kernel
+/// (`packages/hooks-kernel/src/failure.ts`) through
+/// `hooks/failure-contract-conformance.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookFailureKind {
+    Timeout,
+    NotStarted,
+    Exit,
+    Crash,
+    HttpStatus,
+    Network,
+    Invalid,
+    Unavailable,
+}
+
 /// Result of running a single handler.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookOutcome {
-    /// Handler exited 0 with no JSON output (or plain stdout). Allow.
+    /// Handler exited 0 with no JSON output. Allow.
     Allow,
-    /// Handler exited 0 with JSON output containing extra context.
+    /// Handler exited 0 with JSON (or plain) output carrying extra context.
     AllowWithContext { additional_context: String },
-    /// Handler exited 2 (or returned `permissionDecision: "deny"`). Block.
+    /// Handler exited 2 (or answered deny). Block.
     Block { reason: String },
-    /// Handler timed out. Soft-allow with a warning surfaced upward.
-    TimedOut { duration_ms: u64 },
-    /// Handler crashed for an internal reason (couldn't spawn, JSON parse, etc.).
-    /// Soft-allow on the principle that a broken hook should not lock the user
-    /// out of the tool entirely.
-    InternalError { reason: String },
+    /// Handler did not reach a decision; `warning` names how.
+    Failed {
+        kind: HookFailureKind,
+        warning: String,
+    },
+    /// A failure the entry's policy turned into a block. The warning stays.
+    FailedClosed { warning: String, reason: String },
+}
+
+fn with_detail(text: &str, detail: &str) -> String {
+    let detail = detail.trim();
+    if detail.is_empty() {
+        text.to_string()
+    } else {
+        format!("{text}: {detail}")
+    }
+}
+
+impl HookOutcome {
+    fn failed(kind: HookFailureKind, warning: String) -> Self {
+        HookOutcome::Failed { kind, warning }
+    }
+
+    pub fn timeout(timeout_ms: u64) -> Self {
+        Self::failed(
+            HookFailureKind::Timeout,
+            format!("hook did not finish within {timeout_ms} ms"),
+        )
+    }
+
+    pub fn not_started(detail: impl std::fmt::Display) -> Self {
+        Self::failed(
+            HookFailureKind::NotStarted,
+            with_detail("hook could not be started", &detail.to_string()),
+        )
+    }
+
+    pub fn exit(code: i32, detail: Option<&str>) -> Self {
+        Self::failed(
+            HookFailureKind::Exit,
+            with_detail(
+                &format!("hook exited with code {code}"),
+                detail.unwrap_or(""),
+            ),
+        )
+    }
+
+    pub fn crash(detail: impl std::fmt::Display) -> Self {
+        Self::failed(
+            HookFailureKind::Crash,
+            with_detail("hook crashed", &detail.to_string()),
+        )
+    }
+
+    pub fn http_status(status: u16) -> Self {
+        Self::failed(
+            HookFailureKind::HttpStatus,
+            format!("hook endpoint answered HTTP {status}"),
+        )
+    }
+
+    pub fn network(detail: impl std::fmt::Display) -> Self {
+        Self::failed(
+            HookFailureKind::Network,
+            with_detail("hook endpoint could not be reached", &detail.to_string()),
+        )
+    }
+
+    pub fn invalid(detail: impl std::fmt::Display) -> Self {
+        Self::failed(
+            HookFailureKind::Invalid,
+            with_detail("hook entry is invalid", &detail.to_string()),
+        )
+    }
+
+    pub fn unavailable(handler_type: &str) -> Self {
+        Self::failed(
+            HookFailureKind::Unavailable,
+            format!("hook type {handler_type} cannot run on this runner"),
+        )
+    }
+}
+
+/// Where an entry's failures count: `Managed` entries (and entries marked
+/// `fail_closed`) block whenever they fail to reach a decision; any other entry
+/// blocks only by exiting 2 or answering deny (D04, D06).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PolicyClass {
+    #[default]
+    User,
+    Managed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HookPolicy {
+    pub policy_class: PolicyClass,
+    pub fail_closed: bool,
+}
+
+pub const MANAGED_FAILURE_PREFIX: &str = "Managed hook failed closed";
+pub const FAIL_CLOSED_FAILURE_PREFIX: &str = "Hook failed closed";
+
+/// Turn a failed outcome into a block when the entry's policy says failures
+/// block. Every other outcome is returned unchanged.
+pub fn apply_failure_contract(policy: HookPolicy, outcome: HookOutcome) -> HookOutcome {
+    match outcome {
+        HookOutcome::Failed { warning, .. } if policy.policy_class == PolicyClass::Managed => {
+            let reason = format!("{MANAGED_FAILURE_PREFIX}: {warning}");
+            HookOutcome::FailedClosed { warning, reason }
+        }
+        HookOutcome::Failed { warning, .. } if policy.fail_closed => {
+            let reason = format!("{FAIL_CLOSED_FAILURE_PREFIX}: {warning}");
+            HookOutcome::FailedClosed { warning, reason }
+        }
+        other => other,
+    }
 }
 
 /// Aggregate decision from running all handlers in a group / for an event.
@@ -140,9 +334,13 @@ pub struct HookDecision {
     /// Concatenated `additionalContext` strings, in handler order, separated by
     /// `\n\n`.
     pub additional_context: Option<String>,
-    /// Diagnostic warnings (timeouts, crashes) — surfaced via the UI but not
-    /// treated as blocking.
+    /// Diagnostic warnings (failures that did not block, and the failures a
+    /// fail-closed policy turned into the block).
     pub warnings: Vec<String>,
+    /// One record per configured entry of the event, in config order (F09):
+    /// unmatched, skipped or ran, under the entry's stable id. Carries no
+    /// hook output.
+    pub audit: Vec<crate::audit::HookEntryAudit>,
 }
 
 impl HookDecision {
@@ -164,14 +362,28 @@ impl HookDecision {
                     self.block = Some(reason);
                 }
             }
-            HookOutcome::TimedOut { duration_ms } => {
-                self.warnings
-                    .push(format!("hook timed out after {duration_ms}ms (soft-allow)"));
-            }
-            HookOutcome::InternalError { reason } => {
-                self.warnings.push(format!("hook crashed: {reason}"));
+            HookOutcome::Failed { warning, .. } => self.warnings.push(warning),
+            HookOutcome::FailedClosed { warning, reason } => {
+                self.warnings.push(warning);
+                if self.block.is_none() {
+                    self.block = Some(reason);
+                }
             }
         }
+    }
+
+    /// Fold outcomes in config order. Folding stops at the first block, so a
+    /// handler after it can no longer add context to an action that will not
+    /// happen — the same rule as the TypeScript kernel's `foldOutcomes`.
+    pub fn fold(outcomes: impl IntoIterator<Item = HookOutcome>) -> Self {
+        let mut decision = HookDecision::default();
+        for outcome in outcomes {
+            if decision.is_blocked() {
+                break;
+            }
+            decision.merge(outcome);
+        }
+        decision
     }
 
     pub fn is_blocked(&self) -> bool {
@@ -211,7 +423,7 @@ pub struct HookEventPayload {
     pub hook_event_name: String,
     pub session_id: String,
     pub cwd: Option<String>,
-    /// `cwd` already survived the host's trust gate (`resolve_trusted_cwd`) —
+    /// `cwd` already survived the Host trust store (`trust::TrustStore`) —
     /// hook scripts that read repository-controlled files may act on it
     /// without re-checking. `false` means the caller never trust-filtered the
     /// path (or had none), so repo content under it stays inert.
@@ -289,5 +501,30 @@ mod tests {
 
         assert!(matches!(http, HookHandler::Http { .. }));
         assert!(matches!(webhook, HookHandler::Webhook { .. }));
+    }
+
+    #[test]
+    fn a_group_reads_the_source_the_merge_wrote_and_handlers_read_fail_closed() {
+        let group: HookGroup = serde_json::from_value(serde_json::json!({
+            "source": "managed",
+            "origin": "/etc/claude-code/managed-settings.json",
+            "hooks": [
+                { "type": "command", "command": "a", "failClosed": true },
+                { "type": "prompt", "prompt": "p" },
+                { "type": "managed-failure", "reason": "broken" },
+                { "type": "future-kind", "x": 1 }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(group.source, Some(HookSource::Managed));
+        assert!(group.hooks[0].fail_closed());
+        assert!(!group.hooks[1].fail_closed());
+        assert!(
+            matches!(&group.hooks[2], HookHandler::ManagedFailure { reason } if reason == "broken")
+        );
+        assert!(matches!(group.hooks[3], HookHandler::Unsupported));
+
+        let bare: HookGroup = serde_json::from_value(serde_json::json!({ "hooks": [] })).unwrap();
+        assert_eq!(bare.source, None);
     }
 }

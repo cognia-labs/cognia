@@ -34,14 +34,29 @@ cognia-core = { path = "../cognia-core" }
 cognia-net = { path = "../cognia-net" }
 tauri = { workspace = true, optional = true }
 reqwest.workspace = true
-tokio = { workspace = true, features = ["io-util", "process", "time"] }
+# `rt`: the trust commands read and write the file on the blocking pool.
+tokio = { workspace = true, features = ["io-util", "process", "rt", "time"] }
 regex.workspace = true
+# Hook matchers follow JavaScript regex semantics (lookaround, backreferences),
+# as the TypeScript kernel's `RegExp` does (`hooks/matcher-conformance.json`).
+fancy-regex.workspace = true
+# join_all over an event's handlers, which run in parallel.
+futures-util.workspace = true
 dirs.workspace = true
 log.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
+# `access(2)`: whether the current user can change a managed settings file,
+# which then gets user authority (`sources::writable_up_to`).
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
+tempfile.workspace = true
+# Tauri's own resource resolver, so the bundle test checks where `bundle.resources`
+# really places the hook scripts rather than restating the `_up_` rule.
+tauri-utils = { version = "2.10", features = ["resources"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]

@@ -1,8 +1,10 @@
 // Plugin-contributed command hooks (`manifest.commandHooks`, `command-hooks`
-// capability). Each enabled plugin's block is merged UNDER the user's own
-// hook groups and above the built-ins — the same settings.json `Event →
-// HookGroup[]` shape every runner already executes, so plugin handlers get
-// identical blocking / context / async semantics without a second runtime.
+// capability). Each enabled plugin's block is a hook scope of its own
+// (`source: "plugin"`), placed after every settings scope and before the
+// built-ins by the shared merge (`cognia_hooks::sources`) — the same
+// settings.json `Event → HookGroup[]` shape every runner already executes, so
+// plugin handlers get identical blocking / context / async semantics without a
+// second runtime, and the merge validates each entry on its own.
 //
 // Trust tier: these handlers run in the hook runtime (spawned commands,
 // webhooks), not inside the plugin sandbox — identical to user-configured
@@ -13,9 +15,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use cognia_hooks::builtin::{merge_builtin_under, quote};
+use cognia_hooks::builtin::{quote_for, HookShell};
 use cognia_hooks::host::HooksHost;
-use cognia_hooks::settings::ClaudeSettings;
+use cognia_hooks::sources::HookLayer;
 
 use crate::PluginRuntimeState;
 
@@ -59,49 +61,90 @@ fn replace_plugin_root_tokens(value: &Value, plugin_root: &str) -> Value {
     }
 }
 
-/// Bind `${*_PLUGIN_ROOT}` spellings inside one `hooks[].command` string to a
-/// shell-quoted install dir. Commands run through `sh -c` / `cmd /C`, and the
-/// raw splice splits on the spaces install roots routinely contain
-/// (`~/Library/Application Support/…`). A manifest that already wraps the
-/// token (`"${ROOT}/x"`) loses that quote pair first so the substituted root
-/// isn't double-quoted. Mirrors `bindPluginRootInCommand` in
-/// `cli/src/hooks/plugin-hooks.ts`.
-fn bind_command_root(command: &str, plugin_root: &str) -> String {
-    let quoted = quote(plugin_root);
-    let mut out = command.to_string();
-    for token in PLUGIN_ROOT_TOKENS {
-        for q in ['"', '\''] {
-            let open = format!("{q}{token}");
-            while let Some(start) = out.find(&open) {
-                let span_start = start + open.len();
-                let Some(rel_close) = out[span_start..].find(q) else {
-                    break;
-                };
-                let span = &out[span_start..span_start + rel_close];
-                // Only an unbroken path span counts as an enclosing pair — a
-                // quote wrapping whitespace belongs to the command itself.
-                if span
-                    .chars()
-                    .any(|c| c.is_whitespace() || c == '"' || c == '\'')
-                {
-                    break;
+/// Bind every plugin-root token in one `hooks[].command` string (ADR-0040,
+/// Q2; the cases are `hooks/plugin-root-binding.json`, which
+/// `bindPluginRootInShellCommand` in `lib/plugin/utils/plugin-root-tokens.ts`
+/// also reads). The text is scanned with `shell`'s own quoting rules and the
+/// root is written for the quote the author put around the token: quoted
+/// whole outside any quote, escaped for `'…'` or `"…"` inside one. So
+/// `"${ROOT}/scripts/my hook.sh"` stays one argument and a root with spaces,
+/// quotes or `$` never splits, expands or ends a quote. A token the shell
+/// takes literally (`\${…}` for `sh`, `^${…}` for `cmd`) is left as written.
+/// `cmd` quotes only with `"`; Windows paths hold no `"`, so the root goes in
+/// as is inside a quote.
+fn bind_command_root(command: &str, plugin_root: &str, shell: HookShell) -> String {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Quote {
+        None,
+        Single,
+        Double,
+    }
+    if plugin_root.is_empty() {
+        return command.to_string();
+    }
+    let none = quote_for(shell, plugin_root);
+    let single = plugin_root.replace('\'', "'\"'\"'");
+    let double = match shell {
+        HookShell::Posix => {
+            let mut escaped = String::with_capacity(plugin_root.len());
+            for c in plugin_root.chars() {
+                if matches!(c, '\\' | '"' | '$' | '`') {
+                    escaped.push('\\');
                 }
-                out.replace_range(
-                    span_start + rel_close..span_start + rel_close + q.len_utf8(),
-                    "",
-                );
-                out.replace_range(start..start + q.len_utf8(), "");
+                escaped.push(c);
             }
+            escaped
         }
-        out = out.replace(token, &quoted);
+        HookShell::Cmd => plugin_root.to_string(),
+    };
+    let posix = shell == HookShell::Posix;
+    let escape = if posix { '\\' } else { '^' };
+    let mut state = Quote::None;
+    let mut out = String::with_capacity(command.len() + plugin_root.len());
+    let mut rest = command;
+    while let Some(c) = rest.chars().next() {
+        if let Some(token) = PLUGIN_ROOT_TOKENS.iter().find(|t| rest.starts_with(**t)) {
+            out.push_str(match (state, posix) {
+                (Quote::None, _) => &none,
+                (Quote::Single, true) => &single,
+                (Quote::Double, true) => &double,
+                (_, false) => &double,
+            });
+            rest = &rest[token.len()..];
+            continue;
+        }
+        let mut taken = c.len_utf8();
+        match state {
+            Quote::Single => {
+                if c == '\'' {
+                    state = Quote::None;
+                }
+            }
+            _ if c == escape && (state == Quote::None || posix) => {
+                // An escape keeps the next character (and any token it
+                // starts) as is.
+                taken += rest[taken..].chars().next().map_or(0, char::len_utf8);
+            }
+            _ if c == '"' => {
+                state = if state == Quote::Double {
+                    Quote::None
+                } else {
+                    Quote::Double
+                };
+            }
+            Quote::None if c == '\'' && posix => state = Quote::Single,
+            _ => {}
+        }
+        out.push_str(&rest[..taken]);
+        rest = &rest[taken..];
     }
     out
 }
 
 /// Bind plugin-root tokens across one event's groups. `hooks[].command`
-/// strings get the shell-quoted root; every other field (matcher, env,
+/// strings get the root written for `shell`; every other field (matcher, env,
 /// webhook urls, …) keeps the raw expansion.
-fn bind_groups(groups: &[Value], plugin_root: &str) -> Vec<Value> {
+fn bind_groups(groups: &[Value], plugin_root: &str, shell: HookShell) -> Vec<Value> {
     groups
         .iter()
         .map(|group| {
@@ -112,11 +155,11 @@ fn bind_groups(groups: &[Value], plugin_root: &str) -> Vec<Value> {
                         continue;
                     }
                     if let Some(Value::String(command)) = handler.get_mut("command") {
-                        *command = bind_command_root(command, plugin_root);
+                        *command = bind_command_root(command, plugin_root, shell);
                     }
                 }
             }
-            // Commands are already bound (quoted); the raw pass handles every
+            // Commands are already bound for the shell; the raw pass handles every
             // remaining token-bearing field without re-quoting them.
             replace_plugin_root_tokens(&bound, plugin_root)
         })
@@ -175,29 +218,26 @@ pub(crate) fn installed_manifest(runtime: &PluginRuntimeState, plugin_id: &str) 
     Some(manifest)
 }
 
-/// Merge every enabled plugin's `commandHooks` block under the user's groups.
-/// Call BEFORE `builtin::apply_builtin_hooks` so the final order is
-/// user → plugin → builtin.
-pub fn apply_plugin_command_hooks(settings: &mut ClaudeSettings, runtime: &PluginRuntimeState) {
-    let Some(plugin_hooks) = collect_command_hooks(runtime) else {
-        return;
-    };
-    let merged = merge_builtin_under(settings.hooks.take(), plugin_hooks);
-    settings.hooks = Some(merged);
+/// Every enabled plugin's `commandHooks` block as its own hook scope, in
+/// `plugin_id` order.
+pub fn plugin_hook_layers(runtime: &PluginRuntimeState) -> Vec<HookLayer> {
+    collect_command_hooks(runtime)
+        .into_iter()
+        .map(|(plugin_id, hooks)| HookLayer::plugin(&plugin_id, hooks))
+        .collect()
 }
 
-/// Read and merge the `commandHooks` block of every ENABLED plugin whose
-/// manifest declares the `command-hooks` capability. Returns `None` when no
-/// plugin contributes — an absent contribution must not materialize an empty
-/// `hooks` key on the settings. Plugins are applied in `plugin_id` order so
-/// the merged group order is deterministic across processes.
+/// Read the `commandHooks` block of every ENABLED plugin whose manifest
+/// declares the `command-hooks` capability, one entry per contributing plugin.
+/// Plugins come in `plugin_id` order so the merged group order is
+/// deterministic across processes.
 ///
-/// The merged map is cached on `PluginRuntimeState` keyed on a signature of
+/// The result is cached on `PluginRuntimeState` keyed on a signature of
 /// the enabled ledger (plugin id + resolved manifest path + mtime + len), so
 /// a dispatch with an unchanged ledger does one `stat` per enabled plugin
 /// instead of a read + parse of every manifest. An enable/disable flip,
 /// install, or manifest rewrite changes the signature and forces a recollect.
-pub fn collect_command_hooks(runtime: &PluginRuntimeState) -> Option<Map<String, Value>> {
+pub fn collect_command_hooks(runtime: &PluginRuntimeState) -> Vec<(String, Map<String, Value>)> {
     // Snapshot under the lock, then do file IO outside it — reading a plugin
     // manifest off disk while holding the plugins lock would stall every
     // status flip behind a slow mount.
@@ -227,21 +267,23 @@ pub fn collect_command_hooks(runtime: &PluginRuntimeState) -> Option<Map<String,
         let cache = runtime.command_hooks_cache.read();
         if let Some(cached) = cache.as_ref() {
             if cached.signature == signature {
-                return cached.merged.clone();
+                return cached.plugins.clone();
             }
         }
     }
 
-    let merged = collect_from_manifests(&resolved);
+    let plugins = collect_from_manifests(&resolved);
     *runtime.command_hooks_cache.write() = Some(crate::CachedCommandHooks {
         signature,
-        merged: merged.clone(),
+        plugins: plugins.clone(),
     });
-    merged
+    plugins
 }
 
-fn collect_from_manifests(resolved: &[(String, PathBuf, PathBuf)]) -> Option<Map<String, Value>> {
-    let mut merged = Map::new();
+fn collect_from_manifests(
+    resolved: &[(String, PathBuf, PathBuf)],
+) -> Vec<(String, Map<String, Value>)> {
+    let mut plugins = Vec::new();
     for (plugin_id, install_path, manifest_path) in resolved {
         let manifest = match std::fs::read_to_string(manifest_path)
             .ok()
@@ -267,39 +309,41 @@ fn collect_from_manifests(resolved: &[(String, PathBuf, PathBuf)]) -> Option<Map
             continue;
         };
         let root = install_path.to_string_lossy().into_owned();
+        let mut bound = Map::new();
         for (event, groups) in hooks {
             let Value::Array(src) = groups else {
                 log::warn!("hooks: plugin {plugin_id} commandHooks[{event}] is not a group array");
                 continue;
             };
-            let bound_groups = bind_groups(src, &root);
-            let entry = merged
-                .entry(event.clone())
-                .or_insert_with(|| Value::Array(Vec::new()));
-            if let Value::Array(dst) = entry {
-                dst.extend(bound_groups);
-            }
+            bound.insert(
+                event.clone(),
+                Value::Array(bind_groups(src, &root, HookShell::host())),
+            );
+        }
+        if !bound.is_empty() {
+            plugins.push((plugin_id.clone(), bound));
         }
     }
-    if merged.is_empty() {
-        None
-    } else {
-        Some(merged)
-    }
+    plugins
 }
 
 /// The hooks host for a process that owns its plugin runtime outright — the
-/// headless `cognia-server`. It ships no resource dir, so built-in hooks
-/// resolve from the repository in a dev checkout.
-pub struct HeadlessHooksHost(pub std::sync::Arc<PluginRuntimeState>);
+/// headless `cognia-server`.
+pub struct HeadlessHooksHost {
+    pub plugin_runtime: std::sync::Arc<PluginRuntimeState>,
+    /// The brain layout directory the built-in hook scripts ship under
+    /// (`<dir>/hooks/builtin`), or `None` when the server runs no installed
+    /// brain; a debug build then resolves them from its checkout.
+    pub resource_dir: Option<PathBuf>,
+}
 
 impl HooksHost for HeadlessHooksHost {
     fn resource_dir(&self) -> Option<PathBuf> {
-        None
+        self.resource_dir.clone()
     }
 
-    fn apply_plugin_command_hooks(&self, settings: &mut ClaudeSettings) {
-        apply_plugin_command_hooks(settings, &self.0);
+    fn plugin_hook_layers(&self) -> Vec<HookLayer> {
+        plugin_hook_layers(&self.plugin_runtime)
     }
 }
 
@@ -311,6 +355,13 @@ mod tests {
 
     fn make_state(tmp: &TempDir) -> PluginRuntimeState {
         PluginRuntimeState::new(PathBuf::from(tmp.path()))
+    }
+
+    /// The one plugin's bound `commandHooks` block.
+    fn only(state: &PluginRuntimeState) -> Map<String, Value> {
+        let mut plugins = collect_command_hooks(state);
+        assert_eq!(plugins.len(), 1, "expected exactly one contributing plugin");
+        plugins.remove(0).1
     }
 
     fn install_plugin(state: &PluginRuntimeState, id: &str, manifest: Value, status: &str) {
@@ -401,14 +452,17 @@ mod tests {
             "enabled",
         );
 
-        let merged = collect_command_hooks(&state).unwrap();
+        let merged = only(&state);
         let groups = merged["PreToolUse"].as_array().unwrap();
         assert_eq!(groups.len(), 1);
         let command = groups[0]["hooks"][0]["command"].as_str().unwrap();
         let dir = tmp.path().join("guard");
         assert_eq!(
             command,
-            format!("node {}/hooks/guard.mjs", quote(&dir.to_string_lossy()))
+            format!(
+                "node {}/hooks/guard.mjs",
+                quote_for(HookShell::host(), &dir.to_string_lossy())
+            )
         );
         assert!(!command.contains("${CLAUDE_PLUGIN_ROOT}"));
         assert_eq!(groups[0]["hooks"][0]["async"], json!(true));
@@ -427,7 +481,7 @@ mod tests {
             "enabled",
             "plugin.json",
         );
-        let merged = collect_command_hooks(&state).unwrap();
+        let merged = only(&state);
         assert_eq!(merged["SessionStart"].as_array().unwrap().len(), 1);
     }
 
@@ -463,7 +517,7 @@ mod tests {
     }
 
     #[test]
-    fn command_root_is_shell_quoted_and_manifest_quote_pairs_unwrapped() {
+    fn command_root_is_written_for_the_quote_around_it() {
         let tmp = TempDir::new().unwrap();
         let state = make_state(&tmp);
         // A space in the install path exercises the quoting end to end.
@@ -481,16 +535,92 @@ mod tests {
             })),
             "enabled",
         );
-        let merged = collect_command_hooks(&state).unwrap();
-        let handlers = merged["SessionStart"][0]["hooks"].as_array().unwrap();
-        let quoted = quote(&dir.to_string_lossy());
-        for (handler, suffix) in handlers.iter().zip(["/a.mjs", "/b.mjs", "/c"]) {
-            // `ends_with` — the quoted root itself contains a space, so the
-            // command can't be word-split for the assertion.
-            let command = handler["command"].as_str().unwrap();
-            assert!(command.ends_with(&format!("{quoted}{suffix}")), "{command}");
-            assert!(!command.contains("\"\""));
+        let merged = only(&state);
+        let commands: Vec<&str> = merged["SessionStart"][0]["hooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["command"].as_str().unwrap())
+            .collect();
+        let dir = dir.to_string_lossy();
+        // `cmd` takes `'` literally, so a single-quoted token is unquoted text.
+        let single = if cfg!(windows) {
+            format!("echo '\"{dir}\"/c'")
+        } else {
+            format!("echo '{dir}/c'")
+        };
+        assert_eq!(
+            commands,
+            vec![
+                format!("node {}/a.mjs", quote_for(HookShell::host(), &dir)),
+                format!("node \"{dir}/b.mjs\""),
+                single,
+            ]
+        );
+    }
+
+    /// `hooks/plugin-root-binding.json`, which the CLI collector's suite
+    /// (`lib/plugin/utils/plugin-root-tokens.test.ts`) also reads (Q2).
+    const ROOT_BINDING: &str = include_str!("../../../hooks/plugin-root-binding.json");
+
+    #[test]
+    fn root_binding_conformance() {
+        let table: Value = serde_json::from_str(ROOT_BINDING).unwrap();
+        let posix_root = table["posixRoot"].as_str().unwrap();
+        let windows_root = table["windowsRoot"].as_str().unwrap();
+        for case in table["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let args = case["args"].as_str().unwrap();
+            assert_eq!(
+                bind_command_root(args, posix_root, HookShell::Posix),
+                case["posix"].as_str().unwrap(),
+                "{name}: the text sh runs"
+            );
+            assert_eq!(
+                bind_command_root(args, windows_root, HookShell::Cmd),
+                case["windows"].as_str().unwrap(),
+                "{name}: the text cmd runs"
+            );
+            #[cfg(unix)]
+            {
+                let bound = bind_command_root(
+                    &format!("printf '%s\\n' {args}"),
+                    posix_root,
+                    HookShell::Posix,
+                );
+                let out = std::process::Command::new("sh")
+                    .arg("-c")
+                    .arg(&bound)
+                    .output()
+                    .unwrap();
+                assert!(
+                    out.status.success(),
+                    "{name}: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                let printed = String::from_utf8(out.stdout).unwrap();
+                let mut expected: Vec<String> = case["argv"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|arg| arg.as_str().unwrap().replace("{root}", posix_root))
+                    .collect();
+                expected.push(String::new());
+                assert_eq!(
+                    printed.split('\n').collect::<Vec<_>>(),
+                    expected,
+                    "{name}: the arguments sh produces"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn an_empty_root_leaves_the_command_alone() {
+        assert_eq!(
+            bind_command_root("node ${CLAUDE_PLUGIN_ROOT}/x", "", HookShell::Posix),
+            "node ${CLAUDE_PLUGIN_ROOT}/x"
+        );
     }
 
     #[test]
@@ -518,37 +648,59 @@ mod tests {
             }),
             "enabled",
         );
-        assert!(collect_command_hooks(&state).is_none());
+        assert!(collect_command_hooks(&state).is_empty());
     }
 
     #[test]
-    fn apply_merges_under_user_groups_and_leaves_builtin_room() {
+    fn each_plugin_is_its_own_scope_after_the_user_groups() {
         let tmp = TempDir::new().unwrap();
         let state = make_state(&tmp);
-        install_plugin(
-            &state,
-            "plug",
-            hook_manifest(json!({
-                "SessionStart": [{ "hooks": [{ "type": "command", "command": "echo plugin" }] }]
-            })),
-            "enabled",
+        for id in ["b-plug", "a-plug"] {
+            install_plugin(
+                &state,
+                id,
+                hook_manifest(json!({
+                    "SessionStart": [{ "hooks": [{ "type": "command", "command": format!("echo {id}") }] }]
+                })),
+                "enabled",
+            );
+        }
+        let layers = plugin_hook_layers(&state);
+        assert_eq!(
+            layers.iter().map(|l| l.origin.as_str()).collect::<Vec<_>>(),
+            ["a-plug", "b-plug"]
         );
 
-        let mut settings = ClaudeSettings {
-            hooks: Some(json!({
+        let user = HookLayer {
+            source: cognia_hooks::HookSource::User,
+            origin: "user.json".into(),
+            settings: Some(json!({ "hooks": {
                 "SessionStart": [{ "hooks": [{ "type": "command", "command": "echo user" }] }]
-            })),
-            ..Default::default()
+            } })),
+            failure: None,
+            writable_by_current_user: false,
         };
-        apply_plugin_command_hooks(&mut settings, &state);
-
-        let groups = settings.hooks.unwrap()["SessionStart"]
-            .as_array()
-            .unwrap()
-            .clone();
-        assert_eq!(groups.len(), 2);
-        assert_eq!(groups[0]["hooks"][0]["command"], json!("echo user"));
-        assert_eq!(groups[1]["hooks"][0]["command"], json!("echo plugin"));
+        let mut all = layers;
+        all.insert(0, user);
+        let merged = cognia_hooks::sources::merge_hook_layers(&all, &[]);
+        let groups = merged.hooks["SessionStart"].as_array().unwrap();
+        let seen: Vec<(&str, &str)> = groups
+            .iter()
+            .map(|g| {
+                (
+                    g["source"].as_str().unwrap(),
+                    g["hooks"][0]["command"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("user", "echo user"),
+                ("plugin", "echo a-plug"),
+                ("plugin", "echo b-plug")
+            ]
+        );
     }
 
     #[test]
@@ -564,7 +716,7 @@ mod tests {
             })),
             "enabled",
         );
-        let merged = collect_command_hooks(&state).unwrap();
+        let merged = only(&state);
         assert!(merged.get("PreToolUse").is_none());
         assert_eq!(merged["SessionStart"].as_array().unwrap().len(), 1);
     }
@@ -581,7 +733,7 @@ mod tests {
             })),
             "enabled",
         );
-        let first = collect_command_hooks(&state).unwrap();
+        let first = only(&state);
         assert_eq!(
             first["SessionStart"][0]["hooks"][0]["command"],
             json!("echo a")
@@ -596,12 +748,12 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let manifest = state.plugin_dir("guard").join("manifest.json");
             std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o000)).unwrap();
-            assert!(collect_command_hooks(&state).is_some());
+            assert!(!collect_command_hooks(&state).is_empty());
             std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
         #[cfg(not(unix))]
         assert_eq!(
-            collect_command_hooks(&state).unwrap()["SessionStart"][0]["hooks"][0]["command"],
+            only(&state)["SessionStart"][0]["hooks"][0]["command"],
             json!("echo a")
         );
 
@@ -615,7 +767,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let second = collect_command_hooks(&state).unwrap();
+        let second = only(&state);
         assert_eq!(
             second["SessionStart"][0]["hooks"][0]["command"],
             json!("echo bb")
@@ -624,6 +776,6 @@ mod tests {
         // A status flip changes the enabled ledger → the plugin drops out.
         crate::lifecycle::plugin_set_status_for_state(&state, "guard".into(), "disabled".into())
             .unwrap();
-        assert!(collect_command_hooks(&state).is_none());
+        assert!(collect_command_hooks(&state).is_empty());
     }
 }

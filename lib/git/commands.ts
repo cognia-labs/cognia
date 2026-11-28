@@ -509,21 +509,13 @@ export async function gitWorktreeAdd(
   hookContext?: WorktreeHookContext
 ): Promise<void> {
   if (!hasGitBridge()) return
-  await transport.call("git_worktree_add", { repoPath, path, branch, baseRef: baseRef ?? null })
-  await fireWorktreeHook(
-    "WorktreeCreate",
+  await transport.call("git_worktree_add", {
     repoPath,
-    {
-      worktree_path: path,
-      workspace_root: repoPath,
-      branch,
-      base_ref: baseRef ?? null,
-      source: hookContext?.source ?? "git-command",
-      ...(hookContext?.ownerType ? { owner_type: hookContext.ownerType } : {}),
-      ...(hookContext?.ownerRef ? { owner_ref: hookContext.ownerRef } : {}),
-    },
-    hookContext
-  )
+    path,
+    branch,
+    baseRef: baseRef ?? null,
+    ...(hookContext ? { hookContext } : {}),
+  })
 }
 
 /** `git worktree remove [--force] <path>`, optionally deleting the branch. */
@@ -540,22 +532,8 @@ export async function gitWorktreeRemove(
     path,
     force,
     deleteBranch: deleteBranch ?? null,
+    ...(hookContext ? { hookContext } : {}),
   })
-  await fireWorktreeHook(
-    "WorktreeRemove",
-    repoPath,
-    {
-      worktree_path: path,
-      workspace_root: repoPath,
-      branch: deleteBranch ?? null,
-      force,
-      reason: hookContext?.reason ?? "remove",
-      source: hookContext?.source ?? "git-command",
-      ...(hookContext?.ownerType ? { owner_type: hookContext.ownerType } : {}),
-      ...(hookContext?.ownerRef ? { owner_ref: hookContext.ownerRef } : {}),
-    },
-    hookContext
-  )
 }
 
 /**
@@ -563,6 +541,13 @@ export async function gitWorktreeRemove(
  * `WorktreeRemove` hook payload. Optional: the source-control panel passes
  * its user-driven ownership metadata. Managed callers go through the Registry
  * lifecycle sink instead of this manual Git seam.
+ *
+ * The Host that runs the git operation reports both events
+ * (`git_worktree_add` / `git_worktree_remove` in
+ * `crates/cognia-task-workspace-host/src/host_surface.rs`, ADR-0040 F33), so
+ * an operation a paired client asks for reports from the Host it ran on, with
+ * the registry's payload: `worktree_path`, `workspace_root`, `branch`, `base`,
+ * `owner_type`, `owner_ref`, `source`, and `force` and `reason` on removal.
  */
 export interface WorktreeHookContext {
   sessionId?: string
@@ -572,38 +557,6 @@ export interface WorktreeHookContext {
   ownerRef?: string
   /** Removal reason (`cleanup`, `prune`, `user`) — `WorktreeRemove` only. */
   reason?: string
-}
-
-/**
- * The TS producer for the two worktree hook events (ADR-0111 decision 9).
- * The managed Registry fires them from Rust; manual source-control operations
- * funnel through `gitWorktreeAdd` / `gitWorktreeRemove` above.
- * Payload field names match the Rust producer (`worktree_hook_fields`).
- * Observational: never throws, never blocks the git operation that succeeded.
- */
-async function fireWorktreeHook(
-  event: "WorktreeCreate" | "WorktreeRemove",
-  cwd: string,
-  payload: Record<string, unknown>,
-  hookContext?: WorktreeHookContext
-): Promise<void> {
-  if (!isTauri()) return
-  try {
-    const { fireAgentHook } = await import("@/lib/ai/agent/external/agent-hooks")
-    await fireAgentHook(
-      event,
-      {
-        agentId: hookContext?.source ?? "git-command",
-        // Worktree lifecycle is host bookkeeping, not an agent turn.
-        agentKind: "system",
-        sessionId: hookContext?.sessionId ?? "",
-        cwd,
-      },
-      { payload }
-    )
-  } catch {
-    // Observational hook; a failure to reach the runner is not a git failure.
-  }
 }
 
 /** `git worktree list --porcelain`, parsed. Empty on web (no git backend). */

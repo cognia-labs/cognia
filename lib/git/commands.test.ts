@@ -7,6 +7,7 @@ const hasWebCompanionTargetMock = jest.fn()
 const callMock = jest.fn()
 const subscribeMock = jest.fn()
 
+// The worktree hooks run on the Host (F33): the renderer never fires them.
 const fireAgentHookMock = jest.fn(async () => null)
 jest.mock("@/lib/ai/agent/external/agent-hooks", () => ({
   fireAgentHook: (...args: unknown[]) => fireAgentHookMock(...(args as [])),
@@ -464,75 +465,45 @@ describe("when in Tauri", () => {
     })
   })
 
-  it("fires WorktreeCreate / WorktreeRemove hooks after the git op with the documented payload", async () => {
+  it("hands the hook context to the Host, which reports the operation (F33)", async () => {
     fireAgentHookMock.mockClear()
     await gitWorktreeAdd("/r", "/wt", "agent/b", "HEAD", {
       source: "worktree-panel",
       sessionId: "s1",
       ownerType: "user",
     })
-    expect(fireAgentHookMock).toHaveBeenCalledWith(
-      "WorktreeCreate",
-      {
-        agentId: "worktree-panel",
-        agentKind: "system",
-        sessionId: "s1",
-        cwd: "/r",
-      },
-      {
-        payload: {
-          worktree_path: "/wt",
-          workspace_root: "/r",
-          branch: "agent/b",
-          base_ref: "HEAD",
-          source: "worktree-panel",
-          owner_type: "user",
-        },
-      }
-    )
-    await gitWorktreeRemove("/r", "/wt", true, "agent/b", { reason: "cleanup" })
-    expect(fireAgentHookMock).toHaveBeenLastCalledWith(
-      "WorktreeRemove",
-      { agentId: "git-command", agentKind: "system", sessionId: "", cwd: "/r" },
-      {
-        payload: {
-          worktree_path: "/wt",
-          workspace_root: "/r",
-          branch: "agent/b",
-          force: true,
-          reason: "cleanup",
-          source: "git-command",
-        },
-      }
-    )
-    // Defaults without a context.
-    await gitWorktreeAdd("/r", "/wt2", "x")
-    expect(fireAgentHookMock).toHaveBeenLastCalledWith(
-      "WorktreeCreate",
-      { agentId: "git-command", agentKind: "system", sessionId: "", cwd: "/r" },
-      { payload: expect.objectContaining({ base_ref: null, source: "git-command" }) }
-    )
-    // Removal without a deleted branch reports null and the default reason.
-    await gitWorktreeRemove("/r", "/wt2", false)
-    expect(fireAgentHookMock).toHaveBeenLastCalledWith("WorktreeRemove", expect.anything(), {
-      payload: expect.objectContaining({ branch: null, force: false, reason: "remove" }),
+    expect(callMock).toHaveBeenLastCalledWith("git_worktree_add", {
+      repoPath: "/r",
+      path: "/wt",
+      branch: "agent/b",
+      baseRef: "HEAD",
+      hookContext: { source: "worktree-panel", sessionId: "s1", ownerType: "user" },
     })
-  })
-
-  it("does not fire worktree hooks off-desktop or when the git op failed", async () => {
-    fireAgentHookMock.mockClear()
+    await gitWorktreeRemove("/r", "/wt", true, "agent/b", { reason: "cleanup" })
+    expect(callMock).toHaveBeenLastCalledWith("git_worktree_remove", {
+      repoPath: "/r",
+      path: "/wt",
+      force: true,
+      deleteBranch: "agent/b",
+      hookContext: { reason: "cleanup" },
+    })
+    // A paired client's operation carries the same context to its Host.
     isTauriMock.mockReturnValue(false)
     hasWebCompanionTargetMock.mockReturnValue(true)
-    await gitWorktreeAdd(gitTargetFromRemote("w1"), "wt", "b")
+    try {
+      await gitWorktreeAdd(gitTargetFromRemote("w1"), "wt", "b", undefined, {
+        source: "worktree-panel",
+      })
+      expect(callMock).toHaveBeenLastCalledWith(
+        "git_worktree_add",
+        expect.objectContaining({ hookContext: { source: "worktree-panel" } })
+      )
+    } finally {
+      isTauriMock.mockReturnValue(true)
+      hasWebCompanionTargetMock.mockReturnValue(false)
+    }
+    // The renderer fires neither event itself, so nothing reports twice.
     expect(fireAgentHookMock).not.toHaveBeenCalled()
-    isTauriMock.mockReturnValue(true)
-    hasWebCompanionTargetMock.mockReturnValue(false)
-    callMock.mockRejectedValueOnce(new Error("git exploded"))
-    await expect(gitWorktreeAdd("/r", "/wt", "b")).rejects.toThrow("git exploded")
-    expect(fireAgentHookMock).not.toHaveBeenCalled()
-    // A hook runner failure never surfaces to the git caller.
-    fireAgentHookMock.mockRejectedValueOnce(new Error("runner down"))
-    await expect(gitWorktreeAdd("/r", "/wt", "b")).resolves.toBeUndefined()
   })
 
   it("worktree ops pass null defaults", async () => {

@@ -6,16 +6,20 @@
 // is a pure stdio pass-through — so TS calls `run_agent_hook` to reach the SAME
 // settings.json hook runtime instead of duplicating it.
 //
-// `set_trusted_workspaces` seeds the Rust-side trust gate from the frontend's
-// Dexie ledger so project/local-scope hooks only load for trusted directories.
+// The `workspace_trust_*` commands read and change the Host trust file
+// (`trust::TrustStore`, ADR-0040 2026-11-24 amendment, D07–D09, D23). The
+// desktop renderer calls them as Tauri commands; a paired owner device reaches
+// the same functions on the host-admin plane (`cognia-companion-rpc`
+// `rpc/host_admin.rs`), so trust is granted, revoked and switched in one place.
 
 use serde::Serialize;
 use serde_json::Value;
 
-use super::trust;
+use super::audit::HookEntryAudit;
+use super::trust::{self, TrustError, TrustListing, TrustRevocation, TrustStatus, TrustStore};
 use super::{
-    hook_event_name, load_effective_settings, run_session_scoped, run_tool_scoped,
-    HookAgentIdentity, HookDecision, HookEvent,
+    hook_event_name, load_effective_settings, managed_events_for, run_session_scoped,
+    run_tool_scoped, HookAgentIdentity, HookDecision, HookEvent,
 };
 
 /// Wire shape returned to TS. `block` set ⇒ the caller should treat the action
@@ -27,6 +31,9 @@ pub struct HookDecisionDto {
     pub block: Option<String>,
     pub additional_context: Option<String>,
     pub warnings: Vec<String>,
+    /// Each configured entry's record for this fire (F09); the caller refines
+    /// each effect against the entry point it ran on (`refineEntryEffect`).
+    pub audit: Vec<HookEntryAudit>,
 }
 
 impl From<HookDecision> for HookDecisionDto {
@@ -35,6 +42,7 @@ impl From<HookDecision> for HookDecisionDto {
             block: d.block,
             additional_context: d.additional_context,
             warnings: d.warnings,
+            audit: d.audit,
         }
     }
 }
@@ -42,6 +50,27 @@ impl From<HookDecision> for HookDecisionDto {
 /// Parse the PascalCase event name from TS into a `HookEvent`.
 fn parse_event(event: &str) -> Option<HookEvent> {
     serde_json::from_value::<HookEvent>(Value::String(event.to_string())).ok()
+}
+
+/// The hook events at which a managed settings group applies to an agent
+/// (ADR-0040, 2026-11-24 amendment, D12, D24). The renderer asks before it
+/// starts an external agent: a guard the agent's protocol cannot enforce
+/// refuses the session, and one it can enforce only by asking makes the
+/// adapter ask. `agent_kind` / `agent_ref` are what a group's `agents`
+/// selector is tested against.
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn managed_hook_events(
+    cwd: Option<String>,
+    agent_kind: Option<String>,
+    agent_ref: Option<String>,
+) -> Result<Vec<String>, String> {
+    let resolved_cwd = trust::resolve_trusted_cwd(cwd.as_deref());
+    let settings = load_effective_settings(resolved_cwd.as_deref());
+    let identity = HookAgentIdentity {
+        kind: agent_kind,
+        agent_ref,
+    };
+    Ok(managed_events_for(&settings.merged, &identity))
 }
 
 /// Run a settings.json hook for an external-agent lifecycle event.
@@ -107,17 +136,72 @@ pub async fn run_agent_hook(
         }
     };
 
+    // The log keeps each warning's fixed phrase only, never the hook output a
+    // warning names after it (F24); the caller shows the warning itself.
     for w in &decision.warnings {
-        log::warn!("run_agent_hook[{}]: {w}", hook_event_name(hook_event));
+        let phrase = w.split_once(": ").map_or(w.as_str(), |(phrase, _)| phrase);
+        log::warn!("run_agent_hook[{}]: {phrase}", hook_event_name(hook_event));
     }
     Ok(decision.into())
 }
 
-/// Replace the Rust-side trusted-workspace set with the frontend's ledger.
-/// Called on startup and whenever the user grants/revokes workspace trust.
+/// Run one operation on the Host trust store off the async workers: each one
+/// stats or rewrites a file.
+async fn on_host_store<T: Send + 'static>(
+    op: impl FnOnce(TrustStore) -> Result<T, TrustError> + Send + 'static,
+) -> Result<T, String> {
+    let store = TrustStore::host_or_err().map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || op(store))
+        .await
+        .map_err(|e| format!("workspace trust task failed: {e}"))?
+        .map_err(|e| e.to_string())
+}
+
+fn require_path(path: &str) -> Result<(), String> {
+    if path.trim().is_empty() {
+        Err("a folder path is required".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether project content may run in `path`, and which entry decides it.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn set_trusted_workspaces(paths: Vec<String>) {
-    trust::set_trusted_paths(paths);
+pub async fn workspace_trust_status(path: String) -> Result<TrustStatus, String> {
+    require_path(&path)?;
+    on_host_store(move |store| Ok(store.status(&path))).await
+}
+
+/// The whole trust file: where it lives, the switch, every trusted folder.
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn workspace_trust_get() -> Result<TrustListing, String> {
+    on_host_store(|store| Ok(store.listing())).await
+}
+
+/// Trust `path` (its repository root when it is inside one).
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn workspace_trust_grant(path: String) -> Result<TrustStatus, String> {
+    require_path(&path)?;
+    on_host_store(move |store| store.grant(&path)).await
+}
+
+/// Withdraw trust from `path`: every entry that covers it goes. A running turn
+/// sees it at its next tool call.
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn workspace_trust_revoke(path: String) -> Result<TrustRevocation, String> {
+    require_path(&path)?;
+    on_host_store(move |store| store.revoke_with_status(&path)).await
+}
+
+/// Turn workspace trust enforcement on or off for every runner on this Host
+/// (D23). Off lets project content run everywhere without trusting anything.
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn workspace_trust_set_enforce(enforce: bool) -> Result<TrustListing, String> {
+    on_host_store(move |store| {
+        store.set_enforce(enforce)?;
+        Ok(store.listing())
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -145,15 +229,36 @@ mod tests {
 
     #[test]
     fn dto_maps_all_fields() {
+        let record = HookEntryAudit::unmatched(
+            crate::audit::HookEntryRef {
+                entry_id: "hk_1".into(),
+                event: "Stop".into(),
+                ..Default::default()
+            },
+            crate::audit::HookUnmatchedBy::Agents,
+        );
         let decision = HookDecision {
             block: Some("denied".into()),
             additional_context: Some("ctx".into()),
             warnings: vec!["w1".into()],
+            audit: vec![record.clone()],
         };
         let dto: HookDecisionDto = decision.into();
         assert_eq!(dto.block.as_deref(), Some("denied"));
         assert_eq!(dto.additional_context.as_deref(), Some("ctx"));
         assert_eq!(dto.warnings, vec!["w1".to_string()]);
+        assert_eq!(dto.audit, vec![record]);
+    }
+
+    #[tokio::test]
+    async fn trust_commands_refuse_an_empty_path_before_touching_the_file() {
+        for result in [
+            workspace_trust_status("  ".into()).await.map(|_| ()),
+            workspace_trust_grant(String::new()).await.map(|_| ()),
+            workspace_trust_revoke(" ".into()).await.map(|_| ()),
+        ] {
+            assert_eq!(result.unwrap_err(), "a folder path is required");
+        }
     }
 
     #[test]
@@ -162,9 +267,11 @@ mod tests {
             block: None,
             additional_context: Some("hi".into()),
             warnings: vec![],
+            audit: vec![],
         };
         let json = serde_json::to_string(&dto).unwrap();
         assert!(json.contains("additionalContext"));
         assert!(!json.contains("additional_context"));
+        assert!(json.contains(r#""audit":[]"#));
     }
 }

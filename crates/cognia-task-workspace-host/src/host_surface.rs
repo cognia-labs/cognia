@@ -307,32 +307,117 @@ impl WorktreeLifecycleSink for HookWorktreeLifecycleSink {
             WorktreeLifecycleKind::Created => cognia_hooks::HookEvent::WorktreeCreate,
             WorktreeLifecycleKind::Removed => cognia_hooks::HookEvent::WorktreeRemove,
         };
-        let session_id = event.session_id.clone().unwrap_or_default();
-        let cwd = event.workspace_root.clone();
-        let fields = worktree_hook_fields(&event);
-        cognia_core::rt::spawn(async move {
-            let settings = cognia_hooks::load_effective_settings(Some(&cwd));
-            let cwd_trusted = cognia_hooks::trust::is_trusted(&cwd);
-            let decision = cognia_hooks::run_session_scoped(
-                &settings,
-                hook_event,
-                &session_id,
-                Some(&cwd),
-                cwd_trusted,
-                // Worktree lifecycle is host bookkeeping, not an agent turn —
-                // same classification the TS producer uses in lib/git/commands.ts.
-                cognia_hooks::HookAgentIdentity {
-                    kind: Some("system".to_string()),
-                    agent_ref: None,
-                },
-                fields,
-            )
-            .await;
-            for warning in decision.warnings {
-                log::warn!("worktree lifecycle hook: {warning}");
-            }
-        });
+        spawn_worktree_hook(
+            hook_event,
+            event.session_id.clone().unwrap_or_default(),
+            event.workspace_root.clone(),
+            worktree_hook_fields(&event),
+        );
     }
+}
+
+/// Run one `WorktreeCreate` / `WorktreeRemove` hook on the Host, off the
+/// caller's path: neither the registry nor a git command waits on user hook
+/// scripts, and a failing hook never fails the operation.
+fn spawn_worktree_hook(
+    hook_event: cognia_hooks::HookEvent,
+    session_id: String,
+    cwd: String,
+    fields: serde_json::Value,
+) {
+    cognia_core::rt::spawn(async move {
+        let settings = cognia_hooks::load_effective_settings(Some(&cwd));
+        let cwd_trusted = cognia_hooks::trust::resolve_trusted_cwd(Some(&cwd)).is_some();
+        let decision = cognia_hooks::run_session_scoped(
+            &settings,
+            hook_event,
+            &session_id,
+            Some(&cwd),
+            cwd_trusted,
+            // Worktree lifecycle is host bookkeeping, not an agent turn.
+            cognia_hooks::HookAgentIdentity {
+                kind: Some("system".to_string()),
+                agent_ref: None,
+            },
+            fields,
+        )
+        .await;
+        for warning in decision.warnings {
+            log::warn!("worktree lifecycle hook: {warning}");
+        }
+    });
+}
+
+/// Who asked for a manual worktree operation, named in its hook payload
+/// (F33). The source-control panel and a paired client through the Host RPC
+/// pass it; every field is optional.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualWorktreeHookContext {
+    pub session_id: Option<String>,
+    /// `worktree-panel` or another manual caller; `git-command` when unnamed.
+    pub source: Option<String>,
+    pub owner_type: Option<String>,
+    pub owner_ref: Option<String>,
+    /// Why a worktree is removed (`cleanup`, `prune`, `user`); `remove` when
+    /// unnamed. Not part of a creation.
+    pub reason: Option<String>,
+}
+
+/// The manual worktree operation a hook payload describes.
+pub enum ManualWorktreeChange<'a> {
+    Added {
+        branch: &'a str,
+        base_ref: Option<&'a str>,
+    },
+    Removed {
+        deleted_branch: Option<&'a str>,
+        force: bool,
+    },
+}
+
+/// Wire payload of a manual operation's hook, with the registry's field names
+/// and shapes ([`worktree_hook_fields`]): `base` is a `WorkspaceBaseSpec`, a
+/// named ref or the local head a bare `git worktree add -b` starts from.
+pub fn manual_worktree_hook_fields(
+    repo_path: &str,
+    path: &str,
+    change: &ManualWorktreeChange<'_>,
+    context: &ManualWorktreeHookContext,
+) -> serde_json::Value {
+    let mut fields = serde_json::json!({
+        "worktree_path": path,
+        "workspace_root": repo_path,
+        "workspace_id": null,
+        "owner_type": context.owner_type,
+        "owner_ref": context.owner_ref,
+        "source": context.source.as_deref().unwrap_or("git-command"),
+    });
+    let extra = match change {
+        ManualWorktreeChange::Added { branch, base_ref } => serde_json::json!({
+            "branch": branch,
+            "base": match base_ref {
+                Some(git_ref) => cognia_task_workspace::WorkspaceBaseSpec::GitRef {
+                    git_ref: (*git_ref).to_string(),
+                },
+                None => cognia_task_workspace::WorkspaceBaseSpec::LocalHead,
+            },
+            "reason": null,
+        }),
+        ManualWorktreeChange::Removed {
+            deleted_branch,
+            force,
+        } => serde_json::json!({
+            "branch": deleted_branch,
+            "base": null,
+            "force": force,
+            "reason": context.reason.as_deref().unwrap_or("remove"),
+        }),
+    };
+    if let (Some(fields), serde_json::Value::Object(extra)) = (fields.as_object_mut(), extra) {
+        fields.extend(extra);
+    }
+    fields
 }
 
 pub fn service() -> Result<Arc<TaskWorkspaceService>, String> {
@@ -1744,15 +1829,50 @@ pub async fn task_workspace_managed_delete(workspace_id: String) -> Result<(), S
     blocking(move |service| service.delete_managed_workspace(&workspace_id)).await
 }
 
+/// `git worktree add -b` for a manual caller, followed by its
+/// `WorktreeCreate` hook. The desktop's command and the Host RPC a paired
+/// client reaches both run this, so the Host that made the worktree reports
+/// it whichever client asked (F33).
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_worktree_add(
+    repo_path: String,
+    path: String,
+    branch: String,
+    base_ref: Option<String>,
+    hook_context: Option<ManualWorktreeHookContext>,
+) -> Result<(), cognia_git::error::GitError> {
+    cognia_git::worktree::add(&repo_path, &path, &branch, base_ref.as_deref()).await?;
+    let context = hook_context.unwrap_or_default();
+    let fields = manual_worktree_hook_fields(
+        &repo_path,
+        &path,
+        &ManualWorktreeChange::Added {
+            branch: &branch,
+            base_ref: base_ref.as_deref(),
+        },
+        &context,
+    );
+    spawn_worktree_hook(
+        cognia_hooks::HookEvent::WorktreeCreate,
+        context.session_id.unwrap_or_default(),
+        repo_path,
+        fields,
+    );
+    Ok(())
+}
+
 /// Host-side protected form of the generic Source Control worktree removal.
 /// Registry-owned and newly discovered external worktrees must flow through
-/// Archive/Delete or explicit Adopt instead of this manual command.
+/// Archive/Delete or explicit Adopt instead of this manual command. A removal
+/// reports `WorktreeRemove` from the Host, as [`git_worktree_add`] reports
+/// its creation.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn git_worktree_remove(
     repo_path: String,
     path: String,
     force: bool,
     delete_branch: Option<String>,
+    hook_context: Option<ManualWorktreeHookContext>,
 ) -> Result<(), String> {
     let guard_repo_path = repo_path.clone();
     let guard_path = path.clone();
@@ -1765,7 +1885,24 @@ pub async fn git_worktree_remove(
     .await?;
     cognia_git::worktree::remove(&repo_path, &path, force, delete_branch.as_deref())
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    let context = hook_context.unwrap_or_default();
+    let fields = manual_worktree_hook_fields(
+        &repo_path,
+        &path,
+        &ManualWorktreeChange::Removed {
+            deleted_branch: delete_branch.as_deref(),
+            force,
+        },
+        &context,
+    );
+    spawn_worktree_hook(
+        cognia_hooks::HookEvent::WorktreeRemove,
+        context.session_id.unwrap_or_default(),
+        repo_path,
+        fields,
+    );
+    Ok(())
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -3115,6 +3252,100 @@ mod tests {
     }
 
     #[test]
+    fn manual_worktree_hook_fields_take_the_registry_shape() {
+        let context = ManualWorktreeHookContext {
+            session_id: Some("s1".into()),
+            source: Some("worktree-panel".into()),
+            owner_type: Some("user".into()),
+            owner_ref: None,
+            reason: None,
+        };
+        let added = manual_worktree_hook_fields(
+            "/r",
+            "/wt",
+            &ManualWorktreeChange::Added {
+                branch: "agent/b",
+                base_ref: Some("HEAD"),
+            },
+            &context,
+        );
+        assert_eq!(
+            added,
+            serde_json::json!({
+                "worktree_path": "/wt",
+                "workspace_root": "/r",
+                "workspace_id": null,
+                "owner_type": "user",
+                "owner_ref": null,
+                "source": "worktree-panel",
+                "branch": "agent/b",
+                "base": { "kind": "gitRef", "gitRef": "HEAD" },
+                "reason": null,
+            })
+        );
+        // The registry's own payload carries the same keys.
+        let registry = worktree_hook_fields(&WorktreeLifecycleEvent {
+            kind: WorktreeLifecycleKind::Created,
+            workspace_id: "ws-1".into(),
+            workspace_root: "/r".into(),
+            worktree_path: "/wt".into(),
+            owner_type: cognia_task_workspace::WorkspaceOwnerType::User,
+            owner_ref: None,
+            session_id: None,
+            base: cognia_task_workspace::WorkspaceBaseSpec::LocalHead,
+            branch: Some("agent/b".into()),
+            reason: None,
+        });
+        let keys = |v: &serde_json::Value| {
+            let mut keys: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            keys
+        };
+        assert_eq!(keys(&added), keys(&registry));
+
+        // Without a base the worktree starts at the local head; without a
+        // context the caller is a plain git command.
+        let bare = manual_worktree_hook_fields(
+            "/r",
+            "/wt2",
+            &ManualWorktreeChange::Added {
+                branch: "x",
+                base_ref: None,
+            },
+            &ManualWorktreeHookContext::default(),
+        );
+        assert_eq!(bare["base"], serde_json::json!({ "kind": "localHead" }));
+        assert_eq!(bare["source"], "git-command");
+
+        let removed = manual_worktree_hook_fields(
+            "/r",
+            "/wt",
+            &ManualWorktreeChange::Removed {
+                deleted_branch: None,
+                force: false,
+            },
+            &ManualWorktreeHookContext::default(),
+        );
+        assert_eq!(removed["branch"], serde_json::Value::Null);
+        assert_eq!(removed["force"], false);
+        assert_eq!(removed["reason"], "remove");
+        let cleanup = manual_worktree_hook_fields(
+            "/r",
+            "/wt",
+            &ManualWorktreeChange::Removed {
+                deleted_branch: Some("agent/b"),
+                force: true,
+            },
+            &ManualWorktreeHookContext {
+                reason: Some("cleanup".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(cleanup["branch"], "agent/b");
+        assert_eq!(cleanup["reason"], "cleanup");
+    }
+
+    #[test]
     fn install_registers_the_hook_lifecycle_sink() {
         let _guard = test_guard();
         let data = TempDir::new().unwrap();
@@ -3171,6 +3402,7 @@ mod tests {
             repository.path().to_string_lossy().into_owned(),
             external_arg,
             true,
+            None,
             None,
         )
         .await

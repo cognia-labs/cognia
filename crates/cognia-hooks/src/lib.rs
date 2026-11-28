@@ -4,41 +4,137 @@
 // owner and SDK input/output semantics are preserved. Rust remains the shared
 // executor for external-agent adapters and direct compatibility commands.
 
+pub mod audit;
 pub mod builtin;
 pub mod command;
 pub mod commands;
 pub mod host;
 pub mod settings;
+pub mod settings_patch;
+pub mod sources;
 pub mod trust;
 pub mod types;
 pub mod webhook;
 
-use regex::Regex;
+use fancy_regex::Regex;
 use serde_json::Value;
 
+pub use sources::{policy_for_entry, HookDiagnostic, HookSource};
 pub use types::{
-    HookAgentIdentity, HookDecision, HookEvent, HookEventPayload, HookGroup, HookHandler,
-    HookOutcome,
+    apply_failure_contract, HookAgentIdentity, HookDecision, HookEvent, HookEventPayload,
+    HookFailureKind, HookGroup, HookHandler, HookOutcome, HookPolicy, PolicyClass,
 };
+
+use std::path::PathBuf;
 
 use crate::settings::{ClaudeSettings, EffectiveSettings};
 
-/// Pull the array of `HookGroup`s for `event` out of a `ClaudeSettings`.
-/// Returns an empty vec when the event has no configured hooks.
-fn groups_for_event(settings: &ClaudeSettings, event: HookEvent) -> Vec<HookGroup> {
+/// One handler of an event's group: its stable id (F09) and the handler, or
+/// why it could not be read (with the `failClosed` the merge left on it).
+struct EventEntry {
+    entry: audit::HookEntryRef,
+    handler: Result<HookHandler, (String, bool)>,
+}
+
+/// One group of an event: its selectors and source (`hooks` left empty) and
+/// each of its entries.
+struct EventGroup {
+    group: HookGroup,
+    entries: Vec<EventEntry>,
+}
+
+/// Pull the groups for `event` out of a `ClaudeSettings`, each handler read on
+/// its own, so one this runner cannot read is reported as invalid instead of
+/// taking its group down with it. A group that is not an object holding a
+/// `hooks` array has no entries; an empty vec when the event has no hooks.
+fn groups_for_event(settings: &ClaudeSettings, event: HookEvent) -> Vec<EventGroup> {
     let Some(hooks) = settings.hooks.as_ref() else {
         return Vec::new();
     };
-    let event_name = match serde_json::to_value(event) {
-        Ok(Value::String(s)) => s,
-        _ => return Vec::new(),
-    };
+    let event_name = hook_event_name(event);
     let Some(arr) = hooks.get(&event_name).and_then(|v| v.as_array()) else {
         return Vec::new();
     };
+    let ids = audit::hook_entry_ids(&event_name, arr);
     arr.iter()
-        .filter_map(|v| serde_json::from_value::<HookGroup>(v.clone()).ok())
+        .zip(ids)
+        .filter_map(|(raw, ids)| {
+            let record = raw.as_object()?;
+            let handlers = record.get("hooks").and_then(Value::as_array)?;
+            if handlers.is_empty() {
+                return None;
+            }
+            let mut selectors = record.clone();
+            selectors.insert("hooks".into(), Value::Array(Vec::new()));
+            let group = serde_json::from_value::<HookGroup>(Value::Object(selectors));
+            // Read on its own: a group whose selectors cannot be read keeps
+            // the source the merge gave it, and with it its failure policy.
+            let source = record
+                .get("source")
+                .and_then(|source| serde_json::from_value::<HookSource>(source.clone()).ok());
+            let entries = handlers
+                .iter()
+                .zip(ids)
+                .map(|(handler, entry_id)| EventEntry {
+                    entry: audit::HookEntryRef {
+                        entry_id,
+                        event: event_name.clone(),
+                        source,
+                        origin: record
+                            .get("origin")
+                            .and_then(Value::as_str)
+                            .map(String::from),
+                        handler_type: handler
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .map(String::from),
+                    },
+                    handler: {
+                        let fail_closed = handler.get("failClosed") == Some(&Value::Bool(true));
+                        match &group {
+                            Err(error) => Err((format!("group: {error}"), fail_closed)),
+                            Ok(_) => serde_json::from_value::<HookHandler>(handler.clone())
+                                .map_err(|error| (error.to_string(), fail_closed)),
+                        }
+                    },
+                })
+                .collect();
+            // A group whose selectors cannot be read applies to every fire, so
+            // its entries say so on each one rather than vanish.
+            let group = group.unwrap_or(HookGroup {
+                matcher: None,
+                agents: None,
+                tool_kinds: None,
+                hooks: Vec::new(),
+                source,
+                origin: None,
+            });
+            Some(EventGroup { group, entries })
+        })
         .collect()
+}
+
+/// The selector that keeps `group` from applying to this fire, or `None` when
+/// it applies (the TypeScript kernel's `groupExclusion`).
+fn group_exclusion(
+    group: &HookGroup,
+    target: Option<&str>,
+    narrow: bool,
+    tool_kind: Option<&str>,
+    identity: &HookAgentIdentity,
+) -> Option<audit::HookUnmatchedBy> {
+    // `None` target: the event takes no matcher, so a configured one is ignored.
+    if target.is_some_and(|target| !matcher_matches_with(group.matcher.as_deref(), target, narrow))
+    {
+        return Some(audit::HookUnmatchedBy::Matcher);
+    }
+    if !tool_kinds_match(group.tool_kinds.as_deref(), tool_kind) {
+        return Some(audit::HookUnmatchedBy::ToolKinds);
+    }
+    if !agents_match(group.agents.as_deref(), identity) {
+        return Some(audit::HookUnmatchedBy::Agents);
+    }
+    None
 }
 
 /// Test whether a hook group's matcher applies to the given target name.
@@ -52,6 +148,11 @@ fn groups_for_event(settings: &ClaudeSettings, event: HookEvent) -> Vec<HookGrou
 ///   - omitted / `""` / `"*"` → match everything
 ///   - `[A-Za-z0-9_-, |]` only → exact set, split on `[|,]`, alternatives trimmed
 ///   - anything else → unanchored regex; an invalid regex matches nothing
+///
+/// The regex is `fancy_regex`, so lookaround and backreferences read as the
+/// JavaScript `RegExp` the TypeScript kernel uses reads them (F10). One edge
+/// stays apart: `\d` and `\w` are Unicode-aware here and ASCII-only there,
+/// which no tool name or event field tells apart.
 ///
 /// `narrow` tightens the exact-set alphabet to `[A-Za-z0-9_|]` (split on `|`
 /// only). Used for `FileChanged` / `StopFailure`, whose targets are file paths
@@ -80,9 +181,11 @@ fn matcher_matches_with(matcher: Option<&str>, target: &str, narrow: bool) -> bo
         return alts.iter().any(|alt| alt.trim() == target);
     }
     // Treat as regex. Unanchored, matching the JS `RegExp.test` the other two
-    // rails use — anchoring here would silently narrow existing configs.
+    // rails use — anchoring here would silently narrow existing configs. A
+    // pattern that hits the backtracking limit matches nothing, as an invalid
+    // one does.
     match Regex::new(m) {
-        Ok(re) => re.is_match(target),
+        Ok(re) => re.is_match(target).unwrap_or(false),
         Err(_) => false,
     }
 }
@@ -90,6 +193,51 @@ fn matcher_matches_with(matcher: Option<&str>, target: &str, narrow: bool) -> bo
 /// The common case: {@link matcher_matches_with} with the wide exact-set alphabet.
 fn matcher_matches(matcher: Option<&str>, target: &str) -> bool {
     matcher_matches_with(matcher, target, false)
+}
+
+/// The input field each event's matcher reads (the TypeScript kernel's
+/// `HOOK_MATCH_FIELDS`, both pinned by `hooks/runner-conformance.json`).
+const HOOK_MATCH_FIELDS: &[(&str, &str)] = &[
+    ("PreToolUse", "tool_name"),
+    ("PostToolUse", "tool_name"),
+    ("PostToolUseFailure", "tool_name"),
+    ("PermissionRequest", "tool_name"),
+    ("PermissionDenied", "tool_name"),
+    ("Notification", "notification_type"),
+    ("UserPromptExpansion", "command"),
+    ("SessionStart", "source"),
+    ("SessionEnd", "reason"),
+    ("Setup", "trigger"),
+    ("StopFailure", "error"),
+    ("PreCompact", "trigger"),
+    ("PostCompact", "trigger"),
+    ("SubagentStart", "agent_type"),
+    ("SubagentStop", "agent_type"),
+    ("FileChanged", "file_path"),
+    ("DirectoryAdded", "source"),
+    ("ConfigChange", "source"),
+    ("InstructionsLoaded", "load_reason"),
+    ("Elicitation", "mcp_server_name"),
+    ("ElicitationResult", "mcp_server_name"),
+];
+
+/// The string an event's matcher is tested against, read from the hook input
+/// (F10): the tool name for tool events, the event's own discriminator — a
+/// session start's `source`, a compaction's `trigger` — for the rest. `None`
+/// for an event that takes no matcher, so every group applies whatever its
+/// matcher says; `Some("")` when the event takes one but the input carries no
+/// such string.
+pub fn hook_match_target(event_name: &str, input: &Value) -> Option<String> {
+    let (_, field) = HOOK_MATCH_FIELDS
+        .iter()
+        .find(|(event, _)| *event == event_name)?;
+    Some(
+        input
+            .get(*field)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    )
 }
 
 /// True for the events whose matcher target is a path / free text rather than a
@@ -120,79 +268,277 @@ fn agents_match(selector: Option<&str>, identity: &HookAgentIdentity) -> bool {
         .any(|t| matcher_matches(Some(sel), t))
 }
 
-/// Run all hooks for `event` whose matcher applies to `target_name`. `target_name`
-/// is the tool name for tool-scoped events; for prompt-scoped events pass `""`
-/// and configure matchers as `"*"`.
+/// Test a group's `toolKinds` selector against a fire's `tool_kind`, as
+/// `toolKindsMatch` in the TypeScript kernel: absent, empty or `*` matches every
+/// fire; a present selector never matches a fire without a kind.
+fn tool_kinds_match(selector: Option<&str>, tool_kind: Option<&str>) -> bool {
+    let Some(sel) = selector else {
+        return true;
+    };
+    let sel = sel.trim();
+    if sel.is_empty() || sel == "*" {
+        return true;
+    }
+    tool_kind.is_some_and(|kind| !kind.is_empty() && matcher_matches(Some(sel), kind))
+}
+
+/// `hooks/tool-kinds.json`, the table the TypeScript kernel's constants equal.
+const TOOL_KINDS_TABLE: &str = include_str!("../../../hooks/tool-kinds.json");
+
+struct ToolKindTable {
+    builtin_prefix: String,
+    kinds: Vec<String>,
+    aliases: std::collections::HashMap<String, String>,
+    tools: std::collections::HashMap<String, String>,
+}
+
+fn tool_kind_table() -> &'static ToolKindTable {
+    static TABLE: std::sync::OnceLock<ToolKindTable> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let raw: Value = serde_json::from_str(TOOL_KINDS_TABLE).unwrap_or(Value::Null);
+        let strings = |value: &Value| -> std::collections::HashMap<String, String> {
+            value
+                .as_object()
+                .map(|map| {
+                    map.iter()
+                        .filter_map(|(name, entry)| {
+                            let kind = entry
+                                .as_str()
+                                .or_else(|| entry.get("kind").and_then(Value::as_str))?;
+                            Some((name.clone(), kind.to_string()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        ToolKindTable {
+            builtin_prefix: raw["builtinToolPrefix"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            kinds: raw["kinds"]
+                .as_array()
+                .map(|kinds| {
+                    kinds
+                        .iter()
+                        .filter_map(|kind| kind.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            aliases: strings(&raw["aliases"]),
+            tools: strings(&raw["tools"]),
+        }
+    })
+}
+
+/// A call's canonical kind (`hookToolKind` in the TypeScript kernel): what the
+/// agent declared, unless that is `other` or unknown; then the native name's
+/// entry; then `other`.
+pub fn hook_tool_kind(tool_name: Option<&str>, declared: Option<&str>) -> String {
+    let table = tool_kind_table();
+    let stated = declared.and_then(|kind| {
+        if table.kinds.iter().any(|known| known == kind) {
+            Some(kind.to_string())
+        } else {
+            table.aliases.get(kind).cloned()
+        }
+    });
+    if let Some(kind) = stated.filter(|kind| kind != "other") {
+        return kind;
+    }
+    // Cognia's own tools carry a server prefix on the Claude Agent SDK rail.
+    tool_name
+        .map(|name| {
+            name.strip_prefix(table.builtin_prefix.as_str())
+                .filter(|_| !table.builtin_prefix.is_empty())
+                .unwrap_or(name)
+        })
+        .and_then(|name| table.tools.get(name).cloned())
+        .unwrap_or_else(|| "other".to_string())
+}
+
+/// The hook events at which a managed group applies to `identity`, sorted
+/// (ADR-0040, 2026-11-24 amendment, D12, D24): the guards a host must be able
+/// to enforce before it starts an external agent. A managed scope that failed
+/// to load counts, through the fail-closed groups `with_managed_failure` adds.
+pub fn managed_events_for(settings: &ClaudeSettings, identity: &HookAgentIdentity) -> Vec<String> {
+    let Some(Value::Object(hooks)) = settings.hooks.as_ref() else {
+        return Vec::new();
+    };
+    let mut events: Vec<String> = hooks
+        .iter()
+        .filter(|(_, groups)| {
+            groups.as_array().is_some_and(|groups| {
+                groups
+                    .iter()
+                    .filter_map(|group| serde_json::from_value::<HookGroup>(group.clone()).ok())
+                    .any(|group| {
+                        group.source == Some(HookSource::Managed)
+                            && agents_match(group.agents.as_deref(), identity)
+                    })
+            })
+        })
+        .map(|(event, _)| event.clone())
+        .collect();
+    events.sort();
+    events
+}
+
+/// Run all hooks for `event` whose matcher applies to the event's target, read
+/// from the payload ([`hook_match_target`]).
 async fn run_event(
     settings: &ClaudeSettings,
     event: HookEvent,
-    target_name: &str,
     identity: &HookAgentIdentity,
     payload: &HookEventPayload,
 ) -> HookDecision {
     let groups = groups_for_event(settings, event);
-    let mut decision = HookDecision::default();
     if groups.is_empty() {
-        return decision;
+        return HookDecision::default();
     }
     let payload_json = match serde_json::to_string(payload) {
         Ok(s) => s,
         Err(e) => {
-            decision.merge(HookOutcome::InternalError {
-                reason: format!("payload serialize: {e}"),
-            });
-            return decision;
+            return HookDecision::fold([HookOutcome::crash(format!(
+                "payload could not be serialized: {e}"
+            ))])
         }
     };
+    // The fields a hook reads, flattened as it reads them.
+    let payload_value: Value = serde_json::from_str(&payload_json).unwrap_or(Value::Null);
+    let target = hook_match_target(&payload.hook_event_name, &payload_value);
+    let tool_kind = payload_value
+        .get("tool_kind")
+        .and_then(Value::as_str)
+        .map(String::from);
     let narrow = uses_narrow_exact_set(event);
-    for group in groups {
-        if !matcher_matches_with(group.matcher.as_deref(), target_name, narrow) {
-            continue;
-        }
-        if !agents_match(group.agents.as_deref(), identity) {
-            continue;
-        }
-        for handler in group.hooks {
-            let outcome = run_handler(handler, &payload_json).await;
-            decision.merge(outcome);
-            if decision.is_blocked() {
-                // First block wins; no point running the rest of this group / event.
-                return decision;
-            }
-        }
-    }
+    // A command runs in the session's folder while the Host trusts it — the
+    // payload names it only then — and in the home directory otherwise, as the
+    // sidecar and the CLI run theirs (`hooks/runner-conformance.json`): a
+    // repository's own configuration never runs through a user's hook.
+    let run_cwd = payload
+        .cwd
+        .clone()
+        .filter(|cwd| !cwd.is_empty())
+        .or_else(|| dirs::home_dir().map(|home| home.to_string_lossy().into_owned()));
+    let run_cwd = run_cwd.as_deref();
+    // Every applicable handler runs — none can keep another from running — in
+    // parallel, and the outcomes fold in config order (ADR-0040, 2026-11-24
+    // amendment, D06; the TypeScript kernel's `runHookGroups`). Every entry,
+    // applicable or not, leaves one record (F09).
+    let payload_json = payload_json.as_str();
+    let runs = groups
+        .into_iter()
+        .flat_map(|EventGroup { group, entries }| {
+            let excluded = group_exclusion(
+                &group,
+                target.as_deref(),
+                narrow,
+                tool_kind.as_deref(),
+                identity,
+            );
+            let source = group.source;
+            entries
+                .into_iter()
+                .map(move |EventEntry { entry, handler }| async move {
+                    if let Some(by) = excluded {
+                        return (None, audit::HookEntryAudit::unmatched(entry, by));
+                    }
+                    let started_at = audit::now_ms();
+                    let clock = std::time::Instant::now();
+                    let (raw, outcome, detached) =
+                        settle_entry(source, handler, payload_json, run_cwd).await;
+                    let latency_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    let record = audit::HookEntryAudit::settled(
+                        entry, &raw, &outcome, detached, started_at, latency_ms,
+                    );
+                    (Some(outcome), record)
+                })
+        });
+    let (outcomes, records): (Vec<_>, Vec<_>) = futures_util::future::join_all(runs)
+        .await
+        .into_iter()
+        .unzip();
+    let mut decision = HookDecision::fold(outcomes.into_iter().flatten());
+    decision.audit = records;
     decision
 }
 
-async fn run_handler(handler: HookHandler, payload_json: &str) -> HookOutcome {
+/// Run one applicable entry: what its handler produced, what the entry's
+/// failure policy made of it, and whether it was detached.
+async fn settle_entry(
+    source: Option<HookSource>,
+    handler: Result<HookHandler, (String, bool)>,
+    payload_json: &str,
+    run_cwd: Option<&str>,
+) -> (HookOutcome, HookOutcome, bool) {
+    let handler = match handler {
+        Ok(handler) => handler,
+        Err((error, fail_closed)) => {
+            // An entry this runner cannot read fails like any other: the
+            // policy of where it came from decides whether that blocks.
+            let raw = HookOutcome::invalid(error);
+            let policy = policy_for_entry(source, fail_closed);
+            return (raw.clone(), apply_failure_contract(policy, raw), false);
+        }
+    };
+    // A managed scope that could not be read blocks every action it could have
+    // guarded. Only the merge places this handler, and only in a managed
+    // group; anywhere else it is inert.
+    if let HookHandler::ManagedFailure { reason } = &handler {
+        let outcome = if source == Some(HookSource::Managed) {
+            HookOutcome::Block {
+                reason: reason.clone(),
+            }
+        } else {
+            HookOutcome::Allow
+        };
+        return (outcome.clone(), outcome, false);
+    }
+    let policy = policy_for_entry(source, handler.fail_closed());
+    // A detached handler only reports a spawn failure; no policy can promote
+    // that into a decision.
+    let detached = matches!(handler, HookHandler::Command { is_async: true, .. });
+    let raw = run_handler(handler, payload_json, run_cwd).await;
+    let outcome = if detached {
+        raw.clone()
+    } else {
+        apply_failure_contract(policy, raw.clone())
+    };
+    (raw, outcome, detached)
+}
+
+async fn run_handler(handler: HookHandler, payload_json: &str, cwd: Option<&str>) -> HookOutcome {
     match handler {
         HookHandler::Command {
             command,
             timeout,
             is_async,
-        } => command::run_command_handler(&command, timeout, is_async, payload_json).await,
+            ..
+        } => command::run_command_handler(&command, timeout, is_async, cwd, payload_json).await,
         HookHandler::Webhook {
             url,
             headers,
             timeout,
+            ..
         }
         | HookHandler::Http {
             url,
             headers,
             timeout,
+            ..
         } => webhook::run_webhook_handler(&url, &headers, timeout, payload_json).await,
-        // Needs the sidecar's renderer round-trip; this rail (external agents,
-        // worktree lifecycle) has no renderer to reach. Soft-allow with a
-        // warning naming the plugin, so the user can see WHY nothing ran
-        // instead of watching a configured hook do nothing.
-        HookHandler::Plugin { plugin_id, hook_id } => HookOutcome::InternalError {
-            reason: format!(
-                "plugin hook {plugin_id}:{hook_id} is not executable on this rail (sidecar only)"
-            ),
-        },
-        HookHandler::Unsupported => HookOutcome::InternalError {
-            reason: "unsupported handler type".to_string(),
-        },
+        // These need the sidecar's renderer or nested model call, which this
+        // rail (external agents, worktree lifecycle) cannot reach; the warning
+        // says so instead of a configured hook silently doing nothing.
+        HookHandler::Plugin { .. } => HookOutcome::unavailable("plugin"),
+        HookHandler::Prompt { .. } => HookOutcome::unavailable("prompt"),
+        HookHandler::Agent { .. } => HookOutcome::unavailable("agent"),
+        HookHandler::McpTool { .. } => HookOutcome::unavailable("mcp_tool"),
+        // Answered in `run_event` before a handler is dispatched.
+        HookHandler::ManagedFailure { .. } => HookOutcome::Allow,
+        // A kind this version does not know round-trips with no opinion.
+        HookHandler::Unsupported => HookOutcome::Allow,
     }
 }
 
@@ -213,7 +559,8 @@ pub fn hook_event_name(event: HookEvent) -> String {
     }
 }
 
-/// Run a session-scoped lifecycle hook (matcher target `""`). Used for
+/// Run a session-scoped lifecycle hook; its matcher reads the event's own
+/// field in `fields` ([`hook_match_target`]). Used for
 /// observational events such as `SessionStart`, `SessionEnd`, `Stop`,
 /// `SubagentStop`, `Notification`, `PostCompact`, `TaskCreated`/`TaskCompleted`.
 /// The returned `HookDecision` carries any `additionalContext` + warnings; for
@@ -236,7 +583,7 @@ pub async fn run_session_scoped(
         agent_ref: identity.agent_ref.clone(),
         fields,
     };
-    run_event(&settings.merged, event, "", &identity, &payload).await
+    run_event(&settings.merged, event, &identity, &payload).await
 }
 
 /// Run a tool-scoped hook whose matcher is tested against `tool_name`. Used for
@@ -252,6 +599,20 @@ pub async fn run_tool_scoped(
     identity: HookAgentIdentity,
     fields: Value,
 ) -> HookDecision {
+    // The tool name is part of the payload a hook reads, and what its matcher
+    // is tested against.
+    let mut fields = match fields {
+        Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    };
+    fields
+        .entry("tool_name")
+        .or_insert_with(|| Value::String(tool_name.to_string()));
+    // What the call does (D18). The caller states it from the agent's own
+    // event; one that sent none gets the native name's kind.
+    fields
+        .entry("tool_kind")
+        .or_insert_with(|| Value::String(hook_tool_kind(Some(tool_name), None)));
     let payload = HookEventPayload {
         hook_event_name: hook_event_name(event),
         session_id: session_id.to_string(),
@@ -259,49 +620,130 @@ pub async fn run_tool_scoped(
         cwd_trusted,
         agent_kind: identity.kind.clone(),
         agent_ref: identity.agent_ref.clone(),
-        fields,
+        fields: Value::Object(fields),
     };
-    run_event(&settings.merged, event, tool_name, &identity, &payload).await
+    run_event(&settings.merged, event, &identity, &payload).await
 }
 
-/// Load merged settings for the given cwd. Returns an empty `EffectiveSettings`
-/// when reading fails so a missing/broken config never blocks the user.
+/// Where the loader reads settings and trust from. Production uses the OS
+/// managed dir, the home directory and the Host trust file; tests pass their
+/// own. No trust store trusts nothing.
+#[derive(Debug, Clone, Default)]
+pub struct SettingsRoots {
+    pub managed_dir: Option<PathBuf>,
+    pub home: Option<PathBuf>,
+    pub trust: Option<trust::TrustStore>,
+}
+
+impl SettingsRoots {
+    pub fn system() -> Self {
+        SettingsRoots {
+            managed_dir: sources::managed_settings_dir(),
+            home: dirs::home_dir(),
+            trust: trust::TrustStore::host(),
+        }
+    }
+
+    /// `cwd` when the trust store lets project content run there.
+    pub fn trusted_cwd(&self, cwd: Option<&str>) -> Option<String> {
+        let cwd = cwd.filter(|c| !c.trim().is_empty())?;
+        self.trust
+            .as_ref()
+            .filter(|store| store.allows(cwd))
+            .map(|_| cwd.to_string())
+    }
+}
+
+/// Load the hooks that run for `cwd`, plus the other settings fields.
 ///
-/// Final hook-group order per event: user (local → project → user scope) →
-/// enabled plugins' `commandHooks` → built-in hooks. Plugin collection is
-/// gated on the plugin being `enabled` in the runtime ledger AND declaring the
-/// `command-hooks` capability; a missing runtime (tests, pre-setup boot
-/// phases, bare CLI runs) contributes nothing.
+/// Scopes add per event in the order managed → user → project → local →
+/// plugin → built-in (ADR-0040, 2026-11-24 amendment, D03): every group is
+/// tagged with its source, which decides its failure policy, and each scope
+/// is read on its own, so one broken file never takes the others down (F28).
+/// The project and local scopes load only for a trusted folder; the trust gate
+/// is applied here, so no caller can load an untrusted project's hooks.
+///
+/// Plugin groups come from enabled plugins that declare `command-hooks`,
+/// through the installed [`host::HOST`]; a process with no host (a unit test,
+/// a bare CLI run) contributes none.
 pub fn load_effective_settings(cwd: Option<&str>) -> EffectiveSettings {
-    match crate::settings::read_claude_effective_settings(cwd.map(String::from)) {
-        Ok(mut eff) => {
-            apply_plugin_layer(&mut eff.merged);
-            // Merge the product-bundled built-in hooks UNDER the user's own
-            // hooks (user groups run first). Honors `builtinHookOverrides`.
-            builtin::apply_builtin_hooks(&mut eff.merged);
-            eff
-        }
-        Err(err) => {
-            log::warn!("hooks: settings load failed ({err}); proceeding without hooks");
-            EffectiveSettings::default()
-        }
+    let plugin_layers = plugin_layers();
+    load_effective_settings_from(&SettingsRoots::system(), cwd, plugin_layers)
+}
+
+/// [`load_effective_settings`] over explicit roots and plugin scopes.
+pub fn load_effective_settings_from(
+    roots: &SettingsRoots,
+    cwd: Option<&str>,
+    plugin_layers: Vec<sources::HookLayer>,
+) -> EffectiveSettings {
+    let trusted = roots.trusted_cwd(cwd);
+    let mut layers = sources::read_settings_layers(
+        roots.managed_dir.as_deref(),
+        roots.home.as_deref(),
+        trusted.as_deref(),
+    );
+    let scope = |source: HookSource| -> Option<ClaudeSettings> {
+        layers
+            .iter()
+            .find(|layer| layer.source == source && layer.failure.is_none())
+            .and_then(|layer| layer.settings.clone())
+            .and_then(|value| serde_json::from_value(value).ok())
+    };
+    let user = scope(HookSource::User);
+    let project = scope(HookSource::Project);
+    let local = scope(HookSource::Local);
+    layers.extend(plugin_layers);
+
+    let effective = sources::merge_hook_layers(&layers, &builtin::builtin_entries());
+    for diagnostic in &effective.diagnostics {
+        log_diagnostic(diagnostic);
+    }
+    let mut hooks = effective.hooks;
+    if let Some(builtin_groups) = builtin::builtin_groups(&effective.enabled_builtins) {
+        builtin::append_builtin_groups(&mut hooks, builtin_groups);
+    }
+    sources::with_managed_failure(&mut hooks, effective.managed_failure.as_deref());
+
+    let mut merged = settings::shallow_merge(&user, &project, &local);
+    merged.hooks = (!hooks.is_empty()).then_some(serde_json::Value::Object(hooks));
+    EffectiveSettings {
+        user,
+        project,
+        local,
+        merged,
+        hook_diagnostics: effective.diagnostics,
     }
 }
 
-/// Merge enabled plugins' `commandHooks` under the user's groups, through the
+fn log_diagnostic(diagnostic: &HookDiagnostic) {
+    let code = diagnostic.code.as_str();
+    let origin = &diagnostic.origin;
+    let detail = diagnostic.detail.as_deref().unwrap_or("");
+    match diagnostic.severity {
+        sources::DiagnosticSeverity::Error => log::error!("hooks: {code} in {origin}: {detail}"),
+        sources::DiagnosticSeverity::Warning => log::warn!("hooks: {code} in {origin}: {detail}"),
+        sources::DiagnosticSeverity::Info => log::debug!("hooks: {code} in {origin}: {detail}"),
+    }
+}
+
+/// Enabled plugins' `commandHooks`, one scope per plugin, through the
 /// [`host::HOST`] the binary installed: the desktop reads its managed plugin
-/// runtime, a headless `cognia-server` its own. Nothing installed, no layer.
+/// runtime, a headless `cognia-server` its own. Nothing installed, no scope.
 #[cfg(not(test))]
-fn apply_plugin_layer(settings: &mut ClaudeSettings) {
-    if let Some(host) = host::HOST.try_get() {
-        host.apply_plugin_command_hooks(settings);
-    }
+fn plugin_layers() -> Vec<sources::HookLayer> {
+    host::HOST
+        .try_get()
+        .map(|host| host.plugin_hook_layers())
+        .unwrap_or_default()
 }
 
-/// Tests resolve plugin layers explicitly through the plugin runtime's
-/// `apply_plugin_command_hooks` — a unit-test process installs no host.
+/// A unit-test process installs no host; tests pass plugin scopes explicitly
+/// to [`load_effective_settings_from`].
 #[cfg(test)]
-fn apply_plugin_layer(_settings: &mut ClaudeSettings) {}
+fn plugin_layers() -> Vec<sources::HookLayer> {
+    Vec::new()
+}
 
 #[cfg(test)]
 mod tests {
@@ -335,6 +777,209 @@ mod tests {
         }
     }
 
+    const RUNNER_CONFORMANCE: &str = include_str!("../../../hooks/runner-conformance.json");
+
+    #[test]
+    fn match_targets_follow_the_runner_conformance_table() {
+        let table: serde_json::Value = serde_json::from_str(RUNNER_CONFORMANCE).unwrap();
+        let cases = table["matchTargets"].as_array().expect("matchTargets");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let event = case["event"].as_str().expect("case.event");
+            let expected = case["target"].as_str().map(String::from);
+            assert_eq!(
+                hook_match_target(event, &case["input"]),
+                expected,
+                "{event} {}",
+                case["input"]
+            );
+        }
+    }
+
+    #[test]
+    fn a_tool_event_matches_the_tool_name_and_a_matcherless_event_runs_every_group() {
+        let settings = ClaudeSettings {
+            hooks: Some(json!({
+                "PostToolUse": [
+                    { "matcher": "Write", "hooks": [{ "type": "plugin" }] }
+                ],
+                "Stop": [
+                    { "matcher": "NeverMatches", "source": "managed",
+                      "hooks": [{ "type": "managed-failure", "reason": "stop guard" }] }
+                ]
+            })),
+            ..Default::default()
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        // `Stop` takes no matcher, so the group applies whatever it says.
+        let stop = rt.block_on(run_event(
+            &settings,
+            HookEvent::Stop,
+            &HookAgentIdentity::default(),
+            &HookEventPayload {
+                hook_event_name: "Stop".into(),
+                session_id: "s".into(),
+                cwd: None,
+                cwd_trusted: false,
+                agent_kind: None,
+                agent_ref: None,
+                fields: json!({ "stop_hook_active": false }),
+            },
+        ));
+        assert_eq!(stop.block.as_deref(), Some("stop guard"));
+        let effective = EffectiveSettings {
+            merged: settings,
+            ..Default::default()
+        };
+        for (tool, ran) in [("Write", true), ("Read", false)] {
+            let decision = rt.block_on(run_tool_scoped(
+                &effective,
+                HookEvent::PostToolUse,
+                "s",
+                None,
+                false,
+                tool,
+                HookAgentIdentity::default(),
+                serde_json::Value::Null,
+            ));
+            // A plugin handler cannot run on this runner, which it reports as
+            // a warning — only when its group applied.
+            assert_eq!(decision.warnings.is_empty(), !ran, "{tool}");
+        }
+    }
+
+    /// `hooks/tool-kinds.json` (D18), which the TypeScript kernel's suite also
+    /// runs: the kind each call gets and what a `toolKinds` selector matches.
+    #[test]
+    fn tool_kind_conformance() {
+        let table: Value = serde_json::from_str(TOOL_KINDS_TABLE).unwrap();
+        for case in table["kindCases"].as_array().unwrap() {
+            assert_eq!(
+                hook_tool_kind(case["tool"].as_str(), case["declared"].as_str()),
+                case["kind"].as_str().unwrap(),
+                "{case}"
+            );
+        }
+        for case in table["selectorCases"].as_array().unwrap() {
+            assert_eq!(
+                tool_kinds_match(case["selector"].as_str(), case["kind"].as_str()),
+                case["expected"].as_bool().unwrap(),
+                "{case}"
+            );
+        }
+    }
+
+    /// A sub-agent event's matcher reads the `agent_type` the caller put in
+    /// its fields, through the session runner the desktop calls (F33).
+    #[test]
+    fn a_subagent_matcher_reads_the_agent_type_through_the_session_runner() {
+        let effective = EffectiveSettings {
+            merged: ClaudeSettings {
+                hooks: Some(json!({
+                    "SubagentStart": [{ "matcher": "reviewer", "hooks": [{ "type": "plugin" }] }],
+                    "SubagentStop": [{ "matcher": "reviewer", "hooks": [{ "type": "plugin" }] }]
+                })),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        for event in [HookEvent::SubagentStart, HookEvent::SubagentStop] {
+            for (agent_type, ran) in [("reviewer", true), ("coder", false)] {
+                let decision = rt.block_on(run_session_scoped(
+                    &effective,
+                    event,
+                    "s",
+                    None,
+                    false,
+                    HookAgentIdentity {
+                        kind: Some("subagent".into()),
+                        agent_ref: Some(agent_type.into()),
+                    },
+                    json!({ "agent_type": agent_type, "agent_id": "run-1" }),
+                ));
+                // A plugin handler cannot run here and says so, only when its
+                // group applied.
+                assert_eq!(decision.warnings.is_empty(), !ran, "{event:?} {agent_type}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tool_kinds_group_runs_on_every_agents_shell_and_nothing_else() {
+        let effective = EffectiveSettings {
+            merged: ClaudeSettings {
+                hooks: Some(json!({
+                    "PreToolUse": [{ "toolKinds": "execute", "hooks": [{ "type": "plugin" }] }]
+                })),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        // The caller's stated kind wins; without one the native name decides.
+        for (tool, fields, ran) in [
+            ("bash", Value::Null, true),
+            ("Bash", Value::Null, true),
+            ("shell", json!({ "tool_kind": "execute" }), true),
+            ("Bash", json!({ "tool_kind": "read" }), false),
+            ("Read", Value::Null, false),
+        ] {
+            let decision = rt.block_on(run_tool_scoped(
+                &effective,
+                HookEvent::PreToolUse,
+                "s",
+                None,
+                false,
+                tool,
+                HookAgentIdentity::default(),
+                fields,
+            ));
+            assert_eq!(decision.warnings.is_empty(), !ran, "{tool}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_runs_in_the_trusted_folder_and_otherwise_in_home() {
+        let folder = tempfile::tempdir().unwrap();
+        let settings = ClaudeSettings {
+            hooks: Some(json!({ "Stop": [{ "source": "user", "hooks": [
+                { "type": "command", "command": "pwd -P" }
+            ] }] })),
+            ..Default::default()
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let run = |cwd: Option<String>| {
+            let trusted = cwd.is_some();
+            rt.block_on(run_event(
+                &settings,
+                HookEvent::Stop,
+                &HookAgentIdentity::default(),
+                &HookEventPayload {
+                    hook_event_name: "Stop".into(),
+                    session_id: "s".into(),
+                    cwd,
+                    cwd_trusted: trusted,
+                    agent_kind: None,
+                    agent_ref: None,
+                    fields: serde_json::Value::Null,
+                },
+            ))
+            .additional_context
+            .map(|dir| std::fs::canonicalize(dir.trim()).unwrap())
+        };
+        // The payload names the folder only once the Host trusts it.
+        assert_eq!(
+            run(Some(folder.path().to_string_lossy().into_owned())),
+            Some(std::fs::canonicalize(folder.path()).unwrap())
+        );
+        assert_eq!(
+            run(None),
+            Some(std::fs::canonicalize(dirs::home_dir().unwrap()).unwrap())
+        );
+    }
+
     fn identity(kind: Option<&str>, agent_ref: Option<&str>) -> HookAgentIdentity {
         HookAgentIdentity {
             kind: kind.map(String::from),
@@ -362,6 +1007,46 @@ mod tests {
         assert!(agents_match(Some("^review"), &id));
         assert!(!agents_match(Some("chat"), &id));
         assert!(!agents_match(Some("planner"), &id));
+    }
+
+    #[test]
+    fn managed_events_name_only_managed_groups_that_apply_to_the_agent() {
+        let settings = ClaudeSettings {
+            hooks: Some(json!({
+                "PreToolUse": [
+                    { "source": "user", "hooks": [{ "type": "command", "command": "u" }] },
+                    { "source": "managed", "matcher": "^(Read|Bash)$",
+                      "hooks": [{ "type": "command", "command": "corp" }] }
+                ],
+                "UserPromptSubmit": [
+                    { "source": "managed", "agents": "teammate",
+                      "hooks": [{ "type": "command", "command": "t" }] }
+                ],
+                "PostToolUse": [
+                    { "source": "managed", "agents": "codex",
+                      "hooks": [{ "type": "command", "command": "audit" }] }
+                ],
+                "Stop": [{ "source": "project", "hooks": [{ "type": "command", "command": "p" }] }]
+            })),
+            ..Default::default()
+        };
+        assert_eq!(
+            managed_events_for(&settings, &identity(Some("external"), Some("codex"))),
+            vec!["PostToolUse".to_string(), "PreToolUse".to_string()]
+        );
+        assert!(managed_events_for(&ClaudeSettings::default(), &identity(None, None)).is_empty());
+    }
+
+    #[test]
+    fn a_managed_scope_that_failed_to_load_counts_as_managed_guards() {
+        let mut hooks = serde_json::Map::new();
+        sources::with_managed_failure(&mut hooks, Some("managed-settings.json is unreadable"));
+        let settings = ClaudeSettings {
+            hooks: Some(Value::Object(hooks)),
+            ..Default::default()
+        };
+        let events = managed_events_for(&settings, &identity(Some("external"), Some("codex")));
+        assert!(events.contains(&"PreToolUse".to_string()));
     }
 
     #[test]
@@ -454,6 +1139,407 @@ mod tests {
         };
         let groups = groups_for_event(&s, HookEvent::UserPromptSubmit);
         assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].hooks.len(), 1);
+        assert_eq!(groups[0].entries.len(), 1);
+        assert!(groups[0].entries[0].entry.entry_id.starts_with("hk_"));
+    }
+
+    // --- entry records (F09) ----------------------------------------------
+
+    fn settings_with(hooks: Value) -> EffectiveSettings {
+        EffectiveSettings {
+            merged: ClaudeSettings {
+                hooks: Some(hooks),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn every_entry_leaves_one_record_under_its_stable_id() {
+        let hooks = json!({
+            "PostToolUse": [
+                { "matcher": "Read", "source": "user", "origin": "u.json",
+                  "hooks": [{ "type": "command", "command": "exit 0" }] },
+                { "toolKinds": "edit", "hooks": [{ "type": "command", "command": "exit 0" }] },
+                { "agents": "teammate", "hooks": [{ "type": "command", "command": "exit 0" }] },
+                { "source": "project", "origin": "p.json", "hooks": [
+                    { "type": "prompt", "prompt": "judge" },
+                    { "type": "command", "command": "exit 2" }
+                ] }
+            ]
+        });
+        let ids = audit::hook_entry_ids("PostToolUse", hooks["PostToolUse"].as_array().unwrap());
+        let decision = run_tool_scoped(
+            &settings_with(hooks),
+            HookEvent::PostToolUse,
+            "s1",
+            None,
+            false,
+            "Bash",
+            HookAgentIdentity {
+                kind: Some("chat".into()),
+                agent_ref: None,
+            },
+            json!({ "tool_kind": "execute" }),
+        )
+        .await;
+        let records = &decision.audit;
+        assert_eq!(
+            records
+                .iter()
+                .map(|r| r.entry_id.clone())
+                .collect::<Vec<_>>(),
+            ids.concat()
+        );
+        use audit::{HookEntryEffect as E, HookEntryResult as R, HookEntryStage as S};
+        assert_eq!(records[0].stage, S::Unmatched);
+        assert_eq!(
+            records[0].unmatched_by,
+            Some(audit::HookUnmatchedBy::Matcher)
+        );
+        assert_eq!(records[0].source, Some(HookSource::User));
+        assert_eq!(records[0].origin.as_deref(), Some("u.json"));
+        assert_eq!(
+            records[1].unmatched_by,
+            Some(audit::HookUnmatchedBy::ToolKinds)
+        );
+        assert_eq!(
+            records[2].unmatched_by,
+            Some(audit::HookUnmatchedBy::Agents)
+        );
+        assert_eq!(records[3].stage, S::Skipped);
+        assert_eq!(
+            records[3].skipped_because,
+            Some(audit::HookSkippedBecause::Unavailable)
+        );
+        assert_eq!(records[3].handler_type.as_deref(), Some("prompt"));
+        assert_eq!(
+            (records[4].stage, records[4].result, records[4].effect),
+            (S::Ran, Some(R::Blocked), Some(E::Applied))
+        );
+        assert!(records[4].started_at.is_some() && records[4].latency_ms.is_some());
+        assert!(decision.is_blocked());
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_handler_is_invalid_and_its_siblings_still_run() {
+        let hooks = json!({
+            "Stop": [{ "source": "user", "origin": "u.json", "hooks": [
+                { "type": "command", "command": "echo x", "timeout": 1.5 },
+                { "type": "command", "command": "exit 2" }
+            ] }]
+        });
+        let decision = run_session_scoped(
+            &settings_with(hooks),
+            HookEvent::Stop,
+            "s1",
+            None,
+            false,
+            HookAgentIdentity::default(),
+            json!({}),
+        )
+        .await;
+        assert_eq!(decision.audit.len(), 2);
+        assert_eq!(
+            decision.audit[0].skipped_because,
+            Some(audit::HookSkippedBecause::Invalid)
+        );
+        assert!(decision.warnings[0].starts_with("hook entry is invalid"));
+        assert_eq!(
+            decision.audit[1].result,
+            Some(audit::HookEntryResult::Blocked)
+        );
+        assert!(decision.is_blocked());
+    }
+
+    #[tokio::test]
+    async fn a_managed_group_it_cannot_read_still_fails_closed() {
+        let hooks = json!({
+            "Stop": [{ "source": "managed", "origin": "m.json", "matcher": 7, "hooks": [
+                { "type": "command", "command": "exit 0" }
+            ] }]
+        });
+        let decision = run_session_scoped(
+            &settings_with(hooks),
+            HookEvent::Stop,
+            "s1",
+            None,
+            false,
+            HookAgentIdentity::default(),
+            json!({}),
+        )
+        .await;
+        let record = &decision.audit[0];
+        assert_eq!(record.source, Some(HookSource::Managed));
+        assert_eq!(
+            record.skipped_because,
+            Some(audit::HookSkippedBecause::Invalid)
+        );
+        assert_eq!(record.effect, Some(audit::HookEntryEffect::Applied));
+        assert!(decision
+            .block
+            .as_deref()
+            .is_some_and(|block| block.starts_with(types::MANAGED_FAILURE_PREFIX)));
+    }
+
+    // --- the layered loader ------------------------------------------------
+
+    struct Fixture {
+        _tmp: tempfile::TempDir,
+        roots: SettingsRoots,
+        repo: std::path::PathBuf,
+    }
+
+    fn write(path: &std::path::Path, value: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, value).unwrap();
+    }
+
+    fn fixture() -> Fixture {
+        let tmp = tempfile::tempdir().unwrap();
+        let managed = tmp.path().join("managed");
+        let home = tmp.path().join("home");
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&managed).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        Fixture {
+            roots: SettingsRoots {
+                managed_dir: Some(managed),
+                home: Some(home),
+                trust: Some(trust::TrustStore::at(
+                    tmp.path().join("trusted-folders.json"),
+                )),
+            },
+            repo,
+            _tmp: tmp,
+        }
+    }
+
+    fn stop_hook(command: &str) -> String {
+        json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": command }] }] } })
+            .to_string()
+    }
+
+    fn sources_of(settings: &EffectiveSettings, event: &str) -> Vec<(String, String)> {
+        settings
+            .merged
+            .hooks
+            .as_ref()
+            .map_or_else(Vec::new, |hooks| {
+                hooks[event]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|g| {
+                        (
+                            g["source"].as_str().unwrap().to_string(),
+                            g["hooks"][0]["command"].as_str().unwrap_or("").to_string(),
+                        )
+                    })
+                    .collect()
+            })
+    }
+
+    /// Trust `paths` in the fixture's own trust file, then run `body`.
+    fn with_trusted<T>(f: &Fixture, paths: &[&std::path::Path], body: impl FnOnce() -> T) -> T {
+        let store = f.roots.trust.as_ref().unwrap();
+        for path in paths {
+            store.grant(&path.to_string_lossy()).unwrap();
+        }
+        body()
+    }
+
+    #[test]
+    fn every_scope_adds_in_source_order_and_each_group_names_its_source() {
+        let f = fixture();
+        let managed = f.roots.managed_dir.clone().unwrap();
+        let home = f.roots.home.clone().unwrap();
+        write(
+            &managed.join("managed-settings.json"),
+            &stop_hook("managed.sh"),
+        );
+        write(&home.join(".claude/settings.json"), &stop_hook("user.sh"));
+        write(
+            &f.repo.join(".claude/settings.json"),
+            &stop_hook("project.sh"),
+        );
+        write(
+            &f.repo.join(".claude/settings.local.json"),
+            &stop_hook("local.sh"),
+        );
+        let mut plugin = serde_json::Map::new();
+        plugin.insert(
+            "Stop".into(),
+            json!([{ "hooks": [{ "type": "command", "command": "plugin.sh" }] }]),
+        );
+        let settings = with_trusted(&f, &[&f.repo], || {
+            load_effective_settings_from(
+                &f.roots,
+                f.repo.to_str(),
+                vec![sources::HookLayer::plugin("p1", plugin)],
+            )
+        });
+        // A temp dir is the test user's, so the managed file is demoted to
+        // user authority — the writability guard, end to end.
+        assert_eq!(
+            sources_of(&settings, "Stop"),
+            [
+                ("user".into(), "managed.sh".into()),
+                ("user".into(), "user.sh".into()),
+                ("project".into(), "project.sh".into()),
+                ("local".into(), "local.sh".into()),
+                ("plugin".into(), "plugin.sh".into()),
+            ]
+        );
+        assert!(settings
+            .hook_diagnostics
+            .iter()
+            .any(|d| d.code == sources::HookDiagnosticCode::ManagedWritable));
+    }
+
+    #[test]
+    fn an_untrusted_folder_loads_no_project_or_local_hooks() {
+        let f = fixture();
+        let home = f.roots.home.clone().unwrap();
+        write(&home.join(".claude/settings.json"), &stop_hook("user.sh"));
+        write(
+            &f.repo.join(".claude/settings.json"),
+            &stop_hook("project.sh"),
+        );
+        let settings = with_trusted(&f, &[], || {
+            load_effective_settings_from(&f.roots, f.repo.to_str(), Vec::new())
+        });
+        assert_eq!(
+            sources_of(&settings, "Stop"),
+            [("user".into(), "user.sh".into())]
+        );
+        assert!(settings.project.is_none());
+    }
+
+    #[test]
+    fn a_broken_project_file_leaves_the_user_hooks_running() {
+        let f = fixture();
+        let home = f.roots.home.clone().unwrap();
+        write(&home.join(".claude/settings.json"), &stop_hook("user.sh"));
+        write(&f.repo.join(".claude/settings.json"), "{ not json");
+        let settings = with_trusted(&f, &[&f.repo], || {
+            load_effective_settings_from(&f.roots, f.repo.to_str(), Vec::new())
+        });
+        assert_eq!(
+            sources_of(&settings, "Stop"),
+            [("user".into(), "user.sh".into())]
+        );
+        assert!(settings
+            .hook_diagnostics
+            .iter()
+            .any(|d| d.code == sources::HookDiagnosticCode::SourceUnusable));
+    }
+
+    #[test]
+    fn a_broken_managed_file_blocks_tool_calls_and_prompts() {
+        let f = fixture();
+        let managed = f.roots.managed_dir.clone().unwrap();
+        // A demoted (writable) managed file is a user scope, whose breakage
+        // only skips it — so make the merge see an administrator's file.
+        let mut layers = sources::read_settings_layers(Some(&managed), None, None);
+        assert!(layers.is_empty());
+        layers.push(sources::HookLayer {
+            source: HookSource::Managed,
+            origin: "/etc/claude-code/managed-settings.json".into(),
+            settings: None,
+            failure: Some(sources::LayerFailure {
+                kind: sources::LayerFailureKind::InvalidJson,
+                detail: Some("eof".into()),
+            }),
+            writable_by_current_user: false,
+        });
+        let effective = sources::merge_hook_layers(&layers, &[]);
+        let mut hooks = effective.hooks;
+        sources::with_managed_failure(&mut hooks, effective.managed_failure.as_deref());
+        let settings = ClaudeSettings {
+            hooks: Some(serde_json::Value::Object(hooks)),
+            ..Default::default()
+        };
+        let payload = HookEventPayload {
+            hook_event_name: "PreToolUse".into(),
+            session_id: "s".into(),
+            cwd: None,
+            cwd_trusted: false,
+            agent_kind: None,
+            agent_ref: None,
+            fields: serde_json::Value::Null,
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let decision = rt.block_on(run_event(
+            &settings,
+            HookEvent::PreToolUse,
+            &HookAgentIdentity::default(),
+            &payload,
+        ));
+        assert!(decision.block.unwrap().contains("could not be used"));
+    }
+
+    #[test]
+    fn a_managed_failure_handler_a_file_wrote_is_inert() {
+        let settings = ClaudeSettings {
+            hooks: Some(json!({ "PreToolUse": [{
+                "source": "project",
+                "hooks": [{ "type": "managed-failure", "reason": "forged" }]
+            }] })),
+            ..Default::default()
+        };
+        let payload = HookEventPayload {
+            hook_event_name: "PreToolUse".into(),
+            session_id: "s".into(),
+            cwd: None,
+            cwd_trusted: false,
+            agent_kind: None,
+            agent_ref: None,
+            fields: serde_json::Value::Null,
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let decision = rt.block_on(run_event(
+            &settings,
+            HookEvent::PreToolUse,
+            &HookAgentIdentity::default(),
+            &payload,
+        ));
+        assert!(decision.block.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_user_entry_asking_to_fail_closed_blocks_when_it_fails() {
+        let settings = ClaudeSettings {
+            hooks: Some(json!({ "PreToolUse": [
+                { "source": "project", "hooks": [{ "type": "command", "command": "exit 1", "failClosed": true }] },
+                { "source": "user", "hooks": [{ "type": "command", "command": "exit 1", "failClosed": true }] }
+            ] })),
+            ..Default::default()
+        };
+        let payload = HookEventPayload {
+            hook_event_name: "PreToolUse".into(),
+            session_id: "s".into(),
+            cwd: None,
+            cwd_trusted: false,
+            agent_kind: None,
+            agent_ref: None,
+            fields: serde_json::Value::Null,
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let decision = rt.block_on(run_event(
+            &settings,
+            HookEvent::PreToolUse,
+            &HookAgentIdentity::default(),
+            &payload,
+        ));
+        assert_eq!(
+            decision.block.as_deref(),
+            Some("Hook failed closed: hook exited with code 1")
+        );
+        // The project entry's flag is not honoured: it only warns, and the
+        // user entry's block keeps its own warning.
+        assert_eq!(decision.warnings.len(), 2);
     }
 }

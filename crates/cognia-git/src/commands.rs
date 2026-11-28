@@ -299,25 +299,10 @@ pub async fn git_rename_branch(
 
 // ---- worktrees (agent-team per-dispatch isolation) ----
 
-#[cfg_attr(feature = "tauri-host", tauri::command)]
-pub async fn git_worktree_add(
-    repo_path: String,
-    path: String,
-    branch: String,
-    base_ref: Option<String>,
-) -> Result<(), GitError> {
-    worktree::add(&repo_path, &path, &branch, base_ref.as_deref()).await
-}
-
-#[cfg_attr(feature = "tauri-host", tauri::command)]
-pub async fn git_worktree_remove(
-    repo_path: String,
-    path: String,
-    force: bool,
-    delete_branch: Option<String>,
-) -> Result<(), GitError> {
-    worktree::remove(&repo_path, &path, force, delete_branch.as_deref()).await
-}
+// Adding and removing a worktree are the Host surface's
+// (`cognia_task_workspace_host::host_surface::git_worktree_{add,remove}`):
+// they guard registry-owned worktrees and report `WorktreeCreate` /
+// `WorktreeRemove` whichever client asked.
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn git_worktree_list(repo_path: String) -> Result<Vec<GitWorktree>, GitError> {

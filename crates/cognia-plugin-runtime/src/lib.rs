@@ -94,11 +94,12 @@ pub struct PluginRuntimeSnapshot {
 /// (`crates/cognia-plugin-runtime/src/command_hooks.rs`). `signature` fingerprints the enabled
 /// ledger plus each manifest's resolved path, mtime, and length — an
 /// enable/disable flip, install, or manifest rewrite changes it and forces a
-/// recollect; other dispatches reuse `merged` without touching disk.
+/// recollect; other dispatches reuse `plugins` without touching disk.
 #[derive(Debug, Clone)]
 pub struct CachedCommandHooks {
     pub signature: String,
-    pub merged: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Each contributing plugin's id and bound `commandHooks` block.
+    pub plugins: Vec<(String, serde_json::Map<String, serde_json::Value>)>,
 }
 
 /// One persisted permission entry.

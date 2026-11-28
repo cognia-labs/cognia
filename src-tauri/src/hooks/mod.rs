@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use cognia_hooks::host::{HooksHost, HOST};
-use cognia_hooks::settings::ClaudeSettings;
+use cognia_hooks::sources::HookLayer;
 use tauri::Manager as _;
 
 /// The desktop's side of the hooks runtime.
@@ -21,9 +21,9 @@ impl HooksHost for DesktopHooksHost {
         self.0.path().resource_dir().ok()
     }
 
-    fn apply_plugin_command_hooks(&self, settings: &mut ClaudeSettings) {
+    fn plugin_hook_layers(&self) -> Vec<HookLayer> {
         let runtime = self.0.state::<crate::plugin_api::PluginRuntimeState>();
-        crate::plugin_api::command_hooks::apply_plugin_command_hooks(settings, runtime.inner());
+        crate::plugin_api::command_hooks::plugin_hook_layers(runtime.inner())
     }
 }
 
@@ -39,7 +39,7 @@ mod tests {
     use super::*;
 
     /// Boot never runs in a unit-test process and the headless install is
-    /// compiled out of tests, so settings loaded here merge no plugin layer —
+    /// compiled out of tests, so settings loaded here merge no plugin scope —
     /// the behaviour the suites that call `load_effective_settings` assume.
     #[test]
     fn unit_tests_run_without_a_hooks_host() {

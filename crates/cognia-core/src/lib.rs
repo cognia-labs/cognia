@@ -13,6 +13,7 @@ pub mod command_error;
 #[cfg(feature = "deployment")]
 pub mod deployment;
 pub mod fs_atomic;
+pub mod home;
 pub mod host_runtime;
 pub mod installed;
 pub mod node_runtime;

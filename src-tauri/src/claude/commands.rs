@@ -198,7 +198,7 @@ pub async fn claude_feature_call(
 ) -> Result<(), String> {
     spawn_sidecar(Arc::new(TauriSidecarHost(app)), state.inner().clone()).await?;
     state
-        .write_command(&build_feature_call_payload(request)?)
+        .write_command(&build_local_feature_call_payload(request)?)
         .await
 }
 
