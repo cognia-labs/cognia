@@ -81,6 +81,7 @@ export const DISPATCH_SOURCES = [
     "host_admin",
     "environment",
     "file_share",
+    "recovery",
   ].map(rpcFamilyFile),
   // Three families dispatch outside rpc/: the browser gateway keys its arms on
   // the same literals, and SFTP and live file shares are served by their own

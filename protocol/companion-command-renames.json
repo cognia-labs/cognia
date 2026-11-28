@@ -1532,6 +1532,9 @@
     "fleet_opencode_outbox_repair": {
       "to": "fleet.opencode.outbox.repair"
     },
+    "fleet_opencode_outbox_resolve": {
+      "to": "fleet.opencode.outbox.resolve"
+    },
     "fleet_opencode_outbox_status": {
       "to": "fleet.opencode.outbox.status"
     },
@@ -2338,6 +2341,9 @@
     },
     "parse_document_native": {
       "to": "document.parse_native"
+    },
+    "patch_claude_settings": {
+      "to": "agent.settings.patch"
     },
     "perf_close_lease": {
       "to": "perf.lease.close"
@@ -3259,9 +3265,6 @@
     },
     "set_external_agent_running": {
       "to": "external_agent.mark_running"
-    },
-    "set_trusted_workspaces": {
-      "to": "workspace.trusted.set"
     },
     "set_window_background_color": {
       "to": "desktop.window.background_color.set"
@@ -4355,20 +4358,26 @@
     "workflow_webhook_respond": {
       "to": "workflow.webhook.respond"
     },
+    "workspace_trust_get": {
+      "to": "workspace.trust.get"
+    },
+    "workspace_trust_grant": {
+      "to": "workspace.trust.grant"
+    },
+    "workspace_trust_revoke": {
+      "to": "workspace.trust.revoke"
+    },
+    "workspace_trust_set_enforce": {
+      "to": "workspace.trust.set_enforce"
+    },
+    "workspace_trust_status": {
+      "to": "workspace.trust.status"
+    },
     "write_agent_config": {
       "to": "agent.config.write"
     },
-    "write_claude_local_settings": {
-      "to": "agent.settings.write_local"
-    },
-    "write_claude_project_settings": {
-      "to": "agent.settings.write_project"
-    },
     "write_claude_settings_env": {
       "to": "agent.settings.write_env"
-    },
-    "write_claude_user_settings": {
-      "to": "agent.settings.write_user"
     },
     "write_cli_home_file": {
       "to": "cli.home_file.write"
@@ -4417,6 +4426,9 @@
     },
     "magpie_gateway_port": {
       "to": "magpie.gateway.port.get"
+    },
+    "managed_hook_events": {
+      "to": "agent.hook.get_managed"
     },
     "network_interface_counters": {
       "to": "network.interface_counter.get"

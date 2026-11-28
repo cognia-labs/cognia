@@ -927,21 +927,35 @@ pub(super) async fn dispatch(
             let path: String = required(&args, "path")?;
             let branch: String = required(&args, "branch")?;
             let base_ref: Option<String> = optional(&args, "baseRef")?;
-            cognia_git::commands::git_worktree_add(repo_path, path, branch, base_ref)
-                .await
-                .map(|_| Value::Null)
-                .map_err(|e| RpcError::internal(e.to_string()))
+            // Who asked, for the `WorktreeCreate` the Host reports (F33).
+            let hook_context: Option<
+                cognia_task_workspace_host::host_surface::ManualWorktreeHookContext,
+            > = optional(&args, "hookContext")?;
+            cognia_task_workspace_host::host_surface::git_worktree_add(
+                repo_path,
+                path,
+                branch,
+                base_ref,
+                hook_context,
+            )
+            .await
+            .map(|_| Value::Null)
+            .map_err(|e| RpcError::internal(e.to_string()))
         }
         "git_worktree_remove" => {
             let repo_path: String = required(&args, "repoPath")?;
             let path: String = required(&args, "path")?;
             let force: bool = required(&args, "force")?;
             let delete_branch: Option<String> = optional(&args, "deleteBranch")?;
+            let hook_context: Option<
+                cognia_task_workspace_host::host_surface::ManualWorktreeHookContext,
+            > = optional(&args, "hookContext")?;
             cognia_task_workspace_host::host_surface::git_worktree_remove(
                 repo_path,
                 path,
                 force,
                 delete_branch,
+                hook_context,
             )
             .await
             .map(|_| Value::Null)

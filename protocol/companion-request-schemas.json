@@ -3,14 +3,16 @@
   "commands": {
     "adapter_instance_mutate": {
       "type": "object",
-      "description": "create needs instance; configure needs patch; remove needs only the id. The host re-validates the shape per operation (lib/connectors/instance-transfer.ts).",
+      "description": "create needs instance; configure needs patch; remove, lark_surfaces_list, and lark_surfaces_resync need only the id. The host re-validates the shape per operation (lib/connectors/instance-transfer.ts).",
       "properties": {
         "operation": {
           "type": "string",
           "enum": [
             "create",
             "configure",
-            "remove"
+            "remove",
+            "lark_surfaces_list",
+            "lark_surfaces_resync"
           ]
         },
         "operationId": {
@@ -5726,6 +5728,9 @@
       ],
       "properties": {
         "adapterId": {
+          "type": "string"
+        },
+        "handleId": {
           "type": "string"
         }
       },

@@ -781,6 +781,10 @@
       "reason": "ADR-0260 \u00a71: moves an untrusted startup policy file aside so the next start reads a fresh one; nothing runs."
     },
     {
+      "arm": "recovery_startup_status",
+      "reason": "ADR-0260 \u00a78: paired clients read what this Host's start holds (this start's decision, the next one's, held plugins and a headless Host's Brain), trimmed; it changes nothing and runs no plugin, process or agent."
+    },
+    {
       "arm": "scheduled_task_cancel_run",
       "reason": "Stops, removes or cancels existing work/artifacts; does not start execution (cleanup remains available)."
     },
@@ -1055,6 +1059,26 @@
     {
       "arm": "workflow_webhook_respond",
       "reason": "Reads/persists/prunes workflow mirror state or answers an existing webhook HTTP response; execution resumes through separately gated commands (workflow/commands.rs)."
+    },
+    {
+      "arm": "workspace_trust_get",
+      "reason": "Read-only status, capability, metadata or file-system query; no executable workload is launched by this target."
+    },
+    {
+      "arm": "workspace_trust_grant",
+      "reason": "Records a folder in the Host trust file (crates/cognia-hooks/src/trust.rs); runs nothing. Project content in it runs later only through separately gated execution commands."
+    },
+    {
+      "arm": "workspace_trust_revoke",
+      "reason": "Removes folders from the Host trust file (crates/cognia-hooks/src/trust.rs); runs nothing and only narrows what later turns may run."
+    },
+    {
+      "arm": "workspace_trust_set_enforce",
+      "reason": "Switches workspace trust enforcement in the Host trust file (crates/cognia-hooks/src/trust.rs); runs nothing."
+    },
+    {
+      "arm": "workspace_trust_status",
+      "reason": "Read-only status, capability, metadata or file-system query; no executable workload is launched by this target."
     }
   ],
   "commandOverrides": {

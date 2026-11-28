@@ -2922,6 +2922,57 @@ async fn remote_notification_protocol_is_bounded_and_event_bus_backed() {
     .await
     .expect_err("invalid source must fail");
     assert!(error.1 .0.message.contains("source"));
+
+    // N12: `remote_notification_list` pages retained remote-cleared frames so a
+    // companion reconnecting past the EventBus window catches up cleanly.
+    assert!(READ_ONLY_COMMANDS.contains(&"remote_notification_list"));
+    let first_page = dispatch(
+        "remote_notification_list",
+        json!({ "pageSize": 1 }),
+        &state,
+        &host,
+        "device-1",
+        Some(ACCOUNT_ID),
+        Some("device"),
+    )
+    .await
+    .expect("list first page");
+    assert_eq!(first_page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first_page["items"][0]["id"], "notification-1");
+    let next_token = first_page["nextPageToken"]
+        .as_str()
+        .expect("nextPageToken present")
+        .to_string();
+
+    let second_page = dispatch(
+        "remote_notification_list",
+        json!({ "pageSize": 1, "pageToken": next_token }),
+        &state,
+        &host,
+        "device-1",
+        Some(ACCOUNT_ID),
+        Some("device"),
+    )
+    .await
+    .expect("list second page");
+    assert_eq!(second_page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(second_page["items"][0]["id"], "notification-2");
+    assert_eq!(second_page["items"][0]["source"], "scheduler");
+    assert!(second_page.get("nextPageToken").is_none());
+
+    // Legacy paging parameter is rejected per ADR-0175 B3.
+    let legacy_err = dispatch(
+        "remote_notification_list",
+        json!({ "limit": 5 }),
+        &state,
+        &host,
+        "device-1",
+        Some(ACCOUNT_ID),
+        Some("device"),
+    )
+    .await
+    .expect_err("legacy limit parameter must fail");
+    assert!(legacy_err.1 .0.message.contains("pageSize"));
 }
 
 #[tokio::test]
@@ -4202,6 +4253,7 @@ fn every_known_command_has_a_dispatch_arm() {
         include_str!("host_admin.rs"),
         include_str!("environment.rs"),
         include_str!("media.rs"),
+        include_str!("recovery.rs"),
         // ADR-0233/0234: desktops route to their own crate-root dispatchers;
         // the remote-desktop arms live with the command surface the desktop
         // shells share.
@@ -5629,6 +5681,7 @@ fn command_families_cover_known_non_browser_commands_once() {
         super::environment::COMMANDS,
         super::file_share::COMMANDS,
         super::media::COMMANDS,
+        super::recovery::COMMANDS,
         crate::managed_desktops::COMMANDS,
         crate::remote_desktops::COMMANDS,
     ];

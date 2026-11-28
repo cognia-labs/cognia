@@ -68,6 +68,20 @@ fn resolve_vscode_ext_host_script() -> std::path::PathBuf {
         .join("host.js")
 }
 
+/// The directory the brain entry (`COGNIA_BRAIN_ENTRY`) sits in: the CLI layout
+/// whose `hooks/builtin/` holds the built-in hook scripts (ADR-0040, 2026-11-24).
+#[cfg(not(any(test, feature = "test-support")))]
+fn brain_layout_dir() -> Option<std::path::PathBuf> {
+    brain_layout_dir_from(std::env::var_os(cognia_companion::runtime::BRAIN_ENTRY_ENV))
+}
+
+// Only the installed (non-test) host reads it outside the unit tests.
+#[cfg_attr(feature = "test-support", allow(dead_code))]
+fn brain_layout_dir_from(entry: Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+    let entry = std::path::PathBuf::from(entry?);
+    entry.parent().map(std::path::Path::to_path_buf)
+}
+
 pub use crate::mcp_oauth::{resolve_mcp_sidecar_path, MCP_SIDECAR_PATH_ENV};
 
 // Re-exports for the `cognia-server` binary (the `api_key` / `claude` /
@@ -412,9 +426,10 @@ pub fn install_headless_services(services: Option<Arc<HeadlessServices>>) {
     if let Some(services) = &services {
         cognia_companion::fleet_view::install_companion_view();
         cognia_hooks::host::HOST.set(Arc::new(
-            cognia_plugin_runtime::command_hooks::HeadlessHooksHost(Arc::clone(
-                &services.plugin_runtime,
-            )),
+            cognia_plugin_runtime::command_hooks::HeadlessHooksHost {
+                plugin_runtime: Arc::clone(&services.plugin_runtime),
+                resource_dir: brain_layout_dir(),
+            },
         ));
     }
     *SERVICES.write() = services;
@@ -500,6 +515,13 @@ pub fn headless_services() -> Option<Arc<HeadlessServices>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn built_in_hooks_resolve_from_the_brain_layout_directory() {
+        let dir = brain_layout_dir_from(Some("/app/brain/cli.mjs".into()));
+        assert_eq!(dir, Some(std::path::PathBuf::from("/app/brain")));
+        assert_eq!(brain_layout_dir_from(None), None);
+    }
 
     #[test]
     fn account_content_key_is_stable_and_account_scoped() {

@@ -51,6 +51,7 @@ mod host_state;
 mod media;
 mod native_tools;
 mod plugins;
+mod recovery;
 mod service_plane;
 mod sftp;
 mod source_control;
@@ -151,6 +152,13 @@ fn map_desktop_write_bridge_error(command: &str, detail: String) -> (StatusCode,
                     .trim(),
             )),
         );
+    }
+    // ADR-0260 §8: a toggle the Host could not apply says why, instead of
+    // the write it used to fake.
+    if command == "plugin_set_enabled" {
+        if let Some(refusal) = recovery::plugin_toggle_refusal(&detail) {
+            return refusal;
+        }
     }
     if matches!(
         (command, detail.as_str()),
@@ -379,6 +387,14 @@ const KNOWN_COMMANDS: &[&str] = &[
     // ADR-0059 W2 — the brain's headless runtimes.
     "host_runtime_status",
     "host_runtime_restart",
+    // ADR-0260 §8: what this Host's start holds, for paired clients.
+    "recovery_startup_status",
+    // ADR-0040 (2026-11-24, T04) — the Host trust file every runner reads.
+    "workspace_trust_status",
+    "workspace_trust_get",
+    "workspace_trust_grant",
+    "workspace_trust_revoke",
+    "workspace_trust_set_enforce",
     // ADR-0153 — the approver side of the lease. Neither is step-up gated: a
     // lease is what they grant, so requiring one to reach them is a loop.
     "host_consent_pending",
@@ -413,6 +429,7 @@ const KNOWN_COMMANDS: &[&str] = &[
     "register_push_token",
     "revoke_push_token",
     "remote_notification_publish",
+    "remote_notification_list",
     "message_update",
     "message_delete",
     "session_list",
@@ -1535,6 +1552,7 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "best_of_n_list",
     "execution_run_detail",
     "execution_run_approval_list",
+    "remote_notification_list",
     "execution_run_get",
     "execution_run_events",
     "bot_console_read",
@@ -1866,6 +1884,12 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "host_update_refresh",
     // ADR-0059 W2: the brain's runtimes as they are now.
     "host_runtime_status",
+    // ADR-0260 §8: what this Host's start holds, for paired clients.
+    "recovery_startup_status",
+    // ADR-0040 T04: the trust file as it is now; a revocation must not be
+    // answered from a cached read.
+    "workspace_trust_status",
+    "workspace_trust_get",
     // Runtime environments — every read is a projection of stored state.
     "sandbox_preview_context",
     "sandbox_preview_list",
@@ -4029,6 +4053,10 @@ pub(super) async fn dispatch(
 
     if host_admin::COMMANDS.contains(&name) {
         return host_admin::dispatch(name, args, state, host, device_id, tenant_id, scope).await;
+    }
+
+    if recovery::COMMANDS.contains(&name) {
+        return recovery::dispatch(name).await;
     }
 
     if source_control::COMMANDS.contains(&name) {

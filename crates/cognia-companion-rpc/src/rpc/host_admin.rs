@@ -41,6 +41,11 @@ pub(super) const COMMANDS: &[&str] = &[
     "host_update_install",
     "host_runtime_status",
     "host_runtime_restart",
+    "workspace_trust_status",
+    "workspace_trust_get",
+    "workspace_trust_grant",
+    "workspace_trust_revoke",
+    "workspace_trust_set_enforce",
 ];
 
 /// This host's updater (ADR-0224 A10); the desktop app has none.
@@ -400,8 +405,67 @@ pub(super) async fn dispatch(
             brain_runtimes(name, action).await
         }
 
+        // ── Workspace trust (ADR-0040, 2026-11-24 amendment, T04) ──────────
+        // The Host's one trust file, the same functions the desktop calls as
+        // Tauri commands. Owner-only: trusting a folder lets its project hooks,
+        // settings and tools run on this Host.
+        "workspace_trust_status" => {
+            let path = trust_path(&args)?;
+            cognia_hooks::commands::workspace_trust_status(path)
+                .await
+                .map_err(trust_refused)
+                .and_then(to_json)
+        }
+
+        "workspace_trust_get" => cognia_hooks::commands::workspace_trust_get()
+            .await
+            .map_err(trust_refused)
+            .and_then(to_json),
+
+        "workspace_trust_grant" => {
+            let path = trust_path(&args)?;
+            log::info!("workspace_trust_grant: {path} trusted by device {device_id}");
+            cognia_hooks::commands::workspace_trust_grant(path)
+                .await
+                .map_err(trust_refused)
+                .and_then(to_json)
+        }
+
+        "workspace_trust_revoke" => {
+            let path = trust_path(&args)?;
+            log::info!("workspace_trust_revoke: {path} revoked by device {device_id}");
+            cognia_hooks::commands::workspace_trust_revoke(path)
+                .await
+                .map_err(trust_refused)
+                .and_then(to_json)
+        }
+
+        "workspace_trust_set_enforce" => {
+            let enforce: bool = required(&args, "enforce")?;
+            log::info!("workspace_trust_set_enforce: {enforce} by device {device_id}");
+            cognia_hooks::commands::workspace_trust_set_enforce(enforce)
+                .await
+                .map_err(trust_refused)
+                .and_then(to_json)
+        }
+
         _ => Err(RpcError::unknown_command(name)),
     }
+}
+
+/// The folder a trust command is about; a blank one is the caller's mistake.
+fn trust_path(args: &Value) -> Result<String, (StatusCode, Json<RpcError>)> {
+    let path: String = required(args, "path")?;
+    if path.trim().is_empty() {
+        return Err(RpcError::malformed("path must name a folder".into()));
+    }
+    Ok(path)
+}
+
+/// No cognia home, an unusable file (which refuses writes so it can't be
+/// overwritten) or a failed write: the Host's state, not the request's.
+fn trust_refused(message: String) -> (StatusCode, Json<RpcError>) {
+    RpcError::internal(message)
 }
 
 #[cfg(test)]
@@ -432,6 +496,15 @@ mod tests {
             );
             assert_eq!(descriptor.capability, "host.admin", "{name} capability");
         }
+    }
+
+    #[test]
+    fn a_trust_command_without_a_folder_is_malformed() {
+        for args in [json!({}), json!({ "path": "  " })] {
+            let err = trust_path(&args).expect_err("no folder");
+            assert_eq!(err.0, StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(trust_path(&json!({ "path": "/repo" })).unwrap(), "/repo");
     }
 
     /// A desktop has no brain, so the runtime arms say a headless host is

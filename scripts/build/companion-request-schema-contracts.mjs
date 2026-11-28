@@ -870,6 +870,7 @@ const schemas = {
   host_update_install: emptyRequest,
   // ADR-0059 W2: the brain's headless runtimes, and restarting one by name.
   host_runtime_status: emptyRequest,
+  recovery_startup_status: emptyRequest,
   host_runtime_restart: z.object({
     name: z
       .string()
@@ -878,6 +879,18 @@ const schemas = {
       .regex(/^[a-z0-9-]+$/)
       .describe("A runtime name as host_runtime_status lists it."),
   }),
+  // ADR-0040 (2026-11-24, T04): the Host trust file, from its owner's device.
+  workspace_trust_status: z.object({
+    path: z.string().min(1).describe("A folder on the Host."),
+  }),
+  workspace_trust_get: emptyRequest,
+  workspace_trust_grant: z.object({
+    path: z.string().min(1).describe("A folder on the Host; its repository root is recorded."),
+  }),
+  workspace_trust_revoke: z.object({
+    path: z.string().min(1).describe("A folder on the Host; every entry covering it is removed."),
+  }),
+  workspace_trust_set_enforce: z.object({ enforce: z.boolean() }),
   integration_ingress_nack: z.object({
     route_id: z.string().min(1).describe("Also accepted as routeId."),
     delivery_id: z.string().min(1).describe("Also accepted as deliveryId."),
@@ -1110,6 +1123,11 @@ const schemas = {
   scheduled_task_cleanup: z.object({ maxAgeDays: z.number().int().positive().optional() }),
   remote_desktop_target_list: z.object({
     pageSize: z.number().int().nonnegative().optional(),
+    pageToken: z.string().min(1).optional(),
+  }),
+  remote_notification_list: z.object({
+    sinceCreatedAt: z.number().int().nonnegative().optional(),
+    pageSize: z.number().int().min(1).max(1000).optional(),
     pageToken: z.string().min(1).optional(),
   }),
   remote_desktop_target_save: z.object({

@@ -719,10 +719,16 @@ pub fn run() {
             claude::commands::claude_sidecar_status,
             claude::commands::sidecar_restart_count,
             // Hooks runtime bridge — external agents (claude-code/codex/opencode)
-            // reach the settings.json hook runtime via run_agent_hook; the trust
-            // gate for project/local-scope hooks is seeded by set_trusted_workspaces.
+            // reach the settings.json hook runtime via run_agent_hook, and the
+            // renderer asks managed_hook_events before starting one (D24). The Host
+            // trust file every runner reads is changed through workspace_trust_*.
             hooks::commands::run_agent_hook,
-            hooks::commands::set_trusted_workspaces,
+            hooks::commands::managed_hook_events,
+            hooks::commands::workspace_trust_status,
+            hooks::commands::workspace_trust_get,
+            hooks::commands::workspace_trust_grant,
+            hooks::commands::workspace_trust_revoke,
+            hooks::commands::workspace_trust_set_enforce,
             agents::commands::read_agent_config,
             agents::commands::write_agent_config,
             // Where Claude Code / Codex / OpenCode keep their trees on this
@@ -917,6 +923,7 @@ pub fn run() {
             fleet::fleet_opencode_send_message,
             fleet::fleet_opencode_outbox_status,
             fleet::fleet_opencode_outbox_repair,
+            fleet::fleet_opencode_outbox_resolve,
             fleet::control::fleet_focus_terminal,
             fleet::control::fleet_interrupt_session,
             fleet::codex::fleet_codex_install,
@@ -1178,9 +1185,7 @@ pub fn run() {
             settings::read_claude_local_settings,
             settings::read_claude_effective_settings,
             settings::write_claude_settings_env,
-            settings::write_claude_user_settings,
-            settings::write_claude_project_settings,
-            settings::write_claude_local_settings,
+            hooks::settings_patch::patch_claude_settings,
             shell::shell_exec,
             project_environment::project_environment_execute,
             project_environment::project_environment_cancel,
@@ -2017,7 +2022,7 @@ pub fn run() {
             git::commands::git_create_branch,
             git::commands::git_delete_branch,
             git::commands::git_rename_branch,
-            git::commands::git_worktree_add,
+            task_workspace::git_worktree_add,
             task_workspace::git_worktree_remove,
             git::commands::git_worktree_list,
             git::commands::git_worktree_commit,

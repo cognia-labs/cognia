@@ -4,6 +4,7 @@ pub(super) const COMMANDS: &[&str] = &[
     "register_push_token",
     "revoke_push_token",
     "remote_notification_publish",
+    "remote_notification_list",
     "sync_list_tables",
     "sync_pull",
     "message_update",
@@ -287,6 +288,19 @@ fn person_push_registry(
         .unwrap_or_else(|| state.push_tokens.clone())
 }
 
+fn person_remote_notifications(
+    state: &SharedState,
+) -> std::sync::Arc<cognia_companion::remote_notifications::RemoteNotificationLedger> {
+    cognia_companion::person_partition::current()
+        .map(|person| {
+            state
+                .event_bus
+                .remote_notifications()
+                .for_account(&person.account_id)
+        })
+        .unwrap_or_else(|| state.event_bus.remote_notifications().clone())
+}
+
 pub(super) async fn dispatch(
     name: &str,
     args: Value,
@@ -393,19 +407,55 @@ pub(super) async fn dispatch(
                     "remote_notification_publish.source must be 1..64 [A-Za-z0-9_:-] bytes".into(),
                 ));
             }
-            state.event_bus.publish(
-                "notification://remote".to_string(),
-                json!({
-                    "id": id,
-                    "title": title,
-                    "body": body,
-                    "level": level,
-                    "href": href,
-                    "source": source,
-                    "createdAt": chrono::Utc::now().timestamp_millis(),
-                }),
+            let created_at = chrono::Utc::now().timestamp_millis();
+            let payload = json!({
+                "id": id,
+                "title": title,
+                "body": body,
+                "level": level,
+                "href": href,
+                "source": source,
+                "createdAt": created_at,
+            });
+            let frame = match cognia_companion::person_partition::current() {
+                Some(person) => state.event_bus.publish_person(
+                    "notification://remote".to_string(),
+                    payload,
+                    person.account_id,
+                ),
+                None => state
+                    .event_bus
+                    .publish("notification://remote".to_string(), payload),
+            };
+            person_remote_notifications(state).record(
+                cognia_companion::remote_notifications::RemoteNotificationRecord {
+                    id: id.clone(),
+                    title,
+                    body,
+                    level,
+                    href,
+                    source,
+                    created_at,
+                    seq: frame.seq,
+                },
             );
             Ok(json!({ "id": id }))
+        }
+
+        "remote_notification_list" => {
+            let page_request = cognia_companion::paging::PageRequest::from_args(&args)
+                .map_err(|error| RpcError::malformed(error.to_string()))?;
+            let since_created_at: Option<i64> = optional(&args, "sinceCreatedAt")?;
+            if since_created_at.is_some_and(|ts| ts < 0) {
+                return Err(RpcError::malformed(
+                    "remote_notification_list.sinceCreatedAt must be >= 0".into(),
+                ));
+            }
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let items = person_remote_notifications(state).list_since(since_created_at, now_ms);
+            let page = cognia_companion::paging::Page::slice_all(items, &page_request, 100)
+                .map_err(|error| RpcError::malformed(error.to_string()))?;
+            serde_json::to_value(page).map_err(|error| RpcError::internal(error.to_string()))
         }
 
         "sync_list_tables" => {

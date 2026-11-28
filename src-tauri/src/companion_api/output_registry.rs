@@ -631,7 +631,13 @@ mod tests {
         ("host_update_configure", OutputShape::Declared(RootType::Object)),
         ("host_update_install", OutputShape::Declared(RootType::Object)),
         ("host_runtime_status", OutputShape::Declared(RootType::Object)),
+        ("recovery_startup_status", OutputShape::Declared(RootType::Object)),
         ("host_runtime_restart", OutputShape::Declared(RootType::Object)),
+        ("workspace_trust_status", OutputShape::Declared(RootType::Object)),
+        ("workspace_trust_get", OutputShape::Declared(RootType::Object)),
+        ("workspace_trust_grant", OutputShape::Declared(RootType::Object)),
+        ("workspace_trust_revoke", OutputShape::Declared(RootType::Object)),
+        ("workspace_trust_set_enforce", OutputShape::Declared(RootType::Object)),
 
         // ── source_control (rpc/source_control.rs) ───────────────────────────
         ("git_is_repo", OutputShape::Scalar(ScalarShape::Bool)),

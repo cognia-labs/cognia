@@ -1397,7 +1397,7 @@
     },
     "workspace": {
       "children": {
-        "trusted": {}
+        "trust": {}
       }
     },
     "room": {

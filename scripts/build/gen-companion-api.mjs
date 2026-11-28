@@ -615,7 +615,7 @@ const HOST_CATEGORIES = [
     description: "Connector transports, integration ingress, Lark, notifications, and adapters.",
     skill: "cognia-host-connectors",
     pattern:
-      /^(adapter_|connector_|connectors_|integration_|lark_|remote_notification_publish$|register_push_token$|revoke_push_token$)/,
+      /^(adapter_|connector_|connectors_|integration_|lark_|remote_notification_publish$|remote_notification_list$|register_push_token$|revoke_push_token$)/,
   },
   {
     id: "extensions",
@@ -653,9 +653,12 @@ const HOST_CATEGORIES = [
     // (ADR-0225 §7) is observing the host, the way `perf_` leases are, not
     // driving an agent or a session. `org_` is org administration on a
     // multi-tenant Host (model credentials, agent policy): host settings an
-    // org owner/admin holds, not agent work.
+    // org owner/admin holds, not agent work. `workspace_trust_` is the Host
+    // trust file (ADR-0040): which folders' project content may run here.
+    // `recovery_` is what the Host's start holds (ADR-0260 §8), read by its
+    // paired clients.
     pattern:
-      /^(app_|backup_|companion_|device_|external_bridge_|glance_|host_|keyring_|langfuse_|logs_|org_|perf_|secret_|sync_)/,
+      /^(app_|backup_|companion_|device_|external_bridge_|glance_|host_|keyring_|langfuse_|logs_|org_|perf_|recovery_|secret_|sync_|workspace_trust_)/,
   },
 ]
 
@@ -704,7 +707,7 @@ const HOST_RESOURCE_ALIASES = [
   [/^task_workspace_/, "task-workspaces"],
   [/^best_of_n_/, "best-of-n"],
   [/^(?:connector_|connectors_|adapter_)/, "connectors"],
-  [/^(?:register_push_token|revoke_push_token|remote_notification_publish)$/, "notifications"],
+  [/^(?:register_push_token|revoke_push_token|remote_notification_publish|remote_notification_list)$/, "notifications"],
   [/^(?:ensure_dir|ensure_dir_confined|default_export_dir|read_text_file|write_text_file|write_text_file_confined)$/, "files"],
   [/^fs_/, "workspace-files"],
   [/^(?:read_agent_config|read_project_mcp_config|write_agent_config)$/, "agent-config"],

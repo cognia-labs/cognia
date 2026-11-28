@@ -2254,13 +2254,21 @@ pub(super) async fn dispatch(
                 .headless()
                 .ok_or_else(|| RpcError::headless_host_required(name))?;
             let adapter_id: String = required_aliased(&args, "adapter_id", "adapterId")?;
+            let preallocated: Option<String> = optional_aliased(&args, "handle_id", "handleId")?;
             let emitter =
                 std::sync::Arc::new(cognia_companion::connector_events::ConnectorEventEmitter(
                     std::sync::Arc::clone(&services.event_bus),
                 ));
-            let handle_id = cognia_connectors::lark_ws::open(emitter, adapter_id)
-                .await
-                .map_err(RpcError::internal)?;
+            let handle_id = match preallocated {
+                Some(handle_id) => {
+                    cognia_connectors::lark_ws::open_with_handle(emitter, adapter_id, handle_id)
+                        .await
+                        .map_err(RpcError::internal)?
+                }
+                None => cognia_connectors::lark_ws::open(emitter, adapter_id)
+                    .await
+                    .map_err(RpcError::internal)?,
+            };
             to_json(handle_id)
         }
 
