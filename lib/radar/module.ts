@@ -11,8 +11,9 @@ export default defineHostModule({
   stage: "stable",
   acceptance: { realSmoke: "pending" },
   // The report runs as a scheduled task and links its runs' artifacts
-  // (scheduler); the twin's model call writes it.
-  dependsOn: ["scheduler", "twin"],
+  // (scheduler); the twin's model call writes it; external personal signals
+  // come from opted-in integrations.
+  dependsOn: ["integrations", "scheduler", "twin"],
   tables: ["radarReports"],
   api: ["lib/radar/suggestions.ts"],
   // The report's system prompt, for the Prompt Center.

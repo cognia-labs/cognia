@@ -31,6 +31,27 @@ export const larkContribution: ConnectorVendorContribution = {
   builtInSkills: {
     families: ["lark.base", "lark.calendar", "lark.doc", "lark.sheets", "lark.task", "lark.wiki"],
     load: () => import("./builtin-skills"),
+    checkCredentials: async (row) => {
+      const { resolveLarkAuth } = await import("@/lib/auth-providers/feishu/cli/auth-bridge")
+      const result = await resolveLarkAuth({ adapterId: row.id, identity: "user" })
+      if (result.ok) {
+        return { status: "ready", reason: "vendor_auth_ready" }
+      }
+      if (result.reason === "missing_app_id" || result.reason === "missing_app_secret") {
+        return { status: "missing", reason: "vendor_auth_missing_credentials" }
+      }
+      if (result.reason === "adapter_disabled") {
+        return { status: "disabled", reason: "vendor_auth_disabled" }
+      }
+      if (
+        result.reason === "user_not_authorized" ||
+        result.reason === "personal_access_refused" ||
+        result.reason === "tenant_token_failed"
+      ) {
+        return { status: "reauth_required", reason: "vendor_auth_user_reauth" }
+      }
+      return { status: "missing", reason: "vendor_auth_unconfigured" }
+    },
   },
   // The account the connector is signed in as (the owner): who a run's
   // requester must be for an owner-only decision (ADR-0243 3C, D12).

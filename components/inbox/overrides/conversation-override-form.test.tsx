@@ -1291,13 +1291,13 @@ describe("ConversationOverrideForm: sections", () => {
     expect(screen.getByTestId("conv-override-cancel")).toBeInTheDocument()
   })
 
-  it("surfaces the delegation readiness strip with host, credential, and recovery checks when Delegate is active (F9)", async () => {
+  it("marks adapter health unverified without heartbeats and lists itemized target, credential, and MCP checks (F9)", async () => {
     await getDb().adapterInstances.put({
       id: "lark-1",
       type: "lark",
-      name: "Ops Bot",
+      displayName: "Ops Bot",
       enabled: true,
-      config: {},
+      settings: {},
       owner: { kind: "remote-host", hostId: "host-mac-mini", hostLabel: "Mac mini Host" },
       createdAt: 1,
       updatedAt: 1,
@@ -1309,6 +1309,22 @@ describe("ConversationOverrideForm: sections", () => {
       status: "recovery_required",
       createdAt: 10,
       updatedAt: 10,
+    } as never)
+    await getDb().mcpServers.put({
+      id: "mcp_unverified",
+      name: "gmail",
+      displayName: "Gmail",
+      schemaVersion: 1,
+      revision: 1,
+      credentialVersion: 0,
+      origin: "manual",
+      trust: { state: "trusted" },
+      transport: "stdio",
+      config: { command: "npx", args: ["-y", "gmail-mcp"] },
+      enabled: true,
+      appsEnabled: {},
+      createdAt: 1,
+      updatedAt: 1,
     } as never)
 
     render(
@@ -1334,12 +1350,103 @@ describe("ConversationOverrideForm: sections", () => {
     expect(strip).toBeInTheDocument()
     await waitFor(() => {
       expect(screen.getByTestId("delegation-readiness-host")).toHaveTextContent("Mac mini Host")
-      expect(screen.getByTestId("delegation-readiness-adapter")).toHaveTextContent(
-        "enabled and healthy"
-      )
+      const adapterEl = screen.getByTestId("delegation-readiness-adapter")
+      expect(adapterEl).toHaveAttribute("data-status", "unverified")
+      expect(adapterEl).toHaveTextContent("unverified")
+      expect(adapterEl).not.toHaveTextContent("enabled and healthy")
       expect(screen.getByTestId("delegation-readiness-recovery")).toHaveTextContent(
         "1 stalled inbound job"
       )
+      expect(screen.getByTestId("delegation-readiness-item-target")).toHaveAttribute(
+        "data-status",
+        "missing"
+      )
+      expect(screen.getByTestId("delegation-readiness-item-credential:lark")).toHaveAttribute(
+        "data-status",
+        "missing"
+      )
+      expect(screen.getByTestId("delegation-readiness-item-mcp:mcp_unverified")).toHaveAttribute(
+        "data-status",
+        "unverified"
+      )
+    })
+  })
+
+  it("shows adapter healthy and MCP tools ready only when live heartbeat and discovered cache exist (F9)", async () => {
+    const now = Date.now()
+    await getDb().adapterInstances.put({
+      id: "lark-healthy",
+      type: "lark",
+      displayName: "Healthy Bot",
+      enabled: true,
+      settings: {},
+      createdAt: 1,
+      updatedAt: 1,
+    } as never)
+    await getDb().connectorHeartbeats.put({
+      id: "hb_healthy_1",
+      adapterId: "lark-healthy",
+      kind: "adapter.heartbeat",
+      at: now - 5_000,
+      fields: { state: "running" },
+    } as never)
+    await getDb().mcpServers.put({
+      id: "mcp_gcal_ready",
+      name: "gcal",
+      displayName: "Google Calendar",
+      schemaVersion: 1,
+      revision: 1,
+      credentialVersion: 0,
+      origin: "manual",
+      trust: { state: "trusted" },
+      transport: "stdio",
+      config: { command: "npx", args: ["-y", "gcal-mcp"] },
+      enabled: true,
+      appsEnabled: {},
+      createdAt: 1,
+      updatedAt: 1,
+    } as never)
+    await getDb().mcpCapabilityCache.put({
+      id: "mcp_gcal_ready:fp1",
+      serverId: "mcp_gcal_ready",
+      fingerprint: "fp1",
+      tools: [{ name: "list_events" }, { name: "get_event" }],
+      resources: [],
+      prompts: [],
+      updatedAt: now - 1_000,
+      expiresAt: now + 60_000,
+    } as never)
+
+    render(
+      <ConversationOverrideForm
+        adapterId="lark-healthy"
+        conversationKey="lark:lark-healthy:oc_ready"
+        sessionId="s_ready"
+        effectiveTargetKind="direct"
+        initialRow={{
+          id: "co_ready",
+          conversationKey: "lark:lark-healthy:oc_ready",
+          sessionId: "s_ready",
+          mode: "auto",
+          autonomy: "act",
+          engagement: "background",
+          providerOverride: "openai",
+          modelOverride: "gpt-5",
+          createdAt: 1,
+          updatedAt: 1,
+        }}
+      />
+    )
+
+    await waitFor(() => {
+      const adapterEl = screen.getByTestId("delegation-readiness-adapter")
+      expect(adapterEl).toHaveAttribute("data-status", "ready")
+      expect(adapterEl).toHaveTextContent("enabled and healthy")
+      const mcpEl = screen.getByTestId("delegation-readiness-item-mcp:mcp_gcal_ready")
+      expect(mcpEl).toHaveAttribute("data-status", "ready")
+      expect(mcpEl).toHaveTextContent("2 tools verified")
+      const targetEl = screen.getByTestId("delegation-readiness-item-target")
+      expect(targetEl).toHaveAttribute("data-status", "ready")
     })
   })
 })

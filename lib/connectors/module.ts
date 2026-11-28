@@ -93,6 +93,7 @@ export default defineHostModule({
     "lib/connectors/composition/im-mode-presets.ts",
     "lib/connectors/composition/mode-projection.ts",
     "lib/connectors/conversation-admission.ts",
+    "lib/connectors/delegation-readiness.ts",
     "lib/connectors/delivery-gateway.ts",
     "lib/connectors/effective-capabilities.ts",
     "lib/connectors/effective-config.ts",

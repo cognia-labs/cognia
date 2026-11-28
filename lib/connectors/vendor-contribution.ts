@@ -214,6 +214,16 @@ export interface ConnectorVendorContribution {
   readonly builtInSkills?: {
     readonly families: readonly string[]
     load(): Promise<{ availability?: BuiltInSkillAvailability }>
+    /** Verify the vendor's skill credentials for unattended delegation (`delegation-readiness.ts`). */
+    checkCredentials?(row: AdapterInstanceRow): Promise<{
+      status: "ready" | "missing" | "reauth_required" | "disabled"
+      reason:
+        | "vendor_auth_ready"
+        | "vendor_auth_missing_credentials"
+        | "vendor_auth_user_reauth"
+        | "vendor_auth_disabled"
+        | "vendor_auth_unconfigured"
+    }>
   }
   /** Run cards for the generic presentation runner (`run-presentation/runner.ts`). */
   readonly runPresentation?: {

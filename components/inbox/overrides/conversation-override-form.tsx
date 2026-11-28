@@ -57,6 +57,14 @@ import { resolveBinding } from "@/lib/connectors/policy-resolve"
 import { useAdapterHealth } from "@/hooks/connectors/use-adapter-health"
 import { useAdapterInstance } from "@/hooks/connectors/use-adapter-instance"
 import { useInboundRecoveryJobs } from "@/hooks/connectors/use-inbound-recovery-jobs"
+import {
+  deriveAdapterReadinessStatus,
+  evaluateDelegationReadiness,
+  loadDelegationMcpTables,
+  type DelegationAdapterStatus,
+  type DelegationCheckItem,
+} from "@/lib/connectors/delegation-readiness"
+import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { ConversationBehaviorEditor } from "@/components/settings/connections/forms/conversation-behavior-editor"
 import { QuietHoursAndMute } from "@/components/settings/connections/forms/quiet-hours-and-mute"
 import { AdapterFormSections } from "@/components/settings/connections/forms/_shared/adapter-form-sections"
@@ -685,6 +693,16 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
                       adapterId={adapterId}
                       conversationKey={conversationKey}
                       adapterRow={adapterRow}
+                      targetKind={targetKind}
+                      effectiveTargetKind={effectiveTargetKind}
+                      teamId={teamId}
+                      workflowId={workflowId}
+                      providerOverride={providerOverride}
+                      modelOverride={modelOverride}
+                      availableModelCount={providerModelOptions.length}
+                      executableWorkflows={executableWorkflows}
+                      skillMode={skillMode}
+                      skillIds={skillIds}
                     />
                   )}
                 </div>
@@ -1316,19 +1334,138 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
   )
 }
 
+function adapterStatusKey(status: DelegationAdapterStatus): string {
+  switch (status) {
+    case "missing":
+      return "delegationReadiness.adapterMissing"
+    case "disabled":
+      return "delegationReadiness.adapterDisabled"
+    case "reauth_required":
+      return "delegationReadiness.reauthRequired"
+    case "degraded":
+      return "delegationReadiness.adapterDegraded"
+    case "starting":
+      return "delegationReadiness.adapterStarting"
+    case "unknown":
+      return "delegationReadiness.adapterUnknown"
+    case "ready":
+      return "delegationReadiness.adapterReady"
+  }
+}
+
+function adapterDataStatus(status: DelegationAdapterStatus): string {
+  switch (status) {
+    case "ready":
+      return "ready"
+    case "starting":
+    case "unknown":
+      return "unverified"
+    case "reauth_required":
+      return "reauth_required"
+    case "disabled":
+      return "disabled"
+    default:
+      return "missing"
+  }
+}
+
 function DelegationReadinessStrip({
   adapterId,
   conversationKey,
   adapterRow,
+  targetKind,
+  effectiveTargetKind,
+  teamId,
+  workflowId,
+  providerOverride,
+  modelOverride,
+  availableModelCount,
+  executableWorkflows,
+  skillMode,
+  skillIds,
 }: {
   adapterId: string
   conversationKey: string
   adapterRow: AdapterInstanceRow | undefined
+  targetKind: "inherit" | ImExecutionTarget["kind"]
+  effectiveTargetKind?: ImExecutionTarget["kind"]
+  teamId: string
+  workflowId: string
+  providerOverride: string
+  modelOverride: string
+  availableModelCount: number
+  executableWorkflows: ReadonlyArray<{ id: string; name: string }> | undefined
+  skillMode: SkillAllowMode
+  skillIds: readonly string[]
 }) {
   const t = useTranslations("inbox.conversationOverride")
   const [mountNow] = useState(() => Date.now())
   const adapterHealth = useAdapterHealth(adapterId, { now: () => mountNow })
   const recoveryJobs = useInboundRecoveryJobs(conversationKey)
+  const agentTeamsRecord = useAgentTeamStore((s) => s.teams)
+  const availableTeams = useMemo(
+    () => Object.values(agentTeamsRecord).map((team) => ({ id: team.id, name: team.name })),
+    [agentTeamsRecord]
+  )
+
+  const adapterStatus = deriveAdapterReadinessStatus({
+    adapterRow,
+    healthState: adapterHealth.current.state,
+    reauthRequired: Boolean(adapterHealth.reauthRequired),
+  })
+
+  const report = useLiveQuery(async () => {
+    if (typeof window === "undefined") return undefined
+    const mcpTables = await loadDelegationMcpTables()
+    return evaluateDelegationReadiness({
+      adapterRow,
+      adapterHealthState: adapterHealth.current.state,
+      reauthRequired: Boolean(adapterHealth.reauthRequired),
+      recoveryJobCount: recoveryJobs.length,
+      targetKind,
+      effectiveTargetKind,
+      teamId,
+      workflowId,
+      providerOverride,
+      modelOverride,
+      availableModelCount,
+      availableTeams,
+      executableWorkflows,
+      skillMode,
+      skillIds,
+      ...mcpTables,
+      now: mountNow,
+    })
+  }, [
+    adapterRow,
+    adapterHealth.current.state,
+    adapterHealth.reauthRequired,
+    recoveryJobs.length,
+    targetKind,
+    effectiveTargetKind,
+    teamId,
+    workflowId,
+    providerOverride,
+    modelOverride,
+    availableModelCount,
+    availableTeams,
+    executableWorkflows,
+    skillMode,
+    skillIds,
+    mountNow,
+  ])
+
+  const formatItem = (item: DelegationCheckItem): string => {
+    if (item.reason === "target_direct_ready" && item.params?.model === "default") {
+      return t("delegationReadiness.checks.target_direct_ready", {
+        model: t("fields.providerModelDefault"),
+      })
+    }
+    return t(
+      `delegationReadiness.checks.${item.reason}` as never,
+      item.params as Record<string, string | number> | undefined
+    )
+  }
 
   return (
     <div
@@ -1347,17 +1484,11 @@ function DelegationReadinessStrip({
               })
             : t("delegationReadiness.hostLocal")}
         </li>
-        <li data-testid="delegation-readiness-adapter">
-          {!adapterRow
-            ? t("delegationReadiness.adapterMissing")
-            : !adapterRow.enabled
-              ? t("delegationReadiness.adapterDisabled")
-              : adapterHealth.reauthRequired
-                ? t("delegationReadiness.reauthRequired")
-                : adapterHealth.current.state === "down" ||
-                    adapterHealth.current.state === "degraded"
-                  ? t("delegationReadiness.adapterDegraded")
-                  : t("delegationReadiness.adapterReady")}
+        <li
+          data-testid="delegation-readiness-adapter"
+          data-status={adapterDataStatus(adapterStatus)}
+        >
+          {t(adapterStatusKey(adapterStatus) as never)}
         </li>
         <li data-testid="delegation-readiness-recovery">
           {recoveryJobs.length > 0
@@ -1366,6 +1497,15 @@ function DelegationReadinessStrip({
               })
             : t("delegationReadiness.recoveryClean")}
         </li>
+        {report?.items.map((item) => (
+          <li
+            key={item.id}
+            data-testid={`delegation-readiness-item-${item.id}`}
+            data-status={item.status}
+          >
+            {formatItem(item)}
+          </li>
+        ))}
       </ul>
     </div>
   )

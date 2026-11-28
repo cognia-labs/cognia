@@ -371,3 +371,93 @@ host 加密存储的一切（设备身份、provider 和连接器凭据）都用
 
 brain 把数据存在 SQLite（`<数据目录>/serve/durability/<账号>/`）里，崩溃或断电不会丢失已提交的内容。
 运行过旧版本的 host 会在首次启动时从之前的快照存储导入，旧存储原样保留作为后备。
+
+## 从崩溃循环中恢复
+
+插件把 host 搞崩，或者某项工作每次恢复都把 host 搞崩，都不应该让 host 一直起不来（ADR-0260）。每台
+host 都有一份**启动策略**：下次启动跳过哪些插件、是否以安全启动运行、被中断的工作是否暂缓。启动策略
+不会改动你的数据。跳过插件的启动照样能读到已经保存的对话和文件。
+
+### host 自己会做什么
+
+用安装包或 Compose 运行的 host 上，brain 出现以下情况之一，server 就把这次启动记为不健康：brain 出错
+退出；90 秒内没有连上；连续三次心跳超时；连上 120 秒后必需的 runtime 仍未就绪。然后：
+
+1. **十分钟内两次不健康启动**：下次启动跳过 brain 出问题时正在启动的那个插件。只跳过一次，再下一次
+   启动时它会单独启动，不会连带其他插件出问题。
+2. **找不到可归咎的插件**：下次启动进入**安全启动**。非内置插件都不运行，被中断的工作暂缓（本该恢复的
+   工作流运行、停机期间收到的连接器消息、Bot 投递、错过的定时任务）。新的工作照常运行。
+3. **同一插件七天内两次被归咎**：它进入待确认状态，每次启动都跳过，直到有人隔离或解除它。
+4. **安全启动下 brain 仍然失败**：brain 被停住。server 不再重启它，但自己保持运行，你仍然可以连上它并
+   修改策略。
+
+操作系统服务也会限制 server 自身的重启：systemd unit 十分钟内最多重启五次（`StartLimitIntervalSec=600`、
+`StartLimitBurst=5`），LaunchDaemon 和 LaunchAgent 两次重启之间至少间隔十秒（`ThrottleInterval`）。
+
+[一直开着的桌面电脑](#一直开着的桌面电脑)遵循同样的插件规则。同一版本在十分钟内两次启动不健康后，它会打开
+**诊断界面**而不是应用本身。诊断界面会列出 Cognia 启动失败时正在启动的插件，并提供**跳过用户插件并启动**、
+**隔离**和**正常启动**。
+
+### 查看 host 暂停了什么
+
+安全启动时 `/readyz` 仍返回 `200`，所以 host 在暂停插件期间依然可达。它的 `mode` 是 `normal`、`safe` 或
+`minimal`，`recovery` 字段列出本次启动暂停的内容：`skippedPlugins`、`userPluginsSkipped`、`replaysHeld` 和
+`heldReplays`。brain 被停住时返回 `503`，带 `reason: "brainParked"` 和 `parkedReason`。只要本次启动暂停了插件
+或工作，指标 `cognia_host_safe_boot{mode,reason_class}` 就是 `1`。
+
+配对的手机和浏览器会只读显示同样的信息。插件页会标出 host 暂停的每个插件，并说明 host 是否处于安全启动、
+brain 是否已停住。在配对设备上开关插件而 host 无法执行时（该插件本次启动被暂停、host 不认识它、或 host 上
+还没有运行插件管理器），设备不会显示为已完成，而是重新读取 host 的插件，按 host 上的实际状态显示。暂停相关
+的更改要在 host 上进行。
+
+### 在服务器上修复
+
+无论 server 是否在运行，`cognia-server recovery` 都能用。server 停止时，它直接写入下次启动要用的策略。server
+运行时，它还会通过数据目录里一个只有服务账号能打开的 socket 通知 server。请用服务运行时的账号、和服务相同
+的数据目录来执行（与 `pair` 一样）。Compose 上要在容器里执行：
+
+```bash
+docker compose exec cognia-server cognia-server recovery status
+```
+
+| 命令                             | 作用                                                     |
+| -------------------------------- | -------------------------------------------------------- |
+| `status`                         | 下次启动暂停什么、每个插件的暂停状态、最近的更改和 brain 当前状态 |
+| `quarantine <plugin>`            | 每次启动都跳过该插件，直到解除；也用于确认待确认的隔离   |
+| `release <plugin>`               | 解除插件的任何暂停                                       |
+| `safe-boot on` / `safe-boot off` | 跳过所有非内置插件并暂缓被中断的工作，直到关闭           |
+| `resume-tasks`                   | 让暂缓的被中断工作继续运行；brain 在运行时会立即恢复它们 |
+| `restart-brain`                  | 立即重新启动 brain，brain 被停住后也可以用               |
+| `reset`                          | 把不可信的启动策略文件移开                               |
+
+`--expected-revision <n>` 会在策略已经不是 `status` 显示的第 `n` 版时拒绝更改，`--json` 输出 JSON。除
+`resume-tasks` 外，更改都在 brain 下次启动时生效；要立即生效，执行 `restart-brain`。常见的修复步骤：
+
+```bash
+cognia-server recovery status
+cognia-server recovery quarantine my-plugin
+cognia-server recovery restart-brain
+```
+
+恢复曾把 host 搞崩的工作会让它再运行一次。如果它再次让 host 崩溃，host 会回到安全启动；请先修好原因再
+恢复。
+
+### 在桌面端修复
+
+- 托盘菜单的**以安全模式重启**会重启应用，并在这一次启动中跳过所有非内置插件。窗口卡死时也能用。
+- 启动参数 `--disable-plugins`（所有非内置插件）和 `--disable-plugin <id>`（一个插件；可重复使用）只在这次
+  启动时跳过插件。它们会记入策略的变更记录，但不会保存下来。在 macOS 上：
+  `open -a Cognia --args --disable-plugin my-plugin`。
+- `cognia recovery` 可以在应用关闭或陷入崩溃循环时修改桌面端的策略：`status`、`skip <plugin>` 或
+  `skip --all`（仅下次启动）、`quarantine`、`release`、`safe-boot on|off`、`resume-tasks` 和 `reset`。应用
+  运行时做的更改在它下次启动时生效。
+- 在应用里，插件页会标出每个被暂停的插件，并提供**隔离**、**解除**，以及在安装了比被隔离版本更新的版本时
+  提供**解除并试用新版本**。应用顶部的横幅提供**退出安全启动**和**恢复自动任务**。
+
+### 不可信的策略文件
+
+策略保存在 `startup-policy.json` 中：服务器上位于 `<数据目录>/diagnostics/recovery/`，桌面端位于系统本地
+应用数据目录下的 `Cognia/diagnostics/recovery/`（macOS 上是 `~/Library/Application Support`）。如果文件损坏、
+属于其他账号或其他人可写，每次启动都会跳过所有非内置插件并暂缓被中断的工作，而且不会覆盖这个文件。
+`status` 会说明原因。`reset`（或应用里的**移开策略文件**）会把它移到一旁，旧文件保留在新文件旁边，下次启动
+从空策略开始。
