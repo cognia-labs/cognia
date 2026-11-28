@@ -424,17 +424,24 @@ describe("cascade", () => {
     expect(await listIssueRuns({ issueId: other.id })).toEqual([])
   })
 
-  it("deleteIssue and deleteIssueProject cascade to runs", async () => {
+  it("deleteIssue and deleteIssueProject cascade to runs once they have settled", async () => {
     const other = await createIssue({
       projectId: "w1",
       issueProjectId: projectId,
       title: "y",
       createdBy: HUMAN,
     })
-    await start()
-    await start({ issueId: other.id })
+    const first = await start()
+    const second = await start({ issueId: other.id })
+    // A live run is refused, so its engine is never left working without a
+    // record (B03); once a person stopped it, the record goes with the issue.
+    await expect(deleteIssue(issueId)).rejects.toBeInstanceOf(IssueRunActiveError)
+    await settleIssueRun(first.id, { status: "cancelled", reason: "stopped by a person" })
     await deleteIssue(issueId)
     expect(await listIssueRuns({ issueId })).toEqual([])
+
+    await expect(deleteIssueProject(projectId)).rejects.toBeInstanceOf(IssueRunActiveError)
+    await settleIssueRun(second.id, { status: "cancelled", reason: "stopped by a person" })
     await deleteIssueProject(projectId)
     expect(await listIssueRuns({ issueId: other.id })).toEqual([])
   })
