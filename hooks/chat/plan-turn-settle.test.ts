@@ -1,11 +1,11 @@
 /** @jest-environment jsdom */
 
-const getExecutingPlanForSession = jest.fn()
+const getPlan = jest.fn()
 const registerAbortController = jest.fn(() => jest.fn())
 const failInSessionStep = jest.fn().mockResolvedValue(null)
 jest.mock("@/lib/agent/plan/runtime", () => ({
   getPlanRuntime: () => ({
-    getExecutingPlanForSession: (...args: unknown[]) => getExecutingPlanForSession(...args),
+    getPlan: (...args: unknown[]) => getPlan(...args),
     registerAbortController: (...args: unknown[]) => registerAbortController(...(args as [])),
     failInSessionStep: (...args: unknown[]) => failInSessionStep(...args),
   }),
@@ -29,11 +29,19 @@ jest.mock("@/lib/db/messages", () => ({
 }))
 
 import { useChatStore } from "@/stores/chat"
-import { driveInSessionPlanAfterTurn, haltInSessionPlanOnTurnFailure } from "./plan-turn-settle"
+import {
+  bindPlanStepTurn,
+  driveInSessionPlanAfterTurn,
+  haltInSessionPlanOnTurnFailure,
+  resetPlanStepTurnsForTest,
+  takePlanStepTurn,
+} from "./plan-turn-settle"
 
 const plan = {
   id: "plan-1",
+  sessionId: "s1",
   title: "Ship it",
+  status: "executing",
   generationId: "gen-7",
   currentStepId: "step-2",
   steps: [
@@ -42,33 +50,102 @@ const plan = {
   ],
 }
 
+const stepTwo = { planId: "plan-1", stepId: "step-2", generationId: "gen-7" }
+
 beforeEach(() => {
   jest.clearAllMocks()
-  getExecutingPlanForSession.mockResolvedValue(plan)
+  resetPlanStepTurnsForTest()
+  getPlan.mockResolvedValue(plan)
   resolvePlanStrategy.mockReturnValue("in_session")
   useChatStore.setState({ activeSessionId: "s1", messages: [], sessions: {} })
 })
 
 describe("driveInSessionPlanAfterTurn", () => {
-  it("completes the step against the plan's generation and dispatches the next one", async () => {
-    handlePlanTurnComplete.mockResolvedValue({ kind: "continue", userMessage: "Step 3: go" })
+  it("completes the step the turn was sent for and dispatches the next one with its identity", async () => {
+    handlePlanTurnComplete.mockResolvedValue({
+      kind: "continue",
+      stepId: "step-3",
+      userMessage: "Step 3: go",
+    })
     const dispatchNextStep = jest.fn()
     const dispatched = await driveInSessionPlanAfterTurn({
       sessionId: "s1",
+      step: stepTwo,
       lastResponse: "done with two",
       isActiveSession: () => true,
       dispatchNextStep,
     })
+    expect(getPlan).toHaveBeenCalledWith("plan-1")
     expect(handlePlanTurnComplete).toHaveBeenCalledWith(
       expect.objectContaining({
         planId: "plan-1",
         lastResponse: "done with two",
         capturedGenerationId: "gen-7",
+        expectedStepId: "step-2",
         hookContext: expect.objectContaining({ agentKind: "plan-step", sessionId: "s1" }),
       })
     )
-    expect(dispatchNextStep).toHaveBeenCalledWith("Step 3: go")
+    expect(dispatchNextStep).toHaveBeenCalledWith("Step 3: go", {
+      planId: "plan-1",
+      stepId: "step-3",
+      generationId: "gen-7",
+    })
     expect(dispatched).toBe(true)
+  })
+
+  it("leaves the plan alone for a turn that was not a plan step", async () => {
+    // An ordinary message in a conversation whose plan is executing.
+    const dispatched = await driveInSessionPlanAfterTurn({
+      sessionId: "s1",
+      step: undefined,
+      lastResponse: "unrelated answer",
+      isActiveSession: () => true,
+      dispatchNextStep: jest.fn(),
+    })
+    expect(dispatched).toBe(false)
+    expect(getPlan).not.toHaveBeenCalled()
+    expect(handlePlanTurnComplete).not.toHaveBeenCalled()
+  })
+
+  it("settles nothing for a turn dispatched under an earlier generation", async () => {
+    // The plan was paused and resumed (or refined) while the turn was out.
+    getPlan.mockResolvedValue({ ...plan, generationId: "gen-8" })
+    await driveInSessionPlanAfterTurn({
+      sessionId: "s1",
+      step: stepTwo,
+      lastResponse: "late",
+      isActiveSession: () => true,
+      dispatchNextStep: jest.fn(),
+    })
+    expect(handlePlanTurnComplete).not.toHaveBeenCalled()
+  })
+
+  it("settles nothing for a plan that is not executing or belongs to another conversation", async () => {
+    getPlan.mockResolvedValueOnce({ ...plan, status: "paused" })
+    await driveInSessionPlanAfterTurn({
+      sessionId: "s1",
+      step: stepTwo,
+      lastResponse: "",
+      isActiveSession: () => true,
+      dispatchNextStep: jest.fn(),
+    })
+    getPlan.mockResolvedValueOnce({ ...plan, sessionId: "s9" })
+    await driveInSessionPlanAfterTurn({
+      sessionId: "s1",
+      step: stepTwo,
+      lastResponse: "",
+      isActiveSession: () => true,
+      dispatchNextStep: jest.fn(),
+    })
+    getPlan.mockResolvedValueOnce(undefined)
+    await driveInSessionPlanAfterTurn({
+      sessionId: "s1",
+      step: stepTwo,
+      lastResponse: "",
+      isActiveSession: () => true,
+      dispatchNextStep: jest.fn(),
+    })
+    expect(handlePlanTurnComplete).not.toHaveBeenCalled()
   })
 
   it("posts the exit card instead of dispatching when the plan finished", async () => {
@@ -80,6 +157,7 @@ describe("driveInSessionPlanAfterTurn", () => {
     const dispatchNextStep = jest.fn()
     const dispatched = await driveInSessionPlanAfterTurn({
       sessionId: "s1",
+      step: stepTwo,
       lastResponse: "",
       isActiveSession: () => true,
       dispatchNextStep,
@@ -103,6 +181,7 @@ describe("driveInSessionPlanAfterTurn", () => {
     useChatStore.setState({ activeSessionId: "s2", messages: focused, sessions: {} })
     await driveInSessionPlanAfterTurn({
       sessionId: "s1",
+      step: stepTwo,
       lastResponse: "",
       isActiveSession: () => false,
       dispatchNextStep: jest.fn(),
@@ -123,10 +202,15 @@ describe("driveInSessionPlanAfterTurn", () => {
   })
 
   it("does not send the next step into a session that lost focus", async () => {
-    handlePlanTurnComplete.mockResolvedValue({ kind: "continue", userMessage: "next" })
+    handlePlanTurnComplete.mockResolvedValue({
+      kind: "continue",
+      stepId: "step-3",
+      userMessage: "next",
+    })
     const dispatchNextStep = jest.fn()
     await driveInSessionPlanAfterTurn({
       sessionId: "s1",
+      step: stepTwo,
       lastResponse: "",
       isActiveSession: () => false,
       dispatchNextStep,
@@ -138,6 +222,7 @@ describe("driveInSessionPlanAfterTurn", () => {
     resolvePlanStrategy.mockReturnValue("orchestrated")
     await driveInSessionPlanAfterTurn({
       sessionId: "s1",
+      step: stepTwo,
       lastResponse: "",
       isActiveSession: () => true,
       dispatchNextStep: jest.fn(),
@@ -151,6 +236,7 @@ describe("driveInSessionPlanAfterTurn", () => {
     await expect(
       driveInSessionPlanAfterTurn({
         sessionId: "s1",
+        step: stepTwo,
         lastResponse: "",
         isActiveSession: () => true,
         dispatchNextStep: jest.fn(),
@@ -161,25 +247,91 @@ describe("driveInSessionPlanAfterTurn", () => {
 })
 
 describe("haltInSessionPlanOnTurnFailure", () => {
-  it("halts the plan on its in-progress step with the cause, detail and generation", async () => {
+  it("halts the plan on the step the turn was sent for, under its generation", async () => {
     await haltInSessionPlanOnTurnFailure({
       sessionId: "s1",
+      step: { planId: "plan-1", stepId: "step-1", generationId: "gen-6" },
       cause: "not_started",
       detail: "agentProcessBusy: Agent pi:s1 is already running",
     })
+    // The identity it was dispatched with — never the step the plan has in
+    // progress now (`step-2`) — so the runtime's guards refuse a late failure.
     expect(failInSessionStep).toHaveBeenCalledWith("plan-1", {
-      stepId: "step-2",
+      stepId: "step-1",
       cause: "not_started",
       detail: "agentProcessBusy: Agent pi:s1 is already running",
-      capturedGenerationId: "gen-7",
+      capturedGenerationId: "gen-6",
     })
   })
 
-  it("is a no-op without an executing in-session plan", async () => {
-    getExecutingPlanForSession.mockResolvedValueOnce(null)
-    await haltInSessionPlanOnTurnFailure({ sessionId: "s1", cause: "turn_failed", detail: "x" })
-    resolvePlanStrategy.mockReturnValueOnce("orchestrated")
-    await haltInSessionPlanOnTurnFailure({ sessionId: "s1", cause: "turn_failed", detail: "x" })
+  it("is a no-op for a turn that was not a plan step", async () => {
+    await haltInSessionPlanOnTurnFailure({
+      sessionId: "s1",
+      step: undefined,
+      cause: "turn_failed",
+      detail: "x",
+    })
+    expect(getPlan).not.toHaveBeenCalled()
     expect(failInSessionStep).not.toHaveBeenCalled()
+  })
+
+  it("is a no-op for a plan that is gone or belongs to another conversation", async () => {
+    getPlan.mockResolvedValueOnce(undefined)
+    await haltInSessionPlanOnTurnFailure({
+      sessionId: "s1",
+      step: stepTwo,
+      cause: "turn_failed",
+      detail: "x",
+    })
+    getPlan.mockResolvedValueOnce({ ...plan, sessionId: "s9" })
+    await haltInSessionPlanOnTurnFailure({
+      sessionId: "s1",
+      step: stepTwo,
+      cause: "turn_failed",
+      detail: "x",
+    })
+    expect(failInSessionStep).not.toHaveBeenCalled()
+  })
+})
+
+describe("plan step turn binding", () => {
+  it("hands a built-in turn's step back once, by the ids its frames carry", () => {
+    bindPlanStepTurn({ sessionId: "s1", turnId: "u-1", attemptId: "a2" }, stepTwo)
+    expect(takePlanStepTurn({ sessionId: "s1", turnId: "u-1", attemptId: "a2" })).toEqual(stepTwo)
+    expect(takePlanStepTurn({ sessionId: "s1", turnId: "u-1", attemptId: "a2" })).toBeUndefined()
+  })
+
+  it("does not let an earlier attempt of the same turn claim the next step", () => {
+    // Steps re-run the last user turn, so step 2 and step 3 share its id.
+    bindPlanStepTurn({ sessionId: "s1", turnId: "u-1", attemptId: "a2" }, stepTwo)
+    const stepThree = { ...stepTwo, stepId: "step-3" }
+    bindPlanStepTurn({ sessionId: "s1", turnId: "u-1", attemptId: "a3" }, stepThree)
+    expect(takePlanStepTurn({ sessionId: "s1", turnId: "u-1", attemptId: "a2" })).toBeUndefined()
+    expect(takePlanStepTurn({ sessionId: "s1", turnId: "u-1", attemptId: "a3" })).toEqual(stepThree)
+  })
+
+  it("finds no step for another turn, another session, or a frame without a turn id", () => {
+    bindPlanStepTurn({ sessionId: "s1", turnId: "u-1", attemptId: "a1" }, stepTwo)
+    expect(takePlanStepTurn({ sessionId: "s1", turnId: "u-2", attemptId: "a1" })).toBeUndefined()
+    expect(takePlanStepTurn({ sessionId: "s2", turnId: "u-1", attemptId: "a1" })).toBeUndefined()
+    expect(takePlanStepTurn({ sessionId: "s1", attemptId: "a1" })).toBeUndefined()
+    expect(takePlanStepTurn({ sessionId: "s1", turnId: "u-1", attemptId: "a1" })).toEqual(stepTwo)
+  })
+
+  it("matches on the turn id alone when either side has no attempt id", () => {
+    bindPlanStepTurn({ sessionId: "s1", turnId: "u-1" }, stepTwo)
+    expect(takePlanStepTurn({ sessionId: "s1", turnId: "u-1", attemptId: "a4" })).toEqual(stepTwo)
+    bindPlanStepTurn({ sessionId: "s1", turnId: "u-1", attemptId: "a5" }, stepTwo)
+    expect(takePlanStepTurn({ sessionId: "s1", turnId: "u-1" })).toEqual(stepTwo)
+  })
+
+  it("drops the oldest binding past the cap", () => {
+    for (let i = 0; i < 65; i += 1) {
+      bindPlanStepTurn({ sessionId: "s1", turnId: `u-${i}` }, { ...stepTwo, stepId: `step-${i}` })
+    }
+    expect(takePlanStepTurn({ sessionId: "s1", turnId: "u-0" })).toBeUndefined()
+    expect(takePlanStepTurn({ sessionId: "s1", turnId: "u-64" })).toMatchObject({
+      stepId: "step-64",
+    })
   })
 })

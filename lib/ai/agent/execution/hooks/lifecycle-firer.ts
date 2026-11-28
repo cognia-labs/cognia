@@ -21,6 +21,7 @@ import {
   fireAgentHook,
   type AgentHookContext,
   type AgentHookDecision,
+  type HookEventActs,
 } from "@/lib/ai/agent/external/agent-hooks"
 
 export type { AgentHookContext, AgentHookDecision }
@@ -35,9 +36,21 @@ export type LifecycleHookFirer = (
   opts?: { toolName?: string; payload?: Record<string, unknown> }
 ) => Promise<AgentHookDecision | null>
 
+/**
+ * What a bracketed call does with each event's decision (F09): the pre-call
+ * context joins the prompt and a `UserPromptSubmit` block aborts the call;
+ * the post-call events are reported only.
+ */
+export const lifecycleActs: HookEventActs = (event) =>
+  event === "UserPromptSubmit"
+    ? ["deny", "inject"]
+    : event === "SessionStart"
+      ? ["inject"]
+      : ["observe"]
+
 /** Renderer/desktop default — reuses the Tauri System-B bridge (no-ops on web). */
 export const defaultLifecycleFirer: LifecycleHookFirer = (event, ctx, opts) =>
-  fireAgentHook(event, ctx, opts)
+  fireAgentHook(event, ctx, { ...opts, acts: lifecycleActs })
 
 /** Always-allow no-op firer — the default when no firer is injected (tests, web). */
 export const noopLifecycleFirer: LifecycleHookFirer = async () => null

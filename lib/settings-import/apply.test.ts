@@ -38,7 +38,7 @@ describe("applySettingsImport", () => {
           currentSettings: () => ({ agentPermissions: { commandRules: { "git push*": "ask" } } }),
           save,
           readClaudeUserSettings: jest.fn(),
-          writeClaudeUserSettings: jest.fn(),
+          patchClaudeSettings: jest.fn(),
         }
       )
       expect(save).toHaveBeenCalledTimes(1)
@@ -67,7 +67,7 @@ describe("applySettingsImport", () => {
       currentSettings: () => ({}),
       save,
       readClaudeUserSettings: jest.fn(),
-      writeClaudeUserSettings: jest.fn(),
+      patchClaudeSettings: jest.fn(),
     })
     expect(save).toHaveBeenCalledWith({
       agentPermissions: { toolRules: { "Bash(rm -rf *)": "deny" } },
@@ -81,7 +81,7 @@ describe("applySettingsImport", () => {
     "refuses forged unsafe drafts under %s even when current values are unset",
     async (strategy) => {
       const save = jest.fn()
-      const writeClaudeUserSettings = jest.fn()
+      const patchClaudeSettings = jest.fn()
       const drafts = [
         draft({
           id: "bypass",
@@ -116,11 +116,11 @@ describe("applySettingsImport", () => {
           currentSettings: () => ({}),
           save,
           readClaudeUserSettings: jest.fn(),
-          writeClaudeUserSettings,
+          patchClaudeSettings,
         }
       )
       expect(save).not.toHaveBeenCalled()
-      expect(writeClaudeUserSettings).not.toHaveBeenCalled()
+      expect(patchClaudeSettings).not.toHaveBeenCalled()
       expect(result).toMatchObject({ applied: 0, skipped: drafts.length })
       expect(result.warnings).toHaveLength(drafts.length)
       for (const warning of result.warnings) {
@@ -148,7 +148,7 @@ describe("applySettingsImport", () => {
         currentSettings: () => current,
         save,
         readClaudeUserSettings: jest.fn(),
-        writeClaudeUserSettings: jest.fn(),
+        patchClaudeSettings: jest.fn(),
       }
     )
     expect(save).toHaveBeenCalledTimes(1)
@@ -176,7 +176,7 @@ describe("applySettingsImport", () => {
         currentSettings: () => ({ agentPermissions: { commandRules: { "git push*": "ask" } } }),
         save,
         readClaudeUserSettings: jest.fn(),
-        writeClaudeUserSettings: jest.fn(),
+        patchClaudeSettings: jest.fn(),
       }
     )
     expect(save).toHaveBeenCalledWith({
@@ -189,8 +189,10 @@ describe("applySettingsImport", () => {
     expect(result).toMatchObject({ applied: 2, skipped: 1 })
   })
 
-  it("patches Claude hooks without dropping unknown settings", async () => {
-    const writeClaudeUserSettings = jest.fn(async () => ({ path: "/settings.json" }))
+  it("replaces the Claude hooks event by event, never sending the rest of the file", async () => {
+    const patchClaudeSettings = jest.fn(async () => ({ path: "/settings.json", settings: {} }))
+    const stop = [{ hooks: [{ type: "command", command: "old-stop" }] }]
+    const notify = [{ hooks: [{ type: "command", command: "notify" }] }]
     await applySettingsImport(
       [
         draft({
@@ -199,7 +201,7 @@ describe("applySettingsImport", () => {
           group: "hooks",
           target: "claudeHooks",
           current: undefined,
-          incoming: { Notification: [{ hooks: [{ type: "command", command: "notify" }] }] },
+          incoming: { Notification: notify },
         }),
       ],
       ["codex:hooks"],
@@ -207,14 +209,41 @@ describe("applySettingsImport", () => {
       {
         currentSettings: () => ({}),
         save: jest.fn(),
-        readClaudeUserSettings: jest.fn(async () => ({ model: "keep", extra: { future: true } })),
-        writeClaudeUserSettings,
+        readClaudeUserSettings: jest.fn(async () => ({ model: "keep", hooks: { Stop: stop } })),
+        patchClaudeSettings,
       }
     )
-    expect(writeClaudeUserSettings).toHaveBeenCalledWith({
-      model: "keep",
-      extra: { future: true },
-      hooks: { Notification: [{ hooks: [{ type: "command", command: "notify" }] }] },
+    expect(patchClaudeSettings).toHaveBeenCalledWith({
+      scope: "user",
+      patches: [
+        { field: { kind: "hookEvent", event: "Notification" }, expected: null, value: notify },
+        { field: { kind: "hookEvent", event: "Stop" }, expected: stop, value: null },
+      ],
     })
+  })
+
+  it("writes nothing when the imported hooks are already in place", async () => {
+    const patchClaudeSettings = jest.fn()
+    const notify = [{ hooks: [{ type: "command", command: "notify" }] }]
+    const result = await applySettingsImport(
+      [
+        draft({
+          id: "codex:hooks",
+          target: "claudeHooks",
+          current: undefined,
+          incoming: { Notification: notify },
+        }),
+      ],
+      ["codex:hooks"],
+      "overwrite",
+      {
+        currentSettings: () => ({}),
+        save: jest.fn(),
+        readClaudeUserSettings: jest.fn(async () => ({ hooks: { Notification: notify } })),
+        patchClaudeSettings,
+      }
+    )
+    expect(patchClaudeSettings).not.toHaveBeenCalled()
+    expect(result.applied).toBe(1)
   })
 })

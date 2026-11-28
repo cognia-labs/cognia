@@ -39,6 +39,10 @@ import { usageInfoFromUsageBlock } from "@/lib/usage/usage-info"
 import { VIDEO_ATTACHMENT_PART_KEY } from "@/lib/chat/attachments/video/attachment-info"
 import { attachUsageToLastAssistant } from "@/lib/chat/message-run-metadata"
 import type { HookNoticePartData } from "@/lib/ai/agent/execution/hooks/types"
+import { runtimeHookEffects } from "@/lib/ai/agent/external/capability/capability-manifest"
+import { emitHookAuditSpan } from "@/lib/ai/agent/execution/hooks/entry-audit-span"
+import { hookEventEffect } from "@cognia/agent-contracts/hook-effects"
+import { entryEffect, type HookEntryEffect, type HookEntryResult } from "@cognia/hooks-kernel"
 import { registerUndoSnapshot } from "./compaction-undo"
 import { CODE_RUN_CALL_SUBTYPE, applyCodeRunCall, preserveCodeRunCalls } from "./code-run-calls"
 import { persistOpticalArchive, type OpticalBoundaryMeta } from "./optical-archive-persist"
@@ -50,7 +54,6 @@ import {
   mergeSources,
   type TwinRetrievedChunk,
 } from "./citations"
-import { emitFinishedSpan } from "@cognia/agent-trace/emitter"
 import { markSnapshotDelivered } from "@cognia/memory"
 import { artifactPartFromToolResult } from "@/lib/artifacts/tool-part"
 import type { UsageInfo } from "@cognia/plugin-contract/lib/claude/adapter"
@@ -600,12 +603,20 @@ interface SystemEventFields {
   block?: string
   additional_context?: string
   warnings?: string[]
-  // `hook_audit` fields (`sidecar/dispatch/agent-hooks.mjs:buildHookAuditPayload`).
-  hookId?: string
+  // `hook_audit` fields (`sidecar/src/hooks/run-groups.ts:hookAuditOf`): one
+  // configured entry's record for one fire (F09).
+  entryId?: string
   hookEvent?: string
+  stage?: string
   provider?: string
   handlerType?: string
+  source?: string
   policyClass?: string
+  unmatchedBy?: string
+  skippedBecause?: string
+  result?: HookEntryResult
+  failure?: string
+  effect?: HookEntryEffect
   latencyMs?: number
   redacted?: boolean
   blockReason?: string
@@ -613,52 +624,48 @@ interface SystemEventFields {
 }
 
 /**
+ * Whether an entry's decision took effect on the runtime that ran it. The
+ * sidecar records any decision as applied; the capability table says what each
+ * of its runtimes lets a hook change on each event (`hookEntryPoints`), so a
+ * rewrite on an event that only takes context reads as observed here.
+ */
+function hookAuditEffect(evt: SystemEventFields): HookEntryEffect | undefined {
+  if (evt.effect !== "applied" || !evt.result) return evt.effect
+  const row = runtimeHookEffects(evt.provider === "ai-sdk" ? "ai-sdk" : "claude-agent-sdk")
+  const event = evt.hookEvent ?? evt.hook_event
+  return row && event ? entryEffect(evt.result, hookEventEffect(row, event).effects) : evt.effect
+}
+
+/**
  * Land one `hook_audit` envelope as an agent-trace span.
  *
  * The sidecar has emitted these for every matched handler for a long time and
  * this adapter dropped them on the floor — so "why didn't my hook fire?" had no
- * answer anywhere in the product. That question gets much more common now that
- * a group can also be narrowed by `agents`, because there are two ways to miss.
- *
- * Rides the existing trace surface (`/logs` → Traces) rather than a new panel,
- * and reuses the same `plugin-hook` span surface the plugin-hook dispatcher
- * already emits on. Best-effort: a telemetry failure must never affect a turn.
+ * answer anywhere in the product. Each is now one configured entry's record for
+ * the fire (F09), unmatched entries included, landed by the span writer the
+ * Host bridge's records share (`entry-audit-span.ts`).
  */
-function emitHookAuditSpan(evt: SystemEventFields, sessionId: string): void {
-  try {
-    const startTime = Date.now() - Math.max(0, evt.latencyMs ?? 0)
-    emitFinishedSpan({
-      operationName: "execute_tool",
-      providerName: "cognia.hook",
-      sessionId: sessionId || "hook-runtime",
-      surface: "plugin-hook",
-      toolName: evt.hookEvent ?? evt.hook_event ?? "hook",
-      startTime,
-      durationMs: Math.max(0, evt.latencyMs ?? 0),
-      status: evt.blockReason ? "error" : evt.error ? "error" : "ok",
-      ...(evt.error || evt.blockReason
-        ? {
-            errorType: evt.blockReason ? "hook_blocked" : "hook_error",
-            errorMessage: evt.blockReason ?? evt.error,
-          }
-        : {}),
-      events: [
-        {
-          name: "hook.audit",
-          at: startTime,
-          attributes: {
-            ...(evt.hookId ? { hookId: evt.hookId } : {}),
-            ...(evt.handlerType ? { handlerType: evt.handlerType } : {}),
-            ...(evt.policyClass ? { policyClass: evt.policyClass } : {}),
-            ...(evt.provider ? { provider: evt.provider } : {}),
-            ...(evt.redacted !== undefined ? { redacted: evt.redacted } : {}),
-          },
-        },
-      ],
-    })
-  } catch {
-    // Telemetry is never allowed to break the turn it describes.
-  }
+function landHookAudit(evt: SystemEventFields, sessionId: string): void {
+  const effect = hookAuditEffect(evt)
+  emitHookAuditSpan({
+    sessionId,
+    hookEvent: evt.hookEvent ?? evt.hook_event ?? "hook",
+    ...(evt.provider ? { provider: evt.provider } : {}),
+    ...(evt.entryId ? { entryId: evt.entryId } : {}),
+    ...(evt.stage ? { stage: evt.stage } : {}),
+    ...(evt.handlerType ? { handlerType: evt.handlerType } : {}),
+    ...(evt.source ? { source: evt.source } : {}),
+    ...(evt.policyClass ? { policyClass: evt.policyClass } : {}),
+    ...(evt.unmatchedBy ? { unmatchedBy: evt.unmatchedBy } : {}),
+    ...(evt.skippedBecause ? { skippedBecause: evt.skippedBecause } : {}),
+    ...(evt.result ? { result: evt.result } : {}),
+    ...(evt.failure ? { failure: evt.failure } : {}),
+    ...(effect ? { effect } : {}),
+    ...(evt.latencyMs !== undefined ? { latencyMs: evt.latencyMs } : {}),
+    ...(evt.redacted !== undefined ? { redacted: evt.redacted } : {}),
+    ...(evt.blockReason ? { blockReason: evt.blockReason } : {}),
+    ...(evt.error ? { error: evt.error } : {}),
+  })
 }
 
 function applySystemEvent(
@@ -683,7 +690,7 @@ function applySystemEvent(
       }
 
     case "hook_audit":
-      emitHookAuditSpan(evt, (raw as { session_id?: string }).session_id ?? "")
+      landHookAudit(evt, (raw as { session_id?: string }).session_id ?? "")
       return { messages, turnComplete: false }
 
     // A `run_code` program's nested call (ADR-0117, CM-12), kept on the part

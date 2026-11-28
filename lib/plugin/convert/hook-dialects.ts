@@ -105,19 +105,21 @@ export const HOOK_DIALECTS: Readonly<Record<HookDialectId, HookDialect>> = {
   codex: {
     id: "codex",
     label: "Codex",
-    // `Interrupt` has no Cognia hook event and stays blocking.
+    // The events of `hooks/codex-hook-events.json` with a Cognia equivalent
+    // (pinned by the test). `PreModelRequest`, `PostModelRequest` and
+    // `Interrupt` have no Cognia hook event and stay blocking.
     events: identity([
-      "PreToolUse",
-      "PermissionRequest",
-      "PostToolUse",
-      "PreCompact",
-      "PostCompact",
       "SessionStart",
-      "SessionEnd",
       "UserPromptSubmit",
+      "PreToolUse",
+      "PostToolUse",
+      "PermissionRequest",
+      "Stop",
+      "SessionEnd",
       "SubagentStart",
       "SubagentStop",
-      "Stop",
+      "PreCompact",
+      "PostCompact",
     ]),
     shape: "groups",
     // Codex parses `prompt` / `agent` handlers but skips them: converting one
@@ -513,10 +515,6 @@ export function canonicalHooksToDialect(args: {
           )
           continue
         }
-        if ("policyClass" in handler && handler.policyClass === "managed") {
-          block(sink, location, "Managed fail-closed hook policies require the Cognia host")
-          continue
-        }
         if (
           handler.type === "command" &&
           dialect.commandRule &&
@@ -526,7 +524,9 @@ export function canonicalHooksToDialect(args: {
           continue
         }
         const projected: Record<string, unknown> = { ...handler }
-        delete projected.policyClass
+        // A cognia extension other hosts do not read, and one a plugin's
+        // entry cannot use anyway (only the user scope may fail closed).
+        delete projected.failClosed
         if (projected.timeout !== undefined)
           projected.timeout = convertTimeout(projected.timeout, "seconds", dialect.timeoutUnit)
         handlers.push(projected)

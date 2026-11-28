@@ -119,7 +119,15 @@ jest.mock("./plan-html-view", () => ({
 }))
 
 const toastError = jest.fn()
-jest.mock("sonner", () => ({ toast: { error: (...a: unknown[]) => toastError(...a) } }))
+const toastWarning = jest.fn()
+const toastSuccess = jest.fn()
+jest.mock("sonner", () => ({
+  toast: {
+    error: (...a: unknown[]) => toastError(...a),
+    warning: (...a: unknown[]) => toastWarning(...a),
+    success: (...a: unknown[]) => toastSuccess(...a),
+  },
+}))
 
 const revealSessionPanel = jest.fn()
 jest.mock("@/lib/artifacts/reveal", () => ({
@@ -268,6 +276,7 @@ describe("PlanApprovalDock", () => {
         status: "executing",
         stepId: "s0",
         userMessage: "Step 1 of 2 …",
+        generationId: "gen-start",
       })
       const onResume = jest.fn()
       render(<PlanApprovalDock sessionId="ses" onResume={onResume} />)
@@ -278,7 +287,12 @@ describe("PlanApprovalDock", () => {
         })
       )
       expect(approvePlan).toHaveBeenCalledWith("p1")
-      expect(onResume).toHaveBeenCalledWith("Step 1 of 2 …", "acceptEdits")
+      // The turn carries the step it runs, so its settle moves that step only.
+      expect(onResume).toHaveBeenCalledWith("Step 1 of 2 …", "acceptEdits", {
+        planId: "p1",
+        stepId: "s0",
+        generationId: "gen-start",
+      })
       expect(onResume).not.toHaveBeenCalledWith(PLAN_APPROVED_PROMPT, expect.anything())
     })
 
@@ -308,15 +322,66 @@ describe("PlanApprovalDock", () => {
       expect(setChatResumeFailure).not.toHaveBeenCalled()
     })
 
-    it("falls back to the implementing turn when there is no runnable step", async () => {
+    // Approving started no step: nothing is sent. The implementing turn would
+    // run the very plan a hook just held (or one already finished).
+    it.each([
+      [
+        "a hook paused the first step",
+        { strategy: "in_session", status: "paused", reason: "blocked by policy" },
+        toastWarning,
+        "approval.start.pausedWithReason",
+      ],
+      [
+        "a hook paused it without a reason",
+        { strategy: "in_session", status: "paused" },
+        toastWarning,
+        "approval.start.paused",
+      ],
+      [
+        "every step was already done",
+        { strategy: "in_session", status: "completed", reason: "every plan step completed" },
+        toastSuccess,
+        "approval.start.completed",
+      ],
+      [
+        "a step the rest depend on failed",
+        { strategy: "in_session", status: "failed", reason: "a step failed" },
+        toastError,
+        "approval.start.failed",
+      ],
+      ["the plan row is gone", null, toastError, "approval.start.missing"],
+      [
+        "a step was returned without its identity",
+        { strategy: "in_session", status: "executing", userMessage: "Step 1 of 2 …" },
+        toastError,
+        "approval.start.notStarted",
+      ],
+    ])("sends nothing when %s", async (_label, result, toastFn, key) => {
       mockPlan.mockReturnValue(linear())
-      startPlan.mockResolvedValue({ strategy: "in_session", status: "completed" })
+      startPlan.mockResolvedValue(result)
+      const onResume = jest.fn()
+      render(<PlanApprovalDock sessionId="ses" onResume={onResume} />)
+      await userEvent.click(screen.getByTestId("plan-approval-approve-auto"))
+      await waitFor(() => expect(toastFn).toHaveBeenCalledWith(key))
+      expect(onResume).not.toHaveBeenCalled()
+      expect(startChatHandoff).not.toHaveBeenCalled()
+      expect(failInSessionStep).not.toHaveBeenCalled()
+      // The dock is usable again rather than stuck mid-decision.
+      await waitFor(() =>
+        expect(screen.getByTestId("plan-approval-approve-auto")).not.toBeDisabled()
+      )
+    })
+
+    it("hands the plan to the implementing turn when the runtime reassigns it to the orchestrator", async () => {
+      mockPlan.mockReturnValue(linear())
+      startPlan.mockResolvedValue({ strategy: "orchestrated", status: "approved" })
       const onResume = jest.fn()
       render(<PlanApprovalDock sessionId="ses" onResume={onResume} />)
       await userEvent.click(screen.getByTestId("plan-approval-approve-auto"))
       await waitFor(() =>
         expect(onResume).toHaveBeenCalledWith(PLAN_APPROVED_PROMPT, "acceptEdits")
       )
+      expect(startChatHandoff).toHaveBeenCalled()
     })
 
     it("never calls startPlan for an orchestrated plan (no double execution)", async () => {

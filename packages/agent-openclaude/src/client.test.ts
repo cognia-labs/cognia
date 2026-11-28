@@ -296,6 +296,61 @@ describe("OpenClaude native stream-json", () => {
     await h.adapter.disconnect()
   })
 
+  it("asks the host about calls it would grant unasked once managed hooks apply (D24)", async () => {
+    for (const hookChecks of [false, true]) {
+      const h = harness()
+      await h.adapter.connect({ ...h.config, hookChecks })
+      const session = await h.adapter.createSession({
+        cwd: "/work",
+        permissionMode: "bypassPermissions",
+      })
+      const asked: Array<{ id: string; hookCheck?: boolean }> = []
+      const collecting = h.adapter.execute(
+        session.id,
+        { id: "u", role: "user", content: [{ type: "text", text: "read" }], timestamp: new Date() },
+        {
+          onPermissionRequest: async (request) => {
+            asked.push(request)
+            return { requestId: request.id, granted: false, reason: "hook denied: no reads" }
+          },
+        }
+      )
+      await Promise.resolve()
+      const pid = (h.processHost.spawn as jest.Mock).mock.calls[0][0].id
+      h.emit(pid, {
+        type: "control_request",
+        request_id: "p1",
+        request: {
+          subtype: "can_use_tool",
+          tool_name: "Read",
+          input: { file_path: "/work/README.md" },
+          tool_use_id: "t1",
+        },
+      })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const answer = h.sends.find(
+        (sent) =>
+          sent.type === "control_response" &&
+          (sent.response as { request_id?: string }).request_id === "p1"
+      )
+      if (hookChecks) {
+        expect(asked).toEqual([expect.objectContaining({ id: "p1", hookCheck: true })])
+        expect(answer).toMatchObject({
+          response: { response: expect.objectContaining({ behavior: "deny" }) },
+        })
+      } else {
+        // Without managed hooks the mode grants it here, as before.
+        expect(asked).toEqual([])
+        expect(answer).toMatchObject({
+          response: { response: expect.objectContaining({ behavior: "allow" }) },
+        })
+      }
+      h.emit(pid, { type: "result", subtype: "success", session_id: session.id, result: "ok" })
+      await collecting
+      await h.adapter.disconnect()
+    }
+  })
+
   it("decodes split UTF-8 safely and reconstructs tool input without duplicate tools", async () => {
     const h = harness()
     await h.adapter.connect(h.config)

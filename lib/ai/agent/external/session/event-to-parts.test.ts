@@ -705,6 +705,33 @@ describe("applyExternalAgentEventToParts — hook_fire", () => {
     })
   })
 
+  it("keeps whether the host's deny reached the agent", () => {
+    const parts = applyExternalAgentEventToParts(
+      [],
+      ev({
+        type: "hook_fire",
+        event: "PreToolUse",
+        toolName: "bash",
+        outcome: "blocked",
+        block: "no shell",
+        warnings: [],
+        enforcement: "failed",
+      } as unknown as ExternalAgentEvent)
+    )
+    expect(parts[0]).toMatchObject({ type: "hook-notice", enforcement: "failed" })
+    const plain = applyExternalAgentEventToParts(
+      [],
+      ev({
+        type: "hook_fire",
+        event: "Stop",
+        outcome: "context",
+        additionalContext: "x",
+        warnings: [],
+      } as unknown as ExternalAgentEvent)
+    )
+    expect(plain[0]).not.toHaveProperty("enforcement")
+  })
+
   it("defaults warnings to [] and sits after the preceding tool part", () => {
     const events: ExternalAgentEvent[] = [
       ev({ type: "tool_use_start", toolUseId: "t1", toolName: "Bash", rawInput: {} }),

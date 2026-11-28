@@ -183,7 +183,6 @@ it("refreshes the open pane after a background turn and preserves it on the type
         clearMessages: jest.fn(),
         updateSession: jest.fn(),
         recordPresetUsage: jest.fn(),
-        trustWorkspace: jest.fn(),
       }}
     >
       <TooltipProvider>
@@ -300,7 +299,6 @@ it("keeps the Composer input and shows busy when a Bot capture refuses desktop s
         clearMessages: jest.fn(),
         updateSession: jest.fn(),
         recordPresetUsage: jest.fn(),
-        trustWorkspace: jest.fn(),
       }}
     >
       <TooltipProvider>

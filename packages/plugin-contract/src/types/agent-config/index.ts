@@ -4369,14 +4369,13 @@ export interface AppSettings {
    */
   activeProjectId?: string | null
   /**
-   * Workspace Trust configuration (VS Code-style). When `enabled`, an active
-   * workspace whose roots aren't all trusted runs in Restricted Mode (disk/host
-   * tools denied). `promptOnSwitch` opts into an eager trust dialog on switch;
-   * the default is lazy (prompt on first side-effecting send). Bypassed on Web
-   * (no real local FS). Default: `{ enabled: true, promptOnSwitch: false }`.
+   * This app's Workspace Trust preferences. Trust itself, and whether it is
+   * enforced, belong to the Host's trust file (ADR-0040, 2026-11-24 amendment,
+   * D23; `lib/workspace/host-trust.ts`). `promptOnSwitch` opts into an eager
+   * trust dialog on switch; the default is lazy (prompt on first side-effecting
+   * send). Default: `{ promptOnSwitch: false }`.
    */
   workspaceTrust?: {
-    enabled: boolean
     promptOnSwitch: boolean
   }
   permissionMode?: SendOptions["permissionMode"]

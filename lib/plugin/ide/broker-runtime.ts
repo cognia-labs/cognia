@@ -1,6 +1,6 @@
 import type { CodeServerBrokerNotification, CodeServerBrokerRequest } from "@/lib/codeserver/client"
 import { codeServerClient, CODESERVER_EVENTS } from "@/lib/codeserver/client"
-import { isWorkspaceTrusted } from "@/lib/db/trusted-workspaces"
+import { isHostTrusted } from "@/lib/workspace/host-trust"
 import { getPluginManager } from "@/lib/plugin/core/manager"
 import { invokePluginApi } from "@/lib/plugin/core/transport"
 import { getPluginConsentBroker } from "@/lib/plugin/security/consent-broker"
@@ -1433,7 +1433,7 @@ export function createManagedIdeBrokerDependencies(): ManagedIdeBrokerDependenci
     expectedHostId: "local",
     notify: (root, generation, params) => codeServerClient.notifyBroker(root, generation, params),
     getPlugin: (pluginId) => usePluginStore.getState().plugins[pluginId],
-    isWorkspaceTrusted,
+    isWorkspaceTrusted: isHostTrusted,
     validatePaths: (root, paths) => codeServerClient.validateBrokerPaths(root, paths),
     createContent: (root, generation, pluginId, providerId, permission, bytes) =>
       codeServerClient.createBrokerContent(

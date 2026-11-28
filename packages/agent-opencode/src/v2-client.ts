@@ -149,6 +149,45 @@ export function permissionRules(
   ]
 }
 
+/** Cognia's own projected servers: the broker owns their grants and approvals. */
+function isProjectedAction(action: string): boolean {
+  return action.startsWith("cognia-tools_") || action.startsWith("cognia-plugin-tools_")
+}
+
+/**
+ * `rules` for a session whose launch config set `hookChecks` (ADR-0040, D24):
+ * every `allow` becomes `ask`, so no native call runs before the host's
+ * managed `PreToolUse` hooks have seen it, and the host answers the asks the
+ * unforced rules would have allowed. Cognia's projected tools keep theirs.
+ */
+export function withHookCheckRules(rules: PermissionRuleset): PermissionRuleset {
+  return rules.map((rule) =>
+    rule.effect === "allow" && !isProjectedAction(rule.action) ? { ...rule, effect: "ask" } : rule
+  )
+}
+
+function wildcardMatches(pattern: string, value: string): boolean {
+  const source = pattern
+    .split("*")
+    .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
+    .join(".*")
+  return new RegExp(`^${source}$`).test(value)
+}
+
+/**
+ * The effect `rules` give `action`, read as OpenCode evaluates a ruleset: the
+ * last rule that matches wins, and no match asks. Every rule Cognia sends
+ * matches any resource, so only the action is compared.
+ */
+export function permissionRuleEffect(
+  rules: PermissionRuleset,
+  action: string
+): "allow" | "ask" | "deny" {
+  let effect: "allow" | "ask" | "deny" = "ask"
+  for (const rule of rules) if (wildcardMatches(rule.action, action)) effect = rule.effect
+  return effect
+}
+
 function assertSafe(value: unknown, gate: AgentOutboundGate): void {
   const decoded: string[] = []
   const pending: unknown[] = [value]
@@ -265,6 +304,8 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
   private connection = new AbortController()
   private owned = new Map<string, OpenCodeV2OwnedService & { client: OpenCodeClient }>()
   private mountedMcp = new Map<string, string[]>()
+  /** Each session's rules before hook checks: what decides a `hookCheck` ask (D24). */
+  private unforcedRules = new Map<string, PermissionRuleset>()
   private channels = new Map<string, SessionChannel>()
 
   private readonly fetch: AgentFetch
@@ -453,7 +494,8 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
             const session = this.requireSession(sessionId)
             session.metadata = { ...session.metadata, title: native.data.title }
           }
-          for (const event of channel.mapper.map(native)) {
+          for (const mapped of channel.mapper.map(native)) {
+            const event = this.markHookCheck(sessionId, mapped)
             if (event.type === "elicitation_request")
               this.restoredForms.set(event.request.id, { sessionId, request: event.request })
             if (event.type === "error" && event.code?.startsWith("opencode_form_")) {
@@ -819,21 +861,23 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
     const owned = await this.ownedClient(options)
     const client = owned?.client ?? this.getSdkClient()
     let info: SessionInfo
+    const rules = permissionRules(
+      mode,
+      this.sessionMcpServers(options).map((server) => server.name),
+      options?.nativePolicy?.tools
+    )
     try {
       info = await client.session.create({
         ...(directory ? { location: { directory } } : {}),
         ...(selected ? { model: modelRef(selected) } : {}),
         ...(string(options?.metadata?.agent) ? { agent: string(options?.metadata?.agent) } : {}),
-        permissions: permissionRules(
-          mode,
-          this.sessionMcpServers(options).map((server) => server.name),
-          options?.nativePolicy?.tools
-        ),
+        permissions: this.sentRules(rules),
       })
     } catch (error) {
       await owned?.close().catch(() => undefined)
       throw error
     }
+    this.unforcedRules.set(info.id, rules)
     if (owned) {
       this.owned.set(info.id, owned)
       this.mountedMcp.set(
@@ -973,7 +1017,23 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
         pending.push(...events)
       }
       session.metadata = { ...session.metadata, pendingInteractions: pending }
-      if (options?.permissionMode) await this.setSessionMode(sessionId, options.permissionMode)
+      // With hook checks the server must hold this connection's rules even when
+      // no mode was asked for: a session created before managed hooks applied
+      // still carries rules that allow calls unasked (D24).
+      const resumeMode =
+        options?.permissionMode ??
+        (this._config?.hookChecks
+          ? (session.permissionMode ?? this._config.defaultPermissionMode ?? "default")
+          : undefined)
+      if (resumeMode) await this.setSessionMode(sessionId, resumeMode)
+      if (this._config?.hookChecks) {
+        // The asks restored above, judged by the rules just sent. `setSessionMode`
+        // stored a fresh copy of the session, so both carry them.
+        const marked = pending.map((event) => this.markHookCheck(sessionId, event))
+        session.metadata = { ...session.metadata, pendingInteractions: marked }
+        const stored = this.requireSession(sessionId)
+        stored.metadata = { ...stored.metadata, pendingInteractions: marked }
+      }
       if (string(options?.metadata?.model))
         await this.setSessionModel(sessionId, string(options?.metadata?.model)!)
       await this.applyInstructions(sessionId, options)
@@ -1039,8 +1099,26 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
     }))
   }
 
+  /** The rules OpenCode is sent for `rules`: with hook checks when they apply (D24). */
+  private sentRules(rules: PermissionRuleset): PermissionRuleset {
+    return this._config?.hookChecks ? withHookCheckRules(rules) : rules
+  }
+
+  /**
+   * Mark an ask the session's unforced rules would have allowed as a
+   * `hookCheck` (D24). Decided from the rules Cognia keeps, never from
+   * anything the server sent.
+   */
+  private markHookCheck(sessionId: string, event: ExternalAgentEvent): ExternalAgentEvent {
+    if (event.type !== "permission_request" || !this._config?.hookChecks) return event
+    const rules = this.unforcedRules.get(sessionId)
+    if (!rules || permissionRuleEffect(rules, event.request.toolInfo.id) !== "allow") return event
+    return { ...event, request: { ...event.request, hookCheck: true } }
+  }
+
   private forgetSession(sessionId: string): void {
     this._sessions.delete(sessionId)
+    this.unforcedRules.delete(sessionId)
     this.models.delete(sessionId)
     this.catalog.delete(sessionId)
     this.modelCatalogRequests.get(sessionId)?.abort()
@@ -1250,7 +1328,8 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
             configOptions: this.getConfigOptions(sessionId) ?? [],
           }
         }
-        for (const event of turn.mapper.map(next.value)) {
+        for (const mapped of turn.mapper.map(next.value)) {
+          const event = this.markHookCheck(sessionId, mapped)
           this.retainSessionInfo(event)
           if (event.type === "error" && event.code?.startsWith("opencode_form_")) {
             // A form the shared renderer cannot represent must not leave the
@@ -1500,20 +1579,22 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
 
   async setSessionMode(sessionId: string, mode: AcpPermissionMode): Promise<void> {
     const session = this.requireSession(sessionId)
+    const rules = permissionRules(
+      mode,
+      this.mountedMcp.get(sessionId),
+      session.metadata?.nativePolicy
+        ? (
+            session.metadata.nativePolicy as NonNullable<
+              ExternalAgentExecutionOptions["nativePolicy"]
+            >
+          ).tools
+        : undefined
+    )
     await this.getSdkClient(sessionId).session.update({
       sessionID: sessionId,
-      permissions: permissionRules(
-        mode,
-        this.mountedMcp.get(sessionId),
-        session.metadata?.nativePolicy
-          ? (
-              session.metadata.nativePolicy as NonNullable<
-                ExternalAgentExecutionOptions["nativePolicy"]
-              >
-            ).tools
-          : undefined
-      ),
+      permissions: this.sentRules(rules),
     })
+    this.unforcedRules.set(sessionId, rules)
     this.updateSession(sessionId, { permissionMode: mode })
   }
 

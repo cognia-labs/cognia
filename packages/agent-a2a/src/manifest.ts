@@ -6,6 +6,7 @@
  * no ecosystem row. Pure data: importing it never loads the adapter.
  */
 
+import { hostBridgeHookEffects } from "@cognia/agent-contracts/hook-effects"
 import type { AgentCapabilityContribution } from "@cognia/agent-contracts/ecosystem"
 import type { AgentExecutionSemantics } from "@cognia/agent-contracts/semantics"
 
@@ -34,6 +35,7 @@ export const A2A_CAPABILITIES: AgentCapabilityContribution = {
   protocols: {
     a2a: {
       label: "Agent-to-Agent Protocol (Google A2A)",
+      hooks: hostBridgeHookEffects({ toolEvents: false, toolGate: "none" }),
       note: "A2A is a task transport: almost everything depends on the remote Agent Card, which is a LIVE fact, so the static row asserts only what the spec fixes.",
       capabilities: {
         streaming: {

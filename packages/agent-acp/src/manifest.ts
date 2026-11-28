@@ -7,6 +7,7 @@
  * data: importing it never loads the client.
  */
 
+import { hostBridgeHookEffects } from "@cognia/agent-contracts/hook-effects"
 import type {
   AgentCapabilityContribution,
   AgentProtocolIntegration,
@@ -72,6 +73,7 @@ export const ACP_CAPABILITIES: AgentCapabilityContribution = {
   protocols: {
     acp: {
       label: "Agent Client Protocol (ACP v1)",
+      hooks: hostBridgeHookEffects({ toolEvents: true, toolGate: "approval-requests" }),
       note: "Rows follow the ACP v1 schema Cognia negotiates in `acp-client.ts`.",
       capabilities: {
         streaming: {

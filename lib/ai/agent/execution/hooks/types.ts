@@ -98,4 +98,13 @@ export interface HookNoticePartData {
   additionalContext?: string
   /** Non-blocking diagnostics (timeouts, crashes). */
   warnings: string[]
+  /**
+   * For a block the host carries out by answering an external agent's
+   * permission request: `applied` once the deny reached the agent, `failed`
+   * when it could not be delivered and the turn was stopped instead. `observed`
+   * for a block or context on an event the host bridge can only observe, which
+   * never reached the agent. Absent for a block the runtime enforces itself
+   * (the built-in agent).
+   */
+  enforcement?: "applied" | "failed" | "observed"
 }

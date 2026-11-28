@@ -84,6 +84,8 @@ export function usePlanRunControls(
         sessionId,
         skipUserAppend: true,
         throwOnError: true,
+        // The turn settles exactly this step (`plan-turn-settle.ts`).
+        planStep: { planId, stepId: outcome.stepId, generationId: outcome.generationId },
       })
     } catch (error) {
       await getPlanRuntime().failInSessionStep(planId, {

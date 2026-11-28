@@ -15,42 +15,119 @@
  *    on the step with the classified cause, so the tracker offers retry / skip /
  *    mark done instead of waiting for a watchdog.
  *
- * Both re-read the executing plan and guard on its strategy and generation, the
- * way the built-in path always has: an ORCHESTRATED plan also sits at
- * `executing` while the workflow runtime owns its steps, and a paused / retried
- * / cancelled plan has rotated its generation.
+ * Both settle ONLY the step the turn was sent for ({@link PlanStepTurn}): the
+ * dispatcher sends the identity with the turn, and the settle hands it back. A
+ * turn without one — an ordinary message in a conversation whose plan is
+ * executing — never moves the plan, and a turn whose step was retried, skipped
+ * or marked done meanwhile, or whose plan was paused, refined or cancelled
+ * (its generation rotated), settles nothing. Re-reading "the plan's current
+ * step" at settle time instead would credit a late reply to whichever step
+ * happens to be running.
+ *
+ * The external lane and a refused send still hold the send's options when they
+ * settle and pass the identity straight through. The built-in lane settles from
+ * a sidecar event, so the send binds the identity to the turn and attempt ids
+ * the sidecar echoes on every frame ({@link bindPlanStepTurn}), and the settle
+ * takes it back by those ids ({@link takePlanStepTurn}). Plan steps re-run the
+ * conversation's last user turn, so consecutive steps share a turn id; the
+ * attempt id is what tells a late reply from an earlier step apart.
  */
 
 import type { UIMessage } from "ai"
 import type { PlanStepHaltCause } from "@/types/agent/plan"
+import type { PlanStepTurn } from "@/lib/agent/plan/turn-driver"
 import { useChatStore } from "@/stores/chat"
 import { commitMessageDelta } from "@/lib/db/messages"
 import { renderPlanExitCard } from "./agent-chat-turn-tasks"
 
+/** Ids the sidecar echoes on every frame of a turn it serves. */
+export interface PlanStepTurnKey {
+  sessionId: string
+  turnId: string
+  /** Absent when the send carried no execution identity to echo. */
+  attemptId?: string
+}
+
+/** Bound built-in turns not yet settled. A turn that never settles is dropped first. */
+const MAX_BOUND_TURNS = 64
+const boundTurns = new Map<string, { attemptId?: string; step: PlanStepTurn }>()
+
+const turnKey = (sessionId: string, turnId: string) => `${sessionId}\u0000${turnId}`
+
+/**
+ * Remember which plan step a built-in turn runs, under the ids its frames will
+ * carry. A later dispatch for the same turn id — the next step, or a retry —
+ * replaces the binding, so an earlier attempt can no longer claim it.
+ */
+export function bindPlanStepTurn(key: PlanStepTurnKey, step: PlanStepTurn): void {
+  const id = turnKey(key.sessionId, key.turnId)
+  boundTurns.delete(id)
+  boundTurns.set(id, { ...(key.attemptId ? { attemptId: key.attemptId } : {}), step })
+  while (boundTurns.size > MAX_BOUND_TURNS) {
+    const oldest = boundTurns.keys().next().value
+    if (oldest === undefined) break
+    boundTurns.delete(oldest)
+  }
+}
+
+/**
+ * The plan step a settling built-in turn was sent for, consumed. `undefined`
+ * for a turn that was not a plan step, and for an earlier attempt of a turn id
+ * a newer step has since been bound to — that binding stays for its own turn.
+ */
+export function takePlanStepTurn(key: {
+  sessionId: string
+  turnId?: string
+  attemptId?: string
+}): PlanStepTurn | undefined {
+  if (!key.turnId) return undefined
+  const id = turnKey(key.sessionId, key.turnId)
+  const bound = boundTurns.get(id)
+  if (!bound) return undefined
+  if (bound.attemptId && key.attemptId && bound.attemptId !== key.attemptId) return undefined
+  boundTurns.delete(id)
+  return bound.step
+}
+
+/** Test seam: forget every binding. */
+export function resetPlanStepTurnsForTest(): void {
+  boundTurns.clear()
+}
+
 export interface DriveInSessionPlanInput {
   sessionId: string
+  /** The plan step the finished turn was sent for; absent for any other turn. */
+  step: PlanStepTurn | undefined
   /** The finished turn's assistant text — becomes the step's `result`. */
   lastResponse: string
   /** Whether `sessionId` is the focused session (the next step is only sent there). */
   isActiveSession: () => boolean
-  /** Send the next step's turn (`skipUserAppend`: the runtime already wrote it). */
-  dispatchNextStep: (userMessage: string) => void
+  /**
+   * Send the next step's turn (`skipUserAppend`: the runtime already wrote
+   * it), carrying `step` so that turn settles the step it runs.
+   */
+  dispatchNextStep: (userMessage: string, step: PlanStepTurn) => void
 }
 
 /**
- * Advance the session's executing in-session plan after a turn completed.
- * Resolves `true` when it dispatched the next step's turn. Errors are logged,
- * never thrown: a plan bookkeeping failure must not turn a successful chat turn
- * into a failed one.
+ * Advance the plan step a finished turn was sent for. Resolves `true` when it
+ * dispatched the next step's turn. Errors are logged, never thrown: a plan
+ * bookkeeping failure must not turn a successful chat turn into a failed one.
  */
 export async function driveInSessionPlanAfterTurn(
   input: DriveInSessionPlanInput
 ): Promise<boolean> {
-  const { sessionId } = input
+  const { sessionId, step } = input
+  if (!step) return false
   try {
     const { getPlanRuntime } = await import("@/lib/agent/plan/runtime")
-    const activePlan = await getPlanRuntime().getExecutingPlanForSession(sessionId)
-    if (!activePlan) return false
+    const activePlan = await getPlanRuntime().getPlan(step.planId)
+    // The plan belongs to this conversation and still runs the generation the
+    // step was dispatched under; the driver re-checks both under its own reads.
+    if (!activePlan || activePlan.sessionId !== sessionId) return false
+    if (activePlan.status !== "executing" || activePlan.generationId !== step.generationId) {
+      return false
+    }
     const { resolvePlanStrategy } = await import("@/lib/agent/plan/strategy")
     if (resolvePlanStrategy(activePlan) !== "in_session") return false
     const { handlePlanTurnComplete } = await import("@/lib/agent/plan/turn-driver")
@@ -63,7 +140,8 @@ export async function driveInSessionPlanAfterTurn(
       outcome = await handlePlanTurnComplete({
         planId: activePlan.id,
         lastResponse: input.lastResponse,
-        capturedGenerationId: activePlan.generationId,
+        capturedGenerationId: step.generationId,
+        expectedStepId: step.stepId,
         signal: ac.signal,
         // Bracket each plan step with settings.json lifecycle hooks, the same
         // way the goal driver does.
@@ -102,7 +180,11 @@ export async function driveInSessionPlanAfterTurn(
       // No pacing gate: a plan has a finite step list, so the next step follows
       // immediately (the user pauses via the tracker dock, which rotates the
       // generation and makes this `stale`).
-      input.dispatchNextStep(outcome.userMessage)
+      input.dispatchNextStep(outcome.userMessage, {
+        planId: activePlan.id,
+        stepId: outcome.stepId,
+        generationId: step.generationId,
+      })
       return true
     }
     // aborted | stale | no_plan → no-op: a pause/cancel/refine owns the next
@@ -116,6 +198,8 @@ export async function driveInSessionPlanAfterTurn(
 
 export interface HaltInSessionPlanInput {
   sessionId: string
+  /** The plan step the failed turn was sent for; absent for any other turn. */
+  step: PlanStepTurn | undefined
   /**
    * `not_started` for a turn refused before the agent ran (it never started,
    * a working copy or agent process was held elsewhere); `turn_failed` for one
@@ -127,26 +211,24 @@ export interface HaltInSessionPlanInput {
 }
 
 /**
- * Halt the session's executing in-session plan on its current step after the
- * step's turn failed. A no-op when no in-session plan is executing, and — via
- * the runtime's own guards — when the plan was paused, retried or cancelled
- * since (its generation rotated) or the step already moved on.
+ * Halt the plan on the step a failed turn was sent for. A no-op for a turn
+ * that was not a plan step, and — via the runtime's own guards — when the plan
+ * was paused, retried or cancelled since (its generation rotated) or that step
+ * is no longer in progress. The runtime also refuses an orchestrated plan.
  */
 export async function haltInSessionPlanOnTurnFailure(input: HaltInSessionPlanInput): Promise<void> {
+  const { step } = input
+  if (!step) return
   try {
     const { getPlanRuntime } = await import("@/lib/agent/plan/runtime")
     const runtime = getPlanRuntime()
-    const activePlan = await runtime.getExecutingPlanForSession(input.sessionId)
-    if (!activePlan) return
-    const { resolvePlanStrategy } = await import("@/lib/agent/plan/strategy")
-    if (resolvePlanStrategy(activePlan) !== "in_session") return
-    const { currentInProgressStep } = await import("@/lib/agent/plan/steps")
-    const step = currentInProgressStep(activePlan.steps, activePlan.currentStepId)
-    await runtime.failInSessionStep(activePlan.id, {
-      ...(step ? { stepId: step.id } : {}),
+    const activePlan = await runtime.getPlan(step.planId)
+    if (!activePlan || activePlan.sessionId !== input.sessionId) return
+    await runtime.failInSessionStep(step.planId, {
+      stepId: step.stepId,
       cause: input.cause,
       detail: input.detail,
-      capturedGenerationId: activePlan.generationId,
+      capturedGenerationId: step.generationId,
     })
   } catch (err) {
     console.warn("plan step halt failed", err)

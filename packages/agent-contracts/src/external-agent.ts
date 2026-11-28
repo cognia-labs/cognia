@@ -144,6 +144,11 @@ export type ExternalAgentBranchReasonCode =
   // amount of in-turn approval will lift it. Detected before the request is
   // sent, because Codex has no typed refusal error to recognise afterwards.
   | "managed_policy_refused"
+  // This machine's managed settings set a hook guard the agent's protocol
+  // cannot enforce: a PreToolUse that tool calls it runs unasked would slip
+  // past, or an event that never fires there (ADR-0040, D12, D24). Refused at
+  // connect rather than run with the guard silently missing.
+  | "managed_hook_unenforceable"
   // The configuration asks for a private state root (ADR-0216) but its
   // runtime has no documented home variable to move into one. Refused rather
   // than launched against the shared home the user chose not to use.
@@ -1353,6 +1358,14 @@ export interface AcpPermissionRequest {
   autoApproveTimeout?: number
   /** A managed checkpoint: require a fresh human decision, never a saved grant. */
   requiresHumanApproval?: boolean
+  /**
+   * The agent would have run this call without asking. Its adapter asks only
+   * so the host's `PreToolUse` hooks decide before it runs (ADR-0040, D24),
+   * because the launch config set {@link ExternalAgentConfig.hookChecks}. The
+   * host answers it itself, deny when a hook blocks and allow otherwise, and
+   * never shows it to anyone.
+   */
+  hookCheck?: boolean
   metadata?: Record<string, unknown>
   _meta?: Record<string, unknown>
 }
@@ -1827,6 +1840,13 @@ export interface ExternalAgentConfig {
   autoApprovePatterns?: string[]
   /** Tools requiring manual approval */
   requireApprovalFor?: string[]
+  /**
+   * Set by the host on the config one connection launches with, never
+   * persisted: managed `PreToolUse` hooks apply to this agent, so a forceable
+   * adapter sends every call it would run unasked as a `hookCheck` permission
+   * request instead (ADR-0040, D24).
+   */
+  hookChecks?: boolean
 
   /** Outer OS sandbox restrictions; inert on Windows. */
   sandboxPolicy?: ExternalAgentProcessSandboxPolicy
@@ -2786,6 +2806,14 @@ export interface ExternalAgentHookFireEvent extends ExternalAgentEventBase {
   block?: string
   additionalContext?: string
   warnings: string[]
+  /**
+   * For a block the host carries out by answering the agent's permission
+   * request: `applied` once the deny reached the agent, `failed` when it could
+   * not be delivered and the turn was stopped instead. `observed` for a block
+   * or context on an event the host bridge can only observe: nothing reached
+   * the agent. Absent for a block the runtime enforces itself.
+   */
+  enforcement?: "applied" | "failed" | "observed"
 }
 
 /**

@@ -4391,6 +4391,19 @@ describe("PiRpcClientAdapter — host ports", () => {
     await adapter.disconnect()
   })
 
+  it("hands the extension a table where nothing runs before the host's hooks (D24)", async () => {
+    for (const hookChecks of [false, true]) {
+      const host = createFakeHost()
+      const adapter = await connectedWith(host, {}, { ...config, hookChecks })
+      await adapter.createSession({ cwd: "/w", permissionMode: "bypassPermissions" })
+      const spawn = host.spawns.find((entry) => entry.env?.[PI_TOOL_POLICY_ENV])!
+      const policy = decodePiToolPolicy(spawn.env![PI_TOOL_POLICY_ENV])
+      expect(policy.decisions.read).toBe(hookChecks ? "check" : "allow")
+      expect(policy.decisions.bash).toBe(hookChecks ? "check" : "allow")
+      await adapter.disconnect()
+    }
+  })
+
   it("leaves a spawn failure unchanged when the host classifies no conflict", async () => {
     const host = createFakeHost()
     const adapter = await connectedWith(host, { classifySpawnConflict: () => null })

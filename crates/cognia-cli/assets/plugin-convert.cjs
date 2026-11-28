@@ -4553,7 +4553,7 @@ function parseJsonc(text) {
   return value;
 }
 
-// lib/claude/agents/shared.ts
+// lib/mcp/config-adapters/shared.ts
 function normalizeMcpEntry(raw, opts = {}) {
   if (!raw || typeof raw !== "object") return null;
   const cfg = { ...raw };
@@ -4618,7 +4618,7 @@ function dropInvalidDrafts(drafts) {
   });
 }
 
-// lib/claude/agents/claude-code.ts
+// lib/mcp/config-adapters/claude-code.ts
 function asRoot(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value;
@@ -4679,7 +4679,7 @@ var CLAUDE_CODE_AGENT = {
   project
 };
 
-// lib/claude/agents/claude-desktop.ts
+// lib/mcp/config-adapters/claude-desktop.ts
 function asRoot2(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value;
@@ -4724,7 +4724,7 @@ var CLAUDE_DESKTOP_AGENT = {
   project: project2
 };
 
-// lib/claude/agents/cline.ts
+// lib/mcp/config-adapters/cline.ts
 function asRoot3(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value;
@@ -4755,7 +4755,7 @@ var CLINE_AGENT = {
   project: project3
 };
 
-// lib/claude/agents/codex.ts
+// lib/mcp/config-adapters/codex.ts
 function asRoot4(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value;
@@ -4805,7 +4805,7 @@ var CODEX_AGENT = {
   project: project4
 };
 
-// lib/claude/agents/cognia.ts
+// lib/mcp/config-adapters/cognia.ts
 function asRoot5(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value;
@@ -4847,7 +4847,7 @@ var COGNIA_AGENT = {
   project: project5
 };
 
-// lib/claude/agents/cursor.ts
+// lib/mcp/config-adapters/cursor.ts
 function asRoot6(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value;
@@ -4889,7 +4889,7 @@ var CURSOR_AGENT = {
   project: project6
 };
 
-// lib/claude/agents/gemini.ts
+// lib/mcp/config-adapters/gemini.ts
 function asRoot7(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value;
@@ -4954,7 +4954,7 @@ var GEMINI_AGENT = {
   project: project7
 };
 
-// lib/claude/agents/kiro.ts
+// lib/mcp/config-adapters/kiro.ts
 var KIRO_ONLY_KEYS = ["disabled", "autoApprove", "disabledTools"];
 function asRoot8(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -5009,7 +5009,7 @@ var KIRO_AGENT = {
   project: project8
 };
 
-// lib/claude/agents/opencode.ts
+// lib/mcp/config-adapters/opencode.ts
 function asRoot9(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value;
@@ -5091,7 +5091,7 @@ var OPENCODE_AGENT = {
   project: project9
 };
 
-// lib/claude/agents/pi-mcp-adapter.ts
+// lib/mcp/config-adapters/pi-mcp-adapter.ts
 var SERVERS_KEY = "mcpServers";
 var SERVERS_KEY_ALT = "mcp-servers";
 function asRoot10(value) {
@@ -5125,8 +5125,13 @@ function parse13(value) {
   return dropInvalidDrafts(out);
 }
 function project10(existing, servers, managedNames) {
+  const unsupported = servers.find((server) => server.transport === "sse");
+  if (unsupported) {
+    throw new TypeError(
+      `Native Pi MCP does not support SSE server "${unsupported.name}"; use a streamable HTTP endpoint.`
+    );
+  }
   const root = asRoot10(existing) ?? {};
-  const key = serversKeyOf(asRoot10(existing));
   const current = serversOf(asRoot10(existing)) ?? {};
   const managedSet = managedNames ?? new Set(servers.map((s) => s.name));
   const next = {};
@@ -5135,22 +5140,26 @@ function project10(existing, servers, managedNames) {
   }
   for (const server of servers) {
     const entry = denormalizeMcpEntry(server.transport, server.config, { typeKey: null });
-    if (server.transport === "sse") entry.httpTransport = "sse";
+    delete entry.httpTransport;
+    delete entry.type;
+    delete entry.transport;
     next[server.name] = entry;
   }
-  return { ...root, [key]: next };
+  const result = { ...root, [SERVERS_KEY]: next };
+  delete result[SERVERS_KEY_ALT];
+  return result;
 }
 var PI_MCP_ADAPTER_AGENT = {
   id: "pi-mcp-adapter",
-  displayName: "Pi (MCP adapter)",
-  description: "~/.pi/agent/mcp.json \u2014 requires the pi-mcp-adapter package",
+  displayName: "Pi",
+  description: "~/.pi/agent/mcp.json \u2014 native Pi MCP (0.99+)",
   writable: true,
   format: "json",
   parse: parse13,
   project: project10
 };
 
-// lib/claude/agents/roo-code.ts
+// lib/mcp/config-adapters/roo-code.ts
 function asRoot11(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value;
@@ -5181,7 +5190,7 @@ var ROO_CODE_AGENT = {
   project: project11
 };
 
-// lib/claude/agents/vscode.ts
+// lib/mcp/config-adapters/vscode.ts
 function asRoot12(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value;
@@ -5223,7 +5232,7 @@ var VSCODE_AGENT = {
   project: project12
 };
 
-// lib/claude/agents/windsurf.ts
+// lib/mcp/config-adapters/windsurf.ts
 function asRoot13(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value;
@@ -5268,7 +5277,7 @@ var WINDSURF_AGENT = {
   project: project13
 };
 
-// lib/claude/agents/zed.ts
+// lib/mcp/config-adapters/zed.ts
 var ZED_ONLY_KEYS = ["enabled", "remote"];
 function asRoot14(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -5323,7 +5332,7 @@ var ZED_AGENT = {
   project: project14
 };
 
-// lib/claude/agents/index.ts
+// lib/mcp/config-adapters/index.ts
 var MCP_AGENT_ADAPTERS = [
   COGNIA_AGENT,
   CLAUDE_CODE_AGENT,
@@ -5336,16 +5345,14 @@ var MCP_AGENT_ADAPTERS = [
   ZED_AGENT,
   KIRO_AGENT,
   OPENCODE_AGENT,
-  // Last of the writable adapters: unlike the rest, its file is only read when
-  // a third-party Pi package is installed, so surfaces that offer a sync target
-  // gate it on detection rather than listing it unconditionally.
+  // Native Pi MCP retains its historical ID so saved sync targets remain valid.
   PI_MCP_ADAPTER_AGENT,
   CLINE_AGENT,
   ROO_CODE_AGENT
 ];
 var ADAPTERS_BY_ID = new Map(MCP_AGENT_ADAPTERS.map((a) => [a.id, a]));
 
-// node_modules/.pnpm/smol-toml@1.9.0/node_modules/smol-toml/dist/error.js
+// node_modules/.pnpm/smol-toml@1.9.1/node_modules/smol-toml/dist/error.js
 function getLineColFromPtr(string, ptr) {
   let lines = string.slice(0, ptr).split(/\r?\n/);
   return [lines.length, lines.pop().length + 1];
@@ -5389,7 +5396,7 @@ ${codeblock}`, options2);
   }
 };
 
-// node_modules/.pnpm/smol-toml@1.9.0/node_modules/smol-toml/dist/primitive.js
+// node_modules/.pnpm/smol-toml@1.9.1/node_modules/smol-toml/dist/primitive.js
 function parseString(ctx) {
   let startPtr = ctx.p;
   let c = ctx.s.charCodeAt(ctx.p++);
@@ -5490,7 +5497,7 @@ function parseString(ctx) {
   TomlError.x("unfinished string", ctx, startPtr);
 }
 
-// node_modules/.pnpm/smol-toml@1.9.0/node_modules/smol-toml/dist/date.js
+// node_modules/.pnpm/smol-toml@1.9.1/node_modules/smol-toml/dist/date.js
 var DATE_TIME_RE = /^(\d{4}-\d{2}-\d{2})?[Tt ]?(?:(\d{2}):\d{2}(?::\d{2}(?:\.\d+)?)?)?(Z|z|[-+]\d{2}:\d{2})?$/i;
 var TomlDate = class _TomlDate extends Date {
   #hasDate = false;
@@ -5605,7 +5612,7 @@ var TomlDate = class _TomlDate extends Date {
   }
 };
 
-// node_modules/.pnpm/smol-toml@1.9.0/node_modules/smol-toml/dist/extract.js
+// node_modules/.pnpm/smol-toml@1.9.1/node_modules/smol-toml/dist/extract.js
 function isDigit2(char, base = 10) {
   return base === 16 ? char > 47 && char < 58 || char > 64 && char < 71 || char > 96 && char < 103 : char > 47 && char < 48 + base;
 }
@@ -5693,6 +5700,7 @@ function parseNumber(ctx, startPtr, startChr, sign, endChr) {
     else if ((state === 1 || state === 3) && (c === 101 || c === 69))
       state = 4;
     else if (state === 4 && (c === 43 || c === 45)) {
+      state = 6;
     } else if (!isDigit2(c))
       TomlError.x(`illegal character in numeric literal`, ctx);
     else if (state > 9)
@@ -5813,7 +5821,7 @@ function readDate(ctx, str2, type, unsafeDelim, errPtr, temporalSuffix) {
   }
 }
 
-// node_modules/.pnpm/smol-toml@1.9.0/node_modules/smol-toml/dist/util.js
+// node_modules/.pnpm/smol-toml@1.9.1/node_modules/smol-toml/dist/util.js
 function skipComment(ctx) {
   for (; ctx.p < ctx.s.length; ctx.p++) {
     let c = ctx.s.charCodeAt(ctx.p);
@@ -5839,7 +5847,7 @@ function skipVoid(ctx, banNewLines, banComments) {
   }
 }
 
-// node_modules/.pnpm/smol-toml@1.9.0/node_modules/smol-toml/dist/struct.js
+// node_modules/.pnpm/smol-toml@1.9.1/node_modules/smol-toml/dist/struct.js
 function parseKey(ctx, end = 61) {
   let startPtr;
   let state = 0;
@@ -5956,7 +5964,7 @@ function parseArray(ctx) {
   TomlError.x("unfinished array", ctx, startPtr);
 }
 
-// node_modules/.pnpm/smol-toml@1.9.0/node_modules/smol-toml/dist/parse.js
+// node_modules/.pnpm/smol-toml@1.9.1/node_modules/smol-toml/dist/parse.js
 function peekTable(ctx, key, table, meta, type) {
   let t = table;
   let m = meta;
@@ -6099,10 +6107,10 @@ function parse18(toml, options2 = {}) {
   return res;
 }
 
-// node_modules/.pnpm/smol-toml@1.9.0/node_modules/smol-toml/dist/stringify.js
+// node_modules/.pnpm/smol-toml@1.9.1/node_modules/smol-toml/dist/stringify.js
 var HAS_WELLFORMED = !!"".isWellFormed;
 
-// lib/plugin/convert/secrets.ts
+// packages/agent-runtime-kit/src/credential-names.ts
 var SECRET_MARKERS = [
   "key",
   "token",
@@ -6122,6 +6130,8 @@ function looksSecret(name) {
   const lower = name.toLowerCase();
   return SECRET_MARKERS.some((marker) => lower.includes(marker));
 }
+
+// lib/plugin/convert/secrets.ts
 function humanizeKey(key) {
   const words = key.replace(/[_-]+/g, " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2").trim().toLowerCase();
   if (!words) return key;
@@ -6374,7 +6384,7 @@ var DEV_DEPENDENCIES = {
   "@cognia/plugin-sdk": "^0.1.0",
   "@types/node": "^22.0.0",
   esbuild: "^0.24.0",
-  typescript: "^5.6.0"
+  typescript: "^7.0.2"
 };
 var ESBUILD_ARGS = "src/index.ts --bundle --format=cjs --platform=neutral --target=es2022 --outfile=dist/index.js --log-level=info";
 function renderEntry(manifest, kind) {
@@ -6627,7 +6637,7 @@ function renderProject(manifest, kind, todos) {
   ]);
 }
 
-// lib/claude/skills-io.ts
+// lib/skills/markdown-io.ts
 var import_gray_matter = __toESM(require_gray_matter());
 
 // lib/skills/slug.ts
@@ -6654,7 +6664,7 @@ function deriveSkillSlug(skill) {
   return `skill-${suffix}`.slice(0, MAX_SKILL_SLUG_LENGTH);
 }
 
-// lib/claude/skills-io.ts
+// lib/skills/markdown-io.ts
 var VALID_CATEGORIES = [
   "creative-design",
   "development",
@@ -7120,10 +7130,10 @@ function convert(input, options2 = {}) {
   };
 }
 
-// lib/claude/agents/markdown-agents.ts
+// lib/agents/markdown-agents.ts
 var import_gray_matter2 = __toESM(require_gray_matter());
 
-// lib/claude/agents/agent-color.ts
+// lib/agents/agent-color.ts
 var AGENT_COLOR_NAMES = [
   "red",
   "orange",
@@ -7161,7 +7171,7 @@ function normalizeAgentColor(raw) {
   return void 0;
 }
 
-// lib/claude/agents/markdown-agents.ts
+// lib/agents/markdown-agents.ts
 function serializeMarkdownAgent(id, def) {
   const data = {
     name: id,
@@ -7266,7 +7276,7 @@ function parseMarkdownAgent(id, content) {
   return { id: declaredName || id, def, unsupportedFields };
 }
 
-// lib/claude/hooks/event-catalog.ts
+// lib/ai/agent/execution/hooks/event-catalog.ts
 var EVENT_META = {
   // tools
   PreToolUse: { category: "tools" },
@@ -7299,13 +7309,14 @@ var EVENT_META = {
   PreCompact: { category: "lifecycle" },
   PostCompact: { category: "lifecycle" },
   Setup: { category: "lifecycle" },
-  // Producers (ADR-0111 decision 9): the managed-worktree Registry in Rust
-  // (`crates/cognia-task-workspace/src/lifecycle.rs` → `src-tauri/src/
-  // task_workspace.rs:HookWorktreeLifecycleSink`) and the TS git choke point
-  // `lib/git/commands.ts` (`gitWorktreeAdd` / `gitWorktreeRemove`, which the
-  // agent-team allocator and the source-control panel both go through).
-  // Payload: `worktree_path`, `workspace_root`, `branch`, `base_ref` |
-  // `base`, `owner_type`, `owner_ref`, `source`, and `reason` on remove.
+  // Producers (ADR-0111 decision 9), both on the Host that holds the
+  // worktree: the managed-worktree Registry (`crates/cognia-task-workspace/
+  // src/lifecycle.rs` → `HookWorktreeLifecycleSink`) and the manual
+  // `git_worktree_add` / `git_worktree_remove` the source-control panel and a
+  // paired client reach (`crates/cognia-task-workspace-host/src/
+  // host_surface.rs`, ADR-0040 F33). Payload: `worktree_path`,
+  // `workspace_root`, `workspace_id`, `branch`, `base`, `owner_type`,
+  // `owner_ref`, `source`, and `reason` (plus `force` for a manual removal).
   WorktreeCreate: { category: "lifecycle" },
   WorktreeRemove: { category: "lifecycle" },
   FileChanged: { category: "lifecycle" },
@@ -7325,7 +7336,7 @@ var HOOK_EVENT_META = HOOK_EVENT_CATALOG.reduce(
 );
 var HOOK_EVENT_SET = new Set(HOOK_EVENTS);
 
-// lib/claude/hooks.ts
+// lib/ai/agent/execution/hooks/types.ts
 var DORMANT_HOOK_HANDLER_FIELDS = [
   "args",
   "if",
@@ -7457,19 +7468,21 @@ var HOOK_DIALECTS = {
   codex: {
     id: "codex",
     label: "Codex",
-    // `Interrupt` has no Cognia hook event and stays blocking.
+    // The events of `hooks/codex-hook-events.json` with a Cognia equivalent
+    // (pinned by the test). `PreModelRequest`, `PostModelRequest` and
+    // `Interrupt` have no Cognia hook event and stay blocking.
     events: identity([
-      "PreToolUse",
-      "PermissionRequest",
-      "PostToolUse",
-      "PreCompact",
-      "PostCompact",
       "SessionStart",
-      "SessionEnd",
       "UserPromptSubmit",
+      "PreToolUse",
+      "PostToolUse",
+      "PermissionRequest",
+      "Stop",
+      "SessionEnd",
       "SubagentStart",
       "SubagentStop",
-      "Stop"
+      "PreCompact",
+      "PostCompact"
     ]),
     shape: "groups",
     // Codex parses `prompt` / `agent` handlers but skips them: converting one
@@ -7821,16 +7834,12 @@ function canonicalHooksToDialect(args) {
           );
           continue;
         }
-        if ("policyClass" in handler && handler.policyClass === "managed") {
-          block(sink, location, "Managed fail-closed hook policies require the Cognia host");
-          continue;
-        }
         if (handler.type === "command" && dialect.commandRule && !dialect.commandRule.pattern.test(handler.command)) {
           block(sink, location, dialect.commandRule.message);
           continue;
         }
         const projected = { ...handler };
-        delete projected.policyClass;
+        delete projected.failClosed;
         if (projected.timeout !== void 0)
           projected.timeout = convertTimeout(projected.timeout, "seconds", dialect.timeoutUnit);
         handlers.push(projected);
@@ -12764,11 +12773,11 @@ function exportCommandHooks(args) {
           blocking: true
         });
       for (const handler of group.hooks) {
-        if (!["command", "http", "prompt", "agent", "mcp_tool"].includes(handler.type) || handler.policyClass === "managed") {
+        if (!["command", "http", "prompt", "agent", "mcp_tool"].includes(handler.type)) {
           args.report.blocking.push({
             capability: "command-hooks",
             path: `commandHooks.${event}`,
-            message: "Cognia-only hook handlers and managed fail-closed policies require the Cognia host",
+            message: "Cognia-only hook handlers require the Cognia host",
             blocking: true
           });
         }

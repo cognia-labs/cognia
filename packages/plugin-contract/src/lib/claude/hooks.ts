@@ -39,7 +39,12 @@ export type HookEvent =
 
 export type HookShell = "bash" | "powershell"
 
-export interface HookHandlerCommon {
+/**
+ * A type, not an interface: the hook kernel every runner shares reads handlers
+ * as open records (`@cognia/hooks-kernel` `HookHandler`), which only a type
+ * alias is assignable to (`kernel-types.test.ts` pins it).
+ */
+export type HookHandlerCommon = {
   /**
    * Permission-rule filter supported by native Claude tool events.
    * DORMANT — no runner evaluates it. See {@link DORMANT_HOOK_HANDLER_FIELDS}.
@@ -52,10 +57,15 @@ export interface HookHandlerCommon {
   /** DORMANT — see {@link DORMANT_HOOK_HANDLER_FIELDS}. */
   once?: boolean
   /**
-   * Cognia-managed policy hooks fail closed; user-authored hooks fail open.
-   * Honoured on the sidecar rail (`sidecar/dispatch/agent-hooks.mjs`).
+   * Block when this hook fails to reach a decision — a timeout, a crash, an
+   * exit code other than 0 or 2, an endpoint that errors or cannot be reached
+   * — not only when it exits 2 or answers deny. A cognia extension, honoured
+   * only in the user scope (`~/.claude/settings.json`, the cognia config); a
+   * project, local or plugin entry that sets it is ignored with a diagnostic.
+   * Managed and built-in hooks always fail closed (ADR-0040, 2026-11-24
+   * amendment, D04).
    */
-  policyClass?: "user" | "managed"
+  failClosed?: boolean
 }
 
 export type HookHandler =
@@ -85,7 +95,7 @@ export type HookHandler =
       /** DORMANT — see {@link DORMANT_HOOK_HANDLER_FIELDS}. */
       allowedEnvVars?: string[]
       timeout?: number
-      policyClass?: "user" | "managed"
+      failClosed?: boolean
     }
   | (HookHandlerCommon & {
       type: "http"
@@ -125,6 +135,9 @@ export type HookHandler =
       hookId: string
     })
 
+/** Where a hook group came from; it decides the group's failure policy. */
+export type HookSource = "managed" | "user" | "project" | "local" | "plugin" | "builtin"
+
 export interface HookGroup {
   /** Tool-name regex, pipe-list, or `"*"`. Omitted = match all. */
   matcher?: string
@@ -137,7 +150,21 @@ export interface HookGroup {
    * UNCONDITIONALLY there — the settings UI states this explicitly.
    */
   agents?: string
+  /**
+   * Tool-kind selector, orthogonal to {@link matcher}: same syntax, tested
+   * against the event's `tool_kind` (`hooks/tool-kinds.json`), so one group
+   * covers every agent's name for a shell or an edit. Omitted = every call.
+   * A cognia extension Claude Code ignores, like {@link agents}.
+   */
+  toolKinds?: string
   hooks: HookHandler[]
+  /**
+   * Set by the runner when it combines the scopes, never by hand: a value in
+   * a settings file is replaced, so a file cannot raise its own authority.
+   */
+  source?: HookSource
+  /** The file or plugin the group came from, set beside {@link source}. */
+  origin?: string
 }
 
 /** Shape of the `hooks` block in `settings.json`. */

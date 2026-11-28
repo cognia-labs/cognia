@@ -131,7 +131,7 @@ describe("dormant handler fields", () => {
     const sources = RUNNERS.map((rel) => readFileSync(join(ROOT, rel), "utf8"))
     for (const field of DORMANT_HOOK_HANDLER_FIELDS) {
       for (const [i, src] of sources.entries()) {
-        // `timeout` and `policyClass` are deliberately NOT in the list — they
+        // `timeout` and `failClosed` are deliberately NOT in the list — they
         // ARE honoured — so any hit here is a real contradiction.
         expect({ field, runner: RUNNERS[i], read: src.includes(`"${field}"`) }).toEqual({
           field,
@@ -144,7 +144,7 @@ describe("dormant handler fields", () => {
 
   it("does not list the fields that are actually honoured", () => {
     expect(DORMANT_HOOK_HANDLER_FIELDS).not.toContain("timeout")
-    expect(DORMANT_HOOK_HANDLER_FIELDS).not.toContain("policyClass")
+    expect(DORMANT_HOOK_HANDLER_FIELDS).not.toContain("failClosed")
     expect(DORMANT_HOOK_HANDLER_FIELDS).not.toContain("command")
     expect(DORMANT_HOOK_HANDLER_FIELDS).not.toContain("url")
     // `async` graduated out of dormancy when every rail started honouring it.

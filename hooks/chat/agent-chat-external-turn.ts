@@ -542,10 +542,12 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
     // The same in-session plan contract the sidecar lane has: a step whose
     // turn failed halts the plan on it with the classified cause — a lease
     // conflict or a start-up death is `not_started`, anything later
-    // `turn_failed` — rather than waiting for the step watchdog.
-    if (callOptions?.skipUserAppend) {
+    // `turn_failed` — rather than waiting for the step watchdog. Only the
+    // step this turn was sent for; any other turn leaves the plan alone.
+    if (callOptions?.planStep) {
       await haltInSessionPlanOnTurnFailure({
         sessionId,
+        step: callOptions.planStep,
         cause: planHaltCauseForCode(diagnostic.code),
         detail: `${diagnostic.code}: ${message}`,
       })
@@ -1670,12 +1672,14 @@ export async function runExternalAgentTurn(ctx: ExternalAgentTurnContext): Promi
       .find((message) => message.role === "assistant")
     const dispatchedNextStep = await driveInSessionPlanAfterTurn({
       sessionId,
+      step: callOptions?.planStep,
       lastResponse: extractAssistantText(lastAssistant),
       isActiveSession: () => sessionId === activeRef.current,
-      dispatchNextStep: (userMessage) =>
+      dispatchNextStep: (userMessage, planStep) =>
         void ownedContinuationRef.current?.(userMessage, undefined, {
           sessionId,
           skipUserAppend: true,
+          planStep,
         }),
     })
     // Follow-ups queued behind this turn wait for the next settle when a

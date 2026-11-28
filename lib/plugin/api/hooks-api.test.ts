@@ -78,8 +78,11 @@ describe("permission guidance", () => {
     const a = api()
     expect(a.requiresInterceptPermission("PreToolUse")).toBe(true)
     expect(a.requiresInterceptPermission("UserPromptSubmit")).toBe(true)
-    expect(a.requiresInterceptPermission("PostToolUse")).toBe(false)
-    expect(a.requiresInterceptPermission("SessionStart")).toBe(false)
+    // Every event whose result can change the run, not only the two that deny.
+    expect(a.requiresInterceptPermission("PostToolUse")).toBe(true)
+    expect(a.requiresInterceptPermission("SessionStart")).toBe(true)
+    expect(a.requiresInterceptPermission("PermissionRequest")).toBe(true)
+    expect(a.requiresInterceptPermission("SessionEnd")).toBe(false)
   })
 
   it("exposes the permission name so authors need not hard-code it", () => {

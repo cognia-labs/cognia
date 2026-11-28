@@ -16,6 +16,7 @@
 import type { EngineLaunchDescriptor } from "./engine-launch"
 import type { ExternalAgentCapabilityMatrix } from "./external-agent-capability"
 import type { ExternalAgentRuntimeCatalogEntry } from "./external-agent-lifecycle"
+import type { HookEffectsRefinement, HookEntryPointEffects } from "./hook-effects"
 import type { AgentExecutionSemantics } from "./semantics"
 
 /** One third-party agent ecosystem and everything the app knows it by. */
@@ -121,6 +122,8 @@ export interface AgentProtocolCapabilityRow {
   label: string
   note: string
   capabilities: ExternalAgentCapabilityMatrix
+  /** What settings.json hooks can do on this protocol, event by event (./hook-effects). */
+  hooks: HookEntryPointEffects
 }
 
 /** One preset's refinement of its protocol's capability row. */
@@ -128,6 +131,8 @@ export interface AgentPresetCapabilityRefinement {
   protocol: string
   note: string
   capabilities: ExternalAgentCapabilityMatrix
+  /** The preset's refinement of its protocol's hook row. */
+  hooks?: HookEffectsRefinement
 }
 
 /**

@@ -186,6 +186,7 @@ function applyHookFire(parts: readonly Part[], event: ExternalAgentHookFireEvent
     block: event.block,
     additionalContext: event.additionalContext,
     warnings: event.warnings ?? [],
+    ...(event.enforcement ? { enforcement: event.enforcement } : {}),
   }
   return [...parts, part as unknown as Part]
 }

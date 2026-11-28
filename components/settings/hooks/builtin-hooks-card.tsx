@@ -7,8 +7,11 @@
  * `builtinHookOverrides` (id → bool) inside `~/.claude/settings.json`, so it is
  * always user-scoped regardless of the per-event editor's scope tab.
  *
- * Self-contained: it reads + writes user settings directly (round-tripping the
- * full doc so other keys survive), independent of the HooksSection draft state.
+ * Each toggle saves one field, `builtinHookOverrides.<id>`, against the value
+ * this card read (ADR-0040, D15): a save never rewrites the hooks the editor
+ * holds, and a value changed elsewhere since the read is refused, so the card
+ * reloads instead of overwriting it. Until a read succeeds the toggles are
+ * locked: an override written without one could not say what it replaces.
  */
 
 import { useCallback, useEffect, useState } from "react"
@@ -23,8 +26,10 @@ import { Label } from "@/components/ui/label"
 import { toast } from "@/components/ui/sonner"
 import { cn } from "@/lib/utils"
 import {
+  isClaudeSettingsBusy,
+  isClaudeSettingsConflict,
+  patchClaudeSettings,
   readClaudeUserSettings,
-  writeClaudeUserSettings,
 } from "@/lib/ai/agent/execution/claude-settings"
 import {
   BUILTIN_HOOKS,
@@ -35,17 +40,25 @@ import { createLogger } from "@cognia/logging"
 
 const log = createLogger("settings.hooks.builtin")
 
-/** A user settings doc that may carry the overrides as an extra top-level key. */
-type SettingsWithOverrides = Record<string, unknown> & {
-  builtinHookOverrides?: BuiltinHookOverrides
+/** The overrides a settings read carries as a top-level key. */
+function overridesOf(settings: unknown): BuiltinHookOverrides {
+  const raw = (settings as { builtinHookOverrides?: unknown } | null)?.builtinHookOverrides
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {}
+  return Object.fromEntries(
+    Object.entries(raw).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean")
+  )
 }
+
+type LoadState = { kind: "loading" } | { kind: "ready" } | { kind: "failed"; detail: string }
 
 export function BuiltinHooksCard() {
   const t = useTranslations("settings.hooks.builtin")
-  const [doc, setDoc] = useState<SettingsWithOverrides | null>(null)
+  const tHooks = useTranslations("settings.hooks")
+  const [load, setLoad] = useState<LoadState>({ kind: "loading" })
   const [overrides, setOverrides] = useState<BuiltinHookOverrides>({})
   const [busy, setBusy] = useState(false)
   const [open, setOpen] = useState(false)
+  const [nonce, setNonce] = useState(0)
 
   const enabledCount = BUILTIN_HOOKS.filter((def) => isBuiltinHookEnabled(def, overrides)).length
 
@@ -53,46 +66,65 @@ export function BuiltinHooksCard() {
     let cancelled = false
     void (async () => {
       try {
-        const loaded = ((await readClaudeUserSettings()) ?? {}) as SettingsWithOverrides
+        const loaded = await readClaudeUserSettings()
         if (cancelled) return
-        setDoc(loaded)
-        setOverrides(loaded.builtinHookOverrides ?? {})
+        setOverrides(overridesOf(loaded))
+        setLoad({ kind: "ready" })
       } catch (e) {
         if (cancelled) return
         log.error("load_failed", { error: String(e) })
+        setLoad({ kind: "failed", detail: String(e) })
       }
     })()
     return () => {
       cancelled = true
     }
+  }, [nonce])
+
+  const reload = useCallback(() => {
+    setLoad({ kind: "loading" })
+    setNonce((n) => n + 1)
   }, [])
 
   const toggle = useCallback(
     async (id: string, enabled: boolean) => {
-      if (busy) return
+      if (busy || load.kind !== "ready") return
       setBusy(true)
-      const next = { ...overrides, [id]: enabled }
       try {
-        const payload: SettingsWithOverrides = { ...(doc ?? {}), builtinHookOverrides: next }
-        await writeClaudeUserSettings(payload as Parameters<typeof writeClaudeUserSettings>[0])
-        setOverrides(next)
-        setDoc(payload)
+        const result = await patchClaudeSettings({
+          scope: "user",
+          patches: [
+            {
+              field: { kind: "builtinHookOverride", id },
+              expected: overrides[id] ?? null,
+              value: enabled,
+            },
+          ],
+        })
+        setOverrides(overridesOf(result.settings))
         toast.success(t("saved"))
       } catch (e) {
         log.error("save_failed", { id, error: String(e) })
-        toast.error(t("saveError", { detail: String(e) }))
+        if (isClaudeSettingsConflict(e)) {
+          toast.error(tHooks("conflict"))
+          reload()
+        } else if (isClaudeSettingsBusy(e)) {
+          toast.error(tHooks("busy"))
+        } else {
+          toast.error(t("saveError", { detail: String(e) }))
+        }
       } finally {
         setBusy(false)
       }
     },
-    [busy, doc, overrides, t]
+    [busy, load.kind, overrides, reload, t, tHooks]
   )
 
   return (
     <Card
       className="p-3"
       data-testid="builtin-hooks-card"
-      data-loaded={doc !== null ? "true" : "false"}
+      data-loaded={load.kind === "ready" ? "true" : "false"}
     >
       <Collapsible open={open} onOpenChange={setOpen}>
         <CollapsibleTrigger asChild>
@@ -129,6 +161,18 @@ export function BuiltinHooksCard() {
         </CollapsibleTrigger>
         <CollapsibleContent>
           <div className="space-y-2 pt-3">
+            {load.kind === "failed" ? (
+              <div
+                className="flex items-center justify-between gap-2 text-xs text-destructive"
+                role="alert"
+                data-testid="builtin-hooks-load-error"
+              >
+                <span>{t("loadError", { detail: load.detail })}</span>
+                <Button type="button" variant="outline" size="sm" onClick={reload}>
+                  {tHooks("reload")}
+                </Button>
+              </div>
+            ) : null}
             {BUILTIN_HOOKS.map((def) => {
               const enabled = isBuiltinHookEnabled(def, overrides)
               return (
@@ -146,7 +190,7 @@ export function BuiltinHooksCard() {
                   <Switch
                     id={`builtin-${def.id}`}
                     checked={enabled}
-                    disabled={busy}
+                    disabled={busy || load.kind !== "ready"}
                     onCheckedChange={(v) => void toggle(def.id, v)}
                     aria-label={enabled ? t("on") : t("off")}
                     data-testid={`builtin-hook-switch-${def.id}`}

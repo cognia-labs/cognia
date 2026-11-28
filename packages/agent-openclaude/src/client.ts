@@ -942,8 +942,13 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
         (mode === "acceptEdits" && (kind === "read" || kind === "edit")))
     if (approved || mode === "dontAsk" || mode === "plan") {
       const granted = mode === "plan" ? kind === "read" && configured !== "ask" : approved
-      await this.respondToPermission(record.session.id, { requestId: id, granted })
-      return
+      if (!granted || !this._config?.hookChecks) {
+        await this.respondToPermission(record.session.id, { requestId: id, granted })
+        return
+      }
+      // Managed PreToolUse hooks apply (ADR-0040, D24): a call this adapter
+      // would grant unasked still waits on them, and the host answers it.
+      permission.hookCheck = true
     }
     this.push(record, {
       type: "permission_request",

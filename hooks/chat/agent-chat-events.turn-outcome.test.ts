@@ -11,6 +11,7 @@ import {
 import type { AgentPlan } from "@/types/agent/plan"
 import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
 import { handleEvent } from "@/hooks/chat/agent-chat-events"
+import { bindPlanStepTurn, resetPlanStepTurnsForTest } from "@/hooks/chat/plan-turn-settle"
 import { SessionCoalescingRegistry } from "@/lib/chat/stream-coalescing"
 import { useChatStore } from "@/stores/chat"
 
@@ -38,6 +39,7 @@ jest.mock("@/lib/db/plans", () => ({
 }))
 jest.mock("@/lib/agent/plan/runtime", () => ({
   getPlanRuntime: () => ({
+    getPlan: async () => mockPlan,
     getExecutingPlanForSession: async () => mockPlan,
     registerAbortController: () => () => {},
     finishPlanRun: (...args: never[]) => mockFinishPlan(...args),
@@ -134,6 +136,12 @@ function setup() {
     },
   ])
   store.setLastSend(sessionId, { content: "Check all rows", options: { turnId }, attemptIndex: 0 })
+  // The send that dispatched the plan's step bound it to this turn.
+  resetPlanStepTurnsForTest()
+  bindPlanStepTurn(
+    { sessionId, turnId, attemptId: "a1" },
+    { planId: "plan-1", stepId: "s1", generationId: "g1" }
+  )
   const registry = new SessionCoalescingRegistry({
     onCommit: (id, messages) => useChatStore.getState().replaceSessionMessages(id, messages),
     onPersist: async () => {},
@@ -386,6 +394,49 @@ it("a finished turn still completes the plan step and fires the success hooks", 
     expect(mockPostReceive).toHaveBeenCalledTimes(1)
     expect(mockPlan.steps[0]?.status).toBe("completed")
     expect(mockFinishPlan).toHaveBeenCalledWith("plan-1", "completed", "every plan step completed")
+  } finally {
+    registry.clear()
+  }
+})
+
+it("a finished ordinary turn in the plan's conversation leaves the step running", async () => {
+  // The user chats while the plan executes: that turn was not sent for a step.
+  const { handle, registry } = setup()
+  resetPlanStepTurnsForTest()
+  try {
+    await handle({
+      type: "event",
+      sessionId,
+      turnId,
+      attemptId: "a1",
+      event: { type: "result", subtype: "success", is_error: false, terminal_reason: "completed" },
+    } as unknown as ClaudeEvent)
+    expect(mockPostReceive).toHaveBeenCalledTimes(1)
+    expect(mockPlan.steps[0]?.status).toBe("in_progress")
+    expect(mockFinishPlan).not.toHaveBeenCalled()
+  } finally {
+    registry.clear()
+  }
+})
+
+it("a late reply from an earlier attempt of the turn does not complete the step", async () => {
+  // Steps re-run the last user turn, so the step now running shares the turn
+  // id with the attempt whose reply arrives late; only the attempt differs.
+  const { handle, registry } = setup()
+  bindPlanStepTurn(
+    { sessionId, turnId, attemptId: "a2" },
+    { planId: "plan-1", stepId: "s1", generationId: "g1" }
+  )
+  try {
+    await handle({
+      type: "event",
+      sessionId,
+      turnId,
+      attemptId: "a1",
+      event: { type: "result", subtype: "success", is_error: false, terminal_reason: "completed" },
+    } as unknown as ClaudeEvent)
+    expect(mockPlan.steps[0]?.status).toBe("in_progress")
+    expect(mockFinishPlan).not.toHaveBeenCalled()
   } finally {
     registry.clear()
   }

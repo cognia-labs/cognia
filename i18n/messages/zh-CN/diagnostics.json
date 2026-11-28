@@ -229,6 +229,10 @@
       "hint": "请求超出大小限制——请缩减输入内容。",
       "label": "请求过大"
     },
+    "managedHookUnenforceable": {
+      "hint": "本机的受管设置包含一项此智能体无法执行的 Hook 守卫，因此未启动它。请改用能执行该守卫的智能体，或联系管理员。",
+      "label": "受管 Hook 无法执行"
+    },
     "managedPolicyRefused": {
       "hint": "受管策略不允许此沙箱或审批模式。请选择允许的模式，或联系管理员。",
       "label": "受管策略拒绝"
@@ -592,6 +596,8 @@
   },
   "recoveryHint": {
     "adjustPermissionMode": "调整智能体的权限模式，或批准它请求的操作。",
+    "useAgentThatEnforcesManagedHooks": "改用每次调用工具前都会询问的智能体，例如 Claude Code 或内置智能体。",
+    "askAdministratorAboutManagedHooks": "请联系管理本机设置的人员，确认能否为此智能体收窄该守卫。",
     "checkCommandAndArgs": "检查智能体的启动命令和参数。",
     "checkDiagnosticsAndRetry": "查看运行诊断，然后缩小请求范围后重试。",
     "completeSetupThenRetry": "完成该智能体的配置，然后重试连接。",

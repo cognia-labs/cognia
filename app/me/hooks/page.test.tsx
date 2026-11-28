@@ -35,7 +35,7 @@ describe("MobileHooksPage", () => {
     expect(screen.getByTestId("mobile-hooks-page")).toBeInTheDocument()
     expect(screen.getByTestId("me-section-hooks-builtin")).toBeInTheDocument()
     // Stable built-in hook ids from BUILTIN_HOOKS.
-    expect(screen.getByTestId("hook-row-auto-context-loader")).toBeInTheDocument()
+    expect(screen.getByTestId("hook-row-command-auth-gate")).toBeInTheDocument()
     expect(screen.getByTestId("hook-row-pii-safety-guard")).toBeInTheDocument()
   })
 

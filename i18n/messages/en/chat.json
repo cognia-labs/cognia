@@ -1676,12 +1676,16 @@
   },
   "hookNotice": {
     "outcome": {
+      "blockNotDelivered": "deny not delivered",
       "blocked": "blocked",
       "context": "context injected",
+      "observed": "observed only",
       "warning": "warning"
     },
     "section": {
       "context": "Injected context",
+      "notDelivered": "The deny could not be delivered to the agent, so the turn was stopped instead.",
+      "observed": "This agent only reports this event to hooks, so the block or context was not applied.",
       "reason": "Reason"
     },
     "toggle": "Toggle hook details"
@@ -3187,7 +3191,7 @@
     },
     "description": "This project ships configuration that can run commands on your machine. Trust it only if you wrote it or recognise the source.",
     "dontRun": "Don't run",
-    "revokeHint": "You can revoke this trust later from Settings → Hooks.",
+    "revokeHint": "You can revoke this trust later from Settings → Workspace Trust. The CLI and every agent on this Host follow the same trust.",
     "saving": "Saving…",
     "title": "Trust this workspace?",
     "trust": "Trust workspace",

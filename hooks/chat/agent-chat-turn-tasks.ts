@@ -245,6 +245,8 @@ export type SendFn = (
     replyTo?: MessageReplyTo
     promptPreamble?: import("@/lib/chat/prompt-preamble").PromptPreambleSummary
     citations?: readonly import("@/lib/chat/mentions/types").ContextRef[]
+    /** The in-session plan step this turn runs (`AgentChatSendCallOptions.planStep`). */
+    planStep?: import("@/lib/agent/plan/turn-driver").PlanStepTurn
   }
 ) => Promise<boolean | void>
 

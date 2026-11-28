@@ -576,17 +576,19 @@ export interface BuildOptionsContext {
    */
   activeProject?: Project | null
   /**
-   * True when the active workspace has any untrusted root. Restricted Mode then
-   * unions `RESTRICTED_MODE_DENIED_TOOLS` into `disallowedTools` (and strips
-   * computer-use from the allow list). Only direct chat sets this; team/
-   * connector paths leave it undefined (no restriction).
+   * True when the Host restricts any root of the active workspace. Restricted
+   * Mode then unions `RESTRICTED_MODE_DENIED_TOOLS` into `disallowedTools` (and
+   * strips computer-use from the allow list), so the model is not offered tools
+   * it cannot use. This is the offer, not the enforcement: the sidecar asks the
+   * Host at every mutating tool call (`sidecar/src/policy/workspace-trust.ts`),
+   * so a path that leaves this unset is still restricted where the Host says so.
    */
   workspaceRestricted?: boolean
   /**
-   * Workspace roots with an explicit Workspace Trust grant. Native Claude SDK
-   * skills/plugins are local provider-visible content, so the sidecar enables
-   * them only when this proof accompanies the send. That trust grant is the
-   * explicit disclosure boundary; native file contents are not PII-rewritten.
+   * Workspace roots the Host lets run. Native Claude SDK skills/plugins are
+   * local provider-visible content, so the sidecar enables them only when this
+   * proof accompanies the send. That trust grant is the explicit disclosure
+   * boundary; native file contents are not PII-rewritten.
    */
   trustedWorkspaceRoots?: string[]
   /**
@@ -3523,12 +3525,11 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       const servers = await resolveLspServers({
         rootDir: opts.cwd,
         userServers: appSettings?.lsp?.servers,
+        // The project layer is repository content: read only from a root the
+        // Host lets run (its enforcement switch is already in that answer).
         readProjectFile:
           ctx.lspHost?.readProjectFile ??
-          (appSettings?.workspaceTrust?.enabled === false ||
-          ctx.trustedWorkspaceRoots?.includes(opts.cwd)
-            ? readProjectLspFile
-            : undefined),
+          (ctx.trustedWorkspaceRoots?.includes(opts.cwd) ? readProjectLspFile : undefined),
       })
       // Managed install root for the npm-first install ladder. Resolved here
       // because the sidecar has no Tauri path API; absent on web/mobile.

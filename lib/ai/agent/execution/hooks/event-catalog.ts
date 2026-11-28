@@ -66,13 +66,14 @@ const EVENT_META: Record<HookEvent, { category: HookEventCategory; dormant?: boo
   PreCompact: { category: "lifecycle" },
   PostCompact: { category: "lifecycle" },
   Setup: { category: "lifecycle" },
-  // Producers (ADR-0111 decision 9): the managed-worktree Registry in Rust
-  // (`crates/cognia-task-workspace/src/lifecycle.rs` → `src-tauri/src/
-  // task_workspace.rs:HookWorktreeLifecycleSink`) and the TS git choke point
-  // `lib/git/commands.ts` (`gitWorktreeAdd` / `gitWorktreeRemove`, which the
-  // agent-team allocator and the source-control panel both go through).
-  // Payload: `worktree_path`, `workspace_root`, `branch`, `base_ref` |
-  // `base`, `owner_type`, `owner_ref`, `source`, and `reason` on remove.
+  // Producers (ADR-0111 decision 9), both on the Host that holds the
+  // worktree: the managed-worktree Registry (`crates/cognia-task-workspace/
+  // src/lifecycle.rs` → `HookWorktreeLifecycleSink`) and the manual
+  // `git_worktree_add` / `git_worktree_remove` the source-control panel and a
+  // paired client reach (`crates/cognia-task-workspace-host/src/
+  // host_surface.rs`, ADR-0040 F33). Payload: `worktree_path`,
+  // `workspace_root`, `workspace_id`, `branch`, `base`, `owner_type`,
+  // `owner_ref`, `source`, and `reason` (plus `force` for a manual removal).
   WorktreeCreate: { category: "lifecycle" },
   WorktreeRemove: { category: "lifecycle" },
   FileChanged: { category: "lifecycle" },

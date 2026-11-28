@@ -38,8 +38,7 @@ import { resolveLspServers } from "@/lib/lsp/resolve-config"
 import { readProjectLspFile } from "@/lib/lsp/project-file-reader"
 import { isWorkspaceRestricted } from "@/lib/workspace/trust-gate"
 import { watchRoot } from "@/lib/plugin/vscode-shim/root-watchers"
-import { liveQuery } from "dexie"
-import { listTrustedWorkspaces } from "@/lib/db/trusted-workspaces"
+import { onHostTrustChange } from "@/lib/workspace/host-trust"
 import type { LspServerConfig } from "@/types/lsp/config"
 import { configureLspRegistry, type LspBridgeAdapter, type LspClientAdapter } from "./lsp-registry"
 import { editorEligibleServers, syncUserLspServers } from "./lsp-user-servers"
@@ -211,13 +210,7 @@ async function defaultResolveEditorServers(): Promise<LspServerConfig[]> {
   // switched editor completion and diagnostics off for every existing user.
   if (settings?.lsp?.enabled === false) return []
   const project = activeProject()
-  if (
-    await isWorkspaceRestricted(project, {
-      enabled: settings?.workspaceTrust?.enabled !== false,
-      onWeb: false,
-    })
-  )
-    return []
+  if (await isWorkspaceRestricted(project)) return []
   const resolved = await resolveLspServers({
     rootDir: project ? primaryRootOf(project)?.path : undefined,
     userServers: settings?.lsp?.servers,
@@ -226,12 +219,12 @@ async function defaultResolveEditorServers(): Promise<LspServerConfig[]> {
   return editorEligibleServers(resolved)
 }
 
-/** Default subscription — fires the callback whenever `settings.lsp` or the
- *  active project changes. Reference equality tracks "did the user edit"
- *  because the settings store re-creates the object on every save. */
+/** Default subscription — fires the callback whenever `settings.lsp`, the
+ *  active project or this app's trust decisions change. Reference equality
+ *  tracks "did the user edit" because the settings store re-creates the object
+ *  on every save. */
 function defaultSubscribeChanges(cb: () => void): () => void {
   let prevLsp = useSettingsStore.getState().settings?.lsp
-  let prevTrust = useSettingsStore.getState().settings?.workspaceTrust?.enabled
   let prevProject = activeProject()
   let stopWatching: (() => void) | undefined
   const rebindWatcher = () => {
@@ -244,13 +237,11 @@ function defaultSubscribeChanges(cb: () => void): () => void {
       : undefined
   }
   rebindWatcher()
-  const trust = liveQuery(listTrustedWorkspaces).subscribe({ next: cb, error: () => cb() })
+  const stopTrust = onHostTrustChange(cb)
   const unsubSettings = useSettingsStore.subscribe((state) => {
     const nextLsp = state.settings?.lsp
-    const nextTrust = state.settings?.workspaceTrust?.enabled
-    if (nextLsp !== prevLsp || nextTrust !== prevTrust) {
+    if (nextLsp !== prevLsp) {
       prevLsp = nextLsp
-      prevTrust = nextTrust
       cb()
     }
   })
@@ -266,7 +257,7 @@ function defaultSubscribeChanges(cb: () => void): () => void {
     unsubSettings()
     unsubProject()
     stopWatching?.()
-    trust.unsubscribe()
+    stopTrust()
   }
 }
 

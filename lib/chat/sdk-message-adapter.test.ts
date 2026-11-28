@@ -832,11 +832,15 @@ describe("applySdkEvent — hook fire", () => {
         type: "system",
         subtype: "hook_audit",
         session_id: "session-1",
-        hookId: "session-1:PreToolUse:1:0",
+        entryId: "hk_0123456789abcdef",
         hookEvent: "PreToolUse",
+        stage: "ran",
         handlerType: "command",
+        source: "managed",
         policyClass: "managed",
         provider: "claude",
+        result: "blocked",
+        effect: "applied",
         outcome: "block",
         latencyMs: 42,
         blockReason: "budget exhausted",
@@ -856,6 +860,64 @@ describe("applySdkEvent — hook fire", () => {
       errorType: "hook_blocked",
       errorMessage: "budget exhausted",
     })
+    expect((written[0] as { events: { attributes: unknown }[] }).events[0]!.attributes).toEqual({
+      entryId: "hk_0123456789abcdef",
+      stage: "ran",
+      handlerType: "command",
+      source: "managed",
+      policyClass: "managed",
+      provider: "claude",
+      result: "blocked",
+      effect: "applied",
+    })
+  })
+
+  it("reads an entry's decision as observed where its runtime cannot act on it (F09)", () => {
+    const written: { events: { attributes: Record<string, unknown> }[] }[] = []
+    setAgentTraceWriter((span) => {
+      written.push(span as unknown as (typeof written)[number])
+    })
+    const fire = (provider: string, hookEvent: string, result: string) =>
+      applySdkEvent([], {
+        type: "system",
+        subtype: "hook_audit",
+        session_id: "session-1",
+        entryId: "hk_1",
+        hookEvent,
+        stage: "ran",
+        handlerType: "command",
+        provider,
+        result,
+        effect: "applied",
+        outcome: "context",
+        latencyMs: 1,
+      } as unknown as SDKResultMessage)
+    try {
+      // The capability table: SessionEnd is observe-only on the SDK rail, and
+      // a PostToolUse hook there may add context.
+      fire("claude", "SessionEnd", "context")
+      fire("claude", "PostToolUse", "context")
+      // An unmatched entry keeps what the runner said.
+      applySdkEvent([], {
+        type: "system",
+        subtype: "hook_audit",
+        session_id: "session-1",
+        entryId: "hk_2",
+        hookEvent: "PreToolUse",
+        stage: "unmatched",
+        unmatchedBy: "agents",
+        handlerType: "command",
+        provider: "ai-sdk",
+        latencyMs: 0,
+      } as unknown as SDKResultMessage)
+    } finally {
+      setAgentTraceWriter(null)
+    }
+    const attrs = written.map((span) => span.events[0]!.attributes)
+    expect(attrs[0]).toMatchObject({ result: "context", effect: "observed" })
+    expect(attrs[1]).toMatchObject({ result: "context", effect: "applied" })
+    expect(attrs[2]).toMatchObject({ stage: "unmatched", unmatchedBy: "agents" })
+    expect(attrs[2]).not.toHaveProperty("effect")
   })
 
   it("records an allowed hook audit as a healthy span", () => {

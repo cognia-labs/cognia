@@ -1084,6 +1084,51 @@ describe("dispatchSubagent — synthesized SubagentStart / SubagentStop", () => 
     await dispatchSubagent({ ...subagent, disabled: true }, "go").catch(() => {})
     expect(mockFireAgentHook).not.toHaveBeenCalled()
   })
+
+  const stops = () =>
+    mockFireAgentHook.mock.calls
+      .map((c) => c as unknown[])
+      .filter((c) => c[0] === "SubagentStop")
+      .map((c) => (c[2] as { payload: Record<string, unknown> }).payload)
+
+  it("closes the bracket when the built-in run throws (F33)", async () => {
+    mockRendererTurn.mockRejectedValueOnce(new Error("provider unreachable"))
+    await expect(dispatchSubagent(subagent, "go")).rejects.toThrow("provider unreachable")
+    const events = mockFireAgentHook.mock.calls.map((c) => (c as unknown[])[0])
+    expect(events).toEqual(["SubagentStart", "SubagentStop"])
+    expect(stops()).toEqual([expect.objectContaining({ agent_type: "reviewer", success: false })])
+  })
+
+  const externalDef: PluginSubagentDef = {
+    id: "coder",
+    name: "External Coder",
+    description: "Codes via an external CLI",
+    prompt: "You write code.",
+    externalPresetId: "claude-code",
+  }
+
+  it("brackets an external CLI subagent like a built-in one (F33)", async () => {
+    externalCreatePreset.mockReturnValue({ id: "ext-hooks", metadata: { preset: "claude-code" } })
+    externalExecute.mockResolvedValue({ success: true, finalResponse: "done" })
+    const res = await dispatchSubagent(externalDef, "build it")
+    const events = mockFireAgentHook.mock.calls.map((c) => (c as unknown[])[0])
+    expect(events).toEqual(["SubagentStart", "SubagentStop"])
+    const [, ctx, opts] = mockFireAgentHook.mock.calls[0] as unknown as [
+      string,
+      { agentKind?: string; agentRef?: string },
+      { payload?: Record<string, unknown> },
+    ]
+    expect(ctx).toMatchObject({ agentKind: "subagent", agentRef: "coder" })
+    expect(opts.payload).toMatchObject({ agent_type: "coder", agent_id: res.runId })
+    expect(stops()).toEqual([expect.objectContaining({ agent_id: res.runId, success: true })])
+  })
+
+  it("closes an external subagent's bracket when its launch is refused (F33)", async () => {
+    externalCreatePreset.mockReturnValue({ id: "ext-refused", metadata: { preset: "claude-code" } })
+    placeDispatchedAgentMock.mockRejectedValueOnce(new Error("environment refused"))
+    await expect(dispatchSubagent(externalDef, "build it")).rejects.toThrow("environment refused")
+    expect(stops()).toEqual([expect.objectContaining({ agent_type: "coder", success: false })])
+  })
 })
 
 describe("dispatchSubagent definition fidelity", () => {

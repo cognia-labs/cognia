@@ -609,7 +609,7 @@ describe("installed external-agent host (ADR-0217)", () => {
       // The mocks are concrete; the plane's invoke/listen are generic.
       process: plane as unknown as InstalledExternalAgentProcessPlane,
       terminals: {} as never,
-      hooks: { run: async () => null, pluginHooks: null },
+      hooks: { run: async () => null, managedEvents: async () => [], pluginHooks: null },
     })
     invokeMock.mockClear()
     listenMock.mockClear()

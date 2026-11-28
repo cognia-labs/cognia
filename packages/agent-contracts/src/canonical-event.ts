@@ -305,6 +305,25 @@ export type CanonicalAgentEvent =
       latencyMs?: number
       redacted?: boolean
       error?: string
+      /**
+       * A configured entry's record for one fire (ADR-0040, F09): `hookId` is
+       * then the entry's stable id (`hookEntryIds` in `@cognia/hooks-kernel`),
+       * and every entry of the event reports, applicable or not. An
+       * `unmatched` entry has no `outcome`; `unmatchedBy` names the selector.
+       * `skipped` means the handler could not run (`skippedBecause`), though
+       * its policy may still have blocked (`result`). `effect` is as the
+       * runner recorded it: `applied` for any decision it handed on, `none`
+       * when it decided nothing; a reader that knows the runtime's capability
+       * cell refines it (`refineEntryEffect`) to `observed` where the runtime
+       * cannot act on that decision.
+       */
+      stage?: "unmatched" | "skipped" | "ran"
+      source?: string
+      unmatchedBy?: string
+      skippedBecause?: string
+      result?: string
+      failure?: string
+      effect?: string
     }
   | {
       /**

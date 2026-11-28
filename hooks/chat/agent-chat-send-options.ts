@@ -569,13 +569,11 @@ export async function buildSendOptions(
     targetAgentId = resolveTargetAgentId(userMessage, mentionTargets) ?? undefined
   }
 
-  // Workspace Trust gate: an untrusted active workspace runs in Restricted Mode
-  // (disk/host tools denied by `resolveSendOptions`). Authoritative at send time
-  // — independent of the React banner state. Web + disabled setting bypass.
-  const workspaceTrust = await resolveWorkspaceTrustForSend(turnProject, {
-    enabled: appSettings?.workspaceTrust?.enabled !== false,
-    onWeb: !isTauri(),
-  })
+  // Workspace Trust: the Host's verdict on the turn's roots (ADR-0040,
+  // 2026-11-24 amendment). An untrusted workspace runs in Restricted Mode
+  // (disk/host tools denied by `resolveSendOptions`), and the sidecar asks the
+  // Host again at every mutating tool call, whatever this send declared.
+  const workspaceTrust = await resolveWorkspaceTrustForSend(turnProject)
 
   // The turn's character, resolved ONCE. Both the tier pin below and
   // `resolveSendOptions` need it, and each used to load it for itself — two

@@ -3,7 +3,7 @@
  */
 
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { HooksSection } from "./hooks-section"
 import { knownHookRuntimeCapabilities } from "@/lib/ai/agent/execution/hooks/runtime-capabilities"
 
@@ -98,17 +98,41 @@ jest.mock("next/navigation", () => ({
 const mockReadUser = jest.fn()
 const mockReadProject = jest.fn()
 const mockReadLocal = jest.fn()
-const mockWriteUser = jest.fn()
-const mockWriteProject = jest.fn()
-const mockWriteLocal = jest.fn()
+const mockPatch = jest.fn()
 
 jest.mock("@/lib/ai/agent/execution/claude-settings", () => ({
   readClaudeUserSettings: () => mockReadUser(),
   readClaudeProjectSettings: (cwd: string) => mockReadProject(cwd),
   readClaudeLocalSettings: (cwd: string) => mockReadLocal(cwd),
-  writeClaudeUserSettings: (p: unknown) => mockWriteUser(p),
-  writeClaudeProjectSettings: (cwd: string, p: unknown) => mockWriteProject(cwd, p),
-  writeClaudeLocalSettings: (cwd: string, p: unknown) => mockWriteLocal(cwd, p),
+  patchClaudeSettings: (request: unknown) => mockPatch(request),
+  hookEventPatches: jest.requireActual("@/lib/ai/agent/execution/claude-settings").hookEventPatches,
+  isClaudeSettingsConflict: (e: unknown) => String(e).includes("settings_conflict"),
+  isClaudeSettingsBusy: (e: unknown) => String(e).includes("settings_busy"),
+}))
+
+type PatchRequest = { patches: Array<{ field: { event: string }; value: unknown }> }
+
+/** What the Host would return: the patched events as written. */
+function writtenFrom(request: PatchRequest) {
+  const hooks = Object.fromEntries(
+    request.patches.filter((p) => p.value !== null).map((p) => [p.field.event, p.value])
+  )
+  return { path: "/settings.json", settings: { hooks } }
+}
+
+/** The read for the current scope settled: groups can be added and saved. */
+async function waitForReady() {
+  await waitFor(() => expect(screen.getByTestId("hooks-add-group")).not.toBeDisabled())
+}
+
+// The active conversation's effective folder, which the project and local
+// scopes edit when no `cwd` is passed.
+let mockActiveCwd: string | null = null
+jest.mock("@/hooks/chat/use-active-session-label", () => ({
+  useActiveSessionLabel: () => ({ activeSessionId: null, session: undefined, label: null }),
+}))
+jest.mock("@/hooks/chat/use-effective-cwd", () => ({
+  useEffectiveCwd: () => mockActiveCwd,
 }))
 
 const toastSuccess = jest.fn()
@@ -121,14 +145,14 @@ jest.mock("@/components/ui/sonner", () => ({
 }))
 
 beforeEach(() => {
+  mockActiveCwd = null
   searchString = ""
   replaceMock.mockReset()
   mockReadUser.mockReset()
   mockReadProject.mockReset()
   mockReadLocal.mockReset()
-  mockWriteUser.mockReset()
-  mockWriteProject.mockReset()
-  mockWriteLocal.mockReset()
+  mockPatch.mockReset()
+  mockPatch.mockImplementation(async (request: PatchRequest) => writtenFrom(request))
   toastSuccess.mockReset()
   toastError.mockReset()
 })
@@ -171,18 +195,64 @@ describe("HooksSection — load + scope switching", () => {
     await waitFor(() => expect(mockReadProject).toHaveBeenCalledWith("/repo"))
   })
 
-  it("disables project + local scopes when no cwd is provided", async () => {
+  it("disables project + local scopes when there is no folder, and says why", async () => {
     mockReadUser.mockResolvedValue({})
     render(<HooksSection />)
     await waitFor(() => expect(mockReadUser).toHaveBeenCalled())
     expect(screen.getByTestId("scope-project")).toBeDisabled()
     expect(screen.getByTestId("scope-local")).toBeDisabled()
+    expect(screen.getByTestId("hooks-scope-folder")).toHaveTextContent("scope.noFolder")
   })
 
-  it("toasts an error when the read fails", async () => {
+  it("edits the active conversation's folder when no cwd is passed (F04)", async () => {
+    mockActiveCwd = "/active/repo"
+    mockReadUser.mockResolvedValue({})
+    mockReadProject.mockResolvedValue({ hooks: {} })
+    render(<HooksSection />)
+    await waitFor(() => expect(mockReadUser).toHaveBeenCalled())
+    expect(screen.getByTestId("scope-project")).not.toBeDisabled()
+    expect(screen.getByTestId("hooks-scope-folder")).toHaveTextContent("scope.folder")
+    fireEvent.click(screen.getByTestId("scope-project"))
+    await waitFor(() => expect(mockReadProject).toHaveBeenCalledWith("/active/repo"))
+  })
+
+  it("prefers an explicit cwd over the active folder", async () => {
+    mockActiveCwd = "/active/repo"
+    mockReadUser.mockResolvedValue({})
+    mockReadLocal.mockResolvedValue({ hooks: {} })
+    render(<HooksSection cwd="/explicit" />)
+    await waitFor(() => expect(mockReadUser).toHaveBeenCalled())
+    fireEvent.click(screen.getByTestId("scope-local"))
+    await waitFor(() => expect(mockReadLocal).toHaveBeenCalledWith("/explicit"))
+  })
+
+  it("says the read failed, locks editing and offers a reload", async () => {
+    // The built-in card reads the same file; both see the failure.
     mockReadUser.mockRejectedValue(new Error("nope"))
     render(<HooksSection />)
-    await waitFor(() => expect(toastError).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByTestId("hooks-load-error")).toHaveTextContent("nope"))
+    expect(screen.getByTestId("hooks-add-group")).toBeDisabled()
+    expect(screen.getByTestId("hooks-save")).toBeDisabled()
+    mockReadUser.mockResolvedValue({ hooks: {} })
+    fireEvent.click(
+      within(screen.getByTestId("hooks-load-error")).getByRole("button", { name: "reload" })
+    )
+    await waitForReady()
+    expect(screen.queryByTestId("hooks-load-error")).not.toBeInTheDocument()
+  })
+
+  it("never offers one scope's hooks for saving under another after a failed read", async () => {
+    mockReadUser.mockResolvedValue({
+      hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "x" }] }] },
+    })
+    mockReadProject.mockRejectedValue(new Error("parse /repo/.claude/settings.json"))
+    render(<HooksSection cwd="/repo" />)
+    await waitFor(() => expect(screen.getAllByTestId("hook-group-editor")).toHaveLength(1))
+    fireEvent.click(screen.getByTestId("scope-project"))
+    await waitFor(() => expect(screen.getByTestId("hooks-load-error")).toBeInTheDocument())
+    expect(screen.queryByTestId("hook-group-editor")).not.toBeInTheDocument()
+    expect(screen.getByTestId("hooks-save")).toBeDisabled()
+    expect(mockPatch).not.toHaveBeenCalled()
   })
 })
 
@@ -195,7 +265,7 @@ describe("HooksSection — editing + save", () => {
       probed: true,
     }
     render(<HooksSection runtimeCapabilities={runtimeCapabilities} />)
-    await waitFor(() => expect(mockReadUser).toHaveBeenCalled())
+    await waitForReady()
 
     fireEvent.click(screen.getByTestId("hooks-add-group"))
     fireEvent.click(screen.getByTestId("group-add-handler"))
@@ -205,72 +275,75 @@ describe("HooksSection — editing + save", () => {
   it("adding a group bumps the active event count badge and dirties the form", async () => {
     mockReadUser.mockResolvedValue({ hooks: {} })
     render(<HooksSection />)
-    await waitFor(() => expect(mockReadUser).toHaveBeenCalled())
+    await waitForReady()
 
     fireEvent.click(screen.getByTestId("hooks-add-group"))
     expect(screen.getByTestId("hooks-save")).not.toBeDisabled()
     expect(screen.getAllByTestId("hook-group-editor")).toHaveLength(1)
   })
 
-  it("save uses the user writer and round-trips the rest of the doc untouched", async () => {
+  it("saves only the changed event for the user scope, against what it read", async () => {
+    const stop = [{ matcher: "", hooks: [{ type: "command", command: "stop.sh" }] }]
     mockReadUser.mockResolvedValue({
       model: "sonnet",
       permissions: { ask: ["Bash"] },
-      hooks: {},
-      extra: { customKey: "preserved" },
+      hooks: { Stop: stop },
     })
-    mockWriteUser.mockResolvedValue({ path: "/u/.claude/settings.json", backupPath: null })
     render(<HooksSection />)
-    await waitFor(() => expect(mockReadUser).toHaveBeenCalled())
+    await waitForReady()
 
     fireEvent.click(screen.getByTestId("hooks-add-group"))
     await waitFor(() => expect(screen.getByTestId("hooks-save")).not.toBeDisabled())
     fireEvent.click(screen.getByTestId("hooks-save"))
 
-    await waitFor(() => expect(mockWriteUser).toHaveBeenCalled())
-    const payload = mockWriteUser.mock.calls[0][0]
-    expect(payload.model).toBe("sonnet")
-    expect(payload.permissions).toEqual({ ask: ["Bash"] })
-    expect(payload.extra).toEqual({ customKey: "preserved" })
-    expect(payload.hooks.PreToolUse).toBeDefined()
+    await waitFor(() => expect(mockPatch).toHaveBeenCalled())
+    expect(mockPatch).toHaveBeenCalledWith({
+      scope: "user",
+      cwd: null,
+      patches: [
+        {
+          field: { kind: "hookEvent", event: "PreToolUse" },
+          expected: null,
+          value: [{ matcher: "", hooks: [] }],
+        },
+      ],
+    })
     expect(toastSuccess).toHaveBeenCalledWith("saved")
+    await waitFor(() => expect(screen.queryByTestId("hooks-unsaved")).not.toBeInTheDocument())
   })
 
-  it("save uses the project writer with the cwd when scope is project", async () => {
+  it("saves the project scope with its folder", async () => {
     mockReadUser.mockResolvedValue({ hooks: {} })
     mockReadProject.mockResolvedValue({ hooks: {} })
-    mockWriteProject.mockResolvedValue({ path: "/repo/.claude/settings.json", backupPath: null })
     render(<HooksSection cwd="/repo" />)
     await waitFor(() => expect(mockReadUser).toHaveBeenCalled())
 
     fireEvent.click(screen.getByTestId("scope-project"))
     await waitFor(() => expect(mockReadProject).toHaveBeenCalled())
+    await waitForReady()
 
     fireEvent.click(screen.getByTestId("hooks-add-group"))
     await waitFor(() => expect(screen.getByTestId("hooks-save")).not.toBeDisabled())
     fireEvent.click(screen.getByTestId("hooks-save"))
-    await waitFor(() => expect(mockWriteProject).toHaveBeenCalled())
-    expect(mockWriteProject.mock.calls[0][0]).toBe("/repo")
+    await waitFor(() => expect(mockPatch).toHaveBeenCalled())
+    expect(mockPatch.mock.calls[0][0]).toMatchObject({ scope: "project", cwd: "/repo" })
   })
 
-  it("save uses the local writer with the cwd when scope is local", async () => {
+  it("saves the local scope with its folder", async () => {
     mockReadUser.mockResolvedValue({ hooks: {} })
     mockReadLocal.mockResolvedValue({ hooks: {} })
-    mockWriteLocal.mockResolvedValue({
-      path: "/repo/.claude/settings.local.json",
-      backupPath: null,
-    })
     render(<HooksSection cwd="/repo" />)
     await waitFor(() => expect(mockReadUser).toHaveBeenCalled())
 
     fireEvent.click(screen.getByTestId("scope-local"))
     await waitFor(() => expect(mockReadLocal).toHaveBeenCalledWith("/repo"))
+    await waitForReady()
 
     fireEvent.click(screen.getByTestId("hooks-add-group"))
     await waitFor(() => expect(screen.getByTestId("hooks-save")).not.toBeDisabled())
     fireEvent.click(screen.getByTestId("hooks-save"))
-    await waitFor(() => expect(mockWriteLocal).toHaveBeenCalled())
-    expect(mockWriteLocal.mock.calls[0][0]).toBe("/repo")
+    await waitFor(() => expect(mockPatch).toHaveBeenCalled())
+    expect(mockPatch.mock.calls[0][0]).toMatchObject({ scope: "local", cwd: "/repo" })
   })
 
   it("save remains disabled when a group has invalid matcher regex", async () => {
@@ -288,7 +361,7 @@ describe("HooksSection — editing + save", () => {
   it("revert restores the last-saved hooks block", async () => {
     mockReadUser.mockResolvedValue({ hooks: {} })
     render(<HooksSection />)
-    await waitFor(() => expect(mockReadUser).toHaveBeenCalled())
+    await waitForReady()
 
     fireEvent.click(screen.getByTestId("hooks-add-group"))
     expect(screen.getAllByTestId("hook-group-editor")).toHaveLength(1)
@@ -298,9 +371,9 @@ describe("HooksSection — editing + save", () => {
 
   it("toasts on write failure and leaves dirty state intact for a retry", async () => {
     mockReadUser.mockResolvedValue({ hooks: {} })
-    mockWriteUser.mockRejectedValue(new Error("io"))
+    mockPatch.mockRejectedValue(new Error("io"))
     render(<HooksSection />)
-    await waitFor(() => expect(mockReadUser).toHaveBeenCalled())
+    await waitForReady()
 
     fireEvent.click(screen.getByTestId("hooks-add-group"))
     fireEvent.click(screen.getByTestId("hooks-save"))
@@ -309,22 +382,51 @@ describe("HooksSection — editing + save", () => {
     await waitFor(() => expect(screen.getByTestId("hooks-save")).not.toBeDisabled())
   })
 
-  it("removing the only group for an event drops the event from the payload", async () => {
-    mockReadUser.mockResolvedValue({
-      hooks: {
-        PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "x" }] }],
-      },
-    })
-    mockWriteUser.mockResolvedValue({ path: "/u" })
+  it("removing the only group for an event removes that event", async () => {
+    const groups = [{ matcher: "Bash", hooks: [{ type: "command", command: "x" }] }]
+    mockReadUser.mockResolvedValue({ hooks: { PreToolUse: groups } })
     render(<HooksSection />)
     await waitFor(() => expect(screen.getAllByTestId("hook-group-editor")).toHaveLength(1))
 
     fireEvent.click(screen.getByTestId("group-remove"))
     await waitFor(() => expect(screen.queryByTestId("hook-group-editor")).not.toBeInTheDocument())
     fireEvent.click(screen.getByTestId("hooks-save"))
-    await waitFor(() => expect(mockWriteUser).toHaveBeenCalled())
-    const payload = mockWriteUser.mock.calls[0][0]
-    expect(payload.hooks).toBeUndefined()
+    await waitFor(() => expect(mockPatch).toHaveBeenCalled())
+    expect(mockPatch.mock.calls[0][0].patches).toEqual([
+      { field: { kind: "hookEvent", event: "PreToolUse" }, expected: groups, value: null },
+    ])
+  })
+
+  it("keeps the draft and offers a reload when the event changed elsewhere", async () => {
+    mockReadUser.mockResolvedValue({ hooks: {} })
+    mockPatch.mockRejectedValueOnce("settings_conflict: hooks.PreToolUse changed")
+    render(<HooksSection />)
+    await waitForReady()
+
+    fireEvent.click(screen.getByTestId("hooks-add-group"))
+    fireEvent.click(screen.getByTestId("hooks-save"))
+    await waitFor(() => expect(screen.getByTestId("hooks-conflict")).toBeInTheDocument())
+    // The draft survives until the user chooses to reload.
+    expect(screen.getAllByTestId("hook-group-editor")).toHaveLength(1)
+    expect(screen.getByTestId("hooks-save")).toBeDisabled()
+
+    // What the other writer saved: two groups, replacing this panel's draft.
+    const theirs = { matcher: "Edit", hooks: [{ type: "command", command: "theirs" }] }
+    mockReadUser.mockResolvedValue({ hooks: { PreToolUse: [theirs, theirs] } })
+    fireEvent.click(screen.getByTestId("hooks-conflict-reload"))
+    await waitFor(() => expect(screen.queryByTestId("hooks-conflict")).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getAllByTestId("hook-group-editor")).toHaveLength(2))
+    expect(screen.queryByTestId("hooks-unsaved")).not.toBeInTheDocument()
+  })
+
+  it("says so when another Cognia process holds the file", async () => {
+    mockReadUser.mockResolvedValue({ hooks: {} })
+    mockPatch.mockRejectedValueOnce("settings_busy: another Cognia process is still writing")
+    render(<HooksSection />)
+    await waitForReady()
+    fireEvent.click(screen.getByTestId("hooks-add-group"))
+    fireEvent.click(screen.getByTestId("hooks-save"))
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("busy"))
   })
 })
 
@@ -412,7 +514,7 @@ describe("HooksSection — unsaved-changes guard + feedback", () => {
     mockReadUser.mockResolvedValue({ hooks: {} })
     mockReadProject.mockResolvedValue({ hooks: {} })
     render(<HooksSection cwd="/repo" />)
-    await waitFor(() => expect(mockReadUser).toHaveBeenCalled())
+    await waitForReady()
 
     fireEvent.click(screen.getByTestId("hooks-add-group")) // dirty
     fireEvent.click(screen.getByTestId("scope-project"))
@@ -428,7 +530,7 @@ describe("HooksSection — unsaved-changes guard + feedback", () => {
   it("cancelling the scope switch keeps the draft intact", async () => {
     mockReadUser.mockResolvedValue({ hooks: {} })
     render(<HooksSection cwd="/repo" />)
-    await waitFor(() => expect(mockReadUser).toHaveBeenCalled())
+    await waitForReady()
 
     fireEvent.click(screen.getByTestId("hooks-add-group"))
     expect(screen.getAllByTestId("hook-group-editor")).toHaveLength(1)

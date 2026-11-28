@@ -32,6 +32,14 @@ import {
   type ExternalAgentCapabilityLevel,
   type ExternalAgentCapabilityMatrix,
 } from "@cognia/agent-config-types/external-agent-capability"
+import {
+  refineHookEffects,
+  validateHookEffects,
+  validateHookEffectsRefinement,
+  type HookEffectsRefinement,
+  type HookEntryPointEffects,
+} from "@cognia/agent-contracts/hook-effects"
+import { HOOK_EVENTS } from "@/lib/ai/agent/execution/hooks/event-catalog"
 
 /** Optional `ProtocolAdapter` methods the layer-3 refinement keys off. */
 export type AdapterMethodName =
@@ -55,6 +63,7 @@ export interface ExternalCapabilityManifest {
         label: string
         note: string
         capabilities: Record<ExternalAgentCapabilityId, ExternalAgentCapabilityCell>
+        hooks: HookEntryPointEffects
       }
     >
   >
@@ -65,9 +74,14 @@ export interface ExternalCapabilityManifest {
         protocol: BuiltinExecutableExternalAgentProtocol
         note: string
         capabilities: ExternalAgentCapabilityMatrix
+        hooks?: HookEffectsRefinement
       }
     >
   >
+  /** The hook rows of Cognia's own runtimes (`claude-agent-sdk`, `ai-sdk`). */
+  hookEntryPoints: Readonly<Record<string, HookEntryPointEffects>>
+  /** The SDK version each of those runtimes pins, where the build records one. */
+  hookRuntimeVersions: Readonly<Record<string, string>>
 }
 
 const LEVELS: readonly ExternalAgentCapabilityLevel[] = [
@@ -175,6 +189,7 @@ export function externalCapabilityManifest(): ExternalCapabilityManifest {
       label: String(entry.label ?? protocol),
       note: String(entry.note ?? ""),
       capabilities,
+      hooks: validHookRow(`protocols.${protocol}.hooks`, entry.hooks),
     }
   }
 
@@ -202,11 +217,40 @@ export function externalCapabilityManifest(): ExternalCapabilityManifest {
         cell
       )
     }
+    if (entry.hooks !== undefined) {
+      const problems = validateHookEffectsRefinement(
+        `presetRefinements.${presetId}.hooks`,
+        entry.hooks,
+        HOOK_EVENTS
+      )
+      if (problems.length > 0) throw new ManifestError(problems.join("; "))
+    }
     presetRefinements[presetId] = {
       protocol: protocol as BuiltinExecutableExternalAgentProtocol,
       note: String(entry.note ?? ""),
       capabilities,
+      ...(entry.hooks !== undefined ? { hooks: entry.hooks as HookEffectsRefinement } : {}),
     }
+  }
+
+  const entryPointsRaw = raw.hookEntryPoints
+  if (!entryPointsRaw || typeof entryPointsRaw !== "object") {
+    throw new ManifestError("missing `hookEntryPoints`")
+  }
+  const hookEntryPoints: Record<string, HookEntryPointEffects> = {}
+  for (const [id, row] of Object.entries(entryPointsRaw as Record<string, unknown>)) {
+    hookEntryPoints[id] = validHookRow(`hookEntryPoints.${id}`, row)
+  }
+  const versionsRaw = raw.hookRuntimeVersions ?? {}
+  if (typeof versionsRaw !== "object" || versionsRaw === null) {
+    throw new ManifestError("`hookRuntimeVersions` is not an object")
+  }
+  const hookRuntimeVersions: Record<string, string> = {}
+  for (const [id, version] of Object.entries(versionsRaw as Record<string, unknown>)) {
+    if (typeof version !== "string") {
+      throw new ManifestError(`hookRuntimeVersions.${id} is not a string`)
+    }
+    hookRuntimeVersions[id] = version
   }
 
   validated = {
@@ -217,8 +261,71 @@ export function externalCapabilityManifest(): ExternalCapabilityManifest {
       methodsRaw as ExternalCapabilityManifest["adapterMethodCapabilities"],
     protocols: protocols as ExternalCapabilityManifest["protocols"],
     presetRefinements,
+    hookEntryPoints,
+    hookRuntimeVersions,
   }
   return validated
+}
+
+function validHookRow(where: string, raw: unknown): HookEntryPointEffects {
+  const problems = validateHookEffects(where, raw, HOOK_EVENTS)
+  if (problems.length > 0) throw new ManifestError(problems.join("; "))
+  return raw as HookEntryPointEffects
+}
+
+/**
+ * What settings.json hooks can do on an external protocol, with the preset's
+ * refinement applied (ADR-0040, D13). A protocol with no row (a plugin
+ * protocol) gets one where nothing reaches the host before it runs: claiming
+ * more for an unknown wire would be the lie this table exists to stop.
+ */
+export function externalHookEffects(protocol: string, presetId?: string): HookEntryPointEffects {
+  const manifest = externalCapabilityManifest()
+  const row = manifest.protocols[protocol as BuiltinExecutableExternalAgentProtocol]?.hooks
+  const base: HookEntryPointEffects = row ?? {
+    owner: "host",
+    toolGate: "none",
+    events: {
+      PreToolUse: { effects: [], reasonKey: "noApprovalChannel" },
+    },
+  }
+  return refineHookEffects(base, presetId ? manifest.presetRefinements[presetId]?.hooks : undefined)
+}
+
+/** The hook row of one of Cognia's own runtimes, or `undefined` for an unknown id. */
+export function runtimeHookEffects(runtime: string): HookEntryPointEffects | undefined {
+  return externalCapabilityManifest().hookEntryPoints[runtime]
+}
+
+/** The SDK version one of Cognia's runtimes pins, or `undefined` when none is recorded. */
+export function runtimeHookVersion(runtime: string): string | undefined {
+  return externalCapabilityManifest().hookRuntimeVersions[runtime]
+}
+
+/**
+ * Every entry point the table describes, for presentation: Cognia's runtimes
+ * first, then the external protocols with their labels.
+ */
+export function hookEntryPointRows(): readonly {
+  id: string
+  kind: "runtime" | "protocol"
+  label?: string
+  hooks: HookEntryPointEffects
+}[] {
+  const manifest = externalCapabilityManifest()
+  return [
+    ...Object.entries(manifest.hookEntryPoints).map(([id, hooks]) => ({
+      id,
+      kind: "runtime" as const,
+      hooks,
+    })),
+    ...Object.entries(manifest.protocols).map(([id, row]) => ({
+      id,
+      kind: "protocol" as const,
+      label: row.label,
+      hooks: row.hooks,
+    })),
+  ]
 }
 
 /** Manifest version, stamped onto every profile so a stale one is recognisable. */

@@ -5,6 +5,7 @@
  * mapper.
  */
 
+import { hostBridgeHookEffects } from "@cognia/agent-contracts/hook-effects"
 import type {
   AgentCapabilityContribution,
   AgentIntegrationManifest,
@@ -103,6 +104,7 @@ export const PI_CAPABILITIES: AgentCapabilityContribution = {
   protocols: {
     "pi-rpc": {
       label: "Pi native `pi --mode rpc` JSONL command/event protocol",
+      hooks: hostBridgeHookEffects({ toolEvents: true, toolGate: "forceable" }),
       note: "Pi RPC with the bundled Cognia extension: the extension mounts per-session MCP servers as Pi custom tools, enforces native-tool permissions, and reports tool events. Native RPC owns session resume, model selection and cancellation.",
       capabilities: {
         streaming: {

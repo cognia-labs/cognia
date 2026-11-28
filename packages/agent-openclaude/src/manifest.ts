@@ -1,4 +1,5 @@
 /** Pure package-owned identity and execution semantics (ADR-0217). */
+import { hostBridgeHookEffects } from "@cognia/agent-contracts/hook-effects"
 import type {
   AgentCapabilityContribution,
   AgentIntegrationManifest,
@@ -88,6 +89,7 @@ export const OPENCLAUDE_CAPABILITIES: AgentCapabilityContribution = {
   protocols: {
     [OPENCLAUDE_PROTOCOL]: {
       label: "OpenClaude native stream-json",
+      hooks: hostBridgeHookEffects({ toolEvents: true, toolGate: "forceable" }),
       note: "Published OpenClaude CLI control protocol over a confined process per conversation. Native text/thinking/tool JSON, inline images, explicit resume, MCP, PreToolUse policy and user forms. No ACP inference, cold history discovery, native subagent inspection, arbitrary attachment loading or JSON-schema output control. Provider authentication and installed-runtime acceptance are separate from adapter tests.",
       capabilities: Object.fromEntries(
         AGENT_CAPABILITY_IDS.map((id) => [

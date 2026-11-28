@@ -42,9 +42,22 @@ jest.mock("@/lib/sandbox/delivery-source-hosts", () => ({
 }))
 jest.mock("./agent-hooks", () => {
   const actual = jest.requireActual("./agent-hooks")
-  return { ...actual, gateExternalAgentPermission: jest.fn(actual.gateExternalAgentPermission) }
+  return {
+    ...actual,
+    gateExternalAgentPermission: jest.fn(actual.gateExternalAgentPermission),
+    managedHookEvents: jest.fn(actual.managedHookEvents),
+    admitExternalAgentPrompt: jest.fn(actual.admitExternalAgentPrompt),
+    startExternalAgentSession: jest.fn(actual.startExternalAgentSession),
+    endExternalAgentSession: jest.fn(actual.endExternalAgentSession),
+  }
 })
 import * as sessionHooks from "./agent-hooks"
+jest.mock("./capability/capability-manifest", () => {
+  const actual = jest.requireActual("./capability/capability-manifest")
+  return { ...actual, externalHookEffects: jest.fn(actual.externalHookEffects) }
+})
+import * as capabilityManifest from "./capability/capability-manifest"
+import { hostBridgeHookEffects } from "@cognia/agent-contracts/hook-effects"
 import type { ExternalAgentSessionShellOptions } from "@cognia/agent-contracts/session-operations"
 // Mock heavyweight adapter modules so requiring manager.ts does not pull in
 // the real ACP/OpenCode adapters.
@@ -1826,6 +1839,30 @@ describe("Capability helpers (unsupported / ok / error)", () => {
     const closeSpy = jest.spyOn(currentMock, "closeSession")
     await m.deleteSession("agent-1", "s_2")
     expect(closeSpy).toHaveBeenCalledWith("s_2")
+  })
+
+  // F07: the Host raises SessionStart and SessionEnd at the operations that
+  // open and end a session, once each; a turn's end is never SessionEnd.
+  it("raises one SessionStart and one SessionEnd per session the Host opens and ends", async () => {
+    const start = sessionHooks.startExternalAgentSession as jest.Mock
+    const end = sessionHooks.endExternalAgentSession as jest.Mock
+    start.mockClear()
+    end.mockClear()
+    const m = freshManager()
+    await m.addAgent(buildBaseConfig())
+    const closed = await m.createSession("agent-1")
+    const lost = await m.createSession("agent-1")
+    expect(start.mock.calls.map((c) => [c[0].sessionId, c[1], c[2]])).toEqual([
+      [closed.id, "startup", "synthesized"],
+      [lost.id, "startup", "synthesized"],
+    ])
+    await m.closeSession("agent-1", closed.id)
+    await m.disconnect("agent-1")
+    expect(end.mock.calls.map((c) => [c[0].sessionId, c[1], c[2]])).toEqual([
+      [closed.id, "closed", "synthesized"],
+      [lost.id, "disconnected", "synthesized"],
+    ])
+    expect(sessionHooks.liveExternalAgentHookSessions("agent-1")).toEqual([])
   })
 
   it("removes native-deleted sessions from the instance map only after success", async () => {
@@ -6275,7 +6312,7 @@ it("applies the shared PreToolUse gate before invoking native shell approval", a
     .mocked(sessionHooks.gateExternalAgentPermission)
     .mockImplementationOnce(async (_ctx, event, deny) => {
       await deny(event.request.id, "Blocked by policy")
-      return true
+      return "denied"
     })
   try {
     const approve = jest.fn().mockResolvedValue({ requestId: "shell-approval", granted: true })
@@ -6387,7 +6424,7 @@ it("gates out-of-band permission requests before publishing or auto-approving th
     .mocked(sessionHooks.gateExternalAgentPermission)
     .mockImplementationOnce(async (_ctx, event, deny) => {
       await deny(event.request.id, "Idle policy denied")
-      return true
+      return "denied"
     })
   try {
     publish({
@@ -6419,6 +6456,153 @@ it("gates out-of-band permission requests before publishing or auto-approving th
   } finally {
     gate.mockImplementation(jest.requireActual("./agent-hooks").gateExternalAgentPermission)
   }
+})
+
+describe("non-streaming permission requests", () => {
+  const permission = (sessionId: string): ExternalAgentEvent => ({
+    type: "permission_request",
+    sessionId,
+    timestamp: new Date(),
+    request: {
+      id: "perm-1",
+      rawInput: { command: "rm -rf build" },
+      toolInfo: { id: "bash", name: "bash", description: "Run shell", parameters: {} },
+    },
+  })
+  const delta = (sessionId: string): ExternalAgentEvent => ({
+    type: "message_delta",
+    sessionId,
+    timestamp: new Date(),
+    delta: { type: "text", text: "after the request" },
+  })
+  const restoreGate = () =>
+    jest
+      .mocked(sessionHooks.gateExternalAgentPermission)
+      .mockImplementation(jest.requireActual("./agent-hooks").gateExternalAgentPermission)
+
+  it("reaches the consumer only after the PreToolUse hook decided, in arrival order", async () => {
+    let decide!: (result: "allowed") => void
+    jest.mocked(sessionHooks.gateExternalAgentPermission).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          decide = resolve
+        })
+    )
+    const seen: string[] = []
+    const manager = freshManager()
+    await manager.addAgent(buildBaseConfig())
+    const execute = currentMock.execute.bind(currentMock)
+    jest
+      .spyOn(currentMock, "execute")
+      .mockImplementationOnce(async (sessionId, message, options) => {
+        options?.onEvent?.(permission(sessionId))
+        options?.onEvent?.(delta(sessionId))
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        // The hook has not answered: nothing that could approve the request has
+        // seen it, and what came after it waits behind it.
+        expect(seen).toEqual([])
+        decide("allowed")
+        return execute(sessionId, message, options)
+      })
+    try {
+      await manager.execute("agent-1", "work", {
+        onEvent: (event) => {
+          if (event.type === "permission_request" || event.type === "message_delta")
+            seen.push(event.type)
+        },
+      })
+      expect(seen).toEqual(["permission_request", "message_delta"])
+    } finally {
+      restoreGate()
+    }
+  })
+
+  it("never shows a request the hook denied", async () => {
+    jest
+      .mocked(sessionHooks.gateExternalAgentPermission)
+      .mockImplementationOnce(async (_ctx, event, deny) => {
+        await deny(event.request.id, "no deletes")
+        return "denied"
+      })
+    const respond = jest.spyOn(currentMock, "respondToPermission")
+    const seen: string[] = []
+    const manager = freshManager()
+    await manager.addAgent(buildBaseConfig())
+    const execute = currentMock.execute.bind(currentMock)
+    jest
+      .spyOn(currentMock, "execute")
+      .mockImplementationOnce(async (sessionId, message, options) => {
+        options?.onEvent?.(permission(sessionId))
+        options?.onEvent?.(delta(sessionId))
+        return execute(sessionId, message, options)
+      })
+    try {
+      await manager.execute("agent-1", "work", {
+        onEvent: (event) => seen.push(event.type),
+      })
+      expect(seen).not.toContain("permission_request")
+      expect(seen).toContain("message_delta")
+      expect(respond).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ requestId: "perm-1", granted: false })
+      )
+    } finally {
+      restoreGate()
+    }
+  })
+
+  it("stops the turn when the hook's deny cannot be delivered", async () => {
+    jest
+      .mocked(sessionHooks.gateExternalAgentPermission)
+      .mockImplementationOnce(async (_ctx, _event, _deny, _emit, cancel) => {
+        await cancel?.()
+        return "deny_failed"
+      })
+    const seen: string[] = []
+    const manager = freshManager()
+    await manager.addAgent(buildBaseConfig())
+    const execute = currentMock.execute.bind(currentMock)
+    jest
+      .spyOn(currentMock, "execute")
+      .mockImplementationOnce(async (sessionId, message, options) => {
+        options?.onEvent?.(permission(sessionId))
+        return execute(sessionId, message, options)
+      })
+    try {
+      await manager.execute("agent-1", "work", { onEvent: (event) => seen.push(event.type) })
+      expect(currentMock.cancelImpl).toHaveBeenCalled()
+      expect(seen).not.toContain("permission_request")
+    } finally {
+      restoreGate()
+    }
+  })
+
+  it("denies the request when evaluating the hook fails", async () => {
+    jest
+      .mocked(sessionHooks.gateExternalAgentPermission)
+      .mockRejectedValueOnce(new Error("bridge crashed"))
+    const respond = jest.spyOn(currentMock, "respondToPermission")
+    const seen: string[] = []
+    const manager = freshManager()
+    await manager.addAgent(buildBaseConfig())
+    const execute = currentMock.execute.bind(currentMock)
+    jest
+      .spyOn(currentMock, "execute")
+      .mockImplementationOnce(async (sessionId, message, options) => {
+        options?.onEvent?.(permission(sessionId))
+        return execute(sessionId, message, options)
+      })
+    try {
+      await manager.execute("agent-1", "work", { onEvent: (event) => seen.push(event.type) })
+      expect(seen).not.toContain("permission_request")
+      expect(respond).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ requestId: "perm-1", granted: false })
+      )
+    } finally {
+      restoreGate()
+    }
+  })
 })
 
 it("routes MiniMax through the conversation-isolated adapter in the real manager factory", () => {
@@ -7046,5 +7230,150 @@ describe("Pi and OMP adversarial audit regressions (A02, A05, A07, A10, A15, A23
       terminalOutcome: "error",
       cancelled: true,
     })
+  })
+})
+
+describe("managed hooks an agent must enforce (ADR-0040, D12, D24)", () => {
+  const permission = (sessionId: string, hookCheck?: boolean): ExternalAgentEvent => ({
+    type: "permission_request",
+    sessionId,
+    timestamp: new Date(),
+    request: {
+      id: "perm-1",
+      rawInput: { path: "README.md" },
+      toolInfo: { id: "read", name: "read", description: "Read", parameters: {} },
+      ...(hookCheck ? { hookCheck } : {}),
+    },
+  })
+
+  afterEach(() => {
+    jest
+      .mocked(sessionHooks.managedHookEvents)
+      .mockImplementation(jest.requireActual("./agent-hooks").managedHookEvents)
+    jest
+      .mocked(sessionHooks.admitExternalAgentPrompt)
+      .mockImplementation(jest.requireActual("./agent-hooks").admitExternalAgentPrompt)
+    jest
+      .mocked(capabilityManifest.externalHookEffects)
+      .mockImplementation(
+        jest.requireActual("./capability/capability-manifest").externalHookEffects
+      )
+  })
+
+  it("refuses to start an agent that would let a managed PreToolUse guard slip, naming it", async () => {
+    jest.mocked(sessionHooks.managedHookEvents).mockResolvedValue(["PreToolUse", "PostToolUse"])
+    const connect = jest.spyOn(currentMock, "connect")
+    const manager = freshManager()
+    await manager.addAgent(buildBaseConfig({ name: "Goose" }), { connect: false })
+    await expect(manager.connect("agent-1")).rejects.toThrow(
+      /Goose was not started: .*PreToolUse \(calls the agent runs without asking never reach Cognia first\)/
+    )
+    expect(connect).not.toHaveBeenCalled()
+    expect(manager.getAgent("agent-1")?.validity?.blockingReasonCode).toBe(
+      "managed_hook_unenforceable"
+    )
+  })
+
+  it("starts Claude Code, which enforces the managed settings itself", async () => {
+    jest.mocked(sessionHooks.managedHookEvents).mockResolvedValue(["PreToolUse"])
+    const manager = freshManager()
+    await manager.addAgent(buildBaseConfig({ metadata: { preset: "claude-code" } }), {
+      connect: false,
+    })
+    await expect(manager.connect("agent-1")).resolves.toBeUndefined()
+  })
+
+  it("fails closed when the managed hooks cannot be checked", async () => {
+    jest.mocked(sessionHooks.managedHookEvents).mockRejectedValue(new Error("ipc down"))
+    const manager = freshManager()
+    await manager.addAgent(buildBaseConfig(), { connect: false })
+    await expect(manager.connect("agent-1")).rejects.toThrow(
+      /Could not check this machine's managed hooks before starting Test: ipc down/
+    )
+  })
+
+  it("launches a forceable agent with hook checks and answers its asks itself", async () => {
+    jest.mocked(sessionHooks.managedHookEvents).mockResolvedValue(["PreToolUse"])
+    // A protocol whose adapter can be made to ask (Pi, OpenCode V2, OpenClaude).
+    jest
+      .mocked(capabilityManifest.externalHookEffects)
+      .mockReturnValue(hostBridgeHookEffects({ toolEvents: true, toolGate: "forceable" }))
+    const connect = jest.spyOn(currentMock, "connect")
+    const respond = jest.spyOn(currentMock, "respondToPermission")
+    const manager = freshManager()
+    await manager.addAgent(buildBaseConfig(), { connect: false })
+    await manager.connect("agent-1")
+    expect(connect.mock.calls[0]![0]).toMatchObject({ hookChecks: true })
+    const execute = currentMock.execute.bind(currentMock)
+    jest
+      .spyOn(currentMock, "execute")
+      .mockImplementationOnce(async (sessionId, message, options) => {
+        options?.onEvent?.(permission(sessionId, true))
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        return execute(sessionId, message, options)
+      })
+    const seen: string[] = []
+    await manager.execute("agent-1", "work", { onEvent: (event) => seen.push(event.type) })
+    expect(seen).not.toContain("permission_request")
+    expect(respond).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ requestId: "perm-1", granted: true })
+    )
+  })
+
+  it("drops a hook-check flag from an agent not launched to send one", async () => {
+    const respond = jest.spyOn(currentMock, "respondToPermission")
+    const manager = freshManager()
+    await manager.addAgent(buildBaseConfig())
+    const execute = currentMock.execute.bind(currentMock)
+    jest
+      .spyOn(currentMock, "execute")
+      .mockImplementationOnce(async (sessionId, message, options) => {
+        options?.onEvent?.(permission(sessionId, true))
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        return execute(sessionId, message, options)
+      })
+    const shown: ExternalAgentEvent[] = []
+    await manager.execute("agent-1", "work", {
+      onEvent: (event) => {
+        if (event.type === "permission_request") shown.push(event)
+      },
+    })
+    expect(shown).toHaveLength(1)
+    expect(
+      (shown[0] as Extract<ExternalAgentEvent, { type: "permission_request" }>).request.hookCheck
+    ).toBeUndefined()
+    expect(respond).not.toHaveBeenCalled()
+  })
+
+  it("sends the prompt a UserPromptSubmit hook admitted, context included", async () => {
+    jest.mocked(sessionHooks.admitExternalAgentPrompt).mockResolvedValueOnce("work\n\non-call: ana")
+    const manager = freshManager()
+    await manager.addAgent(buildBaseConfig())
+    await manager.execute("agent-1", "work")
+    expect(currentMock.lastMessage?.content).toEqual([
+      { type: "text", text: "work\n\non-call: ana" },
+    ])
+    expect(jest.mocked(sessionHooks.admitExternalAgentPrompt).mock.calls[0]![1]).toBe("work")
+  })
+
+  it("never sends a prompt a UserPromptSubmit hook blocked", async () => {
+    const { ExternalPromptBlockedError } = jest.requireActual("./agent-hooks")
+    jest
+      .mocked(sessionHooks.admitExternalAgentPrompt)
+      .mockRejectedValue(new ExternalPromptBlockedError("not on fridays"))
+    const manager = freshManager()
+    await manager.addAgent(buildBaseConfig())
+    await expect(manager.execute("agent-1", "deploy prod")).rejects.toMatchObject({
+      code: "hook_blocked",
+    })
+    const streamed: ExternalAgentEvent[] = []
+    await expect(
+      (async () => {
+        for await (const event of manager.executeStreaming("agent-1", "deploy prod"))
+          streamed.push(event)
+      })()
+    ).rejects.toThrow(/not on fridays/)
+    expect(currentMock.lastMessage).toBeUndefined()
   })
 })

@@ -49,6 +49,7 @@ import { type PromptPreambleSummary } from "@/lib/chat/prompt-preamble"
 import { type ContextRef } from "@/lib/chat/mentions/types"
 import { type DesktopElementPin } from "@/lib/chat/desktop-element-selection"
 import { type TurnRoute } from "@/lib/chat/turn-route/types"
+import { type PlanStepTurn } from "@/lib/agent/plan/turn-driver"
 
 /** Plugins receive only the user-authored block following the attachment manifest. */
 /** Reissued turns can reuse only the context captured for their own user row. */
@@ -799,4 +800,12 @@ export interface AgentChatSendCallOptions {
    * where it was addressed. Nothing about the session changes.
    */
   turnRoute?: TurnRoute | null
+  /**
+   * The in-session plan step this turn runs (ADR-0045). Set only by the
+   * plan's dispatchers — the approval dock, the run controls and the settle
+   * that sends the next step — and handed back when the turn settles, so
+   * the turn completes or fails that step and no other. Absent on every
+   * other turn, which therefore never moves a plan.
+   */
+  planStep?: PlanStepTurn
 }

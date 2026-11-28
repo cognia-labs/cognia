@@ -37,6 +37,7 @@ export const REASON_CODE_TO_DIAGNOSTIC: Readonly<
   session_resolution_failed: "sessionResolutionFailed",
   permission_denied: "permissionDenied",
   managed_policy_refused: "managedPolicyRefused",
+  managed_hook_unenforceable: "managedHookUnenforceable",
   execution_failed: "executionFailed",
   strict_failure: "strictFailure",
   fallback_to_builtin: "fallbackToBuiltin",

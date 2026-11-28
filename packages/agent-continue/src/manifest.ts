@@ -1,4 +1,5 @@
 /** Pure identity/capability contribution; no runtime or Node bridge imports. */
+import { hostBridgeHookEffects } from "@cognia/agent-contracts/hook-effects"
 import type {
   AgentCapabilityContribution,
   AgentIntegrationManifest,
@@ -71,6 +72,7 @@ export const CONTINUE_CAPABILITIES: AgentCapabilityContribution = {
   protocols: {
     [CONTINUE_PROTOCOL]: {
       label: "Continue CLI",
+      hooks: hostBridgeHookEffects({ toolEvents: false, toolGate: "none" }),
       note: "Published headless JSON output with host history replay and fixed readonly/automatic permissions. No native tool-event or approval channel.",
       capabilities: Object.fromEntries(
         EXTERNAL_AGENT_CAPABILITY_IDS.map((id) => [

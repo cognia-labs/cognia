@@ -335,6 +335,7 @@ jest.mock("@/lib/chat/sdk-message-adapter", () => ({
   })),
   extractUsage: jest.fn(() => null),
   mergeTwinSourcesIntoLastAssistant: (msgs: unknown) => msgs,
+  mergeRetrievalSourcesIntoLastAssistant: (msgs: unknown) => msgs,
   mergeWebSearchSourcesIntoLastAssistant: jest.fn((msgs: unknown) => msgs),
 }))
 
@@ -438,13 +439,18 @@ jest.mock("@/lib/ai/generation/agent-backed-client", () => ({
   buildAgentBackedLlmClient: (...args: unknown[]) => mockHandoffClient(...args),
 }))
 const freezeImportedSessionMock = jest.fn().mockResolvedValue(undefined)
-// The send-time Workspace Trust gate (`resolveWorkspaceTrustForSend`) reads
-// persisted grants from Dexie for every project root. This suite has no
-// IndexedDB: an unmocked read opens the shared database, fails, and leaves it
-// closed for every later test in the file. Every root is trusted here; the gate
-// has its own suite (lib/workspace/trust-gate.test.ts).
-jest.mock("@/lib/db/trusted-workspaces", () => ({
-  isWorkspaceTrusted: jest.fn(async () => true),
+// The send-time Workspace Trust gate (`resolveWorkspaceTrustForSend`) asks the
+// Host about every project root. This suite has no Host: every root is trusted
+// here; the gate has its own suite (lib/workspace/trust-gate.test.ts).
+jest.mock("@/lib/workspace/host-trust", () => ({
+  getHostTrustStatus: jest.fn(async (path: string) => ({
+    path,
+    canonical: path,
+    root: path,
+    enforce: true,
+    restricted: false,
+  })),
+  isHostTrusted: jest.fn(async () => true),
 }))
 jest.mock("@/lib/db/sessions", () => ({
   clearBranchSeed: (...a: unknown[]) => clearBranchSeedMock(...a),
@@ -1034,9 +1040,13 @@ const acquireChatLeaseMock = jest.fn().mockResolvedValue(undefined)
 // own suite); here only WHICH edge the external lane takes is asserted.
 const driveInSessionPlanAfterTurnMock = jest.fn(async (_input: unknown) => false)
 const haltInSessionPlanOnTurnFailureMock = jest.fn(async (_input: unknown) => undefined)
+const bindPlanStepTurnMock = jest.fn()
+const takePlanStepTurnMock = jest.fn((_key: unknown): unknown => undefined)
 jest.mock("./plan-turn-settle", () => ({
   driveInSessionPlanAfterTurn: (input: unknown) => driveInSessionPlanAfterTurnMock(input),
   haltInSessionPlanOnTurnFailure: (input: unknown) => haltInSessionPlanOnTurnFailureMock(input),
+  bindPlanStepTurn: (...args: unknown[]) => bindPlanStepTurnMock(...args),
+  takePlanStepTurn: (key: unknown) => takePlanStepTurnMock(key),
 }))
 
 const isChatTurnQueuedMock = jest.fn((_sessionId: string) => false)
@@ -3851,6 +3861,55 @@ describe("useAgentChat — actions", () => {
     }
   )
 
+  it("binds a plan step's SDK turn to the ids its frames carry and settles that step", async () => {
+    useAgentRuntimeStore.getState().setSessionRuntimeRef("sess-1", { kind: "builtin" })
+    checkDelegationMock.mockReturnValue({ shouldDelegate: false })
+    const planStep = { planId: "plan-1", stepId: "step-1", generationId: "gen-1" }
+    const { result, unmount } = renderHook(() => useAgentChat())
+    await flush()
+    try {
+      await act(async () => {
+        await result.current.send("Step 1: do it", undefined, { skipUserAppend: true, planStep })
+      })
+      const turnId = sendPromptMock.mock.calls[0][2].turnId
+      expect(bindPlanStepTurnMock).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: "sess-1", turnId }),
+        planStep
+      )
+      const adapterMock = jest.requireMock("@/lib/chat/sdk-message-adapter") as {
+        applySdkEvent: jest.Mock
+      }
+      adapterMock.applySdkEvent.mockReturnValueOnce({
+        messages: [{ id: "a1", role: "assistant", parts: [{ type: "text", text: "Step done" }] }],
+        turnComplete: true,
+      })
+      takePlanStepTurnMock.mockReturnValueOnce(planStep)
+      await act(async () => {
+        _messageCallback?.({
+          type: "event",
+          sessionId: "sess-1",
+          turnId,
+          attemptId: "a1",
+          event: { type: "result" },
+        })
+        await flush()
+      })
+      await waitFor(() =>
+        expect(driveInSessionPlanAfterTurnMock).toHaveBeenCalledWith(
+          expect.objectContaining({ sessionId: "sess-1", step: planStep })
+        )
+      )
+      expect(takePlanStepTurnMock).toHaveBeenCalledWith({
+        sessionId: "sess-1",
+        turnId,
+        attemptId: "a1",
+      })
+    } finally {
+      unmount()
+      useAgentRuntimeStore.getState().clearSessionRuntimeRef("sess-1")
+    }
+  })
+
   it("holds an SDK turn's lease through its session_ended steer drain", async () => {
     useAgentRuntimeStore.getState().setSessionRuntimeRef("sess-1", { kind: "builtin" })
     checkDelegationMock.mockReturnValue({ shouldDelegate: false })
@@ -4032,18 +4091,33 @@ describe("useAgentChat — actions", () => {
     }
   })
 
-  it("completes an in-session plan step that ran on an external agent", async () => {
+  const planStep = { planId: "plan-1", stepId: "step-1", generationId: "gen-1" }
+
+  it("completes the in-session plan step an external agent's turn was sent for", async () => {
     useAgentRuntimeStore.setState({ runtimeRef: { kind: "external", agentId: "ext-1" } })
     executeOnExternalAgentMock.mockResolvedValue({ success: true, finalResponse: "step done" })
     const { result } = renderHook(() => useAgentChat())
     await flush()
     await act(async () => {
-      await result.current.send("Step 1: do it", undefined, { skipUserAppend: true })
+      await result.current.send("Step 1: do it", undefined, { skipUserAppend: true, planStep })
     })
     expect(driveInSessionPlanAfterTurnMock).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId: "sess-1", lastResponse: "step done" })
+      expect.objectContaining({ sessionId: "sess-1", step: planStep, lastResponse: "step done" })
     )
     expect(haltInSessionPlanOnTurnFailureMock).not.toHaveBeenCalled()
+  })
+
+  it("settles no plan step for an external turn that was not sent for one", async () => {
+    useAgentRuntimeStore.setState({ runtimeRef: { kind: "external", agentId: "ext-1" } })
+    executeOnExternalAgentMock.mockResolvedValue({ success: true, finalResponse: "answer" })
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+    await act(async () => {
+      await result.current.send("What changed?")
+    })
+    expect(driveInSessionPlanAfterTurnMock).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "sess-1", step: undefined })
+    )
   })
 
   it("halts the plan on a step whose external turn never started, with the typed cause", async () => {
@@ -4057,14 +4131,28 @@ describe("useAgentChat — actions", () => {
     const { result } = renderHook(() => useAgentChat())
     await flush()
     await act(async () => {
-      await result.current.send("Step 1: do it", undefined, { skipUserAppend: true })
+      await result.current.send("Step 1: do it", undefined, { skipUserAppend: true, planStep })
     })
     expect(haltInSessionPlanOnTurnFailureMock).toHaveBeenCalledWith({
       sessionId: "sess-1",
+      step: planStep,
       cause: "not_started",
       detail: "agentProcessBusy: Agent pi:s1 is already running",
     })
     expect(driveInSessionPlanAfterTurnMock).not.toHaveBeenCalled()
+  })
+
+  it("never halts a plan because a goal or loop continuation failed", async () => {
+    // Continuations re-run the last user turn too (`skipUserAppend`), but carry
+    // no plan step.
+    useAgentRuntimeStore.setState({ runtimeRef: { kind: "external", agentId: "ext-1" } })
+    executeOnExternalAgentMock.mockRejectedValue(new Error("boom"))
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+    await act(async () => {
+      await result.current.send("Keep going", undefined, { skipUserAppend: true })
+    })
+    expect(haltInSessionPlanOnTurnFailureMock).not.toHaveBeenCalled()
   })
 
   it("never halts a plan because a manual message failed", async () => {

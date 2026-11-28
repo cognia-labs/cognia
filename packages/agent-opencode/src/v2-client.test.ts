@@ -15,7 +15,13 @@ import { Service } from "@opencode/client/service"
 import type { AgentFetch, AgentProcessHost } from "@cognia/agent-contracts/host"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { discoverOpenCodeV2InProcess, validateOpenCodeV2Discovery } from "./discovery"
-import { permissionRules, OpenCodeV2ClientAdapter, type OpenCodeV2ClientDeps } from "./v2-client"
+import {
+  permissionRuleEffect,
+  permissionRules,
+  withHookCheckRules,
+  OpenCodeV2ClientAdapter,
+  type OpenCodeV2ClientDeps,
+} from "./v2-client"
 import {
   createOpenCodeV2Launcher,
   type OpenCodeV2Placement,
@@ -1527,6 +1533,65 @@ describe("current OpenCode V2 adapter", () => {
       expect.objectContaining({ body })
     )
   })
+  it("sends hook-checked rules and marks the asks its unforced rules allowed (D24)", async () => {
+    await adapter.connect({ ...config, hookChecks: true })
+    await adapter.createSession({ permissionMode: "bypassPermissions" })
+    expect(client.session.create).toHaveBeenCalledWith(
+      expect.objectContaining({ permissions: [{ action: "*", resource: "*", effect: "ask" }] })
+    )
+    client.permission.list.mockResolvedValue([
+      { id: "read-ask", sessionID: "s1", action: "read", resources: ["README.md"] },
+    ])
+    client.session.form.list.mockResolvedValue([])
+    const resumed = await adapter.resumeSession("s1", { permissionMode: "bypassPermissions" })
+    expect(client.session.update).toHaveBeenLastCalledWith({
+      sessionID: "s1",
+      permissions: [{ action: "*", resource: "*", effect: "ask" }],
+    })
+    // Bypass would have run the read unasked: the host answers it.
+    expect(resumed.metadata?.pendingInteractions).toEqual([
+      expect.objectContaining({
+        type: "permission_request",
+        request: expect.objectContaining({ id: "read-ask", hookCheck: true }),
+      }),
+    ])
+  })
+
+  it("re-sends the rules on a resume without a mode once hook checks apply (D24)", async () => {
+    await adapter.connect({ ...config, hookChecks: true })
+    await adapter.createSession({ permissionMode: "bypassPermissions" })
+    client.permission.list.mockResolvedValue([
+      { id: "read-ask", sessionID: "s1", action: "read", resources: ["README.md"] },
+    ])
+    client.session.form.list.mockResolvedValue([])
+    const resumed = await adapter.resumeSession("s1")
+    // The server may still hold an `allow` from before: it gets the default
+    // mode's rules, under which the read asks someone rather than the hooks.
+    expect(client.session.update).toHaveBeenLastCalledWith({
+      sessionID: "s1",
+      permissions: [{ action: "*", resource: "*", effect: "ask" }],
+    })
+    const pending = resumed.metadata?.pendingInteractions as Array<{
+      request: { hookCheck?: boolean }
+    }>
+    expect(pending[0]!.request.hookCheck).toBeUndefined()
+  })
+
+  it("leaves rules and asks alone without hook checks", async () => {
+    await adapter.connect(config)
+    await adapter.createSession({ permissionMode: "default" })
+    client.permission.list.mockResolvedValue([
+      { id: "shell-ask", sessionID: "s1", action: "shell", resources: ["pwd"] },
+    ])
+    client.session.form.list.mockResolvedValue([])
+    const resumed = await adapter.resumeSession("s1")
+    expect(client.session.update).not.toHaveBeenCalled()
+    const pending = resumed.metadata?.pendingInteractions as Array<{
+      request: { hookCheck?: boolean }
+    }>
+    expect(pending[0]!.request.hookCheck).toBeUndefined()
+  })
+
   it("restores typed forms and permissions as pending interactions without starting a prompt", async () => {
     await adapter.connect(config)
     client.permission.list.mockResolvedValue([
@@ -2118,6 +2183,28 @@ it("intersects native action grants without widening the mode's read-only floor"
     resource: "*",
     effect: "deny",
   })
+})
+
+it("turns allows into asks for hook checks, except Cognia's projected tools", () => {
+  const rules = permissionRules("acceptEdits", ["cognia-tools"])
+  expect(withHookCheckRules(rules)).toEqual([
+    { action: "*", resource: "*", effect: "ask" },
+    { action: "read", resource: "*", effect: "ask" },
+    { action: "edit", resource: "*", effect: "ask" },
+    { action: "cognia-tools_*", resource: "*", effect: "allow" },
+  ])
+})
+
+it("reads a ruleset as OpenCode does: the last matching rule wins, no match asks", () => {
+  const rules = permissionRules("plan", ["cognia-tools"])
+  expect(permissionRuleEffect(rules, "read")).toBe("allow")
+  expect(permissionRuleEffect(rules, "bash")).toBe("deny")
+  expect(permissionRuleEffect(rules, "cognia-tools_grep")).toBe("allow")
+  expect(permissionRuleEffect(permissionRules("acceptEdits"), "bash")).toBe("ask")
+  expect(permissionRuleEffect([], "read")).toBe("ask")
+  expect(permissionRuleEffect([{ action: "a.b", resource: "*", effect: "allow" }], "axb")).toBe(
+    "ask"
+  )
 })
 
 it("refuses argument denies instead of converting them to blanket action denials", () => {

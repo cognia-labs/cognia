@@ -1,5 +1,11 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { HOOK_EVENTS } from "./event-catalog"
 import { HOOK_RUNTIME_CAPABILITIES, hookRuntimeCapability } from "./capabilities"
+
+const SIDECAR = JSON.parse(
+  readFileSync(join(__dirname, "..", "..", "..", "..", "..", "sidecar", "package.json"), "utf8")
+) as { dependencies: Record<string, string> }
 
 describe("HOOK_RUNTIME_CAPABILITIES", () => {
   it("pins every runtime to the shared 33-event identity", () => {
@@ -11,18 +17,22 @@ describe("HOOK_RUNTIME_CAPABILITIES", () => {
 
   it("declares execution and outbound security instead of silently inferring it", () => {
     expect(hookRuntimeCapability("claude-agent-sdk")).toMatchObject({
-      version: "0.3.269",
+      // The SDK this build pins, never a copy that goes stale (F08).
+      version: SIDECAR.dependencies["@anthropic-ai/claude-agent-sdk"],
       ownership: "sdk-native",
       piiGate: "required",
       handlers: { command: "supported", http: "supported" },
     })
-    expect(hookRuntimeCapability("cli").handlers.http).toBe("unsupported")
+    expect(hookRuntimeCapability("cli")).toMatchObject({
+      piiGate: "required",
+      handlers: { command: "supported", http: "supported" },
+    })
   })
 
   it("reports the model-backed handlers as supported only on the sidecar rail", () => {
     // `sidecar/dispatch/hook-native-executor.mjs` runs prompt/agent/mcp_tool as
     // nested `query()` calls; the Rust host deserializes them to `Unsupported`
-    // and the CLI's own runner spawns commands only. This table is the ONLY
+    // and the CLI's own runner reports them as unable to run. This table is the ONLY
     // source the settings panel reads to decide which handler types a user may
     // pick, so an over-conservative entry hides working functionality and an
     // over-generous one offers a handler that will never run.
@@ -33,12 +43,16 @@ describe("HOOK_RUNTIME_CAPABILITIES", () => {
     }
   })
 
-  it("keeps the CLI fallback runner honest about command-only execution", () => {
-    // The CLI now injects its config so a real turn runs on the sidecar rail;
-    // this descriptor is only the fallback for when there is nothing to inject.
+  it("describes the CLI fallback runner as the shared kernel it is", () => {
+    // The CLI injects its config so a real turn runs on the sidecar rail; its
+    // own runner is the same kernel, with command and HTTP handlers, the same
+    // timeouts and the same outbound gate.
     const cli = hookRuntimeCapability("cli")
+    const sidecar = hookRuntimeCapability("claude-agent-sdk")
     expect(cli.handlers.command).toBe("supported")
-    expect(cli.handlers.http).toBe("unsupported")
-    expect(cli.handlers.webhook).toBe("unsupported")
+    expect(cli.handlers.http).toBe("supported")
+    expect(cli.handlers.webhook).toBe("supported")
+    expect(cli.handlers.plugin).toBe("unsupported")
+    expect(cli.timeoutSeconds).toEqual(sidecar.timeoutSeconds)
   })
 })

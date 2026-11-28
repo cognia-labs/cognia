@@ -14,10 +14,12 @@
  * queries on `@container/hooks-pane`). The section fills the settings frame
  * (registered in `FILL_HEIGHT_SECTIONS`) and owns its own scroll.
  *
- * The full settings payload is round-tripped — read → patch.hooks → write —
- * so unknown top-level keys (everything in `extra`) and other scope blocks
- * (model, permissions, mcpServers) survive untouched. The Rust writer's
- * `extra` flatten map carries them through.
+ * Saving sends only the events whose groups changed, each against the groups
+ * this panel read (ADR-0040, D15): every other key of the file stays as it is
+ * on disk, a disjoint change made elsewhere (the built-in toggles, Claude Code,
+ * another window) is kept, and an event changed elsewhere since the read is
+ * refused, so the panel offers a reload instead of overwriting it. Nothing can
+ * be saved until the read for the current scope and folder has succeeded.
  */
 
 import type { ComponentType } from "react"
@@ -53,15 +55,17 @@ import {
 import { SettingsEmptyState } from "@/components/settings/common/settings-section"
 import { toast } from "@/components/ui/sonner"
 import {
+  hookEventPatches,
+  isClaudeSettingsBusy,
+  isClaudeSettingsConflict,
+  patchClaudeSettings,
   readClaudeUserSettings,
   readClaudeProjectSettings,
   readClaudeLocalSettings,
-  writeClaudeUserSettings,
-  writeClaudeProjectSettings,
-  writeClaudeLocalSettings,
-  type ClaudeSettings,
 } from "@/lib/ai/agent/execution/claude-settings"
 import type { HookEvent, HookGroup, HooksConfig } from "@/lib/ai/agent/execution/hooks/types"
+import { useActiveSessionLabel } from "@/hooks/chat/use-active-session-label"
+import { useEffectiveCwd } from "@/hooks/chat/use-effective-cwd"
 import {
   knownHookRuntimeCapabilities,
   type HookRuntimeCapabilities,
@@ -79,6 +83,7 @@ import { validateHandler } from "./hook-handler-form"
 import { BuiltinHooksCard } from "./builtin-hooks-card"
 import { HookCoverageNote } from "./hook-coverage-note"
 import { hookRuntimeCapability } from "@/lib/ai/agent/execution/hooks/capabilities"
+import { HookEventReach } from "./hook-event-reach"
 import { createLogger } from "@cognia/logging"
 import {
   CLAUDE_CODE_RELATED,
@@ -88,6 +93,13 @@ import {
 const log = createLogger("settings.hooks")
 
 type Scope = "user" | "project" | "local"
+
+/** The outcome of the read for one scope and folder. */
+type Loaded = { key: string; status: "ready" } | { key: string; status: "failed"; detail: string }
+
+function loadKeyOf(scope: Scope, cwd: string | undefined): string {
+  return `${scope}\n${cwd ?? ""}`
+}
 
 // Per-category icon for the grouped event picker (purely presentational, so it
 // lives here rather than in the pure-data catalog module).
@@ -100,14 +112,24 @@ const CATEGORY_ICONS: Record<HookEventCategory, ComponentType<LucideProps>> = {
 }
 
 interface Props {
-  /** Override for tests — when omitted, the project/local scopes use this cwd. */
+  /**
+   * The folder whose project and local scopes are edited. Defaults to the
+   * active conversation's effective folder — the one its turns run in, and
+   * so the one whose project hooks they load (F04).
+   */
   cwd?: string
   runtimeCapabilities?: HookRuntimeCapabilities
 }
 
 const DEFAULT_RUNTIME_CAPABILITIES = knownHookRuntimeCapabilities("claude")
 
-export function HooksSection({ cwd, runtimeCapabilities = DEFAULT_RUNTIME_CAPABILITIES }: Props) {
+export function HooksSection({
+  cwd: cwdProp,
+  runtimeCapabilities = DEFAULT_RUNTIME_CAPABILITIES,
+}: Props) {
+  const { session: activeSession } = useActiveSessionLabel()
+  const activeCwd = useEffectiveCwd(activeSession)
+  const cwd = cwdProp ?? activeCwd ?? undefined
   const t = useTranslations("settings.hooks")
   // Localized event labels / descriptions / category names live in the shared
   // `hooks` namespace (single catalog source), alongside the chat hook-notice.
@@ -117,13 +139,20 @@ export function HooksSection({ cwd, runtimeCapabilities = DEFAULT_RUNTIME_CAPABI
   const runtimeCapability = hookRuntimeCapability("claude-agent-sdk")
 
   const [scope, setScope] = useState<Scope>("user")
-  // Full settings doc per scope so we round-trip extras + permissions + …
-  const [doc, setDoc] = useState<ClaudeSettings | null>(null)
+  // Which scope and folder the draft was read from, or why that read failed.
+  const [loaded, setLoaded] = useState<Loaded | null>(null)
+  const [loadNonce, setLoadNonce] = useState(0)
   // Live (possibly dirty) hooks block.
   const [draft, setDraft] = useState<HooksConfig>({})
-  // Last-saved snapshot used as the dirty-comparison baseline.
+  // The hooks as read (or as last written): the dirty baseline, and what each
+  // saved event is expected to still be on disk.
   const [initialDoc, setInitialDoc] = useState<HooksConfig>({})
   const [saving, setSaving] = useState(false)
+  // A save was refused because the file changed elsewhere since the read.
+  const [conflict, setConflict] = useState(false)
+  const currentLoad = loaded?.key === loadKeyOf(scope, cwd) ? loaded : null
+  const ready = currentLoad?.status === "ready"
+  const loadFailure = currentLoad?.status === "failed" ? currentLoad.detail : null
   // Pending scope tab awaiting confirmation because the draft is dirty.
   const [pendingScope, setPendingScope] = useState<Scope | null>(null)
   // Index of a just-added group in the active event, so its matcher autofocuses.
@@ -149,6 +178,7 @@ export function HooksSection({ cwd, runtimeCapabilities = DEFAULT_RUNTIME_CAPABI
   // the `react-hooks/set-state-in-effect` rule happy.
   useEffect(() => {
     let cancelled = false
+    const key = loadKeyOf(scope, cwd)
     void (async () => {
       try {
         const cwdValue = cwd ?? ""
@@ -163,24 +193,25 @@ export function HooksSection({ cwd, runtimeCapabilities = DEFAULT_RUNTIME_CAPABI
                 ? await readClaudeLocalSettings(cwdValue)
                 : null
         if (cancelled) return
-        const settings = loaded ?? {}
-        const hooks = (settings.hooks ?? {}) as HooksConfig
-        setDoc(settings)
+        const hooks = (loaded?.hooks ?? {}) as HooksConfig
         setDraft(structuredClone(hooks))
         setInitialDoc(structuredClone(hooks))
+        setConflict(false)
+        setLoaded({ key, status: "ready" })
       } catch (e) {
         if (cancelled) return
         log.error("load_failed", { scope, error: String(e) })
-        toast.error(t("loadError", { detail: String(e) }))
+        setLoaded({ key, status: "failed", detail: String(e) })
       }
     })()
     return () => {
       cancelled = true
     }
-    // `t` from next-intl is referentially stable; intentionally excluded from
-    // deps so a parent re-render doesn't refire the read.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cwd, scope])
+  }, [cwd, scope, loadNonce])
+
+  // Read the file again, dropping unsaved edits (after a conflict, a failed
+  // read, or when the user asks).
+  const reload = useCallback(() => setLoadNonce((n) => n + 1), [])
 
   const dirty = useMemo(() => {
     return JSON.stringify(initialDoc) !== JSON.stringify(draft)
@@ -258,30 +289,36 @@ export function HooksSection({ cwd, runtimeCapabilities = DEFAULT_RUNTIME_CAPABI
   }
 
   const save = async () => {
-    if (saving || !doc) return
+    if (saving || !ready) return
+    // The project and local tabs are disabled without a folder.
+    if (scope !== "user" && !cwd) return
+    const patches = hookEventPatches(initialDoc, draft)
+    if (patches.length === 0) {
+      setInitialDoc(structuredClone(draft))
+      return
+    }
     setSaving(true)
     try {
-      // Write the FULL settings payload back: only `hooks` changes; everything
-      // else (`extra`, `permissions`, `mcpServers`, `model`) stays as read.
-      const payload: ClaudeSettings = {
-        ...doc,
-        hooks: Object.keys(draft).length === 0 ? undefined : (draft as Record<string, unknown>),
-      }
-      const cwdValue = cwd ?? ""
-      if (scope === "user") {
-        await writeClaudeUserSettings(payload)
-      } else if (scope === "project") {
-        if (!cwdValue) throw new Error("Project scope requires a cwd")
-        await writeClaudeProjectSettings(cwdValue, payload)
-      } else {
-        if (!cwdValue) throw new Error("Local scope requires a cwd")
-        await writeClaudeLocalSettings(cwdValue, payload)
-      }
-      setInitialDoc(structuredClone(draft))
+      const result = await patchClaudeSettings({
+        scope,
+        cwd: scope === "user" ? null : cwd,
+        patches,
+      })
+      // The file as written: this panel's events plus anything changed
+      // elsewhere in the events it did not touch.
+      const hooks = (result.settings.hooks ?? {}) as HooksConfig
+      setDraft(structuredClone(hooks))
+      setInitialDoc(structuredClone(hooks))
       toast.success(t("saved"))
     } catch (e) {
       log.error("save_failed", { scope, error: String(e) })
-      toast.error(t("saveError", { detail: String(e) }))
+      if (isClaudeSettingsConflict(e)) {
+        setConflict(true)
+      } else if (isClaudeSettingsBusy(e)) {
+        toast.error(t("busy"))
+      } else {
+        toast.error(t("saveError", { detail: String(e) }))
+      }
     } finally {
       setSaving(false)
     }
@@ -308,7 +345,8 @@ export function HooksSection({ cwd, runtimeCapabilities = DEFAULT_RUNTIME_CAPABI
             <Badge variant="outline" className="text-[10px]" data-testid="hooks-runtime">
               {t("runtimeSummary", {
                 version: runtimeCapability.version,
-                count: runtimeCapability.events.length,
+                // The events the capability table says fire on this rail (F08).
+                count: DEFAULT_RUNTIME_CAPABILITIES.events.length,
               })}
             </Badge>
             {totalGroups > 0 ? (
@@ -342,7 +380,7 @@ export function HooksSection({ cwd, runtimeCapabilities = DEFAULT_RUNTIME_CAPABI
           <Button
             size="sm"
             onClick={save}
-            disabled={!dirty || saving || invalid}
+            disabled={!ready || !dirty || saving || invalid || conflict}
             data-testid="hooks-save"
           >
             <SaveIcon className="mr-1.5 size-3.5" />
@@ -350,6 +388,19 @@ export function HooksSection({ cwd, runtimeCapabilities = DEFAULT_RUNTIME_CAPABI
           </Button>
         </div>
       </div>
+
+      {conflict ? (
+        <div
+          className="mb-3 flex shrink-0 items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-3 text-xs"
+          role="alert"
+          data-testid="hooks-conflict"
+        >
+          <span>{t("conflict")}</span>
+          <Button size="sm" variant="outline" onClick={reload} data-testid="hooks-conflict-reload">
+            {t("reload")}
+          </Button>
+        </div>
+      ) : null}
 
       {/* Fixed settings region: only the event list below owns vertical scrolling. */}
       <div
@@ -376,6 +427,9 @@ export function HooksSection({ cwd, runtimeCapabilities = DEFAULT_RUNTIME_CAPABI
               </TabsTrigger>
             </TabsList>
           </Tabs>
+          <p className="text-xs text-muted-foreground" data-testid="hooks-scope-folder">
+            {cwd ? t("scope.folder", { path: cwd }) : t("scope.noFolder")}
+          </p>
         </div>
 
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden @3xl/hooks-pane:flex-row @3xl/hooks-pane:gap-4">
@@ -464,6 +518,7 @@ export function HooksSection({ cwd, runtimeCapabilities = DEFAULT_RUNTIME_CAPABI
                 size="sm"
                 variant="outline"
                 onClick={() => addGroup(activeEvent)}
+                disabled={!ready}
                 data-testid="hooks-add-group"
               >
                 <PlusIcon className="mr-1 size-3.5" />
@@ -471,7 +526,20 @@ export function HooksSection({ cwd, runtimeCapabilities = DEFAULT_RUNTIME_CAPABI
               </Button>
             </div>
 
-            {doc === null ? (
+            <HookEventReach event={activeEvent} />
+
+            {loadFailure !== null ? (
+              <div
+                className="flex items-center justify-between gap-2 rounded-md border border-destructive/40 p-3 text-xs text-destructive"
+                role="alert"
+                data-testid="hooks-load-error"
+              >
+                <span>{t("loadError", { detail: loadFailure })}</span>
+                <Button size="sm" variant="outline" onClick={reload}>
+                  {t("reload")}
+                </Button>
+              </div>
+            ) : !ready ? (
               <div className="space-y-2" data-testid="hooks-loading" aria-label={t("loading")}>
                 <Skeleton className="h-4 w-64" />
                 <Skeleton className="h-24 w-full" />

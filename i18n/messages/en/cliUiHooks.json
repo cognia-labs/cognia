@@ -4,8 +4,11 @@
     "diagnostics": "Configuration diagnostics ({count})",
     "sources": {
       "builtin": "Built-in",
-      "cognia": "Cognia",
-      "claude": "Claude settings"
+      "managed": "Managed",
+      "user": "User",
+      "project": "Project",
+      "local": "Local",
+      "plugin": "Plugin"
     },
     "navigation": "↑/↓ select · Enter details · Esc close",
     "actions": "Space toggle built-in (empty search) · Ctrl+R refresh · Ctrl+E edit Cognia · Ctrl+L edit Claude",
@@ -17,9 +20,6 @@
     "matcher": "Matcher: {value}",
     "agents": "Agent selector: {value}",
     "empty": "No user hooks configured. Edit a source file to add hooks.",
-    "external": "Configuration inventory. External agents do not receive Cognia SDK lifecycle hooks. Local CLI events can still run command hooks; the external agent may also have its own hook configuration.",
-    "otherProvider": "Configured hooks only. The current non-Anthropic built-in provider does not run the SDK lifecycle-hook pipeline.",
-    "configured": "Configuration inventory, not execution history. Reload after editing; changes apply to a fresh agent context on the next message.",
     "invalidObject": "Expected a JSON object.",
     "invalid": "Ignored invalid source {path}: {error}",
     "source": "Source: {path}",
@@ -31,6 +31,28 @@
     "reloaded": "Hooks reloaded. The next message starts a fresh agent context; the visible transcript remains.",
     "saveFailed": "Could not save hook configuration. The setting was not changed.",
     "edited": "Editor closed: {path}. Press Ctrl+R to validate and reload hooks.",
-    "editFailed": "Could not finish editing {path}. Check your /editor configuration."
+    "editFailed": "Could not finish editing {path}. Check your /editor configuration.",
+    "inventory": "What this CLI runs for {agent}: every managed, user, project, local, plugin and built-in hook, as the runner reads them. This is configuration, not execution history; each fire's per-entry records are in the trace. Reload after editing; changes apply to a fresh agent context on the next message.",
+    "entry": "Entry id: {id}",
+    "reach": "On {agent}: {effects}",
+    "effects": {
+      "deny": "Block",
+      "ask": "Ask",
+      "rewrite": "Rewrite",
+      "inject": "Add context",
+      "observe": "Observe only",
+      "none": "No effect"
+    },
+    "reasons": {
+      "noSeam": "This agent has no point where the event happens.",
+      "noToolEvents": "This agent reports no tool calls.",
+      "noApprovalChannel": "No tool call reaches Cognia before it runs.",
+      "approvalRequestsOnly": "Only the calls the agent asks about wait for the hook.",
+      "observeOnly": "Cognia learns of it afterwards, so a decision changes nothing."
+    },
+    "runtimes": {
+      "claude-agent-sdk": "Built-in agent (Claude Agent SDK)",
+      "ai-sdk": "Built-in agent (AI SDK)"
+    }
   }
 }

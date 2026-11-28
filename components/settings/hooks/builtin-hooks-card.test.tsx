@@ -12,10 +12,12 @@ jest.mock("next-intl", () => ({
 }))
 
 const mockReadUser = jest.fn()
-const mockWriteUser = jest.fn()
+const mockPatch = jest.fn()
 jest.mock("@/lib/ai/agent/execution/claude-settings", () => ({
   readClaudeUserSettings: () => mockReadUser(),
-  writeClaudeUserSettings: (p: unknown) => mockWriteUser(p),
+  patchClaudeSettings: (request: unknown) => mockPatch(request),
+  isClaudeSettingsConflict: (e: unknown) => String(e).includes("settings_conflict"),
+  isClaudeSettingsBusy: (e: unknown) => String(e).includes("settings_busy"),
 }))
 
 const toastSuccess = jest.fn()
@@ -30,7 +32,14 @@ jest.mock("@/components/ui/sonner", () => ({
 beforeEach(() => {
   jest.clearAllMocks()
   mockReadUser.mockResolvedValue({})
-  mockWriteUser.mockResolvedValue({ path: "/home/.claude/settings.json" })
+  mockPatch.mockImplementation(
+    async (request: { patches: Array<{ field: { id: string }; value: boolean }> }) => ({
+      path: "/home/.claude/settings.json",
+      settings: {
+        builtinHookOverrides: Object.fromEntries(request.patches.map((p) => [p.field.id, p.value])),
+      },
+    })
+  )
 })
 
 // The switch list is collapsed by default; expand it before touching switches.
@@ -56,9 +65,9 @@ describe("BuiltinHooksCard", () => {
   it("keeps the switch list collapsed until the header is toggled", async () => {
     render(<BuiltinHooksCard />)
     await waitFor(() => expect(screen.getByTestId("builtin-hooks-card")).toBeInTheDocument())
-    expect(screen.queryByTestId("builtin-hook-switch-cost-quota-guard")).toBeNull()
+    expect(screen.queryByTestId("builtin-hook-switch-command-auth-gate")).toBeNull()
     expand()
-    expect(screen.getByTestId("builtin-hook-switch-cost-quota-guard")).toBeInTheDocument()
+    expect(screen.getByTestId("builtin-hook-switch-command-auth-gate")).toBeInTheDocument()
   })
 
   it("defaults to empty overrides when the user settings read returns null", async () => {
@@ -82,39 +91,123 @@ describe("BuiltinHooksCard", () => {
   })
 
   it("reflects existing builtinHookOverrides from user settings", async () => {
-    mockReadUser.mockResolvedValue({ builtinHookOverrides: { "auto-context-loader": false } })
+    mockReadUser.mockResolvedValue({ builtinHookOverrides: { "pii-safety-guard": true } })
     render(<BuiltinHooksCard />)
     expand()
     await waitFor(() => {
-      const sw = screen.getByTestId("builtin-hook-switch-auto-context-loader")
-      expect(sw.getAttribute("aria-checked")).toBe("false")
+      const sw = screen.getByTestId("builtin-hook-switch-pii-safety-guard")
+      expect(sw.getAttribute("aria-checked")).toBe("true")
     })
   })
 
-  it("writes the override and round-trips the rest of the doc on toggle", async () => {
-    mockReadUser.mockResolvedValue({ model: "claude-x", builtinHookOverrides: {} })
+  it("saves only the toggled override, against the value it read", async () => {
+    mockReadUser.mockResolvedValue({
+      model: "claude-x",
+      builtinHookOverrides: { "command-auth-gate": false },
+    })
     render(<BuiltinHooksCard />)
-    // Wait for the async load to settle so the toggle round-trips the full doc.
     await waitFor(() =>
       expect(screen.getByTestId("builtin-hooks-card")).toHaveAttribute("data-loaded", "true")
     )
     expand()
-    const sw = screen.getByTestId("builtin-hook-switch-cost-quota-guard")
-    fireEvent.click(sw)
-    await waitFor(() => expect(mockWriteUser).toHaveBeenCalledTimes(1))
-    const payload = mockWriteUser.mock.calls[0][0]
-    expect(payload.model).toBe("claude-x") // unrelated keys survive
-    expect(payload.builtinHookOverrides["cost-quota-guard"]).toBe(true)
+    fireEvent.click(screen.getByTestId("builtin-hook-switch-command-auth-gate"))
+    await waitFor(() => expect(mockPatch).toHaveBeenCalledTimes(1))
+    expect(mockPatch).toHaveBeenCalledWith({
+      scope: "user",
+      patches: [
+        {
+          field: { kind: "builtinHookOverride", id: "command-auth-gate" },
+          expected: false,
+          value: true,
+        },
+      ],
+    })
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("builtin-hook-switch-command-auth-gate").getAttribute("aria-checked")
+      ).toBe("true")
+    )
     expect(toastSuccess).toHaveBeenCalled()
   })
 
-  it("surfaces an error toast when the write fails", async () => {
-    mockReadUser.mockResolvedValue({})
-    mockWriteUser.mockRejectedValue(new Error("disk full"))
+  it("expects no value for an override that was never set", async () => {
+    render(<BuiltinHooksCard />)
+    await waitFor(() =>
+      expect(screen.getByTestId("builtin-hooks-card")).toHaveAttribute("data-loaded", "true")
+    )
+    expand()
+    fireEvent.click(screen.getByTestId("builtin-hook-switch-pii-safety-guard"))
+    await waitFor(() => expect(mockPatch).toHaveBeenCalledTimes(1))
+    expect(mockPatch.mock.calls[0][0].patches[0].expected).toBeNull()
+  })
+
+  it("keeps the toggles locked while the read is pending", async () => {
+    let finish: (value: unknown) => void = () => undefined
+    mockReadUser.mockReturnValue(new Promise((resolve) => (finish = resolve)))
     render(<BuiltinHooksCard />)
     expand()
-    const sw = await screen.findByTestId("builtin-hook-switch-pii-safety-guard")
+    const sw = screen.getByTestId("builtin-hook-switch-pii-safety-guard")
+    expect(sw).toBeDisabled()
     fireEvent.click(sw)
-    await waitFor(() => expect(toastError).toHaveBeenCalled())
+    expect(mockPatch).not.toHaveBeenCalled()
+    finish({})
+    await waitFor(() => expect(sw).not.toBeDisabled())
+  })
+
+  it("keeps the toggles locked after a failed read and offers a reload", async () => {
+    mockReadUser.mockRejectedValueOnce(new Error("parse settings.json: eof"))
+    render(<BuiltinHooksCard />)
+    expand()
+    await waitFor(() =>
+      expect(screen.getByTestId("builtin-hooks-load-error")).toHaveTextContent("eof")
+    )
+    expect(screen.getByTestId("builtin-hook-switch-pii-safety-guard")).toBeDisabled()
+    fireEvent.click(screen.getByRole("button", { name: "reload" }))
+    await waitFor(() =>
+      expect(screen.getByTestId("builtin-hook-switch-pii-safety-guard")).not.toBeDisabled()
+    )
+    expect(mockReadUser).toHaveBeenCalledTimes(2)
+  })
+
+  it("reloads instead of overwriting when the override changed elsewhere", async () => {
+    mockPatch.mockRejectedValueOnce("settings_conflict: builtinHookOverrides.x changed")
+    render(<BuiltinHooksCard />)
+    await waitFor(() =>
+      expect(screen.getByTestId("builtin-hooks-card")).toHaveAttribute("data-loaded", "true")
+    )
+    expand()
+    mockReadUser.mockResolvedValue({ builtinHookOverrides: { "pii-safety-guard": true } })
+    fireEvent.click(screen.getByTestId("builtin-hook-switch-pii-safety-guard"))
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("conflict"))
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("builtin-hook-switch-pii-safety-guard").getAttribute("aria-checked")
+      ).toBe("true")
+    )
+    expect(mockReadUser).toHaveBeenCalledTimes(2)
+  })
+
+  it("says so when another Cognia process holds the file", async () => {
+    mockPatch.mockRejectedValueOnce("settings_busy: another Cognia process")
+    render(<BuiltinHooksCard />)
+    await waitFor(() =>
+      expect(screen.getByTestId("builtin-hooks-card")).toHaveAttribute("data-loaded", "true")
+    )
+    expand()
+    fireEvent.click(screen.getByTestId("builtin-hook-switch-pii-safety-guard"))
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("busy"))
+  })
+
+  it("surfaces an error toast when the write fails", async () => {
+    mockPatch.mockRejectedValue(new Error("disk full"))
+    render(<BuiltinHooksCard />)
+    await waitFor(() =>
+      expect(screen.getByTestId("builtin-hooks-card")).toHaveAttribute("data-loaded", "true")
+    )
+    expand()
+    fireEvent.click(screen.getByTestId("builtin-hook-switch-pii-safety-guard"))
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(expect.stringContaining("disk full"))
+    )
   })
 })

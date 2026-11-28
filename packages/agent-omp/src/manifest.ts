@@ -1,4 +1,5 @@
 /** Package declarations only: host registration, allowlists and certification are separate. */
+import { hostBridgeHookEffects } from "@cognia/agent-contracts/hook-effects"
 import type {
   AgentCapabilityContribution,
   AgentIntegrationManifest,
@@ -66,6 +67,7 @@ export const OMP_CAPABILITIES: AgentCapabilityContribution = {
   protocols: {
     "omp-rpc": {
       label: "OMP native omp --mode rpc JSONL protocol",
+      hooks: hostBridgeHookEffects({ toolEvents: true, toolGate: "none" }),
       note: "OMP 18.6.1 protocol declarations; host permissions, sandbox and live negotiation must constrain availability. No host integration or conformance certification is implied.",
       capabilities: {
         streaming: native,

@@ -34,7 +34,7 @@ import {
 } from "./agent-chat-turn-tasks"
 import { supersedePendingApprovals } from "./approval-supersede"
 import { hostStateSendEligible, type HostStateSendFacts } from "./host-state-send-eligibility"
-import { haltInSessionPlanOnTurnFailure } from "./plan-turn-settle"
+import { bindPlanStepTurn, haltInSessionPlanOnTurnFailure } from "./plan-turn-settle"
 import {
   fusionChatTurnActive,
   routerFusionSendDiagnostic,
@@ -1602,6 +1602,21 @@ export async function runChatSend(
         }
       : {}),
   }
+  // A plan step's built-in turn settles from sidecar events, which carry these
+  // ids but not the send's options: bind the step to them now
+  // (`plan-turn-settle.ts`). The external lane settles with `callOptions` in
+  // hand and reads the step from there.
+  if (callOptions?.planStep) {
+    const echoedAttemptId = sendOptions.execution?.identity?.attemptId
+    bindPlanStepTurn(
+      {
+        sessionId,
+        turnId: frozenTurnId,
+        ...(echoedAttemptId ? { attemptId: echoedAttemptId } : {}),
+      },
+      callOptions.planStep
+    )
+  }
 
   // A deny-all tool surface keeps every external agent off the turn (the
   // external lane cannot run without its tools, so an unaddressed turn
@@ -3110,13 +3125,14 @@ export async function runChatSend(
     // so — and keeps saying so after the banner is dismissed or the app is
     // reloaded — with its own retry.
     await markTurnFailed(input.diagnostic)
-    // A plan step's turn is always dispatched with `skipUserAppend` (the
-    // plan runtime wrote its message). A refused one halts the plan on the
-    // step now, instead of leaving it `in_progress` for the watchdog; a
-    // manual message's refusal never touches the plan.
-    if (callOptions?.skipUserAppend) {
+    // A refused plan-step turn halts the plan on the step it was sent for,
+    // instead of leaving it `in_progress` for the watchdog. Any other turn —
+    // a manual message, a goal or loop continuation — carries no step and
+    // never touches the plan.
+    if (callOptions?.planStep) {
       await haltInSessionPlanOnTurnFailure({
         sessionId,
+        step: callOptions.planStep,
         cause: planHaltCauseForCode(input.diagnostic.code),
         detail: `${input.diagnostic.code}: ${input.diagnostic.detail || input.diagnostic.message || input.errorCode}`,
       })

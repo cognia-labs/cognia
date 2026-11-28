@@ -6,10 +6,18 @@ import {
 } from "./hook-dialects"
 import type { HooksConfig } from "@/lib/ai/agent/execution/hooks/types"
 import { HOOK_EVENTS } from "@/lib/ai/agent/execution/hooks/event-catalog"
+import CODEX_TABLE from "@/hooks/codex-hook-events.json"
 
 const sink = (): HookIssueSink => ({ warnings: [], blocking: [] })
 
 describe("hook dialects", () => {
+  it("converts exactly the Codex events with a Cognia equivalent (F08)", () => {
+    const mapped = CODEX_TABLE.events.filter((entry) => entry.cognia !== null)
+    expect(HOOK_DIALECTS.codex.events).toEqual(
+      Object.fromEntries(mapped.map((entry) => [entry.name, entry.cognia]))
+    )
+  })
+
   it("only maps host events onto canonical Cognia events", () => {
     for (const dialect of Object.values(HOOK_DIALECTS)) {
       for (const event of Object.values(dialect.events))
@@ -192,16 +200,15 @@ describe("hook dialects", () => {
     expect(cursor.blocking.map((issue) => issue.message).join("\n")).toMatch(/tool vocabulary/)
   })
 
-  it("blocks agent selectors, managed policies, unsupported handlers and inline Auggie commands", () => {
+  it("blocks agent selectors, unsupported handlers and inline Auggie commands", () => {
     const issues = sink()
     const result = canonicalHooksToDialect({
       hooks: {
         Stop: [
           { agents: "teammate", hooks: [{ type: "command", command: "a.sh" }] },
           { hooks: [{ type: "command", command: "echo inline" }] },
-          { hooks: [{ type: "command", command: "./ok.sh --flag", policyClass: "managed" }] },
           { hooks: [{ type: "http", url: "https://x.test" }] },
-          { hooks: [{ type: "command", command: "./ok.sh --flag", timeout: 3 }] },
+          { hooks: [{ type: "command", command: "./ok.sh --flag", timeout: 3, failClosed: true }] },
         ],
       },
       dialect: HOOK_DIALECTS.auggie,
@@ -214,7 +221,6 @@ describe("hook dialects", () => {
     expect(issues.blocking.map((issue) => issue.message)).toEqual([
       "Auggie cannot enforce Cognia agent selectors",
       expect.stringContaining("script files only"),
-      "Managed fail-closed hook policies require the Cognia host",
       'Auggie does not execute "http" hook handlers',
     ])
   })

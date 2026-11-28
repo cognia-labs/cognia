@@ -4,8 +4,11 @@
     "diagnostics": "配置诊断（{count}）",
     "sources": {
       "builtin": "内置",
-      "cognia": "Cognia",
-      "claude": "Claude 配置"
+      "managed": "受管",
+      "user": "用户",
+      "project": "项目",
+      "local": "本地",
+      "plugin": "插件"
     },
     "navigation": "↑/↓ 选择 · Enter 详情 · Esc 关闭",
     "actions": "Space 切换内置项（搜索为空时）· Ctrl+R 刷新 · Ctrl+E 编辑 Cognia · Ctrl+L 编辑 Claude",
@@ -17,9 +20,6 @@
     "matcher": "工具匹配：{value}",
     "agents": "Agent 匹配：{value}",
     "empty": "未配置用户 Hook。编辑配置文件以添加 Hook。",
-    "external": "此处展示配置。外部 Agent 不会接收 Cognia SDK 生命周期钩子；CLI 本地事件仍可能运行 command 钩子，外部 Agent 也可能有独立的钩子配置。",
-    "otherProvider": "这里只展示配置。当前非 Anthropic 内置提供方未运行 SDK 生命周期 Hook 链路。",
-    "configured": "这是配置清单，不是执行记录。编辑后请重新加载；下条消息将使用新的 Agent 上下文。",
     "invalidObject": "配置必须是 JSON 对象。",
     "invalid": "已忽略无效配置 {path}：{error}",
     "source": "来源：{path}",
@@ -31,6 +31,28 @@
     "reloaded": "Hook 已重新加载。下条消息将使用新的 Agent 上下文，已显示的对话记录保留。",
     "saveFailed": "无法保存钩子配置，设置未更改。",
     "edited": "编辑器已关闭：{path}。按 Ctrl+R 校验并重新加载钩子。",
-    "editFailed": "无法完成编辑：{path}。请检查 /editor 配置。"
+    "editFailed": "无法完成编辑：{path}。请检查 /editor 配置。",
+    "inventory": "此 CLI 为 {agent} 运行的 Hook：受管、用户、项目、本地、插件和内置 Hook，与运行器读取的完全一致。这是配置清单，不是执行记录；每次触发的逐条目记录在追踪中。编辑后请重新加载；下条消息将使用新的 Agent 上下文。",
+    "entry": "条目 id：{id}",
+    "reach": "在 {agent} 上：{effects}",
+    "effects": {
+      "deny": "拦截",
+      "ask": "询问",
+      "rewrite": "改写",
+      "inject": "添加上下文",
+      "observe": "仅观察",
+      "none": "不生效"
+    },
+    "reasons": {
+      "noSeam": "该 Agent 没有发生此事件的位置。",
+      "noToolEvents": "该 Agent 不报告工具调用。",
+      "noApprovalChannel": "工具调用在执行前不会经过 Cognia。",
+      "approvalRequestsOnly": "只有 Agent 主动询问的调用才会等待 Hook。",
+      "observeOnly": "Cognia 事后才得知，决定不会改变任何结果。"
+    },
+    "runtimes": {
+      "claude-agent-sdk": "内置 Agent（Claude Agent SDK）",
+      "ai-sdk": "内置 Agent（AI SDK）"
+    }
   }
 }

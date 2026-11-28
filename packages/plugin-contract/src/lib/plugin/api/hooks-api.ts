@@ -26,7 +26,9 @@ export interface PluginHooksAPI {
   binding(hookName: string): PluginHookBinding | null
   /**
    * True when binding to `event` additionally requires this plugin to declare
-   * `hooks:chat-intercept` — that is, when a decision there can deny the turn.
+   * `hooks:chat-intercept` — that is, when its result there can change the run:
+   * deny or ask about it, rewrite an input or output, or add context the model
+   * reads. Only observational events (`SessionEnd`, for one) need no permission.
    */
   requiresInterceptPermission(event: HookEvent | string): boolean
   /** The permission name, so an author does not have to hard-code the string. */

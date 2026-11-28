@@ -324,15 +324,6 @@
     "provider": {
       "label": "模型服务商"
     },
-    "hook:auto-context-loader": {
-      "description": "会话开始时注入 .cognia/agent-context.md 作为持续上下文。"
-    },
-    "hook:auto-context-loader-prompt": {
-      "description": "每次提示时注入 .cognia/agent-context.md 作为持续上下文。"
-    },
-    "hook:cost-quota-guard": {
-      "description": "会话 token 预算耗尽后拒绝新的对话轮次。"
-    },
     "hook:pii-safety-guard": {
       "description": "阻止包含明显个人敏感信息或凭据的提示词。"
     },

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId } from "react"
 import { useChatStore } from "@/stores/chat"
 import { updateSession } from "@/lib/db/sessions"
 import type { PlanResumeMode } from "@/components/agent/plan/plan-approval-card"
+import type { PlanStepTurn } from "@/lib/agent/plan/turn-driver"
 import { useAgentChat } from "./use-agent-chat"
 
 /** Shared runtime access for every conversation surface. React Activity tears
@@ -20,7 +21,7 @@ export function useChatPaneRuntime(sessionId: string | null) {
     (state) => !!sessionId && state.paneIdsBySession[sessionId]?.[0] === paneId
   )
   const resumePlan = useCallback(
-    async (prompt: string, mode: PlanResumeMode) => {
+    async (prompt: string, mode: PlanResumeMode, planStep?: PlanStepTurn) => {
       if (!sessionId) return
       const store = useChatStore.getState()
       const previous = store.sessions[sessionId]?.permissionMode ?? null
@@ -31,7 +32,12 @@ export function useChatPaneRuntime(sessionId: string | null) {
         store.setPermissionMode(previous, sessionId)
         throw error
       }
-      await runtime.send(prompt, undefined, { sessionId, skipUserAppend: true, throwOnError: true })
+      await runtime.send(prompt, undefined, {
+        sessionId,
+        skipUserAppend: true,
+        throwOnError: true,
+        ...(planStep ? { planStep } : {}),
+      })
     },
     [runtime, sessionId]
   )

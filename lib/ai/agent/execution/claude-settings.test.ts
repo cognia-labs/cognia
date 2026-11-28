@@ -7,9 +7,10 @@ import {
   readClaudeProjectSettings,
   readClaudeUserSettings,
   subscribeClaudeSettings,
-  writeClaudeLocalSettings,
-  writeClaudeProjectSettings,
-  writeClaudeUserSettings,
+  hookEventPatches,
+  isClaudeSettingsBusy,
+  isClaudeSettingsConflict,
+  patchClaudeSettings,
   type ClaudeSettings,
   type ClaudeSettingsChangedEvent,
   type EffectiveSettings,
@@ -68,6 +69,7 @@ describe("readClaudeEffectiveSettings", () => {
     project: null,
     local: null,
     merged: { model: "user-model" },
+    hookDiagnostics: [],
   }
 
   it("forwards an explicit cwd verbatim", async () => {
@@ -95,60 +97,90 @@ describe("readClaudeEffectiveSettings", () => {
   })
 })
 
-describe("writeClaudeUserSettings (Phase 4 writer)", () => {
-  it("forwards the payload object verbatim", async () => {
-    const payload: ClaudeSettings = { model: "haiku", hooks: { PreToolUse: [] } }
-    mockedInvoke.mockResolvedValueOnce({
-      path: "/home/u/.claude/settings.json",
-      backupPath: null,
+describe("patchClaudeSettings", () => {
+  const patches = [
+    {
+      field: { kind: "builtinHookOverride" as const, id: "pii-safety-guard" },
+      expected: null,
+      value: false,
+    },
+  ]
+
+  it("sends only the named fields with the scope and folder", async () => {
+    const written = { path: "/repo/.claude/settings.local.json", settings: {} }
+    mockedInvoke.mockResolvedValueOnce(written)
+    await expect(patchClaudeSettings({ scope: "local", cwd: "/repo", patches })).resolves.toBe(
+      written
+    )
+    expect(mockedInvoke).toHaveBeenCalledWith("patch_claude_settings", {
+      scope: "local",
+      cwd: "/repo",
+      patches,
     })
-    const result = await writeClaudeUserSettings(payload)
-    expect(mockedInvoke).toHaveBeenCalledWith("write_claude_user_settings", { payload })
-    expect(result.path).toBe("/home/u/.claude/settings.json")
   })
 
-  it("propagates Rust-side errors", async () => {
-    mockedInvoke.mockRejectedValueOnce("not installed")
-    await expect(writeClaudeUserSettings({})).rejects.toEqual("not installed")
+  it("sends no folder for the user scope", async () => {
+    mockedInvoke.mockResolvedValueOnce({ path: "/p", settings: {} })
+    await patchClaudeSettings({ scope: "user", patches })
+    expect(mockedInvoke).toHaveBeenCalledWith("patch_claude_settings", {
+      scope: "user",
+      cwd: null,
+      patches,
+    })
   })
 
-  it("fires the ConfigChange lifecycle hook after a successful write", async () => {
-    mockedInvoke.mockResolvedValueOnce({ path: "/p", backupPath: null })
-    await writeClaudeUserSettings({ model: "x" })
+  it("fires ConfigChange after a successful write, not after a refusal", async () => {
+    mockedInvoke.mockResolvedValueOnce({ path: "/p", settings: {} })
+    await patchClaudeSettings({ scope: "project", cwd: "/repo", patches })
     expect(mockedFirer).toHaveBeenCalledWith(
       "ConfigChange",
-      expect.objectContaining({ sessionId: "user" }),
-      expect.objectContaining({ payload: { scope: "user" } })
+      expect.objectContaining({ sessionId: "project", cwd: "/repo" }),
+      expect.objectContaining({ payload: { scope: "project" } })
     )
-  })
-
-  it("does NOT fire ConfigChange when the write fails", async () => {
-    mockedInvoke.mockRejectedValueOnce("boom")
-    await expect(writeClaudeUserSettings({})).rejects.toEqual("boom")
+    mockedFirer.mockClear()
+    mockedInvoke.mockRejectedValueOnce("settings_conflict: builtinHookOverrides.x changed")
+    await expect(patchClaudeSettings({ scope: "user", patches })).rejects.toMatch(
+      /settings_conflict/
+    )
     expect(mockedFirer).not.toHaveBeenCalled()
   })
 })
 
-describe("writeClaudeProjectSettings + writeClaudeLocalSettings", () => {
-  it("project writer forwards cwd + payload", async () => {
-    mockedInvoke.mockResolvedValueOnce({ path: "/repo/.claude/settings.json", backupPath: null })
-    await writeClaudeProjectSettings("/repo", { model: "x" })
-    expect(mockedInvoke).toHaveBeenCalledWith("write_claude_project_settings", {
-      cwd: "/repo",
-      payload: { model: "x" },
-    })
+describe("patch refusals", () => {
+  it("tell a conflict and a busy file from other failures", () => {
+    expect(isClaudeSettingsConflict("settings_conflict: hooks.Stop changed")).toBe(true)
+    expect(isClaudeSettingsConflict(new Error("settings_conflict: x"))).toBe(true)
+    expect(isClaudeSettingsConflict("parse /x: eof")).toBe(false)
+    expect(isClaudeSettingsBusy("settings_busy: another Cognia process")).toBe(true)
+    expect(isClaudeSettingsBusy("settings_conflict: x")).toBe(false)
+  })
+})
+
+describe("hookEventPatches", () => {
+  const stop = [{ hooks: [{ type: "command", command: "stop.sh" }] }]
+  const guard = [{ matcher: "Bash", hooks: [{ type: "command", command: "guard.sh" }] }]
+
+  it("patches only the events whose groups changed, expecting what was read", () => {
+    expect(
+      hookEventPatches({ Stop: stop, PreToolUse: guard }, { Stop: stop, PreToolUse: [] })
+    ).toEqual([{ field: { kind: "hookEvent", event: "PreToolUse" }, expected: guard, value: null }])
   })
 
-  it("local writer targets settings.local.json", async () => {
-    mockedInvoke.mockResolvedValueOnce({
-      path: "/repo/.claude/settings.local.json",
-      backupPath: null,
-    })
-    await writeClaudeLocalSettings("/repo", {})
-    expect(mockedInvoke).toHaveBeenCalledWith("write_claude_local_settings", {
-      cwd: "/repo",
-      payload: {},
-    })
+  it("adds a new event against an absent one", () => {
+    expect(hookEventPatches(undefined, { Stop: stop })).toEqual([
+      { field: { kind: "hookEvent", event: "Stop" }, expected: null, value: stop },
+    ])
+  })
+
+  it("keeps an empty list on disk as the expected value when replacing it", () => {
+    expect(hookEventPatches({ Stop: [] }, { Stop: stop })).toEqual([
+      { field: { kind: "hookEvent", event: "Stop" }, expected: [], value: stop },
+    ])
+  })
+
+  it("writes nothing when an event goes from absent to empty", () => {
+    expect(hookEventPatches({}, { Stop: [] })).toEqual([])
+    expect(hookEventPatches(null, null)).toEqual([])
   })
 })
 

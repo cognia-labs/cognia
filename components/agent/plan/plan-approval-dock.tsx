@@ -68,7 +68,7 @@ import {
   PlanApprovalBlockedError,
   planApprovalBlockedMessage,
 } from "@/lib/agent/plan/sub-workflow-binding"
-import { chatPlanStepHooks } from "@/lib/agent/plan/turn-driver"
+import { chatPlanStepHooks, type PlanStepTurn } from "@/lib/agent/plan/turn-driver"
 import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
 import {
   buildPlanApprovedPrompt,
@@ -85,9 +85,10 @@ export interface PlanApprovalDockProps {
   /**
    * Resume the chat turn after approval. The host switches the session's
    * permission mode to `mode` and sends `prompt` as a fresh turn without an
-   * optimistic user bubble.
+   * optimistic user bubble. `planStep` names the in-session plan step that
+   * turn runs, so the turn settles that step and no other.
    */
-  onResume: (prompt: string, mode: PlanResumeMode) => void | Promise<void>
+  onResume: (prompt: string, mode: PlanResumeMode, planStep?: PlanStepTurn) => void | Promise<void>
   /**
    * "Keep planning" feedback channel: the host sends `feedback` as a NORMAL
    * user turn (user bubble, session stays in plan mode). Optional — without
@@ -250,7 +251,7 @@ export function PlanApprovalDock({
     if (busy) return
     setPending({ planId: snapshot.id, kind: "decide" })
     let continuation: PlanChatResumeFailure | null = null
-    let inSessionStep: { stepId: string; generationId: string } | null = null
+    let inSessionStep: PlanStepTurn | null = null
     let handedOff = false
     try {
       const current = await settledPlan(snapshot)
@@ -269,12 +270,31 @@ export function PlanApprovalDock({
           current.id,
           chatPlanStepHooks(current.id, sessionId)
         )
-        if (started?.strategy === "in_session" && started.userMessage) {
-          if (started.stepId && started.generationId) {
-            inSessionStep = { stepId: started.stepId, generationId: started.generationId }
+        // The runtime may still hand the plan to the orchestrator (its steps
+        // changed since the resolver ran); only that falls through to the
+        // implementing turn below. Every other in-session answer is final: a
+        // first step dispatched here, or a run that stopped before one — a
+        // `UserPromptSubmit` hook paused it, every step was already done, it failed
+        // or the row moved. Sending the implementing turn then would run the
+        // very plan a hook just held.
+        if (started?.strategy !== "orchestrated") {
+          if (
+            started?.status === "executing" &&
+            started.userMessage &&
+            started.stepId &&
+            started.generationId
+          ) {
+            inSessionStep = {
+              planId: current.id,
+              stepId: started.stepId,
+              generationId: started.generationId,
+            }
+            continuation = { prompt: started.userMessage, mode }
+            await onResume(continuation.prompt, mode, inSessionStep)
+            return
           }
-          continuation = { prompt: started.userMessage, mode }
-          await onResume(continuation.prompt, mode)
+          reportStartWithoutStep(started)
+          setPending(null)
           return
         }
       }
@@ -313,6 +333,29 @@ export function PlanApprovalDock({
         await rememberResumeFailure(snapshot.id, continuation)
       }
       setPending(null)
+    }
+  }
+
+  /** Say why approving started no step: the plan is not running a turn now. */
+  const reportStartWithoutStep = (
+    started: Awaited<ReturnType<ReturnType<typeof getPlanRuntime>["startPlan"]>>
+  ) => {
+    if (!started) {
+      toast.error(t("approval.start.missing"))
+    } else if (started.status === "paused") {
+      toast.warning(
+        started.reason
+          ? t("approval.start.pausedWithReason", { reason: started.reason })
+          : t("approval.start.paused")
+      )
+    } else if (started.status === "completed") {
+      toast.success(t("approval.start.completed"))
+    } else if (started.status === "failed") {
+      // The driver's reason is a fixed English sentence; the hook's (above)
+      // is what its author wrote, so only that one is shown.
+      toast.error(t("approval.start.failed"))
+    } else {
+      toast.error(t("approval.start.notStarted"))
     }
   }
 

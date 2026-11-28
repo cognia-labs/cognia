@@ -4,8 +4,18 @@ import {
   knownHookRuntimeCapabilities,
   resolveHookRuntimeCapabilities,
 } from "./runtime-capabilities"
+import MANIFEST from "@/protocol/agent-capabilities.json"
+import CODEX_TABLE from "@/hooks/codex-hook-events.json"
 
 describe("hook runtime capabilities", () => {
+  it("lists Codex's native events from the shared table (F08)", () => {
+    const withCognia = CODEX_TABLE.events
+      .map((entry) => entry.cognia)
+      .filter((event): event is string => event !== null)
+    expect([...CODEX_HOOK_EVENTS]).toEqual(withCognia)
+    expect(CODEX_TABLE.events).toHaveLength(14)
+  })
+
   it("publishes a versioned Claude contract with all native handler kinds", () => {
     const capabilities = knownHookRuntimeCapabilities("claude")
 
@@ -23,6 +33,18 @@ describe("hook runtime capabilities", () => {
       "plugin",
     ])
     expect(capabilities.executionOwner).toBe("sdk")
+  })
+
+  it("takes the Claude rail's events from the capability table, not its own list", () => {
+    const row = (
+      MANIFEST as unknown as {
+        hookEntryPoints: Record<string, { events: Record<string, { effects: string[] }> }>
+      }
+    ).hookEntryPoints["claude-agent-sdk"]!
+    const firing = Object.entries(row.events)
+      .filter(([, cell]) => cell.effects.length > 0)
+      .map(([event]) => event)
+    expect([...knownHookRuntimeCapabilities("claude").events].sort()).toEqual(firing.sort())
   })
 
   it("publishes the eleven events proven by the current Codex runtime", () => {

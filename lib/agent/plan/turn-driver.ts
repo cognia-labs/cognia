@@ -68,6 +68,20 @@ export type PlanTurnOutcome =
   | { kind: "exit"; status: PlanStatus; reason: string }
 
 /**
+ * Which in-session plan step a chat turn was sent for. The dispatcher sends it
+ * with the turn and the turn's settle hands it back, so a finished or failed
+ * turn moves exactly the step it ran — never whichever step the plan has in
+ * progress when it settles. An ordinary chat turn carries none and never
+ * advances a plan, even while one is executing in the same conversation.
+ */
+export interface PlanStepTurn {
+  planId: string
+  stepId: string
+  /** The plan generation the step was dispatched under. */
+  generationId: string
+}
+
+/**
  * Lifecycle-hook seam, mirroring `lib/goal/turn-driver.ts`. Absent ⇒ the
  * no-op firer, so every existing caller and test is unaffected.
  */
@@ -86,6 +100,12 @@ export interface PlanTurnCompleteInput extends PlanTurnHookDeps {
    * / refined mid-turn, and that newer generation owns the next step).
    */
   capturedGenerationId: string
+  /**
+   * The step this turn was sent for. When it is no longer the plan's
+   * in-progress step — a late result from an earlier attempt, a step that was
+   * retried, skipped or marked done meanwhile — the turn settles nothing.
+   */
+  expectedStepId?: string
   /** Abort signal — set by the runtime when the status mutates externally. */
   signal?: AbortSignal
 }
@@ -250,6 +270,9 @@ export async function handlePlanTurnComplete(
   if (signal?.aborted) return { kind: "aborted" }
 
   const current = currentInProgressStep(plan.steps, plan.currentStepId)
+  if (input.expectedStepId !== undefined && current?.id !== input.expectedStepId) {
+    return { kind: "stale", reason: "the turn's step is no longer the one in progress" }
+  }
   if (current) {
     const result = input.lastResponse.trim().slice(0, MAX_RESULT_LEN)
     const applied = applyStepStatus(plan.steps, current.id, "completed", {

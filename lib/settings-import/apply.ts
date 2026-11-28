@@ -1,5 +1,10 @@
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { ClaudeSettings } from "@/lib/ai/agent/execution/claude-settings"
+import {
+  hookEventPatches,
+  type ClaudeSettings,
+  type ClaudeSettingsFieldPatch,
+  type ClaudeSettingsScope,
+} from "@/lib/ai/agent/execution/claude-settings"
 import {
   sanitizeImportedToolRules,
   settingsImportSafetyWarning,
@@ -12,7 +17,10 @@ export interface ApplySettingsImportDeps {
   currentSettings: () => SettingsSnapshot
   save: (patch: Partial<Omit<AppSettings, "id">>) => Promise<void>
   readClaudeUserSettings: () => Promise<ClaudeSettings | null>
-  writeClaudeUserSettings: (payload: ClaudeSettings) => Promise<unknown>
+  patchClaudeSettings: (request: {
+    scope: ClaudeSettingsScope
+    patches: ClaudeSettingsFieldPatch[]
+  }) => Promise<unknown>
 }
 
 export interface ApplySettingsImportResult {
@@ -30,7 +38,7 @@ async function defaultDeps(): Promise<ApplySettingsImportDeps> {
     currentSettings: () => useSettingsStore.getState().settings ?? {},
     save: (patch) => useSettingsStore.getState().save(patch),
     readClaudeUserSettings: claudeSettings.readClaudeUserSettings,
-    writeClaudeUserSettings: claudeSettings.writeClaudeUserSettings,
+    patchClaudeSettings: claudeSettings.patchClaudeSettings,
   }
 }
 
@@ -73,11 +81,14 @@ export async function applySettingsImport(
       continue
     }
     if (draft.target === "claudeHooks") {
-      const settings = (await resolved.readClaudeUserSettings()) ?? {}
-      await resolved.writeClaudeUserSettings({
-        ...settings,
-        hooks: draft.incoming as Record<string, unknown>,
-      })
+      // The imported block replaces the user hooks event by event, each
+      // against the groups just read; the rest of the file is never sent.
+      const settings = await resolved.readClaudeUserSettings()
+      const patches = hookEventPatches(
+        (settings?.hooks ?? {}) as Record<string, unknown>,
+        draft.incoming as Record<string, unknown>
+      )
+      if (patches.length > 0) await resolved.patchClaudeSettings({ scope: "user", patches })
       applied += 1
       continue
     }

@@ -92,7 +92,7 @@ import {
 import { notifyRemoteNeedsInput } from "@/lib/companion/needs-input-notifier"
 import { toolResultCallIds } from "@/lib/chat/canonical-projection"
 import { listMessages, persistMessages, type MessagePersistOptions } from "@/lib/db/messages"
-import { driveInSessionPlanAfterTurn } from "./plan-turn-settle"
+import { driveInSessionPlanAfterTurn, takePlanStepTurn } from "./plan-turn-settle"
 import { SessionCoalescingRegistry } from "@/lib/chat/stream-coalescing"
 import { getSession, setSdkSessionId } from "@/lib/db/sessions"
 import { resolveEffectiveCwdForSession } from "@/lib/chat/session-effective-cwd"
@@ -2371,13 +2371,21 @@ export async function handleEvent(
             const lastAssistant = nextMessages.findLast((m) => m.role === "assistant")
             // One implementation for every runtime (`plan-turn-settle.ts`): the
             // external-agent lane settles plan steps through the same call.
+            // Only the step this turn was sent for moves, found by the ids the
+            // sidecar stamped on the frame; an ordinary turn has none.
+            const settledSend = useChatStore.getState().lastSendBySession[sessionId]?.options
             await driveInSessionPlanAfterTurn({
               sessionId,
+              step: takePlanStepTurn({
+                sessionId,
+                turnId: frame.turnId ?? settledSend?.turnId,
+                attemptId: frame.attemptId ?? settledSend?.execution?.identity?.attemptId,
+              }),
               lastResponse: extractAssistantText(lastAssistant),
               isActiveSession: () => sessionId === activeRef.current,
-              dispatchNextStep: (userMessage) =>
+              dispatchNextStep: (userMessage, planStep) =>
                 void continuationRef
-                  .current?.(userMessage, undefined, { skipUserAppend: true })
+                  .current?.(userMessage, undefined, { skipUserAppend: true, planStep })
                   ?.catch(() => undefined),
             })
           }

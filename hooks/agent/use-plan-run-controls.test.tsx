@@ -123,6 +123,13 @@ describe("usePlanRunControls", () => {
     act(() => result.current.continueWith("retry"))
     await waitFor(() => expect(send).toHaveBeenCalled())
     expect(stop).toHaveBeenCalledWith("ses")
+    // The retried step's turn carries its identity, so only it settles that step.
+    expect(send).toHaveBeenCalledWith("go", undefined, {
+      sessionId: "ses",
+      skipUserAppend: true,
+      throwOnError: true,
+      planStep: { planId: "p1", stepId: "s0", generationId: "g2" },
+    })
   })
 
   it("toasts when an action fails", async () => {

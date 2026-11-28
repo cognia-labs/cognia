@@ -324,15 +324,6 @@
     "provider": {
       "label": "Provider"
     },
-    "hook:auto-context-loader": {
-      "description": "Inject .cognia/agent-context.md as standing context at session start."
-    },
-    "hook:auto-context-loader-prompt": {
-      "description": "Inject .cognia/agent-context.md as standing context on every prompt."
-    },
-    "hook:cost-quota-guard": {
-      "description": "Deny a turn once the session token budget is exceeded."
-    },
     "hook:pii-safety-guard": {
       "description": "Block a prompt that carries obvious PII / credentials."
     },

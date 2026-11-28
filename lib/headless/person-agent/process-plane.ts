@@ -231,7 +231,10 @@ export function createPersonProcessPlane(transport: PersonPlaneTransport): Perso
       listFiles: async () => refuseFiles(),
     },
     terminals,
-    hooks: { run: async () => null, pluginHooks: null },
+    // The person contract refuses hooks (above): a member's agent runs in the
+    // Host's sandbox pool, where none of the Host machine's settings files —
+    // managed ones included — reach the partition, so none can apply to it.
+    hooks: { run: async () => null, managedEvents: async () => [], pluginHooks: null },
   }
 
   return {

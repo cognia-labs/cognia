@@ -244,27 +244,16 @@ export async function dispatchSubagent(
   if (cogniaModel && !externalPresetId) {
     throw new Error("A Cognia gateway model binding requires an external subagent preset")
   }
-  if (externalPresetId) {
-    const ext = await runExternalSubagent(externalPresetId, externalAgentConfigId, prompt, def, {
-      ...options,
-      cogniaModel,
-    })
-    return { ...ext, runId }
-  }
 
-  // Effective depth cap for the CHILD's own dispatch context: app cap narrowed
-  // by the def's per-agent override. A child may itself nest only when opted in.
-  const effectiveMaxDepth =
-    typeof def.maxDepth === "number" && typeof options._maxDepth === "number"
-      ? Math.min(def.maxDepth, options._maxDepth)
-      : (def.maxDepth ?? options._maxDepth)
-  const childChain = [...parentChain, thisId]
   // Lifecycle hooks: a cognia-dispatched subagent runs as its OWN top-level
   // session, so the SDK never emits `SubagentStart` / `SubagentStop` for it —
   // only SDK-Task-dispatched agents get those. Without synthesizing them here a
   // user's `SubagentStart` hook fires for some subagents and silently not for
-  // the ones cognia itself dispatches. Observational and best-effort: a broken
-  // hook bridge must never fail a dispatch.
+  // the ones cognia itself dispatches. Both routes, the built-in executor and
+  // an external CLI agent, are bracketed once the dispatch is admitted, and
+  // every way out of the run, a throw included, reports `SubagentStop` (F33).
+  // Observational and best-effort: a broken hook bridge must never fail a
+  // dispatch.
   const hookCtx: AgentHookContext = {
     agentId: thisId,
     agentKind: "subagent",
@@ -279,12 +268,37 @@ export async function dispatchSubagent(
     agent_id: runId,
     ...(def.name ? { agent_name: def.name } : {}),
   }
+  const subagentStopped = (success: boolean) =>
+    void fireAgentHook("SubagentStop", hookCtx, {
+      payload: { ...subagentHookPayload, success },
+    })
+  const stoppedByThrow = (error: unknown): never => {
+    subagentStopped(false)
+    throw error
+  }
   void fireAgentHook("SubagentStart", hookCtx, { payload: subagentHookPayload })
+
+  if (externalPresetId) {
+    const ext = await runExternalSubagent(externalPresetId, externalAgentConfigId, prompt, def, {
+      ...options,
+      cogniaModel,
+    }).catch(stoppedByThrow)
+    subagentStopped(ext.finishReason !== "error")
+    return { ...ext, runId }
+  }
+
+  // Effective depth cap for the CHILD's own dispatch context: app cap narrowed
+  // by the def's per-agent override. A child may itself nest only when opted in.
+  const effectiveMaxDepth =
+    typeof def.maxDepth === "number" && typeof options._maxDepth === "number"
+      ? Math.min(def.maxDepth, options._maxDepth)
+      : (def.maxDepth ?? options._maxDepth)
+  const childChain = [...parentChain, thisId]
 
   // ADR-0090 Phase 6: the unified authority resolves the child's frozen spec
   // (surface "plugin") behind the resolver flag; legacy executeAgent otherwise.
   const { executeAgentTurnFromRenderer } =
-    await import("@/lib/ai/agent/execution/agent-execution-service")
+    await import("@/lib/ai/agent/execution/agent-execution-service").catch(stoppedByThrow)
   const result = await executeAgentTurnFromRenderer(
     prompt,
     {
@@ -364,16 +378,14 @@ export async function dispatchSubagent(
           }
         : {}),
     }
-  )
+  ).catch(stoppedByThrow)
 
   // Only host-managed runs have a journal row that dispatch_agent can resume.
   const outcome = normalizeDispatchBudgetResult({
     ...result,
     ...(options._runId ? { runId } : {}),
   })
-  void fireAgentHook("SubagentStop", hookCtx, {
-    payload: { ...subagentHookPayload, success: outcome.finishReason !== "error" },
-  })
+  subagentStopped(outcome.finishReason !== "error")
 
   // ADR-0090 Phase 7: classify this dispatch's delegation mode at RUNTIME
   // (not just in the editor preview). The parent baseline and the child spec

@@ -26,7 +26,7 @@ import type {
   ExternalAgentTokenUsage,
 } from "@cognia/agent-contracts/external-agent"
 
-import { decodePiPermissionTitle } from "./permission"
+import { decidePiTool, decodePiPermissionTitle, type PiToolPolicy } from "./permission"
 
 // ============================================================================
 // Pi wire types (docs/rpc.md, Pi 0.84.1)
@@ -87,6 +87,12 @@ export interface PiStreamState {
 
 export interface PiEventMapContext {
   sessionId: string
+  /**
+   * The native-tool table this session's extension applies. A confirm for a
+   * tool it marks `check` is a hook-check ask (D24); the table, not anything
+   * the Pi process sent, decides that.
+   */
+  toolPolicy?: PiToolPolicy
   /** Per-process state for delta-only tool arguments; never shared across sessions. */
   streamState?: PiStreamState
   /** Injected so tests get stable timestamps instead of wall-clock drift. */
@@ -328,7 +334,7 @@ export function mapPiEvent(event: PiEvent, ctx: PiEventMapContext): ExternalAgen
       ]
 
     case "extension_ui_request":
-      return mapExtensionUiRequest(event, base)
+      return mapExtensionUiRequest(event, base, ctx.toolPolicy)
 
     default: {
       const message = PROGRESS_EVENTS[event.type]
@@ -406,7 +412,8 @@ function mapAssistantMessageEvent(
 
 function mapExtensionUiRequest(
   event: PiEvent,
-  base: { sessionId: string; timestamp: Date }
+  base: { sessionId: string; timestamp: Date },
+  toolPolicy?: PiToolPolicy
 ): ExternalAgentEvent[] {
   const method = asString(event.method)
   if (!method) return []
@@ -533,6 +540,9 @@ function mapExtensionUiRequest(
             { optionId: "reject", name: "Deny", kind: "reject_once" },
           ],
           metadata: { piPermissionMode: approval.mode },
+          ...(toolPolicy && decidePiTool(toolPolicy, approval.tool) === "check"
+            ? { hookCheck: true }
+            : {}),
         },
       },
     ]

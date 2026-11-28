@@ -5,6 +5,7 @@
  * parser or any process code.
  */
 
+import { hostBridgeHookEffects } from "@cognia/agent-contracts/hook-effects"
 import type {
   AgentCapabilityContribution,
   AgentIntegrationManifest,
@@ -148,6 +149,7 @@ export const CODEX_CAPABILITIES: AgentCapabilityContribution = {
   protocols: {
     "codex-app-server": {
       label: "OpenAI Codex app-server (thread/turn/item JSON-RPC)",
+      hooks: hostBridgeHookEffects({ toolEvents: true, toolGate: "approval-requests" }),
       note: "Rows describe the Cognia core subset revalidated against the codex-cli 0.149.0 generated app-server schema; optional methods remain probed at runtime.",
       capabilities: {
         streaming: {

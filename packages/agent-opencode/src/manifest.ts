@@ -5,6 +5,7 @@
  * launcher or the OpenCode SDKs.
  */
 
+import { hostBridgeHookEffects } from "@cognia/agent-contracts/hook-effects"
 import type {
   AgentCapabilityContribution,
   AgentIntegrationManifest,
@@ -182,6 +183,7 @@ export const OPENCODE_CAPABILITIES: AgentCapabilityContribution = {
   protocols: {
     opencode: {
       label: "OpenCode server protocol (HTTP + SSE)",
+      hooks: hostBridgeHookEffects({ toolEvents: true, toolGate: "approval-requests" }),
       note: "Explicit OpenCode V1 server adapter over host fetch, process and PII ports; independent of V2.",
       capabilities: {
         streaming: {
@@ -391,6 +393,7 @@ export const OPENCODE_CAPABILITIES: AgentCapabilityContribution = {
     },
     "opencode-v2": {
       label: "OpenCode V2 native API",
+      hooks: hostBridgeHookEffects({ toolEvents: true, toolGate: "forceable" }),
       note: "Current stable @opencode/client 2.0.0 /api contract; no V1 or beta fallback. Native SDK operations are exposed separately from the canonical chat surface.",
       capabilities: {
         streaming: {

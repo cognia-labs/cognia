@@ -176,6 +176,10 @@ function resolveRecoveryHints(reasonCode: ExternalAgentBranchReasonCode): string
       // of in-turn approval lifts it, so the advice is to pick something the
       // managed config permits or take it up with whoever set it.
       return ["useAllowedSandboxOrApproval", "contactAdministrator"]
+    case "managed_hook_unenforceable":
+      // The guard is the administrator's and the gap is the agent's: pick an
+      // agent that can hold it, or have the guard narrowed.
+      return ["useAgentThatEnforcesManagedHooks", "askAdministratorAboutManagedHooks"]
     case "execution_failed":
       return ["checkDiagnosticsAndRetry"]
     case "state_isolation_unsupported":

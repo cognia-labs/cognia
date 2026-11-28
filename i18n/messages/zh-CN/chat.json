@@ -1676,12 +1676,16 @@
   },
   "hookNotice": {
     "outcome": {
+      "blockNotDelivered": "拒绝未送达",
       "blocked": "已拦截",
       "context": "已注入上下文",
+      "observed": "仅观察",
       "warning": "警告"
     },
     "section": {
       "context": "注入的上下文",
+      "notDelivered": "无法把拒绝结果送达 Agent，因此已改为停止本轮。",
+      "observed": "该 Agent 的这个事件只会通知 Hook，拦截或上下文没有生效。",
       "reason": "原因"
     },
     "toggle": "展开/折叠 Hook 详情"
@@ -3187,7 +3191,7 @@
     },
     "description": "该项目附带可在你机器上执行命令的配置。仅在你自己编写或确认来源可信时才信任。",
     "dontRun": "不运行",
-    "revokeHint": "可在「设置 → Hooks」中随时撤销该信任。",
+    "revokeHint": "可在「设置 → 工作区信任」中随时撤销该信任。CLI 和此 Host 上的所有智能体都遵循同一份信任。",
     "saving": "保存中…",
     "title": "信任此工作区？",
     "trust": "信任工作区",

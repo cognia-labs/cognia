@@ -10,7 +10,7 @@ function host(kind: string): InstalledExternalAgentHost {
     kind,
     process: {} as InstalledExternalAgentHost["process"],
     terminals: {} as InstalledExternalAgentHost["terminals"],
-    hooks: { run: async () => null, pluginHooks: null },
+    hooks: { run: async () => null, managedEvents: async () => [], pluginHooks: null },
   }
 }
 

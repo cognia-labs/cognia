@@ -821,7 +821,11 @@ describe("startPlan (in-session)", () => {
     const plan = await rt.createPlan(createInput({ config: { requireApproval: false } }))
     for (const step of plan.steps) await rt.setStepStatus(plan.id, step.id, "completed")
 
-    expect(await rt.startPlan(plan.id)).toEqual({ strategy: "in_session", status: "completed" })
+    expect(await rt.startPlan(plan.id)).toEqual({
+      strategy: "in_session",
+      status: "completed",
+      reason: "every plan step completed",
+    })
     expect((await rt.getPlan(plan.id))?.status).toBe("completed")
   })
 

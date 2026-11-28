@@ -87,8 +87,24 @@ export function HookNoticeRow({ data: part }: { data: HookNoticePartData }) {
   const eventLabel = isKnownHookEvent(part.event)
     ? tHooks(`events.${part.event}.label`)
     : part.event
-  const outcomeLabel = t(`outcome.${part.outcome}`)
-  const hasBody = Boolean(part.block) || Boolean(part.additionalContext) || part.warnings.length > 0
+  // A block the host had to deliver to an external agent and could not: the
+  // hook's decision stands, but it did not reach the agent — the turn was
+  // stopped instead. Never read as an ordinary block that took effect.
+  const notDelivered = part.outcome === "blocked" && part.enforcement === "failed"
+  // A block or context on an event the agent only reports to hooks: shown as
+  // observed, never as something that took effect (F07).
+  const observedOnly = part.outcome !== "warning" && part.enforcement === "observed"
+  const outcomeLabel = notDelivered
+    ? t("outcome.blockNotDelivered")
+    : observedOnly
+      ? t("outcome.observed")
+      : t(`outcome.${part.outcome}`)
+  const hasBody =
+    notDelivered ||
+    observedOnly ||
+    Boolean(part.block) ||
+    Boolean(part.additionalContext) ||
+    part.warnings.length > 0
 
   return (
     <ToolRowShell
@@ -97,7 +113,13 @@ export function HookNoticeRow({ data: part }: { data: HookNoticePartData }) {
       open={open}
       onToggle={() => setOpen((v) => !v)}
       ariaLabel={t("toggle")}
-      testId={`hook-notice-${part.outcome}`}
+      testId={
+        notDelivered
+          ? "hook-notice-block-not-delivered"
+          : observedOnly
+            ? "hook-notice-observed"
+            : `hook-notice-${part.outcome}`
+      }
       lead={<span className="shrink-0 text-xs font-medium text-foreground/80">{eventLabel}</span>}
       icon={<OutcomeIcon className={cn("size-3.5 shrink-0", styles.icon)} aria-hidden />}
       target={
@@ -123,6 +145,14 @@ export function HookNoticeRow({ data: part }: { data: HookNoticePartData }) {
     >
       {hasBody ? (
         <div className="mb-1 flex flex-col gap-1 border-l pl-3 pt-1 text-xs text-muted-foreground">
+          {notDelivered ? (
+            <div className="text-destructive" data-testid="hook-notice-not-delivered">
+              {t("section.notDelivered")}
+            </div>
+          ) : null}
+          {observedOnly ? (
+            <div data-testid="hook-notice-observed-note">{t("section.observed")}</div>
+          ) : null}
           {part.block ? (
             <div data-testid="hook-notice-reason">
               <span className="font-medium text-foreground/80">{t("section.reason")}</span>{" "}

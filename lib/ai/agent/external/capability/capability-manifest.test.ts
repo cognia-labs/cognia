@@ -18,9 +18,12 @@ import {
   adapterMethodCapabilityLayer,
   externalCapabilityManifest,
   externalCapabilityManifestVersion,
+  externalHookEffects,
   presetCapabilityLayer,
   protocolCapabilityLayer,
+  runtimeHookEffects,
 } from "./capability-manifest"
+import { managedHookEnforcement } from "@cognia/agent-contracts/hook-effects"
 
 describe("the shipped manifest", () => {
   it("parses and validates", () => {
@@ -253,5 +256,59 @@ describe("official Aider CLI capability truth", () => {
     expect(row["permissions.interrupt-resume"].level).toBe("unsupported")
     expect(row.mcp.level).toBe("unsupported")
     expect(row["output.structured"].level).toBe("unsupported")
+  })
+})
+
+describe("hook effects (ADR-0040, D13)", () => {
+  it("gives every registered protocol a hook row", () => {
+    for (const protocol of BUILTIN_EXECUTABLE_EXTERNAL_AGENT_PROTOCOLS) {
+      expect(externalHookEffects(protocol).owner).toBe("host")
+    }
+  })
+
+  it("records how each protocol's tool calls reach a PreToolUse hook", () => {
+    const gates = Object.fromEntries(
+      BUILTIN_EXECUTABLE_EXTERNAL_AGENT_PROTOCOLS.map((protocol) => [
+        protocol,
+        externalHookEffects(protocol).toolGate,
+      ])
+    )
+    expect(gates).toMatchObject({
+      "codex-app-server": "approval-requests",
+      "codex-siwc-app-server": "approval-requests",
+      "pi-rpc": "forceable",
+      "opencode-v2": "forceable",
+      "openclaude-cli": "forceable",
+      "codebuff-sdk": "approval-requests",
+      "aider-cli": "none",
+      a2a: "none",
+    })
+  })
+
+  it("exempts the Claude Code preset, which enforces managed settings itself (D24)", () => {
+    expect(managedHookEnforcement(externalHookEffects("acp"), ["PreToolUse"]).action).toBe("refuse")
+    expect(
+      managedHookEnforcement(externalHookEffects("acp", "claude-code"), ["PreToolUse"])
+    ).toEqual({
+      action: "run",
+    })
+  })
+
+  it("claims nothing before the run for a protocol with no row", () => {
+    expect(externalHookEffects("plugin:unknown").toolGate).toBe("none")
+    expect(
+      managedHookEnforcement(externalHookEffects("plugin:unknown"), ["PreToolUse"]).action
+    ).toBe("refuse")
+  })
+
+  it("carries the rows of Cognia's own runtimes", () => {
+    expect(runtimeHookEffects("claude-agent-sdk")?.owner).toBe("sdk")
+    expect(runtimeHookEffects("ai-sdk")?.events.PreToolUse?.effects).toEqual([
+      "deny",
+      "ask",
+      "rewrite",
+      "inject",
+    ])
+    expect(runtimeHookEffects("nope")).toBeUndefined()
   })
 })

@@ -2602,15 +2602,11 @@ function exportCommandHooks(args: {
           blocking: true,
         })
       for (const handler of group.hooks) {
-        if (
-          !["command", "http", "prompt", "agent", "mcp_tool"].includes(handler.type) ||
-          handler.policyClass === "managed"
-        ) {
+        if (!["command", "http", "prompt", "agent", "mcp_tool"].includes(handler.type)) {
           args.report.blocking.push({
             capability: "command-hooks",
             path: `commandHooks.${event}`,
-            message:
-              "Cognia-only hook handlers and managed fail-closed policies require the Cognia host",
+            message: "Cognia-only hook handlers require the Cognia host",
             blocking: true,
           })
         }

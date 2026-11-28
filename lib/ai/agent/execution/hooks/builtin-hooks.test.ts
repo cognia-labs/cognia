@@ -8,7 +8,9 @@ import {
   BUILTIN_HOOKS,
   isBuiltinHookEnabled,
   buildBuiltinHookGroups,
+  builtinHookScripts,
   mergeBuiltinUnder,
+  quoteHookArg,
   type BuiltinHookDef,
 } from "./builtin-hooks"
 import type { HooksConfig } from "@/lib/ai/agent/execution/hooks/types"
@@ -28,12 +30,24 @@ describe("BUILTIN_HOOKS catalog", () => {
     }
   })
 
-  it("guards default to OFF; context loaders default ON", () => {
-    const byId = Object.fromEntries(BUILTIN_HOOKS.map((h) => [h.id, h]))
-    expect(byId["auto-context-loader"].defaultEnabled).toBe(true)
-    expect(byId["cost-quota-guard"].defaultEnabled).toBe(false)
-    expect(byId["pii-safety-guard"].defaultEnabled).toBe(false)
-    expect(byId["tool-provenance-guard"].defaultEnabled).toBe(false)
+  it("ships only guards, every one OFF until the user opts in", () => {
+    expect(BUILTIN_HOOKS.map((h) => [h.id, h.defaultEnabled])).toEqual([
+      ["pii-safety-guard", false],
+      ["pii-safety-guard-tool", false],
+      ["tool-provenance-guard", false],
+      ["command-auth-gate", false],
+    ])
+  })
+
+  it("no longer ships the project-text loader or the token-budget guard", () => {
+    // Project text reaches the agent through the instruction files and spend is
+    // capped by the run-tree budget ledger (ADR-0040 2026-11-24 amendment).
+    const ids = BUILTIN_HOOKS.map((h) => h.id)
+    expect(ids).not.toContain("auto-context-loader")
+    expect(ids).not.toContain("auto-context-loader-prompt")
+    expect(ids).not.toContain("cost-quota-guard")
+    expect(existsSync(path.join(SCRIPTS_DIR, "auto-context-loader.mjs"))).toBe(false)
+    expect(existsSync(path.join(SCRIPTS_DIR, "cost-quota-guard.mjs"))).toBe(false)
   })
 })
 
@@ -56,36 +70,93 @@ describe("isBuiltinHookEnabled", () => {
 })
 
 describe("buildBuiltinHookGroups", () => {
-  it("emits node command groups for enabled hooks only", () => {
+  const launcher = ["/usr/local/bin/node"]
+
+  it("emits nothing when the merge enabled none", () => {
+    expect(buildBuiltinHookGroups({ baseDir: "/b", enabled: [], launcher })).toEqual({})
+  })
+
+  it("emits launcher command groups for enabled hooks only", () => {
     const cfg = buildBuiltinHookGroups({
       baseDir: "/base",
-      overrides: { "cost-quota-guard": true },
+      enabled: ["pii-safety-guard"],
+      launcher,
+      platform: "darwin",
     })
-    // default-on context loaders + opted-in cost guard
-    expect(cfg.SessionStart).toHaveLength(1)
-    expect(cfg.UserPromptSubmit?.length).toBe(2) // auto-context-loader-prompt + cost-quota-guard
-    const cmd = cfg.SessionStart![0].hooks[0]
-    expect(cmd.type).toBe("command")
-    if (cmd.type === "command") {
-      expect(cmd.command).toContain("auto-context-loader.mjs")
-      expect(cmd.command.startsWith("node ")).toBe(true)
-    }
+    expect(Object.keys(cfg)).toEqual(["UserPromptSubmit"])
+    expect(cfg.UserPromptSubmit).toEqual([
+      {
+        // The source makes an enabled guard fail closed (`policyForEntry`).
+        source: "builtin",
+        origin: "builtin:pii-safety-guard",
+        hooks: [{ type: "command", command: "'/usr/local/bin/node' '/base/pii-safety-guard.mjs'" }],
+      },
+    ])
   })
 
-  it("omits a hook disabled via override", () => {
+  it("never relies on a node looked up on PATH", () => {
     const cfg = buildBuiltinHookGroups({
       baseDir: "/b",
-      overrides: { "auto-context-loader": false },
+      enabled: ["pii-safety-guard"],
+      launcher,
+      platform: "linux",
     })
-    expect(cfg.SessionStart).toBeUndefined()
+    const command = (cfg.UserPromptSubmit![0].hooks[0] as { command: string }).command
+    expect(command.startsWith("'/usr/local/bin/node' ")).toBe(true)
   })
 
-  it("carries the matcher for tool-scoped hooks", () => {
+  it("quotes every launcher word, including a binary's own flag", () => {
+    const cfg = buildBuiltinHookGroups({
+      baseDir: "/Applications/Cognia App/hooks/builtin",
+      enabled: ["pii-safety-guard"],
+      launcher: ["/Applications/Cognia App/cognia-agent", "--cognia-builtin-hook"],
+      platform: "darwin",
+    })
+    expect((cfg.UserPromptSubmit![0].hooks[0] as { command: string }).command).toBe(
+      "'/Applications/Cognia App/cognia-agent' '--cognia-builtin-hook' " +
+        "'/Applications/Cognia App/hooks/builtin/pii-safety-guard.mjs'"
+    )
+  })
+
+  it("ignores an id the registry no longer ships", () => {
     const cfg = buildBuiltinHookGroups({
       baseDir: "/b",
-      overrides: { "pii-safety-guard-tool": true },
+      enabled: ["auto-context-loader", "cost-quota-guard"],
+      launcher,
     })
-    expect(cfg.PreToolUse?.[0]).toBeDefined()
+    expect(cfg).toEqual({})
+  })
+
+  it("selects the shell guard by tool kind, not by one agent's tool names (D18)", () => {
+    const cfg = buildBuiltinHookGroups({
+      baseDir: "/b",
+      enabled: ["command-auth-gate"],
+      launcher,
+    })
+    expect(cfg.PreToolUse?.[0]?.matcher).toBeUndefined()
+    expect(cfg.PreToolUse?.[0]?.toolKinds).toBe("execute")
+  })
+})
+
+describe("quoteHookArg", () => {
+  it("keeps POSIX shell syntax literal", () => {
+    expect(quoteHookArg("$HOME/$(touch nope)/`id`/it's", "linux")).toBe(
+      "'$HOME/$(touch nope)/`id`/it'\"'\"'s'"
+    )
+  })
+
+  it("doubles quotes and percent signs for cmd.exe", () => {
+    expect(quoteHookArg('C:\\Program Files\\%APPDATA%\\a"b', "win32")).toBe(
+      '"C:\\Program Files\\%%APPDATA%%\\a""b"'
+    )
+  })
+})
+
+describe("builtinHookScripts", () => {
+  it("lists each script once, in registry order", () => {
+    const scripts = builtinHookScripts()
+    expect(new Set(scripts).size).toBe(scripts.length)
+    expect(scripts).toEqual([...new Set(BUILTIN_HOOKS.map((def) => def.script))])
   })
 })
 
@@ -116,10 +187,14 @@ describe("mergeBuiltinUnder", () => {
 
 // ── End-to-end smoke: spawn each bundled script with a payload on stdin ──
 
-function runScript(script: string, payload: object, env: Record<string, string | undefined> = {}) {
+function runScript(
+  script: string,
+  payload: object | string,
+  env: Record<string, string | undefined> = {}
+) {
   try {
     const stdout = execFileSync(process.execPath, [path.join(SCRIPTS_DIR, script)], {
-      input: JSON.stringify(payload),
+      input: typeof payload === "string" ? payload : JSON.stringify(payload),
       encoding: "utf8",
       env: { ...process.env, ...env },
     })
@@ -129,58 +204,6 @@ function runScript(script: string, payload: object, env: Record<string, string |
     return { code: err.status ?? 1, stdout: err.stdout ?? "", stderr: err.stderr ?? "" }
   }
 }
-
-describe("auto-context-loader.mjs", () => {
-  let dir: string
-  beforeEach(() => {
-    dir = mkdtempSync(path.join(os.tmpdir(), "ctx-"))
-  })
-  afterEach(() => rmSync(dir, { recursive: true, force: true }))
-
-  it("emits additionalContext when .cognia/agent-context.md exists", () => {
-    mkdirSync(path.join(dir, ".cognia"))
-    writeFileSync(path.join(dir, ".cognia", "agent-context.md"), "Ship fast.")
-    const res = runScript("auto-context-loader.mjs", {
-      hook_event_name: "SessionStart",
-      cwd: dir,
-    })
-    expect(res.code).toBe(0)
-    expect(res.stdout).toContain("Ship fast.")
-    expect(res.stdout).toContain("additionalContext")
-  })
-
-  it("exits 0 with no output when the context file is absent", () => {
-    const res = runScript("auto-context-loader.mjs", { hook_event_name: "SessionStart", cwd: dir })
-    expect(res.code).toBe(0)
-    expect(res.stdout.trim()).toBe("")
-  })
-})
-
-describe("cost-quota-guard.mjs", () => {
-  it("soft-allows (exit 0) when no budget is configured", () => {
-    const res = runScript("cost-quota-guard.mjs", { tokensUsed: 999999, cwd: os.tmpdir() })
-    expect(res.code).toBe(0)
-  })
-
-  it("blocks (exit 2) when tokensUsed exceeds COGNIA_TOKEN_BUDGET", () => {
-    const res = runScript(
-      "cost-quota-guard.mjs",
-      { tokensUsed: 5000, cwd: os.tmpdir() },
-      { COGNIA_TOKEN_BUDGET: "1000" }
-    )
-    expect(res.code).toBe(2)
-    expect(res.stderr).toContain("budget")
-  })
-
-  it("allows (exit 0) when under budget", () => {
-    const res = runScript(
-      "cost-quota-guard.mjs",
-      { tokensUsed: 10, cwd: os.tmpdir() },
-      { COGNIA_TOKEN_BUDGET: "1000" }
-    )
-    expect(res.code).toBe(0)
-  })
-})
 
 describe("pii-safety-guard.mjs", () => {
   it("blocks a prompt containing an AWS key", () => {
@@ -304,8 +327,42 @@ describe("command-auth-gate.mjs", () => {
     writeFileSync(path.join(dir, ".cognia", "command-auth.json"), JSON.stringify({ rules }))
   }
 
-  it("soft-allows (exit 0) with no rules configured", () => {
+  it("allows (exit 0) with no rules configured", () => {
     const res = runScript("command-auth-gate.mjs", bashPayload("anything", dir))
+    expect(res.code).toBe(0)
+  })
+
+  // F29/D18: every agent's shell is an `execute` call, whatever its name and
+  // whether the command is a string or an argv.
+  it.each([
+    ["shell", { command: "deploy --prod", cwd: "/x" }],
+    ["bash", { command: "deploy --prod", description: "ship" }],
+    ["local_shell", { command: ["deploy", "--prod"] }],
+    ["run_in_terminal", { cmd: "deploy --prod" }],
+  ])("checks an execute call named %s", (toolName, toolInput) => {
+    writeRules([{ match: "^deploy\\b", ensure: "false", message: "re-auth first" }])
+    const res = runScript("command-auth-gate.mjs", {
+      hook_event_name: "PreToolUse",
+      tool_name: toolName,
+      tool_kind: "execute",
+      tool_input: toolInput,
+      cwd: dir,
+      cwd_trusted: true,
+    })
+    expect(res.code).toBe(2)
+    expect(res.stderr).toContain("re-auth first")
+  })
+
+  it("leaves a call of another kind alone, whatever its input", () => {
+    writeRules([{ match: ".", ensure: "false", message: "never" }])
+    const res = runScript("command-auth-gate.mjs", {
+      hook_event_name: "PreToolUse",
+      tool_name: "edit",
+      tool_kind: "edit",
+      tool_input: { command: "deploy" },
+      cwd: dir,
+      cwd_trusted: true,
+    })
     expect(res.code).toBe(0)
   })
 
@@ -360,12 +417,99 @@ describe("command-auth-gate.mjs", () => {
     expect(res.stderr).toContain("env rule says no")
   })
 
-  it("soft-allows when the ensure command itself cannot spawn", () => {
-    writeRules([{ match: ".", ensure: "true", ensureTimeoutMs: 1 }])
-    // ensureTimeoutMs=1 makes the spawn throw on some platforms; either way the
-    // guard must not lock the user out of their agent.
+  // Fail-closed (ADR-0040 2026-11-24 amendment, D06): a check that cannot
+  // finish blocks, and each way of not finishing reads differently.
+  it("blocks when the credential check times out, saying so", () => {
+    writeRules([{ id: "slow", match: ".", ensure: "sleep 5", ensureTimeoutMs: 200 }])
+    const res = runScript("command-auth-gate.mjs", bashPayload("deploy", dir))
+    expect(res.code).toBe(2)
+    expect(res.stderr).toContain('rule "slow"')
+    expect(res.stderr).toContain("did not finish within 200 ms")
+  })
+
+  it("blocks when the credential check is killed by a signal", () => {
+    writeRules([{ id: "killed", match: ".", ensure: "kill -9 $$" }])
+    const res = runScript("command-auth-gate.mjs", bashPayload("deploy", dir))
+    expect(res.code).toBe(2)
+    expect(res.stderr).toContain("was killed before it finished")
+    expect(res.stderr).toContain("SIGKILL")
+  })
+
+  it("blocks when the credential check cannot be started", () => {
+    writeRules([{ id: "no-shell", match: ".", ensure: "true" }])
+    const res = runScript("command-auth-gate.mjs", bashPayload("deploy", dir), {
+      PATH: path.join(dir, "no-such-bin"),
+    })
+    expect(res.code).toBe(2)
+    expect(res.stderr).toContain("could not be started")
+  })
+
+  it("keeps a failed check's own message distinct from a check that could not run", () => {
+    writeRules([{ id: "plain", match: ".", ensure: "false", message: "log in again" }])
+    const res = runScript("command-auth-gate.mjs", bashPayload("deploy", dir))
+    expect(res.code).toBe(2)
+    expect(res.stderr).toContain("log in again")
+    expect(res.stderr).not.toContain("did not finish")
+    expect(res.stderr).not.toContain("could not be started")
+  })
+
+  it.each([
+    [{ match: "(", ensure: "true" }, "not a valid regular expression"],
+    [{ match: "deploy" }, '"ensure" must be a non-empty string'],
+    [{ ensure: "true" }, '"match" must be a non-empty string'],
+    ["not-a-rule", "not an object"],
+  ])("blocks every shell command while a rule is invalid (%j)", (rule, why) => {
+    writeRules([{ match: "never-matches-anything", ensure: "true" }, rule as object])
     const res = runScript("command-auth-gate.mjs", bashPayload("ls", dir))
-    expect([0, 2]).toContain(res.code)
+    expect(res.code).toBe(2)
+    expect(res.stderr).toContain("command-auth.json rules[1] is invalid")
+    expect(res.stderr).toContain(why)
+  })
+
+  it("blocks while the trusted rules file is not valid JSON", () => {
+    writeFileSync(path.join(dir, ".cognia", "command-auth.json"), "{ not json")
+    const res = runScript("command-auth-gate.mjs", bashPayload("ls", dir))
+    expect(res.code).toBe(2)
+    expect(res.stderr).toContain("cannot read its rules from")
+    expect(res.stderr).toContain("command-auth.json")
+  })
+
+  it("blocks while the trusted rules file has no rules array", () => {
+    writeFileSync(path.join(dir, ".cognia", "command-auth.json"), JSON.stringify({ rule: [] }))
+    const res = runScript("command-auth-gate.mjs", bashPayload("ls", dir))
+    expect(res.code).toBe(2)
+    expect(res.stderr).toContain('expected an object with a "rules" array')
+  })
+
+  it("blocks while COGNIA_COMMAND_AUTH_RULES is malformed", () => {
+    const res = runScript("command-auth-gate.mjs", bashPayload("ls", dir), {
+      COGNIA_COMMAND_AUTH_RULES: "not json",
+    })
+    expect(res.code).toBe(2)
+    expect(res.stderr).toContain("cannot read its rules from COGNIA_COMMAND_AUTH_RULES")
+  })
+
+  it("treats an absent rules file and an empty env value as no rules", () => {
+    const res = runScript("command-auth-gate.mjs", bashPayload("ls", dir), {
+      COGNIA_COMMAND_AUTH_RULES: "",
+    })
+    expect(res.code).toBe(0)
+  })
+
+  it("blocks when the hook payload cannot be read", () => {
+    const res = runScript("command-auth-gate.mjs", "{ truncated")
+    expect(res.code).toBe(2)
+    expect(res.stderr).toContain("could not read the hook payload")
+  })
+
+  it("leaves an untrusted repo's broken rules file inert", () => {
+    writeFileSync(path.join(dir, ".cognia", "command-auth.json"), "{ not json")
+    const payload = bashPayload("ls", dir) as Record<string, unknown>
+    delete payload.cwd_trusted
+    const res = runScript("command-auth-gate.mjs", payload, {
+      COGNIA_HOME: mkdtempSync(path.join(os.tmpdir(), "cag-home-")),
+    })
+    expect(res.code).toBe(0)
   })
 
   it("ignores non-shell tools entirely", () => {
@@ -450,6 +594,7 @@ describe("TS ↔ Rust lockstep", () => {
         id: string
         event: string
         matcher: string | null
+        toolKinds: string | null
         script: string
         defaultEnabled: boolean
       }[]
@@ -460,6 +605,7 @@ describe("TS ↔ Rust lockstep", () => {
         id: h.id,
         event: h.event,
         matcher: h.matcher ?? null,
+        toolKinds: h.toolKinds ?? null,
         script: h.script,
         defaultEnabled: h.defaultEnabled,
       }))

@@ -1,4 +1,5 @@
 import type { HookEvent, HookHandler } from "@/lib/ai/agent/execution/hooks/types"
+import { runtimeHookVersion } from "@/lib/ai/agent/external/capability/capability-manifest"
 import { HOOK_EVENTS } from "./event-catalog"
 
 export type HookRuntimeId = "claude-agent-sdk" | "rust-host" | "cli"
@@ -33,8 +34,9 @@ const commandAndHttpHandlers: Record<HookHandlerType, "supported" | "unsupported
 export const HOOK_RUNTIME_CAPABILITIES: Readonly<Record<HookRuntimeId, HookRuntimeDescriptor>> = {
   "claude-agent-sdk": {
     id: "claude-agent-sdk",
-    // The pinned SDK (`sidecar/package.json`) whose hook surface `events` is.
-    version: "0.3.269",
+    // The pinned SDK (`sidecar/package.json`), recorded in the capability
+    // table by its generator so it never goes stale (F08).
+    version: runtimeHookVersion("claude-agent-sdk") ?? "unknown",
     events: HOOK_EVENTS,
     // The model-backed handlers ARE implemented on this rail:
     // `sidecar/dispatch/hook-native-executor.mjs` runs them as nested `query()`
@@ -72,18 +74,17 @@ export const HOOK_RUNTIME_CAPABILITIES: Readonly<Record<HookRuntimeId, HookRunti
     id: "cli",
     version: "1",
     events: HOOK_EVENTS,
-    // This describes the CLI's OWN fallback runner (`cli/src/hooks/run-hooks.ts`),
-    // which spawns commands and nothing else — `webhook`/`http` and every
-    // unknown handler type are explicitly inert there. It is no longer the
-    // CLI's primary path: the CLI now injects its merged config into
+    // This describes the CLI's OWN fallback runner (`cli/src/hooks/run-hooks.ts`):
+    // the shared kernel (`@cognia/hooks-kernel`) the sidecar runs, with the
+    // command and HTTP handlers and the kernel's outbound PII gate. It is not
+    // the CLI's primary path: the CLI injects its merged config into
     // `sendOptions.hooks` (`cli/src/hooks/resolve-hooks-config.ts`) so a CLI
-    // turn actually executes on the `claude-agent-sdk` rail above, with that
-    // rail's full capabilities. The fallback still serves the case where
-    // nothing is configured to inject.
-    handlers: { ...commandAndHttpHandlers, http: "unsupported", webhook: "unsupported" },
+    // turn executes on the `claude-agent-sdk` rail above, with that rail's
+    // full capabilities. The fallback serves the events the sidecar cannot see.
+    handlers: commandAndHttpHandlers,
     ownership: "host-native",
-    timeoutSeconds: { default: 60, maximum: 60 },
-    piiGate: "not-applicable",
+    timeoutSeconds: { default: 5, maximum: 30 },
+    piiGate: "required",
   },
 }
 

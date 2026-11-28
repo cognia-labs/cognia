@@ -3322,9 +3322,12 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
       toolCallId: itemId,
       title: kind === "command" ? command || "Run command" : "Apply file changes",
       kind: kind === "command" ? "execute" : "file_write",
+      // The native tool, as Codex's own items name it (`shell`, `edit`), not
+      // the command text, which a `tool_name` matcher would then test (F29).
+      // The command stays in `title` and `rawInput`.
       toolInfo: {
         id: itemId,
-        name: kind === "command" ? command || "shell" : "edit",
+        name: kind === "command" ? "shell" : "edit",
         category: kind === "command" ? "execute" : "edit",
       },
       rawInput: kind === "command" ? { command, cwd: readString(params.cwd) } : {},

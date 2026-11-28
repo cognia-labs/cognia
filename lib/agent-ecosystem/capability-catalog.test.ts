@@ -1,15 +1,30 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import type { AgentCapabilityContribution } from "@cognia/agent-contracts/ecosystem"
+import { hostBridgeHookEffects } from "@cognia/agent-contracts/hook-effects"
 import MANIFEST from "@/protocol/agent-capabilities.json"
+import { HOOK_ENTRY_POINTS } from "@/lib/ai/agent/execution/hooks/entry-point-effects"
 import {
   INTEGRATION_CAPABILITIES,
   mergeIntegrationCapabilityRows,
   type CapabilityManifestFile,
 } from "./capability-catalog"
+import {
+  BUILTIN_TOOL_PREFIX,
+  DECLARED_TOOL_KIND_ALIASES,
+  NATIVE_TOOL_KINDS,
+} from "@cognia/hooks-kernel"
 
 const manifest = MANIFEST as unknown as CapabilityManifestFile
 
 const cell = { level: "native", evidence: "adapter-code" } as const
-const row = (label: string) => ({ label, note: "n", capabilities: { streaming: cell } })
+const hooks = hostBridgeHookEffects({ toolEvents: true, toolGate: "approval-requests" })
+const row = (label: string) => ({
+  label,
+  note: "n",
+  capabilities: { streaming: cell },
+  hooks,
+})
 
 const base: CapabilityManifestFile = {
   version: 1,
@@ -44,7 +59,52 @@ describe("mergeIntegrationCapabilityRows", () => {
     expect(base.protocols.a.capabilities).toEqual({ streaming: cell })
   })
   it("leaves the committed manifest unchanged: every package row matches its manifest", () => {
-    expect(mergeIntegrationCapabilityRows(manifest, INTEGRATION_CAPABILITIES)).toEqual(manifest)
+    expect(
+      mergeIntegrationCapabilityRows(manifest, INTEGRATION_CAPABILITIES, {
+        hookEntryPoints: HOOK_ENTRY_POINTS,
+      })
+    ).toEqual(manifest)
+  })
+
+  it("writes the runtimes' hook rows and refuses a protocol row without one", () => {
+    const merged = mergeIntegrationCapabilityRows(base, [], {
+      hookEntryPoints: { "ai-sdk": { owner: "host", toolGate: "every-call", events: {} } },
+    })
+    expect(merged.hookEntryPoints).toEqual({
+      "ai-sdk": { owner: "host", toolGate: "every-call", events: {} },
+    })
+    const { hooks: _hooks, ...bare } = row("bare")
+    expect(() =>
+      mergeIntegrationCapabilityRows(base, [
+        { protocols: { bare } as unknown as AgentCapabilityContribution["protocols"] },
+      ])
+    ).toThrow(/protocol bare declares no hook row/)
+  })
+
+  it("records how each runtime's tool names map to a tool kind (D18)", () => {
+    const facts = {
+      builtinToolPrefix: BUILTIN_TOOL_PREFIX,
+      aliases: DECLARED_TOOL_KIND_ALIASES,
+      tools: NATIVE_TOOL_KINDS,
+    }
+    expect(
+      mergeIntegrationCapabilityRows(base, [], { hookToolKinds: facts }).hookToolKinds
+    ).toEqual(facts)
+    // The checked-in manifest is the generator's output.
+    expect(manifest.hookToolKinds).toEqual(JSON.parse(JSON.stringify(facts)))
+  })
+
+  it("names the SDK version the built-in agent pins (F08)", () => {
+    const sidecar = JSON.parse(
+      readFileSync(join(__dirname, "..", "..", "sidecar", "package.json"), "utf8")
+    ) as { dependencies: Record<string, string> }
+    expect(manifest.hookRuntimeVersions).toEqual({
+      "claude-agent-sdk": sidecar.dependencies["@anthropic-ai/claude-agent-sdk"],
+    })
+    expect(
+      mergeIntegrationCapabilityRows(base, [], { hookRuntimeVersions: { x: "1" } })
+        .hookRuntimeVersions
+    ).toEqual({ x: "1" })
   })
 
   it("contributes every protocol row the manifest carries", () => {

@@ -707,7 +707,7 @@ describe("installed external-agent host (ADR-0217)", () => {
       kind: "test",
       process: processPlane as unknown as InstalledExternalAgentHost["process"],
       terminals,
-      hooks: { run: async () => null, pluginHooks: null },
+      hooks: { run: async () => null, managedEvents: async () => [], pluginHooks: null },
     } satisfies InstalledExternalAgentHost
     return { host, processPlane, terminals }
   }

@@ -11,8 +11,8 @@ jest.mock("@/lib/codeserver/client", () => ({
     respondToBroker: jest.fn(async () => undefined),
   },
 }))
-jest.mock("@/lib/db/trusted-workspaces", () => ({
-  isWorkspaceTrusted: jest.fn(async () => true),
+jest.mock("@/lib/workspace/host-trust", () => ({
+  isHostTrusted: jest.fn(async () => true),
 }))
 jest.mock("@/lib/plugin/core/manager", () => ({
   getPluginManager: jest.fn(() => ({
@@ -67,7 +67,7 @@ jest.mock("./protocol-runtime", () => ({
 }))
 
 import { CODESERVER_EVENTS, codeServerClient } from "@/lib/codeserver/client"
-import { isWorkspaceTrusted } from "@/lib/db/trusted-workspaces"
+import { isHostTrusted } from "@/lib/workspace/host-trust"
 import { dispatchSubagentAsChildRun } from "@/lib/plugin/agent-sdk/dispatch"
 import { getPluginManager } from "@/lib/plugin/core/manager"
 import { invokePluginApi } from "@/lib/plugin/core/transport"
@@ -203,7 +203,7 @@ describe("managed IDE broker default dependencies", () => {
     await dependencies.secretKeys("acme.tools", scope)
     expect(invokePluginApi).toHaveBeenCalledTimes(8)
     expect(dependencies.now()).toEqual(expect.any(Number))
-    expect(isWorkspaceTrusted).toHaveBeenCalledWith("/work/project")
+    expect(isHostTrusted).toHaveBeenCalledWith("/work/project")
     expect(codeServerClient.createBrokerContent).toHaveBeenCalledWith(
       "/work/project",
       2,

@@ -23,8 +23,8 @@ import {
   listHookContributors,
 } from "@/lib/plugin/registries/hook-registry"
 import {
-  BLOCKING_HOOK_EVENTS,
   HOOK_INTERCEPT_PERMISSION,
+  requiresHookInterceptPermission,
 } from "@/lib/plugin/messaging/agent-hook-ipc"
 import type { PluginHooksAPI } from "@cognia/plugin-contract/lib/plugin/api/hooks-api"
 export type {
@@ -63,7 +63,7 @@ export function createHooksAPI(pluginId: string): PluginHooksAPI {
     },
 
     requiresInterceptPermission(event) {
-      return BLOCKING_HOOK_EVENTS.includes(String(event))
+      return requiresHookInterceptPermission(String(event))
     },
 
     interceptPermission: HOOK_INTERCEPT_PERMISSION,

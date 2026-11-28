@@ -49,6 +49,18 @@ it("persists plan mode on the bound session before resuming without a user bubbl
   expect(useChatStore.getState().permissionMode).toBeNull()
 })
 
+it("sends a plan's first step with the step it runs", async () => {
+  const { result } = renderHook(() => useChatPaneRuntime("plan-session"))
+  const planStep = { planId: "p1", stepId: "s0", generationId: "g1" }
+  await act(async () => result.current.resumePlan("Step 1 of 2", "default", planStep))
+  expect(send).toHaveBeenCalledWith("Step 1 of 2", undefined, {
+    sessionId: "plan-session",
+    skipUserAppend: true,
+    throwOnError: true,
+    planStep,
+  })
+})
+
 it("does not send a continuation when persisting the approved mode fails", async () => {
   updateSession.mockRejectedValueOnce(new Error("host unavailable"))
   const { result } = renderHook(() => useChatPaneRuntime("plan-session"))

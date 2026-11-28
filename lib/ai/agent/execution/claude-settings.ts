@@ -1,11 +1,13 @@
-// Tauri-side wrappers around the Rust `read_claude_*_settings` commands.
-// Returns `null` when the file is missing rather than throwing — most callers
-// want to merge present scopes and fall through silently when none exist.
+// Tauri-side wrappers around the Rust `read_claude_*_settings` commands and the
+// one field-level writer, `patch_claude_settings`. Reads return `null` when the
+// file is missing rather than throwing — most callers want to merge present
+// scopes and fall through silently when none exist.
 
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
 import { invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { defaultLifecycleFirer } from "@/lib/ai/agent/execution/hooks/lifecycle-firer"
+import type { HookDiagnostic } from "@cognia/hooks-kernel"
 
 /**
  * Fire the `ConfigChange` lifecycle hook after a settings write (ADR-0040
@@ -47,11 +49,14 @@ export interface EffectiveSettings {
   project: ClaudeSettings | null
   local: ClaudeSettings | null
   /**
-   * Shallow per-key merge: local > project > user. Hooks / permissions /
-   * mcpServers are NOT deep-merged — consumers do that with their own
-   * semantics (e.g. concat hooks).
+   * Shallow per-key merge: local > project > user. Permissions / mcpServers
+   * are NOT deep-merged — consumers do that with their own semantics. The
+   * hooks that run are combined by the Host (every scope added per event,
+   * each group tagged with its source), not by this read.
    */
   merged: ClaudeSettings
+  /** Why a scope or hook entry was skipped while the Host combined the hooks. */
+  hookDiagnostics: HookDiagnostic[]
 }
 
 export async function readClaudeUserSettings(): Promise<ClaudeSettings | null> {
@@ -72,62 +77,108 @@ export async function readClaudeEffectiveSettings(cwd?: string | null): Promise<
   })
 }
 
+/** Which of the three Claude Code settings files. */
+export type ClaudeSettingsScope = "user" | "project" | "local"
+
 /**
- * Result returned by every `write_claude_*_settings` command. `backupPath`
- * is set when the writer rotated a previous version aside (e.g.,
- * `~/.claude/settings.json.bak.<unix>`), `null` on first write.
+ * One field a settings patch may change. Mirrors
+ * `cognia_hooks::settings_patch::SettingsField`.
  */
-export interface ClaudeSettingsWriteResult {
+export type ClaudeSettingsField =
+  { kind: "hookEvent"; event: string } | { kind: "builtinHookOverride"; id: string }
+
+/** One field change: what this caller saw, and what it wants. */
+export interface ClaudeSettingsFieldPatch {
+  field: ClaudeSettingsField
+  /** The field exactly as this caller last read it; `null` when it was not set. */
+  expected: unknown
+  /** The new value; `null` (or an empty list of hook groups) removes the field. */
+  value: unknown
+}
+
+/** What a successful patch wrote. */
+export interface ClaudeSettingsPatchResult {
   path: string
+  /** The previous version set aside (`settings.json.bak.<ts>`), when one existed. */
   backupPath?: string | null
+  /** The file as written: the baseline for this caller's next patch. */
+  settings: ClaudeSettings
+}
+
+/** Prefix of the error a field changed since it was read returns. */
+export const CLAUDE_SETTINGS_CONFLICT_TAG = "settings_conflict"
+/** Prefix of the error returned while another Cognia process is writing the file. */
+export const CLAUDE_SETTINGS_BUSY_TAG = "settings_busy"
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** Whether a patch was refused because the file changed since it was read. */
+export function isClaudeSettingsConflict(error: unknown): boolean {
+  return errorText(error).startsWith(CLAUDE_SETTINGS_CONFLICT_TAG)
+}
+
+/** Whether a patch gave up because another Cognia process held the file. */
+export function isClaudeSettingsBusy(error: unknown): boolean {
+  return errorText(error).startsWith(CLAUDE_SETTINGS_BUSY_TAG)
 }
 
 /**
- * Atomically write the full `ClaudeSettings` payload to `~/.claude/settings.json`.
- * Refuses if `~/.claude/` is missing (we don't want to silently materialize a
- * settings file for users who haven't installed Claude Code).
- *
- * The payload is serialized verbatim — recognized fields go to their named
- * keys and the `extra` map is flattened into the top level. Callers who want
- * to perform a partial update should `read → patch → write` rather than
- * sending only the changed fields.
+ * Change only the named fields of one settings file (ADR-0040, 2026-11-24
+ * amendment, D15). The Host re-reads the file under a process lock and a file
+ * lock: every other field stays as it is on disk, and a field whose value is
+ * no longer `expected` refuses the whole patch (`isClaudeSettingsConflict`),
+ * so a stale view can never overwrite someone else's change. The user scope
+ * refuses to create `~/.claude/`; the project and local scopes need `cwd`.
  */
-export async function writeClaudeUserSettings(
-  payload: ClaudeSettings
-): Promise<ClaudeSettingsWriteResult> {
-  const result = await invoke<ClaudeSettingsWriteResult>("write_claude_user_settings", { payload })
-  fireConfigChange("user")
+export async function patchClaudeSettings(request: {
+  scope: ClaudeSettingsScope
+  cwd?: string | null
+  patches: ClaudeSettingsFieldPatch[]
+}): Promise<ClaudeSettingsPatchResult> {
+  const cwd = request.cwd ?? null
+  const result = await invoke<ClaudeSettingsPatchResult>("patch_claude_settings", {
+    scope: request.scope,
+    cwd,
+    patches: request.patches,
+  })
+  fireConfigChange(request.scope, cwd ?? undefined)
   return result
 }
 
-/** Atomically write `<cwd>/.claude/settings.json`. Creates `.claude/` if missing. */
-export async function writeClaudeProjectSettings(
-  cwd: string,
-  payload: ClaudeSettings
-): Promise<ClaudeSettingsWriteResult> {
-  const result = await invoke<ClaudeSettingsWriteResult>("write_claude_project_settings", {
-    cwd,
-    payload,
-  })
-  fireConfigChange("project", cwd)
-  return result
-}
-
-/** Atomically write `<cwd>/.claude/settings.local.json`. Creates `.claude/` if missing. */
-export async function writeClaudeLocalSettings(
-  cwd: string,
-  payload: ClaudeSettings
-): Promise<ClaudeSettingsWriteResult> {
-  const result = await invoke<ClaudeSettingsWriteResult>("write_claude_local_settings", {
-    cwd,
-    payload,
-  })
-  fireConfigChange("local", cwd)
-  return result
+function hasGroups(value: unknown): boolean {
+  return value !== undefined && value !== null && !(Array.isArray(value) && value.length === 0)
 }
 
 /**
- * Subscribe to settings-file changes emitted by the Rust writer commands.
+ * The patches that turn the `current` hooks block into `next`: one per event
+ * whose groups differ, each expecting the value exactly as read. An event with
+ * no groups and an absent event count as the same, so clearing an event that
+ * was never set writes nothing.
+ */
+export function hookEventPatches(
+  current: Record<string, unknown> | null | undefined,
+  next: Record<string, unknown> | null | undefined
+): ClaudeSettingsFieldPatch[] {
+  const events = new Set([...Object.keys(current ?? {}), ...Object.keys(next ?? {})])
+  const patches: ClaudeSettingsFieldPatch[] = []
+  for (const event of [...events].sort()) {
+    const before = current?.[event]
+    const after = next?.[event]
+    if (!hasGroups(before) && !hasGroups(after)) continue
+    if (JSON.stringify(before) === JSON.stringify(after)) continue
+    patches.push({
+      field: { kind: "hookEvent", event },
+      expected: before ?? null,
+      value: hasGroups(after) ? after : null,
+    })
+  }
+  return patches
+}
+
+/**
+ * Subscribe to settings-file changes emitted by the Rust patch command.
  * Useful for in-process caches (e.g., Hooks Editor's pending-state guard) to
  * invalidate after a successful write.
  *

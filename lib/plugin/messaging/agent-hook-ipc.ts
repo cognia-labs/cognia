@@ -12,9 +12,10 @@ import { toolCallExecutionRunId } from "@/lib/execution/acting-authority"
  *
  * Writing the handler into `settings.json` is the USER's authorization. The
  * plugin's declared `hooks:chat-intercept` capability is the PLUGIN's. Both must
- * pass, and only for a hook bound to an event that can actually block a turn —
- * an observational hook needs no extra permission beyond the plugin already
- * being installed and enabled.
+ * pass for a hook bound to an event whose result can change the run — deny or
+ * ask about it, rewrite an input or output, or add context the model reads
+ * (ADR-0040, Q3). An observational hook needs no extra permission beyond the
+ * plugin already being installed and enabled.
  *
  * ## Failure policy
  *
@@ -33,16 +34,37 @@ import { transformModelStreamPart } from "@/lib/plugin/interceptors/consumers"
 import { dispatchGuard } from "@/lib/plugin/interceptors/dispatch"
 import { HOST_BACKGROUND, withPluginContentDispatch } from "@/lib/plugin/core/invocation-identity"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
+import { HOOK_ENTRY_POINTS } from "@/lib/ai/agent/execution/hooks/entry-point-effects"
 
 const log = createLogger("claude.plugin-hook-ipc")
 
 /**
- * Hook events where a plugin handler's decision can actually deny the turn.
- * Bound to one of these, the handler additionally requires the plugin to hold
+ * Hook events where a plugin handler's result only observes the run: those
+ * whose cell in the Claude Agent SDK row — the rail that reads every field a
+ * hook can return — has no effect beyond `observe`.
+ */
+const OBSERVING_HOOK_EVENTS: ReadonlySet<string> = new Set(
+  Object.entries(HOOK_ENTRY_POINTS["claude-agent-sdk"]!.events)
+    .filter(([, cell]) => cell.effects.every((effect) => effect === "observe"))
+    .map(([event]) => event)
+)
+
+/**
+ * Hook events where a plugin handler's result can change the run. Bound to
+ * one of these, the handler additionally requires the plugin to hold
  * `hooks:chat-intercept` — the same permission the in-process System-A
  * intercept hooks require (`lib/plugin/core/manager.ts:CHAT_INTERCEPT_HOOKS`).
+ * A payload naming no event, or one the table does not know, is held to it
+ * too: a call the Host cannot show to be observational may not change a run.
  */
-export const BLOCKING_HOOK_EVENTS: readonly string[] = ["PreToolUse", "UserPromptSubmit"]
+export const INTERCEPTING_HOOK_EVENTS: readonly string[] = Object.keys(
+  HOOK_ENTRY_POINTS["claude-agent-sdk"]!.events
+).filter((event) => !OBSERVING_HOOK_EVENTS.has(event))
+
+/** Whether a handler bound to `event` needs the plugin to hold `hooks:chat-intercept`. */
+export function requiresHookInterceptPermission(event: string): boolean {
+  return !OBSERVING_HOOK_EVENTS.has(event)
+}
 
 /** The permission a plugin must declare to gate a turn. */
 export const HOOK_INTERCEPT_PERMISSION = "hooks:chat-intercept"
@@ -169,14 +191,14 @@ export async function handlePluginHookExec(
   }
 
   const event = typeof req.payload?.hook_event_name === "string" ? req.payload.hook_event_name : ""
-  if (BLOCKING_HOOK_EVENTS.includes(event)) {
+  if (requiresHookInterceptPermission(event)) {
     const granted = await hasPermission(req.pluginId, HOOK_INTERCEPT_PERMISSION)
     if (!granted) {
-      // The plugin never asked to be able to deny a turn. Refuse the binding
-      // rather than silently running it observationally — the user configured a
-      // gate and deserves to know it is not one.
+      // The plugin never asked to be able to change a turn. Refuse the binding
+      // rather than silently running it observationally — the user configured
+      // a hook that decides and deserves to know it does not.
       return {
-        error: `${label} is bound to ${event} but the plugin does not declare ${HOOK_INTERCEPT_PERMISSION}`,
+        error: `${label} is bound to ${event || "an unnamed event"} but the plugin does not declare ${HOOK_INTERCEPT_PERMISSION}`,
       }
     }
   }

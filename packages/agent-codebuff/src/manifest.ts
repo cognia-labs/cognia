@@ -1,4 +1,5 @@
 /** Pure identity/capability contribution; no runtime or Node bridge imports. */
+import { hostBridgeHookEffects } from "@cognia/agent-contracts/hook-effects"
 import type {
   AgentCapabilityContribution,
   AgentIntegrationManifest,
@@ -68,6 +69,7 @@ export const CODEBUFF_CAPABILITIES: AgentCapabilityContribution = {
   protocols: {
     [CODEBUFF_PROTOCOL]: {
       label: "Codebuff SDK",
+      hooks: hostBridgeHookEffects({ toolEvents: true, toolGate: "approval-requests" }),
       note: "Official SDK in a separate Node bridge; host-brokered permissions/network and persisted SDK RunState. Unsupported MCP is rejected.",
       capabilities: Object.fromEntries(
         EXTERNAL_AGENT_CAPABILITY_IDS.map((id) => [

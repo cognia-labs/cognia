@@ -267,6 +267,56 @@ describe("handlePlanTurnComplete", () => {
     expect(updatePlanMock).not.toHaveBeenCalled()
   })
 
+  it("completes the step the turn was sent for", async () => {
+    const store = seed(
+      plan({ steps: [step(0, { status: "in_progress" }), step(1), step(2)], currentStepId: "s0" })
+    )
+    const out = await handlePlanTurnComplete({
+      planId: "p1",
+      lastResponse: "ok",
+      capturedGenerationId: GEN,
+      expectedStepId: "s0",
+    })
+    expect(out).toMatchObject({ kind: "continue", stepId: "s1" })
+    expect(statuses(store.current())).toEqual(["completed", "in_progress", "pending"])
+  })
+
+  it("settles nothing when the turn's step is no longer the one in progress", async () => {
+    // s0 was marked done by hand and s1 dispatched while s0's turn was still
+    // out: s0's late reply must not complete s1.
+    const store = seed(
+      plan({
+        steps: [step(0, { status: "completed" }), step(1, { status: "in_progress" }), step(2)],
+        currentStepId: "s1",
+      })
+    )
+    const out = await handlePlanTurnComplete({
+      planId: "p1",
+      lastResponse: "late reply for s0",
+      capturedGenerationId: GEN,
+      expectedStepId: "s0",
+    })
+    expect(out).toEqual({
+      kind: "stale",
+      reason: "the turn's step is no longer the one in progress",
+    })
+    expect(updatePlanMock).not.toHaveBeenCalled()
+    expect(appendPlanEventMock).not.toHaveBeenCalled()
+    expect(statuses(store.current())).toEqual(["completed", "in_progress", "pending"])
+  })
+
+  it("settles nothing for a step turn when no step is in progress", async () => {
+    seed(plan())
+    const out = await handlePlanTurnComplete({
+      planId: "p1",
+      lastResponse: "x",
+      capturedGenerationId: GEN,
+      expectedStepId: "s0",
+    })
+    expect(out).toMatchObject({ kind: "stale" })
+    expect(updatePlanMock).not.toHaveBeenCalled()
+  })
+
   it("returns aborted without touching the row", async () => {
     seed(plan())
     const ac = new AbortController()

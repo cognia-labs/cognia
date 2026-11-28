@@ -98,6 +98,12 @@ export interface InstalledExternalAgentHookPlane {
     ctx: AgentHookContext,
     opts?: { toolName?: string; payload?: Record<string, unknown> }
   ): Promise<AgentHookDecision | null>
+  /**
+   * The events at which a managed settings group applies to this agent: the
+   * guards the host must be able to enforce before it starts the agent
+   * (ADR-0040, D12, D24). `[]` when no managed group applies.
+   */
+  managedEvents(ctx: AgentHookContext): Promise<string[]>
   /** `null` when the host loads no plugin event hooks. */
   pluginHooks: InstalledExternalAgentPluginHooks | null
 }

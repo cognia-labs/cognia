@@ -30,6 +30,13 @@ export const PI_EDIT_TOOLS: readonly PiBuiltinTool[] = ["edit", "write"]
 export type PiToolDecision =
   /** Run it without asking. */
   | "allow"
+  /**
+   * Run it without asking anyone, once the host's `PreToolUse` hooks pass
+   * (ADR-0040, D24): the extension asks the host as for `ask`, and the client
+   * marks the ask `hookCheck` so the host answers it itself. What `allow`
+   * becomes when managed hooks apply ({@link withPiHookChecks}).
+   */
+  | "check"
   /** Surface a confirmation to the user before running. */
   | "ask"
   /** Refuse, with no prompt — the mode has already decided. */
@@ -200,6 +207,27 @@ const UNREADABLE_POLICY: PiToolPolicy = { mode: "unreadable", decisions: {}, fal
  * `sidecar/pi-extension/cognia-pi-extension.ts`, which the parity test in this
  * module's spec pins.
  */
+function isPiToolDecision(value: unknown): value is PiToolDecision {
+  return value === "allow" || value === "check" || value === "ask" || value === "deny"
+}
+
+/**
+ * `policy` with every `allow` turned into `check`, for a session whose
+ * launch config set `hookChecks` (ADR-0040, D24): no call runs before the
+ * host's managed `PreToolUse` hooks have seen it. `ask` and `deny` are kept.
+ */
+export function withPiHookChecks(policy: PiToolPolicy): PiToolPolicy {
+  const decisions: Record<string, PiToolDecision> = {}
+  for (const [tool, decision] of Object.entries(policy.decisions)) {
+    decisions[tool] = decision === "allow" ? "check" : decision
+  }
+  return {
+    ...policy,
+    decisions,
+    fallback: policy.fallback === "allow" ? "check" : policy.fallback,
+  }
+}
+
 export function decodePiToolPolicy(raw: string | undefined): PiToolPolicy {
   if (!raw) return UNREADABLE_POLICY
   try {
@@ -209,14 +237,9 @@ export function decodePiToolPolicy(raw: string | undefined): PiToolPolicy {
     }
     const decisions: Record<string, PiToolDecision> = {}
     for (const [tool, decision] of Object.entries(parsed.decisions ?? {})) {
-      if (decision === "allow" || decision === "ask" || decision === "deny") {
-        decisions[tool] = decision
-      }
+      if (isPiToolDecision(decision)) decisions[tool] = decision
     }
-    const fallback =
-      parsed.fallback === "allow" || parsed.fallback === "ask" || parsed.fallback === "deny"
-        ? parsed.fallback
-        : "deny"
+    const fallback = isPiToolDecision(parsed.fallback) ? parsed.fallback : "deny"
     return { mode: typeof parsed.mode === "string" ? parsed.mode : "unknown", decisions, fallback }
   } catch {
     return UNREADABLE_POLICY

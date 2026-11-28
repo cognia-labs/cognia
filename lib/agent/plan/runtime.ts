@@ -1171,6 +1171,12 @@ class PlanRuntime {
     userMessage?: string
     /** Generation the first step's dispatch belongs to (in-session only). */
     generationId?: string
+    /**
+     * Why the run stopped before a first step was dispatched: a
+     * `UserPromptSubmit` hook paused it, every step was already terminal, or
+     * a step the rest depend on failed.
+     */
+    reason?: string
   } | null> {
     const plan = await getPlan(planId)
     if (!plan) return null
@@ -1197,7 +1203,13 @@ class PlanRuntime {
         generationId,
       }
     }
-    if (outcome.kind === "exit") return { strategy, status: outcome.status }
+    if (outcome.kind === "exit") {
+      return {
+        strategy,
+        status: outcome.status,
+        ...(outcome.reason ? { reason: outcome.reason } : {}),
+      }
+    }
     // no_plan | stale | aborted — the row moved under us; report what it says.
     const after = await getPlan(planId)
     return { strategy, status: after?.status ?? plan.status }

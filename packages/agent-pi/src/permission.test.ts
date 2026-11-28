@@ -10,6 +10,7 @@ import {
   PI_PERMISSION_INPUT_LIMIT,
   encodePiToolPolicy,
   resolvePiToolPolicy,
+  withPiHookChecks,
 } from "./permission"
 
 const decide = (mode: string | undefined, tool: string, allowed: string[] = []) =>
@@ -285,5 +286,25 @@ describe("applyConfiguredApprovalToPiPolicy", () => {
       ["latex_build"]
     )
     expect(policy.decisions.latex_build).toBe("allow")
+  })
+})
+
+describe("withPiHookChecks (ADR-0040, D24)", () => {
+  it("makes every call the mode would run unasked wait on the host's hooks", () => {
+    const checked = withPiHookChecks(resolvePiToolPolicy("bypassPermissions"))
+    for (const tool of PI_BUILTIN_TOOLS) expect(decidePiTool(checked, tool)).toBe("check")
+    expect(checked.fallback).toBe("check")
+  })
+
+  it("keeps what the mode asks about or refuses", () => {
+    const checked = withPiHookChecks(resolvePiToolPolicy("plan"))
+    expect(decidePiTool(checked, "read")).toBe("check")
+    expect(decidePiTool(checked, "bash")).toBe("deny")
+    expect(decidePiTool(withPiHookChecks(resolvePiToolPolicy("default")), "edit")).toBe("ask")
+  })
+
+  it("round-trips check through the env the extension reads", () => {
+    const checked = withPiHookChecks(resolvePiToolPolicy("acceptEdits"))
+    expect(decodePiToolPolicy(encodePiToolPolicy(checked))).toEqual(checked)
   })
 })

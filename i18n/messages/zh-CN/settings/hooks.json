@@ -1,20 +1,8 @@
 {
   "addGroup": "新建分组",
   "builtin": {
-    "description": "随 cognia 自带的 Hook,合并在你自己的 Hook 之下。可逐个关闭;防护类默认关闭。",
+    "description": "随 cognia 自带的 Hook,合并在你自己的 Hook 之下。每一项都是防护规则,开启前不会生效。",
     "items": {
-      "auto-context-loader": {
-        "desc": "会话开始时注入 .cognia/agent-context.md 作为常驻上下文。",
-        "label": "自动上下文(会话)"
-      },
-      "auto-context-loader-prompt": {
-        "desc": "每次提交提示时注入 .cognia/agent-context.md 作为常驻上下文。",
-        "label": "自动上下文(每轮)"
-      },
-      "cost-quota-guard": {
-        "desc": "会话 Token 用量超过预算后拦截本轮。",
-        "label": "Token 预算守卫"
-      },
       "pii-safety-guard": {
         "desc": "拦截携带明显 PII 或凭据的提示。",
         "label": "PII 守卫(提示)"
@@ -32,6 +20,7 @@
         "label": "命令鉴权守卫"
       }
     },
+    "loadError": "无法读取你的设置，开关已锁定：{detail}",
     "off": "关",
     "on": "开",
     "saveError": "更新内置 Hook 失败:{detail}",
@@ -39,12 +28,14 @@
     "summaryAria": "已启用 {enabled}/{total}",
     "title": "内置 Hook"
   },
+  "busy": "另一个 Cognia 窗口或进程正在保存这个文件，请稍后再试。",
   "confirmSwitch": {
     "cancel": "继续编辑",
     "description": "当前作用域有未保存的 hook 编辑,切换作用域会丢弃这些改动。",
     "discard": "放弃并切换",
     "title": "放弃未保存的更改?"
   },
+  "conflict": "这个文件在打开后被其他地方修改过，因此没有保存。重新加载以查看当前版本；这里未保存的修改会被丢弃。",
   "coverage": {
     "title": "生命周期 Hook 未覆盖的范围",
     "description": "其他所有 Agent 场景（聊天、队友、连接器回复、定时任务、工作流 Agent 节点、计划步骤、Issue 执行）都会经过 Hook 运行时。下面这三处直接在渲染端调用模型服务商，因此不会触发任何 Hook。",
@@ -63,7 +54,7 @@
       }
     }
   },
-  "description": "在生命周期事件触发时运行 shell 命令或调用 webhook。配置写入 ~/.claude/settings.json (用户作用域) 或项目下的 .claude/settings.json。整份配置原样回写,未识别的字段会被保留。",
+  "description": "在生命周期事件触发时运行 shell 命令或调用 webhook。配置写入 ~/.claude/settings.json (用户作用域) 或项目下的 .claude/settings.json。保存时只修改你编辑过的事件，文件里的其他内容保持不变。",
   "eventListLabel": "事件",
   "group": {
     "addHandler": "新建处理器",
@@ -136,18 +127,51 @@
   "noGroupsForEvent": "{event} 事件下还没有任何分组,点击\"新建分组\"添加 matcher。",
   "noTriggerBadge": "暂无触发源",
   "noTriggerNote": "该事件可被识别并保存,但运行时暂无对应的触发源——在此配置的 hook 不会被触发。",
+  "reload": "重新加载",
   "revert": "还原",
-  "runtimeSummary": "运行时 Hook 会通过已配置的宿主环境执行。",
+  "runtimeSummary": "内置 Agent：Claude Agent SDK {version}，{count} 个事件",
   "save": "保存",
   "saveError": "保存失败：{detail}",
   "saved": "已保存。",
   "saving": "正在保存…",
   "scope": {
+    "folder": "目录：{path}",
     "local": "本地",
+    "noFolder": "在项目目录中打开一个会话后，才能编辑它的项目和本地 Hook。",
     "project": "项目",
     "user": "用户"
   },
   "summary": "{count} 个分组",
   "title": "生命周期钩子",
-  "unsaved": "有未保存的更改"
+  "unsaved": "有未保存的更改",
+  "reach": {
+    "title": "此事件在哪里生效",
+    "summary": "在 {total} 个 Agent 中的 {firing} 个上触发 · {blocking} 个可拦截",
+    "description": "此事件上的 Hook 在 Cognia 运行的每个 Agent 上能做什么，依据各集成声明的能力表。",
+    "toggle": "显示全部 Agent",
+    "owner": {
+      "sdk": "由 SDK 执行",
+      "host": "由 Cognia 执行",
+      "provider": "由 Agent 执行"
+    },
+    "effects": {
+      "deny": "拦截",
+      "ask": "询问",
+      "rewrite": "改写",
+      "inject": "添加上下文",
+      "observe": "仅观察"
+    },
+    "none": "不会触发",
+    "reasons": {
+      "noSeam": "该 Agent 没有发生此事件的位置。",
+      "noToolEvents": "该 Agent 不报告工具调用。",
+      "noApprovalChannel": "工具调用在执行前不会经过 Cognia。",
+      "approvalRequestsOnly": "只有 Agent 主动询问的调用才会等待 Hook。",
+      "observeOnly": "Cognia 事后才得知，决定不会改变任何结果。"
+    },
+    "runtimes": {
+      "claude-agent-sdk": "内置 Agent（Claude Agent SDK）",
+      "ai-sdk": "内置 Agent（AI SDK）"
+    }
+  }
 }

@@ -13,9 +13,10 @@ All paths share event, decision, trust, and audit semantics, and none executes t
 <TLDR>
   Runtime capabilities are evidence-based. The pinned Claude Agent SDK exposes **33 events** and
   five handler kinds. Codex installation probes the local schema before registering its audited
-  **11-event** ceiling. User Hooks fail open with diagnostics; managed Hooks fail closed. Every
+  **14-event** ceiling. User Hooks fail open with diagnostics; managed Hooks fail closed. Every
   outbound or model-backed handler passes through redaction plus a residual PII gate, and every
-  matched handler emits a structured canonical audit event.
+  configured entry of a fired event reports one record under its stable id: unmatched, skipped,
+  or ran, and whether its decision took effect.
 </TLDR>
 
 <StatGrid>
@@ -54,7 +55,7 @@ The SDK callback is the sole owner of built-in execution. Cognia does not pre-ru
 
 ### Worktree lifecycle events
 
-`WorktreeCreate` and `WorktreeRemove` are produced by Cognia itself, not by the SDK (ADR-0111 decision 9): the managed-worktree Registry fires them when a worktree becomes Active and when it is discarded or pruned, and the shared git command layer fires them for the agent-team allocator and the source-control panel. The payload carries `worktree_path`, `workspace_root`, `branch`, `owner_type`, `owner_ref`, `source` and, on removal, `reason`. They are observational — a hook cannot block a worktree from being created or removed.
+`WorktreeCreate` and `WorktreeRemove` are produced by Cognia itself, not by the SDK (ADR-0111 decision 9), on the Host that holds the worktree: the managed-worktree Registry fires them when a worktree becomes Active and when it is discarded or pruned, and the Host's own worktree commands fire them when you add or remove one from the source-control panel, on the desktop or from a paired client. The payload carries `worktree_path`, `workspace_root`, `workspace_id`, `branch`, `base`, `owner_type`, `owner_ref`, `source` and `reason`, plus `force` when you remove one yourself. They are observational — a hook cannot block a worktree from being created or removed.
 
 ### Codex
 
@@ -64,9 +65,11 @@ Before installation, Cognia runs:
 codex app-server generate-json-schema --out <temporary-directory>
 ```
 
-It recursively extracts `HookEventName.enum` and intersects it with the audited ceiling:
+It recursively extracts `HookEventName.enum` and intersects it with the audited ceiling, the 14 events of `hooks/codex-hook-events.json`:
 
-`PreToolUse`, `PermissionRequest`, `PostToolUse`, `PreCompact`, `PostCompact`, `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `SubagentStart`, `SubagentStop`, and `Stop`.
+`SessionStart`, `UserPromptSubmit`, `PreModelRequest`, `PostModelRequest`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Stop`, `Interrupt`, `SessionEnd`, `SubagentStart`, `SubagentStop`, `PreCompact`, and `PostCompact`.
+
+`hooks.json` keys are PascalCase while recent Codex schemas spell the enum in camelCase, so the comparison ignores case. The three without a Cognia equivalent (`PreModelRequest`, `PostModelRequest`, `Interrupt`) only move the island's session state. An install reads as installed only while the forwarder script exists, matches what this build writes, and is executable; anything else reads as stale and is rewritten on the next install.
 
 A failed probe produces a degraded capability report and registers no unproven event. Script and `hooks.json` writes are transactional: if configuration merge/write fails, the previous script bytes are restored and external handlers remain untouched.
 
@@ -121,7 +124,21 @@ Project/local settings load only when the workspace appears in Cognia's trusted-
 
 ## Canonical audit
 
-Every matched handler emits a structured record with hook id, event, provider, handler kind, policy class, outcome, latency, redaction status, and block/error detail. The SDK mapper stores it as a canonical `kind: "hook"`, `phase: "completed"` event. UI notices and logs are derived diagnostics.
+A configured entry is one handler of one group of one event. Its id is `hk_` plus a 64-bit FNV-1a hash of everything that decides when and how it runs: the event, the group's source, origin, `matcher`, `agents` and `toolKinds`, and the handler itself with header values left out, so the id never carries a secret. The same entry has the same id in every process, on every runner, and across restarts. An edited entry is a different entry, and an identical second entry gets `~2`. The TypeScript kernel and the Rust runner compute it the same way, pinned by `hooks/entry-id-conformance.json`.
+
+Every fire reports one record per configured entry of the event:
+
+| Stage | Meaning | Extra fields |
+| --- | --- | --- |
+| `unmatched` | The group did not apply to this fire | `unmatchedBy`: `matcher`, `toolKinds` or `agents` |
+| `skipped` | The handler could not run here | `skippedBecause`: `unavailable` (a kind this runner cannot run), `fenced` (personal egress) or `invalid`; `result` when its policy still blocked |
+| `ran` | The handler ran | `result` (`blocked`, `asked`, `allowed`, `rewrote`, `context`, `failed`, `detached`, `none`), `failure`, latency |
+
+`effect` says whether a decision took effect where the event ran: `applied`, `observed` when that runtime cannot act on it (a rewrite on an event that only takes context, anything on an event the host only reports), or `none`. It is read from the same capability table the Settings reach card shows.
+
+Records carry the entry's source, policy class and handler kind, never hook output beyond the PII-gated block reason or warning, and never the entry's origin path. The built-in agent's records are canonical `kind: "hook"`, `phase: "completed"` events with `hookId` set to the entry id. Records from the Host's runner (external agents, the `/goal` judge bracket, the CLI) come back with the decision. All of them land as trace spans under **Logs → Traces**, so "why didn't my hook fire?" has one answer whichever runner ran it. UI notices and logs are derived diagnostics.
+
+The CLI's `/hooks` panel reads hooks with the same resolver its runner uses: the managed, user, project (trusted folders only), local and plugin scopes plus the built-ins. It lists one row per entry under the same id, with the file or plugin the entry came from, and says what a hook on that event can change on the agent the CLI currently drives (the built-in Claude Agent SDK or AI SDK runtime, or the selected external agent's row of the capability table).
 
 ## External agents
 

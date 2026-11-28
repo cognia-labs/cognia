@@ -229,6 +229,10 @@
       "hint": "The request exceeds the size limit — shorten the input.",
       "label": "Request too large"
     },
+    "managedHookUnenforceable": {
+      "hint": "This machine's managed settings set a hook guard this agent cannot enforce, so it was not started. Use an agent that can enforce it, or ask your administrator.",
+      "label": "Managed hook can't be enforced"
+    },
     "managedPolicyRefused": {
       "hint": "The managed policy disallows this sandbox or approval mode. Choose an allowed mode or contact your administrator.",
       "label": "Managed policy refused"
@@ -592,6 +596,8 @@
   },
   "recoveryHint": {
     "adjustPermissionMode": "Adjust the agent's permission mode, or approve the action it asked for.",
+    "useAgentThatEnforcesManagedHooks": "Use an agent that asks before each tool call, such as Claude Code or the built-in agent.",
+    "askAdministratorAboutManagedHooks": "Ask whoever manages this machine's settings whether the guard can be narrowed for this agent.",
     "checkCommandAndArgs": "Check the agent's command and startup arguments.",
     "checkDiagnosticsAndRetry": "Check the run diagnostics, then retry with a narrower request.",
     "completeSetupThenRetry": "Finish this agent's setup, then retry the connection.",

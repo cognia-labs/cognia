@@ -13,7 +13,7 @@ import {
 import { createInterceptorRegistration } from "@/lib/plugin/interceptors/normalize"
 import {
   handlePluginHookExec,
-  BLOCKING_HOOK_EVENTS,
+  INTERCEPTING_HOOK_EVENTS,
   HOOK_INTERCEPT_PERMISSION,
   PLUGIN_HOOK_BROADCAST,
 } from "./agent-hook-ipc"
@@ -126,7 +126,7 @@ describe("handlePluginHookExec", () => {
   it("runs a live handler and returns its result", async () => {
     const fn = jest.fn(async () => ({ additionalContext: "hi" }))
     resolveMock.mockReturnValue(fn)
-    await expect(handlePluginHookExec(req())).resolves.toEqual({
+    await expect(handlePluginHookExec(req(), { hasPermission: () => true })).resolves.toEqual({
       result: { additionalContext: "hi" },
     })
     expect(fn).toHaveBeenCalledWith({ hook_event_name: "PostToolUse" })
@@ -145,18 +145,38 @@ describe("handlePluginHookExec", () => {
     resolveMock.mockReturnValue(() => {
       throw new Error("plugin exploded")
     })
-    await expect(handlePluginHookExec(req())).resolves.toEqual({ error: "plugin exploded" })
+    await expect(handlePluginHookExec(req(), { hasPermission: () => true })).resolves.toEqual({
+      error: "plugin exploded",
+    })
   })
 
   it("normalises an undefined return to null rather than dropping the response", async () => {
     // A dropped response would leave the sidecar waiting out its whole timeout.
     resolveMock.mockReturnValue(() => undefined)
-    await expect(handlePluginHookExec(req())).resolves.toEqual({ result: null })
+    await expect(handlePluginHookExec(req(), { hasPermission: () => true })).resolves.toEqual({
+      result: null,
+    })
   })
 })
 
 describe("the intercept permission gate", () => {
-  it.each(BLOCKING_HOOK_EVENTS)("refuses %s without the permission", async (event) => {
+  it("holds every event whose result can change a run, not only the two that deny (Q3)", () => {
+    expect(INTERCEPTING_HOOK_EVENTS).toEqual(
+      expect.arrayContaining([
+        "PreToolUse",
+        "UserPromptSubmit",
+        "PermissionRequest",
+        "PostToolUse",
+        "Stop",
+        "SubagentStop",
+        "SessionStart",
+      ])
+    )
+    expect(INTERCEPTING_HOOK_EVENTS).not.toContain("SessionEnd")
+    expect(INTERCEPTING_HOOK_EVENTS).not.toContain("PermissionDenied")
+  })
+
+  it.each(INTERCEPTING_HOOK_EVENTS)("refuses %s without the permission", async (event) => {
     resolveMock.mockReturnValue(jest.fn())
     const out = await handlePluginHookExec(
       req({ hookId: "onPreToolUse", payload: { hook_event_name: event } }),
@@ -168,7 +188,7 @@ describe("the intercept permission gate", () => {
     expect(out.result).toBeUndefined()
   })
 
-  it.each(BLOCKING_HOOK_EVENTS)("allows %s once the permission is declared", async (event) => {
+  it.each(INTERCEPTING_HOOK_EVENTS)("allows %s once the permission is declared", async (event) => {
     const fn = jest.fn(async () => ({ block: "denied" }))
     resolveMock.mockReturnValue(fn)
     const out = await handlePluginHookExec(
@@ -180,23 +200,26 @@ describe("the intercept permission gate", () => {
 
   it("does not require the permission for an observational event", async () => {
     // Two independent gates: writing the handler into settings.json is the
-    // user's, and the capability is the plugin's — but only where a decision
-    // can actually deny a turn.
+    // user's, and the capability is the plugin's — but only where the result
+    // can change the run.
     const fn = jest.fn(async () => ({}))
     resolveMock.mockReturnValue(fn)
     const hasPermission = jest.fn(() => false)
-    const out = await handlePluginHookExec(req({ payload: { hook_event_name: "SessionStart" } }), {
+    const out = await handlePluginHookExec(req({ payload: { hook_event_name: "SessionEnd" } }), {
       hasPermission,
     })
     expect(out.result).toEqual({})
     expect(hasPermission).not.toHaveBeenCalled()
   })
 
-  it("treats a payload with no event name as non-blocking", async () => {
-    resolveMock.mockReturnValue(jest.fn(async () => ({})))
-    const hasPermission = jest.fn(() => false)
-    await handlePluginHookExec(req({ payload: {} }), { hasPermission })
-    expect(hasPermission).not.toHaveBeenCalled()
+  it("holds a payload naming no event, or an unknown one, to the permission", async () => {
+    const fn = jest.fn(async () => ({ decision: "block" }))
+    resolveMock.mockReturnValue(fn)
+    for (const payload of [{}, { hook_event_name: "NotAnEvent" }]) {
+      const out = await handlePluginHookExec(req({ payload }), { hasPermission: () => false })
+      expect(out.error).toContain(HOOK_INTERCEPT_PERMISSION)
+    }
+    expect(fn).not.toHaveBeenCalled()
   })
 })
 

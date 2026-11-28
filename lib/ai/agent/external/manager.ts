@@ -149,11 +149,24 @@ import { externalAgentProcessPlane, PROCESS_PLANE_COMMANDS } from "./capability/
 import { findRuntimeForConfig } from "./config/install-catalog"
 import { createExternalAgentTraceBridge } from "./session/agent-trace-bridge"
 import {
+  admitExternalAgentPrompt,
+  endExternalAgentSession,
+  liveExternalAgentHookSessions,
+  managedHookEvents,
   observeExternalAgentEvent,
   gateExternalAgentPermission,
+  startExternalAgentSession,
   type AgentHookContext,
   type EmitHookNotice,
+  type ExternalSessionStartSource,
 } from "./agent-hooks"
+import {
+  HOOK_EFFECT_REASON_KEYS,
+  managedHookEnforcement,
+  type HookEffectReasonKey,
+  type ManagedHookEnforcement,
+} from "@cognia/agent-contracts/hook-effects"
+import { externalHookEffects } from "./capability/capability-manifest"
 import {
   getExternalAgentExecutionBlock,
   getExternalAgentEcosystemReadiness,
@@ -355,6 +368,26 @@ function promptMessageContent(
   return [...(options?.attachments ?? []), { type: "text", text: prompt }]
 }
 
+const MANAGED_HOOK_GAP_TEXT: Readonly<Record<HookEffectReasonKey, string>> = {
+  [HOOK_EFFECT_REASON_KEYS.noSeam]: "the event never happens on this agent",
+  [HOOK_EFFECT_REASON_KEYS.noToolEvents]: "the agent reports no tool calls",
+  [HOOK_EFFECT_REASON_KEYS.noApprovalChannel]: "no tool call reaches Cognia before it runs",
+  [HOOK_EFFECT_REASON_KEYS.approvalRequestsOnly]:
+    "calls the agent runs without asking never reach Cognia first",
+  [HOOK_EFFECT_REASON_KEYS.observeOnly]: "Cognia only learns of it afterwards",
+}
+
+/** Why `agentName` was not started, naming each guard and its gap (D12). */
+function managedHookRefusal(
+  agentName: string,
+  gaps: readonly { event: string; reasonKey: HookEffectReasonKey }[]
+): string {
+  const detail = gaps
+    .map((gap) => `${gap.event} (${MANAGED_HOOK_GAP_TEXT[gap.reasonKey]})`)
+    .join("; ")
+  return `${agentName} was not started: this machine's managed settings set hooks it cannot enforce: ${detail}.`
+}
+
 function modelRefusedError(model: string, cause: unknown): Error {
   const detail = cause instanceof Error ? cause.message : String(cause)
   return new Error(
@@ -508,6 +541,13 @@ export class ExternalAgentManager {
   private sessionCancellations = new Map<string, Promise<void>>()
   private sessionEventSubscriptions = new Map<string, Map<string, () => void>>()
   private sessionShellApprovals = new Set<string>()
+  /**
+   * Agents launched with `hookChecks` (D24): only their `hookCheck` asks are
+   * answered by the host. Any other agent's flag is dropped on arrival, so an
+   * agent cannot have an ask approved — or skip `PermissionRequest` — by
+   * setting it on the wire.
+   */
+  private hookCheckedAgents = new Set<string>()
   private eventListeners: Map<string, Set<(event: ExternalAgentEvent) => void>> = new Map()
   private lifecycleListeners: Set<(event: ExternalAgentLifecycleEvent) => void> = new Set()
   private processExitUnlisten?: Promise<() => void>
@@ -1350,6 +1390,7 @@ export class ExternalAgentManager {
       status: "idle",
     })
     this.detachSessionEvents(agentId)
+    this.endSessionHooks(agentId, liveExternalAgentHookSessions(agentId), "process_exit")
     instance.sessions.clear()
     // The adapter keeps its own copy, and `disconnect()` is not on this path,
     // so without this the reconnect leaves ids from the dead process visible
@@ -1656,7 +1697,7 @@ export class ExternalAgentManager {
     await this.enforceSessionContentPolicy(target.adapter, target.sessionId, command)
     const sessionCwd = target.adapter.getSession(target.sessionId)?.metadata?.cwd
     let deniedReason = "Native shell execution was blocked by policy"
-    const blocked = await gateExternalAgentPermission(
+    const gate = await gateExternalAgentPermission(
       {
         agentId: target.agentId,
         sessionId: target.sessionId,
@@ -1670,6 +1711,9 @@ export class ExternalAgentManager {
         timestamp: new Date(),
         request: {
           id: `native-shell:${target.sessionId}`,
+          // The person ran it: no one is asked, so only PreToolUse decides.
+          hookCheck: true,
+          kind: "execute",
           rawInput: { command },
           toolInfo: {
             id: "bash",
@@ -1690,7 +1734,8 @@ export class ExternalAgentManager {
           ...notice,
         })
     )
-    if (blocked) throw new Error(deniedReason)
+    // A preflight: no native request exists yet, so the deny is this throw.
+    if (gate !== "allowed") throw new Error(deniedReason)
     await this.enforceSessionContentPolicy(target.adapter, target.sessionId, command)
     const ownerKey = JSON.stringify([target.agentId, target.sessionId])
     this.sessionShellApprovals.add(ownerKey)
@@ -1748,11 +1793,12 @@ export class ExternalAgentManager {
           ...notice,
         })
       if (event.type === "permission_request") {
+        this.dropUnlaunchedHookCheck(agentId, event)
         // A direct shell has already passed the common preflight hook and
         // owns its dialog through executeSessionShell's existing callback.
         if (this.sessionShellApprovals.has(JSON.stringify([agentId, sessionId]))) return
         void (async () => {
-          const blocked = await gateExternalAgentPermission(
+          const gate = await gateExternalAgentPermission(
             hookContext,
             event,
             (requestId, reason) =>
@@ -1761,9 +1807,11 @@ export class ExternalAgentManager {
                 granted: false,
                 reason: `hook denied: ${reason}`,
               }),
-            emitHookNotice
+            emitHookNotice,
+            () => this.stopTurnForUndeliveredDeny(agentId, sessionId)
           )
-          if (blocked || !active || this.adapters.get(agentId) !== adapter) return
+          if (gate !== "allowed" || !active || this.adapters.get(agentId) !== adapter) return
+          if (await this.answerHookCheck(agentId, sessionId, event)) return
           if (await this.applyConfiguredAutoApproval(agentId, sessionId, event)) return
           if (active) this.emitEvent(agentId, { ...event, delivery: "out_of_band" })
         })().catch(() => {
@@ -1786,6 +1834,64 @@ export class ExternalAgentManager {
       unsubscribe()
     })
     this.sessionEventSubscriptions.set(agentId, subscriptions)
+  }
+
+  /**
+   * One session's hook identity and notice sink, for the lifecycle events the
+   * Host raises itself (ADR-0040, F07). Read before the session leaves
+   * `instance.sessions`, which holds its folder.
+   */
+  private sessionHookTarget(
+    agentId: string,
+    sessionId: string
+  ): { ctx: AgentHookContext; emit: EmitHookNotice } {
+    const adapter = this.adapters.get(agentId)
+    const instance = this.instances.get(agentId)
+    const cwd = instance?.sessions.get(sessionId)?.metadata?.cwd
+    const ctx: AgentHookContext = {
+      credentialContext: adapter
+        ? this.sessionContentPolicies.get(adapter)?.get(sessionId)?.personalSource
+        : undefined,
+      agentId,
+      sessionId,
+      agentKind: "external",
+      agentRef: agentId,
+      cwd: typeof cwd === "string" ? cwd : instance?.config.process?.cwd,
+    }
+    const emit: EmitHookNotice = (notice) =>
+      this.emitEvent(agentId, {
+        type: "hook_fire",
+        sessionId,
+        timestamp: new Date(),
+        delivery: "out_of_band",
+        ...notice,
+      })
+    return { ctx, emit }
+  }
+
+  /**
+   * `SessionStart` for a session the Host just opened, unless the agent reports
+   * its own (`startExternalAgentSession` fires once per session).
+   */
+  private startSessionHooks(
+    agentId: string,
+    sessionId: string,
+    source: ExternalSessionStartSource
+  ): void {
+    const { ctx, emit } = this.sessionHookTarget(agentId, sessionId)
+    void startExternalAgentSession(ctx, source, "synthesized", emit)
+  }
+
+  /**
+   * `SessionEnd` for sessions the Host closed, deleted or lost, unless the
+   * agent already reported their end. Call while they are still in
+   * `instance.sessions`.
+   */
+  private endSessionHooks(agentId: string, sessionIds: readonly string[], reason: string): void {
+    for (const sessionId of sessionIds) {
+      const { ctx, emit } = this.sessionHookTarget(agentId, sessionId)
+      void endExternalAgentSession(ctx, reason, "synthesized", emit)
+    }
   }
 
   private detachSessionEvents(agentId: string, sessionId?: string): void {
@@ -2349,6 +2455,7 @@ export class ExternalAgentManager {
         releaseCapacity()
       }
       this.attachSessionEvents(agentId, forked.id)
+      this.startSessionHooks(agentId, forked.id, "startup")
       this.setSessionExtensionSupport(agentId, instance, "session/fork", "supported", "ok")
       return forked
     } catch (error) {
@@ -2421,6 +2528,7 @@ export class ExternalAgentManager {
       this.detachSessionEvents(agentId, sessionId)
       instance.sessions.set(resumed.id, resumed)
       this.attachSessionEvents(agentId, resumed.id)
+      this.startSessionHooks(agentId, resumed.id, "resume")
       this.emitEvent(agentId, {
         type: "session_info_update",
         sessionId: resumed.id,
@@ -2665,6 +2773,7 @@ export class ExternalAgentManager {
     } else {
       await adapter?.closeSession(sessionId)
     }
+    this.endSessionHooks(agentId, [sessionId], "deleted")
     this.instances.get(agentId)?.sessions.delete(sessionId)
     const sessions = this.nesSessions.get(agentId)
     sessions?.delete(sessionId)
@@ -3568,6 +3677,30 @@ export class ExternalAgentManager {
       throw new Error(blockAssessment.reason)
     }
 
+    // ADR-0040, D12, D24: a managed hook guard this agent cannot enforce
+    // refuses the connection; one it can enforce only by asking makes the
+    // adapter ask (`hookChecks` on the launch config below).
+    const managedHooks = await this.assessManagedHooks(agentId, instance.config)
+    if (managedHooks.action === "refuse") {
+      const reason = managedHookRefusal(instance.config.name || agentId, managedHooks.gaps)
+      this.updateInstanceState(agentId, instance, {
+        connectionStatus: "error",
+        status: "failed",
+        lastError: reason,
+        validity: {
+          executable: false,
+          source: "connect",
+          blockingReasonCode: "managed_hook_unenforceable",
+          blockingReason: reason,
+        },
+        branchReasonCode: "managed_hook_unenforceable",
+        branchReason: reason,
+      })
+      throw new Error(reason)
+    }
+    if (managedHooks.action === "force-approvals") this.hookCheckedAgents.add(agentId)
+    else this.hookCheckedAgents.delete(agentId)
+
     adapter.clearSessionExtensionSupportCache?.()
     this.updateInstanceState(agentId, instance, {
       connectionStatus: "connecting",
@@ -3612,7 +3745,10 @@ export class ExternalAgentManager {
             instance.config,
             this.connectionCoordinator.writeScopes.get(agentId)
           ) ?? instance.config
-        const launchConfig = await prepareExternalAgentConnection(scopedConfig)
+        const preparedConfig = await prepareExternalAgentConnection(scopedConfig)
+        const launchConfig = this.hookCheckedAgents.has(agentId)
+          ? { ...preparedConfig, hookChecks: true }
+          : preparedConfig
         const connectTimeout = this.resolveExecutionTimeoutMs(instance)
         if (protocolAdapterRegistry.runtimePolicy(instance.config.protocol).ownsConnectionTimeout) {
           // Native connect times out its handshake and tears down the child
@@ -3763,9 +3899,11 @@ export class ExternalAgentManager {
 
   private async disconnectAdapter(agentId: string): Promise<void> {
     this.detachSessionEvents(agentId)
+    this.hookCheckedAgents.delete(agentId)
     const adapter = this.adapters.get(agentId)
     const instance = this.instances.get(agentId)
     this.nesSessions.delete(agentId)
+    this.endSessionHooks(agentId, liveExternalAgentHookSessions(agentId), "disconnected")
 
     if (adapter) {
       this.intentionalProcessStops.add(agentId)
@@ -4392,10 +4530,95 @@ export class ExternalAgentManager {
       const session = await adapter.createSession(options)
       instance.sessions.set(session.id, session)
       this.attachSessionEvents(agentId, session.id)
+      this.startSessionHooks(agentId, session.id, "startup")
       return session
     } finally {
       releaseCapacity()
     }
+  }
+
+  /**
+   * What this machine's managed hooks require of `config`'s agent before it
+   * starts (ADR-0040, D12, D24), from the capability table's hook row for its
+   * protocol and preset. A shell that cannot read managed settings (web,
+   * mobile) starts no agent process, so it has nothing to enforce.
+   */
+  private async assessManagedHooks(
+    agentId: string,
+    config: ExternalAgentConfig
+  ): Promise<ManagedHookEnforcement> {
+    let events: string[] | null
+    try {
+      events = await managedHookEvents({
+        agentId,
+        sessionId: `connect:${agentId}`,
+        agentKind: "external",
+        agentRef: agentId,
+        cwd: config.process?.cwd,
+      })
+    } catch (error) {
+      // Managed hooks fail closed: an unanswered check is not proof there are none.
+      throw new Error(
+        `Could not check this machine's managed hooks before starting ${config.name || agentId}: ${this.normalizeErrorMessage(error)}`,
+        { cause: error }
+      )
+    }
+    if (!events) return { action: "run" }
+    const presetId = externalAgentPresetIdOf(config)
+    return managedHookEnforcement(externalHookEffects(config.protocol, presetId), events)
+  }
+
+  /**
+   * Run the `UserPromptSubmit` hooks on `prompt` before the agent receives it
+   * (`admitExternalAgentPrompt`); a consequential fire shows as a hook row.
+   * A block throws `ExternalPromptBlockedError` and the turn never starts.
+   */
+  private admitPrompt(
+    agentId: string,
+    sessionId: string,
+    hookCtx: AgentHookContext,
+    prompt: string,
+    options: ExternalAgentExecutionOptions | undefined
+  ): Promise<string> {
+    return admitExternalAgentPrompt(hookCtx, prompt, (notice) => {
+      const hookEvent: ExternalAgentHookFireEvent = {
+        type: "hook_fire",
+        timestamp: new Date(),
+        sessionId,
+        ...notice,
+      }
+      this.emitEvent(agentId, hookEvent)
+      options?.onEvent?.(hookEvent)
+    })
+  }
+
+  /** Drop a `hookCheck` flag the agent was not launched to send. */
+  private dropUnlaunchedHookCheck(
+    agentId: string,
+    event: Extract<ExternalAgentEvent, { type: "permission_request" }>
+  ): void {
+    if (event.request.hookCheck && !this.hookCheckedAgents.has(agentId)) {
+      delete event.request.hookCheck
+    }
+  }
+
+  /**
+   * Answer a hook-check ask the hooks let through (D24): the agent would have
+   * run the call without asking, so the host answers for it and nobody sees
+   * the ask. Resolves `true` when it was answered.
+   */
+  private async answerHookCheck(
+    agentId: string,
+    sessionId: string,
+    event: Extract<ExternalAgentEvent, { type: "permission_request" }>
+  ): Promise<boolean> {
+    if (!event.request.hookCheck) return false
+    await this.respondToPermission(agentId, sessionId, {
+      requestId: event.request.requestId ?? event.request.id,
+      granted: true,
+      reason: "no hook objected; the agent runs this call without asking",
+    })
+    return true
   }
 
   /**
@@ -4509,6 +4732,7 @@ export class ExternalAgentManager {
     if (adapter) {
       await adapter.closeSession(sessionId)
       this.detachSessionEvents(agentId, sessionId)
+      this.endSessionHooks(agentId, [sessionId], "closed")
     }
 
     if (instance) {
@@ -4922,17 +5146,6 @@ export class ExternalAgentManager {
       }
     }
 
-    const traceBridge = this.createTraceBridge(agentId, instance, session, options)
-    await traceBridge.onStart(prompt)
-
-    // Create message
-    const message: ExternalAgentMessage = {
-      id: `msg_${Date.now()}`,
-      role: "user",
-      content: promptMessageContent(prompt, options),
-      timestamp: new Date(),
-    }
-
     const hookCtx: AgentHookContext = {
       credentialContext: personalSource,
       agentId,
@@ -4941,6 +5154,21 @@ export class ExternalAgentManager {
       sessionId: session.id,
       cwd: options?.workingDirectory || instance.config.process?.cwd || undefined,
     }
+    // UserPromptSubmit runs before the agent receives anything: a block ends
+    // the turn here, and added context is part of what it is sent.
+    const admittedPrompt = await this.admitPrompt(agentId, session.id, hookCtx, prompt, options)
+
+    const traceBridge = this.createTraceBridge(agentId, instance, session, options)
+    await traceBridge.onStart(admittedPrompt)
+
+    // Create message
+    const message: ExternalAgentMessage = {
+      id: `msg_${Date.now()}`,
+      role: "user",
+      content: promptMessageContent(admittedPrompt, options),
+      timestamp: new Date(),
+    }
+
     const idleTimeoutMs = this.resolveStreamIdleTimeoutMs(instance, options)
     let streamSuccess = true
     let streamError: string | undefined
@@ -5015,7 +5243,13 @@ export class ExternalAgentManager {
           void traceBridge.onEvent(hookEvent)
         }
         if (event.type === "permission_request") {
-          if (options?.inheritedRunAuthority?.permissionProfile && options.onPermissionRequest) {
+          this.dropUnlaunchedHookCheck(agentId, event)
+          // A hook-check ask is the host's to answer, never a profile's.
+          if (
+            !event.request.hookCheck &&
+            options?.inheritedRunAuthority?.permissionProfile &&
+            options.onPermissionRequest
+          ) {
             await this.respondToPermission(
               agentId,
               session.id,
@@ -5023,7 +5257,7 @@ export class ExternalAgentManager {
             )
             continue
           }
-          const blocked = await gateExternalAgentPermission(
+          const gate = await gateExternalAgentPermission(
             hookCtx,
             event,
             (requestId, reason) =>
@@ -5032,9 +5266,12 @@ export class ExternalAgentManager {
                 granted: false,
                 reason: `hook denied: ${reason}`,
               }),
-            emitHookNotice
+            emitHookNotice,
+            () => this.stopTurnForUndeliveredDeny(agentId, session.id)
           )
-          if (blocked) continue
+          // Denied or stopped: nobody may see — and so approve — this request.
+          if (gate !== "allowed") continue
+          if (await this.answerHookCheck(agentId, session.id, event)) continue
           // The configuration's own auto-approval list, for runtimes that
           // decide permissions in their own process and only send Cognia the
           // prompt (OpenCode, plugin adapters). ACP, Codex and Pi apply it
@@ -5214,6 +5451,18 @@ export class ExternalAgentManager {
    * aborted, the turn timed out), so a cancel that itself fails must not
    * replace that outcome with a second error.
    */
+  /**
+   * A `PreToolUse` hook denied a permission request but the deny could not be
+   * delivered: the agent still waits on a request nobody may approve, so its
+   * turn is stopped. Unlike {@link cancelSessionQuietly} this throws, so the
+   * hook notice can say when stopping failed too.
+   */
+  private async stopTurnForUndeliveredDeny(agentId: string, sessionId: string): Promise<void> {
+    const adapter = this.adapters.get(agentId)
+    if (!adapter) throw new Error("the agent is no longer connected")
+    await this.cancelAdapterSession(agentId, sessionId, adapter)
+  }
+
   private async cancelSessionQuietly(
     agentId: string,
     sessionId: string,
@@ -5478,14 +5727,26 @@ export class ExternalAgentManager {
       throw error
     }
 
+    const hookCtx: AgentHookContext = {
+      credentialContext: personalSource,
+      agentId,
+      agentKind: "external",
+      agentRef: agentId,
+      sessionId: session.id,
+      cwd: options?.workingDirectory || instance.config.process?.cwd || undefined,
+    }
+    // UserPromptSubmit runs before the agent receives anything: a block ends
+    // the turn here, and added context is part of what it is sent.
+    const admittedPrompt = await this.admitPrompt(agentId, session.id, hookCtx, prompt, options)
+
     const traceBridge = this.createTraceBridge(agentId, instance, session, options)
-    await traceBridge.onStart(prompt)
+    await traceBridge.onStart(admittedPrompt)
 
     // Create message
     const message: ExternalAgentMessage = {
       id: `msg_${Date.now()}`,
       role: "user",
-      content: promptMessageContent(prompt, options),
+      content: promptMessageContent(admittedPrompt, options),
       timestamp: new Date(),
     }
 
@@ -5501,14 +5762,6 @@ export class ExternalAgentManager {
       .ownsExecutionRetries
       ? 0
       : retryConfig.maxRetries
-    const hookCtx: AgentHookContext = {
-      credentialContext: personalSource,
-      agentId,
-      agentKind: "external",
-      agentRef: agentId,
-      sessionId: session.id,
-      cwd: options?.workingDirectory || instance.config.process?.cwd || undefined,
-    }
 
     let activeAttempts = 0
     let executionFinished = false
@@ -5563,6 +5816,21 @@ export class ExternalAgentManager {
             void traceBridge.onEvent(hookEvent)
           }
           let attemptStopped = false
+          // Events in arrival order, each handed to the consumer once the one
+          // before it was; a permission request holds the line until its hook
+          // decided. Never rejects: every step catches its own failure.
+          let deliverToConsumer: Promise<void> = Promise.resolve()
+          const forwardToConsumer = (event: ExternalAgentEvent) => {
+            try {
+              options?.onEvent?.(event)
+            } catch (error) {
+              externalAgentManagerLogger.warn("External agent event consumer failed", {
+                agentId,
+                error: this.normalizeErrorMessage(error),
+              })
+            }
+            void traceBridge.onEvent(event)
+          }
           const wrappedOptions: ExternalAgentExecutionOptions = {
             ...options,
             ...(protocolAdapterRegistry.runtimePolicy(instance.config.protocol)
@@ -5613,31 +5881,51 @@ export class ExternalAgentManager {
                 // was accepted; replay would duplicate work even if transport fails.
                 sawExecutionActivity = true
               }
-              // Headless path: hooks fire-and-forget. A blocking PreToolUse hook
-              // still denies the tool via respondToPermission; there is no
-              // permission UI to suppress on this path. A consequential fire is
-              // forwarded as a synthetic `hook_fire` event so the chat shows an
-              // inline hook-notice row.
+              // A permission request reaches the consumer only after the
+              // blocking PreToolUse hook has decided, exactly as on the
+              // streaming path: shown first, it could be approved natively
+              // while the hook was still on its way to a deny. Every event goes
+              // to the consumer through one chain, so the ones that arrive while
+              // a request is being gated still reach it in order. A
+              // consequential fire is forwarded as a synthetic `hook_fire`
+              // event so the chat shows an inline hook-notice row.
               if (event.type === "permission_request") {
-                if (options?.inheritedRunAuthority?.permissionProfile) return
-                void gateExternalAgentPermission(
-                  hookCtx,
-                  event,
-                  (requestId, reason) =>
-                    this.respondToPermission(agentId, session.id, {
-                      requestId,
+                this.dropUnlaunchedHookCheck(agentId, event)
+                if (!event.request.hookCheck && options?.inheritedRunAuthority?.permissionProfile)
+                  return
+                deliverToConsumer = deliverToConsumer.then(async () => {
+                  try {
+                    const gate = await gateExternalAgentPermission(
+                      hookCtx,
+                      event,
+                      (requestId, reason) =>
+                        this.respondToPermission(agentId, session.id, {
+                          requestId,
+                          granted: false,
+                          reason: `hook denied: ${reason}`,
+                        }),
+                      emitHookNotice,
+                      () => this.stopTurnForUndeliveredDeny(agentId, session.id)
+                    )
+                    if (gate !== "allowed") return
+                    if (await this.answerHookCheck(agentId, session.id, event)) return
+                    if (await this.applyConfiguredAutoApproval(agentId, session.id, event)) return
+                  } catch {
+                    // A failed policy evaluation must never expose an approval
+                    // that could allow the waiting native operation.
+                    await this.respondToPermission(agentId, session.id, {
+                      requestId: event.request.requestId ?? event.request.id,
                       granted: false,
-                      reason: `hook denied: ${reason}`,
-                    }),
-                  emitHookNotice
-                ).then((blocked) =>
-                  blocked ? false : this.applyConfiguredAutoApproval(agentId, session.id, event)
-                )
-              } else {
-                void observeExternalAgentEvent(hookCtx, event, emitHookNotice)
+                      reason: "Permission policy evaluation failed",
+                    }).catch(() => undefined)
+                    return
+                  }
+                  forwardToConsumer(event)
+                })
+                return
               }
-              options?.onEvent?.(event)
-              void traceBridge.onEvent(event)
+              void observeExternalAgentEvent(hookCtx, event, emitHookNotice)
+              deliverToConsumer = deliverToConsumer.then(() => forwardToConsumer(event))
             },
           }
 
@@ -5671,6 +5959,8 @@ export class ExternalAgentManager {
               throw timeoutError
             })
             .finally(() => abortSignal?.removeEventListener("abort", stopAgent))
+          // Hand the consumer every event of this attempt before its result.
+          await deliverToConsumer
 
           if (
             !attemptResult.success &&

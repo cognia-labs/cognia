@@ -88,6 +88,8 @@ import {
   type PiToolPatternMatcher,
   encodePiToolPolicy,
   resolvePiToolPolicy,
+  withPiHookChecks,
+  type PiToolPolicy,
 } from "./permission"
 import {
   PiRpcCommandNotSentError,
@@ -516,6 +518,8 @@ interface PiProcess {
   queues: Set<EventQueue>
   activeTurn?: PiForegroundTurn
   streamState: PiStreamState
+  /** The native-tool table handed to this process's extension. */
+  toolPolicy: PiToolPolicy
   usageBaseline?: ExternalAgentTokenUsage
   busy: boolean
   starting?: boolean
@@ -1163,6 +1167,15 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
         const agentId =
           seq === 1 ? `${config.id}:${piSessionId}` : `${config.id}:${piSessionId}:${seq}`
         const args = this.buildArgs(piSessionId, options, extra, extension, packages)
+        const configuredPolicy = applyConfiguredApprovalToPiPolicy(
+          resolvePiToolPolicy(options.permissionMode, options.allowedTools, packages.tools),
+          config,
+          this.matchToolPattern,
+          [...PI_BUILTIN_TOOLS, ...packages.tools]
+        )
+        // Managed PreToolUse hooks apply (ADR-0040, D24): no native call runs
+        // before the host's hooks have seen it.
+        const toolPolicy = config.hookChecks ? withPiHookChecks(configuredPolicy) : configuredPolicy
 
         const peer = new PiRpcPeer({
           writeRaw: (frame) => this.processHost.send(agentId, frame).then(() => undefined),
@@ -1184,6 +1197,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
         })
 
         const createdRecord: PiProcess = {
+          toolPolicy,
           createOptions: structuredClone(options),
           agentId,
           piSessionId,
@@ -1305,14 +1319,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
                 : {}),
               // The extension owns no policy: it applies this table. Computing it
               // here keeps the matrix in tested app code (`pi-permission.ts`).
-              [PI_TOOL_POLICY_ENV]: encodePiToolPolicy(
-                applyConfiguredApprovalToPiPolicy(
-                  resolvePiToolPolicy(options.permissionMode, options.allowedTools, packages.tools),
-                  config,
-                  this.matchToolPattern,
-                  [...PI_BUILTIN_TOOLS, ...packages.tools]
-                )
-              ),
+              [PI_TOOL_POLICY_ENV]: encodePiToolPolicy(toolPolicy),
               ...(systemPrompt ? { [PI_SYSTEM_PROMPT_ENV]: systemPrompt } : {}),
             },
             // The whole reason this adapter exists on a separate framing path.
@@ -1996,7 +2003,11 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
         }
       }
     }
-    const mapped = mapPiEvent(event, { sessionId, streamState: record.streamState })
+    const mapped = mapPiEvent(event, {
+      sessionId,
+      streamState: record.streamState,
+      toolPolicy: record.toolPolicy,
+    })
     for (const canonical of mapped) {
       if (canonical.type === "extension_ui_update") {
         record.extensionUi = reduceExternalAgentUiState(record.extensionUi, canonical)

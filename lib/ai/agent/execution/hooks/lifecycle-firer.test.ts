@@ -1,5 +1,6 @@
 import {
   defaultLifecycleFirer,
+  lifecycleActs,
   noopLifecycleFirer,
   firePreCallHooks,
   firePostCallHooks,
@@ -27,10 +28,21 @@ const ctx: AgentHookContext = {
 afterEach(() => jest.clearAllMocks())
 
 describe("defaultLifecycleFirer", () => {
-  it("delegates to fireAgentHook with the same args", async () => {
+  it("delegates to fireAgentHook with the same args and what it does with each event", async () => {
     const out = await defaultLifecycleFirer("SessionStart", ctx, { payload: { a: 1 } })
-    expect(fireAgentHook).toHaveBeenCalledWith("SessionStart", ctx, { payload: { a: 1 } })
+    expect(fireAgentHook).toHaveBeenCalledWith("SessionStart", ctx, {
+      payload: { a: 1 },
+      acts: lifecycleActs,
+    })
     expect(out).toEqual({ block: null, additionalContext: "from-bridge", warnings: [] })
+  })
+
+  it("acts on the pre-call context and block, and only reports the rest (F09)", () => {
+    expect(lifecycleActs("SessionStart")).toEqual(["inject"])
+    expect(lifecycleActs("UserPromptSubmit")).toEqual(["deny", "inject"])
+    for (const event of ["Stop", "StopFailure", "SessionEnd"]) {
+      expect(lifecycleActs(event)).toEqual(["observe"])
+    }
   })
 })
 

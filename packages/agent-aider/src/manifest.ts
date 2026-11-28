@@ -4,6 +4,7 @@
  * Pure data: importing it never loads the CLI adapter or the history reader.
  */
 
+import { hostBridgeHookEffects } from "@cognia/agent-contracts/hook-effects"
 import type {
   AgentCapabilityContribution,
   AgentIntegrationManifest,
@@ -126,6 +127,7 @@ export const AIDER_CAPABILITIES: AgentCapabilityContribution = {
   protocols: {
     "aider-cli": {
       label: "Aider official CLI",
+      hooks: hostBridgeHookEffects({ toolEvents: false, toolGate: "none" }),
       note: "One-shot official CLI with Cognia-owned per-session history and read-only/automatic launch modes. Text output only; no structured tool approvals, MCP, native session protocol, cold history discovery or native thinking controls. Resume reopens Cognia history rather than a provider-owned session.",
       capabilities: {
         streaming: {

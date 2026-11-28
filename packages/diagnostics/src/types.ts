@@ -259,6 +259,7 @@ export type DiagnosticCode =
   | "sessionResolutionFailed"
   | "permissionDenied"
   | "managedPolicyRefused"
+  | "managedHookUnenforceable"
   | "executionFailed"
   | "strictFailure"
   | "fallbackToBuiltin"

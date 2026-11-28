@@ -268,12 +268,14 @@ under the synthetic owner `__host:canvas__` (cap 30/sec, refill 30/sec).
 
 ### Workflow (4)
 
-| Hook                     | Dispatched by                                                                                |
-| ------------------------ | -------------------------------------------------------------------------------------------- |
-| `onWorkflowStart`        | `lib/workflow/runtime/orchestrator.ts:runWorkflow` (after validation, before first step)     |
-| `onWorkflowStepComplete` | `lib/workflow/runtime/orchestrator.ts:runWorkflow` (after each step's `stepOutputs.set`)     |
-| `onWorkflowComplete`     | `lib/workflow/runtime/orchestrator.ts:runWorkflow` (success path + failure paths, both fire) |
-| `onWorkflowError`        | `lib/workflow/runtime/orchestrator.ts:runWorkflow` (validation, topo-sort, step failures)    |
+| Hook                     | Dispatched by                                                                                                                                 |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `onWorkflowStart`        | `lib/workflow/runtime/orchestrator.ts:runWorkflow` (after admission and the lease claim, before the first step; also on a validation refusal) |
+| `onWorkflowStepComplete` | `lib/workflow/runtime/orchestrator.ts:runWorkflow` (after each step's `stepOutputs.set`; a restored step reports `run.source: "replay"`)      |
+| `onWorkflowComplete`     | `lib/workflow/runtime/orchestrator.ts:runWorkflow` (once per end this executor writes, `run.outcome` succeeded / failed / cancelled)          |
+| `onWorkflowError`        | `lib/workflow/runtime/orchestrator.ts:runWorkflow` (validation, topo-sort, step failures)                                                     |
+
+Every run-scoped workflow hook receives a trailing `WorkflowHookRun` (`runId`, `attempt`, `source`, and `outcome` on complete), ADR-0040 F32.
 
 ### UI interaction (5)
 

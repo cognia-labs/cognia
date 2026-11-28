@@ -536,6 +536,13 @@ export const DIAGNOSTIC_CODES: Readonly<Record<DiagnosticCode, DiagnosticCodeSpe
     actions: [{ kind: "open-settings", section: "external-bridge" }, { kind: "dismiss" }],
     icon: "key",
   },
+  managedHookUnenforceable: {
+    severity: "error",
+    retryable: false,
+    persistent: false,
+    actions: [{ kind: "open-settings", section: "hooks" }, { kind: "dismiss" }],
+    icon: "key",
+  },
   executionFailed: {
     severity: "error",
     retryable: true,

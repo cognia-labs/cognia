@@ -5,6 +5,7 @@
  * transport or the installer.
  */
 
+import { hostBridgeHookEffects } from "@cognia/agent-contracts/hook-effects"
 import type {
   AgentCapabilityContribution,
   AgentIntegrationManifest,
@@ -87,6 +88,7 @@ export const DSH_CAPABILITIES: AgentCapabilityContribution = {
   protocols: {
     "dsh-sdk": {
       label: "DeepSeek Harness stdio JSON-RPC SDK runtime",
+      hooks: hostBridgeHookEffects({ toolEvents: true, toolGate: "none" }),
       note: "The SDK transport is observation-rich but cannot carry a mid-turn approval; see `dsh-sdk-client.ts`.",
       capabilities: {
         streaming: {

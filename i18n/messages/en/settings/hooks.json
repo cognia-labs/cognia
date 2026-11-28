@@ -1,20 +1,8 @@
 {
   "addGroup": "Add group",
   "builtin": {
-    "description": "Hooks that ship with cognia, merged under your own. Toggle any off; guards default off.",
+    "description": "Hooks that ship with cognia, merged under your own. Each one is a guard and stays off until you turn it on.",
     "items": {
-      "auto-context-loader": {
-        "desc": "Inject .cognia/agent-context.md as standing context at session start.",
-        "label": "Auto context (session)"
-      },
-      "auto-context-loader-prompt": {
-        "desc": "Inject .cognia/agent-context.md as standing context on every prompt.",
-        "label": "Auto context (prompt)"
-      },
-      "cost-quota-guard": {
-        "desc": "Deny a turn once the session token budget is exceeded.",
-        "label": "Token budget guard"
-      },
       "pii-safety-guard": {
         "desc": "Block a prompt that carries obvious PII or credentials.",
         "label": "PII guard (prompt)"
@@ -32,6 +20,7 @@
         "label": "Command auth gate"
       }
     },
+    "loadError": "Couldn't read your settings, so the toggles are locked: {detail}",
     "off": "Off",
     "on": "On",
     "saveError": "Couldn't update built-in hooks: {detail}",
@@ -39,12 +28,14 @@
     "summaryAria": "{enabled} of {total} enabled",
     "title": "Built-in hooks"
   },
+  "busy": "Another Cognia window or process is saving this file. Try again in a moment.",
   "confirmSwitch": {
     "cancel": "Keep editing",
     "description": "You have unsaved hook edits in the current scope. Switching scope will discard them.",
     "discard": "Discard & switch",
     "title": "Discard unsaved changes?"
   },
+  "conflict": "This file changed somewhere else since it was opened, so nothing was saved. Reload to see the current version; unsaved edits here are discarded.",
   "coverage": {
     "title": "Not covered by lifecycle hooks",
     "description": "Every other agent surface — chat, teammates, connector replies, scheduled runs, workflow agent nodes, plan steps and issue runs — passes through the hook runtime. These three call the model provider directly from the renderer, so no hook fires for them.",
@@ -63,7 +54,7 @@
       }
     }
   },
-  "description": "Run shell commands or send webhooks at lifecycle events. Stored in ~/.claude/settings.json (User scope) or .claude/settings.json under a project. The full settings document round-trips — unrelated keys are preserved.",
+  "description": "Run shell commands or send webhooks at lifecycle events. Stored in ~/.claude/settings.json (User scope) or .claude/settings.json under a project. Saving changes only the events you edited; everything else in the file stays as it is.",
   "eventListLabel": "Events",
   "group": {
     "addHandler": "Add handler",
@@ -136,18 +127,51 @@
   "noGroupsForEvent": "No groups configured for {event}. Click \"Add group\" to attach a matcher.",
   "noTriggerBadge": "No trigger source yet",
   "noTriggerNote": "This event is recognised and saved, but the runtime has no trigger source for it yet — hooks configured here will not fire.",
+  "reload": "Reload",
   "revert": "Revert",
-  "runtimeSummary": "Runtime hooks execute through the configured host environment.",
+  "runtimeSummary": "Built-in agent: Claude Agent SDK {version}, {count} events",
   "save": "Save",
   "saveError": "Save failed: {detail}",
   "saved": "Saved.",
   "saving": "Saving…",
   "scope": {
+    "folder": "Folder: {path}",
     "local": "Local",
+    "noFolder": "Open a conversation in a project folder to edit its project and local hooks.",
     "project": "Project",
     "user": "User"
   },
   "summary": "{count, plural, one {# group} other {# groups}}",
   "title": "Lifecycle hooks",
-  "unsaved": "Unsaved changes"
+  "unsaved": "Unsaved changes",
+  "reach": {
+    "title": "Where this event takes effect",
+    "summary": "Fires on {firing} of {total} agents · can block on {blocking}",
+    "description": "What a hook on this event can do on each agent Cognia runs, from the capability table each integration declares.",
+    "toggle": "Show every agent",
+    "owner": {
+      "sdk": "run by the SDK",
+      "host": "run by Cognia",
+      "provider": "run by the agent"
+    },
+    "effects": {
+      "deny": "Block",
+      "ask": "Ask",
+      "rewrite": "Rewrite",
+      "inject": "Add context",
+      "observe": "Observe only"
+    },
+    "none": "Doesn't fire",
+    "reasons": {
+      "noSeam": "This agent has no point where the event happens.",
+      "noToolEvents": "This agent reports no tool calls.",
+      "noApprovalChannel": "No tool call reaches Cognia before it runs.",
+      "approvalRequestsOnly": "Only the calls the agent asks about wait for the hook.",
+      "observeOnly": "Cognia learns of it afterwards, so a decision changes nothing."
+    },
+    "runtimes": {
+      "claude-agent-sdk": "Built-in agent (Claude Agent SDK)",
+      "ai-sdk": "Built-in agent (AI SDK)"
+    }
+  }
 }

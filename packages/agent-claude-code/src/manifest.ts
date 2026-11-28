@@ -6,7 +6,10 @@
  * manifest declares no protocol of its own.
  */
 
-import type { AgentIntegrationManifest } from "@cognia/agent-contracts/ecosystem"
+import type {
+  AgentCapabilityContribution,
+  AgentIntegrationManifest,
+} from "@cognia/agent-contracts/ecosystem"
 import type { ExternalAgentRuntimeCatalogEntry } from "@cognia/agent-contracts/external-agent-lifecycle"
 
 export const CLAUDE_CODE_ECOSYSTEM_ID = "claude-code"
@@ -14,6 +17,25 @@ export const CLAUDE_CODE_ECOSYSTEM_ID = "claude-code"
 export const CLAUDE_CODE_SESSION_SOURCE_ID = "claude-code"
 /** The preset that resumes an imported Claude Code session. */
 export const CLAUDE_CODE_PRESET_ID = "claude-code"
+
+/**
+ * The Claude Code preset's refinement of the ACP capability row. Edit it here,
+ * never in `protocol/agent-capabilities.json`.
+ *
+ * Claude Code runs the Claude Agent SDK, which reads the machine's managed
+ * settings file itself (it sits outside `CLAUDE_CONFIG_DIR`) and enforces its
+ * hooks, so a managed guard holds there without the host (ADR-0040, D24).
+ */
+export const CLAUDE_CODE_CAPABILITIES: AgentCapabilityContribution = {
+  presetRefinements: {
+    [CLAUDE_CODE_PRESET_ID]: {
+      protocol: "acp",
+      note: "Claude Code over claude-agent-acp enforces the machine's managed settings hooks itself (D24), so a managed guard never refuses its session.",
+      capabilities: {},
+      hooks: { nativeManagedSettings: true },
+    },
+  },
+}
 
 /**
  * Claude Code's runtime catalog rows. `pnpm gen:external-agent-runtimes` writes

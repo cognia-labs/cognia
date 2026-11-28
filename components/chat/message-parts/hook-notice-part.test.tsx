@@ -138,6 +138,58 @@ describe("HookNoticeMarker", () => {
     expect(screen.getByTestId("hook-notice-warnings").textContent).toContain("hook crashed: boom")
   })
 
+  it("tells a deny that never reached the external agent apart from one that did", () => {
+    const failed: HookNoticePartData = {
+      type: "hook-notice",
+      event: "PreToolUse",
+      toolName: "bash",
+      outcome: "blocked",
+      block: "no shell",
+      warnings: ["deny not delivered: adapter gone"],
+      enforcement: "failed",
+    }
+    const { unmount } = render(<HookNoticeRow data={failed} />)
+    expect(screen.getByTestId("hook-notice-block-not-delivered")).toBeTruthy()
+    expect(screen.getByTestId("hook-notice-outcome").textContent).toBe("deny not delivered")
+    fireEvent.click(screen.getByRole("button", { name: "Toggle hook details" }))
+    expect(screen.getByTestId("hook-notice-not-delivered").textContent).toBe(
+      "The deny could not be delivered to the agent, so the turn was stopped instead."
+    )
+    expect(screen.getByTestId("hook-notice-reason").textContent).toContain("no shell")
+    unmount()
+
+    render(<HookNoticeRow data={{ ...failed, warnings: [], enforcement: "applied" }} />)
+    expect(screen.getByTestId("hook-notice-blocked")).toBeTruthy()
+    expect(screen.getByTestId("hook-notice-outcome").textContent).toBe("blocked")
+  })
+
+  it("shows a block or context on an event the agent only reports as observed (F07)", () => {
+    const observed: HookNoticePartData = {
+      type: "hook-notice",
+      event: "Stop",
+      outcome: "blocked",
+      block: "keep going",
+      warnings: [],
+      enforcement: "observed",
+    }
+    const { unmount } = render(<HookNoticeRow data={observed} />)
+    expect(screen.getByTestId("hook-notice-observed")).toBeTruthy()
+    expect(screen.getByTestId("hook-notice-outcome").textContent).toBe("observed only")
+    fireEvent.click(screen.getByRole("button", { name: "Toggle hook details" }))
+    expect(screen.getByTestId("hook-notice-observed-note").textContent).toBe(
+      "This agent only reports this event to hooks, so the block or context was not applied."
+    )
+    unmount()
+
+    // A warning on such an event is still just a warning.
+    render(
+      <HookNoticeRow
+        data={{ ...observed, outcome: "warning", block: undefined, warnings: ["slow"] }}
+      />
+    )
+    expect(screen.getByTestId("hook-notice-warning")).toBeTruthy()
+  })
+
   it("degenerates to a static line (no toggle, no body) for a degenerate fire", () => {
     // A fire with no block/context/warnings and an unrecognized outcome should
     // never reach the renderer (the Rust side gates it out), but the component

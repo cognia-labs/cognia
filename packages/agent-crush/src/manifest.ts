@@ -1,4 +1,5 @@
 /** Pure identity/capability contribution; no runtime or Node bridge imports. */
+import { hostBridgeHookEffects } from "@cognia/agent-contracts/hook-effects"
 import type {
   AgentCapabilityContribution,
   AgentIntegrationManifest,
@@ -75,6 +76,7 @@ export const CRUSH_CAPABILITIES: AgentCapabilityContribution = {
   protocols: {
     [CRUSH_PROTOCOL]: {
       label: "Crush (Charm)",
+      hooks: hostBridgeHookEffects({ toolEvents: true, toolGate: "approval-requests" }),
       note: "Native HTTP service with session-bound tool approvals and cancellation. Host MCP injection and unimplemented optional controls are rejected.",
       capabilities: Object.fromEntries(
         EXTERNAL_AGENT_CAPABILITY_IDS.map((id) => [

@@ -7,16 +7,21 @@
  * "built-in X" registries (e.g. `lib/plugin/core/browser-builtin-registry.ts`):
  * a hand-maintained static list resolved into runnable hook groups.
  *
- * The groups are merged **under** the user's own settings (user/cognia hooks
- * are evaluated first), and every entry is individually overridable via
- * `builtinHookOverrides` (id → enabled). Default-on entries are harmless
- * (auto-context only adds context when a file exists); guards default to OFF so
- * a fresh install never unexpectedly blocks a turn.
+ * The groups run **after** every settings and plugin scope, and every entry is
+ * individually overridable via `builtinHookOverrides` (id → enabled); which
+ * scope may switch one on or off is the shared merge's rule
+ * (`@cognia/hooks-kernel` `mergeHookLayers`, D05). Every entry is a guard and
+ * defaults to OFF, so a fresh install never unexpectedly blocks a turn, and
+ * its groups carry `source: "builtin"`, so an enabled one fails closed. Project text
+ * reaches the agent through the instruction files, never through a built-in
+ * hook (ADR-0040, 2026-11-24 amendment), and spend is capped by the run-tree
+ * budget ledger rather than a hook (ADR-0243).
  *
  * Scripts live in `hooks/builtin/*.mjs` (self-contained Node, no `lib/`
  * imports) so they run as spawned command hooks in both the desktop (Rust) and
  * CLI runtimes. `baseDir` is the resolved absolute path to that directory in
- * the current shell.
+ * the current shell's install; the CLI resolves it in
+ * `cli/src/hooks/builtin-hooks-dir.ts`.
  */
 
 import type { HookEvent, HookGroup, HooksConfig } from "@/lib/ai/agent/execution/hooks/types"
@@ -29,6 +34,11 @@ export interface BuiltinHookDef {
   event: HookEvent
   /** Optional tool-name matcher (for tool-scoped events). */
   matcher?: string
+  /**
+   * Optional tool-kind selector (`hooks/tool-kinds.json`): a built-in guard
+   * names what a call does, never one agent's tool names (D18).
+   */
+  toolKinds?: string
   /** Script filename within the bundled `hooks/builtin/` dir. */
   script: string
   /** i18n-independent short description (the UI shows a translated label). */
@@ -39,27 +49,6 @@ export interface BuiltinHookDef {
 
 /** The curated catalog. Order is stable for deterministic merge + UI listing. */
 export const BUILTIN_HOOKS: readonly BuiltinHookDef[] = [
-  {
-    id: "auto-context-loader",
-    event: "SessionStart",
-    script: "auto-context-loader.mjs",
-    description: "Inject .cognia/agent-context.md as standing context at session start.",
-    defaultEnabled: true,
-  },
-  {
-    id: "auto-context-loader-prompt",
-    event: "UserPromptSubmit",
-    script: "auto-context-loader.mjs",
-    description: "Inject .cognia/agent-context.md as standing context on every prompt.",
-    defaultEnabled: true,
-  },
-  {
-    id: "cost-quota-guard",
-    event: "UserPromptSubmit",
-    script: "cost-quota-guard.mjs",
-    description: "Deny a turn once the session token budget is exceeded.",
-    defaultEnabled: false,
-  },
   {
     id: "pii-safety-guard",
     event: "UserPromptSubmit",
@@ -85,7 +74,8 @@ export const BUILTIN_HOOKS: readonly BuiltinHookDef[] = [
   {
     id: "command-auth-gate",
     event: "PreToolUse",
-    matcher: "Bash|shell_execute_advanced|start_process",
+    // Every agent's shell, whatever it calls it: `Bash`, `shell`, `bash`, …
+    toolKinds: "execute",
     script: "command-auth-gate.mjs",
     description:
       "Deny a shell command when its rule's `ensure` credential check fails — rules in .cognia/command-auth.json / COGNIA_COMMAND_AUTH_RULES.",
@@ -96,7 +86,7 @@ export const BUILTIN_HOOKS: readonly BuiltinHookDef[] = [
 /** Per-id enable/disable overrides (id → enabled). */
 export type BuiltinHookOverrides = Record<string, boolean>
 
-/** Resolve whether one built-in hook is active given the user's overrides. */
+/** Whether the user's own overrides turn one built-in on (the settings toggle). */
 export function isBuiltinHookEnabled(
   def: BuiltinHookDef,
   overrides: BuiltinHookOverrides
@@ -104,9 +94,26 @@ export function isBuiltinHookEnabled(
   return overrides[def.id] ?? def.defaultEnabled
 }
 
-/** Quote a path for a shell command, tolerating spaces on every platform. */
-function quote(p: string): string {
-  return `"${p.replace(/"/g, '\\"')}"`
+/**
+ * Quote one argv word for the shell command hooks run through: `/bin/sh -c` on
+ * POSIX (single quotes, so `$`, backticks and `\` stay literal) and `cmd /c` on
+ * Windows (doubled quotes, doubled `%`). The same rules as the Rust registry's
+ * `quote` (`crates/cognia-hooks/src/builtin.rs`).
+ */
+export function quoteHookArg(value: string, platform: string): string {
+  if (platform === "win32") return `"${value.replace(/%/g, "%%").replace(/"/g, '""')}"`
+  return `'${value.replace(/'/g, `'"'"'`)}'`
+}
+
+/** Each distinct script the registry runs, in registry order. */
+export function builtinHookScripts(): string[] {
+  return [...new Set(BUILTIN_HOOKS.map((def) => def.script))]
+}
+
+function currentPlatform(): string {
+  return typeof process !== "undefined" && typeof process.platform === "string"
+    ? process.platform
+    : "linux"
 }
 
 /** Join a base dir + script name into an absolute path (POSIX-normalized join). */
@@ -116,24 +123,33 @@ function joinPath(baseDir: string, script: string): string {
 }
 
 /**
- * Build the runnable hook groups for the enabled built-in hooks, keyed by
- * event. `baseDir` is the absolute path to the bundled `hooks/builtin/` dir;
- * `node` must be on PATH (it is for both shells that run command hooks).
+ * Build the runnable hook groups of the `enabled` built-ins (the ids
+ * `mergeHookLayers` returned), keyed by event, in registry order; an id the
+ * registry does not ship is ignored. `baseDir` is the absolute path to the
+ * bundled `hooks/builtin/` dir. `launcher` is the argv that runs one script
+ * with the shell's own JavaScript runtime, the script path appended last —
+ * never a bare `node` looked up on PATH, which a machine may not have.
  */
 export function buildBuiltinHookGroups(opts: {
   baseDir: string
-  overrides?: BuiltinHookOverrides
-  /** Node executable to invoke (defaults to `node`). */
-  nodeBin?: string
+  enabled: readonly string[]
+  launcher: readonly string[]
+  /** Shell quoting target; defaults to the running platform. */
+  platform?: string
 }): HooksConfig {
-  const overrides = opts.overrides ?? {}
-  const nodeBin = opts.nodeBin ?? "node"
+  const enabled = new Set(opts.enabled)
+  const platform = opts.platform ?? currentPlatform()
   const out: HooksConfig = {}
   for (const def of BUILTIN_HOOKS) {
-    if (!isBuiltinHookEnabled(def, overrides)) continue
-    const command = `${nodeBin} ${quote(joinPath(opts.baseDir, def.script))}`
+    if (!enabled.has(def.id)) continue
+    const command = [...opts.launcher, joinPath(opts.baseDir, def.script)]
+      .map((word) => quoteHookArg(word, platform))
+      .join(" ")
     const group: HookGroup = {
       ...(def.matcher ? { matcher: def.matcher } : {}),
+      ...(def.toolKinds ? { toolKinds: def.toolKinds } : {}),
+      source: "builtin",
+      origin: `builtin:${def.id}`,
       hooks: [{ type: "command", command }],
     }
     ;(out[def.event] ??= []).push(group)
@@ -142,8 +158,8 @@ export function buildBuiltinHookGroups(opts: {
 }
 
 /**
- * Merge built-in hook groups **under** an existing config: for each event the
- * user/cognia groups run first, then the built-in groups. Pure — no I/O.
+ * Append built-in hook groups after an existing config's: for each event the
+ * settings and plugin groups run first, then the built-in groups. Pure.
  */
 export function mergeBuiltinUnder(base: HooksConfig, builtin: HooksConfig): HooksConfig {
   const merged: HooksConfig = {}

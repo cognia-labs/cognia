@@ -1,0 +1,5 @@
+---
+"cognia-next": patch
+---
+
+Hook and approval decisions now reach the request they were made for. A plan whose first step a hook paused no longer falls back to sending a plain chat message, and a late or mismatched reply can no longer advance the wrong plan step. When a deny can't be delivered to an external agent, the turn stops and the notice says the deny was not applied, instead of reporting the call as blocked. Parallel approvals in the Fleet monitor each keep their own request, so one answer can't reach another request, and a cancelled request no longer leaves an approval you can't answer. A hook that only rewrites a tool's input no longer approves the call, so the agent still asks you as it normally would. A settings.json hook that runs a plugin's handler now needs the plugin to declare `hooks:chat-intercept` on every event where its answer can change the run (approval requests, tool results, stopping, added context), not only before a tool call or a prompt; observe-only events such as `SessionEnd` still need nothing.

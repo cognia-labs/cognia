@@ -1,5 +1,16 @@
 import type { HookEvent, HookHandlerType } from "@/lib/ai/agent/execution/hooks/types"
+import { runtimeHookEffects } from "@/lib/ai/agent/external/capability/capability-manifest"
 import { HOOK_EVENTS } from "./event-catalog"
+
+/**
+ * The events the capability table (`protocol/agent-capabilities.json`,
+ * `hookEntryPoints`) says fire on one of Cognia's runtimes, in catalog order.
+ */
+function firingEvents(runtime: string): HookEvent[] {
+  const row = runtimeHookEffects(runtime)
+  if (!row) return []
+  return HOOK_EVENTS.filter((event) => (row.events[event]?.effects.length ?? 0) > 0)
+}
 
 export const HOOK_CAPABILITY_CONTRACT_VERSION = 1 as const
 
@@ -24,18 +35,24 @@ export interface HookRuntimeCapabilities {
   degradedReason?: "not-probed" | "unknown-runtime" | "probe-intersection"
 }
 
+/**
+ * The Cognia events Codex runs natively from `~/.codex/hooks.json`: the
+ * entries of `hooks/codex-hook-events.json` with a Cognia equivalent, in its
+ * order (F08). Codex also runs `PreModelRequest`, `PostModelRequest` and
+ * `Interrupt`, which Cognia has no event for. The test pins this to the table.
+ */
 export const CODEX_HOOK_EVENTS: readonly HookEvent[] = [
-  "PreToolUse",
-  "PermissionRequest",
-  "PostToolUse",
-  "PreCompact",
-  "PostCompact",
   "SessionStart",
-  "SessionEnd",
   "UserPromptSubmit",
+  "PreToolUse",
+  "PostToolUse",
+  "PermissionRequest",
+  "Stop",
+  "SessionEnd",
   "SubagentStart",
   "SubagentStop",
-  "Stop",
+  "PreCompact",
+  "PostCompact",
 ]
 
 const CLAUDE_HANDLER_TYPES: readonly HookHandlerType[] = [
@@ -54,7 +71,7 @@ const MANIFESTS: Record<HookProvider, Omit<HookRuntimeCapabilities, "runtimeVers
   claude: {
     contractVersion: HOOK_CAPABILITY_CONTRACT_VERSION,
     provider: "claude",
-    events: HOOK_EVENTS,
+    events: firingEvents("claude-agent-sdk"),
     handlerTypes: CLAUDE_HANDLER_TYPES,
     executionOwner: "sdk",
     probed: false,

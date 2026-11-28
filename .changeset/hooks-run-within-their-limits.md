@@ -1,0 +1,5 @@
+---
+"cognia-next": patch
+---
+
+Hooks now stay within their limits. A command hook that times out or is cancelled ends together with every process it started, and an `async` hook ends after 600 seconds (or its own `timeout`) instead of running forever. A command hook runs in the session's folder only while that folder is trusted, and in your home directory otherwise. Matchers with lookahead or backreferences match the same way on every runner. Model-backed hooks running at the same time can no longer each spend the same remaining budget, and each one stops at its configured timeout (30 seconds by default, 60 for `agent`). An `mcp_tool` hook calls its tool directly, without a model, and connects only that server. A `prompt` hook gets no tools. An `agent` hook can't use tools outside its `allowedTools`. When a hook's answer contains personal data, the call is blocked, and the data never reaches the model, the chat notice, the audit or the logs. A plugin's command hook whose script path contains a space, or whose install folder contains spaces, quotes or `$`, now runs the right script on both the CLI and the desktop, including on Windows.

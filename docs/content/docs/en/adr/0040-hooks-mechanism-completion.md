@@ -281,19 +281,29 @@ batches; this section records the contract those batches build to.
   `managed-settings.d/*.json` files beside it (macOS `/Library/Application Support/ClaudeCode/`,
   Linux `/etc/claude-code/`, Windows `C:\Program Files\ClaudeCode\`). It takes the highest
   precedence. No lower scope can disable its hooks, and every runner executes them fail-closed. A
-  file the current user can write is not managed; it is read as user scope with a diagnostic.
+  file the current user can write, or replace through any directory up to the managed directory's
+  parent, is not managed; it is read as user scope with a diagnostic, because any process running
+  as that user, the agent included, could otherwise declare its own entries managed. A managed file
+  that cannot be parsed blocks `UserPromptSubmit` and `PreToolUse` with a reason naming the file,
+  where Claude Code refuses to start; one the OS will not let the runner read is skipped.
   `allowManagedHooksOnly` and `disableAllHooks` follow Claude Code's lock semantics: the strictest
-  value wins, and `disableAllHooks` cannot unload managed hooks. MDM profiles, HKLM and
-  server-delivered policy are out of scope.
+  value wins, and `disableAllHooks` cannot unload managed hooks. One deliberate narrowing: a project
+  or local `disableAllHooks` is ignored with a diagnostic, since those scopes may only add (Claude
+  Code honours it there). MDM profiles, HKLM and server-delivered policy are out of scope.
 - **`policyClass` is derived, `failClosed` is chosen.** `policyClass` is no longer read from
   config. Entries from the managed scope and the builtin protective guards (PII, command auth) are
   `managed`; everything else is `user`. A user-scope handler may set `failClosed: true` to opt into
   fail-closed execution. In project or local scope that key is ignored with a diagnostic.
-- **Per-event additive merge.** Handlers from every trusted scope run, deduplicated on (type,
-  command or URL, matcher), the same way Claude Code reads these files. Lower scopes only add.
-  `builtinHookOverrides` may disable a builtin only from user scope; project and local scope may
-  enable one. Each source loads and fails on its own: a malformed file, plugin manifest or event
-  entry drops that item with a diagnostic, never its siblings.
+- **Per-event additive merge.** Handlers from every trusted scope run in the order managed, user,
+  project, local, plugin, builtin. Identical settings-file handlers are deduplicated on (event,
+  matcher, type, command or URL), the same way Claude Code reads these files; a plugin's copy
+  stays. Lower scopes only add. `builtinHookOverrides` may disable a builtin only from user scope;
+  project and local scope may enable one, and a builtin the managed scope enabled stays on. Each
+  source loads and fails on its own: a malformed file, plugin manifest or event entry drops that
+  item with a diagnostic, never its siblings. Every group carries the `source` the merge gave it,
+  which decides its failure policy; the Host replaces any `hooks` value a caller puts in the send
+  options, so no file or renderer can claim a source. `hooks/source-merge-conformance.json` pins
+  the merge for the TypeScript kernel and Rust `cognia-hooks` alike.
 - **One failure contract for every runner.** Managed and `failClosed` handlers block on timeout,
   spawn failure, an exit code other than 0 or 2, invalid output, or an unavailable adapter. Each
   block carries a distinct reason: limit reached, data unknown, credential refused, check failed or
@@ -302,19 +312,36 @@ batches; this section records the contract those batches build to.
   runner short-circuits. `updatedInput` without a decision stays undecided and never becomes
   `allow` (F20). A timeout ends the whole process group on POSIX and the process tree on Windows,
   and cancellation drops late output.
-- **One Host trust file, read at decision time.** `~/.cognia/trusted-folders.json` is the only
-  trust authority, shared by the desktop and the CLI on one machine; a multi-user Host keeps one
-  per person partition. Keys are canonical paths (realpath) at the git repo root, and subdirectories
-  and worktrees inherit. Rust (hooks, sidecar injection, worktree hooks), the renderer (Restricted
-  Mode, through a Host command) and the CLI all read it when they decide. The Rust mirror,
-  `set_trusted_workspaces` and the Dexie trust flag are removed. Config, environment and acceptance
-  approvals move to their own Dexie table; the old table is dropped without a backfill, so users
-  re-trust once. Revocation takes effect at the next tool call of a running turn (tool gates re-read
-  the file, cached by mtime) and at the next hook dispatch. Headless Hosts and the CLI enforce the
-  same Restricted Mode deny set. Paired clients read trust and request grants through Host RPC, and
-  a grant requires the Host owner. Project-sourced hooks, scripts and settings never run in an
-  untrusted folder. Instruction text (`AGENTS.md`, `CLAUDE.md`, `.cognia/instructions/`) stays
-  outside the trust boundary, as Restricted Mode already defines it.
+- **One Host trust file, read at decision time.** `trusted-folders.json` under `COGNIA_HOME`
+  (default `~/.cognia`), shaped `{ "enforce": true, "folders": [...] }`, is the only trust
+  authority. The desktop, the CLI and every agent run on one machine share it. Keys are real paths.
+  A folder is covered by itself, an ancestor, or its main repository root: a worktree inherits
+  through its common directory, a submodule is its own repository, and a `.git` at or above the
+  home directory is ignored. A file that cannot be parsed, or is not a JSON object, restricts every
+  folder and refuses writes until it is fixed. `hooks/workspace-trust-conformance.json` pins these
+  rules for Rust `cognia_hooks::trust` and the CLI alike. `enforce` replaces the
+  `workspaceTrust.enabled` app setting: every runner reads it, and Settings writes it through a Host
+  command. `promptOnSwitch` stays an app setting, and the chat trust gate now honours it. The
+  renderer asks through `workspace_trust_{status,get,grant,revoke,set_enforce}` over the routing
+  transport. All five sit on the host-admin plane and need `host.admin`, so a paired owner device
+  reads and grants the trust of the Host it drives. A Host that cannot answer reads as restricted:
+  a plain browser, or a device without owner standing. A multi-user Host keeps the one file:
+  person-partition turns run without tools, so a per-person file would gate nothing. The Rust
+  mirror, `set_trusted_workspaces`, the app setting and the Dexie trust table are removed. Config,
+  environment and acceptance approvals move to `workspaceApprovals` (schema v265, accessor
+  `lib/workspace/approvals.ts`). `trustedWorkspaces` is dropped without a backfill, so users
+  re-trust once. An approval is written only while the Host trusts its folder, reads as absent
+  while it does not, and is forgotten when this app revokes the folder. Revocation takes effect at
+  the next tool call of a running turn. On both runtimes, and in the mandatory PreToolUse hook, the
+  sidecar asks the Host about `cwd` and every additional directory before and after approval
+  (`workspaceTrust.check` over host RPC, answered by the desktop supervisor and the CLI alike). From
+  then on it drops project and local hook groups. The Rust store caches the file by (mtime,
+  length), and a Host that does not answer restricts. Headless Hosts and the CLI enforce the same
+  Restricted Mode deny set: `lib/workspace/restricted-mode.json` plus the mutating builtins.
+  Project-sourced hooks, scripts and settings never run in an untrusted folder. Instruction text
+  (`AGENTS.md`, `CLAUDE.md`, `.cognia/instructions/`) stays outside the trust boundary, as
+  Restricted Mode already defines it. The editor LSP plane re-reads after a change this app makes.
+  A change made elsewhere, from the CLI or another device, reaches it at its next ask.
 - **One TypeScript kernel.** Matching, merge, the failure contract, command and HTTP handlers and
   result mapping move from `sidecar/src/hooks/` into `packages/hooks-kernel`. The package has no
   `@/` imports and ships a built `dist` to satisfy the sidecar's `link:` rule. The sidecar's Claude
@@ -331,23 +358,156 @@ batches; this section records the contract those batches build to.
   `SessionEnd` and `PreCompact`. Where a managed hook cannot be enforced, the session is refused
   with the guard and agent named. A user guard on an observe-only path is labelled, not refused. The
   Host supplies a canonical `tool_kind` so builtin guards match across runtimes.
+- **The table's shape.** Each entry point (an external protocol, or one of Cognia's runtimes,
+  `claude-agent-sdk` and `ai-sdk`) lists per event the effects a hook has there (`observe`, `deny`,
+  `ask`, `rewrite`, `inject`), or none with a reason key. It also states its `toolGate`: whether
+  every tool call reaches a seam that can refuse it (`every-call`), whether an adapter can be made
+  to ask for each call (`forceable`), whether only the calls the agent already asks about reach one
+  (`approval-requests`), or none (`none`), and who runs the hooks (`sdk`, `host`, `provider`). An
+  event a row does not list has no seam. Protocol rows live in the adapter manifests
+  (`hostBridgeHookEffects`), Cognia's own in `lib/ai/agent/execution/hooks/entry-point-effects.ts`;
+  the generator writes both into `protocol/agent-capabilities.json`.
+- **Managed hooks an external agent cannot run on its own (D24).** At connect the Host asks which
+  managed events apply to the agent (`managed_hook_events` on the desktop, the CLI's hook plane in
+  the CLI). Each must fire on that entry point, and a guard event (`PreToolUse`,
+  `UserPromptSubmit`, `PermissionRequest`) must be able to deny there. A managed `PreToolUse` on a
+  `forceable` row starts the agent with hook checks: OpenClaude stops granting its own calls, Pi's
+  extension turns `allow` into `check`, and OpenCode V2's rules turn `allow` into `ask` for
+  everything except Cognia's own tools. Each such ask is marked `hookCheck`, and the Host grants it
+  once the hooks pass, without asking anyone. Only an agent launched with hook checks may mark an
+  ask that way. On an `approval-requests` or `none` row the agent is refused before it starts
+  (`managed_hook_unenforceable`), naming each event and why. Codebuff is refused: its SDK only asks
+  about calls it would have asked about anyway. A Claude Code agent reads and enforces managed
+  settings itself and is exempt. Managed settings are read at connect, so a change applies from
+  the agent's next connect. On the host bridge, `UserPromptSubmit` may deny a prompt or add
+  context to what the agent is sent. A tool call runs `PreToolUse` first, then `PermissionRequest`
+  (awaited, may deny); a hook-check ask skips `PermissionRequest`, since no person is asked.
+- **Cognia's tools, run for an external agent, run the settings hooks.** The tool host that serves
+  Cognia's tools to an external agent holds each call as the built-in agent's calls are held: the
+  sidecar's tool host on the desktop (the Host injects the folder's effective hooks into the lease)
+  and the CLI's tool-host broker. `PreToolUse` runs after the plugin hooks and may deny, rewrite,
+  allow an ordinary ask or force one. `PostToolUse` or `PostToolUseFailure` may rewrite or add to
+  the result, and the context a `PreToolUse` hook added reaches the agent with that call's result.
+  A lease a paired device runs on its own machine does not run the Host's hooks.
+- **A plugin handler that decides needs the intercept permission.** A settings.json handler of
+  type `plugin` needs its plugin to declare `hooks:chat-intercept` on every event where its result
+  can change the run: each event whose Claude Agent SDK cell has an effect beyond `observe`, and
+  any event the table does not name. Before, only `PreToolUse` and `UserPromptSubmit` were held to
+  it. Without the permission the binding is refused with a visible reason and never runs as an
+  observer. `ctx.hooks.requiresInterceptPermission` answers by the same rule.
 - **Model-backed handlers.** `mcp_tool` calls the one declared tool directly, without a model, and
-  connects only its server. `prompt` runs one turn with no tools and no MCP servers. `agent` keeps a
-  nested query whose tool and MCP surface inherits the parent run's limits, and PreToolUse rejects
-  tools outside the handler's type. Each model-backed handler reserves its cap from the turn's run
-  budget before the query and settles actual spend afterwards; an unconfirmed stop charges the whole
-  hold. With no turn budget, the USD 0.25 cap still reserves first. The configured timeout is the
-  query deadline.
+  connects only its server (`sidecar/src/mcp/client/call-tool.ts`, still behind content safety and
+  worker admission). `prompt` runs one turn with no tools and no MCP servers. `agent` keeps a
+  nested query whose tool and MCP surface is the parent run's, and PreToolUse rejects tools outside
+  the handler's `allowedTools`. Each model-backed handler reserves its cap before the query and
+  settles actual spend afterwards; an unconfirmed stop charges the whole hold. A reservation takes
+  everything left, so a sibling that arrives meanwhile waits for it to settle instead of reading the
+  same balance (`sidecar/src/shared/hold-pool.ts`). Two pools are reserved from: the hooks' USD
+  0.25 cap, and the turn's token budget, which the turn's own model requests charge too. The
+  configured timeout is the query deadline: by default 30 s for `prompt` and `mcp_tool` and 60 s
+  for `agent`, at most 600 s.
+- **How a command runs is one table.** `hooks/runner-conformance.json` fixes, for the TypeScript
+  kernel and the Rust runner alike, which input field an event's matcher reads, the timeouts (a
+  synchronous command defaults to 5 s, capped at 30 s; an `async` one gets 600 s as both default and
+  cap), the working directory and what a deadline ends. A command runs in the session's folder
+  while the Host trusts it and in the home directory otherwise, so a repository's own configuration
+  never runs through a user's hook; a folder that no longer exists does not start it. A command is
+  its own process group (POSIX) or process tree (Windows): a timeout, a cancellation and an `async`
+  command's deadline end the whole tree, and late output is dropped. A cancelled run starts no
+  plugin handler, and one already waiting ends as aborted. The Rust matcher uses `fancy-regex`, so
+  lookahead and backreferences match as in JavaScript. The Rust runner has a deadline but no
+  cancellation, and its `\d` and `\w` match Unicode where JavaScript matches ASCII.
+- **What a hook returns is checked for personal data once, before anything sees it.** The kernel's
+  `piiSafeHookDecision` runs before a decision is logged, shown as a chat notice or returned, on the
+  sidecar, the CLI and the desktop's external-agent plane. When a detector finds data the redaction
+  gate would not let leave in the block reason, the added context or a rewritten input or output,
+  the call is blocked with the gate's reason and the context and both rewrites are dropped. Warnings
+  are redacted one by one, logs keep only a warning's fixed phrase, and audit reasons and async
+  failure reports are redacted too.
+- **A plugin root is written for the quote around it.** A plugin's command names its own files
+  through a root token. The collector scans the command with the shell's quoting rules and writes
+  the install directory quoted whole outside any quote and escaped for the author's quote inside
+  one, so `"${CLAUDE_PLUGIN_ROOT}/scripts/my hook.sh"` stays one argument and a directory with
+  spaces, quotes or `$` never splits, expands or ends a quote. `hooks/plugin-root-binding.json`
+  holds the cases for the CLI's collector and the desktop's. On Windows the Rust runner hands
+  `cmd.exe /d /s /c "<command>"` the text as written, like Node's `shell: true`. A `%` in a Windows
+  root is written as is, since nothing keeps it literal inside a quoted `cmd /c` argument.
+- **Lifecycle events come from the entry that settles them.** An external agent's session reports
+  `SessionStart` once and `SessionEnd` only when the agent says so or the Host closes, deletes or
+  disconnects it, or the process exits. Each turn ends in `Stop`, or in `StopFailure` with Claude's
+  `error` vocabulary and `error_details`; a cancelled turn reports neither. Every payload says
+  whether the agent reported the event or the Host synthesized it (`event_source`), and an event an
+  agent only reports to hooks shows as observed in the chat notice. Every run-scoped workflow hook
+  receives a trailing `WorkflowHookRun` (`runId`, `attempt`, `source`, and `outcome` on
+  completion). `onWorkflowStart` fires once an executor holds the run, never for a run that is
+  already finished or held elsewhere. A step a resume restores reports `source: "replay"`. Every end
+  the executor writes reports `onWorkflowComplete` once, cancellation included. A Cognia-dispatched
+  subagent is bracketed by `SubagentStart` and `SubagentStop` on the built-in and the external
+  route, a thrown run included. `WorktreeCreate` and `WorktreeRemove` for a manual operation come
+  from the Host's own `git_worktree_add` / `git_worktree_remove`, which the desktop command and a
+  paired client's RPC both run, with the registry's payload (`base` is a `WorkspaceBaseSpec`).
+- **Tool kinds.** `hooks/tool-kinds.json` maps every runtime's native tool names, an adapter's
+  declared category and Cognia's own `mcp__cognia-tools__` tools onto ACP's kinds (`read`, `edit`,
+  `delete`, `move`, `search`, `execute`, `think`, `fetch`, `other`). A declared kind wins unless it
+  is `other`; the native name decides next. The kernel and the Rust runner run the same cases, tool
+  events carry `tool_kind`, and a group's `toolKinds` selector narrows by kind next to `matcher`.
+  `command-auth-gate` selects `execute`, so it guards every agent's shell; user matchers still
+  test the native name. The table is published as `hookToolKinds` in
+  `protocol/agent-capabilities.json`.
+- **Fleet supports OpenCode 2 only.** The plugin uses OpenCode 2's plugin API and installs as
+  `<config>/plugins/cognia-fleet.js`, where `<config>` is `$OPENCODE_CONFIG_DIR`,
+  `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode` on every OS. OpenCode 2 loads it without a
+  config edit. Install refuses a file Cognia did not write and any OpenCode that is not 2.x, and
+  the plugin trusts the listener's certificate explicitly. Each prompt is delivered under an
+  OpenCode message id fixed when it is queued. OpenCode 2 admits a repeated id in the same session
+  once and has no way to look a message up, so a delivery whose outcome is unknown is sent again
+  under the same id. Each lease has a generation: an acknowledgement from any lease settles the
+  prompt, and a refusal from an earlier lease is ignored. A prompt whose delivery cannot be
+  confirmed, or whose id collides, waits in Settings → Fleet for a person to resend or discard it.
+  OpenCode forms cannot be answered through the plugin API.
+- **Fleet's controls follow a live instance.** OpenCode controls are kept per agent and instance
+  pid, so two `opencode` servers keep their own, and an instance that has not polled for commands
+  or announced itself for 60 s loses them. A Codex install reads as installed only while its
+  forwarder exists, matches what this build writes, and is executable.
+- **Codex's events are one table.** `hooks/codex-hook-events.json` lists the 14 events Codex runs
+  from `hooks.json`, each with its Cognia equivalent (none for `PreModelRequest`,
+  `PostModelRequest` and `Interrupt`) and how Fleet forwards it. Fleet's installer, the hook
+  runtime manifest and plugin conversion read it. The schema probe compares names ignoring case,
+  because Codex's schema spells them in camelCase. The capability table publishes the SDK version
+  it was written for in `hookRuntimeVersions`, and Settings shows each event's effect on every
+  entry point from the table.
+- **Every configured entry has a stable id, and every fire reports each one.** An entry is one
+  handler of one group of one event. Its id is `hk_` and the FNV-1a 64 hash of the canonical JSON
+  of the event, the group's source, origin and selectors, and the handler with header values left
+  out. The kernel and the Rust runner compute it alike, pinned by
+  `hooks/entry-id-conformance.json`. Each fire reports one record per entry: `unmatched` and by
+  which selector, `skipped` and why, or `ran`, with what it decided and whether that took effect.
+  The effect is read from the entry point's cell in the capability table, by the reader that knows
+  where the event ran. The records carry no hook output and no origin path, and all of them land
+  as trace spans. The Rust runner reads each handler on its own, so one it cannot read is reported
+  invalid instead of dropping its group.
+- **The CLI `/hooks` panel lists what runs.** It reads hooks through the resolver the CLI's runner
+  uses (managed, user, project, local, plugin and built-in), one row per entry under its id, and
+  states each event's effect on the agent the CLI drives.
 - **Builtins.** `auto-context-loader` (both entries) and `cost-quota-guard` are deleted. Quotas
   belong to the ADR-0243 run ledger. The remaining builtins are `pii-safety-guard` (prompt and
   tool), `tool-provenance-guard` and `command-auth-gate`. Bundled scripts resolve only from the
-  install's `hooks/builtin/` resource directory, declared as a Tauri directory map and checked by a
-  gate. The process-cwd fallback is deleted, and the source-tree fallback exists only in debug
-  builds.
-- **Settings writes.** One Host patch command writes `hooks.<event>` or
-  `builtinHookOverrides.<id>` against an expected content revision, under a process lock and a file
-  lock. Disjoint fields merge; a same-field conflict is refused; a failed read disables writing.
-  `fs_atomic` gives each write its own temp file and keeps the original file mode.
+  install's `hooks/builtin/` resource directory, checked by a gate. It is declared as the resource
+  glob `../hooks/builtin/*.mjs`, which the bundle places under `_up_/hooks/builtin`, because Tauri
+  cannot mix the array and map resource forms. The process-cwd fallback is deleted, and the
+  source-tree fallback exists only in debug builds. Built-in scripts run on the runner's own
+  runtime: the Node the sidecar runs on, or the CLI binary itself. They never use a `node` found on
+  `PATH`, and probing for `node` only diagnoses user hooks.
+- **Settings writes.** One Host command, `patch_claude_settings`, writes `hooks.<event>` or
+  `builtinHookOverrides.<id>` in one scope's file. Each field carries the value the caller read, so
+  the revision is checked per field. Under a process lock and a file lock in `~/.cognia/locks/`,
+  the Host reads the file again. Disjoint fields merge; a field changed since the read refuses the
+  patch; a file that cannot be read as settings is never written. The whole-document writers are
+  removed, and the `env` writer takes the same locks. The editor, the built-in toggles, the Fleet
+  installer and settings import all patch fields. The panels stay locked until their read
+  succeeds and offer a reload on a conflict. `fs_atomic` gives each write its own temp file, keeps
+  the original file mode, and serializes the drift check through publication per file in one
+  process.
 - **No compatibility layer.** These semantics replace the old ones directly. The settings.json
   field shapes do not change, so nothing migrates. The contract changes (`failClosed`, derived
   `policyClass`, unified hook types, workflow run and attempt identity) ship in one authoring-kit
@@ -359,9 +519,31 @@ batches; this section records the contract those batches build to.
   an untrusted folder on any shell.
 - Managed hooks run the same way on every runner, and a session is refused where one cannot run.
 - Sessions on the AI SDK runtime and CLI external agents run settings hooks.
+- An external agent that cannot be made to run a managed hook is refused before it starts. On a
+  machine with a managed `PreToolUse` guard, that is every external agent except Claude Code,
+  OpenClaude, Pi and OpenCode V2.
 - After the trust store moves, users trust their folders again once and re-approve workspace
   config and environments.
+- Turning trust enforcement off applies to the whole Host: the CLI and every agent run, not only
+  the desktop's own sends.
+- A plain browser, or a paired device without owner standing, sees every folder as restricted.
 - Plugin authors see the new contract fields only after the next authoring-kit repin.
+- An `async` command hook ends at 600 s; Claude Code never ends one.
+- A command hook in an untrusted folder runs in the home directory, so a hook that relies on a
+  relative path works only where the Host trusts the folder.
+- Model-backed hooks cost what they reserve until they report, so a stop that never reports spends
+  the whole remaining cap.
+- A workflow hook receives one more argument, and a Python plugin, which gets the arguments packed
+  in an array, sees one more element.
+- A worktree a paired client adds or removes reports its hooks on the Host, and the payload's
+  `base` replaces `base_ref`.
+- Fleet no longer installs into OpenCode 1. An OpenCode prompt whose delivery cannot be confirmed
+  waits for a person instead of being sent twice.
+- A Codex install written by an earlier build reads as stale until it is installed again.
+- Every fire records every configured entry of its event, unmatched ones included, so the trace
+  grows with the number of configured hooks.
+- On the Host's runner, a handler it cannot read now fails under its source's policy, so one from a
+  managed scope blocks. Before, its whole group was silently skipped.
 
 ## Primary sources
 

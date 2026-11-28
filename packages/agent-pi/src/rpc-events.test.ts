@@ -5,7 +5,12 @@ import {
   piStatsToTokenUsage,
   type PiEvent,
 } from "./rpc-events"
-import { PI_PERMISSION_MARKER, encodePiPermissionTitle } from "./permission"
+import {
+  PI_PERMISSION_MARKER,
+  encodePiPermissionTitle,
+  resolvePiToolPolicy,
+  withPiHookChecks,
+} from "./permission"
 import type { ExternalAgentEvent } from "@cognia/agent-contracts/external-agent"
 
 const TS = new Date("2026-08-14T00:00:00.000Z")
@@ -491,6 +496,35 @@ describe("mapPiEvent — native-tool approvals", () => {
     expect(request.title).not.toContain(PI_PERMISSION_MARKER)
     expect(request.reason).toBe("bash: rm -rf dist")
     expect(request.options?.map((o) => o.optionId)).toEqual(["allow", "reject"])
+  })
+
+  it("marks an approval a hook check only when the session's own table says check (D24)", () => {
+    const confirm = {
+      type: "extension_ui_request",
+      id: "dlg-12",
+      method: "confirm",
+      title: encodePiPermissionTitle({ tool: "read", mode: "bypassPermissions" }),
+      message: "read: README.md",
+    }
+    const request = (toolPolicy?: ReturnType<typeof resolvePiToolPolicy>) =>
+      (
+        mapPiEvent(confirm, { sessionId: "s", toolPolicy })[0] as Extract<
+          ExternalAgentEvent,
+          { type: "permission_request" }
+        >
+      ).request
+    expect(request(withPiHookChecks(resolvePiToolPolicy("bypassPermissions"))).hookCheck).toBe(true)
+    expect(request(withPiHookChecks(resolvePiToolPolicy("default"))).hookCheck).toBe(true)
+    // A tool the table asks about is a real question, whatever the marker says.
+    expect(
+      (
+        mapPiEvent(
+          { ...confirm, title: encodePiPermissionTitle({ tool: "bash", mode: "default" }) },
+          { sessionId: "s", toolPolicy: withPiHookChecks(resolvePiToolPolicy("default")) }
+        )[0] as Extract<ExternalAgentEvent, { type: "permission_request" }>
+      ).request.hookCheck
+    ).toBeUndefined()
+    expect(request(undefined).hookCheck).toBeUndefined()
   })
 
   it("leaves an ordinary confirm as an elicitation", () => {

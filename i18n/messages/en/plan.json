@@ -63,6 +63,14 @@
       "goal_projection": "From goal subgoals",
       "manual": "Written by you"
     },
+    "start": {
+      "completed": "Every step of this plan is already done, so nothing was started.",
+      "failed": "The plan could not start: a step the rest depend on has failed.",
+      "missing": "This plan no longer exists, so nothing was started.",
+      "notStarted": "The plan was approved but no step was started. Open the Tasks panel to see where it stands.",
+      "paused": "A hook paused the plan before its first step. Fix the hook, then resume the plan from the Tasks panel.",
+      "pausedWithReason": "A hook paused the plan before its first step: {reason}. Fix the hook, then resume the plan from the Tasks panel."
+    },
     "title": "Review plan"
   },
   "card": {
