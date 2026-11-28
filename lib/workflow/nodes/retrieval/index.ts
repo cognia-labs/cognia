@@ -45,7 +45,7 @@ import {
 } from "@/lib/retrieval/external"
 import type { StepExecutionContext, StepExecutionResult } from "@/types/workflow/visual"
 import type { MemoryType } from "@/types/memory/memory"
-import type { RetrievalDomainId } from "@/types/modules/ports/retrieval-domain"
+import type { RetrievalDomainId } from "@/types/retrieval/domain"
 import { registerNodeExecutor } from "../registry"
 import { nonRetryable } from "../shared/executor-support"
 

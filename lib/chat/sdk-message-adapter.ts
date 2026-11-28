@@ -33,7 +33,7 @@ import type {
 } from "@/lib/chat/parts-extensions"
 import type { ProjectHistoryEvidence } from "@/lib/chat/history-evidence-registry"
 import type { ProjectKnowledgeRetrievalSources } from "@/types/project-knowledge"
-import type { RetrievalSearchSources } from "@/types/retrieval/context-sources"
+import type { AgentKnowledgeRetrievalSources } from "@/types/knowledge-base"
 import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import { usageInfoFromUsageBlock } from "@/lib/usage/usage-info"
 import { VIDEO_ATTACHMENT_PART_KEY } from "@/lib/chat/attachments/video/attachment-info"
@@ -1948,10 +1948,19 @@ export interface AgentKnowledgeSourcesContext {
  * Merge the turn's shared retrieval (`contextSources["retrieval.search"]`)
  * into the persisted SourcesPart: the workspace excerpts, then the agent's
  * knowledge-base citations, each in the shape its domain reported.
+ *
+ * `sources` is spelled from the two domain types rather than as a `Pick` of
+ * `RetrievalSearchSources`: that type lives beside the retrieval module's
+ * augmentation of the kernel's maps, and this module is shared code whose
+ * declarations reach the published plugin SDK, which must not carry an
+ * augmentation of a host module.
  */
 export function mergeRetrievalSourcesIntoLastAssistant(
   messages: UIMessage[],
-  sources: Pick<RetrievalSearchSources, "project" | "kb"> | undefined | null
+  sources:
+    | { project?: ProjectKnowledgeRetrievalSources; kb?: AgentKnowledgeRetrievalSources }
+    | undefined
+    | null
 ): UIMessage[] {
   if (!sources) return messages
   return mergeAgentKnowledgeSourcesIntoLastAssistant(

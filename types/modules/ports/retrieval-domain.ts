@@ -35,8 +35,9 @@ import type { ContextTurnContext } from "@/lib/modules/manifest-types"
 import type { AgentKnowledgeRetrievalSources, KnowledgeBaseSource } from "@/types/knowledge-base"
 import type { ProjectKnowledgeRetrievalSources } from "@/types/project-knowledge"
 import type { MemoryType } from "@/types/memory/memory"
+import type { RetrievalDomainId } from "@/types/retrieval/domain"
 
-export type RetrievalDomainId = "project" | "kb" | "twin" | "code" | "memory"
+export type { RetrievalDomainId }
 
 /** One rebuildable corpus: a workspace, a knowledge base, a twin. */
 export interface RetrievalDomainCorpus {

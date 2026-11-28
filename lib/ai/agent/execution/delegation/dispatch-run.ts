@@ -41,7 +41,7 @@ import type {
 } from "@/types/plugin/plugin-agent-sdk"
 import { getDispatchContext, getResolvedPermissionCeiling } from "./dispatch-context-registry"
 import { getKnowledgeAccessForSession } from "@/lib/knowledge-base/runtime/session-reader"
-import type { KnowledgeReadingAccess } from "@/lib/knowledge-base/runtime/progressive-reading"
+import type { KnowledgeReadingAccess } from "@cognia/plugin-contract/lib/knowledge-base/runtime/progressive-reading"
 import { resolveRootSessionId } from "@/lib/ai/agent/team/root-session"
 import { childJobExecutionRunId } from "@/lib/execution/launch-child-run"
 import {
