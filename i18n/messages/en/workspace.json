@@ -259,6 +259,7 @@
     "archivedNote": "Archived: hidden from every workspace picker. Its conversations are kept; restore it to work here again.",
     "defaultLocked": "Default can't be archived or removed. Removed workspaces hand their conversations to it.",
     "deleteRunning": "A conversation in this workspace is still running. Stop it, then remove the workspace.",
+    "deleteIssueRunning": "An agent is still working on an issue in this workspace. Cancel its run, then remove the workspace.",
     "knowledgeAfterCreate": "Create the workspace to add knowledge files.",
     "discardCloseDescription": "Your edits to this workspace have not been saved. Closing now throws them away.",
     "discardCloseConfirm": "Discard and close",

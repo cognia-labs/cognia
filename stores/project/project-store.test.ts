@@ -48,6 +48,12 @@ jest.mock("@/lib/db/projects", () => ({
   persistActiveProjectId: (...args: unknown[]) => persistActiveProjectId(...args),
 }))
 
+const assertNoActiveIssueRunsInWorkspace = jest.fn()
+jest.mock("@/lib/db/issue-projects", () => ({
+  assertNoActiveIssueRunsInWorkspace: (...args: unknown[]) =>
+    assertNoActiveIssueRunsInWorkspace(...args),
+}))
+
 jest.mock("@/lib/db/project-scope", () => ({
   ensureDefaultProject: (...args: unknown[]) => ensureDefaultProject(...args),
   deleteProjectCascade: (...args: unknown[]) => deleteProjectCascade(...args),
@@ -217,6 +223,28 @@ describe("deleteProject dispatch", () => {
     expect(deleteProjectRow).not.toHaveBeenCalled()
     expect(useProjectStore.getState().projects).toContain(project)
   })
+
+  it.each(["detach", "delete-data"] as const)(
+    "asks the issue tracker before the first irreversible step (%s, X18)",
+    async (mode) => {
+      const project = projectFixture({ id: "busy-project" })
+      useProjectStore.setState({ projects: [project], loaded: true })
+      const refusal = new Error("Issue i1 already has an active run (r1)")
+      assertNoActiveIssueRunsInWorkspace.mockRejectedValueOnce(refusal)
+
+      await expect(useProjectStore.getState().deleteProject(project.id, mode)).rejects.toBe(refusal)
+
+      expect(assertNoActiveIssueRunsInWorkspace).toHaveBeenCalledWith(project.id)
+      expect(ensureDefaultProject).not.toHaveBeenCalled()
+      expect(detachProjectContents).not.toHaveBeenCalled()
+      expect(deleteProjectCascade).not.toHaveBeenCalled()
+      expect(rebindWorkspaceSchedules).not.toHaveBeenCalled()
+      expect(releaseProjectPortLeases).not.toHaveBeenCalled()
+      expect(deleteProjectRow).not.toHaveBeenCalled()
+      expect(dispatchProjectDelete).not.toHaveBeenCalled()
+      expect(useProjectStore.getState().projects).toContain(project)
+    }
+  )
 
   it("releases the subject after cleanup and before deleting the durable project row", async () => {
     const project = projectFixture({ id: "leased-project" })

@@ -75759,6 +75759,7 @@
       "defaultName": "New Workspace",
       "delete": "Delete",
       "deleteFailed": "The workspace could not be removed. It is still available; retry after its data and external agent sessions can be processed.",
+      "deleteIssueRunning": "An agent is still working on an issue in this workspace. Cancel its run, then remove the workspace.",
       "deleteQuestion": "Remove this workspace?",
       "deleteRunning": "A conversation in this workspace is still running. Stop it, then remove the workspace.",
       "deleted": "Workspace deleted",

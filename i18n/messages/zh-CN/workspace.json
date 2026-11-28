@@ -259,6 +259,7 @@
     "archivedNote": "已归档：不会出现在任何工作区选择器中。对话会保留，恢复后即可继续在此工作。",
     "defaultLocked": "默认工作区不能归档或移除。被移除的工作区会把对话移交给它。",
     "deleteRunning": "此工作区中仍有对话在运行。请先停止，再移除工作区。",
+    "deleteIssueRunning": "此工作区中仍有 Agent 正在处理议题。请先取消该运行，再移除工作区。",
     "knowledgeAfterCreate": "创建工作区后即可添加知识文件。",
     "discardCloseDescription": "你对此工作区的修改还没有保存。现在关闭会丢弃这些修改。",
     "discardCloseConfirm": "放弃并关闭",

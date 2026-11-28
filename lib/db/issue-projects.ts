@@ -307,6 +307,25 @@ export async function deleteIssueProject(id: string): Promise<void> {
 }
 
 /**
+ * Throw `IssueRunActiveError` while an agent still works on one of workspace
+ * `projectId`'s issues.
+ *
+ * Removing a workspace deletes its issues and their runs whichever way its
+ * conversations are settled, and a deleted run row leaves its engine working
+ * with nothing left to settle or stop it through. So the person stops the run
+ * first, as for deleting the issue or its project. Workspace removal asks this
+ * before its first irreversible step; `deleteIssueDataForWorkspace` asks again
+ * inside its transaction.
+ */
+export async function assertNoActiveIssueRunsInWorkspace(projectId: string): Promise<void> {
+  const issueIds = (await getDb()
+    .issues.where("projectId")
+    .equals(projectId)
+    .primaryKeys()) as string[]
+  await assertNoActiveIssueRuns(issueIds)
+}
+
+/**
  * Cascade every tracker row belonging to one WORKSPACE.
  *
  * `deleteIssueProject` already cascades a single container. Deleting the
@@ -317,6 +336,8 @@ export async function deleteIssueProject(id: string): Promise<void> {
  * `&key` uniqueness index, and still replicated to paired devices.
  *
  * Returns the container ids it removed so callers can log the blast radius.
+ * Throws `IssueRunActiveError`, deleting nothing, while one of the workspace's
+ * issues has a queued or running run.
  */
 export async function deleteIssueDataForWorkspace(projectId: string): Promise<string[]> {
   const db = getDb()
@@ -339,6 +360,9 @@ export async function deleteIssueDataForWorkspace(projectId: string): Promise<st
       // already orphaned still carries this `projectId` and must go too.
       const issues = await db.issues.where("projectId").equals(projectId).toArray()
       const issueIds = issues.map((issue) => issue.id)
+      // Checked again here, not only by the caller: a run claimed after the
+      // caller's check would otherwise lose its row while its engine works on.
+      await assertNoActiveIssueRuns(issueIds)
       deletedIssueIds = issueIds
       const hasCycles = (await db.issueCycles.where("projectId").equals(projectId).count()) > 0
       if (containerIds.length === 0 && issueIds.length === 0 && !hasCycles) return []

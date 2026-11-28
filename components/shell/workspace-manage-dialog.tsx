@@ -58,6 +58,8 @@ import { hasNoLeakingPii } from "@cognia/redact"
 import { WORKSPACE_INSTRUCTIONS_MAX_CHARS } from "@/lib/workspace/workspace-instructions"
 import { DEFAULT_PROJECT_ID } from "@/lib/db/project-defaults"
 import { listWorkspaceSessions } from "@/lib/db/sessions"
+import { assertNoActiveIssueRunsInWorkspace } from "@/lib/db/issue-projects"
+import { IssueRunActiveError } from "@/lib/db/issue-runs"
 import { getExecutionBroker } from "@/lib/execution/broker"
 import { useWorkspaceCommandGate } from "@/hooks/workspace/use-workspace-command-gate"
 import {
@@ -491,11 +493,19 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
         toast.error(t("deleteRunning"))
         return
       }
+      // Either mode deletes the workspace's issues and their runs. A run an
+      // agent is still on is stopped by its person first, before anything
+      // here or in the store moves or deletes (the catch below says so).
+      await assertNoActiveIssueRunsInWorkspace(id)
       await deleteProject(id, mode)
       setSelectedId((current) => (current === id ? null : current))
       setConfirmingDelete(false)
       toast.success(t(mode === "detach" ? "detached" : "deleted"))
     } catch (err) {
+      if (err instanceof IssueRunActiveError) {
+        toast.error(t("deleteIssueRunning"))
+        return
+      }
       log.error("workspace.deleteFailed", err)
       toast.error(t("deleteFailed"))
     } finally {

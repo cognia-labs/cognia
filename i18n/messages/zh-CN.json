@@ -75759,6 +75759,7 @@
       "defaultName": "新工作区",
       "delete": "删除",
       "deleteFailed": "无法移除工作区，工作区仍然保留。请在能够处理其数据及外部 Agent 会话后重试。",
+      "deleteIssueRunning": "此工作区中仍有 Agent 正在处理议题。请先取消该运行，再移除工作区。",
       "deleteQuestion": "要移除这个工作区吗？",
       "deleteRunning": "此工作区中仍有对话在运行。请先停止，再移除工作区。",
       "deleted": "工作区已删除",

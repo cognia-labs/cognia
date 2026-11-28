@@ -208,6 +208,61 @@ describe("mutations persist (only after load)", () => {
     expect(await loadActiveProjectId()).toBe(DEFAULT_PROJECT_ID)
   })
 
+  it.each(["detach", "delete-data"] as const)(
+    "deleteProject (%s) refuses while an agent works on one of the workspace's issues, and changes nothing (X18)",
+    async (mode) => {
+      const { createIssueProject } = await import("@/lib/db/issue-projects")
+      const { createIssue } = await import("@/lib/db/issues")
+      const { claimIssueRun, settleIssueRun, IssueRunActiveError } =
+        await import("@/lib/db/issue-runs")
+      await useProjectStore.getState().load()
+      const p = useProjectStore.getState().createProject({ name: "Busy" })
+      await waitForCondition(async () => expect(await getDb().projects.get(p.id)).toBeDefined())
+      await getDb().sessions.put({
+        id: "s-busy",
+        projectId: p.id,
+        title: "Chat",
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+      const human = { kind: "human" } as const
+      const container = await createIssueProject({ projectId: p.id, name: "Busy", key: "BSY" })
+      const issue = await createIssue({
+        projectId: p.id,
+        issueProjectId: container.id,
+        title: "Work",
+        createdBy: human,
+      })
+      const run = await claimIssueRun({
+        issueId: issue.id,
+        projectId: p.id,
+        adapterId: "agent-task",
+        kind: "agent-task",
+        by: human,
+        status: "running",
+        targetId: "engine-1",
+      })
+
+      await expect(useProjectStore.getState().deleteProject(p.id, mode)).rejects.toBeInstanceOf(
+        IssueRunActiveError
+      )
+
+      // Refused before the first step: the conversation was neither handed to
+      // Default nor deleted, and the tracker still holds the run.
+      expect(useProjectStore.getState().projects.map((x) => x.id)).toContain(p.id)
+      expect(await getDb().projects.get(p.id)).toBeDefined()
+      expect(await getDb().sessions.get("s-busy")).toMatchObject({ projectId: p.id })
+      expect(await getDb().issueRuns.get(run.id)).toMatchObject({ status: "running" })
+
+      // Once the person stops the run, the same removal goes through.
+      await settleIssueRun(run.id, { status: "cancelled", reason: "stopped by a person" })
+      await useProjectStore.getState().deleteProject(p.id, mode)
+      expect(await getDb().projects.get(p.id)).toBeUndefined()
+      expect(await getDb().issues.get(issue.id)).toBeUndefined()
+      expect(await getDb().issueRuns.get(run.id)).toBeUndefined()
+    }
+  )
+
   it("setActiveProject persists the pointer", async () => {
     await useProjectStore.getState().load()
     const p = useProjectStore.getState().createProject({ name: "Eps" })

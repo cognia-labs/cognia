@@ -315,6 +315,11 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       if (!project) return
       let fallback: Project | null = null
       if (get().loaded) {
+        // Either mode deletes the workspace's issues and their runs at the
+        // end. A run an agent is still on is refused here, before anything
+        // below moves or deletes, so a refusal leaves the workspace whole.
+        const { assertNoActiveIssueRunsInWorkspace } = await import("@/lib/db/issue-projects")
+        await assertNoActiveIssueRunsInWorkspace(id)
         // Native histories must be removed before their durable references.
         // Preserve the project row and UI state when either operation fails.
         fallback = await ensureDefaultProject()

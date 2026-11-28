@@ -22,6 +22,7 @@ import {
   getIssueProjectByKey,
   listIssueProjects,
   deleteIssueDataForWorkspace,
+  assertNoActiveIssueRunsInWorkspace,
   listTakenProjectKeys,
   removeIssueProjectResource,
   updateIssueProject,
@@ -413,5 +414,75 @@ describe("deleteIssueDataForWorkspace", () => {
     expect(tombstoned.map((row) => row.id)).toEqual(
       expect.arrayContaining([container.id, issue.id])
     )
+  })
+
+  async function claimRun(issueId: string, status: "queued" | "running") {
+    const { claimIssueRun } = await import("./issue-runs")
+    return claimIssueRun({
+      issueId,
+      projectId: "w1",
+      adapterId: "agent-task",
+      kind: "agent-task",
+      by: HUMAN,
+      status,
+      targetId: "engine-1",
+    })
+  }
+
+  it.each(["queued", "running"] as const)(
+    "refuses while one of its issues has a %s run, and deletes nothing (X18)",
+    async (status) => {
+      const { IssueRunActiveError } = await import("./issue-runs")
+      const { container, issue } = await seedWorkspace("w1", "AAA")
+      const run = await claimRun(issue.id, status)
+
+      await expect(deleteIssueDataForWorkspace("w1")).rejects.toBeInstanceOf(IssueRunActiveError)
+
+      expect(await getIssueProject(container.id)).toBeDefined()
+      expect(await getDb().issues.get(issue.id)).toBeDefined()
+      expect(await getDb().issueRuns.get(run.id)).toMatchObject({ status })
+      expect(await getDb().syncTombstones.count()).toBe(0)
+      expect(mockCascadeDeleteIssueWakeups).not.toHaveBeenCalled()
+    }
+  )
+
+  it("takes the runs once they have settled", async () => {
+    const { settleIssueRun } = await import("./issue-runs")
+    const { issue } = await seedWorkspace("w1", "AAA")
+    const run = await claimRun(issue.id, "running")
+    await settleIssueRun(run.id, { status: "cancelled", reason: "stopped by a person" })
+
+    await deleteIssueDataForWorkspace("w1")
+
+    expect(await getDb().issueRuns.get(run.id)).toBeUndefined()
+    expect(await getDb().issues.get(issue.id)).toBeUndefined()
+  })
+})
+
+describe("assertNoActiveIssueRunsInWorkspace", () => {
+  it("names the busy issue in its own workspace only", async () => {
+    const { claimIssueRun, IssueRunActiveError } = await import("./issue-runs")
+    const container = await createIssueProject({ projectId: "w1", name: "Busy", key: "BUS" })
+    const issue = await createIssue({
+      projectId: "w1",
+      issueProjectId: container.id,
+      title: "t",
+      createdBy: HUMAN,
+    })
+    const run = await claimIssueRun({
+      issueId: issue.id,
+      projectId: "w1",
+      adapterId: "agent-task",
+      kind: "agent-task",
+      by: HUMAN,
+      status: "running",
+      targetId: "engine-1",
+    })
+
+    const refusal = await assertNoActiveIssueRunsInWorkspace("w1").catch((error) => error)
+    expect(refusal).toBeInstanceOf(IssueRunActiveError)
+    expect(refusal).toMatchObject({ issueId: issue.id, activeRunId: run.id })
+    await expect(assertNoActiveIssueRunsInWorkspace("w2")).resolves.toBeUndefined()
+    await expect(assertNoActiveIssueRunsInWorkspace("empty")).resolves.toBeUndefined()
   })
 })

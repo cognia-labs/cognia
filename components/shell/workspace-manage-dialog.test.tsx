@@ -119,6 +119,12 @@ const listWorkspaceSessionsMock = jest.fn(
 jest.mock("@/lib/db/sessions", () => ({
   listWorkspaceSessions: (projectId: string) => listWorkspaceSessionsMock(projectId),
 }))
+// The tracker's own guard is pinned in `lib/db/issue-projects.test.ts`; here
+// only what the dialog does with its refusal.
+const assertIssueRunsMock = jest.fn(async (_projectId: string) => undefined)
+jest.mock("@/lib/db/issue-projects", () => ({
+  assertNoActiveIssueRunsInWorkspace: (projectId: string) => assertIssueRunsMock(projectId),
+}))
 const hasActiveSessionMock = jest.fn((_sessionId: string) => false)
 jest.mock("@/lib/execution/broker", () => ({
   getExecutionBroker: () => ({
@@ -154,6 +160,7 @@ jest.mock("@/components/shell/workspace-default-agent-field", () => ({
 
 import { WorkspaceManageDialog } from "./workspace-manage-dialog"
 import { useProjectStore } from "@/stores/project/project-store"
+import { IssueRunActiveError } from "@/lib/db/issue-runs"
 const originalDeleteProject = useProjectStore.getState().deleteProject
 
 const isTauriMock = (jest.requireMock("@/lib/tauri") as { isTauri: jest.Mock }).isTauri
@@ -172,6 +179,7 @@ beforeEach(() => {
   toastSuccess.mockReset()
   toastError.mockReset()
   listWorkspaceSessionsMock.mockReset().mockResolvedValue([])
+  assertIssueRunsMock.mockReset().mockResolvedValue(undefined)
   hasActiveSessionMock.mockReset().mockReturnValue(false)
   act(() => {
     useProjectStore.setState({
@@ -548,6 +556,41 @@ describe("WorkspaceManageDialog", () => {
     expect(toastError).toHaveBeenCalledWith("deleteRunning")
     // Still armed, so the reader can try again once the turn settles.
     expect(screen.getByTestId("workspace-delete-confirm")).toBeInTheDocument()
+  })
+
+  it.each(["workspace-delete", "workspace-delete-data"] as const)(
+    "refuses removal while an agent works on one of the workspace's issues (%s, X18)",
+    async (button) => {
+      const remove = jest.fn(async () => undefined)
+      useProjectStore.setState({ deleteProject: remove })
+      const { id } = renderEditing()
+      assertIssueRunsMock.mockRejectedValue(new IssueRunActiveError("i1", "r1"))
+
+      fireEvent.click(screen.getByTestId("workspace-delete"))
+      await act(async () => fireEvent.click(screen.getByTestId(button)))
+
+      expect(assertIssueRunsMock).toHaveBeenCalledWith(id)
+      expect(remove).not.toHaveBeenCalled()
+      expect(toastError).toHaveBeenCalledWith("deleteIssueRunning")
+      expect(toastError).not.toHaveBeenCalledWith("deleteFailed")
+      // Still armed, so the reader can retry once the run is cancelled.
+      expect(screen.getByTestId("workspace-delete-confirm")).toBeInTheDocument()
+    }
+  )
+
+  it("says why when the store refuses for an issue run claimed after the dialog asked", async () => {
+    const remove = jest.fn(async () => {
+      throw new IssueRunActiveError("i1", "r1")
+    })
+    useProjectStore.setState({ deleteProject: remove })
+    renderEditing()
+
+    fireEvent.click(screen.getByTestId("workspace-delete"))
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-delete")))
+
+    expect(remove).toHaveBeenCalled()
+    expect(toastError).toHaveBeenCalledWith("deleteIssueRunning")
+    expect(toastError).not.toHaveBeenCalledWith("deleteFailed")
   })
 
   it("waits for cleanup and retains the editor for retry after a failure", async () => {
