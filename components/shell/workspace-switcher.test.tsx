@@ -16,10 +16,12 @@ jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn(() => true) }))
 const isTauriMock = jest.requireMock("@/lib/tauri").isTauri as jest.Mock
 const openDialogMock = jest.fn()
 jest.mock("@tauri-apps/plugin-dialog", () => ({ open: (...a: unknown[]) => openDialogMock(...a) }))
-jest.mock("@/lib/db/trusted-workspaces", () => ({
-  isWorkspaceTrusted: jest.fn(async () => true),
-  trustWorkspace: jest.fn(async () => undefined),
-  revokeWorkspaceTrust: jest.fn(async () => undefined),
+jest.mock("@/lib/workspace/host-trust", () => ({
+  isHostTrusted: jest.fn(async () => true),
+}))
+jest.mock("@/lib/workspace/trust-actions", () => ({
+  trustWorkspaceRoot: jest.fn(async () => undefined),
+  revokeWorkspaceRoot: jest.fn(async () => undefined),
 }))
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 // The switcher asks per command whether the host can be browsed, so the test

@@ -68,31 +68,25 @@ export interface WorkspaceProvisioningDeps {
   /** Every workspace known to this device, for the path lookup. */
   projects: () => Promise<Project[]>
   /**
-   * Whether Workspace Trust lets a run reach `root`. True when trust is off or
-   * there is no local filesystem, as for a send.
+   * Whether the Host lets a run reach `root` (its trust file, with its
+   * enforcement switch), as for a send.
    */
   trusted: (root: string) => Promise<boolean>
 }
 
 /**
  * The approved declaration at `configRoot` (the workspace's primary folder by
- * default), under the workspace's approval or `approvalRoot`'s, with this
- * device's trust setting. Null for anything not approved.
+ * default), under the workspace's approval or `approvalRoot`'s, while the Host
+ * trusts the workspace. Null for anything not approved.
  */
 export async function approvedDeclaration(
   project: Pick<Project, "roots"> | null | undefined,
   configRoot?: string,
   approvalRoot?: string
 ): Promise<DeclaredWorkspace | null> {
-  const [{ useSettingsStore }, { isTauri }] = await Promise.all([
-    import("@/stores/settings"),
-    import("@/lib/tauri"),
-  ])
   return loadDeclaredWorkspace(project ?? { roots: [] }, {
     ...(configRoot ? { configRoot } : {}),
     ...(approvalRoot ? { approvalRoot } : {}),
-    trustEnabled: useSettingsStore.getState().settings?.workspaceTrust?.enabled !== false,
-    onWeb: !isTauri(),
   })
 }
 
@@ -115,15 +109,8 @@ const DEFAULT_DEPS: WorkspaceProvisioningDeps = {
     return getAllProjects()
   },
   trusted: async (root) => {
-    const [{ useSettingsStore }, { isTauri }, { isWorkspaceTrusted }] = await Promise.all([
-      import("@/stores/settings"),
-      import("@/lib/tauri"),
-      import("@/lib/db/trusted-workspaces"),
-    ])
-    if (!isTauri() || useSettingsStore.getState().settings?.workspaceTrust?.enabled === false) {
-      return true
-    }
-    return isWorkspaceTrusted(root)
+    const { isHostTrusted } = await import("@/lib/workspace/host-trust")
+    return isHostTrusted(root)
   },
 }
 

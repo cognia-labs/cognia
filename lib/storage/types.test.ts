@@ -26,7 +26,7 @@ describe("lib/storage/types", () => {
       mcp: true,
       preset: true,
       canvas: true,
-      trustedWorkspace: true,
+      workspaceApproval: true,
       ttsKey: true,
       backupHistory: true,
       artifact: true,

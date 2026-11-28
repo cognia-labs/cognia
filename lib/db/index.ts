@@ -20,7 +20,6 @@ export * as settings from "./settings"
 export * as skillResources from "./skill-resources"
 export * as skills from "./skills"
 export * as teams from "./teams"
-export * as trustedWorkspaces from "./trusted-workspaces"
 
 // Stub for `DBAgentTrace` referenced by `lib/agent/utils.ts`.
 // Cognia stores the raw record as a JSON string (the parser then

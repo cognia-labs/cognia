@@ -71,8 +71,3 @@ export function useRecordPresetUsage() {
   const adapter = useDataAdapter()
   return (id: string) => adapter.recordPresetUsage(id)
 }
-
-export function useTrustWorkspace() {
-  const adapter = useDataAdapter()
-  return (path: string, note?: string) => adapter.trustWorkspace(path, note)
-}

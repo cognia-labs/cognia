@@ -58,7 +58,6 @@ function stubAdapter(presets: SystemPromptPreset[]): DataAdapter {
     clearMessages: async () => {},
     updateSession: async () => {},
     recordPresetUsage: async () => {},
-    trustWorkspace: async () => {},
   }
 }
 

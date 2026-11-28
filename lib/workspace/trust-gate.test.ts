@@ -1,9 +1,9 @@
 import { isWorkspaceRestricted, resolveWorkspaceTrustForSend } from "./trust-gate"
-import * as trustDb from "@/lib/db/trusted-workspaces"
+import * as hostTrust from "@/lib/workspace/host-trust"
 import type { Project } from "@/types"
 
-jest.mock("@/lib/db/trusted-workspaces")
-const trusted = trustDb as jest.Mocked<typeof trustDb>
+jest.mock("@/lib/workspace/host-trust")
+const host = hostTrust as jest.Mocked<typeof hostTrust>
 
 const project = (paths: string[]): Project =>
   ({
@@ -19,74 +19,60 @@ const project = (paths: string[]): Project =>
     lastAccessedAt: new Date(),
   }) as Project
 
+const status = (path: string, restricted: boolean, enforce = true) => ({
+  path,
+  canonical: path,
+  root: path,
+  enforce,
+  restricted,
+})
+
 beforeEach(() => {
-  trusted.isWorkspaceTrusted.mockResolvedValue(false)
+  host.getHostTrustStatus.mockImplementation(async (p) => status(p, true))
 })
 
-it("returns false on Web regardless of trust", async () => {
-  expect(await isWorkspaceRestricted(project(["/a"]), { enabled: true, onWeb: true })).toBe(false)
+it("returns false for a null project or a rootless workspace, asking nobody", async () => {
+  expect(await isWorkspaceRestricted(null)).toBe(false)
+  expect(await isWorkspaceRestricted(project([]))).toBe(false)
+  expect(host.getHostTrustStatus).not.toHaveBeenCalled()
 })
 
-it("returns false when trust is disabled", async () => {
-  expect(await isWorkspaceRestricted(project(["/a"]), { enabled: false, onWeb: false })).toBe(false)
+it("returns true when the Host restricts any root", async () => {
+  host.getHostTrustStatus.mockImplementation(async (p) => status(p, p !== "/a"))
+  expect(await isWorkspaceRestricted(project(["/a", "/b"]))).toBe(true)
 })
 
-it("returns false for null project", async () => {
-  expect(await isWorkspaceRestricted(null, { enabled: true, onWeb: false })).toBe(false)
+it("returns false when the Host lets every root run", async () => {
+  host.getHostTrustStatus.mockImplementation(async (p) => status(p, false))
+  expect(await isWorkspaceRestricted(project(["/a", "/b"]))).toBe(false)
 })
 
-it("returns false for a rootless workspace", async () => {
-  expect(await isWorkspaceRestricted(project([]), { enabled: true, onWeb: false })).toBe(false)
+it("follows the Host's enforcement switch: off lets every root run (D23)", async () => {
+  host.getHostTrustStatus.mockImplementation(async (p) => status(p, false, false))
+  await expect(resolveWorkspaceTrustForSend(project(["/a"]))).resolves.toEqual({
+    restricted: false,
+    trustedRoots: ["/a"],
+    untrustedRoots: [],
+  })
 })
 
-it("returns true when any root is untrusted", async () => {
-  trusted.isWorkspaceTrusted.mockImplementation(async (p) => p === "/a")
-  expect(await isWorkspaceRestricted(project(["/a", "/b"]), { enabled: true, onWeb: false })).toBe(
-    true
-  )
+it("has no client-side bypass: a Host that cannot answer restricts (T01)", async () => {
+  host.getHostTrustStatus.mockImplementation(async (p) => ({
+    ...status(p, true),
+    error: "no Host",
+  }))
+  await expect(resolveWorkspaceTrustForSend(project(["/a"]))).resolves.toEqual({
+    restricted: true,
+    trustedRoots: [],
+    untrustedRoots: ["/a"],
+  })
 })
 
-it("returns false when every root is trusted", async () => {
-  trusted.isWorkspaceTrusted.mockResolvedValue(true)
-  expect(await isWorkspaceRestricted(project(["/a", "/b"]), { enabled: true, onWeb: false })).toBe(
-    false
-  )
-})
-
-it("returns roots only when every root has an explicit grant", async () => {
-  trusted.isWorkspaceTrusted.mockResolvedValue(true)
-  await expect(
-    resolveWorkspaceTrustForSend(project(["/a", "/b"]), { enabled: true, onWeb: false })
-  ).resolves.toEqual({ restricted: false, trustedRoots: ["/a", "/b"], untrustedRoots: [] })
-
-  trusted.isWorkspaceTrusted.mockImplementation(async (p) => p === "/a")
-  await expect(
-    resolveWorkspaceTrustForSend(project(["/a", "/b"]), { enabled: true, onWeb: false })
-  ).resolves.toEqual({ restricted: true, trustedRoots: [], untrustedRoots: ["/b"] })
-})
-
-it("names every untrusted root, primary first", async () => {
-  trusted.isWorkspaceTrusted.mockImplementation(async (p) => p === "/b")
-  await expect(
-    resolveWorkspaceTrustForSend(project(["/a", "/b", "/c"]), { enabled: true, onWeb: false })
-  ).resolves.toEqual({ restricted: true, trustedRoots: [], untrustedRoots: ["/a", "/c"] })
-})
-
-it("reports no untrusted roots when the gate does not apply", async () => {
-  await expect(
-    resolveWorkspaceTrustForSend(null, { enabled: true, onWeb: false })
-  ).resolves.toEqual({ restricted: false, trustedRoots: [], untrustedRoots: [] })
-  await expect(
-    resolveWorkspaceTrustForSend(project([]), { enabled: true, onWeb: false })
-  ).resolves.toEqual({ restricted: false, trustedRoots: [], untrustedRoots: [] })
-})
-
-it("does not mint local-content trust when trust is bypassed", async () => {
-  trusted.isWorkspaceTrusted.mockResolvedValue(true)
-  await expect(
-    resolveWorkspaceTrustForSend(project(["/a"]), { enabled: false, onWeb: false })
-  ).resolves.toEqual({ restricted: false, trustedRoots: [], untrustedRoots: [] })
-  await expect(
-    resolveWorkspaceTrustForSend(project(["/a"]), { enabled: true, onWeb: true })
-  ).resolves.toEqual({ restricted: false, trustedRoots: [], untrustedRoots: [] })
+it("names the restricted roots, primary first, and mints no trusted roots then", async () => {
+  host.getHostTrustStatus.mockImplementation(async (p) => status(p, p !== "/b"))
+  await expect(resolveWorkspaceTrustForSend(project(["/a", "/b", "/c"]))).resolves.toEqual({
+    restricted: true,
+    trustedRoots: [],
+    untrustedRoots: ["/a", "/c"],
+  })
 })

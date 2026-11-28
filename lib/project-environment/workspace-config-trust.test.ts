@@ -1,12 +1,16 @@
+const hostTrusted = new Set<string>()
+jest.mock("@/lib/workspace/host-trust", () => ({
+  isHostTrusted: async (path: string) => hostTrusted.has(path.replace(/\/+$/, "")),
+}))
+
 import type { Project } from "@/types"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import {
   approveWorkspaceConfig,
-  getTrustedWorkspace,
-  revokeWorkspaceTrust,
-  trustWorkspace,
-} from "@/lib/db/trusted-workspaces"
+  forgetWorkspaceApprovals,
+  getWorkspaceApproval,
+} from "@/lib/workspace/approvals"
 
 import {
   acceptanceProfileCommandHash,
@@ -23,7 +27,7 @@ import {
   type AcceptanceProfilesVerdict,
   type EvaluateAcceptanceProfilesDeps,
   type EvaluateWorkspaceConfigDeps,
-  type TrustedWorkspaceWithAcceptanceApprovals,
+  type WorkspaceApprovalWithAcceptanceProfiles,
 } from "./workspace-config-trust"
 import { parseAcceptanceProfilesValue, parseWorkspaceConfig } from "./workspace-config"
 
@@ -53,7 +57,7 @@ function deps(over: Partial<EvaluateWorkspaceConfigDeps> = {}): EvaluateWorkspac
   }
 }
 
-const base = { configRoot: WORKTREE, project, trustEnabled: true, onWeb: false }
+const base = { configRoot: WORKTREE, project }
 
 describe("evaluateWorkspaceConfig", () => {
   it("does not read the file at all in an untrusted workspace", async () => {
@@ -361,8 +365,6 @@ const accBase = {
   configRoot: WORKTREE,
   project,
   projectId: PROJECT_ID,
-  trustEnabled: true,
-  onWeb: false,
 }
 
 function declared(verdict: AcceptanceProfilesVerdict) {
@@ -658,14 +660,15 @@ describe("evaluateAcceptanceProfiles", () => {
   })
 })
 
-describe("acceptance-profile approvals on the trust row", () => {
+describe("acceptance-profile approvals on the approval row", () => {
   const dbFixture = createDbTestFixture()
   const key = { projectId: PROJECT_ID, profileId: "unit" }
 
   beforeAll(dbFixture.initialize)
   beforeEach(async () => {
     await dbFixture.restore()
-    await getDb().trustedWorkspaces.clear()
+    hostTrusted.clear()
+    await getDb().workspaceApprovals.clear()
   })
   afterAll(dbFixture.dispose)
 
@@ -673,11 +676,11 @@ describe("acceptance-profile approvals on the trust row", () => {
     await expect(
       recordAcceptanceProfileApproval(REPO, { ...key, commandHash: UNIT_HASH })
     ).resolves.toBeNull()
-    await expect(getTrustedWorkspace(REPO)).resolves.toBeUndefined()
+    await expect(getDb().workspaceApprovals.get(REPO)).resolves.toBeUndefined()
   })
 
   it("records, lists and replaces one approval per project and profile", async () => {
-    await trustWorkspace(REPO)
+    hostTrusted.add(REPO)
     await expect(
       recordAcceptanceProfileApproval(`${REPO}/`, { ...key, commandHash: UNIT_HASH }, 1)
     ).resolves.toEqual({ ...key, commandHash: UNIT_HASH, approvedAt: 1 })
@@ -695,7 +698,7 @@ describe("acceptance-profile approvals on the trust row", () => {
   })
 
   it("refuses a malformed hash", async () => {
-    await trustWorkspace(REPO)
+    hostTrusted.add(REPO)
     await expect(
       recordAcceptanceProfileApproval(REPO, { ...key, commandHash: "not-a-hash" })
     ).resolves.toBeNull()
@@ -703,37 +706,46 @@ describe("acceptance-profile approvals on the trust row", () => {
   })
 
   it("keeps every other decision on the row", async () => {
-    await trustWorkspace(REPO, "monorepo")
+    hostTrusted.add(REPO)
     await approveWorkspaceConfig(REPO, "c".repeat(64))
     await recordAcceptanceProfileApproval(REPO, { ...key, commandHash: UNIT_HASH }, 5)
-    const row = (await getTrustedWorkspace(REPO)) as TrustedWorkspaceWithAcceptanceApprovals
+    const row = (await getWorkspaceApproval(REPO)) as WorkspaceApprovalWithAcceptanceProfiles
     expect(row).toMatchObject({
-      note: "monorepo",
       approvedConfigDigest: "c".repeat(64),
       approvedAcceptanceProfiles: [{ ...key, commandHash: UNIT_HASH, approvedAt: 5 }],
     })
   })
 
   it("revokes one approval, and drops the field once none is left", async () => {
-    await trustWorkspace(REPO)
+    hostTrusted.add(REPO)
     await recordAcceptanceProfileApproval(REPO, { ...key, commandHash: UNIT_HASH })
     await expect(removeAcceptanceProfileApproval(REPO, key)).resolves.toBe(true)
     await expect(removeAcceptanceProfileApproval(REPO, key)).resolves.toBe(false)
-    const row = (await getTrustedWorkspace(REPO)) as TrustedWorkspaceWithAcceptanceApprovals
+    const row = (await getWorkspaceApproval(REPO)) as WorkspaceApprovalWithAcceptanceProfiles
     expect(row).toBeDefined()
     expect(row).not.toHaveProperty("approvedAcceptanceProfiles")
   })
 
-  it("loses every approval with folder trust", async () => {
-    await trustWorkspace(REPO)
+  it("reads no approval while the Host does not trust the folder, and loses them when trust is withdrawn here", async () => {
+    hostTrusted.add(REPO)
     await recordAcceptanceProfileApproval(REPO, { ...key, commandHash: UNIT_HASH })
-    await revokeWorkspaceTrust(REPO)
-    await trustWorkspace(REPO)
+    hostTrusted.delete(REPO)
+    await expect(listAcceptanceProfileApprovals(REPO)).resolves.toEqual([])
+    hostTrusted.add(REPO)
+    await expect(listAcceptanceProfileApprovals(REPO)).resolves.toHaveLength(1)
+    await forgetWorkspaceApprovals(REPO)
     await expect(listAcceptanceProfileApprovals(REPO)).resolves.toEqual([])
   })
 
+  it("withdraws an approval even after the Host stopped trusting the folder", async () => {
+    hostTrusted.add(REPO)
+    await recordAcceptanceProfileApproval(REPO, { ...key, commandHash: UNIT_HASH })
+    hostTrusted.delete(REPO)
+    await expect(removeAcceptanceProfileApproval(REPO, key)).resolves.toBe(true)
+  })
+
   it("feeds the evaluator through the default approval store", async () => {
-    await trustWorkspace(REPO)
+    hostTrusted.add(REPO)
     await recordAcceptanceProfileApproval(REPO, { ...key, commandHash: UNIT_HASH })
     const verdict = declared(
       await evaluateAcceptanceProfiles(accBase, {

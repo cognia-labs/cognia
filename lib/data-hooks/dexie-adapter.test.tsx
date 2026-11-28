@@ -24,7 +24,6 @@ import {
   useClearMessages,
   useUpdateSession,
   useRecordPresetUsage,
-  useTrustWorkspace,
 } from "./context"
 import type { DataAdapter } from "./types"
 
@@ -33,7 +32,6 @@ import { createCharacter } from "@/lib/db/characters"
 import { createSession } from "@/lib/db/sessions"
 import { createPreset, getPreset } from "@/lib/db/prompt-presets"
 import { createSkill, listSkillsByIds } from "@/lib/db/skills"
-import { isWorkspaceTrusted, listTrustedWorkspaces } from "@/lib/db/trusted-workspaces"
 import { listMessages } from "@/lib/db/messages"
 
 beforeEach(async () => {
@@ -49,7 +47,6 @@ beforeEach(async () => {
   await getDb().promptPresets.clear()
   await getDb().sessions.clear()
   await getDb().messages.clear()
-  await getDb().trustedWorkspaces.clear()
 })
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -153,15 +150,6 @@ describe("dexieAdapter — mutations", () => {
     const after = await getPreset(p.id)
     expect(after?.usageCount).toBe(1)
   })
-
-  it("trustWorkspace(path) records the path with optional note", async () => {
-    await dexieAdapter.trustWorkspace("/tmp/proj")
-    expect(await isWorkspaceTrusted("/tmp/proj")).toBe(true)
-
-    await dexieAdapter.trustWorkspace("/tmp/proj-2", "monorepo root")
-    const all = await listTrustedWorkspaces()
-    expect(all.find((w) => w.path === "/tmp/proj-2")?.note).toBe("monorepo root")
-  })
 })
 
 describe("DataAdapterProvider + convenience hooks", () => {
@@ -209,7 +197,6 @@ describe("DataAdapterProvider + convenience hooks", () => {
     const { result: clearFn } = renderHook(() => useClearMessages(), { wrapper })
     const { result: updateFn } = renderHook(() => useUpdateSession(), { wrapper })
     const { result: recordFn } = renderHook(() => useRecordPresetUsage(), { wrapper })
-    const { result: trustFn } = renderHook(() => useTrustWorkspace(), { wrapper })
 
     await getDb().messages.put({
       id: "m1",
@@ -223,13 +210,11 @@ describe("DataAdapterProvider + convenience hooks", () => {
       await clearFn.current(s.id)
       await updateFn.current(s.id, { title: "Renamed" })
       await recordFn.current(p.id)
-      await trustFn.current("/tmp/x", "note")
     })
 
     expect(await listMessages(s.id)).toEqual([])
     expect((await getDb().sessions.get(s.id))?.title).toBe("Renamed")
     expect((await getPreset(p.id))?.usageCount).toBe(1)
-    expect(await isWorkspaceTrusted("/tmp/x")).toBe(true)
   })
 
   it("provider passes a custom adapter through to consumers", () => {
@@ -241,7 +226,6 @@ describe("DataAdapterProvider + convenience hooks", () => {
       clearMessages: jest.fn(async () => undefined),
       updateSession: jest.fn(async () => undefined),
       recordPresetUsage: jest.fn(async () => undefined),
-      trustWorkspace: jest.fn(async () => undefined),
     }
 
     const customWrapper = ({ children }: { children: ReactNode }) => (
@@ -269,7 +253,6 @@ describe("DataAdapterProvider + convenience hooks", () => {
       clearMessages: async () => undefined,
       updateSession: async () => undefined,
       recordPresetUsage: async () => undefined,
-      trustWorkspace: async () => undefined,
     }
     const nested = ({ children }: { children: ReactNode }) => (
       <DataAdapterProvider adapter={dexieAdapter}>

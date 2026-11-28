@@ -55,7 +55,7 @@ describe("declaredExecutionLocation", () => {
 })
 
 describe("loadDeclaredWorkspace", () => {
-  const options = { configRoot: REPO, trustEnabled: true, onWeb: false }
+  const options = { configRoot: REPO }
 
   it("returns the declaration only once the content is approved", async () => {
     const digest = await workspaceConfigDigest(parsed())
@@ -116,18 +116,14 @@ describe("loadDeclaredWorkspace", () => {
 
   it("falls back to the workspace's primary root when no config root is named", async () => {
     const readFile = jest.fn(async () => JSON.stringify(CONFIG))
-    await loadDeclaredWorkspace(project, { trustEnabled: true, onWeb: false }, deps({ readFile }))
+    await loadDeclaredWorkspace(project, {}, deps({ readFile }))
     expect(readFile).toHaveBeenCalledWith(REPO, ".cognia/workspace.json", expect.any(Number))
   })
 
   it("returns nothing when there is no root at all", async () => {
     const readFile = jest.fn()
     expect(
-      await loadDeclaredWorkspace(
-        { roots: [] } as Pick<Project, "roots">,
-        { trustEnabled: true, onWeb: false },
-        deps({ readFile })
-      )
+      await loadDeclaredWorkspace({ roots: [] } as Pick<Project, "roots">, {}, deps({ readFile }))
     ).toBeNull()
     expect(readFile).not.toHaveBeenCalled()
   })

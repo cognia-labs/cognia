@@ -26,7 +26,6 @@ import {
 import { primaryRootOf } from "@/lib/workspace/roots"
 import { loadDeclaredWorkspace } from "@/lib/workspace/repo-declared"
 import { useSettingsStore } from "@/stores/settings"
-import { isTauri } from "@/lib/tauri"
 import { createSessionExecutionContext } from "@/lib/task-workspace/session-execution-context"
 import {
   createManagedWorkspaceContext,
@@ -269,11 +268,7 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
     // not have to be told out of band.
     const declared =
       project && root
-        ? await loadDeclaredWorkspace(project, {
-            configRoot: root.path,
-            trustEnabled: useSettingsStore.getState().settings?.workspaceTrust?.enabled !== false,
-            onWeb: !isTauri(),
-          }).catch(() => null)
+        ? await loadDeclaredWorkspace(project, { configRoot: root.path }).catch(() => null)
         : null
     const executionContext =
       project && root

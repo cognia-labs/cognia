@@ -184,14 +184,13 @@ jest.mock("./workspace-access-summary", () => ({
 let projectsResult: unknown[] | undefined = []
 let issuesResult: unknown[] | undefined = []
 let runningResult: unknown[] | undefined = []
-let trustedResult: Array<{ path: string; trustedAt: number }> = []
+let trustedResult: Record<string, boolean> = {}
 jest.mock("@/hooks/data", () => ({
   useClientLiveQuery: (fn: () => Promise<unknown>) => {
     // Distinguish the queries by which db module the caller reached for.
     const source = fn.toString()
     if (source.includes("listIssueProjects")) return projectsResult
     if (source.includes("listActiveAgentRuns")) return runningResult
-    if (source.includes("listTrustedWorkspaces")) return trustedResult
     return issuesResult
   },
 }))
@@ -206,7 +205,9 @@ jest.mock("./workspace-agents-working", () => ({
     </section>
   ),
 }))
-jest.mock("@/lib/db/trusted-workspaces", () => ({ listTrustedWorkspaces: jest.fn() }))
+jest.mock("@/hooks/workspace/use-host-trust", () => ({
+  useHostTrust: () => ({ trusted: trustedResult, refresh: jest.fn() }),
+}))
 jest.mock("@/components/project-coordinator/project-coordinator-entry", () => ({
   ProjectCoordinatorEntry: ({ workspaceId }: { workspaceId: string }) => (
     <section data-testid="coordination-entry-stub">{workspaceId}</section>
@@ -245,7 +246,7 @@ beforeEach(() => {
   projectsResult = []
   issuesResult = []
   runningResult = []
-  trustedResult = []
+  trustedResult = {}
   repoVerdict = { kind: "absent" }
   routerPush.mockClear()
   pickerActions.manage.mockClear()
@@ -383,7 +384,7 @@ describe("WorkspaceOverview", () => {
         },
       ],
     }
-    trustedResult = [{ path: "/tmp/repo", trustedAt: 1 }]
+    trustedResult = { "/tmp/repo/": true }
     render(<WorkspaceOverview />)
     expect(screen.getByTestId("workspace-roots")).toHaveTextContent("/tmp/repo")
     expect(screen.getAllByTestId("workspace-root-trust-trusted")).toHaveLength(1)

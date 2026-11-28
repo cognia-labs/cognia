@@ -77,10 +77,10 @@ export const CATEGORY_INFO: Record<StorageCategory, CategoryDescriptor> = {
     defaultName: "Canvas documents",
     tables: tableNamesForCategory("canvas"),
   },
-  trustedWorkspace: {
-    i18nKey: "trustedWorkspace",
+  workspaceApproval: {
+    i18nKey: "workspaceApproval",
     defaultName: "Trusted workspaces",
-    tables: tableNamesForCategory("trustedWorkspace"),
+    tables: tableNamesForCategory("workspaceApproval"),
   },
   ttsKey: {
     i18nKey: "ttsKey",

@@ -5,10 +5,11 @@ import { resetStore, seedStore } from "@/lib/storybook/seed-stores"
 import { useSettingsStore } from "@/stores/settings"
 import type { AppSettings } from "@cognia/agent-config-types"
 
-// `WorkspaceTrustSection` reads the two trust toggles from `useSettingsStore`
-// and lists trusted folders from Dexie (`listTrustedWorkspaces`). With an empty
-// Storybook IndexedDB the ledger renders its "no trusted folders" empty state,
-// so the toggles are the interesting surface to seed.
+// `WorkspaceTrustSection` reads the enforcement switch and the trusted folders
+// from the Host's trust file (`workspace_trust_get`, ADR-0040 D23) and the
+// prompt-on-switch toggle from `useSettingsStore`. Storybook has no Host, so the
+// section renders its "Host cannot be asked" state with every change disabled;
+// the app setting is the one surface to seed.
 function seedTrust(patch: Partial<AppSettings>) {
   return () => {
     resetStore(useSettingsStore)
@@ -35,15 +36,10 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-// Default: trust enabled (the `!== false` default), prompt-on-switch off.
+// Default: no Host to ask, prompt-on-switch off.
 export const Default: Story = {}
 
-// Prompt-on-switch enabled — the second toggle is no longer disabled.
+// Prompt-on-switch on — an app setting, so it shows without a Host.
 export const PromptOnSwitch: Story = {
-  beforeEach: seedTrust({ workspaceTrust: { enabled: true, promptOnSwitch: true } }),
-}
-
-// Trust disabled — the prompt-on-switch toggle is disabled in this state.
-export const Disabled: Story = {
-  beforeEach: seedTrust({ workspaceTrust: { enabled: false, promptOnSwitch: false } }),
+  beforeEach: seedTrust({ workspaceTrust: { promptOnSwitch: true } }),
 }

@@ -92,7 +92,8 @@ export interface ChatPaneGroupProps {
   onResumeAfterPlanApproval?: (
     prompt: string,
     mode: import("@/components/agent/plan/plan-approval-card").PlanResumeMode,
-    sessionId: string
+    sessionId: string,
+    planStep?: import("@/lib/agent/plan/turn-driver").PlanStepTurn
   ) => Promise<void> | void
 }
 
@@ -216,7 +217,8 @@ export function ChatPaneGroup({
         composerDisabledPlaceholder={composerDisabledPlaceholder}
         onResumeAfterPlanApproval={
           onResumeAfterPlanApproval && sessionId
-            ? (prompt, mode) => onResumeAfterPlanApproval(prompt, mode, sessionId)
+            ? (prompt, mode, planStep) =>
+                onResumeAfterPlanApproval(prompt, mode, sessionId, planStep)
             : undefined
         }
         // "Keep planning" feedback rides the pane's normal send pipeline: a

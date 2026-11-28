@@ -6,7 +6,7 @@
  *
  * Approval is a decision only a person can make, so it needs a surface. This is
  * the read side of `lib/project-environment/workspace-config-trust`, wired to
- * the workspace list and the settings store so a panel can render the verdict
+ * the workspace list and the Host's trust so a panel can render the verdict
  * without re-deriving trust for itself — the failure mode being a panel that
  * says "approved" while the runtime says "restricted".
  *
@@ -32,10 +32,10 @@ import {
 
 import {
   approveWorkspaceConfig as persistApproval,
-  getTrustedWorkspace,
+  getWorkspaceApproval,
   recordSeededDeclarations,
-  type TrustedWorkspace,
-} from "@/lib/db/trusted-workspaces"
+} from "@/lib/workspace/approvals"
+import type { WorkspaceApproval } from "@/lib/workspace/approvals"
 import {
   currentEnvironmentHostScopeKey,
   subscribeEnvironmentHostChange,
@@ -50,10 +50,9 @@ import {
 import type { WorkspaceRepositoryConfigV1 } from "@/lib/project-environment/workspace-config"
 import { declaredWorkspaceOf, seedDeclarations } from "@/lib/workspace/repo-declared"
 import { additionalDirsOf } from "@/lib/workspace/roots"
-import { isTauri } from "@/lib/tauri"
+import { hostTrustVersion, onHostTrustChange } from "@/lib/workspace/host-trust"
 import type { Project } from "@/types"
 import { useProjectStore } from "@/stores/project/project-store"
-import { useSettingsStore } from "@/stores/settings"
 
 export interface RepoWorkspaceConfigState {
   verdict: WorkspaceConfigVerdict
@@ -76,8 +75,8 @@ export interface UseRepoWorkspaceConfigDeps extends Partial<EvaluateWorkspaceCon
   approve: (path: string, digest: string, config?: WorkspaceRepositoryConfigV1) => Promise<boolean>
   /** Whether this runtime can read the file. Production asks the command gate. */
   readGate: WorkspaceCommandGate
-  /** The trust row, for the declarations already offered on this device. */
-  trustRecord: (path: string) => Promise<TrustedWorkspace | undefined>
+  /** The approval row, for the declarations already offered on this device. */
+  trustRecord: (path: string) => Promise<WorkspaceApproval | undefined>
   /** Persist the seeded set. Written together with the workspace change. */
   recordSeeded: (path: string, seeded: readonly string[]) => Promise<boolean>
   /** Apply the seeded roots and capability overlay to the workspace row. */
@@ -102,13 +101,13 @@ export function useRepoWorkspaceConfig(
   options?: UseRepoWorkspaceConfigOptions
 ): RepoWorkspaceConfigState {
   const projects = useProjectStore((state) => state.projects)
-  const trustEnabled = useSettingsStore(
-    (state) => state.settings?.workspaceTrust?.enabled !== false
-  )
   const project = useMemo(
     () => projects.find((candidate) => candidate.id === projectId) ?? null,
     [projects, projectId]
   )
+  // The verdict follows the Host's trust (ADR-0040, D23): a grant or a
+  // revocation made here re-reads it.
+  const trustVersion = useSyncExternalStore(onHostTrustChange, hostTrustVersion, () => 0)
 
   const hostScopeKey = useSyncExternalStore(
     subscribeEnvironmentHostChange,
@@ -132,11 +131,11 @@ export function useRepoWorkspaceConfig(
         hostScopeKey,
         executionRoot ?? "",
         approvalRoot ?? "",
-        trustEnabled ? "1" : "0",
+        trustVersion,
         (project?.roots ?? []).map((root) => root.path).join(","),
         nonce,
       ].join("|"),
-    [hostScopeKey, executionRoot, approvalRoot, trustEnabled, project, nonce]
+    [hostScopeKey, executionRoot, approvalRoot, trustVersion, project, nonce]
   )
 
   const [settled, setSettled] = useState<{ key: string; verdict: WorkspaceConfigVerdict } | null>(
@@ -154,8 +153,6 @@ export function useRepoWorkspaceConfig(
         configRoot: executionRoot,
         project,
         ...(approvalRoot ? { approvalRoot } : {}),
-        trustEnabled,
-        onWeb: !isTauri(),
       },
       deps
     )
@@ -206,7 +203,7 @@ export function useRepoWorkspaceConfig(
       // the moment the repository's non-script declarations take effect. Seeded
       // once and recorded, so removing a seeded root or clearing a seeded
       // capability sticks rather than coming back on the next pull.
-      const readTrust = deps?.trustRecord ?? getTrustedWorkspace
+      const readTrust = deps?.trustRecord ?? getWorkspaceApproval
       const alreadySeeded = (await readTrust(approvalKey).catch(() => undefined))
         ?.seededDeclarations
       const seed = seedDeclarations({
@@ -250,13 +247,11 @@ export function useOtherRepositoriesNeedAttention(
     Partial<EvaluateWorkspaceConfigDeps>
 ): boolean {
   const projects = useProjectStore((state) => state.projects)
-  const trustEnabled = useSettingsStore(
-    (state) => state.settings?.workspaceTrust?.enabled !== false
-  )
   const project = useMemo(
     () => projects.find((candidate) => candidate.id === projectId) ?? null,
     [projects, projectId]
   )
+  const trustVersion = useSyncExternalStore(onHostTrustChange, hostTrustVersion, () => 0)
   const hostScopeKey = useSyncExternalStore(
     subscribeEnvironmentHostChange,
     currentEnvironmentHostScopeKey,
@@ -268,11 +263,8 @@ export function useOtherRepositoriesNeedAttention(
   const gate = useWorkspaceCommandGate()
   const readable = (deps?.readGate ?? gate("fs_read_workspace_file")).available
   const requestKey = useMemo(
-    () =>
-      [hostScopeKey, repositories.join(","), trustEnabled ? "1" : "0", readable ? "1" : "0"].join(
-        "|"
-      ),
-    [hostScopeKey, repositories, trustEnabled, readable]
+    () => [hostScopeKey, repositories.join(","), trustVersion, readable ? "1" : "0"].join("|"),
+    [hostScopeKey, repositories, trustVersion, readable]
   )
   const [settled, setSettled] = useState<{ key: string; attention: boolean } | null>(null)
 
@@ -281,10 +273,9 @@ export function useOtherRepositoriesNeedAttention(
     let cancelled = false
     void Promise.all(
       repositories.map((root) =>
-        evaluateWorkspaceConfig(
-          { configRoot: root, approvalRoot: root, project, trustEnabled, onWeb: !isTauri() },
-          deps
-        ).catch(() => ({ kind: "absent" }) as WorkspaceConfigVerdict)
+        evaluateWorkspaceConfig({ configRoot: root, approvalRoot: root, project }, deps).catch(
+          () => ({ kind: "absent" }) as WorkspaceConfigVerdict
+        )
       )
     ).then((verdicts) => {
       if (!cancelled) {

@@ -38,6 +38,4 @@ export interface DataAdapter {
   updateSession(id: string, patch: SessionPatch): Promise<void>
   /** Bump usage counter on a preset. Fire-and-forget friendly. */
   recordPresetUsage(id: string): Promise<void>
-  /** Record user trust for a workspace path. */
-  trustWorkspace(path: string, note?: string): Promise<void>
 }

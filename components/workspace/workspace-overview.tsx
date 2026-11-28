@@ -84,7 +84,7 @@ import {
 import { listIssues } from "@/lib/db/issues"
 import { listIssueProjects } from "@/lib/db/issue-projects"
 import { listActiveAgentRuns, type ActiveAgentRun } from "@/lib/workspace/active-agent-runs"
-import { listTrustedWorkspaces } from "@/lib/db/trusted-workspaces"
+import { useHostTrust } from "@/hooks/workspace/use-host-trust"
 import { ISSUE_STATUSES, statusCategoryOf } from "@/types/issues"
 import type { IssueProject, IssueStatus } from "@/types/issues"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -117,13 +117,6 @@ const PANEL_ENTER =
 /** Tab bodies stay mounted while hidden, so the fade keys on becoming active. */
 const TAB_ENTER =
   "data-[state=active]:animate-in data-[state=active]:fade-in-0 data-[state=active]:[animation-duration:calc(160ms*var(--motion-duration-scale,1))]"
-
-/** Trailing-separator-insensitive, matching `lib/db/trusted-workspaces.ts`. */
-function normalizePath(path: string): string {
-  let p = path.trim()
-  while (p.endsWith("/") || p.endsWith("\\")) p = p.slice(0, -1)
-  return p
-}
 
 /**
  * The four views, in the order the strip renders them. `usage` is the
@@ -199,11 +192,10 @@ export function WorkspaceOverview({ tab = "overview", onTabChange }: WorkspaceOv
     [] as ActiveAgentRun[]
   )
   const agentsWorking = activeAgentRuns ?? []
-  const trusted = useClientLiveQuery(() => listTrustedWorkspaces(), [], [])
-  const trustedPaths = useMemo(
-    () => new Set((trusted ?? []).map((row) => normalizePath(row.path))),
-    [trusted]
-  )
+  // The Host's word on each root (its trust file covers subfolders and
+  // worktrees), not a list compared by spelling.
+  const rootPaths = useMemo(() => workspace?.roots?.map((root) => root.path) ?? [], [workspace])
+  const { trusted: hostTrusted } = useHostTrust(rootPaths)
 
   /**
    * How many execution environments this workspace owns.
@@ -552,7 +544,7 @@ export function WorkspaceOverview({ tab = "overview", onTabChange }: WorkspaceOv
                   {workspace?.roots?.length ? (
                     <ul className="flex flex-col gap-1" data-testid="workspace-roots">
                       {workspace.roots.map((root) => {
-                        const isTrusted = trustedPaths.has(normalizePath(root.path))
+                        const isTrusted = hostTrusted[root.path] === true
                         return (
                           <li
                             key={root.id}

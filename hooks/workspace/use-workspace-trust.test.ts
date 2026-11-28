@@ -4,19 +4,33 @@
 import { renderHook, waitFor, act } from "@testing-library/react"
 import { useWorkspaceTrust } from "./use-workspace-trust"
 import { useProjectStore } from "@/stores/project/project-store"
-import * as trustDb from "@/lib/db/trusted-workspaces"
-import * as tauri from "@/lib/tauri"
+import * as hostTrust from "@/lib/workspace/host-trust"
+import * as trustActions from "@/lib/workspace/trust-actions"
 
-jest.mock("@/lib/db/trusted-workspaces")
-jest.mock("@/lib/tauri")
+jest.mock("@/lib/workspace/host-trust")
+jest.mock("@/lib/workspace/trust-actions")
 
-const trusted = trustDb as jest.Mocked<typeof trustDb>
+const host = hostTrust as jest.Mocked<typeof hostTrust>
+const actions = trustActions as jest.Mocked<typeof trustActions>
+
+const trustListeners = new Set<() => void>()
+let trustChanges = 0
 
 beforeEach(() => {
   useProjectStore.setState({ projects: [], activeProjectId: null, loaded: true })
-  ;(tauri.isTauri as jest.Mock).mockReturnValue(true)
-  trusted.isWorkspaceTrusted.mockResolvedValue(false)
-  trusted.trustWorkspace.mockResolvedValue(undefined)
+  host.isHostTrusted.mockResolvedValue(false)
+  host.onHostTrustChange.mockImplementation((listener) => {
+    trustListeners.add(listener)
+    return () => trustListeners.delete(listener)
+  })
+  host.hostTrustVersion.mockImplementation(() => trustChanges)
+  actions.trustWorkspaceRoot.mockResolvedValue({
+    path: "/a",
+    canonical: "/a",
+    root: "/a",
+    enforce: true,
+    restricted: false,
+  })
 })
 
 function seedActive(roots: { id: string; path: string; isPrimary?: boolean }[]) {
@@ -44,7 +58,7 @@ it("restricted=true when a root is untrusted", async () => {
 })
 
 it("restricted=false when every root is trusted", async () => {
-  trusted.isWorkspaceTrusted.mockResolvedValue(true)
+  host.isHostTrusted.mockResolvedValue(true)
   seedActive([
     { id: "r1", path: "/a", isPrimary: true },
     { id: "r2", path: "/b" },
@@ -54,23 +68,23 @@ it("restricted=false when every root is trusted", async () => {
   expect(result.current.restricted).toBe(false)
 })
 
-it("restricted=false on Web regardless of trust", async () => {
-  ;(tauri.isTauri as jest.Mock).mockReturnValue(false)
+it("asks the Host on every platform: no client is exempt (T01)", async () => {
   seedActive([{ id: "r", path: "/a", isPrimary: true }])
   const { result } = renderHook(() => useWorkspaceTrust())
-  await waitFor(() => expect(result.current.restricted).toBe(false))
+  await waitFor(() => expect(result.current.restricted).toBe(true))
+  expect(host.isHostTrusted).toHaveBeenCalledWith("/a")
 })
 
 it("trustAll trusts every untrusted root and flips restricted", async () => {
   seedActive([{ id: "r", path: "/a", isPrimary: true }])
   const { result } = renderHook(() => useWorkspaceTrust())
   await waitFor(() => expect(result.current.restricted).toBe(true))
-  trusted.isWorkspaceTrusted.mockResolvedValue(true)
+  host.isHostTrusted.mockResolvedValue(true)
   await act(async () => {
     await result.current.trustAll()
   })
   await waitFor(() => expect(result.current.restricted).toBe(false))
-  expect(trusted.trustWorkspace).toHaveBeenCalledWith("/a")
+  expect(actions.trustWorkspaceRoot).toHaveBeenCalledWith("/a")
 })
 
 it("trustRoot trusts a single path and refreshes", async () => {
@@ -83,5 +97,17 @@ it("trustRoot trusts a single path and refreshes", async () => {
   await act(async () => {
     await result.current.trustRoot("/a")
   })
-  expect(trusted.trustWorkspace).toHaveBeenCalledWith("/a")
+  expect(actions.trustWorkspaceRoot).toHaveBeenCalledWith("/a")
+})
+
+it("re-reads after a trust change made elsewhere in the app", async () => {
+  seedActive([{ id: "a", path: "/a", isPrimary: true }])
+  const { result } = renderHook(() => useWorkspaceTrust())
+  await waitFor(() => expect(result.current.restricted).toBe(true))
+  host.isHostTrusted.mockResolvedValue(true)
+  act(() => {
+    trustChanges += 1
+    for (const listener of trustListeners) listener()
+  })
+  await waitFor(() => expect(result.current.restricted).toBe(false))
 })

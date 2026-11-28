@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { useWorkspaceTrust } from "@/hooks/workspace/use-workspace-trust"
+import { useProjectStore } from "@/stores/project/project-store"
+import { useSettingsStore } from "@/stores/settings"
 import { WorkspaceRestrictedBanner } from "./workspace-restricted-banner"
 import { WorkspaceTrustDialog } from "./workspace-trust-dialog"
 
@@ -20,15 +22,32 @@ interface Props {
 
 /**
  * Workspace Trust surface for the conversation: a persistent Restricted-Mode
- * banner plus a lazily-triggered trust dialog. Enforcement itself lives in the
- * build-options pipeline; this is the convenience UI to trust quickly.
+ * banner plus a trust dialog. The dialog opens lazily on the first send, or on
+ * switching to a restricted workspace when Settings → Workspace trust asks for
+ * that (`promptOnSwitch`). Enforcement lives on the Host (the per-call gate);
+ * this is the convenience UI to trust quickly.
  */
 export function WorkspaceTrustGate({ sessionId, promptNonce }: Props) {
   const t = useTranslations("chat.workspaceTrust")
   const { restricted, untrustedRoots, trustAll } = useWorkspaceTrust()
+  const promptOnSwitch = useSettingsStore(
+    (s) => s.settings?.workspaceTrust?.promptOnSwitch === true
+  )
+  const activeWorkspaceId = useProjectStore((s) => s.activeProjectId)
   const [dialogPath, setDialogPath] = useState<string | null>(null)
   const promptedSessionRef = useRef<string | null>(null)
+  const promptedWorkspaceRef = useRef<string | null>(null)
   const lastNonceRef = useRef(promptNonce)
+
+  // Eager trigger: arriving at a restricted workspace asks once per workspace
+  // visit, and stands in for this session's lazy prompt.
+  useEffect(() => {
+    if (!promptOnSwitch || !activeWorkspaceId || !restricted) return
+    if (promptedWorkspaceRef.current === activeWorkspaceId) return
+    promptedWorkspaceRef.current = activeWorkspaceId
+    promptedSessionRef.current = sessionId
+    setDialogPath(untrustedRoots[0]?.path ?? null)
+  }, [promptOnSwitch, activeWorkspaceId, restricted, sessionId, untrustedRoots])
 
   // Lazy trigger: when the parent bumps promptNonce (a send) and we're
   // restricted, open the dialog once per session.

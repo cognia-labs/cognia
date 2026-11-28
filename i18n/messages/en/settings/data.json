@@ -186,9 +186,9 @@
       "skill": "Skills",
       "system": "System",
       "team": "Teams",
-      "trustedWorkspace": "Trusted workspaces",
       "ttsKey": "TTS keys",
-      "vector": "Vector store"
+      "vector": "Vector store",
+      "workspaceApproval": "Workspace approvals"
     },
     "clearCategory": "Clear this category",
     "cleared": "{count, plural, =0 {Nothing cleared} =1 {1 row cleared} other {# rows cleared}}",
@@ -561,7 +561,7 @@
         "skillResources": "skillResources",
         "skills": "skills",
         "teams": "teams",
-        "trustedWorkspaces": "trustedWorkspaces"
+        "workspaceApprovals": "Workspace approvals"
       },
       "title": "Storage usage",
       "totalRows": "{count, plural, =1 {# row} other {# rows}} across all tables.",

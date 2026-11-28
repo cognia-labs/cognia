@@ -512,7 +512,7 @@ export function selectableCategories(): StorageCategory[] {
     "mcp",
     "preset",
     "canvas",
-    "trustedWorkspace",
+    "workspaceApproval",
     "ttsKey",
     "backupHistory",
     "system",

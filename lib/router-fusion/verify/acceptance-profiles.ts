@@ -65,7 +65,6 @@ import {
   type AcceptanceProfilesVerdict,
   type EvaluateAcceptanceProfilesDeps,
 } from "@/lib/project-environment/workspace-config-trust"
-import { isTauri } from "@/lib/tauri"
 import type { Project } from "@/types"
 
 /** The project fields this module reads. */
@@ -78,8 +77,6 @@ export type AcceptanceProfileProject = Pick<Project, "id" | "roots" | "metadata"
  */
 export interface AcceptanceProfileHost {
   loadProject: (projectId: string) => Promise<AcceptanceProfileProject | null>
-  trustEnabled: () => Promise<boolean>
-  onWeb: () => boolean
   /** Overrides for the loader's file, trust and approval reads. */
   evaluate: Partial<EvaluateAcceptanceProfilesDeps>
   recordApproval: typeof recordAcceptanceProfileApproval
@@ -110,16 +107,6 @@ const DEFAULT_HOST: AcceptanceProfileHost = {
     const rows = await getAllProjects().catch(() => [])
     return rows.find((p) => p.id === projectId) ?? null
   },
-  trustEnabled: async () => {
-    try {
-      const { useSettingsStore } = await import("@/stores/settings")
-      return useSettingsStore.getState().settings?.workspaceTrust?.enabled !== false
-    } catch {
-      // Unreadable settings must never be the thing that disables the gate.
-      return true
-    }
-  },
-  onWeb: () => !isTauri(),
   evaluate: {},
   recordApproval: recordAcceptanceProfileApproval,
   removeApproval: removeAcceptanceProfileApproval,
@@ -173,8 +160,6 @@ async function loadListing(
         project,
         projectId,
         projectProfiles: projectProfilesOf(project),
-        trustEnabled: await host.trustEnabled(),
-        onWeb: host.onWeb(),
       },
       host.evaluate
     )

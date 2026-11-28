@@ -17,7 +17,6 @@ const mockAdapter: DataAdapter = {
   clearMessages: async () => {},
   updateSession: async () => {},
   recordPresetUsage: async () => {},
-  trustWorkspace: async () => {},
 }
 
 // The full editor page: node-search sidebar · React Flow canvas (toolbar,

@@ -19,7 +19,6 @@ const mockAdapter: DataAdapter = {
   clearMessages: async () => {},
   updateSession: async () => {},
   recordPresetUsage: async () => {},
-  trustWorkspace: async () => {},
 }
 
 const withChrome = (Story: () => ReactNode) => (

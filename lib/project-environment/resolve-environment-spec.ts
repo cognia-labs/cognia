@@ -31,7 +31,7 @@
  */
 
 import { sha256String } from "@/lib/utils/hash"
-import type { ApprovedEnvironmentDeclaration } from "@/lib/db/trusted-workspaces"
+import type { ApprovedEnvironmentDeclaration } from "@/lib/workspace/approvals"
 import type { ProjectEnvironmentPolicy, ProjectRuntimeSelection } from "@/types/project-environment"
 import type {
   EnvironmentCatalogEntryView,

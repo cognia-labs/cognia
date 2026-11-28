@@ -14,8 +14,6 @@ const mockProjects: Array<Pick<Project, "id" | "roots">> = [
     ],
   } as never,
 ]
-let trustEnabled = true
-
 // `mock`-prefixed so the hoisted `jest.mock` factory may close over it — a
 // plain const here is in the temporal dead zone when the factory runs.
 const mockUpdateProject = jest.fn()
@@ -25,11 +23,21 @@ jest.mock("@/stores/project/project-store", () => ({
     { getState: () => ({ projects: mockProjects, updateProject: mockUpdateProject }) }
   ),
 }))
-jest.mock("@/stores/settings", () => ({
-  useSettingsStore: (selector: (s: unknown) => unknown) =>
-    selector({ settings: { workspaceTrust: { enabled: trustEnabled } } }),
+const mockTrustListeners = new Set<() => void>()
+let mockTrustChanges = 0
+jest.mock("@/lib/workspace/host-trust", () => ({
+  onHostTrustChange: (listener: () => void) => {
+    mockTrustListeners.add(listener)
+    return () => mockTrustListeners.delete(listener)
+  },
+  hostTrustVersion: () => mockTrustChanges,
 }))
 jest.mock("@/lib/tauri", () => ({ isTauri: () => true }))
+
+function changeHostTrust() {
+  mockTrustChanges += 1
+  for (const listener of mockTrustListeners) listener()
+}
 
 import {
   useOtherRepositoriesNeedAttention,
@@ -60,7 +68,6 @@ function deps(over: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   clearActiveRuntimeTargetContext()
-  trustEnabled = true
   mockUpdateProject.mockClear()
 })
 
@@ -142,6 +149,18 @@ describe("useRepoWorkspaceConfig", () => {
       await result.current.approve()
     })
     expect(approve).not.toHaveBeenCalled()
+  })
+
+  it("reads the verdict again when this app changes the Host's trust", async () => {
+    let restricted = true
+    const isRestricted = jest.fn(async () => restricted)
+    const { result } = renderHook(() =>
+      useRepoWorkspaceConfig("p1", "/repos/app", deps({ isRestricted }))
+    )
+    await waitFor(() => expect(result.current.verdict.kind).toBe("restricted"))
+    restricted = false
+    act(() => changeHostTrust())
+    await waitFor(() => expect(result.current.verdict.kind).toBe("unapproved"))
   })
 
   it("surfaces a read failure as invalid rather than as no configuration", async () => {

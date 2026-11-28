@@ -764,7 +764,7 @@ async function runChatPrompt(
   const activeProject = owning.project
   // Same gate, same workspace as an interactive turn: a schedule must not be
   // the way around Restricted Mode for a checkout the user never trusted.
-  const workspaceTrust = await resolveScheduledWorkspaceTrust(owning, appSettings, {
+  const workspaceTrust = await resolveScheduledWorkspaceTrust(owning, {
     taskId: task.id,
   })
 

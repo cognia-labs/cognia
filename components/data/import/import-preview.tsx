@@ -22,7 +22,7 @@ const FIELDS: Array<{
   { key: "sessions", labelKey: "sessions" },
   { key: "messages", labelKey: "messages" },
   { key: "sessionState", labelKey: "sessionState" },
-  { key: "trustedWorkspaces", labelKey: "trustedWorkspaces" },
+  { key: "workspaceApprovals", labelKey: "workspaceApprovals" },
   { key: "ttsProviderKeys", labelKey: "ttsProviderKeys" },
   { key: "canvasDocuments", labelKey: "canvasDocuments" },
   { key: "canvasVersions", labelKey: "canvasVersions" },

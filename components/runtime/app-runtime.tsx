@@ -60,7 +60,7 @@ import {
 import { PlatformDesktopInitializers } from "@/components/runtime/platform-desktop-initializers"
 import { PlatformDesktopSources } from "@/components/runtime/platform-desktop-sources"
 import { CanvasBridgeProvider } from "@/components/providers/canvas-bridge-provider"
-import { HookTrustSyncProvider } from "@/components/providers/hook-trust-sync-provider"
+import { AllowedRootsSyncProvider } from "@/components/providers/allowed-roots-sync-provider"
 import { A2UIDispatchProvider } from "@/components/providers/a2ui-dispatch-provider"
 import { A2UIBuiltInActionsProvider } from "@/components/providers/a2ui-built-in-actions-provider"
 import { PluginToolDispatchProvider } from "@/components/providers/plugin-tool-dispatch-provider"
@@ -327,7 +327,7 @@ export function AppRuntime({
                                 <WebDavMobileAutosyncProvider>
                                   <CompanionEventBridgeProvider>
                                     <CanvasBridgeProvider>
-                                      <HookTrustSyncProvider>
+                                      <AllowedRootsSyncProvider>
                                         <A2UIDispatchProvider>
                                           {/* Global, single-instance built-in A2UI action handling
                                       (calculator/timer/todo/…). Renders null — mounted here
@@ -401,7 +401,7 @@ export function AppRuntime({
                                             </DataAdapterProvider>
                                           </PluginToolDispatchProvider>
                                         </A2UIDispatchProvider>
-                                      </HookTrustSyncProvider>
+                                      </AllowedRootsSyncProvider>
                                     </CanvasBridgeProvider>
                                   </CompanionEventBridgeProvider>
                                 </WebDavMobileAutosyncProvider>

@@ -22,31 +22,20 @@ import {
 /**
  * Is this workspace root outside the trust boundary?
  *
- * Every field resolved lazily, so a caller that injects the dependency (tests,
- * and the read hook's own default) does not drag the settings store, the trust
- * gate and the Tauri bridge in behind it.
+ * Resolved lazily, so a caller that injects the dependency (tests, and the
+ * read hook's own default) does not drag the trust gate in behind it.
  *
  * Fails CLOSED at the call sites: both the reader and the writer treat a thrown
  * verdict as restricted, because a trust question nobody could answer is not an
  * answer of "yes".
  */
 export async function isRepoTemplateWorkspaceRestricted(root: string): Promise<boolean> {
-  const [{ isWorkspaceRestricted }, { useSettingsStore }, { isTauri }] = await Promise.all([
-    import("@/lib/workspace/trust-gate"),
-    import("@/stores/settings"),
-    import("@/lib/tauri"),
-  ])
+  const { isWorkspaceRestricted } = await import("@/lib/workspace/trust-gate")
   // A single-root stand-in for the directory the templates are actually being
   // read from or written to. Asking about the ACTIVE project instead would
   // answer about a different checkout whenever the session overrides its
   // working directory.
-  return isWorkspaceRestricted(
-    { roots: [{ id: root, path: root, isPrimary: true }] },
-    {
-      enabled: useSettingsStore.getState().settings?.workspaceTrust?.enabled !== false,
-      onWeb: !isTauri(),
-    }
-  )
+  return isWorkspaceRestricted({ roots: [{ id: root, path: root, isPrimary: true }] })
 }
 
 export type SaveRepoTemplateOutcome =

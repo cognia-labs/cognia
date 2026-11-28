@@ -22,7 +22,6 @@ const buildJudgeMock = jest.fn()
 const handleTurnCompleteMock = jest.fn()
 const getAllProjectsMock = jest.fn()
 const isWorkspaceTrustedMock = jest.fn(async (_path: string) => true)
-const hostEnforcesTrustMock = jest.fn(() => false)
 
 jest.mock("@/lib/db/goals", () => ({ getGoal: (...a: unknown[]) => getGoalMock(...a) }))
 const parkOutcomeMock = jest.fn(async (): Promise<Record<string, unknown>> => ({ kind: "expired" }))
@@ -78,13 +77,16 @@ jest.mock("@/lib/goal/turn-driver", () => ({
 jest.mock("@/lib/db/projects", () => ({
   getAllProjects: () => getAllProjectsMock(),
 }))
-// Workspace Trust: the gate over the ledger runs for real. Off (a host with no
-// filesystem to protect) unless a case turns it on.
-jest.mock("@/lib/db/trusted-workspaces", () => ({
-  isWorkspaceTrusted: (path: string) => isWorkspaceTrustedMock(path),
-}))
-jest.mock("@/lib/scheduler/host-support", () => ({
-  hostEnforcesWorkspaceTrust: () => hostEnforcesTrustMock(),
+// Workspace Trust: the gate runs for real over a stand-in Host, which trusts
+// every folder unless a case says otherwise.
+jest.mock("@/lib/workspace/host-trust", () => ({
+  getHostTrustStatus: async (path: string) => ({
+    path,
+    canonical: path,
+    root: path,
+    enforce: true,
+    restricted: !(await isWorkspaceTrustedMock(path)),
+  }),
 }))
 
 import { runGoalLoopHeadless } from "./goal-headless-runner"
@@ -126,7 +128,6 @@ beforeEach(() => {
   releaseDeadlineMock.mockReset()
   deadlineStops.length = 0
   isWorkspaceTrustedMock.mockReset().mockResolvedValue(true)
-  hostEnforcesTrustMock.mockReset().mockReturnValue(false)
   getSessionMock.mockResolvedValue({ id: "s1" })
   buildJudgeMock.mockReturnValue({ id: "judge" })
   resolveSendOptionsMock.mockResolvedValue({ model: "m" })
@@ -508,7 +509,6 @@ describe("runGoalLoopHeadless — owning workspace (ADR-0144)", () => {
   })
 
   it("runs every turn in Restricted Mode when the owning workspace is untrusted", async () => {
-    hostEnforcesTrustMock.mockReturnValue(true)
     isWorkspaceTrustedMock.mockResolvedValue(false)
     const owning = {
       id: "proj-owning",
@@ -529,7 +529,6 @@ describe("runGoalLoopHeadless — owning workspace (ADR-0144)", () => {
   })
 
   it("sends the trust proof for a trusted owning workspace", async () => {
-    hostEnforcesTrustMock.mockReturnValue(true)
     const owning = {
       id: "proj-owning",
       name: "proj-owning",
@@ -547,7 +546,6 @@ describe("runGoalLoopHeadless — owning workspace (ADR-0144)", () => {
   })
 
   it("fails closed when the owning workspace cannot be read", async () => {
-    hostEnforcesTrustMock.mockReturnValue(true)
     getSessionMock.mockResolvedValue({ id: "s1", projectId: "proj-owning" })
     getAllProjectsMock.mockRejectedValue(new Error("db closed"))
     oneTurn()

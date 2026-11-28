@@ -18,7 +18,7 @@ const ALL_CATEGORIES: StorageCategory[] = [
   "mcp",
   "preset",
   "canvas",
-  "trustedWorkspace",
+  "workspaceApproval",
   "ttsKey",
   "backupHistory",
   "vector",

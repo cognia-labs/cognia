@@ -34,7 +34,6 @@ const storyAdapter: DataAdapter = {
   clearMessages: async () => {},
   updateSession: async () => {},
   recordPresetUsage: async () => {},
-  trustWorkspace: async () => {},
 }
 
 function makeApp(over: Partial<A2UIAppInstance> = {}): A2UIAppInstance {

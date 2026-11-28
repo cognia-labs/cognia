@@ -189,12 +189,18 @@ jest.mock("@/lib/claude/build-options", () => ({
   resolveSendOptions: (ctx: unknown) => resolveSendOptionsMock(ctx),
 }))
 
-// The Workspace Trust ledger. The gate over it (`lib/workspace/trust-gate`)
+// The Host's Workspace Trust. The gate over it (`lib/workspace/trust-gate`)
 // runs for real, so these cases exercise the verdict the executor acts on.
 // Every root is trusted unless a case says otherwise.
 const isWorkspaceTrustedMock = jest.fn(async (_path: string) => true)
-jest.mock("@/lib/db/trusted-workspaces", () => ({
-  isWorkspaceTrusted: (path: string) => isWorkspaceTrustedMock(path),
+jest.mock("@/lib/workspace/host-trust", () => ({
+  getHostTrustStatus: async (path: string) => ({
+    path,
+    canonical: path,
+    root: path,
+    enforce: true,
+    restricted: !(await isWorkspaceTrustedMock(path)),
+  }),
 }))
 
 const customModeStoreState = {
@@ -2272,7 +2278,8 @@ describe("chat-style runs — Workspace Trust", () => {
     expect(isWorkspaceTrustedMock).not.toHaveBeenCalled()
   })
 
-  it("does not gate when Workspace Trust is turned off in settings", async () => {
+  it("follows the Host, whatever an app setting once said (D23)", async () => {
+    // A stale pre-D23 switch in the settings row no longer bypasses anything.
     getSettingsMock.mockResolvedValueOnce({
       id: "singleton",
       alwaysAllowTools: [],
@@ -2282,12 +2289,10 @@ describe("chat-style runs — Workspace Trust", () => {
     isWorkspaceTrustedMock.mockResolvedValue(false)
     emitTerminalResult()
 
-    const r = await executeChatTask(ownedTask(), makeExecution(), makeSignal())
+    await executeChatTask(ownedTask(), makeExecution(), makeSignal())
 
-    expect(isWorkspaceTrustedMock).not.toHaveBeenCalled()
-    // Off means unrestricted, and it mints no proof either.
-    expect(sendCtx()).toMatchObject({ workspaceRestricted: false, trustedWorkspaceRoots: [] })
-    expect(r.success).toBe(true)
+    expect(isWorkspaceTrustedMock).toHaveBeenCalledWith("/repo")
+    expect(sendCtx()).toMatchObject({ workspaceRestricted: true, trustedWorkspaceRoots: [] })
   })
 
   it("does not gate a run no workspace owns", async () => {

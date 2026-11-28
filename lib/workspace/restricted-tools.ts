@@ -15,11 +15,14 @@
 
 import { listBuiltinTools, namespaced } from "@/lib/settings/builtin-tools"
 
+import restrictedMode from "./restricted-mode.json"
+
 /**
  * Claude Agent SDK native mutators. These are the SDK's own tools, not entries
- * in `builtin-tools-data.json`, so they cannot be derived and must be listed.
+ * in `builtin-tools-data.json`, so they cannot be derived; `restricted-mode.json`
+ * lists them once for this module and the sidecar's per-call gate.
  */
-const SDK_NATIVE_MUTATING_TOOLS = ["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit"] as const
+const SDK_NATIVE_MUTATING_TOOLS: readonly string[] = restrictedMode.sdkNativeMutatingTools
 
 /**
  * Every approval-gated built-in, in both spellings: the bare name (how the
@@ -40,17 +43,17 @@ export const RESTRICTED_MODE_DENIED_TOOLS: readonly string[] = Object.freeze([
 ])
 
 /**
- * Computer-Use surfaces (screenshot / mouse / keyboard / shell / file edits)
- * ship as plugin tools under this prefix — all side-effecting.
+ * Plugin tools, Computer-Use surfaces (screenshot / mouse / keyboard / shell /
+ * file edits) among them, ship under these prefixes — all side-effecting.
  */
-const COMPUTER_USE_PREFIX = "mcp__cognia-plugin-tools__"
+const DENIED_PREFIXES: readonly string[] = restrictedMode.deniedToolPrefixes
 
 /** Set form for O(1) membership — the derived list is ~60 entries. */
 const DENIED_SET = new Set<string>(RESTRICTED_MODE_DENIED_TOOLS)
 
 /** True when `tool` must be denied in Restricted Mode. */
 export function isRestrictedTool(tool: string): boolean {
-  return DENIED_SET.has(tool) || tool.startsWith(COMPUTER_USE_PREFIX)
+  return DENIED_SET.has(tool) || DENIED_PREFIXES.some((prefix) => tool.startsWith(prefix))
 }
 
 /**

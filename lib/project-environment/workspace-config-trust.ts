@@ -46,7 +46,7 @@
  * one, so callers surface the verdict rather than swallowing it.
  */
 
-import type { TrustedWorkspace } from "@/lib/db/trusted-workspaces"
+import type { WorkspaceApproval } from "@/lib/workspace/approvals"
 import { sha256String } from "@/lib/utils/hash"
 import type { Project } from "@/types"
 
@@ -154,18 +154,12 @@ export interface EvaluateWorkspaceConfigInput {
    * approval on the primary (`approvalKeyFor`).
    */
   approvalRoot?: string | null
-  /** `appSettings.workspaceTrust?.enabled !== false`. */
-  trustEnabled: boolean
-  /** True in the browser, where there is no real local filesystem. */
-  onWeb: boolean
 }
 
 export interface EvaluateWorkspaceConfigDeps {
   readFile: (root: string, relPath: string, maxBytes: number) => Promise<string>
-  isRestricted: (
-    project: Pick<Project, "roots"> | null | undefined,
-    opts: { enabled: boolean; onWeb: boolean }
-  ) => Promise<boolean>
+  /** The Host's trust verdict for the workspace (`lib/workspace/trust-gate.ts`). */
+  isRestricted: (project: Pick<Project, "roots"> | null | undefined) => Promise<boolean>
   approvedDigestFor: (path: string) => Promise<string | undefined>
   /** The configuration recorded with that approval, if it was. */
   approvedConfigFor: (path: string) => Promise<WorkspaceRepositoryConfigV1 | undefined>
@@ -180,16 +174,16 @@ const DEFAULT_DEPS: EvaluateWorkspaceConfigDeps = {
     const { readWorkspaceFile } = await import("@/lib/files/workspace-fs")
     return readWorkspaceFile(root, relPath, maxBytes)
   },
-  isRestricted: async (project, opts) => {
+  isRestricted: async (project) => {
     const { isWorkspaceRestricted } = await import("@/lib/workspace/trust-gate")
-    return isWorkspaceRestricted(project, opts)
+    return isWorkspaceRestricted(project)
   },
   approvedDigestFor: async (path) => {
-    const { getTrustedWorkspace } = await import("@/lib/db/trusted-workspaces")
-    return (await getTrustedWorkspace(path))?.approvedConfigDigest
+    const { getWorkspaceApproval } = await import("@/lib/workspace/approvals")
+    return (await getWorkspaceApproval(path))?.approvedConfigDigest
   },
   approvedConfigFor: async (path) => {
-    const { getApprovedWorkspaceConfig } = await import("@/lib/db/trusted-workspaces")
+    const { getApprovedWorkspaceConfig } = await import("@/lib/workspace/approvals")
     return getApprovedWorkspaceConfig(path)
   },
 }
@@ -227,9 +221,7 @@ export async function evaluateWorkspaceConfig(
 
   // Trust first, and before the read: an untrusted checkout's file is not
   // parsed, not digested, and not reported field-by-field.
-  const restricted = await resolved
-    .isRestricted(input.project, { enabled: input.trustEnabled, onWeb: input.onWeb })
-    .catch(() => true)
+  const restricted = await resolved.isRestricted(input.project).catch(() => true)
   if (restricted) {
     // Only worth saying when there is something to say. Probing for the file's
     // existence is safe — it reads nothing out of it.
@@ -264,7 +256,7 @@ export async function evaluateWorkspaceConfig(
     : undefined
   if (approvedDigest && approvedDigest === digest) return { kind: "approved", digest, config }
   // Only a change has a previous version worth reading, and only when the
-  // approval kept it (see `TrustedWorkspace.approvedConfig`).
+  // approval kept it (see `WorkspaceApproval.approvedConfig`).
   const approvedConfig =
     approvedDigest && key ? await resolved.approvedConfigFor(key).catch(() => undefined) : undefined
   return {
@@ -333,13 +325,12 @@ export async function acceptanceProfileCommandHash(
 /**
  * One acceptance-profile approval.
  *
- * Stored on the workspace's trust row (`TrustedWorkspace`, keyed by the primary
- * root like every other approval on it) as `approvedAcceptanceProfiles`:
- * non-indexed and optional, so no Dexie version bump, and revoking folder
- * trust deletes the row and every approval with it, which is right, since an
- * untrusted workspace has none. One record per (project, profile), replaced by
- * the next approval; a current hash that differs from it is `changed`, never
- * `approved`.
+ * Stored on the workspace's approval row (`WorkspaceApproval`, keyed by the
+ * primary root like every other approval on it) as `approvedAcceptanceProfiles`:
+ * non-indexed and optional. Approvals read as none while the Host does not
+ * trust the folder, and revoking trust here forgets the row. One record per
+ * (project, profile), replaced by the next approval; a current hash that
+ * differs from it is `changed`, never `approved`.
  */
 export interface AcceptanceProfileApprovalRecord {
   projectId: string
@@ -350,8 +341,8 @@ export interface AcceptanceProfileApprovalRecord {
   approvedAt: number
 }
 
-/** The trust row with the one field this module owns. */
-export type TrustedWorkspaceWithAcceptanceApprovals = TrustedWorkspace & {
+/** The approval row with the one field this module owns. */
+export type WorkspaceApprovalWithAcceptanceProfiles = WorkspaceApproval & {
   approvedAcceptanceProfiles?: AcceptanceProfileApprovalRecord[]
 }
 
@@ -373,19 +364,10 @@ function isApprovalRecord(value: unknown): value is AcceptanceProfileApprovalRec
 
 /** Rows come off Dexie unvalidated: a malformed entry approves nothing. */
 function approvalRecordsOf(
-  row: TrustedWorkspaceWithAcceptanceApprovals | undefined
+  row: WorkspaceApprovalWithAcceptanceProfiles | undefined
 ): AcceptanceProfileApprovalRecord[] {
   const records = row?.approvedAcceptanceProfiles
   return Array.isArray(records) ? records.filter(isApprovalRecord) : []
-}
-
-/** Lazy, so nothing above drags Dexie in for a caller that injects its deps. */
-async function trustRows() {
-  const [{ getDb }, { getTrustedWorkspace }] = await Promise.all([
-    import("@/lib/db/schema"),
-    import("@/lib/db/trusted-workspaces"),
-  ])
-  return { db: getDb(), getTrustedWorkspace }
 }
 
 /** Every acceptance-profile approval recorded against this root, every project. */
@@ -393,16 +375,18 @@ export async function listAcceptanceProfileApprovals(
   path: string
 ): Promise<AcceptanceProfileApprovalRecord[]> {
   if (!path) return []
-  const { getTrustedWorkspace } = await import("@/lib/db/trusted-workspaces")
-  return approvalRecordsOf(await getTrustedWorkspace(path))
+  const { getWorkspaceApproval } = await import("@/lib/workspace/approvals")
+  return approvalRecordsOf(
+    (await getWorkspaceApproval(path)) as WorkspaceApprovalWithAcceptanceProfiles | undefined
+  )
 }
 
 /**
  * Record the approval of one profile at one command hash, replacing the
  * project's previous approval of that profile. Returns null, writing nothing,
- * for a root that is not trusted (the grant would be one the trust gate never
- * sanctioned, exactly as `approveWorkspaceConfig`) and for a malformed hash.
- * Callers bind the hash to what the user saw: see `approveAcceptanceProfile`.
+ * for a root the Host does not trust (the grant would be one the trust gate
+ * never sanctioned, exactly as `approveWorkspaceConfig`) and for a malformed
+ * hash. Callers bind the hash to what the user saw: see `approveAcceptanceProfile`.
  */
 export async function recordAcceptanceProfileApproval(
   path: string,
@@ -411,18 +395,16 @@ export async function recordAcceptanceProfileApproval(
 ): Promise<AcceptanceProfileApprovalRecord | null> {
   if (!path || !approval.projectId || !approval.profileId) return null
   if (!COMMAND_HASH.test(approval.commandHash)) return null
-  const { db, getTrustedWorkspace } = await trustRows()
-  return db.transaction("rw", db.trustedWorkspaces, async () => {
-    const row = (await getTrustedWorkspace(path)) as
-      TrustedWorkspaceWithAcceptanceApprovals | undefined
-    if (!row) return null
-    const record: AcceptanceProfileApprovalRecord = {
-      projectId: approval.projectId,
-      profileId: approval.profileId,
-      commandHash: approval.commandHash,
-      approvedAt: now,
-    }
-    const next: TrustedWorkspaceWithAcceptanceApprovals = {
+  const record: AcceptanceProfileApprovalRecord = {
+    projectId: approval.projectId,
+    profileId: approval.profileId,
+    commandHash: approval.commandHash,
+    approvedAt: now,
+  }
+  const { updateWorkspaceApproval } = await import("@/lib/workspace/approvals")
+  const written = await updateWorkspaceApproval<WorkspaceApprovalWithAcceptanceProfiles>(
+    path,
+    (row) => ({
       ...row,
       approvedAcceptanceProfiles: [
         ...approvalRecordsOf(row).filter(
@@ -431,36 +413,29 @@ export async function recordAcceptanceProfileApproval(
         ),
         record,
       ],
-    }
-    await db.trustedWorkspaces.put(next)
-    return record
-  })
+    })
+  )
+  return written ? record : null
 }
 
 /**
- * Withdraw one project's approval of one profile, keeping folder trust and
- * every other approval on the row. Returns whether an approval was removed.
+ * Withdraw one project's approval of one profile, keeping every other approval
+ * on the row. Returns whether an approval was removed.
  */
 export async function removeAcceptanceProfileApproval(
   path: string,
   key: Pick<AcceptanceProfileApprovalRecord, "projectId" | "profileId">
 ): Promise<boolean> {
   if (!path || !key.projectId || !key.profileId) return false
-  const { db, getTrustedWorkspace } = await trustRows()
-  return db.transaction("rw", db.trustedWorkspaces, async () => {
-    const row = (await getTrustedWorkspace(path)) as
-      TrustedWorkspaceWithAcceptanceApprovals | undefined
-    if (!row) return false
+  const { withdrawWorkspaceApproval } = await import("@/lib/workspace/approvals")
+  return withdrawWorkspaceApproval<WorkspaceApprovalWithAcceptanceProfiles>(path, (row) => {
     const records = approvalRecordsOf(row)
     const kept = records.filter(
       (entry) => !(entry.projectId === key.projectId && entry.profileId === key.profileId)
     )
-    if (kept.length === records.length) return false
+    if (kept.length === records.length) return null
     const { approvedAcceptanceProfiles: _removed, ...rest } = row
-    const next: TrustedWorkspaceWithAcceptanceApprovals =
-      kept.length > 0 ? { ...rest, approvedAcceptanceProfiles: kept } : rest
-    await db.trustedWorkspaces.put(next)
-    return true
+    return kept.length > 0 ? { ...rest, approvedAcceptanceProfiles: kept } : rest
   })
 }
 
@@ -514,10 +489,6 @@ export interface EvaluateAcceptanceProfilesInput {
   projectId: string
   /** The project override, raw: `Project.metadata[PROJECT_ACCEPTANCE_PROFILES_METADATA_KEY]`. */
   projectProfiles?: unknown
-  /** `appSettings.workspaceTrust?.enabled !== false`. */
-  trustEnabled: boolean
-  /** True in the browser, where there is no real local filesystem. */
-  onWeb: boolean
 }
 
 export interface EvaluateAcceptanceProfilesDeps extends Pick<
@@ -567,9 +538,7 @@ export async function evaluateAcceptanceProfiles(
   const resolved: EvaluateAcceptanceProfilesDeps = { ...DEFAULT_ACCEPTANCE_DEPS, ...deps }
 
   // Trust first, before any read, exactly as `evaluateWorkspaceConfig`.
-  const restricted = await resolved
-    .isRestricted(input.project, { enabled: input.trustEnabled, onWeb: input.onWeb })
-    .catch(() => true)
+  const restricted = await resolved.isRestricted(input.project).catch(() => true)
   if (restricted) {
     const present =
       input.projectProfiles !== undefined ||

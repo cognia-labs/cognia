@@ -31,7 +31,7 @@
  */
 
 import type { Project } from "@/types"
-import type { ApprovedEnvironmentDeclaration } from "@/lib/db/trusted-workspaces"
+import type { ApprovedEnvironmentDeclaration } from "@/lib/workspace/approvals"
 import { builtEnvironmentDeclaration } from "@/lib/project-environment/devcontainer"
 import {
   declarationReader,
@@ -91,10 +91,6 @@ export interface RunEnvironmentRequest {
   surface: ResolutionSurface
   /** The checkout's coordinates. Absent outside a repository. */
   repository?: { remote: string; commitSha: string }
-  /** `appSettings.workspaceTrust?.enabled !== false`. Defaults to on. */
-  trustEnabled?: boolean
-  /** True in the browser, where there is no local filesystem. */
-  onWeb?: boolean
 }
 
 /**
@@ -490,17 +486,12 @@ export function defaultRunEnvironmentSources(): RunEnvironmentSources {
         {
           configRoot: request.executionRoot,
           project: request.project,
-          trustEnabled: request.trustEnabled !== false,
-          onWeb: request.onWeb === true,
         },
         { readFile }
       ),
     restricted: async (request) => {
       const { isWorkspaceRestricted } = await import("@/lib/workspace/trust-gate")
-      return isWorkspaceRestricted(request.project, {
-        enabled: request.trustEnabled !== false,
-        onWeb: request.onWeb === true,
-      }).catch(() => true)
+      return isWorkspaceRestricted(request.project).catch(() => true)
     },
     serverApprovals: async (projectId) => {
       const { fetchEnvironmentApprovals } =
@@ -508,8 +499,8 @@ export function defaultRunEnvironmentSources(): RunEnvironmentSources {
       return fetchEnvironmentApprovals(projectId)
     },
     deviceApproval: async (approvalKey) => {
-      const { getTrustedWorkspace } = await import("@/lib/db/trusted-workspaces")
-      return (await getTrustedWorkspace(approvalKey))?.approvedEnvironment
+      const { getWorkspaceApproval } = await import("@/lib/workspace/approvals")
+      return (await getWorkspaceApproval(approvalKey))?.approvedEnvironment
     },
     driverStatus: async () => {
       const { environmentDriverStatus } =

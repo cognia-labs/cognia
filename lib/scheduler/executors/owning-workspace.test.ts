@@ -1,19 +1,20 @@
-import type { AppSettings } from "@cognia/agent-config-types"
 import type { Project } from "@/types"
 
 const getAllProjectsMock = jest.fn()
 const warnMock = jest.fn()
-const isWorkspaceTrustedMock = jest.fn(async (_path: string) => true)
-const hostEnforcesMock = jest.fn(() => true)
+const restrictedMock = jest.fn(async (_path: string) => false)
 
 jest.mock("@/lib/db/projects", () => ({
   getAllProjects: () => getAllProjectsMock(),
 }))
-jest.mock("@/lib/db/trusted-workspaces", () => ({
-  isWorkspaceTrusted: (path: string) => isWorkspaceTrustedMock(path),
-}))
-jest.mock("../host-support", () => ({
-  hostEnforcesWorkspaceTrust: () => hostEnforcesMock(),
+jest.mock("@/lib/workspace/host-trust", () => ({
+  getHostTrustStatus: async (path: string) => ({
+    path,
+    canonical: path,
+    root: path,
+    enforce: true,
+    restricted: await restrictedMock(path),
+  }),
 }))
 jest.mock("@cognia/logging", () => {
   const stub = {
@@ -42,8 +43,7 @@ function rootedProject(id: string, path: string): Project {
 beforeEach(() => {
   getAllProjectsMock.mockReset()
   warnMock.mockReset()
-  isWorkspaceTrustedMock.mockReset().mockResolvedValue(true)
-  hostEnforcesMock.mockReset().mockReturnValue(true)
+  restrictedMock.mockReset().mockResolvedValue(false)
 })
 
 describe("loadOwningWorkspace", () => {
@@ -91,13 +91,10 @@ describe("loadOwningWorkspace", () => {
 })
 
 describe("resolveScheduledWorkspaceTrust", () => {
-  const settings = null as AppSettings | null
-
   it("restricts an untrusted workspace and names its roots", async () => {
-    isWorkspaceTrustedMock.mockResolvedValue(false)
+    restrictedMock.mockResolvedValue(true)
     const trust = await resolveScheduledWorkspaceTrust(
       { project: rootedProject("p", "/repo"), readFailed: false },
-      settings,
       { taskId: "t1" }
     )
     expect(trust).toEqual({ restricted: true, trustedRoots: [], untrustedRoots: ["/repo"] })
@@ -106,7 +103,6 @@ describe("resolveScheduledWorkspaceTrust", () => {
   it("fails closed when the owning workspace could not be read", async () => {
     const trust = await resolveScheduledWorkspaceTrust(
       { project: null, readFailed: true },
-      settings,
       { taskId: "t1" }
     )
     expect(trust).toEqual({
@@ -115,30 +111,13 @@ describe("resolveScheduledWorkspaceTrust", () => {
       untrustedRoots: [],
       unverified: true,
     })
-    expect(isWorkspaceTrustedMock).not.toHaveBeenCalled()
+    expect(restrictedMock).not.toHaveBeenCalled()
   })
 
-  it("does not restrict a failed read where trust does not apply", async () => {
-    hostEnforcesMock.mockReturnValue(false)
-    await expect(
-      resolveScheduledWorkspaceTrust({ project: null, readFailed: true }, settings, {})
-    ).resolves.toMatchObject({ restricted: false })
-
-    hostEnforcesMock.mockReturnValue(true)
-    await expect(
-      resolveScheduledWorkspaceTrust(
-        { project: null, readFailed: true },
-        { workspaceTrust: { enabled: false } } as unknown as AppSettings,
-        {}
-      )
-    ).resolves.toMatchObject({ restricted: false })
-  })
-
-  it("fails closed when the trust ledger cannot be read", async () => {
-    isWorkspaceTrustedMock.mockRejectedValue(new Error("db closed"))
+  it("fails closed when the trust check itself throws", async () => {
+    restrictedMock.mockRejectedValue(new Error("db closed"))
     const trust = await resolveScheduledWorkspaceTrust(
       { project: rootedProject("p", "/repo"), readFailed: false },
-      settings,
       { taskId: "t1" }
     )
     expect(trust).toEqual({
@@ -151,7 +130,7 @@ describe("resolveScheduledWorkspaceTrust", () => {
 
   it("leaves a run with no workspace ungated", async () => {
     await expect(
-      resolveScheduledWorkspaceTrust({ project: null, readFailed: false }, settings, {})
+      resolveScheduledWorkspaceTrust({ project: null, readFailed: false }, {})
     ).resolves.toEqual({ restricted: false, trustedRoots: [], untrustedRoots: [] })
   })
 })

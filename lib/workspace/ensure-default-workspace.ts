@@ -20,13 +20,13 @@
  * `project-default`, so giving Default a root would flip the whole existing
  * population into Restricted Mode at once. Creating a workspace restricts only
  * the sessions that go on to use it — and this pairs the directory with a
- * `trustWorkspace` write in the same step, because the app made the directory
+ * Host trust grant in the same step, because the app made the directory
  * itself, which is precisely the question trust asks.
  */
 
 import type { Project } from "@/types"
 import { createApprovedWorkspaceDir, initApprovedGitRepository } from "./host-approved-fs"
-import { trustWorkspace } from "@/lib/db/trusted-workspaces"
+import { trustWorkspaceRoot } from "./trust-actions"
 import { useProjectStore } from "@/stores/project/project-store"
 import { createWorkspaceFromScratch, type CreateWorkspaceDeps } from "./create-workspace"
 import { openPathAsWorkspace } from "./open-folder"
@@ -149,6 +149,8 @@ export function defaultEnsureDefaultWorkspaceDeps(
     createDir: createApprovedWorkspaceDir,
     initGit: initApprovedGitRepository,
     openAsWorkspace: openPathAsWorkspace,
-    trust: (path) => trustWorkspace(path, "auto-provisioned default workspace"),
+    trust: async (path) => {
+      await trustWorkspaceRoot(path)
+    },
   }
 }

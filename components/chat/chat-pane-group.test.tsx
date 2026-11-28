@@ -215,6 +215,21 @@ describe("ChatPaneGroup", () => {
     expect(paneRenders.find((p) => p.sessionId === "a")?.onResumeInterrupted).toBeUndefined()
   })
 
+  it("forwards a plan approval's resume with its session and the step it runs", async () => {
+    const onResumeAfterPlanApproval = jest.fn()
+    render(<ChatPaneGroup {...makeProps({ onResumeAfterPlanApproval })} />)
+    const paneA = paneRenders.find((p) => p.sessionId === "a")!
+    const planStep = { planId: "p1", stepId: "s0", generationId: "g1" }
+    await (
+      paneA.onResumeAfterPlanApproval as (
+        prompt: string,
+        mode: string,
+        step?: typeof planStep
+      ) => Promise<void>
+    )("Step 1", "default", planStep)
+    expect(onResumeAfterPlanApproval).toHaveBeenCalledWith("Step 1", "default", "a", planStep)
+  })
+
   it("keeps a compact exit action when split view is open", () => {
     chatState.splitSessionId = "b"
     render(<ChatPaneGroup {...makeProps()} />)

@@ -23,7 +23,6 @@ const mockAdapter: DataAdapter = {
   clearMessages: fn(async () => {}),
   updateSession: async () => {},
   recordPresetUsage: async () => {},
-  trustWorkspace: async () => {},
 }
 
 const msgs = (...m: unknown[]): UIMessage[] => m as unknown as UIMessage[]

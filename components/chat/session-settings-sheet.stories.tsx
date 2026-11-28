@@ -31,7 +31,6 @@ const adapter: DataAdapter = {
   clearMessages: async () => {},
   updateSession: async () => {},
   recordPresetUsage: async () => {},
-  trustWorkspace: async () => {},
 }
 
 const withAdapter = (Story: () => ReactNode) => (

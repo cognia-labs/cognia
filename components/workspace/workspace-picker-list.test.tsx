@@ -9,8 +9,8 @@ jest.mock("next-intl", () => ({
 }))
 jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn(() => true) }))
 const isTauriMock = jest.requireMock("@/lib/tauri").isTauri as jest.Mock
-jest.mock("@/lib/db/trusted-workspaces", () => ({
-  isWorkspaceTrusted: jest.fn(async () => true),
+jest.mock("@/lib/workspace/host-trust", () => ({
+  isHostTrusted: jest.fn(async () => true),
 }))
 const openFolderAsWorkspaceMock = jest.fn()
 jest.mock("@/lib/workspace/open-folder", () => ({
@@ -125,9 +125,7 @@ describe("WorkspacePickerList", () => {
     expect(order).toEqual(["team-one", "closed"])
     expect(notify).not.toHaveBeenCalled()
     expect(useProjectStore.getState()).toBe(localState)
-    expect(
-      jest.requireMock("@/lib/db/trusted-workspaces").isWorkspaceTrusted
-    ).not.toHaveBeenCalled()
+    expect(jest.requireMock("@/lib/workspace/host-trust").isHostTrusted).not.toHaveBeenCalled()
     expect(screen.queryByText("Workspace 0")).not.toBeInTheDocument()
     expect(screen.queryByTestId("workspace-pin-team-one")).not.toBeInTheDocument()
     expect(screen.queryByTestId("workspace-switcher-new")).not.toBeInTheDocument()

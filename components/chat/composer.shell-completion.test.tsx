@@ -81,7 +81,6 @@ function makeAdapter(): DataAdapter {
     clearMessages: jest.fn(async () => undefined),
     updateSession: jest.fn(async () => undefined),
     recordPresetUsage: jest.fn(async () => undefined),
-    trustWorkspace: jest.fn(async () => undefined),
   } as unknown as DataAdapter
 }
 

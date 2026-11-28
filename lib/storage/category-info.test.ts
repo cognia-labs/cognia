@@ -18,7 +18,7 @@ describe("CATEGORY_INFO", () => {
       "mcp",
       "preset",
       "canvas",
-      "trustedWorkspace",
+      "workspaceApproval",
       "ttsKey",
       "backupHistory",
       "artifact",
@@ -64,7 +64,7 @@ describe("TABLE_TO_CATEGORY", () => {
     expect(TABLE_TO_CATEGORY.canvasVersions).toBe("canvas")
     expect(TABLE_TO_CATEGORY.canvasComments).toBe("canvas")
     expect(TABLE_TO_CATEGORY.canvasSessions).toBe("canvas")
-    expect(TABLE_TO_CATEGORY.trustedWorkspaces).toBe("trustedWorkspace")
+    expect(TABLE_TO_CATEGORY.workspaceApprovals).toBe("workspaceApproval")
     expect(TABLE_TO_CATEGORY.tts_provider_keys).toBe("ttsKey")
     expect(TABLE_TO_CATEGORY.backupHistory).toBe("backupHistory")
     expect(TABLE_TO_CATEGORY.settings).toBe("settings")

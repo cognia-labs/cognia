@@ -209,18 +209,13 @@ const miseStepDeps: MiseStepPlanDeps = {
     return project ? (project.workspaceProvisioning?.accepted ?? []) : null
   },
   restricted: async (projectId) => {
-    const [{ getAllProjects }, { isWorkspaceRestricted }, { getSettings }] = await Promise.all([
+    const [{ getAllProjects }, { isWorkspaceRestricted }] = await Promise.all([
       import("@/lib/db/projects"),
       import("@/lib/workspace/trust-gate"),
-      import("@/lib/db/settings"),
     ])
     const project = (await getAllProjects()).find((candidate) => candidate.id === projectId)
     if (!project) return true
-    const settings = await getSettings().catch(() => undefined)
-    return isWorkspaceRestricted(project, {
-      enabled: settings?.workspaceTrust?.enabled !== false,
-      onWeb: !isTauri(),
-    })
+    return isWorkspaceRestricted(project)
   },
 }
 

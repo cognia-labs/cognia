@@ -473,6 +473,15 @@
       "evidence": "2fe0d4860ea6f80c"
     },
     {
+      "key": "components/providers/allowed-roots-sync-provider.tsx#syncAllowedRootsToRust@lib/files/allowed-roots-sync.ts",
+      "initializer": "components/providers/allowed-roots-sync-provider.tsx",
+      "symbol": "syncAllowedRootsToRust",
+      "module": "lib/files/allowed-roots-sync.ts",
+      "owner": "components/providers/allowed-roots-sync-provider.tsx",
+      "reason": "components/providers/allowed-roots-sync-provider.tsx:18 (lib/files/allowed-roots-sync.ts): Tauri-only filesystem allowed-root policy mirror for this desktop; workspace trust itself is the Host trust file every runner reads (ADR-0040, D23).",
+      "evidence": "a2fbb43dd4eb78d9"
+    },
+    {
       "key": "components/providers/canvas-bridge-provider.tsx#startArtifactDexieBridge@lib/artifacts/dexie-bridge.ts",
       "initializer": "components/providers/canvas-bridge-provider.tsx",
       "symbol": "startArtifactDexieBridge",
@@ -1002,15 +1011,6 @@
       "owner": "components/providers/gateway-provider.tsx",
       "reason": "components/providers/gateway-provider.tsx:142 (lib/gateway/snapshot-events.ts): Renderer settings/vault gateway projection over Tauri events; lib/headless/runtimes/index.ts documents the gateway-telemetry counterpart and native Rust ownership.",
       "evidence": "190078fcd90b47bc"
-    },
-    {
-      "key": "components/providers/hook-trust-sync-provider.tsx#syncAllowedRootsToRust@lib/files/allowed-roots-sync.ts",
-      "initializer": "components/providers/hook-trust-sync-provider.tsx",
-      "symbol": "syncAllowedRootsToRust",
-      "module": "lib/files/allowed-roots-sync.ts",
-      "owner": "components/providers/hook-trust-sync-provider.tsx",
-      "reason": "components/providers/hook-trust-sync-provider.tsx:23 (lib/files/allowed-roots-sync.ts): Tauri-only filesystem allowed-root policy mirror for this desktop; no headless renderer trust store exists.",
-      "evidence": "a2fbb43dd4eb78d9"
     },
     {
       "key": "components/providers/initializers/account-store-initializer.tsx#markStartupReactReady@lib/boot/startup-recovery.ts",

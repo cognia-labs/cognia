@@ -25,7 +25,6 @@ const makeAdapter = (char?: Character): DataAdapter => ({
   clearMessages: async () => {},
   updateSession: async () => {},
   recordPresetUsage: async () => {},
-  trustWorkspace: async () => {},
 })
 
 const withCharacter = (Story: () => ReactNode) => (

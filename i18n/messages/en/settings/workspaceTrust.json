@@ -1,12 +1,15 @@
 {
-  "description": "Agents can run Bash, edit files and drive Computer-Use inside a workspace's folders. Trust a folder before allowing that; untrusted workspaces run in Restricted Mode (read-only tools only).",
-  "enabledHint": "When off, every workspace is treated as trusted and no Restricted Mode is applied.",
+  "changeFailed": "The Host did not take that change: {error}",
+  "description": "Agents can run Bash, edit files and drive Computer-Use inside a workspace's folders. Trust a folder before allowing that; untrusted workspaces run in Restricted Mode (read-only tools only). Trust is kept on the Host, so the desktop, the CLI and every agent run on it follow the same list.",
+  "enabledHint": "When off, project content runs in every folder on this Host and no Restricted Mode is applied, for the desktop, the CLI and every agent run.",
   "enabledLabel": "Enable Workspace Trust",
+  "fileBroken": "The Host's trust file cannot be used ({error}), so every folder runs in Restricted Mode. Fix or remove the file to change trust.",
+  "filePath": "Kept in {path} on the Host.",
+  "hostUnavailable": "The Host's trust list could not be read: {error}",
   "noTrusted": "No folders trusted yet.",
   "promptOnSwitchHint": "Ask to trust as soon as you switch to an untrusted workspace, instead of waiting for the first message.",
   "promptOnSwitchLabel": "Prompt when switching workspaces",
   "revoke": "Revoke",
   "title": "Workspace Trust",
-  "trustedAt": "Trusted {date}",
   "trustedFoldersLabel": "Trusted folders"
 }

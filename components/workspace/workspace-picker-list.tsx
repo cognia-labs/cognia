@@ -51,7 +51,7 @@ import { isTauri } from "@/lib/tauri"
 import { useProjectStore } from "@/stores/project/project-store"
 import { primaryRootOf, allRootPaths } from "@/lib/workspace/roots"
 import { pinnedWorkspaces, recentWorkspaces } from "@/lib/workspace/quick-access"
-import { isWorkspaceTrusted } from "@/lib/db/trusted-workspaces"
+import { isHostTrusted } from "@/lib/workspace/host-trust"
 import { openFolderAsWorkspace, openPathAsWorkspace } from "@/lib/workspace/open-folder"
 import { useAdoptionCandidates } from "@/hooks/workspace/use-adoption-candidates"
 import { useWorkspaceCommandGate } from "@/hooks/workspace/use-workspace-command-gate"
@@ -246,8 +246,8 @@ export function WorkspacePickerList({
   const showRecent = !selection && isLarge && !trimmed && recent.length > 0
   const showPinned = !selection && !trimmed && pinned.length > 0
 
-  // Resolve per-workspace trust badges lazily. `isWorkspaceTrusted` reads the
-  // Dexie `trustedWorkspaces` table, so this works on every shell.
+  // Resolve per-workspace trust badges lazily from the Host, whose trust file
+  // every shell reaches over the routing transport.
   useEffect(() => {
     if (selection || visible.length === 0) return
     let cancelled = false
@@ -255,7 +255,7 @@ export function WorkspacePickerList({
       visible.map(async (p) => {
         const paths = allRootPaths(p)
         if (paths.length === 0) return [p.id, false] as const
-        const verdicts = await Promise.all(paths.map((path) => isWorkspaceTrusted(path)))
+        const verdicts = await Promise.all(paths.map((path) => isHostTrusted(path)))
         return [p.id, verdicts.some((v) => !v)] as const
       })
     ).then((entries) => {

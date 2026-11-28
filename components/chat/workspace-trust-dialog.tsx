@@ -12,7 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { ShieldAlertIcon } from "lucide-react"
-import { trustWorkspace } from "@/lib/db/trusted-workspaces"
+import { trustWorkspaceRoot } from "@/lib/workspace/trust-actions"
 import { loggers } from "@cognia/logging"
 
 interface Props {
@@ -51,10 +51,10 @@ export function WorkspaceTrustDialog({ workspacePath, pendingActions, onResolved
     if (!workspacePath) return
     setBusy(true)
     try {
-      await trustWorkspace(workspacePath)
+      await trustWorkspaceRoot(workspacePath)
       onResolved(true)
     } catch (err) {
-      loggers.chat.error("trustWorkspace failed", err, { workspacePath })
+      loggers.chat.error("trustWorkspaceRoot failed", err, { workspacePath })
       throw err
     } finally {
       setBusy(false)

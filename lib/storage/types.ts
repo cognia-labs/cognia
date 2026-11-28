@@ -19,7 +19,7 @@ export type StorageCategory =
   | "preset"
   | "artifact"
   | "canvas"
-  | "trustedWorkspace"
+  | "workspaceApproval"
   | "ttsKey"
   | "backupHistory"
   | "vector"

@@ -19,8 +19,6 @@ const mockProjects: Array<Pick<Project, "id" | "roots">> = [
     ],
   } as never,
 ]
-let trustEnabled = true
-
 // `mock`-prefixed so the hoisted `jest.mock` factory may close over it — a
 // plain const here is in the temporal dead zone when the factory runs.
 const mockUpdateProject = jest.fn()
@@ -30,9 +28,9 @@ jest.mock("@/stores/project/project-store", () => ({
     { getState: () => ({ projects: mockProjects, updateProject: mockUpdateProject }) }
   ),
 }))
-jest.mock("@/stores/settings", () => ({
-  useSettingsStore: (selector: (s: unknown) => unknown) =>
-    selector({ settings: { workspaceTrust: { enabled: trustEnabled } } }),
+jest.mock("@/lib/workspace/host-trust", () => ({
+  onHostTrustChange: () => () => undefined,
+  hostTrustVersion: () => 0,
 }))
 jest.mock("@/lib/tauri", () => ({ isTauri: () => true }))
 
@@ -78,9 +76,7 @@ function renderCard(over: Record<string, unknown> = {}) {
   )
 }
 
-beforeEach(() => {
-  trustEnabled = true
-})
+beforeEach(() => {})
 
 describe("ProjectEnvironmentRepoConfig", () => {
   it("says the boring thing when there is no repository configuration", async () => {

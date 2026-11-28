@@ -7,7 +7,7 @@
 const translate = jest.fn(async (): Promise<(key: string) => string> => (key) => `t:${key}`)
 jest.mock("@/lib/db/project-environments", () => ({ listProjectEnvironments: jest.fn() }))
 jest.mock("@/stores/project/project-store", () => ({ useProjectStore: { getState: jest.fn() } }))
-jest.mock("@/lib/db/trusted-workspaces", () => ({ getTrustedWorkspace: jest.fn() }))
+jest.mock("@/lib/workspace/approvals", () => ({ getWorkspaceApproval: jest.fn() }))
 jest.mock("@/lib/i18n/runtime-translator", () => ({
   getRuntimeTranslator: () => translate(),
 }))
@@ -48,7 +48,7 @@ import type { SandboxTarget } from "@/types/project-environment"
 import { transport } from "@/lib/tauri/transport-instance"
 import { listProjectEnvironments } from "@/lib/db/project-environments"
 import { useProjectStore } from "@/stores/project/project-store"
-import { getTrustedWorkspace } from "@/lib/db/trusted-workspaces"
+import { getWorkspaceApproval } from "@/lib/workspace/approvals"
 
 const DIGEST = `sha256:${"a".repeat(64)}`
 const DECLARATION_DIGEST = "d".repeat(64)
@@ -139,11 +139,11 @@ it("keeps an empty project off and uses the production read and trust boundaries
   jest
     .mocked(useProjectStore.getState)
     .mockReturnValue({ projects: [] } as unknown as ReturnType<typeof useProjectStore.getState>)
-  jest.mocked(getTrustedWorkspace).mockResolvedValue(undefined)
+  jest.mocked(getWorkspaceApproval).mockResolvedValue(undefined)
   const from = defaultRunEnvironmentSources()
   await expect(from.selection("empty")).resolves.toEqual({ runtime: undefined, policy: undefined })
   await expect(from.deviceApproval("/missing")).resolves.toBeUndefined()
-  expect(getTrustedWorkspace).toHaveBeenCalledWith("/missing")
+  expect(getWorkspaceApproval).toHaveBeenCalledWith("/missing")
   await expect(
     from.workspaceConfig(request({ executionRoot: null }), jest.fn())
   ).resolves.toMatchObject({ kind: "absent" })

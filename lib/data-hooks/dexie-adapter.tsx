@@ -12,7 +12,6 @@ import { listSkillsByIds } from "@/lib/db/skills"
 import { listPresets, recordPresetUsage } from "@/lib/db/prompt-presets"
 import { updateSession } from "@/lib/db/sessions"
 import { clearMessages } from "@/lib/db/messages"
-import { trustWorkspace } from "@/lib/db/trusted-workspaces"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 import type { DataAdapter, SessionPatch } from "./types"
 
@@ -63,9 +62,5 @@ export const dexieAdapter: DataAdapter = {
 
   async recordPresetUsage(id: string): Promise<void> {
     await recordPresetUsage(id)
-  },
-
-  async trustWorkspace(path: string, note?: string): Promise<void> {
-    await trustWorkspace(path, note)
   },
 }

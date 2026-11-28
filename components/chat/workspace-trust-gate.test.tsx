@@ -18,6 +18,16 @@ let mockState = {
 jest.mock("@/hooks/workspace/use-workspace-trust", () => ({
   useWorkspaceTrust: () => mockState,
 }))
+let mockPromptOnSwitch = false
+let mockActiveProjectId: string | null = "w1"
+jest.mock("@/stores/settings", () => ({
+  useSettingsStore: (selector: (s: unknown) => unknown) =>
+    selector({ settings: { workspaceTrust: { promptOnSwitch: mockPromptOnSwitch } } }),
+}))
+jest.mock("@/stores/project/project-store", () => ({
+  useProjectStore: (selector: (s: unknown) => unknown) =>
+    selector({ activeProjectId: mockActiveProjectId }),
+}))
 
 function renderGate(props: Partial<React.ComponentProps<typeof WorkspaceTrustGate>> = {}) {
   return render(
@@ -29,6 +39,8 @@ function renderGate(props: Partial<React.ComponentProps<typeof WorkspaceTrustGat
 
 beforeEach(() => {
   trustAll.mockClear()
+  mockPromptOnSwitch = false
+  mockActiveProjectId = "w1"
   mockState = {
     restricted: false,
     untrustedRoots: [],
@@ -79,4 +91,43 @@ it("trusts the workspace from the banner button", async () => {
   renderGate()
   fireEvent.click(screen.getByRole("button", { name: en.chat.workspaceRestricted.trust }))
   await waitFor(() => expect(trustAll).toHaveBeenCalled())
+})
+
+describe("promptOnSwitch", () => {
+  const rerenderGate = (rerender: (ui: React.ReactElement) => void) =>
+    rerender(
+      <NextIntlClientProvider locale="en" messages={en}>
+        <WorkspaceTrustGate sessionId="s1" promptNonce={0} />
+      </NextIntlClientProvider>
+    )
+
+  it("opens the dialog on arriving at a restricted workspace when asked to", () => {
+    mockPromptOnSwitch = true
+    mockState.restricted = true
+    mockState.untrustedRoots = [{ id: "r", path: "/a" }]
+    renderGate()
+    expect(screen.getByText(en.chat.workspaceTrust.title)).toBeInTheDocument()
+  })
+
+  it("stays lazy when the setting is off", () => {
+    mockState.restricted = true
+    mockState.untrustedRoots = [{ id: "r", path: "/a" }]
+    renderGate()
+    expect(screen.queryByText(en.chat.workspaceTrust.title)).not.toBeInTheDocument()
+  })
+
+  it("asks once per workspace, and again for the next restricted one", () => {
+    mockPromptOnSwitch = true
+    mockState.restricted = true
+    mockState.untrustedRoots = [{ id: "r", path: "/a" }]
+    const { rerender } = renderGate()
+    fireEvent.click(screen.getByRole("button", { name: en.chat.workspaceTrust.dontRun }))
+    expect(screen.queryByText(en.chat.workspaceTrust.title)).not.toBeInTheDocument()
+    rerenderGate(rerender)
+    expect(screen.queryByText(en.chat.workspaceTrust.title)).not.toBeInTheDocument()
+    mockActiveProjectId = "w2"
+    mockState = { ...mockState, untrustedRoots: [{ id: "r2", path: "/b" }] }
+    rerenderGate(rerender)
+    expect(screen.getByText(en.chat.workspaceTrust.title)).toBeInTheDocument()
+  })
 })

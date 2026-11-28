@@ -31,6 +31,19 @@ jest.mock("@/lib/files/workspace-search", () => ({
   __resetWorkspaceSearchCache: jest.fn(),
 }))
 jest.mock("./composer/voice-controls", () => ({ VoiceControls: () => null }))
+// The Host decides workspace trust (ADR-0040, D07). No Host answers in jsdom,
+// which reads as restricted, so each test states the Host's verdict.
+const hostRestricts = jest.fn((_path: string) => false)
+jest.mock("@/lib/workspace/host-trust", () => ({
+  ...jest.requireActual("@/lib/workspace/host-trust"),
+  getHostTrustStatus: async (path: string) => ({
+    path,
+    canonical: path,
+    root: path,
+    enforce: true,
+    restricted: hostRestricts(path),
+  }),
+}))
 
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import type { ReactNode } from "react"
@@ -56,7 +69,6 @@ function makeAdapter(): DataAdapter {
     clearMessages: jest.fn(async () => undefined),
     updateSession: jest.fn(async () => undefined),
     recordPresetUsage: jest.fn(async () => undefined),
-    trustWorkspace: jest.fn(async () => undefined),
   } as DataAdapter
 }
 
@@ -536,6 +548,7 @@ describe("Composer — repository templates", () => {
   const REVIEW_MD = "---\nname: House review\n---\nReview {{module}} the way we do here."
 
   beforeEach(() => {
+    hostRestricts.mockImplementation(() => false)
     listWorkspaceDir.mockResolvedValue([
       {
         relPath: ".cognia/templates/review.md",
@@ -563,6 +576,19 @@ describe("Composer — repository templates", () => {
 
     fireEvent.mouseDown(screen.getByText("House review"))
     await waitFor(() => expect(ta.value).toBe("Review {{module}} the way we do here. "))
+  }, 30_000)
+
+  it("offers nothing from a checkout the Host does not trust, and never reads it", async () => {
+    hostRestricts.mockImplementation((path) => path === "/repo")
+    await createChatTemplate({ name: "Mine", body: "my own {{thing}}" })
+    const { ta } = await mount(() => undefined, { workingDir: "/repo" })
+
+    fireEvent.change(ta, { target: { value: "/" } })
+    await waitFor(() => expect(screen.getByText("Mine")).toBeInTheDocument())
+    expect(screen.queryByText("House review")).not.toBeInTheDocument()
+    // Not listed, not read: the verdict comes before the listing.
+    expect(listWorkspaceDir).not.toHaveBeenCalledWith("/repo", ".cognia/templates")
+    expect(readWorkspaceFile).not.toHaveBeenCalled()
   }, 30_000)
 
   it("offers nothing from a checkout with no templates directory", async () => {

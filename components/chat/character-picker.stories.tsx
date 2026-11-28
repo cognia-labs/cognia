@@ -60,7 +60,6 @@ const makeAdapter = (characters: Character[]): DataAdapter => ({
   clearMessages: async () => {},
   updateSession: async () => {},
   recordPresetUsage: async () => {},
-  trustWorkspace: async () => {},
 })
 
 const rosterAdapter = makeAdapter(roster)

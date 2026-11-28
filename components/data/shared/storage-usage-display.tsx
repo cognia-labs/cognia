@@ -19,7 +19,7 @@ const ROW_LABELS: Array<{ key: string; labelKey: string }> = [
   { key: "teams", labelKey: "teams" },
   { key: "promptPresets", labelKey: "promptPresets" },
   { key: "mcpServers", labelKey: "mcpServers" },
-  { key: "trustedWorkspaces", labelKey: "trustedWorkspaces" },
+  { key: "workspaceApprovals", labelKey: "workspaceApprovals" },
   { key: "sessionState", labelKey: "sessionState" },
   { key: "backupHistory", labelKey: "backupHistory" },
 ]

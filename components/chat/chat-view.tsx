@@ -350,7 +350,9 @@ interface ChatPaneProps {
    */
   onResumeAfterPlanApproval?: (
     prompt: string,
-    mode: import("@/components/agent/plan/plan-approval-card").PlanResumeMode
+    mode: import("@/components/agent/plan/plan-approval-card").PlanResumeMode,
+    /** The in-session plan step the resumed turn runs, when it runs one. */
+    planStep?: import("@/lib/agent/plan/turn-driver").PlanStepTurn
   ) => void | Promise<void>
   /**
    * "Keep planning" feedback channel: send `feedback` as a normal user turn

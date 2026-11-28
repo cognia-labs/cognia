@@ -52,8 +52,6 @@ async function approvedDigest(): Promise<string> {
 function deps(over: Partial<ResolveEnvironmentDeps> = {}): Partial<ResolveEnvironmentDeps> {
   return {
     loadProject: jest.fn(async () => project),
-    trustEnabled: jest.fn(async () => true),
-    onWeb: jest.fn(() => false),
     report: jest.fn(),
     now: () => 999,
     readFile: jest.fn(async () => JSON.stringify(CONFIG)),

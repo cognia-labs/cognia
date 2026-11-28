@@ -17,7 +17,6 @@
  * runner resolve it, and the executor index already imports the goal path.
  */
 
-import type { AppSettings } from "@cognia/agent-config-types"
 import type { Project } from "@/types"
 import { getAllProjects } from "@/lib/db/projects"
 import { allRootPaths } from "@/lib/workspace/roots"
@@ -27,7 +26,6 @@ import {
   type WorkspaceTrustForSend,
 } from "@/lib/workspace/trust-gate"
 import { loggers } from "@cognia/logging"
-import { hostEnforcesWorkspaceTrust } from "../host-support"
 
 const log = loggers.scheduler
 
@@ -65,7 +63,7 @@ export async function loadOwningWorkspace(
 /** Workspace Trust as a scheduled run applies and reports it. */
 export interface ScheduledWorkspaceTrust extends WorkspaceTrustForSend {
   /**
-   * The workspace or its trust ledger could not be read. The run is restricted
+   * The workspace or the Host's trust could not be read. The run is restricted
    * without a verdict and every known root is reported as untrusted: a trust
    * question nobody could answer is not an answer of "yes".
    */
@@ -74,30 +72,23 @@ export interface ScheduledWorkspaceTrust extends WorkspaceTrustForSend {
 
 /**
  * Workspace Trust for a scheduled run, decided by the gate interactive chat
- * uses (`resolveWorkspaceTrustForSend`) over the run's owning workspace. An
- * untrusted workspace runs in Restricted Mode: `resolveSendOptions` denies
- * every disk/host-mutating tool, and no trust proof is sent, so the sidecar
- * loads no native SDK skills/plugins from it.
- *
- * The host input is capability-based (`hostEnforcesWorkspaceTrust`), not
- * `isTauri()`, because the headless brain holds real checkouts and is gated the
- * same as the desktop. Fails closed when the workspace or the ledger cannot be
- * read.
+ * uses (`resolveWorkspaceTrustForSend`) over the run's owning workspace: the
+ * Host's verdict, the same on the desktop and the headless brain. An untrusted
+ * workspace runs in Restricted Mode: `resolveSendOptions` denies every
+ * disk/host-mutating tool, no trust proof is sent, so the sidecar loads no
+ * native SDK skills/plugins from it, and the sidecar asks the Host again at
+ * every mutating tool call. Fails closed when the workspace or the Host cannot
+ * be read.
  */
 export async function resolveScheduledWorkspaceTrust(
   owning: OwningWorkspace,
-  appSettings: AppSettings | null,
   logContext: Record<string, string>
 ): Promise<ScheduledWorkspaceTrust> {
-  const opts = {
-    enabled: appSettings?.workspaceTrust?.enabled !== false,
-    onWeb: !hostEnforcesWorkspaceTrust(),
-  }
-  if (owning.readFailed && opts.enabled && !opts.onWeb) {
+  if (owning.readFailed) {
     return { restricted: true, trustedRoots: [], untrustedRoots: [], unverified: true }
   }
   try {
-    return await resolveWorkspaceTrustForSend(owning.project, opts)
+    return await resolveWorkspaceTrustForSend(owning.project)
   } catch (err) {
     log.warn("Scheduler: Workspace Trust check failed; running in Restricted Mode", {
       ...logContext,

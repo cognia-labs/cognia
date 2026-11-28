@@ -186,9 +186,9 @@
       "skill": "技能",
       "system": "系统",
       "team": "团队",
-      "trustedWorkspace": "可信工作区",
       "ttsKey": "TTS 密钥",
-      "vector": "向量库"
+      "vector": "向量库",
+      "workspaceApproval": "工作区批准"
     },
     "clearCategory": "清理此类别",
     "cleared": "{count, plural, =0 {未清理任何条目} =1 {已清理 1 条} other {已清理 # 条}}",
@@ -561,7 +561,7 @@
         "skillResources": "技能资源",
         "skills": "技能",
         "teams": "团队",
-        "trustedWorkspaces": "受信工作区"
+        "workspaceApprovals": "工作区批准"
       },
       "title": "存储用量",
       "totalRows": "全部表合计 {count} 行。",

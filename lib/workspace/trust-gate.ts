@@ -1,26 +1,27 @@
 import type { Project } from "@/types"
 import { allRootPaths } from "@/lib/workspace/roots"
-import { isWorkspaceTrusted } from "@/lib/db/trusted-workspaces"
+import { getHostTrustStatus } from "@/lib/workspace/host-trust"
 
 /**
- * Authoritative send-time Workspace Trust gate. A workspace is restricted iff
- * any of its roots is untrusted. Web (no real local FS) and a disabled trust
- * setting both bypass. This is the enforcement source of truth used by the
- * build-options pipeline; the React `useWorkspaceTrust` hook mirrors it for UI.
+ * Send-time Workspace Trust, as the Host decides it (ADR-0040, 2026-11-24
+ * amendment, D07, D23, T01). A workspace is restricted iff the Host restricts
+ * any of its roots. Every client asks the same Host: no client-side switch or
+ * platform check can bypass it, and the Host's `enforce` setting is already in
+ * each answer. The sidecar re-asks at every mutating tool call; this verdict
+ * decides what a send declares and what the UI offers.
  */
 export async function isWorkspaceRestricted(
-  project: Pick<Project, "roots"> | null | undefined,
-  opts: { enabled: boolean; onWeb: boolean }
+  project: Pick<Project, "roots"> | null | undefined
 ): Promise<boolean> {
-  return (await resolveWorkspaceTrustForSend(project, opts)).restricted
+  return (await resolveWorkspaceTrustForSend(project)).restricted
 }
 
 export interface WorkspaceTrustForSend {
   restricted: boolean
-  /** Present only when every active root has an explicit persisted grant. */
+  /** Present only when the Host lets every active root run. */
   trustedRoots: string[]
   /**
-   * The roots with no grant, primary first. Non-empty exactly when
+   * The roots the Host restricts, primary first. Non-empty exactly when
    * `restricted`. Lets a caller with nobody watching (a scheduled run) name
    * what the user has to trust instead of only saying that something is
    * untrusted.
@@ -28,20 +29,13 @@ export interface WorkspaceTrustForSend {
   untrustedRoots: string[]
 }
 
-/** Trust does not apply: nothing restricted, and no proof minted. */
-function ungated(): WorkspaceTrustForSend {
-  return { restricted: false, trustedRoots: [], untrustedRoots: [] }
-}
-
 export async function resolveWorkspaceTrustForSend(
-  project: Pick<Project, "roots"> | null | undefined,
-  opts: { enabled: boolean; onWeb: boolean }
+  project: Pick<Project, "roots"> | null | undefined
 ): Promise<WorkspaceTrustForSend> {
-  if (opts.onWeb || !opts.enabled || !project) return ungated()
-  const paths = allRootPaths(project)
-  if (paths.length === 0) return ungated()
-  const verdicts = await Promise.all(paths.map((p) => isWorkspaceTrusted(p)))
-  const untrustedRoots = paths.filter((_, index) => !verdicts[index])
+  const paths = project ? allRootPaths(project) : []
+  if (paths.length === 0) return { restricted: false, trustedRoots: [], untrustedRoots: [] }
+  const verdicts = await Promise.all(paths.map((path) => getHostTrustStatus(path)))
+  const untrustedRoots = paths.filter((_, index) => verdicts[index]!.restricted)
   const restricted = untrustedRoots.length > 0
   return { restricted, trustedRoots: restricted ? [] : paths, untrustedRoots }
 }

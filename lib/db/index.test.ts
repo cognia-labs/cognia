@@ -25,7 +25,6 @@ describe("lib/db barrel", () => {
       "skills",
       "skillResources",
       "teams",
-      "trustedWorkspaces",
     ] as const
     for (const ns of namespaces) {
       const mod = (barrel as unknown as Record<string, unknown>)[ns]
@@ -44,9 +43,11 @@ describe("lib/db barrel", () => {
     expect(typeof barrel.settings.saveSettings).toBe("function")
   })
 
-  it("trustedWorkspaces namespace exposes the trust helpers", () => {
-    expect(typeof barrel.trustedWorkspaces.trustWorkspace).toBe("function")
-    expect(typeof barrel.trustedWorkspaces.isWorkspaceTrusted).toBe("function")
+  it("leaves workspace approvals to the workspace module", () => {
+    // The accessor reads the Host's trust (`lib/workspace/approvals.ts`), so the
+    // storage layer cannot re-export it.
+    expect("workspaceApprovals" in barrel).toBe(false)
+    expect("trustedWorkspaces" in barrel).toBe(false)
   })
 
   it("DBAgentTrace is exported as a type-only interface — runtime usage is structural", () => {

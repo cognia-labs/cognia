@@ -8,11 +8,23 @@ jest.mock("next-intl", () => ({
     vars ? `${key}:${JSON.stringify(vars)}` : key,
 }))
 
-const listMock = jest.fn(async () => [{ path: "/trusted/a", trustedAt: 1700000000000 }])
-const revokeMock = jest.fn(async () => undefined)
-jest.mock("@/lib/db/trusted-workspaces", () => ({
-  listTrustedWorkspaces: () => listMock(),
-  revokeWorkspaceTrust: (...a: unknown[]) => revokeMock(...(a as [])),
+type Listing = { file: string; enforce: boolean; folders: string[]; error?: string }
+let listing: Listing
+const listMock = jest.fn(async (): Promise<Listing> => listing)
+const enforceMock = jest.fn(async (enforce: boolean) => {
+  listing = { ...listing, enforce }
+  return listing
+})
+jest.mock("@/lib/workspace/host-trust", () => ({
+  getHostTrustListing: () => listMock(),
+  setHostTrustEnforced: (enforce: boolean) => enforceMock(enforce),
+}))
+const revokeMock = jest.fn(async (path: string) => {
+  listing = { ...listing, folders: listing.folders.filter((f) => f !== path) }
+  return { removed: [path], status: {} }
+})
+jest.mock("@/lib/workspace/trust-actions", () => ({
+  revokeWorkspaceRoot: (path: string) => revokeMock(path),
 }))
 
 const saveMock = jest.fn(async () => undefined)
@@ -25,40 +37,71 @@ jest.mock("@/stores/settings", () => ({
 import { WorkspaceTrustSection } from "./workspace-trust-section"
 
 beforeEach(() => {
-  saveMock.mockClear()
-  listMock.mockClear()
-  revokeMock.mockClear()
-  mockSettings = { workspaceTrust: { enabled: true, promptOnSwitch: false } }
+  jest.clearAllMocks()
+  listing = { file: "/home/u/.cognia/trusted-folders.json", enforce: true, folders: ["/trusted/a"] }
+  mockSettings = { workspaceTrust: { promptOnSwitch: false } }
 })
 
-it("toggles the enabled setting", () => {
+it("switches enforcement on the Host, not in app settings (D23)", async () => {
   render(<WorkspaceTrustSection />)
-  fireEvent.click(screen.getByLabelText("enabledLabel"))
-  expect(saveMock).toHaveBeenCalledWith({
-    workspaceTrust: { enabled: false, promptOnSwitch: false },
+  await waitFor(() => expect(screen.getByLabelText("enabledLabel")).not.toBeDisabled())
+  await act(async () => {
+    fireEvent.click(screen.getByLabelText("enabledLabel"))
   })
+  expect(enforceMock).toHaveBeenCalledWith(false)
+  expect(saveMock).not.toHaveBeenCalled()
+  await waitFor(() => expect(screen.getByLabelText("enabledLabel")).not.toBeChecked())
+  // Nothing is enforced, so there is nothing to prompt about.
+  expect(screen.getByLabelText("promptOnSwitchLabel")).toBeDisabled()
 })
 
-it("toggles promptOnSwitch", () => {
-  render(<WorkspaceTrustSection />)
-  fireEvent.click(screen.getByLabelText("promptOnSwitchLabel"))
-  expect(saveMock).toHaveBeenCalledWith({
-    workspaceTrust: { enabled: true, promptOnSwitch: true },
-  })
-})
-
-it("lists trusted folders and revokes one", async () => {
+it("keeps promptOnSwitch an app setting", async () => {
   render(<WorkspaceTrustSection />)
   await waitFor(() => expect(screen.getByText("/trusted/a")).toBeInTheDocument())
+  fireEvent.click(screen.getByLabelText("promptOnSwitchLabel"))
+  expect(saveMock).toHaveBeenCalledWith({ workspaceTrust: { promptOnSwitch: true } })
+})
+
+it("lists the Host's trusted folders and where they are kept, and revokes one", async () => {
+  render(<WorkspaceTrustSection />)
+  await waitFor(() => expect(screen.getByText("/trusted/a")).toBeInTheDocument())
+  expect(screen.getByTestId("workspace-trust-file")).toHaveTextContent(
+    "/home/u/.cognia/trusted-folders.json"
+  )
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "revoke" }))
   })
   expect(revokeMock).toHaveBeenCalledWith("/trusted/a")
+  await waitFor(() => expect(screen.getByText("noTrusted")).toBeInTheDocument())
 })
 
-it("defaults enabled to true when unset", () => {
-  mockSettings = {}
+it("says when the Host cannot be asked, and offers no change", async () => {
+  listMock.mockRejectedValueOnce(new Error("host.admin capability required"))
   render(<WorkspaceTrustSection />)
-  // The enabled switch reflects the default-on state.
-  expect(screen.getByLabelText("enabledLabel")).toBeChecked()
+  await waitFor(() =>
+    expect(screen.getByTestId("workspace-trust-unavailable")).toHaveTextContent(
+      "host.admin capability required"
+    )
+  )
+  expect(screen.getByLabelText("enabledLabel")).toBeDisabled()
+})
+
+it("says the trust file is broken and refuses changes until it is fixed", async () => {
+  listing = { ...listing, folders: [], error: "trusted-folders.json cannot be used: eof" }
+  render(<WorkspaceTrustSection />)
+  await waitFor(() =>
+    expect(screen.getByTestId("workspace-trust-file-broken")).toHaveTextContent("eof")
+  )
+  expect(screen.getByLabelText("enabledLabel")).toBeDisabled()
+  expect(screen.queryByText("noTrusted")).not.toBeInTheDocument()
+})
+
+it("reports a change the Host refused", async () => {
+  enforceMock.mockRejectedValueOnce(new Error("could not be written"))
+  render(<WorkspaceTrustSection />)
+  await waitFor(() => expect(screen.getByLabelText("enabledLabel")).not.toBeDisabled())
+  await act(async () => {
+    fireEvent.click(screen.getByLabelText("enabledLabel"))
+  })
+  expect(screen.getByRole("alert")).toHaveTextContent("could not be written")
 })

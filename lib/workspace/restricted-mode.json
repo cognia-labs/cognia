@@ -1,0 +1,17 @@
+{
+  "$comment": [
+    "Restricted Mode's deny table beyond the approval-gated built-ins (ADR-0040,",
+    "2026-11-24 amendment, D09). Read by the renderer and CLI",
+    "(lib/workspace/restricted-tools.ts) and by the sidecar's per-call gate",
+    "(sidecar/src/policy/workspace-trust.ts), so every runner denies the same tools",
+    "in an untrusted folder. Every built-in with `requiresApproval` in",
+    "lib/settings/builtin-tools-data.json is denied too, derived from that file.",
+    "",
+    "`sdkNativeMutatingTools` are the Claude Agent SDK's own mutators, which have no",
+    "entry in the built-in metadata. A tool whose name starts with one of",
+    "`deniedToolPrefixes` is denied: plugin tools (computer use among them) all",
+    "drive the host."
+  ],
+  "sdkNativeMutatingTools": ["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit"],
+  "deniedToolPrefixes": ["mcp__cognia-plugin-tools__"]
+}

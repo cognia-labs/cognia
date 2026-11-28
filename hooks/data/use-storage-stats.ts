@@ -28,7 +28,7 @@ export function useStorageStats(): StorageStats {
       teams,
       promptPresets,
       mcpServers,
-      trustedWorkspaces,
+      workspaceApprovals,
       sessionState,
       backupHistory,
     ] = await Promise.all([
@@ -40,7 +40,7 @@ export function useStorageStats(): StorageStats {
       db.teams.count(),
       db.promptPresets.count(),
       db.mcpServers.count(),
-      db.trustedWorkspaces.count(),
+      db.workspaceApprovals.count(),
       db.sessionState.count(),
       db.backupHistory.count(),
     ])
@@ -53,7 +53,7 @@ export function useStorageStats(): StorageStats {
       teams,
       promptPresets,
       mcpServers,
-      trustedWorkspaces,
+      workspaceApprovals,
       sessionState,
       backupHistory,
     }

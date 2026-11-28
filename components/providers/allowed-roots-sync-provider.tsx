@@ -1,25 +1,20 @@
 "use client"
 
 /**
- * Seeds the Rust hooks trust gate from the Dexie workspace-trust ledger once on
- * client mount. Project/local-scope settings.json hooks load only for trusted
- * roots, and that gate lives in Rust — so it must be populated at startup (and
- * after each trust change, which the trust mutators handle). No-op on web.
- *
- * Also pushes the renderer's workspace roots into the Rust FS allowed-roots
- * registry (the containment the raw read/write/ensure_dir commands enforce),
- * re-syncing whenever the set of projects changes.
+ * Pushes the renderer's workspace roots into the Rust FS allowed-roots registry
+ * (the containment the raw read/write/ensure_dir commands enforce), once on
+ * client mount and again whenever the set of projects or the unlocked account
+ * changes. Workspace trust needs no such push: every runner reads the Host's
+ * trust file when it decides (ADR-0040, 2026-11-24 amendment).
  */
 
 import { useEffect } from "react"
-import { syncTrustedWorkspacesToRust } from "@/lib/ai/agent/execution/hooks/trust-sync"
 import { syncAllowedRootsToRust } from "@/lib/files/allowed-roots-sync"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useAccountStore } from "@/stores/account/account-store"
 
-export function HookTrustSyncProvider({ children }: { children: React.ReactNode }) {
+export function AllowedRootsSyncProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
-    void syncTrustedWorkspacesToRust()
     void syncAllowedRootsToRust()
     // The remote Git registry is a replaceable current-account snapshot, so
     // project and account changes both revoke the previous authorization set.

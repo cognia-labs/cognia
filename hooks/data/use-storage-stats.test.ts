@@ -38,7 +38,7 @@ describe("useStorageStats", () => {
       teams: 0,
       promptPresets: 0,
       mcpServers: 0,
-      trustedWorkspaces: 0,
+      workspaceApprovals: 0,
       sessionState: 0,
       backupHistory: 0,
     })

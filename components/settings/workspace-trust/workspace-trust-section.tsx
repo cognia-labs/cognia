@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { ShieldCheckIcon, Trash2Icon } from "lucide-react"
 
@@ -10,40 +10,64 @@ import { Label } from "@/components/ui/label"
 import { Button } from "@/components/ui/button"
 import { useSettingsStore } from "@/stores/settings"
 import {
-  listTrustedWorkspaces,
-  revokeWorkspaceTrust,
-  type TrustedWorkspace,
-} from "@/lib/db/trusted-workspaces"
+  getHostTrustListing,
+  setHostTrustEnforced,
+  type HostTrustListing,
+} from "@/lib/workspace/host-trust"
+import { revokeWorkspaceRoot } from "@/lib/workspace/trust-actions"
+
+type Listing =
+  | { kind: "loading" }
+  | { kind: "ready"; listing: HostTrustListing }
+  | {
+      kind: "unavailable"
+      error: string
+    }
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
 
 /**
- * Workspace Trust settings: the two trust toggles plus a manager for the
- * trusted-folders ledger (revoke per row). Mirrors VS Code's
- * "Security › Workspace Trust" pane.
+ * Workspace Trust settings (ADR-0040, 2026-11-24 amendment, D23): the Host's
+ * trust file — its enforcement switch and its trusted folders, which the
+ * desktop, the CLI and every agent run read — plus this app's own choice of
+ * when to ask. Mirrors VS Code's "Security › Workspace Trust" pane.
  */
 export function WorkspaceTrustSection() {
   const t = useTranslations("settings.workspaceTrust")
   const settings = useSettingsStore((s) => s.settings)
   const save = useSettingsStore((s) => s.save)
+  const promptOnSwitch = settings?.workspaceTrust?.promptOnSwitch === true
 
-  const trust = settings?.workspaceTrust
-  const enabled = trust?.enabled !== false
-  const promptOnSwitch = trust?.promptOnSwitch === true
+  const [state, setState] = useState<Listing>({ kind: "loading" })
+  const [changeError, setChangeError] = useState<string | null>(null)
 
-  const [trusted, setTrusted] = useState<TrustedWorkspace[]>([])
-
-  const refresh = () => {
-    void listTrustedWorkspaces().then(setTrusted)
-  }
-  useEffect(() => {
-    refresh()
+  const refresh = useCallback(async () => {
+    try {
+      setState({ kind: "ready", listing: await getHostTrustListing() })
+    } catch (error) {
+      setState({ kind: "unavailable", error: message(error) })
+    }
   }, [])
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- async Host read
+    void refresh()
+  }, [refresh])
 
-  const saveTrust = (patch: { enabled?: boolean; promptOnSwitch?: boolean }) =>
-    void save({ workspaceTrust: { enabled, promptOnSwitch, ...patch } })
+  const listing = state.kind === "ready" ? state.listing : null
+  const enforce = listing?.enforce !== false
+  // A Host that cannot be asked, or a file it cannot use, takes no change.
+  const writable = listing !== null && !listing.error
 
-  const handleRevoke = async (path: string) => {
-    await revokeWorkspaceTrust(path)
-    refresh()
+  const change = async (action: () => Promise<unknown>) => {
+    setChangeError(null)
+    try {
+      await action()
+    } catch (error) {
+      setChangeError(message(error))
+    }
+    await refresh()
   }
 
   return (
@@ -62,8 +86,9 @@ export function WorkspaceTrustSection() {
             <Switch
               id="ws-trust-enabled"
               aria-label={t("enabledLabel")}
-              checked={enabled}
-              onCheckedChange={(v) => saveTrust({ enabled: v })}
+              checked={enforce}
+              disabled={!writable}
+              onCheckedChange={(v) => void change(() => setHostTrustEnforced(v))}
             />
           </div>
 
@@ -76,35 +101,47 @@ export function WorkspaceTrustSection() {
               id="ws-trust-prompt"
               aria-label={t("promptOnSwitchLabel")}
               checked={promptOnSwitch}
-              disabled={!enabled}
-              onCheckedChange={(v) => saveTrust({ promptOnSwitch: v })}
+              disabled={!enforce}
+              onCheckedChange={(v) => void save({ workspaceTrust: { promptOnSwitch: v } })}
             />
           </div>
         </section>
 
         <section className="space-y-2">
           <Label>{t("trustedFoldersLabel")}</Label>
-          {trusted.length === 0 ? (
+          {state.kind === "unavailable" ? (
+            <p className="text-sm text-destructive" data-testid="workspace-trust-unavailable">
+              {t("hostUnavailable", { error: state.error })}
+            </p>
+          ) : null}
+          {listing?.error ? (
+            <p className="text-sm text-destructive" data-testid="workspace-trust-file-broken">
+              {t("fileBroken", { error: listing.error })}
+            </p>
+          ) : null}
+          {changeError ? (
+            <p className="text-sm text-destructive" role="alert">
+              {t("changeFailed", { error: changeError })}
+            </p>
+          ) : null}
+          {listing && !listing.error && listing.folders.length === 0 ? (
             <p className="text-sm text-muted-foreground">{t("noTrusted")}</p>
-          ) : (
+          ) : null}
+          {listing && listing.folders.length > 0 ? (
             <ul className="flex flex-col gap-1">
-              {trusted.map((w) => (
+              {listing.folders.map((folder) => (
                 <li
-                  key={w.path}
+                  key={folder}
                   className="flex items-center gap-2 rounded-md border border-transparent bg-muted/60 px-2 py-1.5"
                 >
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-mono text-xs">{w.path}</span>
-                    <span className="block text-[10px] text-muted-foreground">
-                      {t("trustedAt", { date: new Date(w.trustedAt).toLocaleDateString() })}
-                    </span>
-                  </span>
+                  <span className="min-w-0 flex-1 truncate font-mono text-xs">{folder}</span>
                   <Button
                     type="button"
                     variant="ghost"
                     size="sm"
                     className="shrink-0 gap-1"
-                    onClick={() => void handleRevoke(w.path)}
+                    disabled={!writable}
+                    onClick={() => void change(() => revokeWorkspaceRoot(folder))}
                   >
                     <Trash2Icon className="size-3.5" />
                     {t("revoke")}
@@ -112,7 +149,12 @@ export function WorkspaceTrustSection() {
                 </li>
               ))}
             </ul>
-          )}
+          ) : null}
+          {listing ? (
+            <p className="text-xs text-muted-foreground" data-testid="workspace-trust-file">
+              {t("filePath", { path: listing.file })}
+            </p>
+          ) : null}
         </section>
       </div>
     </SettingsCard>

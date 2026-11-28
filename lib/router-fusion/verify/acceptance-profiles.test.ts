@@ -3,9 +3,22 @@
  *
  * Nothing between the project id and the answer is stubbed except the file
  * system and the platform: the project comes out of the real project store or
- * Dexie, trust out of the real trust gate, `.cognia/workspace.json` through
- * `readWorkspaceAcceptanceProfiles`, and approvals out of the real trust rows.
+ * Dexie, trust out of the real trust gate over a stand-in Host,
+ * `.cognia/workspace.json` through `readWorkspaceAcceptanceProfiles`, and
+ * approvals out of the real approval rows.
  */
+
+const hostTrusted = new Set<string>()
+jest.mock("@/lib/workspace/host-trust", () => ({
+  isHostTrusted: async (path: string) => hostTrusted.has(path),
+  getHostTrustStatus: async (path: string) => ({
+    path,
+    canonical: path,
+    root: path,
+    enforce: true,
+    restricted: !hostTrusted.has(path),
+  }),
+}))
 
 jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
   getPluginEventHooks: () => ({
@@ -24,7 +37,6 @@ import { canonicalHash } from "@cognia/router-fusion"
 import { getAllProjects, putProject } from "@/lib/db/projects"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import { trustWorkspace } from "@/lib/db/trusted-workspaces"
 import { listAcceptanceProfileApprovals } from "@/lib/project-environment/workspace-config-trust"
 import { PROJECT_ACCEPTANCE_PROFILES_METADATA_KEY } from "@/lib/project-environment/workspace-config"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -82,7 +94,7 @@ function writeConfig(root: string, value: unknown) {
 
 /** Only the platform and the file system are stubbed; every other dependency is the default. */
 function options(over: AcceptanceProfileOptions = {}): AcceptanceProfileOptions {
-  return { ...over, host: { onWeb: () => false, evaluate: { readFile }, ...over.host } }
+  return { ...over, host: { evaluate: { readFile }, ...over.host } }
 }
 
 const dbFixture = createDbTestFixture()
@@ -90,7 +102,8 @@ const dbFixture = createDbTestFixture()
 beforeAll(dbFixture.initialize)
 beforeEach(async () => {
   await dbFixture.restore()
-  await getDb().trustedWorkspaces.clear()
+  hostTrusted.clear()
+  await getDb().workspaceApprovals.clear()
   await getDb().projects.clear()
   useProjectStore.setState({ projects: [], activeProjectId: null, loaded: false })
   files = {}
@@ -118,7 +131,7 @@ describe("acceptance profiles through the public workspace-config loader path", 
     })
 
     // Trusted, first sight: declared and waiting for the user.
-    await trustWorkspace(REPO)
+    hostTrusted.add(REPO)
     expect(await acceptanceProfileAvailable(PROJECT_ID, options())).toEqual({
       available: false,
       profiles: [
@@ -218,7 +231,7 @@ describe("acceptance profiles through the public workspace-config loader path", 
   })
 
   it("reads a run's execution root while keying approvals on the primary root", async () => {
-    await trustWorkspace(REPO)
+    hostTrusted.add(REPO)
     writeConfig(WORKTREE, {
       version: 1,
       acceptanceProfiles: { unit: { ...UNIT, cwd: "packages/app" } },
@@ -246,7 +259,7 @@ describe("acceptance profiles through the public workspace-config loader path", 
   })
 
   it("answers ACCEPTANCE_PROFILE_MISSING, with the reason, whenever there is nothing to run", async () => {
-    await trustWorkspace(REPO)
+    hostTrusted.add(REPO)
     const reasonFor = async (projectId: string, profileId = "unit", over = options()) => {
       const resolution = await resolveAcceptanceProfile(projectId, profileId, over)
       if (resolution.ok || resolution.code !== "ACCEPTANCE_PROFILE_MISSING") {
@@ -288,7 +301,7 @@ describe("acceptance profiles through the public workspace-config loader path", 
   })
 
   it("is available while one profile is approved and another waits", async () => {
-    await trustWorkspace(REPO)
+    hostTrusted.add(REPO)
     const lint = {
       command: ["pnpm", "lint", "--format", "json"],
       report: { format: "json", path: "lint.json" },
@@ -303,17 +316,19 @@ describe("acceptance profiles through the public workspace-config loader path", 
   })
 
   it("says why an approval could not be recorded, and never records it", async () => {
-    // Trust switched off: nothing is restricted, but there is no trust row to
-    // hold the grant, exactly as for the workspace.json approval.
-    const trustOff = options({ host: { trustEnabled: async () => false } })
-    await expect(listAcceptanceProfiles(PROJECT_ID, trustOff)).resolves.toMatchObject({
+    // The listing reads the profiles, but the Host does not trust the folder,
+    // so there is no grant to record, exactly as for the workspace.json approval.
+    const untrusted = options({
+      host: { evaluate: { readFile, isRestricted: async () => false } },
+    })
+    await expect(listAcceptanceProfiles(PROJECT_ID, untrusted)).resolves.toMatchObject({
       kind: "declared",
     })
     await expect(
-      approveAcceptanceProfile(PROJECT_ID, "unit", UNIT_HASH, trustOff)
+      approveAcceptanceProfile(PROJECT_ID, "unit", UNIT_HASH, untrusted)
     ).resolves.toMatchObject({ ok: false, code: "ACCEPTANCE_PROFILE_UNTRUSTED" })
 
-    await trustWorkspace(REPO)
+    hostTrusted.add(REPO)
     const storeDown = options({
       host: {
         recordApproval: async () => {
@@ -347,7 +362,7 @@ describe("acceptance profiles through the public workspace-config loader path", 
   })
 
   it("computes the same command hash as the package's canonicalHash", async () => {
-    await trustWorkspace(REPO)
+    hostTrusted.add(REPO)
     const listing = await listAcceptanceProfiles(PROJECT_ID, options())
     if (listing.kind !== "declared") throw new Error("unreachable")
     const { command, cwd, report } = listing.profiles[0].profile
@@ -380,7 +395,7 @@ describe("the project override", () => {
   })
 
   it("persists normalized on the project row, keeps other metadata, and wins over the repository", async () => {
-    await trustWorkspace(REPO)
+    hostTrusted.add(REPO)
     await putProject(projectRow({ metadata: { plugin: { kept: true } } }))
     await approveAcceptanceProfile(PROJECT_ID, "unit", UNIT_HASH, options())
 
@@ -431,7 +446,7 @@ describe("the project override", () => {
   })
 
   it("writes through the project store when the workspace list is loaded", async () => {
-    await trustWorkspace(REPO)
+    hostTrusted.add(REPO)
     useProjectStore.setState({ projects: [projectRow()], loaded: true })
     await expect(
       setProjectAcceptanceProfiles(PROJECT_ID, { mine }, options())

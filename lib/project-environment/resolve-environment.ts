@@ -27,7 +27,6 @@
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import type { Project } from "@/types"
 import type { ProjectEnvironment } from "@/types/project-environment"
-import { isTauri } from "@/lib/tauri"
 
 import { mergeWorkspaceConfig } from "./workspace-config"
 import {
@@ -64,8 +63,6 @@ export interface ResolveEnvironmentInput {
 
 export interface ResolveEnvironmentDeps extends Partial<EvaluateWorkspaceConfigDeps> {
   loadProject: (projectId: string | undefined) => Promise<Pick<Project, "roots"> | null>
-  trustEnabled: () => Promise<boolean>
-  onWeb: () => boolean
   /** Fire-and-forget report. See `reportOnce`. */
   report: (input: {
     verdict: WorkspaceConfigVerdict
@@ -124,16 +121,6 @@ const DEFAULT_DEPS: ResolveEnvironmentDeps = {
     const rows = await getAllProjects().catch(() => [])
     return rows.find((p) => p.id === projectId) ?? null
   },
-  trustEnabled: async () => {
-    try {
-      const { useSettingsStore } = await import("@/stores/settings")
-      return useSettingsStore.getState().settings?.workspaceTrust?.enabled !== false
-    } catch {
-      // Unreadable settings must never be the thing that disables the gate.
-      return true
-    }
-  },
-  onWeb: () => !isTauri(),
   report: (input) => void reportWorkspaceConfig(input).catch(() => {}),
   now: () => Date.now(),
 }
@@ -198,8 +185,6 @@ export async function resolveEnvironmentForRun(
     {
       configRoot: input.executionRoot,
       project,
-      trustEnabled: await deps.trustEnabled(),
-      onWeb: deps.onWeb(),
     },
     overrides
   ).catch((cause): WorkspaceConfigVerdict => ({

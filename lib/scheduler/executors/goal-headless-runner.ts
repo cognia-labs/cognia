@@ -296,7 +296,7 @@ async function driveGoalLoop(
   const activeProject = owning.project
   // The gate a scheduled chat run applies, over the same workspace: an
   // untrusted checkout runs every goal turn in Restricted Mode.
-  const workspaceTrust = await resolveScheduledWorkspaceTrust(owning, appSettings, {
+  const workspaceTrust = await resolveScheduledWorkspaceTrust(owning, {
     goalId,
     sessionId,
   })

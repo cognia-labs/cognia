@@ -462,8 +462,6 @@
     "lib/db/skills.ts -> workflow",
     "lib/db/skills.ts -> workspace",
     "lib/db/storage-layout.ts -> router-fusion",
-    "lib/db/trusted-workspaces.ts -> ai",
-    "lib/db/trusted-workspaces.ts -> project-environment",
     "lib/db/twin-jobs.ts -> twin",
     "lib/db/twin-profile.ts -> governance",
     "lib/db/twin-runtime-settings.ts -> credentials",

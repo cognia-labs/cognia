@@ -117,9 +117,7 @@ export async function loadDeclaredWorkspace(
     configRoot?: string | null
     /** Another repository's own approval (`EvaluateWorkspaceConfigInput.approvalRoot`). */
     approvalRoot?: string | null
-    trustEnabled: boolean
-    onWeb: boolean
-  },
+  } = {},
   deps?: Partial<EvaluateWorkspaceConfigDeps>
 ): Promise<DeclaredWorkspace | null> {
   const configRoot = options.configRoot?.trim() || primaryRootOf(project ?? { roots: [] })?.path
@@ -129,8 +127,6 @@ export async function loadDeclaredWorkspace(
       configRoot,
       project,
       ...(options.approvalRoot ? { approvalRoot: options.approvalRoot } : {}),
-      trustEnabled: options.trustEnabled,
-      onWeb: options.onWeb,
     },
     deps
   ).catch(() => ({ kind: "absent" }) as WorkspaceConfigVerdict)
