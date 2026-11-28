@@ -115,6 +115,8 @@ describe("execLarkCli — argv composition", () => {
     ["--profile=work"],
     ["sheets", "+cells-search", "--match-case", "--profile=work"],
     ["task", "+get-my-tasks", "--complete", "--as=bot"],
+    ["drive", "+list-comments", "--need-relation", "--profile=work"],
+    ["drive", "+add-comment", "--full-comment", "--as=bot"],
   ])("rejects conflicting or independent identity selectors: %j", async (...args) => {
     mockProcessRunner.mockResolvedValue({ stdout: "{}", stderr: "" })
     const result = await execLarkCli({ args, __authOverride: okAuth })

@@ -585,7 +585,7 @@ describe("larkDocsProvider — per-person authorization", () => {
   }
 
   it("reads and searches with the connection's own person", async () => {
-    runWith({ post: async () => ({ docs_entities: [] }) })
+    runWith({ post: async () => ({ res_units: [] }) })
     await larkDocsProvider.search!("q", { credentialContext: LOCAL, accountId: ACCOUNT, limit: 5 })
     fetchDocMock.mockResolvedValue({ title: "Spec", text: "body" })
     await larkDocsProvider.fetch(
@@ -936,5 +936,124 @@ describe("larkDocsProvider.fetch — grids", () => {
         }
       )
     ).rejects.toMatchObject({ code: "rateLimited" })
+  })
+})
+
+describe("larkDocsProvider — comments", () => {
+  const LOCAL = {
+    localAuthorization: jest.requireActual("@/lib/execution/acting-authority").LOCAL_PERSON_RUN,
+  }
+
+  it("unwraps Wiki nodes before listing comments and preserves the original Wiki URL", async () => {
+    const get = jest.fn(async (path: string) => {
+      if (path.includes("get_node")) {
+        return { node: { obj_token: "doxcnReal", obj_type: "docx", title: "Wiki Doc" } }
+      }
+      return {
+        items: [
+          {
+            comment_id: "c1",
+            is_solved: false,
+            is_whole: false,
+            quote: "Intro line",
+            relation: {
+              relation: JSON.stringify({ objVersion: 5, positionInfo: { blockID: "blk_1" } }),
+            },
+            reply_list: {
+              replies: [
+                {
+                  reply_id: "r1",
+                  content: { elements: [{ type: "text_run", text_run: { text: "Looks good" } }] },
+                },
+              ],
+            },
+          },
+        ],
+      }
+    })
+    runWith({ get })
+
+    const result = await larkDocsProvider.listComments!(
+      {
+        providerId: "lark",
+        kind: "wiki",
+        id: "wikcn123",
+        title: "Wiki",
+        url: "https://acme.feishu.cn/wiki/wikcn123",
+      },
+      { accountId: ACCOUNT, credentialContext: LOCAL }
+    )
+
+    expect(get).toHaveBeenCalledWith(
+      expect.stringContaining("/open-apis/drive/v1/files/doxcnReal/comments?file_type=docx")
+    )
+    expect(result.documentRevision).toBe("5")
+    expect(result.sourceUrl).toBe("https://acme.feishu.cn/wiki/wikcn123")
+    expect(result.threads[0]).toMatchObject({
+      id: "c1",
+      content: "Looks good",
+      sourceUrl: "https://acme.feishu.cn/wiki/wikcn123",
+      anchor: { kind: "block", precision: "exact", blockId: "blk_1" },
+    })
+  })
+
+  it("refuses createComment when the connection lacks docs:document.comment:create", async () => {
+    const post = jest.fn()
+    runWith({ post })
+    await expect(
+      larkDocsProvider.createComment!(
+        { providerId: "lark", kind: "doc", id: "doxcn1", title: "Doc" },
+        { content: "Hello" },
+        { accountId: ACCOUNT, credentialContext: LOCAL }
+      )
+    ).rejects.toMatchObject({ code: "noPermission" })
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it("creates, replies to, and resolves comments when scopes allow", async () => {
+    const commentConnection = {
+      ...connection,
+      scopes: [
+        "drive:drive:readonly",
+        "docs:document.comment:create",
+        "docs:document.comment:update",
+      ],
+    }
+    ;(larkConnectionAdapter as jest.Mock).mockResolvedValue({
+      connection: commentConnection,
+      adapterId: ADAPTER,
+      principal: OWNER_KEY,
+    })
+    const post = jest.fn(async (path: string) =>
+      path.endsWith("/new_comments") ? { comment_id: "c9", reply_id: "r9" } : { reply_id: "r10" }
+    )
+    const patch = jest.fn(async () => ({}))
+    runWith({ post, patch })
+
+    const ref = { providerId: "lark", kind: "doc" as const, id: "doxcn1", title: "Doc" }
+    const created = await larkDocsProvider.createComment!(
+      ref,
+      { content: "Check", blockId: "blk_2" },
+      { accountId: ACCOUNT, credentialContext: LOCAL }
+    )
+    expect(created).toMatchObject({ operation: "create-comment", commentId: "c9" })
+
+    const replied = await larkDocsProvider.replyToComment!(
+      ref,
+      { commentId: "c9", content: "Done" },
+      { accountId: ACCOUNT, credentialContext: LOCAL }
+    )
+    expect(replied).toMatchObject({ operation: "reply", commentId: "c9", replyId: "r10" })
+
+    const resolved = await larkDocsProvider.setCommentResolved!(
+      ref,
+      { commentId: "c9", resolved: true },
+      { accountId: ACCOUNT, credentialContext: LOCAL }
+    )
+    expect(resolved).toMatchObject({ operation: "resolve", commentId: "c9" })
+    expect(patch).toHaveBeenCalledWith(
+      "/open-apis/drive/v1/files/doxcn1/comments/c9?file_type=docx",
+      { is_solved: true }
+    )
   })
 })

@@ -114,6 +114,23 @@ function managedProvider(source: DocsProvider): DocsProvider {
   if (source.search)
     provider.search = (query, options) =>
       run(options.signal, (signal) => source.search!(query, { ...options, signal }))
+  if (source.listComments)
+    provider.listComments = (ref, options) =>
+      run(options.signal, (signal) => source.listComments!(ref, { ...options, signal }))
+  if (source.createComment)
+    provider.createComment = (ref, input, options) =>
+      run(options.signal, (signal) => source.createComment!(ref, input, { ...options, signal }))
+  if (source.replyToComment)
+    provider.replyToComment = (ref, input, options) =>
+      run(options.signal, (signal) => source.replyToComment!(ref, input, { ...options, signal }))
+  if (source.setCommentResolved)
+    provider.setCommentResolved = (ref, input, options) =>
+      run(options.signal, (signal) =>
+        source.setCommentResolved!(ref, input, { ...options, signal })
+      )
+  if (source.suggestEdit)
+    provider.suggestEdit = (ref, input, options) =>
+      run(options.signal, (signal) => source.suggestEdit!(ref, input, { ...options, signal }))
   if (source.subscribeAccounts)
     provider.subscribeAccounts = (listener) => {
       if (providers.get(provider.id) !== provider) return () => {}

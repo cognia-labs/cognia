@@ -239,7 +239,7 @@ integrationIt("accepts the certified native Sheets dry-run contracts", () => {
   }
 })
 
-integrationIt("accepts dry-run argument contracts for all 43 registered Lark skills", () => {
+integrationIt("accepts dry-run argument contracts for all 49 registered Lark skills", () => {
   const isoStart = "2026-08-08T09:00:00+08:00"
   const isoEnd = "2026-08-08T10:00:00+08:00"
   const cases: Array<[string, string[]]> = [
@@ -419,6 +419,90 @@ integrationIt("accepts dry-run argument contracts for all 43 registered Lark ski
       ],
     ],
     ["lark.doc.delete", ["drive", "+delete", "--file-token", "docx_test", "--type", "docx"]],
+    [
+      "lark.doc.list_comments",
+      [
+        "drive",
+        "+list-comments",
+        "--token",
+        "docx_test",
+        "--type",
+        "docx",
+        "--solved-status",
+        "all",
+        "--need-relation",
+      ],
+    ],
+    [
+      "lark.doc.batch_query_comments",
+      [
+        "drive",
+        "+batch-query-comments",
+        "--token",
+        "docx_test",
+        "--type",
+        "docx",
+        "--comment-ids",
+        "cmt_1,cmt_2",
+        "--need-relation",
+      ],
+    ],
+    [
+      "lark.doc.add_comment",
+      [
+        "drive",
+        "+add-comment",
+        "--doc",
+        "docx_test",
+        "--type",
+        "docx",
+        "--block-id",
+        "blk_1",
+        "--content",
+        '[{"type":"text","text":"Hello"}]',
+      ],
+    ],
+    [
+      "lark.doc.add_reply",
+      [
+        "drive",
+        "+add-reply",
+        "--token",
+        "docx_test",
+        "--type",
+        "docx",
+        "--comment-id",
+        "cmt_1",
+        "--content",
+        '[{"type":"text","text":"Reply"}]',
+      ],
+    ],
+    [
+      "lark.doc.resolve_comment",
+      [
+        "drive",
+        "+resolve-comment",
+        "--token",
+        "docx_test",
+        "--type",
+        "docx",
+        "--comment-id",
+        "cmt_1",
+      ],
+    ],
+    [
+      "lark.doc.restore_comment",
+      [
+        "drive",
+        "+restore-comment",
+        "--token",
+        "docx_test",
+        "--type",
+        "docx",
+        "--comment-id",
+        "cmt_1",
+      ],
+    ],
     ["lark.sheets.list_sheets", ["sheets", "+workbook-info", "--spreadsheet-token", "sht_test"]],
     [
       "lark.sheets.read_range",
@@ -536,7 +620,7 @@ integrationIt("accepts dry-run argument contracts for all 43 registered Lark ski
       ],
     ],
   ]
-  expect(cases).toHaveLength(43)
+  expect(cases).toHaveLength(49)
 
   for (const [skillId, args] of cases) {
     const result = spawnSync(binary, [...args, "--dry-run"], {

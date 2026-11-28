@@ -1,70 +1,134 @@
 /**
- * Feishu cloud-doc search.
+ * Feishu cloud-doc & Wiki search using the latest Search API
+ * (`POST /open-apis/search/v2/doc_wiki/search`).
  *
- * `POST /open-apis/suite/docs-api/search/object` is the only full-text search
- * across a user's 云文档. It accepts a `user_access_token` ONLY — the tenant
- * (bot) identity is rejected — so the caller selects `identity: "user"` and
- * surfaces `notAuthorized` when the account has no OAuth connection,
- * rather than letting the harness produce a confusing bot-permission error.
+ * Returns real tenant URLs (`result_meta.url`) so opened search hits support
+ * live preview, system-browser jump, and comment-to-source links.
  *
- * Scope required on the Feishu app: one of `drive:drive`,
- * `drive:drive:readonly`, or `search:docs:read`.
+ * Scope required on the Feishu app: `search:docs:read`.
  */
 
+import { parseLarkResourceUrl } from "@cognia/feishu-protocol"
 import type { LarkAuthedApi } from "@/lib/auth-providers/feishu/authed-api"
 import type { RemoteDocKind, RemoteDocRef } from "@/lib/docs-providers/types"
 
-export const LARK_DOC_SEARCH_PATH = "/open-apis/suite/docs-api/search/object"
+export const LARK_DOC_SEARCH_PATH = "/open-apis/search/v2/doc_wiki/search"
 
-/** Feishu's `docs_type` values we can actually read, mapped to our kinds. */
-const DOCS_TYPE_TO_KIND: Record<string, RemoteDocKind> = {
-  doc: "doc",
-  docx: "doc",
-  sheet: "sheet",
-  bitable: "bitable",
-}
+/** Feishu Search v2 rejects queries longer than 30 Unicode code points (99992402). */
+export const LARK_SEARCH_MAX_QUERY_CHARS = 30
+
+/** Feishu Search v2 caps `page_size` at 20. */
+export const LARK_SEARCH_MAX_PAGE_SIZE = 20
 
 /**
- * Types we ask Feishu for. `slides` and `mindnote` are omitted deliberately:
- * they have no public read API, so listing them would offer the user something
- * that always fails at fetch time.
+ * Readable document types requested from Search v2. `SLIDES`, `MINDNOTE`,
+ * `FOLDER`, and `FILE` are omitted so search never offers unfetchable hits.
  */
-export const LARK_SEARCH_DOCS_TYPES = ["doc", "sheet", "bitable"] as const
+export const LARK_SEARCH_DOCS_TYPES = ["DOC", "DOCX", "SHEET", "BITABLE"] as const
 
-interface SearchResponse {
-  docs_entities?: {
-    docs_token?: string
-    docs_type?: string
-    title?: string
-    owner_id?: string
-  }[]
-  has_more?: boolean
-  total?: number
+interface DocWikiSearchUnit {
+  title_highlighted?: string
+  entity_type?: string
+  result_meta?: {
+    doc_types?: string
+    url?: string
+    token?: string
+    update_time?: number | string
+  }
 }
 
-/** Feishu caps `count` at 50 and `offset + count` at 200. */
-export const LARK_SEARCH_MAX_COUNT = 50
+interface DocWikiSearchResponse {
+  res_units?: DocWikiSearchUnit[]
+  has_more?: boolean
+  page_token?: string
+}
+
+const DOC_TYPE_TO_KIND: Record<string, { kind: RemoteDocKind; sourceType?: "doc" | "docx" }> = {
+  DOC: { kind: "doc", sourceType: "doc" },
+  DOCX: { kind: "doc", sourceType: "docx" },
+  SHEET: { kind: "sheet" },
+  BITABLE: { kind: "bitable" },
+  WIKI: { kind: "wiki" },
+}
+
+const RESOURCE_KIND_TO_DOC_KIND: Record<
+  string,
+  { kind: RemoteDocKind; sourceType?: "doc" | "docx" }
+> = {
+  doc: { kind: "doc", sourceType: "doc" },
+  docx: { kind: "doc", sourceType: "docx" },
+  sheet: { kind: "sheet" },
+  bitable: { kind: "bitable" },
+  wiki: { kind: "wiki" },
+}
+
+export function clampLarkSearchQuery(query: string): string {
+  const trimmed = query.trim()
+  const codePoints = [...trimmed]
+  return codePoints.length > LARK_SEARCH_MAX_QUERY_CHARS
+    ? codePoints.slice(0, LARK_SEARCH_MAX_QUERY_CHARS).join("")
+    : trimmed
+}
+
+function stripHighlightMarkup(raw: string | undefined): string {
+  return (raw ?? "")
+    .replace(/<\/?h>/gi, "")
+    .replace(/<\/?em>/gi, "")
+    .trim()
+}
+
+function parseTimestampMs(raw: number | string | undefined): number | undefined {
+  if (raw === undefined || raw === null || raw === "") return undefined
+  const num = typeof raw === "number" ? raw : Number(raw)
+  if (!Number.isFinite(num) || num <= 0) return undefined
+  // Feishu returns Unix timestamps in seconds; preserve millisecond inputs if already >= 1e12.
+  return num >= 1e12 ? num : num * 1000
+}
 
 export async function searchLarkDocs(
   api: LarkAuthedApi,
   query: string,
   limit: number
 ): Promise<RemoteDocRef[]> {
-  const response = await api.post<SearchResponse>(LARK_DOC_SEARCH_PATH, {
-    search_key: query,
-    count: Math.min(Math.max(1, limit), LARK_SEARCH_MAX_COUNT),
-    docs_types: [...LARK_SEARCH_DOCS_TYPES],
+  const response = await api.post<DocWikiSearchResponse>(LARK_DOC_SEARCH_PATH, {
+    query: clampLarkSearchQuery(query),
+    page_size: Math.min(Math.max(1, limit), LARK_SEARCH_MAX_PAGE_SIZE),
+    doc_filter: {
+      doc_types: [...LARK_SEARCH_DOCS_TYPES],
+    },
+    wiki_filter: {},
   })
+
   const out: RemoteDocRef[] = []
-  for (const entity of response.docs_entities ?? []) {
-    const kind = entity.docs_type ? DOCS_TYPE_TO_KIND[entity.docs_type] : undefined
-    if (!kind || !entity.docs_token) continue
+  for (const unit of response.res_units ?? []) {
+    const meta = unit.result_meta
+    const rawUrl = meta?.url?.trim()
+    const parsedUrl = rawUrl ? parseLarkResourceUrl(rawUrl) : null
+    const entityUpper = unit.entity_type?.toUpperCase()
+    const docTypeUpper = meta?.doc_types?.toUpperCase()
+
+    const mapped =
+      entityUpper === "WIKI" || parsedUrl?.kind === "wiki"
+        ? { kind: "wiki" as const }
+        : ((docTypeUpper ? DOC_TYPE_TO_KIND[docTypeUpper] : undefined) ??
+          (parsedUrl ? RESOURCE_KIND_TO_DOC_KIND[parsedUrl.kind] : undefined))
+
+    const token =
+      parsedUrl?.token ?? (typeof meta?.token === "string" ? meta.token.trim() : undefined)
+    if (!mapped || !token) continue
+
+    const updatedAtMs = parseTimestampMs(meta?.update_time)
+    const trustedUrl = parsedUrl && !parsedUrl.lowConfidence ? rawUrl : undefined
+    const title = stripHighlightMarkup(unit.title_highlighted) || token
+
     out.push({
       providerId: "lark",
-      kind,
-      id: entity.docs_token,
-      ...(kind === "doc" ? { sourceType: entity.docs_type } : {}),
-      title: entity.title?.trim() || entity.docs_token,
+      kind: mapped.kind,
+      id: token,
+      ...(mapped.sourceType ? { sourceType: mapped.sourceType } : {}),
+      title,
+      ...(trustedUrl ? { url: trustedUrl } : {}),
+      ...(updatedAtMs !== undefined ? { updatedAtMs } : {}),
     })
   }
   return out

@@ -37,9 +37,9 @@ describe("Lark skill families — registration smoke", () => {
     ])
   })
 
-  it("registers 43 skills across the six families", () => {
+  it("registers 49 skills across the six families", () => {
     const reg = getSharedBuiltInSkillRegistry()
-    expect(reg.list()).toHaveLength(43)
+    expect(reg.list()).toHaveLength(49)
   })
 
   it("every skill has platforms === ['lark']", () => {

@@ -619,6 +619,8 @@
   "lib/issues/sync/providers/lark-api.ts | listBitableRecords | post | 1",
   "lib/issues/sync/providers/lark-api.ts | listBitableRecordsPage | post | 1",
   "lib/lark-docs/bitable.ts | readLarkBitable | post | 1",
+  "lib/lark-docs/comments.ts | createLarkComment | post | 1",
+  "lib/lark-docs/comments.ts | replyLarkComment | post | 1",
   "lib/lark-docs/search.ts | searchLarkDocs | post | 1",
   "lib/logging/bootstrap.ts | createWebPostHogFetch | fetch | 1",
   "lib/modules/ports.ts | __setPortForTesting | notify | 1",

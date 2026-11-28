@@ -1,6 +1,15 @@
 /** Host document providers extend the portable plugin contract with Host-owned metadata. */
 import type { Platform } from "@/lib/platform/detect"
 import type {
+  DocsProviderListCommentsOptions,
+  RemoteDocCommentMutationReceipt,
+  RemoteDocCommentsResult,
+  RemoteDocCreateCommentInput,
+  RemoteDocReplyCommentInput,
+  RemoteDocResolveCommentInput,
+  RemoteDocSuggestEditInput,
+} from "./comments"
+import type {
   PluginDocsProvider,
   DocsProviderAccount,
   DocsProviderAccountBinding,
@@ -10,6 +19,7 @@ import type {
   RemoteDocContent,
 } from "@cognia/plugin-contract/types/plugin/plugin-docs-providers"
 export * from "@cognia/plugin-contract/types/plugin/plugin-docs-providers"
+export * from "./comments"
 
 export interface DocsProviderCallOptions extends PortableCallOptions {
   credentialContext?: import("@/lib/execution/personal-credential").PersonalCredentialContext
@@ -23,6 +33,30 @@ export interface DocsProvider extends Omit<
 > {
   search?(query: string, options: DocsProviderSearchOptions): Promise<RemoteDocRef[]>
   fetch(ref: RemoteDocRef, options: DocsProviderCallOptions): Promise<RemoteDocContent>
+  listComments?(
+    ref: RemoteDocRef,
+    options: DocsProviderListCommentsOptions
+  ): Promise<RemoteDocCommentsResult>
+  createComment?(
+    ref: RemoteDocRef,
+    input: RemoteDocCreateCommentInput,
+    options: DocsProviderCallOptions
+  ): Promise<RemoteDocCommentMutationReceipt>
+  replyToComment?(
+    ref: RemoteDocRef,
+    input: RemoteDocReplyCommentInput,
+    options: DocsProviderCallOptions
+  ): Promise<RemoteDocCommentMutationReceipt>
+  setCommentResolved?(
+    ref: RemoteDocRef,
+    input: RemoteDocResolveCommentInput,
+    options: DocsProviderCallOptions
+  ): Promise<RemoteDocCommentMutationReceipt>
+  suggestEdit?(
+    ref: RemoteDocRef,
+    input: RemoteDocSuggestEditInput,
+    options: DocsProviderCallOptions
+  ): Promise<RemoteDocCommentMutationReceipt>
   /** Host account discovery can hydrate legacy identity only with invocation admission. */
   listAccounts(
     options?: Pick<DocsProviderCallOptions, "credentialContext">

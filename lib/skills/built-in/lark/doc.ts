@@ -1,12 +1,18 @@
 /**
  * Lark Doc skill family (ADR-0026).
  *
- *   - search        read
- *   - fetch         read
- *   - create        write
- *   - update        write
- *   - upload_image  write
- *   - delete        destructive (opt-in)
+ *   - search                read
+ *   - fetch                 read
+ *   - create                write
+ *   - update                write
+ *   - upload_image          write
+ *   - delete                destructive (opt-in)
+ *   - list_comments         read
+ *   - batch_query_comments  read
+ *   - add_comment           write
+ *   - add_reply             write
+ *   - resolve_comment       write
+ *   - restore_comment       write
  */
 
 import { z } from "zod"
@@ -495,6 +501,276 @@ registerLarkSkill(
     confirmTitle: "Delete Lark doc",
     confirmSummary: (args) => ({
       summary: `Move doc ${args.docToken} to trash. Recoverable for 30 days.`,
+    }),
+  })
+)
+
+const commentFileTypeParam = z
+  .enum(["doc", "docx", "sheet", "file", "slides", "bitable", "base", "apps", "wiki"])
+  .optional()
+  .describe(
+    "Document type for bare tokens (defaults to docx). Optional for URLs, where lark-cli infers the type and unwraps Wiki links."
+  )
+
+const addCommentFileTypeParam = z
+  .enum(["doc", "docx", "file", "sheet", "slides", "bitable", "base"])
+  .optional()
+  .describe("Document type for bare tokens (defaults to docx). Auto-detected for URLs.")
+
+function isHttpUrl(input: string): boolean {
+  return /^https?:\/\//i.test(input.trim())
+}
+
+function commentTargetFlags(docToken: string, fileType?: string): string[] {
+  const trimmed = docToken.trim()
+  if (isHttpUrl(trimmed)) {
+    return ["--url", trimmed, ...(fileType ? ["--type", fileType] : [])]
+  }
+  return ["--token", trimmed, "--type", fileType ?? "docx"]
+}
+
+function addCommentTargetFlags(docToken: string, fileType?: string): string[] {
+  const trimmed = docToken.trim()
+  if (isHttpUrl(trimmed)) {
+    return ["--doc", trimmed, ...(fileType ? ["--type", fileType] : [])]
+  }
+  return ["--doc", trimmed, "--type", fileType ?? "docx"]
+}
+
+function serializeReplyElements(content: string): string {
+  const trimmed = content.trim()
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed)
+      if (Array.isArray(parsed) && parsed.length > 0) return trimmed
+    } catch {
+      // Treat non-JSON text beginning with '[' as plain text content.
+    }
+  }
+  return JSON.stringify([{ type: "text", text: content }])
+}
+
+registerLarkSkill(
+  mk({
+    id: "lark.doc.list_comments",
+    mcpToolName: "lark_doc_list_comments",
+    label: { en: "List doc comments", "zh-CN": "列出文档评论" },
+    description: {
+      en: "List comments on a Lark document, sheet, bitable, or Wiki page. Defaults to needRelation=true so docx comments include block anchors.",
+      "zh-CN": "列出飞书文档、表格、多维表格或知识库页面的评论，默认返回 docx 块级锚点关联信息。",
+    },
+    schema: z.object({
+      docToken: docTokenParam,
+      fileType: commentFileTypeParam,
+      solvedStatus: z
+        .enum(["false", "true", "all"])
+        .optional()
+        .describe("Filter by solved state: false (unresolved), true (solved), or all."),
+      commentScope: z
+        .enum(["all", "whole", "partial"])
+        .optional()
+        .describe("Filter by scope: all, whole (full-doc), or partial (anchored selection)."),
+      needRelation: z
+        .boolean()
+        .optional()
+        .describe("Include docx block anchor relation metadata (default true)."),
+      needReaction: z.boolean().optional().describe("Include reaction counts on comment cards."),
+      pageSize: z
+        .number()
+        .int()
+        .min(1)
+        .max(100)
+        .optional()
+        .describe("Max comments per page (1–100)."),
+      pageToken: z.string().trim().min(1).optional().describe("Pagination cursor token."),
+    }),
+    subcommand: ["drive", "+list-comments"],
+    buildArgs: (args) => [
+      ...commentTargetFlags(args.docToken, args.fileType),
+      ...argsToFlags({
+        solvedStatus: args.solvedStatus ?? "all",
+        commentScope: args.commentScope,
+        needRelation: args.needRelation !== false,
+        needReaction: args.needReaction,
+        pageSize: args.pageSize,
+        pageToken: args.pageToken,
+      }),
+    ],
+    mutation: "read",
+    imAccess: "always",
+  })
+)
+
+registerLarkSkill(
+  mk({
+    id: "lark.doc.batch_query_comments",
+    mcpToolName: "lark_doc_batch_query_comments",
+    label: { en: "Batch query doc comments", "zh-CN": "批量查询文档评论" },
+    description: {
+      en: "Fetch specific Lark document comments by comment ID (up to 100 IDs), including docx block anchor relation metadata.",
+      "zh-CN": "按评论 ID 批量查询飞书文档评论详情（单次最多 100 条），含 docx 块级锚点信息。",
+    },
+    schema: z.object({
+      docToken: docTokenParam,
+      fileType: commentFileTypeParam,
+      commentIds: z
+        .array(z.string().trim().min(1))
+        .min(1)
+        .max(100)
+        .describe("Comment IDs returned by lark_doc_list_comments."),
+      needRelation: z
+        .boolean()
+        .optional()
+        .describe("Include docx block anchor relation metadata (default true)."),
+      needReaction: z.boolean().optional().describe("Include reaction metadata."),
+    }),
+    subcommand: ["drive", "+batch-query-comments"],
+    buildArgs: (args) => [
+      ...commentTargetFlags(args.docToken, args.fileType),
+      ...argsToFlags({
+        commentIds: args.commentIds.join(","),
+        needRelation: args.needRelation !== false,
+        needReaction: args.needReaction,
+      }),
+    ],
+    mutation: "read",
+    imAccess: "always",
+  })
+)
+
+registerLarkSkill(
+  mk({
+    id: "lark.doc.add_comment",
+    mcpToolName: "lark_doc_add_comment",
+    label: { en: "Add doc comment", "zh-CN": "添加文档评论" },
+    description: {
+      en: "Add a full-document or block-anchored comment to a Lark document, sheet, or bitable. Plain text is automatically wrapped as reply_elements JSON.",
+      "zh-CN": "在飞书文档、表格或多维表格上新增全文评论或锚定到指定块的局部评论。",
+    },
+    schema: z.object({
+      docToken: docTokenParam,
+      fileType: addCommentFileTypeParam,
+      content: z.string().min(1).describe("Comment text, or a reply_elements JSON array string."),
+      blockId: z
+        .string()
+        .trim()
+        .min(1)
+        .optional()
+        .describe(
+          "Optional anchor locator: docx block ID, sheet '<sheetId>!<cell>', or bitable '<tableId>!<recordId>!<viewId>'."
+        ),
+      fullComment: z
+        .boolean()
+        .optional()
+        .describe("Explicitly create a full-document comment when no blockId is given."),
+    }),
+    subcommand: ["drive", "+add-comment"],
+    buildArgs: (args) => [
+      ...addCommentTargetFlags(args.docToken, args.fileType),
+      ...argsToFlags({
+        blockId: args.blockId,
+        fullComment: args.blockId ? undefined : (args.fullComment ?? true),
+        content: serializeReplyElements(args.content),
+      }),
+    ],
+    mutation: "write",
+    imAccess: "always",
+    confirmTitle: "Add Lark comment",
+    confirmSummary: (args) => ({
+      summary: `Add a comment to ${args.docToken}.`,
+      details: [
+        ...(args.blockId ? [{ label: "Anchor", value: args.blockId }] : []),
+        { label: "Content", value: args.content.slice(0, 160) },
+      ],
+    }),
+  })
+)
+
+registerLarkSkill(
+  mk({
+    id: "lark.doc.add_reply",
+    mcpToolName: "lark_doc_add_reply",
+    label: { en: "Reply to doc comment", "zh-CN": "回复文档评论" },
+    description: {
+      en: "Add a reply to an open, non-whole-document comment on a Lark document. Whole-document and solved comments do not accept replies.",
+      "zh-CN": "回复飞书文档中未解决的局部评论（全文评论和已解决评论不支持回复）。",
+    },
+    schema: z.object({
+      docToken: docTokenParam,
+      fileType: commentFileTypeParam,
+      commentId: z.string().trim().min(1).describe("Comment ID to reply to."),
+      content: z.string().min(1).describe("Reply text, or a reply_elements JSON array string."),
+    }),
+    subcommand: ["drive", "+add-reply"],
+    buildArgs: (args) => [
+      ...commentTargetFlags(args.docToken, args.fileType),
+      ...argsToFlags({
+        commentId: args.commentId,
+        content: serializeReplyElements(args.content),
+      }),
+    ],
+    mutation: "write",
+    imAccess: "always",
+    confirmTitle: "Reply to Lark comment",
+    confirmSummary: (args) => ({
+      summary: `Reply to comment ${args.commentId} on ${args.docToken}.`,
+      details: [{ label: "Reply", value: args.content.slice(0, 160) }],
+    }),
+  })
+)
+
+registerLarkSkill(
+  mk({
+    id: "lark.doc.resolve_comment",
+    mcpToolName: "lark_doc_resolve_comment",
+    label: { en: "Resolve doc comment", "zh-CN": "解决文档评论" },
+    description: {
+      en: "Mark an open comment on a Lark document as solved.",
+      "zh-CN": "将飞书文档上的未解决评论标记为已解决。",
+    },
+    schema: z.object({
+      docToken: docTokenParam,
+      fileType: commentFileTypeParam,
+      commentId: z.string().trim().min(1).describe("Comment ID to mark as solved."),
+    }),
+    subcommand: ["drive", "+resolve-comment"],
+    buildArgs: (args) => [
+      ...commentTargetFlags(args.docToken, args.fileType),
+      ...argsToFlags({ commentId: args.commentId }),
+    ],
+    mutation: "write",
+    imAccess: "always",
+    confirmTitle: "Resolve Lark comment",
+    confirmSummary: (args) => ({
+      summary: `Mark comment ${args.commentId} on ${args.docToken} as solved.`,
+    }),
+  })
+)
+
+registerLarkSkill(
+  mk({
+    id: "lark.doc.restore_comment",
+    mcpToolName: "lark_doc_restore_comment",
+    label: { en: "Restore doc comment", "zh-CN": "重新打开文档评论" },
+    description: {
+      en: "Reopen a solved comment on a Lark document.",
+      "zh-CN": "重新打开飞书文档上已解决的评论。",
+    },
+    schema: z.object({
+      docToken: docTokenParam,
+      fileType: commentFileTypeParam,
+      commentId: z.string().trim().min(1).describe("Comment ID to reopen."),
+    }),
+    subcommand: ["drive", "+restore-comment"],
+    buildArgs: (args) => [
+      ...commentTargetFlags(args.docToken, args.fileType),
+      ...argsToFlags({ commentId: args.commentId }),
+    ],
+    mutation: "write",
+    imAccess: "always",
+    confirmTitle: "Reopen Lark comment",
+    confirmSummary: (args) => ({
+      summary: `Reopen comment ${args.commentId} on ${args.docToken}.`,
     }),
   })
 )

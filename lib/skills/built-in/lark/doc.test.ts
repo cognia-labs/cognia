@@ -94,7 +94,7 @@ it.each([false, true])(
 
 it("registers the certified Lark Docs skill family", () => {
   const skills = getSharedBuiltInSkillRegistry().listByFamily("lark.doc")
-  expect(skills).toHaveLength(6)
+  expect(skills).toHaveLength(12)
   expect(skills.every((skill) => skill.platforms.includes("lark"))).toBe(true)
 })
 
@@ -476,6 +476,13 @@ describe("generated document arguments against the installed CLI", () => {
       { operation: "block_copy_insert_after", anchor: "blkTarget", sourceBlockIds: ["blk1"] },
     ],
     ["upload_image", { imagePath: "public/icons/icon-192.png", anchorBlockId: "blkTarget" }],
+    ["list_comments", { solvedStatus: "all" }],
+    ["batch_query_comments", { commentIds: ["cmt_1", "cmt_2"] }],
+    ["add_comment", { content: "Plain text comment", blockId: "blk_1" }],
+    ["add_comment", { content: "Whole doc note" }],
+    ["add_reply", { commentId: "cmt_1", content: "Follow-up reply" }],
+    ["resolve_comment", { commentId: "cmt_1" }],
+    ["restore_comment", { commentId: "cmt_1" }],
   ]
   cliIt.each(cases)(
     "accepts generated %s arguments for %j without executing requests",
@@ -510,4 +517,73 @@ it("preserves the current IM sender context for document actions", async () => {
   const tool = skill("fetch")
   await tool.execute(tool.inputSchema.parse({ docToken: doc }), context)
   expect(runMock).toHaveBeenCalledWith(expect.objectContaining({ context }))
+})
+
+describe("document comment skills", () => {
+  it("lists comments with --url for URLs and defaults --need-relation for docx", async () => {
+    const tool = skill("list_comments")
+    await tool.execute(
+      tool.inputSchema.parse({
+        docToken: "https://acme.feishu.cn/docx/doxcnUrl1234567890",
+        solvedStatus: "false",
+        commentScope: "partial",
+      }),
+      { sessionId: "audit" }
+    )
+    expect(runMock.mock.calls[0][0].args).toEqual([
+      "drive",
+      "+list-comments",
+      "--url",
+      "https://acme.feishu.cn/docx/doxcnUrl1234567890",
+      "--solved-status",
+      "false",
+      "--comment-scope",
+      "partial",
+      "--need-relation",
+    ])
+  })
+
+  it("wraps plain text in reply_elements JSON while preserving structured JSON arrays", async () => {
+    await execute("add_comment", { content: "Needs review", blockId: "blk_1" })
+    expect(runMock.mock.calls[0][0].args).toEqual([
+      "drive",
+      "+add-comment",
+      "--doc",
+      doc,
+      "--type",
+      "docx",
+      "--block-id",
+      "blk_1",
+      "--content",
+      '[{"type":"text","text":"Needs review"}]',
+    ])
+
+    const rich = '[{"type":"text","text":"Hi "},{"type":"mention_user","user_id":"ou_1"}]'
+    await execute("add_reply", { commentId: "cmt_9", content: rich })
+    expect(runMock.mock.calls[1][0].args).toEqual([
+      "drive",
+      "+add-reply",
+      "--token",
+      doc,
+      "--type",
+      "docx",
+      "--comment-id",
+      "cmt_9",
+      "--content",
+      rich,
+    ])
+  })
+
+  it("wires HITL confirm surfaces on all four comment write skills", () => {
+    for (const verb of ["add_comment", "add_reply", "resolve_comment", "restore_comment"]) {
+      const tool = skill(verb)
+      expect(tool.mutation).toBe("write")
+      expect(tool.hitlSurface).toBeDefined()
+    }
+    for (const verb of ["list_comments", "batch_query_comments"]) {
+      const tool = skill(verb)
+      expect(tool.mutation).toBe("read")
+      expect(tool.hitlSurface).toBeUndefined()
+    }
+  })
 })

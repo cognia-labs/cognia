@@ -107,6 +107,76 @@ describe("docs provider registry", () => {
     untrack()
   })
 
+  it("wraps optional comment methods with managed abort tracking", async () => {
+    const seenSignals: AbortSignal[] = []
+    const provider = stubProvider({
+      listComments: async (_ref, opts) => {
+        if (opts.signal) seenSignals.push(opts.signal)
+        return {
+          fetchedAt: 1,
+          threads: [],
+          capabilities: {
+            canRead: true,
+            canCreate: true,
+            canReply: true,
+            canResolve: true,
+            canSuggest: true,
+            anchorPrecision: "block",
+          },
+        }
+      },
+      createComment: async (_ref, _input, opts) => {
+        if (opts.signal) seenSignals.push(opts.signal)
+        return {
+          operation: "create-comment",
+          bodyStatus: "not-requested",
+          commentStatus: "applied",
+          partialSuccess: false,
+        }
+      },
+      replyToComment: async (_ref, _input, opts) => {
+        if (opts.signal) seenSignals.push(opts.signal)
+        return {
+          operation: "reply",
+          bodyStatus: "not-requested",
+          commentStatus: "applied",
+          partialSuccess: false,
+        }
+      },
+      setCommentResolved: async (_ref, _input, opts) => {
+        if (opts.signal) seenSignals.push(opts.signal)
+        return {
+          operation: "resolve",
+          bodyStatus: "not-requested",
+          commentStatus: "applied",
+          partialSuccess: false,
+        }
+      },
+      suggestEdit: async (_ref, _input, opts) => {
+        if (opts.signal) seenSignals.push(opts.signal)
+        return {
+          operation: "suggest-edit",
+          bodyStatus: "applied",
+          commentStatus: "not-requested",
+          partialSuccess: false,
+        }
+      },
+    })
+    registerDocsProvider(provider)
+    const managed = getDocsProvider("stub")!
+    const ref = { providerId: "stub", kind: "doc" as const, id: "d1", title: "Doc" }
+    await managed.listComments!(ref, { accountId: "acc" })
+    await managed.createComment!(ref, { content: "hi" }, { accountId: "acc" })
+    await managed.replyToComment!(ref, { commentId: "c1", content: "re" }, { accountId: "acc" })
+    await managed.setCommentResolved!(
+      ref,
+      { commentId: "c1", resolved: true },
+      { accountId: "acc" }
+    )
+    await managed.suggestEdit!(ref, { startIndex: 1, insertText: "x" }, { accountId: "acc" })
+    expect(seenSignals).toHaveLength(5)
+  })
+
   it("unregisters a dynamically contributed provider", () => {
     registerDocsProvider(stubProvider())
     expect(unregisterDocsProvider("stub")).toBe(true)

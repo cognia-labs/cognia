@@ -22,10 +22,69 @@ export const LARK_DOC_READ_SCOPES = [
   "wiki:wiki:readonly",
 ].join(" ")
 
-/** Whether a grant includes one of the scopes document search accepts. */
+/** Explicit write scopes for creating, replying to, and resolving cloud-document comments. */
+export const LARK_DOC_COMMENT_WRITE_SCOPES = [
+  "docs:document.comment:read",
+  "docs:document.comment:create",
+  "docs:document.comment:update",
+  "docs:document.comment:write_only",
+].join(" ")
+
+/** Whether a grant includes the scope required by Feishu's latest doc/wiki search endpoint. */
 export function hasLarkDocumentSearchScope(scopes: readonly string[]): boolean {
+  return scopes.includes("search:docs:read")
+}
+
+/** Whether a grant includes a scope accepted by `drive file.comments list`. */
+export function hasLarkCommentReadScope(scopes: readonly string[]): boolean {
   return scopes.some((scope) =>
-    ["drive:drive.search:readonly", "drive:drive", "search:docs:read"].includes(scope)
+    [
+      "drive:drive",
+      "drive:drive:readonly",
+      "docs:doc",
+      "docs:doc:readonly",
+      "sheets:spreadsheet",
+      "sheets:spreadsheet:readonly",
+      "docs:document.comment:read",
+    ].includes(scope)
+  )
+}
+
+/** Whether a grant includes a scope accepted by `drive file.comments create_v2`. */
+export function hasLarkCommentCreateScope(scopes: readonly string[]): boolean {
+  return scopes.some((scope) =>
+    ["docs:document.comment:create", "docs:document.comment:write_only"].includes(scope)
+  )
+}
+
+/** Whether a grant includes a scope listed for `drive file.comment.replys create`. */
+export function hasLarkCommentReplyScope(scopes: readonly string[]): boolean {
+  return scopes.some((scope) =>
+    [
+      "drive:drive",
+      "docs:doc",
+      "sheets:spreadsheet",
+      "drive:drive:readonly",
+      "docs:doc:readonly",
+      "sheets:spreadsheet:readonly",
+      "docs:document.comment:create",
+    ].includes(scope)
+  )
+}
+
+/** Whether a grant includes a scope listed for `drive file.comments patch` (resolve/restore). */
+export function hasLarkCommentResolveScope(scopes: readonly string[]): boolean {
+  return scopes.some((scope) =>
+    [
+      "drive:drive",
+      "docs:doc",
+      "sheets:spreadsheet",
+      "drive:drive:readonly",
+      "docs:doc:readonly",
+      "sheets:spreadsheet:readonly",
+      "docs:document.comment:update",
+      "docs:document.comment:write_only",
+    ].includes(scope)
   )
 }
 
