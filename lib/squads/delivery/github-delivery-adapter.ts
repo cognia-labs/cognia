@@ -1,6 +1,7 @@
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { fetchPrObservation } from "@/lib/github/pr-observe/fetch"
 import { parseRepoFullName, type OctokitLike } from "@/lib/github/pr-observe/types"
+import { octokitPullRequestTransport, openPullRequestOnce } from "@/lib/github/pull-request-create"
 import type { AgentTeamDeliveryNode } from "@/types/agent/agent-team-runtime"
 import type { AgentTeam } from "@/types/agent/agent-team"
 import type { ScmDeliveryAdapter, ScmDeliveryObservation } from "./delivery-graph"
@@ -67,57 +68,15 @@ export function createGithubDeliveryAdapter(
   return {
     async createPullRequest(input) {
       const repo = repository(input.repositoryId)
-      type Pull = {
-        number?: number
-        html_url?: string
-        head?: { sha?: string; ref?: string; repo?: { full_name?: string } }
-        base?: { ref?: string }
-      }
-      const result = (data: Pull) => {
-        if (!data.number || !data.html_url || !data.head?.sha)
-          throw new Error("GitHub create pull request returned an incomplete response")
-        return { number: data.number, url: data.html_url, headSha: data.head.sha }
-      }
-      // Branch/base identity survives an ambiguous POST response and a process restart.
-      const existing = async () => {
-        const found = await options.octokit.request("GET /repos/{owner}/{repo}/pulls", {
-          owner: repo.owner,
-          repo: repo.name,
-          state: "open",
-          head: `${repo.owner}:${input.branch}`,
-          base: input.baseBranch,
-          per_page: 100,
-        })
-        ensureSuccess(found.status, "find pull request")
-        if (!Array.isArray(found.data))
-          throw new Error("GitHub pull request lookup returned an invalid response")
-        const matches = (found.data as Pull[]).filter(
-          (pull) =>
-            pull.head?.ref === input.branch &&
-            pull.base?.ref === input.baseBranch &&
-            pull.head.repo?.full_name?.toLowerCase() === repo.fullName.toLowerCase()
-        )
-        if (matches.length > 1) throw new Error("Multiple pull requests match this delivery branch")
-        return matches[0] ? result(matches[0]) : undefined
-      }
-      const prior = await existing()
-      if (prior) return prior
-      try {
-        const response = await options.octokit.request("POST /repos/{owner}/{repo}/pulls", {
-          owner: repo.owner,
-          repo: repo.name,
-          title: input.title,
-          head: input.branch,
-          base: input.baseBranch,
-          body: `AgentTeam stacked delivery layer ${input.order + 1}`,
-        })
-        ensureSuccess(response.status, "create pull request")
-        return result(response.data as Pull)
-      } catch (error) {
-        const recovered = await existing().catch(() => undefined)
-        if (recovered) return recovered
-        throw error
-      }
+      // Lookup before create, and again after an ambiguous create: the
+      // branch/base identity survives a lost POST response and a restart.
+      return openPullRequestOnce(octokitPullRequestTransport(options.octokit, repo.fullName), {
+        repoFullName: repo.fullName,
+        branch: input.branch,
+        baseBranch: input.baseBranch,
+        title: input.title,
+        body: `AgentTeam stacked delivery layer ${input.order + 1}`,
+      })
     },
 
     async observe(node) {

@@ -1195,11 +1195,26 @@ describe("executeAgent", () => {
           isDispatchedSubagent: true,
         })
         expect(result.finishReason).toBe(resultSubtype)
+        expect(result.turnOutcome).toBeUndefined()
         expect(result.text).toContain("partial findings")
         expect(result.text).toContain("FACT_FIRST")
         expect(mockRunAndCapture.mock.calls[0][3]).toMatchObject({ preserveBudgetEvidence: true })
       }
     )
+
+    it("hands a cut reply's turn outcome to the caller beside its 'stop' finish", async () => {
+      mockRunAndCapture.mockResolvedValue({
+        text: "half an answ",
+        messageId: "m1",
+        a2uiSurfaces: {},
+        a2uiSurfaceOrder: [],
+        resultSubtype: "success",
+        turnOutcome: { kind: "incomplete", reason: "max_tokens" },
+      })
+      const result = await executeAgent("work", { toolsEnabled: true })
+      expect(result.finishReason).toBe("stop")
+      expect(result.turnOutcome).toEqual({ kind: "incomplete", reason: "max_tokens" })
+    })
 
     it("routes through the sidecar and reports channel='sidecar', toolsAvailable=true", async () => {
       const result = await executeAgent("do work", { toolsEnabled: true, systemPrompt: "be terse" })
@@ -1914,5 +1929,4 @@ describe("buildAgentBoundContext", () => {
   it("builds nothing for an empty prompt", async () => {
     expect(await buildAgentBoundContext("  ", persona({ twinId: "t" }), undefined)).toEqual({})
   })
-
 })

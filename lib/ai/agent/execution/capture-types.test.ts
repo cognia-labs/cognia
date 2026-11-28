@@ -1,5 +1,6 @@
 import {
   RunAndCaptureError,
+  agentResultUnfinished,
   capturedTurnUnfinished,
   compactBoundaryFromInner,
   retryFromInner,
@@ -133,5 +134,38 @@ describe("capturedTurnUnfinished", () => {
       capturedTurnUnfinished({ resultSubtype: "success", turnOutcome: { kind: "completed" } })
     ).toBeNull()
     expect(capturedTurnUnfinished({})).toBeNull()
+  })
+})
+
+describe("agentResultUnfinished", () => {
+  it("passes only a stopped run whose turn completed", () => {
+    expect(agentResultUnfinished({ finishReason: "stop" })).toBeNull()
+    expect(
+      agentResultUnfinished({ finishReason: "stop", turnOutcome: { kind: "completed" } })
+    ).toBeNull()
+  })
+
+  it("names a ceiling, a degraded run and a missing finish", () => {
+    expect(agentResultUnfinished({ finishReason: "error_max_turns" })).toBe("error_max_turns")
+    expect(agentResultUnfinished({ finishReason: "error_max_budget_usd" })).toBe(
+      "error_max_budget_usd"
+    )
+    expect(agentResultUnfinished({ finishReason: "degraded" })).toBe("degraded")
+    expect(agentResultUnfinished({})).toBe("no finish reason")
+  })
+
+  it("trusts the turn outcome over a 'stop' finish for a cut or refused reply", () => {
+    expect(
+      agentResultUnfinished({
+        finishReason: "stop",
+        turnOutcome: { kind: "incomplete", reason: "max_tokens" },
+      })
+    ).toBe("max_tokens")
+    expect(
+      agentResultUnfinished({
+        finishReason: "stop",
+        turnOutcome: { kind: "incomplete", reason: "refusal" },
+      })
+    ).toBe("refusal")
   })
 })

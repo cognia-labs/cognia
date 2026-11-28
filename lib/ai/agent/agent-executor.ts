@@ -22,6 +22,7 @@
  */
 
 import { isPluginInterceptorRefusal } from "@cognia/agent-config-types/plugin-interception"
+import type { TurnOutcome } from "@cognia/agent-config-types/turn-outcome"
 import { streamText, type ModelMessage } from "ai"
 import { partitionPrompt } from "@/lib/ai/prompt-partition"
 import { webviewSafeTelemetry } from "@/lib/ai/webview-safe-telemetry"
@@ -342,6 +343,15 @@ export interface ExecuteAgentResult {
   /** Host-owned response state to persist with the assistant row, never model instructions. */
   messageMetadata?: Record<string, unknown>
   finishReason?: string
+  /**
+   * How the tool-enabled turn ended, off the runtime's terminal frame, when
+   * it reported one. A ceiling, a reply cut at the token limit or refused, or
+   * a stop is returned rather than thrown, and a cut or refused reply still
+   * carries `finishReason: "stop"`: a caller that acts on the run's work
+   * checks `agentResultUnfinished` (`execution/capture-types.ts`), not the
+   * finish reason alone.
+   */
+  turnOutcome?: TurnOutcome
   /** Which execution channel actually ran. */
   channel: ExecuteAgentChannel
   /** Whether the tool-enabled loop was used (true only on the sidecar channel). */
@@ -557,6 +567,7 @@ async function runToolEnabledStandalone(
   usage?: ExecuteAgentUsage
   servedBy?: ExecuteAgentResult["servedBy"]
   finishReason?: string
+  turnOutcome?: TurnOutcome
 }> {
   const [
     { resolveCharacterById },
@@ -879,6 +890,7 @@ async function runToolEnabledStandalone(
       ...(result.resultSubtype
         ? { finishReason: result.resultSubtype === "success" ? "stop" : result.resultSubtype }
         : {}),
+      ...(result.turnOutcome ? { turnOutcome: result.turnOutcome } : {}),
     }
   } finally {
     if (config.dispatchContext) clearDispatchContext(session.id)
@@ -918,10 +930,14 @@ export async function runAgentRail(
   prompt: string,
   config: ExecuteAgentConfig
 ): Promise<ExecuteAgentResult> {
-  const { text, usage, servedBy, finishReason } = await runToolEnabledStandalone(prompt, config)
+  const { text, usage, servedBy, finishReason, turnOutcome } = await runToolEnabledStandalone(
+    prompt,
+    config
+  )
   return {
     text,
     finishReason: finishReason ?? "stop",
+    ...(turnOutcome ? { turnOutcome } : {}),
     channel: "sidecar",
     toolsAvailable: true,
     ...(usage ? { usage } : {}),

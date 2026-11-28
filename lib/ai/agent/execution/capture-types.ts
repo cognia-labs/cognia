@@ -150,6 +150,25 @@ export function capturedTurnUnfinished(
   return outcome && outcome.kind !== "completed" ? outcome.reason : null
 }
 
+/**
+ * Why an `executeAgent` call that returned did not finish its work, or
+ * `null` when it did: the same question as {@link capturedTurnUnfinished},
+ * for an `ExecuteAgentResult`. A run that hit its turn or budget ceiling,
+ * degraded, or ended on a cut or refused reply returns normally with
+ * whatever it got done; a caller that publishes that work (commits, pushes,
+ * opens a pull request) must refuse unless this is `null`.
+ */
+export function agentResultUnfinished(result: {
+  finishReason?: string
+  turnOutcome?: TurnOutcome
+}): string | null {
+  if (result.turnOutcome && result.turnOutcome.kind !== "completed") {
+    return result.turnOutcome.reason
+  }
+  if (result.finishReason !== "stop") return result.finishReason ?? "no finish reason"
+  return null
+}
+
 /** See {@link RunAndCaptureError.partial}. */
 export interface RunAndCapturePartial {
   text: string

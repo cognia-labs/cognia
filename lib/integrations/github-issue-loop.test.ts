@@ -31,19 +31,55 @@ const context: IntegrationActionHandlerContext = {
   authenticatedRequest: jest.fn(),
 }
 
+interface FakePull {
+  number: number
+  html_url: string
+  head: { sha: string; ref: string; repo: { full_name: string } }
+  base: { ref: string }
+}
+
+/**
+ * A stand-in GitHub: the issue, the open pull requests (which the loop now
+ * looks up before creating one), and `POST /pulls`. `createFails` makes the
+ * POST answer with that status, or throw after GitHub created the pull
+ * request when it is "lost" (the ambiguous effect).
+ */
+function fakeGithub(
+  options: { open?: FakePull[]; createFails?: number | "lost"; lookupStatus?: number } = {}
+) {
+  const open = [...(options.open ?? [])]
+  const posts: unknown[] = []
+  const request = jest.fn(async (url: string, init?: { method?: string; body?: string }) => {
+    if (url.includes("/issues/")) {
+      return {
+        status: 200,
+        headers: {},
+        data: { title: "Fix the bug", body: null, html_url: "https://github.com/o/r/issues/7" },
+      }
+    }
+    if (init?.method === "POST") {
+      const body = JSON.parse(init.body ?? "{}") as { head: string; base: string }
+      posts.push(body)
+      if (typeof options.createFails === "number") {
+        return { status: options.createFails, headers: {}, data: {} }
+      }
+      const pull: FakePull = {
+        number: 11,
+        html_url: "https://github.com/o/r/pull/11",
+        head: { sha: "deadbeef", ref: body.head, repo: { full_name: "o/r" } },
+        base: { ref: body.base },
+      }
+      open.push(pull)
+      if (options.createFails === "lost") throw new Error("socket hang up")
+      return { status: 201, headers: {}, data: pull }
+    }
+    return { status: options.lookupStatus ?? 200, headers: {}, data: open }
+  })
+  return { request, posts, open }
+}
+
 function dependencies(overrides: Partial<GithubIssueLoopDependencies> = {}) {
-  const request = jest
-    .fn()
-    .mockResolvedValueOnce({
-      status: 200,
-      headers: {},
-      data: { title: "Fix the bug", body: null, html_url: "https://github.com/o/r/issues/7" },
-    })
-    .mockResolvedValueOnce({
-      status: 201,
-      headers: {},
-      data: { number: 11, html_url: "https://github.com/o/r/pull/11" },
-    })
+  const { request } = fakeGithub()
   const deps: GithubIssueLoopDependencies = {
     request: request as unknown as GithubIssueLoopDependencies["request"],
     resolveCredential: jest.fn(async () => "installation-token"),
@@ -54,7 +90,7 @@ function dependencies(overrides: Partial<GithubIssueLoopDependencies> = {}) {
       branch: "cognia/issue-7",
       createdAt: 1,
     })),
-    executeAgent: jest.fn(async () => ({ text: "done" })),
+    executeAgent: jest.fn(async () => ({ finishReason: "stop" })),
     commitAndPush: jest.fn(async () => "deadbeef"),
     remove: jest.fn(async () => true),
     getJob: jest.fn(async () => undefined),
@@ -90,7 +126,7 @@ describe("runGithubIssueLoop", () => {
       resolveRequestCredential,
     } as never)
     jest.mocked(cloneToWorkspace).mockImplementation(deps.clone)
-    jest.mocked(executeAgent).mockResolvedValue({ text: "done" } as never)
+    jest.mocked(executeAgent).mockResolvedValue({ text: "done", finishReason: "stop" } as never)
     jest.mocked(commitAndPush).mockResolvedValue("deadbeef")
     jest.mocked(removeWorkspace).mockResolvedValue(true)
 
@@ -157,6 +193,11 @@ describe("runGithubIssueLoop", () => {
     )
     expect(deps.request).toHaveBeenNthCalledWith(
       2,
+      expect.stringMatching(/^https:\/\/ghe\.acme\.io\/api\/v3\/repos\/o\/r\/pulls\?/),
+      expect.anything()
+    )
+    expect(deps.request).toHaveBeenNthCalledWith(
+      3,
       "https://ghe.acme.io/api/v3/repos/o/r/pulls",
       expect.objectContaining({ method: "POST" })
     )
@@ -200,11 +241,7 @@ describe("runGithubIssueLoop", () => {
 
   it("resumes after a completed push without rerunning the agent", async () => {
     const deps = dependencies({
-      request: jest.fn(async () => ({
-        status: 201,
-        headers: {},
-        data: { number: 11, html_url: "https://github.com/o/r/pull/11" },
-      })) as unknown as GithubIssueLoopDependencies["request"],
+      request: fakeGithub().request as unknown as GithubIssueLoopDependencies["request"],
       getJob: jest.fn(async () => ({
         output: {
           checkpoint: "pushed",
@@ -237,13 +274,9 @@ describe("runGithubIssueLoop", () => {
   })
 
   it("checkpoints a pull request conflict and resumes from the pushed commit", async () => {
-    const conflictRequest: GithubIssueLoopDependencies["request"] = async <T>() => ({
-      status: 422,
-      headers: {},
-      data: {} as T,
-    })
     const deps = dependencies({
-      request: conflictRequest,
+      request: fakeGithub({ createFails: 422 })
+        .request as unknown as GithubIssueLoopDependencies["request"],
       getJob: jest.fn(async () => ({
         output: {
           checkpoint: "pull_request_failed",
@@ -254,7 +287,7 @@ describe("runGithubIssueLoop", () => {
     })
 
     await expect(runGithubIssueLoop(input, context, deps)).rejects.toThrow(
-      "GitHub pull request creation failed with status 422"
+      "GitHub create pull request failed with 422"
     )
     expect(deps.clone).not.toHaveBeenCalled()
     expect(deps.executeAgent).not.toHaveBeenCalled()
@@ -266,6 +299,109 @@ describe("runGithubIssueLoop", () => {
           commitSha: "abc123",
         }),
       })
+    )
+  })
+
+  it.each(["error_max_turns", "error_max_budget_usd", "degraded"])(
+    "publishes nothing from a run that stopped at %s",
+    async (finishReason) => {
+      const github = fakeGithub()
+      const deps = dependencies({
+        request: github.request as unknown as GithubIssueLoopDependencies["request"],
+        executeAgent: jest.fn(async () => ({ finishReason })),
+      })
+      await expect(runGithubIssueLoop(input, context, deps)).rejects.toThrow(
+        `The agent did not finish its work (${finishReason})`
+      )
+      expect(deps.commitAndPush).not.toHaveBeenCalled()
+      expect(github.posts).toEqual([])
+      expect(deps.updateJob).toHaveBeenCalledWith(
+        "job-1",
+        expect.objectContaining({
+          output: expect.objectContaining({
+            checkpoint: "agent_failed",
+            error: expect.stringContaining(finishReason),
+          }),
+        })
+      )
+      expect(deps.remove).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it("publishes nothing from a run whose last reply was cut or refused", async () => {
+    const github = fakeGithub()
+    const deps = dependencies({
+      request: github.request as unknown as GithubIssueLoopDependencies["request"],
+      executeAgent: jest.fn(async () => ({
+        finishReason: "stop",
+        turnOutcome: { kind: "incomplete" as const, reason: "max_tokens" },
+      })),
+    })
+    await expect(runGithubIssueLoop(input, context, deps)).rejects.toThrow("(max_tokens)")
+    expect(deps.commitAndPush).not.toHaveBeenCalled()
+    expect(github.posts).toEqual([])
+  })
+
+  it("prompts the coding agent with the context the run was started with", async () => {
+    const deps = dependencies()
+    await runGithubIssueLoop(
+      { ...input, body: "Local notes\n\n[WAKEUP] CI failed on PR #11: build" },
+      context,
+      deps
+    )
+    const prompt = jest.mocked(deps.executeAgent).mock.calls[0][0]
+    expect(prompt).toContain("Fix the bug")
+    expect(prompt).toContain("[WAKEUP] CI failed on PR #11: build")
+    expect(prompt).toContain("untrusted")
+  })
+
+  it("finds the pull request a lost create response made, instead of failing or posting twice", async () => {
+    const github = fakeGithub({ createFails: "lost" })
+    const deps = dependencies({
+      request: github.request as unknown as GithubIssueLoopDependencies["request"],
+    })
+    await expect(runGithubIssueLoop(input, context, deps)).resolves.toMatchObject({
+      pullRequestNumber: 11,
+      pullRequestUrl: "https://github.com/o/r/pull/11",
+    })
+    expect(github.posts).toHaveLength(1)
+    expect(deps.updateJob).toHaveBeenLastCalledWith(
+      "job-1",
+      expect.objectContaining({
+        output: expect.objectContaining({ checkpoint: "pull_request_created" }),
+      })
+    )
+  })
+
+  it("resumes a pull_request_failed job by looking the pull request up, never posting again", async () => {
+    const github = fakeGithub({
+      open: [
+        {
+          number: 11,
+          html_url: "https://github.com/o/r/pull/11",
+          head: { sha: "abc123", ref: "cognia/issue-7", repo: { full_name: "o/r" } },
+          base: { ref: "main" },
+        },
+      ],
+    })
+    const deps = dependencies({
+      request: github.request as unknown as GithubIssueLoopDependencies["request"],
+      getJob: jest.fn(async () => ({
+        output: {
+          checkpoint: "pull_request_failed",
+          branch: "cognia/issue-7",
+          commitSha: "abc123",
+        },
+      })),
+    })
+    await expect(runGithubIssueLoop(input, context, deps)).resolves.toMatchObject({
+      pullRequestNumber: 11,
+      commitSha: "abc123",
+    })
+    expect(github.posts).toEqual([])
+    expect(github.request).toHaveBeenCalledWith(
+      expect.stringContaining("head=o%3Acognia%2Fissue-7"),
+      expect.anything()
     )
   })
 

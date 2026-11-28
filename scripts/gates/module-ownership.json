@@ -490,7 +490,8 @@
         "lib/github/pr-observe/discover.ts",
         "lib/github/pr-observe/fetch.ts",
         "lib/github/pr-observe/predicates.ts",
-        "lib/github/pr-observe/types.ts"
+        "lib/github/pr-observe/types.ts",
+        "lib/github/pull-request-create.ts"
       ]
     },
     "glance": {
