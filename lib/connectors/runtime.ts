@@ -2466,15 +2466,45 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             recoveryParent.sourceId === storedMsg.id
               ? recoveryParent
               : undefined
+          // Direct single-agent background delegation (`F5`): mint the durable
+          // `delegation` root BEFORE creating the `agent-turn` child so the
+          // child inherits the delegation's fixed acting identity cleanly.
+          let delegationRunId: string | undefined
+          let delegationParent: import("@/types/execution/run").ExecutionRun | undefined
+          if (
+            !member &&
+            !requireAcceptance &&
+            effectiveConfig.engagement.effective === "background"
+          ) {
+            const { acceptDelegation } = await import("@/lib/execution/delegation")
+            const accepted = await acceptDelegation({
+              delegationId: `direct:${routeContext.inboundJobId}`,
+              title: initialRunTitle,
+              projectId: session.projectId,
+              sessionId: session.id,
+              initiator: {
+                platformIdentityId: event.sender.id,
+                remoteUserId: event.sender.remoteUserId,
+                displayName: event.sender.displayName,
+                ...(readResolvedPrincipal(event.channelData) ?? {}),
+              },
+              session,
+              ...connectorTurnLane(adapterRow, event),
+            })
+            delegationRunId = accepted.runId
+            delegationParent = await getDb().executionRuns.get(delegationRunId)
+          }
+          const runParent = verifiedRecoveryParent ?? delegationParent
+          const parentRunId = delegationRunId ?? verifiedRecoveryParent?.id
           await createExecutionRun({
             id: executionRunId,
-            ...recordedRunMetadata(recoveryParent ? "child" : "requester", {
+            ...recordedRunMetadata(recoveryParent || delegationParent ? "child" : "requester", {
               runId: executionRunId,
-              parent: verifiedRecoveryParent,
+              parent: runParent,
               requesters: [connectorRequester(event)],
               ...connectorTurnLane(adapterRow, event),
             }),
-            ...(verifiedRecoveryParent ? { parentRunId: verifiedRecoveryParent.id } : {}),
+            ...(parentRunId ? { parentRunId } : {}),
             kind: "agent-turn",
             sourceId: storedMsg.id,
             sessionId: session.id,
@@ -2698,14 +2728,22 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             projectId: session.projectId,
             updatedAt: Date.now(),
           })
+          if (delegationRunId) {
+            await getDb().executionRuns.update(delegationRunId, {
+              title: presentationTitle,
+              projectId: session.projectId,
+              updatedAt: Date.now(),
+            })
+          }
+          const presentedRunId = delegationRunId ?? executionRunId
           if (liveActivityEnabled) {
             const teamId =
               typeof event.conversationRef.teamId === "string"
                 ? event.conversationRef.teamId
                 : undefined
             await putExecutionRunBinding({
-              id: `execution-binding:${executionRunId}:${event.adapterId}:${event.conversationKey}`,
-              runId: executionRunId,
+              id: `execution-binding:${presentedRunId}:${event.adapterId}:${event.conversationKey}`,
+              runId: presentedRunId,
               projectId: session.projectId,
               adapterId: event.adapterId,
               conversationKey: event.conversationKey,
@@ -2744,6 +2782,10 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             locale: runLocale,
             ...(vendorReply?.titleFromMessage ? { title: presentationTitle, safeTitle: true } : {}),
           })
+          if (delegationRunId) {
+            const { syncDelegationChildren } = await import("@/lib/execution/delegation-bridge")
+            await syncDelegationChildren(delegationRunId).catch(() => undefined)
+          }
           // Abort propagation: thread the per-adapter teardown signal (aborted
           // by the install teardown and by a lifecycle requeue/stop) into the
           // capture, so tearing the runtime down halts an in-flight turn instead
@@ -3128,6 +3170,48 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                 )
               return { kind: "halted" }
             }
+            const pausedByOperator =
+              runController.signal.aborted && runController.signal.reason === "execution_run_paused"
+            if (pausedByOperator) {
+              await runEventJournal
+                .append(
+                  executionRunId,
+                  semanticRunEvent(
+                    "run.paused",
+                    { reason: "paused_by_operator", recoveryAnchor },
+                    {
+                      sourceEventId: `operator-pause:${executionRunId}:${recoveryAnchor.attemptId}`,
+                    }
+                  )
+                )
+                .catch(() => undefined)
+              await markConnectorInboundJobRecoveryRequired(
+                routeContext.inboundJobId,
+                "paused_by_operator"
+              ).catch(() => undefined)
+              if (delegationRunId) {
+                await runEventJournal
+                  .append(
+                    delegationRunId,
+                    semanticRunEvent(
+                      "run.paused",
+                      { reason: "paused_by_operator" },
+                      {
+                        sourceEventId: `delegation-operator-pause:${executionRunId}:${recoveryAnchor.attemptId}`,
+                      }
+                    )
+                  )
+                  .catch(() => undefined)
+                const { syncDelegationChildren } = await import("@/lib/execution/delegation-bridge")
+                await syncDelegationChildren(delegationRunId).catch(() => undefined)
+              }
+              if (sendOptions.spanId) {
+                endSpan(sendOptions.spanId)
+              }
+              unregisterRunController()
+              unregisterLiveSteer?.()
+              return { kind: "halted" }
+            }
             // The PII gate (`safeSendPrompt`) throws `PiiGateBlocked` and has
             // ALREADY written the precise `adapter.error / pii_blocked` audit
             // row before throwing. Detect it by name (no heavy import) and skip
@@ -3159,6 +3243,12 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               )
             } catch {
               /* best-effort — the original error is what matters */
+            }
+            if (delegationRunId) {
+              const { syncDelegationChildren, maybeSettleDelegation } =
+                await import("@/lib/execution/delegation-bridge")
+              await syncDelegationChildren(delegationRunId).catch(() => undefined)
+              await maybeSettleDelegation(delegationRunId).catch(() => undefined)
             }
             // A capture failure may have stopped mid-run, after tool calls had
             // side effects, so the inbound job must stay eligible for the
@@ -3290,8 +3380,14 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           } catch {
             /* best-effort — the final reply still flows through below */
           }
+          if (delegationRunId) {
+            const { syncDelegationChildren, maybeSettleDelegation } =
+              await import("@/lib/execution/delegation-bridge")
+            await syncDelegationChildren(delegationRunId).catch(() => undefined)
+            await maybeSettleDelegation(delegationRunId).catch(() => undefined)
+          }
           if (terminalProjectionRecorded) {
-            const frozen = await waitForExecutionRunPresentationFreeze(executionRunId)
+            const frozen = await waitForExecutionRunPresentationFreeze(presentedRunId)
             if (!frozen) {
               await appendAudit({
                 adapterId: outboundTarget.adapterId,

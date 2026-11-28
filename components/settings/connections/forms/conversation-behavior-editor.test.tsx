@@ -109,14 +109,17 @@ describe("ConversationBehaviorEditor", () => {
       )
     })
 
-    it("disables delegate until background work has somewhere to run", async () => {
+    it("enables delegate on direct single-agent targets (F5)", async () => {
+      const onChange = jest.fn()
       const user = userEvent.setup()
-      render(<ConversationBehaviorEditor scope="adapter" value={{}} onChange={jest.fn()} />)
+      render(<ConversationBehaviorEditor scope="adapter" value={{}} onChange={onChange} />)
 
       await user.click(screen.getByTestId("behavior-mode"))
-      expect(screen.getByRole("option", { name: /preset_delegate/ })).toHaveAttribute(
-        "aria-disabled",
-        "true"
+      const option = screen.getByRole("option", { name: "preset_delegate" })
+      expect(option).not.toHaveAttribute("aria-disabled", "true")
+      await user.click(option)
+      expect(onChange).toHaveBeenCalledWith(
+        expect.objectContaining({ autonomy: "act", engagement: "background", mode: "auto" })
       )
     })
 

@@ -531,8 +531,7 @@
     "source_system-default": "系统默认值",
     "source_target-managed": "由执行目标管理",
     "title": "会话行为",
-    "unavailable_assistant_inline_only": "绑定团队或工作流时固定走后台「委派」；如需在会话内直接回答，请先解绑。",
-    "unavailable_delegate_needs_target": "需要先绑定团队或工作流。"
+    "unavailable_assistant_inline_only": "绑定团队或工作流时固定走后台「委派」；如需在会话内直接回答，请先解绑。"
   },
   "cannedResponses": {
     "addButton": "添加快捷回复",

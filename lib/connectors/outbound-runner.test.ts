@@ -374,7 +374,7 @@ describe("outbound-runner — authorization mode transitions", () => {
     plannedAt: 1,
     authorization,
   })
-  const realPlanner = (settings = enforceSettings) =>
+  const realPlanner = (settings: OutboundRunnerOptions["settings"] = enforceSettings) =>
     jest.fn((value: DeliveryPlanInput) =>
       planDelivery(value, {
         settings,

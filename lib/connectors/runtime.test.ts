@@ -6747,3 +6747,121 @@ describe("installRuntime — mid-run mode tightening enforcement (F1)", () => {
     ])
   })
 })
+
+describe("installRuntime — Direct single-agent background Delegate (F5)", () => {
+  it("mints a durable delegation run, adopts the agent-turn child, and settles on completion", async () => {
+    const event = makeEvent({ messageId: "m_f5_done" })
+    await seedAdapter(event.adapterId)
+    await upsertByConversationKey({
+      conversationKey: event.conversationKey,
+      sessionId: "sess_f5_done",
+      autonomy: "act",
+      engagement: "background",
+      mode: "auto",
+    })
+
+    installRuntime(getBus(), {
+      runAndCapture: async () => ({
+        text: "Completed background brief",
+        messageId: "asst_f5_done",
+      }),
+    })
+
+    await callHandler(event, "ai-run")
+    const runs = await getDb().executionRuns.toArray()
+    const delegation = runs.find((run) => run.kind === "delegation")
+    const child = runs.find((run) => run.kind === "agent-turn")
+    expect(delegation).toBeDefined()
+    expect(child?.parentRunId).toBe(delegation?.id)
+    expect(delegation?.status).toBe("completed")
+
+    const bindings = await getDb()
+      .executionRunBindings.where("conversationKey")
+      .equals(event.conversationKey)
+      .toArray()
+    expect(bindings.some((binding) => binding.runId === delegation?.id)).toBe(true)
+  })
+
+  it("pauses cleanly on operator pause control without cancelling and lets resume continue the inbound job", async () => {
+    const { installExecutionRunControlHandlers } = await import("@/lib/execution/control-handlers")
+    const { executeRunControlCommand } = await import("@/lib/execution/run-control")
+    const { enqueueConnectorInboundJob, claimConnectorInboundJob } =
+      await import("@/lib/db/connector-inbound-jobs")
+
+    const installedControls = installExecutionRunControlHandlers()
+    const event = makeEvent({ messageId: "m_f5_pause" })
+    await seedAdapter(event.adapterId)
+    await upsertByConversationKey({
+      conversationKey: event.conversationKey,
+      sessionId: "sess_f5_pause",
+      autonomy: "act",
+      engagement: "background",
+      mode: "auto",
+    })
+
+    const job = await enqueueConnectorInboundJob(event, "queue")
+    await claimConnectorInboundJob(job.id, { leaseOwner: "test-host", leaseMs: 60_000 })
+
+    let observedPauseReason: unknown
+    installRuntime(getBus(), {
+      runAndCapture: async (_sessionId, _prompt, _opts, cap) => {
+        const runs = await getDb().executionRuns.toArray()
+        const delegation = runs.find((run) => run.kind === "delegation")
+        expect(delegation).toBeDefined()
+
+        const pauseRes = await executeRunControlCommand({
+          runId: delegation!.id,
+          action: "pause",
+          idempotencyKey: "f5-pause-1",
+          expectedRevision: delegation!.currentRevision,
+          actor: { remoteUserId: event.sender.remoteUserId },
+        })
+        expect(pauseRes.accepted).toBe(true)
+        observedPauseReason = cap?.signal?.reason
+        throw new Error("aborted by pause")
+      },
+    })
+
+    const override = await getDb()
+      .conversationOverrides.where("conversationKey")
+      .equals(event.conversationKey)
+      .first()
+    const adapterRow = await getDb().adapterInstances.get(event.adapterId)
+    const { bindConnectorInboundJobExecutionRun } = await import("@/lib/db/connector-inbound-jobs")
+    await getBus().routeHandler!(event, "ai-run", RESOLVED, override ?? null, adapterRow!, {
+      inboundJobId: job.id,
+      bindExecutionRun: async (runId) => {
+        await bindConnectorInboundJobExecutionRun(job.id, runId)
+      },
+    })
+
+    expect(observedPauseReason).toBe("execution_run_paused")
+
+    const runsAfterPause = await getDb().executionRuns.toArray()
+    const delegation = runsAfterPause.find((run) => run.kind === "delegation")
+    const child = runsAfterPause.find((run) => run.kind === "agent-turn")
+    expect(delegation?.status).toBe("paused")
+    expect(child?.status).toBe("paused")
+
+    const jobAfterPause = await getDb().connectorInboundJobs.get(job.id)
+    expect(jobAfterPause?.status).toBe("recovery_required")
+    expect(jobAfterPause?.recoveryReason).toBe("paused_by_operator")
+
+    const resumeRes = await executeRunControlCommand({
+      runId: delegation!.id,
+      action: "resume",
+      idempotencyKey: "f5-resume-1",
+      expectedRevision: delegation!.currentRevision,
+      actor: { remoteUserId: event.sender.remoteUserId },
+    })
+    expect(resumeRes.accepted).toBe(true)
+
+    const delegationAfterResume = await getDb().executionRuns.get(delegation!.id)
+    expect(delegationAfterResume?.status).toBe("running")
+
+    const jobAfterResume = await getDb().connectorInboundJobs.get(job.id)
+    expect(jobAfterResume?.status).toBe("steering")
+    expect(jobAfterResume?.event.channelData?.recoveryIntent).toBe("continue_safely")
+    installedControls.dispose()
+  })
+})

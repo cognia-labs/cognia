@@ -1,6 +1,19 @@
 {
   "activeDelegations": {
+    "actionFailed": "无法执行运行控制，请前往运行台查看详情。",
     "count": "{count, plural, other {# 个运行中}}",
+    "manageAria": "管理后台运行任务",
+    "pause": "暂停",
+    "resume": "恢复",
+    "status": {
+      "paused": "已暂停",
+      "queued": "排队中",
+      "recovery_required": "待恢复",
+      "running": "运行中",
+      "waiting": "等待确认"
+    },
+    "stepsProgress": "已完成 {completed} / {total} 步",
+    "stop": "停止",
     "tooltip": "{count, plural, other {本会话发起的 # 个任务还在跑。打开运行台可以干预或停止。}}"
   },
   "activity": {
@@ -666,7 +679,6 @@
       "silent": "只记录会话，由人来回答；已绑定的 Workflow/Bot 订阅仍独立运行（可在「更多 → 自动化」或 /automation 暂停）。"
     },
     "unavailable": {
-      "delegate_needs_target": "需要先绑定团队或工作流。",
       "assistant_inline_only": "绑定团队或工作流时固定走后台「委派」；如需在会话内直接回答，请先解绑。"
     },
     "customHelp": "当前轴组合不对应任何命名模式。打开会话设置可以逐项调整。"

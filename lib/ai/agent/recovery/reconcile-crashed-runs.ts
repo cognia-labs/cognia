@@ -245,15 +245,23 @@ export async function resumeCrashedAgentRun(
 
   const envelopes = await readCanonicalEnvelopes(runId).catch(() => undefined)
   if (!envelopes) return { resumed: false, reason: "canonical-log-corrupt" }
+  const pausedByOperator = events.some(
+    (event) => event.type === "run.paused" && event.payload.reason === "paused_by_operator"
+  )
   const candidate = candidateFromEnvelopes(envelopes)
-  const recovery = await recoverRun(runId, candidate ? [candidate] : [])
-  if (recovery.status !== "recovered") {
-    return {
-      resumed: false,
-      reason: recovery.status === "recovery_required" ? recovery.reason : "lease-held",
+  const operatorCleanPause = pausedByOperator && envelopes.length === 0 && !candidate
+  let candidateId: string | undefined
+  if (!operatorCleanPause) {
+    const recovery = await recoverRun(runId, candidate ? [candidate] : [])
+    if (recovery.status !== "recovered") {
+      return {
+        resumed: false,
+        reason: recovery.status === "recovery_required" ? recovery.reason : "lease-held",
+      }
     }
+    if (!candidate) return { resumed: false, reason: "no-candidates" }
+    candidateId = recovery.candidateId
   }
-  if (!candidate) return { resumed: false, reason: "no-candidates" }
 
   try {
     // The job store is the connectors', reached through the `inbound-jobs`
@@ -269,16 +277,18 @@ export async function resumeCrashedAgentRun(
     if (!job || job.id !== anchor.inboundJobId || job.status !== "recovery_required") {
       return { resumed: false, reason: "inbound-job-not-recoverable" }
     }
-    if (!anchor.sdkSessionId) return { resumed: false, reason: "sdk-session-drift" }
-    // A room member's native session is its step's alone and lives only in
-    // the anchor; the conversation's own session id says nothing about it.
-    if (!anchor.memberSessionId) {
-      const readSdkSessionId =
-        deps.readSdkSessionId ??
-        (async (sessionId: string) => (await getDb().sessions.get(sessionId))?.sdkSessionId)
-      const sdkSessionId = await readSdkSessionId(anchor.sessionId)
-      if (sdkSessionId !== anchor.sdkSessionId) {
-        return { resumed: false, reason: "sdk-session-drift" }
+    if (!operatorCleanPause) {
+      if (!anchor.sdkSessionId) return { resumed: false, reason: "sdk-session-drift" }
+      // A room member's native session is its step's alone and lives only in
+      // the anchor; the conversation's own session id says nothing about it.
+      if (!anchor.memberSessionId) {
+        const readSdkSessionId =
+          deps.readSdkSessionId ??
+          (async (sessionId: string) => (await getDb().sessions.get(sessionId))?.sdkSessionId)
+        const sdkSessionId = await readSdkSessionId(anchor.sessionId)
+        if (sdkSessionId !== anchor.sdkSessionId) {
+          return { resumed: false, reason: "sdk-session-drift" }
+        }
       }
     }
 
@@ -289,7 +299,7 @@ export async function resumeCrashedAgentRun(
       anchor.restoredPermissions ?? [],
       restorePermissionState(permissionEvents(envelopes))
     )
-    const attemptOutput = candidate.turns.map((turn) => turn.text).join("")
+    const attemptOutput = candidate ? candidate.turns.map((turn) => turn.text).join("") : ""
     const earlierOutput = anchor.partialOutput ?? ""
     const partialOutput =
       earlierOutput && !attemptOutput.startsWith(earlierOutput)
@@ -310,7 +320,7 @@ export async function resumeCrashedAgentRun(
       semanticRunEvent(
         "run.resumed",
         {
-          candidateId: recovery.candidateId,
+          ...(candidateId ? { candidateId } : { reason: "resumed_after_operator_pause" }),
           attemptId: nextAnchor.attemptId,
           restoredPermissionCount: restored.length,
         },
@@ -319,7 +329,7 @@ export async function resumeCrashedAgentRun(
     )
     return { resumed: true, inboundJobId: job.id }
   } finally {
-    await releaseRunLease(runId)
+    if (!operatorCleanPause) await releaseRunLease(runId)
   }
 }
 

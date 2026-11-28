@@ -18,14 +18,15 @@
  * and `silent` means "this belongs to a person". `assistant` and `draft` leave
  * engagement derived, so binding a team later keeps working.
  *
- * ## Why `delegate` can be unavailable
+ * ## Why a preset can be unavailable
  *
- * `engagement: "background"` currently only has a carrier when there is a team
- * or workflow to carry it: a single-agent background run mints no
- * `ExecutionRun`, so the conversation would sit on a value nothing acts on.
- * Rather than ship an option that silently does nothing, `delegate` reports
- * itself unavailable until a target is bound — which is what the settings UI
- * renders as a disabled row with a reason.
+ * `delegate` works on every execution target: on `direct` conversations a
+ * single-agent background turn is carried by a durable `delegation` +
+ * `agent-turn` `ExecutionRun` with progress tracking and pause/resume/stop
+ * controls; on `team` and `workflow` targets it runs in the background through
+ * those runtimes. Conversely, `assistant` (inline replies) is unavailable when
+ * a team or workflow is bound because bound targets always execute in the
+ * background.
  */
 
 import type { AutonomyLevel, EngagementMode } from "@cognia/agent-config-types/agent-composition"
@@ -75,19 +76,16 @@ export function imModePresetFor(input: {
 }
 
 /** Why a preset cannot be chosen here, or `null` when it can. */
-export type ImModeUnavailableReason = "delegate_needs_target" | "assistant_inline_only"
+export type ImModeUnavailableReason = "assistant_inline_only"
 
 export function imModePresetUnavailableReason(
   preset: ImModePresetId,
   targetKind: ImTargetKind
 ): ImModeUnavailableReason | null {
-  // See the module docblock: background has no carrier without a team or
-  // workflow, so offering it would be offering a value nothing acts on.
-  if (preset === "delegate" && targetKind === "direct") return "delegate_needs_target"
-  // Conversely, a bound team or workflow derives `engagement: "background"`,
-  // so writing `assistant` (`autonomy: "act", engagement: undefined`) resolves
-  // straight back to `delegate`. Refuse with the reason rather than pretending
-  // to switch while leaving the conversation in background delegation.
+  // A bound team or workflow derives `engagement: "background"`, so writing
+  // `assistant` (`autonomy: "act", engagement: undefined`) resolves straight
+  // back to `delegate`. Refuse with the reason rather than pretending to
+  // switch while leaving the conversation in background delegation.
   if (preset === "assistant" && targetKind !== "direct") return "assistant_inline_only"
   return null
 }

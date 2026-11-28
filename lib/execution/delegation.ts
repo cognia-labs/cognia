@@ -27,6 +27,10 @@
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
+import type {
+  CredentialLaneV1,
+  PrincipalRefV1,
+} from "@cognia/plugin-contract/types/execution/acting-identity"
 
 import {
   adoptExecutionRun,
@@ -83,6 +87,9 @@ export interface AcceptDelegationInput {
    * readable row is refused.
    */
   parentRunId?: string
+  /** Optional acting lane / principal inherited by child attempts (ADR-0243). */
+  lane?: Extract<CredentialLaneV1, "delegated" | "service">
+  actingPrincipal?: PrincipalRefV1
   now?: number
 }
 
@@ -148,6 +155,8 @@ export async function acceptDelegation(
                   : "external-event",
             {
               runId,
+              ...(input.lane ? { lane: input.lane } : {}),
+              ...(input.actingPrincipal ? { actingPrincipal: input.actingPrincipal } : {}),
               ...(input.session?.platformBinding && input.initiator?.remoteUserId
                 ? {
                     requesters: [

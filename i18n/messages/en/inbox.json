@@ -1,6 +1,19 @@
 {
   "activeDelegations": {
+    "actionFailed": "Could not apply run control. Open the cockpit to inspect.",
     "count": "{count, plural, one {# run} other {# runs}}",
+    "manageAria": "Manage active background runs",
+    "pause": "Pause",
+    "resume": "Resume",
+    "status": {
+      "paused": "Paused",
+      "queued": "Queued",
+      "recovery_required": "Needs recovery",
+      "running": "Running",
+      "waiting": "Waiting"
+    },
+    "stepsProgress": "{completed} / {total} steps completed",
+    "stop": "Stop",
     "tooltip": "{count, plural, one {# run started from this conversation is still going. Open the cockpit to steer or stop it.} other {# runs started from this conversation are still going. Open the cockpit to steer or stop them.}}"
   },
   "activity": {
@@ -666,7 +679,6 @@
       "silent": "Records the conversation; a person answers it. Bound Workflow/Bot subscriptions run separately (More → Automations or /automation)."
     },
     "unavailable": {
-      "delegate_needs_target": "Needs a team or workflow bound first.",
       "assistant_inline_only": "Bound team or workflow runs in background as Delegate; unbind it first to answer inline."
     },
     "customHelp": "These axes match no named mode. Open conversation settings to edit them."

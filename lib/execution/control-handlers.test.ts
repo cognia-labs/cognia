@@ -269,6 +269,74 @@ describe("execution source control handlers", () => {
     installed.dispose()
   })
 
+  it("pauses, resumes, and stops a Direct delegation carrying an agent-turn child (F5)", async () => {
+    const resumeAgentRun = jest.fn(async () => ({ resumed: true, inboundJobId: "job-direct-1" }))
+    const installed = installExecutionRunControlHandlers({ resumeAgentRun })
+    const controller = new AbortController()
+    const unregister = registerAgentRunController("child-agent-1", controller)
+    await createExecutionRun({
+      id: "execution:delegation:direct:job-direct-1",
+      kind: "delegation",
+      sourceId: "direct:job-direct-1",
+      title: "Background direct task",
+      status: "running",
+      initiator: { remoteUserId: "u-1" },
+      currentRevision: 0,
+      startedAt: 1,
+      updatedAt: 1,
+    })
+    await createExecutionRun({
+      id: "child-agent-1",
+      parentRunId: "execution:delegation:direct:job-direct-1",
+      kind: "agent-turn",
+      sourceId: "msg-1",
+      title: "Background direct task",
+      status: "running",
+      initiator: { remoteUserId: "u-1" },
+      currentRevision: 0,
+      startedAt: 2,
+      updatedAt: 2,
+    })
+
+    const pauseRes = await executeRunControlCommand({
+      runId: "execution:delegation:direct:job-direct-1",
+      action: "pause",
+      idempotencyKey: "pause-direct-1",
+      expectedRevision: 0,
+      actor: { remoteUserId: "u-1" },
+    })
+    expect(pauseRes.accepted).toBe(true)
+    expect(controller.signal.aborted).toBe(true)
+    expect(controller.signal.reason).toBe("execution_run_paused")
+
+    const pausedDelegation = await getDb().executionRuns.get(
+      "execution:delegation:direct:job-direct-1"
+    )
+    expect(pausedDelegation?.status).toBe("paused")
+    expect(pausedDelegation?.latestSnapshot?.allowedActions).toEqual([
+      "resume",
+      "stop",
+      "open_details",
+    ])
+
+    const resumeRes = await executeRunControlCommand({
+      runId: "execution:delegation:direct:job-direct-1",
+      action: "resume",
+      idempotencyKey: "resume-direct-1",
+      expectedRevision: pausedDelegation!.currentRevision,
+      actor: { remoteUserId: "u-1" },
+    })
+    expect(resumeRes.accepted).toBe(true)
+    expect(resumeAgentRun).toHaveBeenCalledWith("child-agent-1")
+    const resumedDelegation = await getDb().executionRuns.get(
+      "execution:delegation:direct:job-direct-1"
+    )
+    expect(resumedDelegation?.status).toBe("running")
+
+    unregister()
+    installed.dispose()
+  })
+
   it("routes Goal and Plan lifecycle controls to their canonical runtimes", async () => {
     const installed = installExecutionRunControlHandlers()
     await createExecutionRun({

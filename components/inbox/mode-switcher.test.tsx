@@ -172,10 +172,7 @@ describe("ModeSwitcher", () => {
     })
   })
 
-  // Background work needs a team or workflow to carry it, so offering
-  // `delegate` on a direct-target conversation would offer a value nothing
-  // acts on. The menu says why rather than hiding the row.
-  it("refuses delegate without a bound target", async () => {
+  it("allows delegate on a direct-target single-agent conversation (F5)", async () => {
     render(
       <ModeSwitcher
         conversationKey="ck1"
@@ -186,11 +183,21 @@ describe("ModeSwitcher", () => {
     )
 
     const option = screen.getByTestId("mode-option-delegate")
-    expect(option).toBeDisabled()
-    expect(screen.getByText("Needs a team or workflow bound first.")).toBeInTheDocument()
+    expect(option).not.toBeDisabled()
 
     fireEvent.click(option)
-    await waitFor(() => expect(mockUpsert).not.toHaveBeenCalled())
+    await waitFor(() => {
+      expect(mockUpsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "upsert",
+          input: expect.objectContaining({
+            autonomy: "act",
+            engagement: "background",
+            mode: "auto",
+          }),
+        })
+      )
+    })
   })
 
   // `custom` is a read-out of axes no preset names, so it opens the advanced

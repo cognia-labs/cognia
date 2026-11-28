@@ -74,13 +74,12 @@ describe("imModePresetPatch", () => {
 })
 
 describe("imModePresetUnavailableReason", () => {
-  it("refuses delegate without an execution target to carry it", () => {
-    expect(imModePresetUnavailableReason("delegate", "direct")).toBe("delegate_needs_target")
-  })
-
-  it.each(["team", "workflow"] as const)("allows delegate onto a %s", (targetKind) => {
-    expect(imModePresetUnavailableReason("delegate", targetKind)).toBeNull()
-  })
+  it.each(["direct", "team", "workflow"] as const)(
+    "allows delegate on %s targets (F5)",
+    (targetKind) => {
+      expect(imModePresetUnavailableReason("delegate", targetKind)).toBeNull()
+    }
+  )
 
   it.each(["assistant", "draft", "silent"] as const)(
     "never blocks %s on a direct target",

@@ -575,9 +575,7 @@ describe("maybeHandleControlCommand", () => {
     expect(h.patches[0].patch.engagement).toBeUndefined()
   })
 
-  // Background work has no carrier without a team or workflow, so the command
-  // refuses with the reason rather than writing a value nothing acts on.
-  it("refuses /mode delegate on a direct-target conversation", async () => {
+  it("allows /mode delegate on a direct-target single-agent conversation (F5)", async () => {
     const h = harness({ active: session("s1") })
     await maybeHandleControlCommand(
       makeEvent({ plainText: "/mode delegate" }),
@@ -586,7 +584,10 @@ describe("maybeHandleControlCommand", () => {
       RESOLVED,
       h.deps
     )
-    expect(h.patches).toHaveLength(0)
+    expect(h.patches).toHaveLength(1)
+    expect(h.patches[0].patch).toEqual(
+      expect.objectContaining({ autonomy: "act", engagement: "background", mode: "auto" })
+    )
     expect(h.enqueued[0].text).toContain("delegate")
   })
 

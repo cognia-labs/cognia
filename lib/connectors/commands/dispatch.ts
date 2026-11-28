@@ -1001,9 +1001,9 @@ export async function maybeHandleControlCommand(
         ? (v as ImModePresetId)
         : LEGACY_MODE_ALIASES[v as ConnectorMode]
       if (preset) {
-        // `delegate` freezes `engagement: "background"`, which needs a team or
-        // workflow to carry it. Refuse with the reason rather than writing a
-        // value nothing acts on, matching the settings editor's disabled row.
+        // Bound teams/workflows always run in the background, so inline
+        // `assistant` is refused until unbound; `delegate` works on every
+        // target including `direct` single-agent conversations.
         const targetKind = resolveImEffectiveConfig({
           adapter: adapterRow,
           override: override ?? null,
@@ -1012,17 +1012,11 @@ export async function maybeHandleControlCommand(
           scope: event.channel.kind,
         }).target.effective.kind
         const unavailableReason = imModePresetUnavailableReason(preset, targetKind)
-        if (unavailableReason !== null) {
-          await replyFixed(
-            unavailableReason === "assistant_inline_only" && targetKind !== "direct"
-              ? R.denyAssistantWithTarget(targetKind)
-              : R.denyDelegateWithoutTarget(),
-            "denied",
-            {
-              reason: unavailableReason,
-              preset,
-            }
-          )
+        if (unavailableReason !== null && targetKind !== "direct") {
+          await replyFixed(R.denyAssistantWithTarget(targetKind), "denied", {
+            reason: unavailableReason,
+            preset,
+          })
           return true
         }
         // Explicit mode edit: drop the assignment marker so a later unassign

@@ -2,11 +2,16 @@
  * @jest-environment jsdom
  */
 import "fake-indexeddb/auto"
-import { render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import type { ExecutionRun } from "@/types/execution/run"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
-    `${key}:${vars?.count ?? ""}`,
+    vars?.count !== undefined
+      ? `${key}:${vars.count}`
+      : vars?.completed !== undefined
+        ? `${key}:${vars.completed}/${vars.total}`
+        : key,
 }))
 jest.mock("next/link", () => ({
   __esModule: true,
@@ -17,19 +22,37 @@ jest.mock("next/link", () => ({
   ),
 }))
 jest.mock("@/components/ui/tooltip")
+jest.mock("@/hooks/use-host-profile", () => ({
+  useHostProfile: () => "desktop",
+}))
+
+const mockDispatchRunControl = jest.fn(async (..._args: unknown[]) => ({ accepted: true }))
+jest.mock("@/lib/execution/run-control-dispatch", () => ({
+  dispatchRunControl: (...args: unknown[]) => mockDispatchRunControl(...args),
+}))
 
 const rows = jest.fn(async (): Promise<Array<{ status: string; runId?: string }>> => [])
+const bulkRuns = jest.fn(
+  async (..._args: unknown[]): Promise<Array<ExecutionRun | undefined>> => []
+)
 jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({
     executionRunBindings: {
       where: () => ({ equals: () => ({ toArray: () => rows() }) }),
+    },
+    executionRuns: {
+      bulkGet: (...args: unknown[]) => bulkRuns(...args),
     },
   }),
 }))
 
 import { ActiveDelegationsChip } from "./active-delegations-chip"
 
-beforeEach(() => rows.mockReset().mockResolvedValue([]))
+beforeEach(() => {
+  rows.mockReset().mockResolvedValue([])
+  bulkRuns.mockReset().mockResolvedValue([])
+  mockDispatchRunControl.mockReset().mockResolvedValue({ accepted: true })
+})
 
 // The common case by far. A chip that renders "0 runs" on every conversation
 // would be pure noise in a popover that already carries eight controls.
@@ -95,4 +118,115 @@ it("renders nothing when every binding has settled", async () => {
   const { container } = render(<ActiveDelegationsChip conversationKey="telegram:tg-1:9" />)
   await waitFor(() => expect(rows).toHaveBeenCalled())
   expect(container).toBeEmptyDOMElement()
+})
+
+it("expands inline background progress tracking with pause, resume, and stop controls (F5)", async () => {
+  rows.mockResolvedValue([
+    { status: "active", runId: "del_running" },
+    { status: "active", runId: "del_paused" },
+  ])
+  bulkRuns.mockResolvedValue([
+    {
+      id: "del_running",
+      kind: "delegation",
+      sourceId: "direct:job_1",
+      title: "Draft weekly brief",
+      status: "running",
+      currentRevision: 3,
+      startedAt: 1,
+      updatedAt: 2,
+      latestSnapshot: {
+        runId: "del_running",
+        kind: "delegation",
+        title: "Draft weekly brief",
+        status: "running",
+        revision: 3,
+        startedAt: 1,
+        updatedAt: 2,
+        elapsedMs: 1,
+        progress: { completed: 1, total: 2, trustworthy: true },
+        activeSteps: [{ id: "s2", title: "Write", status: "in_progress" }],
+        recentSteps: [{ id: "s1", title: "Collect", status: "completed" }],
+        pendingSteps: [],
+        pendingStepCount: 0,
+        artifacts: [],
+        milestones: [],
+        allowedActions: ["pause", "stop", "steer", "open_details"],
+      },
+    } as ExecutionRun,
+    {
+      id: "del_paused",
+      kind: "delegation",
+      sourceId: "direct:job_2",
+      title: "Triage inbox",
+      status: "paused",
+      currentRevision: 4,
+      startedAt: 1,
+      updatedAt: 3,
+      latestSnapshot: {
+        runId: "del_paused",
+        kind: "delegation",
+        title: "Triage inbox",
+        status: "paused",
+        revision: 4,
+        startedAt: 1,
+        updatedAt: 3,
+        elapsedMs: 2,
+        progress: { completed: 0, total: 0, trustworthy: true },
+        activeSteps: [],
+        recentSteps: [],
+        pendingSteps: [],
+        pendingStepCount: 0,
+        artifacts: [],
+        milestones: [],
+        allowedActions: ["resume", "stop", "open_details"],
+      },
+    } as ExecutionRun,
+  ])
+
+  render(<ActiveDelegationsChip conversationKey="lark:lark-1:oc_bg" />)
+  const toggle = await screen.findByTestId("active-delegations-controls-trigger")
+  fireEvent.click(toggle)
+
+  const panel = await screen.findByTestId("active-delegations-panel")
+  expect(panel).toBeInTheDocument()
+  expect(screen.getByTestId("active-delegation-row-del_running")).toHaveAttribute(
+    "data-status",
+    "running"
+  )
+  expect(screen.getByText("stepsProgress:1/2")).toBeInTheDocument()
+  expect(screen.getByTestId("active-delegation-row-del_paused")).toHaveAttribute(
+    "data-status",
+    "paused"
+  )
+
+  fireEvent.click(screen.getByTestId("active-delegation-pause-del_running"))
+  await waitFor(() =>
+    expect(mockDispatchRunControl).toHaveBeenCalledWith({
+      runId: "del_running",
+      action: "pause",
+      surface: "inbox",
+      hostProfile: "desktop",
+    })
+  )
+
+  fireEvent.click(screen.getByTestId("active-delegation-resume-del_paused"))
+  await waitFor(() =>
+    expect(mockDispatchRunControl).toHaveBeenCalledWith({
+      runId: "del_paused",
+      action: "resume",
+      surface: "inbox",
+      hostProfile: "desktop",
+    })
+  )
+
+  fireEvent.click(screen.getByTestId("active-delegation-stop-del_paused"))
+  await waitFor(() =>
+    expect(mockDispatchRunControl).toHaveBeenCalledWith({
+      runId: "del_paused",
+      action: "stop",
+      surface: "inbox",
+      hostProfile: "desktop",
+    })
+  )
 })

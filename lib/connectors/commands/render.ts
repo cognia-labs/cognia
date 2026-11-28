@@ -298,21 +298,6 @@ export function renderDir(summary: string): string {
 export function confirmMode(mode: string): string {
   return `已切换模式 / Mode set: ${mode}`
 }
-/**
- * `delegate` freezes `engagement: "background"`, and background work has no
- * carrier without a team or workflow to run it. Refusing with the reason beats
- * writing a value nothing acts on, which is what the settings editor's
- * disabled row says in its own way.
- */
-export function denyDelegateWithoutTarget(): string {
-  return (
-    "无法切换到「委派」：当前会话没有绑定团队或工作流，后台任务没有承载方。 / " +
-    "Cannot switch to delegate: this conversation has no team or workflow bound, " +
-    "so a background run has nothing to carry it.\n" +
-    "先用 /team <名称> 或 /workflow <名称> 绑定，再切换。 / " +
-    "Bind one with /team <name> or /workflow <name> first."
-  )
-}
 export function denyAssistantWithTarget(targetKind: "team" | "workflow"): string {
   const nounZh = targetKind === "team" ? "团队" : "工作流"
   const nounEn = targetKind === "team" ? "team" : "workflow"

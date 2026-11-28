@@ -276,6 +276,24 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
       if (await closeParked(command.runId)) return
       throw new Error("Agent run is not active in this process")
     }
+    if (command.action === "pause") {
+      const controller = agentControllers.get(command.runId)
+      if (!controller) {
+        throw new Error("Agent run is not active in this process")
+      }
+      controller.abort("execution_run_paused")
+      await runEventJournal
+        .append(
+          command.runId,
+          semanticRunEvent(
+            "run.paused",
+            { reason: "paused_by_operator" },
+            { sourceEventId: `control-pause:${command.idempotencyKey}` }
+          )
+        )
+        .catch(() => undefined)
+      return
+    }
     if (command.action === "resume") {
       const resume =
         deps.resumeAgentRun ??
@@ -622,6 +640,29 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
     // is being withdrawn, and the reconciler acts on the recorded control.
     if (forwarded === 0 && command.action !== "stop") {
       throw new UnsupportedForKindError(command.action, "delegation")
+    }
+    if (forwarded > 0 && command.action === "pause") {
+      await runEventJournal
+        .append(
+          command.runId,
+          semanticRunEvent(
+            "run.paused",
+            { reason: "paused_by_operator" },
+            { sourceEventId: `delegation-pause:${command.idempotencyKey}` }
+          )
+        )
+        .catch(() => undefined)
+    } else if (forwarded > 0 && command.action === "resume") {
+      await runEventJournal
+        .append(
+          command.runId,
+          semanticRunEvent(
+            "run.resumed",
+            {},
+            { sourceEventId: `delegation-resume:${command.idempotencyKey}` }
+          )
+        )
+        .catch(() => undefined)
     }
   }
 

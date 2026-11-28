@@ -1455,16 +1455,17 @@ function DelegationReadinessStrip({
     mountNow,
   ])
 
+  const translateDynamic = t as unknown as (
+    key: string,
+    values?: Record<string, string | number>
+  ) => string
   const formatItem = (item: DelegationCheckItem): string => {
     if (item.reason === "target_direct_ready" && item.params?.model === "default") {
       return t("delegationReadiness.checks.target_direct_ready", {
         model: t("fields.providerModelDefault"),
       })
     }
-    return t(
-      `delegationReadiness.checks.${item.reason}` as never,
-      item.params as Record<string, string | number> | undefined
-    )
+    return translateDynamic(`delegationReadiness.checks.${item.reason}`, item.params)
   }
 
   return (

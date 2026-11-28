@@ -531,8 +531,7 @@
     "source_system-default": "System default",
     "source_target-managed": "Managed by target",
     "title": "Conversation behavior",
-    "unavailable_assistant_inline_only": "Bound team or workflow runs in background as Delegate; unbind it first to answer inline.",
-    "unavailable_delegate_needs_target": "Needs a team or workflow bound first."
+    "unavailable_assistant_inline_only": "Bound team or workflow runs in background as Delegate; unbind it first to answer inline."
   },
   "cannedResponses": {
     "addButton": "Add canned response",
