@@ -471,7 +471,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("candidate");
         let bytes = vec![7u8; 128 * 1024 + 1];
-        let expected = format!("{:x}", Sha256::digest(&bytes));
+        let expected = hex::encode(Sha256::digest(&bytes));
         std::fs::write(&path, &bytes).unwrap();
         verify_binary(&path, &expected, None).unwrap();
         let mut copy = Vec::new();
@@ -490,7 +490,7 @@ mod tests {
         let link = directory.path().join("link");
         std::fs::write(&source, b"candidate").unwrap();
         std::os::unix::fs::symlink(source, &link).unwrap();
-        let expected = format!("{:x}", Sha256::digest(b"candidate"));
+        let expected = hex::encode(Sha256::digest(b"candidate"));
         assert!(verify_binary(&link, &expected, None).is_err());
     }
 

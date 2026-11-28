@@ -107,7 +107,7 @@ fn read_bytes(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
 
 #[cfg(test)]
 fn token(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    hex::encode(Sha256::digest(bytes))
 }
 
 /// Recovery may preserve a malformed file larger than the parser budget.
