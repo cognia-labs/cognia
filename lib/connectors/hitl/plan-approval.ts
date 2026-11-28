@@ -36,7 +36,7 @@ import { buildA2UISegment } from "@/lib/connectors/a2ui-bridge/a2ui-to-segments"
 import { newIdempotencyKey } from "@/types/connectors/outbound"
 import { sanitizeActivityLabel } from "@/lib/execution/run-activity"
 
-import { awaitApproval } from "@/lib/ai/agent/execution/hitl/approval-registry"
+import { awaitApproval, resolveApproval } from "@/lib/ai/agent/execution/hitl/approval-registry"
 
 /** Action-id namespaces so the bus can route the press back here. */
 export {
@@ -199,6 +199,24 @@ export function makeImPlanApprovalDelegate(
 
     let approvalJobId: string | undefined
     let expired = false
+    // Suspend on the same registry the tool card uses, registered BEFORE the
+    // card can be seen: a press that lands while the card is still being
+    // enqueued must find its waiter, not be reported as stale and leave the
+    // plan to expire. A TTL expiry resolves as a rejection, which lands in
+    // the lead's re-planning loop rather than wedging the run open forever.
+    const pending = awaitApproval(ctx.runId, requestId, {
+      ttlMs: ctx.ttlMs ?? DEFAULT_PLAN_APPROVAL_TTL_MS,
+      onExpire: () => {
+        expired = true
+        void audit({
+          adapterId: ctx.adapterId,
+          kind: "plan_approve.expired",
+          at: Date.now(),
+          conversationKey: ctx.conversationKey,
+          fields: { runId: ctx.runId, revision: request.revision },
+        }).catch(() => undefined)
+      },
+    })
     try {
       await Promise.all(
         buttons.map((button) =>
@@ -235,14 +253,14 @@ export function makeImPlanApprovalDelegate(
         authorization: { kind: "system-notice", inboundConversationKey: ctx.conversationKey },
       })
       approvalJobId = approvalJob?.id
-      await audit({
-        adapterId: ctx.adapterId,
-        kind: "plan_approve.requested",
-        at: Date.now(),
-        conversationKey: ctx.conversationKey,
-        fields: { runId: ctx.runId, teamId: ctx.teamId, revision: request.revision },
-      })
     } catch (error) {
+      // The card never went out: release the waiter so nothing is left
+      // pending for a card nobody can press.
+      resolveApproval(ctx.runId, requestId, {
+        decision: "deny",
+        message: "plan approval card could not be delivered",
+      })
+      await pending
       await audit({
         adapterId: ctx.adapterId,
         kind: "adapter.error",
@@ -254,23 +272,15 @@ export function makeImPlanApprovalDelegate(
       }).catch(() => undefined)
       return { outcome: "reject", feedback: "plan approval card could not be delivered" }
     }
+    await audit({
+      adapterId: ctx.adapterId,
+      kind: "plan_approve.requested",
+      at: Date.now(),
+      conversationKey: ctx.conversationKey,
+      fields: { runId: ctx.runId, teamId: ctx.teamId, revision: request.revision },
+    }).catch(() => undefined)
 
-    // Suspend on the same registry the tool card uses. A TTL expiry resolves as
-    // a rejection, which lands in the lead's re-planning loop rather than
-    // wedging the run open forever.
-    const decision = await awaitApproval(ctx.runId, requestId, {
-      ttlMs: ctx.ttlMs ?? DEFAULT_PLAN_APPROVAL_TTL_MS,
-      onExpire: () => {
-        expired = true
-        void audit({
-          adapterId: ctx.adapterId,
-          kind: "plan_approve.expired",
-          at: Date.now(),
-          conversationKey: ctx.conversationKey,
-          fields: { runId: ctx.runId, revision: request.revision },
-        }).catch(() => undefined)
-      },
-    })
+    const decision = await pending
     void settleApprovalCard({
       personalContext: personalSinkHost.personalSinkContextForRun(
         { executionRunId: ctx.runId },

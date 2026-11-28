@@ -368,6 +368,68 @@ describe("makeImPermissionResponder", () => {
     await pending
   })
 
+  it.each(["while the card is enqueued", "while the request is audited"] as const)(
+    "honours a press that lands %s",
+    async (moment) => {
+      // The card is visible the moment the outbox takes it; a fast person can
+      // press before this responder finished its own bookkeeping.
+      const h = harness("prompt")
+      const press = () =>
+        applyToolApprovalCallback({
+          sessionId: "s1",
+          requestId: "req_1",
+          toolName: "Bash",
+          decision: "allow_session",
+          resolve: resolveApproval,
+        })
+      const results: Array<ReturnType<typeof press>> = []
+      if (moment === "while the card is enqueued") {
+        const enqueue = h.ctx.enqueue!
+        h.ctx.enqueue = (async (job: Parameters<typeof enqueue>[0]) => {
+          const out = await enqueue(job)
+          results.push(press())
+          return out
+        }) as typeof enqueue
+      } else {
+        const audit = h.ctx.audit!
+        h.ctx.audit = (async (event: Parameters<typeof audit>[0]) => {
+          if (event.kind === "tool_approve.requested") results.push(press())
+          return audit(event)
+        }) as typeof audit
+      }
+      const decision = await makeImPermissionResponder({ ...h.ctx, ttlMs: 60_000 })(req())
+      expect(results).toEqual([{ granted: true, resolved: true }])
+      expect(decision).toEqual({ decision: "allow" })
+      // The early press is a real answer: its session grant sticks.
+      expect(hasSessionBypass("s1", "Bash")).toBe(true)
+      expect(settleApprovalCard).toHaveBeenCalledWith(
+        expect.objectContaining({ state: "approved" })
+      )
+    }
+  )
+
+  it("leaves no waiter behind when the card cannot be surfaced", async () => {
+    const h = harness("prompt")
+    h.ctx.enqueue = (async () => {
+      throw new Error("outbox down")
+    }) as unknown as Harness["ctx"]["enqueue"]
+    await expect(makeImPermissionResponder(h.ctx)(req())).resolves.toMatchObject({
+      decision: "deny",
+    })
+    expect(pendingApprovalCount()).toBe(0)
+  })
+
+  it("posts no card for a turn whose owner already ended", async () => {
+    const h = harness("prompt")
+    const ended = new AbortController()
+    ended.abort()
+    await expect(
+      makeImPermissionResponder({ ...h.ctx, signal: ended.signal })(req())
+    ).resolves.toMatchObject({ decision: "deny" })
+    expect(h.enqueued).toEqual([])
+    expect(pendingApprovalCount()).toBe(0)
+  })
+
   it("denies (fail-closed) when surfacing the card throws", async () => {
     const h = harness("prompt")
     h.ctx.recordBinding = (async () => {

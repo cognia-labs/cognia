@@ -8,9 +8,11 @@ import { settleApprovalCard } from "./approval-card-state"
  * mid-turn, this responder:
  *   1. auto-allows when the conversation is in `yolo` approval mode, or the
  *      user already chose "allow for session" for this tool;
- *   2. otherwise projects an A2UI Allow / Deny / Allow-for-session card to the
- *      conversation, records a `tool_approve` callback binding per button, and
- *      `await`s the registry until the user taps (or the TTL auto-denies).
+ *   2. otherwise registers its waiter in the approval registry, then projects
+ *      an A2UI Allow / Deny / Allow-for-session card to the conversation,
+ *      records a `tool_approve` callback binding per button, and `await`s the
+ *      registry until the user taps (or the TTL auto-denies). The waiter is
+ *      in place before the card can be seen, so the earliest press counts.
  *
  * An outbound call the policy left to a person (ADR-0239,
  * `PermissionRequestEvent.outbound`) is asked per call: the card names its
@@ -47,6 +49,7 @@ import {
   awaitApproval,
   grantSessionBypass,
   hasSessionBypass,
+  resolveApproval,
   type AwaitApprovalOptions,
 } from "@/lib/ai/agent/execution/hitl/approval-registry"
 
@@ -302,6 +305,46 @@ export function makeImPermissionResponder(
     ]
     let approvalJobId: string | undefined
     let expired = false
+
+    // 3. Register the waiter BEFORE the card can be seen. A person can answer
+    // as soon as the card lands; a press that arrived while the card was
+    // still being enqueued or audited used to find no waiter, was reported
+    // as stale, and the turn then sat out the TTL and was denied.
+    const opts: AwaitApprovalOptions = {
+      ttlMs: ctx.ttlMs,
+      signal: ctx.signal,
+      onExpire: () => {
+        expired = true
+        if (ctx.runId && interruptId) {
+          void import("@/lib/execution/run-control").then(({ expireRunInterruptFromSource }) =>
+            expireRunInterruptFromSource(ctx.runId!, interruptId)
+          )
+        }
+        void audit({
+          adapterId: ctx.adapterId,
+          kind: "tool_approve.expired",
+          at: Date.now(),
+          conversationKey: ctx.conversationKey,
+          fields: { toolName: req.toolName, requestId: req.requestId },
+        }).catch(() => undefined)
+      },
+    }
+    // The run's interrupt is listed on a paired phone too, which names the
+    // recipients from the host's memory while the card waits (ADR-0239).
+    if (interruptId && outbound) rememberRunApprovalOutbound(interruptId, outbound)
+    const pending = awaitApproval(ctx.sessionId, req.requestId, opts)
+    const settle = async (): Promise<CapturePermissionDecision> => {
+      try {
+        return await pending
+      } finally {
+        if (interruptId) forgetRunApprovalOutbound(interruptId)
+      }
+    }
+
+    // The owner ended before the wait began: `awaitApproval` already settled
+    // a deny (and expired the interrupt). No card goes out for a dead turn.
+    if (ctx.signal?.aborted) return settle()
+
     try {
       const actorScope = ctx.initiatorUserId
         ? { mode: "initiator" as const, allowedUserIds: [ctx.initiatorUserId] }
@@ -347,16 +390,15 @@ export function makeImPermissionResponder(
         authorization: { kind: "system-notice", inboundConversationKey: ctx.conversationKey },
       })
       approvalJobId = approvalJob?.id
-      await audit({
-        adapterId: ctx.adapterId,
-        kind: "tool_approve.requested",
-        at: Date.now(),
-        conversationKey: ctx.conversationKey,
-        fields: { toolName: req.toolName, requestId: req.requestId },
-      })
     } catch {
-      // If we can't even surface the card, fail closed — deny so the turn
-      // completes rather than hanging on a card the user never saw.
+      // If we can't even surface the card, fail closed — release the waiter
+      // with a deny so the turn completes rather than hanging on a card the
+      // user never saw.
+      resolveApproval(ctx.sessionId, req.requestId, {
+        decision: "deny",
+        message: "failed to surface approval card",
+      })
+      await settle()
       if (ctx.runId && interruptId) {
         const { resolveRunInterruptFromSource } = await import("@/lib/execution/run-control")
         await resolveRunInterruptFromSource(ctx.runId, interruptId, "deny")
@@ -364,36 +406,16 @@ export function makeImPermissionResponder(
       if (ctx.onUnanswered) return ctx.onUnanswered(req)
       return { decision: "deny", message: "failed to surface approval card" }
     }
+    await audit({
+      adapterId: ctx.adapterId,
+      kind: "tool_approve.requested",
+      at: Date.now(),
+      conversationKey: ctx.conversationKey,
+      fields: { toolName: req.toolName, requestId: req.requestId },
+    }).catch(() => undefined)
 
-    // 3. Suspend until the button-press callback resolves us (or TTL denies).
-    const opts: AwaitApprovalOptions = {
-      ttlMs: ctx.ttlMs,
-      signal: ctx.signal,
-      onExpire: () => {
-        expired = true
-        if (ctx.runId && interruptId) {
-          void import("@/lib/execution/run-control").then(({ expireRunInterruptFromSource }) =>
-            expireRunInterruptFromSource(ctx.runId!, interruptId)
-          )
-        }
-        void audit({
-          adapterId: ctx.adapterId,
-          kind: "tool_approve.expired",
-          at: Date.now(),
-          conversationKey: ctx.conversationKey,
-          fields: { toolName: req.toolName, requestId: req.requestId },
-        }).catch(() => undefined)
-      },
-    }
-    // The run's interrupt is listed on a paired phone too, which names the
-    // recipients from the host's memory while the card waits (ADR-0239).
-    if (interruptId && outbound) rememberRunApprovalOutbound(interruptId, outbound)
-    let decision: CapturePermissionDecision
-    try {
-      decision = await awaitApproval(ctx.sessionId, req.requestId, opts)
-    } finally {
-      if (interruptId) forgetRunApprovalOutbound(interruptId)
-    }
+    // 4. Suspend until the button-press callback resolves us (or TTL denies).
+    const decision = await settle()
     void settleApprovalCard({
       personalContext: ctx.runId
         ? personalSinkHost.personalSinkContextForRun(

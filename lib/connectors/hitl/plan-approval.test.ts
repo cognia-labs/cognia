@@ -150,6 +150,35 @@ describe("plan approval delegate", () => {
     await expect(second).resolves.toEqual({ outcome: "approve" })
   })
 
+  it.each(["while the card is enqueued", "while the request is audited"] as const)(
+    "honours a press that lands %s",
+    async (moment) => {
+      const press = () =>
+        applyPlanApprovalCallback({
+          runId: "run_team_1",
+          requestId: "plan-approval:run_team_1:3",
+          decision: "approve",
+          resolve: resolveApproval,
+        })
+      const results: Array<ReturnType<typeof press>> = []
+      const enqueue = jest.fn(async () => {
+        if (moment === "while the card is enqueued") results.push(press())
+      })
+      const audit = jest.fn(async (event: { kind: string }) => {
+        if (moment === "while the request is audited" && event.kind === "plan_approve.requested") {
+          results.push(press())
+        }
+      })
+      const delegate = makeImPlanApprovalDelegate(
+        ctx({ enqueue: enqueue as never, audit: audit as never, ttlMs: 60_000 })
+      )
+      await expect(delegate({ planText: "the plan", revision: 3 })).resolves.toEqual({
+        outcome: "approve",
+      })
+      expect(results).toEqual([{ approved: true, resolved: true }])
+    }
+  )
+
   it("rejects rather than throwing when the card cannot be delivered", async () => {
     // `applyGateBehavior` treats a throwing delegate as fail-fast. A run that
     // dies because a card failed to send is worse than one that reports "not
