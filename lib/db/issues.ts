@@ -46,7 +46,7 @@ import { FULL_ISSUE_CAPABILITIES } from "@/types/issues/unified"
 import { getDb } from "./schema"
 import { allocateIssueNumber } from "./issue-counters"
 import { appendIssueEvent, deleteIssueEvents } from "./issue-events"
-import { deleteIssueRuns, hasActiveIssueRun } from "./issue-runs"
+import { assertNoActiveIssueRuns, deleteIssueRuns, hasActiveIssueRun } from "./issue-runs"
 import { recordTombstones } from "./tombstones"
 import type { ListIssuesQuery } from "@cognia/plugin-contract/lib/db/issues"
 export type { ListIssuesQuery } from "@cognia/plugin-contract/lib/db/issues"
@@ -586,6 +586,10 @@ export async function linkIssueToGithub(
  * Hard delete. Issues have no soft-delete tier: unlike memories (which the
  * retrieval layer must keep excluding) a deleted issue has no downstream
  * consumer, and `canceled` already covers "kept for the record".
+ *
+ * Refused with `IssueRunActiveError` while a run holds the issue (a claim
+ * whose engine is still accepting counts): the run is cancelled first, so no
+ * engine keeps working on an issue that no longer exists.
  */
 export async function deleteIssue(id: string): Promise<void> {
   const db = getDb()
@@ -596,6 +600,7 @@ export async function deleteIssue(id: string): Promise<void> {
     db.issueRuns,
     db.syncTombstones,
     async () => {
+      await assertNoActiveIssueRuns([id])
       const eventIds = await deleteIssueEvents(id)
       const runIds = await deleteIssueRuns(id)
       const now = Date.now()

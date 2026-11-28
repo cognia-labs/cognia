@@ -44,6 +44,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { useClientLiveQuery } from "@/hooks/data"
 import { useIssueSyncAvailability } from "../kept-copy-source-state"
 import { listIssues } from "@/lib/db/issues"
+import { IssueRunActiveError } from "@/lib/db/issue-runs"
 import { listIssueProjects, type IssueProjectUpdatePatch } from "@/lib/db/issue-projects"
 import {
   deleteIssueProjectRecord,
@@ -194,7 +195,9 @@ export function ProjectConsole({ initialSelectedId }: ProjectConsoleProps) {
       if (selectedId === deleteTarget.id) setSelectedId(undefined)
       toast.success(t("projects.deleted", { name: deleteTarget.name }))
     } catch (cause) {
-      toast.error(cause instanceof Error ? cause.message : String(cause))
+      // An agent still works one of its issues: the run is cancelled first.
+      if (cause instanceof IssueRunActiveError) toast.error(t("projects.deleteRunning"))
+      else toast.error(cause instanceof Error ? cause.message : String(cause))
     } finally {
       setDeleteTarget(null)
     }

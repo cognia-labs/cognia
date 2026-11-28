@@ -129,6 +129,17 @@ const defaultDeps: IssueWakeupExecutorDeps = {
  */
 const HELD_REFUSALS: ReadonlySet<IssueRunRefusalReason> = new Set(["run-active", "issue-in-triage"])
 
+/**
+ * Whether the issue's newest run was cancelled. Cancelling is a stop — the
+ * run hands the issue back to Todo, which on its own would let the next
+ * matching event start a fresh run — so a derived start waits until a person
+ * starts a run again. Durable: it is read off the run history, not memory.
+ */
+async function stoppedByPerson(issueId: string): Promise<boolean> {
+  const latest = (await listIssueRuns({ issueId }))[0]
+  return latest?.status === "cancelled"
+}
+
 function paused(reason: IssueWakeupPauseReason, error: string): TaskExecutorResult {
   return {
     success: false,
@@ -305,6 +316,11 @@ export function createIssueWakeupExecutor(overrides: Partial<IssueWakeupExecutor
     const assignee = issue.assignee
     if (!assignee) return delivered("trail")
     if (assignee.kind === "human") return delivered("notified")
+
+    // A person stopped this work (ADR-0247 §7): an event never restarts it.
+    // The inputs wait on the rule until a person runs the issue again, which
+    // makes that run the newest one and lifts the stop.
+    if (await stoppedByPerson(issue.id)) return hold("stopped")
 
     let adapterId = payload.adapterId
     if (!adapterId) {

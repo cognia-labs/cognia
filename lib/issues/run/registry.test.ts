@@ -6,7 +6,8 @@ import type { IssueActor, IssueRun } from "@/types/issues"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { createIssueProject } from "@/lib/db/issue-projects"
-import { createIssue, getIssue } from "@/lib/db/issues"
+import { createIssue, getIssue, moveIssue } from "@/lib/db/issues"
+import { getDb } from "@/lib/db/schema"
 import {
   claimIssueRun,
   getIssueRun,
@@ -16,6 +17,9 @@ import {
 } from "@/lib/db/issue-runs"
 import { listIssueEvents } from "@/lib/db/issue-events"
 import {
+  ISSUE_FINISHED_DURING_DISPATCH,
+  ISSUE_RUN_POLL_FAILURE_LIMIT,
+  ISSUE_RUN_POLL_FAILURE_WINDOW_MS,
   IssueRunRefusedError,
   IssueRunRegistry,
   cancelIssueRun,
@@ -329,6 +333,55 @@ describe("startIssueRun", () => {
     expect(kinds).toEqual(["created", "run_started", "run_cancelled"])
   })
 
+  it.each(["canceled", "done"] as const)(
+    "stops the engine when a person marks the issue %s while its engine accepts",
+    async (finished) => {
+      const registry = new IssueRunRegistry()
+      const adapter: ReturnType<typeof fakeAdapter> = fakeAdapter({
+        start: async (target) => {
+          // The claim locks only in_progress: any other column is a person's.
+          expect(await moveIssue({ id: target.issue.id, to: finished, by: HUMAN })).toBeNull()
+          return { targetId: "engine-7", targetRef: { taskId: "tk" }, status: "running" }
+        },
+      })
+      registry.register(adapter)
+      const issue = await makeIssue()
+      const run = await startIssueRun(
+        { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "interactive" },
+        registry
+      )
+      expect(run.status).toBe("cancelled")
+      expect(run.error).toBe(ISSUE_FINISHED_DURING_DISPATCH)
+      expect(adapter.cancels).toHaveLength(1)
+      expect(adapter.cancels[0]).toMatchObject({
+        id: run.id,
+        targetId: "engine-7",
+        targetRef: { taskId: "tk" },
+      })
+      expect((await getIssue(issue.id))!.status).toBe(finished)
+      expect(await listIssueRuns({ issueId: issue.id, activeOnly: true })).toEqual([])
+    }
+  )
+
+  it("stops the engine item even when the claim row is gone by the time it accepts", async () => {
+    const registry = new IssueRunRegistry()
+    const adapter: ReturnType<typeof fakeAdapter> = fakeAdapter({
+      start: async (_target, ctx) => {
+        await getDb().issueRuns.delete(ctx.runId)
+        return { targetId: "engine-8", status: "running" }
+      },
+    })
+    registry.register(adapter)
+    const issue = await makeIssue()
+    await expect(
+      startIssueRun(
+        { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "interactive" },
+        registry
+      )
+    ).rejects.toThrow(/vanished during dispatch/)
+    expect(adapter.cancels.map((run) => run.targetId)).toEqual(["engine-8"])
+  })
+
   it("refuses with a machine-readable reason and never touches the issue", async () => {
     const registry = new IssueRunRegistry()
     const issue = await makeIssue()
@@ -519,6 +572,88 @@ describe("settleIssueRunAndIssue / reconcileIssueRuns / cancelIssueRun", () => {
     expect((await getIssueRun(b.run.id))!.status).toBe("succeeded")
     expect((await getIssue(b.issue.id))!.status).toBe("in_review")
     expect((await getIssueRun(c.run.id))!.status).toBe("running")
+  })
+
+  it("gives up on a run whose engine keeps failing to answer: stops it and fails the run", async () => {
+    const registry = new IssueRunRegistry()
+    const broken = fakeAdapter({
+      poll: async () => {
+        throw new Error("poll boom")
+      },
+    })
+    registry.register(broken)
+    const { run, issue } = await running(registry)
+    const t0 = Date.now()
+
+    // Failing, but not yet for the whole window: the run stays active.
+    for (const at of [t0, t0 + 60_000, t0 + ISSUE_RUN_POLL_FAILURE_WINDOW_MS - 1]) {
+      const pass = await reconcileIssueRuns(registry, at)
+      expect(pass.errored.map((e) => e.runId)).toEqual([run.id])
+      expect(pass.settled).toEqual([])
+    }
+    expect((await getIssueRun(run.id))!.status).toBe("running")
+    expect(broken.cancels).toEqual([])
+
+    const last = await reconcileIssueRuns(registry, t0 + ISSUE_RUN_POLL_FAILURE_WINDOW_MS)
+    expect(last.settled).toEqual([run.id])
+    const settled = (await getIssueRun(run.id))!
+    expect(settled.status).toBe("failed")
+    expect(settled.error).toBe("engine status unavailable after 4 failed polls: poll boom")
+    expect(broken.cancels.map((r) => r.id)).toEqual([run.id])
+    expect((await getIssue(issue.id))!.status).toBe("in_review")
+  })
+
+  it("starts the failure window over once a poll answers", async () => {
+    const registry = new IssueRunRegistry()
+    let fail = true
+    registry.register(
+      fakeAdapter({
+        poll: async () => {
+          if (fail) throw new Error("flaky")
+          return null
+        },
+      })
+    )
+    const { run } = await running(registry)
+    const t0 = Date.now()
+    await reconcileIssueRuns(registry, t0)
+    await reconcileIssueRuns(registry, t0 + 60_000)
+    fail = false
+    await reconcileIssueRuns(registry, t0 + 120_000)
+    fail = true
+    expect(
+      (await reconcileIssueRuns(registry, t0 + ISSUE_RUN_POLL_FAILURE_WINDOW_MS)).settled
+    ).toEqual([])
+    expect(
+      (await reconcileIssueRuns(registry, t0 + 2 * ISSUE_RUN_POLL_FAILURE_WINDOW_MS)).settled
+    ).toEqual([])
+    expect((await getIssueRun(run.id))!.status).toBe("running")
+    expect(
+      (await reconcileIssueRuns(registry, t0 + 3 * ISSUE_RUN_POLL_FAILURE_WINDOW_MS)).settled
+    ).toEqual([run.id])
+  })
+
+  it("records a failed engine stop beside the poll failure", async () => {
+    const registry = new IssueRunRegistry()
+    registry.register(
+      fakeAdapter({
+        poll: async () => {
+          throw new Error("poll boom")
+        },
+        cancel: async () => {
+          throw new Error("unreachable")
+        },
+      })
+    )
+    const { run } = await running(registry)
+    const t0 = Date.now()
+    for (let i = 0; i < ISSUE_RUN_POLL_FAILURE_LIMIT - 1; i += 1) {
+      await reconcileIssueRuns(registry, t0 + i)
+    }
+    await reconcileIssueRuns(registry, t0 + ISSUE_RUN_POLL_FAILURE_WINDOW_MS)
+    expect((await getIssueRun(run.id))!.error).toBe(
+      "engine status unavailable after 3 failed polls: poll boom; stopping the engine also failed: unreachable"
+    )
   })
 
   it("reconcile skips a claim in flight and fails one left unbound past the stale window", async () => {

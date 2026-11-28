@@ -23,9 +23,11 @@ import { createIssue, getIssue } from "@/lib/db/issues"
 import { claimIssueRun, getIssueRun, listIssueRuns } from "@/lib/db/issue-runs"
 import { listIssueEvents } from "@/lib/db/issue-events"
 import {
+  cancelIssueRun,
   listIssueRunOptions,
   registerIssueRunAdapter,
   resetIssueRunRegistry,
+  settleIssueRunAndIssue,
   startIssueRun,
 } from "@/lib/issues/run/registry"
 import type { IssueRunAdapter, IssueRunStartContext } from "@/lib/issues/run/types"
@@ -381,6 +383,56 @@ describe("delivering", () => {
     expect(result.output).toMatchObject({ inputs: 1 })
     expect(starts[0]?.brief).toContain("held one")
     expect(starts[0]?.brief).not.toContain("run succeeded")
+  })
+
+  it("never restarts work a person stopped: holds the input until a person runs it again", async () => {
+    registerIssueRunAdapter(engine())
+    const issue = await makeIssue({ assignee: AGENT })
+    // A person ran it and then cancelled the run; the cancel handed it back to Todo.
+    const first = await startIssueRun({
+      issueId: issue.id,
+      adapterId: "fake",
+      by: HUMAN,
+      origin: "interactive",
+    })
+    await cancelIssueRun(first.id)
+    expect((await getIssue(issue.id))!.status).toBe("todo")
+    starts.length = 0
+
+    const task = wakeupTask(issue.id)
+    const { execute, calls } = harness(task)
+    const result = await execute(fired(task, comment(issue.id)), EXECUTION, SIGNAL)
+    expect(result).toMatchObject({
+      success: true,
+      terminalReason: "wakeup-deferred",
+      output: { outcome: "deferred", why: "stopped" },
+    })
+    expect(calls.deferred[0]).toHaveLength(1)
+    expect(starts).toEqual([])
+    expect(await listIssueRuns({ issueId: issue.id, activeOnly: true })).toEqual([])
+
+    // A release of held inputs is an event too: it does not resume the work.
+    const release = harness(task)
+    await release.execute(
+      fired(task, comment(issue.id), { [WAKEUP_RELEASE_FLAG]: true }),
+      EXECUTION,
+      SIGNAL
+    )
+    expect(starts).toEqual([])
+
+    // A person running it again lifts the stop for later inputs.
+    const resumed = await startIssueRun({
+      issueId: issue.id,
+      adapterId: "fake",
+      by: HUMAN,
+      origin: "interactive",
+    })
+    await settleIssueRunAndIssue(resumed.id, { status: "succeeded" })
+    starts.length = 0
+    const after = harness(task)
+    const next = await after.execute(fired(task, comment(issue.id)), EXECUTION, SIGNAL)
+    expect(next.output).toMatchObject({ outcome: "run" })
+    expect(starts).toHaveLength(1)
   })
 
   it("reports a refusal the engines gave, without retrying", async () => {

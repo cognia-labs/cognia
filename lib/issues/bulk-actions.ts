@@ -147,6 +147,10 @@ export function canApplyBulkAction(
     if (!verdict.allowed) return { ok: false, reason: verdict.reason }
   }
 
+  // Deleting an issue an engine is working would orphan that engine: the run
+  // is cancelled first (`deleteIssue` refuses as well, for a door that forgot).
+  if (action.kind === "delete" && runActive) return { ok: false, reason: "runtime-owned" }
+
   if (
     item.kind === "collab" &&
     action.kind === "assignee" &&

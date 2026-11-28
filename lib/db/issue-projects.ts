@@ -27,7 +27,7 @@ import { deriveProjectKey, isValidProjectKey } from "@/lib/issues/identifier"
 import { getDb } from "./schema"
 import { deleteIssueCounter } from "./issue-counters"
 import { deleteIssueEventsForIssues } from "./issue-events"
-import { deleteIssueRunsForIssues } from "./issue-runs"
+import { assertNoActiveIssueRuns, deleteIssueRunsForIssues } from "./issue-runs"
 import { cascadeIssueWakeups } from "./issues"
 import { deleteIssueCyclesForWorkspace } from "./issue-cycles"
 import { recordTombstones } from "./tombstones"
@@ -252,6 +252,9 @@ function sameResource(a: IssueProjectResource, b: IssueProjectResource): boolean
  *
  * The counter goes too — the project's key is released back to the pool, and
  * a future project reusing that key starts numbering from 1 again.
+ *
+ * Refused with `IssueRunActiveError` while any of its issues has an active
+ * run (see `assertNoActiveIssueRuns`).
  */
 export async function deleteIssueProject(id: string): Promise<void> {
   const db = getDb()
@@ -272,6 +275,9 @@ export async function deleteIssueProject(id: string): Promise<void> {
     async () => {
       const issues = await db.issues.where("issueProjectId").equals(id).toArray()
       const issueIds = issues.map((issue) => issue.id)
+      // An engine still working one of these issues would be left running
+      // with no row to stop or settle it: its run is cancelled first.
+      await assertNoActiveIssueRuns(issueIds)
       deletedIssueIds = issueIds
       const eventIds = await deleteIssueEventsForIssues(issueIds)
       const runIds = await deleteIssueRunsForIssues(issueIds)

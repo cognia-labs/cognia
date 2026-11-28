@@ -482,9 +482,14 @@ async function linkRemote(
       const issue = byIdentifier.get(identifier.toUpperCase())
       if (issue) targets.set(issue.id, issue)
     }
+    // Only this binding's workspace: an external key is not unique across
+    // workspaces' boards, and a pull request in one workspace's repository
+    // must never write links or PR/CI events onto another workspace's issue.
     for (const externalId of link.mentionsExternalIds) {
-      const issue = await getIssueByExternalKey(binding.providerId, externalId)
-      if (issue) targets.set(issue.id, issue)
+      const key = externalKeyOf({ provider: binding.providerId, externalId })
+      for (const issue of await listIssuesByExternalKey(key)) {
+        if (issue.projectId === binding.projectId) targets.set(issue.id, issue)
+      }
     }
     // A pull request already linked to other issues (by an earlier pass, or
     // by the run that opened it) still gets its state recorded there.

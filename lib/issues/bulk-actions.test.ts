@@ -126,6 +126,27 @@ describe("canApplyBulkAction", () => {
     expect(canApplyBulkAction(locked, { kind: "priority", to: "low" }, false)).toEqual({ ok: true })
   })
 
+  it("refuses to delete a running issue, with the runtime reason", () => {
+    expect(canApplyBulkAction(item(), { kind: "delete" }, true)).toEqual({
+      ok: false,
+      reason: "runtime-owned",
+    })
+  })
+
+  it("skips a running issue in a bulk delete instead of orphaning its engine", async () => {
+    const running = item({ sourceId: "busy" })
+    const idle = item({ sourceId: "idle" })
+    const outcome = await applyIssueBulkAction(
+      [running, idle],
+      { kind: "delete" },
+      BY,
+      new Set([running.unifiedId])
+    )
+    expect(outcome).toEqual({ applied: 1, skipped: 1, failed: 0, reason: "runtime-owned" })
+    expect(deleteIssue).toHaveBeenCalledTimes(1)
+    expect(deleteIssue).toHaveBeenCalledWith("idle")
+  })
+
   it("refuses a status change on a running issue, with the runtime reason", () => {
     expect(canApplyBulkAction(item(), { kind: "status", to: "in_progress" }, true)).toEqual({
       ok: false,

@@ -63,6 +63,7 @@ import type {
   IssueRunAdapter,
   IssueRunConversation,
   IssueRunOrigin,
+  IssueRunPollResult,
   IssueRunRefusalReason,
   IssueRunTarget,
   IssueRunVerdict,
@@ -84,9 +85,41 @@ export class IssueRunRefusedError extends Error {
   }
 }
 
+/** A run's unbroken streak of failed polls (`reconcileIssueRuns`). */
+export interface IssueRunPollFailureStreak {
+  count: number
+  /** When the first failure of the streak happened. */
+  since: number
+}
+
 export class IssueRunRegistry {
   private readonly adapters = new Map<string, IssueRunAdapter>()
   private readonly waiters = new Set<() => void>()
+  /**
+   * Per process, like the adapters: the reconciler that polls is the one
+   * counting. A reload starts every streak over, which only delays giving up.
+   */
+  private readonly pollFailures = new Map<string, IssueRunPollFailureStreak>()
+
+  /** Count one more failed poll for `runId` and return the streak. */
+  notePollFailure(runId: string, now: number): IssueRunPollFailureStreak {
+    const prior = this.pollFailures.get(runId)
+    const streak = prior ? { count: prior.count + 1, since: prior.since } : { count: 1, since: now }
+    this.pollFailures.set(runId, streak)
+    return streak
+  }
+
+  /** End `runId`'s streak (a poll answered, or the run was settled). */
+  clearPollFailure(runId: string): void {
+    this.pollFailures.delete(runId)
+  }
+
+  /** Forget streaks of runs that are no longer active. */
+  retainPollFailures(activeRunIds: ReadonlySet<string>): void {
+    for (const runId of this.pollFailures.keys()) {
+      if (!activeRunIds.has(runId)) this.pollFailures.delete(runId)
+    }
+  }
 
   register(adapter: IssueRunAdapter): void {
     this.adapters.set(adapter.id, adapter)
@@ -306,13 +339,24 @@ export async function startIssueRun(
 
   const bound = await acceptIssueRunDispatch(claim.id, dispatch, input.by)
   if (bound) return bound
+  // The claim was settled while the engine accepted (a run-level cancel, or
+  // the issue was finished meanwhile), or its row is gone. Either way the
+  // item the engine just created has no tracker left: stop it.
   const settled = await getIssueRun(claim.id)
-  if (adapter.cancel && settled) {
-    await adapter.cancel({ ...settled, targetId: dispatch.targetId, ...targetRefOf(dispatch) })
+  if (adapter.cancel) {
+    await adapter.cancel({
+      ...(settled ?? claim),
+      targetId: dispatch.targetId,
+      ...targetRefOf(dispatch),
+    })
   }
   if (!settled) throw new Error(`Issue run ${claim.id} vanished during dispatch`)
   return settled
 }
+
+/** The cancel reason a dispatch accepted after its issue was finished records. */
+export const ISSUE_FINISHED_DURING_DISPATCH =
+  "issue finished while its engine was accepting the run"
 
 function targetRefOf(dispatch: IssueRunDispatch): Pick<IssueRun, "targetRef"> {
   return dispatch.targetRef ? { targetRef: dispatch.targetRef } : {}
@@ -330,6 +374,12 @@ function dispatchErrorText(error: unknown): string {
  * just before it moves: a person may have moved it between the claim and
  * the engine's answer (any column but `in_progress`, which the claim holds).
  * Returns `undefined` when the claim was settled meanwhile (a cancel).
+ *
+ * The issue is re-checked here, in the same transaction: a person may have
+ * marked it Done or Canceled while the engine was accepting (the claim locks
+ * only `in_progress`). Binding then would leave an engine running against a
+ * finished issue, so the claim is settled as cancelled instead and the caller
+ * stops the engine item it got.
  */
 async function acceptIssueRunDispatch(
   runId: string,
@@ -341,6 +391,10 @@ async function acceptIssueRunDispatch(
     const claim = await db.issueRuns.get(runId)
     if (!claim || !isActiveIssueRunStatus(claim.status)) return undefined
     const issue = await db.issues.get(claim.issueId)
+    if (!issue || issue.statusCategory === "completed" || issue.statusCategory === "canceled") {
+      await settleIssueRun(runId, { status: "cancelled", reason: ISSUE_FINISHED_DURING_DISPATCH })
+      return undefined
+    }
     const bound = await bindIssueRunDispatch(runId, dispatch, issue?.status)
     if (!bound) return undefined
     await applyRuntimeIssueStatus(claim.issueId, "in_progress", by)
@@ -401,14 +455,65 @@ export async function settleIssueRunAndIssue(
 export interface ReconcileIssueRunsResult {
   polled: number
   settled: string[]
-  /** Runs whose adapter threw during `poll`; left active for the next pass. */
+  /**
+   * Runs whose adapter threw during `poll`. Left active for the next pass
+   * until the streak runs out (`ISSUE_RUN_POLL_FAILURE_LIMIT`), then settled
+   * failed — those also appear in `settled`.
+   */
   errored: Array<{ runId: string; error: unknown }>
+}
+
+/** Consecutive failed polls before a run is given up on… */
+export const ISSUE_RUN_POLL_FAILURE_LIMIT = 3
+/** …provided the polls have been failing for at least this long. */
+export const ISSUE_RUN_POLL_FAILURE_WINDOW_MS = 5 * 60_000
+
+function pollFailureExhausted(streak: IssueRunPollFailureStreak, now: number): boolean {
+  return (
+    streak.count >= ISSUE_RUN_POLL_FAILURE_LIMIT &&
+    now - streak.since >= ISSUE_RUN_POLL_FAILURE_WINDOW_MS
+  )
+}
+
+function errorText(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error)
+  return text.trim() || "unknown error"
+}
+
+/**
+ * Give up on a run whose engine has not answered a poll for the whole
+ * failure window: stop the engine (best effort — it can no longer be watched)
+ * and settle the run failed with what went wrong, which moves the issue to
+ * `in_review` for a person. Without this the run stayed Running and the issue
+ * In Progress for as long as the engine stayed unreadable, with no error
+ * anywhere.
+ */
+async function settleUnobservableRun(
+  run: IssueRun,
+  adapter: IssueRunAdapter,
+  streak: IssueRunPollFailureStreak,
+  error: unknown,
+  now: number
+): Promise<IssueRun | undefined> {
+  let detail = `engine status unavailable after ${streak.count} failed polls: ${errorText(error)}`
+  if (adapter.cancel) {
+    try {
+      await adapter.cancel(run)
+    } catch (cancelError) {
+      detail += `; stopping the engine also failed: ${errorText(cancelError)}`
+    }
+  }
+  return settleIssueRunAndIssue(run.id, { status: "failed", error: detail }, now)
 }
 
 /**
  * Poll every bound active run through its adapter and settle the terminal
  * ones. A run whose adapter is no longer registered is settled as failed — an
  * engine we cannot ask cannot keep owning an `in_progress` column forever.
+ * Nor can one that keeps failing to answer: a poll that throws is retried on
+ * the next pass, and once the failures have run for
+ * `ISSUE_RUN_POLL_FAILURE_WINDOW_MS` (at least `ISSUE_RUN_POLL_FAILURE_LIMIT`
+ * of them in a row) the engine is stopped and the run settled failed.
  *
  * A claim not yet bound to an engine item is a dispatch in flight and is not
  * polled (its adapter would look up an empty id). Once it is older than
@@ -421,6 +526,7 @@ export async function reconcileIssueRuns(
   now = Date.now()
 ): Promise<ReconcileIssueRunsResult> {
   const active = await listIssueRuns({ activeOnly: true })
+  registry.retainPollFailures(new Set(active.map((run) => run.id)))
   const result: ReconcileIssueRunsResult = { polled: 0, settled: [], errored: [] }
   for (const run of active) {
     if (isUnboundIssueRun(run)) {
@@ -445,15 +551,29 @@ export async function reconcileIssueRuns(
       result.settled.push(run.id)
       continue
     }
+    let outcome: IssueRunPollResult
     try {
-      const outcome = await adapter.poll(run)
-      if (!outcome) continue
+      outcome = await adapter.poll(run)
+    } catch (error) {
+      result.errored.push({ runId: run.id, error })
+      const streak = registry.notePollFailure(run.id, now)
+      if (!pollFailureExhausted(streak, now)) continue
+      registry.clearPollFailure(run.id)
+      if (await settleUnobservableRun(run, adapter, streak, error, now)) {
+        result.settled.push(run.id)
+      }
+      continue
+    }
+    registry.clearPollFailure(run.id)
+    if (!outcome) continue
+    try {
       if (outcome.status === "running") {
         if (run.status === "queued") await markIssueRunRunning(run.id, now)
         continue
       }
       if (await settleIssueRunAndIssue(run.id, outcome, now)) result.settled.push(run.id)
     } catch (error) {
+      // The engine answered; recording its answer failed. Retried next pass.
       result.errored.push({ runId: run.id, error })
     }
   }

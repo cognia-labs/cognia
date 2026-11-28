@@ -461,6 +461,25 @@ export async function settleIssueRun(
   })
 }
 
+/**
+ * Refuse to drop the tracking of live work: throws `IssueRunActiveError` for
+ * the first of `issueIds` that still has a `queued` / `running` run. Deleting
+ * that row would leave its engine running with nothing to poll, cancel or
+ * settle it, so the run has to be cancelled (`cancelIssueRun`, which waits
+ * for the engine to take the cancel) before its issue can go. `deleteIssue`
+ * and `deleteIssueProject` call this inside their own transaction.
+ */
+export async function assertNoActiveIssueRuns(issueIds: readonly string[]): Promise<void> {
+  if (issueIds.length === 0) return
+  const wanted = new Set(issueIds)
+  const active = await getDb()
+    .issueRuns.where("status")
+    .anyOf(["queued", "running"])
+    .filter((run) => wanted.has(run.issueId))
+    .first()
+  if (active) throw new IssueRunActiveError(active.issueId, active.id)
+}
+
 /** Cascade target for `deleteIssue`. */
 export async function deleteIssueRuns(issueId: string): Promise<string[]> {
   const table = getDb().issueRuns

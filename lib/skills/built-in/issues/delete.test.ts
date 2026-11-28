@@ -72,9 +72,9 @@ describe("issue.delete", () => {
     expect(next.identifier).toBe("MERC-2")
   })
 
-  it("still deletes an issue a run currently holds", async () => {
-    // `canDelete` is a separate bit from `canMove`: the run guard owns the
-    // status column, not the row's existence.
+  it("refuses an issue a run currently holds until the run is cancelled", async () => {
+    // Deleting the row would leave the engine running with nothing to stop
+    // or settle it, so the run is cancelled first.
     const issue = await makeIssue({ status: "in_progress" })
     await claimIssueRun({
       status: "running",
@@ -86,8 +86,11 @@ describe("issue.delete", () => {
       by: HUMAN,
     })
 
-    expect(await run({ issue: issue.id })).toMatchObject({ status: "deleted" })
-    expect(await getIssue(issue.id)).toBeUndefined()
+    expect(await run({ issue: issue.id })).toMatchObject({
+      status: "refused",
+      reason: "runtime-owned",
+    })
+    expect(await getIssue(issue.id)).toBeDefined()
   })
 
   it("refuses an issue in another workspace", async () => {

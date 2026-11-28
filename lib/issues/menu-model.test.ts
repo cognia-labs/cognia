@@ -226,8 +226,8 @@ describe("canDeleteIssue", () => {
     expect(canDeleteIssue(item({ kind: "github" }), false)).toBe(false)
   })
 
-  it("still allows deleting a running issue — the run does not own the row's existence", () => {
-    expect(canDeleteIssue(item(), true)).toBe(true)
+  it("withholds deleting a running issue: its engine would be left with no row to stop", () => {
+    expect(canDeleteIssue(item(), true)).toBe(false)
   })
 })
 

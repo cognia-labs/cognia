@@ -616,6 +616,32 @@ describe("deleteIssue", () => {
     expect(await getIssue(keep.id)).toBeDefined()
     expect(await listIssueEvents({ issueId: keep.id })).toHaveLength(1)
   })
+
+  it.each(["queued", "running"] as const)(
+    "refuses while a %s run holds the issue, then deletes once it settled",
+    async (status) => {
+      const { claimIssueRun, settleIssueRun, IssueRunActiveError } = await import("./issue-runs")
+      const issue = await make()
+      const run = await claimIssueRun({
+        issueId: issue.id,
+        projectId: "w1",
+        adapterId: "agent-task",
+        kind: "agent-task",
+        by: HUMAN,
+        status,
+        ...(status === "running" ? { targetId: "engine-1" } : {}),
+      })
+      await expect(deleteIssue(issue.id)).rejects.toBeInstanceOf(IssueRunActiveError)
+      // Nothing went: the engine still has a row to be stopped through.
+      expect(await getIssue(issue.id)).toBeDefined()
+      expect(await getDb().issueRuns.get(run.id)).toBeDefined()
+
+      await settleIssueRun(run.id, { status: "cancelled" })
+      await deleteIssue(issue.id)
+      expect(await getIssue(issue.id)).toBeUndefined()
+      expect(await getDb().issueRuns.get(run.id)).toBeUndefined()
+    }
+  )
 })
 
 describe("applyRuntimeIssueStatus", () => {

@@ -8,7 +8,7 @@ import { createAgentTeamRun } from "@/lib/db/agent-team-runtime"
 import { getDb } from "@/lib/db/schema"
 import { createIssueProject } from "@/lib/db/issue-projects"
 import { createIssue, getIssue } from "@/lib/db/issues"
-import { claimIssueRun, getIssueRun } from "@/lib/db/issue-runs"
+import { claimIssueRun, getIssueRun, listIssueRuns } from "@/lib/db/issue-runs"
 import {
   ISSUE_RUN_RECONCILE_INTERVAL_MS,
   __resetIssueRunBridgeForTesting,
@@ -253,9 +253,12 @@ describe("installIssueRunBridge", () => {
       by: HUMAN,
     })
     await flush(400)
-    // Poll errors are isolated inside reconcile (returned, not thrown), so
-    // nothing reaches onError and the run stays active for the next pass.
-    expect(errors).toEqual([])
+    // A poll error does not throw out of reconcile: the run stays active for
+    // the next pass, and the failure reaches onError instead of being dropped.
+    expect(errors.length).toBeGreaterThan(0)
+    expect(errors.every((e) => e instanceof Error && e.message === "poll boom")).toBe(true)
+    const runs = await listIssueRuns({ issueId: issue.id, activeOnly: true })
+    expect(runs).toHaveLength(1)
     dispose()
   })
 })

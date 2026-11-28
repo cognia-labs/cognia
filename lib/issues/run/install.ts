@@ -93,7 +93,12 @@ export function installIssueRunBridge(options: InstallIssueRunBridgeOptions = {}
       return running
     }
     running = reconcileIssueRuns(registry)
-      .then(() => undefined)
+      .then((result) => {
+        // A poll that threw leaves its run active for the next pass (and,
+        // once the failures outlast the window, settled failed); either way
+        // the failure is reported rather than dropped.
+        for (const { error } of result.errored) onError(error)
+      })
       .catch(onError)
       .finally(() => {
         running = null

@@ -279,6 +279,29 @@ describe("resources", () => {
 })
 
 describe("deleteIssueProject", () => {
+  it("refuses while one of its issues has an active run, and deletes nothing", async () => {
+    const { claimIssueRun, IssueRunActiveError } = await import("./issue-runs")
+    const project = await createIssueProject({ projectId: "w1", name: "Busy" })
+    const issue = await createIssue({
+      projectId: "w1",
+      issueProjectId: project.id,
+      title: "t",
+      createdBy: HUMAN,
+    })
+    await claimIssueRun({
+      issueId: issue.id,
+      projectId: "w1",
+      adapterId: "agent-task",
+      kind: "agent-task",
+      by: HUMAN,
+      status: "running",
+      targetId: "engine-1",
+    })
+    await expect(deleteIssueProject(project.id)).rejects.toBeInstanceOf(IssueRunActiveError)
+    expect(await getIssueProject(project.id)).toBeDefined()
+    expect(await getDb().issues.get(issue.id)).toBeDefined()
+  })
+
   it("cascades to its issues, their events and its counter", async () => {
     const project = await createIssueProject({ projectId: "w1", name: "X" })
     const issue = await createIssue({

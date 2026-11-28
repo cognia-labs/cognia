@@ -332,6 +332,17 @@ describe("ProjectConsole", () => {
       })
       expect(toastCalls).toContainEqual(["error", "busy"])
     })
+
+    it("explains a refusal while an agent still works one of its issues", async () => {
+      const { IssueRunActiveError } =
+        jest.requireActual<typeof import("@/lib/db/issue-runs")>("@/lib/db/issue-runs")
+      mockDelete.mockRejectedValueOnce(new IssueRunActiveError("i1", "irun_1"))
+      await openDelete()
+      await act(async () => {
+        await (deleteProps.onConfirm as () => Promise<void>)()
+      })
+      expect(toastCalls).toContainEqual(["error", "projects.deleteRunning"])
+    })
   })
 
   describe("sync", () => {

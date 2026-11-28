@@ -763,6 +763,42 @@ describe("reconcileBinding: cycles and links", () => {
     expect((await reconcileBinding(binding(), provider)).linked).toBe(0)
   })
 
+  it("never links a pull request onto, or records its state on, another workspace's issue", async () => {
+    // The mentioned remote issue is mirrored only in workspace w2.
+    const otherContainer = await createIssueProject({ projectId: "w2", name: "Venus", key: "VEN" })
+    const foreign = await createIssue({
+      projectId: "w2",
+      issueProjectId: otherContainer.id,
+      title: "Mirrored elsewhere",
+      createdBy: HUMAN,
+      externalRefs: [{ provider: "fake", externalId: "o/r#5" }],
+    })
+    const { provider } = fake({
+      pull: {
+        items: [],
+        links: [
+          {
+            provider: "github-pr",
+            externalId: "o/r#11",
+            url: "https://x/pull/11",
+            label: "PR #11",
+            mentionsIdentifiers: [],
+            mentionsExternalIds: ["o/r#5"],
+            prState: "open",
+            ciState: "failing",
+          },
+        ],
+        notModified: false,
+      },
+    })
+    const outcome = await reconcileBinding(binding(), provider)
+    expect(outcome.linked).toBe(0)
+    expect((await getIssue(foreign.id))!.externalKeys).not.toContain("github-pr:o/r#11")
+    const kinds = (await listIssueEvents({ issueId: foreign.id })).map((event) => event.kind)
+    expect(kinds).not.toContain("pr_state_changed")
+    expect(kinds).not.toContain("pr_checks_changed")
+  })
+
   it("records a pull request's state on every issue carrying it, including run-made links", async () => {
     const named = await createIssue({
       projectId: "w1",
