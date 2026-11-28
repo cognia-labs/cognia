@@ -13,6 +13,7 @@
 //! [`super::FleetRuntime`].
 
 use axum::{
+    body::Bytes,
     extract::{ConnectInfo, Extension},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
@@ -24,7 +25,7 @@ use std::net::SocketAddr;
 use cognia_companion_security::request_origin::{is_direct_loopback, ListenerKind};
 
 use super::registry::{FleetAgent, FleetEvent, RegistryEffect};
-use super::{PermissionBehavior, QuestionResponse};
+use super::{HookWaiter, PermissionBehavior, QuestionResponse};
 
 pub const FLEET_TOKEN_HEADER: &str = "x-cognia-fleet-token";
 
@@ -57,6 +58,10 @@ pub fn router() -> Router {
 struct CommandPollBody {
     #[serde(default)]
     session_ids: Vec<String>,
+    /// The OpenCode server the plugin runs in; its poll keeps that instance's
+    /// controls live (F35).
+    #[serde(default)]
+    pid: Option<u32>,
 }
 
 /// `POST /api/fleet/opencode/commands` — the OpenCode plugin long-polls for
@@ -66,21 +71,17 @@ async fn opencode_commands_handler(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     listener: Option<Extension<ListenerKind>>,
     headers: HeaderMap,
-    Json(body): Json<CommandPollBody>,
+    body: Bytes,
 ) -> Response {
-    if !is_direct_loopback(listener_kind(listener), Some(addr.ip()), &headers) {
-        return StatusCode::FORBIDDEN.into_response();
+    if let Err(status) = authorize_command_route(addr, listener, &headers) {
+        return status.into_response();
     }
-    let runtime = super::runtime();
-    let presented = headers
-        .get(FLEET_TOKEN_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    if !runtime.token_matches(presented) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    match runtime
-        .poll_opencode_commands(&body.session_ids, super::command_poll_wait_ms())
+    let body: CommandPollBody = match command_body(&body) {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    match super::runtime()
+        .poll_opencode_commands(&body.session_ids, body.pid, super::command_poll_wait_ms())
         .await
     {
         Ok(commands) => Json(serde_json::json!({ "commands": commands })).into_response(),
@@ -103,13 +104,35 @@ struct CommandAckBody {
 #[serde(rename_all = "camelCase")]
 struct CommandNackBody {
     id: String,
+    /// The lease this NACK ends; one from an older lease is ignored (F31).
+    generation: u64,
+    kind: super::outbox::NackKind,
     error: String,
+}
+
+/// `204` once applied, `409` for a stale lease's settlement, `404` for an
+/// unknown command.
+fn settlement_response(settled: Result<super::outbox::Settlement, String>) -> Response {
+    match settled {
+        Ok(super::outbox::Settlement::Applied) => StatusCode::NO_CONTENT.into_response(),
+        Ok(super::outbox::Settlement::Stale) => StatusCode::CONFLICT.into_response(),
+        Ok(super::outbox::Settlement::NotFound) => StatusCode::NOT_FOUND.into_response(),
+        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
+    }
 }
 
 /// The listener a request arrived on. Untagged routers (the unit tests) are
 /// local, as every listener before the tunnel ingress was.
 fn listener_kind(listener: Option<Extension<ListenerKind>>) -> ListenerKind {
     listener.map(|Extension(kind)| kind).unwrap_or_default()
+}
+
+/// A command route's body, read only once the request is authorized: a
+/// request from the tunnel or without the token learns nothing about the
+/// shape the route expects.
+fn command_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Response> {
+    serde_json::from_slice(body)
+        .map_err(|error| (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response())
 }
 
 fn authorize_command_route(
@@ -134,38 +157,40 @@ async fn opencode_command_ack_handler(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     listener: Option<Extension<ListenerKind>>,
     headers: HeaderMap,
-    Json(body): Json<CommandAckBody>,
+    body: Bytes,
 ) -> Response {
     if let Err(status) = authorize_command_route(addr, listener, &headers) {
         return status.into_response();
     }
-    match super::runtime()
-        .ack_opencode_command(body.id, body.result)
-        .await
-    {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => StatusCode::NOT_FOUND.into_response(),
-        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
-    }
+    let body: CommandAckBody = match command_body(&body) {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    settlement_response(
+        super::runtime()
+            .ack_opencode_command(body.id, body.result)
+            .await,
+    )
 }
 
 async fn opencode_command_nack_handler(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     listener: Option<Extension<ListenerKind>>,
     headers: HeaderMap,
-    Json(body): Json<CommandNackBody>,
+    body: Bytes,
 ) -> Response {
     if let Err(status) = authorize_command_route(addr, listener, &headers) {
         return status.into_response();
     }
-    match super::runtime()
-        .nack_opencode_command(body.id, body.error)
-        .await
-    {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => StatusCode::NOT_FOUND.into_response(),
-        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
-    }
+    let body: CommandNackBody = match command_body(&body) {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    settlement_response(
+        super::runtime()
+            .nack_opencode_command(body.id, body.generation, body.kind, body.error)
+            .await,
+    )
 }
 
 /// `POST /api/fleet/hook` — Claude/Codex hook envelope ingress.
@@ -196,18 +221,20 @@ async fn hook_handler(
     }
 
     let agent = event.agent;
-    let effect = runtime.ingest(&event);
+    let (effect, waiter) = runtime.ingest_hook(&event);
     // Capture the git branch off the async worker (bounded, once-per-turn) —
     // it's live subprocess I/O, so it can't live in the pure fold.
     if !matches!(effect, RegistryEffect::Ignored) {
         runtime.capture_git_branch(&event).await;
     }
-    match effect {
-        RegistryEffect::Ignored => StatusCode::UNPROCESSABLE_ENTITY.into_response(),
-        RegistryEffect::Updated => StatusCode::NO_CONTENT.into_response(),
-        RegistryEffect::PermissionRequested { request_id } => {
+    match waiter {
+        None if matches!(effect, RegistryEffect::Ignored) => {
+            StatusCode::UNPROCESSABLE_ENTITY.into_response()
+        }
+        None => StatusCode::NO_CONTENT.into_response(),
+        Some(HookWaiter::Permission(request)) => {
             match runtime
-                .wait_for_permission(&request_id, super::permission_wait_ms())
+                .wait_for_permission(request, super::permission_wait_ms())
                 .await
             {
                 Some(behavior) => Json(permission_decision(agent, behavior)).into_response(),
@@ -217,15 +244,9 @@ async fn hook_handler(
         // AskUserQuestion long-poll: answer with the island's option selections
         // as an `allow` + `updatedInput.answers` decision; empty `204` on
         // timeout so the agent's own terminal picker takes over (fail-open).
-        RegistryEffect::QuestionRequested { request_id } => {
-            let raw_questions = event
-                .payload
-                .get("tool_input")
-                .and_then(|i| i.get("questions"))
-                .cloned()
-                .unwrap_or(serde_json::Value::Null);
+        Some(HookWaiter::Question(request)) => {
             match runtime
-                .wait_for_question(&request_id, raw_questions, super::permission_wait_ms())
+                .wait_for_question(request, super::permission_wait_ms())
                 .await
             {
                 Some(QuestionResponse::Answer(updated_input)) => {
@@ -272,6 +293,8 @@ fn permission_decision(agent: FleetAgent, behavior: PermissionBehavior) -> serde
 mod tests {
     use super::*;
     use crate::runtime;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use tower::ServiceExt as _;
 
     fn loopback_peer() -> ConnectInfo<SocketAddr> {
@@ -634,6 +657,237 @@ mod tests {
         assert!(session.pending_permission.is_none(), "countdown cleared");
     }
 
+    struct AnswerOnPublish {
+        session_id: &'static str,
+        question: bool,
+        result: AtomicUsize,
+    }
+
+    impl crate::FleetUpdateSink for AnswerOnPublish {
+        fn emit(&self, _: &crate::registry::FleetSnapshot) {
+            // A parallel bridge test can change the global tenant projection.
+            let snapshot = runtime().local_snapshot_for_tests();
+            let Some(session) = snapshot
+                .sessions
+                .iter()
+                .find(|session| session.session_id == self.session_id)
+            else {
+                return;
+            };
+            let id = if self.question {
+                session
+                    .pending_question_request
+                    .as_ref()
+                    .map(|request| request.request_id.as_str())
+            } else {
+                session
+                    .pending_permission
+                    .as_ref()
+                    .map(|request| request.request_id.as_str())
+            };
+            let Some(id) = id else {
+                return;
+            };
+            // Respond synchronously inside the very first publication, before
+            // the handler can reach git capture or poll its receiver.
+            if self
+                .result
+                .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return;
+            }
+            let delivered = if self.question {
+                runtime().respond_question(id, vec![vec![0]])
+            } else {
+                runtime().respond_permission(id, PermissionBehavior::Allow)
+            };
+            self.result
+                .store(if delivered { 2 } else { 3 }, Ordering::SeqCst);
+        }
+    }
+
+    struct RestoreHookTestState {
+        runtime: Arc<crate::FleetRuntime>,
+        update_sink: Option<Arc<dyn crate::FleetUpdateSink>>,
+    }
+
+    impl RestoreHookTestState {
+        fn new(runtime: &Arc<crate::FleetRuntime>) -> Self {
+            Self {
+                runtime: Arc::clone(runtime),
+                update_sink: runtime.update_sink.read().clone(),
+            }
+        }
+    }
+
+    impl Drop for RestoreHookTestState {
+        fn drop(&mut self) {
+            *self.runtime.update_sink.write() = self.update_sink.take();
+            crate::set_permission_wait_override_ms(None);
+        }
+    }
+
+    async fn poll_until_request_visible<F: std::future::Future>(
+        mut future: std::pin::Pin<&mut F>,
+        session_id: &str,
+        question: bool,
+    ) -> crate::registry::FleetSession {
+        for _ in 0..64 {
+            std::future::poll_fn(|cx| {
+                assert!(
+                    std::future::Future::poll(future.as_mut(), cx).is_pending(),
+                    "hook completed before publication"
+                );
+                std::task::Poll::Ready(())
+            })
+            .await;
+            let session = runtime()
+                .local_snapshot_for_tests()
+                .sessions
+                .into_iter()
+                .find(|session| {
+                    session.session_id == session_id
+                        && if question {
+                            session.pending_question_request.is_some()
+                        } else {
+                            session.pending_permission.is_some()
+                        }
+                });
+            if let Some(session) = session {
+                return session;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("hook request was not published within the poll budget");
+    }
+
+    #[tokio::test]
+    async fn answers_during_initial_publication_reach_both_hook_waiters() {
+        let _guard = crate::TEST_RUNTIME_LOCK.lock().await;
+        let token = arm("route-immediate-answer");
+        let rt = runtime();
+        let _restore = RestoreHookTestState::new(&rt);
+        crate::set_permission_wait_override_ms(Some(80));
+        for (sid, question) in [
+            ("route-immediate-permission", false),
+            ("route-immediate-question", true),
+        ] {
+            let sink = Arc::new(AnswerOnPublish {
+                session_id: sid,
+                question,
+                result: AtomicUsize::new(0),
+            });
+            rt.set_update_sink(sink.clone());
+            let mut body = envelope("PermissionRequest", sid);
+            if question {
+                body["payload"]["tool_name"] = serde_json::json!("AskUserQuestion");
+                body["payload"]["tool_input"] = serde_json::json!({"questions": [{
+                    "question": "Choose?", "options": [{"label": "First"}]
+                }]});
+            }
+            let response = router()
+                .oneshot(hook_request(loopback_peer(), Some(&token), body))
+                .await
+                .unwrap();
+            assert_eq!(sink.result.load(Ordering::SeqCst), 2);
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(json["hookSpecificOutput"]["decision"]["behavior"], "allow");
+            if question {
+                assert_eq!(
+                    json["hookSpecificOutput"]["decision"]["updatedInput"]["answers"]["Choose?"],
+                    "First"
+                );
+            }
+        }
+    }
+
+    struct CountUpdates(AtomicUsize);
+
+    impl crate::FleetUpdateSink for CountUpdates {
+        fn emit(&self, _: &crate::registry::FleetSnapshot) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn dropping_http_futures_cleans_both_kinds_and_publishes_removal() {
+        let _guard = crate::TEST_RUNTIME_LOCK.lock().await;
+        let token = arm("route-drop-waiters");
+        let rt = runtime();
+        let _restore = RestoreHookTestState::new(&rt);
+        for (sid, question) in [
+            ("route-drop-permission", false),
+            ("route-drop-question", true),
+        ] {
+            let sink = Arc::new(CountUpdates(AtomicUsize::new(0)));
+            rt.set_update_sink(sink.clone());
+            let mut body = envelope("PermissionRequest", sid);
+            if question {
+                body["payload"]["tool_name"] = serde_json::json!("AskUserQuestion");
+                body["payload"]["tool_input"] =
+                    serde_json::json!({"questions": [{"question": "Choose?"}]});
+            }
+            let mut request =
+                Box::pin(router().oneshot(hook_request(loopback_peer(), Some(&token), body)));
+            let session = poll_until_request_visible(request.as_mut(), sid, question).await;
+            let id = if question {
+                session.pending_question_request.unwrap().request_id
+            } else {
+                session.pending_permission.unwrap().request_id
+            };
+            let before_drop = sink.0.load(Ordering::SeqCst);
+            drop(request);
+            let after_drop = sink.0.load(Ordering::SeqCst);
+            assert!(after_drop > before_drop);
+            let session = rt
+                .local_snapshot_for_tests()
+                .sessions
+                .into_iter()
+                .find(|session| session.session_id == sid)
+                .unwrap();
+            assert!(session.pending_permission.is_none());
+            assert!(session.pending_question_request.is_none());
+            assert!(session.pending_questions.is_empty());
+            assert!(!rt.pending.lock().contains_key(&id));
+            assert!(!rt.question_pending.lock().contains_key(&id));
+            assert!(!rt.respond_permission(&id, PermissionBehavior::Allow));
+            assert!(!rt.respond_question(&id, vec![vec![0]]));
+        }
+    }
+
+    #[tokio::test]
+    async fn turn_cancellation_answers_empty_204_for_both_hook_kinds() {
+        let _guard = crate::TEST_RUNTIME_LOCK.lock().await;
+        let token = arm("route-cancel-waiters");
+        let rt = runtime();
+        let _restore = RestoreHookTestState::new(&rt);
+        for (sid, question) in [
+            ("route-cancel-permission", false),
+            ("route-cancel-question", true),
+        ] {
+            let mut body = envelope("PermissionRequest", sid);
+            if question {
+                body["payload"]["tool_name"] = serde_json::json!("AskUserQuestion");
+            }
+            let mut request =
+                Box::pin(router().oneshot(hook_request(loopback_peer(), Some(&token), body)));
+            poll_until_request_visible(request.as_mut(), sid, question).await;
+            let stop: FleetEvent = serde_json::from_value(envelope("Stop", sid)).unwrap();
+            rt.ingest(&stop);
+            let response = request.await.unwrap();
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            assert!(bytes.is_empty());
+        }
+    }
+
     #[tokio::test]
     async fn opencode_commands_poll_requires_loopback_and_token() {
         let _guard = crate::TEST_RUNTIME_LOCK.lock().await;
@@ -735,13 +989,12 @@ mod tests {
             .queue_opencode_command("route-nack-sess".into(), "retry".into())
             .await
             .unwrap();
-        assert_eq!(
-            rt.take_opencode_commands(vec!["route-nack-sess".into()])
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
+        let leased = rt
+            .take_opencode_commands(vec!["route-nack-sess".into()])
+            .await
+            .unwrap();
+        assert_eq!(leased.len(), 1);
+        let generation = leased[0].lease_generation;
 
         let request = |peer: ConnectInfo<SocketAddr>, token: Option<&str>| {
             let mut builder = axum::http::Request::builder()
@@ -754,7 +1007,13 @@ mod tests {
             builder
                 .extension(peer)
                 .body(axum::body::Body::from(
-                    serde_json::json!({"id": id, "error": "offline"}).to_string(),
+                    serde_json::json!({
+                        "id": id,
+                        "generation": generation,
+                        "kind": "retry",
+                        "error": "offline",
+                    })
+                    .to_string(),
                 ))
                 .unwrap()
         };
@@ -780,6 +1039,19 @@ mod tests {
             .unwrap();
         assert_eq!(redelivered.len(), 1);
         assert_eq!(redelivered[0].last_error.as_deref(), Some("offline"));
+
+        // The first lease's NACK again: that lease is over, so it is refused
+        // and the redelivered lease stands.
+        let stale = router()
+            .oneshot(request(loopback_peer(), Some(&token)))
+            .await
+            .unwrap();
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        assert!(rt
+            .take_opencode_commands(vec!["route-nack-sess".into()])
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

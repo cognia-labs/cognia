@@ -37,7 +37,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use serde_json::{json, Map, Value};
 
@@ -45,26 +45,50 @@ const EDIT_RETRIES: usize = 4;
 static HOOKS_FILE_LOCK: Mutex<()> = Mutex::new(());
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-/// Audited upper bound from Codex's `HookEventsToml`. Installation never uses
-/// this list directly: the local executable must prove each event through its
-/// generated app-server JSON schema, and only the intersection is registered.
+/// Codex's own hook events, the one list every reader shares
+/// (`hooks/codex-hook-events.json`, F08).
+const CODEX_HOOK_EVENTS_TABLE: &str = include_str!("../../../hooks/codex-hook-events.json");
+
+/// Audited upper bound: every event Codex runs from `hooks.json`
+/// (`hooks/codex-hook-events.json`). Installation never uses this list
+/// directly: the local executable must prove each event through its generated
+/// app-server JSON schema, and only the intersection is registered.
 ///
 /// The second field is the forwarder's `$2` mode: `wait` makes the hook block
 /// on our long-poll so the island can answer it; everything else is
 /// fire-and-forget.
-pub const CODEX_HOOK_EVENTS: &[(&str, HookMode)] = &[
-    ("SessionStart", HookMode::Fire),
-    ("UserPromptSubmit", HookMode::Fire),
-    ("PreToolUse", HookMode::Fire),
-    ("PostToolUse", HookMode::Fire),
-    ("PermissionRequest", HookMode::Wait),
-    ("Stop", HookMode::Fire),
-    ("SessionEnd", HookMode::Fire),
-    ("SubagentStart", HookMode::Fire),
-    ("SubagentStop", HookMode::Fire),
-    ("PreCompact", HookMode::Fire),
-    ("PostCompact", HookMode::Fire),
-];
+pub fn codex_hook_events() -> &'static [(&'static str, HookMode)] {
+    static EVENTS: OnceLock<Vec<(&'static str, HookMode)>> = OnceLock::new();
+    EVENTS.get_or_init(|| {
+        let table: Value =
+            serde_json::from_str(CODEX_HOOK_EVENTS_TABLE).expect("codex-hook-events.json parses");
+        table["events"]
+            .as_array()
+            .expect("codex-hook-events.json lists events")
+            .iter()
+            .map(|entry| {
+                let name = entry["name"]
+                    .as_str()
+                    .expect("every Codex hook event has a name");
+                let mode = match entry["fleet"].as_str() {
+                    Some("wait") => HookMode::Wait,
+                    _ => HookMode::Fire,
+                };
+                // Read once per process; the names live as long as it does.
+                (&*Box::leak(name.to_string().into_boxed_str()), mode)
+            })
+            .collect()
+    })
+}
+
+/// Whether Codex's schema advertised `event`. Its app-server schema spells
+/// the names in camelCase since 0.16x (`preToolUse`), while `hooks.json`
+/// keys, and so this list, are PascalCase (`PreToolUse`).
+fn advertises(advertised: &BTreeSet<String>, event: &str) -> bool {
+    advertised
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(event))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -85,7 +109,7 @@ pub struct CodexHookCapabilityReport {
 fn degraded_probe(error: String) -> CodexHookCapabilityReport {
     CodexHookCapabilityReport {
         state: CodexHookProbeState::Degraded,
-        ceiling_events: CODEX_HOOK_EVENTS
+        ceiling_events: codex_hook_events()
             .iter()
             .map(|(event, _)| (*event).to_string())
             .collect(),
@@ -176,9 +200,9 @@ pub fn probe_codex_hook_events(command: &Path) -> CodexHookCapabilityReport {
             match collect_schema_events(&dir, &mut advertised) {
                 Err(error) => degraded_probe(error),
                 Ok(()) => {
-                    let effective_events: Vec<String> = CODEX_HOOK_EVENTS
+                    let effective_events: Vec<String> = codex_hook_events()
                         .iter()
-                        .filter(|(event, _)| advertised.contains(*event))
+                        .filter(|(event, _)| advertises(&advertised, event))
                         .map(|(event, _)| (*event).to_string())
                         .collect();
                     if effective_events.is_empty() {
@@ -188,7 +212,7 @@ pub fn probe_codex_hook_events(command: &Path) -> CodexHookCapabilityReport {
                     } else {
                         CodexHookCapabilityReport {
                             state: CodexHookProbeState::Probed,
-                            ceiling_events: CODEX_HOOK_EVENTS
+                            ceiling_events: codex_hook_events()
                                 .iter()
                                 .map(|(event, _)| (*event).to_string())
                                 .collect(),
@@ -205,7 +229,7 @@ pub fn probe_codex_hook_events(command: &Path) -> CodexHookCapabilityReport {
 }
 
 fn event_specs(report: &CodexHookCapabilityReport) -> Vec<(&'static str, HookMode)> {
-    CODEX_HOOK_EVENTS
+    codex_hook_events()
         .iter()
         .copied()
         .filter(|(event, _)| report.effective_events.iter().any(|item| item == event))
@@ -307,7 +331,7 @@ fn is_ours(command: &str, script: &str) -> bool {
 /// preserved (Codex runs every matching hook), and a previous version of our
 /// own handler is replaced rather than duplicated.
 pub fn merge_our_hooks(existing: &Value, script: &str) -> Value {
-    merge_our_hooks_for_events(existing, script, CODEX_HOOK_EVENTS)
+    merge_our_hooks_for_events(existing, script, codex_hook_events())
 }
 
 fn merge_our_hooks_for_events(
@@ -404,7 +428,7 @@ pub fn classify(
     codex_home_exists: bool,
     script: &str,
 ) -> CodexHooksStatus {
-    classify_for_events(existing, codex_home_exists, script, CODEX_HOOK_EVENTS)
+    classify_for_events(existing, codex_home_exists, script, codex_hook_events())
 }
 
 fn classify_for_events(
@@ -530,7 +554,7 @@ fn write_hooks_if_unchanged(
 
 #[cfg(test)]
 fn install_at(hooks_path: &Path, script: &Path) -> Result<CodexHooksStatus, String> {
-    install_at_for_events(hooks_path, script, CODEX_HOOK_EVENTS)
+    install_at_for_events(hooks_path, script, codex_hook_events())
 }
 
 fn install_at_for_events(
@@ -573,7 +597,7 @@ fn uninstall_at(hooks_path: &Path, script: &Path) -> Result<(), String> {
 }
 
 fn status_at(hooks_path: &Path, codex_home: &Path, script: &Path) -> CodexHooksStatus {
-    status_at_for_events(hooks_path, codex_home, script, CODEX_HOOK_EVENTS)
+    status_at_for_events(hooks_path, codex_home, script, codex_hook_events())
 }
 
 fn status_at_for_events(
@@ -583,12 +607,43 @@ fn status_at_for_events(
     events: &[(&str, HookMode)],
 ) -> CodexHooksStatus {
     let script_str = script.to_string_lossy().to_string();
-    match read_hooks_at(hooks_path) {
+    let written = match read_hooks_at(hooks_path) {
         Ok(doc) => classify_for_events(doc.as_ref(), codex_home.is_dir(), &script_str, events),
         // Unparseable: we cannot claim ownership, but Codex is clearly present.
         Err(_) if codex_home.is_dir() => CodexHooksStatus::NotInstalled,
         Err(_) => CodexHooksStatus::Unavailable,
+    };
+    // Entries alone are not an install: they run the forwarder, which must
+    // still be there, runnable, and the one this build writes. A deleted or
+    // edited script leaves Codex calling nothing, or calling something else
+    // (F35), so it reads as Stale and the switch offers a reinstall.
+    if written == CodexHooksStatus::Installed && !forwarder_is_current(script) {
+        return CodexHooksStatus::Stale;
     }
+    written
+}
+
+/// The forwarder script this build installs for Codex.
+fn codex_forwarder_script() -> String {
+    super::install::hook_forwarder_script("codex", super::terminal::CAPTURED_ENV_VARS)
+}
+
+/// Whether `script` is the forwarder this build writes, and runnable.
+fn forwarder_is_current(script: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(script) else {
+        return false;
+    };
+    if bytes != codex_forwarder_script().as_bytes() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::metadata(script).is_ok_and(|meta| meta.permissions().mode() & 0o111 == 0) {
+            return false;
+        }
+    }
+    true
 }
 
 fn write_script_atomic(script: &Path, contents: &[u8]) -> Result<(), String> {
@@ -680,8 +735,7 @@ pub async fn fleet_codex_hooks_install() -> Result<CodexHooksStatus, String> {
                 .diagnostic
                 .unwrap_or_else(|| "Codex hook capability probe failed".to_string()));
         }
-        let contents =
-            super::install::hook_forwarder_script("codex", super::terminal::CAPTURED_ENV_VARS);
+        let contents = codex_forwarder_script();
         install_transactional_at(&hooks, &script, contents.as_bytes(), &events)
     })
     .await
@@ -789,9 +843,9 @@ mod tests {
 
     #[test]
     fn merge_registers_every_event() {
-        assert_eq!(CODEX_HOOK_EVENTS.len(), 11);
+        assert_eq!(codex_hook_events().len(), 14);
         let merged = merge_our_hooks(&json!({}), SCRIPT);
-        for (event, _) in CODEX_HOOK_EVENTS {
+        for (event, _) in codex_hook_events() {
             assert!(
                 commands(&merged, event).iter().any(|c| is_ours(c, SCRIPT)),
                 "missing handler for {event}"
@@ -827,7 +881,7 @@ mod tests {
         let once = merge_our_hooks(&foreign_doc(), SCRIPT);
         let twice = merge_our_hooks(&once, SCRIPT);
         assert_eq!(once, twice);
-        for (event, _) in CODEX_HOOK_EVENTS {
+        for (event, _) in codex_hook_events() {
             let ours: Vec<_> = commands(&twice, event)
                 .into_iter()
                 .filter(|c| is_ours(c, SCRIPT))
@@ -876,7 +930,7 @@ mod tests {
 
     #[test]
     fn only_permission_request_waits() {
-        for (event, mode) in CODEX_HOOK_EVENTS {
+        for (event, mode) in codex_hook_events() {
             assert_eq!(
                 *mode == HookMode::Wait,
                 *event == "PermissionRequest",
@@ -948,7 +1002,7 @@ printf '%s' '{"definitions":{"HookEventName":{"enum":["SessionStart","SessionEnd
         let script = dir.path().join("codex-hook.sh");
         std::fs::write(&script, b"previous").unwrap();
 
-        let error = install_transactional_at(&hooks, &script, b"replacement", CODEX_HOOK_EVENTS)
+        let error = install_transactional_at(&hooks, &script, b"replacement", codex_hook_events())
             .unwrap_err();
         assert!(!error.is_empty());
         assert_eq!(std::fs::read(&script).unwrap(), b"previous");
@@ -958,7 +1012,7 @@ printf '%s' '{"definitions":{"HookEventName":{"enum":["SessionStart","SessionEnd
     fn remove_strips_only_ours() {
         let merged = merge_our_hooks(&foreign_doc(), SCRIPT);
         let cleaned = remove_our_hooks(&merged, SCRIPT).expect("ours was present");
-        for (event, _) in CODEX_HOOK_EVENTS {
+        for (event, _) in codex_hook_events() {
             let ours: usize = cleaned["hooks"]
                 .get(event)
                 .and_then(Value::as_array)
@@ -1043,7 +1097,13 @@ printf '%s' '{"definitions":{"HookEventName":{"enum":["SessionStart","SessionEnd
         std::fs::write(&hooks, &before).unwrap();
 
         assert_eq!(
-            install_at(&hooks, &script).unwrap(),
+            install_transactional_at(
+                &hooks,
+                &script,
+                codex_forwarder_script().as_bytes(),
+                codex_hook_events()
+            )
+            .unwrap(),
             CodexHooksStatus::Installed
         );
         assert_eq!(
@@ -1123,6 +1183,110 @@ printf '%s' '{"definitions":{"HookEventName":{"enum":["SessionStart","SessionEnd
         );
         assert!(install_at(&hooks, &script).is_err());
         assert_eq!(std::fs::read_to_string(&hooks).unwrap(), "{ not json");
+    }
+
+    /// Entries without the forwarder they run are not an install (F35): a
+    /// deleted, edited or non-executable script reads as Stale.
+    #[test]
+    fn entries_without_the_current_forwarder_are_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let hooks = dir.path().join("hooks.json");
+        let script = dir.path().join("agent-monitor").join("codex-hook.sh");
+        install_transactional_at(
+            &hooks,
+            &script,
+            codex_forwarder_script().as_bytes(),
+            codex_hook_events(),
+        )
+        .unwrap();
+        assert_eq!(
+            status_at(&hooks, dir.path(), &script),
+            CodexHooksStatus::Installed
+        );
+
+        std::fs::write(&script, "#!/bin/sh\necho edited\n").unwrap();
+        assert_eq!(
+            status_at(&hooks, dir.path(), &script),
+            CodexHooksStatus::Stale
+        );
+
+        std::fs::remove_file(&script).unwrap();
+        assert_eq!(
+            status_at(&hooks, dir.path(), &script),
+            CodexHooksStatus::Stale
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&script, codex_forwarder_script()).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(
+                status_at(&hooks, dir.path(), &script),
+                CodexHooksStatus::Stale
+            );
+        }
+    }
+
+    /// The shared table is the ceiling, and every event in it reaches the
+    /// registry as something it folds (F08).
+    #[test]
+    fn the_ceiling_is_the_shared_table_and_every_event_folds() {
+        let table: Value = serde_json::from_str(CODEX_HOOK_EVENTS_TABLE).unwrap();
+        let names: Vec<&str> = table["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        let ceiling: Vec<&str> = codex_hook_events().iter().map(|(e, _)| *e).collect();
+        assert_eq!(ceiling, names);
+        assert_eq!(
+            codex_hook_events()
+                .iter()
+                .filter(|(_, mode)| *mode == HookMode::Wait)
+                .map(|(e, _)| *e)
+                .collect::<Vec<_>>(),
+            vec!["PermissionRequest"]
+        );
+        let manifest = crate::integrations::manifest_for(crate::registry::FleetAgent::Codex);
+        for name in names {
+            assert!(manifest.normalize(name).is_some(), "{name} does not fold");
+        }
+    }
+
+    /// Codex 0.16x spells its schema's event names in camelCase; `hooks.json`
+    /// keys stay PascalCase, so the probe matches either spelling.
+    #[cfg(unix)]
+    #[test]
+    fn runtime_probe_reads_a_camel_case_schema() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let command = dir.path().join("fake-codex");
+        let script = r#"#!/bin/sh
+out=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--out" ]; then shift; out="$1"; fi
+  shift
+done
+mkdir -p "$out"
+printf '%s' '{"definitions":{"HookEventName":{"enum":["preModelRequest","preToolUse","permissionRequest","interrupt"]}}}' > "$out/schema.json"
+"#;
+        std::fs::write(&command, script).unwrap();
+        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let report = probe_codex_hook_events(&command);
+        assert_eq!(report.state, CodexHookProbeState::Probed);
+        assert_eq!(
+            report.effective_events,
+            vec![
+                "PreModelRequest",
+                "PreToolUse",
+                "PermissionRequest",
+                "Interrupt"
+            ]
+        );
     }
 
     /// Missing `~/.codex` means Codex isn't installed — reported as such rather

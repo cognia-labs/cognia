@@ -250,6 +250,11 @@ const CODEX: AgentManifest = AgentManifest {
         ("SubagentStop", NormalizedEvent::SubagentStop),
         ("PreCompact", NormalizedEvent::PreCompact),
         ("PostCompact", NormalizedEvent::PostCompact),
+        // A model request is the session working; an interrupt ends the turn
+        // without a `Stop` (`hooks/codex-hook-events.json`, F08).
+        ("PreModelRequest", NormalizedEvent::SessionActive),
+        ("PostModelRequest", NormalizedEvent::SessionActive),
+        ("Interrupt", NormalizedEvent::SessionIdle),
         // Retired `notify` program — kept so an un-migrated machine still
         // reports turn completions instead of going dark.
         ("agent-turn-complete", NormalizedEvent::TurnComplete),
@@ -266,10 +271,12 @@ const CODEX: AgentManifest = AgentManifest {
     answers_questions: true,
 };
 
-/// OpenCode — a JS plugin in `~/.config/opencode/plugin/`. One server process
+/// OpenCode 2 — a plugin in `<opencode config>/plugins/`. One server process
 /// hosts many sessions, and it is the only agent with a reverse command
-/// channel (injected prompts), but it has no transcript path and no
-/// AskUserQuestion gate.
+/// channel (injected prompts), but it has no transcript path. Its questions
+/// are forms the plugin API cannot answer, so they arrive as an
+/// `idle_prompt` notification (waiting for input) and the runtime probe
+/// reports `answersQuestions: false`.
 const OPENCODE: AgentManifest = AgentManifest {
     agent: FleetAgent::Opencode,
     descriptor_version: 1,
@@ -280,6 +287,7 @@ const OPENCODE: AgentManifest = AgentManifest {
         ("session-active", NormalizedEvent::SessionActive),
         ("session-idle", NormalizedEvent::SessionIdle),
         ("PermissionRequest", NormalizedEvent::PermissionRequest),
+        ("Notification", NormalizedEvent::Notification),
         ("question.asked", NormalizedEvent::QuestionAsked),
     ],
     capabilities: FleetCapabilities {
@@ -465,6 +473,12 @@ mod tests {
         assert_eq!(
             manifest_for(FleetAgent::Opencode).normalize("PreToolUse"),
             None
+        );
+        // An OpenCode 2 form (its question) arrives as a waiting-for-input
+        // notification.
+        assert_eq!(
+            manifest_for(FleetAgent::Opencode).normalize("Notification"),
+            Some(NormalizedEvent::Notification)
         );
     }
 

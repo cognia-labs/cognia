@@ -9,6 +9,7 @@ import { FleetSection } from "./fleet-section"
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
     vars ? `${key}:${JSON.stringify(vars)}` : key,
+  useFormatter: () => ({ dateTime: (date: Date) => date.toISOString() }),
 }))
 
 // The "Related" strip depends on the App Router (useRouter/useSearchParams);
@@ -55,6 +56,7 @@ const mockFleet = {
   fleetOpencodeStatus: jest.fn(),
   fleetOpencodeOutboxStatus: jest.fn(),
   fleetOpencodeOutboxRepair: jest.fn(),
+  fleetOpencodeOutboxResolve: jest.fn(),
   openIslandWindow: jest.fn(),
   closeIslandWindow: jest.fn(),
   isIslandWindowOpen: jest.fn(),
@@ -80,6 +82,11 @@ jest.mock("@/lib/tauri/fleet", () => ({
   fleetOpencodeStatus: () => mockFleet.fleetOpencodeStatus(),
   fleetOpencodeOutboxStatus: () => mockFleet.fleetOpencodeOutboxStatus(),
   fleetOpencodeOutboxRepair: () => mockFleet.fleetOpencodeOutboxRepair(),
+  fleetOpencodeOutboxResolve: (id: string, action: string) =>
+    mockFleet.fleetOpencodeOutboxResolve(id, action),
+  // The real parser, so the toasts follow the Rust refusal codes.
+  opencodeInstallRefusal: (error: unknown) =>
+    jest.requireActual("@/lib/tauri/fleet").opencodeInstallRefusal(error),
   openIslandWindow: () => mockFleet.openIslandWindow(),
   closeIslandWindow: () => mockFleet.closeIslandWindow(),
   isIslandWindowOpen: () => mockFleet.isIslandWindowOpen(),
@@ -143,9 +150,11 @@ const mockFleetSnapshot = {
   sessions: [],
   runtimeCapabilities: [] as Array<{
     agent: string
+    instance?: number
     sendMessage: boolean
     interrupt: boolean
     answersQuestions: boolean
+    live: boolean
   }>,
   hosts: [
     {
@@ -211,11 +220,13 @@ beforeEach(() => {
     health: "healthy",
     path: "/tmp/outbox.json",
     error: null,
+    unconfirmed: [],
   })
   mockFleet.fleetOpencodeOutboxRepair.mockResolvedValue({
     health: "healthy",
     path: "/tmp/outbox.json",
     error: null,
+    unconfirmed: [],
   })
   mockFleet.isIslandWindowOpen.mockResolvedValue(false)
   mockFleet.islandListMonitors.mockResolvedValue([
@@ -487,7 +498,7 @@ describe("FleetSection", () => {
     async (sendMessage, interrupt, answersQuestions, expected) => {
       mockFleet.fleetOpencodeStatus.mockResolvedValue({ status: "installed", pluginPath: "/p" })
       mockFleetSnapshot.runtimeCapabilities = [
-        { agent: "opencode", sendMessage, interrupt, answersQuestions },
+        { agent: "opencode", sendMessage, interrupt, answersQuestions, live: true },
       ]
       await renderLoaded()
       expect(screen.getByTestId(`fleet-opencode-capabilities-${expected}`)).toHaveTextContent(
@@ -496,6 +507,23 @@ describe("FleetSection", () => {
     }
   )
 
+  it("proves OpenCode controls only from servers whose channel answers now (F35)", async () => {
+    mockFleet.fleetOpencodeStatus.mockResolvedValue({ status: "installed", pluginPath: "/p" })
+    const full = { agent: "opencode", sendMessage: true, interrupt: true, answersQuestions: true }
+    // A full announcement from a server that went silent proves nothing.
+    mockFleetSnapshot.runtimeCapabilities = [{ ...full, instance: 1, live: false }]
+    const { unmount } = await renderLoaded()
+    expect(screen.getByTestId("fleet-opencode-capabilities-unproven")).toBeInTheDocument()
+    unmount()
+    // Another live server with fewer controls keeps the badge honest.
+    mockFleetSnapshot.runtimeCapabilities = [
+      { ...full, instance: 1, live: true },
+      { ...full, instance: 2, answersQuestions: false, live: true },
+    ]
+    await renderLoaded()
+    expect(screen.getByTestId("fleet-opencode-capabilities-degraded")).toBeInTheDocument()
+  })
+
   it("surfaces an OpenCode install failure as an error toast", async () => {
     mockFleet.fleetOpencodeInstall.mockRejectedValue(new Error("opencode missing"))
     await renderLoaded()
@@ -503,11 +531,63 @@ describe("FleetSection", () => {
     await waitFor(() => expect(toastError).toHaveBeenCalled())
   })
 
+  it("names the version when OpenCode is not version 2", async () => {
+    mockFleet.fleetOpencodeInstall.mockRejectedValue("opencode-version-unsupported:1.19.6")
+    await renderLoaded()
+    fireEvent.click(screen.getByTestId("fleet-opencode-switch"))
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        'opencode.install.versionUnsupported:{"version":"1.19.6"}'
+      )
+    )
+    expect(screen.getByTestId("fleet-opencode-switch").getAttribute("aria-checked")).toBe("false")
+  })
+
+  it("says the OpenCode version could not be read", async () => {
+    mockFleet.fleetOpencodeInstall.mockRejectedValue("opencode-version-unknown")
+    await renderLoaded()
+    fireEvent.click(screen.getByTestId("fleet-opencode-switch"))
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("opencode.install.versionUnknown"))
+  })
+
+  it("lists unconfirmed OpenCode prompts and clears one once it is resent", async () => {
+    const unconfirmed = {
+      id: "c1",
+      sessionId: "ses_1",
+      createdAt: 0,
+      excerpt: "please continue",
+      reason: "unknown",
+      lastError: "timeout",
+    }
+    mockFleet.fleetOpencodeOutboxStatus.mockResolvedValue({
+      health: "healthy",
+      path: "/tmp/outbox.json",
+      error: null,
+      unconfirmed: [unconfirmed],
+    })
+    mockFleet.fleetOpencodeOutboxResolve.mockResolvedValue({
+      health: "healthy",
+      path: "/tmp/outbox.json",
+      error: null,
+      unconfirmed: [],
+    })
+    await renderLoaded()
+    expect(screen.getByTestId("fleet-opencode-unconfirmed-c1")).toHaveTextContent("please continue")
+    fireEvent.click(screen.getByTestId("fleet-opencode-unconfirmed-resend-c1"))
+    await waitFor(() =>
+      expect(screen.queryByTestId("fleet-opencode-unconfirmed")).not.toBeInTheDocument()
+    )
+    expect(mockFleet.fleetOpencodeOutboxResolve).toHaveBeenCalledWith("c1", "resend")
+    // The translation stub drops the namespace.
+    expect(toastSuccess).toHaveBeenCalledWith("resent")
+  })
+
   it("disables queue repair when the OpenCode outbox location is unavailable", async () => {
     mockFleet.fleetOpencodeOutboxStatus.mockResolvedValue({
       health: "unavailable",
       path: null,
       error: "home unavailable",
+      unconfirmed: [],
     })
     await renderLoaded()
     expect(screen.getByTestId("fleet-opencode-outbox-warning")).toHaveTextContent(
@@ -521,6 +601,7 @@ describe("FleetSection", () => {
       health: "corrupt",
       path: "/tmp/outbox.json",
       error: "invalid JSON",
+      unconfirmed: [],
     })
     await renderLoaded()
     fireEvent.click(screen.getByRole("button", { name: "opencode.outbox.repair" }))
@@ -536,6 +617,7 @@ describe("FleetSection", () => {
       health: "corrupt",
       path: "/tmp/outbox.json",
       error: "invalid JSON",
+      unconfirmed: [],
     })
     mockFleet.fleetOpencodeOutboxRepair.mockRejectedValueOnce(new Error("permission denied"))
     await renderLoaded()

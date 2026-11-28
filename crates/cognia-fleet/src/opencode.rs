@@ -1,19 +1,24 @@
 //! OpenCode integration for the fleet monitor.
 //!
-//! OpenCode loads plugins from `~/.config/opencode/plugin/` at startup and
-//! passes each a bound SDK `client` plus documented lifecycle hooks. We ship a
-//! single plugin, `cognia-fleet.js`, that:
-//!   - forwards normalized session activity to the fleet `/api/fleet/hook`
-//!     endpoint (`session-active` / `session-idle`, agent `opencode`), and
-//!   - implements the documented `permission.ask` hook as a long-poll to the
-//!     same endpoint (`PermissionRequest`, `wait` mode),
-//!   - projects the native Question API into answerable fleet questions, and
-//!   - consumes the durable command outbox for native prompts and interrupts.
+//! The Fleet supports OpenCode 2 only (ADR-0040, 2026-11-24 amendment, D17).
+//! OpenCode 2 auto-loads a plugin file from `<config>/plugins/`, where
+//! `<config>` is `$OPENCODE_CONFIG_DIR`, `$XDG_CONFIG_HOME/opencode` or
+//! `~/.config/opencode` on every OS (`cognia_agents::paths`, the one
+//! resolver). The plugin (`assets/opencode-fleet-plugin.js`) is a default
+//! export `{ id, setup(ctx) }` on the `@opencode/plugin` promise API, which:
+//!   - forwards session activity from OpenCode's event stream to the fleet
+//!     `/api/fleet/hook` endpoint (`session-active` / `session-idle`),
+//!   - asks the island about each `permission.asked` request (a
+//!     `PermissionRequest` long-poll) and answers through `ctx.permission`,
+//!   - reports OpenCode forms (its questions) as waiting for input, since the
+//!     plugin API has no call that answers one, and
+//!   - consumes the durable command outbox for prompts and interrupts,
+//!     delivering each prompt under the stable message id the outbox minted.
 //!
-//! The plugin probes the bound SDK client before advertising controls. Static
-//! manifest capabilities are only a ceiling; commands stay disabled until the
-//! installed SDK proves the required methods exist. Cognia never depends on
-//! OpenCode's random HTTP port.
+//! It reaches the monitor over HTTPS and trusts the listener's self-signed
+//! certificate explicitly (`caPath` in `agent-monitor.json`). Installation
+//! refuses anything but OpenCode 2, since an OpenCode 1 server never runs
+//! this plugin shape.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -28,311 +33,57 @@ use super::install::MANAGED_MARKER;
 /// exists. It cannot be the marker itself: that string is shared with the
 /// Claude hook script and the Codex config, and bumping it would mark those
 /// stale for a change that has nothing to do with them.
-const OPENCODE_PLUGIN_CONTRACT: &str = "cognia-opencode-contract v2 (unversioned ack/nack paths)";
+const OPENCODE_PLUGIN_CONTRACT: &str =
+    "cognia-opencode-contract v3 (OpenCode 2 plugin API, leased message ids, explicit CA)";
 
-/// `~/.config/opencode/plugin/`. OpenCode's global plugin dir (singular
-/// `plugin`, per current docs). `None` when there's no config dir.
-fn opencode_plugin_dir() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("opencode").join("plugin"))
+/// The plugin, with `{{MARKER}}`, `{{CONTRACT}}` and the `ENV_KEYS` array
+/// left for [`opencode_plugin_source`] to fill in.
+const PLUGIN_TEMPLATE: &str = include_str!("../assets/opencode-fleet-plugin.js");
+
+/// The plugin file name, in every directory OpenCode has loaded it from.
+const PLUGIN_FILE: &str = "cognia-fleet.js";
+
+/// Why an install was refused: the version the probe read is not OpenCode 2,
+/// or there was none to read. The renderer maps these codes to its own text.
+pub const VERSION_UNKNOWN: &str = "opencode-version-unknown";
+pub const VERSION_UNSUPPORTED_PREFIX: &str = "opencode-version-unsupported:";
+
+/// OpenCode's global config directory, from the one resolver.
+fn opencode_config_root() -> Option<PathBuf> {
+    let dir = cognia_agents::paths::vendor_roots().opencode_config_dir;
+    (!dir.is_empty()).then(|| PathBuf::from(dir))
 }
 
-fn opencode_plugin_path_from(dir: &Path) -> PathBuf {
-    dir.join("cognia-fleet.js")
+/// `<config>/plugins/cognia-fleet.js`, the directory OpenCode 2 auto-loads.
+fn opencode_plugin_path_at(root: &Path) -> PathBuf {
+    root.join("plugins").join(PLUGIN_FILE)
+}
+
+/// Where earlier builds wrote the plugin: the singular `plugin/` directory,
+/// and the platform config directory (`~/Library/Application Support/opencode`
+/// on macOS, `%APPDATA%\opencode` on Windows) that OpenCode 2 never reads.
+fn legacy_plugin_paths(root: &Path, platform_config: Option<&Path>) -> Vec<PathBuf> {
+    let mut paths = vec![root.join("plugin").join(PLUGIN_FILE)];
+    if let Some(platform) = platform_config {
+        let legacy_root = platform.join("opencode");
+        if legacy_root != root {
+            paths.push(legacy_root.join("plugin").join(PLUGIN_FILE));
+            paths.push(legacy_root.join("plugins").join(PLUGIN_FILE));
+        }
+    }
+    paths
 }
 
 pub fn opencode_plugin_path() -> Option<PathBuf> {
-    opencode_plugin_dir().map(|d| opencode_plugin_path_from(&d))
+    opencode_config_root().map(|root| opencode_plugin_path_at(&root))
 }
 
-/// The plugin source. ESM default export of the `Plugin` factory. Reads the
-/// monitor config each call (cheap, and picks up token rotation), fails open
-/// on any error so a stopped Cognia never blocks an OpenCode turn.
+/// The plugin source with this build's marker, contract and env whitelist.
 pub fn opencode_plugin_source() -> String {
-    // Note: `{marker}` etc. are the only Rust-format substitutions; all other
-    // braces are doubled for `format!`.
-    format!(
-        r#"// {marker}
-// {contract}
-// Cognia fleet monitor plugin for OpenCode. Forwards session activity and
-// proxies permission prompts to the Cognia desktop app. Fails open.
-import {{ readFileSync }} from "node:fs"
-import {{ homedir }} from "node:os"
-import {{ join }} from "node:path"
-import {{ createOpencodeClient as createV2Client }} from "@opencode-ai/sdk/v2"
-
-function loadConfig() {{
-  try {{
-    const base = process.env.COGNIA_HOME || join(homedir(), ".cognia")
-    const cfg = JSON.parse(readFileSync(join(base, "agent-monitor.json"), "utf8"))
-    if (!cfg || !cfg.port || !cfg.token) return null
-    return cfg
-  }} catch {{
-    return null
-  }}
-}}
-
-function capturedEnv() {{
-  const keys = {env_keys}
-  const out = {{}}
-  for (const k of keys) if (process.env[k]) out[k] = process.env[k]
-  return out
-}}
-
-async function post(cfg, body, timeoutMs) {{
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
-  try {{
-    const res = await fetch(`https://127.0.0.1:${{cfg.port}}/api/fleet/hook`, {{
-      method: "POST",
-      headers: {{ "Content-Type": "application/json", "X-Cognia-Fleet-Token": cfg.token }},
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    }})
-    if (!res.ok) return undefined
-    const text = await res.text()
-    return text ? JSON.parse(text) : null
-  }} catch {{
-    return undefined
-  }} finally {{
-    clearTimeout(timer)
-  }}
-}}
-
-function envelope(event, payload) {{
-  return {{
-    agent: "opencode",
-    event,
-    pid: process.pid,
-    ppid: 0,
-    env: capturedEnv(),
-    payload,
-  }}
-}}
-
-async function pollCommands(cfg, sessionIds) {{
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 25000)
-  try {{
-    const res = await fetch(`https://127.0.0.1:${{cfg.port}}/api/fleet/opencode/commands`, {{
-      method: "POST",
-      headers: {{ "Content-Type": "application/json", "X-Cognia-Fleet-Token": cfg.token }},
-      body: JSON.stringify({{ session_ids: sessionIds }}),
-      signal: controller.signal,
-    }})
-    if (!res.ok) return []
-    const data = await res.json()
-    return (data && data.commands) || []
-  }} catch {{
-    return []
-  }} finally {{
-    clearTimeout(timer)
-  }}
-}}
-
-async function settleCommand(cfg, command, ok, value) {{
-  const suffix = ok ? "ack" : "nack"
-  const body = ok
-    ? {{ id: command.id, result: value || null }}
-    : {{ id: command.id, error: String(value && value.message ? value.message : value) }}
-  try {{
-    await fetch(`https://127.0.0.1:${{cfg.port}}/api/fleet/opencode/commands/${{suffix}}`, {{
-      method: "POST",
-      headers: {{ "Content-Type": "application/json", "X-Cognia-Fleet-Token": cfg.token }},
-      body: JSON.stringify(body),
-    }})
-  }} catch {{
-    // Lease expiry intentionally causes at-least-once redelivery.
-  }}
-}}
-
-async function interruptSession(client, sessionID) {{
-  try {{
-    if (client.session && client.session.interrupt) {{
-      return await client.session.interrupt({{ sessionID }}, {{ throwOnError: true }})
-    }}
-  }} catch (interruptError) {{
-    if (!(client.session && client.session.abort)) throw interruptError
-  }}
-  if (client.session && client.session.abort) {{
-    return await client.session.abort({{ sessionID }}, {{ throwOnError: true }})
-  }}
-  throw new Error("OpenCode interrupt API unavailable")
-}}
-
-function nativeQuestionAnswers(questions, updatedInput) {{
-  const byQuestion = (updatedInput && updatedInput.answers) || {{}}
-  return questions.map((question) => {{
-    const answer = byQuestion[question.question]
-    if (Array.isArray(answer)) return answer.map(String)
-    return answer == null ? [] : [String(answer)]
-  }})
-}}
-
-async function replyQuestion(client, sessionID, requestID, questions, updatedInput) {{
-  const answers = nativeQuestionAnswers(questions, updatedInput)
-  if (client.question && client.question.reply) {{
-    return client.question.reply({{
-      sessionID,
-      requestID,
-      questionV2Reply: {{ answers }},
-    }}, {{ throwOnError: true }})
-  }}
-  throw new Error("OpenCode Question API unavailable")
-}}
-
-async function rejectQuestion(client, sessionID, requestID) {{
-  if (client.question && client.question.reject) {{
-    return client.question.reject({{ sessionID, requestID }}, {{ throwOnError: true }})
-  }}
-  throw new Error("OpenCode Question reject API unavailable")
-}}
-
-function runtimeCapabilities(client) {{
-  const interruptMode = client.session && typeof client.session.interrupt === "function"
-    ? "v2"
-    : client.session && typeof client.session.abort === "function"
-      ? "v1"
-      : null
-  const questionMode = client.question
-    && typeof client.question.reply === "function"
-    && typeof client.question.reject === "function"
-    ? "v2"
-    : null
-  return {{
-    sendMessage: Boolean(client.session && typeof client.session.promptAsync === "function"),
-    interrupt: interruptMode !== null,
-    interruptMode,
-    answersQuestions: questionMode !== null,
-    questionMode,
-  }}
-}}
-
-export const CogniaFleet = async ({{ directory, serverUrl }}) => {{
-  const cwd = directory || process.cwd()
-  // The plugin's bound client still exposes the legacy surface in current
-  // OpenCode releases. Create the documented v2 client against the same local
-  // server so question replies and per-session interrupts use native APIs.
-  const client = createV2Client({{ baseUrl: serverUrl.toString(), directory: cwd }})
-  const seen = new Set()
-  const capabilities = runtimeCapabilities(client)
-  let announcedCapabilityToken = null
-  const fire = (event, payload) => {{
-    const cfg = loadConfig()
-    if (!cfg) return
-    void post(cfg, envelope(event, {{ cwd, ...payload }}), 400)
-  }}
-  fire("Capabilities", capabilities)
-
-  const announceCapabilities = async (cfg) => {{
-    if (!cfg || announcedCapabilityToken === cfg.token) return
-    const accepted = await post(cfg, envelope("Capabilities", {{ cwd, ...capabilities }}), 1000)
-    // A 204 response parses as null; `undefined` means transport/HTTP failure.
-    if (accepted !== undefined) announcedCapabilityToken = cfg.token
-  }}
-
-  // Deliver queued island prompts into OpenCode via the bound client. Runs a
-  // long-poll loop over the sessions this plugin instance has seen; a stopped
-  // Cognia just returns empty and the loop idles.
-  const runCommandLoop = async () => {{
-    for (;;) {{
-      const cfg = loadConfig()
-      if (cfg) await announceCapabilities(cfg)
-      if (!cfg || seen.size === 0) {{
-        await new Promise((r) => setTimeout(r, 3000))
-        continue
-      }}
-      const commands = await pollCommands(cfg, Array.from(seen))
-      for (const cmd of commands) {{
-        try {{
-          const result = cmd.kind === "interrupt"
-            ? await interruptSession(client, cmd.sessionId)
-            : await client.session.promptAsync({{
-                sessionID: cmd.sessionId,
-                directory: cwd,
-                parts: [{{ type: "text", text: cmd.text || "" }}],
-              }}, {{ throwOnError: true }})
-          await settleCommand(cfg, cmd, true, result)
-        }} catch (error) {{
-          await settleCommand(cfg, cmd, false, error)
-        }}
-      }}
-    }}
-  }}
-  void runCommandLoop()
-
-  return {{
-    // Every bus event — we only care about session idle to flip back.
-    event: async ({{ event }}) => {{
-      if (event && event.type === "session.idle" && event.properties && event.properties.sessionID) {{
-        fire("session-idle", {{ session_id: event.properties.sessionID }})
-      }}
-      const question = event && (event.data || event.properties)
-      if (event && event.type === "question.asked" && question) {{
-        const cfg = loadConfig()
-        const sid = question.sessionID
-        const requestID = question.id || question.requestID
-        const questions = Array.isArray(question.questions) ? question.questions : []
-        if (!cfg || !capabilities.answersQuestions || !sid || !requestID || questions.length === 0) return
-        seen.add(sid)
-        const normalized = questions.map((item) => ({{
-          question: item.question,
-          header: item.header,
-          multiSelect: item.multiple === true || item.multiSelect === true,
-          options: Array.isArray(item.options) ? item.options : [],
-        }}))
-        const decision = await post(cfg, envelope("PermissionRequest", {{
-          cwd,
-          session_id: sid,
-          tool_name: "AskUserQuestion",
-          tool_input: {{ questions: normalized }},
-        }}), 25000)
-        if (decision && decision.updatedInput) {{
-          await replyQuestion(client, sid, requestID, normalized, decision.updatedInput)
-        }} else if (decision && decision.status === "deny") {{
-          await rejectQuestion(client, sid, requestID)
-        }}
-      }} else if (event && event.type === "question.rejected" && question && question.sessionID) {{
-        fire("PermissionDenied", {{ session_id: question.sessionID }})
-      }} else if (event && event.type === "question.replied" && question && question.sessionID) {{
-        fire("session-active", {{ session_id: question.sessionID }})
-      }}
-    }},
-    // A user message started a turn.
-    "chat.message": async (_input, output) => {{
-      const sid = output && output.message && output.message.sessionID
-      if (sid) {{ seen.add(sid); fire("session-active", {{ session_id: sid }}) }}
-    }},
-    // A tool is about to run — surface it as the activity line.
-    "tool.execute.before": async (input) => {{
-      if (input && input.sessionID) {{
-        seen.add(input.sessionID)
-        fire("session-active", {{ session_id: input.sessionID, tool_name: input.tool }})
-      }}
-    }},
-    // Permission prompt — long-poll the island for allow/deny; leave the
-    // status untouched on timeout so OpenCode's own prompt takes over.
-    "permission.ask": async (input, output) => {{
-      const cfg = loadConfig()
-      if (!cfg) return
-      const sid = input && input.sessionID
-      if (!sid) return
-      const body = envelope("PermissionRequest", {{
-        cwd,
-        session_id: sid,
-        tool_name: (input && (input.title || input.type)) || "permission",
-      }})
-      const decision = await post(cfg, body, 25000)
-      if (decision && (decision.status === "allow" || decision.status === "deny")) {{
-        output.status = decision.status
-      }}
-    }},
-  }}
-}}
-"#,
-        marker = MANAGED_MARKER,
-        contract = OPENCODE_PLUGIN_CONTRACT,
-        env_keys = env_keys_js(),
-    )
+    PLUGIN_TEMPLATE
+        .replace("{{MARKER}}", MANAGED_MARKER)
+        .replace("{{CONTRACT}}", OPENCODE_PLUGIN_CONTRACT)
+        .replace("/* {{ENV_KEYS}} */ []", &env_keys_js())
 }
 
 /// Render the captured-env whitelist as a JS array literal (single source of
@@ -346,25 +97,63 @@ fn env_keys_js() -> String {
     format!("[{items}]")
 }
 
+/// The first `MAJOR.MINOR.PATCH` in a version probe's output, as the
+/// catalog's `semver-anywhere` parser reads it (`opencode --version` prints
+/// `opencode v2.0.5`).
+fn semver_anywhere(text: &str) -> Option<(u64, String)> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() || (i > 0 && bytes[i - 1].is_ascii_digit()) {
+            i += 1;
+            continue;
+        }
+        let rest = &text[i..];
+        let end = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(rest.len());
+        let parts: Vec<&str> = rest[..end].split('.').collect();
+        if parts.len() >= 3 && parts[..3].iter().all(|part| !part.is_empty()) {
+            let major = parts[0].parse().ok()?;
+            return Some((major, parts[..3].join(".")));
+        }
+        i += end.max(1);
+    }
+    None
+}
+
+/// Accept only OpenCode 2. `version` is what the version probe printed.
+fn require_opencode_2(version: Option<&str>) -> Result<(), String> {
+    match version.and_then(semver_anywhere) {
+        Some((2, _)) => Ok(()),
+        Some((_, found)) => Err(format!("{VERSION_UNSUPPORTED_PREFIX}{found}")),
+        None => Err(VERSION_UNKNOWN.to_string()),
+    }
+}
+
 /// Install state of the OpenCode plugin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum OpencodeStatus {
     Installed,
-    /// Present but the marker differs (older version / user-edited).
+    /// Present but the marker differs (older version / user-edited), or only
+    /// an earlier build's copy is left in a directory OpenCode 2 never loads.
     Stale,
     NotInstalled,
-    /// No `~/.config/opencode/` — OpenCode isn't installed.
+    /// No OpenCode config directory: OpenCode isn't installed.
     Unavailable,
 }
 
-fn classify(plugin_dir: &Path) -> OpencodeStatus {
-    // The parent `opencode` dir existing means OpenCode is configured.
-    let opencode_root = plugin_dir.parent();
-    if !opencode_root.map(|p| p.exists()).unwrap_or(false) {
+/// Whether `path` holds a plugin this app wrote.
+fn is_managed(path: &Path) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|contents| contents.contains(MANAGED_MARKER))
+}
+
+fn classify(root: &Path, legacy: &[PathBuf]) -> OpencodeStatus {
+    if !root.exists() {
         return OpencodeStatus::Unavailable;
     }
-    match std::fs::read_to_string(opencode_plugin_path_from(plugin_dir)) {
+    match std::fs::read_to_string(opencode_plugin_path_at(root)) {
         // Both, not just the marker. A plugin carrying the marker but an older
         // contract is calling a URL this build no longer serves, so it reads as
         // Stale and the settings row offers a one-click reinstall.
@@ -374,13 +163,32 @@ fn classify(plugin_dir: &Path) -> OpencodeStatus {
             OpencodeStatus::Installed
         }
         Ok(_) => OpencodeStatus::Stale,
+        Err(_) if legacy.iter().any(|path| is_managed(path)) => OpencodeStatus::Stale,
         Err(_) => OpencodeStatus::NotInstalled,
     }
 }
 
-fn write_plugin(plugin_dir: &Path) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(plugin_dir).map_err(|e| e.to_string())?;
-    let path = opencode_plugin_path_from(plugin_dir);
+/// Remove every copy an earlier build left behind. Only files carrying the
+/// managed marker go; anything else at those paths is the user's.
+fn remove_legacy(legacy: &[PathBuf]) {
+    for path in legacy {
+        if is_managed(path) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn write_plugin(root: &Path, legacy: &[PathBuf]) -> Result<PathBuf, String> {
+    let path = opencode_plugin_path_at(root);
+    let dir = path.parent().ok_or("bad plugin path")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    // A file at our path that this app did not write is the user's.
+    if path.exists() && !is_managed(&path) {
+        return Err(format!(
+            "{} exists and was not written by Cognia",
+            path.display()
+        ));
+    }
     let tmp = path.with_extension("js.tmp");
     {
         let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
@@ -388,7 +196,16 @@ fn write_plugin(plugin_dir: &Path) -> Result<PathBuf, String> {
             .map_err(|e| e.to_string())?;
     }
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    remove_legacy(legacy);
     Ok(path)
+}
+
+fn remove_plugin(root: &Path, legacy: &[PathBuf]) {
+    let path = opencode_plugin_path_at(root);
+    if is_managed(&path) {
+        let _ = std::fs::remove_file(&path);
+    }
+    remove_legacy(legacy);
 }
 
 // ---------------------------------------------------------------------------
@@ -402,36 +219,46 @@ pub struct OpencodeIntegrationStatus {
     pub plugin_path: Option<String>,
 }
 
+fn legacy_for(root: &Path) -> Vec<PathBuf> {
+    legacy_plugin_paths(root, dirs::config_dir().as_deref())
+}
+
 fn status_dto() -> OpencodeIntegrationStatus {
-    let dir = opencode_plugin_dir();
+    let root = opencode_config_root();
     OpencodeIntegrationStatus {
-        status: dir
+        status: root
             .as_deref()
-            .map(classify)
+            .map(|root| classify(root, &legacy_for(root)))
             .unwrap_or(OpencodeStatus::Unavailable),
         plugin_path: opencode_plugin_path().map(|p| p.to_string_lossy().into_owned()),
     }
 }
 
-/// Write the OpenCode plugin. Requires `~/.config/opencode/` to exist.
+/// Write the OpenCode plugin. `version` is what the OpenCode version probe
+/// printed (`external_agent_probe_runtime_version`); anything but OpenCode 2
+/// is refused with a [`VERSION_UNKNOWN`] / [`VERSION_UNSUPPORTED_PREFIX`]
+/// code. Requires OpenCode's config directory to exist.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub async fn fleet_opencode_install() -> Result<OpencodeIntegrationStatus, String> {
-    let dir = opencode_plugin_dir().ok_or("no config directory")?;
-    let opencode_root = dir.parent().ok_or("bad plugin path")?;
-    if !opencode_root.exists() {
-        return Err("OpenCode is not installed (~/.config/opencode missing)".to_string());
+pub async fn fleet_opencode_install(
+    version: Option<String>,
+) -> Result<OpencodeIntegrationStatus, String> {
+    require_opencode_2(version.as_deref())?;
+    let root = opencode_config_root().ok_or("no home directory")?;
+    if !root.exists() {
+        return Err(format!(
+            "OpenCode is not installed ({} missing)",
+            root.display()
+        ));
     }
-    write_plugin(&dir)?;
+    write_plugin(&root, &legacy_for(&root))?;
     Ok(status_dto())
 }
 
-/// Remove the OpenCode plugin.
+/// Remove the OpenCode plugin, and any copy an earlier build left.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn fleet_opencode_uninstall() -> Result<OpencodeIntegrationStatus, String> {
-    if let Some(path) = opencode_plugin_path() {
-        match std::fs::remove_file(&path) {
-            Ok(()) | Err(_) => {}
-        }
+    if let Some(root) = opencode_config_root() {
+        remove_plugin(&root, &legacy_for(&root));
     }
     Ok(status_dto())
 }
@@ -446,53 +273,61 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plugin_source_has_marker_and_documented_hooks() {
+    fn plugin_source_is_an_opencode_2_plugin_on_the_fleet_contract() {
         let src = opencode_plugin_source();
         assert!(src.contains(MANAGED_MARKER));
-        assert!(src.contains("export const CogniaFleet"));
-        // Documented OpenCode plugin hooks only.
-        assert!(src.contains("\"chat.message\""));
-        assert!(src.contains("\"tool.execute.before\""));
-        assert!(src.contains("\"permission.ask\""));
-        assert!(src.contains("event:"));
-        // Our contract: normalized event names + the fleet endpoint.
-        assert!(src.contains("\"session-active\""));
-        assert!(src.contains("\"session-idle\""));
-        assert!(src.contains("\"PermissionRequest\""));
-        assert!(src.contains("/api/fleet/hook"));
-        // Fail-open + timeout ladder (25s wait < nothing here, matches Rust 20s).
-        assert!(src.contains("output.status = decision.status"));
-        // Send-message reverse channel: command poll + client execution.
-        assert!(src.contains("/api/fleet/opencode/commands"));
-        assert!(src.contains("/api/fleet/opencode/commands/${suffix}"));
         // The stamp `classify` reads. Without it in the emitted source, every
         // freshly written plugin would immediately read back as Stale.
         assert!(src.contains(OPENCODE_PLUGIN_CONTRACT));
+        assert!(!src.contains("{{"), "every placeholder is filled");
+        assert!(src.contains(&env_keys_js()));
+        // OpenCode 2's plugin module shape (`PluginModule` decodes a default
+        // export with an id and a setup function).
+        assert!(src.contains("export default {"));
+        assert!(src.contains("id: \"cognia.fleet\""));
+        assert!(src.contains("setup: async (ctx) =>"));
+        assert!(!src.contains("@opencode-ai/sdk"), "no V1 SDK import");
+        // OpenCode 2's event stream and APIs.
+        for needle in [
+            "ctx.event.subscribe({ signal: stop.signal })",
+            "\"session.execution.started\"",
+            "\"session.tool.input.started\"",
+            "\"session.execution.succeeded\"",
+            "\"permission.asked\"",
+            "\"permission.replied\"",
+            "\"form.created\"",
+            "ctx.permission.reply(",
+            "ctx.session.prompt(",
+            "ctx.session.interrupt(",
+            "id: command.messageId",
+            "generation: command.leaseGeneration",
+            "Session.PromptConflictError",
+        ] {
+            assert!(src.contains(needle), "missing {needle}");
+        }
+        // The Fleet wire contract.
+        for needle in [
+            "/api/fleet/hook",
+            "/api/fleet/opencode/commands",
+            "/api/fleet/opencode/commands/ack",
+            "/api/fleet/opencode/commands/nack",
+            "\"session-active\"",
+            "\"session-idle\"",
+            "\"PermissionRequest\"",
+            "\"Capabilities\"",
+            "\"Notification\"",
+            "answersQuestions: false",
+        ] {
+            assert!(src.contains(needle), "missing {needle}");
+        }
         assert!(
             !src.contains("/api/v1/"),
             "runtime paths on this listener are unversioned"
         );
-        assert!(src.contains("settleCommand"));
-        assert!(src.contains("createOpencodeClient as createV2Client"));
-        assert!(src.contains("client.session.promptAsync"));
-        assert!(src.contains("client.session.abort"));
-        assert!(src.contains("client.session.interrupt"));
-        assert!(src.contains("client.question.reply"));
-        assert!(src.contains("client.question.reject"));
-        assert!(src.contains("throwOnError: true"));
-        assert!(src.contains("question.asked"));
-        assert!(!src.contains("fire(\"question.asked\""));
-        assert!(src.contains("/commands/${suffix}"));
-        assert!(src.contains("ok ? \"ack\" : \"nack\""));
-        assert!(src.contains("cmd.kind === \"interrupt\""));
-        assert!(src.contains("question.replied"));
-        assert!(src.contains("question.rejected"));
-        assert!(src.contains("runtimeCapabilities(client)"));
-        assert!(src.contains("fire(\"Capabilities\", capabilities)"));
-        assert!(src.contains("answersQuestions: questionMode !== null"));
-        assert!(src.contains("runCommandLoop"));
-        // Sessions are tracked so commands route to the owning instance.
-        assert!(src.contains("seen.add"));
+        // The listener's certificate is trusted explicitly, never skipped.
+        assert!(src.contains("tls: { ca: cfg.ca }"));
+        assert!(src.contains("cfg.caPath"));
+        assert!(!src.contains("rejectUnauthorized"));
     }
 
     #[test]
@@ -504,30 +339,110 @@ mod tests {
     }
 
     #[test]
+    fn only_opencode_2_installs() {
+        assert_eq!(require_opencode_2(Some("opencode v2.0.5\n")), Ok(()));
+        assert_eq!(require_opencode_2(Some("2.14.0")), Ok(()));
+        assert_eq!(
+            require_opencode_2(Some("1.19.6")),
+            Err(format!("{VERSION_UNSUPPORTED_PREFIX}1.19.6"))
+        );
+        assert_eq!(
+            require_opencode_2(Some("opencode 3.0.0-beta.1")),
+            Err(format!("{VERSION_UNSUPPORTED_PREFIX}3.0.0"))
+        );
+        assert_eq!(
+            require_opencode_2(Some("command not found")),
+            Err(VERSION_UNKNOWN.to_string())
+        );
+        assert_eq!(require_opencode_2(None), Err(VERSION_UNKNOWN.to_string()));
+        assert_eq!(semver_anywhere("v10.2"), None);
+        assert_eq!(
+            semver_anywhere("build 7, version 2.0.5."),
+            Some((2, "2.0.5".to_string()))
+        );
+    }
+
+    #[test]
     fn classify_and_write_round_trip() {
         let tmp = tempfile::tempdir().unwrap();
-        // Simulate ~/.config/opencode/plugin.
-        let opencode_root = tmp.path().join("opencode");
-        let plugin_dir = opencode_root.join("plugin");
+        let root = tmp.path().join("opencode");
+        let legacy = legacy_plugin_paths(&root, None);
 
-        // No opencode root → Unavailable.
-        assert_eq!(classify(&plugin_dir), OpencodeStatus::Unavailable);
+        // No OpenCode config dir → Unavailable.
+        assert_eq!(classify(&root, &legacy), OpencodeStatus::Unavailable);
 
         // Root exists, no plugin → NotInstalled.
-        std::fs::create_dir_all(&opencode_root).unwrap();
-        assert_eq!(classify(&plugin_dir), OpencodeStatus::NotInstalled);
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(classify(&root, &legacy), OpencodeStatus::NotInstalled);
 
-        // Write → Installed.
-        let path = write_plugin(&plugin_dir).unwrap();
-        assert!(path.exists());
-        assert_eq!(classify(&plugin_dir), OpencodeStatus::Installed);
+        // Write → Installed, under `plugins/` (the directory OpenCode 2 loads).
+        let path = write_plugin(&root, &legacy).unwrap();
+        assert_eq!(path, root.join("plugins").join("cognia-fleet.js"));
+        assert_eq!(classify(&root, &legacy), OpencodeStatus::Installed);
 
-        // Foreign edit → Stale.
-        std::fs::write(&path, "export const X = 1\n").unwrap();
-        assert_eq!(classify(&plugin_dir), OpencodeStatus::Stale);
+        // An older contract → Stale.
+        std::fs::write(&path, format!("// {MANAGED_MARKER}\nexport default {{}}\n")).unwrap();
+        assert_eq!(classify(&root, &legacy), OpencodeStatus::Stale);
 
         // Remove → NotInstalled.
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(classify(&plugin_dir), OpencodeStatus::NotInstalled);
+        remove_plugin(&root, &legacy);
+        assert!(!path.exists());
+        assert_eq!(classify(&root, &legacy), OpencodeStatus::NotInstalled);
+    }
+
+    #[test]
+    fn a_file_the_user_wrote_is_never_replaced_or_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("opencode");
+        let path = opencode_plugin_path_at(&root);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "export default { id: \"mine\", setup() {} }\n").unwrap();
+        assert!(write_plugin(&root, &[]).is_err());
+        remove_plugin(&root, &[]);
+        assert!(path.exists());
+        assert_eq!(classify(&root, &[]), OpencodeStatus::Stale);
+    }
+
+    #[test]
+    fn installing_removes_earlier_builds_copies_but_not_the_users() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("xdg").join("opencode");
+        let platform = tmp.path().join("Application Support");
+        let legacy = legacy_plugin_paths(&root, Some(&platform));
+        assert_eq!(
+            legacy,
+            vec![
+                root.join("plugin").join("cognia-fleet.js"),
+                platform
+                    .join("opencode")
+                    .join("plugin")
+                    .join("cognia-fleet.js"),
+                platform
+                    .join("opencode")
+                    .join("plugins")
+                    .join("cognia-fleet.js"),
+            ]
+        );
+        std::fs::create_dir_all(&root).unwrap();
+        for path in &legacy[..2] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, format!("// {MANAGED_MARKER}\n")).unwrap();
+        }
+        std::fs::create_dir_all(legacy[2].parent().unwrap()).unwrap();
+        std::fs::write(&legacy[2], "// the user's own file\n").unwrap();
+
+        // Only an earlier build's copy: reads as Stale, offering a reinstall.
+        assert_eq!(classify(&root, &legacy), OpencodeStatus::Stale);
+        write_plugin(&root, &legacy).unwrap();
+        assert!(!legacy[0].exists());
+        assert!(!legacy[1].exists());
+        assert!(legacy[2].exists());
+        assert_eq!(classify(&root, &legacy), OpencodeStatus::Installed);
+
+        // A platform dir equal to the XDG root adds nothing twice.
+        assert_eq!(
+            legacy_plugin_paths(&root, root.parent()),
+            vec![root.join("plugin").join("cognia-fleet.js")]
+        );
     }
 }

@@ -55,7 +55,14 @@ pub async fn fleet_monitor_start(
         .map_err(|e| e.to_string())?,
     };
 
-    start_monitor(port)
+    // The listener's self-signed certificate, which the OpenCode plugin
+    // trusts explicitly. Without it the plugin stays idle (fails open).
+    let ca_path = tauri::Manager::path(&app)
+        .app_data_dir()
+        .ok()
+        .and_then(|dir| crate::companion_api::tls::ensure_certificate(&dir).ok())
+        .map(|material| material.cert_pem_path);
+    start_monitor(port, ca_path.as_deref())
 }
 
 /// Boot-time restore: if `agent-monitor.json` is present the user had

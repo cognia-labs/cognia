@@ -209,7 +209,6 @@ mod tests {
             },
             Some(home.into()),
             None,
-            None,
             false,
         );
         let allowed = history_read_roots(Some(home), &roots);
@@ -249,14 +248,13 @@ mod tests {
     #[test]
     fn history_roots_do_not_invent_relative_roots_without_home() {
         use crate::agents::paths::{vendor_roots_from, RootEnv};
-        let roots = vendor_roots_from(RootEnv::default(), None, None, None, false);
+        let roots = vendor_roots_from(RootEnv::default(), None, None, false);
         assert!(history_read_roots(None, &roots).is_empty());
         let roots = vendor_roots_from(
             RootEnv {
                 pi_coding_agent_session_dir: Some("/custom/sessions".into()),
                 ..Default::default()
             },
-            None,
             None,
             None,
             false,
@@ -272,7 +270,6 @@ mod tests {
                 ..Default::default()
             },
             Some(PathBuf::from("/home/u")),
-            None,
             None,
             false,
         );

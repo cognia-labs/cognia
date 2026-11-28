@@ -12,7 +12,8 @@
 //! reason.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::integrations::NormalizedEvent;
 use super::terminal::TerminalSource;
@@ -100,6 +101,9 @@ pub struct FleetCapabilities {
 #[serde(rename_all = "camelCase")]
 pub struct AgentRuntimeCapabilities {
     pub agent: FleetAgent,
+    /// The process that announced them (OpenCode: the server its plugin runs
+    /// in). Two OpenCode servers can differ, so each keeps its own (F35).
+    pub instance: u32,
     pub send_message: bool,
     pub interrupt: bool,
     pub answers_questions: bool,
@@ -108,6 +112,28 @@ pub struct AgentRuntimeCapabilities {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub question_mode: Option<String>,
     pub observed_at: u64,
+    /// The last time this instance reached the command channel these
+    /// controls ride on (its announcement or a command poll).
+    pub last_contact_at: u64,
+    /// Contact within [`RUNTIME_CONTACT_TTL_MS`]. An announcement alone,
+    /// however recent once, does not prove the channel still answers, so a
+    /// silent instance's controls switch off (F35).
+    pub live: bool,
+}
+
+/// How long an instance's command channel counts as live without a poll.
+/// The plugin long-polls every `COMMAND_POLL_WAIT_MS` and retries after a
+/// failure within seconds, so a minute of silence means it stopped.
+pub const RUNTIME_CONTACT_TTL_MS: u64 = 60_000;
+
+/// The live runtime probe a row's controls come from: its own instance's,
+/// and only while that instance still answers.
+fn live_runtime(
+    probes: &HashMap<(FleetAgent, u32), AgentRuntimeCapabilities>,
+    agent: FleetAgent,
+    instance: Option<u32>,
+) -> Option<&AgentRuntimeCapabilities> {
+    probes.get(&(agent, instance?)).filter(|probe| probe.live)
 }
 
 /// A permission request currently parked on this session (Claude
@@ -123,6 +149,12 @@ pub struct PendingPermission {
     /// Epoch ms when the request arrived — the island renders the countdown
     /// off this plus the timeout budget.
     pub requested_at: u64,
+}
+
+#[derive(Debug, Clone)]
+struct QueuedPermission {
+    permission: PendingPermission,
+    plan: Option<String>,
 }
 
 /// Current activity line ("Bash: pnpm test") for a working session.
@@ -162,6 +194,12 @@ pub struct PendingQuestionRequest {
     /// Epoch ms the request arrived — the island renders the answer-window
     /// countdown off this plus the (shared) permission wait budget.
     pub requested_at: u64,
+}
+
+#[derive(Debug, Clone)]
+struct QueuedQuestion {
+    request: PendingQuestionRequest,
+    questions: Vec<PendingQuestion>,
 }
 
 /// One live subagent spawned by the session's Task tool. Correlation is
@@ -222,7 +260,14 @@ pub struct FleetSession {
     pub terminal: Option<TerminalSource>,
     pub transcript_path: Option<String>,
     pub agent_pid: Option<u32>,
+    /// The process instance whose runtime probe this row's controls come
+    /// from (OpenCode: the server pid its plugin reports). Internal.
+    #[serde(skip)]
+    pub runtime_instance: Option<u32>,
     pub pending_permission: Option<PendingPermission>,
+    /// The renderer sees only the oldest request through pending_permission.
+    #[serde(skip)]
+    permission_queue: VecDeque<QueuedPermission>,
     /// Plan text parked by ExitPlanMode while the session is `PlanPending`.
     pub pending_plan: Option<String>,
     /// Questions parked by AskUserQuestion while the session is `WaitingInput`.
@@ -231,6 +276,8 @@ pub struct FleetSession {
     /// AskUserQuestion `PermissionRequest` long-poll is waiting for the island.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_question_request: Option<PendingQuestionRequest>,
+    #[serde(skip)]
+    question_queue: VecDeque<QueuedQuestion>,
     /// Live subagents (Task tool), foreground and background.
     pub subagents: Vec<FleetSubagent>,
     pub capabilities: FleetCapabilities,
@@ -288,12 +335,68 @@ pub struct FleetSession {
 }
 
 impl FleetSession {
+    fn clear_permissions(&mut self) {
+        self.permission_queue.clear();
+        self.pending_permission = None;
+    }
+
+    fn show_pending_control(&mut self) {
+        // Permissions take display priority; each kind remains FIFO. Hidden
+        // questions stay answerable and become visible when permissions finish.
+        self.pending_permission = self
+            .permission_queue
+            .front()
+            .map(|request| request.permission.clone());
+        if let Some(request) = self.permission_queue.front() {
+            self.pending_question_request = None;
+            self.pending_questions.clear();
+            let is_plan = request
+                .permission
+                .tool_name
+                .as_deref()
+                .is_some_and(is_exit_plan_tool);
+            self.status = if is_plan {
+                FleetStatus::PlanPending
+            } else {
+                FleetStatus::WaitingPermission
+            };
+            self.pending_plan = request.plan.clone();
+            if is_plan {
+                self.activity = None;
+            }
+        } else if let Some(question) = self.question_queue.front() {
+            self.pending_question_request = Some(question.request.clone());
+            self.pending_questions = question.questions.clone();
+            self.pending_plan = None;
+            self.activity = None;
+            self.status = FleetStatus::WaitingInput;
+        } else if self.status == FleetStatus::WaitingPermission {
+            self.status = FleetStatus::Working;
+        }
+    }
+
     /// Drop any parked AskUserQuestion — both the display DTOs and the
     /// answerable handle — so the two never drift apart. Called wherever a turn
     /// boundary or completion supersedes the question.
     fn clear_questions(&mut self) {
+        self.question_queue.clear();
         self.pending_questions.clear();
         self.pending_question_request = None;
+    }
+
+    fn queue_question(&mut self, request: PendingQuestionRequest, questions: Vec<PendingQuestion>) {
+        // Native question events can repeat the same request id.
+        if let Some(queued) = self
+            .question_queue
+            .iter_mut()
+            .find(|queued| queued.request.request_id == request.request_id)
+        {
+            queued.questions = questions;
+        } else {
+            self.question_queue
+                .push_back(QueuedQuestion { request, questions });
+        }
+        self.show_pending_control();
     }
 
     /// Recompute this row's capabilities as the agent manifest's declared
@@ -432,7 +535,7 @@ pub enum RegistryEffect {
 pub struct FleetRegistry {
     sessions: HashMap<(FleetAgent, String), FleetSession>,
     liveness: HashMap<FleetAgent, AgentLiveness>,
-    runtime_capabilities: HashMap<FleetAgent, AgentRuntimeCapabilities>,
+    runtime_capabilities: HashMap<(FleetAgent, u32), AgentRuntimeCapabilities>,
 }
 
 /// Per-agent ingress liveness, so the settings card can say whether an
@@ -479,6 +582,53 @@ impl FleetRegistry {
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An instance reached its command channel (a command poll). Returns
+    /// whether its controls came back on (F35).
+    pub fn touch_runtime_contact(&mut self, agent: FleetAgent, instance: u32, now_ms: u64) -> bool {
+        let Some(probe) = self.runtime_capabilities.get_mut(&(agent, instance)) else {
+            return false;
+        };
+        probe.last_contact_at = now_ms;
+        if probe.live {
+            return false;
+        }
+        probe.live = true;
+        self.refresh_instance(agent, instance);
+        true
+    }
+
+    /// Switch off the controls of every instance silent for longer than
+    /// [`RUNTIME_CONTACT_TTL_MS`]; the reaper calls it. Returns whether any
+    /// row changed.
+    pub fn expire_runtime_contacts(&mut self, now_ms: u64) -> bool {
+        let stale: Vec<(FleetAgent, u32)> = self
+            .runtime_capabilities
+            .iter_mut()
+            .filter(|(_, probe)| {
+                probe.live && now_ms.saturating_sub(probe.last_contact_at) > RUNTIME_CONTACT_TTL_MS
+            })
+            .map(|(key, probe)| {
+                probe.live = false;
+                *key
+            })
+            .collect();
+        for (agent, instance) in &stale {
+            self.refresh_instance(*agent, *instance);
+        }
+        !stale.is_empty()
+    }
+
+    fn refresh_instance(&mut self, agent: FleetAgent, instance: u32) {
+        let runtime = live_runtime(&self.runtime_capabilities, agent, Some(instance));
+        for session in self
+            .sessions
+            .values_mut()
+            .filter(|session| session.agent == agent && session.runtime_instance == Some(instance))
+        {
+            session.refresh_capabilities(runtime);
+        }
     }
 
     /// Merge a managed AgentTeam session into the existing Fleet projection.
@@ -544,14 +694,14 @@ impl FleetRegistry {
         };
 
         if event == NormalizedEvent::Capabilities {
-            let probe = runtime_capability_probe(ev.agent, &ev.payload, now_ms);
-            self.runtime_capabilities.insert(ev.agent, probe);
-            let runtime = self.runtime_capabilities.get(&ev.agent);
-            for session in self
-                .sessions
-                .values_mut()
-                .filter(|session| session.agent == ev.agent)
-            {
+            let instance = runtime_instance_of(ev);
+            let probe = runtime_capability_probe(ev.agent, instance, &ev.payload, now_ms);
+            self.runtime_capabilities
+                .insert((ev.agent, instance), probe);
+            let runtime = live_runtime(&self.runtime_capabilities, ev.agent, Some(instance));
+            for session in self.sessions.values_mut().filter(|session| {
+                session.agent == ev.agent && session.runtime_instance == Some(instance)
+            }) {
                 session.refresh_capabilities(runtime);
             }
             let live = self.liveness.entry(ev.agent).or_default();
@@ -575,10 +725,12 @@ impl FleetRegistry {
         let key = (ev.agent, session_id.clone());
         let answers_questions = manifest.answers_questions
             && (ev.agent != FleetAgent::Opencode
-                || self
-                    .runtime_capabilities
-                    .get(&ev.agent)
-                    .is_some_and(|probe| probe.answers_questions));
+                || live_runtime(
+                    &self.runtime_capabilities,
+                    ev.agent,
+                    Some(runtime_instance_of(ev)),
+                )
+                .is_some_and(|probe| probe.answers_questions));
 
         // One Claude Code / Codex process runs one interactive session at a
         // time, but `/clear` (and `--resume`) mint a NEW session id inside the
@@ -631,7 +783,14 @@ impl FleetRegistry {
         // now knows (transcript path, focusable terminal). Recomputed here, once,
         // so every arm below — including the ones that return early — sees the
         // same rule and no arm can widen a capability the manifest denies.
-        entry.refresh_capabilities(self.runtime_capabilities.get(&ev.agent));
+        if ev.agent == FleetAgent::Opencode {
+            entry.runtime_instance = Some(runtime_instance_of(ev));
+        }
+        entry.refresh_capabilities(live_runtime(
+            &self.runtime_capabilities,
+            entry.agent,
+            entry.runtime_instance,
+        ));
 
         // The fold matches only on the normalized vocabulary — no vendor
         // event names reach it, and the exhaustive match makes a new
@@ -639,6 +798,8 @@ impl FleetRegistry {
         match event {
             NormalizedEvent::Capabilities => unreachable!("handled before session extraction"),
             NormalizedEvent::SessionStart => {
+                entry.clear_permissions();
+                entry.clear_questions();
                 entry.status = FleetStatus::Idle;
                 entry.ended_at = None;
                 // `startup` | `resume` | `clear` | `compact` — distinguishes a
@@ -649,6 +810,7 @@ impl FleetRegistry {
                 entry.last_error = None;
             }
             NormalizedEvent::UserPromptSubmit => {
+                entry.clear_permissions();
                 entry.status = FleetStatus::Working;
                 if let Some(prompt) = payload_str(&ev.payload, "prompt") {
                     entry.last_prompt = Some(prompt);
@@ -671,6 +833,7 @@ impl FleetRegistry {
                 entry.tool_use_count = entry.tool_use_count.saturating_add(1);
                 let tool = payload_str(&ev.payload, "tool_name");
                 if tool.as_deref().is_some_and(is_exit_plan_tool) {
+                    entry.clear_questions();
                     entry.status = FleetStatus::PlanPending;
                     entry.activity = None;
                     entry.pending_plan = extract_plan(&ev.payload);
@@ -688,6 +851,7 @@ impl FleetRegistry {
                     entry.status = FleetStatus::Working;
                     // Another tool running means the plan/question moment passed.
                     entry.pending_plan = None;
+                    // Tool progress supersedes questions and releases their queued waiters.
                     entry.clear_questions();
                     if tool.as_deref().is_some_and(is_task_tool) {
                         push_subagent(entry, &ev.payload, now_ms);
@@ -705,6 +869,7 @@ impl FleetRegistry {
                 // The tool returned — a parked plan approval / question was
                 // answered in the terminal.
                 entry.pending_plan = None;
+                // Tool progress supersedes questions and releases their queued waiters.
                 entry.clear_questions();
                 // Surface a failed tool as a `Tool` error; a clean result
                 // clears a prior tool error but leaves a turn error standing.
@@ -775,7 +940,7 @@ impl FleetRegistry {
                 }
             }
             NormalizedEvent::PermissionRequest => {
-                let request_id = permission_request_id(&ev.agent, &session_id, now_ms);
+                let request_id = permission_request_id(&ev.agent, &session_id);
                 let tool_name = payload_str(&ev.payload, "tool_name");
                 // AskUserQuestion fires BOTH PreToolUse and PermissionRequest.
                 // Its request is not a yes/no permission — it is a question the
@@ -787,44 +952,36 @@ impl FleetRegistry {
                 // native Question API capability probe before entering here.
                 if answers_questions && tool_name.as_deref().is_some_and(is_ask_user_question_tool)
                 {
-                    entry.status = FleetStatus::WaitingInput;
-                    entry.activity = None;
-                    entry.pending_permission = None;
-                    entry.pending_questions = extract_questions(&ev.payload);
-                    entry.pending_question_request = Some(PendingQuestionRequest {
-                        request_id: request_id.clone(),
-                        requested_at: now_ms,
-                    });
+                    entry.queue_question(
+                        PendingQuestionRequest {
+                            request_id: request_id.clone(),
+                            requested_at: now_ms,
+                        },
+                        extract_questions(&ev.payload),
+                    );
                     return RegistryEffect::QuestionRequested { request_id };
                 }
-                // ExitPlanMode also fires BOTH PreToolUse and PermissionRequest.
-                // The Pre parked the plan preview (`PlanPending`); the paired
-                // request must NOT collapse that into a generic "ExitPlanMode"
-                // Approve/Deny card — that would treat a plan review like any
-                // other tool permission and drop the plan text. Keep the plan
-                // pose while staying answerable: approving the request is how
-                // the user accepts the plan and lets the agent proceed.
-                if tool_name.as_deref().is_some_and(is_exit_plan_tool) {
-                    entry.status = FleetStatus::PlanPending;
-                    entry.activity = None;
-                    entry.pending_plan = extract_plan(&ev.payload);
-                    entry.pending_permission = Some(PendingPermission {
+                let is_plan = tool_name.as_deref().is_some_and(is_exit_plan_tool);
+                entry.permission_queue.push_back(QueuedPermission {
+                    permission: PendingPermission {
                         request_id: request_id.clone(),
+                        detail: if is_plan {
+                            None
+                        } else {
+                            tool_name
+                                .as_deref()
+                                .and_then(|t| tool_detail(&ev.payload, t))
+                        },
                         tool_name,
-                        detail: None,
                         requested_at: now_ms,
-                    });
-                    return RegistryEffect::PermissionRequested { request_id };
-                }
-                entry.status = FleetStatus::WaitingPermission;
-                entry.pending_permission = Some(PendingPermission {
-                    request_id: request_id.clone(),
-                    detail: tool_name
-                        .as_deref()
-                        .and_then(|t| tool_detail(&ev.payload, t)),
-                    tool_name,
-                    requested_at: now_ms,
+                    },
+                    plan: if is_plan {
+                        extract_plan(&ev.payload)
+                    } else {
+                        None
+                    },
                 });
+                entry.show_pending_control();
                 return RegistryEffect::PermissionRequested { request_id };
             }
             // A clean turn end returns the row to idle, clears in-flight
@@ -833,7 +990,7 @@ impl FleetRegistry {
             NormalizedEvent::Stop => {
                 entry.status = FleetStatus::Idle;
                 entry.activity = None;
-                entry.pending_permission = None;
+                entry.clear_permissions();
                 entry.pending_plan = None;
                 entry.clear_questions();
                 entry.subagents.retain(|s| s.background);
@@ -845,7 +1002,7 @@ impl FleetRegistry {
             NormalizedEvent::StopFailure => {
                 entry.status = FleetStatus::Idle;
                 entry.activity = None;
-                entry.pending_permission = None;
+                entry.clear_permissions();
                 entry.pending_plan = None;
                 entry.clear_questions();
                 entry.subagents.retain(|s| s.background);
@@ -891,7 +1048,7 @@ impl FleetRegistry {
             // plan text and return to Working instead of leaving the row stuck on
             // a plan whose answer won't come back through Cognia.
             NormalizedEvent::PermissionDenied => {
-                entry.pending_permission = None;
+                entry.clear_permissions();
                 if matches!(
                     entry.status,
                     FleetStatus::WaitingPermission | FleetStatus::PlanPending
@@ -907,7 +1064,7 @@ impl FleetRegistry {
                 // populate the row: latest user input as the prompt, the
                 // assistant reply as the trailing activity line.
                 entry.status = FleetStatus::Idle;
-                entry.pending_permission = None;
+                entry.clear_permissions();
                 // A completed turn supersedes anything still parked for it —
                 // same contract as Claude's `Stop` (a stale plan/question must
                 // not keep the row in a "needs you" pose after the turn ended).
@@ -934,7 +1091,7 @@ impl FleetRegistry {
                 entry.status = FleetStatus::Ended;
                 entry.ended_at = Some(now_ms);
                 entry.activity = None;
-                entry.pending_permission = None;
+                entry.clear_permissions();
                 entry.pending_plan = None;
                 entry.clear_questions();
                 entry.subagents.clear();
@@ -959,29 +1116,37 @@ impl FleetRegistry {
             NormalizedEvent::QuestionAsked => {
                 let request_id = payload_str(&ev.payload, "request_id")
                     .or_else(|| payload_str(&ev.payload, "requestID"))
-                    .unwrap_or_else(|| format!("question-{now_ms}"));
-                entry.status = FleetStatus::WaitingInput;
-                entry.activity = None;
-                entry.pending_questions = extract_questions(&ev.payload);
-                entry.pending_question_request = Some(PendingQuestionRequest {
-                    request_id,
-                    requested_at: now_ms,
-                });
+                    .unwrap_or_else(|| permission_request_id(&ev.agent, &session_id));
+                entry.queue_question(
+                    PendingQuestionRequest {
+                        request_id,
+                        requested_at: now_ms,
+                    },
+                    extract_questions(&ev.payload),
+                );
             }
             NormalizedEvent::SessionIdle => {
                 entry.status = FleetStatus::Idle;
                 entry.activity = None;
                 // Idle means nothing is blocked on the user anymore — release
                 // anything still parked (an ask answered in OpenCode's own TUI
-                // never reports back through us; the long-poll responder times
-                // out on its own).
-                entry.pending_permission = None;
+                // never reports back through us). The runtime releases the
+                // corresponding response channels when it publishes this change.
+                entry.clear_permissions();
                 entry.pending_plan = None;
                 entry.clear_questions();
             }
         }
 
-        entry.refresh_capabilities(self.runtime_capabilities.get(&ev.agent));
+        // Queued controls retain display priority over parallel tool activity.
+        if !entry.permission_queue.is_empty() || !entry.question_queue.is_empty() {
+            entry.show_pending_control();
+        }
+        entry.refresh_capabilities(live_runtime(
+            &self.runtime_capabilities,
+            entry.agent,
+            entry.runtime_instance,
+        ));
         RegistryEffect::Updated
     }
 
@@ -1031,7 +1196,11 @@ impl FleetRegistry {
         // A newly classified terminal is a runtime fact that can only ever
         // narrow the manifest's `focus_terminal` ceiling (this OS may not know
         // how to raise that app).
-        session.refresh_capabilities(self.runtime_capabilities.get(&agent));
+        session.refresh_capabilities(live_runtime(
+            &self.runtime_capabilities,
+            agent,
+            session.runtime_instance,
+        ));
         true
     }
 
@@ -1102,10 +1271,14 @@ impl FleetRegistry {
             session.status_before_detach = Some(session.status);
             session.status = FleetStatus::Detached;
             session.activity = None;
-            session.pending_permission = None;
+            session.clear_permissions();
             session.pending_plan = None;
             session.clear_questions();
-            let runtime = self.runtime_capabilities.get(&session.agent);
+            let runtime = live_runtime(
+                &self.runtime_capabilities,
+                session.agent,
+                session.runtime_instance,
+            );
             session.refresh_capabilities(runtime);
             changed = true;
         }
@@ -1141,14 +1314,22 @@ impl FleetRegistry {
                         _ => FleetStatus::Working,
                     };
                     session.ended_at = (session.status == FleetStatus::Ended).then_some(now_ms);
-                    session.refresh_capabilities(self.runtime_capabilities.get(&session.agent));
+                    session.refresh_capabilities(live_runtime(
+                        &self.runtime_capabilities,
+                        session.agent,
+                        session.runtime_instance,
+                    ));
                     changed = true;
                 }
                 Some(false) => {
                     session.status = FleetStatus::Ended;
                     session.status_before_detach = None;
                     session.ended_at = Some(now_ms);
-                    session.refresh_capabilities(self.runtime_capabilities.get(&session.agent));
+                    session.refresh_capabilities(live_runtime(
+                        &self.runtime_capabilities,
+                        session.agent,
+                        session.runtime_instance,
+                    ));
                     changed = true;
                 }
                 None => {}
@@ -1200,10 +1381,13 @@ impl FleetRegistry {
                 terminal: None,
                 transcript_path: row.transcript_path,
                 agent_pid: row.agent_pid,
+                runtime_instance: None,
                 pending_permission: None,
+                permission_queue: VecDeque::new(),
                 pending_plan: None,
                 pending_questions: Vec::new(),
                 pending_question_request: None,
+                question_queue: VecDeque::new(),
                 subagents: Vec::new(),
                 capabilities: manifest.capabilities,
                 capability_descriptor_version: manifest.descriptor_version,
@@ -1227,23 +1411,57 @@ impl FleetRegistry {
                 process_started_at: row.process_started_at,
                 status_before_detach: Some(row.status),
             };
-            session.refresh_capabilities(self.runtime_capabilities.get(&row.agent));
+            // A restored row has no instance yet: its controls wait for the
+            // agent's next event and a live channel.
+            session.refresh_capabilities(None);
             self.sessions.insert(key, session);
         }
     }
 
-    /// Clear a parked permission (answered or timed out). Returns true when
-    /// the snapshot changed.
+    pub(super) fn has_permission(&self, request_id: &str) -> bool {
+        self.sessions.values().any(|session| {
+            session
+                .permission_queue
+                .iter()
+                .any(|request| request.permission.request_id == request_id)
+        })
+    }
+
+    pub(super) fn has_question(&self, request_id: &str) -> bool {
+        self.sessions.values().any(|session| {
+            session
+                .question_queue
+                .iter()
+                .any(|question| question.request.request_id == request_id)
+        })
+    }
+
+    /// Remove exactly one request, promoting the next arrival when necessary.
     pub fn resolve_permission(&mut self, request_id: &str) -> bool {
+        self.finish_permission(request_id, false)
+    }
+
+    pub(super) fn cancel_permission(&mut self, request_id: &str) -> bool {
+        self.finish_permission(request_id, true)
+    }
+
+    fn finish_permission(&mut self, request_id: &str, cancelled: bool) -> bool {
         for session in self.sessions.values_mut() {
-            if session
-                .pending_permission
-                .as_ref()
-                .is_some_and(|p| p.request_id == request_id)
+            if let Some(index) = session
+                .permission_queue
+                .iter()
+                .position(|request| request.permission.request_id == request_id)
             {
-                session.pending_permission = None;
-                if session.status == FleetStatus::WaitingPermission {
-                    session.status = FleetStatus::Working;
+                session.permission_queue.remove(index);
+                if index == 0 {
+                    session.show_pending_control();
+                    if cancelled
+                        && session.permission_queue.is_empty()
+                        && session.status == FleetStatus::PlanPending
+                    {
+                        session.pending_plan = None;
+                        session.status = FleetStatus::Working;
+                    }
                 }
                 return true;
             }
@@ -1251,19 +1469,35 @@ impl FleetRegistry {
         false
     }
 
-    /// Clear the answerable handle for a parked AskUserQuestion (answered or
-    /// timed out). The display DTOs stay until `PostToolUse` so a fail-open
-    /// (timed-out) question keeps showing until the terminal answer lands; a
-    /// successful answer is superseded by the tool's own `PostToolUse`. Returns
-    /// true when the snapshot changed.
+    /// A disconnected hook has no terminal fallback to keep displaying.
+    pub(super) fn cancel_question(&mut self, request_id: &str) -> bool {
+        self.finish_question(request_id, true)
+    }
+
+    /// Remove one question and promote the next queued control. When no other
+    /// control remains, a normal answer/timeout leaves the terminal's display.
     pub fn resolve_question(&mut self, request_id: &str) -> bool {
+        self.finish_question(request_id, false)
+    }
+
+    fn finish_question(&mut self, request_id: &str, cancelled: bool) -> bool {
         for session in self.sessions.values_mut() {
-            if session
-                .pending_question_request
-                .as_ref()
-                .is_some_and(|q| q.request_id == request_id)
+            if let Some(index) = session
+                .question_queue
+                .iter()
+                .position(|question| question.request.request_id == request_id)
             {
-                session.pending_question_request = None;
+                session.question_queue.remove(index);
+                if index == 0 && session.permission_queue.is_empty() {
+                    session.pending_question_request = None;
+                    if cancelled {
+                        session.pending_questions.clear();
+                        if session.status == FleetStatus::WaitingInput {
+                            session.status = FleetStatus::Working;
+                        }
+                    }
+                }
+                session.show_pending_control();
                 return true;
             }
         }
@@ -1278,16 +1512,10 @@ impl FleetRegistry {
             .iter()
             .find_map(|((agent, session_id), session)| {
                 session
-                    .pending_question_request
-                    .as_ref()
-                    .filter(|request| request.request_id == request_id)
-                    .map(|_| {
-                        (
-                            *agent,
-                            session_id.clone(),
-                            session.pending_questions.clone(),
-                        )
-                    })
+                    .question_queue
+                    .iter()
+                    .find(|question| question.request.request_id == request_id)
+                    .map(|question| (*agent, session_id.clone(), question.questions.clone()))
             })
     }
 
@@ -1330,7 +1558,7 @@ impl FleetRegistry {
         liveness.sort_by_key(|row| row.agent as u8);
         let mut runtime_capabilities: Vec<AgentRuntimeCapabilities> =
             self.runtime_capabilities.values().cloned().collect();
-        runtime_capabilities.sort_by_key(|probe| probe.agent as u8);
+        runtime_capabilities.sort_by_key(|probe| (probe.agent as u8, probe.instance));
         FleetSnapshot {
             sessions,
             hosts: Vec::new(),
@@ -1341,14 +1569,22 @@ impl FleetRegistry {
     }
 }
 
+/// Which process instance an event came from. OpenCode's plugin runs inside
+/// the server, so the envelope's own pid is that server.
+fn runtime_instance_of(ev: &FleetEvent) -> u32 {
+    ev.pid.unwrap_or(0)
+}
+
 fn runtime_capability_probe(
     agent: FleetAgent,
+    instance: u32,
     payload: &serde_json::Value,
     observed_at: u64,
 ) -> AgentRuntimeCapabilities {
     let declared = super::integrations::manifest_for(agent).capabilities;
     AgentRuntimeCapabilities {
         agent,
+        instance,
         send_message: declared.send_message
             && payload
                 .get("send_message")
@@ -1377,6 +1613,8 @@ fn runtime_capability_probe(
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned),
         observed_at,
+        last_contact_at: observed_at,
+        live: true,
     }
 }
 
@@ -1401,10 +1639,13 @@ fn new_session(
         terminal: None,
         transcript_path: None,
         agent_pid: ev.ppid,
+        runtime_instance: (agent == FleetAgent::Opencode).then(|| runtime_instance_of(ev)),
         pending_permission: None,
+        permission_queue: VecDeque::new(),
         pending_plan: None,
         pending_questions: Vec::new(),
         pending_question_request: None,
+        question_queue: VecDeque::new(),
         subagents: Vec::new(),
         // The manifest's declared ceiling. `FleetRegistry::apply` narrows it
         // against this row's runtime facts immediately after inserting.
@@ -1784,11 +2025,12 @@ fn project_name_of(cwd: &str) -> Option<String> {
         .map(|n| n.to_string_lossy().into_owned())
 }
 
-/// Deterministic-enough correlation id: agent + session + arrival time. Only
-/// one permission can be pending per session, so collisions are impossible in
-/// practice; time keeps ids unique across sequential requests.
-fn permission_request_id(agent: &FleetAgent, session_id: &str, now_ms: u64) -> String {
-    format!("{agent:?}-{session_id}-{now_ms}")
+/// Shared by permission and question hooks, including requests in different
+/// registries. The process-wide sequence prevents same-millisecond collisions.
+fn permission_request_id(agent: &FleetAgent, session_id: &str) -> String {
+    static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(0);
+    let sequence = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+    format!("{agent:?}-{session_id}-{sequence}")
 }
 
 #[cfg(test)]
@@ -2134,11 +2376,16 @@ mod tests {
             &ev(FleetAgent::Opencode, "PermissionRequest", payload.clone()),
             0,
         );
-        assert!(matches!(effect, RegistryEffect::PermissionRequested { .. }));
+        let RegistryEffect::PermissionRequested { request_id } = effect else {
+            panic!("expected a permission request, got {effect:?}");
+        };
         let s = only_session(&reg);
         assert_eq!(s.status, FleetStatus::WaitingPermission);
         assert!(s.pending_permission.is_some());
         assert!(s.pending_question_request.is_none());
+        // Answered the standard way, so the next ask is not queued behind it
+        // (a pending permission shows before a question).
+        assert!(reg.resolve_permission(&request_id));
 
         assert_eq!(
             reg.apply(
@@ -2195,6 +2442,93 @@ mod tests {
             Some("v1")
         );
         assert!(!snapshot.runtime_capabilities[0].answers_questions);
+    }
+
+    fn opencode_from(pid: u32, event: &str, payload: serde_json::Value) -> FleetEvent {
+        FleetEvent {
+            pid: Some(pid),
+            ppid: Some(0),
+            ..ev(FleetAgent::Opencode, event, payload)
+        }
+    }
+
+    fn controls_of(reg: &FleetRegistry, session_id: &str) -> FleetCapabilities {
+        reg.sessions
+            .get(&(FleetAgent::Opencode, session_id.to_string()))
+            .expect("session")
+            .capabilities
+    }
+
+    /// Two OpenCode servers announce their own controls; a session takes the
+    /// ones of the server it runs in (F35).
+    #[test]
+    fn each_opencode_server_keeps_its_own_controls() {
+        let mut reg = FleetRegistry::new();
+        let full =
+            serde_json::json!({ "sendMessage": true, "interrupt": true, "interruptMode": "v2" });
+        let none = serde_json::json!({ "sendMessage": false, "interrupt": false });
+        reg.apply(&opencode_from(100, "Capabilities", full), 1);
+        reg.apply(&opencode_from(200, "Capabilities", none), 1);
+        for (pid, sid) in [(100, "oc-a"), (200, "oc-b")] {
+            let mut payload = base_payload();
+            payload["session_id"] = serde_json::json!(sid);
+            reg.apply(&opencode_from(pid, "session-active", payload), 2);
+        }
+        assert!(controls_of(&reg, "oc-a").send_message);
+        assert!(controls_of(&reg, "oc-a").interrupt);
+        assert!(!controls_of(&reg, "oc-b").send_message);
+        assert!(!controls_of(&reg, "oc-b").interrupt);
+
+        // A later announcement from the second server leaves the first alone.
+        reg.apply(
+            &opencode_from(
+                200,
+                "Capabilities",
+                serde_json::json!({ "sendMessage": true }),
+            ),
+            3,
+        );
+        assert!(controls_of(&reg, "oc-b").send_message);
+        assert!(controls_of(&reg, "oc-a").interrupt);
+        let snapshot = reg.snapshot(3);
+        let instances: Vec<u32> = snapshot
+            .runtime_capabilities
+            .iter()
+            .map(|probe| probe.instance)
+            .collect();
+        assert_eq!(instances, vec![100, 200]);
+    }
+
+    /// An announcement once is not proof the channel still answers: a server
+    /// silent past the TTL loses its controls, and its next poll brings them
+    /// back (F35).
+    #[test]
+    fn a_silent_command_channel_loses_its_controls() {
+        let mut reg = FleetRegistry::new();
+        reg.apply(
+            &opencode_from(
+                100,
+                "Capabilities",
+                serde_json::json!({ "sendMessage": true, "interrupt": true }),
+            ),
+            0,
+        );
+        let mut payload = base_payload();
+        payload["session_id"] = serde_json::json!("oc-live");
+        reg.apply(&opencode_from(100, "session-active", payload), 1);
+        assert!(controls_of(&reg, "oc-live").send_message);
+
+        assert!(!reg.expire_runtime_contacts(RUNTIME_CONTACT_TTL_MS));
+        assert!(!reg.touch_runtime_contact(FleetAgent::Opencode, 100, RUNTIME_CONTACT_TTL_MS));
+        assert!(reg.expire_runtime_contacts(2 * RUNTIME_CONTACT_TTL_MS + 1));
+        assert!(!controls_of(&reg, "oc-live").send_message);
+        assert!(!controls_of(&reg, "oc-live").interrupt);
+        assert!(!reg.snapshot(0).runtime_capabilities[0].live);
+
+        assert!(reg.touch_runtime_contact(FleetAgent::Opencode, 100, 3 * RUNTIME_CONTACT_TTL_MS));
+        assert!(controls_of(&reg, "oc-live").send_message);
+        // A poll from a server that never announced changes nothing.
+        assert!(!reg.touch_runtime_contact(FleetAgent::Opencode, 300, 1));
     }
 
     #[test]
@@ -2695,6 +3029,115 @@ mod tests {
         assert!(s.pending_permission.is_none());
         // Unknown id is a no-op.
         assert!(!reg.resolve_permission("nope"));
+    }
+
+    #[test]
+    fn same_millisecond_requests_are_unique_and_fifo_without_changing_the_wire() {
+        let mut reg = FleetRegistry::new();
+        let mut payload = base_payload();
+        payload["tool_name"] = serde_json::json!("Bash");
+        let RegistryEffect::PermissionRequested { request_id: first } =
+            reg.apply(&claude_ev("PermissionRequest", payload.clone()), 42)
+        else {
+            panic!("expected permission");
+        };
+        payload["tool_name"] = serde_json::json!("ExitPlanMode");
+        payload["tool_input"] = serde_json::json!({"plan": "Review this plan"});
+        let RegistryEffect::PermissionRequested { request_id: second } =
+            reg.apply(&claude_ev("PermissionRequest", payload), 42)
+        else {
+            panic!("expected permission");
+        };
+        assert_ne!(first, second);
+        let session = only_session(&reg);
+        assert_eq!(session.status, FleetStatus::WaitingPermission);
+        assert_eq!(
+            session.pending_permission.as_ref().unwrap().request_id,
+            first
+        );
+        let wire = serde_json::to_value(session).unwrap();
+        assert!(wire.get("permissionQueue").is_none());
+        assert!(wire.get("permission_queue").is_none());
+        assert!(wire.get("questionQueue").is_none());
+        assert!(wire.get("question_queue").is_none());
+        assert!(!reg.resolve_permission("unknown"));
+        assert!(reg.resolve_permission(&first));
+        assert!(!reg.resolve_permission(&first));
+        let session = only_session(&reg);
+        assert_eq!(session.pending_permission.unwrap().request_id, second);
+        assert_eq!(session.status, FleetStatus::PlanPending);
+        assert_eq!(session.pending_plan.as_deref(), Some("Review this plan"));
+        assert!(reg.resolve_permission(&second));
+        assert!(!reg.has_permission(&first));
+        assert!(!reg.has_permission(&second));
+    }
+
+    #[test]
+    fn question_ids_are_unique_across_registries_and_native_events() {
+        let mut first_registry = FleetRegistry::new();
+        let mut second_registry = FleetRegistry::new();
+        let mut payload = base_payload();
+        payload["tool_name"] = serde_json::json!("AskUserQuestion");
+        payload["tool_input"] = serde_json::json!({"questions": [{"question": "Choose?"}]});
+        let RegistryEffect::QuestionRequested { request_id: first } =
+            first_registry.apply(&claude_ev("PermissionRequest", payload.clone()), 42)
+        else {
+            panic!("expected question");
+        };
+        let RegistryEffect::QuestionRequested { request_id: second } =
+            second_registry.apply(&claude_ev("PermissionRequest", payload.clone()), 42)
+        else {
+            panic!("expected question");
+        };
+        assert_ne!(first, second);
+        first_registry.apply(
+            &ev(FleetAgent::Opencode, "question.asked", payload.clone()),
+            42,
+        );
+        let native_first = first_registry
+            .snapshot(42)
+            .sessions
+            .into_iter()
+            .find(|session| session.agent == FleetAgent::Opencode)
+            .unwrap()
+            .pending_question_request
+            .unwrap()
+            .request_id;
+        assert!(first_registry.resolve_question(&native_first));
+        first_registry.apply(&ev(FleetAgent::Opencode, "question.asked", payload), 42);
+        let native_second = first_registry
+            .snapshot(42)
+            .sessions
+            .into_iter()
+            .find(|session| session.agent == FleetAgent::Opencode)
+            .unwrap()
+            .pending_question_request
+            .unwrap()
+            .request_id;
+        assert_ne!(native_first, native_second);
+        assert_ne!(first, native_first);
+        assert_ne!(second, native_second);
+    }
+
+    #[test]
+    fn native_question_events_preserve_both_request_id_spellings() {
+        for key in ["request_id", "requestID"] {
+            let mut reg = FleetRegistry::new();
+            let mut payload = base_payload();
+            payload[key] = serde_json::json!("native-question-id");
+            payload["tool_input"] = serde_json::json!({"questions": [{"question": "Choose?"}]});
+            reg.apply(
+                &ev(FleetAgent::Opencode, "question.asked", payload.clone()),
+                42,
+            );
+            reg.apply(&ev(FleetAgent::Opencode, "question.asked", payload), 42);
+            let session = only_session(&reg);
+            assert_eq!(
+                session.pending_question_request.unwrap().request_id,
+                "native-question-id"
+            );
+            assert_eq!(session.question_queue.len(), 1);
+        }
     }
 
     #[test]

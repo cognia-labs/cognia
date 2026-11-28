@@ -80,13 +80,34 @@
     "running": "正在监听 127.0.0.1:{port}。"
   },
   "opencode": {
-    "desc": "在 ~/.config/opencode/plugin 安装插件。可在灵动岛上观察会话并批准/拒绝权限。",
+    "desc": "在 OpenCode 2 的插件目录（~/.config/opencode/plugins，或 $OPENCODE_CONFIG_DIR）安装插件。可在灵动岛上观察会话、批准/拒绝权限并发送提示。OpenCode 的提问会显示为等待输入，但需在 OpenCode 中回答。",
+    "install": {
+      "versionUnknown": "无法读取 OpenCode 版本。请确认 opencode 命令可以运行后重试。",
+      "versionUnsupported": "不支持 OpenCode {version}。Fleet 插件需要 OpenCode 2。"
+    },
     "label": "OpenCode 插件",
     "outbox": {
       "corrupt": "持久化命令队列已损坏，控制功能已停用。",
       "repair": "修复队列",
       "repaired": "OpenCode 命令队列已修复。",
-      "unavailable": "持久化命令队列不可用，控制功能已停用。"
+      "unavailable": "持久化命令队列不可用，控制功能已停用。",
+      "unconfirmed": {
+        "desc": "Cognia 无法确认这些提示已送达 OpenCode。若会话中没有某条提示，可重新发送；否则可将其丢弃。",
+        "discard": "丢弃",
+        "discardLabel": "丢弃会话 {session} 中未确认的提示",
+        "discarded": "提示已丢弃。",
+        "empty": "（空提示）",
+        "failed": "无法更新该提示：{detail}",
+        "meta": "会话 {session} · {time} · {reason}",
+        "reason": {
+          "conflict": "OpenCode 已在另一个会话中持有此消息",
+          "unknown": "送达结果未知"
+        },
+        "resend": "重发",
+        "resendLabel": "重新发送会话 {session} 中未确认的提示",
+        "resent": "提示已重新排队。",
+        "title": "未确认的提示"
+      }
     }
   },
   "saved": "舰队设置已更新。",

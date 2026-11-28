@@ -140,6 +140,70 @@ pub enum QuestionResponse {
     Reject,
 }
 
+/// Owned by the HTTP future before ingress publishes an answerable row.
+pub(crate) enum HookWaiter<'a> {
+    Permission(PendingRequest<'a, PermissionBehavior>),
+    Question(PendingRequest<'a, QuestionResponse>),
+}
+
+pub(crate) struct PendingRequest<'a, T> {
+    guard: PendingControl<'a>,
+    receiver: tokio::sync::oneshot::Receiver<T>,
+}
+
+impl<T> PendingRequest<'_, T> {
+    async fn wait(mut self, wait_ms: u64) -> Option<T> {
+        // A receiver that already yielded (its value, or that it was closed)
+        // panics when polled again: there is nothing left to wait for.
+        if self.receiver.is_terminated() {
+            self.guard.finished = true;
+            return None;
+        }
+        let result = tokio::time::timeout(
+            std::time::Duration::from_millis(wait_ms),
+            &mut self.receiver,
+        )
+        .await;
+        // A normal timeout leaves questions display-only for the terminal's
+        // fallback picker. Dropping the HTTP future removes that display too.
+        self.guard.finished = true;
+        result.ok().and_then(Result::ok)
+    }
+}
+
+struct PendingControl<'a> {
+    runtime: &'a FleetRuntime,
+    request_id: String,
+    finished: bool,
+}
+
+impl Drop for PendingControl<'_> {
+    fn drop(&mut self) {
+        let changed = {
+            let mut registry = self.runtime.registry.lock();
+            self.runtime.pending.lock().remove(&self.request_id);
+            self.runtime
+                .question_pending
+                .lock()
+                .remove(&self.request_id);
+            let permission = if self.finished {
+                registry.resolve_permission(&self.request_id)
+            } else {
+                registry.cancel_permission(&self.request_id)
+            };
+            let question = if self.finished {
+                registry.resolve_question(&self.request_id)
+            } else {
+                registry.cancel_question(&self.request_id)
+            };
+            permission || question
+        };
+        if changed {
+            self.runtime.emit_update();
+        }
+    }
+}
+
 /// Process-global fleet runtime.
 pub struct FleetRuntime {
     registry: Mutex<FleetRegistry>,
@@ -328,7 +392,69 @@ impl FleetRuntime {
     /// Fold an event, run the terminal parent-chain fallback if the env
     /// carried no terminal marker, then emit the follow-up events.
     pub fn ingest(&self, event: &registry::FleetEvent) -> registry::RegistryEffect {
-        let effect = self.registry.lock().apply(event, now_ms());
+        self.ingest_inner(event, false, now_ms()).0
+    }
+
+    pub(crate) fn ingest_hook(
+        &self,
+        event: &registry::FleetEvent,
+    ) -> (registry::RegistryEffect, Option<HookWaiter<'_>>) {
+        self.ingest_inner(event, true, now_ms())
+    }
+
+    fn ingest_inner(
+        &self,
+        event: &registry::FleetEvent,
+        park: bool,
+        received_at: u64,
+    ) -> (registry::RegistryEffect, Option<HookWaiter<'_>>) {
+        // All paths that take both locks take the registry first. A snapshot
+        // cannot expose the row before its sender exists, even on another thread.
+        let (effect, waiter) = {
+            let mut registry = self.registry.lock();
+            let effect = registry.apply(event, received_at);
+            let waiter = if park {
+                match &effect {
+                    registry::RegistryEffect::PermissionRequested { request_id } => {
+                        let (tx, receiver) = tokio::sync::oneshot::channel();
+                        self.pending.lock().insert(request_id.clone(), tx);
+                        Some(HookWaiter::Permission(PendingRequest {
+                            guard: PendingControl {
+                                runtime: self,
+                                request_id: request_id.clone(),
+                                finished: false,
+                            },
+                            receiver,
+                        }))
+                    }
+                    registry::RegistryEffect::QuestionRequested { request_id } => {
+                        let (tx, receiver) = tokio::sync::oneshot::channel();
+                        let raw_questions = event
+                            .payload
+                            .get("tool_input")
+                            .and_then(|input| input.get("questions"))
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null);
+                        self.question_pending.lock().insert(
+                            request_id.clone(),
+                            PendingQuestionPoll { tx, raw_questions },
+                        );
+                        Some(HookWaiter::Question(PendingRequest {
+                            guard: PendingControl {
+                                runtime: self,
+                                request_id: request_id.clone(),
+                                finished: false,
+                            },
+                            receiver,
+                        }))
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            (effect, waiter)
+        };
 
         // If the env classifier came up empty but we have the agent pid,
         // walk its parent chain to name the terminal. Done here (not in the
@@ -362,7 +488,7 @@ impl FleetRuntime {
         if !matches!(effect, registry::RegistryEffect::Ignored) {
             self.persist_recovery();
         }
-        effect
+        (effect, waiter)
     }
 
     /// Capture the working directory's git branch once per turn, OFF the async
@@ -404,98 +530,77 @@ impl FleetRuntime {
     /// Park a permission long-poll and await the island's decision. `None`
     /// on timeout (the caller answers the hook with an empty body so the
     /// agent's own terminal prompt takes over — fail-open, never stuck).
-    pub async fn wait_for_permission(
+    pub(crate) async fn wait_for_permission(
         &self,
-        request_id: &str,
+        request: PendingRequest<'_, PermissionBehavior>,
         wait_ms: u64,
     ) -> Option<PermissionBehavior> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.pending.lock().insert(request_id.to_string(), tx);
+        request.wait(wait_ms).await
+    }
 
-        let decision =
-            match tokio::time::timeout(std::time::Duration::from_millis(wait_ms), rx).await {
-                Ok(Ok(behavior)) => Some(behavior),
-                // Timeout or dropped sender → fail open.
-                _ => None,
+    /// An answer consumes exactly one live request. Registry mutation and
+    /// channel delivery share the lock so turn completion cannot race a reply.
+    pub fn respond_permission(&self, request_id: &str, behavior: PermissionBehavior) -> bool {
+        let (sent, changed) = {
+            let mut registry = self.registry.lock();
+            if !registry.has_permission(request_id) {
+                return false;
+            }
+            let Some(tx) = self.pending.lock().remove(request_id) else {
+                return false;
             };
-
-        // Cleanup regardless of outcome: drop the pending entry and clear the
-        // registry row so the island stops showing a dead countdown.
-        self.pending.lock().remove(request_id);
-        if self.registry.lock().resolve_permission(request_id) {
+            let sent = tx.send(behavior).is_ok();
+            (sent, registry.resolve_permission(request_id))
+        };
+        if changed {
             self.emit_update();
         }
-        decision
+        sent
     }
 
-    /// Resolve a parked permission from the island. Returns false when the
-    /// request already timed out (island shows "expired" via the snapshot).
-    pub fn respond_permission(&self, request_id: &str, behavior: PermissionBehavior) -> bool {
-        let sender = self.pending.lock().remove(request_id);
-        match sender {
-            Some(tx) => tx.send(behavior).is_ok(),
-            None => false,
-        }
-    }
-
-    /// Park an AskUserQuestion long-poll and await the island's answer. `None`
-    /// on timeout — the caller answers the hook with an empty body so the
-    /// agent's own terminal picker takes over (fail-open, never stuck). The
-    /// resolved value is the hook decision's `updatedInput` (questions +
-    /// answers), built by [`respond_question`] from the raw questions held here.
-    pub async fn wait_for_question(
+    /// Await an already registered question. Cancellation and timeout fail open.
+    pub(crate) async fn wait_for_question(
         &self,
-        request_id: &str,
-        raw_questions: serde_json::Value,
+        request: PendingRequest<'_, QuestionResponse>,
         wait_ms: u64,
     ) -> Option<QuestionResponse> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.question_pending.lock().insert(
-            request_id.to_string(),
-            PendingQuestionPoll { tx, raw_questions },
-        );
+        request.wait(wait_ms).await
+    }
 
-        let answer = match tokio::time::timeout(std::time::Duration::from_millis(wait_ms), rx).await
-        {
-            Ok(Ok(response)) => Some(response),
-            // Timeout or dropped sender → fail open.
-            _ => None,
+    /// Build updatedInput from this request's original question options.
+    pub fn respond_question(&self, request_id: &str, selections: Vec<Vec<u32>>) -> bool {
+        self.finish_question(request_id, Some(selections))
+    }
+
+    /// Reject through the same channel as a question answer.
+    pub fn reject_question(&self, request_id: &str) -> bool {
+        self.finish_question(request_id, None)
+    }
+
+    fn finish_question(&self, request_id: &str, selections: Option<Vec<Vec<u32>>>) -> bool {
+        let (sent, changed) = {
+            let mut registry = self.registry.lock();
+            if !registry.has_question(request_id) {
+                return false;
+            }
+            let Some(PendingQuestionPoll { tx, raw_questions }) =
+                self.question_pending.lock().remove(request_id)
+            else {
+                return false;
+            };
+            let response = match selections {
+                Some(selections) => QuestionResponse::Answer(
+                    registry::build_ask_user_answer_input(&raw_questions, &selections),
+                ),
+                None => QuestionResponse::Reject,
+            };
+            let sent = tx.send(response).is_ok();
+            (sent, registry.resolve_question(request_id))
         };
-
-        // Cleanup regardless of outcome: drop the pending entry and clear the
-        // answerable handle so the island stops showing a dead countdown.
-        self.question_pending.lock().remove(request_id);
-        if self.registry.lock().resolve_question(request_id) {
+        if changed {
             self.emit_update();
         }
-        answer
-    }
-
-    /// Resolve a parked AskUserQuestion from the island. `selections[i]` is the
-    /// selected option indices for question `i`. Builds the answer's
-    /// `updatedInput` from the raw questions held on the parked poll and fires
-    /// it. Returns false when the request already timed out.
-    pub fn respond_question(&self, request_id: &str, selections: Vec<Vec<u32>>) -> bool {
-        let poll = self.question_pending.lock().remove(request_id);
-        match poll {
-            Some(PendingQuestionPoll { tx, raw_questions }) => {
-                let updated_input =
-                    registry::build_ask_user_answer_input(&raw_questions, &selections);
-                tx.send(QuestionResponse::Answer(updated_input)).is_ok()
-            }
-            None => false,
-        }
-    }
-
-    /// Reject a parked AskUserQuestion through the same wait-mode channel as
-    /// answers. Claude/Codex receive a deny decision; OpenCode's plugin maps it
-    /// onto its native Question reject API.
-    pub fn reject_question(&self, request_id: &str) -> bool {
-        let poll = self.question_pending.lock().remove(request_id);
-        match poll {
-            Some(PendingQuestionPoll { tx, .. }) => tx.send(QuestionResponse::Reject).is_ok(),
-            None => false,
-        }
+        sent
     }
 
     /// Drop every parked response channel when monitoring is disabled. This
@@ -569,14 +674,43 @@ impl FleetRuntime {
         &self,
         id: String,
         result: Option<serde_json::Value>,
-    ) -> Result<bool, String> {
+    ) -> Result<outbox::Settlement, String> {
         self.mutate_opencode_outbox(move |outbox| outbox.ack(&id, result, now_ms()))
             .await
     }
 
-    pub async fn nack_opencode_command(&self, id: String, error: String) -> Result<bool, String> {
-        self.mutate_opencode_outbox(move |outbox| outbox.nack(&id, error, now_ms()))
-            .await
+    pub async fn nack_opencode_command(
+        &self,
+        id: String,
+        generation: u64,
+        kind: outbox::NackKind,
+        error: String,
+    ) -> Result<outbox::Settlement, String> {
+        self.mutate_opencode_outbox(move |outbox| {
+            outbox.nack(&id, generation, kind, error, now_ms())
+        })
+        .await
+    }
+
+    /// Resend or discard a prompt whose delivery could not be confirmed. A
+    /// resend wakes parked polls like a fresh command.
+    pub async fn resolve_opencode_command(
+        &self,
+        id: String,
+        action: outbox::ResolveAction,
+    ) -> Result<outbox::OutboxStatus, String> {
+        let status = self
+            .mutate_opencode_outbox(move |outbox| match outbox.resolve(&id, action, now_ms())? {
+                outbox::Settlement::NotFound => Err(format!("no OpenCode command {id}")),
+                _ => Ok(outbox.status()),
+            })
+            .await?;
+        if action == outbox::ResolveAction::Resend {
+            for waker in self.command_wakers.lock().drain(..) {
+                let _ = waker.send(());
+            }
+        }
+        Ok(status)
     }
 
     pub async fn opencode_outbox_status(&self) -> Result<outbox::OutboxStatus, String> {
@@ -617,10 +751,23 @@ impl FleetRuntime {
     pub async fn poll_opencode_commands(
         &self,
         session_ids: &[String],
+        instance: Option<u32>,
         wait_ms: u64,
     ) -> Result<Vec<outbox::OpencodeCommand>, String> {
         if !self.is_enabled() {
             return Ok(Vec::new());
+        }
+        // The poll is the channel the island's controls ride on: it keeps
+        // the instance's controls live (F35).
+        if let Some(instance) = instance {
+            let revived = self.registry.lock().touch_runtime_contact(
+                registry::FleetAgent::Opencode,
+                instance,
+                now_ms(),
+            );
+            if revived {
+                self.emit_update();
+            }
         }
         let immediate = self.take_opencode_commands(session_ids.to_vec()).await?;
         if !immediate.is_empty() {
@@ -641,8 +788,19 @@ impl FleetRuntime {
     }
 
     pub fn emit_update(&self) {
+        {
+            let registry = self.registry.lock();
+            self.pending
+                .lock()
+                .retain(|id, _| registry.has_permission(id));
+            self.question_pending
+                .lock()
+                .retain(|id, _| registry.has_question(id));
+        }
         let snapshot = self.snapshot();
-        if let Some(sink) = self.update_sink.read().as_ref() {
+        // A sink can answer immediately and publish the next queued request.
+        let sink = self.update_sink.read().clone();
+        if let Some(sink) = sink {
             sink.emit(&snapshot);
         }
     }
@@ -687,7 +845,11 @@ impl FleetRuntime {
                 }
                 let changed = {
                     let mut reg = runtime.registry.lock();
-                    reg.reap(now_ms(), pid_alive)
+                    let now = now_ms();
+                    let reaped = reg.reap(now, pid_alive);
+                    // A command channel that went silent loses its controls.
+                    let expired = reg.expire_runtime_contacts(now);
+                    reaped || expired
                 };
                 if changed {
                     runtime.persist_recovery();
@@ -744,12 +906,18 @@ pub struct FleetMonitorStatus {
 /// Arm monitoring on the companion listener bound at `port`: mint a fresh
 /// ingress token, publish `~/.cognia/agent-monitor.json` for the hook scripts,
 /// reconcile rows left detached, start the reaper and emit a snapshot. The
-/// desktop's `fleet_monitor_start` calls this once the listener is up.
-pub fn start_monitor(port: u16) -> Result<FleetMonitorStatus, String> {
+/// desktop's `fleet_monitor_start` calls this once the listener is up, with
+/// the certificate that listener presents (`ca_path`), which the OpenCode
+/// plugin trusts explicitly.
+pub fn start_monitor(
+    port: u16,
+    ca_path: Option<&std::path::Path>,
+) -> Result<FleetMonitorStatus, String> {
     let runtime = runtime();
     let token = mint_token();
     *runtime.token.write() = Some(token.clone());
-    let config_path = install::write_monitor_config(port, &token).map_err(|e| e.to_string())?;
+    let config_path =
+        install::write_monitor_config(port, &token, ca_path).map_err(|e| e.to_string())?;
 
     runtime.enabled.store(true, Ordering::SeqCst);
     if runtime
@@ -796,6 +964,7 @@ fn mint_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::Future as _;
 
     // NOTE: RUNTIME is process-global; tests that mutate it use distinct
     // request ids / tokens so they can't collide across threads.
@@ -821,19 +990,278 @@ mod tests {
         assert!(!rt.token_matches(&"aa".repeat(32)));
     }
 
+    fn hook_event(session_id: &str, tool: &str) -> registry::FleetEvent {
+        registry::FleetEvent {
+            agent: registry::FleetAgent::ClaudeCode,
+            event: "PermissionRequest".into(),
+            pid: None,
+            ppid: None,
+            env: Default::default(),
+            payload: serde_json::json!({
+                "session_id": session_id,
+                "tool_name": tool,
+                "tool_input": {
+                    "command": tool,
+                    "questions": [{ "question": "Which auth method?", "options": [
+                        {"label": "OAuth"}, {"label": "API key"}
+                    ]}]
+                }
+            }),
+        }
+    }
+
+    fn isolated_runtime() -> Arc<FleetRuntime> {
+        Arc::new(FleetRuntime {
+            registry: Mutex::new(FleetRegistry::new()),
+            pending: Mutex::new(HashMap::new()),
+            question_pending: Mutex::new(HashMap::new()),
+            opencode_commands: Arc::new(Mutex::new(outbox::DurableCommandOutbox::unavailable(
+                None,
+                "isolated test runtime".into(),
+            ))),
+            command_wakers: Mutex::new(Vec::new()),
+            token: RwLock::new(None),
+            enabled: AtomicBool::new(false),
+            update_sink: RwLock::new(None),
+            reaper_running: AtomicBool::new(false),
+        })
+    }
+
+    fn park_permission<'a>(
+        rt: &'a FleetRuntime,
+        sid: &str,
+        tool: &str,
+    ) -> PendingRequest<'a, PermissionBehavior> {
+        let (_, Some(HookWaiter::Permission(request))) =
+            rt.ingest_inner(&hook_event(sid, tool), true, 42)
+        else {
+            panic!("expected registered permission");
+        };
+        request
+    }
+
+    fn park_question<'a>(rt: &'a FleetRuntime, sid: &str) -> PendingRequest<'a, QuestionResponse> {
+        let (_, Some(HookWaiter::Question(request))) =
+            rt.ingest_inner(&hook_event(sid, "AskUserQuestion"), true, 42)
+        else {
+            panic!("expected registered question");
+        };
+        request
+    }
+
+    fn visible_permission(rt: &FleetRuntime, sid: &str) -> Option<String> {
+        rt.local_snapshot_for_tests()
+            .sessions
+            .into_iter()
+            .find(|session| session.session_id == sid)
+            .and_then(|session| session.pending_permission.map(|request| request.request_id))
+    }
+
+    fn local_session(rt: &FleetRuntime, sid: &str) -> registry::FleetSession {
+        rt.local_snapshot_for_tests()
+            .sessions
+            .into_iter()
+            .find(|session| session.session_id == sid)
+            .expect("session exists")
+    }
+
+    async fn assert_parked<F: std::future::Future>(mut future: std::pin::Pin<&mut F>) {
+        std::future::poll_fn(|cx| {
+            assert!(future.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn permission_round_trip_allow() {
         let _guard = TEST_RUNTIME_LOCK.lock().await;
         let rt = runtime();
-        let request_id = "test-perm-allow";
-        let waiter = {
-            let rt = Arc::clone(&rt);
-            tokio::spawn(async move { rt.wait_for_permission(request_id, 5_000).await })
-        };
-        // Let the waiter park its sender.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert!(rt.respond_permission(request_id, PermissionBehavior::Allow));
-        assert_eq!(waiter.await.unwrap(), Some(PermissionBehavior::Allow));
+        let request = park_permission(&rt, "test-perm-allow", "Bash");
+        let id = request.guard.request_id.clone();
+        // The sender already exists when the first snapshot is observable.
+        assert_eq!(visible_permission(&rt, "test-perm-allow"), Some(id.clone()));
+        assert!(rt.respond_permission(&id, PermissionBehavior::Allow));
+        assert_eq!(
+            rt.wait_for_permission(request, 5_000).await,
+            Some(PermissionBehavior::Allow)
+        );
+    }
+
+    #[tokio::test]
+    async fn parallel_permissions_keep_their_decisions_and_arrival_order() {
+        let _guard = TEST_RUNTIME_LOCK.lock().await;
+        let rt = runtime();
+        let sid = "test-parallel-permissions";
+        let first = park_permission(&rt, sid, "Bash");
+        let mut pre = hook_event(sid, "Write");
+        pre.event = "PreToolUse".into();
+        rt.ingest_inner(&pre, false, 42);
+        let mut second = park_permission(&rt, sid, "Write");
+        let first_id = first.guard.request_id.clone();
+        let second_id = second.guard.request_id.clone();
+        assert_ne!(first_id, second_id);
+        assert_eq!(visible_permission(&rt, sid), Some(first_id.clone()));
+        assert!(rt.respond_permission(&first_id, PermissionBehavior::Deny));
+        assert_eq!(
+            rt.wait_for_permission(first, 5_000).await,
+            Some(PermissionBehavior::Deny)
+        );
+        assert!(matches!(
+            second.receiver.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        assert_eq!(visible_permission(&rt, sid), Some(second_id.clone()));
+        assert!(!rt.respond_permission(&first_id, PermissionBehavior::Allow));
+        assert!(!rt.respond_permission("unknown", PermissionBehavior::Allow));
+        assert_eq!(visible_permission(&rt, sid), Some(second_id.clone()));
+        assert!(rt.respond_permission(&second_id, PermissionBehavior::Allow));
+        assert_eq!(
+            rt.wait_for_permission(second, 5_000).await,
+            Some(PermissionBehavior::Allow)
+        );
+        assert!(visible_permission(&rt, sid).is_none());
+    }
+
+    #[tokio::test]
+    async fn parallel_tool_completion_preserves_an_unanswered_approval() {
+        let _guard = TEST_RUNTIME_LOCK.lock().await;
+        let rt = runtime();
+        let sid = "test-parallel-tool-completion";
+        let mut event = hook_event(sid, "Read");
+        event.event = "PreToolUse".into();
+        rt.ingest(&event);
+        let mut approval = park_permission(&rt, sid, "Write");
+        let id = approval.guard.request_id.clone();
+        event.event = "PostToolUse".into();
+        rt.ingest(&event);
+        assert_eq!(visible_permission(&rt, sid), Some(id.clone()));
+        assert_eq!(
+            local_session(&rt, sid).status,
+            registry::FleetStatus::WaitingPermission
+        );
+        assert!(matches!(
+            approval.receiver.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        assert!(rt.respond_permission(&id, PermissionBehavior::Allow));
+        assert_eq!(
+            rt.wait_for_permission(approval, 5_000).await,
+            Some(PermissionBehavior::Allow)
+        );
+    }
+
+    #[tokio::test]
+    async fn out_of_order_reply_and_timeout_do_not_consume_another_permission() {
+        let _guard = TEST_RUNTIME_LOCK.lock().await;
+        let rt = runtime();
+        let sid = "test-out-of-order-permissions";
+        let first = park_permission(&rt, sid, "Bash");
+        let second = park_permission(&rt, sid, "ExitPlanMode");
+        let third = park_permission(&rt, sid, "Read");
+        let first_id = first.guard.request_id.clone();
+        let second_id = second.guard.request_id.clone();
+        let third_id = third.guard.request_id.clone();
+        assert!(rt.respond_permission(&second_id, PermissionBehavior::Deny));
+        assert_eq!(
+            rt.wait_for_permission(second, 5_000).await,
+            Some(PermissionBehavior::Deny)
+        );
+        assert_eq!(visible_permission(&rt, sid), Some(first_id.clone()));
+        assert_eq!(rt.wait_for_permission(first, 1).await, None);
+        assert!(!rt.respond_permission(&first_id, PermissionBehavior::Allow));
+        assert!(!rt.respond_permission(&second_id, PermissionBehavior::Allow));
+        assert_eq!(visible_permission(&rt, sid), Some(third_id.clone()));
+        assert!(rt.respond_permission(&third_id, PermissionBehavior::Allow));
+        assert_eq!(
+            rt.wait_for_permission(third, 5_000).await,
+            Some(PermissionBehavior::Allow)
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_permission_wait_removes_the_row_and_promotes_the_next() {
+        let _guard = TEST_RUNTIME_LOCK.lock().await;
+        let rt = runtime();
+        let sid = "test-drop-permission";
+        let first = park_permission(&rt, sid, "Bash");
+        let second = park_permission(&rt, sid, "ExitPlanMode");
+        let first_id = first.guard.request_id.clone();
+        let second_id = second.guard.request_id.clone();
+        let mut waiting = Box::pin(rt.wait_for_permission(first, 5_000));
+        assert_parked(waiting.as_mut()).await;
+        drop(waiting);
+        assert!(!rt.pending.lock().contains_key(&first_id));
+        assert!(!rt.registry.lock().has_permission(&first_id));
+        assert!(!rt.respond_permission(&first_id, PermissionBehavior::Allow));
+        assert_eq!(visible_permission(&rt, sid), Some(second_id.clone()));
+        drop(second);
+        assert!(visible_permission(&rt, sid).is_none());
+        let session = rt
+            .local_snapshot_for_tests()
+            .sessions
+            .into_iter()
+            .find(|session| session.session_id == sid)
+            .unwrap();
+        assert_eq!(session.status, registry::FleetStatus::Working);
+        assert!(session.pending_plan.is_none());
+        assert!(!rt.respond_permission(&second_id, PermissionBehavior::Allow));
+    }
+
+    #[tokio::test]
+    async fn turn_progress_releases_every_queued_permission_without_a_decision() {
+        let _guard = TEST_RUNTIME_LOCK.lock().await;
+        let rt = runtime();
+        for event_name in [
+            "Stop",
+            "StopFailure",
+            "SessionEnd",
+            "SessionStart",
+            "UserPromptSubmit",
+            "PermissionDenied",
+        ] {
+            let sid = format!("test-clear-permissions-{event_name}");
+            let first = park_permission(&rt, &sid, "Bash");
+            let second = park_permission(&rt, &sid, "Write");
+            let first_id = first.guard.request_id.clone();
+            let second_id = second.guard.request_id.clone();
+            let mut event = hook_event(&sid, "Bash");
+            event.event = event_name.into();
+            rt.ingest(&event);
+            assert!(visible_permission(&rt, &sid).is_none(), "{event_name}");
+            assert!(!rt.pending.lock().contains_key(&first_id), "{event_name}");
+            assert!(!rt.pending.lock().contains_key(&second_id), "{event_name}");
+            // A cancelled sender is ready immediately, without the wait budget.
+            let mut first_wait = Box::pin(rt.wait_for_permission(first, 5_000));
+            let mut second_wait = Box::pin(rt.wait_for_permission(second, 5_000));
+            assert!(
+                matches!(
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(first_wait.as_mut().poll(cx)))
+                        .await,
+                    std::task::Poll::Ready(None)
+                ),
+                "{event_name}"
+            );
+            assert!(
+                matches!(
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(
+                        second_wait.as_mut().poll(cx)
+                    ))
+                    .await,
+                    std::task::Poll::Ready(None)
+                ),
+                "{event_name}"
+            );
+            // A new turn's request must survive stale replies and guard cleanup.
+            let current = park_permission(&rt, &sid, "Read");
+            let current_id = current.guard.request_id.clone();
+            assert!(!rt.respond_permission(&first_id, PermissionBehavior::Allow));
+            assert!(!rt.respond_permission(&second_id, PermissionBehavior::Allow));
+            drop(first_wait);
+            drop(second_wait);
+            assert_eq!(visible_permission(&rt, &sid), Some(current_id));
+            drop(current);
+        }
     }
 
     #[tokio::test]
@@ -846,81 +1274,325 @@ mod tests {
     async fn question_round_trip_builds_updated_input() {
         let _guard = TEST_RUNTIME_LOCK.lock().await;
         let rt = runtime();
-        let request_id = "test-question-answer";
-        let raw = serde_json::json!([
-            { "question": "Which auth method?", "multiSelect": false,
-              "options": [{"label": "OAuth"}, {"label": "API key"}] }
-        ]);
-        let waiter = {
-            let rt = Arc::clone(&rt);
-            let raw = raw.clone();
-            tokio::spawn(async move { rt.wait_for_question(request_id, raw, 5_000).await })
-        };
-        // Let the waiter park its sender, then answer with option index 1.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert!(rt.respond_question(request_id, vec![vec![1]]));
-
-        let QuestionResponse::Answer(updated) = waiter.await.unwrap().expect("answer delivered")
+        let request = park_question(&rt, "test-question-answer");
+        let request_id = request.guard.request_id.clone();
+        let raw =
+            hook_event("unused", "AskUserQuestion").payload["tool_input"]["questions"].clone();
+        assert!(rt.respond_question(&request_id, vec![vec![1]]));
+        let QuestionResponse::Answer(updated) = rt
+            .wait_for_question(request, 5_000)
+            .await
+            .expect("answer delivered")
         else {
             panic!("expected answer response");
         };
         assert_eq!(updated["questions"], raw);
         assert_eq!(updated["answers"]["Which auth method?"], "API key");
+        assert!(!rt.respond_question(&request_id, vec![vec![0]]));
+        assert!(!rt.reject_question(&request_id));
     }
 
     #[tokio::test]
     async fn question_rejection_round_trip() {
         let _guard = TEST_RUNTIME_LOCK.lock().await;
         let rt = runtime();
-        let request_id = "test-question-reject";
-        let waiter = {
-            let rt = Arc::clone(&rt);
-            tokio::spawn(async move {
-                rt.wait_for_question(request_id, serde_json::json!([]), 5_000)
-                    .await
-            })
-        };
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert!(rt.reject_question(request_id));
+        let request = park_question(&rt, "test-question-reject");
+        let id = request.guard.request_id.clone();
+        assert!(rt.reject_question(&id));
         assert!(matches!(
-            waiter.await.unwrap(),
+            rt.wait_for_question(request, 5_000).await,
             Some(QuestionResponse::Reject)
         ));
+    }
+
+    #[tokio::test]
+    async fn questions_are_unique_fifo_and_deliver_their_own_answers() {
+        let _guard = TEST_RUNTIME_LOCK.lock().await;
+        let rt = runtime();
+        let sid = "test-question-fifo";
+        let first = park_question(&rt, sid);
+        let mut event = hook_event(sid, "AskUserQuestion");
+        event.payload["tool_input"]["questions"] = serde_json::json!([{
+            "question": "Which color?", "options": [{"label": "Red"}, {"label": "Blue"}]
+        }]);
+        let (_, Some(HookWaiter::Question(mut second))) = rt.ingest_inner(&event, true, 42) else {
+            panic!("expected second question");
+        };
+        let first_id = first.guard.request_id.clone();
+        let second_id = second.guard.request_id.clone();
+        assert_ne!(first_id, second_id);
+        let session = local_session(&rt, sid);
+        assert_eq!(
+            session.pending_question_request.unwrap().request_id,
+            first_id
+        );
+        assert_eq!(session.pending_questions[0].question, "Which auth method?");
+        assert!(rt.respond_question(&first_id, vec![vec![0]]));
+        let Some(QuestionResponse::Answer(answer)) = rt.wait_for_question(first, 5_000).await
+        else {
+            panic!("expected first answer");
+        };
+        assert_eq!(answer["answers"]["Which auth method?"], "OAuth");
+        assert!(matches!(
+            second.receiver.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        let session = local_session(&rt, sid);
+        assert_eq!(
+            session.pending_question_request.unwrap().request_id,
+            second_id
+        );
+        assert_eq!(session.pending_questions[0].question, "Which color?");
+        assert!(!rt.respond_question(&first_id, vec![vec![1]]));
+        assert!(rt.respond_question(&second_id, vec![vec![1]]));
+        let Some(QuestionResponse::Answer(answer)) = rt.wait_for_question(second, 5_000).await
+        else {
+            panic!("expected second answer");
+        };
+        assert_eq!(answer["answers"]["Which color?"], "Blue");
+    }
+
+    #[tokio::test]
+    async fn questions_drop_and_timeout_promote_the_next_without_stale_replies() {
+        let _guard = TEST_RUNTIME_LOCK.lock().await;
+        let rt = runtime();
+        let sid = "test-question-drop";
+        for timeout in [false, true] {
+            let first = park_question(&rt, sid);
+            let second = park_question(&rt, sid);
+            let first_id = first.guard.request_id.clone();
+            let second_id = second.guard.request_id.clone();
+            let mut waiting =
+                Box::pin(rt.wait_for_question(first, if timeout { 1 } else { 5_000 }));
+            if timeout {
+                assert!(waiting.as_mut().await.is_none());
+            } else {
+                assert_parked(waiting.as_mut()).await;
+            }
+            drop(waiting);
+            assert!(!rt.question_pending.lock().contains_key(&first_id));
+            assert!(!rt.respond_question(&first_id, vec![vec![0]]));
+            assert!(!rt.reject_question(&first_id));
+            let session = local_session(&rt, sid);
+            assert_eq!(
+                session.pending_question_request.unwrap().request_id,
+                second_id
+            );
+            assert_eq!(session.status, registry::FleetStatus::WaitingInput);
+            let mut waiting = Box::pin(rt.wait_for_question(second, 5_000));
+            assert_parked(waiting.as_mut()).await;
+            drop(waiting);
+            assert!(!rt.question_pending.lock().contains_key(&second_id));
+            let session = local_session(&rt, sid);
+            assert!(session.pending_question_request.is_none());
+            assert!(session.pending_questions.is_empty());
+            assert!(!rt.respond_question(&second_id, vec![vec![0]]));
+        }
+    }
+
+    #[tokio::test]
+    async fn permissions_and_questions_survive_each_other_and_follow_display_priority() {
+        let _guard = TEST_RUNTIME_LOCK.lock().await;
+        let rt = runtime();
+        for question_first in [false, true] {
+            let sid = if question_first {
+                "test-mixed-question-first"
+            } else {
+                "test-mixed-permission-first"
+            };
+            let (permission, question) = if question_first {
+                let question = park_question(&rt, sid);
+                assert_eq!(
+                    local_session(&rt, sid).status,
+                    registry::FleetStatus::WaitingInput
+                );
+                (park_permission(&rt, sid, "Bash"), question)
+            } else {
+                let permission = park_permission(&rt, sid, "Bash");
+                (permission, park_question(&rt, sid))
+            };
+            let permission_id = permission.guard.request_id.clone();
+            let question_id = question.guard.request_id.clone();
+            assert_eq!(visible_permission(&rt, sid), Some(permission_id.clone()));
+            assert!(rt.registry.lock().has_question(&question_id));
+            assert!(rt.question_pending.lock().contains_key(&question_id));
+            let session = local_session(&rt, sid);
+            assert_eq!(session.status, registry::FleetStatus::WaitingPermission);
+            assert!(session.pending_question_request.is_none());
+            if question_first {
+                assert!(rt.respond_question(&question_id, vec![vec![0]]));
+                assert!(matches!(
+                    rt.wait_for_question(question, 5_000).await,
+                    Some(QuestionResponse::Answer(_))
+                ));
+                assert_eq!(visible_permission(&rt, sid), Some(permission_id.clone()));
+                assert_eq!(
+                    local_session(&rt, sid).status,
+                    registry::FleetStatus::WaitingPermission
+                );
+                assert!(rt.respond_permission(&permission_id, PermissionBehavior::Allow));
+                assert_eq!(
+                    rt.wait_for_permission(permission, 5_000).await,
+                    Some(PermissionBehavior::Allow)
+                );
+            } else {
+                assert!(rt.respond_permission(&permission_id, PermissionBehavior::Allow));
+                assert_eq!(
+                    rt.wait_for_permission(permission, 5_000).await,
+                    Some(PermissionBehavior::Allow)
+                );
+                let session = local_session(&rt, sid);
+                assert!(session.pending_permission.is_none());
+                assert_eq!(
+                    session.pending_question_request.unwrap().request_id,
+                    question_id
+                );
+                assert_eq!(session.status, registry::FleetStatus::WaitingInput);
+                assert!(rt.respond_question(&question_id, vec![vec![0]]));
+                assert!(matches!(
+                    rt.wait_for_question(question, 5_000).await,
+                    Some(QuestionResponse::Answer(_))
+                ));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn turn_end_releases_all_questions_without_a_decision() {
+        let _guard = TEST_RUNTIME_LOCK.lock().await;
+        // Capability probes must not change another test's global registry.
+        let rt = isolated_runtime();
+        let mut capabilities = hook_event("unused-capability-session", "");
+        capabilities.agent = registry::FleetAgent::Opencode;
+        capabilities.event = "Capabilities".into();
+        capabilities.payload = serde_json::json!({"answers_questions": true});
+        rt.ingest(&capabilities);
+        for (agent, event_name) in [
+            (registry::FleetAgent::ClaudeCode, "Stop"),
+            (registry::FleetAgent::ClaudeCode, "UserPromptSubmit"),
+            (registry::FleetAgent::ClaudeCode, "SessionEnd"),
+            (registry::FleetAgent::Opencode, "session-idle"),
+        ] {
+            let sid = format!("test-question-turn-end-{event_name}");
+            let mut event = hook_event(&sid, "AskUserQuestion");
+            event.agent = agent;
+            let (_, Some(HookWaiter::Question(mut first))) = rt.ingest_inner(&event, true, 42)
+            else {
+                panic!("expected first question");
+            };
+            let (_, Some(HookWaiter::Question(mut second))) = rt.ingest_inner(&event, true, 42)
+            else {
+                panic!("expected second question");
+            };
+            let first_id = first.guard.request_id.clone();
+            let second_id = second.guard.request_id.clone();
+            event.event = event_name.into();
+            rt.ingest(&event);
+            assert!(
+                !rt.question_pending.lock().contains_key(&first_id),
+                "{event_name}"
+            );
+            assert!(
+                !rt.question_pending.lock().contains_key(&second_id),
+                "{event_name}"
+            );
+            assert!(
+                matches!(
+                    first.receiver.try_recv(),
+                    Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+                ),
+                "{event_name}"
+            );
+            assert!(
+                matches!(
+                    second.receiver.try_recv(),
+                    Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+                ),
+                "{event_name}"
+            );
+            assert!(rt.wait_for_question(first, 5_000).await.is_none());
+            assert!(rt.wait_for_question(second, 5_000).await.is_none());
+            assert!(local_session(&rt, &sid).pending_question_request.is_none());
+            assert!(!rt.respond_question(&first_id, vec![vec![0]]));
+            assert!(!rt.respond_question(&second_id, vec![vec![0]]));
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_progress_releases_queued_questions_but_preserves_permissions() {
+        let _guard = TEST_RUNTIME_LOCK.lock().await;
+        let rt = runtime();
+        for event_name in ["PreToolUse", "PostToolUse"] {
+            let sid = format!("test-question-moment-{event_name}");
+            let permission = park_permission(&rt, &sid, "Write");
+            let first = park_question(&rt, &sid);
+            let second = park_question(&rt, &sid);
+            let mut event = hook_event(&sid, "Read");
+            event.event = event_name.into();
+            rt.ingest(&event);
+            assert!(rt.wait_for_question(first, 5_000).await.is_none());
+            assert!(rt.wait_for_question(second, 5_000).await.is_none());
+            let id = permission.guard.request_id.clone();
+            assert_eq!(visible_permission(&rt, &sid), Some(id.clone()));
+            assert!(rt.respond_permission(&id, PermissionBehavior::Allow));
+            assert_eq!(
+                rt.wait_for_permission(permission, 5_000).await,
+                Some(PermissionBehavior::Allow)
+            );
+        }
     }
 
     #[tokio::test]
     async fn clearing_pending_controls_releases_waiters_without_a_decision() {
         let _guard = TEST_RUNTIME_LOCK.lock().await;
         let tmp = tempfile::tempdir().unwrap();
-        let rt = runtime();
+        let rt = isolated_runtime();
         rt.replace_opencode_outbox_for_tests(tmp.path().join("commands.json"));
         rt.enabled.store(true, Ordering::SeqCst);
-        let permission = {
-            let rt = Arc::clone(&rt);
-            tokio::spawn(async move { rt.wait_for_permission("clear-permission", 5_000).await })
-        };
-        let question = {
-            let rt = Arc::clone(&rt);
-            tokio::spawn(async move {
-                rt.wait_for_question("clear-question", serde_json::json!([]), 5_000)
-                    .await
+        let sid = "clear-both-controls";
+        let mut permission = park_permission(&rt, sid, "Bash");
+        let mut question = park_question(&rt, sid);
+        let permission_id = permission.guard.request_id.clone();
+        let question_id = question.guard.request_id.clone();
+        let session_ids = ["clear-session".into()];
+        let detach = async {
+            tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                loop {
+                    let parked = !rt.command_wakers.lock().is_empty();
+                    if parked {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
             })
+            .await
+            .expect("command poll parked");
+            rt.enabled.store(false, Ordering::SeqCst);
+            rt.clear_pending_controls();
+            assert!(rt.registry.lock().mark_all_detached());
+            rt.emit_update();
         };
-        let command_poll = {
-            let rt = Arc::clone(&rt);
-            tokio::spawn(async move {
-                rt.poll_opencode_commands(&["clear-session".into()], 5_000)
-                    .await
-            })
-        };
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let (commands, ()) =
+            tokio::join!(rt.poll_opencode_commands(&session_ids, None, 5_000), detach);
+        let commands = commands.unwrap();
 
-        rt.enabled.store(false, Ordering::SeqCst);
-        rt.clear_pending_controls();
-
-        assert_eq!(permission.await.unwrap(), None);
-        assert!(question.await.unwrap().is_none());
-        assert!(command_poll.await.unwrap().unwrap().is_empty());
+        assert!(matches!(
+            permission.receiver.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
+        assert!(matches!(
+            question.receiver.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
+        assert_eq!(rt.wait_for_permission(permission, 5_000).await, None);
+        assert!(rt.wait_for_question(question, 5_000).await.is_none());
+        let session = local_session(&rt, sid);
+        assert_eq!(session.status, registry::FleetStatus::Detached);
+        assert!(session.pending_permission.is_none());
+        assert!(session.pending_question_request.is_none());
+        assert!(!rt.respond_permission(&permission_id, PermissionBehavior::Allow));
+        assert!(!rt.respond_question(&question_id, vec![vec![0]]));
+        assert!(commands.is_empty());
     }
 
     #[tokio::test]
@@ -951,9 +1623,18 @@ mod tests {
             .any(|s| s.session_id == "mod-test-ingest"));
     }
 
+    struct RestoreGitCapture(bool);
+
+    impl Drop for RestoreGitCapture {
+        fn drop(&mut self) {
+            set_git_capture_enabled(self.0);
+        }
+    }
+
     #[tokio::test]
-    async fn capture_git_branch_runs_off_the_worker_and_marks_the_turn() {
+    async fn capture_git_branch_after_permission_publication_updates_the_row() {
         let _guard = TEST_RUNTIME_LOCK.lock().await;
+        let _restore = RestoreGitCapture(git_capture_enabled());
         set_git_capture_enabled(true);
         let rt = runtime();
         // Unique session id + pid so the process-global registry can't collide
@@ -961,14 +1642,23 @@ mod tests {
         let sid = "mod-git-capture-codex-001";
         let event = registry::FleetEvent {
             agent: registry::FleetAgent::Codex,
-            event: "SessionStart".into(),
+            event: "PermissionRequest".into(),
             pid: None,
             ppid: Some(31_337),
             env: Default::default(),
             // The crate dir lives inside this repo, so rev-parse resolves.
-            payload: serde_json::json!({ "thread-id": sid, "cwd": env!("CARGO_MANIFEST_DIR") }),
+            payload: serde_json::json!({ "thread-id": sid, "cwd": env!("CARGO_MANIFEST_DIR"), "tool_name": "Bash" }),
         };
-        rt.ingest(&event);
+        let expected_branch = cognia_core::rt::handle()
+            .spawn_blocking(|| gitinfo::current_branch(env!("CARGO_MANIFEST_DIR")))
+            .await
+            .unwrap();
+        let (registry::RegistryEffect::PermissionRequested { request_id }, waiter) =
+            rt.ingest_hook(&event)
+        else {
+            panic!("expected published permission");
+        };
+        assert_eq!(visible_permission(&rt, sid), Some(request_id.clone()));
         assert!(rt
             .registry
             .lock()
@@ -984,7 +1674,18 @@ mod tests {
             .lock()
             .needs_git_capture(registry::FleetAgent::Codex, sid)
             .is_none());
-        set_git_capture_enabled(false);
+        let session = local_session(&rt, sid);
+        assert!(session.git_checked);
+        assert_eq!(session.git_branch, expected_branch);
+        assert_eq!(visible_permission(&rt, sid), Some(request_id.clone()));
+        assert!(rt.respond_permission(&request_id, PermissionBehavior::Allow));
+        let Some(HookWaiter::Permission(waiter)) = waiter else {
+            panic!("expected permission waiter");
+        };
+        assert_eq!(
+            rt.wait_for_permission(waiter, 5_000).await,
+            Some(PermissionBehavior::Allow)
+        );
     }
 
     #[tokio::test]
@@ -1002,18 +1703,27 @@ mod tests {
         assert!(!id.is_empty());
 
         // A poll listing a different session gets nothing (command stays).
-        let none = rt.poll_opencode_commands(&["mod-oc-b".into()], 50).await;
+        let none = rt
+            .poll_opencode_commands(&["mod-oc-b".into()], None, 50)
+            .await;
         assert!(none.unwrap().is_empty());
 
         // A poll listing the right session drains it.
         let got = rt
-            .poll_opencode_commands(&["mod-oc-a".into()], 50)
+            .poll_opencode_commands(&["mod-oc-a".into()], None, 50)
             .await
             .unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].session_id, "mod-oc-a");
         assert_eq!(got[0].text.as_deref(), Some("continue"));
-        assert!(rt.ack_opencode_command(id, None).await.unwrap());
+        assert!(got[0]
+            .message_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("msg_")));
+        assert_eq!(
+            rt.ack_opencode_command(id, None).await.unwrap(),
+            outbox::Settlement::Applied
+        );
         assert!(rt
             .take_opencode_commands(vec!["mod-oc-a".into()])
             .await
@@ -1033,7 +1743,7 @@ mod tests {
         let poller = {
             let rt = Arc::clone(&rt);
             tokio::spawn(async move {
-                rt.poll_opencode_commands(&["mod-oc-wake".into()], 5_000)
+                rt.poll_opencode_commands(&["mod-oc-wake".into()], None, 5_000)
                     .await
             })
         };

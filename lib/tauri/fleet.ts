@@ -251,16 +251,33 @@ export interface OpencodeIntegrationStatus {
   pluginPath: string | null
 }
 
+/**
+ * A prompt whose delivery could not be confirmed (mirrors Rust
+ * `outbox::UnconfirmedCommand`). It is never redelivered on its own: the
+ * person resends or discards it.
+ */
+export interface OpencodeUnconfirmedCommand {
+  id: string
+  sessionId: string
+  createdAt: number
+  excerpt: string
+  /** `unknown`: the outcome was lost; `conflict`: OpenCode refused the message id. */
+  reason: "unknown" | "conflict"
+  lastError: string | null
+}
+
 export interface OpencodeOutboxStatus {
   health: "healthy" | "corrupt" | "unavailable"
   path: string | null
   error: string | null
+  unconfirmed: OpencodeUnconfirmedCommand[]
 }
 
 const OPENCODE_OUTBOX_UNAVAILABLE: OpencodeOutboxStatus = {
   health: "unavailable",
   path: null,
   error: null,
+  unconfirmed: [],
 }
 
 export async function fleetOpencodeOutboxStatus(): Promise<OpencodeOutboxStatus> {
@@ -278,15 +295,60 @@ export async function fleetOpencodeOutboxRepair(): Promise<OpencodeOutboxStatus>
   return invoke<OpencodeOutboxStatus>("fleet_opencode_outbox_repair")
 }
 
+/**
+ * Resend or discard an unconfirmed prompt. Resending one whose outcome was
+ * lost keeps its message id, so OpenCode still admits it at most once.
+ * Rejects on failure so the settings row can say so.
+ */
+export async function fleetOpencodeOutboxResolve(
+  id: string,
+  action: "resend" | "discard"
+): Promise<OpencodeOutboxStatus> {
+  if (!isTauri()) return OPENCODE_OUTBOX_UNAVAILABLE
+  return invoke<OpencodeOutboxStatus>("fleet_opencode_outbox_resolve", { id, action })
+}
+
 const OPENCODE_UNAVAILABLE: OpencodeIntegrationStatus = {
   status: "unavailable",
   pluginPath: null,
 }
 
-/** Write the OpenCode plugin into `~/.config/opencode/plugin/`. */
+/** Why the host refused to install the plugin (mirrors Rust `opencode::VERSION_*`). */
+export type OpencodeInstallRefusal =
+  { kind: "version-unknown" } | { kind: "version-unsupported"; version: string }
+
+const VERSION_UNKNOWN = "opencode-version-unknown"
+const VERSION_UNSUPPORTED_PREFIX = "opencode-version-unsupported:"
+
+/** Read an install error as a version refusal, or `null` for any other failure. */
+export function opencodeInstallRefusal(error: unknown): OpencodeInstallRefusal | null {
+  const text = error instanceof Error ? error.message : String(error)
+  if (text === VERSION_UNKNOWN) return { kind: "version-unknown" }
+  if (text.startsWith(VERSION_UNSUPPORTED_PREFIX)) {
+    return { kind: "version-unsupported", version: text.slice(VERSION_UNSUPPORTED_PREFIX.length) }
+  }
+  return null
+}
+
+/**
+ * Write the OpenCode plugin into `<opencode config>/plugins/`. The Fleet
+ * supports OpenCode 2 only, so the installed version is read first (the
+ * catalog-driven `external_agent_probe_runtime_version`) and the host refuses
+ * anything else; {@link opencodeInstallRefusal} reads that refusal.
+ */
 export async function fleetOpencodeInstall(): Promise<OpencodeIntegrationStatus> {
   if (!isTauri()) return OPENCODE_UNAVAILABLE
-  return invoke<OpencodeIntegrationStatus>("fleet_opencode_install")
+  let version: string | null = null
+  try {
+    const probe = await invoke<{ output?: string | null }>("external_agent_probe_runtime_version", {
+      runtimeId: "opencode",
+    })
+    version = probe?.output ?? null
+  } catch (err) {
+    // No readable version: the host refuses with `opencode-version-unknown`.
+    console.warn("fleetOpencodeInstall version probe failed", err)
+  }
+  return invoke<OpencodeIntegrationStatus>("fleet_opencode_install", { version })
 }
 
 /** Remove the OpenCode plugin. */

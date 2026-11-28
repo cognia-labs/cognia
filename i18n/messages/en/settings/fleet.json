@@ -80,13 +80,34 @@
     "running": "Listening on 127.0.0.1:{port}."
   },
   "opencode": {
-    "desc": "Install a plugin into ~/.config/opencode/plugin. Observe sessions and approve/deny permissions from the island.",
+    "desc": "Install a plugin into OpenCode 2's plugins folder (~/.config/opencode/plugins, or $OPENCODE_CONFIG_DIR). Observe sessions, approve or deny permissions and send prompts from the island. OpenCode questions show as waiting but must be answered in OpenCode.",
+    "install": {
+      "versionUnknown": "Couldn't read the OpenCode version. Check that the opencode command runs, then try again.",
+      "versionUnsupported": "OpenCode {version} isn't supported. The Fleet plugin needs OpenCode 2."
+    },
     "label": "OpenCode plugin",
     "outbox": {
       "corrupt": "The durable command queue is corrupt; controls are disabled.",
       "repair": "Repair queue",
       "repaired": "OpenCode command queue repaired.",
-      "unavailable": "The durable command queue is unavailable; controls are disabled."
+      "unavailable": "The durable command queue is unavailable; controls are disabled.",
+      "unconfirmed": {
+        "desc": "Cognia couldn't confirm these prompts reached OpenCode. Resend one that's missing from the session, or discard it.",
+        "discard": "Discard",
+        "discardLabel": "Discard the unconfirmed prompt for session {session}",
+        "discarded": "Prompt discarded.",
+        "empty": "(empty prompt)",
+        "failed": "Couldn't update the prompt: {detail}",
+        "meta": "Session {session} · {time} · {reason}",
+        "reason": {
+          "conflict": "OpenCode already holds this message in another session",
+          "unknown": "Delivery outcome unknown"
+        },
+        "resend": "Resend",
+        "resendLabel": "Resend the unconfirmed prompt for session {session}",
+        "resent": "Prompt queued again.",
+        "title": "Unconfirmed prompts"
+      }
     }
   },
   "saved": "Fleet settings updated.",

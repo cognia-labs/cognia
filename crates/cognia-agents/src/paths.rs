@@ -28,24 +28,9 @@ fn home() -> Option<PathBuf> {
     dirs::home_dir()
 }
 
-/// Pure core of [`cognia_home`] — testable without touching the real env.
-/// `$COGNIA_HOME` (when set + non-empty after trim) wins; otherwise
-/// `<home>/.cognia`. Mirrors `cli/src/config/load.ts:resolveHome` so the
+/// The cognia CLI home directory: `$COGNIA_HOME` or `~/.cognia`, so the
 /// desktop writes exactly where the standalone CLI reads.
-fn cognia_home_from(override_val: Option<String>, home_dir: Option<PathBuf>) -> Option<PathBuf> {
-    if let Some(v) = override_val {
-        let trimmed = v.trim();
-        if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed));
-        }
-    }
-    home_dir.map(|h| h.join(".cognia"))
-}
-
-/// The cognia CLI home directory: `$COGNIA_HOME` or `~/.cognia`.
-pub fn cognia_home() -> Option<PathBuf> {
-    cognia_home_from(std::env::var("COGNIA_HOME").ok(), home())
-}
+pub use cognia_core::home::cognia_home;
 
 // ---------------------------------------------------------------------------
 // Vendor roots
@@ -67,8 +52,12 @@ pub struct RootEnv {
     pub claude_config_dir: Option<String>,
     /// `$CODEX_HOME` — relocates Codex CLI's `~/.codex`.
     pub codex_home: Option<String>,
-    /// `$XDG_CONFIG_HOME` — OpenCode reads XDG on every unix, macOS included.
+    /// `$XDG_CONFIG_HOME` — OpenCode reads XDG on every OS, macOS and
+    /// Windows included.
     pub xdg_config_home: Option<String>,
+    /// `$OPENCODE_CONFIG_DIR` — replaces OpenCode's global config directory
+    /// outright (OpenCode 2's `Global` service).
+    pub opencode_config_dir: Option<String>,
     /// `$XDG_DATA_HOME` — where OpenCode keeps its session database.
     pub xdg_data_home: Option<String>,
     /// `$PI_CODING_AGENT_DIR` — relocates Pi's `~/.pi/agent`.
@@ -101,7 +90,9 @@ pub struct VendorRoots {
     pub claude_config_dir: String,
     /// `$CODEX_HOME` or `<home>/.codex`.
     pub codex_home: String,
-    /// `$XDG_CONFIG_HOME/opencode`, `%APPDATA%/opencode`, or `<home>/.config/opencode`.
+    /// `$OPENCODE_CONFIG_DIR`, `$XDG_CONFIG_HOME/opencode`, or
+    /// `<home>/.config/opencode` — on every OS, as OpenCode 2 resolves it
+    /// (`packages/util/src/global-roots.ts`); the Fleet plugin installs under it.
     pub opencode_config_dir: String,
     /// `$XDG_DATA_HOME/opencode`, `%APPDATA%/opencode`, or `<home>/.local/share/opencode`.
     pub opencode_data_dir: String,
@@ -233,14 +224,12 @@ fn to_string(path: Option<PathBuf>) -> String {
         .unwrap_or_default()
 }
 
-/// Pure core of [`vendor_roots`]. `config_dir` / `data_dir` are the
-/// `dirs::` values (only consulted on Windows, where there is no XDG default
-/// and `%APPDATA%` is the convention both OpenCode and this repo already use
-/// — see `crates/cognia-fleet/src/opencode.rs`).
+/// Pure core of [`vendor_roots`]. `data_dir` is the `dirs::` value, only
+/// consulted for OpenCode's data directory on Windows. OpenCode's config
+/// directory has no platform branch: OpenCode 2 uses XDG on every OS.
 pub fn vendor_roots_from(
     env: RootEnv,
     home_dir: Option<PathBuf>,
-    config_dir: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     windows: bool,
 ) -> VendorRoots {
@@ -248,16 +237,12 @@ pub fn vendor_roots_from(
         env_path(env.claude_config_dir).or_else(|| home_dir.as_ref().map(|h| h.join(".claude")));
     let codex = env_path(env.codex_home).or_else(|| home_dir.as_ref().map(|h| h.join(".codex")));
 
-    let opencode_config = env_path(env.xdg_config_home)
-        .map(|x| x.join("opencode"))
+    let opencode_config = env_path(env.opencode_config_dir)
+        .or_else(|| env_path(env.xdg_config_home).map(|x| x.join("opencode")))
         .or_else(|| {
-            if windows {
-                config_dir.map(|c| c.join("opencode"))
-            } else {
-                home_dir
-                    .as_ref()
-                    .map(|h| h.join(".config").join("opencode"))
-            }
+            home_dir
+                .as_ref()
+                .map(|h| h.join(".config").join("opencode"))
         });
     let opencode_platform_data = data_dir.as_ref().map(|dir| dir.join("opencode"));
     let xdg_data_override = env_path(env.xdg_data_home);
@@ -352,6 +337,7 @@ pub fn vendor_roots() -> VendorRoots {
             claude_config_dir: env_var("CLAUDE_CONFIG_DIR"),
             codex_home: env_var("CODEX_HOME"),
             xdg_config_home: env_var("XDG_CONFIG_HOME"),
+            opencode_config_dir: env_var("OPENCODE_CONFIG_DIR"),
             xdg_data_home: env_var("XDG_DATA_HOME"),
             pi_coding_agent_dir: env_var("PI_CODING_AGENT_DIR"),
             pi_coding_agent_session_dir: env_var("PI_CODING_AGENT_SESSION_DIR"),
@@ -360,7 +346,6 @@ pub fn vendor_roots() -> VendorRoots {
             pi_profile: env_var("PI_PROFILE"),
         },
         home(),
-        dirs::config_dir(),
         dirs::data_dir(),
         cfg!(target_os = "windows"),
     )
@@ -643,31 +628,8 @@ pub fn spec_for(agent: &str) -> Option<AgentSpec> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn cognia_home_prefers_override() {
-        let got = cognia_home_from(Some("/custom/home".to_string()), Some(PathBuf::from("/h")));
-        assert_eq!(got, Some(PathBuf::from("/custom/home")));
-    }
-
-    #[test]
-    fn cognia_home_trims_and_ignores_blank_override() {
-        let got = cognia_home_from(Some("   ".to_string()), Some(PathBuf::from("/h")));
-        assert_eq!(got, Some(PathBuf::from("/h").join(".cognia")));
-    }
-
-    #[test]
-    fn cognia_home_falls_back_to_dot_cognia() {
-        let got = cognia_home_from(None, Some(PathBuf::from("/h")));
-        assert_eq!(got, Some(PathBuf::from("/h").join(".cognia")));
-    }
-
-    #[test]
-    fn cognia_home_none_without_home() {
-        assert_eq!(cognia_home_from(None, None), None);
-    }
-
     fn unix_roots(env: RootEnv) -> VendorRoots {
-        vendor_roots_from(env, Some(PathBuf::from("/h")), None, None, false)
+        vendor_roots_from(env, Some(PathBuf::from("/h")), None, false)
     }
 
     #[test]
@@ -712,6 +674,16 @@ mod tests {
     }
 
     #[test]
+    fn opencode_config_dir_override_replaces_the_xdg_path() {
+        let got = unix_roots(RootEnv {
+            xdg_config_home: Some("/xdg/config".to_string()),
+            opencode_config_dir: Some("/oc/config".to_string()),
+            ..RootEnv::default()
+        });
+        assert_eq!(got.opencode_config_dir, "/oc/config");
+    }
+
+    #[test]
     fn vendor_roots_ignore_blank_overrides() {
         // Deliberately exhaustive (no `..RootEnv::default()`): adding an env
         // override without deciding how it treats a blank value should break
@@ -720,6 +692,7 @@ mod tests {
             claude_config_dir: Some("   ".to_string()),
             codex_home: Some(String::new()),
             xdg_config_home: Some("  ".to_string()),
+            opencode_config_dir: Some(" ".to_string()),
             xdg_data_home: Some("\t".to_string()),
             pi_coding_agent_dir: Some("  ".to_string()),
             pi_coding_agent_session_dir: Some(String::new()),
@@ -789,16 +762,18 @@ mod tests {
     }
 
     #[test]
-    fn vendor_roots_use_appdata_on_windows() {
+    fn vendor_roots_use_appdata_for_opencode_data_on_windows() {
         let got = vendor_roots_from(
             RootEnv::default(),
             Some(PathBuf::from("C:\\Users\\u")),
             Some(PathBuf::from("C:\\Users\\u\\AppData\\Roaming")),
-            Some(PathBuf::from("C:\\Users\\u\\AppData\\Roaming")),
             true,
         );
+        // OpenCode 2 keeps its config under `<home>/.config/opencode` on
+        // Windows too (`os.homedir()` joined with `.config`).
         assert!(got.opencode_config_dir.ends_with("opencode"));
-        assert!(got.opencode_config_dir.contains("AppData"));
+        assert!(got.opencode_config_dir.contains(".config"));
+        assert!(!got.opencode_config_dir.contains("AppData"));
         assert!(got.opencode_data_dir.contains("AppData"));
         assert!(got.opencode_platform_data_dir.contains("AppData"));
         // Claude / Codex stay home-relative on every OS.
@@ -813,7 +788,6 @@ mod tests {
                 ..RootEnv::default()
             },
             Some(PathBuf::from("C:\\Users\\u")),
-            None,
             Some(PathBuf::from("E:\\Profiles\\u\\Roaming")),
             true,
         );
@@ -825,7 +799,7 @@ mod tests {
 
     #[test]
     fn vendor_roots_are_blank_without_a_home() {
-        let got = vendor_roots_from(RootEnv::default(), None, None, None, false);
+        let got = vendor_roots_from(RootEnv::default(), None, None, false);
         assert_eq!(got.claude_config_dir, "");
         assert_eq!(got.codex_home, "");
         assert_eq!(got.opencode_config_dir, "");
@@ -874,7 +848,6 @@ mod tests {
         let got = vendor_roots_from(
             RootEnv::default(),
             Some(PathBuf::from("C:\\Users\\u")),
-            Some(PathBuf::from("C:\\Users\\u\\AppData\\Roaming")),
             Some(PathBuf::from("C:\\Users\\u\\AppData\\Roaming")),
             true,
         );

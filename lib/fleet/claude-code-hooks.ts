@@ -5,9 +5,11 @@
  * the USER-scope `~/.claude/settings.json` hooks block directly: unlike
  * built-ins (merged at runtime for cognia-run sessions), fleet hooks must be
  * present in the file so Claude Code instances the user launches in any
- * terminal execute them. Install/uninstall go through the single settings
- * writer (`lib/ai/agent/execution/claude-settings.ts` read → patch `hooks` → write full payload)
- * — never a second ad-hoc writer.
+ * terminal execute them. Install/uninstall go through the one settings writer,
+ * `patchClaudeSettings` (`lib/ai/agent/execution/claude-settings.ts`): they
+ * read the hooks, compute the fleet groups, and patch only the events that
+ * change, each against the groups just read — never a second ad-hoc writer,
+ * and never a rewrite of the rest of the file.
  *
  * Every installed handler is recognizable by the managed command prefix (the
  * generated `claude-hook.sh` path), so uninstall removes exactly ours and a
@@ -18,8 +20,10 @@
 
 import type { HookEvent, HookGroup, HooksConfig } from "@/lib/ai/agent/execution/hooks/types"
 import {
+  hookEventPatches,
+  isClaudeSettingsConflict,
+  patchClaudeSettings,
   readClaudeUserSettings,
-  writeClaudeUserSettings,
   type ClaudeSettings,
 } from "@/lib/ai/agent/execution/claude-settings"
 import { invoke } from "@tauri-apps/api/core"
@@ -200,11 +204,38 @@ export function classifyFleetInstall(
  */
 export async function installFleetHooks(): Promise<FleetScriptsStatus> {
   const status = await invoke<FleetScriptsStatus>("fleet_scripts_install")
-  if (!status.claudeScriptPath) throw new Error("fleet hook script path unavailable")
-  const settings: ClaudeSettings = (await readClaudeUserSettings()) ?? {}
-  const hooks = withFleetGroups(settings.hooks, status.claudeScriptPath)
-  await writeClaudeUserSettings({ ...settings, hooks })
+  const scriptPath = status.claudeScriptPath
+  if (!scriptPath) throw new Error("fleet hook script path unavailable")
+  await patchUserHooks((settings) => withFleetGroups(settings?.hooks, scriptPath))
   return status
+}
+
+/** Attempts at a read-compute-patch before a conflicting writer wins. */
+const PATCH_ATTEMPTS = 3
+
+/**
+ * Read the user hooks, compute the next block, and patch the events that
+ * change. A conflict means another writer changed one of those events in
+ * between; the fleet groups are recomputed from a fresh read, so retrying
+ * keeps that writer's change. `null` settings means there is no file.
+ */
+async function patchUserHooks(
+  next: (settings: ClaudeSettings | null) => Record<string, unknown>,
+  options: { skipWhenMissing?: boolean } = {}
+): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    const settings = await readClaudeUserSettings()
+    if (settings === null && options.skipWhenMissing) return
+    const current = (settings?.hooks ?? {}) as Record<string, unknown>
+    const patches = hookEventPatches(current, next(settings))
+    if (patches.length === 0) return
+    try {
+      await patchClaudeSettings({ scope: "user", patches })
+      return
+    } catch (error) {
+      if (!isClaudeSettingsConflict(error) || attempt >= PATCH_ATTEMPTS) throw error
+    }
+  }
 }
 
 /**
@@ -212,11 +243,7 @@ export async function installFleetHooks(): Promise<FleetScriptsStatus> {
  * generated script (reverse order would leave dangling command entries).
  */
 export async function uninstallFleetHooks(): Promise<FleetScriptsStatus> {
-  const settings = await readClaudeUserSettings()
-  if (settings) {
-    const hooks = stripFleetGroups(settings.hooks)
-    await writeClaudeUserSettings({ ...settings, hooks })
-  }
+  await patchUserHooks((settings) => stripFleetGroups(settings?.hooks), { skipWhenMissing: true })
   return invoke<FleetScriptsStatus>("fleet_scripts_uninstall")
 }
 

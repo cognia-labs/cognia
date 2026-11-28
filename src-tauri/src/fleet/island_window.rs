@@ -1493,8 +1493,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("island-window.json");
         update_island_config_at(&path, |cfg| cfg.open = true).unwrap();
-        std::fs::create_dir(path.with_extension("json.tmp")).unwrap();
-        assert!(update_island_config_at(&path, |cfg| cfg.open = false).is_err());
+        let before = std::fs::read(&path).unwrap();
+        // Another writer replaces the file after this update read it. Each
+        // write stages to its own temp file, so the refusal comes from the
+        // drift check rather than from a blocked staging name.
+        let refused = update_island_config_at(&path, |cfg| {
+            cfg.open = false;
+            std::fs::write(&path, &before).unwrap();
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(10))
+                .unwrap();
+        });
+        assert!(refused.is_err());
         assert!(read_island_config(&path).unwrap().open);
     }
 

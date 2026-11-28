@@ -76,16 +76,16 @@ describe("vendorRootsFromHome", () => {
     expect(roots.codexHome).toBe("C:\\Users\\u\\.codex")
   })
 
-  it("puts both OpenCode trees under %APPDATA% on Windows", () => {
+  it("puts OpenCode's data under %APPDATA% and its config under ~/.config on Windows", () => {
     const roots = vendorRootsFromHome("C:\\Users\\u", "windows", "C:\\Users\\u\\AppData\\Roaming")
-    expect(roots.opencodeConfigDir).toBe("C:\\Users\\u\\AppData\\Roaming\\opencode")
+    expect(roots.opencodeConfigDir).toBe("C:\\Users\\u\\.config\\opencode")
     expect(roots.opencodeDataDir).toBe("C:\\Users\\u\\AppData\\Roaming\\opencode")
     expect(roots.opencodePlatformDataDir).toBe("C:\\Users\\u\\AppData\\Roaming\\opencode")
   })
 
   it("falls back to a conventional AppData path when none is supplied", () => {
     const roots = vendorRootsFromHome("C:\\Users\\u", "windows")
-    expect(roots.opencodeConfigDir).toBe("C:\\Users\\u\\AppData\\Roaming\\opencode")
+    expect(roots.opencodeDataDir).toBe("C:\\Users\\u\\AppData\\Roaming\\opencode")
   })
 
   it("keeps macOS on the XDG-style ~/.config layout OpenCode actually uses", () => {
@@ -202,7 +202,7 @@ describe("vendorRootsFromEnv", () => {
 
   it("prefers %APPDATA% over the assembled path on Windows", () => {
     const roots = vendorRootsFromEnv("C:\\Users\\u", { APPDATA: "D:\\Roaming" }, "windows")
-    expect(roots.opencodeConfigDir).toBe("D:\\Roaming\\opencode")
+    expect(roots.opencodeConfigDir).toBe("C:\\Users\\u\\.config\\opencode")
     expect(roots.opencodeDataDir).toBe("D:\\Roaming\\opencode")
   })
 
@@ -213,7 +213,16 @@ describe("vendorRootsFromEnv", () => {
       "windows"
     )
     expect(roots.opencodeDataDir).toBe("D:\\xdg\\opencode")
-    expect(roots.opencodeConfigDir).toBe("D:\\Roaming\\opencode")
+    expect(roots.opencodeConfigDir).toBe("C:\\Users\\u\\.config\\opencode")
+  })
+
+  it("lets $OPENCODE_CONFIG_DIR replace OpenCode's config directory", () => {
+    const roots = vendorRootsFromEnv(
+      "/home/u",
+      { XDG_CONFIG_HOME: "/xdg/config", OPENCODE_CONFIG_DIR: "/oc/config" },
+      "linux"
+    )
+    expect(roots.opencodeConfigDir).toBe("/oc/config")
   })
 
   it("resolves env overrides even without a home dir", () => {

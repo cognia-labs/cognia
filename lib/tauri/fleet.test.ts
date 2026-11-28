@@ -33,7 +33,9 @@ import {
   fleetOpencodeStatus,
   fleetOpencodeOutboxStatus,
   fleetOpencodeOutboxRepair,
+  fleetOpencodeOutboxResolve,
   fleetOpencodeUninstall,
+  opencodeInstallRefusal,
   fleetOpencodeSendMessage,
   fleetFocusTerminal,
   fleetGetSnapshot,
@@ -108,16 +110,10 @@ describe("off Tauri (web)", () => {
     expect(await fleetOpencodeStatus()).toEqual({ status: "unavailable", pluginPath: null })
     expect(await fleetOpencodeInstall()).toEqual({ status: "unavailable", pluginPath: null })
     expect(await fleetOpencodeUninstall()).toEqual({ status: "unavailable", pluginPath: null })
-    expect(await fleetOpencodeOutboxStatus()).toEqual({
-      health: "unavailable",
-      path: null,
-      error: null,
-    })
-    expect(await fleetOpencodeOutboxRepair()).toEqual({
-      health: "unavailable",
-      path: null,
-      error: null,
-    })
+    const outboxUnavailable = { health: "unavailable", path: null, error: null, unconfirmed: [] }
+    expect(await fleetOpencodeOutboxStatus()).toEqual(outboxUnavailable)
+    expect(await fleetOpencodeOutboxRepair()).toEqual(outboxUnavailable)
+    expect(await fleetOpencodeOutboxResolve("c1", "resend")).toEqual(outboxUnavailable)
     expect(await fleetOpencodeSendMessage("s", "hi")).toBeNull()
     expect(await openIslandWindow()).toBe(false)
     expect(await closeIslandWindow()).toBe(false)
@@ -202,12 +198,26 @@ describe("on Tauri", () => {
   })
 
   it("diagnoses and repairs the OpenCode durable command queue", async () => {
-    const status = { health: "healthy", path: "/tmp/outbox.json", error: null }
+    const status = { health: "healthy", path: "/tmp/outbox.json", error: null, unconfirmed: [] }
     invokeMock.mockResolvedValue(status)
     await expect(fleetOpencodeOutboxStatus()).resolves.toEqual(status)
     expect(invokeMock).toHaveBeenCalledWith("fleet_opencode_outbox_status")
     await expect(fleetOpencodeOutboxRepair()).resolves.toEqual(status)
     expect(invokeMock).toHaveBeenCalledWith("fleet_opencode_outbox_repair")
+  })
+
+  it("resolves an unconfirmed OpenCode prompt and lets a failure throw", async () => {
+    const status = { health: "healthy", path: "/tmp/outbox.json", error: null, unconfirmed: [] }
+    invokeMock.mockResolvedValue(status)
+    await expect(fleetOpencodeOutboxResolve("c1", "discard")).resolves.toEqual(status)
+    expect(invokeMock).toHaveBeenCalledWith("fleet_opencode_outbox_resolve", {
+      id: "c1",
+      action: "discard",
+    })
+    invokeMock.mockRejectedValue(new Error("command c1 is not awaiting confirmation"))
+    await expect(fleetOpencodeOutboxResolve("c1", "resend")).rejects.toThrow(
+      "not awaiting confirmation"
+    )
   })
 
   it("passes Codex hooks calls through", async () => {
@@ -260,11 +270,42 @@ describe("on Tauri", () => {
     await expect(fleetCodexUninstall()).rejects.toThrow("boom")
   })
 
+  it("reads the OpenCode version before installing and passes it to the host", async () => {
+    const status = { status: "installed", pluginPath: "/p" }
+    invokeMock.mockImplementation(async (command: string) =>
+      command === "external_agent_probe_runtime_version" ? { output: "opencode v2.0.5" } : status
+    )
+    expect(await fleetOpencodeInstall()).toEqual(status)
+    expect(invokeMock).toHaveBeenCalledWith("external_agent_probe_runtime_version", {
+      runtimeId: "opencode",
+    })
+    expect(invokeMock).toHaveBeenCalledWith("fleet_opencode_install", {
+      version: "opencode v2.0.5",
+    })
+  })
+
+  it("installs with no version when the probe fails, so the host refuses visibly", async () => {
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "external_agent_probe_runtime_version") throw new Error("not on PATH")
+      throw new Error("opencode-version-unknown")
+    })
+    const failure = await fleetOpencodeInstall().catch((error: unknown) => error)
+    expect(invokeMock).toHaveBeenCalledWith("fleet_opencode_install", { version: null })
+    expect(opencodeInstallRefusal(failure)).toEqual({ kind: "version-unknown" })
+  })
+
+  it("reads the host's version refusals", () => {
+    expect(opencodeInstallRefusal(new Error("opencode-version-unsupported:1.19.6"))).toEqual({
+      kind: "version-unsupported",
+      version: "1.19.6",
+    })
+    expect(opencodeInstallRefusal("opencode-version-unknown")).toEqual({ kind: "version-unknown" })
+    expect(opencodeInstallRefusal(new Error("disk full"))).toBeNull()
+  })
+
   it("passes OpenCode integration calls through", async () => {
     const status = { status: "installed", pluginPath: "/p" }
     invokeMock.mockResolvedValue(status)
-    expect(await fleetOpencodeInstall()).toEqual(status)
-    expect(invokeMock).toHaveBeenCalledWith("fleet_opencode_install")
     expect(await fleetOpencodeUninstall()).toEqual(status)
     expect(invokeMock).toHaveBeenCalledWith("fleet_opencode_uninstall")
     expect(await fleetOpencodeStatus()).toEqual(status)

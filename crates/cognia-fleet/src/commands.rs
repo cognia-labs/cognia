@@ -95,6 +95,17 @@ pub async fn fleet_opencode_outbox_repair() -> Result<outbox::OutboxStatus, Stri
     runtime().repair_opencode_outbox().await
 }
 
+/// Resend or discard a prompt the outbox could not confirm as delivered
+/// (F31). Settings → Fleet lists those prompts; nothing redelivers them
+/// without this.
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn fleet_opencode_outbox_resolve(
+    id: String,
+    action: outbox::ResolveAction,
+) -> Result<outbox::OutboxStatus, String> {
+    runtime().resolve_opencode_command(id, action).await
+}
+
 /// Island Approve/Deny → resolves the parked hook long-poll.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn fleet_permission_respond(

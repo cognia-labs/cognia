@@ -70,6 +70,7 @@ import {
   islandListMonitors,
   islandSetHideOnFullscreen,
   islandSetMonitor,
+  opencodeInstallRefusal,
   openIslandWindow,
   type CodexHooksStatus,
   type CodexHookCapabilityReport,
@@ -89,6 +90,7 @@ import { createLogger } from "@cognia/logging"
 import { useIslandStore } from "@/lib/island/store"
 import { ISLAND_DETAIL_VISIBILITIES, type IslandDetailVisibility } from "@/lib/island/types"
 import { ExecutionWorkersCard } from "./execution-workers-card"
+import { OpencodeUnconfirmedList } from "./opencode-unconfirmed-list"
 
 const log = createLogger("settings.fleet")
 
@@ -102,16 +104,20 @@ export function FleetSection() {
   // Liveness rides the same snapshot stream the island uses — no second poll.
   const { snapshot } = useFleetSnapshot()
   const livenessFor = (agent: string) => snapshot.liveness?.find((l) => l.agent === agent)
-  const opencodeCapabilities = snapshot.runtimeCapabilities?.find(
-    (capability) => capability.agent === "opencode"
+  // Each OpenCode server reports its own controls, and only a server that
+  // reached its command channel recently proves they work now (F35).
+  const liveOpencode = (snapshot.runtimeCapabilities ?? []).filter(
+    (capability) => capability.agent === "opencode" && capability.live
   )
-  const opencodeCapabilityState = !opencodeCapabilities
-    ? "unproven"
-    : opencodeCapabilities.sendMessage &&
-        opencodeCapabilities.interrupt &&
-        opencodeCapabilities.answersQuestions
-      ? "proven"
-      : "degraded"
+  const opencodeCapabilityState =
+    liveOpencode.length === 0
+      ? "unproven"
+      : liveOpencode.every(
+            (capability) =>
+              capability.sendMessage && capability.interrupt && capability.answersQuestions
+          )
+        ? "proven"
+        : "degraded"
   const [loaded, setLoaded] = useState(false)
   const [monitorEnabled, setMonitorEnabled] = useState(false)
   const [monitorPort, setMonitorPort] = useState<number | null>(null)
@@ -351,7 +357,14 @@ export function FleetSection() {
         toast.success(t("saved"))
       } catch (e) {
         log.error("opencode_toggle_failed", { next, error: String(e) })
-        toast.error(t("error", { detail: String(e) }))
+        const refusal = next ? opencodeInstallRefusal(e) : null
+        if (refusal?.kind === "version-unknown") {
+          toast.error(t("opencode.install.versionUnknown"))
+        } else if (refusal?.kind === "version-unsupported") {
+          toast.error(t("opencode.install.versionUnsupported", { version: refusal.version }))
+        } else {
+          toast.error(t("error", { detail: String(e) }))
+        }
       } finally {
         setBusy(false)
       }
@@ -699,6 +712,13 @@ export function FleetSection() {
                   {t("opencode.outbox.repair")}
                 </Button>
               </div>
+            ) : null}
+            {opencodeOutbox ? (
+              <OpencodeUnconfirmedList
+                unconfirmed={opencodeOutbox.unconfirmed}
+                disabled={busy}
+                onResolved={setOpencodeOutbox}
+              />
             ) : null}
           </div>
           <Switch

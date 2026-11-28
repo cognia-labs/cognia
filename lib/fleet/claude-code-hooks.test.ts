@@ -23,11 +23,25 @@ jest.mock("@tauri-apps/api/core", () => ({
 }))
 
 const readUserMock = jest.fn()
-const writeUserMock = jest.fn()
+const patchMock = jest.fn()
 jest.mock("@/lib/ai/agent/execution/claude-settings", () => ({
   readClaudeUserSettings: (...args: unknown[]) => readUserMock(...args),
-  writeClaudeUserSettings: (...args: unknown[]) => writeUserMock(...args),
+  patchClaudeSettings: (...args: unknown[]) => patchMock(...args),
+  hookEventPatches: jest.requireActual("@/lib/ai/agent/execution/claude-settings").hookEventPatches,
+  isClaudeSettingsConflict: (e: unknown) => String(e).includes("settings_conflict"),
 }))
+
+type Patch = { field: { event: string }; expected: unknown; value: unknown }
+
+/** The hooks block after applying one patch call to `base`. */
+function patched(base: Record<string, unknown>, call: number): Record<string, unknown> {
+  const out = { ...base }
+  for (const p of (patchMock.mock.calls[call][0] as { patches: Patch[] }).patches) {
+    if (p.value === null) delete out[p.field.event]
+    else out[p.field.event] = p.value
+  }
+  return out
+}
 
 const SCRIPT = "/Users/x/.cognia/agent-monitor/claude-hook.sh"
 
@@ -40,8 +54,8 @@ const scriptsStatus = {
 beforeEach(() => {
   invokeMock.mockReset()
   readUserMock.mockReset()
-  writeUserMock.mockReset()
-  writeUserMock.mockResolvedValue({ path: "~/.claude/settings.json" })
+  patchMock.mockReset()
+  patchMock.mockResolvedValue({ path: "~/.claude/settings.json", settings: {} })
 })
 
 describe("fleetHookCommand / isFleetHookHandler", () => {
@@ -121,51 +135,88 @@ describe("classifyFleetInstall", () => {
 })
 
 describe("installFleetHooks", () => {
-  it("regenerates the script then patches user settings preserving other fields", async () => {
+  it("regenerates the script then patches only the fleet events of the user settings", async () => {
     invokeMock.mockResolvedValue(scriptsStatus)
+    const mine = [{ hooks: [{ type: "command", command: "mine" }] }]
     readUserMock.mockResolvedValue({
       model: "opus",
       permissions: { defaultMode: "ask" },
-      hooks: { PreToolUse: [{ hooks: [{ type: "command", command: "mine" }] }] },
-      extra: { customKey: 1 },
+      hooks: { PreToolUse: mine },
     })
 
     const status = await installFleetHooks()
     expect(status).toEqual(scriptsStatus)
     expect(invokeMock).toHaveBeenCalledWith("fleet_scripts_install")
 
-    const payload = writeUserMock.mock.calls[0][0]
-    // Full round-trip: unrelated fields survive.
-    expect(payload.model).toBe("opus")
-    expect(payload.permissions).toEqual({ defaultMode: "ask" })
-    expect(payload.extra).toEqual({ customKey: 1 })
+    const request = patchMock.mock.calls[0][0] as { scope: string; patches: Patch[] }
+    expect(request.scope).toBe("user")
+    // Only hook events are named; model and permissions are never sent.
+    expect(request.patches.every((p) => p.field && "event" in p.field)).toBe(true)
+    const preToolUse = request.patches.find((p) => p.field.event === "PreToolUse")
+    expect(preToolUse?.expected).toEqual(mine)
+    const hooks = patched({ PreToolUse: mine }, 0)
     // User group first, fleet appended; all catalog events present.
-    expect(payload.hooks.PreToolUse[0].hooks[0].command).toBe("mine")
-    expect(classifyFleetInstall(payload.hooks, SCRIPT)).toBe("installed")
+    expect((hooks.PreToolUse as typeof mine)[0].hooks[0].command).toBe("mine")
+    expect(classifyFleetInstall(hooks, SCRIPT)).toBe("installed")
   })
 
-  it("handles a missing settings file by writing a fresh hooks payload", async () => {
+  it("handles a missing settings file by adding every fleet event", async () => {
     invokeMock.mockResolvedValue(scriptsStatus)
     readUserMock.mockResolvedValue(null)
     await installFleetHooks()
-    const payload = writeUserMock.mock.calls[0][0]
-    expect(classifyFleetInstall(payload.hooks, SCRIPT)).toBe("installed")
+    const request = patchMock.mock.calls[0][0] as { patches: Patch[] }
+    expect(request.patches.every((p) => p.expected === null)).toBe(true)
+    expect(classifyFleetInstall(patched({}, 0), SCRIPT)).toBe("installed")
+  })
+
+  it("writes nothing when the fleet groups are already there", async () => {
+    invokeMock.mockResolvedValue(scriptsStatus)
+    readUserMock.mockResolvedValue({ hooks: withFleetGroups({}, SCRIPT) })
+    await installFleetHooks()
+    expect(patchMock).not.toHaveBeenCalled()
+  })
+
+  it("recomputes from a fresh read when another writer changed an event in between", async () => {
+    invokeMock.mockResolvedValue(scriptsStatus)
+    const theirs = [{ hooks: [{ type: "command", command: "theirs" }] }]
+    readUserMock.mockResolvedValueOnce({ hooks: {} })
+    readUserMock.mockResolvedValueOnce({ hooks: { Stop: theirs } })
+    patchMock.mockRejectedValueOnce("settings_conflict: hooks.Stop changed")
+    await installFleetHooks()
+    expect(patchMock).toHaveBeenCalledTimes(2)
+    const retried = patched({ Stop: theirs }, 1)
+    expect((retried.Stop as typeof theirs)[0].hooks[0].command).toBe("theirs")
+    expect(classifyFleetInstall(retried, SCRIPT)).toBe("installed")
+  })
+
+  it("gives up after repeated conflicts and passes other failures straight through", async () => {
+    invokeMock.mockResolvedValue(scriptsStatus)
+    readUserMock.mockResolvedValue({ hooks: {} })
+    patchMock.mockRejectedValue("settings_conflict: hooks.Stop changed")
+    await expect(installFleetHooks()).rejects.toMatch(/settings_conflict/)
+    expect(patchMock).toHaveBeenCalledTimes(3)
+
+    patchMock.mockReset()
+    patchMock.mockRejectedValue("Claude Code is not installed")
+    await expect(installFleetHooks()).rejects.toMatch(/not installed/)
+    expect(patchMock).toHaveBeenCalledTimes(1)
   })
 
   it("throws when the script path is unavailable", async () => {
     invokeMock.mockResolvedValue({ ...scriptsStatus, claudeScriptPath: null })
     await expect(installFleetHooks()).rejects.toThrow("script path")
-    expect(writeUserMock).not.toHaveBeenCalled()
+    expect(patchMock).not.toHaveBeenCalled()
   })
 })
 
 describe("uninstallFleetHooks", () => {
   it("strips groups from settings before removing scripts", async () => {
     const order: string[] = []
-    readUserMock.mockResolvedValue({ hooks: withFleetGroups({}, SCRIPT) })
-    writeUserMock.mockImplementation(async () => {
-      order.push("write")
-      return { path: "p" }
+    const installed = withFleetGroups({}, SCRIPT)
+    readUserMock.mockResolvedValue({ hooks: installed })
+    patchMock.mockImplementation(async () => {
+      order.push("patch")
+      return { path: "p", settings: {} }
     })
     invokeMock.mockImplementation(async (cmd: string) => {
       order.push(cmd)
@@ -173,16 +224,15 @@ describe("uninstallFleetHooks", () => {
     })
 
     await uninstallFleetHooks()
-    expect(order).toEqual(["write", "fleet_scripts_uninstall"])
-    const payload = writeUserMock.mock.calls[0][0]
-    expect(Object.keys(payload.hooks)).toHaveLength(0)
+    expect(order).toEqual(["patch", "fleet_scripts_uninstall"])
+    expect(Object.keys(patched(installed, 0))).toHaveLength(0)
   })
 
   it("skips the settings write when no settings file exists", async () => {
     readUserMock.mockResolvedValue(null)
     invokeMock.mockResolvedValue(scriptsStatus)
     await uninstallFleetHooks()
-    expect(writeUserMock).not.toHaveBeenCalled()
+    expect(patchMock).not.toHaveBeenCalled()
     expect(invokeMock).toHaveBeenCalledWith("fleet_scripts_uninstall")
   })
 })

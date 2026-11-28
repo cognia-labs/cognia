@@ -230,12 +230,21 @@ export interface AgentLiveness {
 /** Runtime-proven provider controls, intersected with the static manifest. */
 export interface AgentRuntimeCapabilities {
   agent: FleetAgent
+  /** The process that announced them (OpenCode: its server); one record each. */
+  instance: number
   sendMessage: boolean
   interrupt: boolean
   answersQuestions: boolean
   interruptMode?: string
   questionMode?: string
   observedAt: number
+  /** The last announcement or command poll from that instance. */
+  lastContactAt: number
+  /**
+   * The instance reached its command channel within the last minute. Only a
+   * live record proves the island's controls work now (F35).
+   */
+  live: boolean
 }
 
 export interface FleetSnapshot {

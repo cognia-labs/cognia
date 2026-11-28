@@ -53,6 +53,8 @@ export interface VendorRootEnv {
   CLAUDE_CONFIG_DIR?: string
   CODEX_HOME?: string
   XDG_CONFIG_HOME?: string
+  /** Replaces OpenCode's global config directory outright (OpenCode 2). */
+  OPENCODE_CONFIG_DIR?: string
   XDG_DATA_HOME?: string
   PI_CODING_AGENT_DIR?: string
   PI_CODING_AGENT_SESSION_DIR?: string
@@ -106,8 +108,9 @@ export function vendorRootsFromEnv(
   const base = home ? stripTrailingSep(home) : ""
   const xdgConfig = envDir(env.XDG_CONFIG_HOME)
   const xdgData = envDir(env.XDG_DATA_HOME)
-  // Windows has no XDG default; both OpenCode and this repo
-  // (crates/cognia-fleet/src/opencode.rs) fall back to %APPDATA%.
+  // OpenCode's data directory falls back to %APPDATA% on Windows. Its config
+  // directory does not: OpenCode 2 reads `$XDG_CONFIG_HOME` or
+  // `<home>/.config` on every OS (`packages/util/src/global-roots.ts`).
   const appData =
     platform === "windows"
       ? (envDir(env.APPDATA) ?? (base ? joinPath(base, "AppData/Roaming") : null))
@@ -153,7 +156,7 @@ export function vendorRootsFromEnv(
   return {
     claudeConfigDir: envDir(env.CLAUDE_CONFIG_DIR) ?? (base ? joinPath(base, ".claude") : ""),
     codexHome: envDir(env.CODEX_HOME) ?? (base ? joinPath(base, ".codex") : ""),
-    opencodeConfigDir: under(xdgConfig ?? appData, ".config/opencode"),
+    opencodeConfigDir: envDir(env.OPENCODE_CONFIG_DIR) ?? under(xdgConfig, ".config/opencode"),
     opencodeDataDir: under(xdgData ?? appData, ".local/share/opencode"),
     opencodePlatformDataDir: under(platformData, ".local/share/opencode"),
     piAgentDir,

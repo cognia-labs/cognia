@@ -59,12 +59,24 @@ pub fn claude_hook_script_path() -> Option<PathBuf> {
 }
 
 /// Write `agent-monitor.json` atomically with owner-only permissions.
-/// Returns the config path.
-pub fn write_monitor_config(port: u16, token: &str) -> Result<PathBuf, String> {
-    write_monitor_config_at(&cognia_home()?, port, token)
+/// Returns the config path. `ca_path` is the certificate the companion
+/// listener presents: it is self-signed, and the OpenCode plugin trusts it
+/// explicitly (Bun's `fetch` `tls.ca`) instead of skipping verification. The
+/// shell forwarders keep `curl -k` for their loopback POST.
+pub fn write_monitor_config(
+    port: u16,
+    token: &str,
+    ca_path: Option<&Path>,
+) -> Result<PathBuf, String> {
+    write_monitor_config_at(&cognia_home()?, port, token, ca_path)
 }
 
-fn write_monitor_config_at(base: &Path, port: u16, token: &str) -> Result<PathBuf, String> {
+fn write_monitor_config_at(
+    base: &Path,
+    port: u16,
+    token: &str,
+    ca_path: Option<&Path>,
+) -> Result<PathBuf, String> {
     let path = monitor_config_path_at(base);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -73,6 +85,7 @@ fn write_monitor_config_at(base: &Path, port: u16, token: &str) -> Result<PathBu
         "version": 1,
         "port": port,
         "token": token,
+        "caPath": ca_path.map(|path| path.to_string_lossy().into_owned()),
     });
     let contents = serde_json::to_vec_pretty(&body).map_err(|e| e.to_string())?;
 
@@ -347,13 +360,19 @@ mod tests {
     #[test]
     fn monitor_config_round_trip() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = write_monitor_config_at(tmp.path(), 7890, "deadbeef").unwrap();
+        let ca = tmp.path().join("cert.pem");
+        let path = write_monitor_config_at(tmp.path(), 7890, "deadbeef", Some(&ca)).unwrap();
         assert!(path.exists());
         let parsed: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(parsed["port"], 7890);
         assert_eq!(parsed["token"], "deadbeef");
         assert_eq!(parsed["version"], 1);
+        assert_eq!(parsed["caPath"], ca.to_string_lossy().as_ref());
+        let without = write_monitor_config_at(tmp.path(), 7890, "deadbeef", None).unwrap();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&without).unwrap()).unwrap();
+        assert!(parsed["caPath"].is_null());
 
         #[cfg(unix)]
         {
@@ -438,7 +457,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let script = write_claude_hook_script_at(tmp.path()).unwrap();
         // Monitor config the script reads (COGNIA_HOME points at tmp).
-        write_monitor_config_at(tmp.path(), 7890, "tok123").unwrap();
+        write_monitor_config_at(tmp.path(), 7890, "tok123", None).unwrap();
 
         // Stub curl: dump the --data-binary argument to $CAPTURE and exit 0.
         let bin = tmp.path().join("bin");
