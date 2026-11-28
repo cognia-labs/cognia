@@ -1,5 +1,7 @@
 # Agentic Delivery runs as one plugin on desktop and always-on Hosts
 
+> **Superseded (2026-11-28).** Implementation follows [Agentic Delivery 插件：先修安全断点，桌面跑通，再上常驻 Host](2026-11-28-agentic-delivery-plugin.md). This file is kept only as the source of the 39 issue IDs and their original mapping. The Host handover protocol, the seven-step migration, the role table and deadlines, the core custom-status registry, the `released` profile, reporter delivery and the adversarial caller model are no longer executed.
+
 | Field             | Value                                                                                                                                                                                    |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Status            | Draft for review; implementation has not started                                                                                                                                         |
