@@ -276,6 +276,8 @@ export interface RunSquadLifecycleInput {
   knowledgeAccess?: RunTeamLifecycleDeps["knowledgeAccess"]
   /** Team-completion fan-outs that led here (the workflow loop guard). */
   triggerChainDepth?: number
+  /** Every teammate stays on this Host (a delivery's run, ADR-0264 §5). */
+  colocateTeammates?: true
   traceId?: string
 }
 
@@ -340,6 +342,7 @@ export async function runSquadLifecycle(
       ultracode: frozen.ultracode,
       knowledgeAccess: frozen.knowledgeAccess,
       triggerChainDepth: frozen.triggerChainDepth,
+      colocateTeammates: frozen.colocateTeammates,
     }
   }
   const { teamId, runId } = input
@@ -421,6 +424,7 @@ export async function runSquadLifecycle(
       ...(input.sessionWorkingDir ? { sessionWorkingDir: input.sessionWorkingDir } : {}),
       ...(input.knowledgeAccess ? { knowledgeAccess: input.knowledgeAccess } : {}),
       ...(input.triggerChainDepth ? { triggerChainDepth: input.triggerChainDepth } : {}),
+      ...(input.colocateTeammates ? { colocateTeammates: true as const } : {}),
       traceId: input.traceId ?? rootSpan.traceId,
       // Manual "Run with ultracode" forces orchestration, an explicit normal run
       // turns it off, omitted lets the team's autoMode decide.

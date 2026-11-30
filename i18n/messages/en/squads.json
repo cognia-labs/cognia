@@ -34,7 +34,8 @@
         "permission_denied": "This device is not allowed to start a Squad on the Host.",
         "start_failed": "The start could not be confirmed. Check the Host connection, then retry this same start.",
         "host_changed": "The selected Host changed. Start again on the intended Host.",
-        "offline": "Connect to the Host before starting. This request was not queued."
+        "offline": "Connect to the Host before starting. This request was not queued.",
+        "delivery_unsupported": "This Squad writes to several repositories, or to none, so it cannot work in one delivery's workspace."
       },
       "pending": "Sending…",
       "awaitingProjection": "Waiting for the Host run to sync…",

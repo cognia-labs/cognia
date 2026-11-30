@@ -294,6 +294,7 @@ export interface StartIssueRunInput {
  */
 async function runTreeVerdict(
   adapter: IssueRunAdapter,
+  target: IssueRunTarget,
   input: Pick<StartIssueRunInput, "parentRunId" | "workspace">
 ): Promise<IssueRunVerdict> {
   const parentRunId = input.parentRunId?.trim()
@@ -306,16 +307,21 @@ async function runTreeVerdict(
   if (input.workspace && !input.workspace.bundleId?.trim()) {
     throw new Error("An issue run workspace needs a bundle id")
   }
-  if (!parentRunId) return { ok: true }
-  const [{ getExecutionRun }, { isTerminalRunStatus }] = await Promise.all([
-    import("@/lib/db/execution-runs"),
-    import("@/types/execution/run"),
-  ])
-  const parent = await getExecutionRun(parentRunId)
-  if (!parent || isTerminalRunStatus(parent.status)) {
-    return { ok: false, reason: "parent-run-unavailable", detail: parentRunId }
+  if (parentRunId) {
+    const [{ getExecutionRun }, { isTerminalRunStatus }] = await Promise.all([
+      import("@/lib/db/execution-runs"),
+      import("@/types/execution/run"),
+    ])
+    const parent = await getExecutionRun(parentRunId)
+    if (!parent || isTerminalRunStatus(parent.status)) {
+      return { ok: false, reason: "parent-run-unavailable", detail: parentRunId }
+    }
   }
-  return { ok: true }
+  if ((!parentRunId && !input.workspace) || !adapter.checkRunTree) return { ok: true }
+  return adapter.checkRunTree(target, {
+    ...(parentRunId ? { parentRunId } : {}),
+    ...(input.workspace ? { workspace: { bundleId: input.workspace.bundleId.trim() } } : {}),
+  })
 }
 
 /**
@@ -343,7 +349,7 @@ export async function startIssueRun(
   if (!blanket.ok) throw new IssueRunRefusedError(blanket.reason, blanket.detail)
   const verdict = await adapter.canRun(target)
   if (!verdict.ok) throw new IssueRunRefusedError(verdict.reason, verdict.detail)
-  const tree = await runTreeVerdict(adapter, input)
+  const tree = await runTreeVerdict(adapter, target, input)
   if (!tree.ok) throw new IssueRunRefusedError(tree.reason, tree.detail)
   const parentRunId = input.parentRunId?.trim()
 

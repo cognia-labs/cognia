@@ -3,6 +3,7 @@ import {
   bindExecutionRun,
   bindExecutionBundleTurn,
   bundleExecutionContext,
+  usableBundlePrimary,
   canBypassEnvironmentSetup,
   createSessionExecutionContext,
   repairManagedContextProjectId,
@@ -240,5 +241,14 @@ describe("bundleExecutionContext (ADR-0264 §5)", () => {
     ["without a primary root", { leases: [] }, /no primary root/],
   ])("refuses a bundle that is %s", (_label, over, message) => {
     expect(() => bundleExecutionContext(bundle(over), { projectId: "p1", now: 5 })).toThrow(message)
+    expect(() => usableBundlePrimary(bundle(over))).toThrow(message)
+  })
+
+  it("names the primary root of a usable bundle", () => {
+    expect(usableBundlePrimary(bundle())).toMatchObject({
+      logicalRootId: "primary",
+      aliasPath: "/managed/b1/app",
+      workspaceId: "ws-primary",
+    })
   })
 })

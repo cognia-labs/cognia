@@ -551,6 +551,95 @@ describe("startSquadRun: launching", () => {
   })
 })
 
+describe("startSquadRun: a delivery's run (ADR-0264 §5)", () => {
+  const DELIVERY = { workingDir: "/managed/b1/app" }
+
+  function withConfig(h: ReturnType<typeof harness>, config: Record<string, unknown>) {
+    const base = h.store.getTeam("squad-1")!
+    h.deps.loadStore = async () => ({
+      ...h.store,
+      getTeam: () => ({ ...base, config: { ...base.config, ...config } }),
+    })
+  }
+
+  it("freezes the delivery worktree, merge-all into its branch, ultracode off and the Host pin", async () => {
+    const h = harness()
+    withConfig(h, {
+      workingDir: "/repos/app",
+      githubDeliveryPolicy: {
+        enabled: true,
+        stackedPullRequests: true,
+        minLayers: 1,
+        maxLayers: 2,
+        mergeMode: "approved-bottom-up",
+      },
+    })
+    const result = await start(h, {
+      delivery: DELIVERY,
+      ultracode: true,
+      authorityParentRunId: "execution:delegation:d1",
+    })
+    expect(result.started).toBe(true)
+    const frozen = h.seeds[0].executionConstraints!
+    expect(frozen).toMatchObject({
+      ultracode: false,
+      colocateTeammates: true,
+      teamConfig: {
+        workingDir: "/managed/b1/app",
+        environmentRef: { versionId: "env-1:v2" },
+        workspaceIsolation: {
+          enabled: true,
+          reconcile: "merge-all",
+          baseRef: "HEAD",
+          integration: { target: "base" },
+        },
+      },
+    })
+    expect(frozen.teamConfig).not.toHaveProperty("githubDeliveryPolicy")
+    expect(h.seeds[0]).toMatchObject({ authorityParentRunId: "execution:delegation:d1" })
+    expect(h.runCalls[0]).toMatchObject({ ultracode: false, colocateTeammates: true })
+  })
+
+  it("refuses a Squad that writes to several repositories, writing nothing", async () => {
+    const h = harness()
+    withConfig(h, {
+      repositories: [
+        { id: "app", role: "primary", path: "/repos/app", writable: true },
+        { id: "sdk", role: "dependency", path: "/repos/sdk", writable: true },
+      ],
+    })
+    expect(await start(h, { delivery: DELIVERY })).toEqual({
+      started: false,
+      reason: "delivery_unsupported",
+      deliveryRefusal: "multiple_writable_repositories",
+      squadName: "S",
+    })
+    expect(h.seeds).toEqual([])
+    expect(h.runCalls).toEqual([])
+  })
+
+  it("leaves already-frozen constraints alone", async () => {
+    const h = harness()
+    const executionConstraints = {
+      version: 1 as const,
+      origin: "chat",
+      triggeredFrom: chatTrigger,
+      requirePlanApprovalFloor: false,
+      teamConfig: { workingDir: "/frozen" },
+    }
+    await start(h, { delivery: DELIVERY, executionConstraints })
+    expect(h.seeds[0].executionConstraints).toEqual(executionConstraints)
+    expect(h.runCalls[0]).not.toHaveProperty("colocateTeammates")
+  })
+
+  it("adds nothing to a run outside a delivery", async () => {
+    const h = harness()
+    await start(h)
+    expect(h.seeds[0].executionConstraints).not.toHaveProperty("colocateTeammates")
+    expect(h.runCalls[0]).not.toHaveProperty("colocateTeammates")
+  })
+})
+
 describe("mintSquadRunId", () => {
   it("produces the id shape the execution bridge and run list expect", () => {
     expect(mintSquadRunId()).toMatch(/^run_team_[0-9a-f]{12}$/)

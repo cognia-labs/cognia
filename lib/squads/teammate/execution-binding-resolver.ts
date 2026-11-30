@@ -5,6 +5,9 @@
 //
 //   managed force-all  >  member  >  run override  >  team default  >  app default
 //
+// Host placement follows the same chain, unless the run pins every teammate
+// to its own Host (`colocate`, a delivery's Squad run, ADR-0264 §5).
+//
 // Managed override is EXPLICIT in the trace (never silent), pool mode exposes
 // candidate deployment ids ONLY (the coordinator never sees endpoints or
 // credentials).
@@ -25,6 +28,8 @@ export interface ResolvedTeammateBinding {
   trace: {
     consulted: ExecutionBindingSource[]
     managedForced: boolean
+    /** The run pinned the teammate to its own Host, over any host a binding named. */
+    colocated: boolean
   }
 }
 
@@ -35,6 +40,13 @@ export interface ResolveTeammateBindingInput {
   appDefault?: TeammateExecutionBinding
   /** Managed policy: force EVERY teammate onto this binding (explicit). */
   managedForceAll?: TeammateExecutionBinding
+  /**
+   * The run keeps every teammate on its own Host: a delivery's Squad run
+   * works in the delivery's workspace, which exists on that Host only
+   * (ADR-0264 §5). Overrides any host a binding names; deployment selection
+   * is unchanged.
+   */
+  colocate?: boolean
 }
 
 function policyFromBinding(binding: TeammateExecutionBinding): {
@@ -80,9 +92,12 @@ export function resolveTeammateExecutionBinding(
   ]
 
   const consulted: ExecutionBindingSource[] = []
+  const colocated = input.colocate === true
   // Host selection is independent of deployment inheritance. Inherit-mode
   // rows are how the UI stores a host-only pin.
-  let executionTarget: TeammateExecutionBinding["executionTarget"]
+  let executionTarget: TeammateExecutionBinding["executionTarget"] = colocated
+    ? LOCAL_TARGET
+    : undefined
   for (const [source, binding] of chain) {
     consulted.push(source)
     executionTarget ??= binding?.executionTarget
@@ -93,7 +108,7 @@ export function resolveTeammateExecutionBinding(
       source,
       ...(candidateIds ? { candidateIds } : {}),
       executionTarget: executionTarget ?? LOCAL_TARGET,
-      trace: { consulted, managedForced: source === "managed" },
+      trace: { consulted, managedForced: source === "managed", colocated },
     }
   }
 
@@ -103,7 +118,7 @@ export function resolveTeammateExecutionBinding(
     policy: executionTarget ? { executionTarget } : {},
     source: "app-default",
     executionTarget: executionTarget ?? LOCAL_TARGET,
-    trace: { consulted, managedForced: false },
+    trace: { consulted, managedForced: false, colocated },
   }
 }
 

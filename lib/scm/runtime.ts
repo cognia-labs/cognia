@@ -349,11 +349,35 @@ export function createScmRuntime(input: ScmRuntimeInput): ScmRuntime {
   }
 }
 
+/** A checkout as something that lands work into it sees it. */
+export interface CheckoutState {
+  /** The branch it is on; null when its `HEAD` is detached. */
+  branch: string | null
+  /** No staged, unstaged, untracked or conflicted change, and no merge or rebase under way. */
+  clean: boolean
+}
+
 /** Git helpers `integrateTeamRun` needs, over the source-control port. */
 export function scmGitPortsFor(scm: SourceControlService = getSourceControlService()) {
   return {
     currentBranch: async (sourceRoot: string): Promise<string | null> =>
       (await scm.status(sourceRoot)).branch,
+    /**
+     * Whether the host queue could land work into this checkout: it needs a
+     * branch, and refuses a checked-out target with changes in it.
+     */
+    checkoutState: async (sourceRoot: string): Promise<CheckoutState> => {
+      const status = await scm.status(sourceRoot)
+      return {
+        branch: status.branch,
+        clean:
+          status.staged.length === 0 &&
+          status.changes.length === 0 &&
+          status.merge.length === 0 &&
+          !status.isMerging &&
+          !status.isRebasing,
+      }
+    },
     branchExists: async (sourceRoot: string, name: string): Promise<boolean> =>
       (await scm.branches(sourceRoot)).some((branch) => !branch.isRemote && branch.name === name),
     createBranch: (sourceRoot: string, name: string, from: string): Promise<void> =>

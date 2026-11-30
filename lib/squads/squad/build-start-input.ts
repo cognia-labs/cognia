@@ -27,6 +27,7 @@ import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
 import type { AgentTeamExecutionConstraints } from "@/types/agent/agent-team-runtime"
 import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
 import type { SquadPlanApprovalDelegate, StartSquadRunInput } from "./start-squad-run"
+import type { SquadDelivery } from "./delivery-run"
 
 /** An IM conversation a run fans its progress back to. */
 export interface SquadImConversation {
@@ -131,6 +132,13 @@ export interface SquadStartRequest {
   runId?: string
   /** Manual "run with ultracode". Omitted lets the Squad decide. */
   ultracode?: boolean
+  /**
+   * The run this one works under, as its child: a delivery's root (ADR-0264
+   * §5). The run's authority is bounded by it.
+   */
+  authorityParentRunId?: string
+  /** The delivery worktree the run works in (ADR-0264 §5). */
+  delivery?: SquadDelivery
 }
 
 /** A conversation the caller knows only by id. */
@@ -256,5 +264,7 @@ export function buildSquadStartInput(request: SquadStartRequest): StartSquadRunI
     ...(request.runId ? { runId: request.runId } : {}),
     ...(request.ultracode !== undefined ? { ultracode: request.ultracode } : {}),
     ...surfaceInput(request.surface),
+    ...(request.authorityParentRunId ? { authorityParentRunId: request.authorityParentRunId } : {}),
+    ...(request.delivery ? { delivery: request.delivery } : {}),
   }
 }

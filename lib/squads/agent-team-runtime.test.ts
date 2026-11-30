@@ -1094,6 +1094,28 @@ describe("runTeamLifecycle (F-path synthesizer)", () => {
     })
   })
 
+  it("registers the Host pin of a delivery's run for teammate dispatch", async () => {
+    const observed: unknown[] = []
+    ;(executeAgent as jest.Mock).mockImplementation(async () => {
+      observed.push(getTeamRunContext("run_team_colocated")?.colocateTeammates)
+      return {
+        channel: "text",
+        text: "result",
+        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+      }
+    })
+    const deps = {
+      ...buildDeps(baseTeam, [task("t1")], [lead, worker("w1")]),
+      runId: "run_team_colocated",
+      colocateTeammates: true as const,
+    }
+
+    await expect(runTeamLifecycle("team-1", deps)).resolves.toMatchObject({
+      status: "completed",
+    })
+    expect(observed).toContain(true)
+  })
+
   it("abandons the isolated workspace when setup fails after opening its lease", async () => {
     executeEnvironmentMock.mockRejectedValue(new Error("setup failed"))
     const deps = buildDeps(

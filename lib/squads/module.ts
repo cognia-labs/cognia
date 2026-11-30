@@ -95,6 +95,7 @@ export default defineHostModule({
     "lib/squads/squad-readiness.ts",
     "lib/squads/squad-template-platform.ts",
     "lib/squads/squad/build-start-input.ts",
+    "lib/squads/squad/delivery-run.ts",
     "lib/squads/squad/lead-execution.ts",
     "lib/squads/squad/resolve-turn-squad.ts",
     "lib/squads/squad/run-squad-to-end.ts",

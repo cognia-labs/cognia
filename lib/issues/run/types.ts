@@ -92,6 +92,23 @@ export type IssueRunRefusalReason =
   | "run-tree-unsupported"
   /** The parent run the run was asked to join is gone or already settled. */
   | "parent-run-unavailable"
+  /** The workspace the run was given is missing, has ended, or cannot take a turn. */
+  | "workspace-unavailable"
+  /**
+   * The workspace has uncommitted changes, and this engine lands its work by
+   * merging into the workspace's branch, which a dirty checkout refuses.
+   */
+  | "workspace-not-clean"
+  /** The workspace is not on a branch, so this engine has nowhere to land its work. */
+  | "workspace-detached"
+  /**
+   * A delivery works in one repository, and the engine or the workspace spans
+   * several (an Agent Team writing to several repositories, a multi-root
+   * workspace for a team).
+   */
+  | "multi-repository"
+  /** The Agent Team names repositories but may write to none of them. */
+  | "team-cannot-write"
 
 export type IssueRunVerdict =
   { ok: true } | { ok: false; reason: IssueRunRefusalReason; detail?: string }
@@ -168,6 +185,12 @@ export interface IssueRunTreeSupport {
   workspace: boolean
 }
 
+/** The run-tree part of a start, as {@link IssueRunAdapter.checkRunTree} sees it. */
+export interface IssueRunTreeRequest {
+  parentRunId?: string
+  workspace?: IssueRunWorkspace
+}
+
 /** The engine-facing text with a run brief appended, when there is one. */
 export function withRunBrief(text: string, brief: string | undefined): string {
   const trimmed = brief?.trim()
@@ -195,6 +218,12 @@ export interface IssueRunAdapter {
   readonly kind: IssueRunKind
   /** Which parts of a run tree it joins. Absent: none. See {@link IssueRunTreeSupport}. */
   readonly runTree?: IssueRunTreeSupport
+  /**
+   * Whether this engine could run the target inside this run tree right now,
+   * asked before the claim once the tree itself is valid: an unusable
+   * workspace is refused with a reason instead of failing the dispatch.
+   */
+  checkRunTree?(target: IssueRunTarget, tree: IssueRunTreeRequest): Promise<IssueRunVerdict>
   /** Whether this adapter could run the target right now. Pure w.r.t. the tracker. */
   canRun(target: IssueRunTarget): Promise<IssueRunVerdict>
   /**

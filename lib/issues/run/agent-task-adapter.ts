@@ -23,7 +23,10 @@
 import type { AgentTask, AgentTaskAttempt } from "@/types/agent/agent-task"
 import type { IssueRun, IssueRunArtifact } from "@/types/issues"
 import type { WorkspaceBundle } from "@/lib/task-workspace/types"
-import { bundleExecutionContext } from "@/lib/task-workspace/session-execution-context"
+import {
+  bundleExecutionContext,
+  usableBundlePrimary,
+} from "@/lib/task-workspace/session-execution-context"
 import { resolveCharacterById } from "@/lib/db/characters"
 import { createAgentTask, getAgentTask, listAgentTaskAttempts } from "@/lib/db/agent-tasks"
 import type {
@@ -129,6 +132,22 @@ export function createAgentTaskRunAdapter(
     kind: "agent-task",
     runTree: { parent: true, workspace: true },
     canRun,
+    async checkRunTree(_target, tree): Promise<IssueRunVerdict> {
+      if (!tree.workspace) return { ok: true }
+      const { bundleId } = tree.workspace
+      const bundle = await deps.getBundle(bundleId)
+      if (!bundle) return { ok: false, reason: "workspace-unavailable", detail: bundleId }
+      try {
+        usableBundlePrimary(bundle)
+      } catch (error) {
+        return {
+          ok: false,
+          reason: "workspace-unavailable",
+          detail: error instanceof Error ? error.message : String(error),
+        }
+      }
+      return { ok: true }
+    },
     async start(target: IssueRunTarget, context: IssueRunStartContext): Promise<IssueRunDispatch> {
       const verdict = await canRun(target)
       if (!verdict.ok) throw new Error(`agent-task adapter refused: ${verdict.reason}`)

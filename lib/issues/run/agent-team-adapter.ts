@@ -19,6 +19,14 @@
  * Artifacts come from the durable-v2 tables when the team wrote them (delivery
  * nodes → PR urls; child runs → branch / worktree) — legacy runs simply have
  * none beyond the team workspace link.
+ *
+ * Run trees (ADR-0264 §5): given a parent run, the Squad run starts as its
+ * child (`authorityParentRunId`), bounded by its authority, and `poll`
+ * reports the Squad's execution run. Given a delivery's workspace, the Squad
+ * works from that worktree (`delivery`, `lib/squads/squad/delivery-run.ts`):
+ * its teammates' changesets land on the worktree's branch, where the delivery
+ * captures them as one changeset. `checkRunTree` refuses, before the claim, a
+ * workspace or a team that could not land its work there.
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
@@ -31,6 +39,9 @@ import type { AgentTeamRunRecord } from "@/types/agent/agent-team-runtime"
 import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
 import type { SquadPlanApprovalDelegate } from "@/lib/squads/squad/start-squad-run"
 import type { SquadStartSurface } from "@/lib/squads/squad/build-start-input"
+import type { SquadDelivery, SquadDeliveryRefusal } from "@/lib/squads/squad/delivery-run"
+import type { WorkspaceBundle } from "@/lib/task-workspace/types"
+import { usableBundlePrimary } from "@/lib/task-workspace/session-execution-context"
 import {
   getAgentTeamDeliveryGraph,
   getAgentTeamRun,
@@ -44,6 +55,7 @@ import type {
   IssueRunDispatch,
   IssueRunOrigin,
   IssueRunPollResult,
+  IssueRunRefusalReason,
   IssueRunStartContext,
   IssueRunTarget,
   IssueRunVerdict,
@@ -93,7 +105,8 @@ export interface AgentTeamRunAdapterDeps {
     teamId: string,
     origin: IssueRunOrigin,
     goal?: string,
-    conversation?: IssueRunConversation
+    conversation?: IssueRunConversation,
+    tree?: AgentTeamRunTree
   ) => Promise<{ squadRunId?: string }>
   /**
    * Stop the Squad run serving this issue run: abort it in this window and
@@ -106,7 +119,29 @@ export interface AgentTeamRunAdapterDeps {
   getSquadRun: (runId: string) => Promise<AgentTeamRunRecord | undefined>
   /** Durable-v2 artifact readers (best-effort; may return nothing for legacy runs). */
   collectArtifacts: (run: IssueRun) => Promise<IssueRunArtifact[]>
+  /** The workspace bundle a run was given, on the execution Host. */
+  getBundle: (bundleId: string) => Promise<WorkspaceBundle | null>
+  /** Why the team could not deliver from this worktree, or null (`checkSquadDelivery`). */
+  checkDelivery: (team: AgentTeam, workingDir: string) => Promise<SquadDeliveryRefusal | null>
   now: () => number
+}
+
+/** The run tree a Squad run joins (ADR-0264 §5). */
+export interface AgentTeamRunTree {
+  /** The run the Squad run starts under, as its child. */
+  authorityParentRunId?: string
+  /** The delivery worktree the Squad works from. */
+  delivery?: SquadDelivery
+}
+
+/** The issue-run refusal for each reason a team cannot deliver from a worktree. */
+export const SQUAD_DELIVERY_REFUSALS: Readonly<
+  Record<SquadDeliveryRefusal, IssueRunRefusalReason>
+> = {
+  multiple_writable_repositories: "multi-repository",
+  no_writable_repository: "team-cannot-write",
+  workspace_detached: "workspace-detached",
+  workspace_not_clean: "workspace-not-clean",
 }
 
 /** What an IM-dispatched run gets that a desktop-dispatched one does not. */
@@ -221,7 +256,7 @@ export function createDefaultAgentTeamRunAdapterDeps(): AgentTeamRunAdapterDeps 
       if (!loadedStore) throw new Error("agent team store not loaded")
       return loadedStore.getState().createTask(input)
     },
-    startTeam: async (teamId, origin, goal, conversation) => {
+    startTeam: async (teamId, origin, goal, conversation, tree) => {
       // `startSquadRun` is the one launch (ADR-0140, ADR-0252 §5): it gives an
       // issue-dispatched run the run-id convention, the `projectId` stamp and
       // the execution row, so the cockpit shows it.
@@ -248,10 +283,15 @@ export function createDefaultAgentTeamRunAdapterDeps(): AgentTeamRunAdapterDeps 
           goal: objective,
           ...(runId ? { runId } : {}),
           surface: squadStartSurfaceOf(origin, im),
+          ...(tree?.authorityParentRunId
+            ? { authorityParentRunId: tree.authorityParentRunId }
+            : {}),
+          ...(tree?.delivery ? { delivery: tree.delivery } : {}),
         })
       )
       if (!result.started) {
-        throw new Error(`squad run refused: ${result.reason ?? "unknown"}`)
+        const why = result.deliveryRefusal ? ` (${result.deliveryRefusal})` : ""
+        throw new Error(`squad run refused: ${result.reason ?? "unknown"}${why}`)
       }
       return result.runId ? { squadRunId: result.runId } : {}
     },
@@ -271,6 +311,12 @@ export function createDefaultAgentTeamRunAdapterDeps(): AgentTeamRunAdapterDeps 
     },
     getSquadRun: getAgentTeamRun,
     collectArtifacts: collectDurableArtifacts,
+    getBundle: async (bundleId) =>
+      (await import("@/lib/task-workspace/client")).getWorkspaceBundle(bundleId),
+    checkDelivery: async (team, workingDir) => {
+      const { checkSquadDelivery } = await import("@/lib/squads/squad/delivery-run")
+      return checkSquadDelivery(team.config, { workingDir })
+    },
     now: Date.now,
   }
 }
@@ -366,15 +412,62 @@ export function createAgentTeamRunAdapter(
     return { ok: true }
   }
 
+  /**
+   * The worktree a Squad run delivers from: the primary root of a usable
+   * bundle with no other root (a delivery works in one repository).
+   */
+  async function deliveryWorktree(
+    bundleId: string
+  ): Promise<{ ok: true; workingDir: string } | Extract<IssueRunVerdict, { ok: false }>> {
+    const bundle = await deps.getBundle(bundleId)
+    if (!bundle) return { ok: false, reason: "workspace-unavailable", detail: bundleId }
+    let workingDir: string
+    try {
+      workingDir = usableBundlePrimary(bundle).aliasPath
+    } catch (error) {
+      return {
+        ok: false,
+        reason: "workspace-unavailable",
+        detail: error instanceof Error ? error.message : String(error),
+      }
+    }
+    if (bundle.leases.length > 1) return { ok: false, reason: "multi-repository", detail: bundleId }
+    return { ok: true, workingDir }
+  }
+
   return {
     id: AGENT_TEAM_RUN_ADAPTER_ID,
     kind: "agent-team",
+    runTree: { parent: true, workspace: true },
     canRun,
+    async checkRunTree(target, tree): Promise<IssueRunVerdict> {
+      if (!tree.workspace) return { ok: true }
+      const worktree = await deliveryWorktree(tree.workspace.bundleId)
+      if (!worktree.ok) return worktree
+      const teamId = target.issue.assignee?.id
+      const team = teamId ? deps.getTeam(teamId) : undefined
+      if (!team)
+        return { ok: false, reason: "assignee-not-found", ...(teamId ? { detail: teamId } : {}) }
+      const refusal = await deps.checkDelivery(team, worktree.workingDir)
+      return refusal ? { ok: false, reason: SQUAD_DELIVERY_REFUSALS[refusal] } : { ok: true }
+    },
     async start(target: IssueRunTarget, context: IssueRunStartContext): Promise<IssueRunDispatch> {
       const verdict = await canRun(target)
       if (!verdict.ok) throw new Error(`agent-team adapter refused: ${verdict.reason}`)
       const { issue, project } = target
       const teamId = issue.assignee!.id!
+      // The worktree is read again here: the check before the claim may be
+      // stale, and a run that cannot deliver must not leave a task behind.
+      let delivery: SquadDelivery | undefined
+      if (context.workspace) {
+        const worktree = await deliveryWorktree(context.workspace.bundleId)
+        if (!worktree.ok) throw new Error(`agent-team adapter refused: ${worktree.reason}`)
+        delivery = { workingDir: worktree.workingDir }
+      }
+      const tree: AgentTeamRunTree = {
+        ...(context.parentRunId ? { authorityParentRunId: context.parentRunId } : {}),
+        ...(delivery ? { delivery } : {}),
+      }
       const task = deps.createTask({
         teamId,
         title: `${issue.identifier}: ${issue.title}`,
@@ -395,7 +488,8 @@ export function createAgentTeamRunAdapter(
           teamId,
           context.origin,
           `${issue.identifier}: ${issue.title}`,
-          context.conversation
+          context.conversation,
+          tree
         )
       } catch (error) {
         // The task was added for this run alone; a Squad that refused must
@@ -413,31 +507,42 @@ export function createAgentTeamRunAdapter(
       }
     },
     async poll(run: IssueRun): Promise<IssueRunPollResult> {
-      const taskId = run.targetRef?.taskId
-      const task = taskId ? deps.getTask(taskId) : undefined
-      if (!task) return { status: "failed", error: "team task no longer exists" }
-      switch (task.status) {
-        case "completed":
-          return {
-            status: "succeeded",
-            ...(task.result ? { summary: task.result.slice(0, 500) } : {}),
-            artifacts: await deps.collectArtifacts(run),
-          }
-        case "failed":
-          return {
-            status: "failed",
-            error: task.error ?? "team task failed",
-            artifacts: await deps.collectArtifacts(run),
-          }
-        case "cancelled":
-          return { status: "cancelled" }
-        default:
-          return pollUnfinishedTask(run, task)
-      }
+      const outcome = await pollTask(run)
+      // A run in a tree names the Squad's execution run, the parent's child.
+      const squadRunId = run.parentRunId ? run.targetRef?.squadRunId : undefined
+      if (!squadRunId) return outcome
+      const { agentTeamExecutionRunId } = await import("@/lib/execution/agent-team-bridge")
+      const executionRunId = agentTeamExecutionRunId(squadRunId)
+      if (outcome) return { ...outcome, executionRunId }
+      return executionRunId !== run.executionRunId ? { status: "running", executionRunId } : null
     },
     async cancel(run: IssueRun): Promise<void> {
       await deps.abortTeam(run.targetId, `issue run ${run.id} cancelled`, run.targetRef?.squadRunId)
     },
+  }
+
+  async function pollTask(run: IssueRun): Promise<IssueRunPollResult> {
+    const taskId = run.targetRef?.taskId
+    const task = taskId ? deps.getTask(taskId) : undefined
+    if (!task) return { status: "failed", error: "team task no longer exists" }
+    switch (task.status) {
+      case "completed":
+        return {
+          status: "succeeded",
+          ...(task.result ? { summary: task.result.slice(0, 500) } : {}),
+          artifacts: await deps.collectArtifacts(run),
+        }
+      case "failed":
+        return {
+          status: "failed",
+          error: task.error ?? "team task failed",
+          artifacts: await deps.collectArtifacts(run),
+        }
+      case "cancelled":
+        return { status: "cancelled" }
+      default:
+        return pollUnfinishedTask(run, task)
+    }
   }
 
   /**

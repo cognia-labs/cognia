@@ -65,6 +65,8 @@ Issue 可以带一个**完成保留**：它所属的执行根、交付周期和�
 
 `startIssueRun` 接受父运行和隔离工作区。生成的 `IssueRun` 记下它启动的执行运行（不建索引的 `executionRunId`）。`agent-task` 路径把尝试作为该父运行的子执行运行启动，运行在 Git worktree 任务工作区里，并记录结束原因；因轮数或预算上限结束，或者出错结束的回合，都不算成功。`agent-team` 路径把父运行作为 `authorityParentRunId` 传入，强制成员与交付的 Host 同处，并在这次运行中关闭 Squad 自己的堆叠交付。运行树权限和预算随后按 ADR-0243 生效。
 
+**工作区是一个工作区包，Squad 把结果合进它（2026-11-30）。** 隔离工作区是交付所在 Host 上的一个工作区包（`{ bundleId }`）。它的主根是交付以具名分支取得的 Git worktree，因为受管 worktree 默认是游离 HEAD。adapter 声明自己加入运行树的哪些部分（`runTree`），并可以在认领前拒绝某个工作区（`checkRunTree`）。`agent-task` 的每次尝试都在该包的执行上下文里运行（`bundleExecutionContext`）。Squad 运行从交付 worktree 出发（`lib/squads/squad/delivery-run.ts`）。它冻结的配置把 Squad 唯一的可写仓库（或它的工作目录）换成这个 worktree，并强制 `merge-all` 隔离：每个成员从交付 worktree 的 `HEAD` 各开一个 worktree，主机集成队列把成员的 changeset 合进交付 worktree 所在的分支（`target: "base"`）。ultracode 关闭，因为 ultracode 运行从不在无人值守时集成。所有成员都留在 Squad 所在的 Host 上（`colocateTeammates`）。交付随后把自己的 worktree 捕获为一个 changeset，因为捕获读取的是 `HEAD` 和工作区内容。被审查者扣下的 changeset 留在队列里，不会合入。以下情况会在认领前拒绝：worktree 不存在（`workspace-unavailable`），有未提交的改动（`workspace-not-clean`；主机队列拒绝合入有改动的检出），或处于游离 HEAD（`workspace-detached`）。Squad 写入多个仓库或工作区包含多个根时也拒绝（`multi-repository`），Squad 不能写入任何仓库时同样拒绝（`team-cannot-write`）。一次交付只在一个仓库里进行：一个 changeset，一个 pull request。
+
 ### 6. PR 为已验证的 changeset head 发布和合并
 
 SCM owner 在 AgentChangeset 上增加两个操作：

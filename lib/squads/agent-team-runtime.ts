@@ -163,6 +163,11 @@ export interface RunTeamLifecycleDeps {
   traceId?: string
   /** Parent IM ceiling inherited by every teammate dispatch in this run. */
   parentPermissionCeiling?: import("@/types/agent/permission-ceiling").AgentPermissionCeiling
+  /**
+   * Every teammate dispatch stays on this Host, over any host its binding
+   * names (a delivery's run, ADR-0264 §5).
+   */
+  colocateTeammates?: true
   knowledgeAccess?: import("@/lib/knowledge-base/runtime/progressive-reading").KnowledgeReadingAccess
   /**
    * The conversation's resolved working directory (ADR-0144), when the surface
@@ -1255,6 +1260,7 @@ export async function runTeamLifecycle(
       ...(deps.parentPermissionCeiling
         ? { parentPermissionCeiling: deps.parentPermissionCeiling }
         : {}),
+      ...(deps.colocateTeammates ? { colocateTeammates: true as const } : {}),
       storeWriter: deps.storeWriter,
       ...(rateLimitResume ? { rateLimitResume } : {}),
       ...(twinDeps ? { twinDeps } : {}),

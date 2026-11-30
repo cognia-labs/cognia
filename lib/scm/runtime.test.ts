@@ -499,4 +499,34 @@ describe("scmGitPortsFor", () => {
     await scmGitPorts.createBranch("/repo", "agent/run/integrated", "HEAD")
     expect(gitCreateBranch).toHaveBeenCalledWith("/repo", "agent/run/integrated", false, "HEAD")
   })
+
+  it("reads a checkout clean only with no change of any kind and no merge or rebase", async () => {
+    const scmGitPorts = scmGitPortsFor()
+    const status = (over: Record<string, unknown> = {}) => ({
+      branch: "cognia/delivery/1",
+      staged: [],
+      changes: [],
+      merge: [],
+      isMerging: false,
+      isRebasing: false,
+      ...over,
+    })
+    gitStatus.mockResolvedValueOnce(status())
+    await expect(scmGitPorts.checkoutState("/repo")).resolves.toEqual({
+      branch: "cognia/delivery/1",
+      clean: true,
+    })
+    for (const dirty of [
+      { staged: [{ path: "a" }] },
+      { changes: [{ path: "a" }] },
+      { merge: [{ path: "a" }] },
+      { isMerging: true },
+      { isRebasing: true },
+    ]) {
+      gitStatus.mockResolvedValueOnce(status(dirty))
+      await expect(scmGitPorts.checkoutState("/repo")).resolves.toMatchObject({ clean: false })
+    }
+    gitStatus.mockResolvedValueOnce(status({ branch: null }))
+    await expect(scmGitPorts.checkoutState("/repo")).resolves.toEqual({ branch: null, clean: true })
+  })
 })

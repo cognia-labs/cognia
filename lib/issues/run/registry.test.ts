@@ -554,6 +554,63 @@ describe("run trees (ADR-0264 §5)", () => {
     expect(await listIssueRuns({ issueId: issue.id })).toEqual([])
   })
 
+  it("asks the engine about the tree before the claim, and refuses with its reason", async () => {
+    await parentRun()
+    const registry = new IssueRunRegistry()
+    const checkRunTree = jest.fn(async () => ({
+      ok: false as const,
+      reason: "workspace-not-clean" as const,
+    }))
+    const { adapter } = treeAdapter({ checkRunTree })
+    registry.register(adapter)
+    const issue = await makeIssue()
+    await expect(
+      startIssueRun(
+        {
+          issueId: issue.id,
+          adapterId: "fake",
+          by: HUMAN,
+          origin: "interactive",
+          parentRunId: "execution:delegation:d1",
+          workspace: { bundleId: " b1 " },
+        },
+        registry
+      )
+    ).rejects.toMatchObject({ reason: "workspace-not-clean" })
+    expect(checkRunTree).toHaveBeenCalledWith(
+      expect.objectContaining({ issue: expect.anything() }),
+      {
+        parentRunId: "execution:delegation:d1",
+        workspace: { bundleId: "b1" },
+      }
+    )
+    expect(adapter.starts).toEqual([])
+    expect(await listIssueRuns({ issueId: issue.id })).toEqual([])
+  })
+
+  it("does not ask the engine about a tree a run is not in, or whose parent is gone", async () => {
+    const registry = new IssueRunRegistry()
+    const checkRunTree = jest.fn(async () => ({ ok: true as const }))
+    registry.register(treeAdapter({ checkRunTree }).adapter)
+    await startIssueRun(
+      { issueId: (await makeIssue()).id, adapterId: "fake", by: HUMAN, origin: "interactive" },
+      registry
+    )
+    await expect(
+      startIssueRun(
+        {
+          issueId: (await makeIssue()).id,
+          adapterId: "fake",
+          by: HUMAN,
+          origin: "interactive",
+          parentRunId: "execution:delegation:gone",
+        },
+        registry
+      )
+    ).rejects.toMatchObject({ reason: "parent-run-unavailable" })
+    expect(checkRunTree).not.toHaveBeenCalled()
+  })
+
   it("rejects a workspace without a bundle id", async () => {
     const registry = new IssueRunRegistry()
     registry.register(treeAdapter().adapter)

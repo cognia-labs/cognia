@@ -30,6 +30,11 @@ import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
 import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
 import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
 import type { AgentTeamExecutionConstraints } from "@/types/agent/agent-team-runtime"
+import {
+  deliveryRunTeamConfig,
+  type SquadDelivery,
+  type SquadDeliveryRefusal,
+} from "./delivery-run"
 import { AGENT_TEAM_SECURITY_CONFIG_KEYS } from "@/types/agent/agent-team-runtime"
 import {
   deriveExternalSessionPermission,
@@ -114,6 +119,13 @@ export interface StartSquadRunInput {
   knowledgeAccess?: KnowledgeReadingAccess
   /** Team-completion fan-outs that led here (the workflow loop guard). */
   triggerChainDepth?: number
+  /**
+   * The run serves a delivery and works in its worktree (ADR-0264 §5): the
+   * frozen config is rewritten by `deliveryRunTeamConfig`, ultracode is off
+   * and every teammate stays on this Host. Ignored beside
+   * `executionConstraints`, which are already frozen.
+   */
+  delivery?: SquadDelivery
 }
 
 export type StartSquadRunRefusal =
@@ -128,6 +140,11 @@ export type StartSquadRunRefusal =
   | "journal_failed"
   /** The Squad bootstrap has not finished (or failed). Nothing was started. */
   | "runtime_not_ready"
+  /**
+   * The Squad cannot serve the delivery it was started for: it writes to
+   * several repositories, or to none. See `deliveryRefusal`.
+   */
+  | "delivery_unsupported"
 
 export interface StartSquadRunResult {
   started: boolean
@@ -144,6 +161,8 @@ export interface StartSquadRunResult {
   blockers?: SquadReadinessBlocker[]
   /** True when the same `runId` was already launched and this call was a replay. */
   duplicate?: boolean
+  /** Why a delivery's run was refused, on `delivery_unsupported`. */
+  deliveryRefusal?: SquadDeliveryRefusal
 }
 
 // Minimal structural shapes for the dynamically-imported modules so the loaders
@@ -213,6 +232,7 @@ export interface StartSquadRunDeps {
     entryPersona?: { id: string; name: string; systemPrompt: string }
     knowledgeAccess?: KnowledgeReadingAccess
     triggerChainDepth?: number
+    colocateTeammates?: true
   }) => Promise<unknown>
   loadCharacter?: (
     characterId: string
@@ -291,6 +311,7 @@ async function defaultRunLifecycle(
     ...(input.entryPersona ? { entryPersona: input.entryPersona } : {}),
     ...(input.knowledgeAccess ? { knowledgeAccess: input.knowledgeAccess } : {}),
     ...(input.triggerChainDepth ? { triggerChainDepth: input.triggerChainDepth } : {}),
+    ...(input.colocateTeammates ? { colocateTeammates: true as const } : {}),
   })
 }
 
@@ -409,6 +430,21 @@ export async function startSquadRun(
   // Unspecified host settings may change between launches; freeze an asking
   // mode instead of inheriting a future unattended permission escalation.
   permissionCeiling.permissionMode ??= "default"
+  const ownTeamConfig = Object.fromEntries(
+    AGENT_TEAM_SECURITY_CONFIG_KEYS.map((key) => [key, squad.config?.[key]])
+  ) as NonNullable<AgentTeamExecutionConstraints["teamConfig"]>
+  const delivery =
+    input.delivery && !input.executionConstraints
+      ? deliveryRunTeamConfig(ownTeamConfig, input.delivery)
+      : undefined
+  if (delivery && !delivery.ok) {
+    return {
+      started: false,
+      reason: "delivery_unsupported",
+      deliveryRefusal: delivery.reason,
+      ...named,
+    }
+  }
   const executionConstraints: AgentTeamExecutionConstraints = JSON.parse(
     JSON.stringify(
       input.executionConstraints ?? {
@@ -418,13 +454,15 @@ export async function startSquadRun(
         requirePlanApprovalFloor:
           input.requirePlanApprovalFloor === true || squad.config?.requirePlanApproval === true,
         permissionCeiling,
-        teamConfig: Object.fromEntries(
-          AGENT_TEAM_SECURITY_CONFIG_KEYS.map((key) => [key, squad.config?.[key]])
-        ),
+        teamConfig: delivery?.ok ? delivery.teamConfig : ownTeamConfig,
         ...(input.session ? { sessionId: input.session.id } : {}),
         ...(sessionWorkingDir ? { sessionWorkingDir } : {}),
         ...(entryPersona ? { entryPersona } : {}),
-        ...(input.ultracode !== undefined ? { ultracode: input.ultracode } : {}),
+        ...(delivery
+          ? { ultracode: false, colocateTeammates: true }
+          : input.ultracode !== undefined
+            ? { ultracode: input.ultracode }
+            : {}),
         ...(input.knowledgeAccess ? { knowledgeAccess: input.knowledgeAccess } : {}),
         ...(input.triggerChainDepth ? { triggerChainDepth: input.triggerChainDepth } : {}),
       }

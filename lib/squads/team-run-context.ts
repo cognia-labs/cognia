@@ -159,6 +159,11 @@ export interface TeamRunContext {
   readonly triggeredFrom?: import("@/types/workflow/visual").WorkflowTriggeredFrom
   /** IM parent ceiling; teammate and Team policies may only narrow it. */
   readonly parentPermissionCeiling?: import("@/types/agent/permission-ceiling").AgentPermissionCeiling
+  /**
+   * Every teammate runs on this Host, over any host its binding names: the
+   * run works in a delivery's worktree, which exists here only (ADR-0264 §5).
+   */
+  readonly colocateTeammates?: true
   readonly storeWriter: TeamStoreWriter
   /**
    * Per-teammate cache of capability resolution. Populated lazily by the

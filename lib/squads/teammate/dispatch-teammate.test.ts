@@ -653,6 +653,26 @@ describe("dispatchTeammate — text-only fallback", () => {
     }
   })
 
+  it("keeps a teammate on this Host when the run pins it there (a delivery, ADR-0264 §5)", async () => {
+    executeAgentMock.mockResolvedValue({ text: "the answer" })
+    const team = {
+      defaultExecution: { mode: "inherit", executionTarget: { mode: "auto" } },
+    } as const
+    // Without the pin the inherited remote target is refused (remote dispatch is off).
+    await expect(
+      dispatchTeammate(makeCtx(makeTeammate(), team).ctx, { taskId: "t1", prompt: "do it" })
+    ).rejects.toThrow("translated:remoteDispatchDisabled")
+    expect(executeAgentMock).not.toHaveBeenCalled()
+
+    const { ctx } = makeCtx(makeTeammate(), team)
+    const result = await dispatchTeammate(
+      { ...ctx, colocateTeammates: true },
+      { taskId: "t1", prompt: "do it" }
+    )
+    expect(result.channel).toBe("text")
+    expect(executeAgentMock).toHaveBeenCalled()
+  })
+
   it("runs the AI-SDK path off-desktop and records success", async () => {
     executeAgentMock.mockResolvedValue({ text: "the answer" })
     const { ctx, pool } = makeCtx(makeTeammate())

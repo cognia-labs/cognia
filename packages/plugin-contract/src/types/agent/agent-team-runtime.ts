@@ -52,6 +52,12 @@ export interface AgentTeamExecutionConstraints {
    * run keeps the loop guard's count instead of starting again at zero.
    */
   triggerChainDepth?: number
+  /**
+   * Every teammate runs on the Host this run runs on, over any host its
+   * binding names: a delivery's Squad run works in the delivery's worktree,
+   * which exists there only (ADR-0264 §5).
+   */
+  colocateTeammates?: true
   teamConfig?: Pick<
     import("./agent-team").AgentTeamConfig,
     (typeof AGENT_TEAM_SECURITY_CONFIG_KEYS)[number]

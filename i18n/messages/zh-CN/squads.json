@@ -34,7 +34,8 @@
         "permission_denied": "此设备没有在 Host 上启动 Squad 的权限。",
         "start_failed": "无法确认启动结果，请检查 Host 连接后重试此次启动。",
         "host_changed": "所选 Host 已更改，请在目标 Host 上重新启动。",
-        "offline": "请连接 Host 后再启动。此请求未加入离线队列。"
+        "offline": "请连接 Host 后再启动。此请求未加入离线队列。",
+        "delivery_unsupported": "此 Squad 会写入多个仓库，或不能写入任何仓库，因此无法在一次交付的工作区中运行。"
       },
       "pending": "正在发送…",
       "awaitingProjection": "正在等待 Host 运行记录同步…",

@@ -130,6 +130,22 @@ export function createSessionExecutionContext(
 }
 
 /**
+ * The primary root of a bundle work can run in. Throws for a bundle that is
+ * not active, is imported, or has no primary root.
+ */
+export function usableBundlePrimary(bundle: WorkspaceBundle): WorkspaceBundle["leases"][number] {
+  if (bundle.state !== "active") {
+    throw new Error(`Workspace bundle ${bundle.bundleId} is ${bundle.state}, not active`)
+  }
+  if (bundle.environmentKind === "imported") {
+    throw new Error(`Workspace bundle ${bundle.bundleId} is imported; turns cannot run in it`)
+  }
+  const primary = bundle.leases.find((lease) => lease.role === "primary")
+  if (!primary) throw new Error(`Workspace bundle ${bundle.bundleId} has no primary root`)
+  return primary
+}
+
+/**
  * The binding of turns that run in an existing workspace bundle: a delivery's
  * isolated workspace (ADR-0264 §5), which every engine run of the delivery
  * shares. The bundle is named (`execution.bundleId`) and its roots are its
@@ -144,14 +160,7 @@ export function bundleExecutionContext(
   bundle: WorkspaceBundle,
   input: { projectId: string; now: number }
 ): SessionExecutionContext {
-  if (bundle.state !== "active") {
-    throw new Error(`Workspace bundle ${bundle.bundleId} is ${bundle.state}, not active`)
-  }
-  if (bundle.environmentKind === "imported") {
-    throw new Error(`Workspace bundle ${bundle.bundleId} is imported; turns cannot run in it`)
-  }
-  const primary = bundle.leases.find((lease) => lease.role === "primary")
-  if (!primary) throw new Error(`Workspace bundle ${bundle.bundleId} has no primary root`)
+  const primary = usableBundlePrimary(bundle)
   return createSessionExecutionContext({
     sessionId: `bundle:${bundle.bundleId}`,
     projectId: input.projectId,

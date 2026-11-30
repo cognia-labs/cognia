@@ -97,6 +97,47 @@ describe("resolveTeammateExecutionBinding", () => {
   })
 })
 
+describe("a run that keeps its teammates on its own Host (ADR-0264 §5)", () => {
+  it("overrides any host a binding names and keeps the deployment it picked", () => {
+    const resolved = resolveTeammateExecutionBinding({
+      member: {
+        mode: "pinned",
+        deploymentRef: "dep-member",
+        executionTarget: { mode: "pinned", hostRef: "device:worker-a" },
+      },
+      teamDefault: { mode: "inherit", executionTarget: { mode: "auto" } },
+      colocate: true,
+    })
+    expect(resolved.executionTarget).toEqual({ mode: "colocate" })
+    expect(resolved.policy).toEqual({
+      deploymentRef: "dep-member",
+      executionTarget: { mode: "colocate" },
+    })
+    expect(resolved.trace).toMatchObject({ colocated: true, managedForced: false })
+  })
+
+  it("pins the Host even when every deployment inherits", () => {
+    const resolved = resolveTeammateExecutionBinding({
+      member: { mode: "inherit", executionTarget: { mode: "auto" } },
+      colocate: true,
+    })
+    expect(resolved).toMatchObject({
+      source: "app-default",
+      policy: { executionTarget: { mode: "colocate" } },
+      executionTarget: { mode: "colocate" },
+      trace: { colocated: true },
+    })
+  })
+
+  it("leaves placement to the chain otherwise", () => {
+    const resolved = resolveTeammateExecutionBinding({
+      member: { mode: "inherit", executionTarget: { mode: "auto" } },
+    })
+    expect(resolved.executionTarget).toEqual({ mode: "auto" })
+    expect(resolved.trace.colocated).toBe(false)
+  })
+})
+
 describe("migrateTeammateExecutionBinding", () => {
   it("keeps an existing execution binding untouched", () => {
     const execution = { mode: "pinned" as const, deploymentRef: "dep-1" }

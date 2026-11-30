@@ -582,7 +582,12 @@
       "blocked": "被 {detail} 阻塞，请先完成这些议题。",
       "issue-in-triage": "它正在待分诊。请先接受，或由你在这里亲自发起运行。",
       "run-tree-unsupported": "这个执行引擎还不能在交付中运行。",
-      "parent-run-unavailable": "这次运行所属的交付已经结束或不存在。"
+      "parent-run-unavailable": "这次运行所属的交付已经结束或不存在。",
+      "workspace-unavailable": "交付的工作区已不存在或已经结束。",
+      "workspace-not-clean": "交付的工作区有未提交的改动。Squad 只能从干净的工作区开始。",
+      "workspace-detached": "交付的工作区不在任何分支上，Squad 的成果无处合入。",
+      "multi-repository": "一次交付只在一个仓库里进行，但这个 Squad 或工作区涉及多个仓库。",
+      "team-cannot-write": "这个 Squad 不能写入它的任何仓库，因此无法交付。"
     },
     "status": {
       "queued": "排队中",

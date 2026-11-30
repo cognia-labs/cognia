@@ -405,6 +405,42 @@ describe("runSquadLifecycle", () => {
       entryPersona: executionConstraints.entryPersona,
     })
   })
+
+  it("keeps a delivery's Host pin on re-entry, and adds none a run never had", async () => {
+    useAgentTeamStore.getState().upsertTeam(makeTeam())
+    const frozen = {
+      version: 1,
+      teamConfig: {},
+      origin: "interactive",
+      triggeredFrom: { source: "ui" },
+      requirePlanApprovalFloor: false,
+      colocateTeammates: true,
+    }
+    getAgentTeamRun.mockResolvedValue({
+      id: "run-1",
+      teamId: "t1",
+      status: "running",
+      executionConstraints: frozen,
+    })
+    const run = jest.fn(async (_teamId: string, _lifecycleDeps: RunTeamLifecycleDeps) => ({
+      runId: "run-1",
+      status: "completed" as const,
+    }))
+    // A caller that forgot the pin still gets it from the frozen record.
+    await runSquadLifecycle({ teamId: "t1", runId: "run-1" }, { run })
+    expect(run).toHaveBeenCalledWith("t1", expect.objectContaining({ colocateTeammates: true }))
+
+    run.mockClear()
+    getAgentTeamRun.mockResolvedValue({
+      id: "run-1",
+      teamId: "t1",
+      status: "running",
+      executionConstraints: { ...frozen, colocateTeammates: undefined },
+    })
+    await runSquadLifecycle({ teamId: "t1", runId: "run-1", colocateTeammates: true }, { run })
+    expect(run.mock.calls[0]![1]).not.toHaveProperty("colocateTeammates")
+  })
+
   it("auto-configures default deps (with a warning) when nothing was configured", async () => {
     const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
     useAgentTeamStore.getState().upsertTeam(makeTeam())

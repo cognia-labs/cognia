@@ -5,6 +5,7 @@
 import type { AgentTeam, AgentTeamTask } from "@/types/agent/agent-team"
 import type { AgentTeamRunRecord } from "@/types/agent/agent-team-runtime"
 import type { Issue, IssueProject, IssueRun } from "@/types/issues"
+import type { WorkspaceBundle } from "@/lib/task-workspace/types"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import {
   putAgentTeamDeliveryGraph,
@@ -21,6 +22,7 @@ import {
   AGENT_BRANCHES_HREF,
   collectDurableArtifacts,
   createAgentTeamRunAdapter,
+  SQUAD_DELIVERY_REFUSALS,
   createDefaultAgentTeamRunAdapterDeps,
   ensureAgentTeamStoreLoaded,
   type AgentTeamRunAdapterDeps,
@@ -36,6 +38,7 @@ const mockStartSquadRun = jest.fn(
       started: boolean
       runId?: string
       reason?: string
+      deliveryRefusal?: string
     }
 )
 jest.mock("@/lib/squads/squad/start-squad-run", () => ({
@@ -180,6 +183,7 @@ function makeDeps(over: Partial<AgentTeamRunAdapterDeps> = {}) {
   const created: Parameters<AgentTeamRunAdapterDeps["createTask"]>[0][] = []
   const deleted: string[] = []
   const starts: Array<[string, string, unknown]> = []
+  const trees: unknown[] = []
   const aborts: Array<[string, string, string | undefined]> = []
   const deps: AgentTeamRunAdapterDeps = {
     getTeam: (id) => (id === "team-1" ? team() : undefined),
@@ -191,8 +195,9 @@ function makeDeps(over: Partial<AgentTeamRunAdapterDeps> = {}) {
     deleteTask: (taskId) => {
       deleted.push(taskId)
     },
-    startTeam: async (id, origin, _goal, conversation) => {
+    startTeam: async (id, origin, _goal, conversation, tree) => {
       starts.push([id, origin, conversation])
+      trees.push(tree)
       return { squadRunId: "run_team_1" }
     },
     abortTeam: async (id, reason, squadRunId) => {
@@ -200,10 +205,37 @@ function makeDeps(over: Partial<AgentTeamRunAdapterDeps> = {}) {
     },
     getSquadRun: async () => undefined,
     collectArtifacts: async () => [{ label: "art", href: "/a" }],
+    getBundle: async () => null,
+    checkDelivery: async () => null,
     now: () => 42,
     ...over,
   }
-  return { deps, created, deleted, starts, aborts }
+  return { deps, created, deleted, starts, trees, aborts }
+}
+
+function bundle(over: Partial<WorkspaceBundle> = {}): WorkspaceBundle {
+  return {
+    bundleId: "b1",
+    environmentKind: "managed",
+    ownerType: "user",
+    ownerRef: "execution:delegation:d1",
+    state: "active",
+    leases: [
+      {
+        bundleId: "b1",
+        workspaceId: "ws-primary",
+        logicalRootId: "primary",
+        role: "primary",
+        aliasPath: "/managed/b1/app",
+      },
+    ],
+    lastUsedAt: 1,
+    pinned: false,
+    createdAt: 1,
+    layoutVersion: 2,
+    flatLayout: null,
+    ...over,
+  }
 }
 
 const CTX = { runId: "run-claim", by: HUMAN } as const
@@ -300,6 +332,139 @@ describe("start", () => {
     await expect(
       adapter.start(target({ issue: issue({ assignee: undefined }) }), { ...CTX, origin: "im" })
     ).rejects.toThrow(/refused/)
+  })
+})
+
+describe("run tree (ADR-0264 §5)", () => {
+  const TREE = { parentRunId: "execution:delegation:d1", workspace: { bundleId: "b1" } }
+
+  it("declares that it runs under a parent and in a workspace", () => {
+    expect(createAgentTeamRunAdapter(makeDeps().deps).runTree).toEqual({
+      parent: true,
+      workspace: true,
+    })
+  })
+
+  it("accepts a parent alone without reading any workspace", async () => {
+    const getBundle = jest.fn(async () => null)
+    const adapter = createAgentTeamRunAdapter(makeDeps({ getBundle }).deps)
+    expect(await adapter.checkRunTree!(target(), { parentRunId: "p" })).toEqual({ ok: true })
+    expect(getBundle).not.toHaveBeenCalled()
+  })
+
+  it("checks the team against the delivery worktree and accepts one that can deliver", async () => {
+    const checkDelivery = jest.fn(async () => null)
+    const adapter = createAgentTeamRunAdapter(
+      makeDeps({ getBundle: async () => bundle(), checkDelivery }).deps
+    )
+    expect(await adapter.checkRunTree!(target(), TREE)).toEqual({ ok: true })
+    expect(checkDelivery).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "team-1" }),
+      "/managed/b1/app"
+    )
+  })
+
+  it.each([
+    ["a missing workspace", async () => null, "workspace-unavailable"],
+    ["an ended workspace", async () => bundle({ state: "archived" }), "workspace-unavailable"],
+    [
+      "a workspace with several roots",
+      async () =>
+        bundle({
+          leases: [
+            ...bundle().leases,
+            {
+              bundleId: "b1",
+              workspaceId: "ws-sdk",
+              logicalRootId: "sdk",
+              role: "additional",
+              aliasPath: "/managed/b1/sdk",
+            },
+          ],
+        }),
+      "multi-repository",
+    ],
+  ])("refuses %s", async (_label, getBundle, reason) => {
+    const checkDelivery = jest.fn(async () => null)
+    const adapter = createAgentTeamRunAdapter(makeDeps({ getBundle, checkDelivery }).deps)
+    expect(await adapter.checkRunTree!(target(), TREE)).toMatchObject({ ok: false, reason })
+    expect(checkDelivery).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["multiple_writable_repositories", "multi-repository"],
+    ["no_writable_repository", "team-cannot-write"],
+    ["workspace_detached", "workspace-detached"],
+    ["workspace_not_clean", "workspace-not-clean"],
+  ] as const)("refuses a team that cannot deliver (%s)", async (refusal, reason) => {
+    expect(SQUAD_DELIVERY_REFUSALS[refusal]).toBe(reason)
+    const adapter = createAgentTeamRunAdapter(
+      makeDeps({ getBundle: async () => bundle(), checkDelivery: async () => refusal }).deps
+    )
+    expect(await adapter.checkRunTree!(target(), TREE)).toEqual({ ok: false, reason })
+  })
+
+  it("hands the Squad its parent and the delivery worktree", async () => {
+    const harness = makeDeps({ getBundle: async () => bundle() })
+    await createAgentTeamRunAdapter(harness.deps).start(target(), {
+      ...CTX,
+      origin: "interactive",
+      ...TREE,
+    })
+    expect(harness.trees).toEqual([
+      {
+        authorityParentRunId: "execution:delegation:d1",
+        delivery: { workingDir: "/managed/b1/app" },
+      },
+    ])
+  })
+
+  it("passes an empty tree for a run outside one", async () => {
+    const harness = makeDeps()
+    await createAgentTeamRunAdapter(harness.deps).start(target(), { ...CTX, origin: "im" })
+    expect(harness.trees).toEqual([{}])
+  })
+
+  it("refuses at start a workspace that ended after the check, before adding a task", async () => {
+    const harness = makeDeps({ getBundle: async () => bundle({ state: "archived" }) })
+    await expect(
+      createAgentTeamRunAdapter(harness.deps).start(target(), {
+        ...CTX,
+        origin: "interactive",
+        ...TREE,
+      })
+    ).rejects.toThrow(/refused: workspace-unavailable/)
+    expect(harness.created).toEqual([])
+    expect(harness.starts).toEqual([])
+  })
+
+  it("reports the Squad's execution run for a run in a tree", async () => {
+    const tree = { parentRunId: "root", targetRef: { taskId: "tt-1", squadRunId: "run_team_1" } }
+    const running = createAgentTeamRunAdapter(
+      makeDeps({
+        getTask: () => teamTask({ status: "in_progress" }),
+        getSquadRun: async () => squadRun("running"),
+      }).deps
+    )
+    expect(await running.poll(run(tree))).toEqual({
+      status: "running",
+      executionRunId: "execution:team:run_team_1",
+    })
+    expect(
+      await running.poll(run({ ...tree, executionRunId: "execution:team:run_team_1" }))
+    ).toBeNull()
+
+    const settled = createAgentTeamRunAdapter(
+      makeDeps({ getTask: () => teamTask({ status: "completed", result: "done" }) }).deps
+    )
+    expect(await settled.poll(run(tree))).toMatchObject({
+      status: "succeeded",
+      executionRunId: "execution:team:run_team_1",
+    })
+    // Outside a tree nothing changes.
+    expect(
+      await settled.poll(run({ targetRef: { taskId: "tt-1", squadRunId: "run_team_1" } }))
+    ).not.toHaveProperty("executionRunId")
   })
 })
 
@@ -738,6 +903,35 @@ describe("default deps", () => {
       })
     )
     expect(mockMakeDelegate.mock.calls.at(-1)![0]).not.toHaveProperty("initiatorUserId")
+  })
+
+  it("starts the Squad under its parent and in the delivery worktree", async () => {
+    await ensureAgentTeamStoreLoaded()
+    const deps = createDefaultAgentTeamRunAdapterDeps()
+    await deps.startTeam("team-1", "interactive", "KEY-1: Fix the thing", undefined, {
+      authorityParentRunId: "execution:delegation:d1",
+      delivery: { workingDir: "/managed/b1/app" },
+    })
+    expect(lastSquadStart()).toMatchObject({
+      squadId: "team-1",
+      authorityParentRunId: "execution:delegation:d1",
+      delivery: { workingDir: "/managed/b1/app" },
+    })
+  })
+
+  it("names why a Squad could not serve the delivery", async () => {
+    await ensureAgentTeamStoreLoaded()
+    const deps = createDefaultAgentTeamRunAdapterDeps()
+    mockStartSquadRun.mockResolvedValueOnce({
+      started: false,
+      reason: "delivery_unsupported",
+      deliveryRefusal: "multiple_writable_repositories",
+    })
+    await expect(
+      deps.startTeam("team-1", "interactive", "KEY-1", undefined, {
+        delivery: { workingDir: "/w" },
+      })
+    ).rejects.toThrow("squad run refused: delivery_unsupported (multiple_writable_repositories)")
   })
 
   it("mints nothing and asks nowhere for a desktop gesture", async () => {

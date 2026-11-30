@@ -1116,6 +1116,7 @@ export async function dispatchTeammate(
     const binding = resolveTeammateExecutionBinding({
       member: teammate.config?.execution ?? migrateTeammateExecutionBinding(teammate.config ?? {}),
       teamDefault: teamCtx.team.config?.defaultExecution,
+      ...(teamCtx.colocateTeammates ? { colocate: true } : {}),
     })
     const executionTarget = binding.executionTarget
     // A saved remote target remains authoritative when rollout is disabled.

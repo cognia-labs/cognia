@@ -301,6 +301,29 @@ describe("run tree (ADR-0264 §5)", () => {
     })
   })
 
+  it("checks the workspace before the claim and accepts a parent alone", async () => {
+    const getBundle = jest.fn(async (id: string) => (id === "b1" ? bundle() : null))
+    const adapter = createAgentTaskRunAdapter(makeDeps({ getBundle }).deps)
+    expect(await adapter.checkRunTree!(target(), { parentRunId: "p" })).toEqual({ ok: true })
+    expect(getBundle).not.toHaveBeenCalled()
+    expect(await adapter.checkRunTree!(target(), { workspace: { bundleId: "b1" } })).toEqual({
+      ok: true,
+    })
+    expect(await adapter.checkRunTree!(target(), { workspace: { bundleId: "gone" } })).toEqual({
+      ok: false,
+      reason: "workspace-unavailable",
+      detail: "gone",
+    })
+    const ended = createAgentTaskRunAdapter(
+      makeDeps({ getBundle: async () => bundle({ state: "archived" }) }).deps
+    )
+    expect(await ended.checkRunTree!(target(), { workspace: { bundleId: "b1" } })).toMatchObject({
+      ok: false,
+      reason: "workspace-unavailable",
+      detail: expect.stringMatching(/not active/),
+    })
+  })
+
   it("carries the parent run and the bundle's execution context on the task", async () => {
     const { deps, created } = makeDeps({
       getBundle: async (id) => (id === "b1" ? bundle() : null),

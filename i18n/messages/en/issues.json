@@ -582,7 +582,12 @@
       "blocked": "Blocked by {detail}. Finish those issues first.",
       "issue-in-triage": "It is waiting in triage. Accept it first, or start the run from here yourself.",
       "run-tree-unsupported": "This engine cannot run inside a delivery yet.",
-      "parent-run-unavailable": "The delivery this run belongs to has ended or no longer exists."
+      "parent-run-unavailable": "The delivery this run belongs to has ended or no longer exists.",
+      "workspace-unavailable": "The delivery's workspace no longer exists or has ended.",
+      "workspace-not-clean": "The delivery's workspace has uncommitted changes. A squad can start only from a clean workspace.",
+      "workspace-detached": "The delivery's workspace is not on a branch, so the squad's work has nowhere to land.",
+      "multi-repository": "A delivery works in one repository, but this squad or workspace spans several.",
+      "team-cannot-write": "This squad cannot write to any of its repositories, so it cannot deliver."
     },
     "status": {
       "queued": "Queued",

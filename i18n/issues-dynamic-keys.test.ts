@@ -84,6 +84,11 @@ const RUN_REFUSALS = exhaustive<IssueRunRefusalReason>({
   "issue-in-triage": true,
   "run-tree-unsupported": true,
   "parent-run-unavailable": true,
+  "workspace-unavailable": true,
+  "workspace-not-clean": true,
+  "workspace-detached": true,
+  "multi-repository": true,
+  "team-cannot-write": true,
 })
 
 /** Every `IssueEvent["kind"]`, which the activity trail renders one line for. */

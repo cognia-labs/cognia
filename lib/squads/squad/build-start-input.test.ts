@@ -52,6 +52,25 @@ describe("buildSquadStartInput", () => {
     expect(input.parentRunId).toBeUndefined()
   })
 
+  it("starts a delivery's run under its root and in its worktree (ADR-0264 §5)", () => {
+    const input = build(
+      { kind: "issue" },
+      {
+        authorityParentRunId: "execution:delegation:d1",
+        delivery: { workingDir: "/managed/b1/app" },
+      }
+    )
+    expect(input).toEqual({
+      squadId: "sq-1",
+      goal: "",
+      origin: "interactive",
+      triggeredFrom: { source: "ui" },
+      authorityParentRunId: "execution:delegation:d1",
+      delivery: { workingDir: "/managed/b1/app" },
+    })
+    expect(build({ kind: "issue" })).not.toHaveProperty("delivery")
+  })
+
   it("names a conversation it could not load by id, without starting in it", () => {
     const input = build({ kind: "chat", person: false, sessionId: "chat-9" })
     expect(input.triggeredFrom).toEqual({ source: "chat", sessionId: "chat-9" })
