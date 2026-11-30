@@ -1,0 +1,102 @@
+---
+title: "0264 — 交付插件推进阶段，宿主守住验收、完成与人工决定"
+description: "Agentic Delivery（Issue → 澄清 → 计划审批 → Agent 执行 → 验证 → PR → 人工验收并合并）作为可选的第一方插件发布，只使用公共 SDK。插件拥有阶段表、阶段处理器和自己的记录。插件停用、缺失或出错时仍须成立的规则由宿主负责：等待验收的 Issue 不能被自动化写入方完成；带完成义务的 delegation 根不会因为子运行结束而结算；交付决定到期只标逾期、不会过期；引擎运行是交付根的子运行；PR 只为已验证的 changeset head 发布和合并。Issue 的六列保持不变。"
+---
+
+# ADR 0264 — 交付插件推进阶段，宿主守住验收、完成与人工决定
+
+**状态：** 提议中
+**日期：** 2026-11-30
+
+**相关：**
+
+- [ADR-0132](./0132-issue-tracker)：Issue tracker 及其 2026-11 状态流修订（§8）。下文 §2 给移到 `done` 加上验收保留，六列和运行锁不变。
+- [ADR-0252](./0252-a-room-talks-a-squad-works-a-delegation-promises) 和 [ADR-0137](./0137-delegation-runtime)：delegation 根及其结算。§3 增加完成义务。
+- [ADR-0174](./0174-the-bot-control-plane)：Bot 运行、持久步骤和事件等待承载插件的阶段处理器。
+- [ADR-0227](./0227-agent-changes-integrate-through-one-host-queue) 和 [ADR-0255](./0255-runs-that-share-a-directory-keep-their-diffs-and-lose-undo)：AgentChangeset 的捕获、绑定 head 的检查与批准。§6 把 changeset head 发布为 PR。
+- [ADR-0239](./0239-an-outbound-action-is-authorized-by-the-request)：出站授权记录这次发布。
+- [ADR-0243](./0243-a-run-acts-for-someone-and-says-who)：运行树权限和预算，引擎运行从根继承。
+- [ADR-0155](./0155-plugins-reach-the-host-through-one-door) 和 [ADR-0156](./0156-every-in-tree-plugin-is-a-third-party-plugin)：插件只经公共 SDK 访问宿主。
+- [ADR-0250](./0250-the-runtime-is-a-headless-kernel-the-desktop-embeds)：§9 的插件 host/UI 契约仍是提议；本 ADR 使用当前契约。
+- [ADR-0254](./0254-a-playbook-is-a-skill-that-compiles-to-a-workflow)：阶段表借用 Playbook 的步骤用词，但不编译成工作流。
+
+**证据：** 计划 `docs/plans/2026-11-28-agentic-delivery-plugin.md`（2026-11-28 评审的决定 D01–D18），以及审计 `docs/evidence/2026-11-09-issue-project-workbench-linkage-audit.md`。下文的代码事实在 `dev` 的 `e59fe49e12` 上核对。
+
+## 背景
+
+交付流程需要的几块能力各自存在，但没有连起来：
+
+- **没有任何东西阻止自动化写入方完成 Issue。** `moveIssue`（`lib/db/issues.ts`）是唯一带守卫的状态写入，`canMoveIssue`（`lib/issues/state-machine.ts`）只检查联邦行和 `in_progress` 的运行锁。它的头注释说 `done` 由人决定，但没有强制。Agent 工具、插件、工作流、MCP 桥和同步都以 `by.kind === "agent"` 调用 `moveIssue`。`acceptIssueDeliverable`（`lib/db/issue-runs.ts`）会记一条 `deliverable_accepted` 事件，但没有人读它。
+- **delegation 根在当前子运行都完成时就结算。** `maybeSettleDelegation`（`lib/execution/delegation-bridge.ts`）只在有待决中断时保持根打开。一个跨越多次短运行的长期承诺，会在第一次运行结束后被关闭。
+- **长时间的人工决定会过期。** Bot 审批最长七天，到期按拒绝处理。启动时 `recoverPendingRunInterrupts`（`lib/execution/run-control.ts`）把所有过了截止时间的中断置为过期，只有 `human_handoff` 改为用 `run.degraded` 事件标记逾期。
+- **引擎运行不在交付的运行树里。** `IssueRun` 没有指向 `ExecutionRun` 的关联。`agent-task` 适配器不创建执行运行，定时执行的尝试也不记录结束原因，所以达到轮数或预算上限的回合可能被记成完成。`agent-team` 适配器调用 `startSquadRun` 时不传父节点。
+- **已验证的 changeset 不会变成 PR。** AgentChangeset 把评审、检查和批准绑定到 head SHA，但没有任何代码推送这个 head 或用它开 PR。Squad 的交付适配器只为 Squad 的堆叠交付图开 PR。先查后建的 `openPullRequestOnce`（`lib/github/pull-request-create.ts`）自 `280ac7d8e4` 起已是共用组件。
+- **插件拿不到以上任何一项。** 在 `packages/plugin-contract/contract/catalog.json` 里，`ctx.issues` 没有运行相关的方法，也没有命名空间暴露执行根、中断或 changeset。`ctx.bots` 和 `ctx.issues` 都没有声明支持 headless。
+
+## 决定
+
+### 1. 插件拥有阶段，宿主拥有记录
+
+`plugins/agentic-delivery/` 包含阶段表（阶段、条件、需要的决定和检查、完成画像）、一个用持久步骤逐阶段推进交付的 Bot 处理器、存放在插件表里的自有记录，以及界面。它不导入宿主内部模块，也不写核心表。
+
+插件停用、缺失或出错时仍须成立的规则，都放在下面这些宿主 owner 里。宿主代码里不出现交付插件的名字；每项新增都是通用能力，其他插件也能使用。
+
+### 2. 等待验收的 Issue 只能由回执或人来完成
+
+Issue 可以带一个**完成保留**：它所属的执行根、交付周期和要求的完成画像。Issues owner 在以验收要求启动运行时设置它，在该根结算时清除它。
+
+保留打开期间，除人以外的任何写入方把 Issue 移到 `done` 都会被 `canMoveIssue` 拒绝（`acceptance-required`），除非当前周期已有匹配的 `deliverable_accepted` 回执。人仍然可以移动；这次移动会追加一条新的 `completion_overridden` 事件并记下理由，看板会先询问理由。回执由 `acceptIssueDeliverable` 写入，它改为接收作出决定的人，不再写死。
+
+这只对带保留的 Issue 修订 ADR-0132 §8「对人宽松」的规则：人永远不会被拒绝，只会被要求给出理由。六列、`statusCategory` 和运行锁不变。重新打开已完成的 Issue 会开始新的周期，上一周期的事件保留为历史。
+
+### 3. delegation 根可以带完成义务
+
+`acceptDelegation` 可以在创建根的同一个事务里写入**完成义务**（运行行上一个不建索引的字段）。义务打开期间，`maybeSettleDelegation` 不会因为子运行都完成而结算根；子运行失败仍然走现有的 `run.recovery_required` 路径。义务只能通过 `closeCompletionObligation(runId, receipt)` 关闭，它检查根的修订号，并记录是哪张回执关闭了它。停止仍会取消根，并级联到所有子运行。
+
+不带义务创建的根保持 ADR-0252 的行为。
+
+### 4. 交付决定只会逾期，不会过期
+
+新增中断类型 `delivery_decision`，携带决定种类（澄清、计划、验收、接管、恢复）、所针对的对象，以及该对象的修订号或摘要。它沿用 `human_handoff` 的模式：到了截止时间只追加一条 `run.degraded` 逾期事件，中断保持待决。它不会在启动时被置为过期，没有七天上限，也不会自行变成批准或拒绝。
+
+决定在展示任何卡片之前就已持久化，由现有的 CAS（`claimExecutionRunInterrupt`）认领。结果是批准、要求修改（附文字）或拒绝。对象修订号已变化的决定被当作过时拒绝。决定落定后，宿主发出一个带插件命名空间的 Bot 事件，让挂起的阶段处理器通过 `waitForEvent` 恢复，而不是用 `waitForApproval`。
+
+### 5. 引擎运行是交付根的子运行
+
+`startIssueRun` 接受父运行和隔离工作区。生成的 `IssueRun` 记下它启动的执行运行（不建索引的 `executionRunId`）。`agent-task` 路径把尝试作为该父运行的子执行运行启动，运行在 Git worktree 任务工作区里，并记录结束原因；因轮数或预算上限结束，或者出错结束的回合，都不算成功。`agent-team` 路径把父运行作为 `authorityParentRunId` 传入，强制成员与交付的 Host 同处，并在这次运行中关闭 Squad 自己的堆叠交付。运行树权限和预算随后按 ADR-0243 生效。
+
+### 6. PR 为已验证的 changeset head 发布和合并
+
+SCM owner 在 AgentChangeset 上增加两个操作：
+
+- **发布**要求 changeset 在其 head 上合格（要求的检查在该 SHA 上通过）。它用 Host 的凭据把 head 推到一个分支，经 `openPullRequestOnce` 开 PR，确认 PR 的 head 等于 changeset head，并把 PR 作为操作回执记在 changeset 上。响应丢失时先回查，确认后才重试。请求经 ADR-0239 的 planner 记录。
+- **合并**要求一个已批准、绑定同一 head 的验收类 `delivery_decision`。它重新读取 PR，head 或 base 有变就拒绝，然后合并并记录合并回执。
+
+Squad 交付适配器保留堆叠交付的职责。其余 PR 路径（`lib/stack/forge`、`lib/review`、`lib/squads/pr-feedback`）的收敛另行处理。
+
+### 7. 插件经宿主自有的命名空间访问这些能力
+
+`ctx.issues` 增加运行的启动、读取、取消，以及完成保留。新增几个宿主自有命名空间，分别暴露执行根（带义务创建、关闭义务、读取控制状态、停止）、交付决定（发起、读取）和 changeset（捕获、检查、读取、发布、合并）。它们和 `ctx.bots` 一样由插件宿主构建，因为对应的 owner 没有模块清单。名称和 schema 在第一个引入它们的工作项里冻结；请求携带幂等键和期望修订号，不带 schema 版本。
+
+它们先声明支持桌面、Web 和移动端。headless 支持要在常驻 Host 上实际跑过之后才声明，与计划第二个切片需要的 `ctx.bots` 一起处理。
+
+### 8. 每个交付只有一个执行 Host
+
+交付在创建时绑定一个执行 Host，该 Host 也是这个交付数据的权威。Host 之间不交接，客户端断线也不会自动切换。在常驻 Host 上，桌面和手机读取现有的伴随同步镜像，写入则发送带期望修订号的 Host 命令。
+
+## 后果
+
+- 今天会把 Issue 移到 `done` 的自动化路径（Agent 工具、插件、工作流节点、MCP 桥、同步）遇到带保留的 Issue 时会被拒绝，需要处理 `acceptance-required`。不带保留的 Issue 行为不变。
+- 交付的根可以跨越许多次短运行、保持打开好几天；界面需要说明它为什么还开着。
+- 决定不会再因重启而消失；逾期的决定需要在待处理视图里有明显的位置。
+- AgentTask 尝试有了结束原因，达到上限的回合在所有地方都不再被报告为成功，不只是在交付里。
+- 每次契约变化后都要重建并重新固定插件 authoring kit。
+- 这些都不需要 Dexie 版本升级：新字段不建索引，新的事件和中断类型都是现有字段的取值。以后若要加索引，按 `dexie-migration` 流程处理。
+
+## 考虑过的其他方案
+
+- **自定义 Issue 状态，加一套对所有写入方生效的转换引擎。** 否决：它推翻 ADR-0132 的固定列，牵动所有看板、同步和 IM 路径，而交付只需要一条关于 `done` 的规则。
+- **用编译成工作流的 Playbook 承载阶段。** 暂不采用：ADR-0254 仍是提议，它的 `squad:` 步骤处于休眠，插件也不能发布工作流。Bot 运行已经有持久步骤、钉住的配置和子运行。
+- **使用 Squad 自己的审批和交付流水线。** 否决：AgentTask 和 Squad 会各走一套契约，而且 Squad 适配器不能在 Squad 运行之外开 PR。
+- **人工决定继续使用 Bot 审批。** 否决：七天上限和到期即拒绝，与可能等待好几天的决定相矛盾。
+- **Host 交接、数据迁移和对抗式调用方模型。** 不在本阶段范围内（计划 D03、D04、D17）。

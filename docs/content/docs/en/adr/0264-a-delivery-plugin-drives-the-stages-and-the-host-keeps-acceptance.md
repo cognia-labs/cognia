@@ -1,0 +1,102 @@
+---
+title: "0264 — A delivery plugin drives the stages; the host keeps acceptance, completion and decisions"
+description: "Agentic Delivery (Issue → clarification → plan approval → agent run → verification → pull request → human acceptance and merge) ships as an optional first-party plugin that uses only the public SDK. The plugin owns the stage table, the stage handler and its own records. The host owns the rules that must hold without the plugin: an Issue held for acceptance cannot be completed by an automated writer, a delegation root with a completion obligation does not settle because its children finished, a delivery decision becomes overdue instead of expiring, engine runs are children of the delivery's root, and a pull request is published and merged only for a verified changeset head. The six Issue columns stay fixed."
+---
+
+# ADR 0264 — A delivery plugin drives the stages; the host keeps acceptance, completion and decisions
+
+**Status:** Proposed
+**Date:** 2026-11-30
+
+**Related:**
+
+- [ADR-0132](./0132-issue-tracker): the issue tracker and its 2026-11 state-flow revision (§8). §2 below adds an acceptance hold to the `done` move. The six columns and the run lock are unchanged.
+- [ADR-0252](./0252-a-room-talks-a-squad-works-a-delegation-promises) and [ADR-0137](./0137-delegation-runtime): delegation roots and their settlement. §3 adds a completion obligation.
+- [ADR-0174](./0174-the-bot-control-plane): Bot runs, durable steps and event waits carry the plugin's stage handler.
+- [ADR-0227](./0227-agent-changes-integrate-through-one-host-queue) and [ADR-0255](./0255-runs-that-share-a-directory-keep-their-diffs-and-lose-undo): AgentChangeset capture, head-bound checks and approvals. §6 publishes a changeset head as a pull request.
+- [ADR-0239](./0239-an-outbound-action-is-authorized-by-the-request): outbound authorization records the publication.
+- [ADR-0243](./0243-a-run-acts-for-someone-and-says-who): run-tree authority and budget, which the engine runs inherit from the root.
+- [ADR-0155](./0155-plugins-reach-the-host-through-one-door) and [ADR-0156](./0156-every-in-tree-plugin-is-a-third-party-plugin): the plugin reaches the host only through the public SDK.
+- [ADR-0250](./0250-the-runtime-is-a-headless-kernel-the-desktop-embeds): §9's host/UI plugin contract is still proposed; this ADR uses the current contract.
+- [ADR-0254](./0254-a-playbook-is-a-skill-that-compiles-to-a-workflow): the stage table borrows the playbook step vocabulary but is not compiled to a workflow.
+
+**Evidence:** plan `docs/plans/2026-11-28-agentic-delivery-plugin.md` (decisions D01–D18 from the 2026-11-28 review) and the audit `docs/evidence/2026-11-09-issue-project-workbench-linkage-audit.md`. The code facts below were checked on `dev` at `e59fe49e12`.
+
+## Context
+
+The delivery flow needs pieces that exist separately but do not connect:
+
+- **Nothing stops an automated writer from completing an Issue.** `moveIssue` (`lib/db/issues.ts`) is the one guarded status write, and `canMoveIssue` (`lib/issues/state-machine.ts`) checks only federated rows and the runtime lock on `in_progress`. Its header says `done` is "the human's call", but nothing enforces it. Agent tools, plugins, workflows, the MCP bridge and sync all reach `moveIssue` with `by.kind === "agent"`. `acceptIssueDeliverable` (`lib/db/issue-runs.ts`) records a `deliverable_accepted` event, but nothing reads it.
+- **A delegation root settles when its current children complete.** `maybeSettleDelegation` (`lib/execution/delegation-bridge.ts`) holds a root open only while an interrupt is pending. A long-lived promise that spans several short runs would be closed after the first one.
+- **Long human decisions are expired.** Bot approvals are capped at seven days and count as a refusal when they run out. At boot, `recoverPendingRunInterrupts` (`lib/execution/run-control.ts`) expires every past-deadline interrupt except `human_handoff`, which is marked overdue with a `run.degraded` event.
+- **Engine runs are not in the delivery's run tree.** `IssueRun` has no link to an `ExecutionRun`. The `agent-task` adapter creates no execution run, and the scheduled attempt records no finish reason, so a turn that hit its turn or budget cap can be recorded as completed. The `agent-team` adapter passes no parent to `startSquadRun`.
+- **A verified changeset does not become a pull request.** AgentChangesets bind reviews, checks and approvals to a head SHA, but nothing pushes that head or opens a pull request from it. The Squad delivery adapter opens pull requests only for a Squad's stacked delivery graph. The lookup-before-create helper `openPullRequestOnce` (`lib/github/pull-request-create.ts`) is shared since `280ac7d8e4`.
+- **Plugins cannot reach any of this.** In `packages/plugin-contract/contract/catalog.json`, `ctx.issues` has no run methods, and no namespace exposes execution roots, interrupts or changesets. `ctx.bots` and `ctx.issues` are not declared for headless hosts.
+
+## Decision
+
+### 1. The plugin owns the stages; the host owns the records
+
+`plugins/agentic-delivery/` holds the stage table (stages, conditions, required decisions and checks, completion profile), a Bot handler that advances a delivery one stage at a time with durable steps, its own records in plugin tables, and its UI. It never imports host internals and never writes core tables.
+
+Everything that must hold when the plugin is disabled, missing or wrong lives in the host owners below. No host code names the delivery plugin; each addition is a generic capability that another plugin could use.
+
+### 2. An Issue held for acceptance is completed by a receipt or by a person
+
+An Issue can carry a **completion hold**: the execution root it belongs to, the delivery cycle and the required completion profile. The Issues owner sets it when a run starts with an acceptance requirement and clears it when that root settles.
+
+While the hold is open, `canMoveIssue` refuses a move to `done` by any actor other than a person (`acceptance-required`), unless the current cycle has a matching `deliverable_accepted` receipt. A person can still move the Issue; the move appends a new `completion_overridden` event with the person's reason, and the board asks for that reason. The receipt is written by `acceptIssueDeliverable`, which takes the deciding actor instead of hard-coding one.
+
+This amends ADR-0132 §8's "humans are permissive" rule only for held Issues: a person is never refused, only asked for a reason. The six columns, `statusCategory` and the runtime lock are unchanged. Reopening a completed Issue starts a new cycle; events from the previous cycle stay as history.
+
+### 3. A delegation root can carry a completion obligation
+
+`acceptDelegation` can create the root with a **completion obligation** (an unindexed field on the run, written in the same transaction as the row). While it is open, `maybeSettleDelegation` does not settle the root because its children completed; failed children still take the existing `run.recovery_required` path. The obligation closes only through `closeCompletionObligation(runId, receipt)`, which checks the root's revision and records which receipt closed it. A stop still cancels the root and cascades to its children.
+
+Roots created without an obligation keep the ADR-0252 behaviour.
+
+### 4. A delivery decision becomes overdue, never expired
+
+A new interrupt type, `delivery_decision`, carries the decision kind (clarification, plan, acceptance, takeover, recovery), the subject it is about, and that subject's revision or digest. It follows the `human_handoff` pattern: at its due time it gets a `run.degraded` overdue event and stays pending. It is never expired at boot, has no seven-day cap and never resolves as approval or refusal by itself.
+
+A decision is persisted before any card is shown and is claimed by the existing CAS (`claimExecutionRunInterrupt`). The outcome is approve, revise (with text) or reject. A decision whose subject revision has changed is refused as stale. When a decision is settled, the host emits a plugin-namespaced Bot event so a parked stage handler resumes through `waitForEvent` instead of `waitForApproval`.
+
+### 5. Engine runs are children of the delivery's root
+
+`startIssueRun` accepts a parent run and an isolated workspace. The resulting `IssueRun` records the execution run it started (an unindexed `executionRunId`). The `agent-task` path launches its attempt as a child execution run of that parent, inside a Git-worktree task workspace, and records a finish reason. A turn that ended on its turn or budget cap, or with an error, is not a success. The `agent-team` path passes the parent as `authorityParentRunId`, forces teammates to co-locate with the delivery's Host, and turns the Squad's own stacked delivery off for that run. Run-tree authority and budget then apply as in ADR-0243.
+
+### 6. A pull request is published and merged for a verified changeset head
+
+The SCM owner adds two operations over AgentChangesets:
+
+- **Publish** requires the changeset to be eligible at its head (required checks passed at that SHA). It pushes the head to a branch with the Host's credentials, opens the pull request through `openPullRequestOnce`, confirms the pull request's head equals the changeset head, and records the pull request on the changeset as an operation receipt. A lost response is resolved by lookup before any retry. The request is recorded through the ADR-0239 planner.
+- **Merge** requires an approved `delivery_decision` of kind acceptance bound to the same head. It re-reads the pull request, refuses if its head or base moved, merges, and records the merge receipt.
+
+The Squad delivery adapter keeps its stacked-delivery role. Converging the other pull request paths (`lib/stack/forge`, `lib/review`, `lib/squads/pr-feedback`) is separate work.
+
+### 7. The plugin reaches these through host-owned namespaces
+
+`ctx.issues` gains run start, read and cancel, and the completion hold. New host-owned namespaces expose execution roots (create with an obligation, close it, read control state, stop), delivery decisions (request, read) and changesets (capture, check, read, publish, merge). Like `ctx.bots`, they are built by the plugin host because their owners have no module manifest. Names and schemas are frozen in the first work item that adds them; requests carry an idempotency key and an expected revision, not a schema version.
+
+They are declared for desktop, web and mobile first. Headless support is declared only after it has been run on an always-on Host, together with `ctx.bots`, which the plan's second slice needs.
+
+### 8. One execution Host per delivery
+
+A delivery is bound to one execution Host when it is created. That Host is also the authority for the delivery's data. There is no hand-over between Hosts and no automatic switch when a client disconnects. On an always-on Host, desktop and phone read the existing companion-sync mirror and write through Host commands that carry an expected revision.
+
+## Consequences
+
+- Automated paths that today move an Issue to `done` (agent tools, plugins, workflow nodes, the MCP bridge, sync) are refused for held Issues and must handle `acceptance-required`. Unheld Issues behave as before.
+- A delivery's root can stay open for days across many short runs; the UI must show why it is still open.
+- Decisions no longer disappear on restart; overdue decisions need a visible place in the attention view.
+- AgentTask attempts gain a finish reason, so capped turns stop being reported as successes everywhere, not only in deliveries.
+- The plugin authoring kit must be rebuilt and repinned after each contract change.
+- Nothing here requires a Dexie version bump: the new fields are unindexed and the new event and interrupt types are values of existing fields. A later index would follow the `dexie-migration` process.
+
+## Alternatives considered
+
+- **Custom Issue statuses with a transition engine for every writer.** Rejected: it reverses ADR-0132's fixed columns, touches every board, sync and IM path, and the delivery only needs one rule about `done`.
+- **Playbook compiled to a workflow as the stage carrier.** Rejected for now: ADR-0254 is still proposed, its `squad:` step is dormant and plugins cannot publish workflows. Bot runs already have durable steps, pinned configuration and child runs.
+- **The Squad's own approval and delivery pipeline.** Rejected: AgentTask and Squad would follow two contracts, and the Squad adapter cannot open a pull request outside a Squad run.
+- **Keeping Bot approvals for human decisions.** Rejected: the seven-day cap and expiry-as-refusal contradict a decision that may wait for days.
+- **Host hand-over, data migration and an adversarial caller model.** Out of scope for this phase (plan D03, D04, D17).
