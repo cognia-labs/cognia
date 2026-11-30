@@ -2836,6 +2836,7 @@ mod tests {
             }],
             required_checks: vec!["unit".into()],
             approval: None,
+            pull_request: None,
             integration_id: None,
             merged_sha: None,
             version: 1,

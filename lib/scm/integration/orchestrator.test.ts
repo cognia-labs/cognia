@@ -91,6 +91,8 @@ function fakeHost(
     recordChangesetReview: jest.fn(),
     recordChangesetCheck: jest.fn(),
     approveChangeset: jest.fn(),
+    recordChangesetPullRequest: jest.fn(),
+    recordChangesetPullRequestMerge: jest.fn(),
     abandonChangeset: jest.fn(),
     changesetEligibility: jest.fn(),
     analyzeIntegration: jest.fn(async (ids: string[]): Promise<IntegrationAnalysis> => ({

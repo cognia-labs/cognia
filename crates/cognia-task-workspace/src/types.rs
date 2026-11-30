@@ -1857,6 +1857,76 @@ pub struct ChangesetApproval {
     pub approved_at: i64,
 }
 
+/// The pull request a changeset head was published as (ADR-0264 §6).
+///
+/// The operation receipt of a publish: written only after the pull request's
+/// head was confirmed to equal the changeset head. A later publish of a
+/// re-captured head replaces it; a merge adds `merge` and ends the changeset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(transform = cognia_problem::wire_schema::closed_object)]
+pub struct ChangesetPullRequest {
+    /// This receipt's id among the changeset's records.
+    pub receipt_id: String,
+    /// `github`.
+    pub forge: String,
+    /// The forge deployment, e.g. `github.com`.
+    pub host: String,
+    /// `owner/name`.
+    pub repository: String,
+    pub number: u64,
+    pub url: String,
+    /// The branch the head was pushed to.
+    pub branch: String,
+    /// The branch the pull request merges into.
+    pub base_branch: String,
+    /// The changeset head the pull request was confirmed at.
+    pub head_sha: String,
+    pub published_at: i64,
+    pub merge: Option<ChangesetPullRequestMerge>,
+}
+
+/// The receipt of a pull request merged at its confirmed head (ADR-0264 §6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(transform = cognia_problem::wire_schema::closed_object)]
+pub struct ChangesetPullRequestMerge {
+    pub receipt_id: String,
+    pub head_sha: String,
+    /// The commit the merge produced on the base branch.
+    pub merge_sha: String,
+    /// Who decided the merge (the acceptance decision's actor).
+    pub merged_by: String,
+    pub merged_at: i64,
+}
+
+/// A publish to record: the pull request was opened (or found) and its head
+/// confirmed to equal `head_sha`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(transform = cognia_problem::wire_schema::closed_object)]
+pub struct RecordChangesetPullRequest {
+    pub forge: String,
+    pub host: String,
+    pub repository: String,
+    pub number: u64,
+    pub url: String,
+    pub branch: String,
+    pub base_branch: String,
+    pub head_sha: String,
+}
+
+/// A merge to record for the changeset's published pull request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(transform = cognia_problem::wire_schema::closed_object)]
+pub struct RecordChangesetPullRequestMerge {
+    pub number: u64,
+    pub head_sha: String,
+    pub merge_sha: String,
+    pub merged_by: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
@@ -1884,6 +1954,10 @@ pub struct AgentChangeset {
     pub checks: Vec<ChangesetCheck>,
     pub required_checks: Vec<String>,
     pub approval: Option<ChangesetApproval>,
+    /// The pull request the head was published as (ADR-0264 §6). Absent on
+    /// records written before publishing existed.
+    #[serde(default)]
+    pub pull_request: Option<ChangesetPullRequest>,
     pub integration_id: Option<String>,
     pub merged_sha: Option<String>,
     pub version: u64,

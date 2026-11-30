@@ -18,6 +18,7 @@ use cognia_task_workspace::{
     EnsureRemoteSource, EnsureSessionScratchWorkspace, ExportCodeCheckout, ExternalPortSubjectKind,
     IntegrationAnalysis, IntegrationError, IntegrationRun, IntegrationState, PatchSelection,
     PatchSet, PrepareIntegration, ProjectSource, PruneOutcome, ReconcileOutcome,
+    RecordChangesetPullRequest, RecordChangesetPullRequestMerge,
     RemoteSourceCheckout, ResourceChange, ResourceEvent, ResourceEventKind, ResourceIndexEntry,
     ResourceRead, ResourceTrackingPolicy, RevisionApplyOutcome, RevisionPatch, RunState,
     ServiceConfig, TaskResourceManifest, TaskResourceSummary, TaskRun, TaskWorkspace,
@@ -1569,6 +1570,34 @@ pub async fn task_workspace_changeset_approve(
     scm_blocking(move |service| {
         service
             .approve_changeset(&changeset_id, &head_sha, &approver)
+            .map_err(changeset_command_error)
+    })
+    .await
+}
+
+/// Record the pull request a changeset head was published as (ADR-0264 §6).
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn task_workspace_changeset_record_pull_request(
+    changeset_id: String,
+    pull_request: RecordChangesetPullRequest,
+) -> Result<AgentChangeset, CommandError> {
+    scm_blocking(move |service| {
+        service
+            .record_changeset_pull_request(&changeset_id, pull_request)
+            .map_err(changeset_command_error)
+    })
+    .await
+}
+
+/// Record the merge of a changeset's pull request (ADR-0264 §6).
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn task_workspace_changeset_record_pull_request_merge(
+    changeset_id: String,
+    merge: RecordChangesetPullRequestMerge,
+) -> Result<AgentChangeset, CommandError> {
+    scm_blocking(move |service| {
+        service
+            .record_changeset_pull_request_merge(&changeset_id, merge)
             .map_err(changeset_command_error)
     })
     .await

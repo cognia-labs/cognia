@@ -77,6 +77,8 @@ pub(super) const COMMANDS: &[&str] = &[
     "task_workspace_changeset_record_review",
     "task_workspace_changeset_record_check",
     "task_workspace_changeset_approve",
+    "task_workspace_changeset_record_pull_request",
+    "task_workspace_changeset_record_pull_request_merge",
     "task_workspace_changeset_abandon",
     "task_workspace_integration_prepare",
     "task_workspace_integration_record_check",
@@ -1035,6 +1037,30 @@ pub(super) async fn dispatch(
                 changeset_id,
                 head_sha,
                 approver,
+            )
+            .await
+            .map_err(scm_command_error)
+            .and_then(to_json)
+        }
+        "task_workspace_changeset_record_pull_request" => {
+            let changeset_id: String = required(&args, "changesetId")?;
+            let pull_request: cognia_task_workspace::RecordChangesetPullRequest =
+                required(&args, "pullRequest")?;
+            cognia_task_workspace_host::host_surface::task_workspace_changeset_record_pull_request(
+                changeset_id,
+                pull_request,
+            )
+            .await
+            .map_err(scm_command_error)
+            .and_then(to_json)
+        }
+        "task_workspace_changeset_record_pull_request_merge" => {
+            let changeset_id: String = required(&args, "changesetId")?;
+            let merge: cognia_task_workspace::RecordChangesetPullRequestMerge =
+                required(&args, "merge")?;
+            cognia_task_workspace_host::host_surface::task_workspace_changeset_record_pull_request_merge(
+                changeset_id,
+                merge,
             )
             .await
             .map_err(scm_command_error)
@@ -2337,6 +2363,8 @@ mod tests {
             "task_workspace_changeset_record_review",
             "task_workspace_changeset_record_check",
             "task_workspace_changeset_approve",
+            "task_workspace_changeset_record_pull_request",
+            "task_workspace_changeset_record_pull_request_merge",
             "task_workspace_changeset_abandon",
             "task_workspace_integration_prepare",
             "task_workspace_integration_record_check",

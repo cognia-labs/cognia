@@ -36,6 +36,28 @@ describe("createScmHost", () => {
     ])
   })
 
+  it("records a pull request and its merge under named arguments (ADR-0264 §6)", async () => {
+    const call = jest.fn(async () => ({}))
+    const host = createScmHost(call as never)
+    const pullRequest = {
+      forge: "github",
+      host: "github.com",
+      repository: "acme/repo",
+      number: 7,
+      url: "https://github.com/acme/repo/pull/7",
+      branch: "cognia/changesets/cs",
+      baseBranch: "main",
+      headSha: "sha",
+    }
+    const merge = { number: 7, headSha: "sha", mergeSha: "m", mergedBy: "dana" }
+    await host.recordChangesetPullRequest("cs", pullRequest)
+    await host.recordChangesetPullRequestMerge("cs", merge)
+    expect(call.mock.calls).toEqual([
+      ["task_workspace_changeset_record_pull_request", { changesetId: "cs", pullRequest }],
+      ["task_workspace_changeset_record_pull_request_merge", { changesetId: "cs", merge }],
+    ])
+  })
+
   it("sends the executor hold and the stop confirmation only when given", async () => {
     const call = jest.fn(async () => ({}))
     const host = createScmHost(call as never)

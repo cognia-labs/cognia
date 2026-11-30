@@ -50,6 +50,7 @@ function changeset(overrides: Partial<AgentChangeset> = {}): AgentChangeset {
     checks: [],
     requiredChecks: [],
     approval: null,
+    pullRequest: null,
     integrationId: null,
     mergedSha: null,
     version: 1,

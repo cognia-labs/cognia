@@ -597,6 +597,26 @@ const schemas = {
   task_workspace_changeset_record_review: changesetReference.extend({ review: changesetReview }),
   task_workspace_changeset_record_check: changesetReference.extend({ check: changesetCheck }),
   task_workspace_changeset_approve: changesetReference.extend({ headSha: z.string(), approver: z.string() }),
+  task_workspace_changeset_record_pull_request: changesetReference.extend({
+    pullRequest: z.object({
+      forge: z.string(),
+      host: z.string(),
+      repository: z.string(),
+      number: z.number().int().positive(),
+      url: z.string(),
+      branch: z.string(),
+      baseBranch: z.string(),
+      headSha: z.string(),
+    }),
+  }),
+  task_workspace_changeset_record_pull_request_merge: changesetReference.extend({
+    merge: z.object({
+      number: z.number().int().positive(),
+      headSha: z.string(),
+      mergeSha: z.string(),
+      mergedBy: z.string(),
+    }),
+  }),
   task_workspace_changeset_abandon: changesetReference,
   task_workspace_integration_analyze: z.object({
     changesetIds: stringArray,

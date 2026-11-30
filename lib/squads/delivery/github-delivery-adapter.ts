@@ -2,6 +2,7 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { fetchPrObservation } from "@/lib/github/pr-observe/fetch"
 import { parseRepoFullName, type OctokitLike } from "@/lib/github/pr-observe/types"
 import { octokitPullRequestTransport, openPullRequestOnce } from "@/lib/github/pull-request-create"
+import { mergePullRequestAtHead } from "@/lib/github/pull-request-merge"
 import type { AgentTeamDeliveryNode } from "@/types/agent/agent-team-runtime"
 import type { AgentTeam } from "@/types/agent/agent-team"
 import type { ScmDeliveryAdapter, ScmDeliveryObservation } from "./delivery-graph"
@@ -113,32 +114,13 @@ export function createGithubDeliveryAdapter(
       if (!node.approvedBaseBranch || node.baseBranch !== node.approvedBaseBranch)
         throw new Error("Delivery requires an approved matching target before merge")
       const repo = repository(node.repositoryId)
-      const current = await options.octokit.request(
-        "GET /repos/{owner}/{repo}/pulls/{pull_number}",
-        {
-          owner: repo.owner,
-          repo: repo.name,
-          pull_number: pullNumber(node),
-        }
-      )
-      ensureSuccess(current.status, "verify pull request target")
-      const pull = current.data as { base?: { ref?: string }; head?: { sha?: string } }
-      if (pull.base?.ref !== node.approvedBaseBranch || pull.head?.sha !== node.approvedHeadSha)
-        throw new Error("Delivery target or revision changed; renewed approval required")
-      const response = await options.octokit.request(
-        "PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge",
-        {
-          owner: repo.owner,
-          repo: repo.name,
-          pull_number: pullNumber(node),
-          merge_method: "squash",
-          sha: node.approvedHeadSha,
-        }
-      )
-      ensureSuccess(response.status, "merge pull request")
-      const data = response.data as { merged?: boolean; message?: string }
-      if (data.merged !== true)
-        throw new Error(data.message || "GitHub refused to merge pull request")
+      // Re-read, refuse a moved head or base, and merge at the approved head.
+      await mergePullRequestAtHead(options.octokit, {
+        repoFullName: repo.fullName,
+        number: pullNumber(node),
+        headSha: node.approvedHeadSha,
+        baseBranch: node.approvedBaseBranch,
+      })
     },
   }
 }

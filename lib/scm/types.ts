@@ -78,6 +78,61 @@ export interface ChangesetApproval {
   approvedAt: number
 }
 
+/**
+ * The pull request a changeset head was published as (ADR-0264 §6): the
+ * publish's operation receipt, written once the pull request's head was
+ * confirmed to equal `headSha`. A re-captured head keeps it, so compare
+ * `headSha` with the changeset's before trusting it.
+ */
+export interface ChangesetPullRequest {
+  receiptId: string
+  /** `github`. */
+  forge: string
+  /** The forge deployment, e.g. `github.com`. */
+  host: string
+  /** `owner/name`. */
+  repository: string
+  number: number
+  url: string
+  /** The branch the head was pushed to. */
+  branch: string
+  baseBranch: string
+  headSha: string
+  publishedAt: number
+  merge: ChangesetPullRequestMerge | null
+}
+
+/** The receipt of the pull request merged at its confirmed head. */
+export interface ChangesetPullRequestMerge {
+  receiptId: string
+  headSha: string
+  /** The commit the merge produced on the base branch. */
+  mergeSha: string
+  /** Who decided the merge. */
+  mergedBy: string
+  mergedAt: number
+}
+
+/** A publish to record, after the pull request's head was confirmed. */
+export interface RecordChangesetPullRequest {
+  forge: string
+  host: string
+  repository: string
+  number: number
+  url: string
+  branch: string
+  baseBranch: string
+  headSha: string
+}
+
+/** A merge to record for the changeset's published pull request. */
+export interface RecordChangesetPullRequestMerge {
+  number: number
+  headSha: string
+  mergeSha: string
+  mergedBy: string
+}
+
 export interface AgentChangeset {
   changesetId: string
   runId: string | null
@@ -105,6 +160,8 @@ export interface AgentChangeset {
   checks: ChangesetCheck[]
   requiredChecks: string[]
   approval: ChangesetApproval | null
+  /** The pull request the head was published as; `null` until published. */
+  pullRequest: ChangesetPullRequest | null
   integrationId: string | null
   mergedSha: string | null
   version: number

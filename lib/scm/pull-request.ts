@@ -1,0 +1,474 @@
+/**
+ * Publish an AgentChangeset head as a pull request, and merge it once a
+ * person accepted that head (ADR-0264 §6).
+ *
+ * The changeset is the unit of verification: checks and review are bound to
+ * its head. So the pull request is too. Publishing needs the head to be
+ * eligible there; it pushes exactly that commit, opens the pull request
+ * through the one lookup-before-create door (`openPullRequestOnce`), and
+ * writes the receipt onto the changeset only after the pull request's head
+ * was confirmed to be the changeset's. Merging needs an approved acceptance
+ * decision bound to the same head, re-reads the pull request, and refuses it
+ * when its head or base moved (`mergePullRequestAtHead`).
+ *
+ * Both are planned or recorded through the outbound policy (ADR-0239): the
+ * publish as whoever asked for it, the merge as the person who accepted.
+ *
+ * Every step is safe to repeat. A publish retried after a lost answer finds
+ * its pushed branch, its open pull request and its receipt; a merge retried
+ * finds the merge on GitHub and the receipt on the changeset.
+ */
+
+import type {
+  IntegrationAuthorization,
+  IntegrationReceipt,
+  IntegrationWriteDecision,
+  IntegrationWritePlanInput,
+} from "@/lib/policy/action-review/plan-integration"
+import type { HumanGithubWrite } from "@/lib/policy/action-review/human-github-write"
+import type { PendingOutboundReview } from "@cognia/agent-config-types"
+import { GITHUB_DOT_COM, parseGithubHost, type GithubHost } from "@/lib/github/host"
+import type { OctokitLike } from "@/lib/github/pr-observe/types"
+import {
+  octokitPullRequestTransport,
+  openPullRequestOnce,
+  type OpenedPullRequest,
+} from "@/lib/github/pull-request-create"
+import {
+  mergePullRequestAtHead,
+  PullRequestMergeRefusedError,
+  type PullRequestMergeMethod,
+  type PullRequestMergeRefusal,
+} from "@/lib/github/pull-request-merge"
+import type { ExecutionRunInterrupt } from "@/types/execution/run"
+
+import { createScmHost, scmErrorCode, type ScmHost } from "./host"
+import {
+  TERMINAL_CHANGESET_STATES,
+  type AgentChangeset,
+  type ChangesetPullRequest,
+  type ChangesetPullRequestMerge,
+  type ChangesetState,
+  type EligibilityGap,
+} from "./types"
+
+/** The decision subject kind an acceptance of a changeset names. */
+export const CHANGESET_DECISION_SUBJECT = "changeset"
+
+/** The completion receipt kind a merge discharges an obligation with (ADR-0264 §3). */
+export const PULL_REQUEST_MERGE_RECEIPT_KIND = "pull-request-merge"
+
+/** The branch a changeset's head is published to: one per changeset, reused by every publish. */
+export function changesetBranch(changesetId: string): string {
+  return `cognia/changesets/${changesetId}`
+}
+
+/** `refs/heads/main` → `main`; a short name is kept. */
+export function branchOfRef(ref: string): string {
+  return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref
+}
+
+/** The repository a changeset's source checkout publishes to. */
+export interface ChangesetRepository {
+  remote: string
+  /** `owner/name`. */
+  fullName: string
+  host: GithubHost
+}
+
+export interface ChangesetPullRequestDeps {
+  host: ScmHost
+  /** The GitHub repository the changeset's source checkout pushes to; null when it has none. */
+  resolveRepository(changeset: AgentChangeset): Promise<ChangesetRepository | null>
+  /** A request-ready client for the repository with the Host's credentials; null without any. */
+  octokitFor(fullName: string, host: GithubHost): Promise<OctokitLike | null>
+  /** Push exactly `headSha` to `branch` on `remote`, refusing to overwrite someone else's push. */
+  pushHead(input: {
+    repoPath: string
+    remote: string
+    headSha: string
+    branch: string
+  }): Promise<void>
+  /** The outbound planner (ADR-0239). */
+  planWrite(input: IntegrationWritePlanInput): Promise<IntegrationWriteDecision>
+  /** Record the planner's receipt; never throws. */
+  recordReceipt(receipt: IntegrationReceipt): Promise<void>
+  /** Record a person's own GitHub write; never throws. */
+  recordHumanWrite(write: HumanGithubWrite): Promise<void>
+  /** The delivery decisions on a run, newest first. */
+  listDecisions(runId: string): Promise<ExecutionRunInterrupt[]>
+}
+
+// ── Publish ──────────────────────────────────────────────────────────────────
+
+export interface PublishChangesetInput {
+  changesetId: string
+  /** Who asks for the pull request: the plugin's code, a person's button. */
+  authorization: IntegrationAuthorization
+  /** Default: the changeset's title. */
+  title?: string
+  body?: string
+  draft?: boolean
+}
+
+export type PublishChangesetRefusal =
+  | "not_found"
+  | "terminal"
+  | "not_approved"
+  | "not_eligible"
+  | "stale_head"
+  | "no_repository"
+  | "no_credentials"
+  | "denied"
+  /** GitHub's pull request is at another head; nothing was recorded. Publish again. */
+  | "head_mismatch"
+
+export type PublishChangesetResult =
+  | { outcome: "published"; changeset: AgentChangeset; pullRequest: ChangesetPullRequest }
+  /** The outbound policy holds the write for a person; nothing was pushed. */
+  | { outcome: "held"; review: PendingOutboundReview }
+  | {
+      outcome: "refused"
+      reason: PublishChangesetRefusal
+      state?: ChangesetState
+      gaps?: EligibilityGap[]
+      /** For `head_mismatch`: what GitHub reported. */
+      opened?: OpenedPullRequest
+    }
+
+function currentPullRequest(changeset: AgentChangeset): ChangesetPullRequest | null {
+  const pull = changeset.pullRequest
+  return pull && pull.headSha === changeset.headSha ? pull : null
+}
+
+/**
+ * Publish the changeset's head as a pull request (ADR-0264 §6). Returns the
+ * recorded pull request, `held` when the outbound policy waits for a person,
+ * or why it was refused.
+ */
+export async function publishChangesetPullRequest(
+  input: PublishChangesetInput,
+  overrides: Partial<ChangesetPullRequestDeps> = {}
+): Promise<PublishChangesetResult> {
+  const deps = withDefaults(overrides)
+  const changeset = await deps.host.getChangeset(input.changesetId)
+  if (!changeset) return { outcome: "refused", reason: "not_found" }
+  if (TERMINAL_CHANGESET_STATES.has(changeset.state)) {
+    return { outcome: "refused", reason: "terminal", state: changeset.state }
+  }
+  const recorded = currentPullRequest(changeset)
+  if (recorded && !recorded.merge) {
+    return { outcome: "published", changeset, pullRequest: recorded }
+  }
+  if (changeset.state !== "approved") {
+    return { outcome: "refused", reason: "not_approved", state: changeset.state }
+  }
+  const eligibility = await deps.host.changesetEligibility(changeset.changesetId)
+  if (!eligibility.eligible) {
+    return { outcome: "refused", reason: "not_eligible", gaps: eligibility.gaps }
+  }
+  const repository = await deps.resolveRepository(changeset)
+  if (!repository) return { outcome: "refused", reason: "no_repository" }
+
+  const plan = await deps.planWrite({
+    targets: [await repositoryTargetOf(repository.fullName, repository.host)],
+    operation: "github.openPr",
+    host: repository.host.id,
+    authorization: input.authorization,
+  })
+  if (plan.receipt) await deps.recordReceipt(plan.receipt)
+  if (plan.action === "deny") return { outcome: "refused", reason: "denied" }
+  if (plan.action === "park") return { outcome: "held", review: plan.review }
+
+  const octokit = await deps.octokitFor(repository.fullName, repository.host)
+  if (!octokit) return { outcome: "refused", reason: "no_credentials" }
+
+  const branch = changesetBranch(changeset.changesetId)
+  const baseBranch = branchOfRef(changeset.targetRef)
+  await deps.pushHead({
+    repoPath: changeset.sourceRoot,
+    remote: repository.remote,
+    headSha: changeset.headSha,
+    branch,
+  })
+  const opened = await openPullRequestOnce(
+    octokitPullRequestTransport(octokit, repository.fullName),
+    {
+      repoFullName: repository.fullName,
+      branch,
+      baseBranch,
+      title: input.title?.trim() || changeset.title,
+      body: input.body ?? "",
+      ...(input.draft !== undefined ? { draft: input.draft } : {}),
+    }
+  )
+  // GitHub updates a pull request's head shortly after a push; until it
+  // reports this head, the receipt would vouch for something unconfirmed.
+  if (opened.headSha !== changeset.headSha) {
+    return { outcome: "refused", reason: "head_mismatch", opened }
+  }
+  try {
+    const updated = await deps.host.recordChangesetPullRequest(changeset.changesetId, {
+      forge: "github",
+      host: repository.host.id,
+      repository: repository.fullName,
+      number: opened.number,
+      url: opened.url,
+      branch,
+      baseBranch,
+      headSha: changeset.headSha,
+    })
+    const pullRequest = currentPullRequest(updated)
+    if (!pullRequest) throw new Error("The Host recorded no pull request for the published head")
+    return { outcome: "published", changeset: updated, pullRequest }
+  } catch (error) {
+    // The changeset moved while the pull request was opened: the next publish
+    // pushes the new head to the same branch and pull request.
+    const code = scmErrorCode(error)
+    if (code === "stale_head") return { outcome: "refused", reason: "stale_head" }
+    if (code === "not_eligible") return { outcome: "refused", reason: "not_eligible" }
+    if (code === "changeset_state") return { outcome: "refused", reason: "not_approved" }
+    throw error
+  }
+}
+
+// ── Merge ────────────────────────────────────────────────────────────────────
+
+export interface MergeChangesetInput {
+  changesetId: string
+  /** The delivery root the acceptance decision was asked on. */
+  rootRunId: string
+  /** A specific acceptance decision; default: the newest that matches. */
+  decisionInterruptId?: string
+  mergeMethod?: PullRequestMergeMethod
+}
+
+export type MergeChangesetRefusal =
+  | "not_found"
+  | "not_published"
+  /** The pull request's receipt is for an older head: publish the current one first. */
+  | "stale_publication"
+  /** No approved acceptance decision binds this changeset at this head. */
+  | "not_accepted"
+  | "not_approved"
+  | "not_eligible"
+  | "no_credentials"
+  | PullRequestMergeRefusal
+
+export interface ChangesetCompletionReceipt {
+  kind: typeof PULL_REQUEST_MERGE_RECEIPT_KIND
+  /** `<changesetId>/<merge receiptId>`: the receipt's id in the SCM owner's records. */
+  ref: string
+}
+
+export type MergeChangesetResult =
+  | {
+      outcome: "merged"
+      changeset: AgentChangeset
+      merge: ChangesetPullRequestMerge
+      /** What closes a `merged` completion obligation (ADR-0264 §3). */
+      receipt: ChangesetCompletionReceipt
+    }
+  | { outcome: "refused"; reason: MergeChangesetRefusal; state?: ChangesetState }
+
+function mergedResult(
+  changeset: AgentChangeset,
+  merge: ChangesetPullRequestMerge
+): MergeChangesetResult {
+  return {
+    outcome: "merged",
+    changeset,
+    merge,
+    receipt: {
+      kind: PULL_REQUEST_MERGE_RECEIPT_KIND,
+      ref: `${changeset.changesetId}/${merge.receiptId}`,
+    },
+  }
+}
+
+/** The approved acceptance of this changeset at its head, newest first. */
+function acceptanceOf(
+  decisions: readonly ExecutionRunInterrupt[],
+  changeset: AgentChangeset,
+  interruptId: string | undefined
+): ExecutionRunInterrupt | undefined {
+  return decisions.find((row) => {
+    const decision = row.deliveryDecision
+    return (
+      (!interruptId || row.id === interruptId) &&
+      row.type === "delivery_decision" &&
+      row.status === "approved" &&
+      decision?.kind === "acceptance" &&
+      decision.subject.kind === CHANGESET_DECISION_SUBJECT &&
+      decision.subject.id === changeset.changesetId &&
+      decision.subjectRevision === changeset.headSha &&
+      decision.outcome?.outcome === "approve"
+    )
+  })
+}
+
+function deciderOf(row: ExecutionRunInterrupt): string {
+  const by = row.deliveryDecision?.outcome?.by
+  return by?.principalId ?? by?.remoteUserId ?? by?.platformIdentityId ?? "local-user"
+}
+
+/**
+ * Merge the changeset's pull request at the head a person accepted
+ * (ADR-0264 §6), and record the merge on the changeset.
+ */
+export async function mergeChangesetPullRequest(
+  input: MergeChangesetInput,
+  overrides: Partial<ChangesetPullRequestDeps> = {}
+): Promise<MergeChangesetResult> {
+  const deps = withDefaults(overrides)
+  const changeset = await deps.host.getChangeset(input.changesetId)
+  if (!changeset) return { outcome: "refused", reason: "not_found" }
+  const pull = changeset.pullRequest
+  if (!pull) return { outcome: "refused", reason: "not_published", state: changeset.state }
+  if (pull.merge) return mergedResult(changeset, pull.merge)
+  if (pull.headSha !== changeset.headSha) {
+    return { outcome: "refused", reason: "stale_publication", state: changeset.state }
+  }
+  const acceptance = acceptanceOf(
+    await deps.listDecisions(input.rootRunId),
+    changeset,
+    input.decisionInterruptId
+  )
+  if (!acceptance) return { outcome: "refused", reason: "not_accepted", state: changeset.state }
+  // What the Host checks when the merge is recorded, checked before GitHub
+  // merges: afterwards a refusal could no longer undo the merge.
+  if (changeset.state !== "approved") {
+    return { outcome: "refused", reason: "not_approved", state: changeset.state }
+  }
+  const eligibility = await deps.host.changesetEligibility(changeset.changesetId)
+  if (!eligibility.eligible)
+    return { outcome: "refused", reason: "not_eligible", state: changeset.state }
+
+  const host = parseGithubHost(pull.host) ?? GITHUB_DOT_COM
+  const octokit = await deps.octokitFor(pull.repository, host)
+  if (!octokit) return { outcome: "refused", reason: "no_credentials" }
+
+  // The person's acceptance of this head is the merge's authorization.
+  await deps.recordHumanWrite({
+    targets: [await repositoryTargetOf(pull.repository, host)],
+    operation: "github.mergePr",
+    surface: "delivery-acceptance",
+  })
+  let mergeSha: string
+  try {
+    mergeSha = (
+      await mergePullRequestAtHead(octokit, {
+        repoFullName: pull.repository,
+        number: pull.number,
+        headSha: pull.headSha,
+        baseBranch: pull.baseBranch,
+        ...(input.mergeMethod ? { mergeMethod: input.mergeMethod } : {}),
+      })
+    ).mergeSha
+  } catch (error) {
+    if (error instanceof PullRequestMergeRefusedError) {
+      return { outcome: "refused", reason: error.reason, state: changeset.state }
+    }
+    throw error
+  }
+  let updated: AgentChangeset
+  try {
+    updated = await deps.host.recordChangesetPullRequestMerge(changeset.changesetId, {
+      number: pull.number,
+      headSha: pull.headSha,
+      mergeSha,
+      mergedBy: deciderOf(acceptance),
+    })
+  } catch (error) {
+    // GitHub merged it, so nothing here may report "not merged". A retry
+    // finds the merge on GitHub and records it; a changeset that moved on
+    // meanwhile needs a person, and the message says what landed.
+    throw new Error(
+      `GitHub merged pull request #${pull.number} at ${pull.headSha} as ${mergeSha}, ` +
+        `but the changeset did not record it: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error }
+    )
+  }
+  const merge = updated.pullRequest?.merge
+  if (!merge) throw new Error("The Host recorded no merge for the pull request")
+  return mergedResult(updated, merge)
+}
+
+// ── Defaults ─────────────────────────────────────────────────────────────────
+
+async function repositoryTargetOf(fullName: string, host: GithubHost) {
+  const { repositoryOnHost, unknownGithubTarget } =
+    await import("@/lib/policy/action-review/outbound-targets")
+  // A name that does not parse is never granted, so it reaches a person.
+  return repositoryOnHost(fullName, host.id) ?? unknownGithubTarget()
+}
+
+let defaultHost: ScmHost | undefined
+
+function withDefaults(overrides: Partial<ChangesetPullRequestDeps>): ChangesetPullRequestDeps {
+  return {
+    host: overrides.host ?? (defaultHost ??= createScmHost()),
+    resolveRepository:
+      overrides.resolveRepository ??
+      (async (changeset) => {
+        const { createResolveTeamRepo } = await import("@/lib/squads/pr-feedback/resolvers")
+        const resolved = await createResolveTeamRepo()(changeset.sourceRoot)
+        return resolved
+          ? {
+              remote: resolved.remote ?? "origin",
+              fullName: resolved.fullName,
+              host: resolved.host,
+            }
+          : null
+      }),
+    octokitFor:
+      overrides.octokitFor ??
+      (async (fullName, host) => {
+        const { createResolveOctokit } = await import("@/lib/squads/pr-feedback/resolvers")
+        return createResolveOctokit()(fullName, host)
+      }),
+    pushHead:
+      overrides.pushHead ??
+      (async ({ repoPath, remote, headSha, branch }) => {
+        const { gitPush, hasGitBridge } = await import("@/lib/git/commands")
+        if (!hasGitBridge()) throw new Error("Publishing a changeset needs a Host with git")
+        // Exactly the verified commit, never a local branch that may have
+        // moved; the lease refuses to overwrite a push someone else made.
+        await gitPush(repoPath, {
+          remote,
+          branch: `${headSha}:refs/heads/${branch}`,
+          forceWithLease: true,
+        })
+      }),
+    planWrite:
+      overrides.planWrite ??
+      (async (plan) => {
+        const { planIntegrationWrite } = await import("@/lib/policy/action-review/plan-integration")
+        return planIntegrationWrite(plan)
+      }),
+    recordReceipt:
+      overrides.recordReceipt ??
+      (async (receipt) => {
+        try {
+          const { projectActionReviewSettled } =
+            await import("@/lib/policy/action-review/projection")
+          await projectActionReviewSettled(receipt.request, receipt.decision)
+        } catch (error) {
+          console.warn("[scm] recording the publish receipt failed", error)
+        }
+      }),
+    recordHumanWrite:
+      overrides.recordHumanWrite ??
+      (async (write) => {
+        const { recordHumanGithubWrite } =
+          await import("@/lib/policy/action-review/human-github-write")
+        await recordHumanGithubWrite(write)
+      }),
+    listDecisions:
+      overrides.listDecisions ??
+      (async (runId) => {
+        const { listDeliveryDecisions } = await import("@/lib/execution/delivery-decision")
+        return listDeliveryDecisions(runId)
+      }),
+  }
+}

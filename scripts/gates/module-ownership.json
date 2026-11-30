@@ -491,7 +491,8 @@
         "lib/github/pr-observe/fetch.ts",
         "lib/github/pr-observe/predicates.ts",
         "lib/github/pr-observe/types.ts",
-        "lib/github/pull-request-create.ts"
+        "lib/github/pull-request-create.ts",
+        "lib/github/pull-request-merge.ts"
       ]
     },
     "glance": {
@@ -846,6 +847,7 @@
       "api": [
         "lib/scm/host.ts",
         "lib/scm/integration/orchestrator.ts",
+        "lib/scm/pull-request.ts",
         "lib/scm/review/review-changeset.ts",
         "lib/scm/runtime.ts",
         "lib/scm/types.ts"

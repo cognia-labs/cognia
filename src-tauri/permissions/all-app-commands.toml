@@ -1173,6 +1173,8 @@ commands.allow = [
   "task_workspace_changeset_list",
   "task_workspace_changeset_mark_ready",
   "task_workspace_changeset_record_check",
+  "task_workspace_changeset_record_pull_request",
+  "task_workspace_changeset_record_pull_request_merge",
   "task_workspace_changeset_record_review",
   "task_workspace_environment_adopt",
   "task_workspace_environment_create_branch",

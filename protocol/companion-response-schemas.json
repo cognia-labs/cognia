@@ -926,6 +926,16 @@
         "ownerRef": {
           "type": ["string", "null"]
         },
+        "pullRequest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChangesetPullRequest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "repoCommonDir": {
           "type": "string"
         },
@@ -995,6 +1005,7 @@
         "integrationId",
         "mergedSha",
         "ownerRef",
+        "pullRequest",
         "repoCommonDir",
         "requiredChecks",
         "review",
@@ -1144,6 +1155,91 @@
     "ChangesetFindingSeverity": {
       "enum": ["info", "warning", "critical"],
       "type": "string"
+    },
+    "ChangesetPullRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "baseBranch": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "forge": {
+          "type": "string"
+        },
+        "headSha": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "merge": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChangesetPullRequestMerge"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "number": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "publishedAt": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "receiptId": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "baseBranch",
+        "branch",
+        "forge",
+        "headSha",
+        "host",
+        "merge",
+        "number",
+        "publishedAt",
+        "receiptId",
+        "repository",
+        "url"
+      ],
+      "type": "object"
+    },
+    "ChangesetPullRequestMerge": {
+      "additionalProperties": false,
+      "properties": {
+        "headSha": {
+          "type": "string"
+        },
+        "mergeSha": {
+          "type": "string"
+        },
+        "mergedAt": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "mergedBy": {
+          "type": "string"
+        },
+        "receiptId": {
+          "type": "string"
+        }
+      },
+      "required": ["headSha", "mergeSha", "mergedAt", "mergedBy", "receiptId"],
+      "type": "object"
     },
     "ChangesetReview": {
       "additionalProperties": false,
@@ -17366,6 +17462,12 @@
       "$ref": "#/$defs/AgentChangeset"
     },
     "task_workspace_changeset_record_check": {
+      "$ref": "#/$defs/AgentChangeset"
+    },
+    "task_workspace_changeset_record_pull_request": {
+      "$ref": "#/$defs/AgentChangeset"
+    },
+    "task_workspace_changeset_record_pull_request_merge": {
       "$ref": "#/$defs/AgentChangeset"
     },
     "task_workspace_changeset_record_review": {

@@ -1,0 +1,147 @@
+/**
+ * Merge a pull request only at the head and base a person approved.
+ *
+ * An approval is about one revision against one target. Between the approval
+ * and the merge, anyone can push to the branch or retarget the pull request;
+ * merging then would land something nobody approved. So the pull request is
+ * read again first, and the merge is refused when its head or base moved.
+ * The merge itself names the approved head (`sha`), so GitHub refuses a push
+ * that lands between the read and the merge.
+ *
+ * `PUT …/merge` is not idempotent either: a merge whose response was lost
+ * looks like a failure, and repeating it fails because the pull request is
+ * already merged. The pull request is read again after a failed merge, and a
+ * merge found then, at the approved head, is returned as done.
+ *
+ * One implementation for every caller that merges an approved pull request:
+ * the Agent Team stacked delivery and the changeset merge (ADR-0264 §6).
+ */
+
+import { parseRepoFullName, type OctokitLike } from "@/lib/github/pr-observe/types"
+
+export type PullRequestMergeMethod = "squash" | "merge" | "rebase"
+
+export interface MergePullRequestInput {
+  /** `owner/name`. */
+  repoFullName: string
+  number: number
+  /** The head that was approved; any other is refused. */
+  headSha: string
+  /** The base branch the approval was for; any other is refused. */
+  baseBranch: string
+  /** Default `squash`. */
+  mergeMethod?: PullRequestMergeMethod
+}
+
+export interface MergedPullRequest {
+  /** The commit the merge produced on the base branch. */
+  mergeSha: string
+  /** True when the pull request was already merged at the approved head. */
+  alreadyMerged: boolean
+}
+
+export type PullRequestMergeRefusal = "head_moved" | "base_moved" | "closed"
+
+/** The pull request is no longer what was approved; a renewed approval is needed. */
+export class PullRequestMergeRefusedError extends Error {
+  constructor(
+    readonly reason: PullRequestMergeRefusal,
+    message: string
+  ) {
+    super(message)
+    this.name = "PullRequestMergeRefusedError"
+  }
+}
+
+interface PullState {
+  state?: string
+  merged?: boolean
+  merge_commit_sha?: string | null
+  head?: { sha?: string }
+  base?: { ref?: string }
+}
+
+function ensureSuccess(status: number, operation: string): void {
+  if (status < 200 || status >= 300) throw new Error(`GitHub ${operation} failed with ${status}`)
+}
+
+async function readPull(octokit: OctokitLike, input: MergePullRequestInput): Promise<PullState> {
+  const repo = parseRepoFullName(input.repoFullName)
+  const response = await octokit.request("GET /repos/{owner}/{repo}/pulls/{pull_number}", {
+    owner: repo.owner,
+    repo: repo.name,
+    pull_number: input.number,
+  })
+  ensureSuccess(response.status, "verify pull request target")
+  return (response.data ?? {}) as PullState
+}
+
+/** A merge already done at the approved head, else undefined. */
+function mergedAtApprovedHead(
+  pull: PullState,
+  input: MergePullRequestInput
+): MergedPullRequest | undefined {
+  if (pull.merged !== true || pull.head?.sha !== input.headSha) return undefined
+  if (!pull.merge_commit_sha) return undefined
+  return { mergeSha: pull.merge_commit_sha, alreadyMerged: true }
+}
+
+function refuseMoved(pull: PullState, input: MergePullRequestInput): void {
+  if (pull.base?.ref !== input.baseBranch) {
+    throw new PullRequestMergeRefusedError(
+      "base_moved",
+      "Delivery target or revision changed; renewed approval required"
+    )
+  }
+  if (pull.head?.sha !== input.headSha) {
+    throw new PullRequestMergeRefusedError(
+      "head_moved",
+      "Delivery target or revision changed; renewed approval required"
+    )
+  }
+}
+
+/**
+ * Re-read the pull request, refuse it when its head or base moved or it was
+ * closed unmerged, and merge it at the approved head.
+ */
+export async function mergePullRequestAtHead(
+  octokit: OctokitLike,
+  input: MergePullRequestInput
+): Promise<MergedPullRequest> {
+  if (!input.headSha.trim() || !input.baseBranch.trim()) {
+    throw new Error("A merge needs the approved head and base")
+  }
+  const repo = parseRepoFullName(input.repoFullName)
+  const current = await readPull(octokit, input)
+  refuseMoved(current, input)
+  const done = mergedAtApprovedHead(current, input)
+  if (done) return done
+  if (current.state === "closed") {
+    throw new PullRequestMergeRefusedError("closed", "The pull request was closed without merging")
+  }
+  try {
+    const response = await octokit.request("PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge", {
+      owner: repo.owner,
+      repo: repo.name,
+      pull_number: input.number,
+      merge_method: input.mergeMethod ?? "squash",
+      sha: input.headSha,
+    })
+    ensureSuccess(response.status, "merge pull request")
+    const data = (response.data ?? {}) as { merged?: boolean; message?: string; sha?: string }
+    if (data.merged !== true)
+      throw new Error(data.message || "GitHub refused to merge pull request")
+    if (data.sha) return { mergeSha: data.sha, alreadyMerged: false }
+    // GitHub names the merge commit in the answer; read it back if it did not.
+    const after = await readPull(octokit, input)
+    const recorded = mergedAtApprovedHead(after, input)
+    if (!recorded) throw new Error("GitHub merged the pull request without naming the merge commit")
+    return { mergeSha: recorded.mergeSha, alreadyMerged: false }
+  } catch (error) {
+    const after = await readPull(octokit, input).catch(() => undefined)
+    const recovered = after ? mergedAtApprovedHead(after, input) : undefined
+    if (recovered) return recovered
+    throw error
+  }
+}

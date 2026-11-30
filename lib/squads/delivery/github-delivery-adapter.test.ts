@@ -136,7 +136,7 @@ describe("GitHub stacked delivery adapter", () => {
           data: { number: 42, html_url: node.pullRequestUrl, head: { sha: "abc" } },
         }
       }
-      return { status: 200, headers: {}, data: { merged: true } }
+      return { status: 200, headers: {}, data: { merged: true, sha: "merge-abc" } }
     })
     const adapter = createGithubDeliveryAdapter({
       octokit: { request },

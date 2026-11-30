@@ -3614,6 +3614,12 @@
     "task_workspace_changeset_record_check": {
       "to": "task.workspace.changeset.record_check"
     },
+    "task_workspace_changeset_record_pull_request": {
+      "to": "task.workspace.changeset.record_pull_request"
+    },
+    "task_workspace_changeset_record_pull_request_merge": {
+      "to": "task.workspace.changeset.record_pull_request_merge"
+    },
     "task_workspace_changeset_record_review": {
       "to": "task.workspace.changeset.record_review"
     },

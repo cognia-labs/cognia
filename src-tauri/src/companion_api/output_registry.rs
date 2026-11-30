@@ -793,6 +793,8 @@ mod tests {
         ("task_workspace_changeset_record_review", OutputShape::Derived(DerivedOutput { rust_type: "cognia_task_workspace::AgentChangeset", schema: schema_of::<cognia_task_workspace::AgentChangeset> })),
         ("task_workspace_changeset_record_check", OutputShape::Derived(DerivedOutput { rust_type: "cognia_task_workspace::AgentChangeset", schema: schema_of::<cognia_task_workspace::AgentChangeset> })),
         ("task_workspace_changeset_approve", OutputShape::Derived(DerivedOutput { rust_type: "cognia_task_workspace::AgentChangeset", schema: schema_of::<cognia_task_workspace::AgentChangeset> })),
+        ("task_workspace_changeset_record_pull_request", OutputShape::Derived(DerivedOutput { rust_type: "cognia_task_workspace::AgentChangeset", schema: schema_of::<cognia_task_workspace::AgentChangeset> })),
+        ("task_workspace_changeset_record_pull_request_merge", OutputShape::Derived(DerivedOutput { rust_type: "cognia_task_workspace::AgentChangeset", schema: schema_of::<cognia_task_workspace::AgentChangeset> })),
         ("task_workspace_changeset_abandon", OutputShape::Derived(DerivedOutput { rust_type: "cognia_task_workspace::AgentChangeset", schema: schema_of::<cognia_task_workspace::AgentChangeset> })),
         ("task_workspace_integration_prepare", OutputShape::Derived(DerivedOutput { rust_type: "cognia_task_workspace::IntegrationRun", schema: schema_of::<cognia_task_workspace::IntegrationRun> })),
         ("task_workspace_integration_record_check", OutputShape::Derived(DerivedOutput { rust_type: "cognia_task_workspace::IntegrationRun", schema: schema_of::<cognia_task_workspace::IntegrationRun> })),
@@ -1426,7 +1428,7 @@ mod tests {
                     || arm.starts_with("task_workspace_integration_")
             })
             .collect();
-        assert_eq!(commands.len(), 19);
+        assert_eq!(commands.len(), 21);
         for (arm, output) in commands {
             let OutputShape::Derived(derived) = output else {
                 panic!("{arm} must derive its response contract from the Rust type");

@@ -1,0 +1,578 @@
+import type { ExecutionRunInterrupt } from "@/types/execution/run"
+import type { IntegrationWriteDecision } from "@/lib/policy/action-review/plan-integration"
+import { GITHUB_DOT_COM } from "@/lib/github/host"
+import type { OctokitLike } from "@/lib/github/pr-observe/types"
+
+import type { ScmHost } from "./host"
+import {
+  branchOfRef,
+  changesetBranch,
+  mergeChangesetPullRequest,
+  publishChangesetPullRequest,
+  type ChangesetPullRequestDeps,
+} from "./pull-request"
+import type {
+  AgentChangeset,
+  EligibilityGap,
+  RecordChangesetPullRequest,
+  RecordChangesetPullRequestMerge,
+} from "./types"
+
+const LIST = "GET /repos/{owner}/{repo}/pulls"
+const CREATE = "POST /repos/{owner}/{repo}/pulls"
+const READ = "GET /repos/{owner}/{repo}/pulls/{pull_number}"
+const MERGE = "PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge"
+
+function changeset(over: Partial<AgentChangeset> = {}): AgentChangeset {
+  return {
+    changesetId: "cs1",
+    runId: null,
+    taskId: null,
+    sessionId: null,
+    agentId: null,
+    agentKind: null,
+    ownerRef: null,
+    workspaceId: "ws1",
+    executionRoot: "/exec",
+    repoCommonDir: "/repo/.git",
+    sourceRoot: "/repo",
+    targetRef: "refs/heads/main",
+    baseSha: "base",
+    headSha: "head-1",
+    changeRef: "refs/cognia/changesets/cs1",
+    title: "Fix the parser",
+    files: [],
+    dependsOn: [],
+    state: "approved",
+    review: null,
+    checks: [],
+    requiredChecks: ["unit"],
+    approval: null,
+    pullRequest: null,
+    integrationId: null,
+    mergedSha: null,
+    version: 3,
+    createdAt: 1,
+    updatedAt: 1,
+    ...over,
+  }
+}
+
+/** A Host that keeps one changeset and enforces what the Rust record does. */
+function fakeHost(initial: AgentChangeset, gaps: EligibilityGap[] = []) {
+  const state = { current: initial, gaps }
+  const host = {
+    getChangeset: jest.fn(async (id: string) =>
+      id === state.current.changesetId ? state.current : null
+    ),
+    changesetEligibility: jest.fn(async () => ({
+      eligible: state.gaps.length === 0,
+      gaps: state.gaps,
+    })),
+    recordChangesetPullRequest: jest.fn(async (_id: string, input: RecordChangesetPullRequest) => {
+      if (input.headSha !== state.current.headSha) throw { code: "stale_head", message: "stale" }
+      state.current = {
+        ...state.current,
+        version: state.current.version + 1,
+        pullRequest: {
+          receiptId: `pull-request:${input.number}:${input.headSha}`,
+          ...input,
+          publishedAt: 10,
+          merge: null,
+        },
+      }
+      return state.current
+    }),
+    recordChangesetPullRequestMerge: jest.fn(
+      async (_id: string, input: RecordChangesetPullRequestMerge) => {
+        const pull = state.current.pullRequest
+        if (!pull || pull.headSha !== input.headSha) throw { code: "stale_head", message: "stale" }
+        state.current = {
+          ...state.current,
+          state: "merged",
+          mergedSha: input.mergeSha,
+          pullRequest: {
+            ...pull,
+            merge: {
+              receiptId: `pull-request-merge:${input.number}:${input.mergeSha}`,
+              headSha: input.headSha,
+              mergeSha: input.mergeSha,
+              mergedBy: input.mergedBy,
+              mergedAt: 20,
+            },
+          },
+        }
+        return state.current
+      }
+    ),
+  }
+  return { host: host as unknown as ScmHost & typeof host, state }
+}
+
+type Answer = { status: number; data: unknown } | Error
+
+/** An Octokit whose answers are keyed by route, consumed in order. */
+function octokit(routes: Record<string, Answer[]>) {
+  const request = jest.fn<
+    ReturnType<OctokitLike["request"]>,
+    [route: string, params?: Record<string, unknown>]
+  >(async (route) => {
+    const next = routes[route]?.shift()
+    if (!next) throw new Error(`unexpected ${route}`)
+    if (next instanceof Error) throw next
+    return { headers: {}, ...next }
+  })
+  return { request }
+}
+
+function pullRow(head: string, number = 7) {
+  return {
+    number,
+    html_url: `https://github.com/acme/repo/pull/${number}`,
+    head: { sha: head, ref: changesetBranch("cs1"), repo: { full_name: "acme/repo" } },
+    base: { ref: "main" },
+  }
+}
+
+const proceed: IntegrationWriteDecision = {
+  action: "proceed",
+  outbound: { ownerRef: "plugin:acme.delivery" },
+}
+
+function deps(
+  host: ScmHost,
+  client: ReturnType<typeof octokit> | null,
+  over: Partial<ChangesetPullRequestDeps> = {}
+) {
+  return {
+    host,
+    resolveRepository: jest.fn(async () => ({
+      remote: "origin",
+      fullName: "acme/repo",
+      host: GITHUB_DOT_COM,
+    })),
+    octokitFor: jest.fn(async () => client),
+    pushHead: jest.fn(async () => undefined),
+    planWrite: jest.fn(async () => proceed),
+    recordReceipt: jest.fn(async () => undefined),
+    recordHumanWrite: jest.fn(async () => undefined),
+    listDecisions: jest.fn(async () => [] as ExecutionRunInterrupt[]),
+    ...over,
+  }
+}
+
+const PLUGIN = { kind: "plugin", pluginId: "acme.delivery" } as const
+
+describe("changeset branch names", () => {
+  it("publishes every head of a changeset to its own branch, into the target's branch", () => {
+    expect(changesetBranch("cs1")).toBe("cognia/changesets/cs1")
+    expect(branchOfRef("refs/heads/release/2")).toBe("release/2")
+    expect(branchOfRef("main")).toBe("main")
+  })
+})
+
+describe("publishChangesetPullRequest (ADR-0264 §6)", () => {
+  it("pushes the verified head, opens the pull request once, and records it", async () => {
+    const { host, state } = fakeHost(changeset())
+    const client = octokit({
+      [LIST]: [{ status: 200, data: [] }],
+      [CREATE]: [{ status: 201, data: pullRow("head-1") }],
+    })
+    const d = deps(host, client)
+    const result = await publishChangesetPullRequest(
+      { changesetId: "cs1", authorization: PLUGIN, body: "Closes MERC-1" },
+      d
+    )
+    expect(result).toMatchObject({
+      outcome: "published",
+      pullRequest: {
+        number: 7,
+        headSha: "head-1",
+        branch: "cognia/changesets/cs1",
+        baseBranch: "main",
+        repository: "acme/repo",
+        host: "github.com",
+        forge: "github",
+      },
+    })
+    expect(d.planWrite).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: "github.openPr",
+        authorization: PLUGIN,
+        targets: [expect.objectContaining({ kind: "repository" })],
+      })
+    )
+    expect(d.pushHead).toHaveBeenCalledWith({
+      repoPath: "/repo",
+      remote: "origin",
+      headSha: "head-1",
+      branch: "cognia/changesets/cs1",
+    })
+    expect(client.request).toHaveBeenCalledWith(
+      CREATE,
+      expect.objectContaining({
+        head: "cognia/changesets/cs1",
+        base: "main",
+        title: "Fix the parser",
+        body: "Closes MERC-1",
+      })
+    )
+    expect(state.current.pullRequest?.number).toBe(7)
+  })
+
+  it("returns the recorded pull request without pushing or asking again", async () => {
+    const { host } = fakeHost(changeset())
+    const client = octokit({
+      [LIST]: [{ status: 200, data: [] }],
+      [CREATE]: [{ status: 201, data: pullRow("head-1") }],
+    })
+    const d = deps(host, client)
+    await publishChangesetPullRequest({ changesetId: "cs1", authorization: PLUGIN }, d)
+    const again = await publishChangesetPullRequest(
+      { changesetId: "cs1", authorization: PLUGIN },
+      d
+    )
+    expect(again).toMatchObject({ outcome: "published", pullRequest: { number: 7 } })
+    expect(d.pushHead).toHaveBeenCalledTimes(1)
+    expect(d.planWrite).toHaveBeenCalledTimes(1)
+    expect(host.recordChangesetPullRequest).toHaveBeenCalledTimes(1)
+  })
+
+  it("resolves a create whose answer was lost by finding the pull request", async () => {
+    const { host } = fakeHost(changeset())
+    const client = octokit({
+      [LIST]: [
+        { status: 200, data: [] },
+        { status: 200, data: [pullRow("head-1")] },
+      ],
+      [CREATE]: [new Error("socket hang up")],
+    })
+    const result = await publishChangesetPullRequest(
+      { changesetId: "cs1", authorization: PLUGIN },
+      deps(host, client)
+    )
+    expect(result).toMatchObject({ outcome: "published", pullRequest: { number: 7 } })
+    expect(host.recordChangesetPullRequest).toHaveBeenCalledTimes(1)
+  })
+
+  it("records nothing while GitHub reports another head", async () => {
+    const { host } = fakeHost(changeset())
+    const client = octokit({ [LIST]: [{ status: 200, data: [pullRow("older-head")] }] })
+    const result = await publishChangesetPullRequest(
+      { changesetId: "cs1", authorization: PLUGIN },
+      deps(host, client)
+    )
+    expect(result).toMatchObject({
+      outcome: "refused",
+      reason: "head_mismatch",
+      opened: { number: 7, headSha: "older-head" },
+    })
+    expect(host.recordChangesetPullRequest).not.toHaveBeenCalled()
+  })
+
+  it("publishes a re-captured head to the same branch and pull request", async () => {
+    const { host, state } = fakeHost(
+      changeset({
+        headSha: "head-2",
+        pullRequest: {
+          receiptId: "pull-request:7:head-1",
+          forge: "github",
+          host: "github.com",
+          repository: "acme/repo",
+          number: 7,
+          url: "https://github.com/acme/repo/pull/7",
+          branch: "cognia/changesets/cs1",
+          baseBranch: "main",
+          headSha: "head-1",
+          publishedAt: 5,
+          merge: null,
+        },
+      })
+    )
+    const client = octokit({ [LIST]: [{ status: 200, data: [pullRow("head-2")] }] })
+    const d = deps(host, client)
+    const result = await publishChangesetPullRequest(
+      { changesetId: "cs1", authorization: PLUGIN },
+      d
+    )
+    expect(result).toMatchObject({ outcome: "published", pullRequest: { headSha: "head-2" } })
+    expect(d.pushHead).toHaveBeenCalledWith(expect.objectContaining({ headSha: "head-2" }))
+    expect(state.current.pullRequest?.receiptId).toBe("pull-request:7:head-2")
+  })
+
+  it.each([
+    ["a missing changeset", "cs-other", changeset(), [], "not_found"],
+    ["a merged changeset", "cs1", changeset({ state: "merged" }), [], "terminal"],
+    ["a draft", "cs1", changeset({ state: "draft" }), [], "not_approved"],
+    [
+      "a head with a failed check",
+      "cs1",
+      changeset(),
+      [{ kind: "checkNotPassed", profile: "unit", outcome: "failed" }],
+      "not_eligible",
+    ],
+  ] as const)("refuses %s before any write", async (_label, id, record, gaps, reason) => {
+    const { host } = fakeHost(record, [...gaps])
+    const d = deps(host, octokit({}))
+    const result = await publishChangesetPullRequest({ changesetId: id, authorization: PLUGIN }, d)
+    expect(result).toMatchObject({ outcome: "refused", reason })
+    expect(d.planWrite).not.toHaveBeenCalled()
+    expect(d.pushHead).not.toHaveBeenCalled()
+  })
+
+  it("refuses a checkout with no GitHub repository, and a repository without credentials", async () => {
+    const { host } = fakeHost(changeset())
+    expect(
+      await publishChangesetPullRequest(
+        { changesetId: "cs1", authorization: PLUGIN },
+        deps(host, octokit({}), { resolveRepository: async () => null })
+      )
+    ).toMatchObject({ outcome: "refused", reason: "no_repository" })
+    const d = deps(host, null)
+    expect(
+      await publishChangesetPullRequest({ changesetId: "cs1", authorization: PLUGIN }, d)
+    ).toMatchObject({ outcome: "refused", reason: "no_credentials" })
+    expect(d.pushHead).not.toHaveBeenCalled()
+  })
+
+  it("waits for a person when the outbound policy holds the write, and records why", async () => {
+    const { host } = fakeHost(changeset())
+    const review = { enforced: true, targets: [] }
+    const receipt = { request: { requestId: "r1" }, decision: {} }
+    const d = deps(host, octokit({}), {
+      planWrite: jest.fn(
+        async () =>
+          ({
+            action: "park",
+            outbound: { ownerRef: "plugin:acme.delivery" },
+            review,
+            receipt,
+          }) as unknown as IntegrationWriteDecision
+      ),
+    })
+    const result = await publishChangesetPullRequest(
+      { changesetId: "cs1", authorization: PLUGIN },
+      d
+    )
+    expect(result).toEqual({ outcome: "held", review })
+    expect(d.recordReceipt).toHaveBeenCalledWith(receipt)
+    expect(d.pushHead).not.toHaveBeenCalled()
+  })
+
+  it("refuses a write the policy denies", async () => {
+    const { host } = fakeHost(changeset())
+    const d = deps(host, octokit({}), {
+      planWrite: jest.fn(
+        async () =>
+          ({
+            action: "deny",
+            outbound: { ownerRef: "plugin:acme.delivery" },
+            receipt: { request: {}, decision: {} },
+          }) as unknown as IntegrationWriteDecision
+      ),
+    })
+    expect(
+      await publishChangesetPullRequest({ changesetId: "cs1", authorization: PLUGIN }, d)
+    ).toEqual({ outcome: "refused", reason: "denied" })
+    expect(d.pushHead).not.toHaveBeenCalled()
+  })
+
+  it("reports a changeset that moved while the pull request was opened", async () => {
+    const { host, state } = fakeHost(changeset())
+    const client = octokit({ [LIST]: [{ status: 200, data: [pullRow("head-1")] }] })
+    host.recordChangesetPullRequest.mockImplementationOnce(async () => {
+      state.current = { ...state.current, headSha: "head-2" }
+      throw { code: "stale_head", message: "stale changeset head" }
+    })
+    expect(
+      await publishChangesetPullRequest(
+        { changesetId: "cs1", authorization: PLUGIN },
+        deps(host, client)
+      )
+    ).toEqual({ outcome: "refused", reason: "stale_head" })
+  })
+})
+
+describe("mergeChangesetPullRequest (ADR-0264 §6)", () => {
+  const published = (over: Partial<AgentChangeset> = {}) =>
+    changeset({
+      pullRequest: {
+        receiptId: "pull-request:7:head-1",
+        forge: "github",
+        host: "github.com",
+        repository: "acme/repo",
+        number: 7,
+        url: "https://github.com/acme/repo/pull/7",
+        branch: "cognia/changesets/cs1",
+        baseBranch: "main",
+        headSha: "head-1",
+        publishedAt: 5,
+        merge: null,
+      },
+      ...over,
+    })
+
+  function acceptance(over: Partial<NonNullable<ExecutionRunInterrupt["deliveryDecision"]>> = {}) {
+    return {
+      id: "decision-1",
+      runId: "root-1",
+      type: "delivery_decision",
+      status: "approved",
+      createdAt: 1,
+      deliveryDecision: {
+        kind: "acceptance",
+        subject: { kind: "changeset", id: "cs1" },
+        subjectRevision: "head-1",
+        outcome: { outcome: "approve", at: 2, by: { remoteUserId: "dana" } },
+        ...over,
+      },
+    } as unknown as ExecutionRunInterrupt
+  }
+
+  const openPull = (over: Record<string, unknown> = {}) => ({
+    status: 200,
+    data: { state: "open", merged: false, head: { sha: "head-1" }, base: { ref: "main" }, ...over },
+  })
+
+  it("merges at the accepted head as the person who accepted, and records it", async () => {
+    const { host, state } = fakeHost(published())
+    const client = octokit({
+      [READ]: [openPull()],
+      [MERGE]: [{ status: 200, data: { merged: true, sha: "merge-1" } }],
+    })
+    const d = deps(host, client, { listDecisions: jest.fn(async () => [acceptance()]) })
+    const result = await mergeChangesetPullRequest({ changesetId: "cs1", rootRunId: "root-1" }, d)
+    expect(result).toMatchObject({
+      outcome: "merged",
+      merge: { mergeSha: "merge-1", mergedBy: "dana", headSha: "head-1" },
+      receipt: { kind: "pull-request-merge", ref: "cs1/pull-request-merge:7:merge-1" },
+    })
+    expect(d.listDecisions).toHaveBeenCalledWith("root-1")
+    expect(d.recordHumanWrite).toHaveBeenCalledWith(
+      expect.objectContaining({ operation: "github.mergePr", surface: "delivery-acceptance" })
+    )
+    expect(client.request).toHaveBeenCalledWith(
+      MERGE,
+      expect.objectContaining({ pull_number: 7, sha: "head-1", merge_method: "squash" })
+    )
+    expect(state.current.state).toBe("merged")
+  })
+
+  it.each([
+    ["another head", { subjectRevision: "head-0" }],
+    ["another changeset", { subject: { kind: "changeset", id: "cs2" } }],
+    ["a plan decision", { kind: "plan" }],
+    ["a revise", { outcome: { outcome: "revise", at: 2, text: "redo" } }],
+  ] as const)("refuses an acceptance of %s", async (_label, over) => {
+    const { host } = fakeHost(published())
+    const client = octokit({})
+    const result = await mergeChangesetPullRequest(
+      { changesetId: "cs1", rootRunId: "root-1" },
+      deps(host, client, {
+        listDecisions: jest.fn(async () => [acceptance(over as never)]),
+      })
+    )
+    expect(result).toMatchObject({ outcome: "refused", reason: "not_accepted" })
+    expect(client.request).not.toHaveBeenCalled()
+  })
+
+  it("uses the named decision only", async () => {
+    const { host } = fakeHost(published())
+    const result = await mergeChangesetPullRequest(
+      { changesetId: "cs1", rootRunId: "root-1", decisionInterruptId: "decision-9" },
+      deps(host, octokit({}), { listDecisions: jest.fn(async () => [acceptance()]) })
+    )
+    expect(result).toMatchObject({ outcome: "refused", reason: "not_accepted" })
+  })
+
+  it("refuses an unpublished changeset and a receipt for an older head", async () => {
+    const unpublished = fakeHost(changeset())
+    expect(
+      await mergeChangesetPullRequest(
+        { changesetId: "cs1", rootRunId: "root-1" },
+        deps(unpublished.host, octokit({}))
+      )
+    ).toMatchObject({ outcome: "refused", reason: "not_published" })
+    const moved = fakeHost(published({ headSha: "head-2" }))
+    expect(
+      await mergeChangesetPullRequest(
+        { changesetId: "cs1", rootRunId: "root-1" },
+        deps(moved.host, octokit({}), { listDecisions: jest.fn(async () => [acceptance()]) })
+      )
+    ).toMatchObject({ outcome: "refused", reason: "stale_publication" })
+  })
+
+  it("checks eligibility before GitHub merges anything", async () => {
+    const { host } = fakeHost(published(), [{ kind: "missingCheck", profile: "unit" }])
+    const client = octokit({})
+    const result = await mergeChangesetPullRequest(
+      { changesetId: "cs1", rootRunId: "root-1" },
+      deps(host, client, { listDecisions: jest.fn(async () => [acceptance()]) })
+    )
+    expect(result).toMatchObject({ outcome: "refused", reason: "not_eligible" })
+    expect(client.request).not.toHaveBeenCalled()
+  })
+
+  it("refuses a pull request whose head moved on GitHub, and records nothing", async () => {
+    const { host } = fakeHost(published())
+    const client = octokit({ [READ]: [openPull({ head: { sha: "pushed-later" } })] })
+    const result = await mergeChangesetPullRequest(
+      { changesetId: "cs1", rootRunId: "root-1" },
+      deps(host, client, { listDecisions: jest.fn(async () => [acceptance()]) })
+    )
+    expect(result).toMatchObject({ outcome: "refused", reason: "head_moved" })
+    expect(host.recordChangesetPullRequestMerge).not.toHaveBeenCalled()
+  })
+
+  it("records a merge GitHub already made when the first answer was lost", async () => {
+    const { host } = fakeHost(published())
+    const client = octokit({
+      [READ]: [openPull({ state: "closed", merged: true, merge_commit_sha: "merge-0" })],
+    })
+    const result = await mergeChangesetPullRequest(
+      { changesetId: "cs1", rootRunId: "root-1" },
+      deps(host, client, { listDecisions: jest.fn(async () => [acceptance()]) })
+    )
+    expect(result).toMatchObject({ outcome: "merged", merge: { mergeSha: "merge-0" } })
+  })
+
+  it("returns a recorded merge without reaching GitHub", async () => {
+    const { host } = fakeHost(
+      published({
+        state: "merged",
+        pullRequest: {
+          ...published().pullRequest!,
+          merge: {
+            receiptId: "pull-request-merge:7:merge-1",
+            headSha: "head-1",
+            mergeSha: "merge-1",
+            mergedBy: "dana",
+            mergedAt: 20,
+          },
+        },
+      })
+    )
+    const d = deps(host, octokit({}))
+    expect(
+      await mergeChangesetPullRequest({ changesetId: "cs1", rootRunId: "root-1" }, d)
+    ).toMatchObject({ outcome: "merged", receipt: { ref: "cs1/pull-request-merge:7:merge-1" } })
+    expect(d.octokitFor).not.toHaveBeenCalled()
+  })
+
+  it("says what landed when GitHub merged but the changeset could not record it", async () => {
+    const { host } = fakeHost(published())
+    host.recordChangesetPullRequestMerge.mockRejectedValueOnce(
+      Object.assign(new Error("store busy"), { code: "store" })
+    )
+    const client = octokit({
+      [READ]: [openPull()],
+      [MERGE]: [{ status: 200, data: { merged: true, sha: "merge-1" } }],
+    })
+    await expect(
+      mergeChangesetPullRequest(
+        { changesetId: "cs1", rootRunId: "root-1" },
+        deps(host, client, { listDecisions: jest.fn(async () => [acceptance()]) })
+      )
+    ).rejects.toThrow(/merged pull request #7 at head-1 as merge-1/)
+  })
+})

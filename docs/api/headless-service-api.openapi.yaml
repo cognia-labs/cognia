@@ -192605,6 +192605,70 @@ paths:
                     type:
                       - string
                       - "null"
+                  pullRequest:
+                    anyOf:
+                      - additionalProperties: false
+                        properties:
+                          baseBranch:
+                            type: string
+                          branch:
+                            type: string
+                          forge:
+                            type: string
+                          headSha:
+                            type: string
+                          host:
+                            type: string
+                          merge:
+                            anyOf:
+                              - additionalProperties: false
+                                properties:
+                                  headSha:
+                                    type: string
+                                  mergeSha:
+                                    type: string
+                                  mergedAt:
+                                    format: int64
+                                    type: integer
+                                  mergedBy:
+                                    type: string
+                                  receiptId:
+                                    type: string
+                                required:
+                                  - headSha
+                                  - mergeSha
+                                  - mergedAt
+                                  - mergedBy
+                                  - receiptId
+                                type: object
+                              - type: "null"
+                          number:
+                            format: uint64
+                            minimum: 0
+                            type: integer
+                          publishedAt:
+                            format: int64
+                            type: integer
+                          receiptId:
+                            type: string
+                          repository:
+                            type: string
+                          url:
+                            type: string
+                        required:
+                          - baseBranch
+                          - branch
+                          - forge
+                          - headSha
+                          - host
+                          - merge
+                          - number
+                          - publishedAt
+                          - receiptId
+                          - repository
+                          - url
+                        type: object
+                      - type: "null"
                   repoCommonDir:
                     type: string
                   requiredChecks:
@@ -192733,6 +192797,7 @@ paths:
                   - integrationId
                   - mergedSha
                   - ownerRef
+                  - pullRequest
                   - repoCommonDir
                   - requiredChecks
                   - review
@@ -193062,6 +193127,70 @@ paths:
                     type:
                       - string
                       - "null"
+                  pullRequest:
+                    anyOf:
+                      - additionalProperties: false
+                        properties:
+                          baseBranch:
+                            type: string
+                          branch:
+                            type: string
+                          forge:
+                            type: string
+                          headSha:
+                            type: string
+                          host:
+                            type: string
+                          merge:
+                            anyOf:
+                              - additionalProperties: false
+                                properties:
+                                  headSha:
+                                    type: string
+                                  mergeSha:
+                                    type: string
+                                  mergedAt:
+                                    format: int64
+                                    type: integer
+                                  mergedBy:
+                                    type: string
+                                  receiptId:
+                                    type: string
+                                required:
+                                  - headSha
+                                  - mergeSha
+                                  - mergedAt
+                                  - mergedBy
+                                  - receiptId
+                                type: object
+                              - type: "null"
+                          number:
+                            format: uint64
+                            minimum: 0
+                            type: integer
+                          publishedAt:
+                            format: int64
+                            type: integer
+                          receiptId:
+                            type: string
+                          repository:
+                            type: string
+                          url:
+                            type: string
+                        required:
+                          - baseBranch
+                          - branch
+                          - forge
+                          - headSha
+                          - host
+                          - merge
+                          - number
+                          - publishedAt
+                          - receiptId
+                          - repository
+                          - url
+                        type: object
+                      - type: "null"
                   repoCommonDir:
                     type: string
                   requiredChecks:
@@ -193190,6 +193319,7 @@ paths:
                   - integrationId
                   - mergedSha
                   - ownerRef
+                  - pullRequest
                   - repoCommonDir
                   - requiredChecks
                   - review
@@ -193538,6 +193668,70 @@ paths:
                     type:
                       - string
                       - "null"
+                  pullRequest:
+                    anyOf:
+                      - additionalProperties: false
+                        properties:
+                          baseBranch:
+                            type: string
+                          branch:
+                            type: string
+                          forge:
+                            type: string
+                          headSha:
+                            type: string
+                          host:
+                            type: string
+                          merge:
+                            anyOf:
+                              - additionalProperties: false
+                                properties:
+                                  headSha:
+                                    type: string
+                                  mergeSha:
+                                    type: string
+                                  mergedAt:
+                                    format: int64
+                                    type: integer
+                                  mergedBy:
+                                    type: string
+                                  receiptId:
+                                    type: string
+                                required:
+                                  - headSha
+                                  - mergeSha
+                                  - mergedAt
+                                  - mergedBy
+                                  - receiptId
+                                type: object
+                              - type: "null"
+                          number:
+                            format: uint64
+                            minimum: 0
+                            type: integer
+                          publishedAt:
+                            format: int64
+                            type: integer
+                          receiptId:
+                            type: string
+                          repository:
+                            type: string
+                          url:
+                            type: string
+                        required:
+                          - baseBranch
+                          - branch
+                          - forge
+                          - headSha
+                          - host
+                          - merge
+                          - number
+                          - publishedAt
+                          - receiptId
+                          - repository
+                          - url
+                        type: object
+                      - type: "null"
                   repoCommonDir:
                     type: string
                   requiredChecks:
@@ -193666,6 +193860,7 @@ paths:
                   - integrationId
                   - mergedSha
                   - ownerRef
+                  - pullRequest
                   - repoCommonDir
                   - requiredChecks
                   - review
@@ -194220,6 +194415,70 @@ paths:
                         type:
                           - string
                           - "null"
+                      pullRequest:
+                        anyOf:
+                          - additionalProperties: false
+                            properties:
+                              baseBranch:
+                                type: string
+                              branch:
+                                type: string
+                              forge:
+                                type: string
+                              headSha:
+                                type: string
+                              host:
+                                type: string
+                              merge:
+                                anyOf:
+                                  - additionalProperties: false
+                                    properties:
+                                      headSha:
+                                        type: string
+                                      mergeSha:
+                                        type: string
+                                      mergedAt:
+                                        format: int64
+                                        type: integer
+                                      mergedBy:
+                                        type: string
+                                      receiptId:
+                                        type: string
+                                    required:
+                                      - headSha
+                                      - mergeSha
+                                      - mergedAt
+                                      - mergedBy
+                                      - receiptId
+                                    type: object
+                                  - type: "null"
+                              number:
+                                format: uint64
+                                minimum: 0
+                                type: integer
+                              publishedAt:
+                                format: int64
+                                type: integer
+                              receiptId:
+                                type: string
+                              repository:
+                                type: string
+                              url:
+                                type: string
+                            required:
+                              - baseBranch
+                              - branch
+                              - forge
+                              - headSha
+                              - host
+                              - merge
+                              - number
+                              - publishedAt
+                              - receiptId
+                              - repository
+                              - url
+                            type: object
+                          - type: "null"
                       repoCommonDir:
                         type: string
                       requiredChecks:
@@ -194348,6 +194607,7 @@ paths:
                       - integrationId
                       - mergedSha
                       - ownerRef
+                      - pullRequest
                       - repoCommonDir
                       - requiredChecks
                       - review
@@ -194703,6 +194963,70 @@ paths:
                       type:
                         - string
                         - "null"
+                    pullRequest:
+                      anyOf:
+                        - additionalProperties: false
+                          properties:
+                            baseBranch:
+                              type: string
+                            branch:
+                              type: string
+                            forge:
+                              type: string
+                            headSha:
+                              type: string
+                            host:
+                              type: string
+                            merge:
+                              anyOf:
+                                - additionalProperties: false
+                                  properties:
+                                    headSha:
+                                      type: string
+                                    mergeSha:
+                                      type: string
+                                    mergedAt:
+                                      format: int64
+                                      type: integer
+                                    mergedBy:
+                                      type: string
+                                    receiptId:
+                                      type: string
+                                  required:
+                                    - headSha
+                                    - mergeSha
+                                    - mergedAt
+                                    - mergedBy
+                                    - receiptId
+                                  type: object
+                                - type: "null"
+                            number:
+                              format: uint64
+                              minimum: 0
+                              type: integer
+                            publishedAt:
+                              format: int64
+                              type: integer
+                            receiptId:
+                              type: string
+                            repository:
+                              type: string
+                            url:
+                              type: string
+                          required:
+                            - baseBranch
+                            - branch
+                            - forge
+                            - headSha
+                            - host
+                            - merge
+                            - number
+                            - publishedAt
+                            - receiptId
+                            - repository
+                            - url
+                          type: object
+                        - type: "null"
                     repoCommonDir:
                       type: string
                     requiredChecks:
@@ -194831,6 +195155,7 @@ paths:
                     - integrationId
                     - mergedSha
                     - ownerRef
+                    - pullRequest
                     - repoCommonDir
                     - requiredChecks
                     - review
@@ -195155,6 +195480,70 @@ paths:
                     type:
                       - string
                       - "null"
+                  pullRequest:
+                    anyOf:
+                      - additionalProperties: false
+                        properties:
+                          baseBranch:
+                            type: string
+                          branch:
+                            type: string
+                          forge:
+                            type: string
+                          headSha:
+                            type: string
+                          host:
+                            type: string
+                          merge:
+                            anyOf:
+                              - additionalProperties: false
+                                properties:
+                                  headSha:
+                                    type: string
+                                  mergeSha:
+                                    type: string
+                                  mergedAt:
+                                    format: int64
+                                    type: integer
+                                  mergedBy:
+                                    type: string
+                                  receiptId:
+                                    type: string
+                                required:
+                                  - headSha
+                                  - mergeSha
+                                  - mergedAt
+                                  - mergedBy
+                                  - receiptId
+                                type: object
+                              - type: "null"
+                          number:
+                            format: uint64
+                            minimum: 0
+                            type: integer
+                          publishedAt:
+                            format: int64
+                            type: integer
+                          receiptId:
+                            type: string
+                          repository:
+                            type: string
+                          url:
+                            type: string
+                        required:
+                          - baseBranch
+                          - branch
+                          - forge
+                          - headSha
+                          - host
+                          - merge
+                          - number
+                          - publishedAt
+                          - receiptId
+                          - repository
+                          - url
+                        type: object
+                      - type: "null"
                   repoCommonDir:
                     type: string
                   requiredChecks:
@@ -195283,6 +195672,7 @@ paths:
                   - integrationId
                   - mergedSha
                   - ownerRef
+                  - pullRequest
                   - repoCommonDir
                   - requiredChecks
                   - review
@@ -195642,6 +196032,70 @@ paths:
                     type:
                       - string
                       - "null"
+                  pullRequest:
+                    anyOf:
+                      - additionalProperties: false
+                        properties:
+                          baseBranch:
+                            type: string
+                          branch:
+                            type: string
+                          forge:
+                            type: string
+                          headSha:
+                            type: string
+                          host:
+                            type: string
+                          merge:
+                            anyOf:
+                              - additionalProperties: false
+                                properties:
+                                  headSha:
+                                    type: string
+                                  mergeSha:
+                                    type: string
+                                  mergedAt:
+                                    format: int64
+                                    type: integer
+                                  mergedBy:
+                                    type: string
+                                  receiptId:
+                                    type: string
+                                required:
+                                  - headSha
+                                  - mergeSha
+                                  - mergedAt
+                                  - mergedBy
+                                  - receiptId
+                                type: object
+                              - type: "null"
+                          number:
+                            format: uint64
+                            minimum: 0
+                            type: integer
+                          publishedAt:
+                            format: int64
+                            type: integer
+                          receiptId:
+                            type: string
+                          repository:
+                            type: string
+                          url:
+                            type: string
+                        required:
+                          - baseBranch
+                          - branch
+                          - forge
+                          - headSha
+                          - host
+                          - merge
+                          - number
+                          - publishedAt
+                          - receiptId
+                          - repository
+                          - url
+                        type: object
+                      - type: "null"
                   repoCommonDir:
                     type: string
                   requiredChecks:
@@ -195770,6 +196224,1091 @@ paths:
                   - integrationId
                   - mergedSha
                   - ownerRef
+                  - pullRequest
+                  - repoCommonDir
+                  - requiredChecks
+                  - review
+                  - runId
+                  - sessionId
+                  - sourceRoot
+                  - state
+                  - targetRef
+                  - taskId
+                  - title
+                  - updatedAt
+                  - version
+                  - workspaceId
+                type: object
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
+  /internal/_rpc/task_workspace_changeset_record_pull_request:
+    post:
+      operationId: internalRpcTaskWorkspaceChangesetRecordPullRequest
+      tags:
+        - headless-rpc
+      summary: task_workspace_changeset_record_pull_request (workspace.write)
+      description: "Loopback service-token command. Target: execution; risk: high."
+      x-cognia-request-schema-source: zod-contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                changesetId:
+                  type: string
+                pullRequest:
+                  type: object
+                  properties:
+                    forge:
+                      type: string
+                    host:
+                      type: string
+                    repository:
+                      type: string
+                    number:
+                      type: integer
+                      exclusiveMinimum: 0
+                      maximum: 9007199254740991
+                    url:
+                      type: string
+                    branch:
+                      type: string
+                    baseBranch:
+                      type: string
+                    headSha:
+                      type: string
+                  required:
+                    - forge
+                    - host
+                    - repository
+                    - number
+                    - url
+                    - branch
+                    - baseBranch
+                    - headSha
+                  additionalProperties: false
+              required:
+                - changesetId
+                - pullRequest
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                additionalProperties: false
+                properties:
+                  agentId:
+                    type:
+                      - string
+                      - "null"
+                  agentKind:
+                    type:
+                      - string
+                      - "null"
+                  approval:
+                    anyOf:
+                      - additionalProperties: false
+                        properties:
+                          approvedAt:
+                            format: int64
+                            type: integer
+                          approver:
+                            type: string
+                          headSha:
+                            type: string
+                        required:
+                          - approvedAt
+                          - approver
+                          - headSha
+                        type: object
+                      - type: "null"
+                  baseSha:
+                    type: string
+                  changeRef:
+                    type: string
+                  changesetId:
+                    type: string
+                  checks:
+                    items:
+                      additionalProperties: false
+                      properties:
+                        headSha:
+                          type: string
+                        logTail:
+                          type:
+                            - string
+                            - "null"
+                        outcome:
+                          enum:
+                            - passed
+                            - failed
+                            - inconclusive
+                          type: string
+                        profileId:
+                          type: string
+                        ranAt:
+                          format: int64
+                          type: integer
+                        reportDigest:
+                          type:
+                            - string
+                            - "null"
+                        tier:
+                          type:
+                            - string
+                            - "null"
+                      required:
+                        - headSha
+                        - logTail
+                        - outcome
+                        - profileId
+                        - ranAt
+                        - reportDigest
+                        - tier
+                      type: object
+                    type: array
+                  createdAt:
+                    format: int64
+                    type: integer
+                  dependsOn:
+                    items:
+                      type: string
+                    type: array
+                  executionRoot:
+                    type: string
+                  files:
+                    items:
+                      additionalProperties: false
+                      properties:
+                        binary:
+                          type: boolean
+                        deletions:
+                          format: uint32
+                          minimum: 0
+                          type:
+                            - integer
+                            - "null"
+                        excluded:
+                          type: boolean
+                        insertions:
+                          format: uint32
+                          minimum: 0
+                          type:
+                            - integer
+                            - "null"
+                        oldPath:
+                          type:
+                            - string
+                            - "null"
+                        path:
+                          type: string
+                        sensitive:
+                          type: boolean
+                        status:
+                          enum:
+                            - added
+                            - modified
+                            - deleted
+                            - renamed
+                            - typeChanged
+                          type: string
+                      required:
+                        - binary
+                        - deletions
+                        - excluded
+                        - insertions
+                        - oldPath
+                        - path
+                        - sensitive
+                        - status
+                      type: object
+                    type: array
+                  headSha:
+                    type: string
+                  integrationId:
+                    type:
+                      - string
+                      - "null"
+                  mergedSha:
+                    type:
+                      - string
+                      - "null"
+                  ownerRef:
+                    type:
+                      - string
+                      - "null"
+                  pullRequest:
+                    anyOf:
+                      - additionalProperties: false
+                        properties:
+                          baseBranch:
+                            type: string
+                          branch:
+                            type: string
+                          forge:
+                            type: string
+                          headSha:
+                            type: string
+                          host:
+                            type: string
+                          merge:
+                            anyOf:
+                              - additionalProperties: false
+                                properties:
+                                  headSha:
+                                    type: string
+                                  mergeSha:
+                                    type: string
+                                  mergedAt:
+                                    format: int64
+                                    type: integer
+                                  mergedBy:
+                                    type: string
+                                  receiptId:
+                                    type: string
+                                required:
+                                  - headSha
+                                  - mergeSha
+                                  - mergedAt
+                                  - mergedBy
+                                  - receiptId
+                                type: object
+                              - type: "null"
+                          number:
+                            format: uint64
+                            minimum: 0
+                            type: integer
+                          publishedAt:
+                            format: int64
+                            type: integer
+                          receiptId:
+                            type: string
+                          repository:
+                            type: string
+                          url:
+                            type: string
+                        required:
+                          - baseBranch
+                          - branch
+                          - forge
+                          - headSha
+                          - host
+                          - merge
+                          - number
+                          - publishedAt
+                          - receiptId
+                          - repository
+                          - url
+                        type: object
+                      - type: "null"
+                  repoCommonDir:
+                    type: string
+                  requiredChecks:
+                    items:
+                      type: string
+                    type: array
+                  review:
+                    anyOf:
+                      - additionalProperties: false
+                        properties:
+                          findings:
+                            items:
+                              additionalProperties: false
+                              properties:
+                                note:
+                                  type: string
+                                path:
+                                  type: string
+                                severity:
+                                  enum:
+                                    - info
+                                    - warning
+                                    - critical
+                                  type: string
+                              required:
+                                - note
+                                - path
+                                - severity
+                              type: object
+                            type: array
+                          headSha:
+                            type: string
+                          reasons:
+                            items:
+                              type: string
+                            type: array
+                          recordedAt:
+                            format: int64
+                            type: integer
+                          requiresHumanApproval:
+                            type: boolean
+                          reviewer:
+                            enum:
+                              - agent
+                              - user
+                              - deterministic
+                            type: string
+                          riskTier:
+                            enum:
+                              - low
+                              - medium
+                              - high
+                            type: string
+                          verdict:
+                            enum:
+                              - approve
+                              - requestChanges
+                              - comment
+                              - unavailable
+                            type: string
+                        required:
+                          - findings
+                          - headSha
+                          - reasons
+                          - recordedAt
+                          - requiresHumanApproval
+                          - reviewer
+                          - riskTier
+                          - verdict
+                        type: object
+                      - type: "null"
+                  runId:
+                    type:
+                      - string
+                      - "null"
+                  sessionId:
+                    type:
+                      - string
+                      - "null"
+                  sourceRoot:
+                    type: string
+                  state:
+                    enum:
+                      - draft
+                      - ready
+                      - approved
+                      - changesRequested
+                      - queued
+                      - integrating
+                      - merged
+                      - conflicted
+                      - failed
+                      - rolledBack
+                      - abandoned
+                    type: string
+                  targetRef:
+                    type: string
+                  taskId:
+                    type:
+                      - string
+                      - "null"
+                  title:
+                    type: string
+                  updatedAt:
+                    format: int64
+                    type: integer
+                  version:
+                    format: uint64
+                    minimum: 0
+                    type: integer
+                  workspaceId:
+                    type: string
+                required:
+                  - agentId
+                  - agentKind
+                  - approval
+                  - baseSha
+                  - changeRef
+                  - changesetId
+                  - checks
+                  - createdAt
+                  - dependsOn
+                  - executionRoot
+                  - files
+                  - headSha
+                  - integrationId
+                  - mergedSha
+                  - ownerRef
+                  - pullRequest
+                  - repoCommonDir
+                  - requiredChecks
+                  - review
+                  - runId
+                  - sessionId
+                  - sourceRoot
+                  - state
+                  - targetRef
+                  - taskId
+                  - title
+                  - updatedAt
+                  - version
+                  - workspaceId
+                type: object
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
+  /internal/_rpc/task_workspace_changeset_record_pull_request_merge:
+    post:
+      operationId: internalRpcTaskWorkspaceChangesetRecordPullRequestMerge
+      tags:
+        - headless-rpc
+      summary: task_workspace_changeset_record_pull_request_merge (workspace.write)
+      description: "Loopback service-token command. Target: execution; risk: high."
+      x-cognia-request-schema-source: zod-contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                changesetId:
+                  type: string
+                merge:
+                  type: object
+                  properties:
+                    number:
+                      type: integer
+                      exclusiveMinimum: 0
+                      maximum: 9007199254740991
+                    headSha:
+                      type: string
+                    mergeSha:
+                      type: string
+                    mergedBy:
+                      type: string
+                  required:
+                    - number
+                    - headSha
+                    - mergeSha
+                    - mergedBy
+                  additionalProperties: false
+              required:
+                - changesetId
+                - merge
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                additionalProperties: false
+                properties:
+                  agentId:
+                    type:
+                      - string
+                      - "null"
+                  agentKind:
+                    type:
+                      - string
+                      - "null"
+                  approval:
+                    anyOf:
+                      - additionalProperties: false
+                        properties:
+                          approvedAt:
+                            format: int64
+                            type: integer
+                          approver:
+                            type: string
+                          headSha:
+                            type: string
+                        required:
+                          - approvedAt
+                          - approver
+                          - headSha
+                        type: object
+                      - type: "null"
+                  baseSha:
+                    type: string
+                  changeRef:
+                    type: string
+                  changesetId:
+                    type: string
+                  checks:
+                    items:
+                      additionalProperties: false
+                      properties:
+                        headSha:
+                          type: string
+                        logTail:
+                          type:
+                            - string
+                            - "null"
+                        outcome:
+                          enum:
+                            - passed
+                            - failed
+                            - inconclusive
+                          type: string
+                        profileId:
+                          type: string
+                        ranAt:
+                          format: int64
+                          type: integer
+                        reportDigest:
+                          type:
+                            - string
+                            - "null"
+                        tier:
+                          type:
+                            - string
+                            - "null"
+                      required:
+                        - headSha
+                        - logTail
+                        - outcome
+                        - profileId
+                        - ranAt
+                        - reportDigest
+                        - tier
+                      type: object
+                    type: array
+                  createdAt:
+                    format: int64
+                    type: integer
+                  dependsOn:
+                    items:
+                      type: string
+                    type: array
+                  executionRoot:
+                    type: string
+                  files:
+                    items:
+                      additionalProperties: false
+                      properties:
+                        binary:
+                          type: boolean
+                        deletions:
+                          format: uint32
+                          minimum: 0
+                          type:
+                            - integer
+                            - "null"
+                        excluded:
+                          type: boolean
+                        insertions:
+                          format: uint32
+                          minimum: 0
+                          type:
+                            - integer
+                            - "null"
+                        oldPath:
+                          type:
+                            - string
+                            - "null"
+                        path:
+                          type: string
+                        sensitive:
+                          type: boolean
+                        status:
+                          enum:
+                            - added
+                            - modified
+                            - deleted
+                            - renamed
+                            - typeChanged
+                          type: string
+                      required:
+                        - binary
+                        - deletions
+                        - excluded
+                        - insertions
+                        - oldPath
+                        - path
+                        - sensitive
+                        - status
+                      type: object
+                    type: array
+                  headSha:
+                    type: string
+                  integrationId:
+                    type:
+                      - string
+                      - "null"
+                  mergedSha:
+                    type:
+                      - string
+                      - "null"
+                  ownerRef:
+                    type:
+                      - string
+                      - "null"
+                  pullRequest:
+                    anyOf:
+                      - additionalProperties: false
+                        properties:
+                          baseBranch:
+                            type: string
+                          branch:
+                            type: string
+                          forge:
+                            type: string
+                          headSha:
+                            type: string
+                          host:
+                            type: string
+                          merge:
+                            anyOf:
+                              - additionalProperties: false
+                                properties:
+                                  headSha:
+                                    type: string
+                                  mergeSha:
+                                    type: string
+                                  mergedAt:
+                                    format: int64
+                                    type: integer
+                                  mergedBy:
+                                    type: string
+                                  receiptId:
+                                    type: string
+                                required:
+                                  - headSha
+                                  - mergeSha
+                                  - mergedAt
+                                  - mergedBy
+                                  - receiptId
+                                type: object
+                              - type: "null"
+                          number:
+                            format: uint64
+                            minimum: 0
+                            type: integer
+                          publishedAt:
+                            format: int64
+                            type: integer
+                          receiptId:
+                            type: string
+                          repository:
+                            type: string
+                          url:
+                            type: string
+                        required:
+                          - baseBranch
+                          - branch
+                          - forge
+                          - headSha
+                          - host
+                          - merge
+                          - number
+                          - publishedAt
+                          - receiptId
+                          - repository
+                          - url
+                        type: object
+                      - type: "null"
+                  repoCommonDir:
+                    type: string
+                  requiredChecks:
+                    items:
+                      type: string
+                    type: array
+                  review:
+                    anyOf:
+                      - additionalProperties: false
+                        properties:
+                          findings:
+                            items:
+                              additionalProperties: false
+                              properties:
+                                note:
+                                  type: string
+                                path:
+                                  type: string
+                                severity:
+                                  enum:
+                                    - info
+                                    - warning
+                                    - critical
+                                  type: string
+                              required:
+                                - note
+                                - path
+                                - severity
+                              type: object
+                            type: array
+                          headSha:
+                            type: string
+                          reasons:
+                            items:
+                              type: string
+                            type: array
+                          recordedAt:
+                            format: int64
+                            type: integer
+                          requiresHumanApproval:
+                            type: boolean
+                          reviewer:
+                            enum:
+                              - agent
+                              - user
+                              - deterministic
+                            type: string
+                          riskTier:
+                            enum:
+                              - low
+                              - medium
+                              - high
+                            type: string
+                          verdict:
+                            enum:
+                              - approve
+                              - requestChanges
+                              - comment
+                              - unavailable
+                            type: string
+                        required:
+                          - findings
+                          - headSha
+                          - reasons
+                          - recordedAt
+                          - requiresHumanApproval
+                          - reviewer
+                          - riskTier
+                          - verdict
+                        type: object
+                      - type: "null"
+                  runId:
+                    type:
+                      - string
+                      - "null"
+                  sessionId:
+                    type:
+                      - string
+                      - "null"
+                  sourceRoot:
+                    type: string
+                  state:
+                    enum:
+                      - draft
+                      - ready
+                      - approved
+                      - changesRequested
+                      - queued
+                      - integrating
+                      - merged
+                      - conflicted
+                      - failed
+                      - rolledBack
+                      - abandoned
+                    type: string
+                  targetRef:
+                    type: string
+                  taskId:
+                    type:
+                      - string
+                      - "null"
+                  title:
+                    type: string
+                  updatedAt:
+                    format: int64
+                    type: integer
+                  version:
+                    format: uint64
+                    minimum: 0
+                    type: integer
+                  workspaceId:
+                    type: string
+                required:
+                  - agentId
+                  - agentKind
+                  - approval
+                  - baseSha
+                  - changeRef
+                  - changesetId
+                  - checks
+                  - createdAt
+                  - dependsOn
+                  - executionRoot
+                  - files
+                  - headSha
+                  - integrationId
+                  - mergedSha
+                  - ownerRef
+                  - pullRequest
                   - repoCommonDir
                   - requiredChecks
                   - review
@@ -196158,6 +197697,70 @@ paths:
                     type:
                       - string
                       - "null"
+                  pullRequest:
+                    anyOf:
+                      - additionalProperties: false
+                        properties:
+                          baseBranch:
+                            type: string
+                          branch:
+                            type: string
+                          forge:
+                            type: string
+                          headSha:
+                            type: string
+                          host:
+                            type: string
+                          merge:
+                            anyOf:
+                              - additionalProperties: false
+                                properties:
+                                  headSha:
+                                    type: string
+                                  mergeSha:
+                                    type: string
+                                  mergedAt:
+                                    format: int64
+                                    type: integer
+                                  mergedBy:
+                                    type: string
+                                  receiptId:
+                                    type: string
+                                required:
+                                  - headSha
+                                  - mergeSha
+                                  - mergedAt
+                                  - mergedBy
+                                  - receiptId
+                                type: object
+                              - type: "null"
+                          number:
+                            format: uint64
+                            minimum: 0
+                            type: integer
+                          publishedAt:
+                            format: int64
+                            type: integer
+                          receiptId:
+                            type: string
+                          repository:
+                            type: string
+                          url:
+                            type: string
+                        required:
+                          - baseBranch
+                          - branch
+                          - forge
+                          - headSha
+                          - host
+                          - merge
+                          - number
+                          - publishedAt
+                          - receiptId
+                          - repository
+                          - url
+                        type: object
+                      - type: "null"
                   repoCommonDir:
                     type: string
                   requiredChecks:
@@ -196286,6 +197889,7 @@ paths:
                   - integrationId
                   - mergedSha
                   - ownerRef
+                  - pullRequest
                   - repoCommonDir
                   - requiredChecks
                   - review
@@ -234194,6 +235798,8 @@ components:
           - task_workspace_changeset_list
           - task_workspace_changeset_mark_ready
           - task_workspace_changeset_record_check
+          - task_workspace_changeset_record_pull_request
+          - task_workspace_changeset_record_pull_request_merge
           - task_workspace_changeset_record_review
           - task_workspace_environment_adopt
           - task_workspace_environment_create_branch
@@ -234618,10 +236224,10 @@ x-cognia-generated:
     - protocol/companion-response-schemas.json
     - protocol/headless-command-dispositions.json
     - scripts/build/companion-request-schema-contracts.mjs
-  internalCommandCount: 1018
-  generatedRequestSchemaCount: 1018
+  internalCommandCount: 1020
+  generatedRequestSchemaCount: 1020
   runtimeInferredRequestSchemaCount: 0
-  contractRequestSchemaCount: 1018
+  contractRequestSchemaCount: 1020
   genericRequestSchemaCount: 0
-  generatedResponseSchemaCount: 1018
+  generatedResponseSchemaCount: 1020
   loopbackOnly: true

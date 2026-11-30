@@ -91984,6 +91984,101 @@
               "null"
             ]
           },
+          "pullRequest": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "baseBranch": {
+                    "type": "string"
+                  },
+                  "branch": {
+                    "type": "string"
+                  },
+                  "forge": {
+                    "type": "string"
+                  },
+                  "headSha": {
+                    "type": "string"
+                  },
+                  "host": {
+                    "type": "string"
+                  },
+                  "merge": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "headSha": {
+                            "type": "string"
+                          },
+                          "mergeSha": {
+                            "type": "string"
+                          },
+                          "mergedAt": {
+                            "format": "int64",
+                            "type": "integer"
+                          },
+                          "mergedBy": {
+                            "type": "string"
+                          },
+                          "receiptId": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "headSha",
+                          "mergeSha",
+                          "mergedAt",
+                          "mergedBy",
+                          "receiptId"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "number": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "publishedAt": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "receiptId": {
+                    "type": "string"
+                  },
+                  "repository": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "baseBranch",
+                  "branch",
+                  "forge",
+                  "headSha",
+                  "host",
+                  "merge",
+                  "number",
+                  "publishedAt",
+                  "receiptId",
+                  "repository",
+                  "url"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "repoCommonDir": {
             "type": "string"
           },
@@ -92157,6 +92252,7 @@
           "integrationId",
           "mergedSha",
           "ownerRef",
+          "pullRequest",
           "repoCommonDir",
           "requiredChecks",
           "review",
@@ -92412,6 +92508,101 @@
               "null"
             ]
           },
+          "pullRequest": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "baseBranch": {
+                    "type": "string"
+                  },
+                  "branch": {
+                    "type": "string"
+                  },
+                  "forge": {
+                    "type": "string"
+                  },
+                  "headSha": {
+                    "type": "string"
+                  },
+                  "host": {
+                    "type": "string"
+                  },
+                  "merge": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "headSha": {
+                            "type": "string"
+                          },
+                          "mergeSha": {
+                            "type": "string"
+                          },
+                          "mergedAt": {
+                            "format": "int64",
+                            "type": "integer"
+                          },
+                          "mergedBy": {
+                            "type": "string"
+                          },
+                          "receiptId": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "headSha",
+                          "mergeSha",
+                          "mergedAt",
+                          "mergedBy",
+                          "receiptId"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "number": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "publishedAt": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "receiptId": {
+                    "type": "string"
+                  },
+                  "repository": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "baseBranch",
+                  "branch",
+                  "forge",
+                  "headSha",
+                  "host",
+                  "merge",
+                  "number",
+                  "publishedAt",
+                  "receiptId",
+                  "repository",
+                  "url"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "repoCommonDir": {
             "type": "string"
           },
@@ -92585,6 +92776,7 @@
           "integrationId",
           "mergedSha",
           "ownerRef",
+          "pullRequest",
           "repoCommonDir",
           "requiredChecks",
           "review",
@@ -92869,6 +93061,101 @@
               "null"
             ]
           },
+          "pullRequest": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "baseBranch": {
+                    "type": "string"
+                  },
+                  "branch": {
+                    "type": "string"
+                  },
+                  "forge": {
+                    "type": "string"
+                  },
+                  "headSha": {
+                    "type": "string"
+                  },
+                  "host": {
+                    "type": "string"
+                  },
+                  "merge": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "headSha": {
+                            "type": "string"
+                          },
+                          "mergeSha": {
+                            "type": "string"
+                          },
+                          "mergedAt": {
+                            "format": "int64",
+                            "type": "integer"
+                          },
+                          "mergedBy": {
+                            "type": "string"
+                          },
+                          "receiptId": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "headSha",
+                          "mergeSha",
+                          "mergedAt",
+                          "mergedBy",
+                          "receiptId"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "number": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "publishedAt": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "receiptId": {
+                    "type": "string"
+                  },
+                  "repository": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "baseBranch",
+                  "branch",
+                  "forge",
+                  "headSha",
+                  "host",
+                  "merge",
+                  "number",
+                  "publishedAt",
+                  "receiptId",
+                  "repository",
+                  "url"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "repoCommonDir": {
             "type": "string"
           },
@@ -93042,6 +93329,7 @@
           "integrationId",
           "mergedSha",
           "ownerRef",
+          "pullRequest",
           "repoCommonDir",
           "requiredChecks",
           "review",
@@ -93428,6 +93716,101 @@
                   "null"
                 ]
               },
+              "pullRequest": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "baseBranch": {
+                        "type": "string"
+                      },
+                      "branch": {
+                        "type": "string"
+                      },
+                      "forge": {
+                        "type": "string"
+                      },
+                      "headSha": {
+                        "type": "string"
+                      },
+                      "host": {
+                        "type": "string"
+                      },
+                      "merge": {
+                        "anyOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "headSha": {
+                                "type": "string"
+                              },
+                              "mergeSha": {
+                                "type": "string"
+                              },
+                              "mergedAt": {
+                                "format": "int64",
+                                "type": "integer"
+                              },
+                              "mergedBy": {
+                                "type": "string"
+                              },
+                              "receiptId": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "headSha",
+                              "mergeSha",
+                              "mergedAt",
+                              "mergedBy",
+                              "receiptId"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "number": {
+                        "format": "uint64",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "publishedAt": {
+                        "format": "int64",
+                        "type": "integer"
+                      },
+                      "receiptId": {
+                        "type": "string"
+                      },
+                      "repository": {
+                        "type": "string"
+                      },
+                      "url": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "baseBranch",
+                      "branch",
+                      "forge",
+                      "headSha",
+                      "host",
+                      "merge",
+                      "number",
+                      "publishedAt",
+                      "receiptId",
+                      "repository",
+                      "url"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "repoCommonDir": {
                 "type": "string"
               },
@@ -93601,6 +93984,7 @@
               "integrationId",
               "mergedSha",
               "ownerRef",
+              "pullRequest",
               "repoCommonDir",
               "requiredChecks",
               "review",
@@ -93901,6 +94285,101 @@
                 "null"
               ]
             },
+            "pullRequest": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "baseBranch": {
+                      "type": "string"
+                    },
+                    "branch": {
+                      "type": "string"
+                    },
+                    "forge": {
+                      "type": "string"
+                    },
+                    "headSha": {
+                      "type": "string"
+                    },
+                    "host": {
+                      "type": "string"
+                    },
+                    "merge": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "headSha": {
+                              "type": "string"
+                            },
+                            "mergeSha": {
+                              "type": "string"
+                            },
+                            "mergedAt": {
+                              "format": "int64",
+                              "type": "integer"
+                            },
+                            "mergedBy": {
+                              "type": "string"
+                            },
+                            "receiptId": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "headSha",
+                            "mergeSha",
+                            "mergedAt",
+                            "mergedBy",
+                            "receiptId"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "number": {
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "publishedAt": {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    "receiptId": {
+                      "type": "string"
+                    },
+                    "repository": {
+                      "type": "string"
+                    },
+                    "url": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "baseBranch",
+                    "branch",
+                    "forge",
+                    "headSha",
+                    "host",
+                    "merge",
+                    "number",
+                    "publishedAt",
+                    "receiptId",
+                    "repository",
+                    "url"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "repoCommonDir": {
               "type": "string"
             },
@@ -94074,6 +94553,7 @@
             "integrationId",
             "mergedSha",
             "ownerRef",
+            "pullRequest",
             "repoCommonDir",
             "requiredChecks",
             "review",
@@ -94323,6 +94803,101 @@
               "null"
             ]
           },
+          "pullRequest": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "baseBranch": {
+                    "type": "string"
+                  },
+                  "branch": {
+                    "type": "string"
+                  },
+                  "forge": {
+                    "type": "string"
+                  },
+                  "headSha": {
+                    "type": "string"
+                  },
+                  "host": {
+                    "type": "string"
+                  },
+                  "merge": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "headSha": {
+                            "type": "string"
+                          },
+                          "mergeSha": {
+                            "type": "string"
+                          },
+                          "mergedAt": {
+                            "format": "int64",
+                            "type": "integer"
+                          },
+                          "mergedBy": {
+                            "type": "string"
+                          },
+                          "receiptId": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "headSha",
+                          "mergeSha",
+                          "mergedAt",
+                          "mergedBy",
+                          "receiptId"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "number": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "publishedAt": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "receiptId": {
+                    "type": "string"
+                  },
+                  "repository": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "baseBranch",
+                  "branch",
+                  "forge",
+                  "headSha",
+                  "host",
+                  "merge",
+                  "number",
+                  "publishedAt",
+                  "receiptId",
+                  "repository",
+                  "url"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "repoCommonDir": {
             "type": "string"
           },
@@ -94496,6 +95071,7 @@
           "integrationId",
           "mergedSha",
           "ownerRef",
+          "pullRequest",
           "repoCommonDir",
           "requiredChecks",
           "review",
@@ -94793,6 +95369,101 @@
               "null"
             ]
           },
+          "pullRequest": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "baseBranch": {
+                    "type": "string"
+                  },
+                  "branch": {
+                    "type": "string"
+                  },
+                  "forge": {
+                    "type": "string"
+                  },
+                  "headSha": {
+                    "type": "string"
+                  },
+                  "host": {
+                    "type": "string"
+                  },
+                  "merge": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "headSha": {
+                            "type": "string"
+                          },
+                          "mergeSha": {
+                            "type": "string"
+                          },
+                          "mergedAt": {
+                            "format": "int64",
+                            "type": "integer"
+                          },
+                          "mergedBy": {
+                            "type": "string"
+                          },
+                          "receiptId": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "headSha",
+                          "mergeSha",
+                          "mergedAt",
+                          "mergedBy",
+                          "receiptId"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "number": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "publishedAt": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "receiptId": {
+                    "type": "string"
+                  },
+                  "repository": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "baseBranch",
+                  "branch",
+                  "forge",
+                  "headSha",
+                  "host",
+                  "merge",
+                  "number",
+                  "publishedAt",
+                  "receiptId",
+                  "repository",
+                  "url"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "repoCommonDir": {
             "type": "string"
           },
@@ -94966,6 +95637,1109 @@
           "integrationId",
           "mergedSha",
           "ownerRef",
+          "pullRequest",
+          "repoCommonDir",
+          "requiredChecks",
+          "review",
+          "runId",
+          "sessionId",
+          "sourceRoot",
+          "state",
+          "targetRef",
+          "taskId",
+          "title",
+          "updatedAt",
+          "version",
+          "workspaceId"
+        ],
+        "type": "object"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "task_workspace_changeset_record_pull_request",
+      "category": "tasks",
+      "resource": "task-workspaces",
+      "target": "execution",
+      "operation": "side-effect",
+      "capability": "workspace.write",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "task_workspace_changeset_record_pull_request (workspace.write)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "changesetId": {
+            "type": "string"
+          },
+          "pullRequest": {
+            "type": "object",
+            "properties": {
+              "forge": {
+                "type": "string"
+              },
+              "host": {
+                "type": "string"
+              },
+              "repository": {
+                "type": "string"
+              },
+              "number": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "url": {
+                "type": "string"
+              },
+              "branch": {
+                "type": "string"
+              },
+              "baseBranch": {
+                "type": "string"
+              },
+              "headSha": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "forge",
+              "host",
+              "repository",
+              "number",
+              "url",
+              "branch",
+              "baseBranch",
+              "headSha"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "changesetId",
+          "pullRequest"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "agentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agentKind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "approval": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "approvedAt": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "approver": {
+                    "type": "string"
+                  },
+                  "headSha": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "approvedAt",
+                  "approver",
+                  "headSha"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "baseSha": {
+            "type": "string"
+          },
+          "changeRef": {
+            "type": "string"
+          },
+          "changesetId": {
+            "type": "string"
+          },
+          "checks": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "headSha": {
+                  "type": "string"
+                },
+                "logTail": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "outcome": {
+                  "enum": [
+                    "passed",
+                    "failed",
+                    "inconclusive"
+                  ],
+                  "type": "string"
+                },
+                "profileId": {
+                  "type": "string"
+                },
+                "ranAt": {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                "reportDigest": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "tier": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "headSha",
+                "logTail",
+                "outcome",
+                "profileId",
+                "ranAt",
+                "reportDigest",
+                "tier"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "createdAt": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "dependsOn": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "executionRoot": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "binary": {
+                  "type": "boolean"
+                },
+                "deletions": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "excluded": {
+                  "type": "boolean"
+                },
+                "insertions": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "oldPath": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "path": {
+                  "type": "string"
+                },
+                "sensitive": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "enum": [
+                    "added",
+                    "modified",
+                    "deleted",
+                    "renamed",
+                    "typeChanged"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "binary",
+                "deletions",
+                "excluded",
+                "insertions",
+                "oldPath",
+                "path",
+                "sensitive",
+                "status"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "headSha": {
+            "type": "string"
+          },
+          "integrationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mergedSha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ownerRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pullRequest": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "baseBranch": {
+                    "type": "string"
+                  },
+                  "branch": {
+                    "type": "string"
+                  },
+                  "forge": {
+                    "type": "string"
+                  },
+                  "headSha": {
+                    "type": "string"
+                  },
+                  "host": {
+                    "type": "string"
+                  },
+                  "merge": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "headSha": {
+                            "type": "string"
+                          },
+                          "mergeSha": {
+                            "type": "string"
+                          },
+                          "mergedAt": {
+                            "format": "int64",
+                            "type": "integer"
+                          },
+                          "mergedBy": {
+                            "type": "string"
+                          },
+                          "receiptId": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "headSha",
+                          "mergeSha",
+                          "mergedAt",
+                          "mergedBy",
+                          "receiptId"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "number": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "publishedAt": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "receiptId": {
+                    "type": "string"
+                  },
+                  "repository": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "baseBranch",
+                  "branch",
+                  "forge",
+                  "headSha",
+                  "host",
+                  "merge",
+                  "number",
+                  "publishedAt",
+                  "receiptId",
+                  "repository",
+                  "url"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "repoCommonDir": {
+            "type": "string"
+          },
+          "requiredChecks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "findings": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "note": {
+                          "type": "string"
+                        },
+                        "path": {
+                          "type": "string"
+                        },
+                        "severity": {
+                          "enum": [
+                            "info",
+                            "warning",
+                            "critical"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "note",
+                        "path",
+                        "severity"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "headSha": {
+                    "type": "string"
+                  },
+                  "reasons": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "recordedAt": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "requiresHumanApproval": {
+                    "type": "boolean"
+                  },
+                  "reviewer": {
+                    "enum": [
+                      "agent",
+                      "user",
+                      "deterministic"
+                    ],
+                    "type": "string"
+                  },
+                  "riskTier": {
+                    "enum": [
+                      "low",
+                      "medium",
+                      "high"
+                    ],
+                    "type": "string"
+                  },
+                  "verdict": {
+                    "enum": [
+                      "approve",
+                      "requestChanges",
+                      "comment",
+                      "unavailable"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "findings",
+                  "headSha",
+                  "reasons",
+                  "recordedAt",
+                  "requiresHumanApproval",
+                  "reviewer",
+                  "riskTier",
+                  "verdict"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sessionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceRoot": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "draft",
+              "ready",
+              "approved",
+              "changesRequested",
+              "queued",
+              "integrating",
+              "merged",
+              "conflicted",
+              "failed",
+              "rolledBack",
+              "abandoned"
+            ],
+            "type": "string"
+          },
+          "targetRef": {
+            "type": "string"
+          },
+          "taskId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "version": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "workspaceId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agentId",
+          "agentKind",
+          "approval",
+          "baseSha",
+          "changeRef",
+          "changesetId",
+          "checks",
+          "createdAt",
+          "dependsOn",
+          "executionRoot",
+          "files",
+          "headSha",
+          "integrationId",
+          "mergedSha",
+          "ownerRef",
+          "pullRequest",
+          "repoCommonDir",
+          "requiredChecks",
+          "review",
+          "runId",
+          "sessionId",
+          "sourceRoot",
+          "state",
+          "targetRef",
+          "taskId",
+          "title",
+          "updatedAt",
+          "version",
+          "workspaceId"
+        ],
+        "type": "object"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "task_workspace_changeset_record_pull_request_merge",
+      "category": "tasks",
+      "resource": "task-workspaces",
+      "target": "execution",
+      "operation": "side-effect",
+      "capability": "workspace.write",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "task_workspace_changeset_record_pull_request_merge (workspace.write)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "changesetId": {
+            "type": "string"
+          },
+          "merge": {
+            "type": "object",
+            "properties": {
+              "number": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "headSha": {
+                "type": "string"
+              },
+              "mergeSha": {
+                "type": "string"
+              },
+              "mergedBy": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "number",
+              "headSha",
+              "mergeSha",
+              "mergedBy"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "changesetId",
+          "merge"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "agentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agentKind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "approval": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "approvedAt": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "approver": {
+                    "type": "string"
+                  },
+                  "headSha": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "approvedAt",
+                  "approver",
+                  "headSha"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "baseSha": {
+            "type": "string"
+          },
+          "changeRef": {
+            "type": "string"
+          },
+          "changesetId": {
+            "type": "string"
+          },
+          "checks": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "headSha": {
+                  "type": "string"
+                },
+                "logTail": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "outcome": {
+                  "enum": [
+                    "passed",
+                    "failed",
+                    "inconclusive"
+                  ],
+                  "type": "string"
+                },
+                "profileId": {
+                  "type": "string"
+                },
+                "ranAt": {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                "reportDigest": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "tier": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "headSha",
+                "logTail",
+                "outcome",
+                "profileId",
+                "ranAt",
+                "reportDigest",
+                "tier"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "createdAt": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "dependsOn": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "executionRoot": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "binary": {
+                  "type": "boolean"
+                },
+                "deletions": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "excluded": {
+                  "type": "boolean"
+                },
+                "insertions": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "oldPath": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "path": {
+                  "type": "string"
+                },
+                "sensitive": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "enum": [
+                    "added",
+                    "modified",
+                    "deleted",
+                    "renamed",
+                    "typeChanged"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "binary",
+                "deletions",
+                "excluded",
+                "insertions",
+                "oldPath",
+                "path",
+                "sensitive",
+                "status"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "headSha": {
+            "type": "string"
+          },
+          "integrationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mergedSha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ownerRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pullRequest": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "baseBranch": {
+                    "type": "string"
+                  },
+                  "branch": {
+                    "type": "string"
+                  },
+                  "forge": {
+                    "type": "string"
+                  },
+                  "headSha": {
+                    "type": "string"
+                  },
+                  "host": {
+                    "type": "string"
+                  },
+                  "merge": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "headSha": {
+                            "type": "string"
+                          },
+                          "mergeSha": {
+                            "type": "string"
+                          },
+                          "mergedAt": {
+                            "format": "int64",
+                            "type": "integer"
+                          },
+                          "mergedBy": {
+                            "type": "string"
+                          },
+                          "receiptId": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "headSha",
+                          "mergeSha",
+                          "mergedAt",
+                          "mergedBy",
+                          "receiptId"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "number": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "publishedAt": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "receiptId": {
+                    "type": "string"
+                  },
+                  "repository": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "baseBranch",
+                  "branch",
+                  "forge",
+                  "headSha",
+                  "host",
+                  "merge",
+                  "number",
+                  "publishedAt",
+                  "receiptId",
+                  "repository",
+                  "url"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "repoCommonDir": {
+            "type": "string"
+          },
+          "requiredChecks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "findings": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "note": {
+                          "type": "string"
+                        },
+                        "path": {
+                          "type": "string"
+                        },
+                        "severity": {
+                          "enum": [
+                            "info",
+                            "warning",
+                            "critical"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "note",
+                        "path",
+                        "severity"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "headSha": {
+                    "type": "string"
+                  },
+                  "reasons": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "recordedAt": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "requiresHumanApproval": {
+                    "type": "boolean"
+                  },
+                  "reviewer": {
+                    "enum": [
+                      "agent",
+                      "user",
+                      "deterministic"
+                    ],
+                    "type": "string"
+                  },
+                  "riskTier": {
+                    "enum": [
+                      "low",
+                      "medium",
+                      "high"
+                    ],
+                    "type": "string"
+                  },
+                  "verdict": {
+                    "enum": [
+                      "approve",
+                      "requestChanges",
+                      "comment",
+                      "unavailable"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "findings",
+                  "headSha",
+                  "reasons",
+                  "recordedAt",
+                  "requiresHumanApproval",
+                  "reviewer",
+                  "riskTier",
+                  "verdict"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sessionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceRoot": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "draft",
+              "ready",
+              "approved",
+              "changesRequested",
+              "queued",
+              "integrating",
+              "merged",
+              "conflicted",
+              "failed",
+              "rolledBack",
+              "abandoned"
+            ],
+            "type": "string"
+          },
+          "targetRef": {
+            "type": "string"
+          },
+          "taskId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "version": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "workspaceId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agentId",
+          "agentKind",
+          "approval",
+          "baseSha",
+          "changeRef",
+          "changesetId",
+          "checks",
+          "createdAt",
+          "dependsOn",
+          "executionRoot",
+          "files",
+          "headSha",
+          "integrationId",
+          "mergedSha",
+          "ownerRef",
+          "pullRequest",
           "repoCommonDir",
           "requiredChecks",
           "review",
@@ -95300,6 +97074,101 @@
               "null"
             ]
           },
+          "pullRequest": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "baseBranch": {
+                    "type": "string"
+                  },
+                  "branch": {
+                    "type": "string"
+                  },
+                  "forge": {
+                    "type": "string"
+                  },
+                  "headSha": {
+                    "type": "string"
+                  },
+                  "host": {
+                    "type": "string"
+                  },
+                  "merge": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "headSha": {
+                            "type": "string"
+                          },
+                          "mergeSha": {
+                            "type": "string"
+                          },
+                          "mergedAt": {
+                            "format": "int64",
+                            "type": "integer"
+                          },
+                          "mergedBy": {
+                            "type": "string"
+                          },
+                          "receiptId": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "headSha",
+                          "mergeSha",
+                          "mergedAt",
+                          "mergedBy",
+                          "receiptId"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "number": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "publishedAt": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "receiptId": {
+                    "type": "string"
+                  },
+                  "repository": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "baseBranch",
+                  "branch",
+                  "forge",
+                  "headSha",
+                  "host",
+                  "merge",
+                  "number",
+                  "publishedAt",
+                  "receiptId",
+                  "repository",
+                  "url"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "repoCommonDir": {
             "type": "string"
           },
@@ -95473,6 +97342,7 @@
           "integrationId",
           "mergedSha",
           "ownerRef",
+          "pullRequest",
           "repoCommonDir",
           "requiredChecks",
           "review",
@@ -116803,5 +118673,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "7199838c8203a4f6c2e2f9759b24247591094562cf45076d6f7986f02b2715fd"
+  "catalogHash": "fa8dd37c3fefc4731be1af531af38cf1f35d789a84a1ec081bccf27b9c17f126"
 }

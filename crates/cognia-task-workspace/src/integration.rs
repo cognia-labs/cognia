@@ -926,6 +926,14 @@ impl TaskWorkspaceService {
                     state: changeset.state,
                 });
             }
+            // A changeset published as a pull request lands by that pull
+            // request (ADR-0264 §6); integrating it here too would land it twice.
+            if let Some(pull) = &changeset.pull_request {
+                return Err(IntegrationError::InvalidRequest(format!(
+                    "changeset {} is delivered by pull request #{}",
+                    changeset.changeset_id, pull.number
+                )));
+            }
             crate::changeset_eligibility(changeset).map_err(|gaps| {
                 IntegrationError::Ineligible {
                     changeset_id: changeset.changeset_id.clone(),
@@ -2914,6 +2922,45 @@ mod tests {
             self.service =
                 TaskWorkspaceService::open(ServiceConfig::new(self.data.clone())).unwrap();
         }
+    }
+
+    #[test]
+    fn prepare_refuses_a_changeset_delivered_by_pull_request() {
+        let fixture = Fixture::new();
+        let changeset = fixture.capture("by-pull-request", &[("left.txt", "agent left\n")]);
+        let published = fixture
+            .service
+            .record_changeset_pull_request(
+                &changeset.changeset_id,
+                crate::RecordChangesetPullRequest {
+                    forge: "github".into(),
+                    host: "github.com".into(),
+                    repository: "acme/repo".into(),
+                    number: 9,
+                    url: "https://github.com/acme/repo/pull/9".into(),
+                    branch: "cognia/changesets/by-pull-request".into(),
+                    base_branch: "main".into(),
+                    head_sha: changeset.head_sha.clone(),
+                },
+            )
+            .unwrap();
+        let refused = fixture.service.prepare_integration(fixture.request(
+            &[&published],
+            IntegrationStrategy::Merge,
+            IntegrationConflictPolicy::Skip,
+        ));
+        assert!(
+            matches!(&refused, Err(IntegrationError::InvalidRequest(message)) if message.contains("pull request #9")),
+            "{refused:?}"
+        );
+        assert_eq!(
+            fixture
+                .service
+                .get_changeset(&changeset.changeset_id)
+                .unwrap()
+                .state,
+            ChangesetState::Approved
+        );
     }
 
     #[test]

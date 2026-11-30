@@ -37,6 +37,23 @@ const requests = {
     headSha: "head-1",
     approver: "user-1",
   },
+  task_workspace_changeset_record_pull_request: {
+    changesetId: "change-1",
+    pullRequest: {
+      forge: "github",
+      host: "github.com",
+      repository: "acme/repo",
+      number: 7,
+      url: "https://github.com/acme/repo/pull/7",
+      branch: "cognia/changesets/change-1",
+      baseBranch: "main",
+      headSha: "head-1",
+    },
+  },
+  task_workspace_changeset_record_pull_request_merge: {
+    changesetId: "change-1",
+    merge: { number: 7, headSha: "head-1", mergeSha: "merge-1", mergedBy: "user-1" },
+  },
   task_workspace_changeset_abandon: { changesetId: "change-1" },
   task_workspace_integration_analyze: { changesetIds: ["change-1"], targetRef: null },
   task_workspace_integration_get: { integrationId: "integration-1" },
@@ -84,7 +101,7 @@ function validator(name) {
 }
 
 test("ADR-0227 requests admit every fixed TypeScript command argument and reject omissions", () => {
-  assert.equal(Object.keys(requests).length, 19)
+  assert.equal(Object.keys(requests).length, 21)
   const client = readFileSync(new URL("../lib/scm/host.ts", import.meta.url), "utf8")
   const commands = [
     ...client.matchAll(/"(task_workspace_(?:changeset|integration)_[a-z_]+)"/g),

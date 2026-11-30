@@ -9862,6 +9862,116 @@
         "additionalProperties": false
       }
     },
+    "task_workspace_changeset_record_pull_request": {
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "changesetId": {
+            "type": "string"
+          },
+          "pullRequest": {
+            "type": "object",
+            "properties": {
+              "forge": {
+                "type": "string"
+              },
+              "host": {
+                "type": "string"
+              },
+              "repository": {
+                "type": "string"
+              },
+              "number": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "url": {
+                "type": "string"
+              },
+              "branch": {
+                "type": "string"
+              },
+              "baseBranch": {
+                "type": "string"
+              },
+              "headSha": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "forge",
+              "host",
+              "repository",
+              "number",
+              "url",
+              "branch",
+              "baseBranch",
+              "headSha"
+            ],
+            "additionalProperties": false
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "changesetId",
+          "pullRequest",
+          "adminLease"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "task_workspace_changeset_record_pull_request_merge": {
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "changesetId": {
+            "type": "string"
+          },
+          "merge": {
+            "type": "object",
+            "properties": {
+              "number": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "headSha": {
+                "type": "string"
+              },
+              "mergeSha": {
+                "type": "string"
+              },
+              "mergedBy": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "number",
+              "headSha",
+              "mergeSha",
+              "mergedBy"
+            ],
+            "additionalProperties": false
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "changesetId",
+          "merge",
+          "adminLease"
+        ],
+        "additionalProperties": false
+      }
+    },
     "task_workspace_changeset_record_review": {
       "inputSchemaSource": "zod-contract",
       "inputSchema": {

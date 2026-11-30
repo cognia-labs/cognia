@@ -21,6 +21,8 @@ import type {
   IntegrationRun,
   IntegrationRunFilter,
   PrepareIntegration,
+  RecordChangesetPullRequest,
+  RecordChangesetPullRequestMerge,
 } from "./types"
 
 export interface ChangesetEligibility {
@@ -37,6 +39,16 @@ export interface ScmHost {
   recordChangesetReview(changesetId: string, review: ChangesetReview): Promise<AgentChangeset>
   recordChangesetCheck(changesetId: string, check: ChangesetCheck): Promise<AgentChangeset>
   approveChangeset(changesetId: string, headSha: string, approver: string): Promise<AgentChangeset>
+  /** The publish's receipt (ADR-0264 §6); refused unless the head is current and eligible. */
+  recordChangesetPullRequest(
+    changesetId: string,
+    pullRequest: RecordChangesetPullRequest
+  ): Promise<AgentChangeset>
+  /** The merge's receipt; ends the changeset as `merged`. */
+  recordChangesetPullRequestMerge(
+    changesetId: string,
+    merge: RecordChangesetPullRequestMerge
+  ): Promise<AgentChangeset>
   abandonChangeset(changesetId: string): Promise<AgentChangeset>
   changesetEligibility(changesetId: string): Promise<ChangesetEligibility>
 
@@ -82,6 +94,8 @@ export const SCM_HOST_COMMANDS = {
   recordChangesetReview: "task_workspace_changeset_record_review",
   recordChangesetCheck: "task_workspace_changeset_record_check",
   approveChangeset: "task_workspace_changeset_approve",
+  recordChangesetPullRequest: "task_workspace_changeset_record_pull_request",
+  recordChangesetPullRequestMerge: "task_workspace_changeset_record_pull_request_merge",
   abandonChangeset: "task_workspace_changeset_abandon",
   changesetEligibility: "task_workspace_changeset_eligibility",
   analyzeIntegration: "task_workspace_integration_analyze",
@@ -149,6 +163,10 @@ function buildScmHost(call: Call): ScmHost {
       call(c.recordChangesetCheck, { changesetId, check }),
     approveChangeset: (changesetId, headSha, approver) =>
       call(c.approveChangeset, { changesetId, headSha, approver }),
+    recordChangesetPullRequest: (changesetId, pullRequest) =>
+      call(c.recordChangesetPullRequest, { changesetId, pullRequest }),
+    recordChangesetPullRequestMerge: (changesetId, merge) =>
+      call(c.recordChangesetPullRequestMerge, { changesetId, merge }),
     abandonChangeset: (changesetId) => call(c.abandonChangeset, { changesetId }),
     changesetEligibility: (changesetId) => call(c.changesetEligibility, { changesetId }),
     analyzeIntegration: (changesetIds, targetRef = null) =>
@@ -208,6 +226,9 @@ export type ScmHostErrorCode =
   | "nothing_to_capture"
   | "not_found"
   | "invalid_request"
+  /** A pull request was asked for a head that is not eligible there. */
+  | "not_eligible"
+  | "invalid_input"
   /** The Host's closed input contract refused an argument it predates. */
   | "contract_input_violation"
 

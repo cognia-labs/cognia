@@ -10,6 +10,8 @@ description: "Agent 的工作成为一个钉住的 changeset，审查、检查�
 **修订：** ADR-0111（补上其“宿主侧 Agent Team merge-all 晋升事务”缺口）、ADR-0071（审查证据对比运行基线，不再对提交失明）、ADR-0070（新增基于路径的变更风险）  
 **相关：** ADR-0038、ADR-0150、ADR-0151、ADR-0176、ADR-0188（验收配置）、ADR-0147
 
+> **由 ADR-0264 修订（2026-11-30）。** changeset 也可以经 PR 落地。发布要求 head 合格、changeset 处于 `approved`；宿主经 `task_workspace_changeset_record_pull_request` 把 PR 记在 changeset 上（`AgentChangeset.pullRequest`，回执写明确认时的 head）。记录合并（`task_workspace_changeset_record_pull_request_merge`）会把 changeset 从 `approved` 转为 `merged`，这是队列之外唯一的一条转换。带 PR 的 changeset 会被 `prepare_integration` 拒绝，所以不会落地两次。重新 capture 出新 head 后回执保留，但只为旧 head 作证。
+
 ## 背景
 
 Anthropic 在 2026-10-13 发布的《Redesigning source control》介绍了 Scion：一个为每日数万次 Agent 合并而建的集中式、非 Git 系统。changeset 是预写日志条目，引用通过单行比较并交换移动，history 与 blame 由派生索引提供，对象经分层缓存按需获取，验证放在合并之后并配合自动回滚。其中大部分是为了承受 100 GB 的历史和每日 2500 万次 CI checkout。Cognia 在一台机器上针对普通 Git 仓库运行少量 Agent，并且必须继续兼容用户自己的 Git 工具。我们采纳可迁移的思想，不复制其基础设施。

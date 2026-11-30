@@ -37,6 +37,7 @@ export function makeChangeset(overrides: Partial<AgentChangeset> = {}): AgentCha
     checks: [],
     requiredChecks: [],
     approval: null,
+    pullRequest: null,
     integrationId: null,
     mergedSha: null,
     version: 1,

@@ -10,6 +10,8 @@ description: "An agent's work becomes a pinned changeset with review, checks and
 **Amends:** ADR-0111 (closes its "host-side Agent Team merge-all promotion transaction" gap), ADR-0071 (review evidence diffs against the run base, so it is no longer commit-blind), ADR-0070 (adds path-based change risk)  
 **Related:** ADR-0038, ADR-0150, ADR-0151, ADR-0176, ADR-0188 (acceptance profiles), ADR-0147
 
+> **Amended by ADR-0264 (2026-11-30).** A changeset can also land as a pull request. Publishing needs the head to be eligible and the changeset `approved`; the Host records the pull request on the changeset (`AgentChangeset.pullRequest`, a receipt naming the head it was confirmed at) through `task_workspace_changeset_record_pull_request`. Recording its merge (`task_workspace_changeset_record_pull_request_merge`) moves the changeset from `approved` to `merged`, the one transition outside the queue. A changeset with a pull request is refused by `prepare_integration`, so it never lands twice. A re-captured head keeps the receipt, which then vouches only for the old head.
+
 ## Context
 
 Anthropic's "Redesigning source control" post (2026-10-13) describes Scion, a

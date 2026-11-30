@@ -80,11 +80,12 @@ pub use revision_patch::{
 pub use types::{
     AgentChangeset, CaptureChangeset, ChangesetApproval, ChangesetCheck, ChangesetCheckOutcome,
     ChangesetFile, ChangesetFileStatus, ChangesetFilter, ChangesetFinding,
-    ChangesetFindingSeverity, ChangesetReview, ChangesetReviewVerdict, ChangesetReviewer,
-    ChangesetRiskTier, ChangesetState, EligibilityGap, IntegrationAnalysis,
-    IntegrationConflictPolicy, IntegrationFailure, IntegrationItem, IntegrationItemOutcome,
-    IntegrationOverlap, IntegrationPrediction, IntegrationRun, IntegrationState,
-    IntegrationStrategy, PrepareIntegration, RefTransition,
+    ChangesetFindingSeverity, ChangesetPullRequest, ChangesetPullRequestMerge, ChangesetReview,
+    ChangesetReviewVerdict, ChangesetReviewer, ChangesetRiskTier, ChangesetState, EligibilityGap,
+    IntegrationAnalysis, IntegrationConflictPolicy, IntegrationFailure, IntegrationItem,
+    IntegrationItemOutcome, IntegrationOverlap, IntegrationPrediction, IntegrationRun,
+    IntegrationState, IntegrationStrategy, PrepareIntegration, RecordChangesetPullRequest,
+    RecordChangesetPullRequestMerge, RefTransition,
 };
 // ADR-0176. The mirror moved to `cognia-git-mirror`, a leaf `cognia-git` can
 // also depend on. The algorithm is unchanged and these aliases are unchanged,

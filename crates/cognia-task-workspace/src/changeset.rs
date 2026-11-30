@@ -40,6 +40,8 @@ pub enum ChangesetError {
     ChangesetState { state: ChangesetState },
     #[error("invalid changeset input: {0}")]
     InvalidInput(String),
+    #[error("changeset is not eligible at its head: {gaps:?}")]
+    NotEligible { gaps: Vec<EligibilityGap> },
     #[error("git error: {0}")]
     Git(String),
     #[error("store error: {0}")]
@@ -64,6 +66,7 @@ impl ChangesetError {
             Self::OverlayUnsupported => "overlay_unsupported",
             Self::ChangesetState { .. } => "changeset_state",
             Self::InvalidInput(_) => "invalid_input",
+            Self::NotEligible { .. } => "not_eligible",
             Self::Git(_) => "git",
             Self::Store(_) => "store",
             Self::Io(_) => "io",
@@ -84,7 +87,8 @@ pub fn validate_changeset_transition(
         (from, to),
         (Draft, Ready | Abandoned)
             | (Ready, Approved | ChangesRequested | Draft | Abandoned)
-            | (Approved, Queued | Draft | ChangesRequested | Abandoned)
+            // `Merged` from `Approved`: its pull request merged (ADR-0264 §6).
+            | (Approved, Queued | Draft | ChangesRequested | Abandoned | Merged)
             | (ChangesRequested, Draft | Abandoned)
             | (Queued, Integrating | Approved | Draft | Abandoned)
             | (Integrating, Merged | Conflicted | Failed | Queued)
@@ -962,6 +966,10 @@ fn capture_changeset_with_overlay(
         checks: Vec::new(),
         required_checks: request.required_checks.clone(),
         approval: None,
+        // A re-captured head keeps its pull request: the branch and the open
+        // pull request are still this changeset's, and the receipt names the
+        // head it was confirmed at, so it never vouches for the new one.
+        pull_request: existing.and_then(|old| old.pull_request.clone()),
         integration_id: None,
         merged_sha: None,
         version,
@@ -1153,6 +1161,41 @@ pub(crate) fn cap_check_log(check: &mut ChangesetCheck) {
             *log = log.chars().skip(count - 8000).collect();
         }
     }
+}
+
+fn validate_pull_request_input(input: &RecordChangesetPullRequest) -> Result<(), ChangesetError> {
+    for (name, value) in [
+        ("forge", &input.forge),
+        ("host", &input.host),
+        ("repository", &input.repository),
+        ("url", &input.url),
+        ("branch", &input.branch),
+        ("base branch", &input.base_branch),
+        ("head", &input.head_sha),
+    ] {
+        if value.trim().is_empty() {
+            return Err(ChangesetError::InvalidInput(format!(
+                "the pull request's {name} is empty"
+            )));
+        }
+    }
+    if input.number == 0 {
+        return Err(ChangesetError::InvalidInput(
+            "the pull request has no number".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn same_pull_request(current: &ChangesetPullRequest, input: &RecordChangesetPullRequest) -> bool {
+    current.merge.is_none()
+        && current.forge == input.forge
+        && current.host == input.host
+        && current.repository.eq_ignore_ascii_case(&input.repository)
+        && current.number == input.number
+        && current.branch == input.branch
+        && current.base_branch == input.base_branch
+        && current.head_sha == input.head_sha
 }
 
 fn get_record(store: &WorkspaceStore, id: &str) -> Result<AgentChangeset, ChangesetError> {
@@ -1501,6 +1544,114 @@ impl crate::TaskWorkspaceService {
         Ok(record)
     }
 
+    /// Record the pull request a changeset head was published as (ADR-0264 §6).
+    ///
+    /// The head must be the changeset's current one and eligible there
+    /// (reviewed, its required checks passed, approved where a person must).
+    /// The same pull request at the same head again returns the record
+    /// unchanged, so a publish retried after a lost answer writes one receipt.
+    pub fn record_changeset_pull_request(
+        &self,
+        id: &str,
+        input: RecordChangesetPullRequest,
+    ) -> Result<AgentChangeset, ChangesetError> {
+        validate_pull_request_input(&input)?;
+        let store = self.store.lock();
+        let mut record = get_record(&store, id)?;
+        require_head(&record, &input.head_sha)?;
+        if record.state != ChangesetState::Approved {
+            return Err(ChangesetError::ChangesetState {
+                state: record.state,
+            });
+        }
+        changeset_eligibility(&record).map_err(|gaps| ChangesetError::NotEligible { gaps })?;
+        if record
+            .pull_request
+            .as_ref()
+            .is_some_and(|current| same_pull_request(current, &input))
+        {
+            return Ok(record);
+        }
+        record.pull_request = Some(ChangesetPullRequest {
+            receipt_id: format!("pull-request:{}:{}", input.number, input.head_sha),
+            forge: input.forge,
+            host: input.host,
+            repository: input.repository,
+            number: input.number,
+            url: input.url,
+            branch: input.branch,
+            base_branch: input.base_branch,
+            head_sha: input.head_sha,
+            published_at: now_ms(),
+            merge: None,
+        });
+        save_update(&store, &mut record)?;
+        Ok(record)
+    }
+
+    /// Record the merge of the changeset's pull request and end the changeset
+    /// as `merged` (ADR-0264 §6).
+    ///
+    /// Only the published pull request, at the head it was confirmed at, which
+    /// is still the changeset's head and still eligible there. The same merge
+    /// again returns the record unchanged.
+    pub fn record_changeset_pull_request_merge(
+        &self,
+        id: &str,
+        input: RecordChangesetPullRequestMerge,
+    ) -> Result<AgentChangeset, ChangesetError> {
+        if input.merge_sha.trim().is_empty() || input.merged_by.trim().is_empty() {
+            return Err(ChangesetError::InvalidInput(
+                "a merge needs its commit and who decided it".into(),
+            ));
+        }
+        let store = self.store.lock();
+        let mut record = get_record(&store, id)?;
+        let Some(pull) = record.pull_request.clone() else {
+            return Err(ChangesetError::InvalidInput(
+                "the changeset has no published pull request".into(),
+            ));
+        };
+        if pull.number != input.number {
+            return Err(ChangesetError::InvalidInput(format!(
+                "pull request #{} is not the changeset's #{}",
+                input.number, pull.number
+            )));
+        }
+        if let Some(merge) = &pull.merge {
+            return if merge.merge_sha == input.merge_sha && merge.head_sha == input.head_sha {
+                Ok(record)
+            } else {
+                Err(ChangesetError::ChangesetState {
+                    state: record.state,
+                })
+            };
+        }
+        require_head(&record, &input.head_sha)?;
+        if pull.head_sha != input.head_sha {
+            return Err(ChangesetError::StaleHead {
+                expected: pull.head_sha,
+                actual: input.head_sha,
+            });
+        }
+        validate_changeset_transition(record.state, ChangesetState::Merged)?;
+        changeset_eligibility(&record).map_err(|gaps| ChangesetError::NotEligible { gaps })?;
+        record.pull_request = Some(ChangesetPullRequest {
+            merge: Some(ChangesetPullRequestMerge {
+                receipt_id: format!("pull-request-merge:{}:{}", input.number, input.merge_sha),
+                head_sha: input.head_sha,
+                merge_sha: input.merge_sha.clone(),
+                merged_by: input.merged_by,
+                merged_at: now_ms(),
+            }),
+            ..pull
+        });
+        record.state = ChangesetState::Merged;
+        record.merged_sha = Some(input.merge_sha);
+        save_update(&store, &mut record)?;
+        Ok(record)
+    }
+
     pub fn abandon_changeset(&self, id: &str) -> Result<AgentChangeset, ChangesetError> {
         let current = self.get_changeset(id)?;
         let root = Path::new(&current.repo_common_dir);
@@ -1680,6 +1831,7 @@ mod tests {
             checks: Vec::new(),
             required_checks: vec!["unit".into()],
             approval: None,
+            pull_request: None,
             integration_id: None,
             merged_sha: None,
             version: 1,
@@ -1707,7 +1859,8 @@ mod tests {
         let legal = [
             (Draft, vec![Ready, Abandoned]),
             (Ready, vec![Approved, ChangesRequested, Draft, Abandoned]),
-            (Approved, vec![Queued, Draft, ChangesRequested, Abandoned]),
+            // `Merged`: its pull request merged (ADR-0264 §6).
+            (Approved, vec![Queued, Draft, ChangesRequested, Abandoned, Merged]),
             (ChangesRequested, vec![Draft, Abandoned]),
             (Queued, vec![Integrating, Approved, Draft, Abandoned]),
             (Integrating, vec![Merged, Conflicted, Failed, Queued]),
@@ -2141,6 +2294,216 @@ mod tests {
                 files: vec!["one.txt".into()]
             })
         );
+    }
+
+    /// A captured changeset reviewed and checked at its head: `Approved` and eligible.
+    fn eligible(fixture: &Fixture) -> AgentChangeset {
+        fs::write(fixture.root().join("one.txt"), "agent\n").unwrap();
+        let captured = fixture.capture();
+        let id = &captured.changeset_id;
+        fixture.service.mark_changeset_ready(id).unwrap();
+        fixture
+            .service
+            .record_changeset_review(id, review(&captured.head_sha))
+            .unwrap();
+        fixture
+            .service
+            .record_changeset_check(id, check(&captured.head_sha))
+            .unwrap()
+    }
+
+    fn published(head: &str, number: u64) -> RecordChangesetPullRequest {
+        RecordChangesetPullRequest {
+            forge: "github".into(),
+            host: "github.com".into(),
+            repository: "acme/repo".into(),
+            number,
+            url: format!("https://github.com/acme/repo/pull/{number}"),
+            branch: "cognia/changesets/cs".into(),
+            base_branch: "main".into(),
+            head_sha: head.into(),
+        }
+    }
+
+    fn merged(head: &str, number: u64, merge: &str) -> RecordChangesetPullRequestMerge {
+        RecordChangesetPullRequestMerge {
+            number,
+            head_sha: head.into(),
+            merge_sha: merge.into(),
+            merged_by: "dana".into(),
+        }
+    }
+
+    #[test]
+    fn pull_request_is_recorded_only_for_an_eligible_current_head_and_once() {
+        let fixture = Fixture::new();
+        fs::write(fixture.root().join("one.txt"), "agent\n").unwrap();
+        let draft = fixture.capture();
+        assert_eq!(
+            fixture
+                .service
+                .record_changeset_pull_request(&draft.changeset_id, published(&draft.head_sha, 7)),
+            Err(ChangesetError::ChangesetState {
+                state: ChangesetState::Draft
+            })
+        );
+        let ready = eligible(&fixture);
+        let id = &ready.changeset_id;
+        assert!(matches!(
+            fixture
+                .service
+                .record_changeset_pull_request(id, published("elsewhere", 7)),
+            Err(ChangesetError::StaleHead { .. })
+        ));
+        let mut blank = published(&ready.head_sha, 7);
+        blank.branch = " ".into();
+        assert!(matches!(
+            fixture.service.record_changeset_pull_request(id, blank),
+            Err(ChangesetError::InvalidInput(_))
+        ));
+
+        let recorded = fixture
+            .service
+            .record_changeset_pull_request(id, published(&ready.head_sha, 7))
+            .unwrap();
+        let pull = recorded.pull_request.clone().unwrap();
+        assert_eq!(recorded.version, ready.version + 1);
+        assert_eq!(recorded.state, ChangesetState::Approved);
+        assert_eq!(pull.number, 7);
+        assert_eq!(pull.head_sha, ready.head_sha);
+        assert_eq!(pull.receipt_id, format!("pull-request:7:{}", ready.head_sha));
+        assert!(pull.merge.is_none());
+        // A publish retried after a lost answer finds its receipt.
+        assert_eq!(
+            fixture
+                .service
+                .record_changeset_pull_request(id, published(&ready.head_sha, 7))
+                .unwrap(),
+            recorded
+        );
+        assert_eq!(fixture.service.get_changeset(id).unwrap(), recorded);
+    }
+
+    #[test]
+    fn pull_request_is_refused_for_a_head_that_failed_a_required_check() {
+        let fixture = Fixture::new();
+        let ready = eligible(&fixture);
+        let mut failed = check(&ready.head_sha);
+        failed.outcome = ChangesetCheckOutcome::Failed;
+        fixture
+            .service
+            .record_changeset_check(&ready.changeset_id, failed)
+            .unwrap();
+        assert_eq!(
+            fixture
+                .service
+                .record_changeset_pull_request(&ready.changeset_id, published(&ready.head_sha, 7)),
+            Err(ChangesetError::NotEligible {
+                gaps: vec![EligibilityGap::CheckNotPassed {
+                    profile: "unit".into(),
+                    outcome: ChangesetCheckOutcome::Failed,
+                }]
+            })
+        );
+    }
+
+    #[test]
+    fn pull_request_merge_ends_the_changeset_at_the_published_head_once() {
+        let fixture = Fixture::new();
+        let ready = eligible(&fixture);
+        let id = &ready.changeset_id;
+        let head = ready.head_sha.clone();
+        assert!(matches!(
+            fixture
+                .service
+                .record_changeset_pull_request_merge(id, merged(&head, 7, "m1")),
+            Err(ChangesetError::InvalidInput(_))
+        ));
+        fixture
+            .service
+            .record_changeset_pull_request(id, published(&head, 7))
+            .unwrap();
+        assert!(matches!(
+            fixture
+                .service
+                .record_changeset_pull_request_merge(id, merged(&head, 8, "m1")),
+            Err(ChangesetError::InvalidInput(_))
+        ));
+        let mut anonymous = merged(&head, 7, "m1");
+        anonymous.merged_by = String::new();
+        assert!(matches!(
+            fixture
+                .service
+                .record_changeset_pull_request_merge(id, anonymous),
+            Err(ChangesetError::InvalidInput(_))
+        ));
+
+        let done = fixture
+            .service
+            .record_changeset_pull_request_merge(id, merged(&head, 7, "m1"))
+            .unwrap();
+        assert_eq!(done.state, ChangesetState::Merged);
+        assert_eq!(done.merged_sha.as_deref(), Some("m1"));
+        let merge = done.pull_request.as_ref().unwrap().merge.clone().unwrap();
+        assert_eq!(merge.receipt_id, "pull-request-merge:7:m1");
+        assert_eq!(merge.head_sha, head);
+        assert_eq!(merge.merged_by, "dana");
+        assert_eq!(
+            fixture
+                .service
+                .record_changeset_pull_request_merge(id, merged(&head, 7, "m1"))
+                .unwrap(),
+            done
+        );
+        assert_eq!(
+            fixture
+                .service
+                .record_changeset_pull_request_merge(id, merged(&head, 7, "other")),
+            Err(ChangesetError::ChangesetState {
+                state: ChangesetState::Merged
+            })
+        );
+        assert_eq!(
+            fixture
+                .service
+                .record_changeset_pull_request(id, published(&head, 7)),
+            Err(ChangesetError::ChangesetState {
+                state: ChangesetState::Merged
+            })
+        );
+    }
+
+    #[test]
+    fn recaptured_head_keeps_its_pull_request_without_it_vouching_for_the_new_head() {
+        let fixture = Fixture::new();
+        let ready = eligible(&fixture);
+        let id = ready.changeset_id.clone();
+        let old_head = ready.head_sha.clone();
+        fixture
+            .service
+            .record_changeset_pull_request(&id, published(&old_head, 7))
+            .unwrap();
+        fs::write(fixture.root().join("two.txt"), "revised\n").unwrap();
+        let mut request = fixture.request();
+        request.changeset_id = Some(id.clone());
+        let revised = fixture.service.capture_changeset(request).unwrap();
+        assert_ne!(revised.head_sha, old_head);
+        assert_eq!(revised.state, ChangesetState::Draft);
+        let pull = revised.pull_request.clone().unwrap();
+        assert_eq!((pull.number, pull.head_sha.as_str()), (7, old_head.as_str()));
+        // Neither the old head nor the new one can be merged off the old receipt.
+        assert!(matches!(
+            fixture
+                .service
+                .record_changeset_pull_request_merge(&id, merged(&old_head, 7, "m1")),
+            Err(ChangesetError::StaleHead { .. })
+        ));
+        assert!(matches!(
+            fixture
+                .service
+                .record_changeset_pull_request_merge(&id, merged(&revised.head_sha, 7, "m1")),
+            Err(ChangesetError::StaleHead { .. })
+        ));
     }
 
     #[test]
