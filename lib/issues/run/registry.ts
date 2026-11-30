@@ -55,6 +55,7 @@ import {
   ISSUE_RUN_DISPATCH_STALE_MS,
   listIssueRuns,
   markIssueRunRunning,
+  recordIssueRunExecution,
   settleIssueRun,
   type IssueRunDispatch,
   type SettleIssueRunInput,
@@ -67,6 +68,7 @@ import type {
   IssueRunRefusalReason,
   IssueRunTarget,
   IssueRunVerdict,
+  IssueRunWorkspace,
 } from "./types"
 import { isNamedRunOrigin } from "./types"
 import type { SteerOrigin } from "@/lib/execution/steer-queue"
@@ -276,6 +278,44 @@ export interface StartIssueRunInput {
   brief?: string
   /** Lineage when an issue wakeup is the caller. */
   wakeup?: IssueRunWakeup
+  /**
+   * The execution run the engine work runs under as a child (ADR-0264 §5): a
+   * delivery's root. Refused unless the adapter joins run trees and the run
+   * exists and has not settled.
+   */
+  parentRunId?: string
+  /** The isolated workspace the engine works in. Refused unless the adapter can. */
+  workspace?: IssueRunWorkspace
+}
+
+/**
+ * Refuse a run that asks for more of a run tree than its engine joins, or for
+ * a parent that is gone or settled (ADR-0264 §5).
+ */
+async function runTreeVerdict(
+  adapter: IssueRunAdapter,
+  input: Pick<StartIssueRunInput, "parentRunId" | "workspace">
+): Promise<IssueRunVerdict> {
+  const parentRunId = input.parentRunId?.trim()
+  if (
+    (parentRunId && !adapter.runTree?.parent) ||
+    (input.workspace && !adapter.runTree?.workspace)
+  ) {
+    return { ok: false, reason: "run-tree-unsupported", detail: adapter.id }
+  }
+  if (input.workspace && !input.workspace.bundleId?.trim()) {
+    throw new Error("An issue run workspace needs a bundle id")
+  }
+  if (!parentRunId) return { ok: true }
+  const [{ getExecutionRun }, { isTerminalRunStatus }] = await Promise.all([
+    import("@/lib/db/execution-runs"),
+    import("@/types/execution/run"),
+  ])
+  const parent = await getExecutionRun(parentRunId)
+  if (!parent || isTerminalRunStatus(parent.status)) {
+    return { ok: false, reason: "parent-run-unavailable", detail: parentRunId }
+  }
+  return { ok: true }
 }
 
 /**
@@ -303,6 +343,9 @@ export async function startIssueRun(
   if (!blanket.ok) throw new IssueRunRefusedError(blanket.reason, blanket.detail)
   const verdict = await adapter.canRun(target)
   if (!verdict.ok) throw new IssueRunRefusedError(verdict.reason, verdict.detail)
+  const tree = await runTreeVerdict(adapter, input)
+  if (!tree.ok) throw new IssueRunRefusedError(tree.reason, tree.detail)
+  const parentRunId = input.parentRunId?.trim()
 
   let claim: IssueRun
   try {
@@ -313,6 +356,7 @@ export async function startIssueRun(
       kind: adapter.kind,
       by: input.by,
       ...(input.wakeup ? { wakeup: input.wakeup } : {}),
+      ...(parentRunId ? { parentRunId } : {}),
     })
   } catch (error) {
     if (error instanceof IssueRunActiveError) throw new IssueRunRefusedError("run-active")
@@ -329,6 +373,8 @@ export async function startIssueRun(
       ...(input.options ? { options: input.options } : {}),
       ...(input.brief ? { brief: input.brief } : {}),
       ...(input.wakeup ? { wakeup: input.wakeup } : {}),
+      ...(parentRunId ? { parentRunId } : {}),
+      ...(input.workspace ? { workspace: { bundleId: input.workspace.bundleId.trim() } } : {}),
     })
   } catch (error) {
     // The issue never left its column (it moves only once the engine
@@ -567,11 +613,15 @@ export async function reconcileIssueRuns(
     registry.clearPollFailure(run.id)
     if (!outcome) continue
     try {
+      if (outcome.executionRunId && outcome.executionRunId !== run.executionRunId) {
+        await recordIssueRunExecution(run.id, outcome.executionRunId, now)
+      }
       if (outcome.status === "running") {
         if (run.status === "queued") await markIssueRunRunning(run.id, now)
         continue
       }
-      if (await settleIssueRunAndIssue(run.id, outcome, now)) result.settled.push(run.id)
+      const { executionRunId: _executionRunId, ...settlement } = outcome
+      if (await settleIssueRunAndIssue(run.id, settlement, now)) result.settled.push(run.id)
     } catch (error) {
       // The engine answered; recording its answer failed. Retried next pass.
       result.errored.push({ runId: run.id, error })

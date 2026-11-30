@@ -75,6 +75,8 @@ export async function ensureAgentTaskSchedule(
       characterId: task.agentId,
       agentTaskId: task.id,
       sessionTitle: task.title,
+      ...(task.parentRunId ? { parentRunId: task.parentRunId } : {}),
+      ...(task.executionContext ? { executionContext: task.executionContext } : {}),
     },
     config: {
       overlapPolicy: "skip",

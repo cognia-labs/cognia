@@ -9,12 +9,21 @@
  * completion event bus, so `poll` is the truth and `install.ts` re-polls when
  * the `agentTasks` table changes.
  *
+ * Run trees (ADR-0264 §5): given a parent run, the AgentTask carries it and
+ * each attempt runs as a child execution run of it (the scheduler launches
+ * it through `launchChildRun`); given a workspace bundle, every attempt runs
+ * in that bundle, so a delivery's runs build on one another and the result
+ * can be captured as a changeset. `poll` reports the latest attempt's child
+ * run, which the bridge records on the issue run.
+ *
  * Every dependency is injectable so the adapter is unit-testable without the
  * scheduler.
  */
 
 import type { AgentTask, AgentTaskAttempt } from "@/types/agent/agent-task"
 import type { IssueRun, IssueRunArtifact } from "@/types/issues"
+import type { WorkspaceBundle } from "@/lib/task-workspace/types"
+import { bundleExecutionContext } from "@/lib/task-workspace/session-execution-context"
 import { resolveCharacterById } from "@/lib/db/characters"
 import { createAgentTask, getAgentTask, listAgentTaskAttempts } from "@/lib/db/agent-tasks"
 import type {
@@ -43,6 +52,8 @@ export interface AgentTaskRunAdapterDeps {
   cancelTask: (taskId: string) => Promise<void>
   getTask: (taskId: string) => Promise<AgentTask | undefined>
   listAttempts: (taskId: string) => Promise<AgentTaskAttempt[]>
+  /** The workspace bundle a run was given, on the execution Host. */
+  getBundle: (bundleId: string) => Promise<WorkspaceBundle | null>
   now: () => number
 }
 
@@ -63,8 +74,17 @@ function defaultDeps(): AgentTaskRunAdapterDeps {
     cancelTask: async (taskId) => (await loadRuntime()).cancelAgentTask(taskId),
     getTask: getAgentTask,
     listAttempts: listAgentTaskAttempts,
+    getBundle: async (bundleId) =>
+      (await import("@/lib/task-workspace/client")).getWorkspaceBundle(bundleId),
     now: Date.now,
   }
+}
+
+/** The child execution run of the latest attempt that has one. */
+function latestExecutionRunId(attempts: readonly AgentTaskAttempt[]): string | undefined {
+  return attempts
+    .filter((attempt) => attempt.executionRunId)
+    .sort((a, b) => b.attemptNo - a.attemptNo)[0]?.executionRunId
 }
 
 /** The prompt an AgentTask carries: identifier + title, then the description. */
@@ -107,12 +127,24 @@ export function createAgentTaskRunAdapter(
   return {
     id: AGENT_TASK_RUN_ADAPTER_ID,
     kind: "agent-task",
+    runTree: { parent: true, workspace: true },
     canRun,
     async start(target: IssueRunTarget, context: IssueRunStartContext): Promise<IssueRunDispatch> {
       const verdict = await canRun(target)
       if (!verdict.ok) throw new Error(`agent-task adapter refused: ${verdict.reason}`)
       const { issue } = target
       const agentId = issue.assignee!.id!
+      // A workspace that cannot take a turn fails the dispatch here, before
+      // a task exists that would run somewhere else.
+      let executionContext: AgentTask["executionContext"]
+      if (context.workspace) {
+        const bundle = await deps.getBundle(context.workspace.bundleId)
+        if (!bundle) throw new Error(`Workspace bundle ${context.workspace.bundleId} not found`)
+        executionContext = bundleExecutionContext(bundle, {
+          projectId: issue.projectId,
+          now: deps.now(),
+        })
+      }
       const task = await deps.createTask({
         agentId,
         projectId: issue.projectId,
@@ -120,6 +152,8 @@ export function createAgentTaskRunAdapter(
         description: withRunBrief(buildAgentTaskDescription(target), context.brief),
         priority: issuePriorityToAgentTaskPriority(issue.priority),
         tags: ["issue", `issue:${issue.id}`, issue.identifier],
+        ...(context.parentRunId ? { parentRunId: context.parentRunId } : {}),
+        ...(executionContext ? { executionContext } : {}),
         now: deps.now(),
       })
       // The scheduler accepting the task is the engine accepting the run. A
@@ -138,30 +172,40 @@ export function createAgentTaskRunAdapter(
     async poll(run: IssueRun): Promise<IssueRunPollResult> {
       const task = await deps.getTask(run.targetId)
       if (!task) return { status: "failed", error: "agent task no longer exists" }
+      // Only a task in a run tree has attempts with child runs to report.
+      const attempts = task.parentRunId ? await deps.listAttempts(task.id) : undefined
+      const executionRunId = attempts && latestExecutionRunId(attempts)
+      const withRun = executionRunId ? { executionRunId } : {}
       switch (task.status) {
         case "completed":
         case "review": {
-          const attempts = await deps.listAttempts(task.id)
-          const latest = attempts.at(-1)
+          const settled = attempts ?? (await deps.listAttempts(task.id))
+          const latest = settled.at(-1)
           return {
             status: "succeeded",
             ...(latest?.result ? { summary: latest.result.slice(0, 500) } : {}),
-            artifacts: agentTaskArtifacts(attempts),
+            artifacts: agentTaskArtifacts(settled),
+            ...withRun,
           }
         }
         case "failed": {
-          const attempts = await deps.listAttempts(task.id)
-          const latest = attempts.at(-1)
+          const settled = attempts ?? (await deps.listAttempts(task.id))
+          const latest = settled.at(-1)
           return {
             status: "failed",
             error: latest?.errorMessage ?? latest?.errorCode ?? "agent task failed",
-            artifacts: agentTaskArtifacts(attempts),
+            artifacts: agentTaskArtifacts(settled),
+            ...withRun,
           }
         }
         case "cancelled":
-          return { status: "cancelled" }
+          return { status: "cancelled", ...withRun }
         case "in_progress":
-          return run.status === "queued" ? { status: "running" } : null
+          if (run.status === "queued") return { status: "running", ...withRun }
+          // A new attempt joined the tree under a run the row does not name yet.
+          return executionRunId && executionRunId !== run.executionRunId
+            ? { status: "running", executionRunId }
+            : null
         default:
           return null
       }

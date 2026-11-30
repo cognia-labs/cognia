@@ -3,7 +3,11 @@
  */
 
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import { createAgentTask } from "@/lib/db/agent-tasks"
+import {
+  beginAgentTaskAttempt,
+  createAgentTask,
+  linkAgentTaskAttemptExecutionRun,
+} from "@/lib/db/agent-tasks"
 import { createAgentTeamRun } from "@/lib/db/agent-team-runtime"
 import { getDb } from "@/lib/db/schema"
 import { createIssueProject } from "@/lib/db/issue-projects"
@@ -109,6 +113,33 @@ describe("engineChangeSignature", () => {
     expect(await engineChangeSignature()).toBe(
       "runs:4:3|task:agent-task:1:pending:1|squad:run_team_1:needs_input"
     )
+  })
+
+  it("changes when an attempt of a task in a run tree links its child run", async () => {
+    const issue = await seedIssue()
+    const task = await createAgentTask({
+      id: "agent-task:tree",
+      agentId: "c",
+      title: "t",
+      description: "",
+      parentRunId: "execution:delegation:d1",
+    })
+    await claimIssueRun({
+      status: "running",
+      issueId: issue.id,
+      projectId: "w1",
+      adapterId: AGENT_TASK_RUN_ADAPTER_ID,
+      kind: "agent-task",
+      targetId: task.id,
+      by: HUMAN,
+    })
+    const attempt = await beginAgentTaskAttempt(task.id, { now: 5 })
+    const before = await engineChangeSignature()
+    expect(before).toContain(`attempt:${attempt.id}:`)
+    await linkAgentTaskAttemptExecutionRun(attempt.id, "execution:job:agent-task:x", 6)
+    const after = await engineChangeSignature()
+    expect(after).not.toBe(before)
+    expect(after).toContain(`attempt:${attempt.id}:execution:job:agent-task:x`)
   })
 })
 

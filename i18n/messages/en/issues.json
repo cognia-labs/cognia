@@ -580,7 +580,9 @@
       "issue-finished": "Finished issues cannot be run.",
       "adapter-missing": "That execution engine is not available.",
       "blocked": "Blocked by {detail}. Finish those issues first.",
-      "issue-in-triage": "It is waiting in triage. Accept it first, or start the run from here yourself."
+      "issue-in-triage": "It is waiting in triage. Accept it first, or start the run from here yourself.",
+      "run-tree-unsupported": "This engine cannot run inside a delivery yet.",
+      "parent-run-unavailable": "The delivery this run belongs to has ended or no longer exists."
     },
     "status": {
       "queued": "Queued",

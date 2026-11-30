@@ -1,3 +1,4 @@
+import type { WorkspaceBundle } from "@/lib/task-workspace/types"
 import type {
   ManagedWorktreeLifecycleState,
   SessionExecutionRootLease,
@@ -126,6 +127,48 @@ export function createSessionExecutionContext(
           }
         : undefined,
   }
+}
+
+/**
+ * The binding of turns that run in an existing workspace bundle: a delivery's
+ * isolated workspace (ADR-0264 §5), which every engine run of the delivery
+ * shares. The bundle is named (`execution.bundleId`) and its roots are its
+ * leases, so the scheduler runs the turn in that bundle and refuses it once
+ * the bundle is no longer active, instead of creating a worktree of its own.
+ * The task-workspace identity is the bundle's, so every turn keeps it.
+ *
+ * Throws for a bundle no turn can run in: not active, imported, or without a
+ * primary root.
+ */
+export function bundleExecutionContext(
+  bundle: WorkspaceBundle,
+  input: { projectId: string; now: number }
+): SessionExecutionContext {
+  if (bundle.state !== "active") {
+    throw new Error(`Workspace bundle ${bundle.bundleId} is ${bundle.state}, not active`)
+  }
+  if (bundle.environmentKind === "imported") {
+    throw new Error(`Workspace bundle ${bundle.bundleId} is imported; turns cannot run in it`)
+  }
+  const primary = bundle.leases.find((lease) => lease.role === "primary")
+  if (!primary) throw new Error(`Workspace bundle ${bundle.bundleId} has no primary root`)
+  return createSessionExecutionContext({
+    sessionId: `bundle:${bundle.bundleId}`,
+    projectId: input.projectId,
+    projectRoot: primary.aliasPath,
+    rootId: primary.logicalRootId,
+    requestedLocation: "managedWorktree",
+    isGitRepository: true,
+    bundleId: bundle.bundleId,
+    environmentKind: bundle.environmentKind === "permanent" ? "permanent" : "managed",
+    rootLeases: bundle.leases.map((lease) => ({
+      logicalRootId: lease.logicalRootId,
+      role: lease.role,
+      aliasPath: lease.aliasPath,
+      workspaceId: lease.workspaceId,
+    })),
+    now: input.now,
+  })
 }
 
 /** Repeated turns must keep the same task/worktree identity. */

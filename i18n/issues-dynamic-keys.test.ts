@@ -82,6 +82,8 @@ const RUN_REFUSALS = exhaustive<IssueRunRefusalReason>({
   "adapter-missing": true,
   blocked: true,
   "issue-in-triage": true,
+  "run-tree-unsupported": true,
+  "parent-run-unavailable": true,
 })
 
 /** Every `IssueEvent["kind"]`, which the activity trail renders one line for. */

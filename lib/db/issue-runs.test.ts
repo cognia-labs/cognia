@@ -23,6 +23,7 @@ import {
   listIssueRuns,
   mapIssueRunsByTarget,
   markIssueRunRunning,
+  recordIssueRunExecution,
   settleIssueRun,
 } from "./issue-runs"
 import { createDeliveryReceipt } from "@/lib/issues/deliverables"
@@ -190,6 +191,12 @@ describe("claimIssueRun", () => {
     expect(await kindsOf(issueId)).toEqual(["created", "run_started"])
   })
 
+  it("stores the run a delivery started it under (ADR-0264 §5)", async () => {
+    const run = await start({ parentRunId: "execution:delegation:d1" })
+    expect((await getIssueRun(run.id))!.parentRunId).toBe("execution:delegation:d1")
+    expect(await start({ issueId: await anotherIssue() })).not.toHaveProperty("parentRunId")
+  })
+
   it("binds a target known at claim time", async () => {
     const run = await start({ targetRef: { taskId: "tt-1" } })
     expect(run).toMatchObject({ status: "running", targetId: "agent-task:1" })
@@ -344,6 +351,20 @@ describe("target lookups", () => {
     expect([...map.keys()].sort()).toEqual(["t1", "t2"])
     expect(map.get("t1")!.id).toBe(t1.id)
     expect(map.get("t2")!.id).toBe(t2.id)
+  })
+})
+
+describe("recordIssueRunExecution", () => {
+  it("records the run's child execution run, and touches nothing when it is unchanged", async () => {
+    const run = await start({ now: 1 })
+    await recordIssueRunExecution(run.id, "execution:job:a1", 7)
+    expect(await getIssueRun(run.id)).toMatchObject({
+      executionRunId: "execution:job:a1",
+      updatedAt: 7,
+    })
+    await recordIssueRunExecution(run.id, "execution:job:a1", 9)
+    expect((await getIssueRun(run.id))!.updatedAt).toBe(7)
+    await expect(recordIssueRunExecution("missing", "execution:job:a1")).resolves.toBeUndefined()
   })
 })
 

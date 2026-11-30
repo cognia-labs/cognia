@@ -478,6 +478,12 @@ export interface AgentTaskPayload extends ChatLikeTaskPayload {
   characterId: string
   /** Optional durable single-Agent board card owning this execution attempt. */
   agentTaskId?: string
+  /**
+   * The execution run each attempt runs under (ADR-0264 §5). Set, an attempt
+   * is a child run of it: the parent's stop and authority reach the turn, and
+   * an attempt whose parent ended does not start.
+   */
+  parentRunId?: string
 }
 
 /**

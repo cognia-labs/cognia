@@ -26129,7 +26129,9 @@
         "no-github-account": "Connect a GitHub account in Settings → Connections first.",
         "no-github-ref": "Link this issue to a GitHub issue first.",
         "no-github-repo": "Bind the project to the issue's GitHub repository first.",
+        "parent-run-unavailable": "The delivery this run belongs to has ended or no longer exists.",
         "run-active": "A run is already active for this issue.",
+        "run-tree-unsupported": "This engine cannot run inside a delivery yet.",
         "team-busy": "The squad is already running; wait for it to finish."
       },
       "reviewRule": "When the run ends the issue moves to In review — never straight to Done.",

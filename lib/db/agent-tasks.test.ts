@@ -5,6 +5,7 @@ import {
   createAgentTask,
   getAgentTask,
   linkAgentTaskAttemptExecution,
+  linkAgentTaskAttemptExecutionRun,
   listAgentTaskAttempts,
   listAgentTasks,
   listAgentTasksByProject,
@@ -152,6 +153,31 @@ describe("single-Agent task persistence", () => {
       expect.objectContaining({ status: "interrupted", errorCode: "execution_missing" })
     )
     expect((await getAgentTask("task"))?.status).toBe("failed")
+  })
+
+  it("keeps a task's parent run and workspace, and links an attempt's child run (ADR-0264 §5)", async () => {
+    const executionContext = {
+      location: "managedWorktree" as const,
+      projectId: "p1",
+      projectRoot: "/worktree",
+      taskWorkspace: { taskId: "task-workspace:bundle:b1", workspaceKey: "bundle:b1" },
+    }
+    const created = await createAgentTask({
+      id: "task",
+      agentId: "agent-a",
+      title: "Task",
+      description: "",
+      parentRunId: " execution:delegation:d1 ",
+      executionContext,
+    })
+    expect(created).toMatchObject({ parentRunId: "execution:delegation:d1", executionContext })
+    const attempt = await beginAgentTaskAttempt("task", { id: "attempt-1", now: 10 })
+    await linkAgentTaskAttemptExecutionRun(attempt.id, "execution:job:agent-task:e1", 11)
+    expect((await listAgentTaskAttempts("task"))[0]).toMatchObject({
+      executionRunId: "execution:job:agent-task:e1",
+      updatedAt: 11,
+    })
+    await expect(linkAgentTaskAttemptExecutionRun("missing", "x")).rejects.toThrow(/not found/)
   })
 
   it("persists bounded comments on the card", async () => {

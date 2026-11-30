@@ -16,6 +16,8 @@ import {
   settleIssueRun,
 } from "@/lib/db/issue-runs"
 import { listIssueEvents } from "@/lib/db/issue-events"
+import { createExecutionRun } from "@/lib/db/execution-runs"
+import type { ExecutionRun } from "@/types/execution/run"
 import {
   ISSUE_FINISHED_DURING_DISPATCH,
   ISSUE_RUN_POLL_FAILURE_LIMIT,
@@ -446,6 +448,151 @@ describe("startIssueRun", () => {
         registry
       )
     ).resolves.toMatchObject({ status: "running" })
+  })
+})
+
+describe("run trees (ADR-0264 §5)", () => {
+  function parentRun(over: Partial<ExecutionRun> = {}): Promise<ExecutionRun> {
+    return createExecutionRun({
+      id: "execution:delegation:d1",
+      kind: "delegation",
+      sourceId: "d1",
+      title: "Deliver MERC",
+      status: "running",
+      currentRevision: 1,
+      startedAt: 1,
+      updatedAt: 1,
+      ...over,
+    })
+  }
+
+  function treeAdapter(over: Partial<IssueRunAdapter> = {}) {
+    const contexts: unknown[] = []
+    const adapter = fakeAdapter({
+      runTree: { parent: true, workspace: true },
+      start: async (target, ctx) => {
+        adapter.starts.push(target)
+        contexts.push(ctx)
+        return { targetId: "engine-1", status: "running" }
+      },
+      ...over,
+    })
+    return { adapter, contexts }
+  }
+
+  it("hands the parent run and the workspace to the engine and stores the parent", async () => {
+    await parentRun()
+    const registry = new IssueRunRegistry()
+    const { adapter, contexts } = treeAdapter()
+    registry.register(adapter)
+    const issue = await makeIssue()
+    const run = await startIssueRun(
+      {
+        issueId: issue.id,
+        adapterId: "fake",
+        by: HUMAN,
+        origin: "interactive",
+        parentRunId: " execution:delegation:d1 ",
+        workspace: { bundleId: "b1" },
+      },
+      registry
+    )
+    expect(contexts[0]).toMatchObject({
+      parentRunId: "execution:delegation:d1",
+      workspace: { bundleId: "b1" },
+    })
+    expect((await getIssueRun(run.id))!.parentRunId).toBe("execution:delegation:d1")
+  })
+
+  it.each([
+    ["a parent", { parentRunId: "execution:delegation:d1" }, { parent: false, workspace: true }],
+    ["a workspace", { workspace: { bundleId: "b1" } }, { parent: true, workspace: false }],
+    ["either", { parentRunId: "execution:delegation:d1" }, undefined],
+  ])(
+    "refuses %s to an engine that cannot take it, before claiming",
+    async (_label, tree, runTree) => {
+      await parentRun()
+      const registry = new IssueRunRegistry()
+      registry.register(fakeAdapter({ runTree }))
+      const issue = await makeIssue()
+      await expect(
+        startIssueRun(
+          { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "interactive", ...tree },
+          registry
+        )
+      ).rejects.toMatchObject({ reason: "run-tree-unsupported", detail: "fake" })
+      expect(await listIssueRuns({ issueId: issue.id })).toEqual([])
+      expect((await getIssue(issue.id))!.status).toBe("todo")
+    }
+  )
+
+  it.each([
+    ["missing", async () => undefined],
+    ["finished", async () => parentRun({ status: "completed", endedAt: 2 })],
+  ])("refuses a run whose parent is %s", async (_label, seed) => {
+    await seed()
+    const registry = new IssueRunRegistry()
+    const { adapter } = treeAdapter()
+    registry.register(adapter)
+    const issue = await makeIssue()
+    await expect(
+      startIssueRun(
+        {
+          issueId: issue.id,
+          adapterId: "fake",
+          by: HUMAN,
+          origin: "interactive",
+          parentRunId: "execution:delegation:d1",
+        },
+        registry
+      )
+    ).rejects.toMatchObject({
+      reason: "parent-run-unavailable",
+      detail: "execution:delegation:d1",
+    })
+    expect(adapter.starts).toEqual([])
+    expect(await listIssueRuns({ issueId: issue.id })).toEqual([])
+  })
+
+  it("rejects a workspace without a bundle id", async () => {
+    const registry = new IssueRunRegistry()
+    registry.register(treeAdapter().adapter)
+    const issue = await makeIssue()
+    await expect(
+      startIssueRun(
+        {
+          issueId: issue.id,
+          adapterId: "fake",
+          by: HUMAN,
+          origin: "interactive",
+          workspace: { bundleId: " " },
+        },
+        registry
+      )
+    ).rejects.toThrow(/bundle id/)
+  })
+
+  it("records the child run a poll reports, and settles without it", async () => {
+    const registry = new IssueRunRegistry()
+    let answer: IssueRunPollResult = { status: "running", executionRunId: "execution:job:a1" }
+    registry.register(fakeAdapter({ poll: async () => answer }))
+    const issue = await makeIssue()
+    const run = await startIssueRun(
+      { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "interactive" },
+      registry
+    )
+    await reconcileIssueRuns(registry)
+    expect((await getIssueRun(run.id))!.executionRunId).toBe("execution:job:a1")
+
+    answer = { status: "succeeded", summary: "done", executionRunId: "execution:job:a2" }
+    const result = await reconcileIssueRuns(registry)
+    expect(result.settled).toEqual([run.id])
+    const settled = (await getIssueRun(run.id))!
+    expect(settled).toMatchObject({
+      status: "succeeded",
+      summary: "done",
+      executionRunId: "execution:job:a2",
+    })
   })
 })
 

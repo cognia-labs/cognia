@@ -85,6 +85,13 @@ export type IssueRunRefusalReason =
   | "issue-in-triage"
   /** No adapter is registered under the requested id. */
   | "adapter-missing"
+  /**
+   * The run was asked to join a run tree (a parent run, an isolated
+   * workspace) and this engine cannot: it would run outside the tree.
+   */
+  | "run-tree-unsupported"
+  /** The parent run the run was asked to join is gone or already settled. */
+  | "parent-run-unavailable"
 
 export type IssueRunVerdict =
   { ok: true } | { ok: false; reason: IssueRunRefusalReason; detail?: string }
@@ -128,6 +135,37 @@ export interface IssueRunStartContext {
   brief?: string
   /** Lineage when an issue wakeup started the run. Adapters store it on the row. */
   wakeup?: IssueRunWakeup
+  /**
+   * The execution run the engine work runs under as a child (ADR-0264 §5).
+   * Only reaches an adapter whose `runTree.parent` is true.
+   */
+  parentRunId?: string
+  /**
+   * Where the engine works. Only reaches an adapter whose `runTree.workspace`
+   * is true.
+   */
+  workspace?: IssueRunWorkspace
+}
+
+/**
+ * An isolated workspace the engine works in (ADR-0264 §5): a workspace bundle
+ * on the execution Host, shared by every run of a delivery so each one builds
+ * on the last, and captured as a changeset once a run ends.
+ */
+export interface IssueRunWorkspace {
+  bundleId: string
+}
+
+/**
+ * Which parts of a run tree an engine joins (ADR-0264 §5). An adapter without
+ * it joins none: `startIssueRun` refuses a run that asks for a parent or a
+ * workspace (`run-tree-unsupported`) rather than start one outside the tree.
+ */
+export interface IssueRunTreeSupport {
+  /** The engine work runs as a child of `IssueRunStartContext.parentRunId`. */
+  parent: boolean
+  /** The engine works in `IssueRunStartContext.workspace`. */
+  workspace: boolean
 }
 
 /** The engine-facing text with a run brief appended, when there is one. */
@@ -144,12 +182,19 @@ export function withRunBrief(text: string, brief: string | undefined): string {
  * here — the reconciler calls `poll` on every bound active run at boot and
  * whenever an engine table changes.
  */
-export type IssueRunPollResult = SettleIssueRunInput | { status: "running" } | null
+export type IssueRunPollResult =
+  | ((SettleIssueRunInput | { status: "running" }) & {
+      /** The engine work's execution run, once known; recorded on the run. */
+      executionRunId?: string
+    })
+  | null
 
 export interface IssueRunAdapter {
   /** Stable id persisted on `IssueRun.adapterId`. */
   readonly id: string
   readonly kind: IssueRunKind
+  /** Which parts of a run tree it joins. Absent: none. See {@link IssueRunTreeSupport}. */
+  readonly runTree?: IssueRunTreeSupport
   /** Whether this adapter could run the target right now. Pure w.r.t. the tracker. */
   canRun(target: IssueRunTarget): Promise<IssueRunVerdict>
   /**

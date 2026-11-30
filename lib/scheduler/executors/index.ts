@@ -123,6 +123,7 @@ import { createSession, getSession } from "@/lib/db/sessions"
 import {
   beginAgentTaskAttempt,
   linkAgentTaskAttemptExecution,
+  linkAgentTaskAttemptExecutionRun,
   settleAgentTaskAttempt,
 } from "@/lib/db/agent-tasks"
 import { getSettings } from "@/lib/db/settings"
@@ -170,7 +171,10 @@ async function openScheduledWritableBundle(
   // The run's cancel. Aborting it while the worktree is being created cancels
   // the checkout on the host (keyed by this task as its owner), which kills the
   // git it waits on instead of letting a cancelled run finish its checkout.
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  // The execution run the turn runs as; the scheduler execution's id unless
+  // the turn is a child run (ADR-0264 §5).
+  executionRunId: string = execution.id
 ) {
   const primaryLogicalRootId = "primary"
   // A scheduled run gets a fresh worktree with no `node_modules` every time it
@@ -199,7 +203,7 @@ async function openScheduledWritableBundle(
     taskId: `scheduled:${task.id}`,
     sessionId,
     runId: `scheduled:${execution.id}:${agentKind}`,
-    executionRunId: execution.id,
+    executionRunId,
     turnId: execution.id,
     attemptId: "a1",
     surface: "scheduler",
@@ -671,6 +675,12 @@ interface RunChatPromptOptions {
   characterId?: string
   skillId?: string
   signal?: AbortSignal
+  /**
+   * The execution run this turn runs as, when it is a child run of a parent
+   * (ADR-0264 §5): its authority, credentials, outbound plan and workspace
+   * lease are that run's. Default: the scheduler execution's id.
+   */
+  executionRunId?: string
 }
 
 async function runChatPrompt(
@@ -683,6 +693,7 @@ async function runChatPrompt(
   // desktop and the headless brain both provide it; a plain browser does not.
   const refused = assertTaskTypeSupportedOnHost(task.type)
   if (refused) return refused
+  const executionRunId = options.executionRunId ?? execution.id
 
   if (!payload.prompt || !payload.prompt.trim()) {
     return { success: false, error: "Empty prompt" }
@@ -772,7 +783,7 @@ async function runChatPrompt(
   let resolved: SendOptions
   try {
     const { getExecutionRun } = await import("@/lib/db/execution-runs")
-    const scheduledRun = await getExecutionRun(execution.id)
+    const scheduledRun = await getExecutionRun(executionRunId)
     resolved = await resolveSendOptions({
       ...(scheduledRun ? { executionIdentity: { runId: scheduledRun.id, sessionId } } : {}),
       // `resolveSendOptions` scopes skills, MCP servers, memory and RAG by
@@ -850,7 +861,7 @@ async function runChatPrompt(
           executionContext.baseRef !== "HEAD"
             ? { kind: "gitRef", gitRef: executionContext.baseRef }
             : { kind: "workingState" },
-        executionRunId: execution.id,
+        executionRunId,
         surface: "scheduler",
       }
     : null
@@ -868,7 +879,8 @@ async function runChatPrompt(
               "scheduled-chat",
               canonicalExecution?.base,
               sessionId,
-              options.signal
+              options.signal,
+              executionRunId
             ).catch(() => null)
       )
     : null
@@ -944,7 +956,7 @@ async function runChatPrompt(
       () =>
         executeProjectEnvironment({
           environment: resolved.environment,
-          credentialContext: { executionRunId: execution.id },
+          credentialContext: { executionRunId },
           executionRoot,
           scope: executionContext.location,
           surface: "scheduled",
@@ -985,7 +997,7 @@ async function runChatPrompt(
   // (its root, its person-edit epoch, the conversation `/schedule` came from).
   const outboundPolicy: OutboundToolPlannerOptions = {
     unattended: true,
-    executionRunId: execution.id,
+    executionRunId,
     origin: async () => {
       const { taskPlanOrigin } = await import("@/lib/policy/action-review/plan-context")
       return taskPlanOrigin(task)
@@ -1351,12 +1363,20 @@ async function executeAgentTask(
     }
   }
   try {
-    const result = settleAgentTurn(
-      await runChatPrompt(task, execution, payload as AgentTaskPayload, {
-        characterId: payload.characterId,
-        signal,
-      })
-    )
+    const result = payload.parentRunId
+      ? await runAgentTaskAttemptAsChild(
+          task,
+          execution,
+          payload as AgentTaskPayload & { parentRunId: string },
+          signal,
+          attemptId
+        )
+      : settleAgentTurn(
+          await runChatPrompt(task, execution, payload as AgentTaskPayload, {
+            characterId: payload.characterId,
+            signal,
+          })
+        )
     if (attemptId) {
       const finishReason = turnOutcomeOf(result)
       await settleAgentTaskAttempt(attemptId, {
@@ -1382,6 +1402,73 @@ async function executeAgentTask(
     }
     throw error
   }
+}
+
+/**
+ * Run one attempt of an agent task that has a parent run as a child execution
+ * run of that parent (ADR-0264 §5), through the one child-run launcher.
+ *
+ * The child's row exists before the turn starts, so the turn's authority,
+ * credentials, outbound plan and workspace lease are the child's, and the
+ * parent's run-tree authority bounds them (ADR-0243). A stop of the parent or
+ * the child aborts the turn; an attempt whose parent ended or is gone does
+ * not start. The child settles from the turn: only a turn that completed
+ * (`settleAgentTurn`) is a completed child, so a delivery root sees a turn
+ * stopped by its turn or budget cap as a failed child.
+ */
+async function runAgentTaskAttemptAsChild(
+  task: ScheduledTask,
+  execution: TaskExecution,
+  payload: AgentTaskPayload & { parentRunId: string },
+  signal: AbortSignal,
+  attemptId: string | undefined
+): Promise<ChatExecutionResult> {
+  const { launchChildRun } = await import("@/lib/execution/launch-child-run")
+  let turn: ChatExecutionResult | undefined
+  const launched = await launchChildRun({
+    parentRunId: payload.parentRunId,
+    childId: `agent-task:${execution.id}`,
+    title: payload.agentTaskId ?? "agent-task",
+    signal,
+    target: {
+      kind: "agent",
+      label: "agent-task",
+      engine: {
+        async run(stop, identity) {
+          const aborted = AbortSignal.any([signal, stop])
+          turn = settleAgentTurn(
+            await runChatPrompt(task, execution, payload, {
+              characterId: payload.characterId,
+              signal: aborted,
+              executionRunId: identity.runId,
+            })
+          )
+          if (turn.success) return { status: "completed" }
+          return aborted.aborted
+            ? { status: "cancelled", error: turn.error ?? "Cancelled." }
+            : { status: "failed", error: turn.error ?? "The agent turn did not complete" }
+        },
+      },
+    },
+  })
+  if (!launched.started) {
+    return {
+      success: false,
+      error:
+        `The attempt could not run under its parent run (${launched.reason}` +
+        `${launched.detail ? `: ${launched.detail}` : ""})`,
+    }
+  }
+  if (attemptId) {
+    await linkAgentTaskAttemptExecutionRun(attemptId, launched.executionRunId).catch((error) =>
+      log.warn("Scheduler: could not link an agent task attempt to its child run", {
+        attemptId,
+        err: String(error),
+      })
+    )
+  }
+  const outcome = await launched.outcome
+  return turn ?? { success: false, error: outcome.error ?? "The attempt ended before its turn ran" }
 }
 
 async function executeSkillTask(

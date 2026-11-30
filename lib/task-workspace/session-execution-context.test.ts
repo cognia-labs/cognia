@@ -1,6 +1,8 @@
+import type { WorkspaceBundle } from "@/lib/task-workspace/types"
 import {
   bindExecutionRun,
   bindExecutionBundleTurn,
+  bundleExecutionContext,
   canBypassEnvironmentSetup,
   createSessionExecutionContext,
   repairManagedContextProjectId,
@@ -159,5 +161,84 @@ describe("repairManagedContextProjectId", () => {
 
   it("passes an absent context straight through", () => {
     expect(repairManagedContextProjectId(undefined, "project-default")).toBeUndefined()
+  })
+})
+
+describe("bundleExecutionContext (ADR-0264 §5)", () => {
+  const bundle = (over: Partial<WorkspaceBundle> = {}): WorkspaceBundle => ({
+    bundleId: "b1",
+    environmentKind: "managed",
+    ownerType: "user",
+    ownerRef: "execution:delegation:d1",
+    state: "active",
+    leases: [
+      {
+        bundleId: "b1",
+        workspaceId: "ws-primary",
+        logicalRootId: "primary",
+        role: "primary",
+        aliasPath: "/managed/b1/app",
+      },
+      {
+        bundleId: "b1",
+        workspaceId: "ws-sdk",
+        logicalRootId: "sdk",
+        role: "additional",
+        aliasPath: "/managed/b1/sdk",
+      },
+    ],
+    lastUsedAt: 1,
+    pinned: false,
+    createdAt: 1,
+    layoutVersion: 2,
+    flatLayout: null,
+    ...over,
+  })
+
+  it("runs every turn in the bundle, under one task-workspace identity", () => {
+    const context = bundleExecutionContext(bundle(), { projectId: "p1", now: 5 })
+    expect(context).toMatchObject({
+      location: "managedWorktree",
+      projectId: "p1",
+      projectRoot: "/managed/b1/app",
+      rootId: "primary",
+      execution: {
+        mode: "managed",
+        bundleId: "b1",
+        roots: [
+          {
+            logicalRootId: "primary",
+            role: "primary",
+            aliasPath: "/managed/b1/app",
+            workspaceId: "ws-primary",
+          },
+          {
+            logicalRootId: "sdk",
+            role: "additional",
+            aliasPath: "/managed/b1/sdk",
+            workspaceId: "ws-sdk",
+          },
+        ],
+      },
+      taskWorkspace: { taskId: "task-workspace:bundle:b1", workspaceKey: "bundle:b1" },
+    })
+    expect(bundleExecutionContext(bundle(), { projectId: "p1", now: 9 }).taskWorkspace).toEqual(
+      context.taskWorkspace
+    )
+  })
+
+  it("keeps a permanent environment permanent", () => {
+    expect(
+      bundleExecutionContext(bundle({ environmentKind: "permanent" }), { projectId: "p1", now: 5 })
+        .execution?.mode
+    ).toBe("permanent")
+  })
+
+  it.each([
+    ["not active", { state: "archived" as const }, /archived, not active/],
+    ["imported", { environmentKind: "imported" as const }, /imported/],
+    ["without a primary root", { leases: [] }, /no primary root/],
+  ])("refuses a bundle that is %s", (_label, over, message) => {
+    expect(() => bundleExecutionContext(bundle(over), { projectId: "p1", now: 5 })).toThrow(message)
   })
 })

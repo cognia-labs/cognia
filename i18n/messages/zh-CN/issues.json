@@ -580,7 +580,9 @@
       "issue-finished": "已结束的议题不能运行。",
       "adapter-missing": "该执行引擎不可用。",
       "blocked": "被 {detail} 阻塞，请先完成这些议题。",
-      "issue-in-triage": "它正在待分诊。请先接受，或由你在这里亲自发起运行。"
+      "issue-in-triage": "它正在待分诊。请先接受，或由你在这里亲自发起运行。",
+      "run-tree-unsupported": "这个执行引擎还不能在交付中运行。",
+      "parent-run-unavailable": "这次运行所属的交付已经结束或不存在。"
     },
     "status": {
       "queued": "排队中",

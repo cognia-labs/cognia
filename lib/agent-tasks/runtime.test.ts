@@ -107,6 +107,40 @@ describe("single-Agent task Scheduler runtime", () => {
     expect(fx.bindSchedule).toHaveBeenCalledWith("task-1", "scheduled-1", 100)
   })
 
+  it("hands a task's parent run and workspace to every attempt (ADR-0264 §5)", async () => {
+    const executionContext = {
+      location: "managedWorktree" as const,
+      projectId: "p1",
+      projectRoot: "/worktree",
+      taskWorkspace: { taskId: "task-workspace:bundle:b1", workspaceKey: "bundle:b1" },
+    }
+    const fx = fixture(task({ parentRunId: "execution:delegation:d1", executionContext }))
+    await ensureAgentTaskSchedule("task-1", fx.deps)
+    expect(fx.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payload: expect.objectContaining({
+          parentRunId: "execution:delegation:d1",
+          executionContext,
+        }),
+      })
+    )
+  })
+
+  it("leaves a task without a parent out of any run tree", async () => {
+    const fx = fixture()
+    await ensureAgentTaskSchedule("task-1", fx.deps)
+    expect(fx.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payload: expect.not.objectContaining({ parentRunId: expect.anything() }),
+      })
+    )
+    expect(fx.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payload: expect.not.objectContaining({ executionContext: expect.anything() }),
+      })
+    )
+  })
+
   it("runs now through the same Scheduler executor used by background fires", async () => {
     const fx = fixture()
     await runAgentTaskNow("task-1", fx.deps)

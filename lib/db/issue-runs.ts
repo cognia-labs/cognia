@@ -83,6 +83,8 @@ export interface ClaimIssueRunInput {
   by: IssueActor
   /** Lineage, when an issue wakeup started this run. */
   wakeup?: IssueRunWakeup
+  /** The execution run the engine work runs under (ADR-0264 §5). */
+  parentRunId?: string
   /**
    * The engine item, when it already exists at claim time. Omitted on the
    * dispatch path: `startIssueRun` claims first and binds what the engine
@@ -122,6 +124,7 @@ export async function claimIssueRun(input: ClaimIssueRunInput): Promise<IssueRun
     updatedAt: now,
     artifacts: [],
     ...(input.wakeup ? { wakeup: input.wakeup } : {}),
+    ...(input.parentRunId ? { parentRunId: input.parentRunId } : {}),
   }
   await db.transaction("rw", db.issueRuns, db.issueEvents, async () => {
     const active = await activeRunOf(input.issueId)
@@ -278,6 +281,24 @@ export async function markIssueRunRunning(id: string, now = Date.now()): Promise
     const existing = await db.issueRuns.get(id)
     if (!existing || existing.status !== "queued") return
     await db.issueRuns.put({ ...existing, status: "running", updatedAt: now })
+  })
+}
+
+/**
+ * Record the execution run the engine work runs as (ADR-0264 §5): the child
+ * run of the latest attempt. Kept on a settled run too, so its history names
+ * the run that produced its outcome. No-op for a missing row or the same id.
+ */
+export async function recordIssueRunExecution(
+  id: string,
+  executionRunId: string,
+  now = Date.now()
+): Promise<void> {
+  const db = getDb()
+  await db.transaction("rw", db.issueRuns, async () => {
+    const existing = await db.issueRuns.get(id)
+    if (!existing || existing.executionRunId === executionRunId) return
+    await db.issueRuns.put({ ...existing, executionRunId, updatedAt: now })
   })
 }
 

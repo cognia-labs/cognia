@@ -25,6 +25,16 @@ export interface AgentTask {
   approvalPolicy: AgentTaskApprovalPolicy
   scheduledFor?: number
   scheduledTaskId?: string
+  /**
+   * The execution run every attempt runs under as a child (ADR-0264 §5): a
+   * delivery's root. Unindexed.
+   */
+  parentRunId?: string
+  /**
+   * Where the attempts run: a delivery's isolated workspace. Absent, each
+   * attempt runs where the scheduler places an agent task. Unindexed.
+   */
+  executionContext?: import("@/types/execution-context").SessionExecutionContext
   activeAttemptId?: string
   latestAttemptNo: number
   comments: AgentTaskComment[]
@@ -45,6 +55,8 @@ export interface AgentTaskAttempt {
   sessionId?: string
   runId?: string
   schedulerExecutionId?: string
+  /** The child execution run the attempt ran as, when its task has a parent run. */
+  executionRunId?: string
   result?: string
   errorCode?: string
   errorMessage?: string

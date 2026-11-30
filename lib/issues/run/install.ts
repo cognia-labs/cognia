@@ -65,9 +65,18 @@ export async function engineChangeSignature(): Promise<string> {
       ? db.agentTeamRuns.where("id").anyOf(squadRunIds).toArray()
       : Promise.resolve([]),
   ])
+  // An attempt of a task in a run tree links its child run without touching
+  // the task, so the bridge watches those attempts too (ADR-0264 §5).
+  const attemptIds = tasks.flatMap((task) =>
+    task.parentRunId && task.activeAttemptId ? [task.activeAttemptId] : []
+  )
+  const attempts = attemptIds.length ? await db.agentTaskAttempts.bulkGet(attemptIds) : []
   return [
     `runs:${runs.length}:${bound.length}`,
     ...tasks.map((task) => `task:${task.id}:${task.status}:${task.revision}`),
+    ...attempts.flatMap((attempt) =>
+      attempt ? [`attempt:${attempt.id}:${attempt.executionRunId ?? ""}`] : []
+    ),
     ...jobs.map((job) => `job:${job.id}:${job.status}`),
     ...squadRuns.map((record) => `squad:${record.id}:${record.status}`),
   ].join("|")

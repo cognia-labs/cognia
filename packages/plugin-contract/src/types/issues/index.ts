@@ -875,4 +875,15 @@ export interface IssueRun {
    * on the run rather than on the rule.
    */
   wakeup?: IssueRunWakeup
+  /**
+   * The execution run this run was started under (ADR-0264 §5): a delivery's
+   * root. Its engine work runs as that run's children, so the root's stop,
+   * authority and completion obligation reach it. Unindexed.
+   */
+  parentRunId?: string
+  /**
+   * The execution run of the engine work, once the engine started it: the
+   * child run of the latest `agent-task` attempt. Unindexed.
+   */
+  executionRunId?: string
 }

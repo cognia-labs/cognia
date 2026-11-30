@@ -98,12 +98,46 @@ jest.mock("@/lib/db/sessions", () => ({
 }))
 const beginAgentTaskAttemptMock = jest.fn()
 const linkAgentTaskAttemptExecutionMock = jest.fn()
+const linkAgentTaskAttemptExecutionRunMock = jest.fn()
 const settleAgentTaskAttemptMock = jest.fn()
 jest.mock("@/lib/db/agent-tasks", () => ({
   beginAgentTaskAttempt: (...args: unknown[]) => beginAgentTaskAttemptMock(...args),
   linkAgentTaskAttemptExecution: (...args: unknown[]) => linkAgentTaskAttemptExecutionMock(...args),
+  linkAgentTaskAttemptExecutionRun: (...args: unknown[]) =>
+    linkAgentTaskAttemptExecutionRunMock(...args),
   settleAgentTaskAttempt: (...args: unknown[]) => settleAgentTaskAttemptMock(...args),
 }))
+
+/**
+ * The child-run launcher as a seam: it records what it was asked and drives
+ * the caller's engine the way the real one does, under `execution:job:<id>`.
+ */
+const mockLaunchChildRun = jest.fn()
+const mockChildOutcomes: unknown[] = []
+jest.mock("@/lib/execution/launch-child-run", () => ({
+  launchChildRun: (input: unknown) => mockLaunchChildRun(input),
+}))
+function launchChildRunDrivingTheEngine() {
+  mockLaunchChildRun.mockImplementation(
+    async (input: {
+      childId: string
+      target: {
+        engine: {
+          run: (stop: AbortSignal, identity: { runId: string }) => Promise<unknown>
+        }
+      }
+    }) => {
+      const executionRunId = `execution:job:${input.childId}`
+      const outcome = input.target.engine
+        .run(new AbortController().signal, { runId: executionRunId })
+        .then((settled) => {
+          mockChildOutcomes.push(settled)
+          return settled
+        })
+      return { started: true, childId: input.childId, executionRunId, outcome }
+    }
+  )
+}
 
 const settleTaskWorkspaceMock = jest.fn(async () => [])
 const openWorkspaceBundleTurnLeaseMock = jest.fn()
@@ -330,7 +364,10 @@ beforeEach(() => {
   createSessionMock.mockClear()
   beginAgentTaskAttemptMock.mockReset().mockResolvedValue({ id: "attempt-1" })
   linkAgentTaskAttemptExecutionMock.mockReset().mockResolvedValue(undefined)
+  linkAgentTaskAttemptExecutionRunMock.mockReset().mockResolvedValue(undefined)
   settleAgentTaskAttemptMock.mockReset().mockResolvedValue(undefined)
+  mockLaunchChildRun.mockReset()
+  mockChildOutcomes.length = 0
   getWorkspaceBundleMock.mockReset().mockResolvedValue({
     bundleId: "bundle-1",
     environmentKind: "managed",
@@ -2051,6 +2088,104 @@ describe("executeAgentTask", () => {
         finishReason: "error_during_execution",
       })
     )
+  })
+  it("runs an attempt with a parent run as a child of it, under the child's identity (ADR-0264 §5)", async () => {
+    launchChildRunDrivingTheEngine()
+    emitTerminalResult("session-created", { subtype: "success" })
+    const result = await executeAgentTask(
+      makeTask({
+        payload: {
+          prompt: "do work",
+          characterId: "c",
+          agentTaskId: "board-1",
+          parentRunId: "execution:delegation:d1",
+        },
+      }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(result.success).toBe(true)
+    expect(mockLaunchChildRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        parentRunId: "execution:delegation:d1",
+        childId: "agent-task:exec-1",
+        title: "board-1",
+        target: expect.objectContaining({ kind: "agent", label: "agent-task" }),
+      })
+    )
+    expect(linkAgentTaskAttemptExecutionRunMock).toHaveBeenCalledWith(
+      "attempt-1",
+      "execution:job:agent-task:exec-1"
+    )
+    // The turn resolves its authority from the child's row, not the execution's.
+    expect(getExecutionRun).toHaveBeenCalledWith("execution:job:agent-task:exec-1")
+    expect(getExecutionRun).not.toHaveBeenCalledWith("exec-1")
+    expect(mockChildOutcomes).toEqual([{ status: "completed" }])
+    expect(settleAgentTaskAttemptMock).toHaveBeenCalledWith(
+      "attempt-1",
+      expect.objectContaining({ status: "completed", finishReason: "completed" })
+    )
+  })
+  it("settles the child as failed when the turn stopped at its ceiling", async () => {
+    launchChildRunDrivingTheEngine()
+    emitTerminalResult("session-created", { subtype: "error_max_turns" })
+    const result = await executeAgentTask(
+      makeTask({
+        payload: {
+          prompt: "do work",
+          characterId: "c",
+          agentTaskId: "board-1",
+          parentRunId: "execution:delegation:d1",
+        },
+      }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(result).toMatchObject({ success: false, terminalReason: "turn-incomplete" })
+    expect(mockChildOutcomes).toEqual([
+      { status: "failed", error: "Agent turn did not finish: error_max_turns" },
+    ])
+    expect(settleAgentTaskAttemptMock).toHaveBeenCalledWith(
+      "attempt-1",
+      expect.objectContaining({ status: "failed", errorCode: "agent_turn_incomplete" })
+    )
+  })
+  it("does not start an attempt whose parent run is gone", async () => {
+    mockLaunchChildRun.mockResolvedValue({
+      started: false,
+      reason: "parent_not_found",
+      detail: "execution:delegation:d1",
+    })
+    const result = await executeAgentTask(
+      makeTask({
+        payload: {
+          prompt: "do work",
+          characterId: "c",
+          agentTaskId: "board-1",
+          parentRunId: "execution:delegation:d1",
+        },
+      }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(result).toMatchObject({ success: false })
+    expect(result.error).toMatch(/parent_not_found: execution:delegation:d1/)
+    expect(sendPromptMock).not.toHaveBeenCalled()
+    expect(linkAgentTaskAttemptExecutionRunMock).not.toHaveBeenCalled()
+    expect(settleAgentTaskAttemptMock).toHaveBeenCalledWith(
+      "attempt-1",
+      expect.objectContaining({ status: "failed", errorCode: "agent_execution_failed" })
+    )
+  })
+  it("runs an attempt without a parent outside any run tree", async () => {
+    emitTerminalResult("session-created", { subtype: "success" })
+    await executeAgentTask(
+      makeTask({ payload: { prompt: "do work", characterId: "c", agentTaskId: "board-1" } }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(mockLaunchChildRun).not.toHaveBeenCalled()
+    expect(getExecutionRun).toHaveBeenCalledWith("exec-1")
   })
   it("fails without minting a session when the agent no longer exists", async () => {
     resolveCharacterByIdMock.mockResolvedValueOnce(undefined)

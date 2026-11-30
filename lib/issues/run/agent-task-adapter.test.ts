@@ -4,6 +4,7 @@
 
 import type { AgentTask, AgentTaskAttempt } from "@/types/agent/agent-task"
 import type { Issue, IssueProject, IssueRun } from "@/types/issues"
+import type { WorkspaceBundle } from "@/lib/task-workspace/types"
 import {
   AGENT_TASK_RUN_ADAPTER_ID,
   agentTaskArtifacts,
@@ -130,10 +131,36 @@ function makeDeps(over: Partial<AgentTaskRunAdapterDeps> = {}) {
     },
     getTask: async () => undefined,
     listAttempts: async () => [],
+    getBundle: async () => null,
     now: () => 42,
     ...over,
   }
   return { deps, created, started, cancelled }
+}
+
+function bundle(over: Partial<WorkspaceBundle> = {}): WorkspaceBundle {
+  return {
+    bundleId: "b1",
+    environmentKind: "managed",
+    ownerType: "user",
+    ownerRef: "execution:delegation:d1",
+    state: "active",
+    leases: [
+      {
+        bundleId: "b1",
+        workspaceId: "ws-primary",
+        logicalRootId: "primary",
+        role: "primary",
+        aliasPath: "/managed/b1/app",
+      },
+    ],
+    lastUsedAt: 1,
+    pinned: false,
+    createdAt: 1,
+    layoutVersion: 2,
+    flatLayout: null,
+    ...over,
+  }
 }
 
 const CTX = { runId: "run-claim", by: HUMAN } as const
@@ -263,6 +290,110 @@ describe("start", () => {
     await expect(
       createAgentTaskRunAdapter(deps).start(target(), { ...CTX, origin: "im" })
     ).rejects.toThrow("scheduler down")
+  })
+})
+
+describe("run tree (ADR-0264 §5)", () => {
+  it("declares that it runs under a parent and in a workspace", () => {
+    expect(createAgentTaskRunAdapter(makeDeps().deps).runTree).toEqual({
+      parent: true,
+      workspace: true,
+    })
+  })
+
+  it("carries the parent run and the bundle's execution context on the task", async () => {
+    const { deps, created } = makeDeps({
+      getBundle: async (id) => (id === "b1" ? bundle() : null),
+    })
+    await createAgentTaskRunAdapter(deps).start(target(), {
+      ...CTX,
+      origin: "interactive",
+      parentRunId: "execution:delegation:d1",
+      workspace: { bundleId: "b1" },
+    })
+    expect(created[0]).toMatchObject({
+      parentRunId: "execution:delegation:d1",
+      executionContext: {
+        projectId: "w1",
+        execution: { bundleId: "b1" },
+        taskWorkspace: { taskId: "task-workspace:bundle:b1", workspaceKey: "bundle:b1" },
+      },
+    })
+  })
+
+  it("adds neither when the run is not in a tree", async () => {
+    const { deps, created } = makeDeps()
+    await createAgentTaskRunAdapter(deps).start(target(), { ...CTX, origin: "interactive" })
+    expect(created[0]).not.toHaveProperty("parentRunId")
+    expect(created[0]).not.toHaveProperty("executionContext")
+  })
+
+  it.each([
+    ["a missing bundle", async () => null, /Workspace bundle b1 not found/],
+    ["an ended bundle", async () => bundle({ state: "archived" }), /not active/],
+  ])("refuses %s before a task exists", async (_label, getBundle, message) => {
+    const { deps, created, started } = makeDeps({ getBundle })
+    await expect(
+      createAgentTaskRunAdapter(deps).start(target(), {
+        ...CTX,
+        origin: "interactive",
+        workspace: { bundleId: "b1" },
+      })
+    ).rejects.toThrow(message)
+    expect(created).toEqual([])
+    expect(started).toEqual([])
+  })
+
+  it("reports the latest attempt's child run while running and when settled", async () => {
+    const attempts = [
+      attempt({ attemptNo: 1, status: "failed", executionRunId: "execution:job:a1" }),
+      attempt({ id: "att-2", attemptNo: 2, status: "running", executionRunId: "execution:job:a2" }),
+    ]
+    const running = makeDeps({
+      getTask: async () => task({ status: "in_progress", parentRunId: "root" }),
+      listAttempts: async () => attempts,
+    })
+    const adapter = createAgentTaskRunAdapter(running.deps)
+    expect(await adapter.poll(run({ executionRunId: "execution:job:a1" }))).toEqual({
+      status: "running",
+      executionRunId: "execution:job:a2",
+    })
+    // Nothing new: the row already names the current child run.
+    expect(await adapter.poll(run({ executionRunId: "execution:job:a2" }))).toBeNull()
+    expect(await adapter.poll(run({ status: "queued" }))).toEqual({
+      status: "running",
+      executionRunId: "execution:job:a2",
+    })
+
+    const settled = createAgentTaskRunAdapter(
+      makeDeps({
+        getTask: async () => task({ status: "completed", parentRunId: "root" }),
+        listAttempts: async () => attempts,
+      }).deps
+    )
+    expect(await settled.poll(run())).toMatchObject({
+      status: "succeeded",
+      executionRunId: "execution:job:a2",
+    })
+    const cancelled = createAgentTaskRunAdapter(
+      makeDeps({
+        getTask: async () => task({ status: "cancelled", parentRunId: "root" }),
+        listAttempts: async () => attempts,
+      }).deps
+    )
+    expect(await cancelled.poll(run())).toEqual({
+      status: "cancelled",
+      executionRunId: "execution:job:a2",
+    })
+  })
+
+  it("does not read attempts of a task outside a tree until it settles", async () => {
+    const listAttempts = jest.fn(async () => [attempt({ executionRunId: "execution:job:x" })])
+    const adapter = createAgentTaskRunAdapter(
+      makeDeps({ getTask: async () => task({ status: "in_progress" }), listAttempts }).deps
+    )
+    expect(await adapter.poll(run())).toBeNull()
+    expect(listAttempts).not.toHaveBeenCalled()
   })
 })
 

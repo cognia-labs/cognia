@@ -27,6 +27,10 @@ export interface CreateAgentTaskInput {
   order?: number
   approvalPolicy?: AgentTaskApprovalPolicy
   scheduledFor?: number
+  /** The run every attempt runs under as a child (ADR-0264 §5). */
+  parentRunId?: string
+  /** Where the attempts run (a delivery's isolated workspace). */
+  executionContext?: AgentTask["executionContext"]
   now?: number
 }
 
@@ -54,6 +58,8 @@ export async function createAgentTask(input: CreateAgentTaskInput): Promise<Agen
     order: input.order ?? 0,
     approvalPolicy: input.approvalPolicy ?? "on-risk",
     ...(input.scheduledFor ? { scheduledFor: input.scheduledFor } : {}),
+    ...(input.parentRunId?.trim() ? { parentRunId: input.parentRunId.trim() } : {}),
+    ...(input.executionContext ? { executionContext: input.executionContext } : {}),
     latestAttemptNo: 0,
     comments: [],
     createdAt: now,
@@ -267,6 +273,19 @@ export async function linkAgentTaskAttemptExecution(
 ): Promise<void> {
   const changed = await getDb().agentTaskAttempts.update(attemptId, {
     schedulerExecutionId,
+    updatedAt: now,
+  })
+  if (!changed) throw new Error("Agent task attempt not found")
+}
+
+/** Record the child execution run an attempt runs as (ADR-0264 §5). */
+export async function linkAgentTaskAttemptExecutionRun(
+  attemptId: string,
+  executionRunId: string,
+  now = Date.now()
+): Promise<void> {
+  const changed = await getDb().agentTaskAttempts.update(attemptId, {
+    executionRunId,
     updatedAt: now,
   })
   if (!changed) throw new Error("Agent task attempt not found")
