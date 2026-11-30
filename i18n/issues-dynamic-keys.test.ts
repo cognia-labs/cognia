@@ -64,6 +64,7 @@ function exhaustive<K extends string>(map: Record<K, true>): K[] {
 const MOVE_DENIALS = exhaustive<IssueMoveDenial>({
   "federated-read-only": true,
   "runtime-owned": true,
+  "acceptance-required": true,
   "illegal-transition": true,
 })
 
@@ -103,6 +104,7 @@ const EVENT_KINDS = exhaustive<IssueEventKind>({
   run_cancelled: true,
   artifact_linked: true,
   deliverable_accepted: true,
+  completion_overridden: true,
   github_linked: true,
   github_write_back: true,
   parent_changed: true,
@@ -280,7 +282,7 @@ describe("issue tracker dynamic message keys", () => {
     })
 
     it("covers every event kind the activity trail can be handed", () => {
-      expect(EVENT_KINDS).toHaveLength(41)
+      expect(EVENT_KINDS).toHaveLength(42)
     })
   })
 })

@@ -23,9 +23,14 @@
  *     team board.
  *   - Everything else is human-owned and permissive: an issue tracker should
  *     not argue with its user. Re-opening (`done → todo`) is legal.
+ *   - An issue held for acceptance (`Issue.completionHold`, ADR-0264 §2) is
+ *     completed by a receipt or by a person. Until something was accepted, an
+ *     agent, a team, a plugin, a workflow or sync moving it to `done` is
+ *     refused; a person is never refused, and `moveIssue` records the
+ *     person's move as an override.
  */
 
-import type { IssueStatus } from "@/types/issues"
+import type { IssueActorKind, IssueCompletionHold, IssueStatus } from "@/types/issues"
 import { ISSUE_STATUSES } from "@/types/issues"
 import type { UnifiedIssueCapabilities } from "@/types/issues/unified"
 import type { IssueMoveDenial } from "@cognia/plugin-contract/lib/issues/state-machine"
@@ -39,6 +44,27 @@ export type IssueMoveError = IssueMoveDenial | "issue-not-found"
 export interface IssueMoveContext {
   /** True while an `IssueRunAdapter` run is in flight for this issue. */
   runActive: boolean
+  /**
+   * True while the issue carries a completion hold nothing satisfied yet
+   * (`Issue.completionHold` without `accepted`).
+   */
+  acceptancePending?: boolean
+  /**
+   * Who is moving. `moveIssue` always passes its actor; a preview without one
+   * (a board drawing drop targets for the person using it) reads as a person.
+   */
+  actorKind?: IssueActorKind
+}
+
+/** Longest completion-override reason kept on the trail; the rest is cut. */
+export const COMPLETION_OVERRIDE_REASON_MAX = 2_000
+
+/**
+ * Whether a completion hold still waits for acceptance: it exists and no
+ * `deliverable_accepted` receipt of its cycle has satisfied it.
+ */
+export function isAcceptancePending(hold: IssueCompletionHold | undefined): boolean {
+  return hold !== undefined && hold.accepted === undefined
 }
 
 /**
@@ -66,6 +92,15 @@ export function canMoveIssue(
   // nor shove another one in on top of it.
   if (context.runActive && (from === "in_progress" || to === "in_progress")) {
     return { allowed: false, reason: "runtime-owned" }
+  }
+
+  // A held issue is completed by a receipt or by a person (ADR-0264 §2).
+  if (
+    to === "done" &&
+    context.acceptancePending === true &&
+    (context.actorKind ?? "human") !== "human"
+  ) {
+    return { allowed: false, reason: "acceptance-required" }
   }
 
   return { allowed: true }

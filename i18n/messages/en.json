@@ -25450,6 +25450,7 @@
       "blocker_added": "added a blocking issue",
       "blocker_removed": "removed a blocking issue",
       "commented": "commented",
+      "completion_overridden": "{hasReason, select, yes {completed this before a delivery was accepted: {reason}} other {completed this before a delivery was accepted}}",
       "created": "created this issue",
       "cycle_changed": "moved this to another cycle",
       "deliverable_accepted": "confirmed a delivered version",
@@ -25521,6 +25522,7 @@
       "awaitingReview": "{count, plural, =0 {} one {# awaiting review} other {# awaiting review}}",
       "columnActions": "Column actions",
       "denied": {
+        "acceptance-required": "This issue waits for an accepted delivery; only a person can complete it before then.",
         "federated-read-only": "This issue lives in {source} and cannot be moved from here.",
         "illegal-transition": "That move isn't allowed.",
         "runtime-owned": "An agent is working on this issue — wait for the run to finish."
@@ -25548,6 +25550,16 @@
       "selectAll": "Select all {count}",
       "selected": "{count, plural, one {# selected} other {# selected}}",
       "skipped": "{count, plural, one {# issue updated} other {# issues updated}}, {skipped} skipped"
+    },
+    "completeHeld": {
+      "body": "No delivered version of the current run has been accepted yet. Completing now is recorded on the activity trail as an override, with your reason.",
+      "cancel": "Keep open",
+      "confirm": "Complete anyway",
+      "reasonLabel": "Reason (optional)",
+      "reasonPlaceholder": "Why is this done without an accepted delivery?",
+      "titleMany": "Complete {count, plural, one {# issue} other {# issues}} without acceptance?",
+      "titleOne": "Complete {identifier} without acceptance?",
+      "working": "Completing…"
     },
     "conflicts": {
       "changedBy": "Changed by {name} at revision {revision}",
@@ -26333,6 +26345,7 @@
         "child_stage_changed": "sub-issue stage changes",
         "child_status_changed": "sub-issue status changes",
         "commented": "comments",
+        "completion_overridden": "completed without acceptance",
         "created": "issue created",
         "cycle_changed": "cycle changes",
         "deliverable_accepted": "confirmed a delivered version",

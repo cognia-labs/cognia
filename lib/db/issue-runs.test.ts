@@ -5,7 +5,7 @@
 import type { IssueActor } from "@/types/issues"
 import { createDbTestFixture } from "./test-fixture"
 import { createIssueProject, deleteIssueProject } from "./issue-projects"
-import { createIssue, deleteIssue } from "./issues"
+import { createIssue, deleteIssue, getIssue, holdIssueCompletion } from "./issues"
 import { listIssueEvents } from "./issue-events"
 import {
   acceptIssueDeliverable,
@@ -101,6 +101,56 @@ async function anotherIssue(title = "y"): Promise<string> {
     await createIssue({ projectId: "w1", issueProjectId: projectId, title, createdBy: HUMAN })
   ).id
 }
+
+describe("acceptance and the completion hold (ADR-0264 §2)", () => {
+  const ROOT = "execution:delegation:d1"
+  const AGENT: IssueActor = { kind: "agent", id: "plugin:agentic-delivery" }
+
+  async function deliver(run: { id: string }) {
+    const href = "https://example.com/pr/1"
+    const receipt = createDeliveryReceipt(href, { externalVersion: "commit:abc" })
+    await linkIssueRunArtifact(run.id, { href, label: "PR", deliverable: true, delivery: receipt })
+    return receipt
+  }
+
+  it("marks the hold accepted by the deciding actor for a run started under it", async () => {
+    await holdIssueCompletion(issueId, { rootRunId: ROOT, profile: "merged" }, 0)
+    const run = await start()
+    const receipt = await deliver(run)
+    expect(await acceptIssueDeliverable(run.id, receipt.id, receipt.digest, 5_000, AGENT)).toBe(
+      5_000
+    )
+    expect((await getIssue(issueId))!.completionHold?.accepted).toEqual({
+      at: 5_000,
+      by: AGENT,
+      runId: run.id,
+      deliveryId: receipt.id,
+      digest: receipt.digest,
+    })
+    const accepted = (await listIssueEvents({ issueId })).find(
+      (event) => event.kind === "deliverable_accepted"
+    )
+    expect(accepted?.payload).toMatchObject({ by: AGENT })
+  })
+
+  it("keeps a person as the default deciding actor", async () => {
+    const run = await start()
+    const receipt = await deliver(run)
+    await acceptIssueDeliverable(run.id, receipt.id, receipt.digest, 5_000)
+    const accepted = (await listIssueEvents({ issueId })).find(
+      (event) => event.kind === "deliverable_accepted"
+    )
+    expect(accepted?.payload).toMatchObject({ by: HUMAN })
+  })
+
+  it("does not let a run from before the hold satisfy it", async () => {
+    const run = await start()
+    await holdIssueCompletion(issueId, { rootRunId: ROOT, profile: "merged" }, Date.now() + 60_000)
+    const receipt = await deliver(run)
+    await acceptIssueDeliverable(run.id, receipt.id, receipt.digest, Date.now() + 120_000)
+    expect((await getIssue(issueId))!.completionHold?.accepted).toBeUndefined()
+  })
+})
 
 async function kindsOf(id: string) {
   return (await listIssueEvents({ issueId: id })).map((e) => e.kind)

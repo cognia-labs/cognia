@@ -51,6 +51,7 @@ export function toUnifiedIssue(issue: Issue): UnifiedIssueItem {
     ...(issue.estimate !== undefined ? { estimate: issue.estimate } : {}),
     ...(issue.stage !== undefined ? { stage: issue.stage } : {}),
     ...(issue.triage ? { triage: issue.triage } : {}),
+    ...(issue.completionHold ? { completionHold: issue.completionHold } : {}),
     ...(issue.cycleId ? { cycleId: issue.cycleId } : {}),
     ...(issue.externalRefs?.length ? { externalRefs: issue.externalRefs } : {}),
     ...(issue.origin ? { filedFrom: issue.origin } : {}),

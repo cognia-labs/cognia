@@ -19,7 +19,11 @@ import type { IssueMoveDenial } from "./state-machine"
  * inspector's inline text editors, which pass a single item.
  */
 export type IssueBulkAction =
-  | { kind: "status"; to: IssueStatus }
+  /**
+   * `overrideReason` is recorded when a person completes an issue held for
+   * acceptance (ADR-0264 §2); it is ignored on any other move.
+   */
+  | { kind: "status"; to: IssueStatus; overrideReason?: string }
   | { kind: "title"; to: string }
   | { kind: "description"; to: string }
   | { kind: "priority"; to: IssuePriority }

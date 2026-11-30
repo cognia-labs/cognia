@@ -7,4 +7,9 @@ export type IssueMoveDenial =
   | "federated-read-only"
   /** `in_progress` is the runtime's while a run is in flight. */
   | "runtime-owned"
+  /**
+   * The issue is held for acceptance (ADR-0264 §2) and nothing was accepted
+   * yet; only a person may move it to `done`.
+   */
+  | "acceptance-required"
   | "illegal-transition"

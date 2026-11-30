@@ -48,6 +48,7 @@
     "denied": {
       "federated-read-only": "该议题归属于 {source}，无法在这里移动。",
       "runtime-owned": "有 Agent 正在处理这个议题 —— 请等待运行结束。",
+      "acceptance-required": "这个议题在等待交付被接受；在此之前只有人可以把它标为完成。",
       "illegal-transition": "不允许这样移动。"
     },
     "runningCard": "有 Agent 正在处理这个议题",
@@ -173,7 +174,8 @@
     "work_settled": "处理此事项的 Agent 回合已结束：{to}",
     "wakeup_fired": "触发了一个唤醒（{delivery}）",
     "run_checked_in": "周期运行已签到",
-    "deliverable_accepted": "确认了交付版本"
+    "deliverable_accepted": "确认了交付版本",
+    "completion_overridden": "{hasReason, select, yes {在交付被接受前将其完成：{reason}} other {在交付被接受前将其完成}}"
   },
   "create": {
     "trigger": "新建议题",
@@ -691,6 +693,16 @@
     "confirm": "删除",
     "working": "删除中…"
   },
+  "completeHeld": {
+    "titleOne": "不经验收就完成 {identifier}？",
+    "titleMany": "不经验收就完成 {count} 个议题？",
+    "body": "当前运行还没有被接受的交付版本。现在完成会作为一次越过验收记在活动记录里，并附上你的理由。",
+    "reasonLabel": "理由（可选）",
+    "reasonPlaceholder": "为什么在没有接受交付的情况下完成？",
+    "cancel": "保持打开",
+    "confirm": "仍然完成",
+    "working": "完成中…"
+  },
   "planning": {
     "sourceRemoved": "来源已移除",
     "sourceRemovedHint": "已在 {provider} 删除或移出同步容器。本地事项将保留。",
@@ -1005,7 +1017,8 @@
       "sync_conflict_resolved": "同步冲突已解决",
       "child_status_changed": "子议题状态变化",
       "child_stage_changed": "子议题阶段变化",
-      "deliverable_accepted": "确认了交付版本"
+      "deliverable_accepted": "确认了交付版本",
+      "completion_overridden": "未经验收即完成"
     },
     "cue": {
       "active": "{count, plural, other {# 个唤醒等待中}}",

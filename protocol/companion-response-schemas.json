@@ -2024,7 +2024,12 @@
         },
         "reason": {
           "type": "string",
-          "enum": ["federated-read-only", "runtime-owned", "illegal-transition"]
+          "enum": [
+            "federated-read-only",
+            "runtime-owned",
+            "acceptance-required",
+            "illegal-transition"
+          ]
         }
       },
       "additionalProperties": false

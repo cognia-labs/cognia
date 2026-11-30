@@ -23,6 +23,8 @@ export interface IssueActivityPayload {
   delivery?: unknown
   /** `wakeup_fired`: the rule's deadline passed first. */
   timedOut?: unknown
+  /** `completion_overridden`: why a person completed a held issue (ADR-0264 §2). */
+  reason?: unknown
 }
 
 /** Translate function shape both shells already have from `useTranslations`. */
@@ -71,6 +73,13 @@ export function activityValues(
     const delivery = t(`activityWakeupDelivery.${payload.delivery}`)
     values.delivery =
       payload.timedOut === true ? `${t("activityWakeupDelivery.timedOut")} · ${delivery}` : delivery
+  }
+  // `completion_overridden` always resolves both slots its label selects on,
+  // so a missing reason reads as no reason rather than a raw `{reason}`.
+  if (kind === "completion_overridden") {
+    const reason = typeof payload?.reason === "string" ? payload.reason.trim() : ""
+    values.reason = reason
+    values.hasReason = reason ? "yes" : "no"
   }
   return values
 }

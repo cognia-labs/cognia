@@ -25450,6 +25450,7 @@
       "blocker_added": "添加了阻塞议题",
       "blocker_removed": "移除了阻塞议题",
       "commented": "发表了评论",
+      "completion_overridden": "{hasReason, select, yes {在交付被接受前将其完成：{reason}} other {在交付被接受前将其完成}}",
       "created": "创建了这个议题",
       "cycle_changed": "移到了另一个迭代",
       "deliverable_accepted": "确认了交付版本",
@@ -25521,6 +25522,7 @@
       "awaitingReview": "{count, plural, =0 {} other {# 个待评审}}",
       "columnActions": "列操作",
       "denied": {
+        "acceptance-required": "这个议题在等待交付被接受；在此之前只有人可以把它标为完成。",
         "federated-read-only": "该议题归属于 {source}，无法在这里移动。",
         "illegal-transition": "不允许这样移动。",
         "runtime-owned": "有 Agent 正在处理这个议题 —— 请等待运行结束。"
@@ -25548,6 +25550,16 @@
       "selectAll": "全选 {count} 项",
       "selected": "已选中 {count} 项",
       "skipped": "已更新 {count} 个议题，跳过 {skipped} 个"
+    },
+    "completeHeld": {
+      "body": "当前运行还没有被接受的交付版本。现在完成会作为一次越过验收记在活动记录里，并附上你的理由。",
+      "cancel": "保持打开",
+      "confirm": "仍然完成",
+      "reasonLabel": "理由（可选）",
+      "reasonPlaceholder": "为什么在没有接受交付的情况下完成？",
+      "titleMany": "不经验收就完成 {count} 个议题？",
+      "titleOne": "不经验收就完成 {identifier}？",
+      "working": "完成中…"
     },
     "conflicts": {
       "changedBy": "{name} 在修订 {revision} 修改",
@@ -26333,6 +26345,7 @@
         "child_stage_changed": "子议题阶段变化",
         "child_status_changed": "子议题状态变化",
         "commented": "评论",
+        "completion_overridden": "未经验收即完成",
         "created": "议题创建",
         "cycle_changed": "周期变化",
         "deliverable_accepted": "确认了交付版本",

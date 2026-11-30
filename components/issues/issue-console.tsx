@@ -61,6 +61,7 @@ import { useIssueSelection } from "@/hooks/issues/use-issue-selection"
 import { useIssueShortcuts } from "@/hooks/issues/use-issue-shortcuts"
 import { useUnifiedIssues } from "@/hooks/issues/use-unified-issues"
 import { moveIssueRecord, reorderIssueRecords } from "@/lib/issues/service"
+import { isAcceptancePending } from "@/lib/issues/state-machine"
 import { followQueuedCreate } from "@/lib/issues/shared-create"
 import { listIssueProjects } from "@/lib/db/issue-projects"
 import { listIssueCycles } from "@/lib/db/issue-cycles"
@@ -114,6 +115,7 @@ import type { IssueCycle, IssueActor, IssueStatus } from "@/types/issues"
 import type { IssueSourceKind, UnifiedIssueItem } from "@/types/issues/unified"
 import { makeUnifiedIssueId, parseUnifiedIssueId } from "@/types/issues/unified"
 import { DeleteIssueDialog } from "./delete-issue-dialog"
+import { CompleteHeldIssueDialog } from "./complete-held-issue-dialog"
 import { IssueContextMenu } from "./issue-context-menu"
 import { IssueBoard } from "./board/issue-board"
 import { IssueFilterBar } from "./filter-bar/issue-filter-bar"
@@ -161,6 +163,11 @@ export interface IssueConsoleProps {
    * agent's profile produces for "view in Issues".
    */
   initialAssignee?: string
+}
+
+/** A local issue a move to done would complete over an open hold (ADR-0264 §2). */
+function isHeldForAcceptance(item: UnifiedIssueItem): boolean {
+  return item.kind === "local" && item.status !== "done" && isAcceptancePending(item.completionHold)
 }
 
 export function IssueConsole({
@@ -548,6 +555,11 @@ export function IssueConsole({
     [selection.selectedIds, itemsById]
   )
   const [deleteTargets, setDeleteTargets] = useState<readonly UnifiedIssueItem[]>([])
+  // Held issues a person is completing, waiting for the override reason.
+  const [heldCompletion, setHeldCompletion] = useState<{
+    items: readonly UnifiedIssueItem[]
+    complete: (reason: string | undefined) => Promise<void>
+  } | null>(null)
   const [manageLabelsOpen, setManageLabelsOpen] = useState(false)
   const [manageCyclesOpen, setManageCyclesOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
@@ -648,7 +660,7 @@ export function IssueConsole({
     [collabSelfUserId]
   )
 
-  const runBulk = useCallback(
+  const applyBulk = useCallback(
     async (targets: readonly UnifiedIssueItem[], action: IssueBulkAction) => {
       const by: IssueActor = { kind: "human" }
       // A shared-actor refusal is a skip without a state-machine reason, so
@@ -683,6 +695,31 @@ export function IssueConsole({
       }
     },
     [runningUnifiedIds, bulkContext, t]
+  )
+
+  /**
+   * Every board action goes through here. Completing issues that are held for
+   * acceptance first asks the person why (ADR-0264 §2): a person is never
+   * refused, but the move is recorded as an override and the reason goes with
+   * it. The whole selection still applies once they confirm.
+   */
+  const runBulk = useCallback(
+    async (targets: readonly UnifiedIssueItem[], action: IssueBulkAction) => {
+      const held =
+        action.kind === "status" && action.to === "done" && action.overrideReason === undefined
+          ? targets.filter(isHeldForAcceptance)
+          : []
+      if (action.kind !== "status" || held.length === 0) {
+        await applyBulk(targets, action)
+        return
+      }
+      setHeldCompletion({
+        items: held,
+        complete: (reason) =>
+          applyBulk(targets, reason ? { ...action, overrideReason: reason } : action),
+      })
+    },
+    [applyBulk]
   )
 
   /**
@@ -751,6 +788,22 @@ export function IssueConsole({
    * made in `lib/issues/board-model.ts`, and `moveIssue` re-checks it at the
    * write boundary so an IM callback or a stale drag can't slip past.
    */
+  async function moveLocalIssue(sourceId: string, to: IssueStatus, overrideReason?: string) {
+    try {
+      const denial = await moveIssueRecord({
+        id: sourceId,
+        to,
+        by: { kind: "human" },
+        ...(overrideReason ? { overrideReason } : {}),
+      })
+      if (denial && denial !== "issue-not-found") {
+        toast.error(t(`board.denied.${denial}`, { source: t("source.local") }))
+      }
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : String(cause))
+    }
+  }
+
   async function handleDrop(action: IssueDropAction) {
     if (action.type === "denied") {
       const item = sorted.find((candidate) => candidate.unifiedId === action.unifiedId)
@@ -766,18 +819,15 @@ export function IssueConsole({
     if (parsed?.kind !== "local") return
 
     if (action.type === "move") {
-      try {
-        const denial = await moveIssueRecord({
-          id: parsed.sourceId,
-          to: action.to,
-          by: { kind: "human" },
+      const moved = sorted.find((candidate) => candidate.unifiedId === action.unifiedId)
+      if (action.to === "done" && moved && isHeldForAcceptance(moved)) {
+        setHeldCompletion({
+          items: [moved],
+          complete: (reason) => moveLocalIssue(parsed.sourceId, action.to, reason),
         })
-        if (denial && denial !== "issue-not-found") {
-          toast.error(t(`board.denied.${denial}`, { source: t("source.local") }))
-        }
-      } catch (cause) {
-        toast.error(cause instanceof Error ? cause.message : String(cause))
+        return
       }
+      await moveLocalIssue(parsed.sourceId, action.to)
       return
     }
 
@@ -1055,6 +1105,17 @@ export function IssueConsole({
         projectId={projectId}
         identifiersById={identifiersById}
         onOpenIssue={(id) => setSelectedId(makeUnifiedIssueId("local", id))}
+      />
+
+      <CompleteHeldIssueDialog
+        open={heldCompletion !== null}
+        onOpenChange={(open) => {
+          if (!open) setHeldCompletion(null)
+        }}
+        items={heldCompletion?.items ?? []}
+        onConfirm={async (reason) => {
+          await heldCompletion?.complete(reason)
+        }}
       />
 
       <DeleteIssueDialog

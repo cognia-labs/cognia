@@ -421,3 +421,64 @@ describe("shared rows and the collaboration plane (ADR-0149 §10)", () => {
     expect(mutate).toHaveBeenCalledWith(row.sourceId, ME, BY)
   })
 })
+
+describe("completion hold (ADR-0264 §2)", () => {
+  const AGENT: IssueActor = { kind: "agent", id: "agent-1" }
+  const HOLD = { rootRunId: "root-1", profile: "code", since: 1 }
+
+  it("refuses an automated move to done on a held row, naming acceptance", () => {
+    const held = item({ completionHold: HOLD })
+    expect(
+      canApplyBulkAction(held, { kind: "status", to: "done" }, false, { actorKind: "agent" })
+    ).toEqual({ ok: false, reason: "acceptance-required" })
+  })
+
+  it("lets an automated move through once the cycle was accepted", () => {
+    const accepted = item({
+      completionHold: {
+        ...HOLD,
+        accepted: { at: 2, by: BY, runId: "run-1", deliveryId: "d1", digest: "x" },
+      },
+    })
+    expect(
+      canApplyBulkAction(accepted, { kind: "status", to: "done" }, false, { actorKind: "agent" })
+    ).toEqual({ ok: true })
+  })
+
+  it("never refuses a person, so a preview without an actor stays open", () => {
+    const held = item({ completionHold: HOLD })
+    expect(canApplyBulkAction(held, { kind: "status", to: "done" }, false)).toEqual({ ok: true })
+  })
+
+  it("leaves other moves on a held row alone", () => {
+    const held = item({ completionHold: HOLD })
+    expect(
+      canApplyBulkAction(held, { kind: "status", to: "in_review" }, false, { actorKind: "agent" })
+    ).toEqual({ ok: true })
+  })
+
+  it("skips an agent's bulk completion with the acceptance reason and writes nothing", async () => {
+    const outcome = await applyIssueBulkAction(
+      [item({ completionHold: HOLD }), item()],
+      { kind: "status", to: "done" },
+      AGENT
+    )
+    expect(outcome).toEqual({ applied: 1, skipped: 1, failed: 0, reason: "acceptance-required" })
+    expect(moveIssue).toHaveBeenCalledTimes(1)
+    expect(moveIssue).toHaveBeenCalledWith({ id: "s2", to: "done", by: AGENT })
+  })
+
+  it("hands a person's override reason to the writer", async () => {
+    await applyIssueBulkAction(
+      [item({ completionHold: HOLD })],
+      { kind: "status", to: "done", overrideReason: "Shipped by hand" },
+      BY
+    )
+    expect(moveIssue).toHaveBeenCalledWith({
+      id: "s1",
+      to: "done",
+      by: BY,
+      overrideReason: "Shipped by hand",
+    })
+  })
+})

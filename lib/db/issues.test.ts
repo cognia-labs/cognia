@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import type { IssueActor } from "@/types/issues"
+import type { IssueActor, IssueStatus } from "@/types/issues"
 
 const mockCascadeDeleteIssueWakeups = jest.fn()
 jest.mock("@/lib/issues/wakeups/service", () => ({
@@ -42,10 +42,12 @@ import {
   deleteIssue,
   getIssue,
   getIssueByIdentifier,
+  holdIssueCompletion,
   linkIssueToGithub,
   listIssues,
   moveIssue,
   moveIssueToProject,
+  releaseIssueCompletionHold,
   removeIssueLabel,
   reorderIssues,
   setIssueAssignee,
@@ -343,6 +345,116 @@ describe("moveIssue", () => {
     const issue = await make({ status: "todo" })
     expect(await moveIssue({ id: issue.id, to: "todo", by: HUMAN })).toBeNull()
     expect(await kindsOf(issue.id)).toEqual(["created"])
+  })
+})
+
+describe("completion hold (ADR-0264 §2)", () => {
+  const ROOT = "execution:delegation:d1"
+
+  async function held(status: IssueStatus = "in_review") {
+    const issue = await make({ status })
+    expect(
+      await holdIssueCompletion(issue.id, { rootRunId: ROOT, profile: "merged" }, 1_000)
+    ).toBeNull()
+    return issue
+  }
+
+  it("places a hold once per root and refuses a second root", async () => {
+    const issue = await held()
+    expect((await getIssue(issue.id))!.completionHold).toEqual({
+      rootRunId: ROOT,
+      profile: "merged",
+      since: 1_000,
+    })
+    expect(
+      await holdIssueCompletion(issue.id, { rootRunId: ROOT, profile: "merged" }, 2_000)
+    ).toBeNull()
+    expect((await getIssue(issue.id))!.completionHold?.since).toBe(1_000)
+    expect(
+      await holdIssueCompletion(issue.id, {
+        rootRunId: "execution:delegation:d2",
+        profile: "merged",
+      })
+    ).toBe("hold-exists")
+    expect(await holdIssueCompletion("nope", { rootRunId: ROOT, profile: "merged" })).toBe(
+      "issue-not-found"
+    )
+  })
+
+  it("refuses an agent, a team and sync completing a held issue, and writes nothing", async () => {
+    const issue = await held()
+    for (const by of [AGENT, TEAM, { kind: "agent", id: "sync:github" } as IssueActor]) {
+      expect(await moveIssue({ id: issue.id, to: "done", by })).toBe("acceptance-required")
+    }
+    expect((await getIssue(issue.id))!.status).toBe("in_review")
+    expect(await kindsOf(issue.id)).toEqual(["created"])
+    // Any other column is still the automation's to use.
+    expect(await moveIssue({ id: issue.id, to: "todo", by: AGENT })).toBeNull()
+  })
+
+  it("lets a person complete a held issue, records the override with its reason and ends the hold", async () => {
+    const issue = await held()
+    expect(
+      await moveIssue({
+        id: issue.id,
+        to: "done",
+        by: HUMAN,
+        overrideReason: "  shipped by hand  ",
+      })
+    ).toBeNull()
+
+    const done = await getIssue(issue.id)
+    expect(done).toMatchObject({ status: "done" })
+    expect(done).not.toHaveProperty("completionHold")
+    const events = await listIssueEvents({ issueId: issue.id })
+    expect(events.map((event) => event.kind)).toEqual([
+      "created",
+      "status_changed",
+      "completion_overridden",
+    ])
+    expect(events[2]!.payload).toEqual({
+      kind: "completion_overridden",
+      rootRunId: ROOT,
+      reason: "shipped by hand",
+      by: HUMAN,
+    })
+  })
+
+  it("records an override without a reason from a door that cannot ask for one", async () => {
+    const issue = await held()
+    expect(
+      await moveIssue({ id: issue.id, to: "done", by: HUMAN, overrideReason: "   " })
+    ).toBeNull()
+    const override = (await listIssueEvents({ issueId: issue.id })).find(
+      (event) => event.kind === "completion_overridden"
+    )
+    expect(override?.payload).toEqual({ kind: "completion_overridden", rootRunId: ROOT, by: HUMAN })
+  })
+
+  it("lets automation complete an accepted hold, with no override, and ends the hold", async () => {
+    const issue = await held()
+    await getDb().issues.update(issue.id, {
+      completionHold: {
+        rootRunId: ROOT,
+        profile: "merged",
+        since: 1_000,
+        accepted: { at: 2_000, by: HUMAN, runId: "r1", deliveryId: "delivery:x", digest: "x" },
+      },
+    })
+    expect(
+      await moveIssue({ id: issue.id, to: "done", by: AGENT, overrideReason: "ignored" })
+    ).toBeNull()
+    expect((await getIssue(issue.id))!).not.toHaveProperty("completionHold")
+    expect(await kindsOf(issue.id)).toEqual(["created", "status_changed"])
+  })
+
+  it("releases only the hold of the root that asks", async () => {
+    const issue = await held()
+    expect(await releaseIssueCompletionHold(issue.id, "execution:delegation:other")).toBe(false)
+    expect((await getIssue(issue.id))!.completionHold?.rootRunId).toBe(ROOT)
+    expect(await releaseIssueCompletionHold(issue.id, ROOT)).toBe(true)
+    expect((await getIssue(issue.id))!).not.toHaveProperty("completionHold")
+    expect(await moveIssue({ id: issue.id, to: "done", by: AGENT })).toBeNull()
   })
 })
 

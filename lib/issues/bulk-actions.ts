@@ -38,10 +38,10 @@ import {
   unlinkIssueExternal,
   updateIssue,
 } from "@/lib/db/issues"
-import { canMoveIssue, type IssueMoveDenial } from "./state-machine"
+import { canMoveIssue, isAcceptancePending, type IssueMoveDenial } from "./state-machine"
 import { collabActorRefusal } from "./collab-actor"
 import type { CollabActorRefusal } from "@/types/issues/collab"
-import type { IssueActor } from "@/types/issues"
+import type { IssueActor, IssueActorKind } from "@/types/issues"
 import type { IssueSourceMutation, UnifiedIssueItem } from "@/types/issues/unified"
 import { parseUnifiedIssueId } from "@/types/issues/unified"
 import { getIssueSourceRegistry } from "./sources/registry"
@@ -118,6 +118,11 @@ export interface BulkActionContext {
    * shared row's assignee to the source, which refuses it at write time.
    */
   collabSelfUserId?: string | null
+  /**
+   * Who acts. `applyIssueBulkAction` fills it from its actor; a preview
+   * without one (a menu drawn for the person using it) reads as a person.
+   */
+  actorKind?: IssueActorKind
 }
 
 export type BulkActionVerdict =
@@ -143,7 +148,11 @@ export function canApplyBulkAction(
   }
 
   if (action.kind === "status") {
-    const verdict = canMoveIssue(item.capabilities, item.status, action.to, { runActive })
+    const verdict = canMoveIssue(item.capabilities, item.status, action.to, {
+      runActive,
+      acceptancePending: isAcceptancePending(item.completionHold),
+      ...(context.actorKind ? { actorKind: context.actorKind } : {}),
+    })
     if (!verdict.allowed) return { ok: false, reason: verdict.reason }
   }
 
@@ -181,7 +190,12 @@ export function countApplicableItems(
 async function applyOne(sourceId: string, action: IssueBulkAction, by: IssueActor): Promise<void> {
   switch (action.kind) {
     case "status": {
-      const denial = await moveIssue({ id: sourceId, to: action.to, by })
+      const denial = await moveIssue({
+        id: sourceId,
+        to: action.to,
+        by,
+        ...(action.overrideReason ? { overrideReason: action.overrideReason } : {}),
+      })
       // The guard already passed; anything left is a genuine write failure.
       if (denial && denial !== "issue-not-found") throw new Error(denial)
       return
@@ -265,9 +279,10 @@ export async function applyIssueBulkAction(
   let skipped = 0
   let failed = 0
   let reason: IssueMoveDenial | undefined
+  const gate: BulkActionContext = { ...context, actorKind: context.actorKind ?? by.kind }
 
   for (const item of items) {
-    const verdict = canApplyBulkAction(item, action, runningIds.has(item.unifiedId), context)
+    const verdict = canApplyBulkAction(item, action, runningIds.has(item.unifiedId), gate)
     if (!verdict.ok) {
       skipped += 1
       // The outcome's reason names a state-machine denial; a shared-actor

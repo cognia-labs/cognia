@@ -538,6 +538,10 @@ export function summarizeIssueEventPayload(payload: IssueEventPayload): string {
       return `${payload.action} pushed to GitHub ${payload.ref.repoFullName}#${payload.ref.number}`
     case "deliverable_accepted":
       return `delivered version accepted: ${payload.label} (${payload.digest})`
+    case "completion_overridden":
+      return payload.reason
+        ? `completed before a delivery was accepted: ${truncate(payload.reason, ISSUE_WAKEUP_SUMMARY_MAX)}`
+        : "completed before a delivery was accepted"
     case "label_added":
       return `label added: ${payload.labelId}`
     case "label_removed":
@@ -757,6 +761,7 @@ export const ISSUE_WAKEUP_EVENT_KINDS = [
   "run_checked_in",
   "artifact_linked",
   "deliverable_accepted",
+  "completion_overridden",
   "github_linked",
   "github_write_back",
   "parent_changed",

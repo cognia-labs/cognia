@@ -111206,6 +111206,7 @@ paths:
                     enum:
                       - federated-read-only
                       - runtime-owned
+                      - acceptance-required
                       - illegal-transition
                 additionalProperties: false
         "202":

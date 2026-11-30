@@ -22,6 +22,7 @@
 import type {
   Issue,
   IssueActor,
+  IssueCompletionHold,
   IssueExternalRef,
   IssueGithubRef,
   IssueOrigin,
@@ -41,7 +42,13 @@ import {
   statusCategoryOf,
 } from "@/types/issues"
 import { formatIssueIdentifier } from "@/lib/issues/identifier"
-import { canMoveIssue, statusTimestampPatch, type IssueMoveError } from "@/lib/issues/state-machine"
+import {
+  canMoveIssue,
+  COMPLETION_OVERRIDE_REASON_MAX,
+  isAcceptancePending,
+  statusTimestampPatch,
+  type IssueMoveError,
+} from "@/lib/issues/state-machine"
 import { FULL_ISSUE_CAPABILITIES } from "@/types/issues/unified"
 import { getDb } from "./schema"
 import { allocateIssueNumber } from "./issue-counters"
@@ -292,6 +299,17 @@ export interface MoveIssueInput {
   id: string
   to: IssueStatus
   by: IssueActor
+  /**
+   * Why a person completes an issue held for acceptance before anything was
+   * accepted (ADR-0264 §2). Recorded on `completion_overridden`; ignored on
+   * any other move.
+   */
+  overrideReason?: string
+}
+
+function overrideReasonOf(raw: string | undefined): string | undefined {
+  const reason = raw?.trim()
+  return reason ? reason.slice(0, COMPLETION_OVERRIDE_REASON_MAX) : undefined
 }
 
 /**
@@ -312,8 +330,12 @@ export async function moveIssue(input: MoveIssueInput): Promise<IssueMoveError |
     const existing = await db.issues.get(input.id)
     if (!existing) return "issue-not-found" as const
 
+    const hold = existing.completionHold
+    const acceptancePending = isAcceptancePending(hold)
     const verdict = canMoveIssue(FULL_ISSUE_CAPABILITIES, existing.status, input.to, {
       runActive: await hasActiveIssueRun(existing.id),
+      acceptancePending,
+      actorKind: input.by.kind,
     })
     if (!verdict.allowed) return verdict.reason
 
@@ -332,13 +354,81 @@ export async function moveIssue(input: MoveIssueInput): Promise<IssueMoveError |
       if (value === undefined) delete next[key]
       else next[key] = value
     }
+    // Reaching `done` ends the hold: its cycle is complete, accepted or not.
+    if (input.to === "done") delete next.completionHold
 
     await db.issues.put(next)
     await appendIssueEvent({
       issueId: existing.id,
       payload: { kind: "status_changed", from: existing.status, to: input.to, by: input.by },
     })
+    if (input.to === "done" && hold && acceptancePending) {
+      // Only a person gets here (`canMoveIssue` refused everyone else).
+      const reason = overrideReasonOf(input.overrideReason)
+      await appendIssueEvent({
+        issueId: existing.id,
+        payload: {
+          kind: "completion_overridden",
+          rootRunId: hold.rootRunId,
+          ...(reason ? { reason } : {}),
+          by: input.by,
+        },
+      })
+    }
     return null
+  })
+}
+
+export interface HoldIssueCompletionInput {
+  rootRunId: string
+  profile: string
+}
+
+/**
+ * Place an acceptance requirement on an issue for an execution root
+ * (ADR-0264 §2). Idempotent for the same root (the first `since` is kept);
+ * an issue another root already holds answers `hold-exists`, since one issue
+ * carries one delivery at a time.
+ */
+export async function holdIssueCompletion(
+  issueId: string,
+  input: HoldIssueCompletionInput,
+  now = Date.now()
+): Promise<"issue-not-found" | "hold-exists" | null> {
+  const db = getDb()
+  return db.transaction("rw", db.issues, async () => {
+    const existing = await db.issues.get(issueId)
+    if (!existing) return "issue-not-found" as const
+    if (existing.completionHold) {
+      return existing.completionHold.rootRunId === input.rootRunId ? null : ("hold-exists" as const)
+    }
+    const completionHold: IssueCompletionHold = {
+      rootRunId: input.rootRunId,
+      profile: input.profile,
+      since: now,
+    }
+    await db.issues.put({ ...existing, completionHold, updatedAt: now })
+    return null
+  })
+}
+
+/**
+ * End a hold early because its root was stopped or cancelled. Only the root
+ * that placed it may end it. Returns whether a hold was removed.
+ */
+export async function releaseIssueCompletionHold(
+  issueId: string,
+  rootRunId: string,
+  now = Date.now()
+): Promise<boolean> {
+  const db = getDb()
+  return db.transaction("rw", db.issues, async () => {
+    const existing = await db.issues.get(issueId)
+    if (existing?.completionHold?.rootRunId !== rootRunId) return false
+    const next = { ...existing, updatedAt: now }
+    delete next.completionHold
+    await db.issues.put(next)
+    return true
   })
 }
 

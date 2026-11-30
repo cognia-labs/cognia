@@ -62,6 +62,18 @@ describe("activityValues", () => {
     })
   })
 
+  it("always resolves both slots a completion override selects on", () => {
+    expect(
+      activityValues({ kind: "completion_overridden", reason: "  Shipped by hand " }, t)
+    ).toMatchObject({ hasReason: "yes", reason: "Shipped by hand" })
+    expect(activityValues({ kind: "completion_overridden" }, t)).toMatchObject({
+      hasReason: "no",
+      reason: "",
+    })
+    // Other kinds never grow the slots.
+    expect(activityValues({ kind: "run_cancelled", reason: "x" }, t)).not.toHaveProperty("reason")
+  })
+
   it("survives an event whose payload is missing entirely", () => {
     // These rows cross the companion wire now, so a host on an older shape
     // can hand a phone an event this code does not recognise. A timeline is

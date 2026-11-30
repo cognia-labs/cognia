@@ -27,6 +27,7 @@
 
 import type {
   IssueActor,
+  IssueCompletionHold,
   IssueExternalRef,
   IssuePriority,
   IssueStatus,
@@ -153,6 +154,8 @@ export interface UnifiedIssueItem {
   stage?: number
   /** `Issue.triage` — waiting for someone to accept it. Local source only. */
   triage?: IssueTriageState
+  /** `Issue.completionHold` — held for acceptance (ADR-0264 §2). Local source only. */
+  completionHold?: IssueCompletionHold
   cycleId?: string
   externalRefs?: readonly IssueExternalRef[]
   /** Where the row was filed from (`Issue.origin`). Local source only. */

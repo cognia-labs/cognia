@@ -1,6 +1,11 @@
 import { ISSUE_STATUSES } from "@/types/issues"
 import { FULL_ISSUE_CAPABILITIES, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues/unified"
-import { allowedIssueMoveTargets, canMoveIssue, statusTimestampPatch } from "./state-machine"
+import {
+  allowedIssueMoveTargets,
+  canMoveIssue,
+  isAcceptancePending,
+  statusTimestampPatch,
+} from "./state-machine"
 
 const AT_REST = { runActive: false }
 const RUNNING = { runActive: true }
@@ -115,5 +120,75 @@ describe("statusTimestampPatch", () => {
       completedAt: undefined,
       canceledAt: undefined,
     })
+  })
+})
+
+describe("acceptance hold (ADR-0264 §2)", () => {
+  const HELD = { runActive: false, acceptancePending: true }
+
+  it("refuses an agent or a team completing a held issue", () => {
+    for (const actorKind of ["agent", "team"] as const) {
+      expect(
+        canMoveIssue(FULL_ISSUE_CAPABILITIES, "in_review", "done", { ...HELD, actorKind })
+      ).toEqual({ allowed: false, reason: "acceptance-required" })
+    }
+  })
+
+  it("lets a person complete a held issue", () => {
+    expect(
+      canMoveIssue(FULL_ISSUE_CAPABILITIES, "in_review", "done", { ...HELD, actorKind: "human" })
+    ).toEqual({ allowed: true })
+  })
+
+  it("reads a preview without an actor as a person's, so the board still offers done", () => {
+    expect(canMoveIssue(FULL_ISSUE_CAPABILITIES, "in_review", "done", HELD).allowed).toBe(true)
+    expect(allowedIssueMoveTargets(FULL_ISSUE_CAPABILITIES, "in_review", HELD)).toContain("done")
+  })
+
+  it("leaves every other column, and an accepted or unheld issue, to the usual rules", () => {
+    for (const to of ISSUE_STATUSES.filter((status) => status !== "done")) {
+      expect(
+        canMoveIssue(FULL_ISSUE_CAPABILITIES, "in_review", to, { ...HELD, actorKind: "agent" })
+          .allowed
+      ).toBe(true)
+    }
+    expect(
+      canMoveIssue(FULL_ISSUE_CAPABILITIES, "in_review", "done", {
+        runActive: false,
+        acceptancePending: false,
+        actorKind: "agent",
+      }).allowed
+    ).toBe(true)
+  })
+
+  it("still answers a federated row and a running issue first", () => {
+    expect(
+      canMoveIssue(READ_ONLY_ISSUE_CAPABILITIES, "in_review", "done", {
+        ...HELD,
+        actorKind: "agent",
+      })
+    ).toEqual({ allowed: false, reason: "federated-read-only" })
+    expect(
+      canMoveIssue(FULL_ISSUE_CAPABILITIES, "in_progress", "done", {
+        runActive: true,
+        acceptancePending: true,
+        actorKind: "agent",
+      })
+    ).toEqual({ allowed: false, reason: "runtime-owned" })
+  })
+})
+
+describe("isAcceptancePending", () => {
+  const hold = { rootRunId: "root-1", profile: "code", since: 1 }
+
+  it("is pending only while a hold exists and nothing accepted it", () => {
+    expect(isAcceptancePending(undefined)).toBe(false)
+    expect(isAcceptancePending(hold)).toBe(true)
+    expect(
+      isAcceptancePending({
+        ...hold,
+        accepted: { at: 2, by: { kind: "human" }, runId: "r", deliveryId: "d", digest: "x" },
+      })
+    ).toBe(false)
   })
 })

@@ -5,7 +5,7 @@
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createIssueProject } from "@/lib/db/issue-projects"
 import { createIssueCycle } from "@/lib/db/issue-cycles"
-import { createIssue, getIssue } from "@/lib/db/issues"
+import { createIssue, getIssue, holdIssueCompletion } from "@/lib/db/issues"
 import { claimIssueRun } from "@/lib/db/issue-runs"
 import { listIssueEvents } from "@/lib/db/issue-events"
 import { createLabel, listLabels } from "@/lib/db/labels"
@@ -148,6 +148,19 @@ describe("applyRemoteField", () => {
     expect(await applyRemoteField(issue, "status", "done", SYNC)).toBe(false)
     expect((await getIssue(issue.id))!.status).toBe("in_progress")
     expect(await applyRemoteField(issue, "title", "  ", SYNC)).toBe(false)
+  })
+
+  it("does not complete an issue held for acceptance (ADR-0264 §2)", async () => {
+    const issue = await make({ status: "in_review" })
+    await holdIssueCompletion(issue.id, { rootRunId: "root-1", profile: "code" })
+    expect(
+      await applyRemoteField((await getIssue(issue.id)) as Issue, "status", "done", SYNC)
+    ).toBe(false)
+    expect((await getIssue(issue.id))!.status).toBe("in_review")
+    // Other moves still sync.
+    expect(
+      await applyRemoteField((await getIssue(issue.id)) as Issue, "status", "todo", SYNC)
+    ).toBe(true)
   })
 
   it("can write without recording, for a person's conflict resolution", async () => {

@@ -514,6 +514,22 @@ describe("summarizeIssueEventPayload", () => {
     ).toBe("run cancelled: squad run terminated")
     expect(ISSUE_WAKEUP_EVENT_KINDS).toContain("run_cancelled")
   })
+
+  it("says a held issue was completed over its acceptance hold (ADR-0264 §2)", () => {
+    const by = { kind: "human" } as const
+    expect(summarizeIssueEventPayload({ kind: "completion_overridden", rootRunId: "r", by })).toBe(
+      "completed before a delivery was accepted"
+    )
+    expect(
+      summarizeIssueEventPayload({
+        kind: "completion_overridden",
+        rootRunId: "r",
+        by,
+        reason: "Shipped\nby hand",
+      })
+    ).toBe("completed before a delivery was accepted: Shipped by hand")
+    expect(ISSUE_WAKEUP_EVENT_KINDS).toContain("completion_overridden")
+  })
 })
 
 describe("buildWakeupBrief", () => {

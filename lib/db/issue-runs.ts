@@ -320,15 +320,24 @@ function assertNewDeliveryReceipt(artifact: IssueRunArtifact): void {
     throw new Error("Invalid delivery receipt")
 }
 
-/** Local user acceptance, separate from engine success and bound to the exact delivered version. */
+/**
+ * Acceptance of one delivered version, separate from engine success and bound
+ * to the exact delivered version. `by` is whoever decided: a person at the
+ * deliverables section, or a host path acting on a person's recorded decision.
+ *
+ * When the issue is held for acceptance (`Issue.completionHold`, ADR-0264 §2)
+ * and this run started under the hold, the hold is marked accepted in the same
+ * transaction, which lets automation complete the issue afterwards.
+ */
 export async function acceptIssueDeliverable(
   runId: string,
   deliveryId: string,
   expectedDigest: string,
-  now = Date.now()
+  now = Date.now(),
+  by: IssueActor = { kind: "human" }
 ): Promise<number> {
   const db = getDb()
-  return db.transaction("rw", db.issueRuns, db.issueEvents, async () => {
+  return db.transaction("rw", db.issueRuns, db.issueEvents, db.issues, async () => {
     const run = await db.issueRuns.get(runId)
     const artifact = run?.artifacts.find((row) => row.delivery?.id === deliveryId)
     const receipt = artifact?.delivery
@@ -352,9 +361,21 @@ export async function acceptIssueDeliverable(
         runId,
         deliveryId,
         digest: expectedDigest,
-        by: { kind: "human" },
+        by,
       },
     })
+    const issue = await db.issues.get(run.issueId)
+    const hold = issue?.completionHold
+    if (issue && hold && hold.accepted === undefined && run.startedAt >= hold.since) {
+      await db.issues.put({
+        ...issue,
+        completionHold: {
+          ...hold,
+          accepted: { at: now, by, runId, deliveryId, digest: expectedDigest },
+        },
+        updatedAt: now,
+      })
+    }
     return now
   })
 }

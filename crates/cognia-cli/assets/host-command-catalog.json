@@ -48466,6 +48466,7 @@
             "enum": [
               "federated-read-only",
               "runtime-owned",
+              "acceptance-required",
               "illegal-transition"
             ]
           }
@@ -116802,5 +116803,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "fde9f37138c866ff0535738d69cb1c31b46376a81f2f162b3b3d46c93bf5fa2d"
+  "catalogHash": "7199838c8203a4f6c2e2f9759b24247591094562cf45076d6f7986f02b2715fd"
 }

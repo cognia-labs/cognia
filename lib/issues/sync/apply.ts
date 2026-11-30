@@ -166,7 +166,9 @@ export async function applyRemoteField(
       break
     case "status": {
       if (typeof value !== "string") return false
-      // A run holding the issue refuses this inside `moveIssue`'s own write.
+      // A run holding the issue, or an open completion hold on a move to
+      // done (ADR-0264 §2), refuses this inside `moveIssue`'s own write; the
+      // field is then not applied, and the next sync tries again.
       const denial = await moveIssue({ id: issue.id, to: value as IssueStatus, by })
       if (denial) return false
       break

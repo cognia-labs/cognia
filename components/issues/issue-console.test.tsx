@@ -123,6 +123,13 @@ jest.mock("./delete-issue-dialog", () => ({
     return props.open ? <div data-testid="delete-dialog-stub" /> : null
   },
 }))
+let heldDialogProps: Record<string, unknown> = {}
+jest.mock("./complete-held-issue-dialog", () => ({
+  CompleteHeldIssueDialog: (props: Record<string, unknown>) => {
+    heldDialogProps = props
+    return props.open ? <div data-testid="complete-held-stub" /> : null
+  },
+}))
 let detailProps: Record<string, unknown> = {}
 jest.mock("./issue-detail-panel", () => ({
   IssueDetailPanel: (props: Record<string, unknown>) => {
@@ -385,6 +392,7 @@ beforeEach(() => {
   filterBarProps = {}
   bulkProps = {}
   deleteDialogProps = {}
+  heldDialogProps = {}
   detailProps = {}
   toastCalls.length = 0
   activeProjectId = "w1"
@@ -891,6 +899,102 @@ describe("IssueConsole", () => {
       await screen.findByTestId("board-stub")
       callProp(boardProps, "onDrop", { type: "move", unifiedId: "github:i1", to: "done" })
       await waitFor(() => expect(mockMoveIssue).not.toHaveBeenCalled())
+    })
+  })
+
+  describe("completion hold (ADR-0264 §2)", () => {
+    const HOLD = { rootRunId: "root-1", profile: "code", since: 1 }
+    const held = () => item({ status: "in_review", completionHold: HOLD })
+
+    async function confirmHeld(reason: string | undefined) {
+      await act(async () => {
+        await (heldDialogProps.onConfirm as (r: string | undefined) => Promise<void>)(reason)
+      })
+    }
+
+    it("asks a person for a reason before a drag completes a held issue", async () => {
+      mockListAll.mockResolvedValue({ items: [held()], errors: [] })
+      render(<IssueConsole />)
+      await screen.findByTestId("board-stub")
+      callProp(boardProps, "onDrop", { type: "move", unifiedId: "local:i1", to: "done" })
+      await screen.findByTestId("complete-held-stub")
+      expect((heldDialogProps.items as UnifiedIssueItem[]).map((i) => i.unifiedId)).toEqual([
+        "local:i1",
+      ])
+      expect(mockMoveIssue).not.toHaveBeenCalled()
+      await confirmHeld("Verified by hand")
+      expect(mockMoveIssue).toHaveBeenCalledWith({
+        id: "i1",
+        to: "done",
+        by: { kind: "human" },
+        overrideReason: "Verified by hand",
+      })
+    })
+
+    it("moves without a reason when the person gives none", async () => {
+      mockListAll.mockResolvedValue({ items: [held()], errors: [] })
+      render(<IssueConsole />)
+      await screen.findByTestId("board-stub")
+      callProp(boardProps, "onDrop", { type: "move", unifiedId: "local:i1", to: "done" })
+      await screen.findByTestId("complete-held-stub")
+      await confirmHeld(undefined)
+      expect(mockMoveIssue).toHaveBeenCalledWith({ id: "i1", to: "done", by: { kind: "human" } })
+    })
+
+    it("does not ask once the cycle was accepted, or for other columns", async () => {
+      const accepted = item({
+        status: "in_review",
+        completionHold: {
+          ...HOLD,
+          accepted: { at: 2, by: { kind: "human" }, runId: "r", deliveryId: "d", digest: "x" },
+        },
+      })
+      mockListAll.mockResolvedValue({
+        items: [accepted, item({ sourceId: "i2", status: "todo", completionHold: HOLD })],
+        errors: [],
+      })
+      render(<IssueConsole />)
+      await screen.findByTestId("board-stub")
+      callProp(boardProps, "onDrop", { type: "move", unifiedId: "local:i1", to: "done" })
+      callProp(boardProps, "onDrop", { type: "move", unifiedId: "local:i2", to: "in_review" })
+      await waitFor(() => expect(mockMoveIssue).toHaveBeenCalledTimes(2))
+      expect(screen.queryByTestId("complete-held-stub")).not.toBeInTheDocument()
+    })
+
+    it("asks before a bulk completion and applies the whole selection with the reason", async () => {
+      mockListAll.mockResolvedValue({ items: [held()], errors: [] })
+      render(<IssueConsole />)
+      await screen.findByTestId("board-stub")
+      callProp(filterBarProps, "onLayoutChange", "list")
+      await screen.findByTestId("list-stub")
+      callProp(listProps, "onToggleCheck", "local:i1", { shiftKey: false })
+      await screen.findByTestId("bulk-stub")
+      await act(async () => {
+        ;(bulkProps.onAction as (a: unknown) => void)({ kind: "status", to: "done" })
+      })
+      await screen.findByTestId("complete-held-stub")
+      expect(mockApplyBulk).not.toHaveBeenCalled()
+      await confirmHeld("Shipped")
+      expect(mockApplyBulk).toHaveBeenCalledWith(
+        [expect.objectContaining({ unifiedId: "local:i1" })],
+        { kind: "status", to: "done", overrideReason: "Shipped" },
+        { kind: "human" },
+        expect.any(Set),
+        {}
+      )
+    })
+
+    it("closes without writing when the person keeps it open", async () => {
+      mockListAll.mockResolvedValue({ items: [held()], errors: [] })
+      render(<IssueConsole />)
+      await screen.findByTestId("board-stub")
+      callProp(boardProps, "onDrop", { type: "move", unifiedId: "local:i1", to: "done" })
+      await screen.findByTestId("complete-held-stub")
+      callProp(heldDialogProps, "onOpenChange", false)
+      await waitFor(() =>
+        expect(screen.queryByTestId("complete-held-stub")).not.toBeInTheDocument()
+      )
+      expect(mockMoveIssue).not.toHaveBeenCalled()
     })
   })
 

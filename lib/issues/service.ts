@@ -160,7 +160,16 @@ export function parseIssueAction(raw: unknown): IssueBulkAction {
   switch (action.kind) {
     case "status":
       if (!isIssueStatus(action.to)) fail("to")
-      return { kind: "status", to: action.to as IssueStatus }
+      if (action.overrideReason !== undefined && typeof action.overrideReason !== "string") {
+        fail("overrideReason")
+      }
+      return {
+        kind: "status",
+        to: action.to as IssueStatus,
+        ...(typeof action.overrideReason === "string" && action.overrideReason.trim()
+          ? { overrideReason: action.overrideReason }
+          : {}),
+      }
     case "priority":
       if (!isIssuePriority(action.to)) fail("to")
       return { kind: "priority", to: action.to as IssuePriority }
@@ -373,6 +382,8 @@ export async function moveIssueRecord(input: {
   id: string
   to: IssueStatus
   by: IssueActor
+  /** Why a person completes an issue held for acceptance (ADR-0264 §2). */
+  overrideReason?: string
 }): Promise<IssueMoveError | null> {
   if (!isIssueStatus(input.to)) throw new Error(`Unknown issue status '${String(input.to)}'`)
   return moveIssue(input)
@@ -419,16 +430,21 @@ export async function linkIssueGithubRecord(
   return ref
 }
 
-/** Accept one delivered version on a run. Returns when it was accepted. */
+/**
+ * Accept one delivered version on a run, as `by` (a person when omitted: the
+ * board's deliverables section). Returns when it was accepted.
+ */
 export async function acceptIssueDeliverableRecord(
   runId: string,
   deliveryId: string,
-  expectedDigest: string
+  expectedDigest: string,
+  by: IssueActor = { kind: "human" }
 ): Promise<number> {
   if (!nonEmptyString(runId) || !nonEmptyString(deliveryId) || !nonEmptyString(expectedDigest)) {
     throw new Error("Accepting a delivery needs its run, delivery id and digest")
   }
-  return acceptIssueDeliverable(runId, deliveryId, expectedDigest)
+  if (!isIssueActor(by)) throw new Error("Accepting a delivery needs a valid actor")
+  return acceptIssueDeliverable(runId, deliveryId, expectedDigest, Date.now(), by)
 }
 
 // ── Projects (issue containers) ────────────────────────────────────────────

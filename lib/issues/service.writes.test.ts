@@ -71,6 +71,16 @@ describe("parseIssueAction", () => {
       mentions: ["u1"],
     })
     expect(parseIssueAction({ kind: "stage", to: 2 })).toEqual({ kind: "stage", to: 2 })
+    expect(parseIssueAction({ kind: "status", to: "done", overrideReason: "By hand" })).toEqual({
+      kind: "status",
+      to: "done",
+      overrideReason: "By hand",
+    })
+    // A blank reason is no reason: the hold records none rather than whitespace.
+    expect(parseIssueAction({ kind: "status", to: "done", overrideReason: "  " })).toEqual({
+      kind: "status",
+      to: "done",
+    })
     expect(
       parseIssueAction({
         kind: "unlinkExternal",
@@ -83,6 +93,7 @@ describe("parseIssueAction", () => {
     [null, /must be an object/],
     [{ kind: "teleport" }, /Unknown issue action/],
     [{ kind: "status", to: "shipped" }, /invalid to/],
+    [{ kind: "status", to: "done", overrideReason: 3 }, /invalid overrideReason/],
     [{ kind: "priority", to: 3 }, /invalid to/],
     [{ kind: "title", to: "  " }, /invalid to/],
     [{ kind: "assignee", to: { kind: "robot" } }, /invalid to/],
@@ -372,6 +383,37 @@ describe("issue writes", () => {
     await expect(acceptIssueDeliverableRecord("r", "d", "sha")).rejects.toThrow(
       /changed or is unavailable/
     )
+    await expect(
+      acceptIssueDeliverableRecord("r", "d", "sha", { kind: "robot" } as never)
+    ).rejects.toThrow(/valid actor/)
+  })
+
+  it("keeps an automated completion of a held issue out and records a person's override", async () => {
+    const { id } = await container()
+    const issue = await createIssue({
+      projectId: "w1",
+      issueProjectId: id,
+      title: "T",
+      createdBy: HUMAN,
+    })
+    await getDb().issues.update(issue.id, {
+      completionHold: { rootRunId: "root-1", profile: "code", since: 1 },
+    })
+    const agent = { kind: "agent", id: "a1" } as const
+    expect(await moveIssueRecord({ id: issue.id, to: "done", by: agent })).toBe(
+      "acceptance-required"
+    )
+    expect(
+      await moveIssueRecord({ id: issue.id, to: "done", by: HUMAN, overrideReason: "By hand" })
+    ).toBeNull()
+    const after = await getIssue(issue.id)
+    expect(after!.status).toBe("done")
+    expect(after!.completionHold).toBeUndefined()
+    const overrides = (await listIssueEvents({ issueId: issue.id })).filter(
+      (e) => e.kind === "completion_overridden"
+    )
+    expect(overrides).toHaveLength(1)
+    expect(overrides[0]!.payload).toMatchObject({ rootRunId: "root-1", reason: "By hand" })
   })
 })
 

@@ -135,6 +135,13 @@ describe("toUnifiedIssue", () => {
     const unified = toUnifiedIssue(await make())
     expect(unified).not.toHaveProperty("description")
     expect(unified).not.toHaveProperty("assignee")
+    expect(unified).not.toHaveProperty("completionHold")
+  })
+
+  it("carries a completion hold so the board can gate a move to done (ADR-0264 §2)", async () => {
+    const hold = { rootRunId: "root-1", profile: "code", since: 1 }
+    const unified = toUnifiedIssue({ ...(await make()), completionHold: hold })
+    expect(unified.completionHold).toEqual(hold)
   })
 })
 

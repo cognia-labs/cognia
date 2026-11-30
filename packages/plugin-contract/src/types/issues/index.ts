@@ -417,6 +417,33 @@ export interface IssueCycle {
 }
 
 /** The work item. Local rows are the only writable source of truth. */
+/**
+ * An acceptance requirement an execution root placed on an issue (ADR-0264 §2).
+ *
+ * While it is present and not `accepted`, `canMoveIssue` refuses a move to
+ * `done` by any actor other than a person (`acceptance-required`). A person may
+ * still complete the issue; `moveIssue` then appends `completion_overridden`.
+ * Reaching `done` ends the hold; `releaseIssueCompletionHold` ends it early when
+ * its root is stopped or cancelled. Placed by `holdIssueCompletion` for a run
+ * started with an acceptance requirement.
+ */
+export interface IssueCompletionHold {
+  /** The execution root (`ExecutionRun.id`) that owns the requirement. */
+  rootRunId: string
+  /** The completion profile the root must satisfy, e.g. `merged`. */
+  profile: string
+  /** When the hold was placed. Only deliverables of runs started since then count. */
+  since: number
+  /** Set by `acceptIssueDeliverable` for a run started after `since`. */
+  accepted?: {
+    at: number
+    by: IssueActor
+    runId: string
+    deliveryId: string
+    digest: string
+  }
+}
+
 export interface Issue {
   id: string
   /**
@@ -460,6 +487,11 @@ export interface Issue {
    * (ADR-0132 §1) and every projection of them stay as they are.
    */
   triage?: IssueTriageState
+  /**
+   * Acceptance requirement from an execution root (ADR-0264 §2). Absent on
+   * every issue no root holds. See {@link IssueCompletionHold}.
+   */
+  completionHold?: IssueCompletionHold
   /** Parent issue id. Children render as sub-issues on the parent. */
   parentId?: string
   /**
@@ -518,6 +550,8 @@ export type IssueEventKind =
   | "run_cancelled"
   | "artifact_linked"
   | "deliverable_accepted"
+  /** A person completed an issue held for acceptance before anything was accepted (ADR-0264 §2). */
+  | "completion_overridden"
   | "github_linked"
   | "github_write_back"
   | "parent_changed"
@@ -576,6 +610,13 @@ export type IssueEventPayload =
       runId: string
       deliveryId: string
       digest: string
+      by: IssueActor
+    }
+  | {
+      kind: "completion_overridden"
+      /** The root whose acceptance requirement the person set aside. */
+      rootRunId: string
+      reason?: string
       by: IssueActor
     }
   | { kind: "github_linked"; ref: IssueGithubRef; by: IssueActor }
