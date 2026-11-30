@@ -10,7 +10,11 @@ const mockHold = jest.fn(
   async (_id: string, _input: unknown): Promise<"issue-not-found" | "hold-exists" | null> => null
 )
 const mockRelease = jest.fn(async (_id: string, _root: string) => true)
+const mockAcceptHold = jest.fn(
+  async (_id: string, _input: unknown): Promise<{ at: number } | "no-hold"> => ({ at: 7 })
+)
 jest.mock("@/lib/db/issues", () => ({
+  acceptIssueCompletionHold: (id: string, input: unknown) => mockAcceptHold(id, input),
   holdIssueCompletion: (id: string, input: unknown) => mockHold(id, input),
   releaseIssueCompletionHold: (id: string, root: string) => mockRelease(id, root),
   getIssue: (id: string) => mockGetIssue(id),
@@ -53,6 +57,7 @@ jest.mock("@/stores/project/project-store", () => ({
 
 import type { Issue } from "@/types/issues"
 import {
+  acceptIssueCompletionFromDecisionRecord,
   applyIssueAction,
   createIssueRecord,
   holdIssueCompletionRecord,
@@ -61,6 +66,7 @@ import {
   queryIssues,
   releaseIssueCompletionHoldRecord,
   resolveIssue,
+  resolveIssueProject,
   toIssueWire,
 } from "./service"
 
@@ -104,6 +110,18 @@ describe("resolveIssue", () => {
     expect(mockGetIssue).toHaveBeenCalledWith("merc-1")
     expect(mockGetByIdentifier).toHaveBeenCalledWith("MERC-1")
     expect(await resolveIssue("   ")).toBeUndefined()
+  })
+})
+
+describe("resolveIssueProject", () => {
+  it("tries the id first, then the key in upper case", async () => {
+    mockByKey.mockResolvedValueOnce({ id: "p1", key: "MERC" })
+    expect(await resolveIssueProject(" merc ")).toMatchObject({ id: "p1" })
+    expect(mockGetProject).toHaveBeenCalledWith("merc")
+    expect(mockByKey).toHaveBeenCalledWith("MERC")
+    mockGetProject.mockResolvedValueOnce({ id: "p2", key: "VENU" })
+    expect(await resolveIssueProject("p2")).toMatchObject({ key: "VENU" })
+    expect(await resolveIssueProject("  ")).toBeUndefined()
   })
 })
 
@@ -223,6 +241,54 @@ describe("completion holds (ADR-0264 §2)", () => {
     expect(await releaseIssueCompletionHoldRecord("i1", " r1 ")).toBe(true)
     expect(mockRelease).toHaveBeenCalledWith("i1", "r1")
     await expect(releaseIssueCompletionHoldRecord("i1", "")).rejects.toThrow("execution root")
+  })
+
+  it("records a decision as the hold's receipt, trimmed, with the person who decided", async () => {
+    const person = { kind: "human" as const, id: "p-1" }
+    expect(
+      await acceptIssueCompletionFromDecisionRecord("i1", {
+        rootRunId: " r1 ",
+        decisionId: " dd-1 ",
+        digest: " abc ",
+        label: "  ",
+        by: person,
+      })
+    ).toEqual({ at: 7 })
+    expect(mockAcceptHold).toHaveBeenCalledWith("i1", {
+      rootRunId: "r1",
+      decisionId: "dd-1",
+      digest: "abc",
+      label: "dd-1",
+      by: person,
+    })
+    mockAcceptHold.mockResolvedValueOnce("no-hold")
+    expect(
+      await acceptIssueCompletionFromDecisionRecord("i1", {
+        rootRunId: "r1",
+        decisionId: "dd-1",
+        digest: "abc",
+        label: "Accept",
+        by: person,
+      })
+    ).toBe("no-hold")
+    await expect(
+      acceptIssueCompletionFromDecisionRecord("i1", {
+        rootRunId: "r1",
+        decisionId: "",
+        digest: "abc",
+        label: "Accept",
+        by: person,
+      })
+    ).rejects.toThrow("decision")
+    await expect(
+      acceptIssueCompletionFromDecisionRecord("i1", {
+        rootRunId: "r1",
+        decisionId: "dd-1",
+        digest: "abc",
+        label: "Accept",
+        by: { kind: "robot" } as never,
+      })
+    ).rejects.toThrow("actor")
   })
 })
 

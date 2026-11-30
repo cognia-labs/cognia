@@ -36,10 +36,20 @@ jest.mock("@/lib/issues/service", () => {
     applyIssueAction: (...a: Parameters<typeof mockApply>) => mockApply(...a),
     holdIssueCompletionRecord: (...a: unknown[]) => mockHoldRecord(...a),
     releaseIssueCompletionHoldRecord: (...a: unknown[]) => mockReleaseRecord(...a),
+    acceptIssueCompletionFromDecisionRecord: (...a: unknown[]) => mockAcceptRecord(...a),
+    resolveIssueProject: (ref: string) => mockResolveProject(ref),
   }
 })
 const mockHoldRecord = jest.fn(async (..._a: unknown[]) => "held")
 const mockReleaseRecord = jest.fn(async (..._a: unknown[]) => true)
+const mockAcceptRecord = jest.fn(async (..._a: unknown[]): Promise<{ at: number } | "no-hold"> => ({
+  at: 42,
+}))
+const mockResolveProject = jest.fn(async (_ref: string): Promise<unknown> => undefined)
+const mockListDecisions = jest.fn(async (_runId: string): Promise<unknown[]> => [])
+jest.mock("@/lib/execution/delivery-decision", () => ({
+  listDeliveryDecisions: (runId: string) => mockListDecisions(runId),
+}))
 const mockRequireRoot = jest.fn(
   async (_plugin: string, rootId: string): Promise<{ id: string; status: string }> => {
     if (rootId === "root-1" || rootId === "root-done") {
@@ -601,6 +611,8 @@ describe("runs and completion holds (ADR-0264 §7)", () => {
     expect(map.listRuns).toBe("issue:read")
     expect(map.holdCompletion).toEqual(["issue:write", "agent:control"])
     expect(map.releaseCompletion).toEqual(["issue:write", "agent:control"])
+    expect(map.acceptCompletion).toEqual(["issue:write", "agent:control"])
+    expect(map.getProject).toBe("issue:read")
   })
 
   it("starts as the plugin under its own key, joined to its root and that root's workspace", async () => {
@@ -753,5 +765,86 @@ describe("runs and completion holds (ADR-0264 §7)", () => {
     expect(await api.releaseCompletion("MERC-1", "root-done")).toBe(true)
     expect(mockReleaseRecord).toHaveBeenCalledWith("i1", "root-done")
     await expect(api.releaseCompletion("MERC-1", "foreign")).rejects.toThrow(/execution roots/)
+  })
+
+  const decision = (over: Record<string, unknown> = {}, outcome: Record<string, unknown> = {}) => ({
+    id: "dd-1",
+    runId: "root-1",
+    type: "delivery_decision",
+    status: "approved",
+    title: "Accept MERC-1",
+    deliveryDecision: {
+      kind: "acceptance",
+      subject: { kind: "changeset", id: "cs-1" },
+      subjectRevision: "abc123",
+      outcome: {
+        outcome: "approve",
+        at: 5,
+        by: { principalId: "p-1", displayName: "Ada" },
+        ...outcome,
+      },
+    },
+    ...over,
+  })
+
+  it("satisfies a hold with the acceptance a person recorded on its own root", async () => {
+    mockListDecisions.mockResolvedValueOnce([decision()])
+    const result = await createIssuesAPI("acme").acceptCompletion("MERC-1", {
+      rootId: "root-1",
+      decisionId: " dd-1 ",
+    })
+    expect(result).toEqual({ outcome: "accepted", at: 42 })
+    expect(mockListDecisions).toHaveBeenCalledWith("root-1")
+    expect(mockAcceptRecord).toHaveBeenCalledWith("i1", {
+      rootRunId: "root-1",
+      decisionId: "dd-1",
+      digest: "abc123",
+      label: "Accept MERC-1",
+      by: { kind: "human", id: "p-1", label: "Ada" },
+    })
+  })
+
+  it.each([
+    ["pending", decision({ status: "pending" })],
+    [
+      "a plan decision",
+      decision({ deliveryDecision: { ...decision().deliveryDecision, kind: "plan" } }),
+    ],
+    ["a revise answer", decision({ status: "denied" }, { outcome: "revise", text: "again" })],
+    ["another id", decision({ id: "dd-2" })],
+  ])("refuses %s as not accepted, without touching the hold", async (_label, row) => {
+    mockListDecisions.mockResolvedValueOnce([row])
+    expect(
+      await createIssuesAPI("acme").acceptCompletion("MERC-1", {
+        rootId: "root-1",
+        decisionId: "dd-1",
+      })
+    ).toEqual({ outcome: "refused", reason: "not_accepted" })
+    expect(mockAcceptRecord).not.toHaveBeenCalled()
+  })
+
+  it("answers no_hold when the root does not hold the issue, and refuses foreign roots", async () => {
+    mockListDecisions.mockResolvedValueOnce([decision()])
+    mockAcceptRecord.mockResolvedValueOnce("no-hold")
+    const api = createIssuesAPI("acme")
+    expect(await api.acceptCompletion("MERC-1", { rootId: "root-1", decisionId: "dd-1" })).toEqual({
+      outcome: "refused",
+      reason: "no_hold",
+    })
+    await expect(
+      api.acceptCompletion("MERC-1", { rootId: "foreign", decisionId: "dd-1" })
+    ).rejects.toThrow(/execution roots/)
+    await expect(
+      api.acceptCompletion("MERC-1", { rootId: "root-1", decisionId: " " })
+    ).rejects.toThrow(/decisionId/)
+  })
+
+  it("reads an issue's project by id or key", async () => {
+    const project = { id: "ip-1", key: "MERC", status: "paused" }
+    mockResolveProject.mockResolvedValueOnce(project)
+    const api = createIssuesAPI("acme")
+    expect(await api.getProject("merc")).toBe(project)
+    expect(mockResolveProject).toHaveBeenCalledWith("merc")
+    expect(await api.getProject("nope")).toBeNull()
   })
 })

@@ -6,6 +6,7 @@ import type {
   IssueActor,
   IssueEvent,
   IssueEventKind,
+  IssueProject,
   IssueRunArtifact,
   IssueRunStatus,
   IssueTriageState,
@@ -119,12 +120,36 @@ export interface PluginIssueCompletionHoldInput {
   profile: string
 }
 
+export interface PluginIssueAcceptCompletionInput {
+  /** The plugin's execution root that holds the issue. */
+  rootId: string
+  /**
+   * An acceptance decision a person approved on that root
+   * (`ctx.deliveryDecisions`): the recorded decision is the receipt.
+   */
+  decisionId: string
+}
+
+export type PluginIssueAcceptCompletionResult =
+  /** The hold is satisfied; `at` is when, also on a repeat. */
+  | { outcome: "accepted"; at: number }
+  | {
+      outcome: "refused"
+      /**
+       * `not_accepted`: the id names no approved acceptance decision on the
+       * root. `no_hold`: the root does not hold the issue's completion.
+       */
+      reason: "not_accepted" | "no_hold"
+    }
+
 export interface PluginIssuesAPI {
   /** By row id or printed identifier (`MERC-12`). `null` when nothing matches. */
   get(ref: string): Promise<IssueWire | null>
   list(query?: PluginIssueQuery): Promise<IssueWire[]>
   /** The trail, newest first. */
   listEvents(ref: string, limit?: number): Promise<IssueEvent[]>
+  /** An issue's project (its delivery container) by row id or key (`MERC`). `null` when nothing matches. */
+  getProject(ref: string): Promise<IssueProject | null>
   create(input: PluginIssueCreateInput): Promise<IssueWire>
   /** Each given field becomes one board action. The outcome counts them. */
   update(ref: string, patch: PluginIssueUpdatePatch): Promise<IssueBulkOutcome>
@@ -164,4 +189,13 @@ export interface PluginIssuesAPI {
   ): Promise<"held" | "hold-exists">
   /** End the root's hold early (the delivery stopped). True when there was one. */
   releaseCompletion(ref: string, rootId: string): Promise<boolean>
+  /**
+   * Satisfy the root's hold with the acceptance a person recorded, so the
+   * issue can be completed by automation afterwards. The trail records the
+   * acceptance with the person who decided it.
+   */
+  acceptCompletion(
+    ref: string,
+    input: PluginIssueAcceptCompletionInput
+  ): Promise<PluginIssueAcceptCompletionResult>
 }

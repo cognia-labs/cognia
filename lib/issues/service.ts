@@ -44,6 +44,7 @@ import {
 } from "@/lib/db/issue-projects"
 import { acceptIssueDeliverable, listActiveIssueRunIssueIds } from "@/lib/db/issue-runs"
 import {
+  acceptIssueCompletionHold,
   createIssue,
   getIssue,
   getIssueByIdentifier,
@@ -487,7 +488,48 @@ export async function releaseIssueCompletionHoldRecord(
   return releaseIssueCompletionHold(issueId, rootRunId.trim())
 }
 
+/**
+ * Satisfy a hold with the acceptance a person recorded on the holding root
+ * (ADR-0264 §2). The caller has checked that `decisionId` is an approved
+ * acceptance decision on that root; this records it as the receipt. Answers
+ * when the hold was accepted, or `no-hold` when the root does not hold it.
+ */
+export async function acceptIssueCompletionFromDecisionRecord(
+  issueId: string,
+  input: {
+    rootRunId: string
+    decisionId: string
+    digest: string
+    label: string
+    by: IssueActor
+  }
+): Promise<{ at: number } | "no-hold"> {
+  if (
+    !nonEmptyString(issueId) ||
+    !nonEmptyString(input?.rootRunId) ||
+    !nonEmptyString(input.decisionId) ||
+    !nonEmptyString(input.digest)
+  ) {
+    throw new Error("Accepting a held issue needs its issue, root, decision and digest")
+  }
+  if (!isIssueActor(input.by)) throw new Error("Accepting a held issue needs a valid actor")
+  return acceptIssueCompletionHold(issueId, {
+    rootRunId: input.rootRunId.trim(),
+    decisionId: input.decisionId.trim(),
+    digest: input.digest.trim(),
+    label: input.label.trim() || input.decisionId.trim(),
+    by: input.by,
+  })
+}
+
 // ── Projects (issue containers) ────────────────────────────────────────────
+
+/** A project (issue container) by row id or by its key (`MERC`). Keys are case-insensitive. */
+export async function resolveIssueProject(ref: string): Promise<IssueProject | undefined> {
+  const trimmed = ref.trim()
+  if (!trimmed) return undefined
+  return (await getIssueProject(trimmed)) ?? (await getIssueProjectByKey(trimmed.toUpperCase()))
+}
 
 function assertProjectFields(fields: {
   status?: unknown

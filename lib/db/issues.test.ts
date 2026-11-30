@@ -37,6 +37,7 @@ import {
   handBackRuntimeIssueStatus,
   handBackTarget,
   cascadeIssueWakeups,
+  acceptIssueCompletionHold,
   createIssue,
   createIssueWithResult,
   deleteIssue,
@@ -446,6 +447,46 @@ describe("completion hold (ADR-0264 §2)", () => {
     ).toBeNull()
     expect((await getIssue(issue.id))!).not.toHaveProperty("completionHold")
     expect(await kindsOf(issue.id)).toEqual(["created", "status_changed"])
+  })
+
+  it("accepts a hold from a recorded decision once, so automation completes the issue", async () => {
+    const issue = await held()
+    const PERSON: IssueActor = { kind: "human", id: "p-1", label: "Ada" }
+    const input = {
+      rootRunId: ROOT,
+      decisionId: "dd-1",
+      digest: "abc123",
+      label: "Accept MERC-1",
+      by: PERSON,
+    }
+    expect(
+      await acceptIssueCompletionHold(issue.id, { ...input, rootRunId: "execution:other" }, 1_500)
+    ).toBe("no-hold")
+    expect(await acceptIssueCompletionHold("nope", input, 1_500)).toBe("no-hold")
+    expect(await acceptIssueCompletionHold(issue.id, input, 2_000)).toEqual({ at: 2_000 })
+    // A repeat answers the first acceptance and writes nothing more.
+    expect(
+      await acceptIssueCompletionHold(issue.id, { ...input, decisionId: "dd-2" }, 3_000)
+    ).toEqual({ at: 2_000 })
+    expect((await getIssue(issue.id))!.completionHold?.accepted).toEqual({
+      at: 2_000,
+      by: PERSON,
+      runId: ROOT,
+      deliveryId: "dd-1",
+      digest: "abc123",
+    })
+    const events = await listIssueEvents({ issueId: issue.id })
+    expect(events.map((event) => event.kind)).toEqual(["created", "deliverable_accepted"])
+    expect(events[1]!.payload).toEqual({
+      kind: "deliverable_accepted",
+      label: "Accept MERC-1",
+      runId: ROOT,
+      deliveryId: "dd-1",
+      digest: "abc123",
+      by: PERSON,
+    })
+    expect(await moveIssue({ id: issue.id, to: "done", by: AGENT })).toBeNull()
+    expect(await kindsOf(issue.id)).toEqual(["created", "deliverable_accepted", "status_changed"])
   })
 
   it("releases only the hold of the root that asks", async () => {

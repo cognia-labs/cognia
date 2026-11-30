@@ -39,6 +39,7 @@ import {
 } from "../core/invocation-identity"
 import { onIssueEvent } from "@/lib/issues/event-bus"
 import {
+  acceptIssueCompletionFromDecisionRecord,
   applyIssueAction,
   createIssueRecord,
   holdIssueCompletionRecord,
@@ -50,6 +51,7 @@ import {
   queryIssues,
   releaseIssueCompletionHoldRecord,
   resolveIssue,
+  resolveIssueProject,
   toIssueWire,
   type IssueBulkAction,
   type IssueBulkOutcome,
@@ -64,7 +66,7 @@ import {
   validatePluginIssueSyncProviderDef,
 } from "@cognia/plugin-contract/lib/issues/sync/resources"
 import { ISSUE_STAGE_MAX, type IssueActor, type IssueRun } from "@/types/issues"
-import { isTerminalRunStatus } from "@/types/execution/run"
+import { isTerminalRunStatus, type ExecutionRunInitiator } from "@/types/execution/run"
 import type {
   PluginIssueRun,
   PluginIssuesAPI,
@@ -75,6 +77,8 @@ import { getAuthConnection } from "@/lib/db/auth-connections"
 import { getRemoteDocumentConnection } from "@/lib/db/remote-document-connections"
 import { resolveIssueSyncSource } from "@/lib/issues/sync/kept-copy-source"
 export type {
+  PluginIssueAcceptCompletionInput,
+  PluginIssueAcceptCompletionResult,
   PluginIssueCompletionHoldInput,
   PluginIssueCreateInput,
   PluginIssueEventOptions,
@@ -87,6 +91,16 @@ export type {
   PluginIssueUpdatePatch,
   PluginIssuesAPI,
 } from "@cognia/plugin-contract/lib/plugin/api/issues-api"
+
+/** The person who answered a delivery decision, as the trail names actors. */
+function deciderActor(by: ExecutionRunInitiator | undefined): IssueActor {
+  const id = by?.principalId ?? by?.remoteUserId ?? by?.platformIdentityId
+  return {
+    kind: "human",
+    ...(id ? { id } : {}),
+    ...(by?.displayName ? { label: by.displayName } : {}),
+  }
+}
 
 /** The actor stamped on everything a plugin writes. */
 export function pluginIssueActor(pluginId: string): IssueActor {
@@ -224,6 +238,10 @@ export function createIssuesAPI(
     listEvents: async (ref, limit = 100) => {
       const issue = await requireIssue(ref)
       return listIssueEvents({ issueId: issue.id, descending: true, limit })
+    },
+    getProject: async (ref) => {
+      if (typeof ref !== "string") return null
+      return (await resolveIssueProject(ref)) ?? null
     },
     create: async (input) => toIssueWire(await createIssueRecord({ ...input, by })),
     update: async (ref, patch) => {
@@ -583,6 +601,34 @@ export function createIssuesAPI(
       const issue = await requireIssue(ref)
       return releaseIssueCompletionHoldRecord(issue.id, root.id)
     },
+    acceptCompletion: async (ref, input) => {
+      const root = await requireOwnedExecutionRoot(pluginId, input?.rootId)
+      const decisionId = requireRunText(input.decisionId, "decisionId", REQUEST_KEY_MAX)
+      const issue = await requireIssue(ref)
+      // The receipt is the person's recorded answer, never the plugin's word:
+      // only an approved acceptance asked on this very root satisfies the hold.
+      const { listDeliveryDecisions } = await import("@/lib/execution/delivery-decision")
+      const row = (await listDeliveryDecisions(root.id)).find((entry) => entry.id === decisionId)
+      const decision = row?.deliveryDecision
+      if (
+        !row ||
+        row.status !== "approved" ||
+        decision?.kind !== "acceptance" ||
+        decision.outcome?.outcome !== "approve"
+      ) {
+        return { outcome: "refused", reason: "not_accepted" }
+      }
+      const accepted = await acceptIssueCompletionFromDecisionRecord(issue.id, {
+        rootRunId: root.id,
+        decisionId: row.id,
+        digest: decision.subjectRevision,
+        label: row.title,
+        by: deciderActor(decision.outcome.by),
+      })
+      return accepted === "no-hold"
+        ? { outcome: "refused", reason: "no_hold" }
+        : { outcome: "accepted", at: accepted.at }
+    },
   }
 
   // These mutations can persist model output that later appears in system
@@ -625,6 +671,8 @@ export function createIssuesAPI(
       cancelRun: ["issue:write", "agent:dispatch"],
       holdCompletion: ["issue:write", "agent:control"],
       releaseCompletion: ["issue:write", "agent:control"],
+      acceptCompletion: ["issue:write", "agent:control"],
+      getProject: "issue:read",
     },
     { consentExempt: ["registerSyncProvider"] }
   )

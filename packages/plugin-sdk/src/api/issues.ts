@@ -13,6 +13,8 @@ export { defineIssueSyncProvider } from "../define/define-issue-sync-provider"
 
 export type {
   PluginIssuesAPI,
+  PluginIssueAcceptCompletionInput,
+  PluginIssueAcceptCompletionResult,
   PluginIssueCreateInput,
   PluginIssueQuery,
   PluginIssueUpdatePatch,

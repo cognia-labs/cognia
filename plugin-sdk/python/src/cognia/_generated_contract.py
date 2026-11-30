@@ -11038,6 +11038,21 @@ API_NAMESPACE_CONTRACTS = [
         "lifecycle": "plugin",
         "methods": [
             {
+                "id": "issues.acceptCompletion",
+                "name": "acceptCompletion",
+                "requiredPermissions": [
+                    "issue:write",
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
                 "id": "issues.assign",
                 "name": "assign",
                 "requiredPermissions": [
@@ -11097,6 +11112,20 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "issues.get",
                 "name": "get",
+                "requiredPermissions": [
+                    "issue:read",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "issues.getProject",
+                "name": "getProject",
                 "requiredPermissions": [
                     "issue:read",
                 ],

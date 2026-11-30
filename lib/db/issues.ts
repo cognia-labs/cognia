@@ -432,6 +432,65 @@ export async function releaseIssueCompletionHold(
   })
 }
 
+export interface AcceptIssueCompletionHoldInput {
+  /** The root that holds the issue. */
+  rootRunId: string
+  /** The recorded decision that accepted the delivery: the receipt. */
+  decisionId: string
+  /** The revision the person accepted (a changeset head, an artifact revision). */
+  digest: string
+  label: string
+  /** The person who decided. */
+  by: IssueActor
+}
+
+/**
+ * Satisfy a hold with an acceptance a person recorded as a delivery decision
+ * on the holding root (ADR-0264 §2): the decision is the receipt, so
+ * automation may complete the issue afterwards. Idempotent: a hold already
+ * accepted answers when, whatever accepted it. `no-hold` when the root does
+ * not hold the issue.
+ */
+export async function acceptIssueCompletionHold(
+  issueId: string,
+  input: AcceptIssueCompletionHoldInput,
+  now = Date.now()
+): Promise<{ at: number } | "no-hold"> {
+  const db = getDb()
+  return db.transaction("rw", db.issues, db.issueEvents, async () => {
+    const existing = await db.issues.get(issueId)
+    const hold = existing?.completionHold
+    if (!existing || !hold || hold.rootRunId !== input.rootRunId) return "no-hold" as const
+    if (hold.accepted) return { at: hold.accepted.at }
+    await db.issues.put({
+      ...existing,
+      completionHold: {
+        ...hold,
+        accepted: {
+          at: now,
+          by: input.by,
+          runId: input.rootRunId,
+          deliveryId: input.decisionId,
+          digest: input.digest,
+        },
+      },
+      updatedAt: now,
+    })
+    await appendIssueEvent({
+      issueId,
+      payload: {
+        kind: "deliverable_accepted",
+        label: input.label,
+        runId: input.rootRunId,
+        deliveryId: input.decisionId,
+        digest: input.digest,
+        by: input.by,
+      },
+    })
+    return { at: now }
+  })
+}
+
 /** Persist a manual reorder produced by `reorderIssueColumn`. */
 export async function reorderIssues(
   changes: ReadonlyArray<{ sourceId: string; order: number }>,

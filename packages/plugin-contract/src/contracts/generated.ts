@@ -1459,6 +1459,9 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.goals.updateObjective": {
     kind: "none",
   },
+  "ctx.issues.acceptCompletion": {
+    kind: "none",
+  },
   "ctx.issues.assign": {
     kind: "none",
   },
@@ -1472,6 +1475,9 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
     kind: "none",
   },
   "ctx.issues.get": {
+    kind: "none",
+  },
+  "ctx.issues.getProject": {
     kind: "none",
   },
   "ctx.issues.getRun": {

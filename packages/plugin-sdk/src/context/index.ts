@@ -249,6 +249,8 @@ export type {
 } from "@cognia/plugin-contract/lib/plugin/api/goal-api"
 export type {
   PluginIssuesAPI,
+  PluginIssueAcceptCompletionInput,
+  PluginIssueAcceptCompletionResult,
   PluginIssueCreateInput,
   PluginIssueQuery,
   PluginIssueUpdatePatch,
