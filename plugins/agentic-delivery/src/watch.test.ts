@@ -1,0 +1,136 @@
+import { advanceDelivery } from "./advance"
+import { createFakeHost, type FakeHost } from "./delivery.test-helpers"
+import { startDelivery } from "./intake"
+import type { Delivery } from "./records"
+import { STALL_MS, enqueueAdvance, wakeReason, watchDeliveries } from "./watch"
+
+async function waitingOnPlan(host: FakeHost) {
+  const start = await startDelivery(host.env(host.botRun("r1").run), { issue: "MERC-12" })
+  if (start.outcome !== "started") throw new Error()
+  await advanceDelivery(host.env(host.botRun("r2").run), start.delivery.id)
+  host.botRuns.set("r1", "completed")
+  host.botRuns.set("r2", "completed")
+  return (await host.store.get(start.delivery.id))!
+}
+
+function watcher(host: FakeHost) {
+  return host.env(host.botRun("watch").run)
+}
+
+it("wakes a delivery once its decision is answered, once per answer", async () => {
+  const host = createFakeHost()
+  const delivery = await waitingOnPlan(host)
+  expect(await wakeReason(watcher(host), delivery)).toBeNull()
+  host.answer(`${delivery.id}:plan:1`, "approve")
+  expect(await wakeReason(watcher(host), delivery)).toBe(`decision:${delivery.id}:plan:1:approved`)
+  const env = watcher(host)
+  await watchDeliveries(env)
+  await watchDeliveries(env)
+  expect(host.enqueued).toEqual([
+    {
+      triggerId: "advance",
+      eventId: `advance:${delivery.id}:decision:${delivery.id}:plan:1:approved`,
+      type: "agentic-delivery.advance",
+      payload: { delivery: delivery.id },
+      resource: { kind: "delivery", id: delivery.id },
+    },
+  ])
+})
+
+it("wakes on a settled engine run, a resumed root or project, a merge, and a retry tick", async () => {
+  const host = createFakeHost()
+  const delivery = await waitingOnPlan(host)
+  const env = watcher(host)
+  const at = (wait: Delivery["wait"]) => ({ ...delivery, wait })
+
+  await host.context.issues.startRun("issue-1", { engine: "agent-task", requestKey: "k" })
+  expect(await wakeReason(env, at({ kind: "run", issueRunId: "run-1", since: 0 }))).toBeNull()
+  host.settleRun("run-1", "failed")
+  expect(await wakeReason(env, at({ kind: "run", issueRunId: "run-1", since: 0 }))).toBe(
+    "run:run-1:failed"
+  )
+
+  const root = host.roots.get(delivery.rootId)!
+  root.status = "paused"
+  expect(await wakeReason(env, at({ kind: "control", reason: "paused", since: 0 }))).toBeNull()
+  root.status = "running"
+  expect(await wakeReason(env, at({ kind: "control", reason: "paused", since: 0 }))).toBe(
+    `resumed:${root.revision}`
+  )
+  expect(await wakeReason(env, at({ kind: "control", reason: "run-active", since: 0 }))).toMatch(
+    /^retry:\d+$/
+  )
+
+  host.projects.set("ip-1", { ...host.projects.get("ip-1")!, status: "paused" })
+  expect(
+    await wakeReason(env, at({ kind: "project-paused", issueProjectId: "ip-1", since: 0 }))
+  ).toBeNull()
+  host.projects.set("ip-1", { ...host.projects.get("ip-1")!, status: "in_progress", updatedAt: 77 })
+  expect(
+    await wakeReason(env, at({ kind: "project-paused", issueProjectId: "ip-1", since: 0 }))
+  ).toBe("project:77")
+
+  await host.context.changesets.capture({ rootId: delivery.rootId, title: "t" })
+  const merging = {
+    ...at({ kind: "merge", changesetId: "cs-1", since: 0 }),
+    acceptance: { decisionId: "x", headSha: "head-1", at: 0 },
+  }
+  expect(await wakeReason(env, merging)).toBeNull()
+  await host.context.changesets.publish({ changesetId: "cs-1" })
+  await host.context.changesets.merge({ changesetId: "cs-1", rootId: delivery.rootId })
+  expect(await wakeReason(env, merging)).toBe("merged:cs-1")
+
+  expect(await wakeReason(env, at({ kind: "publish-retry", reason: "held", since: 0 }))).toMatch(
+    /^retry:\d+$/
+  )
+})
+
+it("wakes a delivery whose root ended, so the advance can end it", async () => {
+  const host = createFakeHost()
+  const delivery = await waitingOnPlan(host)
+  host.roots.get(delivery.rootId)!.status = "cancelled"
+  expect(await wakeReason(watcher(host), delivery)).toBe("root-ended:cancelled")
+})
+
+it("leaves a delivery a live run holds, and wakes one that lost its run", async () => {
+  const host = createFakeHost()
+  const delivery = await waitingOnPlan(host)
+  const active = { ...delivery, status: "active" as const, wait: undefined }
+  const env = watcher(host)
+  expect(await wakeReason(env, { ...active, lease: { runId: "live", at: 0 } })).toBeNull()
+  host.botRuns.set("live", "running")
+  expect(await wakeReason(env, { ...active, lease: { runId: "live", at: 0 } })).toBeNull()
+  expect(await wakeReason(env, active)).toBeNull()
+  host.tick(STALL_MS)
+  expect(await wakeReason(env, active)).toBe(`stalled:${active.updatedAt}`)
+})
+
+it("ignores ended deliveries and keeps going past one it cannot read", async () => {
+  const host = createFakeHost()
+  const delivery = await waitingOnPlan(host)
+  host.answer(`${delivery.id}:plan:1`, "approve")
+  await host.store.put({ ...delivery, id: "broken", rootId: "boom" })
+  await host.store.put({ ...delivery, id: "done", status: "completed" })
+  const env = watcher(host)
+  const original = host.context.executionRoots.get
+  host.context.executionRoots.get = async (id: string) => {
+    if (id === "boom") throw new Error("unreadable")
+    return original(id)
+  }
+  const summary = await watchDeliveries(env)
+  expect(summary).toEqual({ open: 2, woken: [delivery.id], failed: ["broken"] })
+  expect(env.run.log).toHaveBeenCalledWith(
+    "warn",
+    "Could not look at a delivery",
+    expect.objectContaining({ delivery: "broken" })
+  )
+})
+
+it("keys a wake-up by its reason", async () => {
+  const host = createFakeHost()
+  const env = watcher(host)
+  await enqueueAdvance(env, { id: "d:1" }, "x")
+  await enqueueAdvance(env, { id: "d:1" }, "x")
+  await enqueueAdvance(env, { id: "d:1" }, "y")
+  expect(host.enqueued.map((entry) => entry.eventId)).toEqual(["advance:d:1:x", "advance:d:1:y"])
+})

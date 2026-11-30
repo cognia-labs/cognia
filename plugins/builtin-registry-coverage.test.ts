@@ -76,6 +76,8 @@ const INTENTIONALLY_UNBUNDLED: Readonly<Record<string, string>> = Object.freeze(
     "Installable desktop plugin — its cliTools run a vendored CLI at ${COGNIA_PLUGIN_ROOT} and its Pi package is installed from the plugin directory, neither of which a builtin:// plugin has; blocked in browser/mobile/headless shells (ADR-0210).",
   "cognia-rfc-toolkit":
     "Installable desktop skill bundle — its local-bundle references resolve through the desktop filesystem bridge, so it is blocked in browser/mobile shells and deliberately not bundled.",
+  "agentic-delivery":
+    "Installable delivery plugin (ADR-0264) — slice one ships it as a packed ZIP installed on the desktop, which is what its acceptance proves; it is bundled only once it has run on an always-on Host.",
   "cognia-bugfix-review":
     "Installable desktop skill + subagent bundle — the local-bundle skill resolves through the desktop filesystem bridge, so it is blocked in browser/mobile shells and deliberately not bundled.",
   // Present in `browserBuiltins` but filtered out of the effective registry by

@@ -1,0 +1,373 @@
+{
+  "id": "agentic-delivery",
+  "name": "Agentic Delivery",
+  "nameKey": "manifest.name",
+  "version": "0.1.0",
+  "type": "frontend",
+  "description": "Deliver a local issue end to end: check it is ready, plan with a person's approval, run an agent or a Squad in an isolated worktree, review and check the change, open a pull request and complete the issue when a person accepts it.",
+  "descriptionKey": "manifest.description",
+  "author": "Cognia Official",
+  "license": "MIT",
+  "minAppVersion": "0.1.0",
+  "engines": {
+    "cognia": ">=0.1.0"
+  },
+  "main": "dist/index.js",
+  "capabilities": ["bot"],
+  "permissions": [
+    "issue:read",
+    "issue:write",
+    "agent:dispatch",
+    "agent:control",
+    "git:read",
+    "git:write",
+    "integrations:execute",
+    "project:read"
+  ],
+  "runtimeCompatibility": {
+    "tauri": {
+      "availability": "supported",
+      "entrypoint": "dist/index.js"
+    },
+    "browser": {
+      "availability": "degraded",
+      "reason": "Deliveries run on the paired desktop; this screen starts them, follows them and answers their decisions."
+    },
+    "mobile": {
+      "availability": "degraded",
+      "reason": "Deliveries run on the paired desktop; this screen starts them, follows them and answers their decisions."
+    },
+    "headless": {
+      "availability": "blocked",
+      "reason": "Not yet verified on an always-on Host (ADR-0264 §7); deliveries run on the desktop."
+    }
+  },
+  "dexie": {
+    "tables": [
+      {
+        "name": "deliveries",
+        "schema": "&id, issueId, rootId, status, updatedAt"
+      },
+      {
+        "name": "deliveryEvents",
+        "schema": "&id, deliveryId, at"
+      }
+    ]
+  },
+  "i18n": {
+    "locales": {
+      "en": {
+        "manifest.name": "Agentic Delivery",
+        "manifest.description": "Deliver a local issue end to end: check it is ready, plan with a person's approval, run an agent or a Squad in an isolated worktree, review and check the change, open a pull request and complete the issue when a person accepts it.",
+        "trigger.start": "Start a delivery",
+        "trigger.advance": "Advance a delivery",
+        "trigger.decided": "Decision answered",
+        "trigger.watch": "Watch deliveries",
+        "root.title": "Deliver {identifier}: {title}",
+        "decision.clarification.title": "{identifier} needs clarification: {problems}",
+        "decision.plan.title": "Approve plan r{revision} for {identifier}: {summary}",
+        "decision.recovery.title": "{identifier} stopped: {reason}{detail}. Try again?",
+        "decision.publish.title": "Approve publishing {identifier} at {head}",
+        "decision.acceptance.title": "Accept {identifier}: {url}",
+        "pr.body.intro": "Delivers {identifier}.",
+        "stage.readiness": "Readiness",
+        "stage.plan": "Plan",
+        "stage.dispatch": "Dispatch",
+        "stage.execute": "Execute",
+        "stage.verify": "Verify",
+        "stage.publish": "Pull request",
+        "stage.accept": "Acceptance",
+        "stage.complete": "Completion",
+        "readiness.issue-missing": "the issue was deleted",
+        "readiness.issue-finished": "the issue is already finished",
+        "readiness.issue-in-triage": "the issue is still in triage",
+        "readiness.issue-undescribed": "the issue has no description; say what to deliver",
+        "readiness.no-engine": "assign an agent or a team to the issue",
+        "readiness.project-paused": "the project is paused",
+        "readiness.project-closed": "the project is completed or canceled",
+        "readiness.no-repository": "the issue's workspace has no folder to work in",
+        "problem.plan-failed": "the plan could not be drafted",
+        "problem.hold-exists": "another delivery holds this issue",
+        "problem.workspace-unavailable": "the delivery's worktree is not available",
+        "problem.workspace-failed": "the delivery's worktree could not be created",
+        "problem.attempt-failed": "the engine attempt did not finish",
+        "problem.attempt-cancelled": "the engine attempt was cancelled",
+        "problem.capture-failed": "the work could not be captured",
+        "problem.no-changes": "the engine left no change",
+        "problem.review-failed": "the review could not run",
+        "problem.checks-failed": "review or checks did not pass",
+        "problem.run-assignee-kind-mismatch": "the assignee cannot run this engine",
+        "problem.run-assignee-not-found": "the assignee no longer exists",
+        "problem.run-issue-in-triage": "the issue is in triage",
+        "problem.run-blocked": "the issue is blocked by another issue",
+        "problem.run-no-github-ref": "the issue is not linked to GitHub",
+        "problem.run-no-github-repo": "no GitHub repository is bound",
+        "problem.run-desktop-only": "this engine runs only on the desktop",
+        "problem.run-no-github-account": "no GitHub account is connected",
+        "problem.run-adapter-missing": "the engine is not available",
+        "problem.run-run-tree-unsupported": "the engine cannot run under a delivery",
+        "problem.run-parent-run-unavailable": "the delivery's root has ended",
+        "problem.run-workspace-unavailable": "the delivery's worktree is not available",
+        "problem.run-workspace-not-clean": "the worktree has uncommitted changes",
+        "problem.run-workspace-detached": "the worktree is not on a branch",
+        "problem.run-multi-repository": "the team writes to more than one repository",
+        "problem.run-team-cannot-write": "the team cannot write to the repository",
+        "problem.approve-not_found": "the changeset could not be approved",
+        "problem.approve-terminal": "the changeset could not be approved",
+        "problem.approve-not_accepted": "the changeset could not be approved",
+        "problem.publish-no_repository": "the repository is not on GitHub",
+        "problem.publish-no_credentials": "no GitHub credentials for the repository",
+        "problem.publish-denied": "publishing was denied",
+        "result.badConfig": "Needs setup: the settings are invalid",
+        "result.start.selfProduced": "Only a person starts a delivery",
+        "result.start.invalid-input": "Name an issue to deliver",
+        "result.start.issue-not-found": "No issue matches",
+        "result.start.issue-finished": "The issue is already finished",
+        "result.start.root-unavailable": "Could not create the delivery's root",
+        "result.start.exists": "{identifier} already has a delivery",
+        "result.advance.missing": "No such delivery",
+        "result.advance.busy": "Another run is advancing this delivery",
+        "result.advance.invalid-input": "Name a delivery to advance",
+        "result.status.active": "Delivery at {stage}",
+        "result.status.waiting": "Delivery waiting at {stage}",
+        "result.status.completed": "Delivery completed",
+        "result.status.stopped": "Delivery stopped",
+        "result.status.rejected": "Delivery rejected",
+        "result.status.failed": "Delivery failed",
+        "result.decided.ignored": "Nothing to resume",
+        "result.decided.queued": "Resuming {identifier}",
+        "result.watch": "{open} open, {woken} woken",
+        "result.unknownTrigger": "Unknown trigger",
+        "result.start.started": "Started delivering {identifier}"
+      },
+      "zh-CN": {
+        "manifest.name": "智能交付",
+        "manifest.description": "端到端交付本地 Issue：检查是否就绪，计划经人批准，在隔离工作区里由 Agent 或 Squad 实施，评审并检查改动，开 PR，经人验收后完成 Issue。",
+        "trigger.start": "启动交付",
+        "trigger.advance": "推进交付",
+        "trigger.decided": "决定已答复",
+        "trigger.watch": "巡检交付",
+        "root.title": "交付 {identifier}：{title}",
+        "decision.clarification.title": "{identifier} 需要澄清：{problems}",
+        "decision.plan.title": "批准 {identifier} 的计划（第 {revision} 版）：{summary}",
+        "decision.recovery.title": "{identifier} 已停下：{reason}{detail}。是否重试？",
+        "decision.publish.title": "批准发布 {identifier}（{head}）",
+        "decision.acceptance.title": "验收 {identifier}：{url}",
+        "pr.body.intro": "交付 {identifier}。",
+        "stage.readiness": "就绪检查",
+        "stage.plan": "计划",
+        "stage.dispatch": "派发",
+        "stage.execute": "执行",
+        "stage.verify": "验证",
+        "stage.publish": "PR",
+        "stage.accept": "验收",
+        "stage.complete": "完成",
+        "readiness.issue-missing": "Issue 已删除",
+        "readiness.issue-finished": "Issue 已结束",
+        "readiness.issue-in-triage": "Issue 仍在分诊中",
+        "readiness.issue-undescribed": "Issue 没有描述，请说明要交付什么",
+        "readiness.no-engine": "请给 Issue 指派一个 Agent 或团队",
+        "readiness.project-paused": "项目已暂停",
+        "readiness.project-closed": "项目已完成或已取消",
+        "readiness.no-repository": "Issue 所在的工作区没有可用的文件夹",
+        "problem.plan-failed": "无法起草计划",
+        "problem.hold-exists": "另一个交付正在占用这个 Issue",
+        "problem.workspace-unavailable": "交付的工作区不可用",
+        "problem.workspace-failed": "无法创建交付的工作区",
+        "problem.attempt-failed": "引擎尝试未完成",
+        "problem.attempt-cancelled": "引擎尝试已取消",
+        "problem.capture-failed": "无法捕获工作结果",
+        "problem.no-changes": "引擎没有留下任何改动",
+        "problem.review-failed": "评审无法运行",
+        "problem.checks-failed": "评审或检查未通过",
+        "problem.run-assignee-kind-mismatch": "指派对象无法运行这个引擎",
+        "problem.run-assignee-not-found": "指派对象已不存在",
+        "problem.run-issue-in-triage": "Issue 处于分诊中",
+        "problem.run-blocked": "Issue 被其他 Issue 阻塞",
+        "problem.run-no-github-ref": "Issue 未关联 GitHub",
+        "problem.run-no-github-repo": "未绑定 GitHub 仓库",
+        "problem.run-desktop-only": "这个引擎只能在桌面端运行",
+        "problem.run-no-github-account": "未连接 GitHub 账号",
+        "problem.run-adapter-missing": "引擎不可用",
+        "problem.run-run-tree-unsupported": "引擎不支持在交付下运行",
+        "problem.run-parent-run-unavailable": "交付的根运行已结束",
+        "problem.run-workspace-unavailable": "交付的工作区不可用",
+        "problem.run-workspace-not-clean": "工作区有未提交的改动",
+        "problem.run-workspace-detached": "工作区不在分支上",
+        "problem.run-multi-repository": "团队会写入多个仓库",
+        "problem.run-team-cannot-write": "团队无法写入仓库",
+        "problem.approve-not_found": "无法批准这个变更集",
+        "problem.approve-terminal": "无法批准这个变更集",
+        "problem.approve-not_accepted": "无法批准这个变更集",
+        "problem.publish-no_repository": "仓库不在 GitHub 上",
+        "problem.publish-no_credentials": "没有该仓库的 GitHub 凭据",
+        "problem.publish-denied": "发布被拒绝",
+        "result.badConfig": "需要配置：设置无效",
+        "result.start.selfProduced": "只有人可以启动交付",
+        "result.start.invalid-input": "请指定要交付的 Issue",
+        "result.start.issue-not-found": "没有匹配的 Issue",
+        "result.start.issue-finished": "Issue 已结束",
+        "result.start.root-unavailable": "无法创建交付的根运行",
+        "result.start.exists": "{identifier} 已有进行中的交付",
+        "result.advance.missing": "没有这个交付",
+        "result.advance.busy": "另一个运行正在推进这个交付",
+        "result.advance.invalid-input": "请指定要推进的交付",
+        "result.status.active": "交付进行到「{stage}」",
+        "result.status.waiting": "交付在「{stage}」等待",
+        "result.status.completed": "交付已完成",
+        "result.status.stopped": "交付已停止",
+        "result.status.rejected": "交付被拒绝",
+        "result.status.failed": "交付失败",
+        "result.decided.ignored": "没有需要继续的交付",
+        "result.decided.queued": "继续交付 {identifier}",
+        "result.watch": "进行中 {open} 个，唤醒 {woken} 个",
+        "result.unknownTrigger": "未知触发器",
+        "result.start.started": "已开始交付 {identifier}"
+      }
+    }
+  },
+  "bots": [
+    {
+      "id": "delivery",
+      "name": "Agentic Delivery",
+      "version": "0.1.0",
+      "description": "Advance local issues through readiness, an approved plan, an agent or Squad run in an isolated worktree, review and checks, a pull request and a person's acceptance.",
+      "executor": "handler",
+      "entry": "dist/index.js",
+      "export": "agenticDelivery",
+      "triggers": [
+        {
+          "id": "start",
+          "kind": "manual",
+          "label": "Start a delivery",
+          "labelKey": "trigger.start",
+          "concurrencyKey": "delivery-start",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["issue"],
+            "properties": {
+              "issue": {
+                "type": "string",
+                "title": "Issue",
+                "description": "The issue's identifier (MERC-12) or id.",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "profile": {
+                "type": "string",
+                "title": "Completion",
+                "enum": ["pr-reviewed", "merged"],
+                "description": "Leave empty to use the installation's setting."
+              }
+            }
+          }
+        },
+        {
+          "id": "advance",
+          "kind": "manual",
+          "label": "Advance a delivery",
+          "labelKey": "trigger.advance",
+          "concurrencyKey": "delivery:{{resource.id}}",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["delivery"],
+            "properties": {
+              "delivery": {
+                "type": "string",
+                "title": "Delivery",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            }
+          }
+        },
+        {
+          "id": "decided",
+          "kind": "event",
+          "source": "bot",
+          "types": ["agentic-delivery.decision"],
+          "label": "Decision answered",
+          "labelKey": "trigger.decided",
+          "concurrencyKey": "delivery-decided"
+        },
+        {
+          "id": "watch",
+          "kind": "poll",
+          "label": "Watch deliveries",
+          "labelKey": "trigger.watch",
+          "everyMs": 60000,
+          "everyMsConfigKey": "watchIntervalMs",
+          "enabledByDefault": true
+        }
+      ],
+      "policy": {
+        "maxAuthority": "acceptEdits",
+        "maxAutonomy": "autopilot",
+        "maxConcurrentRuns": 4,
+        "maxRunDurationMs": 1800000,
+        "allowSelfTriggering": false
+      },
+      "configSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "type": "string",
+            "title": "Completion",
+            "enum": ["pr-reviewed", "merged"],
+            "default": "pr-reviewed",
+            "description": "pr-reviewed: a person accepting the pull request completes the delivery. merged: a person also merges it."
+          },
+          "baseRef": {
+            "type": "string",
+            "title": "Base branch",
+            "default": "",
+            "description": "The branch or ref a delivery starts from. Empty: the remote's default branch."
+          },
+          "branchPrefix": {
+            "type": "string",
+            "title": "Branch prefix",
+            "default": "cognia/delivery/",
+            "pattern": "^([A-Za-z0-9._-]+/)*$"
+          },
+          "maxAttempts": {
+            "type": "integer",
+            "title": "Attempts before asking",
+            "description": "Engine attempts a delivery starts on its own; past this a person decides.",
+            "minimum": 1,
+            "maximum": 10,
+            "default": 3
+          },
+          "requiredChecks": {
+            "type": "array",
+            "title": "Required checks",
+            "description": "Check profiles every head must pass before it is published.",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$"
+            },
+            "maxItems": 20,
+            "default": []
+          },
+          "decisionDueHours": {
+            "type": "integer",
+            "title": "Decision due (hours)",
+            "description": "After this a pending decision is marked overdue. It is never answered for you.",
+            "minimum": 1,
+            "maximum": 720,
+            "default": 48
+          },
+          "watchIntervalMs": {
+            "type": "integer",
+            "title": "Watch interval (ms)",
+            "minimum": 30000,
+            "maximum": 3600000,
+            "default": 60000
+          }
+        }
+      }
+    }
+  ]
+}

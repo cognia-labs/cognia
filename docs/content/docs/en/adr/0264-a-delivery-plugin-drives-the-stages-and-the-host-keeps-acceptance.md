@@ -41,6 +41,8 @@ The delivery flow needs pieces that exist separately but do not connect:
 
 Everything that must hold when the plugin is disabled, missing or wrong lives in the host owners below. No host code names the delivery plugin; each addition is a generic capability that another plugin could use.
 
+**How the plugin advances (2026-11-30).** A Bot run is one pass over a delivery: it reads the root before every stage (paused holds, ended ends), takes stages until the delivery waits or ends, and returns. A person starts a delivery (`start`), which creates the root with its obligation and queues an `advance`; advances serialise on the delivery and a lease keeps a second live run off it. A decision is asked once under a key the record counts per kind, and a run waits on it in `waitForEvent` for at most six hours. An answer that finds no waiter starts a `decided` run that queues an `advance`. A `watch` poll wakes what nothing announces to the plugin: a settled engine run, a resumed root or project, a merge, a held publish, a run lost to a crash. So no run stays parked for days, and the 14-day Bot delivery retention never decides a delivery's fate. Planning is a text-only agent turn, so the worktree the engine starts in stays clean. Completion asks the Issues owner to accept the hold from the person's recorded acceptance (`ctx.issues.acceptCompletion`), closes the obligation with the receipt and moves the issue to `done`, with no override.
+
 ### 2. An Issue held for acceptance is completed by a receipt or by a person
 
 An Issue can carry a **completion hold**: the execution root it belongs to, the delivery cycle and the required completion profile. The Issues owner sets it when a run starts with an acceptance requirement and clears it when that root settles.

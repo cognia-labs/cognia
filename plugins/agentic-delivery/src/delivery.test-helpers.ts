@@ -1,0 +1,614 @@
+/**
+ * An in-memory host for the delivery suites: the namespaces the plugin uses
+ * (`issues`, `executionRoots`, `deliveryDecisions`, `changesets`, `bots`,
+ * `agent`, `project`, `i18n`, `dexie`) with the host's documented semantics,
+ * plus a Bot run whose steps memoize like the host's. Test-only; never
+ * imported by the plugin entry.
+ */
+import type {
+  BotRunContextV1,
+  PluginChangeset,
+  PluginContext,
+  PluginDeliveryDecision,
+  PluginExecutionRoot,
+  PluginIssueRun,
+} from "@cognia/plugin-sdk"
+import type { IssueProject, IssueWire } from "@cognia/plugin-sdk/api/issues"
+
+import manifestJson from "../plugin.json"
+import { parseConfig, type DeliveryConfig } from "./config"
+import type { DeliveryEnv } from "./env"
+import { createDeliveryStore, type RowTable } from "./records"
+
+export const NOW = Date.UTC(2026, 10, 30, 9, 0, 0)
+
+const EN: Record<string, string> = manifestJson.i18n.locales.en
+
+export function translate(key: string, params?: Record<string, string | number>): string {
+  const template = EN[key] ?? key
+  return template.replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? `{${name}}`))
+}
+
+/** A Dexie-shaped table over a Map, with `where(index).equals(value)`. */
+export function memoryTable<T extends { id: string }>(): RowTable<T> & { rows: Map<string, T> } {
+  const rows = new Map<string, T>()
+  return {
+    rows,
+    get: async (id) => (rows.has(id) ? structuredClone(rows.get(id)) : undefined),
+    put: async (row) => {
+      rows.set(row.id, structuredClone(row))
+    },
+    toArray: async () => [...rows.values()].map((row) => structuredClone(row)),
+    where: (index) => ({
+      equals: (value) => ({
+        toArray: async () =>
+          [...rows.values()]
+            .filter((row) => (row as unknown as Record<string, unknown>)[index] === value)
+            .map((row) => structuredClone(row)),
+      }),
+    }),
+  }
+}
+
+export function issueFixture(over: Partial<IssueWire> = {}): IssueWire {
+  return {
+    id: "issue-1",
+    identifier: "MERC-12",
+    number: 12,
+    projectId: "ws-1",
+    issueProjectId: "ip-1",
+    title: "Add retries to the uploader",
+    description: "Uploads fail on a flaky network; retry three times with backoff.",
+    status: "todo",
+    statusCategory: "unstarted",
+    priority: "none",
+    createdBy: { kind: "human" },
+    assignee: { kind: "agent", id: "agent-1", label: "Coder" },
+    assigneeKind: "agent",
+    assigneeId: "agent-1",
+    labelIds: [],
+    externalRefs: [],
+    order: 0,
+    createdAt: NOW - 1_000,
+    updatedAt: NOW - 1_000,
+    ...over,
+  } as IssueWire
+}
+
+const TERMINAL = new Set(["completed", "failed", "cancelled"])
+
+export function createFakeHost(options: { config?: Record<string, unknown> } = {}) {
+  let clock = NOW
+  const now = () => clock
+  const issues = new Map<string, IssueWire>([["issue-1", issueFixture()]])
+  const projects = new Map<string, IssueProject>([
+    [
+      "ip-1",
+      {
+        id: "ip-1",
+        projectId: "ws-1",
+        key: "MERC",
+        name: "Mercury",
+        status: "in_progress",
+        priority: "none",
+        resources: [],
+        createdAt: NOW,
+        updatedAt: NOW,
+      } as IssueProject,
+    ],
+  ])
+  const workspaces = new Map<
+    string,
+    { id: string; roots: { id: string; path: string; isPrimary?: boolean }[] }
+  >([["ws-1", { id: "ws-1", roots: [{ id: "r1", path: "/repo", isPrimary: true }] }]])
+  const roots = new Map<string, PluginExecutionRoot & { workspace?: string }>()
+  const decisions = new Map<string, PluginDeliveryDecision>()
+  const runs = new Map<string, PluginIssueRun>()
+  const holds = new Map<string, { rootId: string; profile: string; accepted?: string }>()
+  const changesets = new Map<string, PluginChangeset>()
+  const enqueued: Array<{ triggerId: string; eventId: string; payload: unknown }> = []
+  const botRuns = new Map<string, string>()
+  const calls: string[] = []
+  let head = "head-1"
+  let reviewVerdict: "approve" | "requestChanges" = "approve"
+  let requiresHumanApproval = false
+  let publishOutcome: "published" | "held" = "published"
+  let planObject: unknown = {
+    summary: "Wrap the uploader in a retry loop with exponential backoff.",
+    steps: ["Add a retry helper", "Use it in the uploader", "Test three failures then success"],
+    risks: ["Retries could duplicate an upload"],
+  }
+
+  const decisionKey = (rootId: string, key: string) => `${rootId}::${key}`
+
+  const issuesApi = {
+    get: async (ref: string) =>
+      [...issues.values()].find((issue) => issue.id === ref || issue.identifier === ref) ?? null,
+    getProject: async (ref: string) => projects.get(ref) ?? null,
+    startRun: async (
+      ref: string,
+      input: {
+        engine: string
+        requestKey: string
+        parentRunId?: string
+        workspace?: { bundleId: string }
+        brief?: string
+      }
+    ) => {
+      calls.push(`startRun:${input.requestKey}`)
+      const existing = [...runs.values()].find((run) => run.requestKey === input.requestKey)
+      if (existing) return { started: true as const, run: existing, created: false }
+      const blocked = startRefusal
+      if (blocked) return { started: false as const, reason: blocked }
+      const run: PluginIssueRun = {
+        id: `run-${runs.size + 1}`,
+        issueId: ref,
+        engine: input.engine,
+        status: "running",
+        startedAt: clock,
+        updatedAt: clock,
+        artifacts: [],
+        ...(input.parentRunId ? { parentRunId: input.parentRunId } : {}),
+        requestKey: input.requestKey,
+      }
+      runs.set(run.id, run)
+      briefs.push(input.brief ?? "")
+      return { started: true as const, run, created: true }
+    },
+    getRun: async (id: string) => runs.get(id) ?? null,
+    cancelRun: async (id: string) => {
+      const run = runs.get(id)
+      if (!run) return null
+      run.status = "cancelled"
+      return run
+    },
+    holdCompletion: async (ref: string, input: { rootId: string; profile: string }) => {
+      const hold = holds.get(ref)
+      if (hold && hold.rootId !== input.rootId) return "hold-exists" as const
+      holds.set(ref, { rootId: input.rootId, profile: input.profile })
+      return "held" as const
+    },
+    releaseCompletion: async (ref: string, rootId: string) => {
+      if (holds.get(ref)?.rootId !== rootId) return false
+      holds.delete(ref)
+      return true
+    },
+    acceptCompletion: async (ref: string, input: { rootId: string; decisionId: string }) => {
+      const decision = [...decisions.values()].find((entry) => entry.id === input.decisionId)
+      if (!decision || decision.status !== "approved" || decision.kind !== "acceptance") {
+        return { outcome: "refused" as const, reason: "not_accepted" as const }
+      }
+      const hold = holds.get(ref)
+      if (!hold || hold.rootId !== input.rootId) {
+        return { outcome: "refused" as const, reason: "no_hold" as const }
+      }
+      hold.accepted = input.decisionId
+      return { outcome: "accepted" as const, at: clock }
+    },
+    update: async (ref: string, patch: { status?: string }) => {
+      const issue = issues.get(ref)
+      if (!issue || !patch.status) return { applied: 0, skipped: 1, failed: 0 }
+      const hold = holds.get(ref)
+      if (patch.status === "done" && hold && !hold.accepted) {
+        return { applied: 0, skipped: 0, failed: 1 }
+      }
+      issue.status = patch.status as IssueWire["status"]
+      if (patch.status === "done") {
+        issue.statusCategory = "completed"
+        holds.delete(ref)
+      }
+      return { applied: 1, skipped: 0, failed: 0 }
+    },
+  }
+
+  let startRefusal: string | undefined
+  const briefs: string[] = []
+
+  const rootsApi = {
+    create: async (input: {
+      key: string
+      title: string
+      projectId?: string
+      completionObligation?: { profile: string }
+    }) => {
+      const existing = [...roots.values()].find((root) => root.key === input.key)
+      if (existing) return { root: { ...existing }, created: false }
+      const root: PluginExecutionRoot = {
+        id: `root-${roots.size + 1}`,
+        key: input.key,
+        title: input.title,
+        status: "running",
+        revision: 1,
+        ...(input.projectId ? { projectId: input.projectId } : {}),
+        startedAt: clock,
+        ...(input.completionObligation
+          ? {
+              completionObligation: {
+                profile: input.completionObligation.profile,
+                openedAt: clock,
+              },
+            }
+          : {}),
+      }
+      roots.set(root.id, root)
+      return { root: { ...root }, created: true }
+    },
+    get: async (id: string) => (roots.has(id) ? { ...roots.get(id)! } : null),
+    list: async () => [...roots.values()],
+    closeObligation: async (input: {
+      rootId: string
+      receipt: { kind: string; ref: string }
+      expectedRevision: number
+    }) => {
+      const root = roots.get(input.rootId)!
+      if (root.revision !== input.expectedRevision) {
+        return { outcome: "stale" as const, currentRevision: root.revision }
+      }
+      root.completionObligation = {
+        ...root.completionObligation!,
+        closed: { ...input.receipt, at: clock },
+      }
+      root.status = "completed"
+      root.revision += 1
+      return { outcome: "closed" as const, settled: true }
+    },
+    stop: async (id: string) => {
+      const root = roots.get(id)!
+      if (TERMINAL.has(root.status))
+        return { stopped: false, reason: "terminal" as const, descendantsStopped: 0 }
+      root.status = "cancelled"
+      root.revision += 1
+      return { stopped: true, descendantsStopped: 0 }
+    },
+    acquireWorkspace: async (input: { rootId: string; branch: string }) => {
+      calls.push(`acquire:${input.branch}`)
+      const root = roots.get(input.rootId)!
+      root.workspace = `bundle-${input.rootId}`
+      return {
+        bundleId: `bundle-${input.rootId}`,
+        workspaceId: `wt-${input.rootId}`,
+        branch: input.branch,
+        state: "active",
+      }
+    },
+    releaseWorkspace: async (id: string) => {
+      calls.push(`release:${id}`)
+      return true
+    },
+  }
+
+  const decisionsApi = {
+    request: async (input: {
+      rootId: string
+      requestKey: string
+      kind: PluginDeliveryDecision["kind"]
+      subject: { kind: string; id: string }
+      subjectRevision: string
+      title: string
+      dueAt?: number
+      notify?: PluginDeliveryDecision["notify"]
+    }) => {
+      const root = roots.get(input.rootId)
+      if (!root || TERMINAL.has(root.status)) {
+        return { outcome: "refused" as const, reason: "terminal" as const }
+      }
+      const key = decisionKey(input.rootId, input.requestKey)
+      const existing = decisions.get(key)
+      if (existing) {
+        if (existing.subjectRevision !== input.subjectRevision || existing.kind !== input.kind) {
+          throw new Error("A different question under the same request key")
+        }
+        return { outcome: "exists" as const, decision: { ...existing } }
+      }
+      const decision: PluginDeliveryDecision = {
+        id: `dd-${decisions.size + 1}`,
+        rootId: input.rootId,
+        requestKey: input.requestKey,
+        kind: input.kind,
+        subject: input.subject,
+        subjectRevision: input.subjectRevision,
+        title: input.title,
+        status: "pending",
+        dueAt: input.dueAt ?? clock,
+        overdue: false,
+        createdAt: clock,
+        ...(input.notify ? { notify: input.notify } : {}),
+      }
+      decisions.set(key, decision)
+      return { outcome: "requested" as const, decision: { ...decision } }
+    },
+    get: async (rootId: string, requestKey: string) => {
+      const found = decisions.get(decisionKey(rootId, requestKey))
+      return found ? { ...found } : null
+    },
+    list: async (rootId: string) =>
+      [...decisions.values()].filter((entry) => entry.rootId === rootId),
+  }
+
+  function changesetView(id: string, rootId: string): PluginChangeset {
+    return {
+      id,
+      rootId,
+      workspaceId: `wt-${rootId}`,
+      targetRef: "main",
+      baseSha: "base",
+      headSha: head,
+      title: "",
+      state: "draft",
+      files: [
+        {
+          path: "src/upload.ts",
+          oldPath: null,
+          status: "M",
+          insertions: 10,
+          deletions: 2,
+          binary: false,
+          sensitive: false,
+          excluded: false,
+        },
+      ],
+      review: null,
+      checks: [],
+      requiredChecks: [],
+      approval: null,
+      pullRequest: null,
+      version: 1,
+      createdAt: clock,
+      updatedAt: clock,
+    }
+  }
+
+  const changesetsApi = {
+    capture: async (input: { rootId: string; title: string; changesetId?: string }) => {
+      calls.push(`capture:${head}`)
+      const id = input.changesetId ?? `cs-${changesets.size + 1}`
+      const previous = changesets.get(id)
+      const next = { ...changesetView(id, input.rootId), title: input.title }
+      if (previous && previous.headSha === head) return { ...previous }
+      if (previous?.pullRequest) next.pullRequest = previous.pullRequest
+      if (emptyCapture) next.files = []
+      changesets.set(id, next)
+      return { ...next }
+    },
+    get: async (id: string) => (changesets.has(id) ? structuredClone(changesets.get(id)!) : null),
+    list: async (rootId: string) => [...changesets.values()].filter((cs) => cs.rootId === rootId),
+    review: async (id: string) => {
+      calls.push(`review:${id}`)
+      const cs = changesets.get(id)!
+      cs.review = {
+        headSha: cs.headSha,
+        verdict: reviewVerdict,
+        reviewer: "deterministic",
+        riskTier: "low",
+        reasons: reviewVerdict === "approve" ? [] : ["Missing test for the retry limit"],
+        findings:
+          reviewVerdict === "approve"
+            ? []
+            : [{ path: "src/upload.ts", severity: "warning", note: "no limit" }],
+        requiresHumanApproval,
+        recordedAt: clock,
+      }
+      cs.state = reviewVerdict === "approve" && !requiresHumanApproval ? "approved" : "ready"
+      return structuredClone(cs)
+    },
+    eligibility: async (id: string) => {
+      const cs = changesets.get(id)!
+      const gaps: { kind: string }[] = []
+      if (cs.review?.verdict !== "approve") gaps.push({ kind: "reviewNotApproved" })
+      if (cs.review?.requiresHumanApproval && !cs.approval)
+        gaps.push({ kind: "missingHumanApproval" })
+      return { eligible: gaps.length === 0, gaps } as never
+    },
+    approve: async (input: { changesetId: string; rootId: string; decisionId?: string }) => {
+      const cs = changesets.get(input.changesetId)!
+      cs.approval = { headSha: cs.headSha, approver: "local-user", approvedAt: clock }
+      cs.state = "approved"
+      return { outcome: "approved" as const, changeset: structuredClone(cs) }
+    },
+    publish: async (input: { changesetId: string }) => {
+      calls.push(`publish:${input.changesetId}`)
+      if (publishOutcome === "held") return { outcome: "held" as const }
+      const cs = changesets.get(input.changesetId)!
+      cs.pullRequest = {
+        forge: "github",
+        host: "github.com",
+        repository: "acme/app",
+        number: 7,
+        url: "https://github.com/acme/app/pull/7",
+        branch: "cognia/changesets/cs",
+        baseBranch: "main",
+        headSha: cs.headSha,
+        publishedAt: clock,
+        merge: null,
+      }
+      return {
+        outcome: "published" as const,
+        changeset: structuredClone(cs),
+        pullRequest: structuredClone(cs.pullRequest),
+      }
+    },
+    merge: async (input: { changesetId: string }) => {
+      const cs = changesets.get(input.changesetId)!
+      cs.state = "merged"
+      cs.pullRequest!.merge = {
+        receiptId: "m1",
+        headSha: cs.headSha,
+        mergeSha: "merge-1",
+        mergedBy: "ada",
+        mergedAt: clock,
+      }
+      return {
+        outcome: "merged" as const,
+        changeset: structuredClone(cs),
+        receipt: { kind: "pull-request-merge", ref: `${cs.id}/m1` },
+      }
+    },
+    abandon: async (id: string) => {
+      const cs = changesets.get(id)!
+      cs.state = "abandoned"
+      return structuredClone(cs)
+    },
+  }
+  let emptyCapture = false
+
+  const deliveries = memoryTable<import("./records").Delivery>()
+  const events = memoryTable<import("./records").DeliveryEvent>()
+  const store = createDeliveryStore({ deliveries, events })
+
+  const agent = {
+    run: jest.fn(async () => ({
+      text: JSON.stringify(planObject),
+      object: planObject,
+      channel: "text" as const,
+      toolsAvailable: false,
+      agentId: "planner",
+    })),
+  }
+
+  const context = {
+    issues: issuesApi,
+    executionRoots: rootsApi,
+    deliveryDecisions: decisionsApi,
+    changesets: changesetsApi,
+    bots: {
+      enqueue: async (
+        _runId: string,
+        input: { triggerId: string; eventId: string; payload: unknown }
+      ) => {
+        if (!enqueued.some((entry) => entry.eventId === input.eventId)) enqueued.push(input)
+        return { deliveryId: `bd-${input.eventId}` }
+      },
+      getRunResult: async (_runId: string, input: { runId: string }) => {
+        const status = botRuns.get(input.runId)
+        return status ? { status } : null
+      },
+    },
+    agent,
+    project: { getProject: async (id: string) => workspaces.get(id) ?? null },
+    i18n: { t: translate },
+    dexie: { table: (name: string) => (name === "deliveries" ? deliveries : events) },
+  } as unknown as PluginContext
+
+  // An invalid config is for the handler to report, not for the fixture to reject.
+  const config: DeliveryConfig = (() => {
+    try {
+      return parseConfig(options.config ?? {})
+    } catch {
+      return parseConfig({})
+    }
+  })()
+
+  /** A Bot run with the host's memo semantics; a wait times out at once. */
+  function botRun(runId = "bot-run-1", over: Partial<BotRunContextV1["event"]> = {}) {
+    const memo = new Map<string, unknown>()
+    const waits: string[] = []
+    const run = {
+      runId,
+      installationId: "install-1",
+      botId: "agentic-delivery:delivery",
+      config: options.config ?? {},
+      signal: new AbortController().signal,
+      event: {
+        eventId: "event-1",
+        deliveryId: "delivery-1",
+        source: "manual",
+        type: "manual",
+        installationId: "install-1",
+        triggerId: "advance",
+        occurredAt: NOW,
+        receivedAt: NOW,
+        payload: {},
+        provenance: { selfProduced: false, depth: 0 },
+        ...over,
+      },
+      step: {
+        run: async <T>(name: string, fn: () => Promise<T> | T): Promise<T> => {
+          if (memo.has(name)) return memo.get(name) as T
+          const value = await fn()
+          memo.set(name, value)
+          return value
+        },
+        waitForApproval: jest.fn(),
+        waitForEvent: jest.fn(async (name: string) => {
+          waits.push(name)
+          return null
+        }),
+      },
+      log: jest.fn(),
+      progress: jest.fn(),
+    } as unknown as BotRunContextV1
+    botRuns.set(runId, "running")
+    return { run, memo, waits }
+  }
+
+  function env(run: BotRunContextV1): DeliveryEnv {
+    return { ctx: context, run, store, config, now }
+  }
+
+  /** A person answers the decision asked under `requestKey`. */
+  function answer(
+    requestKey: string,
+    outcome: "approve" | "revise" | "reject",
+    text?: string
+  ): PluginDeliveryDecision {
+    const found = [...decisions.values()].find((entry) => entry.requestKey === requestKey)
+    if (!found) throw new Error(`No decision ${requestKey}`)
+    found.status = outcome === "approve" ? "approved" : "denied"
+    found.outcome = { outcome, ...(text ? { text } : {}), at: clock, notified: true }
+    return found
+  }
+
+  return {
+    context,
+    config,
+    store,
+    deliveries,
+    events,
+    issues,
+    projects,
+    workspaces,
+    roots,
+    decisions,
+    runs,
+    holds,
+    changesets,
+    enqueued,
+    botRuns,
+    calls,
+    briefs,
+    agent,
+    botRun,
+    env,
+    answer,
+    tick: (ms: number) => {
+      clock += ms
+    },
+    settleRun: (id: string, status: PluginIssueRun["status"], error?: string) => {
+      const run = runs.get(id)!
+      run.status = status
+      if (error) run.error = error
+    },
+    pending: () => [...decisions.values()].filter((entry) => entry.status === "pending"),
+    setHead: (sha: string) => {
+      head = sha
+    },
+    setReview: (verdict: "approve" | "requestChanges", human = false) => {
+      reviewVerdict = verdict
+      requiresHumanApproval = human
+    },
+    setPublish: (outcome: "published" | "held") => {
+      publishOutcome = outcome
+    },
+    setStartRefusal: (reason: string | undefined) => {
+      startRefusal = reason
+    },
+    setEmptyCapture: (empty: boolean) => {
+      emptyCapture = empty
+    },
+    setPlan: (value: unknown) => {
+      planObject = value
+    },
+  }
+}
+
+export type FakeHost = ReturnType<typeof createFakeHost>

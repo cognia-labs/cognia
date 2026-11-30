@@ -1,0 +1,438 @@
+import { advanceDelivery } from "./advance"
+import { createFakeHost, type FakeHost } from "./delivery.test-helpers"
+import { startDelivery } from "./intake"
+import type { Delivery } from "./records"
+
+async function started(host: FakeHost, runId = "bot-run-1") {
+  const { run } = host.botRun(runId)
+  const intake = await startDelivery(host.env(run), { issue: "MERC-12" })
+  if (intake.outcome !== "started") throw new Error(intake.outcome)
+  return intake.delivery
+}
+
+async function pass(host: FakeHost, delivery: Pick<Delivery, "id">, runId = "bot-run-2") {
+  const { run } = host.botRun(runId)
+  const summary = await advanceDelivery(host.env(run), delivery.id)
+  host.botRuns.set(runId, "completed")
+  return { summary, delivery: (await host.store.get(delivery.id))! }
+}
+
+function keyOf(host: FakeHost, kind: string): string {
+  const open = host.pending().filter((decision) => decision.kind === kind)
+  expect(open).toHaveLength(1)
+  return open[0]!.requestKey
+}
+
+/** Readiness → plan approved → dispatched → engine finished → published → waiting for acceptance. */
+async function toAcceptance(host: FakeHost) {
+  const delivery = await started(host)
+  await pass(host, delivery, "r1")
+  host.answer(keyOf(host, "plan"), "approve")
+  const dispatched = await pass(host, delivery, "r2")
+  host.settleRun(dispatched.delivery.issueRun!.id, "succeeded")
+  const published = await pass(host, delivery, "r3")
+  return published.delivery
+}
+
+describe("a delivery from readiness to completion (pr-reviewed)", () => {
+  it("plans, waits for the plan's approval, and runs nothing before it", async () => {
+    const host = createFakeHost()
+    const delivery = await started(host)
+    const { summary, delivery: after } = await pass(host, delivery, "r1")
+
+    expect(summary).toMatchObject({ outcome: "advanced", stage: "plan", waitingOn: "decision" })
+    expect(after).toMatchObject({ engine: "agent-task", status: "waiting" })
+    expect(after.plan).toMatchObject({ revision: 1, steps: expect.any(Array) })
+    const [question] = host.pending()
+    expect(question).toMatchObject({
+      kind: "plan",
+      requestKey: `${delivery.id}:plan:1`,
+      subject: { kind: "delivery-plan", id: delivery.id },
+      subjectRevision: `1:${after.plan!.digest}`,
+      notify: {
+        installationId: "install-1",
+        eventType: "agentic-delivery.decision",
+        correlationKey: `${delivery.id}:plan:1`,
+      },
+    })
+    expect(question!.title).toContain("MERC-12")
+    expect(host.agent.run).toHaveBeenCalledWith(
+      expect.stringContaining("Issue MERC-12: Add retries to the uploader"),
+      expect.objectContaining({ characterId: "agent-1", outputFormat: expect.anything() })
+    )
+    // Nothing was dispatched: no hold, no worktree, no engine run.
+    expect(host.holds.size).toBe(0)
+    expect(host.runs.size).toBe(0)
+  })
+
+  it("dispatches once the plan is approved, then waits on the engine run", async () => {
+    const host = createFakeHost()
+    const delivery = await started(host)
+    await pass(host, delivery, "r1")
+    host.answer(keyOf(host, "plan"), "approve")
+    const { delivery: after } = await pass(host, delivery, "r2")
+
+    expect(after).toMatchObject({
+      stage: "execute",
+      status: "waiting",
+      attempt: 1,
+      wait: { kind: "run", issueRunId: "run-1" },
+      workspace: { bundleId: `bundle-${after.rootId}`, branch: "cognia/delivery/merc-12-1" },
+    })
+    expect(host.holds.get("issue-1")).toEqual({ rootId: after.rootId, profile: "pr-reviewed" })
+    expect(host.runs.get("run-1")).toMatchObject({
+      parentRunId: after.rootId,
+      requestKey: `${delivery.id}:attempt:1`,
+    })
+    expect(host.briefs[0]).toContain("Approved plan:")
+  })
+
+  it("verifies, publishes, asks for acceptance at the published head, and completes the issue", async () => {
+    const host = createFakeHost()
+    const waiting = await toAcceptance(host)
+    expect(waiting).toMatchObject({
+      stage: "accept",
+      changeset: { id: "cs-1", headSha: "head-1" },
+      pullRequest: { url: "https://github.com/acme/app/pull/7", headSha: "head-1" },
+    })
+    const acceptance = host.pending()[0]!
+    expect(acceptance).toMatchObject({
+      kind: "acceptance",
+      subject: { kind: "changeset", id: "cs-1" },
+      subjectRevision: "head-1",
+    })
+
+    host.answer(acceptance.requestKey, "approve")
+    const { summary, delivery: done } = await pass(host, waiting, "r4")
+
+    expect(summary).toMatchObject({ outcome: "ended", status: "completed" })
+    expect(done.outcome).toMatchObject({ kind: "completed", reason: "delivery-acceptance" })
+    const root = host.roots.get(done.rootId)!
+    expect(root.status).toBe("completed")
+    expect(root.completionObligation?.closed).toMatchObject({
+      kind: "delivery-acceptance",
+      ref: acceptance.id,
+    })
+    // The acceptance satisfied the hold, so the issue completed without an override.
+    expect(host.issues.get("issue-1")).toMatchObject({ status: "done" })
+    expect(host.holds.has("issue-1")).toBe(false)
+    expect(host.calls).toContain(`release:${done.rootId}`)
+    const kinds = (await host.store.events(done.id)).map((event) => event.kind)
+    expect(kinds).toEqual(
+      expect.arrayContaining([
+        "started",
+        "ready",
+        "planned",
+        "attempt-started",
+        "captured",
+        "published",
+        "hold-accepted",
+        "obligation",
+        "ended",
+      ])
+    )
+  })
+
+  it("asks the same question only once across passes", async () => {
+    const host = createFakeHost()
+    const delivery = await started(host)
+    await pass(host, delivery, "r1")
+    await pass(host, delivery, "r2")
+    await pass(host, delivery, "r3")
+    expect(host.decisions.size).toBe(1)
+    expect(host.agent.run).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("plan decisions", () => {
+  it("drafts the next revision with the person's notes, and ends on a rejection", async () => {
+    const host = createFakeHost()
+    const delivery = await started(host)
+    await pass(host, delivery, "r1")
+    host.answer(keyOf(host, "plan"), "revise", "Cap retries at five")
+    const { delivery: second } = await pass(host, delivery, "r2")
+
+    expect(second.plan).toMatchObject({ revision: 2 })
+    expect(second.notes).toEqual([
+      expect.objectContaining({ source: "plan", text: "Cap retries at five" }),
+    ])
+    expect(host.agent.run).toHaveBeenLastCalledWith(
+      expect.stringContaining("(plan) Cap retries at five"),
+      expect.anything()
+    )
+    const next = keyOf(host, "plan")
+    expect(next).toBe(`${delivery.id}:plan:2`)
+
+    host.answer(next, "reject")
+    const { delivery: ended } = await pass(host, delivery, "r3")
+    expect(ended).toMatchObject({ status: "rejected", outcome: { reason: "plan-rejected" } })
+    expect(host.roots.get(ended.rootId)!.status).toBe("cancelled")
+  })
+
+  it("asks a person when the plan cannot be drafted, and drafts again on approval", async () => {
+    const host = createFakeHost()
+    host.setPlan({ summary: "", steps: [] })
+    const delivery = await started(host)
+    const { delivery: stuck } = await pass(host, delivery, "r1")
+    expect(stuck.wait).toMatchObject({ kind: "decision", decisionKind: "recovery" })
+    host.setPlan({ summary: "Retry uploads", steps: ["Add retries"], risks: [] })
+    host.answer(keyOf(host, "recovery"), "approve")
+    const { delivery: planned } = await pass(host, delivery, "r2")
+    expect(planned.plan).toMatchObject({ revision: 1, summary: "Retry uploads" })
+  })
+})
+
+describe("readiness", () => {
+  it("asks a clarification for an issue no engine can run, and takes the person's text", async () => {
+    const host = createFakeHost()
+    host.issues.set("issue-1", {
+      ...host.issues.get("issue-1")!,
+      assignee: undefined,
+      description: "",
+    })
+    const delivery = await started(host)
+    const { delivery: asking } = await pass(host, delivery, "r1")
+    expect(asking).toMatchObject({ stage: "readiness", wait: { decisionKind: "clarification" } })
+    expect(host.pending()[0]!.title).toContain("assign an agent or a team")
+
+    host.issues.set("issue-1", {
+      ...host.issues.get("issue-1")!,
+      assignee: { kind: "team", id: "team-1" },
+    })
+    host.answer(keyOf(host, "clarification"), "revise", "Deliver retries for uploads only")
+    const { delivery: planned } = await pass(host, delivery, "r2")
+    expect(planned).toMatchObject({ stage: "plan", engine: "agent-team" })
+    expect(planned.notes[0]).toMatchObject({ source: "clarification" })
+  })
+
+  it("waits out a paused project without asking anyone", async () => {
+    const host = createFakeHost()
+    host.projects.set("ip-1", { ...host.projects.get("ip-1")!, status: "paused" })
+    const delivery = await started(host)
+    const { delivery: after } = await pass(host, delivery, "r1")
+    expect(after.wait).toMatchObject({ kind: "project-paused", issueProjectId: "ip-1" })
+    expect(host.decisions.size).toBe(0)
+  })
+
+  it("stops a delivery whose issue was finished meanwhile", async () => {
+    const host = createFakeHost()
+    const delivery = await started(host)
+    host.issues.set("issue-1", {
+      ...host.issues.get("issue-1")!,
+      status: "canceled",
+      statusCategory: "canceled",
+    })
+    const { delivery: after } = await pass(host, delivery, "r1")
+    expect(after).toMatchObject({ status: "stopped", outcome: { reason: "issue-finished" } })
+  })
+})
+
+describe("engine attempts", () => {
+  async function executing(host: FakeHost) {
+    const delivery = await started(host)
+    await pass(host, delivery, "r1")
+    host.answer(keyOf(host, "plan"), "approve")
+    return (await pass(host, delivery, "r2")).delivery
+  }
+
+  it("never publishes an attempt that did not finish, and retries only on a person's word", async () => {
+    const host = createFakeHost()
+    const running = await executing(host)
+    host.settleRun("run-1", "failed", "turn-incomplete: reached the turn cap")
+    const { delivery: asking } = await pass(host, running, "r3")
+    expect(asking.wait).toMatchObject({ kind: "decision", decisionKind: "recovery" })
+    expect(host.changesets.size).toBe(0)
+    expect(host.pending()[0]!.title).toContain("the engine attempt did not finish")
+
+    host.answer(keyOf(host, "recovery"), "revise", "Split the work in two")
+    const { delivery: retried } = await pass(host, running, "r4")
+    expect(retried).toMatchObject({ attempt: 2, wait: { kind: "run", issueRunId: "run-2" } })
+    expect(host.briefs[1]).toContain("(recovery) Split the work in two")
+  })
+
+  it("stops the delivery when the person declines another attempt", async () => {
+    const host = createFakeHost()
+    const running = await executing(host)
+    host.settleRun("run-1", "failed", "boom")
+    await pass(host, running, "r3")
+    host.answer(keyOf(host, "recovery"), "reject")
+    const { delivery: ended } = await pass(host, running, "r4")
+    expect(ended).toMatchObject({ status: "stopped", outcome: { reason: "recovery-declined" } })
+    expect(host.holds.has("issue-1")).toBe(false)
+  })
+
+  it("waits when the issue already has another run going", async () => {
+    const host = createFakeHost()
+    host.setStartRefusal("run-active")
+    const running = await executing(host)
+    expect(running.wait).toMatchObject({ kind: "control", reason: "run-active" })
+    expect(running.attempt).toBe(0)
+  })
+
+  it("asks a clarification when the assignee can no longer run the engine", async () => {
+    const host = createFakeHost()
+    host.setStartRefusal("assignee-kind-mismatch")
+    const running = await executing(host)
+    expect(running.wait).toMatchObject({ kind: "decision", decisionKind: "clarification" })
+    host.setStartRefusal(undefined)
+    host.answer(keyOf(host, "clarification"), "approve")
+    const { delivery: after } = await pass(host, running, "r3")
+    expect(after.wait).toMatchObject({ kind: "run" })
+  })
+})
+
+describe("verification", () => {
+  async function finished(host: FakeHost) {
+    const delivery = await started(host)
+    await pass(host, delivery, "r1")
+    host.answer(keyOf(host, "plan"), "approve")
+    const { delivery: running } = await pass(host, delivery, "r2")
+    host.settleRun(running.issueRun!.id, "succeeded")
+    return running
+  }
+
+  it("sends review findings back to the engine while attempts remain, then asks a person", async () => {
+    const host = createFakeHost({ config: { maxAttempts: 2 } })
+    host.setReview("requestChanges")
+    const running = await finished(host)
+    const { delivery: reworked } = await pass(host, running, "r3")
+    expect(reworked).toMatchObject({ stage: "execute", attempt: 2, reworks: 1 })
+    expect(host.briefs[1]).toContain("Missing test for the retry limit")
+    expect(host.calls.filter((call) => call.startsWith("publish"))).toHaveLength(0)
+
+    host.setHead("head-2")
+    host.settleRun("run-2", "succeeded")
+    const { delivery: asking } = await pass(host, running, "r4")
+    expect(asking.wait).toMatchObject({ kind: "decision", decisionKind: "recovery" })
+    expect(host.changesets.size).toBe(1)
+  })
+
+  it("treats an attempt that changed nothing as not delivered", async () => {
+    const host = createFakeHost({ config: { maxAttempts: 1 } })
+    host.setEmptyCapture(true)
+    const running = await finished(host)
+    const { delivery: asking } = await pass(host, running, "r3")
+    expect(asking.wait).toMatchObject({ decisionKind: "recovery" })
+    expect(host.pending()[0]!.title).toContain("the engine left no change")
+  })
+
+  it("asks a person to approve the head before publishing when the review requires it", async () => {
+    const host = createFakeHost()
+    host.setReview("approve", true)
+    const running = await finished(host)
+    const { delivery: asking } = await pass(host, running, "r3")
+    expect(asking).toMatchObject({ stage: "publish", publishApproval: { headSha: "head-1" } })
+    expect(host.pending()[0]).toMatchObject({ kind: "acceptance", subjectRevision: "head-1" })
+    expect(host.calls.filter((call) => call.startsWith("publish"))).toHaveLength(0)
+
+    host.answer(host.pending()[0]!.requestKey, "approve")
+    const { delivery: published } = await pass(host, running, "r4")
+    expect(published).toMatchObject({ stage: "accept", pullRequest: { number: 7 } })
+    expect(host.changesets.get("cs-1")!.approval).toMatchObject({ headSha: "head-1" })
+  })
+
+  it("waits for a held publish and publishes on a later pass", async () => {
+    const host = createFakeHost()
+    host.setPublish("held")
+    const running = await finished(host)
+    const { delivery: held } = await pass(host, running, "r3")
+    expect(held.wait).toMatchObject({ kind: "publish-retry", reason: "held" })
+    host.setPublish("published")
+    const { delivery: published } = await pass(host, running, "r4")
+    expect(published.stage).toBe("accept")
+  })
+})
+
+describe("acceptance", () => {
+  it("sends the delivery back to the engine with the person's notes", async () => {
+    const host = createFakeHost()
+    const waiting = await toAcceptance(host)
+    host.answer(keyOf(host, "acceptance"), "revise", "Also log each retry")
+    const { delivery: back } = await pass(host, waiting, "r4")
+    expect(back).toMatchObject({ stage: "execute", attempt: 2 })
+    expect(host.briefs.at(-1)).toContain("(acceptance) Also log each retry")
+  })
+
+  it("waits for the merge under the merged profile, and completes with the merge receipt", async () => {
+    const host = createFakeHost({ config: { profile: "merged" } })
+    const waiting = await toAcceptance(host)
+    host.answer(keyOf(host, "acceptance"), "approve")
+    const { delivery: merging } = await pass(host, waiting, "r4")
+    expect(merging.wait).toMatchObject({ kind: "merge", changesetId: "cs-1" })
+    expect(host.changesets.get("cs-1")!.approval).toMatchObject({ headSha: "head-1" })
+
+    await host.context.changesets.merge({ changesetId: "cs-1", rootId: merging.rootId })
+    const { delivery: done } = await pass(host, waiting, "r5")
+    expect(done).toMatchObject({
+      status: "completed",
+      receipt: { kind: "pull-request-merge", ref: "cs-1/m1" },
+    })
+  })
+
+  it("voids an acceptance when the head moved and asks again at the new head", async () => {
+    const host = createFakeHost({ config: { profile: "merged" } })
+    const waiting = await toAcceptance(host)
+    host.answer(keyOf(host, "acceptance"), "approve")
+    await pass(host, waiting, "r4")
+    // Re-captured at a newer head (a rework landed): the old acceptance no longer counts.
+    host.setHead("head-2")
+    await host.context.changesets.capture({
+      rootId: waiting.rootId,
+      title: "x",
+      changesetId: "cs-1",
+    })
+    const { delivery: after } = await pass(host, waiting, "r5")
+    expect(after.acceptance).toBeUndefined()
+    expect(after.stage).toBe("accept")
+    expect(host.calls.filter((call) => call.startsWith("publish"))).toHaveLength(2)
+    expect(host.pending()[0]).toMatchObject({ kind: "acceptance", subjectRevision: "head-2" })
+  })
+
+  it("abandons the changeset when the person rejects the delivery", async () => {
+    const host = createFakeHost()
+    const waiting = await toAcceptance(host)
+    host.answer(keyOf(host, "acceptance"), "reject")
+    const { delivery: ended } = await pass(host, waiting, "r4")
+    expect(ended).toMatchObject({ status: "rejected", outcome: { reason: "acceptance-rejected" } })
+    expect(host.changesets.get("cs-1")!.state).toBe("abandoned")
+  })
+})
+
+describe("control", () => {
+  it("holds a delivery while its root is paused", async () => {
+    const host = createFakeHost()
+    const delivery = await started(host)
+    host.roots.get(delivery.rootId)!.status = "paused"
+    const { delivery: after } = await pass(host, delivery, "r1")
+    expect(after.wait).toMatchObject({ kind: "control", reason: "paused" })
+    expect(host.agent.run).not.toHaveBeenCalled()
+  })
+
+  it("stops when the root was stopped mid-run, cancelling the engine and starting nothing new (A03)", async () => {
+    const host = createFakeHost()
+    const delivery = await started(host)
+    await pass(host, delivery, "r1")
+    host.answer(keyOf(host, "plan"), "approve")
+    const { delivery: running } = await pass(host, delivery, "r2")
+    host.roots.get(running.rootId)!.status = "cancelled"
+    const { delivery: ended } = await pass(host, running, "r3")
+    expect(ended).toMatchObject({ status: "stopped", outcome: { reason: "root-cancelled" } })
+    expect(host.runs.get("run-1")!.status).toBe("cancelled")
+    expect(host.runs.size).toBe(1)
+    // A late wake-up does nothing.
+    const late = await pass(host, running, "r4")
+    expect(late.summary.outcome).toBe("ended")
+    expect(host.runs.size).toBe(1)
+  })
+
+  it("leaves a delivery alone while another live run holds it", async () => {
+    const host = createFakeHost()
+    const delivery = await started(host)
+    await host.store.put({ ...delivery, lease: { runId: "holder", at: 1 } })
+    host.botRuns.set("holder", "waiting")
+    const { summary } = await pass(host, delivery, "r1")
+    expect(summary.outcome).toBe("busy")
+    host.botRuns.set("holder", "completed")
+    expect((await pass(host, delivery, "r2")).summary.outcome).toBe("advanced")
+  })
+})
