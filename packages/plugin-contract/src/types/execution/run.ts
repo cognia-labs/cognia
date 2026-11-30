@@ -403,6 +403,36 @@ export interface ExecutionRunRetryStamp {
   at: number
 }
 
+/** The receipt that discharged a completion obligation (ADR-0264 §3). */
+export interface ExecutionRunCompletionReceipt {
+  /** What kind of receipt it is, named by its owner ("issue-acceptance", "pull-request-merge"). */
+  kind: string
+  /** The receipt's own id in its owner's records. */
+  ref: string
+}
+
+/**
+ * What a delegation root promised to finish (ADR-0264 §3).
+ *
+ * While it is open (`closed` absent), the root does not settle because its
+ * children completed: a commitment that spans several short runs must not end
+ * with the first one. Failed children still raise `run.recovery_required`, and
+ * a recorded stop still cancels the root. Only `closeCompletionObligation`
+ * closes it, against the root's revision and with the receipt that discharged
+ * it; the root then settles as completed once no child is still working.
+ * Written with the row by `acceptDelegation`; unindexed.
+ */
+export interface ExecutionRunCompletionObligation {
+  /** The completion the caller requires, in its own vocabulary ("merged", "accepted"). */
+  profile: string
+  openedAt: number
+  closed?: ExecutionRunCompletionReceipt & {
+    at: number
+    /** The root's revision the close was checked against. */
+    revision: number
+  }
+}
+
 export interface ExecutionRun {
   id: string
   /** ADR-0243 phase 1: recorded only; existing credential selection is unchanged. */
@@ -444,6 +474,8 @@ export interface ExecutionRun {
   originActor?: { keyId: string; keyName: string }
   /** Set once a `retry` control minted a replacement for this settled run. */
   retry?: ExecutionRunRetryStamp
+  /** Delegation roots only: the commitment their children do not discharge (ADR-0264 §3). */
+  completionObligation?: ExecutionRunCompletionObligation
 }
 
 export interface RunEvent {

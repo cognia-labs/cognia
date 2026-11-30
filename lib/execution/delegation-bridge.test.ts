@@ -13,6 +13,7 @@ import type { ExecutionRunStatus } from "@/types/execution/run"
 
 import { acceptDelegation, recordDelegationRetry } from "./delegation"
 import {
+  closeCompletionObligation,
   delegationStepId,
   maybeSettleDelegation,
   reconcileDelegationRuns,
@@ -168,6 +169,140 @@ describe("delegation bridge", () => {
 
     expect(await maybeSettleDelegation(runId)).toBe(true)
     expect((await getExecutionRun(runId))?.status).toBe("cancelled")
+  })
+
+  describe("completion obligation (ADR-0264 §3)", () => {
+    const RECEIPT = { kind: "pull-request-merge", ref: "merge-1" }
+
+    async function obligated(delegationId: string) {
+      return acceptDelegation({
+        delegationId,
+        title: "Deliver",
+        completionObligation: { profile: "merged" },
+        now: 5,
+      })
+    }
+
+    it("is written with the root, and a repeated accept leaves it alone", async () => {
+      const { runId } = await obligated("o-1")
+      expect((await getExecutionRun(runId))?.completionObligation).toEqual({
+        profile: "merged",
+        openedAt: 5,
+      })
+      const again = await acceptDelegation({ delegationId: "o-1", title: "Deliver" })
+      expect(again.created).toBe(false)
+      expect((await getExecutionRun(runId))?.completionObligation?.profile).toBe("merged")
+    })
+
+    it("keeps the root open after every child completed", async () => {
+      const { runId } = await obligated("o-2")
+      await child({ id: "c-1", parentRunId: runId, status: "completed" })
+      expect(await maybeSettleDelegation(runId)).toBe(false)
+      expect((await getExecutionRun(runId))?.status).toBe("running")
+      // A later attempt joins the same root.
+      await child({ id: "c-2", parentRunId: runId, status: "running", startedAt: 2 })
+      expect(await maybeSettleDelegation(runId)).toBe(false)
+    })
+
+    it("still raises recovery for a failed child", async () => {
+      const { runId } = await obligated("o-3")
+      await child({ id: "c-1", parentRunId: runId, status: "failed" })
+      expect(await maybeSettleDelegation(runId)).toBe(false)
+      expect((await getExecutionRun(runId))?.status).toBe("recovery_required")
+    })
+
+    it("is still cancelled by a stop", async () => {
+      const { runId } = await obligated("o-4")
+      await runEventJournal.append(
+        runId,
+        semanticRunEvent("control.accepted", { action: "stop", actorId: "u-1" })
+      )
+      expect(await maybeSettleDelegation(runId)).toBe(true)
+      expect((await getExecutionRun(runId))?.status).toBe("cancelled")
+      const close = await closeCompletionObligation({
+        runId,
+        receipt: RECEIPT,
+        expectedRevision: (await getExecutionRun(runId))!.currentRevision,
+      })
+      expect(close).toEqual({ outcome: "settled" })
+    })
+
+    it("closes against the root's revision and settles once nothing works", async () => {
+      const { runId } = await obligated("o-5")
+      await child({ id: "c-1", parentRunId: runId, status: "completed" })
+      await syncDelegationChildren(runId)
+      const revision = (await getExecutionRun(runId))!.currentRevision
+
+      expect(
+        await closeCompletionObligation({ runId, receipt: RECEIPT, expectedRevision: revision - 1 })
+      ).toEqual({ outcome: "stale", currentRevision: revision })
+      expect((await getExecutionRun(runId))?.completionObligation?.closed).toBeUndefined()
+
+      expect(
+        await closeCompletionObligation({
+          runId,
+          receipt: RECEIPT,
+          expectedRevision: revision,
+          now: 9,
+        })
+      ).toEqual({ outcome: "closed", settled: true })
+      const root = await getExecutionRun(runId)
+      expect(root?.status).toBe("completed")
+      expect(root?.completionObligation?.closed).toEqual({ ...RECEIPT, at: 9, revision })
+    })
+
+    it("waits for a child still working before it settles", async () => {
+      const { runId } = await obligated("o-6")
+      await child({ id: "c-1", parentRunId: runId, status: "running" })
+      const revision = (await getExecutionRun(runId))!.currentRevision
+      expect(
+        await closeCompletionObligation({ runId, receipt: RECEIPT, expectedRevision: revision })
+      ).toEqual({ outcome: "closed", settled: false })
+      expect((await getExecutionRun(runId))?.status).toBe("running")
+      await getDb().executionRuns.update("c-1", { status: "failed" })
+      // The receipt is authoritative: a failed attempt does not reopen it.
+      expect(await maybeSettleDelegation(runId)).toBe(true)
+      expect((await getExecutionRun(runId))?.status).toBe("completed")
+    })
+
+    it("reports the winning receipt to a later close, and refuses a bare root", async () => {
+      const { runId } = await obligated("o-7")
+      const revision = (await getExecutionRun(runId))!.currentRevision
+      await closeCompletionObligation({ runId, receipt: RECEIPT, expectedRevision: revision })
+      expect(
+        await closeCompletionObligation({
+          runId,
+          receipt: { kind: "issue-acceptance", ref: "a-1" },
+          expectedRevision: revision,
+        })
+      ).toEqual({ outcome: "already-closed", receipt: RECEIPT })
+
+      const bare = await acceptDelegation({ delegationId: "o-8", title: "Plain" })
+      expect(
+        await closeCompletionObligation({
+          runId: bare.runId,
+          receipt: RECEIPT,
+          expectedRevision: 1,
+        })
+      ).toEqual({ outcome: "no-obligation" })
+      expect(
+        await closeCompletionObligation({ runId: "missing", receipt: RECEIPT, expectedRevision: 0 })
+      ).toEqual({ outcome: "not-found" })
+      await expect(
+        closeCompletionObligation({ runId, receipt: { kind: " ", ref: "x" }, expectedRevision: 0 })
+      ).rejects.toThrow(/kind and a ref/)
+    })
+
+    it("refuses an obligation without a profile", async () => {
+      await expect(
+        acceptDelegation({
+          delegationId: "o-9",
+          title: "Deliver",
+          completionObligation: { profile: "  " },
+        })
+      ).rejects.toThrow(/needs a profile/)
+      expect(await getExecutionRun("execution:delegation:o-9")).toBeUndefined()
+    })
   })
 
   it("reconciles every open delegation and leaves settled ones alone", async () => {

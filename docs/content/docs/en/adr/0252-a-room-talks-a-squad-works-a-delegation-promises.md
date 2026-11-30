@@ -21,6 +21,8 @@ description: "Rooms, Squads and delegations stay three separate axes: a conversa
 
 **Evidence:** a four-way read-only audit and a grill session, both on 2026-11-05. Paths and counts below were taken from `dev` at `03d7e75b43`. Implementation plan: `docs/plans/2026-11-05-multi-agent-convergence.md`.
 
+> **Amended by ADR-0264 (2026-11-30).** `acceptDelegation` can create a root with a completion obligation (`ExecutionRun.completionObligation`). While it is open, `maybeSettleDelegation` does not settle the root because its children completed; failed children still raise `run.recovery_required` and a stop still cancels. `closeCompletionObligation` closes it against the root's revision with the receipt that discharged it, and the root then settles once no child is still working. Roots without an obligation keep the behaviour below.
+
 ## Context
 
 Three ADRs drew three axes and kept them apart. ADR-0177 says a **room** is a conversation shape. ADR-0140 says a **Squad** is an executor and not a place. ADR-0137 says a **delegation** names a commitment, not an engine. The axes are right. What grew around them is not.

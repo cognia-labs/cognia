@@ -90,6 +90,13 @@ export interface AcceptDelegationInput {
   /** Optional acting lane / principal inherited by child attempts (ADR-0243). */
   lane?: Extract<CredentialLaneV1, "delegated" | "service">
   actingPrincipal?: PrincipalRefV1
+  /**
+   * A commitment the children do not discharge (ADR-0264 §3): the root stays
+   * open after they complete until `closeCompletionObligation` records a
+   * receipt. Written with the row, so there is no window in which the root
+   * exists without it. Ignored by an accept that finds the root already there.
+   */
+  completionObligation?: { profile: string }
   now?: number
 }
 
@@ -138,6 +145,10 @@ export async function acceptDelegation(
   if (input.parentRunId && !parent) {
     throw new Error(`Delegation parent ${input.parentRunId} not found`)
   }
+  const obligationProfile = input.completionObligation?.profile.trim()
+  if (input.completionObligation && !obligationProfile) {
+    throw new Error("A completion obligation needs a profile")
+  }
 
   try {
     await createExecutionRun({
@@ -184,6 +195,9 @@ export async function acceptDelegation(
       currentRevision: 0,
       startedAt: now,
       updatedAt: now,
+      ...(obligationProfile
+        ? { completionObligation: { profile: obligationProfile, openedAt: now } }
+        : {}),
     })
   } catch (error) {
     // Two accepts raced. The loser binds and reports `created: false` rather

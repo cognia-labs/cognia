@@ -27,7 +27,12 @@ import {
 } from "@/lib/db/execution-runs"
 import { getDb } from "@/lib/db/schema"
 import { safeStableActivityId } from "@/lib/execution/run-activity"
-import type { ExecutionRun, ExecutionRunStatus, RunEventType } from "@/types/execution/run"
+import type {
+  ExecutionRun,
+  ExecutionRunCompletionReceipt,
+  ExecutionRunStatus,
+  RunEventType,
+} from "@/types/execution/run"
 
 import { currentDelegationAttempts, settleDelegation } from "./delegation"
 
@@ -114,6 +119,11 @@ export async function syncDelegationChildren(delegationRunId: string): Promise<n
  * been asked a question. A delegation parked on a `human_handoff` has no
  * active children by construction — settling on "no active children" alone
  * would close every handoff the moment it was made.
+ *
+ * A root with a completion obligation (ADR-0264 §3) goes further: completed
+ * children never close it, only the receipt `closeCompletionObligation`
+ * records does. Once that receipt is in, it settles as completed as soon as
+ * no child is still working.
  */
 export async function maybeSettleDelegation(delegationRunId: string): Promise<boolean> {
   const parent = await getExecutionRun(delegationRunId)
@@ -139,6 +149,15 @@ export async function maybeSettleDelegation(delegationRunId: string): Promise<bo
     return true
   }
 
+  const obligation = parent.completionObligation
+  if (obligation?.closed) {
+    // The receipt discharged the commitment. A failed attempt along the way
+    // does not undo a merge or an acceptance that happened since.
+    if (stillWorking) return false
+    await settleDelegation({ runId: delegationRunId, status: "completed" })
+    return true
+  }
+
   if (children.length === 0) return false
   if (stillWorking) return false
 
@@ -161,8 +180,74 @@ export async function maybeSettleDelegation(delegationRunId: string): Promise<bo
     )
     return false
   }
+  // An open obligation outlives its children: the next attempt joins the same
+  // root, and only a receipt closes it.
+  if (obligation) return false
   await settleDelegation({ runId: delegationRunId, status: "completed" })
   return true
+}
+
+export type CloseCompletionObligationResult =
+  | { outcome: "closed"; settled: boolean }
+  /** Already closed; `receipt` is the one that closed it (this one, on a repeat). */
+  | { outcome: "already-closed"; receipt: ExecutionRunCompletionReceipt }
+  /** The root moved past `expectedRevision`: re-read it and decide again. */
+  | { outcome: "stale"; currentRevision: number }
+  | { outcome: "not-found" | "no-obligation" | "settled" }
+
+/**
+ * Close a delegation root's completion obligation with the receipt that
+ * discharged it (ADR-0264 §3), then settle the root if nothing still works.
+ *
+ * Checked against `expectedRevision` in the same transaction as the write: a
+ * caller that decided on an older view of the root (a stop it did not see, a
+ * child that failed meanwhile) is told so instead of closing on stale facts.
+ * Repeating the call with the same receipt is a no-op; any later close reports
+ * the receipt that won.
+ */
+export async function closeCompletionObligation(input: {
+  runId: string
+  receipt: ExecutionRunCompletionReceipt
+  expectedRevision: number
+  now?: number
+}): Promise<CloseCompletionObligationResult> {
+  const kind = input.receipt.kind.trim()
+  const ref = input.receipt.ref.trim()
+  if (!kind || !ref) throw new Error("A completion receipt needs a kind and a ref")
+  const now = input.now ?? Date.now()
+  const db = getDb()
+  const result = await db.transaction(
+    "rw",
+    db.executionRuns,
+    async (): Promise<CloseCompletionObligationResult> => {
+      const run = await db.executionRuns.get(input.runId)
+      if (!run || run.kind !== "delegation") return { outcome: "not-found" }
+      const obligation = run.completionObligation
+      if (!obligation) return { outcome: "no-obligation" }
+      if (obligation.closed) {
+        return {
+          outcome: "already-closed",
+          receipt: { kind: obligation.closed.kind, ref: obligation.closed.ref },
+        }
+      }
+      if (TERMINAL.has(run.status)) return { outcome: "settled" }
+      if (run.currentRevision !== input.expectedRevision) {
+        return { outcome: "stale", currentRevision: run.currentRevision }
+      }
+      await db.executionRuns.update(run.id, {
+        completionObligation: {
+          ...obligation,
+          closed: { kind, ref, at: now, revision: run.currentRevision },
+        },
+        updatedAt: now,
+      })
+      return { outcome: "closed", settled: false }
+    }
+  )
+  if (result.outcome !== "closed") return result
+  // The reconciler watches status and revision, not this field, so settle
+  // here rather than wait for its next tick.
+  return { outcome: "closed", settled: await maybeSettleDelegation(input.runId) }
 }
 
 /** True when someone already asked this delegation to stop. */

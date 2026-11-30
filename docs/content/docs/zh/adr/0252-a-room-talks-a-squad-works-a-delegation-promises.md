@@ -21,6 +21,8 @@ description: "房间、小队、委派仍是三条独立的轴：对话形态、
 
 **证据：** 2026-11-05 的四路只读审计和一次 grill 会话。下文路径和数字取自 `dev` 的 `03d7e75b43`。实施计划：`docs/plans/2026-11-05-multi-agent-convergence.md`。
 
+> **由 ADR-0264 修订（2026-11-30）。** `acceptDelegation` 可以创建带完成义务（`ExecutionRun.completionObligation`）的根。义务打开期间，`maybeSettleDelegation` 不会因为子运行都完成而结算根；子运行失败仍会触发 `run.recovery_required`，停止仍会取消根。`closeCompletionObligation` 对照根的修订号、用完成义务的回执关闭它，之后在没有子运行仍在工作时结算根。不带义务的根保持下文的行为。
+
 ## 背景
 
 三份 ADR 画了三条轴，并让它们彼此分开。ADR-0177 说**房间**是一种对话形态。ADR-0140 说**小队**是执行器，不是一个去处。ADR-0137 说**委派**指的是承诺，不是引擎。这三条轴是对的，围绕它们长出来的东西不对。
