@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import path from "node:path"
 import { test } from "node:test"
 
 import buildConfig from "../../jest.config.ts"
+import { JEST_PROJECT_NAMES, jestProjectsForTestFile } from "./jest-projects.mjs"
 
 const config = await buildConfig()
 const root = process.cwd().replaceAll("\\", "/")
@@ -199,4 +200,66 @@ test("build and real PTY suites stay in default validation but outside unit proj
       `${file} remains a unit test`
     )
   }
+})
+
+/** Every test file one project lists, as Jest itself finds them. */
+function listTests(project) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      [
+        "node_modules/jest/bin/jest.js",
+        "--listTests",
+        "--selectProjects",
+        project,
+        "--config",
+        "jest.config.ts",
+      ],
+      { cwd: process.cwd() }
+    )
+    let stdout = ""
+    let stderr = ""
+    child.stdout.on("data", (chunk) => (stdout += chunk))
+    child.stderr.on("data", (chunk) => (stderr += chunk))
+    child.on("error", reject)
+    child.on("exit", (code) => {
+      if (code !== 0) reject(new Error(`jest --listTests ${project} exited ${code}: ${stderr}`))
+      // Next and Jest print status lines ("Running one project: …") beside the list.
+      else
+        resolve(
+          stdout
+            .split("\n")
+            .map((line) => line.trim())
+            .filter((line) => path.isAbsolute(line))
+        )
+    })
+  })
+}
+
+// `scripts/test/jest.mjs` selects projects by `jestProjectsForTestFile`, the
+// regex twin of the projects' globs: if the twin named fewer projects than
+// Jest, a one-file run would silently skip that file's suite.
+test("test-file routing names exactly the projects Jest collects each file in", async () => {
+  const owners = new Map()
+  const listed = await Promise.all(JEST_PROJECT_NAMES.map((name) => listTests(name)))
+  JEST_PROJECT_NAMES.forEach((name, index) => {
+    assert.ok(listed[index].length > 0 || name === "pty", `${name} lists tests`)
+    for (const file of listed[index]) owners.set(file, [...(owners.get(file) ?? []), name])
+  })
+  assert.ok(owners.size > 1000, `listed ${owners.size} test files`)
+  const mismatches = []
+  for (const [file, projects] of owners) {
+    const routed = jestProjectsForTestFile(file, process.cwd())
+    if (routed.join() !== projects.join())
+      mismatches.push(`${file}: jest ${projects} routed ${routed}`)
+  }
+  assert.deepEqual(mismatches, [])
+})
+
+test("test-file routing never names a project for files outside the repository or no test", () => {
+  assert.deepEqual(jestProjectsForTestFile("lib/utils/hash.ts", process.cwd()), [])
+  assert.deepEqual(jestProjectsForTestFile("/elsewhere/lib/a.test.ts", process.cwd()), [])
+  assert.deepEqual(jestProjectsForTestFile("lib/a.test.tsx", process.cwd()), ["jsdom"])
+  assert.deepEqual(jestProjectsForTestFile("lib/a.test.ts", process.cwd()), ["node"])
+  assert.deepEqual(jestProjectsForTestFile("lib/a.heavy.test.ts", process.cwd()), ["heavy"])
 })

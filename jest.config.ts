@@ -36,6 +36,13 @@ import { join } from "node:path"
 import type { Config } from "jest"
 import nextJest from "next/jest.js"
 
+import {
+  BUILD_TEST_PATH_PATTERN,
+  NODE_ENV_TEST_REGEXES,
+  NON_UNIT_TEST_PATTERNS,
+  jestProjectTestMatch,
+} from "./scripts/test/jest-projects.mjs"
+
 const createJestConfig = nextJest({
   // Provide the path to your Next.js app to load next.config.js and .env files in your test environment
   dir: "./",
@@ -70,28 +77,14 @@ const CONFIG_DIR = typeof __dirname === "undefined" ? process.cwd() : __dirname
 // node project's globs on a posix-slashed absolute root instead.
 const POSIX_ROOT_DIR = CONFIG_DIR.replace(/\\/g, "/")
 
-// Directories whose plain-.ts tests default to the node environment. A new
+// Which project collects which file: the `testMatch` globs, the node /
+// heavy / build / PTY patterns and the regex twin of the node globs live in
+// `scripts/test/jest-projects.mjs`, beside the routing `scripts/test/jest.mjs`
+// uses to select only the projects a run's test files need. Directories whose
+// plain-.ts tests default to the node environment are listed there: a new
 // top-level directory is NOT automatically node — it lands in the jsdom
-// project until it is added here, which is the safe direction.
-const NODE_ENV_DIRS = "{lib,stores,cli,packages,types,plugins,i18n}"
-const HEAVY_TEST_PATH_PATTERN = "\\.heavy\\.test\\.[mc]?[jt]sx?$"
-const BUILD_TEST_PATH_PATTERN =
-  "/(?:cli/src/cli/[^/]+\\.bundle\\.test\\.ts|components/chat/markdown-renderer\\.heavy\\.test\\.ts)$"
-const PTY_TEST_PATH_PATTERN =
-  "/cli/src/tui/pty/(?:conversation-[^/]+|node-pty-harness)\\.test\\.ts$"
-const nonUnitTestPatterns = [
-  HEAVY_TEST_PATH_PATTERN,
-  BUILD_TEST_PATH_PATTERN,
-  PTY_TEST_PATH_PATTERN,
-]
-// Regex twin of the node project's testMatch, used to EXCLUDE those files
-// from the jsdom project so no suite runs twice. Must stay in sync with
-// NODE_ENV_DIRS / the node testMatch globs below.
-const NODE_ENV_TEST_REGEXES = [
-  "<rootDir>/tests/e2e/helpers/.*\\.test\\.ts$",
-  "<rootDir>/(?:lib|stores|cli|packages|types|plugins|i18n)/.*__tests__/.*\\.[mc]?ts$",
-  "<rootDir>/(?:lib|stores|cli|packages|types|plugins|i18n)/.*(?:/|\\.)(?:spec|test)\\.[mc]?ts$",
-]
+// project until it is added, which is the safe direction.
+const PROJECT_TEST_MATCH = jestProjectTestMatch(POSIX_ROOT_DIR)
 
 const reporters: Config["reporters"] = ["default"]
 if (process.env.CI || process.env.JEST_JUNIT_OUTPUT_NAME) {
@@ -824,30 +817,22 @@ const createNodeProject = createJestConfig({
   ...projectCommon,
   displayName: "node",
   testEnvironment: "node",
-  testPathIgnorePatterns: [...baseTestPathIgnorePatterns, ...nonUnitTestPatterns],
+  testPathIgnorePatterns: [...baseTestPathIgnorePatterns, ...NON_UNIT_TEST_PATTERNS],
   // Plain-.ts (and .mts/.cts) tests in the node-safe trees. `.tsx` is
   // deliberately absent — React-rendering suites always need jsdom.
-  // POSIX_ROOT_DIR, not `<rootDir>` — jest 30.4's raw substitution leaves
-  // Windows backslashes in the glob, which micromatch treats as escapes and
-  // matches nothing (the whole node project vanished from discovery).
-  testMatch: [
-    `${POSIX_ROOT_DIR}/tests/e2e/helpers/**/*.test.ts`,
-    `${POSIX_ROOT_DIR}/${NODE_ENV_DIRS}/**/__tests__/**/*.?([mc])ts`,
-    `${POSIX_ROOT_DIR}/${NODE_ENV_DIRS}/**/?(*.)+(spec|test).?([mc])ts`,
-  ],
+  testMatch: PROJECT_TEST_MATCH.node,
 })
 
 const createJsdomProject = createJestConfig({
   ...projectCommon,
   displayName: "jsdom",
   testEnvironment: "jsdom",
-  // The glob patterns Jest uses to detect test files
-  testMatch: ["**/__tests__/**/*.?([mc])[jt]s?(x)", "**/?(*.)+(spec|test).?([mc])[jt]s?(x)"],
+  testMatch: PROJECT_TEST_MATCH.jsdom,
   // Exclude everything the node project owns so no suite runs twice.
   testPathIgnorePatterns: [
     ...baseTestPathIgnorePatterns,
     ...NODE_ENV_TEST_REGEXES,
-    ...nonUnitTestPatterns,
+    ...NON_UNIT_TEST_PATTERNS,
   ],
 })
 
@@ -855,7 +840,7 @@ const createHeavyProject = createJestConfig({
   ...projectCommon,
   displayName: "heavy",
   testEnvironment: "node",
-  testMatch: [`${POSIX_ROOT_DIR}/**/*.heavy.test.?([mc])[jt]s?(x)`],
+  testMatch: PROJECT_TEST_MATCH.heavy,
   testPathIgnorePatterns: [...baseTestPathIgnorePatterns, BUILD_TEST_PATH_PATTERN],
 })
 
@@ -863,20 +848,14 @@ const createBuildProject = createJestConfig({
   ...projectCommon,
   displayName: "build",
   testEnvironment: "node",
-  testMatch: [
-    `${POSIX_ROOT_DIR}/cli/src/cli/*.bundle.test.ts`,
-    `${POSIX_ROOT_DIR}/components/chat/markdown-renderer.heavy.test.ts`,
-  ],
+  testMatch: PROJECT_TEST_MATCH.build,
 })
 
 const createPtyProject = createJestConfig({
   ...projectCommon,
   displayName: "pty",
   testEnvironment: "node",
-  testMatch: [
-    `${POSIX_ROOT_DIR}/cli/src/tui/pty/conversation-*.test.ts`,
-    `${POSIX_ROOT_DIR}/cli/src/tui/pty/node-pty-harness.test.ts`,
-  ],
+  testMatch: PROJECT_TEST_MATCH.pty,
 })
 
 const buildConfig = async (): Promise<Config> => ({
