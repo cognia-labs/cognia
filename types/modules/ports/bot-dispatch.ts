@@ -41,6 +41,26 @@ export interface BotWorkflowCompletedInput {
   provenance?: BotEventProvenanceV1
 }
 
+/**
+ * A host-owned answer to something one installation asked for (ADR-0264 §4):
+ * a person settled the decision its stage handler is parked on. Delivered to
+ * that installation only, correlated so the handler's `waitForEvent` takes it
+ * instead of a new run starting.
+ */
+export interface BotHostEventInput {
+  installationId: string
+  /** `<pluginId>.<name>`, namespaced by the installation's own plugin. */
+  type: string
+  /** The key the handler's `waitForEvent` waits on, as the handler wrote it. */
+  correlationKey: string
+  /** A stable id for this occurrence, so a redelivery is the same event. */
+  sourceRecordId: string
+  /** Ids and closed vocabulary, ALREADY sanitised by the producer. */
+  payload: Record<string, unknown>
+  resource?: { kind: string; id: string }
+  occurredAt?: number
+}
+
 export interface BotConversationCancelInput {
   adapterId: string
   conversationKey: string
@@ -68,6 +88,13 @@ export interface BotDispatchPort {
   watchDesktopEventTypes(listener: (types: ReadonlySet<string>) => void): () => void
   /** Route one finished workflow run to the installed bots. */
   workflowCompleted(input: BotWorkflowCompletedInput): Promise<void>
+  /**
+   * Deliver a host-owned answer to one installation. `delivered` is false when
+   * the installation is gone, disabled, mirrored from another Host, or has no
+   * armed trigger for the type; the type must carry the installation's plugin
+   * namespace or it throws.
+   */
+  hostEvent(input: BotHostEventInput): Promise<{ delivered: boolean }>
   /**
    * Cancel the accepted, host-owned deliveries a conversation's messages
    * started, up to `cutoff`; resolves with how many were cancelled.

@@ -290,6 +290,7 @@ describe("Bot desktop events", () => {
       connectorInbound: async () => ({}),
       desktopEvent,
       workflowCompleted: async () => undefined,
+      hostEvent: async () => ({ delivered: false }),
       cancelConversationDeliveries: async () => 0,
       watchDesktopEventTypes: (listener) => {
         botListener = listener

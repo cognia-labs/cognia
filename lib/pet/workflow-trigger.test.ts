@@ -126,6 +126,7 @@ describe("pet events for Bots", () => {
       connectorInbound: async () => ({}),
       desktopEvent,
       workflowCompleted: async () => undefined,
+      hostEvent: async () => ({ delivered: false }),
       cancelConversationDeliveries: async () => 0,
       watchDesktopEventTypes: () => () => undefined,
     })

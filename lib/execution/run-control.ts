@@ -10,6 +10,7 @@ import {
   finishExecutionRunInterrupt,
   releaseExecutionRunInterruptClaim,
   getExecutionRun,
+  isOverdueOnlyInterrupt,
   listExecutionRunEvents,
   runEventJournal,
   semanticRunEvent,
@@ -46,6 +47,8 @@ export interface RunControlHandlerOutcome {
   steerReceiptIds?: readonly string[]
   steerDelivery?: SteerDeliverySummary
   interruptDecision?: ExecutionRunInterrupt["decision"]
+  /** `delivery_decision`: the answered decision, stored with the resolution. */
+  interruptDeliveryDecision?: ExecutionRunInterrupt["deliveryDecision"]
   interruptReceipt?: ActionReviewReceipt
   /** Decision observations only; invoked after the resolution CAS commits. */
   onInterruptResolved?: () => Promise<void>
@@ -376,13 +379,15 @@ export const INTERRUPT_CLAIM_RENEW_INTERVAL_MS = 30_000
  *
  * Branches on the interrupt TYPE at the deadline, because "nobody answered in
  * time" does not mean the same thing for all of them. For a tool approval it
- * means deny and move on. For a `human_handoff` it means a person is late —
- * expiring it would silently un-assign work they still own and resume an agent
- * on a task somebody else is mid-way through. That one is marked overdue and
- * left pending; see `delegation-handoff.ts`.
+ * means deny and move on. For a `human_handoff` or a `delivery_decision`
+ * (`isOverdueOnlyInterrupt`) it means a person is late — expiring a handoff
+ * would silently un-assign work they still own, and expiring a decision would
+ * decide for them. Those are marked overdue and left pending; see
+ * `markOverdueParkedInterrupts` in `delegation-handoff.ts`.
  */
 export async function recoverPendingRunInterrupts(now: number = Date.now()): Promise<void> {
   const pending = await getDb().executionRunInterrupts.where("status").equals("pending").toArray()
+  let overdue = false
   for (const interrupt of pending) {
     if (
       interrupt.decidingClaim &&
@@ -396,9 +401,8 @@ export async function recoverPendingRunInterrupts(now: number = Date.now()): Pro
       )
     }
     if (interrupt.expiresAt <= now) {
-      if (interrupt.type === "human_handoff") {
-        const { markOverdueHandoffs } = await import("./delegation-handoff")
-        await markOverdueHandoffs(now).catch(() => undefined)
+      if (isOverdueOnlyInterrupt(interrupt)) {
+        overdue = true
         continue
       }
       await expireRunInterruptFromSource(interrupt.runId, interrupt.id, now)
@@ -414,6 +418,10 @@ export async function recoverPendingRunInterrupts(now: number = Date.now()): Pro
         { ts: now, sourceEventId: `recovery:${interrupt.id}` }
       )
     )
+  }
+  if (overdue) {
+    const { markOverdueParkedInterrupts } = await import("./delegation-handoff")
+    await markOverdueParkedInterrupts(now).catch(() => undefined)
   }
 }
 
@@ -750,6 +758,7 @@ export async function executeRunControlCommandUnlocked(
         token: claimToken,
         actor: command.actor,
         decision: outcome?.interruptDecision,
+        deliveryDecision: outcome?.interruptDeliveryDecision,
         receipt: outcome?.interruptReceipt,
       }
     )

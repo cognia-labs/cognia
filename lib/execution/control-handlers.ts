@@ -562,6 +562,24 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
       if (!interrupt || interrupt.runId !== run.id) {
         throw new Error("Delegation approval is no longer pending")
       }
+      // A delivery decision answered from a generic surface (ADR-0264 §4):
+      // approve or reject the revision that is pending. Revise needs text and
+      // goes through `decideDeliveryDecision`. The gate stores the answer with
+      // the resolution; the announcement follows the commit.
+      if (interrupt.type === "delivery_decision" && interrupt.deliveryDecision) {
+        const { announceDeliveryDecision, answeredDeliveryDecision } =
+          await import("./delivery-decision")
+        return {
+          interruptDeliveryDecision: answeredDeliveryDecision(interrupt.deliveryDecision, {
+            outcome: command.action === "approve" ? "approve" : "reject",
+            actor: command.actor,
+            now: Date.now(),
+          }),
+          onInterruptResolved: async () => {
+            await announceDeliveryDecision(interrupt.id)
+          },
+        }
+      }
       // `human_handoff` has no waiter to release — the person answering IS the
       // release, and `resume` is how they hand the work back. The other two
       // types park a promise in the approval registry.

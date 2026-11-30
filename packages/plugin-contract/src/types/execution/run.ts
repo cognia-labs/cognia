@@ -702,6 +702,14 @@ export interface ExecutionRunInterrupt {
      * patch and the file content stay in the run's encrypted artifacts.
      */
     | "fusion_approval"
+    /**
+     * A person's decision a delivery waits on (ADR-0264 §4): clarification,
+     * plan, acceptance, takeover or recovery, bound to one revision of its
+     * subject. Its `expiresAt` is a due time: past it the decision is marked
+     * overdue and stays pending; it never expires and never decides itself.
+     * Carries {@link DeliveryDecision} on `deliveryDecision`.
+     */
+    | "delivery_decision"
   status: ExecutionRunInterruptStatus
   /**
    * Persisted decisions are claimed atomically while status remains pending.
@@ -766,6 +774,52 @@ export interface ExecutionRunInterrupt {
    * answer it was given. `feedback` has already passed redaction.
    */
   decision?: SquadReviewDecision & { outcome: "approve" | "deny" }
+  /** `delivery_decision` only: what is asked, and once settled, the answer. */
+  deliveryDecision?: DeliveryDecision
+}
+
+/** What a delivery decision asks a person (ADR-0264 §4). */
+export const DELIVERY_DECISION_KINDS = [
+  "clarification",
+  "plan",
+  "acceptance",
+  "takeover",
+  "recovery",
+] as const
+export type DeliveryDecisionKind = (typeof DELIVERY_DECISION_KINDS)[number]
+
+/**
+ * A person's answer. `approve` settles the interrupt approved; `revise` (with
+ * text) and `reject` settle it denied, and the outcome says which.
+ */
+export type DeliveryDecisionOutcome = "approve" | "revise" | "reject"
+
+export interface DeliveryDecision {
+  kind: DeliveryDecisionKind
+  /** What the decision is about, in the requester's terms. Ids only. */
+  subject: { kind: string; id: string }
+  /**
+   * The subject's revision or digest the decision binds to. A decider who saw
+   * another one is refused as stale, and a new request for the same subject at
+   * a new revision retires the old one.
+   */
+  subjectRevision: string
+  /**
+   * Where the host announces the outcome: a Bot event of `eventType` (namespaced
+   * by the installation's plugin) to one installation, correlated so a stage
+   * handler parked in `waitForEvent(…, { key: correlationKey })` resumes.
+   */
+  notify?: { installationId: string; eventType: string; correlationKey: string }
+  /** Set once decided. */
+  outcome?: {
+    outcome: DeliveryDecisionOutcome
+    /** Redacted before it is stored. Present for `revise`. */
+    text?: string
+    at: number
+    by?: ExecutionRunInitiator
+    /** When the `notify` event was handed to the Bot plane. */
+    notifiedAt?: number
+  }
 }
 
 /**
@@ -781,6 +835,19 @@ export function fusionApprovalRunIdOf(
 ): string {
   const named = interrupt.subject?.fusionRunId
   return typeof named === "string" && named.length > 0 ? named : interrupt.runId
+}
+
+/**
+ * Interrupts whose `expiresAt` is a due time, not an expiry: a person owns the
+ * next step, and passing the deadline makes them late, never absent. Such a
+ * row is marked overdue (`run.degraded`) and stays pending; claiming or
+ * resolving it after the deadline still decides it, and no surface offers to
+ * dismiss it as stale (ADR-0264 §4). A handoff expired at its SLA would
+ * silently un-assign work a person still owns; a delivery decision expired
+ * would decide for them.
+ */
+export function isOverdueOnlyInterrupt(row: Pick<ExecutionRunInterrupt, "type">): boolean {
+  return row.type === "human_handoff" || row.type === "delivery_decision"
 }
 
 /** The interrupt type each Squad review kind parks on. */

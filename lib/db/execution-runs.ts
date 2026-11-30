@@ -23,7 +23,7 @@ import {
 } from "./notification-projection-work"
 import { cachedNotificationScopeKey } from "@/lib/notifications/scope"
 import { recordedRunMetadata } from "@/lib/execution/acting-authority"
-import { inheritableRunAuthority } from "@/types/execution/run"
+import { inheritableRunAuthority, isOverdueOnlyInterrupt } from "@/types/execution/run"
 
 export type AppendRunEventInput = Omit<RunEvent, "id" | "runId" | "seq" | "projectId"> & {
   id?: string
@@ -99,6 +99,8 @@ export async function getExecutionRun(runId: string): Promise<ExecutionRun | und
 export function isWaiterBackedInterrupt(row: ExecutionRunInterrupt): boolean {
   return row.type === "tool_approval" || row.type === "ask_user" || row.type === "workflow_approval"
 }
+
+export { isOverdueOnlyInterrupt }
 
 export const INTERRUPT_CLAIM_MAX_AGE_MS = 3 * 60_000
 const interruptClaimOwnerId = crypto.randomUUID()
@@ -182,7 +184,7 @@ export async function claimExecutionRunInterrupt(
       row.childRunId !== undefined &&
       row.dispatchEpoch !== undefined &&
       (!child || (child.dispatchEpoch ?? 0) !== row.dispatchEpoch)
-    if (stale || row.expiresAt <= claim.at) {
+    if (stale || (row.expiresAt <= claim.at && !isOverdueOnlyInterrupt(row))) {
       await finishInterruptInsideTransaction(db, row, "expired", claim.at)
       return { reason: stale ? ("interrupt_stale" as const) : ("interrupt_expired" as const) }
     }
@@ -244,6 +246,8 @@ export async function finishExecutionRunInterrupt(
     actor?: ExecutionRunInitiator
     sourceWinner?: boolean
     decision?: ExecutionRunInterrupt["decision"]
+    /** `delivery_decision`: the decision with its outcome, written in the same transaction. */
+    deliveryDecision?: ExecutionRunInterrupt["deliveryDecision"]
     receipt?: ActionReviewReceipt
     /** A waiting Squad lifecycle owns its deadline, even over a pending claim. */
     expireAtDeadline?: boolean
@@ -294,6 +298,7 @@ export async function finishExecutionRunInterrupt(
         if (
           !options.token &&
           !isWaiterBackedInterrupt(row) &&
+          !isOverdueOnlyInterrupt(row) &&
           resolution !== "expired" &&
           row.expiresAt <= now
         ) {
@@ -302,6 +307,10 @@ export async function finishExecutionRunInterrupt(
         }
         if (options.decision)
           await db.executionRunInterrupts.update(row.id, { decision: options.decision })
+        if (options.deliveryDecision)
+          await db.executionRunInterrupts.update(row.id, {
+            deliveryDecision: options.deliveryDecision,
+          })
         await finishInterruptInsideTransaction(db, row, resolution, now, options.actor)
         if (withReceipt && options.receipt) {
           try {

@@ -20,7 +20,7 @@ import { redactText } from "@cognia/redact"
 import type { AttentionItem } from "@/lib/attention/types"
 import { truncateLine } from "@/lib/fleet/format"
 import { FLEET_PERMISSION_WAIT_MS, type FleetSession, type FleetSnapshot } from "@/lib/fleet/types"
-import type { ExecutionRunInterrupt } from "@/types/execution/run"
+import { isOverdueOnlyInterrupt, type ExecutionRunInterrupt } from "@/types/execution/run"
 import { attentionOwner, fleetSessionOwner, ownerRoute, taskIdentity } from "./owner"
 import {
   ISLAND_DONE_LINGER_MS,
@@ -296,7 +296,10 @@ function canDismissStale(item: AttentionItem, owner: FleetOwnerRef): boolean {
     case "chat":
       return Boolean(owner.requestId)
     case "run":
-      return Boolean(owner.interruptId) && item.interrupt?.type !== "human_handoff"
+      return (
+        Boolean(owner.interruptId) &&
+        !(item.interrupt !== undefined && isOverdueOnlyInterrupt(item.interrupt))
+      )
     case "team":
     case "external":
       return false

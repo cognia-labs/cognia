@@ -279,10 +279,18 @@ export async function reconcileDelegationRuns(): Promise<{ synced: number; settl
   const delegations = await openDelegations()
   let synced = 0
   let settled = 0
+  const { announcePendingDeliveryOutcomes } = await import("./delivery-decision")
   for (const delegation of delegations) {
     synced += await syncDelegationChildren(delegation.id)
+    // An answer whose announcement did not land still reaches the handler
+    // parked on it (ADR-0264 §4), before the root can settle under it.
+    await announcePendingDeliveryOutcomes(delegation.id).catch(() => 0)
     if (await maybeSettleDelegation(delegation.id)) settled += 1
   }
+  // Handoffs and delivery decisions past their due time read as overdue
+  // within a tick, not only after a restart.
+  const { markOverdueParkedInterrupts } = await import("./delegation-handoff")
+  await markOverdueParkedInterrupts().catch(() => 0)
   return { synced, settled }
 }
 

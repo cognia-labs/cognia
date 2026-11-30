@@ -428,6 +428,21 @@ describe("stale dismissal", () => {
     )
     expect(handoff.rows[0].capabilities.dismissStale).toBe(false)
 
+    // A delivery decision past its due time is overdue, not dismissable (ADR-0264 §4).
+    const decision = project(
+      [],
+      [
+        staleItem({
+          id: "run:r2",
+          source: "run",
+          kind: "run-approval",
+          runId: "r2",
+          interrupt: { id: "i2", runId: "r2", type: "delivery_decision" },
+        }),
+      ]
+    )
+    expect(decision.rows[0].capabilities.dismissStale).toBe(false)
+
     const fleetRow = project(
       [],
       [

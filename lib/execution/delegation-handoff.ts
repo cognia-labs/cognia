@@ -24,6 +24,7 @@
 
 import {
   getExecutionRun,
+  isOverdueOnlyInterrupt,
   listChildExecutionRuns,
   listExecutionRunBindings,
   runEventJournal,
@@ -380,32 +381,38 @@ export async function resumeDelegationHandoff(
 }
 
 /**
- * Mark an overdue handoff instead of expiring it.
+ * Mark overdue person-owned interrupts instead of expiring them.
  *
  * `recoverPendingRunInterrupts` expires anything past its deadline, which is
  * right for a tool approval — nobody answered, deny and move on — and wrong
- * for a handoff: expiring it would silently un-assign work a person still owns
- * and resume an agent on a task somebody else is mid-way through. The deadline
- * is an SLA here, so it produces a visible `run.degraded` (once, by
- * `sourceEventId`) and the interrupt stays pending.
+ * for a handoff or a delivery decision (`isOverdueOnlyInterrupt`): expiring a
+ * handoff would silently un-assign work a person still owns, and expiring a
+ * delivery decision would decide for them. The deadline is an SLA, so it
+ * produces a visible `run.degraded` (once, by `sourceEventId`) and the
+ * interrupt stays pending. Called at startup and on every delegation
+ * reconcile, so the mark lands within a tick of the due time.
  */
-export async function markOverdueHandoffs(now: number = Date.now()): Promise<number> {
+export async function markOverdueParkedInterrupts(now: number = Date.now()): Promise<number> {
   const pending = await getDb().executionRunInterrupts.where("status").equals("pending").toArray()
   let marked = 0
   for (const interrupt of pending) {
-    if (interrupt.type !== "human_handoff" || interrupt.expiresAt > now) continue
+    if (!isOverdueOnlyInterrupt(interrupt) || interrupt.expiresAt > now) continue
+    const handoff = interrupt.type === "human_handoff"
     try {
       await runEventJournal.append(
         interrupt.runId,
         semanticRunEvent(
           "run.degraded",
-          { reason: "handoff_overdue", interruptId: interrupt.id },
-          { ts: now, sourceEventId: `handoff:${interrupt.id}:overdue` }
+          { reason: handoff ? "handoff_overdue" : "decision_overdue", interruptId: interrupt.id },
+          {
+            ts: now,
+            sourceEventId: `${handoff ? "handoff" : "delivery-decision"}:${interrupt.id}:overdue`,
+          }
         )
       )
       marked += 1
     } catch {
-      // The run settled while the handoff was outstanding. Nothing to say.
+      // The run settled while the question was outstanding. Nothing to say.
     }
   }
   return marked

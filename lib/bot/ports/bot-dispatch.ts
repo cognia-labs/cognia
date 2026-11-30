@@ -40,6 +40,11 @@ export const port: BotDispatchPort = {
     await dispatchWorkflowCompletedToBots(input)
   },
 
+  hostEvent: async (input) => {
+    const { dispatchHostEventToBot } = await import("../sources/host-event")
+    return dispatchHostEventToBot(input)
+  },
+
   // Host-owned deliveries only: a row synced from the host is the host's to
   // cancel. Each one is cancelled through the runtime, which also stops a run
   // it already started.

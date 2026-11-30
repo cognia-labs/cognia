@@ -12,7 +12,7 @@ import { acceptDelegation, reviseDelegationPlan } from "./delegation"
 import {
   buildDelegationHandoffBrief,
   handOffDelegationToHuman,
-  markOverdueHandoffs,
+  markOverdueParkedInterrupts,
   renderHandoffBrief,
   resumeDelegationHandoff,
 } from "./delegation-handoff"
@@ -195,6 +195,26 @@ describe("delegation handoff", () => {
     )
   })
 
+  it("hands back an overdue handoff as approved, never expired (ADR-0264 §4)", async () => {
+    // The SLA makes the person late, not absent: handing the work back after
+    // it must resolve the handoff, not expire it out from under the person.
+    const { runId } = await acceptDelegation({ delegationId: "d-late", title: "Task" })
+    await bind(runId)
+    const { interruptId } = await handOffDelegationToHuman({
+      runId,
+      assignee: { kind: "human", label: "Dana" },
+      slaMs: 1,
+      now: 1_000,
+    })
+
+    const result = await resumeDelegationHandoff({ runId, interruptId: interruptId!, now: 60_000 })
+
+    expect(result.resumed).toBe(true)
+    expect((await getDb().executionRunInterrupts.get(interruptId!))?.status).toBe("approved")
+    const types = (await listExecutionRunEvents(runId)).map((event) => event.type)
+    expect(types).not.toContain("interrupt.expired")
+  })
+
   it("marks an overdue handoff instead of expiring it out from under the person", async () => {
     // Expiring would silently un-assign work someone still owns and resume an
     // agent on a task they are mid-way through.
@@ -214,7 +234,7 @@ describe("delegation handoff", () => {
     expect(types).toContain("run.degraded")
 
     // Idempotent: a second sweep says it once, not once per tick.
-    const marked = await markOverdueHandoffs(20_000)
+    const marked = await markOverdueParkedInterrupts(20_000)
     expect(marked).toBe(1)
     const degraded = (await listExecutionRunEvents(runId)).filter(
       (event) => event.type === "run.degraded"

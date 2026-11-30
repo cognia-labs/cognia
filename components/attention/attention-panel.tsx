@@ -39,6 +39,7 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet"
 import { cn } from "@/lib/utils"
+import { isOverdueOnlyInterrupt } from "@/types/execution/run"
 
 function AttentionRow({ item, onNavigated }: { item: AttentionItem; onNavigated: () => void }) {
   const t = useTranslations("attention")
@@ -77,16 +78,18 @@ function AttentionRow({ item, onNavigated }: { item: AttentionItem; onNavigated:
   /**
    * Whether Dismiss can actually clear this row.
    *
-   * A `human_handoff` is deliberately excluded even past its deadline:
-   * `recoverPendingRunInterrupts` refuses to expire that type for the same
-   * reason, because expiring it would silently un-assign work a person still
-   * owns. Fleet rows have no clearing path at all. Rendering the button for
-   * either would be an affordance that does nothing.
+   * A `human_handoff` or a `delivery_decision` is deliberately excluded even
+   * past its deadline (`isOverdueOnlyInterrupt`): `recoverPendingRunInterrupts`
+   * refuses to expire those types for the same reason, because expiring a
+   * handoff would silently un-assign work a person still owns and expiring a
+   * delivery decision would decide for them. Fleet rows have no clearing path
+   * at all. Rendering the button for either would be an affordance that does
+   * nothing.
    */
   const canDismiss =
     (item.source === "chat" && Boolean(item.approval)) ||
     (item.source === "team" && Boolean(item.gate)) ||
-    (item.source === "run" && Boolean(item.interrupt) && item.interrupt?.type !== "human_handoff")
+    (item.source === "run" && Boolean(item.interrupt) && !isOverdueOnlyInterrupt(item.interrupt!))
 
   const dismiss = () => {
     if (item.source === "chat" && item.approval) {
