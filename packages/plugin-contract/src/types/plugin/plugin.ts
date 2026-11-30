@@ -5568,6 +5568,20 @@ export interface ChatInputEffortSlotContext {
 }
 
 /**
+ * `context` the issue slots (`issue.card.badges`, `issue.detail.panel`) pass.
+ * Ids and labels only: read anything more through `ctx.issues`.
+ */
+export type IssueSlotContext = {
+  /** The source's own row id: the issue id for `local`, `owner/repo#n` for a GitHub mirror. */
+  issueId: string
+  /** Where the issue lives: `local` for an issue of this app's tracker. */
+  source: string
+  /** Printed identifier, e.g. `MERC-12`. */
+  identifier: string
+  status: string
+}
+
+/**
  * Extension Points API for plugins
  */
 export interface PluginExtensionAPI {

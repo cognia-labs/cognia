@@ -49,6 +49,7 @@
       "api": [
         "components/agent-runs/agent-run-status-pill.tsx",
         "components/agent-runs/agent-runs-panel.tsx",
+        "components/agent-runs/delivery-decision-dialog-host.tsx",
         "hooks/agent-runs/use-agent-runs.ts",
         "hooks/agent-runs/use-team-live-status.ts",
         "hooks/agent-runs/use-team-pr-status.ts"

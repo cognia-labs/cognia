@@ -7,6 +7,14 @@ jest.mock("next-intl", () => ({
     vars ? `${key}:${Object.values(vars).join(",")}` : key,
 }))
 
+const mockSlot = jest.fn()
+jest.mock("@/components/plugins/plugin-extension-slot", () => ({
+  PluginExtensionSlot: (props: { point: string; context?: Record<string, unknown> }) => {
+    mockSlot(props)
+    return <div data-testid={`plugin-slot-${props.point}`} />
+  },
+}))
+
 const mockUseSortable = jest.fn()
 jest.mock("@dnd-kit/sortable", () => ({
   useSortable: (...args: unknown[]) => mockUseSortable(...args),
@@ -16,7 +24,7 @@ import { fireEvent, render, screen } from "@testing-library/react"
 import { statusCategoryOf } from "@/types/issues"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { FULL_ISSUE_CAPABILITIES, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues/unified"
-import { IssueCard } from "./issue-card"
+import { IssueCard, IssueCardVisual } from "./issue-card"
 
 function item(over: Partial<UnifiedIssueItem> = {}): UnifiedIssueItem {
   const kind = over.kind ?? "local"
@@ -51,6 +59,20 @@ beforeEach(() => {
 })
 
 describe("IssueCard", () => {
+  it("hands its plugin markers the issue's ids and labels, not in the drag clone", () => {
+    const { unmount } = render(<IssueCard item={item({ status: "in_progress" })} />)
+    expect(screen.getByTestId("plugin-slot-issue.card.badges")).toBeInTheDocument()
+    expect(mockSlot).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        point: "issue.card.badges",
+        context: { issueId: "i1", source: "local", identifier: "MERC-1", status: "in_progress" },
+      })
+    )
+    unmount()
+    render(<IssueCardVisual item={item()} overlay />)
+    expect(screen.queryByTestId("plugin-slot-issue.card.badges")).not.toBeInTheDocument()
+  })
+
   it("renders the identifier, title and status glyph", () => {
     render(<IssueCard item={item()} />)
     expect(screen.getByText("MERC-1")).toBeInTheDocument()

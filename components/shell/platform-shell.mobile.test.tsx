@@ -13,9 +13,22 @@ jest.mock("@/components/mobile/shell/mobile-shell-wrapper", () => ({
   ),
 }))
 
+jest.mock("@/components/agent-runs/delivery-decision-dialog-host", () => ({
+  DeliveryDecisionDialogHost: () => <div data-testid="delivery-decision-dialog-host" />,
+}))
+
 import { PlatformShell } from "./platform-shell.mobile"
 
 describe("PlatformShell (Capacitor variant)", () => {
+  it("mounts the delivery decision dialog beside the routed content", () => {
+    render(
+      <PlatformShell>
+        <p>routed</p>
+      </PlatformShell>
+    )
+    expect(screen.getByTestId("delivery-decision-dialog-host")).toBeInTheDocument()
+  })
+
   it("renders the routed children inside the mobile wrapper", () => {
     render(
       <PlatformShell>

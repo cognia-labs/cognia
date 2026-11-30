@@ -356,5 +356,64 @@
     "result": "Recorded result",
     "fileMode": "File mode"
   },
-  "originActor": "key {name}"
+  "originActor": "key {name}",
+  "deliveryDecision": {
+    "regionLabel": "Delivery decision",
+    "due": "Due {when}",
+    "overdue": "Overdue, was due {when}",
+    "textHint": "Needed to ask for changes. Kept with the decision, never in the run's activity.",
+    "confirmReject": "Confirm: {action}",
+    "cancel": "Cancel",
+    "kinds": {
+      "clarification": {
+        "title": "Clarification needed",
+        "description": "The delivery cannot go on until a person answers.",
+        "textLabel": "Your answer",
+        "approve": "Continue as is",
+        "revise": "Answer and continue",
+        "reject": "Stop the delivery"
+      },
+      "plan": {
+        "title": "Plan approval",
+        "description": "No work starts until the plan is approved.",
+        "textLabel": "What should change",
+        "approve": "Approve plan",
+        "revise": "Request changes",
+        "reject": "Reject plan"
+      },
+      "acceptance": {
+        "title": "Acceptance",
+        "description": "Accept the delivered change, or say what still needs to change.",
+        "textLabel": "What should change",
+        "approve": "Accept",
+        "revise": "Request changes",
+        "reject": "Reject delivery"
+      },
+      "takeover": {
+        "title": "Takeover",
+        "description": "The delivery asks a person to take it over.",
+        "textLabel": "Your reply",
+        "approve": "Take over",
+        "revise": "Reply",
+        "reject": "Decline"
+      },
+      "recovery": {
+        "title": "Recovery",
+        "description": "A stage stopped. Retry it, retry with instructions, or stop the delivery.",
+        "textLabel": "Instructions for the retry",
+        "approve": "Retry",
+        "revise": "Retry with instructions",
+        "reject": "Stop the delivery"
+      }
+    }
+  },
+  "deliveryDecisionDialog": {
+    "title": "Answer a delivery decision",
+    "description": "Your answer is recorded as yours and resumes the delivery.",
+    "loading": "Loading the decision…",
+    "unavailable": "This decision is no longer waiting for an answer.",
+    "answered": "Answer recorded.",
+    "openRun": "Open the run",
+    "close": "Close"
+  }
 }

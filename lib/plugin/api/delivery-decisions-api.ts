@@ -6,8 +6,9 @@
  * roots, and the installation its answer is announced to must be one of the
  * plugin's own Bot installations on this Host, with an event type in the
  * plugin's namespace: a plugin can neither park another plugin's work nor
- * wake another plugin's handler. Answering stays a person's (the decision
- * cards); nothing here decides.
+ * wake another plugin's handler. Answering stays a person's: `open` only
+ * shows the Host's answer dialog for a click in the plugin's view, and the
+ * dialog answers through the run control gate as that person.
  *
  * Gated by `agent:control`, like `ctx.executionRoots`.
  */
@@ -24,6 +25,7 @@ import { requireOwnedExecutionRoot } from "./execution-roots-api"
 export type {
   PluginDeliveryDecision,
   PluginDeliveryDecisionNotify,
+  PluginDeliveryDecisionOpenResult,
   PluginDeliveryDecisionRequestInput,
   PluginDeliveryDecisionRequestResult,
   PluginDeliveryDecisionsAPI,
@@ -144,11 +146,24 @@ export function createDeliveryDecisionsAPI(pluginId: string): PluginDeliveryDeci
         return view ? [view] : []
       })
     },
+    open: async (rootId, requestKey) => {
+      const root = await requireOwnedExecutionRoot(pluginId, rootId)
+      const { getDeliveryDecision } = await import("@/lib/execution/delivery-decision")
+      const row = await getDeliveryDecision(root.id, requestKey)
+      if (!row) return { opened: false, reason: "not_found" }
+      if (row.status !== "pending") return { opened: false, reason: "answered" }
+      const { requestDeliveryDecisionAnswer } =
+        await import("@/lib/execution/delivery-decision-request")
+      return requestDeliveryDecisionAnswer({ runId: root.id, interruptId: row.id })
+        ? { opened: true }
+        : { opened: false, reason: "no_surface" }
+    },
   }
 
   return createGuardedAPI(pluginId, api, {
     request: "agent:control",
     get: "agent:control",
     list: "agent:control",
+    open: ["agent:control", "extension:ui"],
   })
 }

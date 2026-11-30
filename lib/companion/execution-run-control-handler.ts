@@ -3,7 +3,8 @@
  *
  * A paired phone, the CLI over the companion plane or an IM callback submits
  * the SAME `RunControlCommand` the desktop cockpit builds: revision-checked,
- * idempotent, with the typed review decision when it answers a Squad review.
+ * idempotent, with the typed review decision when it answers a Squad review
+ * and the typed answer when it answers a delivery decision.
  * It goes through `executeRunControlCommand`, so every rule that gate applies
  * on the desktop (revision conflicts, duplicate detection, decision
  * validation, authorization) applies to a remote caller unchanged, and the
@@ -17,6 +18,7 @@
  */
 
 import { executeRunControlCommand, type RunControlResult } from "@/lib/execution/run-control"
+import { isWellFormedDeliveryAnswer } from "@/lib/execution/delivery-decision-answer"
 import { isWellFormedSquadReviewDecision } from "@/lib/execution/squad-review-decision"
 import { localConsoleOperatorIds } from "@/lib/execution/local-operator"
 import type { RunControlAction, RunControlCommand } from "@/types/execution/run"
@@ -67,6 +69,10 @@ export function parseExecutionRunControlPayload(
   if (reviewDecision !== undefined && !isWellFormedSquadReviewDecision(reviewDecision)) {
     return { ok: false, reason: "invalid-payload", field: "reviewDecision" }
   }
+  const deliveryAnswer = payload.deliveryAnswer
+  if (deliveryAnswer !== undefined && !isWellFormedDeliveryAnswer(deliveryAnswer)) {
+    return { ok: false, reason: "invalid-payload", field: "deliveryAnswer" }
+  }
   const deviceId = readString(payload, "callerDeviceId")
   if (!deviceId) return { ok: false, reason: "invalid-payload", field: "callerDeviceId" }
   const displayName = readString(payload, "deviceName")
@@ -83,6 +89,7 @@ export function parseExecutionRunControlPayload(
       },
       ...(interruptId ? { interruptId } : {}),
       ...(reviewDecision !== undefined ? { reviewDecision } : {}),
+      ...(deliveryAnswer !== undefined ? { deliveryAnswer } : {}),
       ...(steerMessage ? { steerMessage } : {}),
     },
   }

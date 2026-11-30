@@ -11,7 +11,13 @@ Delivers a local issue end to end on the desktop (ADR-0264, slice one):
 7. **Acceptance**: a person accepts the pull request (or sends it back). With the `merged` profile, a person also merges it.
 8. **Completion**: the acceptance satisfies the issue's completion hold, the root's obligation closes with the receipt, and the issue moves to Done.
 
-Every decision is asked on the delivery's root and answered by a person in the attention panel. An unanswered decision becomes overdue; it is never answered for anyone. Pausing or stopping the root in the Runs view pauses or stops the delivery.
+Every decision is asked on the delivery's root and answered by a person: from the Deliveries view or the issue's panel (the Answer button opens the Host's own dialog), or from the run in the Runs view. The answer is approve, request changes (saying what to change) or reject. An unanswered decision becomes overdue; it is never answered for anyone. Pausing or stopping the root in the Runs view pauses or stops the delivery.
+
+## Where it shows
+
+- **Deliveries** (rail view): every delivery, the ones waiting on you first; each one's stage, plan, timeline, the decision it waits on and, with the `merged` profile, the button to merge the accepted pull request.
+- **Issue cards and rows**: a badge with the delivery's stage while it runs, or when it failed.
+- **Issue detail**: the delivery's stage, what it waits on and the decision to answer.
 
 ## Triggers
 

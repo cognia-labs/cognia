@@ -28,7 +28,12 @@ import {
 } from "@/lib/execution/run-control-dispatch"
 import { useHostProfile } from "@/hooks/use-host-profile"
 import type { UnifiedExecutionRow } from "@/lib/execution/monitor-model"
-import type { ExecutionRun, RunControlAction, SquadReviewDecision } from "@/types/execution/run"
+import type {
+  DeliveryDecisionAnswer,
+  ExecutionRun,
+  RunControlAction,
+  SquadReviewDecision,
+} from "@/types/execution/run"
 
 export type { RunControlOutcome, RunControlOutcomeReason }
 
@@ -42,6 +47,8 @@ export interface RunControlDispatchOptions {
    * an `approve` of every review kind except plan and capability audit.
    */
   reviewDecision?: SquadReviewDecision
+  /** The typed answer to a delivery decision (ADR-0264 §4), with approve or deny. */
+  deliveryAnswer?: DeliveryDecisionAnswer
 }
 
 export interface RunControlActions {

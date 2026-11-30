@@ -11,8 +11,15 @@
  * chrome graph out of the Capacitor bundle.
  */
 
+import { DeliveryDecisionDialogHost } from "@/components/agent-runs/delivery-decision-dialog-host"
 import { MobileShellWrapper } from "@/components/mobile/shell/mobile-shell-wrapper"
 
 export function PlatformShell({ children }: { children: React.ReactNode }) {
-  return <MobileShellWrapper>{children}</MobileShellWrapper>
+  return (
+    <>
+      <MobileShellWrapper>{children}</MobileShellWrapper>
+      {/* ADR-0264 §4: a delivery decision a plugin's view asked a person to answer. */}
+      <DeliveryDecisionDialogHost />
+    </>
+  )
 }

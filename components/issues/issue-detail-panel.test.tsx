@@ -144,6 +144,14 @@ jest.mock("./run-issue-dialog", () => ({
     ) : null,
 }))
 
+const mockSlot = jest.fn()
+jest.mock("@/components/plugins/plugin-extension-slot", () => ({
+  PluginExtensionSlot: (props: { point: string; context?: Record<string, unknown> }) => {
+    mockSlot(props)
+    return <div data-testid={`plugin-slot-${props.point}`} />
+  },
+}))
+
 import userEvent from "@testing-library/user-event"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { statusCategoryOf } from "@/types/issues"
@@ -194,6 +202,17 @@ describe("IssueDetailPanel", () => {
     expect(screen.getByText("Ship the board")).toBeInTheDocument()
     expect(screen.getByText("status.todo")).toBeInTheDocument()
     expect(screen.getByText("priority.high")).toBeInTheDocument()
+  })
+
+  it("gives plugins a band under the triage row with the issue's ids and labels", () => {
+    render(<IssueDetailPanel item={item({ status: "in_review" })} />)
+    expect(screen.getByTestId("plugin-slot-issue.detail.panel")).toBeInTheDocument()
+    expect(mockSlot).toHaveBeenCalledWith(
+      expect.objectContaining({
+        point: "issue.detail.panel",
+        context: { issueId: "i1", source: "local", identifier: "MERC-1", status: "in_review" },
+      })
+    )
   })
 
   it("links back to the conversation a local issue was filed from", () => {

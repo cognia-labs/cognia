@@ -1969,6 +1969,24 @@ PLUGIN_POINT_CONTRACTS = [
         "formFactor": "row",
     },
     {
+        "id": "issue.card.badges",
+        "kind": "ui-slot",
+        "stability": "stable",
+        "status": "implemented",
+        "introducedIn": "0.1.0",
+        "permission": "extension:ui",
+        "formFactor": "row",
+    },
+    {
+        "id": "issue.detail.panel",
+        "kind": "ui-slot",
+        "stability": "stable",
+        "status": "implemented",
+        "introducedIn": "0.1.0",
+        "permission": "extension:ui",
+        "formFactor": "block",
+    },
+    {
         "id": "pet.console.tab",
         "kind": "ui-slot",
         "stability": "stable",
@@ -11463,6 +11481,21 @@ API_NAMESPACE_CONTRACTS = [
                 "name": "list",
                 "requiredPermissions": [
                     "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "deliveryDecisions.open",
+                "name": "open",
+                "requiredPermissions": [
+                    "agent:control",
+                    "extension:ui",
                 ],
                 "consentTier": "policy",
                 "risk": "low",

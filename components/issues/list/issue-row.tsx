@@ -28,6 +28,8 @@ import type { UnifiedIssueItem } from "@/types/issues/unified"
 import type { LabelRow } from "@/types/labels"
 import type { IssuePlanningHint } from "@/lib/issues/planning-hints"
 import { PlanningBadges } from "../planning/planning-badges"
+import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
+import { issueSlotContext } from "../issue-slot-context"
 import { IssuePriorityIcon, IssueStatusIcon } from "../issue-glyphs"
 
 /** How many label chips fit before the rest collapse into a "+N". */
@@ -150,6 +152,11 @@ export function IssueRow({
           </Badge>
         ) : null}
         <PlanningBadges item={item} hint={hint} />
+        <PluginExtensionSlot
+          point="issue.card.badges"
+          context={issueSlotContext(item)}
+          className="flex items-center gap-1 empty:hidden"
+        />
       </span>
 
       <span

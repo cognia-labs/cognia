@@ -31,13 +31,20 @@
  * assert against.
  */
 
+import { DeliveryDecisionDialogHost } from "@/components/agent-runs/delivery-decision-dialog-host"
 import { DesktopAppShell } from "@/components/desktop/desktop-app-shell"
 import { MobileShellWrapper } from "@/components/mobile/shell/mobile-shell-wrapper"
 
 export function PlatformShell({ children }: { children: React.ReactNode }) {
   return (
-    <MobileShellWrapper>
-      <DesktopAppShell>{children}</DesktopAppShell>
-    </MobileShellWrapper>
+    <>
+      <MobileShellWrapper>
+        <DesktopAppShell>{children}</DesktopAppShell>
+      </MobileShellWrapper>
+      {/* ADR-0264 §4: the delivery decision a plugin's view asked a person to
+          answer. The shell mounts it because the foundation runtime may not
+          import a module; it renders nothing until a request arrives. */}
+      <DeliveryDecisionDialogHost />
+    </>
   )
 }

@@ -7,8 +7,8 @@
  * Host persists the question on one of the plugin's execution roots before
  * any card shows it, binds it to one revision of its subject, and once a
  * person answers, announces the outcome to the plugin's Bot installation as
- * an event its stage handler waits for. A plugin asks and reads; only a
- * person answers.
+ * an event its stage handler waits for. A plugin asks, reads and may open
+ * the Host's answer dialog for a person; only a person answers.
  */
 import type {
   DeliveryDecisionKind,
@@ -83,10 +83,28 @@ export type PluginDeliveryDecisionRequestResult =
   /** The root has ended; nothing waits on a decision any more. */
   | { outcome: "refused"; reason: "terminal" }
 
+export type PluginDeliveryDecisionOpenResult =
+  | { opened: true }
+  | {
+      opened: false
+      /**
+       * `not_found`: the key asked nothing on that root. `answered`: it is no
+       * longer pending. `no_surface`: nothing here can show it (a headless
+       * Host); a person answers it where the Host shows its decisions.
+       */
+      reason: "not_found" | "answered" | "no_surface"
+    }
+
 export interface PluginDeliveryDecisionsAPI {
   request(input: PluginDeliveryDecisionRequestInput): Promise<PluginDeliveryDecisionRequestResult>
   /** `null` when the key asked nothing on that root. */
   get(rootId: string, requestKey: string): Promise<PluginDeliveryDecision | null>
   /** The root's decisions, newest first. */
   list(rootId: string): Promise<PluginDeliveryDecision[]>
+  /**
+   * Show a person a pending decision in the Host's own answer dialog, for a
+   * click in the plugin's view. The plugin learns the answer the usual way
+   * (its `notify` event, or `get`); the dialog answers as the person.
+   */
+  open(rootId: string, requestKey: string): Promise<PluginDeliveryDecisionOpenResult>
 }

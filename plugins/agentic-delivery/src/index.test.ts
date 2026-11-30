@@ -58,6 +58,7 @@ it("asks only for what the namespaces it calls require, and is desktop-only unti
     [
       "agent:control",
       "agent:dispatch",
+      "extension:ui",
       "git:read",
       "git:write",
       "integrations:execute",

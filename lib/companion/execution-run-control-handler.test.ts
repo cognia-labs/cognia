@@ -41,6 +41,8 @@ describe("parseExecutionRunControlPayload", () => {
     ["idempotencyKey", { ...base, idempotencyKey: undefined }],
     ["expectedRevision", { ...base, expectedRevision: "4" }],
     ["reviewDecision", { ...base, reviewDecision: { kind: "budget_extension", extraTokens: -1 } }],
+    ["deliveryAnswer", { ...base, deliveryAnswer: { outcome: "maybe" } }],
+    ["deliveryAnswer", { ...base, deliveryAnswer: { outcome: "revise", text: 7 } }],
   ])("rejects a payload with a bad %s", (field, payload) => {
     expect(parseExecutionRunControlPayload(payload as Record<string, unknown>)).toEqual({
       ok: false,
@@ -64,6 +66,19 @@ describe("parseExecutionRunControlPayload", () => {
         hostRef: "host-b",
       })
     }
+  })
+
+  it("carries a delivery decision's answer through for the gate to check", () => {
+    const parsed = parseExecutionRunControlPayload({
+      ...base,
+      action: "deny",
+      interruptId: "delivery-decision:root:plan-1",
+      deliveryAnswer: { outcome: "revise", text: "Split step 2" },
+    })
+    expect(parsed.ok && parsed.command.deliveryAnswer).toEqual({
+      outcome: "revise",
+      text: "Split step 2",
+    })
   })
 })
 

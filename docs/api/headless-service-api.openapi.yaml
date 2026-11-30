@@ -59051,6 +59051,22 @@ paths:
                 reviewDecision:
                   type: object
                   description: Typed SquadReviewDecision. Its `kind` must match the pending interrupt. Validated by the control gate.
+                deliveryAnswer:
+                  type: object
+                  required:
+                    - outcome
+                  properties:
+                    outcome:
+                      enum:
+                        - approve
+                        - revise
+                        - reject
+                    text:
+                      type: string
+                      maxLength: 4000
+                  additionalProperties: false
+                  description: A person's answer to a delivery_decision interrupt (ADR-0264). approve goes with action approve; revise
+                    (text required) and reject go with deny. Validated by the control gate.
                 steerMessage:
                   type: string
                 deviceId:

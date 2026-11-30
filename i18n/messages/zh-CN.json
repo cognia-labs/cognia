@@ -2898,6 +2898,65 @@
       "provider_unsupported": "该模型服务不支持中途介入",
       "store_failed": "回执写入失败"
     },
+    "deliveryDecision": {
+      "cancel": "取消",
+      "confirmReject": "确认：{action}",
+      "due": "{when}到期",
+      "kinds": {
+        "acceptance": {
+          "approve": "验收通过",
+          "description": "验收交付的改动，或者说明还要改什么。",
+          "reject": "拒绝交付",
+          "revise": "要求修改",
+          "textLabel": "需要修改的地方",
+          "title": "验收"
+        },
+        "clarification": {
+          "approve": "按现状继续",
+          "description": "交付要等有人回答后才能继续。",
+          "reject": "停止交付",
+          "revise": "回答并继续",
+          "textLabel": "你的回答",
+          "title": "需要澄清"
+        },
+        "plan": {
+          "approve": "批准计划",
+          "description": "计划批准前不会开始任何工作。",
+          "reject": "拒绝计划",
+          "revise": "要求修改",
+          "textLabel": "需要修改的地方",
+          "title": "计划审批"
+        },
+        "recovery": {
+          "approve": "重试",
+          "description": "某个阶段停下了。可以重试、带说明重试，或者停止交付。",
+          "reject": "停止交付",
+          "revise": "带说明重试",
+          "textLabel": "重试说明",
+          "title": "恢复"
+        },
+        "takeover": {
+          "approve": "接管",
+          "description": "交付请求由人接手。",
+          "reject": "不接管",
+          "revise": "回复",
+          "textLabel": "你的回复",
+          "title": "接管"
+        }
+      },
+      "overdue": "已逾期（{when}到期）",
+      "regionLabel": "交付决定",
+      "textHint": "要求修改时必填。只随决定保存，不进入运行记录。"
+    },
+    "deliveryDecisionDialog": {
+      "answered": "回答已记录。",
+      "close": "关闭",
+      "description": "你的回答会以你的名义记录，并让交付继续。",
+      "loading": "正在读取决定…",
+      "openRun": "打开运行",
+      "title": "回答交付决定",
+      "unavailable": "这个决定已经不在等待回答了。"
+    },
     "description": "把对话轮次、工作流、目标、团队、委派与后台任务的全部运行集中在一处。",
     "detail": {
       "activityOmitted": "{count, plural, other {另有 # 条较早的记录未显示}}",

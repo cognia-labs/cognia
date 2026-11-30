@@ -239,6 +239,14 @@ export const CANONICAL_EXTENSION_POINTS = [
   // with `goalId` / `status`.
   "goal.toolbar",
   "goal.detail.actions",
+  // Issue surfaces (ADR-0132). `issue.card.badges` is a row of small markers
+  // on each issue's board card and list row; `issue.detail.panel` is a band
+  // under the triage row of the issue detail panel. Both receive a `context`
+  // bag with `issueId` (the source's own row id), `source` (`local`,
+  // `github`, …), `identifier` and `status` — ids and labels only, never the
+  // description or comments.
+  "issue.card.badges",
+  "issue.detail.panel",
   // Pet surfaces (main-window only — the transparent overlay window stays
   // plugin-free by the three-window-role model). `pet.console.tab` fills the
   // /pet console's host-owned "Plugins" tab (shown only when ≥1 contribution);
@@ -354,6 +362,8 @@ const IMPLEMENTED_EXTENSION_POINTS = new Set<CanonicalExtensionPoint>([
   "canvas.sidebar",
   "goal.toolbar",
   "goal.detail.actions",
+  "issue.card.badges",
+  "issue.detail.panel",
   "pet.console.tab",
   "pet.panel.actions",
   "perf.panel",
@@ -452,6 +462,7 @@ export const EXTENSION_POINT_FORM_FACTORS: Record<
   "canvas.toolbar": "row",
   "goal.toolbar": "row",
   "goal.detail.actions": "row",
+  "issue.card.badges": "row",
   "pet.panel.actions": "row",
   "terminal.toolbar": "row",
   "agent.teammate.actions": "row",
@@ -473,6 +484,7 @@ export const EXTENSION_POINT_FORM_FACTORS: Record<
   "chat.message.after": "block",
   "twin.panel.header": "block",
   "twin.settings.cards": "block",
+  "issue.detail.panel": "block",
   "settings.general": "block",
   "settings.appearance": "block",
   "settings.ai": "block",
@@ -536,6 +548,9 @@ const IMPLEMENTED_EXTENSION_POINT_BINDINGS: Partial<Record<CanonicalExtensionPoi
   "canvas.sidebar": "components/canvas/canvas-side-panels.tsx",
   "goal.toolbar": "components/goal/console/goal-console.tsx",
   "goal.detail.actions": "components/goal/goal-detail-panel.tsx",
+  "issue.card.badges":
+    "components/issues/board/issue-card.tsx + components/issues/list/issue-row.tsx",
+  "issue.detail.panel": "components/issues/issue-detail-panel.tsx",
   "pet.console.tab": "components/pet/console/pet-console.tsx",
   "pet.panel.actions": "components/pet/console/home-tab.tsx",
   "perf.panel": "components/performance/performance-dashboard.tsx",

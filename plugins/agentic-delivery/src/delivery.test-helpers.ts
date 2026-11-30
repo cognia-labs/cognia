@@ -323,6 +323,13 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
     },
     list: async (rootId: string) =>
       [...decisions.values()].filter((entry) => entry.rootId === rootId),
+    /** The Host's answer dialog: shown for a pending decision. */
+    open: jest.fn(async (rootId: string, requestKey: string) => {
+      const found = decisions.get(decisionKey(rootId, requestKey))
+      if (!found) return { opened: false as const, reason: "not_found" as const }
+      if (found.status !== "pending") return { opened: false as const, reason: "answered" as const }
+      return { opened: true as const }
+    }),
   }
 
   function changesetView(id: string, rootId: string): PluginChangeset {
@@ -487,6 +494,10 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
     project: { getProject: async (id: string) => workspaces.get(id) ?? null },
     i18n: { t: translate },
     dexie: { table: (name: string) => (name === "deliveries" ? deliveries : events) },
+    ui: {
+      navigate: jest.fn(() => true),
+      openViewContainer: jest.fn(async () => undefined),
+    },
   } as unknown as PluginContext
 
   // An invalid config is for the handler to report, not for the fixture to reject.
@@ -612,3 +623,48 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
 }
 
 export type FakeHost = ReturnType<typeof createFakeHost>
+
+/** A delivery a person started on MERC-12, before its first pass. */
+export async function startedDelivery(host: FakeHost, runId = "start") {
+  const { startDelivery } = await import("./intake")
+  const { run } = host.botRun(runId)
+  const intake = await startDelivery(host.env(run), { issue: "MERC-12" })
+  if (intake.outcome !== "started") throw new Error(intake.outcome)
+  return intake.delivery
+}
+
+/** One pass of the delivery, as a run that then ends. */
+export async function passDelivery(
+  host: FakeHost,
+  delivery: Pick<import("./records").Delivery, "id">,
+  runId: string
+) {
+  const { advanceDelivery } = await import("./advance")
+  const { run } = host.botRun(runId)
+  const summary = await advanceDelivery(host.env(run), delivery.id)
+  host.botRuns.set(runId, "completed")
+  return { summary, delivery: (await host.store.get(delivery.id))! }
+}
+
+/** The one pending decision of `kind`'s request key. */
+export function pendingKey(host: FakeHost, kind: string): string {
+  const open = host.pending().filter((decision) => decision.kind === kind)
+  if (open.length !== 1) throw new Error(`Expected one pending ${kind}, found ${open.length}`)
+  return open[0]!.requestKey
+}
+
+/** Started and planned: waiting for the plan's approval. */
+export async function deliveryWaitingOnPlan(host: FakeHost) {
+  const delivery = await startedDelivery(host)
+  return (await passDelivery(host, delivery, "pass-plan")).delivery
+}
+
+/** Planned, approved, engine done, published: waiting for acceptance. */
+export async function deliveryWaitingOnAcceptance(host: FakeHost) {
+  const delivery = await startedDelivery(host)
+  await passDelivery(host, delivery, "pass-plan")
+  host.answer(pendingKey(host, "plan"), "approve")
+  const dispatched = await passDelivery(host, delivery, "pass-dispatch")
+  host.settleRun(dispatched.delivery.issueRun!.id, "succeeded")
+  return (await passDelivery(host, delivery, "pass-publish")).delivery
+}

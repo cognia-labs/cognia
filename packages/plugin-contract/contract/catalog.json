@@ -7864,6 +7864,18 @@
           }
         },
         {
+          "id": "deliveryDecisions.open",
+          "name": "open",
+          "requiredPermissions": ["agent:control", "extension:ui"],
+          "consentTier": "policy",
+          "risk": "low",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
           "id": "deliveryDecisions.request",
           "name": "request",
           "requiredPermissions": ["agent:control"],

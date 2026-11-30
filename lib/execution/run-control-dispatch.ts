@@ -42,7 +42,12 @@ import { HostConsentRequiredError, issueHostAdminLease } from "@/lib/tauri/admin
 import { transport } from "@/lib/tauri/transport-instance"
 import { getActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import { getCompanionConfigGeneration } from "@/lib/tauri/transport-companion"
-import type { ExecutionRun, RunControlAction, SquadReviewDecision } from "@/types/execution/run"
+import type {
+  DeliveryDecisionAnswer,
+  ExecutionRun,
+  RunControlAction,
+  SquadReviewDecision,
+} from "@/types/execution/run"
 
 /**
  * Everything a surface needs to explain what happened.
@@ -107,6 +112,8 @@ export interface RunControlDispatch {
    * an `approve` of every review kind except plan and capability audit.
    */
   reviewDecision?: SquadReviewDecision
+  /** The typed answer to a delivery decision (ADR-0264 §4), with approve or deny. */
+  deliveryAnswer?: DeliveryDecisionAnswer
 }
 
 function outcomeFrom(result: RunControlResult): RunControlOutcome {
@@ -171,6 +178,7 @@ export async function dispatchRunControl(input: RunControlDispatch): Promise<Run
       ...(interruptId ? { interruptId } : {}),
       ...(input.steerMessage ? { steerMessage: input.steerMessage } : {}),
       ...(input.reviewDecision ? { reviewDecision: input.reviewDecision } : {}),
+      ...(reviewing && input.deliveryAnswer ? { deliveryAnswer: input.deliveryAnswer } : {}),
     }
     if (!sameHost()) return { accepted: false, reason: "control_failed" }
     if (remoteHost) {

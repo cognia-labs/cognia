@@ -27205,6 +27205,27 @@
             "type": "object",
             "description": "Typed SquadReviewDecision. Its `kind` must match the pending interrupt. Validated by the control gate."
           },
+          "deliveryAnswer": {
+            "type": "object",
+            "required": [
+              "outcome"
+            ],
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "approve",
+                  "revise",
+                  "reject"
+                ]
+              },
+              "text": {
+                "type": "string",
+                "maxLength": 4000
+              }
+            },
+            "additionalProperties": false,
+            "description": "A person's answer to a delivery_decision interrupt (ADR-0264). approve goes with action approve; revise (text required) and reject go with deny. Validated by the control gate."
+          },
           "steerMessage": {
             "type": "string"
           },
@@ -118673,5 +118694,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "fa8dd37c3fefc4731be1af531af38cf1f35d789a84a1ec081bccf27b9c17f126"
+  "catalogHash": "ed810adeb1832ca9ee362e6c795f01bed05eda4ffe9601a08132e5dfe449d8b7"
 }

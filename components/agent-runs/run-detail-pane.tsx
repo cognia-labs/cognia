@@ -51,6 +51,7 @@ import type { RunControlActions, RunControlOutcome } from "@/hooks/agent-runs/us
 import type { UnifiedExecutionRow } from "@/lib/execution/monitor-model"
 import {
   fusionApprovalRunIdOf,
+  type DeliveryDecisionAnswer,
   type ExecutionRunInterrupt,
   type RunControlAction,
   type RunVerificationConclusion,
@@ -58,6 +59,11 @@ import {
 } from "@/types/execution/run"
 import { ExecutionStatusPill } from "./agent-run-status-pill"
 import { SquadReviewForm, isRenderableSquadReview } from "./squad-review-form"
+import {
+  DeliveryDecisionForm,
+  isPendingDeliveryDecision,
+  type DeliveryDecisionFormInterrupt,
+} from "./delivery-decision-form"
 import { DelegateReviewPane, isFusionApprovalInterrupt } from "./delegate-review-pane"
 import { DiffViewer } from "@/components/source-control/diff-viewer"
 import type { BotWorkspaceSnapshot } from "@/lib/plugin/workspace/bot-run"
@@ -139,11 +145,13 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
   const dispatch = async (
     action: RunControlAction,
     steerMessage?: string,
-    reviewDecision?: SquadReviewDecision
+    reviewDecision?: SquadReviewDecision,
+    deliveryAnswer?: DeliveryDecisionAnswer
   ) => {
     const result = await actions.dispatch(controlRow, action, {
       ...(steerMessage ? { steerMessage } : {}),
       ...(reviewDecision ? { reviewDecision } : {}),
+      ...(deliveryAnswer ? { deliveryAnswer } : {}),
       ...((action === "approve" || action === "deny") && run ? { reviewedRun: run } : {}),
     })
     setLastAction(action)
@@ -162,6 +170,14 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
       interrupt.status === "pending" &&
       interrupt.id === run?.latestSnapshot?.pendingInterrupt?.id &&
       isRenderableSquadReview(interrupt)
+  )
+  // A delivery decision (ADR-0264 §4) is answered approve, revise with what
+  // should change, or reject; its form replaces the bare verbs, which could
+  // not say "revise".
+  const pendingDeliveryDecision = interrupts.find(
+    (interrupt): interrupt is ExecutionRunInterrupt & DeliveryDecisionFormInterrupt =>
+      isPendingDeliveryDecision(interrupt) &&
+      interrupt.id === run?.latestSnapshot?.pendingInterrupt?.id
   )
   const pendingBotApproval = interrupts.find(
     (interrupt) =>
@@ -236,7 +252,8 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
           pendingReview !== undefined ||
           row.kind === "bot" ||
           pendingBotApproval !== undefined ||
-          pendingFusionApproval !== undefined
+          pendingFusionApproval !== undefined ||
+          pendingDeliveryDecision !== undefined
         }
         onDispatch={(action) => void dispatch(action)}
       />
@@ -246,6 +263,15 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
           interrupt={pendingReview}
           busy={busy}
           onDecide={(action, decision) => void dispatch(action, undefined, decision)}
+        />
+      )}
+
+      {pendingDeliveryDecision && (
+        <DeliveryDecisionForm
+          key={pendingDeliveryDecision.id}
+          interrupt={pendingDeliveryDecision}
+          busy={busy}
+          onDecide={(action, answer) => void dispatch(action, undefined, undefined, answer)}
         />
       )}
 

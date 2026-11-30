@@ -1540,6 +1540,9 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.deliveryDecisions.list": {
     kind: "none",
   },
+  "ctx.deliveryDecisions.open": {
+    kind: "none",
+  },
   "ctx.deliveryDecisions.request": {
     kind: "host-owned",
   },

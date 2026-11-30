@@ -12,7 +12,7 @@ import { buildPlugin, evaluateBundle } from "./build.mjs"
 
 const pluginRoot = dirname(fileURLToPath(import.meta.url))
 
-test("the install ZIP carries a CommonJS entry that only needs the host-shared SDK", async () => {
+test("the install ZIP carries a CommonJS entry that only needs host-shared modules", async () => {
   const outputDirectory = await mkdtemp(join(tmpdir(), "cognia-delivery-plugin-"))
   try {
     const { archivePath, entryPath, manifestPath } = await buildPlugin({
@@ -38,11 +38,24 @@ test("the install ZIP carries a CommonJS entry that only needs the host-shared S
     const entry = await archive.file(manifest.main).async("string")
     assert.equal(entry, await readFile(entryPath, "utf8"))
     assert.ok(!entry.includes(pluginRoot), "install bundle must not embed the checkout path")
-    // evaluateBundle throws for any require but `@cognia/plugin-sdk`.
-    const pluginModule = evaluateBundle(entry)
+    // evaluateBundle throws for any require outside the host-shared set.
+    const required = new Set()
+    const pluginModule = evaluateBundle(entry, required)
+    assert.deepEqual([...required].sort(), [
+      "@cognia/plugin-sdk",
+      "@cognia/plugin-sdk/api/i18n",
+      "@cognia/plugin-ui",
+      "react",
+      "react/jsx-runtime",
+    ])
     assert.deepEqual(JSON.parse(JSON.stringify(pluginModule.default.manifest)), manifest)
     assert.equal(typeof pluginModule.agenticDelivery, "function")
     assert.equal(typeof pluginModule.default.activate, "function")
+    // Every view and slot contribution names an export of the one entry.
+    for (const contribution of [...manifest.views, ...manifest.extensions]) {
+      assert.equal(contribution.entry, manifest.main)
+      assert.equal(typeof pluginModule[contribution.export], "function", contribution.export)
+    }
 
     await buildPlugin({ outputDirectory, pack: true })
     assert.deepEqual(await readFile(archivePath), archiveBytes)

@@ -2898,6 +2898,65 @@
       "provider_unsupported": "this provider cannot steer",
       "store_failed": "the receipt could not be stored"
     },
+    "deliveryDecision": {
+      "cancel": "Cancel",
+      "confirmReject": "Confirm: {action}",
+      "due": "Due {when}",
+      "kinds": {
+        "acceptance": {
+          "approve": "Accept",
+          "description": "Accept the delivered change, or say what still needs to change.",
+          "reject": "Reject delivery",
+          "revise": "Request changes",
+          "textLabel": "What should change",
+          "title": "Acceptance"
+        },
+        "clarification": {
+          "approve": "Continue as is",
+          "description": "The delivery cannot go on until a person answers.",
+          "reject": "Stop the delivery",
+          "revise": "Answer and continue",
+          "textLabel": "Your answer",
+          "title": "Clarification needed"
+        },
+        "plan": {
+          "approve": "Approve plan",
+          "description": "No work starts until the plan is approved.",
+          "reject": "Reject plan",
+          "revise": "Request changes",
+          "textLabel": "What should change",
+          "title": "Plan approval"
+        },
+        "recovery": {
+          "approve": "Retry",
+          "description": "A stage stopped. Retry it, retry with instructions, or stop the delivery.",
+          "reject": "Stop the delivery",
+          "revise": "Retry with instructions",
+          "textLabel": "Instructions for the retry",
+          "title": "Recovery"
+        },
+        "takeover": {
+          "approve": "Take over",
+          "description": "The delivery asks a person to take it over.",
+          "reject": "Decline",
+          "revise": "Reply",
+          "textLabel": "Your reply",
+          "title": "Takeover"
+        }
+      },
+      "overdue": "Overdue, was due {when}",
+      "regionLabel": "Delivery decision",
+      "textHint": "Needed to ask for changes. Kept with the decision, never in the run's activity."
+    },
+    "deliveryDecisionDialog": {
+      "answered": "Answer recorded.",
+      "close": "Close",
+      "description": "Your answer is recorded as yours and resumes the delivery.",
+      "loading": "Loading the decision…",
+      "openRun": "Open the run",
+      "title": "Answer a delivery decision",
+      "unavailable": "This decision is no longer waiting for an answer."
+    },
     "description": "Every run — chat turns, workflows, goals, teams, delegations and background jobs — in one place.",
     "detail": {
       "activityOmitted": "{count, plural, one {# earlier step is not shown} other {# earlier steps are not shown}}",

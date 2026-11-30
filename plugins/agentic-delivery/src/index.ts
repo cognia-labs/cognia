@@ -7,6 +7,7 @@ import {
 } from "@cognia/plugin-sdk"
 
 import manifestJson from "../plugin.json"
+import { getActiveContext, setActiveContext } from "./active"
 import { configSchema, DELIVERY_PROFILES } from "./config"
 import { DECISION_EVENT_TYPE, TRIGGERS } from "./env"
 import { handleDeliveryRun } from "./handler"
@@ -110,23 +111,27 @@ export const manifest = definePluginManifest({
   bots: [deliveryBotDef],
 })
 
-let activeContext: PluginContext | undefined
-
 export function createAgenticDelivery(context: PluginContext): BotHandlerV1 {
   return (run) => handleDeliveryRun(context, run)
 }
 
 export const agenticDelivery: BotHandlerV1 = async (run) => {
-  if (!activeContext) throw new Error("Agentic Delivery is not active")
-  return createAgenticDelivery(activeContext)(run)
+  const context = getActiveContext()
+  if (!context) throw new Error("Agentic Delivery is not active")
+  return createAgenticDelivery(context)(run)
 }
+
+// The rail view and the issue markers. The host loads them from this entry,
+// so they share the activation's context (`active.ts`).
+export { DeliveryView } from "./ui/delivery-view"
+export { DeliveryIssueBadge, DeliveryIssuePanel } from "./ui/issue-markers"
 
 export default definePlugin({
   manifest,
   activate: (context) => {
-    activeContext = context
+    setActiveContext(context)
   },
   deactivate: () => {
-    activeContext = undefined
+    setActiveContext(null)
   },
 })

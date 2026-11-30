@@ -544,6 +544,13 @@ export interface RunControlCommand {
    */
   reviewDecision?: SquadReviewDecision
   /**
+   * A person's answer to a `delivery_decision` interrupt (ADR-0264 §4).
+   * `approve` travels with `action: "approve"`; `revise` (text required) and
+   * `reject` travel with `deny`. A deny without it is a reject. It is refused
+   * on any other interrupt, and when its outcome does not match the action.
+   */
+  deliveryAnswer?: DeliveryDecisionAnswer
+  /**
    * `approve` on a parked outbound tool request (ADR-0239): allow its
    * recipients for the rest of the requester's instruction, not just this
    * call. The host grants that only when every recipient can be named.
@@ -793,6 +800,13 @@ export type DeliveryDecisionKind = (typeof DELIVERY_DECISION_KINDS)[number]
  * text) and `reject` settle it denied, and the outcome says which.
  */
 export type DeliveryDecisionOutcome = "approve" | "revise" | "reject"
+
+/** What a person answers a delivery decision with, on {@link RunControlCommand.deliveryAnswer}. */
+export interface DeliveryDecisionAnswer {
+  outcome: DeliveryDecisionOutcome
+  /** What should change. Required for `revise`; redacted before it is stored. */
+  text?: string
+}
 
 export interface DeliveryDecision {
   kind: DeliveryDecisionKind

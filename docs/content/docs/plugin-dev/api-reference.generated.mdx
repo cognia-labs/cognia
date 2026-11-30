@@ -50,7 +50,7 @@ Contract `1.7.0`; protocol `2.0.0`. The public author surface is `ctx.*`. Runtim
 | `ctx.goals` | 17 | `goal:write`, `goal:read` | frontend, hybrid | internal |
 | `ctx.issues` | 18 | `issue:write`, `agent:control`, `agent:dispatch`, `issue:read` | frontend, hybrid | internal |
 | `ctx.executionRoots` | 7 | `agent:control` | frontend, hybrid | internal |
-| `ctx.deliveryDecisions` | 3 | `agent:control` | frontend, hybrid | sensitive |
+| `ctx.deliveryDecisions` | 4 | `agent:control`, `extension:ui` | frontend, hybrid | sensitive |
 | `ctx.changesets` | 9 | `git:write`, `agent:control`, `git:read`, `integrations:execute` | frontend, hybrid | sensitive |
 | `ctx.i18n` | 12 | None | frontend, hybrid, python | internal |
 | `ctx.import` | 5 | None | frontend, hybrid | internal |
@@ -778,6 +778,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | --- | --- | --- | --- | --- |
 | `deliveryDecisions.get` | `agent:control` | low | Yes | frontend, hybrid |
 | `deliveryDecisions.list` | `agent:control` | low | Yes | frontend, hybrid |
+| `deliveryDecisions.open` | `agent:control`, `extension:ui` | low | Yes | frontend, hybrid |
 | `deliveryDecisions.request` | `agent:control` | medium | Yes | frontend, hybrid |
 
 ## `ctx.changesets`

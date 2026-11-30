@@ -14,7 +14,7 @@ describe("plugin interface catalog", () => {
   it("indexes the canonical ctx method surface", () => {
     // A canary, not a fact worth memorising: any catalog edit lands here so
     // the method surface cannot grow or shrink without someone noticing.
-    expect(listPluginApiMethodContracts()).toHaveLength(972)
+    expect(listPluginApiMethodContracts()).toHaveLength(973)
     for (const method of ["register", "run", "request", "status", "reset"]) {
       expect(getPluginApiMethodContract(`sync.${method}`)).toMatchObject({
         requiredPermissions: ["sync:run"],

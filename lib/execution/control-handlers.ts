@@ -562,16 +562,21 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
       if (!interrupt || interrupt.runId !== run.id) {
         throw new Error("Delegation approval is no longer pending")
       }
-      // A delivery decision answered from a generic surface (ADR-0264 §4):
-      // approve or reject the revision that is pending. Revise needs text and
-      // goes through `decideDeliveryDecision`. The gate stores the answer with
-      // the resolution; the announcement follows the commit.
+      // A delivery decision (ADR-0264 §4): the typed answer when the surface
+      // sent one (the gate checked it fits), otherwise approve, or a bare deny
+      // as reject. The gate stores the answer with the resolution; the
+      // announcement follows the commit.
       if (interrupt.type === "delivery_decision" && interrupt.deliveryDecision) {
         const { announceDeliveryDecision, answeredDeliveryDecision } =
           await import("./delivery-decision")
+        const { deliveryOutcomeOf } = await import("./delivery-decision-answer")
+        const outcome = deliveryOutcomeOf(command.action, command.deliveryAnswer)
         return {
           interruptDeliveryDecision: answeredDeliveryDecision(interrupt.deliveryDecision, {
-            outcome: command.action === "approve" ? "approve" : "reject",
+            outcome,
+            ...(outcome === "revise" && command.deliveryAnswer?.text
+              ? { text: command.deliveryAnswer.text }
+              : {}),
             actor: command.actor,
             now: Date.now(),
           }),

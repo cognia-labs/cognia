@@ -702,6 +702,68 @@ describe("RunDetailPane", () => {
     })
   })
 
+  it("answers a pending delivery decision through its typed form, revise included", async () => {
+    detailState = {
+      ...detailState,
+      run: {
+        id: "run-1",
+        kind: "delegation",
+        sourceId: "deliver-1",
+        title: "Deliver",
+        status: "waiting_input",
+        currentRevision: 6,
+        startedAt: 1,
+        updatedAt: 2,
+        latestSnapshot: {
+          runId: "run-1",
+          revision: 6,
+          status: "waiting_input",
+          elapsedMs: 1,
+          artifacts: [],
+          allowedActions: ["approve", "deny", "stop", "open_details"],
+          pendingInterrupt: { id: "delivery-decision:run-1:d:plan:0", title: "Plan" },
+        },
+      } as never,
+      interrupts: [
+        {
+          id: "delivery-decision:run-1:d:plan:0",
+          runId: "run-1",
+          type: "delivery_decision",
+          title: "Approve the plan for COG-7",
+          status: "pending",
+          createdAt: Date.now(),
+          expiresAt: Date.now() + 60_000,
+          deliveryDecision: {
+            kind: "plan",
+            subject: { kind: "delivery-plan", id: "d" },
+            subjectRevision: "plan:1",
+          },
+        } as never,
+      ],
+    }
+    const dispatch = jest.fn().mockResolvedValue({ accepted: true })
+    render(
+      <RunDetailPane
+        row={row({
+          kind: "delegation",
+          allowedActions: ["approve", "deny", "stop", "open_details"],
+        })}
+        actions={makeActions({ dispatch })}
+      />
+    )
+    expect(screen.queryByRole("button", { name: "actions.approve" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "actions.deny" })).not.toBeInTheDocument()
+    const form = screen.getByRole("form", { name: "regionLabel" })
+    expect(within(form).getByText("Approve the plan for COG-7")).toBeVisible()
+    const user = userEvent.setup()
+    await user.type(within(form).getByLabelText("kinds.plan.textLabel"), "Split step 2")
+    await user.click(within(form).getByRole("button", { name: "kinds.plan.revise" }))
+    expect(dispatch).toHaveBeenCalledWith(expect.anything(), "deny", {
+      deliveryAnswer: { outcome: "revise", text: "Split step 2" },
+      reviewedRun: detailState.run,
+    })
+  })
+
   it("hands approve / deny to the delegate review when a fusion run is parked on one", async () => {
     detailState = {
       ...detailState,

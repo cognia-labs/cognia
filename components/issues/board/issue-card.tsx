@@ -38,6 +38,8 @@ import { SquadRunChip } from "./squad-run-chip"
 import { WakeupCueChip } from "./wakeup-cue-chip"
 import type { IssueWakeupCue } from "@/lib/issues/wakeups/model"
 import { PlanningBadges } from "../planning/planning-badges"
+import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
+import { issueSlotContext } from "../issue-slot-context"
 
 export interface IssueCardVisualProps {
   item: UnifiedIssueItem
@@ -159,6 +161,16 @@ export function IssueCardVisual({
       </h3>
 
       <PlanningBadges item={item} hint={hint} />
+
+      {/* Plugin markers (a delivery's stage, say). Not in the drag overlay's
+          clone: the real card is still on the board, so they show once. */}
+      {overlay ? null : (
+        <PluginExtensionSlot
+          point="issue.card.badges"
+          context={issueSlotContext(item)}
+          className="flex flex-wrap items-center gap-1 empty:hidden"
+        />
+      )}
 
       {!compact && labels && labels.length > 0 ? (
         <div className="flex flex-wrap gap-1" data-testid={`issue-card-labels-${item.unifiedId}`}>

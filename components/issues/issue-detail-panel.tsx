@@ -85,6 +85,8 @@ import { RunIssueDialog } from "./run-issue-dialog"
 import { IssuePlanningSection } from "./planning/issue-planning-section"
 import { IssueTriageRow } from "./triage/issue-triage-row"
 import { IssueDeliverablesSection } from "./deliverables/issue-deliverables-section"
+import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
+import { issueSlotContext } from "./issue-slot-context"
 import { IssueRunArtifactLink } from "./deliverables/issue-run-artifact-link"
 import { IssueRunStrip } from "./runs/issue-run-strip"
 import { IssueRunSteer } from "./runs/issue-run-steer"
@@ -338,6 +340,12 @@ export function IssueDetailPanel({
         ) : null}
 
         <IssueTriageRow item={item} onAction={onAction} />
+
+        <PluginExtensionSlot
+          point="issue.detail.panel"
+          context={issueSlotContext(item)}
+          className="flex flex-col gap-2 empty:hidden"
+        />
 
         <section className="flex flex-col gap-2">
           <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">

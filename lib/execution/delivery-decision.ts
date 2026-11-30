@@ -13,9 +13,12 @@
  *  - Its `expiresAt` is a due time. Past it the root gets one `run.degraded`
  *    (`decision_overdue`) and the question stays pending: it never expires and
  *    never answers itself (`isOverdueOnlyInterrupt`).
- *  - Answers are approve, revise (with text) or reject, claimed through the
- *    interrupt CAS. Approve settles the interrupt approved; revise and reject
- *    settle it denied, and `deliveryDecision.outcome` says which.
+ *  - Answers are approve, revise (with text) or reject. A person answers
+ *    through the run control gate (`RunControlCommand.deliveryAnswer`), which
+ *    authorizes, claims the interrupt through its CAS and journals the
+ *    control like any approval. Approve settles the interrupt approved;
+ *    revise and reject settle it denied, and `deliveryDecision.outcome` says
+ *    which.
  *  - Once answered, the host announces the outcome as a Bot event to the
  *    installation that asked (`notify`), so its stage handler resumes through
  *    `waitForEvent`. The delegation reconciler re-announces any outcome whose
@@ -27,14 +30,10 @@
 
 import { redactText } from "@cognia/redact"
 
-import {
-  claimExecutionRunInterrupt,
-  finishExecutionRunInterrupt,
-  getExecutionRun,
-  releaseExecutionRunInterruptClaim,
-} from "@/lib/db/execution-runs"
+import { finishExecutionRunInterrupt, getExecutionRun } from "@/lib/db/execution-runs"
 import { getDb } from "@/lib/db/schema"
 import { loadPort } from "@/lib/modules/ports"
+import { DELIVERY_DECISION_TEXT_MAX } from "./delivery-decision-answer"
 import {
   DELIVERY_DECISION_KINDS,
   isTerminalRunStatus,
@@ -47,8 +46,6 @@ import {
 
 /** Due time when the requester names none: two days, then it reads as overdue. */
 export const DELIVERY_DECISION_DUE_MS = 2 * 24 * 60 * 60_000
-/** Longest revise text kept; the rest is cut. */
-export const DELIVERY_DECISION_TEXT_MAX = 4_000
 const TITLE_MAX = 200
 const KEY_MAX = 200
 
@@ -214,82 +211,6 @@ export function answeredDeliveryDecision(
       ...(answer.actor ? { by: answer.actor } : {}),
     },
   }
-}
-
-export interface DecideDeliveryDecisionInput {
-  runId: string
-  interruptId: string
-  outcome: DeliveryDecisionOutcome
-  /** Required for `revise`; ignored as empty otherwise. */
-  text?: string
-  /** The subject revision the person was shown. */
-  subjectRevision: string
-  actor?: ExecutionRunInitiator
-  now?: number
-}
-
-export type DecideDeliveryDecisionResult =
-  | { decided: true; decision: DeliveryDecision }
-  | {
-      decided: false
-      reason: "not_found" | "not_pending" | "stale" | "text_required" | "busy"
-    }
-
-/**
- * Answer a delivery decision. The answer is checked against the revision the
- * person saw, claimed through the interrupt CAS, stored with the resolution
- * in one transaction, then announced to the installation that asked.
- */
-export async function decideDeliveryDecision(
-  input: DecideDeliveryDecisionInput
-): Promise<DecideDeliveryDecisionResult> {
-  const now = input.now ?? Date.now()
-  const row = await getDb().executionRunInterrupts.get(input.interruptId)
-  if (!row || row.runId !== input.runId || row.type !== "delivery_decision") {
-    return { decided: false, reason: "not_found" }
-  }
-  if (row.status !== "pending" || !row.deliveryDecision) {
-    return { decided: false, reason: "not_pending" }
-  }
-  if (row.deliveryDecision.subjectRevision !== input.subjectRevision) {
-    return { decided: false, reason: "stale" }
-  }
-  if (input.outcome === "revise" && !input.text?.trim()) {
-    return { decided: false, reason: "text_required" }
-  }
-
-  const action = input.outcome === "approve" ? "approve" : "deny"
-  const token = crypto.randomUUID()
-  const claimed = await claimExecutionRunInterrupt(input.runId, row.id, {
-    token,
-    action,
-    ...(input.actor?.remoteUserId ? { actorId: input.actor.remoteUserId } : {}),
-    at: now,
-  })
-  if ("reason" in claimed) {
-    if (claimed.reason === "interrupt_not_found") return { decided: false, reason: "not_found" }
-    const latest = await getDb().executionRunInterrupts.get(row.id)
-    return { decided: false, reason: latest?.status === "pending" ? "busy" : "not_pending" }
-  }
-
-  const decision = answeredDeliveryDecision(row.deliveryDecision, {
-    outcome: input.outcome,
-    ...(input.outcome === "revise" && input.text ? { text: input.text } : {}),
-    ...(input.actor ? { actor: input.actor } : {}),
-    now,
-  })
-  const finished = await finishExecutionRunInterrupt(input.runId, row.id, action, now, {
-    token,
-    ...(input.actor ? { actor: input.actor } : {}),
-    deliveryDecision: decision,
-  })
-  if (!finished) {
-    await releaseExecutionRunInterruptClaim(row.id, token)
-    return { decided: false, reason: "not_pending" }
-  }
-  // Best effort here; the delegation reconciler re-announces what did not land.
-  await announceDeliveryDecision(row.id, now).catch(() => false)
-  return { decided: true, decision }
 }
 
 /**

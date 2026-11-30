@@ -5,6 +5,14 @@ jest.mock("next-intl", () => ({
     vars ? `${key}:${Object.values(vars).join(",")}` : key,
 }))
 
+const mockSlot = jest.fn()
+jest.mock("@/components/plugins/plugin-extension-slot", () => ({
+  PluginExtensionSlot: (props: { point: string; context?: Record<string, unknown> }) => {
+    mockSlot(props)
+    return <div data-testid={`plugin-slot-${props.point}`} />
+  },
+}))
+
 import { fireEvent, render, screen } from "@testing-library/react"
 import { statusCategoryOf } from "@/types/issues"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
@@ -57,6 +65,21 @@ function renderRow(over: Partial<React.ComponentProps<typeof IssueRow>> = {}) {
 }
 
 describe("IssueRow", () => {
+  it("hands its plugin markers the issue's ids and labels", () => {
+    renderRow({ item: item({ kind: "github", sourceId: "acme/app#4", identifier: "acme/app#4" }) })
+    expect(screen.getByTestId("plugin-slot-issue.card.badges")).toBeInTheDocument()
+    expect(mockSlot).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        context: {
+          issueId: "acme/app#4",
+          source: "github",
+          identifier: "acme/app#4",
+          status: "todo",
+        },
+      })
+    )
+  })
+
   it("renders the identifier and title", () => {
     renderRow()
     expect(screen.getByTestId("issue-row-local:i1")).toHaveTextContent("MERC-1")

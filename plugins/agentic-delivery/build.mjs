@@ -9,14 +9,43 @@ const pluginRoot = dirname(fileURLToPath(import.meta.url))
 
 /**
  * The host evaluates an installed entry inside a CommonJS wrapper and hands
- * out its own `@cognia/plugin-sdk` (`lib/plugin/core/shared-modules.ts`), so
- * the bundle is CJS with the SDK external. `definePlugin` and
- * `definePluginManifest` are identity seams; this stand-in lets the build read
- * the module's manifest without loading the host.
+ * out its own copies of a closed set of modules
+ * (`lib/plugin/core/shared-modules.ts`): the SDK and its subpaths, React and
+ * the UI kit. The bundle is CJS with exactly those external. `definePlugin`
+ * and `definePluginManifest` are identity seams; this stand-in lets the build
+ * read the module's manifest without loading the host.
  */
 const SDK_STANDIN = {
   definePlugin: (definition) => definition,
   definePluginManifest: (manifest) => manifest,
+}
+
+/** The host-shared modules the bundle may leave external. */
+export const SHARED_EXTERNALS = [
+  "@cognia/plugin-sdk",
+  "@cognia/plugin-sdk/*",
+  "@cognia/plugin-ui",
+  "react",
+  "react/jsx-runtime",
+]
+
+/**
+ * The UI modules are only touched when a view renders, never while the
+ * manifest is read; any property of this stand-in is another stand-in.
+ */
+function uiStandin() {
+  const target = function standin() {}
+  return new Proxy(target, {
+    get: (_target, property) => (property === "__esModule" ? true : uiStandin()),
+    apply: () => uiStandin(),
+    construct: () => uiStandin(),
+  })
+}
+
+function isSharedExternal(id) {
+  return SHARED_EXTERNALS.some((name) =>
+    name.endsWith("/*") ? id.startsWith(name.slice(0, -1)) : id === name
+  )
 }
 
 /**
@@ -35,7 +64,8 @@ async function bundle(manifestBytes) {
     format: "cjs",
     platform: "neutral",
     target: "es2022",
-    external: ["@cognia/plugin-sdk"],
+    jsx: "automatic",
+    external: SHARED_EXTERNALS,
     write: false,
     plugins: manifestBytes
       ? [
@@ -61,14 +91,19 @@ async function bundle(manifestBytes) {
   return result.outputFiles[0].contents
 }
 
-/** Evaluate a bundle the way the host does; any dependency but the SDK fails. */
-export function evaluateBundle(code) {
+/**
+ * Evaluate a bundle the way the host does; any dependency outside the shared
+ * set fails. `required` collects what the bundle asked for.
+ */
+export function evaluateBundle(code, required = new Set()) {
   const pluginModule = { exports: {} }
   runInNewContext(Buffer.from(code).toString("utf8"), {
     module: pluginModule,
     exports: pluginModule.exports,
     require: (id) => {
+      required.add(id)
       if (id === "@cognia/plugin-sdk") return SDK_STANDIN
+      if (isSharedExternal(id)) return uiStandin()
       throw new Error(`Unexpected runtime dependency: ${id}`)
     },
   })

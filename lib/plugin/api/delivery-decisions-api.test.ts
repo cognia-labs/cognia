@@ -33,6 +33,11 @@ jest.mock("@/lib/execution/delivery-decision", () => ({
   listDeliveryDecisions: (runId: string) => mockList(runId),
 }))
 
+const mockShow = jest.fn((_request: unknown) => true)
+jest.mock("@/lib/execution/delivery-decision-request", () => ({
+  requestDeliveryDecisionAnswer: (request: unknown) => mockShow(request),
+}))
+
 import { createDeliveryDecisionsAPI, pluginDeliveryDecisionView } from "./delivery-decisions-api"
 
 const NOTIFY = {
@@ -127,11 +132,13 @@ describe("pluginDeliveryDecisionView", () => {
 })
 
 describe("createDeliveryDecisionsAPI", () => {
-  it("gates every method on agent:control", () => {
+  it("gates every method on agent:control, and opening a dialog on extension:ui too", () => {
     const api = createDeliveryDecisionsAPI("acme")
-    const map = guarded.mock.calls[0][0] as Record<string, string>
+    const map = guarded.mock.calls[0][0] as Record<string, string | string[]>
     expect(Object.keys(map).sort()).toEqual(Object.keys(api).sort())
-    expect(new Set(Object.values(map))).toEqual(new Set(["agent:control"]))
+    const { open, ...rest } = map
+    expect(new Set(Object.values(rest))).toEqual(new Set(["agent:control"]))
+    expect(open).toEqual(["agent:control", "extension:ui"])
   })
 
   it("asks on the plugin's own root and notifies its own installation", async () => {
@@ -206,5 +213,27 @@ describe("createDeliveryDecisionsAPI", () => {
     ])
     await expect(api.list("foreign")).rejects.toThrow(/execution roots/)
     await expect(api.get("foreign", "plan-1")).rejects.toThrow(/execution roots/)
+  })
+
+  it("opens the Host's answer dialog for a pending decision on its own root", async () => {
+    const api = createDeliveryDecisionsAPI("acme")
+    mockGet.mockResolvedValueOnce(row())
+    expect(await api.open("root-1", "plan-1")).toEqual({ opened: true })
+    expect(mockShow).toHaveBeenCalledWith({
+      runId: "root-1",
+      interruptId: "delivery-decision:root-1:plan-1",
+    })
+  })
+
+  it("says why it could not open one", async () => {
+    const api = createDeliveryDecisionsAPI("acme")
+    expect(await api.open("root-1", "never")).toEqual({ opened: false, reason: "not_found" })
+    mockGet.mockResolvedValueOnce(row({ status: "approved" }))
+    expect(await api.open("root-1", "plan-1")).toEqual({ opened: false, reason: "answered" })
+    mockGet.mockResolvedValueOnce(row())
+    mockShow.mockReturnValueOnce(false)
+    expect(await api.open("root-1", "plan-1")).toEqual({ opened: false, reason: "no_surface" })
+    await expect(api.open("foreign", "plan-1")).rejects.toThrow(/execution roots/)
+    expect(mockShow).toHaveBeenCalledTimes(1)
   })
 })

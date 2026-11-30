@@ -20,6 +20,7 @@ import { flattenTree, readRunSubtree } from "./run-tree"
 import { hasRunStop, stopRegisteredRun } from "./run-stops"
 import { safeToolActivityMetadata } from "./run-activity"
 import { getRunRetryHandler } from "./run-retry-registry"
+import { validateDeliveryAnswer } from "./delivery-decision-answer"
 import { validateSquadReviewDecision } from "./squad-review-decision"
 import type {
   ExecutionRun,
@@ -647,6 +648,11 @@ export async function executeRunControlCommandUnlocked(
       command.reviewDecision
     )
     if (!validation.ok) {
+      return reject(command, "invalid_command", run.currentRevision)
+    }
+    // A delivery decision's answer must fit it (ADR-0264 §4): a revise says
+    // what should change, and the outcome agrees with the action.
+    if (!validateDeliveryAnswer(interrupt, command.action, command.deliveryAnswer).ok) {
       return reject(command, "invalid_command", run.currentRevision)
     }
   }

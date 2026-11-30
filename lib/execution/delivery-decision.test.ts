@@ -28,7 +28,6 @@ import { reconcileDelegationRuns } from "./delegation-bridge"
 import { installExecutionRunControlHandlers } from "./control-handlers"
 import {
   announceDeliveryDecision,
-  decideDeliveryDecision,
   DELIVERY_DECISION_DUE_MS,
   deliveryDecisionInterruptId,
   getDeliveryDecision,
@@ -37,6 +36,7 @@ import {
   type RequestDeliveryDecisionInput,
 } from "./delivery-decision"
 import { executeRunControlCommand, recoverPendingRunInterrupts } from "./run-control"
+import type { DeliveryDecisionAnswer } from "@/types/execution/run"
 
 const NOTIFY = {
   installationId: "boti_1",
@@ -58,6 +58,28 @@ function request(over: Partial<RequestDeliveryDecisionInput> = {}) {
     now: 1_000,
     ...over,
   })
+}
+
+/** A person answers through the run control gate, as every surface does. */
+async function answer(
+  interruptId: string,
+  action: "approve" | "deny",
+  deliveryAnswer?: DeliveryDecisionAnswer
+) {
+  const installed = installExecutionRunControlHandlers()
+  try {
+    return await executeRunControlCommand({
+      runId: rootId,
+      action,
+      interruptId,
+      idempotencyKey: `${action}:${interruptId}:${deliveryAnswer?.outcome ?? "bare"}`,
+      expectedRevision: (await getExecutionRun(rootId))!.currentRevision,
+      actor: { remoteUserId: "dana" },
+      ...(deliveryAnswer ? { deliveryAnswer } : {}),
+    })
+  } finally {
+    installed.dispose()
+  }
 }
 
 describe("delivery decisions (ADR-0264 §4)", () => {
@@ -147,35 +169,36 @@ describe("delivery decisions (ADR-0264 §4)", () => {
   })
 
   describe("answering", () => {
-    it("refuses a decider who saw another revision, and a revise without text", async () => {
+    it("refuses an answer that does not fit, and a decider who saw another revision", async () => {
       const { interrupt } = (await request()) as { interrupt: { id: string } }
-      const base = { runId: rootId, interruptId: interrupt.id }
-      expect(
-        await decideDeliveryDecision({ ...base, outcome: "approve", subjectRevision: "r0" })
-      ).toEqual({ decided: false, reason: "stale" })
-      expect(
-        await decideDeliveryDecision({ ...base, outcome: "revise", subjectRevision: "r1" })
-      ).toEqual({ decided: false, reason: "text_required" })
+      expect(await answer(interrupt.id, "deny", { outcome: "revise" })).toMatchObject({
+        accepted: false,
+        reason: "invalid_command",
+      })
+      expect(await answer(interrupt.id, "approve", { outcome: "reject" })).toMatchObject({
+        accepted: false,
+        reason: "invalid_command",
+      })
       expect((await getDb().executionRunInterrupts.get(interrupt.id))?.status).toBe("pending")
+      // A new revision of the subject retires the question the person was shown.
+      await request({ requestKey: "plan-2", subjectRevision: "r2", now: 2_000 })
+      expect(await answer(interrupt.id, "approve")).toMatchObject({
+        accepted: false,
+        reason: "interrupt_resolved",
+      })
     })
 
     it("stores a revise with its redacted text, settles it denied and announces it", async () => {
       const { interrupt } = (await request()) as { interrupt: { id: string } }
-      const result = await decideDeliveryDecision({
-        runId: rootId,
-        interruptId: interrupt.id,
+      const result = await answer(interrupt.id, "deny", {
         outcome: "revise",
         text: "Split step 2; mail ops@example.com",
-        subjectRevision: "r1",
-        actor: { remoteUserId: "dana" },
-        now: 2_000,
       })
-      expect(result.decided).toBe(true)
+      expect(result).toMatchObject({ accepted: true })
       const row = await getDb().executionRunInterrupts.get(interrupt.id)
       expect(row?.status).toBe("denied")
       expect(row?.deliveryDecision?.outcome).toMatchObject({
         outcome: "revise",
-        at: 2_000,
         by: { remoteUserId: "dana" },
       })
       expect(row?.deliveryDecision?.outcome?.text).toContain("Split step 2")
@@ -193,15 +216,17 @@ describe("delivery decisions (ADR-0264 §4)", () => {
       // A second announcement is a no-op.
       expect(await announceDeliveryDecision(interrupt.id)).toBe(false)
       expect(mockHostEvent).toHaveBeenCalledTimes(1)
+      // The journal names the control, never the person's text.
+      const events = await listExecutionRunEvents(rootId)
+      expect(JSON.stringify(events)).not.toContain("Split step 2")
     })
 
     it("is decided once: a second answer finds it settled", async () => {
       const { interrupt } = (await request()) as { interrupt: { id: string } }
-      const answer = { runId: rootId, interruptId: interrupt.id, subjectRevision: "r1" }
-      expect((await decideDeliveryDecision({ ...answer, outcome: "approve" })).decided).toBe(true)
-      expect(await decideDeliveryDecision({ ...answer, outcome: "reject" })).toEqual({
-        decided: false,
-        reason: "not_pending",
+      expect(await answer(interrupt.id, "approve")).toMatchObject({ accepted: true })
+      expect(await answer(interrupt.id, "deny", { outcome: "reject" })).toMatchObject({
+        accepted: false,
+        reason: "interrupt_resolved",
       })
       expect((await getDb().executionRunInterrupts.get(interrupt.id))?.status).toBe("approved")
     })
@@ -209,13 +234,9 @@ describe("delivery decisions (ADR-0264 §4)", () => {
     it("re-announces an answer whose announcement did not land", async () => {
       const { interrupt } = (await request()) as { interrupt: { id: string } }
       mockHostEvent.mockRejectedValueOnce(new Error("bot plane down"))
-      const result = await decideDeliveryDecision({
-        runId: rootId,
-        interruptId: interrupt.id,
-        outcome: "approve",
-        subjectRevision: "r1",
+      expect(await answer(interrupt.id, "approve", { outcome: "approve" })).toMatchObject({
+        accepted: true,
       })
-      expect(result.decided).toBe(true)
       expect(
         (await getDb().executionRunInterrupts.get(interrupt.id))?.deliveryDecision?.outcome
           ?.notifiedAt
@@ -228,22 +249,9 @@ describe("delivery decisions (ADR-0264 §4)", () => {
       ).toBeDefined()
     })
 
-    it("answers from a generic surface approve or reject the pending revision", async () => {
+    it("reads a bare deny from a generic surface as reject", async () => {
       const { interrupt } = (await request()) as { interrupt: { id: string } }
-      const installed = installExecutionRunControlHandlers()
-      try {
-        const result = await executeRunControlCommand({
-          runId: rootId,
-          action: "deny",
-          interruptId: interrupt.id,
-          idempotencyKey: "deny-1",
-          expectedRevision: (await getExecutionRun(rootId))!.currentRevision,
-          actor: { remoteUserId: "dana" },
-        })
-        expect(result).toMatchObject({ accepted: true })
-      } finally {
-        installed.dispose()
-      }
+      expect(await answer(interrupt.id, "deny")).toMatchObject({ accepted: true })
       const row = await getDb().executionRunInterrupts.get(interrupt.id)
       expect(row?.status).toBe("denied")
       expect(row?.deliveryDecision?.outcome?.outcome).toBe("reject")
@@ -273,27 +281,14 @@ describe("delivery decisions (ADR-0264 §4)", () => {
       })
       expect("interrupt" in claimed).toBe(true)
       await getDb().executionRunInterrupts.update(interrupt.id, { decidingClaim: undefined })
-      const answered = await decideDeliveryDecision({
-        runId: rootId,
-        interruptId: interrupt.id,
-        outcome: "approve",
-        subjectRevision: "r1",
-        now: 13_000,
-      })
-      expect(answered.decided).toBe(true)
+      expect(await answer(interrupt.id, "approve")).toMatchObject({ accepted: true })
       expect((await getDb().executionRunInterrupts.get(interrupt.id))?.status).toBe("approved")
     })
 
     it("needs no Bot plane to be decided", async () => {
       mockBotPlane = false
       const { interrupt } = (await request()) as { interrupt: { id: string } }
-      const answered = await decideDeliveryDecision({
-        runId: rootId,
-        interruptId: interrupt.id,
-        outcome: "approve",
-        subjectRevision: "r1",
-      })
-      expect(answered.decided).toBe(true)
+      expect(await answer(interrupt.id, "approve")).toMatchObject({ accepted: true })
       expect(mockHostEvent).not.toHaveBeenCalled()
     })
   })
