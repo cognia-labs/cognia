@@ -48,6 +48,15 @@ export interface AgentTaskAttempt {
   result?: string
   errorCode?: string
   errorMessage?: string
+  /**
+   * How the attempt's agent turn ended (ADR-0264 §5): `completed`, or the
+   * ceiling, stop or failure reason `classifyTurnResult` names
+   * (`error_max_turns`, `max_tokens`, `api_error`, …). Only `completed` makes
+   * the attempt a success. Absent when the turn never produced a result
+   * (it failed to start, or was cancelled) and on attempts settled before it
+   * was recorded.
+   */
+  finishReason?: string
   createdAt: number
   startedAt?: number
   completedAt?: number

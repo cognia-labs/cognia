@@ -137,6 +137,7 @@ import {
   AGENT_CAPABILITY_GRANT_SCHEMA_VERSION,
   type AgentCapabilityGrantV1,
 } from "@cognia/agent-config-types/agent-capability-grant"
+import { classifyTurnResult, type TurnOutcome } from "@cognia/agent-config-types/turn-outcome"
 import { executeOnExternalAgent, getExternalAgentManager } from "@/lib/ai/agent/external/manager"
 import { isHeadlessHost } from "@/lib/platform/detect"
 import { ensureHostAgentPlacement } from "@/lib/sandbox/host-agent-placement"
@@ -1125,11 +1126,15 @@ async function runChatPrompt(
     }
     if (evtType === "result") {
       const result = message as { is_error?: boolean; result?: string; subtype?: string }
+      // How the turn ended, beyond "a result arrived": a ceiling or a cut
+      // reply is a `result` too. Carried on the output so a caller that
+      // publishes the work (an agent task, a delivery) can refuse it.
+      const turnOutcome = classifyTurnResult(message)
       if (result.is_error) {
         resolveOnce({
           success: false,
           error: result.result ?? `Agent turn failed (${result.subtype ?? "error"})`,
-          output: { sessionId, events: collected.length, last: message },
+          output: { sessionId, events: collected.length, last: message, turnOutcome },
         })
         return
       }
@@ -1148,6 +1153,7 @@ async function runChatPrompt(
             sessionId,
             events: collected.length,
             last: message,
+            turnOutcome,
             status: "needs_approval",
             needsApproval: [...permissions.denials],
             ...workspaceTrustOutput(workspaceTrust),
@@ -1161,6 +1167,7 @@ async function runChatPrompt(
           sessionId,
           events: collected.length,
           last: message,
+          turnOutcome,
           ...(result.result || assistantText ? { text: result.result || assistantText } : {}),
           ...workspaceTrustOutput(workspaceTrust),
         },
@@ -1289,6 +1296,37 @@ async function executeChatTask(
   return runChatPrompt(task, execution, payload as ChatLikeTaskPayload, { signal })
 }
 
+/** The classified end of the turn `runChatPrompt` ran, when it reached a `result`. */
+function turnOutcomeOf(result: ChatExecutionResult): TurnOutcome | undefined {
+  const outcome = result.output?.turnOutcome as TurnOutcome | undefined
+  return outcome && typeof outcome === "object" && typeof outcome.kind === "string"
+    ? outcome
+    : undefined
+}
+
+/** `completed`, or the reason the turn stopped short. */
+function finishReasonOf(outcome: TurnOutcome): string {
+  return outcome.kind === "completed" ? "completed" : outcome.reason
+}
+
+/**
+ * An agent task succeeds only when its turn finished its work (ADR-0264 §5).
+ * A turn that ended on its turn or budget ceiling, with a cut or refused
+ * reply, or stopped, arrives as a `result` that `runChatPrompt` reports as
+ * delivered; here it fails with `turn-incomplete`, which is not retried (the
+ * retry would meet the same ceiling). A turn that failed stays failed.
+ */
+export function settleAgentTurn(result: ChatExecutionResult): ChatExecutionResult {
+  const outcome = turnOutcomeOf(result)
+  if (!result.success || !outcome || outcome.kind === "completed") return result
+  return {
+    ...result,
+    success: false,
+    error: `Agent turn did not finish: ${finishReasonOf(outcome)}`,
+    ...(outcome.kind === "incomplete" ? { terminalReason: "turn-incomplete" as const } : {}),
+  }
+}
+
 async function executeAgentTask(
   task: ScheduledTask,
   execution: TaskExecution,
@@ -1313,16 +1351,24 @@ async function executeAgentTask(
     }
   }
   try {
-    const result = await runChatPrompt(task, execution, payload as AgentTaskPayload, {
-      characterId: payload.characterId,
-      signal,
-    })
+    const result = settleAgentTurn(
+      await runChatPrompt(task, execution, payload as AgentTaskPayload, {
+        characterId: payload.characterId,
+        signal,
+      })
+    )
     if (attemptId) {
+      const finishReason = turnOutcomeOf(result)
       await settleAgentTaskAttempt(attemptId, {
-        status: result.success ? "completed" : "failed",
+        status: result.success ? "completed" : signal.aborted ? "cancelled" : "failed",
         result: result.output ? JSON.stringify(result.output) : undefined,
-        errorCode: result.success ? undefined : "agent_execution_failed",
+        errorCode: result.success
+          ? undefined
+          : result.terminalReason === "turn-incomplete"
+            ? "agent_turn_incomplete"
+            : "agent_execution_failed",
         errorMessage: result.error,
+        ...(finishReason ? { finishReason: finishReasonOf(finishReason) } : {}),
       })
     }
     return result

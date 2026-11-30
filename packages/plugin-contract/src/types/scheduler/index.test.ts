@@ -5,6 +5,10 @@ describe("isRetryableTerminalReason", () => {
     expect(isRetryableTerminalReason("needs-approval")).toBe(false)
   })
 
+  it("refuses a retry for an agent turn that stopped at a ceiling", () => {
+    expect(isRetryableTerminalReason("turn-incomplete")).toBe(false)
+  })
+
   it("keeps the generic failure paths retryable", () => {
     const retryable: (TaskExecutionTerminalReason | undefined)[] = [
       undefined,

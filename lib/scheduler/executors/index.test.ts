@@ -442,9 +442,9 @@ function makeSignal() {
   return new AbortController().signal
 }
 
-function emitTerminalResult(sessionId = "session-created") {
+function emitTerminalResult(sessionId = "session-created", frame: Record<string, unknown> = {}) {
   onClaudeMessageMock.mockImplementationOnce(async (cb) => {
-    setTimeout(() => (cb as (e: unknown) => void)({ sessionId, type: "result" }), 0)
+    setTimeout(() => (cb as (e: unknown) => void)({ sessionId, type: "result", ...frame }), 0)
     return () => undefined
   })
 }
@@ -699,6 +699,18 @@ describe("executeChatTask", () => {
     expect(r.output).toMatchObject({
       hostSupport: { reason: "missing-capability", missing: ["sidecar"], platform: "web" },
     })
+  })
+  it("reports how the turn ended without changing a chat task's own verdict", async () => {
+    // Only an agent task refuses a turn that stopped at a ceiling; a scheduled
+    // chat keeps its reply and the outcome travels with it.
+    emitTerminalResult("session-created", { subtype: "error_max_turns" })
+    const r = await executeChatTask(
+      makeTask({ payload: { prompt: "hi" } }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(r.success).toBe(true)
+    expect(r.output?.turnOutcome).toEqual({ kind: "incomplete", reason: "error_max_turns" })
   })
   it("rejects whitespace-only prompt", async () => {
     const r = await executeChatTask(
@@ -1977,6 +1989,67 @@ describe("executeAgentTask", () => {
     expect(settleAgentTaskAttemptMock).toHaveBeenCalledWith(
       "attempt-1",
       expect.objectContaining({ status: "completed" })
+    )
+  })
+  it("records how the turn ended on the attempt (ADR-0264 §5)", async () => {
+    emitTerminalResult("session-created", { subtype: "success" })
+    const result = await executeAgentTask(
+      makeTask({ payload: { prompt: "do work", characterId: "c", agentTaskId: "board-1" } }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(result.success).toBe(true)
+    expect(result.output?.turnOutcome).toEqual({ kind: "completed" })
+    expect(settleAgentTaskAttemptMock).toHaveBeenCalledWith(
+      "attempt-1",
+      expect.objectContaining({ status: "completed", finishReason: "completed" })
+    )
+  })
+  it.each([
+    ["a turn ceiling", { subtype: "error_max_turns" }, "error_max_turns"],
+    ["a budget ceiling", { subtype: "error_max_budget_usd" }, "error_max_budget_usd"],
+    [
+      "a reply cut at the token limit",
+      { subtype: "success", stop_reason: "max_tokens" },
+      "max_tokens",
+    ],
+  ])("does not count %s as success, and does not retry it", async (_label, frame, reason) => {
+    emitTerminalResult("session-created", frame)
+    const result = await executeAgentTask(
+      makeTask({ payload: { prompt: "do work", characterId: "c", agentTaskId: "board-1" } }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(result).toMatchObject({
+      success: false,
+      terminalReason: "turn-incomplete",
+      error: `Agent turn did not finish: ${reason}`,
+    })
+    expect(settleAgentTaskAttemptMock).toHaveBeenCalledWith(
+      "attempt-1",
+      expect.objectContaining({
+        status: "failed",
+        errorCode: "agent_turn_incomplete",
+        finishReason: reason,
+      })
+    )
+  })
+  it("records the failure reason of a turn that failed", async () => {
+    emitTerminalResult("session-created", { is_error: true, subtype: "error_during_execution" })
+    const result = await executeAgentTask(
+      makeTask({ payload: { prompt: "do work", characterId: "c", agentTaskId: "board-1" } }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(result.success).toBe(false)
+    expect(result.terminalReason).toBeUndefined()
+    expect(settleAgentTaskAttemptMock).toHaveBeenCalledWith(
+      "attempt-1",
+      expect.objectContaining({
+        status: "failed",
+        errorCode: "agent_execution_failed",
+        finishReason: "error_during_execution",
+      })
     )
   })
   it("fails without minting a session when the agent no longer exists", async () => {

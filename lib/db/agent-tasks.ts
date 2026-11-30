@@ -279,6 +279,8 @@ export async function settleAgentTaskAttempt(
     result?: string
     errorCode?: string
     errorMessage?: string
+    /** How the turn ended; see `AgentTaskAttempt.finishReason`. */
+    finishReason?: string
     requiresReview?: boolean
     now?: number
   }
@@ -302,6 +304,7 @@ export async function settleAgentTaskAttempt(
       ...(input.result !== undefined ? { result: input.result } : {}),
       ...(input.errorCode !== undefined ? { errorCode: input.errorCode } : {}),
       ...(input.errorMessage !== undefined ? { errorMessage: input.errorMessage } : {}),
+      ...(input.finishReason !== undefined ? { finishReason: input.finishReason } : {}),
       completedAt: now,
       updatedAt: now,
     }

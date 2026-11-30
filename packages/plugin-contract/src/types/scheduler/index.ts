@@ -185,6 +185,11 @@ export type TaskExecutionTerminalReason =
   // An issue wakeup fired but the run engines refused the issue (blocked,
   // no engine for the assignee, …). The refusal is in the execution output.
   | "wakeup-refused"
+  // An agent task's turn ended without finishing its work: a turn or budget
+  // ceiling, a reply cut at the token limit or refused, or a stop
+  // (`classifyTurnResult`). `output.turnOutcome` names which. Never retried: a
+  // retry replays the same turn into the same ceiling.
+  | "turn-incomplete"
 
 /**
  * Terminal reasons an executor returns for a run whose retry would only
@@ -198,6 +203,7 @@ const NON_RETRYABLE_TERMINAL_REASONS: ReadonlySet<string> = new Set<TaskExecutio
   "wakeup-paused-rate",
   "wakeup-paused-issue-closed",
   "wakeup-refused",
+  "turn-incomplete",
 ])
 
 /**

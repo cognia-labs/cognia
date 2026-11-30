@@ -123,6 +123,21 @@ describe("single-Agent task persistence", () => {
     expect((await getAgentTask("task"))?.status).toBe("review")
   })
 
+  it("keeps how the attempt's turn ended (ADR-0264 §5)", async () => {
+    await createAgentTask({ id: "task", agentId: "agent-a", title: "Task", description: "" })
+    const attempt = await beginAgentTaskAttempt("task", { id: "attempt-1", now: 10 })
+    await settleAgentTaskAttempt(attempt.id, {
+      status: "failed",
+      errorCode: "agent_turn_incomplete",
+      finishReason: "error_max_turns",
+      now: 11,
+    })
+    expect((await listAgentTaskAttempts("task"))[0]).toMatchObject({
+      status: "failed",
+      finishReason: "error_max_turns",
+    })
+  })
+
   it("links Scheduler execution ids and reconciles orphaned running attempts", async () => {
     await createAgentTask({ id: "task", agentId: "agent-a", title: "Task", description: "" })
     const attempt = await beginAgentTaskAttempt("task", { id: "attempt-1", now: 10 })
