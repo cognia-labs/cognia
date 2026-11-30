@@ -34,8 +34,48 @@ jest.mock("@/lib/issues/service", () => {
     createIssueRecord: (req: unknown) => mockCreate(req),
     queryIssues: (q: unknown) => mockQuery(q),
     applyIssueAction: (...a: Parameters<typeof mockApply>) => mockApply(...a),
+    holdIssueCompletionRecord: (...a: unknown[]) => mockHoldRecord(...a),
+    releaseIssueCompletionHoldRecord: (...a: unknown[]) => mockReleaseRecord(...a),
   }
 })
+const mockHoldRecord = jest.fn(async (..._a: unknown[]) => "held")
+const mockReleaseRecord = jest.fn(async (..._a: unknown[]) => true)
+const mockRequireRoot = jest.fn(
+  async (_plugin: string, rootId: string): Promise<{ id: string; status: string }> => {
+    if (rootId === "root-1" || rootId === "root-done") {
+      return { id: rootId, status: rootId === "root-done" ? "completed" : "running" }
+    }
+    throw new Error(`'${rootId}' is not one of this plugin's execution roots`)
+  }
+)
+jest.mock("./execution-roots-api", () => ({
+  requireOwnedExecutionRoot: (plugin: string, rootId: string) => mockRequireRoot(plugin, rootId),
+}))
+class MockIssueRunRefusedError extends Error {
+  constructor(
+    readonly reason: string,
+    readonly detail?: string
+  ) {
+    super(reason)
+  }
+}
+const mockStartOnce = jest.fn(async (..._a: unknown[]): Promise<unknown> => undefined)
+const mockCancelRun = jest.fn(async (_id: string): Promise<unknown> => undefined)
+jest.mock("@/lib/issues/run/registry", () => ({
+  IssueRunRefusedError: MockIssueRunRefusedError,
+  startIssueRunOnce: (...a: unknown[]) => mockStartOnce(...a),
+  cancelIssueRun: (id: string) => mockCancelRun(id),
+}))
+const mockGetRun = jest.fn(async (_id: string): Promise<unknown> => undefined)
+const mockListRuns = jest.fn(async (_q: unknown): Promise<unknown[]> => [])
+jest.mock("@/lib/db/issue-runs", () => ({
+  getIssueRun: (id: string) => mockGetRun(id),
+  listIssueRuns: (q: unknown) => mockListRuns(q),
+}))
+const mockGetBundle = jest.fn(async (_id: string): Promise<unknown> => null)
+jest.mock("@/lib/task-workspace/client", () => ({
+  getWorkspaceBundle: (id: string) => mockGetBundle(id),
+}))
 const mockListEvents = jest.fn(async (_q: unknown) => [{ id: "e1" }])
 jest.mock("@/lib/db/issue-events", () => ({ listIssueEvents: (q: unknown) => mockListEvents(q) }))
 jest.mock("@/lib/issues/sync/apply", () => ({
@@ -62,7 +102,8 @@ jest.mock("@/lib/plugin/security/permission-guard", () => ({
 
 import { emitIssueEvent } from "@/lib/issues/event-bus"
 import type { IssueEvent } from "@/types/issues"
-import { createIssuesAPI, pluginIssueActor } from "./issues-api"
+import type { IssueRunRefusalReason } from "@/lib/issues/run/types"
+import { createIssuesAPI, pluginIssueActor, type PluginIssueRunRefusalReason } from "./issues-api"
 import { assertSyncConnection } from "./sync-api"
 
 const issue = { id: "i1", identifier: "MERC-1", projectId: "w1", externalKeys: ["k"] }
@@ -521,4 +562,196 @@ it("fences cursor and departure callbacks with operation identity and hides Host
   await wrapped.pullPage!({} as never, { mode: "full", executionRunId: "forged" } as never)
   expect(seen).toEqual([HOST_BACKGROUND, HOST_BACKGROUND])
   expect(pluginExecutionContext("cursor-owner")).toBeUndefined()
+})
+
+describe("runs and completion holds (ADR-0264 §7)", () => {
+  const run = (over: Record<string, unknown> = {}) => ({
+    id: "run-1",
+    issueId: "i1",
+    projectId: "w1",
+    adapterId: "agent-task",
+    kind: "agent-task",
+    targetId: "t",
+    status: "running",
+    by: pluginIssueActor("acme"),
+    startedAt: 1,
+    updatedAt: 2,
+    artifacts: [{ label: "Report", href: "https://example.com/r" }],
+    parentRunId: "root-1",
+    requestKey: "plugin:acme:deliver-1",
+    ...over,
+  })
+
+  it("mirrors the tracker's refusal reasons exactly", () => {
+    // Fails to compile when a reason is added on one side only.
+    const same: [IssueRunRefusalReason] extends [PluginIssueRunRefusalReason]
+      ? [PluginIssueRunRefusalReason] extends [IssueRunRefusalReason]
+        ? true
+        : false
+      : false = true
+    expect(same).toBe(true)
+  })
+
+  it("gates starts and cancels on agent:dispatch and holds on agent:control", () => {
+    createIssuesAPI("acme")
+    const map = guarded.mock.calls[0][0] as Record<string, unknown>
+    expect(map.startRun).toEqual(["issue:write", "agent:dispatch"])
+    expect(map.cancelRun).toEqual(["issue:write", "agent:dispatch"])
+    expect(map.getRun).toBe("issue:read")
+    expect(map.listRuns).toBe("issue:read")
+    expect(map.holdCompletion).toEqual(["issue:write", "agent:control"])
+    expect(map.releaseCompletion).toEqual(["issue:write", "agent:control"])
+  })
+
+  it("starts as the plugin under its own key, joined to its root and that root's workspace", async () => {
+    mockGetBundle.mockResolvedValueOnce({ bundleId: "b1", ownerRef: "root-1" })
+    mockStartOnce.mockResolvedValueOnce({ run: run(), created: true })
+    const result = await createIssuesAPI("acme").startRun("MERC-1", {
+      engine: "agent-task",
+      requestKey: " deliver-1 ",
+      parentRunId: "root-1",
+      workspace: { bundleId: "b1" },
+      brief: "Follow the plan.",
+    })
+    expect(mockStartOnce).toHaveBeenCalledWith({
+      issueId: "i1",
+      adapterId: "agent-task",
+      by: pluginIssueActor("acme"),
+      origin: "plugin",
+      requestKey: "plugin:acme:deliver-1",
+      parentRunId: "root-1",
+      workspace: { bundleId: "b1" },
+      brief: "Follow the plan.",
+    })
+    expect(result).toEqual({
+      started: true,
+      created: true,
+      run: {
+        id: "run-1",
+        issueId: "i1",
+        engine: "agent-task",
+        status: "running",
+        startedAt: 1,
+        updatedAt: 2,
+        artifacts: [{ label: "Report", href: "https://example.com/r" }],
+        parentRunId: "root-1",
+        requestKey: "deliver-1",
+      },
+    })
+  })
+
+  it("answers a refusal as a result, and rethrows anything else", async () => {
+    const api = createIssuesAPI("acme")
+    const input = { engine: "agent-team" as const, requestKey: "k" }
+    mockStartOnce.mockRejectedValueOnce(new MockIssueRunRefusedError("issue-in-triage"))
+    await expect(api.startRun("MERC-1", input)).resolves.toEqual({
+      started: false,
+      reason: "issue-in-triage",
+    })
+    mockStartOnce.mockRejectedValueOnce(new MockIssueRunRefusedError("blocked", "MERC-2"))
+    await expect(api.startRun("MERC-1", input)).resolves.toEqual({
+      started: false,
+      reason: "blocked",
+      detail: "MERC-2",
+    })
+    mockStartOnce.mockRejectedValueOnce(new Error("engine down"))
+    await expect(api.startRun("MERC-1", input)).rejects.toThrow("engine down")
+  })
+
+  it("refuses another engine, a blank key, and a parent or workspace that is not the plugin's", async () => {
+    const api = createIssuesAPI("acme")
+    await expect(
+      api.startRun("MERC-1", { engine: "github-loop" as never, requestKey: "k" })
+    ).rejects.toThrow(/agent-task/)
+    await expect(api.startRun("MERC-1", { engine: "agent-task", requestKey: " " })).rejects.toThrow(
+      /requestKey/
+    )
+    await expect(
+      api.startRun("MERC-1", { engine: "agent-task", requestKey: "k", parentRunId: "foreign" })
+    ).rejects.toThrow(/execution roots/)
+    await expect(
+      api.startRun("MERC-1", { engine: "agent-task", requestKey: "k", parentRunId: "root-done" })
+    ).rejects.toThrow(/ended/)
+    mockGetBundle.mockResolvedValueOnce({ bundleId: "b2", ownerRef: "root-other" })
+    await expect(
+      api.startRun("MERC-1", {
+        engine: "agent-task",
+        requestKey: "k",
+        parentRunId: "root-1",
+        workspace: { bundleId: "b2" },
+      })
+    ).rejects.toThrow(/not the workspace/)
+    // A workspace always belongs to the root the run joins.
+    mockGetBundle.mockResolvedValueOnce({ bundleId: "b1", ownerRef: "root-1" })
+    await expect(
+      api.startRun("MERC-1", {
+        engine: "agent-task",
+        requestKey: "k",
+        workspace: { bundleId: "b1" },
+      })
+    ).rejects.toThrow(/not the workspace/)
+    expect(mockStartOnce).not.toHaveBeenCalled()
+  })
+
+  it("joins the run the plugin was invoked under without it being a root", async () => {
+    const { withPluginExecutionContext } = await import("../core/invocation-identity")
+    mockStartOnce.mockResolvedValueOnce({ run: run({ parentRunId: "bot-run" }), created: true })
+    await withPluginExecutionContext("acme", { executionRunId: "bot-run" }, () =>
+      createIssuesAPI("acme").startRun("MERC-1", {
+        engine: "agent-task",
+        requestKey: "k",
+        parentRunId: "bot-run",
+      })
+    )
+    expect(mockStartOnce.mock.calls[0][0]).toMatchObject({ parentRunId: "bot-run" })
+    expect(mockRequireRoot).not.toHaveBeenCalled()
+  })
+
+  it("reads any run, but shows only its own request keys", async () => {
+    const api = createIssuesAPI("acme")
+    mockGetRun.mockResolvedValueOnce(run({ requestKey: "plugin:other:k" }))
+    const read = await api.getRun("run-1")
+    expect(read).toMatchObject({ id: "run-1" })
+    expect(read).not.toHaveProperty("requestKey")
+    expect(await api.getRun("missing")).toBeNull()
+    mockListRuns.mockResolvedValueOnce([run(), run({ id: "run-0", requestKey: undefined })])
+    const listed = await api.listRuns("MERC-1", { activeOnly: true })
+    expect(mockListRuns).toHaveBeenCalledWith({ issueId: "i1", activeOnly: true })
+    expect(listed.map((row) => [row.id, row.requestKey])).toEqual([
+      ["run-1", "deliver-1"],
+      ["run-0", undefined],
+    ])
+  })
+
+  it("cancels only the runs it started", async () => {
+    const api = createIssuesAPI("acme")
+    mockGetRun.mockResolvedValueOnce(run())
+    mockCancelRun.mockResolvedValueOnce(run({ status: "cancelled", endedAt: 3 }))
+    expect(await api.cancelRun("run-1")).toMatchObject({ status: "cancelled", endedAt: 3 })
+    mockGetRun.mockResolvedValueOnce(run())
+    mockCancelRun.mockResolvedValueOnce(undefined)
+    expect(await api.cancelRun("run-1")).toBeNull()
+    mockGetRun.mockResolvedValueOnce(run({ requestKey: undefined, by: { kind: "human" } }))
+    await expect(api.cancelRun("run-1")).rejects.toThrow(/not started by this plugin/)
+    mockGetRun.mockResolvedValueOnce(undefined)
+    await expect(api.cancelRun("gone")).rejects.toThrow(/No issue run/)
+    expect(mockCancelRun).toHaveBeenCalledTimes(2)
+  })
+
+  it("holds and releases completion only for its own going roots", async () => {
+    const api = createIssuesAPI("acme")
+    expect(await api.holdCompletion("MERC-1", { rootId: "root-1", profile: " merged " })).toBe(
+      "held"
+    )
+    expect(mockHoldRecord).toHaveBeenCalledWith("i1", { rootRunId: "root-1", profile: "merged" })
+    await expect(
+      api.holdCompletion("MERC-1", { rootId: "root-done", profile: "merged" })
+    ).rejects.toThrow(/ended/)
+    await expect(
+      api.holdCompletion("MERC-1", { rootId: "foreign", profile: "merged" })
+    ).rejects.toThrow(/execution roots/)
+    expect(await api.releaseCompletion("MERC-1", "root-done")).toBe(true)
+    expect(mockReleaseRecord).toHaveBeenCalledWith("i1", "root-done")
+    await expect(api.releaseCompletion("MERC-1", "foreign")).rejects.toThrow(/execution roots/)
+  })
 })

@@ -87,7 +87,6 @@ export default defineHostModule({
     "lib/squads/pr-feedback/observer.ts",
     "lib/squads/pr-feedback/publish.ts",
     "lib/squads/pr-feedback/reactions.ts",
-    "lib/squads/pr-feedback/resolvers.ts",
     "lib/squads/project-plugin-template.ts",
     "lib/squads/publish-template-to-platform.ts",
     "lib/squads/room-handoff/im-room.ts",

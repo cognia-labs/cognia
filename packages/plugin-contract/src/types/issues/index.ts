@@ -886,4 +886,10 @@ export interface IssueRun {
    * child run of the latest `agent-task` attempt. Unindexed.
    */
   executionRunId?: string
+  /**
+   * The caller's idempotency key, when the start gave one: another start with
+   * the same key on the same issue answers this run instead of starting a
+   * second. A plugin's keys are namespaced `plugin:<pluginId>:<key>`. Unindexed.
+   */
+  requestKey?: string
 }

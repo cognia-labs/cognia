@@ -47,9 +47,11 @@ import {
   createIssue,
   getIssue,
   getIssueByIdentifier,
+  holdIssueCompletion,
   linkIssueToGithub,
   listIssues,
   moveIssue,
+  releaseIssueCompletionHold,
   reorderIssues,
   type CreateIssueInput,
 } from "@/lib/db/issues"
@@ -445,6 +447,44 @@ export async function acceptIssueDeliverableRecord(
   }
   if (!isIssueActor(by)) throw new Error("Accepting a delivery needs a valid actor")
   return acceptIssueDeliverable(runId, deliveryId, expectedDigest, Date.now(), by)
+}
+
+// ── Completion holds (ADR-0264 §2) ─────────────────────────────────────────
+
+/**
+ * Place an acceptance requirement on an issue for an execution root: until a
+ * deliverable of a run started under it is accepted, nobody but a person may
+ * move the issue to `done`. Idempotent for the same root; an issue another
+ * root holds answers `hold-exists`, since one issue carries one delivery.
+ */
+export async function holdIssueCompletionRecord(
+  issueId: string,
+  input: { rootRunId: string; profile: string }
+): Promise<"held" | "hold-exists"> {
+  if (!nonEmptyString(issueId) || !nonEmptyString(input?.rootRunId)) {
+    throw new Error("A completion hold needs its issue and its execution root")
+  }
+  if (!nonEmptyString(input.profile)) throw new Error("A completion hold needs a profile")
+  const outcome = await holdIssueCompletion(issueId, {
+    rootRunId: input.rootRunId.trim(),
+    profile: input.profile.trim(),
+  })
+  if (outcome === "issue-not-found") throw new Error(`Issue not found: ${issueId}`)
+  return outcome ?? "held"
+}
+
+/**
+ * End a hold early because the root that placed it stopped or was cancelled.
+ * Only that root's hold is removed; returns whether one was.
+ */
+export async function releaseIssueCompletionHoldRecord(
+  issueId: string,
+  rootRunId: string
+): Promise<boolean> {
+  if (!nonEmptyString(issueId) || !nonEmptyString(rootRunId)) {
+    throw new Error("Releasing a completion hold needs its issue and its execution root")
+  }
+  return releaseIssueCompletionHold(issueId, rootRunId.trim())
 }
 
 // ── Projects (issue containers) ────────────────────────────────────────────

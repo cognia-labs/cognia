@@ -5,6 +5,7 @@ import type { OctokitLike } from "@/lib/github/pr-observe/types"
 
 import type { ScmHost } from "./host"
 import {
+  approveChangesetFromAcceptance,
   branchOfRef,
   changesetBranch,
   mergeChangesetPullRequest,
@@ -80,6 +81,15 @@ function fakeHost(initial: AgentChangeset, gaps: EligibilityGap[] = []) {
           publishedAt: 10,
           merge: null,
         },
+      }
+      return state.current
+    }),
+    approveChangeset: jest.fn(async (_id: string, headSha: string, approver: string) => {
+      if (headSha !== state.current.headSha) throw { code: "stale_head", message: "stale" }
+      state.current = {
+        ...state.current,
+        version: state.current.version + 1,
+        approval: { headSha, approver, approvedAt: 30 },
       }
       return state.current
     }),
@@ -574,5 +584,93 @@ describe("mergeChangesetPullRequest (ADR-0264 §6)", () => {
         deps(host, client, { listDecisions: jest.fn(async () => [acceptance()]) })
       )
     ).rejects.toThrow(/merged pull request #7 at head-1 as merge-1/)
+  })
+})
+
+describe("approveChangesetFromAcceptance (ADR-0264 §6)", () => {
+  function acceptance(
+    over: Partial<NonNullable<ExecutionRunInterrupt["deliveryDecision"]>> = {},
+    row: Partial<ExecutionRunInterrupt> = {}
+  ) {
+    return {
+      id: "decision-1",
+      runId: "root-1",
+      type: "delivery_decision",
+      status: "approved",
+      createdAt: 1,
+      deliveryDecision: {
+        kind: "acceptance",
+        subject: { kind: "changeset", id: "cs1" },
+        subjectRevision: "head-1",
+        outcome: { outcome: "approve", at: 2, by: { remoteUserId: "dana" } },
+        ...over,
+      },
+      ...row,
+    } as unknown as ExecutionRunInterrupt
+  }
+
+  it("approves the head a person accepted, as that person, once", async () => {
+    const { host, state } = fakeHost(changeset({ state: "ready" }))
+    const d = deps(host, null, { listDecisions: jest.fn(async () => [acceptance()]) })
+    const result = await approveChangesetFromAcceptance(
+      { changesetId: "cs1", rootRunId: "root-1" },
+      d
+    )
+    expect(result).toMatchObject({ outcome: "approved" })
+    expect(host.approveChangeset).toHaveBeenCalledWith("cs1", "head-1", "dana")
+    expect(state.current.approval).toEqual({ headSha: "head-1", approver: "dana", approvedAt: 30 })
+    expect(d.listDecisions).toHaveBeenCalledWith("root-1")
+    // The same acceptance again writes nothing more.
+    await approveChangesetFromAcceptance({ changesetId: "cs1", rootRunId: "root-1" }, d)
+    expect(host.approveChangeset).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ["no decision", []],
+    ["an acceptance of another head", [acceptance({ subjectRevision: "head-0" })]],
+    ["a revise", [acceptance({ outcome: { outcome: "revise", at: 2, text: "redo" } })]],
+    ["a pending acceptance", [acceptance({ outcome: undefined }, { status: "pending" })]],
+    ["a plan decision", [acceptance({ kind: "plan" })]],
+  ] as const)("refuses %s", async (_label, decisions) => {
+    const { host } = fakeHost(changeset({ state: "ready" }))
+    const result = await approveChangesetFromAcceptance(
+      { changesetId: "cs1", rootRunId: "root-1" },
+      deps(host, null, { listDecisions: jest.fn(async () => [...decisions]) })
+    )
+    expect(result).toEqual({ outcome: "refused", reason: "not_accepted", state: "ready" })
+    expect(host.approveChangeset).not.toHaveBeenCalled()
+  })
+
+  it("uses the named decision only", async () => {
+    const { host } = fakeHost(changeset({ state: "ready" }))
+    const result = await approveChangesetFromAcceptance(
+      { changesetId: "cs1", rootRunId: "root-1", decisionInterruptId: "decision-9" },
+      deps(host, null, { listDecisions: jest.fn(async () => [acceptance()]) })
+    )
+    expect(result).toMatchObject({ outcome: "refused", reason: "not_accepted" })
+  })
+
+  it("refuses a missing or finished changeset, and one re-captured meanwhile", async () => {
+    const { host } = fakeHost(changeset({ state: "abandoned" }))
+    expect(
+      await approveChangesetFromAcceptance(
+        { changesetId: "gone", rootRunId: "root-1" },
+        deps(host, null)
+      )
+    ).toEqual({ outcome: "refused", reason: "not_found" })
+    expect(
+      await approveChangesetFromAcceptance(
+        { changesetId: "cs1", rootRunId: "root-1" },
+        deps(host, null)
+      )
+    ).toEqual({ outcome: "refused", reason: "terminal", state: "abandoned" })
+    const moved = fakeHost(changeset({ state: "ready" }))
+    moved.host.approveChangeset.mockRejectedValueOnce({ code: "stale_head", message: "stale" })
+    expect(
+      await approveChangesetFromAcceptance(
+        { changesetId: "cs1", rootRunId: "root-1" },
+        deps(moved.host, null, { listDecisions: jest.fn(async () => [acceptance()]) })
+      )
+    ).toEqual({ outcome: "refused", reason: "stale_head", state: "ready" })
   })
 })

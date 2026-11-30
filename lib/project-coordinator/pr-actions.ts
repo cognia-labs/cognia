@@ -4,7 +4,7 @@ import { createGithubStackAdapter } from "@/lib/stack/forge/github"
 import { publishTeammatePr, type PublishedPr } from "@/lib/squads/pr-feedback/publish"
 import { gitPush } from "@/lib/git/commands"
 import { getProjectPrWatch, type ProjectPrWatch } from "./pr-watch"
-import { createResolveTeamRepo } from "@/lib/squads/pr-feedback/resolvers"
+import { createResolveTeamRepo } from "@/lib/github/repository-access"
 import { recordHumanGithubWrite } from "@/lib/policy/action-review/human-github-write"
 import { repositoryOnHost, repositoryTarget } from "@/lib/policy/action-review/outbound-targets"
 

@@ -14,7 +14,7 @@ import {
   createResolveOctokit,
   createResolveTeamRepo,
   type ResolvedTeamRepo,
-} from "@/lib/squads/pr-feedback/resolvers"
+} from "@/lib/github/repository-access"
 import {
   getSessionPrObservation,
   recordSessionPrObservation,

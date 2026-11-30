@@ -394,6 +394,71 @@ export async function mergeChangesetPullRequest(
   return mergedResult(updated, merge)
 }
 
+// ── Approval ─────────────────────────────────────────────────────────────────
+
+export interface ApproveChangesetInput {
+  changesetId: string
+  /** The delivery root the acceptance decision was asked on. */
+  rootRunId: string
+  /** A specific acceptance decision; default: the newest that matches. */
+  decisionInterruptId?: string
+}
+
+export type ApproveChangesetResult =
+  | { outcome: "approved"; changeset: AgentChangeset }
+  | {
+      outcome: "refused"
+      reason: "not_found" | "terminal" | "not_accepted" | "stale_head"
+      state?: ChangesetState
+    }
+
+/**
+ * Record the human approval a review asked for (ADR-0264 §6), on the strength
+ * of a person's approved acceptance decision of this changeset at its head,
+ * and as that person. Nothing else approves for a person: no decision, a
+ * decision for another head, or one a person revised or rejected is refused.
+ */
+export async function approveChangesetFromAcceptance(
+  input: ApproveChangesetInput,
+  overrides: Partial<ChangesetPullRequestDeps> = {}
+): Promise<ApproveChangesetResult> {
+  const deps = withDefaults(overrides)
+  const changeset = await deps.host.getChangeset(input.changesetId)
+  if (!changeset) return { outcome: "refused", reason: "not_found" }
+  if (TERMINAL_CHANGESET_STATES.has(changeset.state)) {
+    return { outcome: "refused", reason: "terminal", state: changeset.state }
+  }
+  const acceptance = acceptanceOf(
+    await deps.listDecisions(input.rootRunId),
+    changeset,
+    input.decisionInterruptId
+  )
+  if (!acceptance) return { outcome: "refused", reason: "not_accepted", state: changeset.state }
+  const approver = deciderOf(acceptance)
+  if (
+    changeset.approval?.headSha === changeset.headSha &&
+    changeset.approval.approver === approver
+  ) {
+    return { outcome: "approved", changeset }
+  }
+  try {
+    return {
+      outcome: "approved",
+      changeset: await deps.host.approveChangeset(
+        changeset.changesetId,
+        changeset.headSha,
+        approver
+      ),
+    }
+  } catch (error) {
+    // Re-captured between the read and the write: the acceptance was for the old head.
+    if (scmErrorCode(error) === "stale_head") {
+      return { outcome: "refused", reason: "stale_head", state: changeset.state }
+    }
+    throw error
+  }
+}
+
 // ── Defaults ─────────────────────────────────────────────────────────────────
 
 async function repositoryTargetOf(fullName: string, host: GithubHost) {
@@ -411,7 +476,7 @@ function withDefaults(overrides: Partial<ChangesetPullRequestDeps>): ChangesetPu
     resolveRepository:
       overrides.resolveRepository ??
       (async (changeset) => {
-        const { createResolveTeamRepo } = await import("@/lib/squads/pr-feedback/resolvers")
+        const { createResolveTeamRepo } = await import("@/lib/github/repository-access")
         const resolved = await createResolveTeamRepo()(changeset.sourceRoot)
         return resolved
           ? {
@@ -424,7 +489,7 @@ function withDefaults(overrides: Partial<ChangesetPullRequestDeps>): ChangesetPu
     octokitFor:
       overrides.octokitFor ??
       (async (fullName, host) => {
-        const { createResolveOctokit } = await import("@/lib/squads/pr-feedback/resolvers")
+        const { createResolveOctokit } = await import("@/lib/github/repository-access")
         return createResolveOctokit()(fullName, host)
       }),
     pushHead:

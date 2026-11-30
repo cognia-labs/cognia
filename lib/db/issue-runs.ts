@@ -65,6 +65,23 @@ export class IssueRunActiveError extends Error {
   }
 }
 
+/**
+ * The claim carried a request key a run of the same issue already carries:
+ * the caller asked for that run again, so it gets that run, not a second one.
+ */
+export class IssueRunRequestKeyError extends Error {
+  readonly issueId: string
+  readonly runId: string
+
+  constructor(issueId: string, runId: string) {
+    super(`Issue ${issueId} already has a run for this request (${runId})`)
+    this.name = "IssueRunRequestKeyError"
+    this.issueId = issueId
+    this.runId = runId
+    Object.setPrototypeOf(this, IssueRunRequestKeyError.prototype)
+  }
+}
+
 /** What an engine hands back once it accepted a dispatch. */
 export interface IssueRunDispatch {
   /** Engine-native id of the work item the engine created. */
@@ -85,6 +102,12 @@ export interface ClaimIssueRunInput {
   wakeup?: IssueRunWakeup
   /** The execution run the engine work runs under (ADR-0264 §5). */
   parentRunId?: string
+  /**
+   * The caller's idempotency key. A claim whose key a run of the same issue
+   * already carries is refused with `IssueRunRequestKeyError`, checked in the
+   * claim's transaction, so a repeated start never runs the work twice.
+   */
+  requestKey?: string
   /**
    * The engine item, when it already exists at claim time. Omitted on the
    * dispatch path: `startIssueRun` claims first and binds what the engine
@@ -125,8 +148,13 @@ export async function claimIssueRun(input: ClaimIssueRunInput): Promise<IssueRun
     artifacts: [],
     ...(input.wakeup ? { wakeup: input.wakeup } : {}),
     ...(input.parentRunId ? { parentRunId: input.parentRunId } : {}),
+    ...(input.requestKey ? { requestKey: input.requestKey } : {}),
   }
   await db.transaction("rw", db.issueRuns, db.issueEvents, async () => {
+    if (input.requestKey) {
+      const prior = await findIssueRunByRequestKey(input.issueId, input.requestKey)
+      if (prior) throw new IssueRunRequestKeyError(input.issueId, prior.id)
+    }
     const active = await activeRunOf(input.issueId)
     if (active) throw new IssueRunActiveError(input.issueId, active.id)
     await db.issueRuns.add(row)
@@ -183,6 +211,19 @@ async function activeRunOf(issueId: string): Promise<IssueRun | undefined> {
 
 export async function getIssueRun(id: string): Promise<IssueRun | undefined> {
   return getDb().issueRuns.get(id)
+}
+
+/**
+ * The run of an issue a start with this request key claimed, if any. The key
+ * is unindexed, so this reads the issue's runs (a handful).
+ */
+export async function findIssueRunByRequestKey(
+  issueId: string,
+  requestKey: string
+): Promise<IssueRun | undefined> {
+  if (!requestKey) return undefined
+  const rows = await getDb().issueRuns.where("issueId").equals(issueId).toArray()
+  return rows.find((row) => row.requestKey === requestKey)
 }
 
 export interface ListIssueRunsQuery {

@@ -534,6 +534,26 @@ describe("createPluginContext", () => {
     ).toThrow(/docs:provide/)
   })
 
+  it("mounts the delivery namespaces behind their permissions (ADR-0264 §7)", async () => {
+    const ctx = createFullPluginContext(createMockPlugin(), mockManager)
+    const refusal = async (call: () => unknown) => {
+      try {
+        await call()
+      } catch (error) {
+        return String(error)
+      }
+      return "allowed"
+    }
+    expect(await refusal(() => ctx.executionRoots.create({ key: "k", title: "t" }))).toMatch(
+      /agent:control/
+    )
+    expect(await refusal(() => ctx.deliveryDecisions.list("root"))).toMatch(/agent:control/)
+    expect(await refusal(() => ctx.changesets.get("cs1"))).toMatch(/git:read|agent:control/)
+    expect(
+      await refusal(() => ctx.issues.startRun("MERC-1", { engine: "agent-task", requestKey: "k" }))
+    ).toMatch(/issue:write|agent:dispatch/)
+  })
+
   it("mounts backup destination registration with manifest ownership and permissions", () => {
     const contribution = {
       id: "archive",

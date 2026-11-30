@@ -30,7 +30,12 @@ export type { IssueRunDispatch } from "@/lib/db/issue-runs"
  * issue wakeup firing (`lib/issues/wakeups/`): nobody pressed anything, so it
  * gets the unattended policy `im` without a conversation gets.
  */
-export type IssueRunOrigin = "interactive" | "im" | "wakeup"
+/**
+ * Where a run was asked for: a person's Run gesture (`interactive`), an IM
+ * card or command (`im`), an issue wakeup (`wakeup`), or a plugin's
+ * `ctx.issues.startRun` (`plugin`, ADR-0264 §7).
+ */
+export type IssueRunOrigin = "interactive" | "im" | "wakeup" | "plugin"
 
 /**
  * Did a person name this run (pick the engine and the moment), as opposed to

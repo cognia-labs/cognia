@@ -210,7 +210,8 @@ export async function resolveImSquadRunSurface(input: {
  * The launch surface a Squad run gets for an issue-run origin. A wakeup is a
  * scheduler fire: nobody is watching a modal, so the Squad gets the
  * scheduler's headless gate policy and says "schedule". An IM card press is an
- * IM surface, with somewhere to ask when its thread could be resolved.
+ * IM surface, with somewhere to ask when its thread could be resolved. A
+ * plugin's start gets the plugin surface's API gate policy.
  */
 export function squadStartSurfaceOf(
   origin: IssueRunOrigin,
@@ -230,6 +231,10 @@ export function squadStartSurfaceOf(
         : { kind: "im", triggeredFrom: { source: "im" } }
     case "interactive":
       return { kind: "issue" }
+    case "plugin":
+      // A plugin asked: nobody watches a modal, and the plugin's own run is
+      // the acting identity the Squad answers to (ADR-0264 §7).
+      return { kind: "plugin" }
   }
 }
 

@@ -30,11 +30,8 @@ import {
 } from "./squad/lead-review"
 import type { LeadPlanResult, RunTeamLifecycleDeps } from "./agent-team-runtime"
 import type { TeamNotifierDeps } from "./team-notifier"
-import {
-  createResolveOctokit,
-  createResolveTeamRepo,
-  createRunPrReview,
-} from "./pr-feedback/resolvers"
+import { createResolveOctokit, createResolveTeamRepo } from "@/lib/github/repository-access"
+import { createRunPrReview } from "./pr-feedback/resolvers"
 import { buildLeadExecutionConfig, readAppSettings } from "./squad/lead-execution"
 import type { AppSettings } from "@cognia/agent-config-types"
 import { resolvePrompt, resolvePromptAsync } from "@/lib/prompts/resolve"

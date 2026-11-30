@@ -11052,6 +11052,21 @@ API_NAMESPACE_CONTRACTS = [
                 },
             },
             {
+                "id": "issues.cancelRun",
+                "name": "cancelRun",
+                "requiredPermissions": [
+                    "issue:write",
+                    "agent:dispatch",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
                 "id": "issues.comment",
                 "name": "comment",
                 "requiredPermissions": [
@@ -11087,6 +11102,35 @@ API_NAMESPACE_CONTRACTS = [
                 ],
                 "consentTier": "policy",
                 "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "issues.getRun",
+                "name": "getRun",
+                "requiredPermissions": [
+                    "issue:read",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "issues.holdCompletion",
+                "name": "holdCompletion",
+                "requiredPermissions": [
+                    "issue:write",
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
                 "idempotent": True,
                 "cancellable": False,
                 "resourceEffect": {
@@ -11136,6 +11180,20 @@ API_NAMESPACE_CONTRACTS = [
                 },
             },
             {
+                "id": "issues.listRuns",
+                "name": "listRuns",
+                "requiredPermissions": [
+                    "issue:read",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
                 "id": "issues.onEvent",
                 "name": "onEvent",
                 "requiredPermissions": [
@@ -11164,6 +11222,36 @@ API_NAMESPACE_CONTRACTS = [
                 },
             },
             {
+                "id": "issues.releaseCompletion",
+                "name": "releaseCompletion",
+                "requiredPermissions": [
+                    "issue:write",
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "issues.startRun",
+                "name": "startRun",
+                "requiredPermissions": [
+                    "issue:write",
+                    "agent:dispatch",
+                ],
+                "consentTier": "policy",
+                "risk": "high",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "host-owned",
+                },
+            },
+            {
                 "id": "issues.update",
                 "name": "update",
                 "requiredPermissions": [
@@ -11173,6 +11261,361 @@ API_NAMESPACE_CONTRACTS = [
                 "risk": "medium",
                 "idempotent": False,
                 "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+        ],
+    },
+    {
+        "id": "executionRoots",
+        "authorPath": "ctx.executionRoots",
+        "type": "PluginExecutionRootsAPI",
+        "stability": "stable",
+        "introducedIn": "0.1.0",
+        "runtimes": [
+            "frontend",
+            "hybrid",
+        ],
+        "platforms": [
+            "desktop",
+            "web",
+            "mobile",
+        ],
+        "transport": "direct",
+        "factory": "context.executionRoots",
+        "enforcement": "shadow",
+        "dataClassification": "internal",
+        "timeoutMs": None,
+        "retry": "never",
+        "errorPolicy": "preserve",
+        "lifecycle": "plugin",
+        "methods": [
+            {
+                "id": "executionRoots.acquireWorkspace",
+                "name": "acquireWorkspace",
+                "requiredPermissions": [
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "high",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "host-owned",
+                },
+            },
+            {
+                "id": "executionRoots.closeObligation",
+                "name": "closeObligation",
+                "requiredPermissions": [
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "executionRoots.create",
+                "name": "create",
+                "requiredPermissions": [
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "host-owned",
+                },
+            },
+            {
+                "id": "executionRoots.get",
+                "name": "get",
+                "requiredPermissions": [
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "executionRoots.list",
+                "name": "list",
+                "requiredPermissions": [
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "executionRoots.releaseWorkspace",
+                "name": "releaseWorkspace",
+                "requiredPermissions": [
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "executionRoots.stop",
+                "name": "stop",
+                "requiredPermissions": [
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "high",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+        ],
+    },
+    {
+        "id": "deliveryDecisions",
+        "authorPath": "ctx.deliveryDecisions",
+        "type": "PluginDeliveryDecisionsAPI",
+        "stability": "stable",
+        "introducedIn": "0.1.0",
+        "runtimes": [
+            "frontend",
+            "hybrid",
+        ],
+        "platforms": [
+            "desktop",
+            "web",
+            "mobile",
+        ],
+        "transport": "direct",
+        "factory": "context.deliveryDecisions",
+        "enforcement": "shadow",
+        "dataClassification": "sensitive",
+        "timeoutMs": None,
+        "retry": "never",
+        "errorPolicy": "preserve",
+        "lifecycle": "plugin",
+        "methods": [
+            {
+                "id": "deliveryDecisions.get",
+                "name": "get",
+                "requiredPermissions": [
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "deliveryDecisions.list",
+                "name": "list",
+                "requiredPermissions": [
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "deliveryDecisions.request",
+                "name": "request",
+                "requiredPermissions": [
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "host-owned",
+                },
+            },
+        ],
+    },
+    {
+        "id": "changesets",
+        "authorPath": "ctx.changesets",
+        "type": "PluginChangesetsAPI",
+        "stability": "stable",
+        "introducedIn": "0.1.0",
+        "runtimes": [
+            "frontend",
+            "hybrid",
+        ],
+        "platforms": [
+            "desktop",
+            "web",
+            "mobile",
+        ],
+        "transport": "direct",
+        "factory": "context.changesets",
+        "enforcement": "shadow",
+        "dataClassification": "sensitive",
+        "timeoutMs": None,
+        "retry": "never",
+        "errorPolicy": "preserve",
+        "lifecycle": "plugin",
+        "methods": [
+            {
+                "id": "changesets.abandon",
+                "name": "abandon",
+                "requiredPermissions": [
+                    "git:write",
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": False,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "changesets.approve",
+                "name": "approve",
+                "requiredPermissions": [
+                    "git:write",
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "high",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "changesets.capture",
+                "name": "capture",
+                "requiredPermissions": [
+                    "git:write",
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": False,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "host-owned",
+                },
+            },
+            {
+                "id": "changesets.eligibility",
+                "name": "eligibility",
+                "requiredPermissions": [
+                    "git:read",
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "changesets.get",
+                "name": "get",
+                "requiredPermissions": [
+                    "git:read",
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "changesets.list",
+                "name": "list",
+                "requiredPermissions": [
+                    "git:read",
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "changesets.merge",
+                "name": "merge",
+                "requiredPermissions": [
+                    "git:write",
+                    "integrations:execute",
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "high",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "changesets.publish",
+                "name": "publish",
+                "requiredPermissions": [
+                    "git:write",
+                    "integrations:execute",
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "high",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "changesets.review",
+                "name": "review",
+                "requiredPermissions": [
+                    "git:write",
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": False,
+                "cancellable": True,
                 "resourceEffect": {
                     "kind": "none",
                 },

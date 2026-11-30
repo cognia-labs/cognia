@@ -1462,6 +1462,9 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.issues.assign": {
     kind: "none",
   },
+  "ctx.issues.cancelRun": {
+    kind: "none",
+  },
   "ctx.issues.comment": {
     kind: "none",
   },
@@ -1469,6 +1472,12 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
     kind: "none",
   },
   "ctx.issues.get": {
+    kind: "none",
+  },
+  "ctx.issues.getRun": {
+    kind: "none",
+  },
+  "ctx.issues.holdCompletion": {
     kind: "none",
   },
   "ctx.issues.label": {
@@ -1480,13 +1489,79 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.issues.listEvents": {
     kind: "none",
   },
+  "ctx.issues.listRuns": {
+    kind: "none",
+  },
   "ctx.issues.onEvent": {
     kind: "returned-disposer",
   },
   "ctx.issues.registerSyncProvider": {
     kind: "returned-disposer",
   },
+  "ctx.issues.releaseCompletion": {
+    kind: "none",
+  },
+  "ctx.issues.startRun": {
+    kind: "host-owned",
+  },
   "ctx.issues.update": {
+    kind: "none",
+  },
+  "ctx.executionRoots.acquireWorkspace": {
+    kind: "host-owned",
+  },
+  "ctx.executionRoots.closeObligation": {
+    kind: "none",
+  },
+  "ctx.executionRoots.create": {
+    kind: "host-owned",
+  },
+  "ctx.executionRoots.get": {
+    kind: "none",
+  },
+  "ctx.executionRoots.list": {
+    kind: "none",
+  },
+  "ctx.executionRoots.releaseWorkspace": {
+    kind: "none",
+  },
+  "ctx.executionRoots.stop": {
+    kind: "none",
+  },
+  "ctx.deliveryDecisions.get": {
+    kind: "none",
+  },
+  "ctx.deliveryDecisions.list": {
+    kind: "none",
+  },
+  "ctx.deliveryDecisions.request": {
+    kind: "host-owned",
+  },
+  "ctx.changesets.abandon": {
+    kind: "none",
+  },
+  "ctx.changesets.approve": {
+    kind: "none",
+  },
+  "ctx.changesets.capture": {
+    kind: "host-owned",
+  },
+  "ctx.changesets.eligibility": {
+    kind: "none",
+  },
+  "ctx.changesets.get": {
+    kind: "none",
+  },
+  "ctx.changesets.list": {
+    kind: "none",
+  },
+  "ctx.changesets.merge": {
+    kind: "none",
+  },
+  "ctx.changesets.publish": {
+    kind: "none",
+  },
+  "ctx.changesets.review": {
     kind: "none",
   },
   "ctx.i18n.formatDate": {

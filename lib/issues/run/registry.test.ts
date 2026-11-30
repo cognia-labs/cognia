@@ -39,6 +39,7 @@ import {
   runtimeActorFor,
   settleIssueRunAndIssue,
   startIssueRun,
+  startIssueRunOnce,
 } from "./registry"
 import type { IssueRunAdapter, IssueRunPollResult, IssueRunTarget } from "./types"
 import { isNamedRunOrigin } from "./types"
@@ -195,7 +196,7 @@ describe("triage", () => {
     const adapter = fakeAdapter()
     registry.register(adapter)
     const issue = await makeIssue({ triage: "pending" })
-    for (const origin of ["im", "wakeup"] as const) {
+    for (const origin of ["im", "wakeup", "plugin"] as const) {
       expect((await listIssueRunOptions(issue.id, registry, origin))[0].verdict).toEqual({
         ok: false,
         reason: "issue-in-triage",
@@ -217,6 +218,7 @@ describe("triage", () => {
     expect(isNamedRunOrigin("interactive")).toBe(true)
     expect(isNamedRunOrigin("im")).toBe(false)
     expect(isNamedRunOrigin("wakeup")).toBe(false)
+    expect(isNamedRunOrigin("plugin")).toBe(false)
   })
 })
 
@@ -448,6 +450,84 @@ describe("startIssueRun", () => {
         registry
       )
     ).resolves.toMatchObject({ status: "running" })
+  })
+})
+
+describe("startIssueRunOnce", () => {
+  const PLUGIN: IssueActor = { kind: "agent", id: "plugin:p", label: "p" }
+
+  it("starts once per key, and answers a repeat with that run in whatever state it reached", async () => {
+    const registry = new IssueRunRegistry()
+    const adapter = fakeAdapter()
+    registry.register(adapter)
+    const issue = await makeIssue()
+    const input = {
+      issueId: issue.id,
+      adapterId: "fake",
+      by: PLUGIN,
+      origin: "plugin" as const,
+      requestKey: " plugin:p:k1 ",
+    }
+    const first = await startIssueRunOnce(input, registry)
+    expect(first.created).toBe(true)
+    expect(first.run.requestKey).toBe("plugin:p:k1")
+    // Active: a plain start would be refused run-active; the repeat is answered.
+    expect(await startIssueRunOnce(input, registry)).toEqual({ run: first.run, created: false })
+    await settleIssueRun(first.run.id, { status: "succeeded" })
+    const repeat = await startIssueRunOnce(input, registry)
+    expect(repeat).toMatchObject({ created: false, run: { id: first.run.id, status: "succeeded" } })
+    expect(adapter.starts).toHaveLength(1)
+    // A new key is a new run.
+    expect(
+      (await startIssueRunOnce({ ...input, requestKey: "plugin:p:k2" }, registry)).created
+    ).toBe(true)
+    expect(adapter.starts).toHaveLength(2)
+  })
+
+  it("leaves one run when two starts with one key race", async () => {
+    const registry = new IssueRunRegistry()
+    const adapter = fakeAdapter()
+    registry.register(adapter)
+    const issue = await makeIssue()
+    const start = () =>
+      startIssueRunOnce(
+        { issueId: issue.id, adapterId: "fake", by: PLUGIN, origin: "plugin", requestKey: "k" },
+        registry
+      )
+    const [left, right] = await Promise.all([start(), start()])
+    expect(left.run.id).toBe(right.run.id)
+    expect([left.created, right.created].sort()).toEqual([false, true])
+    expect(adapter.starts).toHaveLength(1)
+  })
+
+  it("still refuses for any other reason, and a blank key", async () => {
+    const registry = new IssueRunRegistry()
+    registry.register(fakeAdapter())
+    const issue = await makeIssue({ triage: "pending" })
+    await expect(
+      startIssueRunOnce(
+        { issueId: issue.id, adapterId: "fake", by: PLUGIN, origin: "plugin", requestKey: "k" },
+        registry
+      )
+    ).rejects.toMatchObject({ reason: "issue-in-triage" })
+    await expect(
+      startIssueRunOnce(
+        { issueId: issue.id, adapterId: "fake", by: PLUGIN, origin: "plugin", requestKey: " " },
+        registry
+      )
+    ).rejects.toThrow(/blank/)
+  })
+
+  it("does not answer another issue's run for the same key", async () => {
+    const registry = new IssueRunRegistry()
+    registry.register(fakeAdapter())
+    const one = await makeIssue()
+    const two = await makeIssue({ title: "y" })
+    const input = { adapterId: "fake", by: PLUGIN, origin: "plugin" as const, requestKey: "k" }
+    const first = await startIssueRunOnce({ ...input, issueId: one.id }, registry)
+    const second = await startIssueRunOnce({ ...input, issueId: two.id }, registry)
+    expect(second.created).toBe(true)
+    expect(second.run.id).not.toBe(first.run.id)
   })
 })
 

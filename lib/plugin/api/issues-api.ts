@@ -16,8 +16,18 @@ import {
  * and the engine (`lib/issues/sync/engine.ts`) pulls and pushes through it
  * exactly as it does for the built-in GitHub and Lark providers.
  *
- * Gated by `issue:read` (reads, subscriptions) and `issue:write` (mutations,
- * sync-provider registration).
+ * Runs (ADR-0264 §7): `startRun` starts an engine as the plugin through
+ * `startIssueRunOnce`, so a repeated `requestKey` answers the run it started
+ * and a refusal is the tracker's own reason. A plugin's start is derived
+ * (origin `plugin`), so an issue in triage refuses it. The parent a run
+ * joins is one of the plugin's execution roots or the run the plugin was
+ * invoked under, and a workspace must be that root's. A plugin cancels only
+ * the runs it started, and places or ends a completion hold only for its own
+ * roots.
+ *
+ * Gated by `issue:read` (reads, subscriptions), `issue:write` (mutations,
+ * sync-provider registration), plus `agent:dispatch` for starting and
+ * cancelling runs and `agent:control` for completion holds.
  */
 
 import { listIssueEvents } from "@/lib/db/issue-events"
@@ -31,12 +41,14 @@ import { onIssueEvent } from "@/lib/issues/event-bus"
 import {
   applyIssueAction,
   createIssueRecord,
+  holdIssueCompletionRecord,
   parseIssueAction,
   isIssuePriority,
   isIssueStage,
   isIssueStatus,
   isIssueTriageState,
   queryIssues,
+  releaseIssueCompletionHoldRecord,
   resolveIssue,
   toIssueWire,
   type IssueBulkAction,
@@ -51,16 +63,27 @@ import {
   assertPortableIssueSyncConfig,
   validatePluginIssueSyncProviderDef,
 } from "@cognia/plugin-contract/lib/issues/sync/resources"
-import { ISSUE_STAGE_MAX, type IssueActor } from "@/types/issues"
-import type { PluginIssuesAPI } from "@cognia/plugin-contract/lib/plugin/api/issues-api"
+import { ISSUE_STAGE_MAX, type IssueActor, type IssueRun } from "@/types/issues"
+import { isTerminalRunStatus } from "@/types/execution/run"
+import type {
+  PluginIssueRun,
+  PluginIssuesAPI,
+} from "@cognia/plugin-contract/lib/plugin/api/issues-api"
+import { requireOwnedExecutionRoot } from "./execution-roots-api"
 import { assertSyncConnection } from "./sync-api"
 import { getAuthConnection } from "@/lib/db/auth-connections"
 import { getRemoteDocumentConnection } from "@/lib/db/remote-document-connections"
 import { resolveIssueSyncSource } from "@/lib/issues/sync/kept-copy-source"
 export type {
+  PluginIssueCompletionHoldInput,
   PluginIssueCreateInput,
   PluginIssueEventOptions,
   PluginIssueQuery,
+  PluginIssueRun,
+  PluginIssueRunEngine,
+  PluginIssueRunRefusalReason,
+  PluginIssueStartRunInput,
+  PluginIssueStartRunResult,
   PluginIssueUpdatePatch,
   PluginIssuesAPI,
 } from "@cognia/plugin-contract/lib/plugin/api/issues-api"
@@ -74,6 +97,59 @@ async function requireIssue(ref: string) {
   const issue = await resolveIssue(ref)
   if (!issue) throw new Error(`No issue matches '${ref}'`)
   return issue
+}
+
+const REQUEST_KEY_MAX = 200
+const BRIEF_MAX = 20_000
+const PLUGIN_RUN_ENGINES = new Set(["agent-task", "agent-team"])
+
+/** The request-key prefix every run a plugin starts carries. */
+export function pluginIssueRunKeyPrefix(pluginId: string): string {
+  return `plugin:${pluginId}:`
+}
+
+/** A run as a plugin sees it: its own key unprefixed, nobody else's key at all. */
+export function pluginIssueRunView(run: IssueRun, pluginId: string): PluginIssueRun {
+  const prefix = pluginIssueRunKeyPrefix(pluginId)
+  return {
+    id: run.id,
+    issueId: run.issueId,
+    engine: run.adapterId,
+    status: run.status,
+    startedAt: run.startedAt,
+    updatedAt: run.updatedAt,
+    ...(run.endedAt !== undefined ? { endedAt: run.endedAt } : {}),
+    ...(run.summary ? { summary: run.summary } : {}),
+    ...(run.error ? { error: run.error } : {}),
+    artifacts: run.artifacts.map((artifact) => ({ ...artifact })),
+    ...(run.parentRunId ? { parentRunId: run.parentRunId } : {}),
+    ...(run.executionRunId ? { executionRunId: run.executionRunId } : {}),
+    ...(run.requestKey?.startsWith(prefix)
+      ? { requestKey: run.requestKey.slice(prefix.length) }
+      : {}),
+  }
+}
+
+function requireRunText(value: unknown, field: string, max: number): string {
+  if (typeof value !== "string" || !value.trim() || value.length > max) {
+    throw new Error(`${field} must be a non-empty string of at most ${max} characters`)
+  }
+  return value.trim()
+}
+
+/**
+ * The parent a plugin's run may join: one of its own execution roots that is
+ * still going, or the run the plugin was invoked under. Anything else would
+ * let a plugin hang work under a run it has no part in.
+ */
+async function pluginRunParent(pluginId: string, value: unknown): Promise<string> {
+  const parentRunId = requireRunText(value, "parentRunId", REQUEST_KEY_MAX)
+  if (pluginExecutionContext(pluginId)?.executionRunId === parentRunId) return parentRunId
+  const root = await requireOwnedExecutionRoot(pluginId, parentRunId)
+  if (isTerminalRunStatus(root.status)) {
+    throw new Error(`Execution root ${root.id} has ended; nothing more runs under it`)
+  }
+  return root.id
 }
 
 const declarations = new Map<string, readonly PluginIssueSyncProviderDef[]>()
@@ -406,6 +482,107 @@ export function createIssuesAPI(
       owned.add(dispose)
       return dispose
     },
+    startRun: async (ref, input) => {
+      const engine = input?.engine
+      if (!PLUGIN_RUN_ENGINES.has(engine as string)) {
+        throw new Error(
+          `A plugin starts 'agent-task' or 'agent-team' runs, not '${String(engine)}'`
+        )
+      }
+      const requestKey = requireRunText(input.requestKey, "requestKey", REQUEST_KEY_MAX)
+      if (
+        input.brief !== undefined &&
+        (typeof input.brief !== "string" || input.brief.length > BRIEF_MAX)
+      ) {
+        throw new Error(`brief must be a string of at most ${BRIEF_MAX} characters`)
+      }
+      const issue = await requireIssue(ref)
+      const parentRunId =
+        input.parentRunId === undefined
+          ? undefined
+          : await pluginRunParent(pluginId, input.parentRunId)
+      let workspace: { bundleId: string } | undefined
+      if (input.workspace !== undefined) {
+        const bundleId = requireRunText(
+          input.workspace?.bundleId,
+          "workspace.bundleId",
+          REQUEST_KEY_MAX
+        )
+        const { getWorkspaceBundle } = await import("@/lib/task-workspace/client")
+        const bundle = await getWorkspaceBundle(bundleId)
+        // A workspace is a root's, so the run joins that root.
+        if (!bundle || !parentRunId || bundle.ownerRef !== parentRunId) {
+          throw new Error(
+            `Workspace ${bundleId} is not the workspace of the execution root this run joins`
+          )
+        }
+        workspace = { bundleId }
+      }
+      const { IssueRunRefusedError, startIssueRunOnce } = await import("@/lib/issues/run/registry")
+      try {
+        const { run, created } = await startIssueRunOnce({
+          issueId: issue.id,
+          adapterId: engine as string,
+          by,
+          origin: "plugin",
+          requestKey: `${pluginIssueRunKeyPrefix(pluginId)}${requestKey}`,
+          ...(parentRunId ? { parentRunId } : {}),
+          ...(workspace ? { workspace } : {}),
+          ...(input.brief?.trim() ? { brief: input.brief } : {}),
+        })
+        return { started: true, run: pluginIssueRunView(run, pluginId), created }
+      } catch (error) {
+        if (!(error instanceof IssueRunRefusedError)) throw error
+        return {
+          started: false,
+          reason: error.reason,
+          ...(error.detail ? { detail: error.detail } : {}),
+        }
+      }
+    },
+    getRun: async (runId) => {
+      if (typeof runId !== "string" || !runId.trim()) return null
+      const { getIssueRun } = await import("@/lib/db/issue-runs")
+      const run = await getIssueRun(runId.trim())
+      return run ? pluginIssueRunView(run, pluginId) : null
+    },
+    listRuns: async (ref, options = {}) => {
+      const issue = await requireIssue(ref)
+      const { listIssueRuns } = await import("@/lib/db/issue-runs")
+      const runs = await listIssueRuns({
+        issueId: issue.id,
+        ...(options.activeOnly ? { activeOnly: true } : {}),
+      })
+      return runs.map((run) => pluginIssueRunView(run, pluginId))
+    },
+    cancelRun: async (runId) => {
+      const id = requireRunText(runId, "runId", REQUEST_KEY_MAX)
+      const [{ getIssueRun }, { cancelIssueRun }] = await Promise.all([
+        import("@/lib/db/issue-runs"),
+        import("@/lib/issues/run/registry"),
+      ])
+      const run = await getIssueRun(id)
+      if (!run) throw new Error(`No issue run '${id}'`)
+      if (!run.requestKey?.startsWith(pluginIssueRunKeyPrefix(pluginId))) {
+        throw new Error(`Issue run ${id} was not started by this plugin`)
+      }
+      const settled = await cancelIssueRun(id)
+      return settled ? pluginIssueRunView(settled, pluginId) : null
+    },
+    holdCompletion: async (ref, input) => {
+      const root = await requireOwnedExecutionRoot(pluginId, input?.rootId)
+      if (isTerminalRunStatus(root.status)) {
+        throw new Error(`Execution root ${root.id} has ended; it holds nothing`)
+      }
+      const profile = requireRunText(input.profile, "profile", REQUEST_KEY_MAX)
+      const issue = await requireIssue(ref)
+      return holdIssueCompletionRecord(issue.id, { rootRunId: root.id, profile })
+    },
+    releaseCompletion: async (ref, rootId) => {
+      const root = await requireOwnedExecutionRoot(pluginId, rootId)
+      const issue = await requireIssue(ref)
+      return releaseIssueCompletionHoldRecord(issue.id, root.id)
+    },
   }
 
   // These mutations can persist model output that later appears in system
@@ -442,6 +619,12 @@ export function createIssuesAPI(
       comment: "issue:write",
       label: "issue:write",
       registerSyncProvider: "issue:write",
+      startRun: ["issue:write", "agent:dispatch"],
+      getRun: "issue:read",
+      listRuns: "issue:read",
+      cancelRun: ["issue:write", "agent:dispatch"],
+      holdCompletion: ["issue:write", "agent:control"],
+      releaseCompletion: ["issue:write", "agent:control"],
     },
     { consentExempt: ["registerSyncProvider"] }
   )

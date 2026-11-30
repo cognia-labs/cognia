@@ -134,7 +134,7 @@ describe("module plugin APIs", () => {
     ) as { apiNamespaces: { id: string }[]; capabilities: { id: string }[] }
     const namespaces = new Set(catalog.apiNamespaces.map((entry) => entry.id))
     const capabilities = new Set(catalog.capabilities.map((entry) => entry.id))
-    expect(MODULE_PLUGIN_API.map((owner) => owner.module)).toEqual(["a2ui", "connectors"])
+    expect(MODULE_PLUGIN_API.map((owner) => owner.module)).toEqual(["a2ui", "connectors", "scm"])
     for (const owner of MODULE_PLUGIN_API) {
       for (const namespace of owner.namespaces) expect(namespaces).toContain(namespace)
       for (const capability of owner.bridges) expect(capabilities).toContain(capability)

@@ -1,0 +1,36 @@
+import { defineHostModule } from "@/lib/modules/define"
+
+// Source control for agent changes (ADR-0227, ADR-0264 §6): the changeset
+// pipeline (capture, review at the head, checks, approval), the integration
+// queue that lands changesets into a branch, and the pull request a verified
+// head is published and merged as. The records and the queue live in the
+// Host's task-workspace crate; this module is their one TypeScript door.
+export default defineHostModule({
+  id: "scm",
+  kind: "module",
+  stage: "stable",
+  acceptance: { realSmoke: "pending" },
+  // What the pipeline builds on (G4 checks this equals what it imports): git
+  // for the working tree and its review model, GitHub for the repository,
+  // its credentials and the pull request, and the utility model client type
+  // the review agent takes.
+  dependsOn: ["git", "github", "twin"],
+  // What other modules may import: the Host door and its records, the review
+  // and integration runtime, the publish and merge, the source-control
+  // service best-of-N and the harness verify through, the review policy and
+  // check helpers they read, and the hook the Source Control panel uses.
+  api: [
+    "hooks/scm/use-agent-changesets.ts",
+    "lib/scm/host.ts",
+    "lib/scm/integration/orchestrator.ts",
+    "lib/scm/pull-request.ts",
+    "lib/scm/review/review-changeset.ts",
+    "lib/scm/review/review-policy.ts",
+    "lib/scm/runtime.ts",
+    "lib/scm/service.ts",
+    "lib/scm/types.ts",
+    "lib/scm/verify/changeset-checks.ts",
+  ],
+  // A plugin's `ctx.changesets`: the changesets of its own execution roots.
+  pluginApi: { namespaces: ["changesets"], load: () => import("./plugin-api/plugin-api") },
+})

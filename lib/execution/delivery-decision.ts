@@ -372,6 +372,18 @@ export async function announcePendingDeliveryOutcomes(
   return announced
 }
 
+/** The decision a root's request key asked, if it asked one. */
+export async function getDeliveryDecision(
+  runId: string,
+  requestKey: string
+): Promise<ExecutionRunInterrupt | undefined> {
+  if (!nonEmpty(requestKey)) return undefined
+  const row = await getDb().executionRunInterrupts.get(
+    deliveryDecisionInterruptId(runId, requestKey)
+  )
+  return row?.type === "delivery_decision" && row.runId === runId ? row : undefined
+}
+
 /** A root's delivery decisions, newest first. */
 export async function listDeliveryDecisions(runId: string): Promise<ExecutionRunInterrupt[]> {
   const rows = await getDb().executionRunInterrupts.where("runId").equals(runId).toArray()

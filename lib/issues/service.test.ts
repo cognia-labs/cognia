@@ -6,7 +6,13 @@ const mockCreateIssue = jest.fn(async (input: unknown) => ({
   ...(input as object),
 }))
 const mockListIssues = jest.fn(async (_q: unknown): Promise<unknown[]> => [])
+const mockHold = jest.fn(
+  async (_id: string, _input: unknown): Promise<"issue-not-found" | "hold-exists" | null> => null
+)
+const mockRelease = jest.fn(async (_id: string, _root: string) => true)
 jest.mock("@/lib/db/issues", () => ({
+  holdIssueCompletion: (id: string, input: unknown) => mockHold(id, input),
+  releaseIssueCompletionHold: (id: string, root: string) => mockRelease(id, root),
   getIssue: (id: string) => mockGetIssue(id),
   getIssueByIdentifier: (id: string) => mockGetByIdentifier(id),
   createIssue: (input: unknown) => mockCreateIssue(input),
@@ -49,9 +55,11 @@ import type { Issue } from "@/types/issues"
 import {
   applyIssueAction,
   createIssueRecord,
+  holdIssueCompletionRecord,
   isIssuePriority,
   isIssueStatus,
   queryIssues,
+  releaseIssueCompletionHoldRecord,
   resolveIssue,
   toIssueWire,
 } from "./service"
@@ -182,6 +190,39 @@ describe("queryIssues", () => {
   it("returns nothing for an unknown key instead of the whole workspace", async () => {
     await expect(queryIssues({ projectKey: "NOPE" })).resolves.toEqual([])
     expect(mockListIssues).not.toHaveBeenCalled()
+  })
+})
+
+describe("completion holds (ADR-0264 §2)", () => {
+  it("places a hold for a root, and says when another root holds the issue", async () => {
+    expect(await holdIssueCompletionRecord("i1", { rootRunId: " r1 ", profile: " merged " })).toBe(
+      "held"
+    )
+    expect(mockHold).toHaveBeenCalledWith("i1", { rootRunId: "r1", profile: "merged" })
+    mockHold.mockResolvedValueOnce("hold-exists")
+    expect(await holdIssueCompletionRecord("i1", { rootRunId: "r2", profile: "merged" })).toBe(
+      "hold-exists"
+    )
+    mockHold.mockResolvedValueOnce("issue-not-found")
+    await expect(
+      holdIssueCompletionRecord("gone", { rootRunId: "r1", profile: "merged" })
+    ).rejects.toThrow("Issue not found")
+  })
+
+  it("refuses a hold without a root or a profile before writing", async () => {
+    await expect(
+      holdIssueCompletionRecord("i1", { rootRunId: " ", profile: "merged" })
+    ).rejects.toThrow("execution root")
+    await expect(holdIssueCompletionRecord("i1", { rootRunId: "r1", profile: "" })).rejects.toThrow(
+      "profile"
+    )
+    expect(mockHold).not.toHaveBeenCalled()
+  })
+
+  it("releases only the named root's hold", async () => {
+    expect(await releaseIssueCompletionHoldRecord("i1", " r1 ")).toBe(true)
+    expect(mockRelease).toHaveBeenCalledWith("i1", "r1")
+    await expect(releaseIssueCompletionHoldRecord("i1", "")).rejects.toThrow("execution root")
   })
 })
 

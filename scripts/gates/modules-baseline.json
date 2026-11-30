@@ -692,7 +692,7 @@
     "lib/prompts/catalog.ts -> skill-recorder",
     "lib/queue/outbound-queue.ts -> bot",
     "lib/queue/outbound-queue.ts -> share",
-    "lib/remote-host/code-supply/result-return.ts -> squads",
+    "lib/remote-host/code-supply/result-return.ts -> github",
     "lib/remote-host/code-supply/snapshot-handoff.ts -> thread-handoff",
     "lib/router-fusion/api/artifact-tokens.ts -> share",
     "lib/router-fusion/calls/role-call-executor.ts -> twin",

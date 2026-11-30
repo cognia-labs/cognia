@@ -3,7 +3,7 @@ import {
   createResolveOctokit,
   createResolveTeamRepo,
   resolveGithubReadTokenForRepo,
-} from "@/lib/squads/pr-feedback/resolvers"
+} from "@/lib/github/repository-access"
 import type { GithubHost } from "@/lib/github/host"
 import { GitHubPullRequestProvider, type GitHubRepositoryBinding } from "./github-provider"
 

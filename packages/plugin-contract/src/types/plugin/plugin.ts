@@ -2742,6 +2742,16 @@ export interface PluginHostContextAPI {
   plans: import("../../lib/plugin/api/plan-api").PluginPlanAPI
   /** Issue tracker (spec 2026-09-06 D9): read, write, subscribe, register a sync source. */
   issues: import("../../lib/plugin/api/issues-api").PluginIssuesAPI
+  /**
+   * Execution roots (ADR-0264 §7): the runs a plugin's long-lived work hangs
+   * under, each with its completion obligation and isolated workspace. A
+   * plugin sees and drives only its own (`agent:control`).
+   */
+  executionRoots: import("../../lib/plugin/api/execution-roots-api").PluginExecutionRootsAPI
+  /** A person's decisions a delivery waits on, asked on the plugin's roots (ADR-0264 §4). */
+  deliveryDecisions: import("../../lib/plugin/api/delivery-decisions-api").PluginDeliveryDecisionsAPI
+  /** Capture, review and deliver a root's workspace as changesets (ADR-0264 §6). */
+  changesets: import("../../lib/plugin/api/changesets-api").PluginChangesetsAPI
   memory: import("../../lib/plugin/api/memory-api").PluginMemoryAPI
   /**
    * External-agent configurations (ADR-0216): read projections, readiness,

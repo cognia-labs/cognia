@@ -1,0 +1,348 @@
+/**
+ * @jest-environment jsdom
+ */
+
+import type { WorkspaceBundle } from "@/lib/task-workspace/types"
+
+const guarded = jest.fn()
+jest.mock("@/lib/plugin/security/permission-guard", () => ({
+  createGuardedAPI: (_id: string, api: unknown, map: Record<string, string>) => {
+    guarded(map)
+    return api
+  },
+}))
+const mockListBundles = jest.fn(async (): Promise<WorkspaceBundle[]> => [])
+const mockAcquire = jest.fn(async (_input: unknown): Promise<WorkspaceBundle> => bundle())
+const mockArchive = jest.fn(async (_workspaceId: string) => ({}))
+jest.mock("@/lib/task-workspace/client", () => ({
+  listWorkspaceBundles: () => mockListBundles(),
+  getManagedWorkspace: (workspaceId: string) => mockManaged(workspaceId),
+  acquireWorkspaceBundle: (input: unknown) => mockAcquire(input),
+  archiveManagedWorkspace: (workspaceId: string) => mockArchive(workspaceId),
+}))
+const mockManaged = jest.fn(async (_workspaceId: string) => ({
+  branch: "cognia/delivery/1" as string | null,
+}))
+jest.mock("@/lib/task-workspace/workspace-provisioning", () => ({
+  bundleProvisioningForPath: async () => ({ provisioning: { sparsePaths: ["src"] } }),
+}))
+const mockStopTree = jest.fn(async (_runId: string, _options: unknown) => ({
+  stopped: true,
+  descendantsStopped: 2,
+}))
+jest.mock("@/lib/execution/run-control", () => ({
+  stopRunTree: (runId: string, options: unknown) => mockStopTree(runId, options),
+}))
+
+import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createExecutionRun, getExecutionRun } from "@/lib/db/execution-runs"
+import { acceptDelegation } from "@/lib/execution/delegation"
+import { getDb } from "@/lib/db/schema"
+import { withPluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
+import {
+  assertRootBranchName,
+  createExecutionRootsAPI,
+  getOwnedExecutionRoot,
+  pluginRootSourcePrefix,
+} from "./execution-roots-api"
+
+const dbFixture = createDbTestFixture()
+beforeAll(dbFixture.initialize)
+beforeEach(async () => {
+  await dbFixture.restore()
+  jest.clearAllMocks()
+  mockListBundles.mockImplementation(async () => [])
+})
+afterAll(dbFixture.dispose)
+
+function bundle(over: Partial<WorkspaceBundle> = {}): WorkspaceBundle {
+  return {
+    bundleId: "b1",
+    environmentKind: "managed",
+    ownerType: "user",
+    ownerRef: "execution:delegation:plugin:delivery:d1",
+    state: "active",
+    leases: [
+      {
+        bundleId: "b1",
+        workspaceId: "ws-primary",
+        logicalRootId: "primary",
+        role: "primary",
+        aliasPath: "/managed/b1/app",
+      },
+    ],
+    lastUsedAt: 1,
+    pinned: false,
+    createdAt: 1,
+    layoutVersion: 2,
+    flatLayout: null,
+    ...over,
+  }
+}
+
+const api = () => createExecutionRootsAPI("delivery")
+
+async function root(key = "d1", over: { obligation?: boolean } = {}) {
+  return (
+    await api().create({
+      key,
+      title: "Deliver MERC-1",
+      projectId: "w1",
+      ...(over.obligation === false ? {} : { completionObligation: { profile: "merged" } }),
+    })
+  ).root
+}
+
+describe("ctx.executionRoots", () => {
+  it("guards every method with agent:control", () => {
+    api()
+    expect(guarded).toHaveBeenCalledWith({
+      create: "agent:control",
+      get: "agent:control",
+      list: "agent:control",
+      closeObligation: "agent:control",
+      stop: "agent:control",
+      acquireWorkspace: "agent:control",
+      releaseWorkspace: "agent:control",
+    })
+  })
+
+  it("creates a root under the plugin's key once, with its obligation", async () => {
+    const first = await api().create({
+      key: "d1",
+      title: " Deliver MERC-1 ",
+      projectId: "w1",
+      completionObligation: { profile: "merged" },
+    })
+    expect(first).toMatchObject({
+      created: true,
+      root: {
+        id: "execution:delegation:plugin:delivery:d1",
+        key: "d1",
+        title: "Deliver MERC-1",
+        status: "running",
+        revision: expect.any(Number),
+        projectId: "w1",
+        completionObligation: { profile: "merged" },
+      },
+    })
+    const again = await api().create({ key: "d1", title: "Other" })
+    expect(again).toMatchObject({ created: false, root: { id: first.root.id } })
+  })
+
+  it("makes the root a child of the run the plugin was invoked under", async () => {
+    await createExecutionRun({
+      id: "execution:bot:run-1",
+      kind: "workflow",
+      sourceId: "run-1",
+      title: "Bot run",
+      status: "running",
+      currentRevision: 1,
+      startedAt: 1,
+      updatedAt: 1,
+    })
+    const { root: created } = await withPluginExecutionContext(
+      "delivery",
+      { executionRunId: "execution:bot:run-1" },
+      () => api().create({ key: "d2", title: "Deliver MERC-2" })
+    )
+    expect((await getExecutionRun(created.id))?.parentRunId).toBe("execution:bot:run-1")
+  })
+
+  it("refuses malformed input before writing", async () => {
+    await expect(api().create({ key: " ", title: "t" })).rejects.toThrow(/key/)
+    await expect(api().create({ key: "k", title: "" })).rejects.toThrow(/title/)
+    await expect(
+      api().create({ key: "k", title: "t", completionObligation: { profile: " " } })
+    ).rejects.toThrow(/profile/)
+    expect(await getDb().executionRuns.count()).toBe(0)
+  })
+
+  it("reads and lists only this plugin's roots", async () => {
+    const mine = await root("d1")
+    await acceptDelegation({ delegationId: "someone-else", title: "Not mine" })
+    await createExecutionRootsAPI("other").create({ key: "d1", title: "Theirs" })
+    expect(await api().get(mine.id)).toMatchObject({ id: mine.id, key: "d1" })
+    expect(await api().get("execution:delegation:someone-else")).toBeNull()
+    expect(await api().get("execution:delegation:plugin:other:d1")).toBeNull()
+    expect((await api().list()).map((row) => row.id)).toEqual([mine.id])
+    expect(await getOwnedExecutionRoot("delivery", "  ")).toBeUndefined()
+    expect(pluginRootSourcePrefix("delivery")).toBe("plugin:delivery:")
+  })
+
+  it("lists active roots only when asked", async () => {
+    const live = await root("d1")
+    const ended = await root("d2")
+    await getDb().executionRuns.update(ended.id, { status: "completed", endedAt: 5 })
+    expect((await api().list({ activeOnly: true })).map((row) => row.id)).toEqual([live.id])
+    expect(await api().list()).toHaveLength(2)
+  })
+
+  it("closes the obligation against the root's revision, and reports a stale view", async () => {
+    const created = await root("d1")
+    expect(
+      await api().closeObligation({
+        rootId: created.id,
+        receipt: { kind: "pull-request-merge", ref: "cs/1" },
+        expectedRevision: created.revision + 1,
+      })
+    ).toEqual({ outcome: "stale", currentRevision: created.revision })
+    expect(
+      await api().closeObligation({
+        rootId: created.id,
+        receipt: { kind: "pull-request-merge", ref: "cs/1" },
+        expectedRevision: created.revision,
+      })
+    ).toEqual({ outcome: "closed", settled: true })
+    expect(await api().get(created.id)).toMatchObject({
+      status: "completed",
+      completionObligation: { closed: { kind: "pull-request-merge", ref: "cs/1" } },
+    })
+  })
+
+  it("refuses to close a root that is not this plugin's or without a revision", async () => {
+    const created = await root("d1")
+    await expect(
+      createExecutionRootsAPI("other").closeObligation({
+        rootId: created.id,
+        receipt: { kind: "k", ref: "r" },
+        expectedRevision: created.revision,
+      })
+    ).rejects.toThrow(/not one of this plugin's execution roots/)
+    await expect(
+      api().closeObligation({
+        rootId: created.id,
+        receipt: { kind: "k", ref: "r" },
+        expectedRevision: Number.NaN,
+      })
+    ).rejects.toThrow(/expectedRevision/)
+  })
+
+  it("stops the root's tree as the plugin", async () => {
+    const created = await root("d1")
+    expect(await api().stop(created.id)).toEqual({ stopped: true, descendantsStopped: 2 })
+    expect(mockStopTree).toHaveBeenCalledWith(created.id, {
+      actor: { displayName: "plugin:delivery" },
+      idempotencyKey: `plugin-stop:delivery:${created.id}`,
+    })
+    mockStopTree.mockResolvedValueOnce({
+      stopped: false,
+      reason: "unsupported_for_kind",
+      descendantsStopped: 0,
+    } as never)
+    expect(await api().stop(created.id)).toEqual({
+      stopped: false,
+      reason: "unsupported",
+      descendantsStopped: 0,
+    })
+    await expect(createExecutionRootsAPI("other").stop(created.id)).rejects.toThrow(/not one/)
+  })
+
+  describe("workspace", () => {
+    async function withProject(roots = [{ id: "r1", path: "/repos/app", isPrimary: true }]) {
+      await getDb().projects.put({ id: "w1", name: "Mercury", roots } as never)
+    }
+
+    it("acquires one worktree on the named branch from the Workspace's primary root", async () => {
+      await withProject()
+      const created = await root("d1")
+      mockAcquire.mockResolvedValueOnce(bundle({ ownerRef: created.id }))
+      const workspace = await api().acquireWorkspace({
+        rootId: created.id,
+        projectId: "w1",
+        branch: "cognia/delivery/1",
+      })
+      expect(workspace).toEqual({
+        bundleId: "b1",
+        workspaceId: "ws-primary",
+        branch: "cognia/delivery/1",
+        state: "active",
+      })
+      expect(mockAcquire).toHaveBeenCalledWith({
+        ownerType: "user",
+        ownerRef: created.id,
+        projectId: "w1",
+        environmentKind: "managed",
+        base: { kind: "workingState" },
+        roots: [{ logicalRootId: "primary", role: "primary", sourceRoot: "/repos/app" }],
+        requestedName: "cognia/delivery/1",
+        provisioning: { sparsePaths: ["src"] },
+      })
+      expect(mockManaged).toHaveBeenCalledWith("ws-primary")
+    })
+
+    it("answers the workspace it already has, and refuses another branch for it", async () => {
+      await withProject()
+      const created = await root("d1")
+      mockListBundles.mockResolvedValue([
+        bundle({ ownerRef: created.id }),
+        bundle({ bundleId: "gone", ownerRef: created.id, state: "removed", createdAt: 9 }),
+      ])
+      expect(
+        await api().acquireWorkspace({
+          rootId: created.id,
+          projectId: "w1",
+          branch: "cognia/delivery/1",
+        })
+      ).toMatchObject({ bundleId: "b1" })
+      await expect(
+        api().acquireWorkspace({ rootId: created.id, projectId: "w1", branch: "other" })
+      ).rejects.toThrow(/already works on branch 'cognia\/delivery\/1'/)
+      expect(mockAcquire).not.toHaveBeenCalled()
+    })
+
+    it("refuses an ended root, another Workspace, a rootless one and a bad branch", async () => {
+      await withProject([])
+      const created = await root("d1")
+      await expect(
+        api().acquireWorkspace({ rootId: created.id, projectId: "w2", branch: "b" })
+      ).rejects.toThrow(/another Workspace/)
+      await expect(
+        api().acquireWorkspace({ rootId: created.id, projectId: "w1", branch: "b" })
+      ).rejects.toThrow(/no root directory/)
+      await expect(
+        api().acquireWorkspace({ rootId: created.id, projectId: "w1", branch: "--force" })
+      ).rejects.toThrow(/not a valid branch/)
+      await getDb().executionRuns.update(created.id, { status: "failed", endedAt: 2 })
+      await expect(
+        api().acquireWorkspace({ rootId: created.id, projectId: "w1", branch: "b" })
+      ).rejects.toThrow(/has ended/)
+      expect(mockAcquire).not.toHaveBeenCalled()
+    })
+
+    it("archives every lease of the root's workspace on release", async () => {
+      const created = await root("d1")
+      expect(await api().releaseWorkspace(created.id)).toBe(false)
+      mockListBundles.mockResolvedValue([bundle({ ownerRef: created.id })])
+      expect(await api().releaseWorkspace(created.id)).toBe(true)
+      expect(mockArchive).toHaveBeenCalledWith("ws-primary")
+    })
+  })
+})
+
+describe("assertRootBranchName", () => {
+  it("accepts ordinary branch names and refuses what git or a shell would misread", () => {
+    expect(assertRootBranchName(" cognia/delivery/MERC-1 ")).toBe("cognia/delivery/MERC-1")
+    for (const bad of [
+      "",
+      "-x",
+      "/a",
+      "a/",
+      "a..b",
+      "a//b",
+      "a b",
+      "a~1",
+      "a^",
+      "a:b",
+      "a?",
+      "a*",
+      "a[b",
+      "a\\b",
+      "a.lock",
+      "a.",
+      "a@{1}",
+    ]) {
+      expect(() => assertRootBranchName(bad)).toThrow()
+    }
+  })
+})

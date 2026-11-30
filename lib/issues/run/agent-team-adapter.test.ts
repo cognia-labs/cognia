@@ -953,6 +953,7 @@ describe("squadStartSurfaceOf", () => {
   it("runs a wakeup as the scheduler's, a tracker start as a person's, and an IM press as IM", () => {
     expect(squadStartSurfaceOf("wakeup")).toEqual({ kind: "scheduler" })
     expect(squadStartSurfaceOf("interactive")).toEqual({ kind: "issue" })
+    expect(squadStartSurfaceOf("plugin")).toEqual({ kind: "plugin" })
     expect(squadStartSurfaceOf("im")).toEqual({ kind: "im", triggeredFrom: { source: "im" } })
     const planApprovalDelegate = async () => ({ outcome: "approve" as const })
     const session = { id: "chat-1" } as never

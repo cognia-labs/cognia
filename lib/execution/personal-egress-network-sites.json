@@ -7828,7 +7828,7 @@
         "lib/terminal/workflow-nodes/session.ts",
         "lib/terminal/workflow-nodes/dock.ts",
         "lib/terminal/workflow-nodes/script.ts",
-        "lib/squads/pr-feedback/resolvers.ts#ghCliToken"
+        "lib/github/repository-access.ts#ghCliToken"
       ],
       "entry": "lib/terminal/headless-exec.ts#runHeadlessExec; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress"
     },
@@ -7847,7 +7847,7 @@
         "lib/terminal/workflow-nodes/session.ts",
         "lib/terminal/workflow-nodes/dock.ts",
         "lib/terminal/workflow-nodes/script.ts",
-        "lib/squads/pr-feedback/resolvers.ts#ghCliToken"
+        "lib/github/repository-access.ts#ghCliToken"
       ],
       "entry": "lib/terminal/headless-exec.ts#runHeadlessExec; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress"
     },

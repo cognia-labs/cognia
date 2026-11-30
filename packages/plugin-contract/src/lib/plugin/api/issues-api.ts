@@ -6,6 +6,8 @@ import type {
   IssueActor,
   IssueEvent,
   IssueEventKind,
+  IssueRunArtifact,
+  IssueRunStatus,
   IssueTriageState,
 } from "../../../types/issues/index"
 import type { IssueBulkOutcome } from "../../issues/bulk-actions"
@@ -36,6 +38,87 @@ export interface PluginIssueEventOptions {
   issueId?: string
 }
 
+/** The engines a plugin may start on an issue (ADR-0264 §7). */
+export type PluginIssueRunEngine = "agent-task" | "agent-team"
+
+/**
+ * Why the Host refused to start a run: the tracker's own reasons, the same
+ * ones the Run dialog explains (`issues.run.refusal.<reason>`).
+ */
+export type PluginIssueRunRefusalReason =
+  | "assignee-kind-mismatch"
+  | "assignee-not-found"
+  | "team-busy"
+  | "no-github-ref"
+  | "no-github-repo"
+  | "desktop-only"
+  | "no-github-account"
+  | "run-active"
+  | "issue-finished"
+  | "blocked"
+  /** The issue waits in triage: a plugin's start is derived, never named by a person. */
+  | "issue-in-triage"
+  | "adapter-missing"
+  | "run-tree-unsupported"
+  | "parent-run-unavailable"
+  | "workspace-unavailable"
+  | "workspace-not-clean"
+  | "workspace-detached"
+  | "multi-repository"
+  | "team-cannot-write"
+
+/** An issue's run as a plugin sees it. */
+export interface PluginIssueRun {
+  id: string
+  issueId: string
+  /** The engine that runs it (`agent-task`, `agent-team`, `github-loop`, …). */
+  engine: string
+  status: IssueRunStatus
+  startedAt: number
+  updatedAt: number
+  endedAt?: number
+  /** Short outcome text from the engine. */
+  summary?: string
+  error?: string
+  artifacts: IssueRunArtifact[]
+  /** The execution run it was started under: a delivery's root. */
+  parentRunId?: string
+  /** The execution run of the engine work, once it started. */
+  executionRunId?: string
+  /** The plugin's own key, on the runs this plugin started. */
+  requestKey?: string
+}
+
+export interface PluginIssueStartRunInput {
+  engine: PluginIssueRunEngine
+  /**
+   * The plugin's idempotency key: a start with a key that already started a
+   * run on this issue answers that run, whatever state it reached.
+   */
+  requestKey: string
+  /**
+   * One of this plugin's execution roots (`ctx.executionRoots`), or the run
+   * the plugin was invoked under. The engine work runs as its child.
+   */
+  parentRunId?: string
+  /** The root's workspace (`ctx.executionRoots.acquireWorkspace`). Needs that root as `parentRunId`. */
+  workspace?: { bundleId: string }
+  /** Text appended to what the engine receives. */
+  brief?: string
+}
+
+export type PluginIssueStartRunResult =
+  /** `created` is false when `requestKey` already named this run. */
+  | { started: true; run: PluginIssueRun; created: boolean }
+  | { started: false; reason: PluginIssueRunRefusalReason; detail?: string }
+
+export interface PluginIssueCompletionHoldInput {
+  /** One of this plugin's execution roots. */
+  rootId: string
+  /** The completion profile the root must satisfy, e.g. `merged`. */
+  profile: string
+}
+
 export interface PluginIssuesAPI {
   /** By row id or printed identifier (`MERC-12`). `null` when nothing matches. */
   get(ref: string): Promise<IssueWire | null>
@@ -56,4 +139,29 @@ export interface PluginIssuesAPI {
   onEvent(handler: IssueEventListener, options?: PluginIssueEventOptions): () => void
   /** Declared in manifest.issueSyncProviders; Host namespaces its id and owns binding resolution. */
   registerSyncProvider(provider: PluginIssueSyncProvider): () => void
+  /**
+   * Start an engine on the issue, as this plugin, at most once per
+   * `requestKey`. A refusal is a result, never a throw.
+   */
+  startRun(ref: string, input: PluginIssueStartRunInput): Promise<PluginIssueStartRunResult>
+  /** `null` for an unknown run id. */
+  getRun(runId: string): Promise<PluginIssueRun | null>
+  /** The issue's runs, newest first. */
+  listRuns(ref: string, options?: { activeOnly?: boolean }): Promise<PluginIssueRun[]>
+  /**
+   * Cancel a run this plugin started. The settled run, or `null` when it had
+   * already ended.
+   */
+  cancelRun(runId: string): Promise<PluginIssueRun | null>
+  /**
+   * Keep the issue from being completed by anyone but a person until a
+   * deliverable of a run started under the root is accepted. `hold-exists`
+   * when another root holds it.
+   */
+  holdCompletion(
+    ref: string,
+    input: PluginIssueCompletionHoldInput
+  ): Promise<"held" | "hold-exists">
+  /** End the root's hold early (the delivery stopped). True when there was one. */
+  releaseCompletion(ref: string, rootId: string): Promise<boolean>
 }

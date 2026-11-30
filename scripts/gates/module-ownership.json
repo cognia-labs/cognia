@@ -475,6 +475,7 @@
         "hooks/git/use-git-actions.ts",
         "hooks/git/use-git-repo.ts",
         "hooks/git/use-monaco-active-theme.ts",
+        "lib/git/ai-review.ts",
         "lib/git/commands.ts",
         "lib/git/conversation-scope.ts",
         "lib/git/diff-presentation.ts",
@@ -492,7 +493,8 @@
         "lib/github/pr-observe/predicates.ts",
         "lib/github/pr-observe/types.ts",
         "lib/github/pull-request-create.ts",
-        "lib/github/pull-request-merge.ts"
+        "lib/github/pull-request-merge.ts",
+        "lib/github/repository-access.ts"
       ]
     },
     "glance": {
@@ -840,17 +842,6 @@
         "components/scheduler/filter-chips.tsx",
         "components/scheduler/run-artifact-links.tsx",
         "components/scheduler/timezone-select.tsx"
-      ]
-    },
-    "scm": {
-      "class": "module",
-      "api": [
-        "lib/scm/host.ts",
-        "lib/scm/integration/orchestrator.ts",
-        "lib/scm/pull-request.ts",
-        "lib/scm/review/review-changeset.ts",
-        "lib/scm/runtime.ts",
-        "lib/scm/types.ts"
       ]
     },
     "search": {

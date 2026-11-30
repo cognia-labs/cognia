@@ -48,10 +48,12 @@ import { getIssueProject } from "@/lib/db/issue-projects"
 import {
   bindIssueRunDispatch,
   claimIssueRun,
+  findIssueRunByRequestKey,
   getIssueRun,
   hasActiveIssueRun,
   isUnboundIssueRun,
   IssueRunActiveError,
+  IssueRunRequestKeyError,
   ISSUE_RUN_DISPATCH_STALE_MS,
   listIssueRuns,
   markIssueRunRunning,
@@ -286,6 +288,11 @@ export interface StartIssueRunInput {
   parentRunId?: string
   /** The isolated workspace the engine works in. Refused unless the adapter can. */
   workspace?: IssueRunWorkspace
+  /**
+   * The caller's idempotency key, stored on the run. Use `startIssueRunOnce`,
+   * which answers a repeated key with the run it started.
+   */
+  requestKey?: string
 }
 
 /**
@@ -363,6 +370,7 @@ export async function startIssueRun(
       by: input.by,
       ...(input.wakeup ? { wakeup: input.wakeup } : {}),
       ...(parentRunId ? { parentRunId } : {}),
+      ...(input.requestKey ? { requestKey: input.requestKey } : {}),
     })
   } catch (error) {
     if (error instanceof IssueRunActiveError) throw new IssueRunRefusedError("run-active")
@@ -404,6 +412,42 @@ export async function startIssueRun(
   }
   if (!settled) throw new Error(`Issue run ${claim.id} vanished during dispatch`)
   return settled
+}
+
+export interface StartIssueRunOnceResult {
+  run: IssueRun
+  /** False when the key already named a run, which is answered instead. */
+  created: boolean
+}
+
+/**
+ * Start a run at most once per request key and issue: a repeat (a retried
+ * bot step, a redelivered event) gets the run the first start claimed,
+ * whatever state it reached, and never a refusal or a second run. Two starts
+ * racing with one key leave one run: the loser is refused `run-active` by the
+ * winner's claim (or, once that settled, by the key check in the claim's
+ * transaction) and then finds the winner's run.
+ */
+export async function startIssueRunOnce(
+  input: StartIssueRunInput & { requestKey: string },
+  registry: IssueRunRegistry = getIssueRunRegistry()
+): Promise<StartIssueRunOnceResult> {
+  const requestKey = input.requestKey.trim()
+  if (!requestKey) throw new Error("A request key must not be blank")
+  const prior = await findIssueRunByRequestKey(input.issueId, requestKey)
+  if (prior) return { run: prior, created: false }
+  try {
+    return { run: await startIssueRun({ ...input, requestKey }, registry), created: true }
+  } catch (error) {
+    const raced =
+      error instanceof IssueRunRequestKeyError ||
+      (error instanceof IssueRunRefusedError && error.reason === "run-active")
+    if (raced) {
+      const winner = await findIssueRunByRequestKey(input.issueId, requestKey)
+      if (winner) return { run: winner, created: false }
+    }
+    throw error
+  }
 }
 
 /** The cancel reason a dispatch accepted after its issue was finished records. */

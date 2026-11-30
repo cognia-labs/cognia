@@ -13,8 +13,10 @@ import {
   claimIssueRun,
   isUnboundIssueRun,
   IssueRunActiveError,
+  IssueRunRequestKeyError,
   deleteIssueRuns,
   deleteIssueRunsForIssues,
+  findIssueRunByRequestKey,
   getIssueRun,
   getIssueRunByTarget,
   hasActiveIssueRun,
@@ -212,6 +214,21 @@ describe("claimIssueRun", () => {
     expect((await kindsOf(issueId)).filter((kind) => kind === "run_started")).toHaveLength(1)
     await settleIssueRun(first.id, { status: "succeeded" })
     expect((await start()).id).not.toBe(first.id)
+  })
+
+  it("answers a repeated request key with the run it claimed, even after that run settled", async () => {
+    const first = await start({ requestKey: "plugin:p:k1" })
+    expect((await getIssueRun(first.id))!.requestKey).toBe("plugin:p:k1")
+    expect(await findIssueRunByRequestKey(issueId, "plugin:p:k1")).toEqual(first)
+    await settleIssueRun(first.id, { status: "succeeded" })
+    await expect(start({ requestKey: "plugin:p:k1" })).rejects.toEqual(
+      new IssueRunRequestKeyError(issueId, first.id)
+    )
+    expect(await listIssueRuns({ issueId })).toHaveLength(1)
+    // Another key, and a run without one, still start.
+    expect((await start({ requestKey: "plugin:p:k2" })).requestKey).toBe("plugin:p:k2")
+    expect(await findIssueRunByRequestKey(issueId, "plugin:p:k3")).toBeUndefined()
+    expect(await findIssueRunByRequestKey(await anotherIssue(), "plugin:p:k1")).toBeUndefined()
   })
 
   it("lets exactly one of two racing claims through", async () => {

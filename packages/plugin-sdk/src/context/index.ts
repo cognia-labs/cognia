@@ -253,7 +253,16 @@ export type {
   PluginIssueQuery,
   PluginIssueUpdatePatch,
   PluginIssueEventOptions,
+  PluginIssueCompletionHoldInput,
+  PluginIssueRun,
+  PluginIssueRunEngine,
+  PluginIssueRunRefusalReason,
+  PluginIssueStartRunInput,
+  PluginIssueStartRunResult,
 } from "@cognia/plugin-contract/lib/plugin/api/issues-api"
+export type * from "@cognia/plugin-contract/lib/plugin/api/execution-roots-api"
+export type * from "@cognia/plugin-contract/lib/plugin/api/delivery-decisions-api"
+export type * from "@cognia/plugin-contract/lib/plugin/api/changesets-api"
 export type {
   PluginSubscriptionAPI,
   PluginUsageSnapshot,

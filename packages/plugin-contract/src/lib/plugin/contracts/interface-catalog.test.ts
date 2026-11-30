@@ -14,7 +14,7 @@ describe("plugin interface catalog", () => {
   it("indexes the canonical ctx method surface", () => {
     // A canary, not a fact worth memorising: any catalog edit lands here so
     // the method surface cannot grow or shrink without someone noticing.
-    expect(listPluginApiMethodContracts()).toHaveLength(950)
+    expect(listPluginApiMethodContracts()).toHaveLength(970)
     for (const method of ["register", "run", "request", "status", "reset"]) {
       expect(getPluginApiMethodContract(`sync.${method}`)).toMatchObject({
         requiredPermissions: ["sync:run"],
@@ -31,6 +31,25 @@ describe("plugin interface catalog", () => {
       resourceEffect: { kind: "returned-handle", disposeMethod: "dispose" },
     })
     expect(getPluginApiMethodContract("sync.run")).toMatchObject({ cancellable: true })
+    // ADR-0264 §7: a delivery's runs, roots, decisions and changesets.
+    expect(getPluginApiMethodContract("issues.startRun")).toMatchObject({
+      requiredPermissions: ["issue:write", "agent:dispatch"],
+      idempotent: true,
+      resourceEffect: { kind: "host-owned" },
+    })
+    expect(getPluginApiMethodContract("executionRoots.acquireWorkspace")).toMatchObject({
+      requiredPermissions: ["agent:control"],
+      resourceEffect: { kind: "host-owned" },
+      namespace: { runtimes: ["frontend", "hybrid"], platforms: ["desktop", "web", "mobile"] },
+    })
+    expect(getPluginApiMethodContract("deliveryDecisions.request")).toMatchObject({
+      requiredPermissions: ["agent:control"],
+    })
+    expect(getPluginApiMethodContract("changesets.merge")).toMatchObject({
+      requiredPermissions: ["git:write", "integrations:execute", "agent:control"],
+      risk: "high",
+    })
+    expect(getPluginApiMethodContract("changesets.review")).toMatchObject({ cancellable: true })
     expect(getPluginApiMethodContract("backup.registerDestination")).toMatchObject({
       requiredPermissions: ["backup:destination"],
       consentTier: "policy",

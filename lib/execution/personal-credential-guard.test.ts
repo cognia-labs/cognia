@@ -339,7 +339,7 @@ const REVIEWED: Record<string, string[]> = {
   "lib/ai/agent/external/runtimes/acp/acp-dynamic-mcp-controller.ts": [
     "resolveMcpRuntimeCredential",
   ],
-  "lib/squads/pr-feedback/resolvers.ts": [
+  "lib/github/repository-access.ts": [
     "gh-auth-token",
     "gh-auth-token",
     "ghCliToken",

@@ -31,6 +31,7 @@ import {
   decideDeliveryDecision,
   DELIVERY_DECISION_DUE_MS,
   deliveryDecisionInterruptId,
+  getDeliveryDecision,
   listDeliveryDecisions,
   requestDeliveryDecision,
   type RequestDeliveryDecisionInput,
@@ -105,6 +106,12 @@ describe("delivery decisions (ADR-0264 §4)", () => {
       })
       expect((await request()).outcome).toBe("exists")
       expect(await listDeliveryDecisions(rootId)).toHaveLength(1)
+      expect((await getDeliveryDecision(rootId, "plan-1"))?.id).toBe(
+        deliveryDecisionInterruptId(rootId, "plan-1")
+      )
+      expect(await getDeliveryDecision(rootId, "never-asked")).toBeUndefined()
+      expect(await getDeliveryDecision("another-root", "plan-1")).toBeUndefined()
+      expect(await getDeliveryDecision(rootId, " ")).toBeUndefined()
       await expect(request({ subjectRevision: "r2" })).rejects.toThrow(/another delivery decision/)
     })
 

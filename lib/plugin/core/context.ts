@@ -187,6 +187,8 @@ import { createGoalAPI } from "../api/goal-api"
 import { createHooksAPI } from "../api/hooks-api"
 import { createPlanAPI } from "../api/plan-api"
 import { createIssuesAPI } from "../api/issues-api"
+import { createExecutionRootsAPI } from "../api/execution-roots-api"
+import { createDeliveryDecisionsAPI } from "../api/delivery-decisions-api"
 import { createMemoryAPI } from "../api/memory-api"
 import { createExternalAgentsAPI } from "../api/external-agents-api"
 import { createTeamAPI } from "../api/team-api"
@@ -499,6 +501,9 @@ export function createFullPluginContext(
     hooks: createHooksAPI(pluginId),
     plans: createPlanAPI(pluginId),
     issues: createIssuesAPI(pluginId, plugin.manifest),
+    executionRoots: createExecutionRootsAPI(pluginId),
+    deliveryDecisions: createDeliveryDecisionsAPI(pluginId),
+    changesets: buildModulePluginNamespace("changesets", pluginId, modulePluginApiHostOf(manager)),
     memory: createMemoryAPI(pluginId),
     externalAgents: createExternalAgentsAPI(pluginId),
     team: createTeamAPI(pluginId),
