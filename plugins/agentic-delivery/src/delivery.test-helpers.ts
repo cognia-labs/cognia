@@ -509,16 +509,24 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
     }
   })()
 
-  /** A Bot run with the host's memo semantics; a wait times out at once. */
-  function botRun(runId = "bot-run-1", over: Partial<BotRunContextV1["event"]> = {}) {
-    const memo = new Map<string, unknown>()
+  /**
+   * A Bot run with the host's memo semantics; a wait times out at once.
+   * `memo` re-enters a run that died: the host keeps its completed steps.
+   * `abort` cancels it, as the host does to a run whose process went away.
+   */
+  function botRun(
+    runId = "bot-run-1",
+    over: Partial<BotRunContextV1["event"]> = {},
+    memo = new Map<string, unknown>()
+  ) {
+    const controller = new AbortController()
     const waits: string[] = []
     const run = {
       runId,
       installationId: "install-1",
       botId: "agentic-delivery:delivery",
       config: options.config ?? {},
-      signal: new AbortController().signal,
+      signal: controller.signal,
       event: {
         eventId: "event-1",
         deliveryId: "delivery-1",
@@ -549,7 +557,7 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
       progress: jest.fn(),
     } as unknown as BotRunContextV1
     botRuns.set(runId, "running")
-    return { run, memo, waits }
+    return { run, memo, waits, abort: () => controller.abort() }
   }
 
   function env(run: BotRunContextV1): DeliveryEnv {

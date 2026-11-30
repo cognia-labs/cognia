@@ -425,6 +425,25 @@ describe("control", () => {
     expect(host.runs.size).toBe(1)
   })
 
+  it("stops when the issue was deleted mid-run, asking nobody and starting nothing new (A03)", async () => {
+    const host = createFakeHost()
+    const delivery = await started(host)
+    await pass(host, delivery, "r1")
+    host.answer(keyOf(host, "plan"), "approve")
+    const { delivery: running } = await pass(host, delivery, "r2")
+    // Deleting an issue cancels its run first, then removes the issue and its runs.
+    host.settleRun(running.issueRun!.id, "cancelled")
+    host.runs.clear()
+    host.issues.delete("issue-1")
+    const { delivery: ended } = await pass(host, running, "r3")
+    expect(ended).toMatchObject({ status: "stopped", outcome: { reason: "issue-missing" } })
+    expect(host.roots.get(running.rootId)!.status).toBe("cancelled")
+    expect(host.pending()).toEqual([])
+    // A late wake-up does nothing.
+    expect((await pass(host, running, "r4")).summary.outcome).toBe("ended")
+    expect(host.calls.filter((call) => call.startsWith("startRun:"))).toHaveLength(1)
+  })
+
   it("leaves a delivery alone while another live run holds it", async () => {
     const host = createFakeHost()
     const delivery = await started(host)
@@ -434,5 +453,134 @@ describe("control", () => {
     expect(summary.outcome).toBe("busy")
     host.botRuns.set("holder", "completed")
     expect((await pass(host, delivery, "r2")).summary.outcome).toBe("advanced")
+  })
+})
+
+describe("crashes (A04)", () => {
+  /** The process died: the run's signal aborts and the call it was in never returns. */
+  class Crash extends Error {
+    constructor() {
+      super("crash")
+      this.name = "Crash"
+    }
+  }
+
+  type CrashPoint = { call: string; when: "before" | "after" }
+
+  /** Every host write a pass makes on the way from start to Done, each crashed on both sides. */
+  const CRASH_POINTS: CrashPoint[] = [
+    "deliveryDecisions.request",
+    "issues.holdCompletion",
+    "executionRoots.acquireWorkspace",
+    "issues.startRun",
+    "issues.getRun",
+    "changesets.capture",
+    "changesets.review",
+    "changesets.eligibility",
+    "changesets.publish",
+    "issues.acceptCompletion",
+    "executionRoots.closeObligation",
+    "issues.update",
+  ].flatMap((call) => [
+    { call, when: "before" as const },
+    { call, when: "after" as const },
+  ])
+
+  /**
+   * Arm one crash: the first call to `call` dies, before or after the host
+   * did its work, aborting whichever run made it.
+   */
+  function arm(host: FakeHost, point: CrashPoint, current: { abort?: () => void }) {
+    const [namespace, method] = point.call.split(".") as [string, string]
+    const api = (host.context as unknown as Record<string, Record<string, unknown>>)[namespace]!
+    const real = api[method] as (...args: unknown[]) => Promise<unknown>
+    const state = { fired: false }
+    api[method] = async (...args: unknown[]) => {
+      api[method] = real
+      state.fired = true
+      if (point.when === "after") await real(...args)
+      current.abort?.()
+      throw new Crash()
+    }
+    return state
+  }
+
+  /**
+   * Drive a delivery to its end as the host would around one crash: a person
+   * approves what is asked and the engine finishes. The crashed run is then
+   * either re-entered with its memo (the host retries the attempt) or
+   * replaced by a fresh run (the attempt was dead-lettered and the watch
+   * woke the delivery again).
+   */
+  async function drive(host: FakeHost, delivery: Delivery, point: CrashPoint, restart: string) {
+    const current: { abort?: () => void } = {}
+    const crash = arm(host, point, current)
+    const afterCrash: Array<{ status: string; closed: unknown }> = []
+    for (let pass = 0; pass < 20; pass++) {
+      const runId = `pass-${pass}`
+      const fresh = host.botRun(runId)
+      current.abort = fresh.abort
+      try {
+        await advanceDelivery(host.env(fresh.run), delivery.id)
+        host.botRuns.set(runId, "completed")
+      } catch (error) {
+        if (!(error instanceof Crash)) throw error
+        const root = host.roots.get(delivery.rootId)!
+        afterCrash.push({ status: root.status, closed: root.completionObligation?.closed })
+        if (restart === "re-entered") {
+          const again = host.botRun(runId, {}, fresh.memo)
+          current.abort = again.abort
+          await advanceDelivery(host.env(again.run), delivery.id)
+          host.botRuns.set(runId, "completed")
+        } else {
+          host.botRuns.set(runId, "failed")
+          continue
+        }
+      }
+      const now = (await host.store.get(delivery.id))!
+      if (now.status !== "active" && now.status !== "waiting") break
+      if (now.wait?.kind === "decision") host.answer(now.wait.requestKey, "approve")
+      else if (now.wait?.kind === "run") host.settleRun(now.wait.issueRunId, "succeeded")
+      else throw new Error(`Unexpected wait ${JSON.stringify(now.wait)}`)
+    }
+    return { crashed: crash.fired, afterCrash, delivery: (await host.store.get(delivery.id))! }
+  }
+
+  describe.each(["re-entered", "replaced"])("a crashed run %s", (restart) => {
+    it.each(CRASH_POINTS)(
+      "keeps the obligation open and recovers from a crash $when $call",
+      async (point) => {
+        const host = createFakeHost()
+        const delivery = await started(host)
+        const result = await drive(host, delivery, point, restart)
+
+        expect(result.crashed).toBe(true)
+        // Until a person accepted the delivery, the crash left the root
+        // running and its completion obligation open.
+        for (const after of result.afterCrash) {
+          if (after.closed) {
+            expect(after.closed).toMatchObject({ kind: "delivery-acceptance" })
+          } else {
+            expect(after.status).toBe("running")
+          }
+        }
+
+        // The delivery recovered to the same end as without the crash...
+        expect(result.delivery).toMatchObject({ status: "completed", stage: "complete" })
+        expect(host.issues.get("issue-1")!.status).toBe("done")
+        expect(host.roots.get(delivery.rootId)!.completionObligation?.closed).toMatchObject({
+          kind: "delivery-acceptance",
+        })
+        // ...and repeated nothing a person would notice: one engine attempt,
+        // one changeset with one pull request, one question of each kind.
+        expect(host.runs.size).toBe(1)
+        expect(host.changesets.size).toBe(1)
+        expect([...host.changesets.values()][0]!.pullRequest?.number).toBe(7)
+        expect([...host.decisions.values()].map((decision) => decision.kind).sort()).toEqual([
+          "acceptance",
+          "plan",
+        ])
+      }
+    )
   })
 })

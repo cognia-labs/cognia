@@ -374,18 +374,43 @@ export function verificationFeedback(
   return lines.join("\n")
 }
 
+/** States a capture may record a new head into (the host refuses the rest). */
+const RECAPTURABLE = new Set<PluginChangeset["state"]>([
+  "draft",
+  "ready",
+  "approved",
+  "changesRequested",
+  "conflicted",
+  "failed",
+])
+
+/**
+ * The changeset to capture into: the one the delivery recorded, else one the
+ * root already has. A run that died between the host's capture and saving
+ * its id leaves that changeset on the root; capturing without an id would
+ * make a second one beside it.
+ */
+async function captureTarget(env: DeliveryEnv, delivery: Delivery): Promise<string | undefined> {
+  if (delivery.changeset) return delivery.changeset.id
+  const existing = await env.ctx.changesets.list(delivery.rootId)
+  return existing
+    .filter((changeset) => RECAPTURABLE.has(changeset.state))
+    .sort((left, right) => right.createdAt - left.createdAt)[0]?.id
+}
+
 const verify: Stage = async (env, delivery) => {
   const { ctx, run, config } = env
   const title = `${delivery.issueIdentifier}: ${delivery.issueTitle}`.slice(0, 200)
   const pass = delivery.captures + 1
   let changeset: PluginChangeset
   try {
+    const changesetId = await captureTarget(env, delivery)
     changeset = await run.step.run(`verify:capture:${delivery.id}:${pass}`, () =>
       ctx.changesets.capture({
         rootId: delivery.rootId,
         title,
         ...(config.requiredChecks.length ? { requiredChecks: config.requiredChecks } : {}),
-        ...(delivery.changeset ? { changesetId: delivery.changeset.id } : {}),
+        ...(changesetId ? { changesetId } : {}),
       })
     )
   } catch (error) {

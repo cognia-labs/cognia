@@ -231,6 +231,37 @@ describe("delivery decisions (ADR-0264 §4)", () => {
       expect((await getDb().executionRunInterrupts.get(interrupt.id))?.status).toBe("approved")
     })
 
+    it("takes only the first of two answers sent at once from two devices (A05)", async () => {
+      const { interrupt } = (await request()) as { interrupt: { id: string } }
+      // Both devices loaded the same revision before either answered.
+      const seen = (await getExecutionRun(rootId))!.currentRevision
+      const installed = installExecutionRunControlHandlers()
+      const send = (device: string, action: "approve" | "deny", answer: DeliveryDecisionAnswer) =>
+        executeRunControlCommand({
+          runId: rootId,
+          action,
+          interruptId: interrupt.id,
+          idempotencyKey: `${device}:${interrupt.id}`,
+          expectedRevision: seen,
+          actor: { remoteUserId: "dana" },
+          deliveryAnswer: answer,
+        })
+      try {
+        const results = await Promise.all([
+          send("phone", "approve", { outcome: "approve" }),
+          send("laptop", "deny", { outcome: "revise", text: "Split step 2" }),
+        ])
+        expect(results.filter((result) => result.accepted)).toHaveLength(1)
+        const won = results.findIndex((result) => result.accepted)
+        expect(results[1 - won]).toMatchObject({ accepted: false })
+        const row = await getDb().executionRunInterrupts.get(interrupt.id)
+        expect(row?.deliveryDecision?.outcome?.outcome).toBe(won === 0 ? "approve" : "revise")
+        expect(mockHostEvent).toHaveBeenCalledTimes(1)
+      } finally {
+        installed.dispose()
+      }
+    })
+
     it("re-announces an answer whose announcement did not land", async () => {
       const { interrupt } = (await request()) as { interrupt: { id: string } }
       mockHostEvent.mockRejectedValueOnce(new Error("bot plane down"))

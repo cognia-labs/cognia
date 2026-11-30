@@ -2,12 +2,16 @@
  * One pass over a delivery: claim it, then take stages until it waits or ends.
  *
  * Before every stage the root's control state is read (ADR-0264 §8): a root a
- * person paused holds the delivery where it is, a root that ended ends it.
+ * person paused holds the delivery where it is, and a root that ended or an
+ * issue a person deleted ends it. A root that settled on this delivery's own
+ * receipt is the exception: the completion still has the issue to finish.
  * One run advances a delivery at a time: the advance trigger serialises on
  * the delivery, and the record's lease keeps a person's Run press or a
  * late wake-up off a delivery another live run holds (a run parked on a
  * decision still holds it).
  */
+import type { PluginExecutionRoot } from "@cognia/plugin-sdk"
+
 import type { DeliveryEnv } from "./env"
 import { endDelivery, record, save, waitFor } from "./ops"
 import { isTerminalDelivery, type Delivery, type DeliveryStatus } from "./records"
@@ -23,6 +27,23 @@ export interface AdvanceSummary {
   status?: DeliveryStatus
   stage?: DeliveryStage
   waitingOn?: string
+}
+
+/**
+ * The root settled because this delivery closed its obligation with its own
+ * receipt: a run that died after that write still has the issue to move to
+ * Done, so the completion stage runs instead of ending the delivery as
+ * stopped.
+ */
+function closedByThisDelivery(delivery: Delivery, root: PluginExecutionRoot): boolean {
+  const closed = root.completionObligation?.closed
+  return (
+    delivery.stage === "complete" &&
+    root.status === "completed" &&
+    closed !== undefined &&
+    closed.kind === delivery.receipt?.kind &&
+    closed.ref === delivery.receipt.ref
+  )
 }
 
 /** Take the lease unless another live run holds it. */
@@ -53,7 +74,7 @@ export async function advanceDelivery(
       break
     }
     const root = await env.ctx.executionRoots.get(delivery.rootId)
-    if (!root || ROOT_TERMINAL.has(root.status)) {
+    if (!root || (ROOT_TERMINAL.has(root.status) && !closedByThisDelivery(delivery, root))) {
       delivery = (
         await endDelivery(env, delivery, "stopped", root ? `root-${root.status}` : "root-missing")
       ).delivery
@@ -61,6 +82,12 @@ export async function advanceDelivery(
     }
     if (root.status === "paused") {
       delivery = (await waitFor(env, delivery, { kind: "control", reason: "paused" })).delivery
+      break
+    }
+    // A person deleted the issue (its run was cancelled first): there is
+    // nothing left to deliver, and nobody to ask about retrying it.
+    if (!(await env.ctx.issues.get(delivery.issueId))) {
+      delivery = (await endDelivery(env, delivery, "stopped", "issue-missing")).delivery
       break
     }
     env.run.progress({ message: `${delivery.issueIdentifier}: ${delivery.stage}` })
